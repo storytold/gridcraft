@@ -14,6 +14,7 @@ pub mod paper;
 pub mod password;
 pub mod preserved;
 pub mod python;
+pub mod query;
 pub mod sheet;
 pub mod store;
 pub mod style;
@@ -26,6 +27,7 @@ pub use macros::*;
 pub use password::PasswordHash;
 pub use preserved::{DroppedPart, Preserved, PreservedChart, PreservedPart, PreservedRel, PreservedSheet, PreservedXml};
 pub use python::{PyCode, PyOutput};
+pub use query::{Query, QuerySource, QueryStep, StepOp};
 pub use sheet::{DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineIndex, Sheet, SheetUid, SheetViewMode, SheetViewZooms, Visibility, points_to_chars};
 pub use store::CellStore;
 pub use style::{

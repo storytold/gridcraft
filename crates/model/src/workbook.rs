@@ -544,6 +544,9 @@ pub struct Workbook {
     /// the links in memory are still written for the old one. Not in JSON.
     #[serde(skip)]
     pub source_path: Option<std::path::PathBuf>,
+    /// Get & Transform queries (Data › Queries & Connections), in the order they were created.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queries: Vec<crate::query::Query>,
 }
 
 fn is_all(s: &ShowObjects) -> bool {
@@ -884,6 +887,7 @@ impl Workbook {
             source_dir: None,
             region: gridcraft_core::region::default_region(),
             source_path: None,
+            queries: vec![],
         }
     }
     /// The defined names for writing. Every write to them goes through here, which moves
