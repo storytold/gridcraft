@@ -24,6 +24,7 @@ pub enum FileKind {
     Xls,
     Xlsb,
     Ods,
+    Parquet,
     Csv,
     Tsv,
     Json,
@@ -40,6 +41,7 @@ impl FileKind {
             "xls" | "xlt" => FileKind::Xls,
             "xlsb" => FileKind::Xlsb,
             "ods" => FileKind::Ods,
+            "parquet" => FileKind::Parquet,
             "csv" => FileKind::Csv,
             "tsv" | "tab" | "txt" => FileKind::Tsv,
             ext if craft_gridcraft_format::is_extension(ext) => FileKind::Json,
@@ -83,7 +85,9 @@ pub fn open_bytes_with_password(name: &str, bytes: &[u8], password: Option<&str>
 pub fn open_bytes_with(name: &str, bytes: &[u8], password: Option<&str>, csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
     if gridcraft_xlsx::sniff(bytes) != gridcraft_xlsx::Format::Encrypted {
         let (mut wb, warnings) = open_plain(name, bytes, csv_as_text)?;
-        fit_imported_rows(&mut wb);
+        if !gridcraft_parquet::is_parquet(bytes) {
+            fit_imported_rows(&mut wb);
+        }
         return Ok((wb, warnings));
     }
     // A scheme no password opens is said straight away, rather than after asking for one.
@@ -317,6 +321,13 @@ fn drop_damaged_values(wb: &mut Workbook) -> Vec<String> {
 fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
     let kind = FileKind::from_path(name);
     let sniffed = gridcraft_xlsx::sniff(bytes);
+    if gridcraft_parquet::is_parquet(bytes)
+        || (kind == Some(FileKind::Parquet) && matches!(sniffed, gridcraft_xlsx::Format::Csv | gridcraft_xlsx::Format::Unknown))
+    {
+        let (mut wb, report) = gridcraft_parquet::read(bytes).map_err(|e| EngineError::Other(format!("We can't import '{name}': {e}")))?;
+        rename_first_sheet(&mut wb, name);
+        return Ok((wb, report.warnings));
+    }
     if sniffed == gridcraft_xlsx::Format::Xls {
         let (wb, report) =
             gridcraft_xlsx::read_xls_with(bytes, XLSX_FUNCTIONS).map_err(|e| EngineError::Other(format!("We can't open '{name}': {e}")))?;
@@ -578,7 +589,7 @@ pub fn save_bytes(wb: &Workbook, path: &str) -> Result<Vec<u8>> {
     // a typo like `.cvs` would otherwise produce a file no other app recognises.
     let Some(kind) = FileKind::from_path(path) else {
         let name = std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(path);
-        return Err(EngineError::Other(format!("{name}: unknown file format. Save as .xlsx, .csv, .tsv, .json or .html.")));
+        return Err(EngineError::Other(format!("{name}: unknown file format. Save as .xlsx, .csv, .tsv, .json, .parquet or .html.")));
     };
     save_bytes_as(wb, path, kind)
 }
@@ -611,6 +622,10 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
         // A workbook read from CSV keeps the separator it was read with (a `;` file stays `;`).
         FileKind::Csv => wb.sheet(sheet).map(|sh| csv(wb, sh, Some(wb.csv_delimiter.unwrap_or(b',')))).transpose().map(Option::unwrap_or_default),
         FileKind::Tsv => wb.sheet(sheet).map(|sh| csv(wb, sh, None)).transpose().map(Option::unwrap_or_default),
+        FileKind::Parquet => wb
+            .sheet(sheet)
+            .ok_or_else(|| EngineError::Other("No active sheet to export".into()))
+            .and_then(|sh| gridcraft_parquet::write(sh).map_err(|e| EngineError::Other(e.to_string()))),
         FileKind::Json => crate::macros::json_bytes(wb),
         FileKind::Html => to_html(wb, sheet).map(String::into_bytes),
     }
