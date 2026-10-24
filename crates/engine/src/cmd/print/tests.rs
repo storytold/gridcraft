@@ -239,6 +239,24 @@ fn print_range_ignores_overflowing_text_in_hidden_rows_and_columns() {
     assert_eq!(pv["pageList"][0]["range"], "A1:C1");
 }
 
+/// Cells that only carry a font print nothing: a list whose whole columns are set to bold
+/// prints one page, not hundreds of blank ones. A border prints, as in Excel.
+#[test]
+fn font_only_cells_add_no_blank_pages() {
+    let mut s = s();
+    for r in 1..=3 {
+        s.execute("cell.set", json!({"cell": format!("A{r}"), "input": format!("item {r}")})).unwrap();
+    }
+    s.execute("home.bold", json!({"range": "A1:Z900"})).unwrap();
+    let opts = PrintOptions::default();
+    let l = layouts(&s.doc().unwrap().wb, &opts);
+    assert_eq!(l[0].area, RangeRef::parse("A1:A3").unwrap());
+    assert_eq!(l[0].pages.len(), 1);
+    s.execute("home.borders", json!({"range": "D40", "preset": "all"})).unwrap();
+    let l = layouts(&s.doc().unwrap().wb, &opts);
+    assert_eq!(l[0].area, RangeRef::parse("A1:D40").unwrap());
+}
+
 #[test]
 fn pdf_export_keeps_safe_links_on_their_printed_pages() {
     let mut s = s();

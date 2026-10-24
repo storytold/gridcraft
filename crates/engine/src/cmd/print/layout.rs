@@ -2,8 +2,8 @@ use super::draw::cell_look;
 use super::header_footer::HF_FIXED_SIDE_MARGIN;
 use super::text::{PAD_PX, cell_print_text_override, empty_for_overflow, font_for};
 use super::{
-    Anchor, CellRef, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PrintSettings, RangeRef, Result, Sheet, Value,
-    Visibility, Workbook, bad, bool_param, split_sheet, str_param,
+    Anchor, BorderStyle, CellRef, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PatternType, PrintSettings,
+    RangeRef, Result, Sheet, StyleId, Value, Visibility, Workbook, bad, bool_param, split_sheet, str_param,
 };
 
 /// Cells in a page block above which only stored cells are visited (not every grid position).
@@ -113,13 +113,13 @@ fn split_areas(r: &str) -> Vec<&str> {
     parts
 }
 
-/// The range a sheet prints: its print area, else the used range grown to cover drawing
-/// objects that print. `None` when there is nothing to print.
-pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
+/// The range a sheet prints: its print area, else the cells that show something on paper grown
+/// to cover drawing objects that print. `None` when there is nothing to print.
+pub fn print_range(wb: &Workbook, sh: &Sheet) -> Option<RangeRef> {
     if let Some(a) = sh.print.print_area {
         return Some(trim_full(sh, a));
     }
-    let mut r = sh.used_range();
+    let mut r = printed_cells(wb, sh);
     if sh.print.draft {
         return r;
     }
@@ -141,6 +141,29 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     }
     // Printing starts at A1 like Excel when the data starts nearby? Excel prints from the first
     // used cell; keep the used range as is.
+    r
+}
+
+/// The smallest range covering every cell that prints something: a value, a formula, a fill or a
+/// border. Like Excel, cells that only carry a font, alignment or number format (a whole sheet
+/// set to a font, say) print nothing and don't add blank pages. Spilled results count.
+fn printed_cells(wb: &Workbook, sh: &Sheet) -> Option<RangeRef> {
+    let visible = |id: StyleId| {
+        let st = wb.styles.get(id);
+        let b = &st.borders;
+        st.fill.pattern != PatternType::None
+            || [b.left, b.right, b.top, b.bottom, b.diag_down, b.diag_up].iter().any(|l| l.style != BorderStyle::None)
+    };
+    let mut r: Option<RangeRef> = None;
+    for (at, cell) in sh.cells.iter() {
+        if cell.formula.is_some() || !matches!(cell.value, Value::Empty) || visible(cell.style) {
+            let one = RangeRef::cell(at);
+            r = Some(r.map_or(one, |x| x.union(&one)));
+        }
+    }
+    for sr in sh.spill_ranges.values() {
+        r = Some(r.map_or(*sr, |x| x.union(sr)));
+    }
     r
 }
 
@@ -274,7 +297,7 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
     }
     let area = match range_override {
         Some(r) => trim_full(sh, r),
-        None => print_range(sh).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
+        None => print_range(wb, sh).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
     };
     // A print area from a file or JSON can name coordinates past the grid; pagination walks every
     // line of the area (zero-height rows never fill a band), so it is held to the grid first.
@@ -437,7 +460,7 @@ pub fn layouts(wb: &Workbook, opts: &PrintOptions) -> Vec<SheetLayout> {
         }
         let areas: Vec<Option<RangeRef>> =
             if si == wb.active_sheet() && !opts.ranges.is_empty() { opts.ranges.iter().copied().map(Some).collect() } else { vec![None] };
-        if opts.all_sheets && areas == [None] && wb.sheet(si).is_some_and(|s| print_range(s).is_none()) {
+        if opts.all_sheets && areas == [None] && wb.sheet(si).is_some_and(|s| print_range(wb, s).is_none()) {
             continue;
         }
         for ovr in areas {
