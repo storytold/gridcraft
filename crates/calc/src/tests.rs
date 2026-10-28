@@ -5,6 +5,7 @@ use crate::Calc;
 
 mod iterative_names;
 mod keyed_draws;
+mod levels;
 mod name_forms;
 mod names;
 mod reference_order;
