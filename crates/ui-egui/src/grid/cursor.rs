@@ -45,7 +45,14 @@ pub(super) fn update_cursor(app: &mut SheetApp, ui: &egui::Ui, resp: &egui::Resp
     // the sheet: the pointer there belongs to the popup, and the crosshair it left behind stayed
     // until the pointer crossed out of the grid, and not while a dialog's RefEdit box is picking.
     let picking = app.dialog.as_ref().is_some_and(|d| d.ref_box_picks());
-    if !picking && (!app.session.draw_tool.is_empty() || app.grid.placing.is_some()) && in_cells && !popup_over(ctx, screen, ui.layer_id()) {
+    let over_popup = popup_over(ctx, screen, ui.layer_id());
+    let drawing = !app.session.draw_tool.is_empty() || app.grid.placing.is_some();
+    if over_popup && drawing {
+        // Over the popup the grid sets nothing — and must not fall through either: a stroke dragged
+        // into a menu left the popup with the cell cursor showing underneath it.
+        return;
+    }
+    if !picking && drawing && in_cells {
         ctx.set_cursor_icon(CursorIcon::Crosshair);
         return;
     }
