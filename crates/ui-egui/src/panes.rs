@@ -80,14 +80,14 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
                             let _ = app.run("selection.set", json!({"cell": cell}));
                             app.grid.ensure_visible = true;
                         }
-                        ui.label(egui::RichText::new(lang.tr(author)).color(t.text_dim));
+                        ui.label(egui::RichText::new(lang.author_name(author)).color(t.text_dim));
                         if resolved {
                             ui.label(egui::RichText::new(lang.tr("Resolved")).small().color(t.accent));
                         }
                     });
                     ui.label(text);
                     for (a, txt) in replies {
-                        ui.label(egui::RichText::new(format!("↳ {}: {txt}", lang.tr(a))).color(t.text));
+                        ui.label(egui::RichText::new(format!("↳ {}: {txt}", lang.author_name(a))).color(t.text));
                     }
                 };
                 for thread in &c.other_threads {
