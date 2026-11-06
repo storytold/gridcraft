@@ -99,6 +99,7 @@ mod python_cell_edit;
 mod python_hidden;
 mod python_mode;
 mod quick_analysis_button;
+mod recent_on_save;
 mod ref_edit;
 mod ribbon_layout;
 mod right_to_left;
