@@ -462,6 +462,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Do you want to save the changes you made to {title}?" => "Bạn có muốn lưu các thay đổi đã thực hiện cho {title} không?",
         "Save a copy as .{format}" => "Lưu bản sao dưới dạng .{format}",
         "Select a chart first." => "Hãy chọn một biểu đồ trước.",
+        "May use files through: {commands}" => "Có thể dùng tệp qua: {commands}",
         "Text Box" => "Hộp văn bản",
         "Select Data" => "Chọn dữ liệu",
         "Row Height" => "Chiều cao hàng",
