@@ -70,7 +70,8 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
         }
         return Ok(Some(cell));
     }
-    let mut parsed = gridcraft_core::parse::parse_input(input, wb.date_system);
+    let region = wb.region;
+    let mut parsed = gridcraft_core::parse::parse_input_in(input, wb.date_system, region);
     // Excel cuts typed text to 32,767 characters (after any leading apostrophe is dropped).
     parsed.value = gridcraft_core::cap_value(parsed.value);
     // Like Excel's automatic percent entry: a bare number of 1 or more typed into a cell already
