@@ -49,8 +49,10 @@ fn run(id: &'static str) -> Shortcut {
     Shortcut::Run(id, json!({}))
 }
 
+/// Applies a built-in format code. It goes as `format`, which takes a canonical code as it is,
+/// because `code` is read with the workbook region's separators.
 fn number_format(code: &str) -> Shortcut {
-    Shortcut::Run("home.numberFormat", json!({"code": code}))
+    Shortcut::Run("home.numberFormat", json!({"format": code}))
 }
 
 fn borders(preset: &str) -> Shortcut {
