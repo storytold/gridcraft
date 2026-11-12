@@ -963,3 +963,19 @@ fn list_search_source_matches_list_items_within_budget() {
     // The spilled SEQUENCE is read cell by cell like stored values.
     assert_eq!(list_search_source(&wb, 0, CellRef::new(0, 2), &rules[1], 100).items, ["1", "2", "3", "4"]);
 }
+
+#[test]
+fn literal_validation_rechecks_formula_destinations_and_dependents() {
+    let mut session = Session::default();
+    session.new_workbook();
+    session.execute("cell.set", json!({"cell":"A1", "input":"=\"same\""})).unwrap();
+    session.execute("data.validation", json!({"range":"A1", "type":"custom", "formula1":"=ISFORMULA(A1)"})).unwrap();
+    let wb = &session.doc().unwrap().wb;
+    assert!(super::check_literal_validation(wb, 0, CellRef::parse("A1").unwrap(), "same").is_some());
+
+    session.execute("cell.set", json!({"cell":"A1", "input":"5"})).unwrap();
+    session.execute("cell.set", json!({"cell":"B1", "input":"=A1*1"})).unwrap();
+    session.execute("data.validation", json!({"range":"A1", "type":"custom", "formula1":"=B1>0"})).unwrap();
+    let wb = &session.doc().unwrap().wb;
+    assert!(super::check_literal_validation(wb, 0, CellRef::parse("A1").unwrap(), "-1").is_some());
+}
