@@ -8631,3 +8631,23 @@ fn generated_text_uses_the_region_decimal_separator() {
     let texts: Vec<String> = (0..40).flat_map(|r| (0..8).map(move |c| (r, c))).map(|(r, c)| report.value(CellRef::new(r, c)).display()).collect();
     assert!(texts.iter().any(|t| t == "$F$1<=1,5"), "{texts:?}");
 }
+
+#[test]
+fn currency_cell_style_takes_the_region_currency() {
+    let mut s = pt_br();
+    s.execute("home.cellStyle", json!({"range": "A1", "name": "Currency"})).unwrap();
+    assert!(fmt_of(&s, "A1").contains("\"R$\""), "{}", fmt_of(&s, "A1"));
+    let mut s = self::s();
+    s.execute("home.cellStyle", json!({"range": "A1", "name": "Currency"})).unwrap();
+    assert_eq!(fmt_of(&s, "A1"), crate::cmd::format::format_code_for("Accounting"));
+}
+
+#[test]
+fn arraytotext_separates_items_with_the_region_list_separator() {
+    let mut s = pt_br();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=ARRAYTOTEXT({1.5,2})"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("1,5; 2"));
+    let mut s = self::s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=ARRAYTOTEXT({1.5,2})"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("1.5, 2"));
+}
