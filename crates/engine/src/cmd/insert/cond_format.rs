@@ -186,7 +186,9 @@ fn cf_value_kind(v: Option<&Json>, default: CfValueKind, cmd: &str) -> Result<Cf
     })
 }
 
-fn cf_rule(rule: &Json, cmd: &str) -> Result<CfRule> {
+/// A rule from its JSON parameters; a `cellIs` number is read in the workbook's date system `sys`
+/// and `region`.
+fn cf_rule(rule: &Json, cmd: &str, sys: gridcraft_core::DateSystem, region: &gridcraft_core::Region) -> Result<CfRule> {
     let g = |k: &str| rule.get(k).and_then(Json::as_str).map(str::to_string);
     let style = Box::new(cf_style(rule, cmd)?);
     let kind = g("type").unwrap_or_else(|| "cellIs".into());
@@ -207,9 +209,13 @@ fn cf_rule(rule: &Json, cmd: &str) -> Result<CfRule> {
             let a = rule.get("value").map(crate::cmd::edit::json_to_input).unwrap_or_default();
             let b = rule.get("value2").map(crate::cmd::edit::json_to_input);
             let quote = |v: String| {
-                // A number, a formula, or text already written as a string literal (`"Closed"`, as
-                // in the file and in openpyxl's `CellIsRule`) is kept; other text is quoted.
-                if gridcraft_core::parse::parse_number_text(&v).is_some() || v.starts_with('=') {
+                // A number (the en-US `.` the API sends, or the workbook region's form, `12,5` in
+                // pt-BR) is written canonical. A formula, or text already written as a string
+                // literal (`"Closed"`, as in the file and in openpyxl's `CellIsRule`), is kept;
+                // other text is quoted.
+                if let Some(n) = gridcraft_core::parse::parse_number_param(&v, sys, region) {
+                    gridcraft_core::number_to_text(n)
+                } else if v.starts_with('=') {
                     v.trim_start_matches('=').to_string()
                 } else if is_string_literal(&v) {
                     v
@@ -294,7 +300,8 @@ pub(super) fn add_cf(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Dialog("newFormattingRule".into(), json!({})));
         return ok();
     };
-    let rule = cf_rule(rule, "home.conditionalFormat")?;
+    let (sys, region) = s.doc().map(|d| (d.wb.date_system, d.wb.region))?;
+    let rule = cf_rule(rule, "home.conditionalFormat", sys, region)?;
     check_cf_rule("home.conditionalFormat", &rule)?;
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
@@ -359,7 +366,8 @@ pub(super) fn manage_cf(s: &mut Session, p: &Json) -> Result<Json> {
             // A number too large for `usize` on this target names no rule: casting it would
             // wrap to a real index and replace that rule instead of reporting out of range.
             let i = usize::try_from(i).map_err(|_| bad("home.manageRules", format!("no conditional format at index {i}")))?;
-            let rule = cf_rule(rule, "home.manageRules")?;
+            let (sys, region) = s.doc().map(|d| (d.wb.date_system, d.wb.region))?;
+            let rule = cf_rule(rule, "home.manageRules", sys, region)?;
             check_cf_rule("home.manageRules", &rule)?;
             Some((i, rule))
         }

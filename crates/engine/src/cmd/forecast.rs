@@ -242,9 +242,9 @@ fn forecast_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     let time_param = |key: &str| -> Result<Option<f64>> {
         match p.get(key) {
             Some(Json::Number(n)) => Ok(n.as_f64()),
-            Some(Json::String(t)) if !t.trim().is_empty() => match gridcraft_core::parse::parse_input_in(t.trim(), sys, region).value {
-                Value::Number(x) => Ok(Some(x)),
-                _ => Err(bad(CMD, format!("`{key}` is not a number or a date: `{t}`"))),
+            Some(Json::String(t)) if !t.trim().is_empty() => match gridcraft_core::parse::parse_number_param(t, sys, region) {
+                Some(x) => Ok(Some(x)),
+                None => Err(bad(CMD, format!("`{key}` is not a number or a date: `{t}`"))),
             },
             None | Some(Json::Null) => Ok(None),
             Some(Json::String(_)) => Ok(None),

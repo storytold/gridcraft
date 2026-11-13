@@ -12,8 +12,17 @@ pub(crate) const PY_FORMULA: &str = "Python cells are made with the python.set c
 /// isn't a number on its own, as Excel takes `+5+4` and `+SUM(1)` (see
 /// [`gridcraft_core::parse::starts_formula`]). A `+…`/`-…` entry that doesn't parse as a formula
 /// still enters as text (`--`), see [`input_to_cell`].
+/// Reads numbers in en-US: it only serves finding the functions a formula calls, and a number
+/// calls none.
 pub(crate) fn is_formula_input(input: &str) -> bool {
     gridcraft_core::parse::starts_formula(input)
+}
+
+/// Like is_formula_input, with numbers read in the workbook region: a negative amount in the
+/// region currency, typed in pt-BR, is a number and not a formula.
+pub(crate) fn is_formula_input_in(input: &str, sys: gridcraft_core::DateSystem, region: &gridcraft_core::Region) -> bool {
+    input.starts_with('=')
+        || (gridcraft_core::parse::starts_formula(input) && gridcraft_core::parse::parse_number_text_in_region(input, sys, region).is_none())
 }
 
 /// What typing `input` into a cell produces (constant or formula, plus an automatic number
@@ -29,7 +38,7 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
     if fmt_is_text {
         return Ok(Some(Cell { value: gridcraft_core::cap_value(Value::text(input)), formula: None, style, py: None }));
     }
-    let is_formula = is_formula_input(input);
+    let is_formula = is_formula_input_in(input, wb.date_system, wb.region);
     if is_formula && gridcraft_model::python::is_py_formula(input) {
         return Err(EngineError::Other(PY_FORMULA.into()));
     }
