@@ -8188,6 +8188,7 @@ fn internal_link_targets_stay_as_typed() {
 }
 
 #[test]
+
 fn circle_invalid_says_when_its_scan_allowance_ended_early() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [[-1]]})).unwrap();
@@ -8488,4 +8489,24 @@ fn a_refused_cut_paste_leaves_the_cut_to_paste_plainly() {
     s.execute("selection.set", json!({"range": "C3:D3"})).unwrap();
     s.execute("edit.paste", json!({})).unwrap();
     assert_eq!((v(&s, "E1"), v(&s, "C3"), v(&s, "D3")), (Value::Empty, Value::Number(1.0), Value::Number(2.0)));
+}
+
+#[test]
+fn a_typed_date_follows_the_region_order_and_keeps_the_canonical_short_date() {
+    let mut s = s();
+    s.set_region(gridcraft_core::region::lookup("pt-BR"));
+    s.execute("cell.set", json!({"cell": "A1", "input": "03/04/2026"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "25/09/2026"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(46115.0), "3 April 2026, day first");
+    assert_eq!(v(&s, "A2"), Value::Number(46290.0), "25 September 2026 is a date, not text");
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    let a1 = CellRef::parse("A1").unwrap();
+    assert_eq!(d.wb.styles.get(sh.style_id(a1)).num_fmt.as_str(), "m/d/yyyy", "saved as numFmtId 14");
+    assert_eq!(crate::display::cell_text(&d.wb, sh, a1), "03/04/2026");
+    // en-US keeps month first.
+    let mut us = self::s();
+    us.set_region(&gridcraft_core::region::EN_US);
+    us.execute("cell.set", json!({"cell": "A1", "input": "3/4/2026"})).unwrap();
+    assert_eq!(v(&us, "A1"), Value::Number(46085.0), "4 March 2026");
 }
