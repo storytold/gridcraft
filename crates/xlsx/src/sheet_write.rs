@@ -754,7 +754,7 @@ fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::Sty
     let style = cell.map(|x| sid(x.style)).unwrap_or(0);
     let at = to_craft_cell_ref(c);
     if let Some(picture) = picture {
-        let vm = out.cell_pictures.index(picture);
+        let vm = out.rich_values.picture(picture);
         return CraftCell { at, style, value: CraftValue::Error(CraftCellError::Value), value_metadata: Some(vm), ..Default::default() };
     }
     let formula = if ov.is_some() { None } else { cell.and_then(|x| x.formula.as_ref()) };
@@ -775,11 +775,16 @@ fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::Sty
         Value::Array(a) => a.get(0, 0).cloned().unwrap_or(Value::Empty),
         v => v,
     };
+    // #SPILL!, #CALC!, #BLOCKED!, #BUSY!, #TIMEOUT! and #PYTHON! are not error codes of the file
+    // format (Excel refuses a file that caches them): the cell caches #VALUE! for older readers
+    // and names the error as a rich value through its value metadata ([MS-XLSX] 2.3.6.1.3).
+    let vm = match value {
+        Value::Error(error) => out.rich_values.error(error),
+        _ => None,
+    };
     let value = match value {
         Value::Error(CellError::Circ) => Value::Number(0.0),
-        Value::Error(CellError::Spill | CellError::Calc | CellError::Python | CellError::Busy | CellError::Timeout | CellError::Blocked) => {
-            Value::Error(CellError::Value)
-        }
+        Value::Error(_) if vm.is_some() => Value::Error(CellError::Value),
         v => v,
     };
     let own = formula.filter(|f| f.dynamic && f.array.is_none()).map(|_| RangeRef::cell(c));
@@ -812,7 +817,7 @@ fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::Sty
             style,
             value: craft_val,
             formula: Some(CraftFormula { kind, text, shared_index: None, range, attrs: Vec::new() }),
-            value_metadata: None,
+            value_metadata: vm,
             cell_metadata,
             phonetic: false,
         };
@@ -825,7 +830,7 @@ fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::Sty
         Value::Bool(b) => CraftValue::Bool(*b),
         Value::Error(e) => CraftValue::Error(to_craft_error(*e)),
     };
-    CraftCell { at, style, value: craft_val, ..Default::default() }
+    CraftCell { at, style, value: craft_val, value_metadata: vm, ..Default::default() }
 }
 
 const X14_NS: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
