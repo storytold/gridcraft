@@ -115,7 +115,7 @@ impl SheetApp {
 
     /// Holds back a save that would lose something the user hasn't agreed to losing, and asks.
     /// Returns whether it was held: the answer runs it ([`Self::answer_save_loss`]).
-    pub(super) fn hold_save(&mut self, request: SaveRequest) -> bool {
+    pub(crate) fn hold_save(&mut self, request: SaveRequest) -> bool {
         let losses = self.save_losses_to_ask(&request);
         let Some(doc) = self.session.active().map(|d| d.uid).filter(|_| !losses.is_empty()) else { return false };
         let destination = self.save_destination(&request);
