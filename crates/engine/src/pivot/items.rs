@@ -1,8 +1,7 @@
 use std::collections::HashSet;
 
 use super::{
-    CellError, HashMap, MONTHS, Ordering, PivotDateGroup, PivotField, PivotFunc, PivotSort, Source, Value, Workbook, datetime_from_serial,
-    number_to_text,
+    CellError, HashMap, Ordering, PivotDateGroup, PivotField, PivotFunc, PivotSort, Source, Value, Workbook, datetime_from_serial, number_to_text,
 };
 
 // ---------------------------------------------------------------- items
@@ -28,8 +27,13 @@ impl Item {
     pub(super) fn shown_value(&self) -> Value {
         self.caption.as_deref().map(Value::text).unwrap_or_else(|| self.value.clone())
     }
+    /// The custom name, else a date group's text in the region (`Trim1`, `jan`), else the label.
     pub(super) fn shown_label(&self) -> &str {
-        self.caption.as_deref().unwrap_or(&self.label)
+        match (&self.caption, &self.value) {
+            (Some(c), _) => c,
+            (None, Value::Text(t)) => t,
+            _ => &self.label,
+        }
     }
 }
 
@@ -43,6 +47,12 @@ pub(super) struct FieldItems {
 /// format, which Excel caches as `<d>` and sorts after errors), blanks.
 fn cmp_items(a: &Item, b: &Item) -> Ordering {
     a.class.cmp(&b.class).then(a.num.total_cmp(&b.num)).then_with(|| gridcraft_core::compare_text(&a.text, &b.text))
+}
+
+/// The word before a quarter's number in a grouped date field: `Trim1` in Portuguese, `Qtr1`
+/// elsewhere. The item's label stays en-US; this is only what the report shows.
+fn quarter_label(region: &gridcraft_core::Region) -> &'static str {
+    if region.tag.starts_with("pt") { "Trim" } else { "Qtr" }
 }
 
 /// (identity key, item) for a source value under a field's date grouping; `date` marks a number
@@ -65,17 +75,21 @@ fn make_item(wb: &Workbook, v: &Value, group: PivotDateGroup, fmt: &str, date: b
             if group != PivotDateGroup::None
                 && let Some(dt) = datetime_from_serial(wb.date_system, *n)
             {
-                let mon = MONTHS.get(dt.month.saturating_sub(1) as usize).copied().unwrap_or("Jan");
-                let (label, key) = match group {
-                    PivotDateGroup::Years => (dt.year.to_string(), dt.year as f64),
+                // The label (`Qtr1`, `Jan`) names the item in settings, collapsed items and the
+                // file; the value is what the report shows in the workbook region.
+                let m = dt.month.saturating_sub(1) as usize;
+                let en_mon = gridcraft_core::region::EN_US.months_abbr.get(m).copied().unwrap_or_default();
+                let mon = wb.region.months_abbr.get(m).copied().unwrap_or_default();
+                let (label, shown, key) = match group {
+                    PivotDateGroup::Years => (dt.year.to_string(), dt.year.to_string(), dt.year as f64),
                     PivotDateGroup::Quarters => {
                         let q = (dt.month.saturating_sub(1)) / 3 + 1;
-                        (format!("Qtr{q}"), q as f64)
+                        (format!("Qtr{q}"), format!("{}{q}", quarter_label(wb.region)), q as f64)
                     }
-                    PivotDateGroup::Months => (mon.to_string(), dt.month as f64),
-                    _ => (format!("{}-{mon}", dt.day), (dt.month * 100 + dt.day) as f64),
+                    PivotDateGroup::Months => (en_mon.to_string(), mon.to_string(), dt.month as f64),
+                    _ => (format!("{}-{en_mon}", dt.day), format!("{}-{mon}", dt.day), (dt.month * 100 + dt.day) as f64),
                 };
-                return (format!("g{key}"), it(Value::text(label.as_str()), label, 0, key, false));
+                return (format!("g{key}"), it(Value::text(shown.as_str()), label, 0, key, false));
             }
             let shown = crate::display::format(v, fmt, wb);
             let class = if date { 4 } else { 0 };
