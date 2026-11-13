@@ -32,6 +32,10 @@ impl SheetApp {
             }
             other => *other = json!({"path": path}),
         }
+        // Like a save, a PDF of a password workbook asks first.
+        if self.hold_save(super::SaveRequest::Command { id: "file.exportPdf".into(), params: params.clone() }) {
+            return;
+        }
         if let Err(e) = self.run("file.exportPdf", params) {
             self.alert(e);
         }
