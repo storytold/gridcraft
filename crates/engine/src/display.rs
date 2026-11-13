@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_model::{Sheet, Workbook};
-use gridcraft_numfmt::{Formatted, NumberFormat, format_value_full, format_value_in};
+use gridcraft_numfmt::{Formatted, NumberFormat, format_value_full_in, format_value_in};
 
 /// Parsed number formats are cached by code.
 pub(crate) fn parsed(code: &str) -> NumberFormat {
@@ -158,18 +158,29 @@ pub fn cell_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
 /// A cell's value with its number format applied, independent of column width: no `#####`
 /// and no General narrowing (Save As CSV/Text writes this). Formulas give their result. A number
 /// shown as General (also through a coloured or sectioned General, or a Text format) is written
-/// as [`format_value_full`] writes it, never with an exponent: `&`'s 15 significant digits below
+/// as [`gridcraft_numfmt::format_value_full`] writes it, never with an exponent: `&`'s 15 significant digits below
 /// 1E+15 (`124412140710`, not `1.24412E+11`), the shortest round-trip digits from 1E+15 (every
 /// integer below 1e16 exactly). Excel writes the cell display.
 pub fn value_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
-    value_text_of(wb, sheet, c, &sheet.value(c))
+    value_text_in(wb, sheet, c, &gridcraft_core::region::EN_US)
+}
+
+/// [`value_text`] with the separators of `region` (`1234,5` in `pt-BR`), as Save As CSV/Text
+/// writes a workbook in its region.
+pub fn value_text_in(wb: &Workbook, sheet: &Sheet, c: CellRef, region: &gridcraft_core::Region) -> String {
+    value_text_of_in(wb, sheet, c, &sheet.value(c), region)
 }
 
 /// [`value_text`] of a value given apart from the cell (a formula's result not yet stored),
 /// through the cell's number format.
 pub(crate) fn value_text_of(wb: &Workbook, sheet: &Sheet, c: CellRef, v: &Value) -> String {
+    value_text_of_in(wb, sheet, c, v, &gridcraft_core::region::EN_US)
+}
+
+/// [`value_text_of`] with the separators of `region`.
+fn value_text_of_in(wb: &Workbook, sheet: &Sheet, c: CellRef, v: &Value, region: &gridcraft_core::Region) -> String {
     let style = wb.styles.get(sheet.style_id(c));
-    with_fill_space(format_value_full(v, &parsed(style.num_fmt.as_str()), wb.date_system))
+    with_fill_space(format_value_full_in(v, &parsed(style.num_fmt.as_str()), wb.date_system, region))
 }
 
 /// A cell's value through its number format, General at the 11-character cell width.

@@ -183,6 +183,7 @@ pub(super) fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
         delimiter: delimiter.unwrap_or(0),
         date_system: s.doc()?.wb.date_system,
         max_used_cells: Some(MAX_IMPORT_CELLS),
+        region: s.region(),
         ..Default::default()
     };
     // The cell limit is enforced while parsing, before an oversized file is stored.

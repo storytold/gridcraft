@@ -306,7 +306,8 @@ impl NumberFormat {
     /// Formats a number. The flag is true when the value cannot be shown (date out of range).
     /// With `full`, General is not narrowed to the cell width but written by [`general_full`].
     fn format_number(&self, n: f64, sys: DateSystem, full: bool, region: &Region) -> (Formatted, bool) {
-        let general_text = |n: f64, width: usize| if full { Some(general_full(n)) } else { format_general_fit_in(n, width, region.decimal) };
+        let general_text =
+            |n: f64, width: usize| if full { Some(general_full(n, region.decimal)) } else { format_general_fit_in(n, width, region.decimal) };
         let general =
             |n: f64| Formatted { text: general_text(n, GENERAL_WIDTH).unwrap_or_else(|| OVERFLOW.into()), color: None, fill: None, numeric: true };
         if self.is_general() {
@@ -611,7 +612,12 @@ pub fn format_value(v: &Value, fmt: &NumberFormat, sys: DateSystem) -> Formatted
 /// narrowed to the cell width but written by `general_full`: `124412140710`, not `1.24412E+11`.
 /// Excel writes the cell display here; GridCraft keeps the digits.
 pub fn format_value_full(v: &Value, fmt: &NumberFormat, sys: DateSystem) -> Formatted {
-    format_value_with(v, fmt, sys, true, &gridcraft_core::region::EN_US)
+    format_value_full_in(v, fmt, sys, &gridcraft_core::region::EN_US)
+}
+
+/// [`format_value_full`] in `region`: General writes the region's decimal (`1234,5` in `pt-BR`).
+pub fn format_value_full_in(v: &Value, fmt: &NumberFormat, sys: DateSystem, region: &Region) -> Formatted {
+    format_value_with(v, fmt, sys, true, region)
 }
 
 /// General for Save As CSV/Text: the text `&` gives (15 significant digits), but never with an
@@ -619,7 +625,13 @@ pub fn format_value_full(v: &Value, fmt: &NumberFormat, sys: DateSystem) -> Form
 /// on the next save. Where `&` writes an exponent, a number of 1 or more is written as the
 /// shortest digits that read back as the same value (every integer f64 holds below 1e16 exactly,
 /// so 16-digit card numbers survive), and a smaller one as its 15 significant digits in full.
-fn general_full(n: f64) -> String {
+/// The decimal point is written as `decimal`.
+fn general_full(n: f64, decimal: char) -> String {
+    let text = general_full_en(n);
+    if decimal == '.' { text } else { text.replace('.', decimal.encode_utf8(&mut [0; 4])) }
+}
+
+fn general_full_en(n: f64) -> String {
     let text = gridcraft_core::number_to_text(n);
     if !text.contains('E') {
         text
