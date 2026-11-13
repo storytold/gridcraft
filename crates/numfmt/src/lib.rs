@@ -418,7 +418,7 @@ impl NumberFormat {
 /// Quoted text, bracket tags and escaped characters keep their own separators. A region that
 /// writes the canonical characters gets the code back unchanged.
 pub fn regional_code(code: &str, region: &Region) -> String {
-    remap_separators(code, '.', region.decimal, ',', region.group)
+    remap_separators(code, '.', region.decimal, ',', region.group, true)
 }
 
 /// `code` with the region's separators replaced by the canonical `,` thousands and `.` decimal,
@@ -426,29 +426,65 @@ pub fn regional_code(code: &str, region: &Region) -> String {
 /// [`regional_code`] cannot: a region whose thousands separator is not `,` (fr-FR writes a
 /// non-breaking space) needs one function for showing a code and another for reading it back.
 pub fn canonical_code(code: &str, region: &Region) -> String {
-    remap_separators(code, region.decimal, '.', region.group, ',')
+    remap_separators(code, region.decimal, '.', region.group, ',', false)
 }
 
 /// `code` with `from_decimal`/`from_group` written as `to_decimal`/`to_group`. A decimal counts
-/// only between two digit placeholders (`0`, `#`, `?`) and a grouping separator also right after
-/// them, where it scales the value, so the `.` of `dd.mm.yyyy` and of `hh:mm:ss.000` stays a date
-/// separator. Quoted text, `[...]` tags and `\` escapes are copied untouched because theirs belong
-/// to the text, not to the format.
-fn remap_separators(code: &str, from_decimal: char, to_decimal: char, from_group: char, to_group: char) -> String {
+/// next to a digit placeholder (`0`, `#`, `?`): between two of them, and in a number section also
+/// at its edges (`0.` and `.00`) and right after a scaling separator (`0,.`). A grouping
+/// separator also counts after the section's first digit when no digit follows it, where the
+/// parser reads it as scaling the value. A section with date or time parts keeps an edge `.` and
+/// a trailing `,`, so the `.` of `dd.mm.yyyy` and of `hh:mm:ss.000` stays a date separator.
+/// Quoted text, `[...]` tags and `\` escapes are copied untouched because theirs belong to the
+/// text, not to the format, and so is the character after `*` (fill) and `_` (space). A
+/// condition tag (`[>=1.5]`) is the exception: its number is written with the decimal.
+///
+/// With `escape_literals`, a character copied unconverted that the reverse translation would
+/// read as a separator (a literal `,` before the digits, shown in a region whose decimal is `,`)
+/// is escaped with `\`, so reading the shown code back keeps it a literal.
+fn remap_separators(code: &str, from_decimal: char, to_decimal: char, from_group: char, to_group: char, escape_literals: bool) -> String {
     if from_decimal == to_decimal && from_group == to_group {
         return code.to_string();
     }
     let chars: Vec<char> = code.chars().collect();
+    // A `[` opens a tag only when a `]` follows it, as the parser reads it (`split_sections`).
+    let last_close = chars.iter().rposition(|&c| c == ']');
+    // Whether the first character after a position, past a run of `group`, is a digit
+    // placeholder, precomputed so a long run of separators stays linear.
+    let digit_after = |group: char| {
+        let mut flags = vec![false; chars.len()];
+        let mut after = false;
+        for (j, &c) in chars.iter().enumerate().rev() {
+            if let Some(slot) = flags.get_mut(j) {
+                *slot = after;
+            }
+            if c != group {
+                after = is_digit_placeholder(c);
+            }
+        }
+        flags
+    };
+    let digit_after_from = digit_after(from_group);
+    let digit_after_to = if escape_literals { digit_after(to_group) } else { Vec::new() };
     let mut out = String::with_capacity(code.len());
     let mut quoted = false;
     let mut bracketed = false;
     let mut escaped = false;
+    // The text of the `[...]` tag being copied, to tell `[h]`, `[mm]` and `[ss]` from a colour.
+    let mut tag = String::new();
+    // The current section has a date or time part (`d`, `m`, `y`, `h`, `s`, `[h]`).
+    let mut date = false;
     // The last character copied outside quoted text, a `[...]` tag or an escape.
     let mut prev: Option<char> = None;
-    // The previous character is a digit placeholder or a grouping separator already converted.
+    // The previous character is a grouping separator converted as scaling.
     let mut scaling = false;
+    // The current section has a digit placeholder before this character.
+    let mut seen_digit = false;
+    // The `[...]` tag being copied is a condition (`[>=1.5]`).
+    let mut condition = false;
     for (i, &c) in chars.iter().enumerate() {
         let next = chars.get(i + 1).copied();
+        let no_digit_after = !digit_after_from.get(i).copied().unwrap_or(false);
         match c {
             _ if escaped => {
                 escaped = false;
@@ -468,21 +504,47 @@ fn remap_separators(code: &str, from_decimal: char, to_decimal: char, from_group
                 prev = None;
                 scaling = false;
             }
-            '[' if !quoted => {
+            '[' if !quoted && !bracketed && last_close.is_some_and(|l| l > i) => {
                 bracketed = true;
+                condition = matches!(next, Some('<' | '>' | '='));
+                tag.clear();
                 out.push(c);
                 prev = None;
                 scaling = false;
             }
-            ']' if !quoted => {
+            ']' if bracketed => {
                 bracketed = false;
+                date |= !tag.is_empty() && tag.chars().all(|t| matches!(t.to_ascii_lowercase(), 'h' | 'm' | 's'));
+                tag.clear();
                 out.push(c);
+                prev = None;
+                scaling = false;
+            }
+            _ if bracketed && condition && c == from_decimal => {
+                tag.push(c);
+                out.push(to_decimal);
                 prev = None;
                 scaling = false;
             }
             _ if quoted || bracketed => {
+                if bracketed {
+                    tag.push(c);
+                }
                 out.push(c);
                 prev = None;
+                scaling = false;
+            }
+            '*' | '_' => {
+                escaped = true;
+                out.push(c);
+                prev = None;
+                scaling = false;
+            }
+            ';' => {
+                date = false;
+                seen_digit = false;
+                out.push(c);
+                prev = Some(c);
                 scaling = false;
             }
             _ if (c == from_decimal || c == from_group) && prev.is_some_and(is_digit_placeholder) && next.is_some_and(is_digit_placeholder) => {
@@ -490,16 +552,35 @@ fn remap_separators(code: &str, from_decimal: char, to_decimal: char, from_group
                 prev = Some(c);
                 scaling = false;
             }
-            // A grouping separator right after the digits scales the value by 1,000 and a run of
-            // them stacks (`0.0,` divides by 1,000, `0.0,,` by 1,000,000). The parser reads those
-            // trailing commas without a digit after them, so a code typed with the region's
-            // separator converts them too instead of leaving a separator the region never shows.
-            _ if c == from_group && (prev.is_some_and(is_digit_placeholder) || scaling) => {
+            // A grouping separator after the digits scales the value by 1,000 and a run of them
+            // stacks (`0.0,` divides by 1,000, `0.0,,` by 1,000,000). The parser reads any comma
+            // after the section's first digit with no digit after it that way (`0%,`, `0.,`),
+            // so a code typed with the region's separator converts them too instead of leaving a
+            // separator the region never shows.
+            _ if c == from_group && !date && seen_digit && no_digit_after => {
                 out.push(to_group);
                 prev = Some(c);
                 scaling = true;
             }
+            // A decimal point at the edge of the digits (`0.` shows `1234.`, `.00` shows `.50`),
+            // also right after a scaling separator (`0,.`). Left alone, `0.` in it-IT would read
+            // back as a scaling separator.
+            _ if c == from_decimal && !date && (prev.is_some_and(is_digit_placeholder) || scaling || next.is_some_and(is_digit_placeholder)) => {
+                out.push(to_decimal);
+                prev = Some(c);
+                scaling = false;
+            }
             _ => {
+                let digit_ahead = next.is_some_and(is_digit_placeholder);
+                let reads_back = (c == to_decimal || c == to_group)
+                    && ((prev.is_some_and(is_digit_placeholder) && digit_ahead)
+                        || (c == to_group && !date && seen_digit && !digit_after_to.get(i).copied().unwrap_or(false))
+                        || (c == to_decimal && !date && (prev.is_some_and(is_digit_placeholder) || scaling || digit_ahead)));
+                if escape_literals && reads_back {
+                    out.push('\\');
+                }
+                date |= matches!(c.to_ascii_lowercase(), 'd' | 'm' | 'y' | 'h' | 's');
+                seen_digit |= is_digit_placeholder(c);
                 out.push(c);
                 prev = Some(c);
                 scaling = false;
