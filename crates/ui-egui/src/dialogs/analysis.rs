@@ -33,12 +33,26 @@ pub(super) fn goal_seek(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, c
         *confirm = false;
     }
     if *confirm {
-        match app.run("data.goalSeek", json!({"set": set, "to": to.parse::<f64>().unwrap_or(0.0), "changing": changing})) {
-            Ok(r) => {
-                let text = app.ui.language.tr_fill("Goal Seeking found a solution: {value}", &[("value", &r["value"].to_string())]);
-                app.toast = Some((text, crate::now_ms()));
+        // The target is typed in the workbook's region, as a cell is ("25,5" in pt-BR). Text that
+        // is not a number is refused: a target of 0 would overwrite the changing cell for nothing.
+        match super::parse_in_region(&to, d.region) {
+            Some(to) => match app.run("data.goalSeek", json!({"set": set, "to": to, "changing": changing})) {
+                Ok(r) => {
+                    // Shown as a General cell shows it, in the workbook's region ("25,5" in pt-BR).
+                    let value = r["value"]
+                        .as_f64()
+                        .and_then(|v| gridcraft_engine::numfmt::format_general_fit_in(v, 11, d.region.decimal))
+                        .unwrap_or_else(|| r["value"].to_string());
+                    let text = app.ui.language.tr_fill("Goal Seeking found a solution: {value}", &[("value", &value)]);
+                    app.toast = Some((text, crate::now_ms()));
+                }
+                Err(e) => app.message = Some(("Goal Seek".into(), crate::clean_error(&e))),
+            },
+            None => {
+                app.message = Some(("Goal Seek".into(), app.ui.language.tr("To value must be a number.").into()));
+                // The dialog stays open, so the references typed in it are kept for a correction.
+                *confirm = false;
             }
-            Err(e) => app.message = Some(("Goal Seek".into(), crate::clean_error(&e))),
         }
     }
 }
