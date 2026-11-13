@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use gridcraft_core::parse::{parse_number_text_in, parse_number_text_in_region};
+use gridcraft_core::parse::parse_number_text_in_region;
 use gridcraft_core::{CellError, Value, number_to_text};
 
 use crate::criteria::wildcard_find;
@@ -412,7 +412,8 @@ fn numbervalue(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
             out.push(c);
         }
     }
-    let mut n = parse_number_text_in(&out, c.date_system()).ok_or(CellError::Value)?;
+    // NUMBERVALUE already rewrote the text with en-US separators.
+    let mut n = parse_number_text_in_region(&out, c.date_system(), &gridcraft_core::region::EN_US).ok_or(CellError::Value)?;
     for _ in 0..pct {
         n /= 100.0;
     }

@@ -181,7 +181,11 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
     let to_operand = |op: &str, v: &Json| {
         let text = crate::cmd::edit::json_to_input(v);
         match v {
-            Json::String(t) if matches!(op, "=" | "<>" | "<" | "<=" | ">" | ">=") && gridcraft_core::parse::parse_number_text(t).is_none() => {
+            Json::String(t)
+                if matches!(op, "=" | "<>" | "<" | "<=" | ">" | ">=")
+                    && gridcraft_core::parse::parse_number_text_in_region(t, gridcraft_core::DateSystem::D1900, &gridcraft_core::region::EN_US)
+                        .is_none() =>
+            {
                 gridcraft_core::parse::parse_number_text_in_region(t, gridcraft_core::DateSystem::D1900, region)
                     .map_or(text, |n| crate::cmd::edit::json_to_input(&json!(n)))
             }
@@ -242,7 +246,7 @@ fn filter_case_key(s: &str) -> String {
 /// Does a value pass a custom comparison (`>`, `=*abc*`, `<>x`…)? The criterion is stored with
 /// the separators XLSX writes, so it is read in en-US.
 fn custom_ok(v: &Value, text: &str, op: &str, crit: &str) -> bool {
-    let num = gridcraft_core::parse::parse_number_text(crit);
+    let num = gridcraft_core::parse::parse_number_text_in_region(crit, gridcraft_core::DateSystem::D1900, &gridcraft_core::region::EN_US);
     let cmp = match (v.as_f64(), num) {
         (Some(a), Some(b)) => a.partial_cmp(&b),
         // A numeric ordering comparison only matches numbers; blanks and text never do.

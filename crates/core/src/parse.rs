@@ -49,7 +49,7 @@ pub fn parse_input_in(s: &str, sys: DateSystem, region: &Region) -> Parsed {
 
 /// Numeric text as arithmetic coerces it ("1,000", "50%", "$3", "1/2/2020", "10:00").
 pub fn parse_number_text(s: &str) -> Option<f64> {
-    parse_number_text_in(s, DateSystem::D1900)
+    parse_number_text_in_region(s, DateSystem::D1900, &EN_US)
 }
 
 /// Like [`parse_number_text`], with date text read in the given workbook date system.
@@ -72,8 +72,10 @@ pub fn starts_formula(input: &str) -> bool {
     input.starts_with('=')
         || (input.len() > 1
             && input.starts_with(['+', '-'])
-            && parse_number_text(input).is_none()
-            && !input.strip_prefix('+').is_some_and(|time| time.contains(':') && parse_number_text(time).is_some()))
+            && parse_number_text_in_region(input, DateSystem::D1900, &EN_US).is_none()
+            && !input
+                .strip_prefix('+')
+                .is_some_and(|time| time.contains(':') && parse_number_text_in_region(time, DateSystem::D1900, &EN_US).is_some()))
 }
 
 /// A number in a command's text parameter or criterion. The en-US number the API sends is read
@@ -84,7 +86,7 @@ pub fn parse_number_param(s: &str, sys: DateSystem, region: &Region) -> Option<f
     if let Some((n, _)) = parse_plain(t, &EN_US) {
         return Some(n);
     }
-    parse_number_text_in_region(t, sys, region).or_else(|| parse_number_text_in(t, sys))
+    parse_number_text_in_region(t, sys, region).or_else(|| parse_number_text_in_region(t, sys, &EN_US))
 }
 
 /// Text that Excel's "Number Stored as Text" check flags: it would be a number if typed (signs,
@@ -506,6 +508,15 @@ fn parse_datetime(t: &str, sys: DateSystem, region: &Region) -> Option<(f64, Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The en-US entry points, called through their region forms with en-US explicit.
+    fn parse_input(s: &str, sys: DateSystem) -> Parsed {
+        parse_input_in(s, sys, &EN_US)
+    }
+
+    fn parse_number_text(s: &str) -> Option<f64> {
+        parse_number_text_in_region(s, DateSystem::D1900, &EN_US)
+    }
 
     fn p(s: &str) -> Parsed {
         parse_input(s, DateSystem::D1900)

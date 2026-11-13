@@ -799,7 +799,12 @@ fn cf_menu(app: &mut SheetApp, ui: &mut Ui) {
 mod accounting_symbol_tests {
     use super::*;
     use gridcraft_engine::core::{DateSystem, Value};
-    use gridcraft_engine::numfmt::{NumberFormat, format_value};
+    use gridcraft_engine::numfmt::NumberFormat;
+
+    // The en-US entry point, called through its region form with en-US explicit.
+    fn format_value(v: &Value, fmt: &NumberFormat, sys: DateSystem) -> gridcraft_engine::numfmt::Formatted {
+        gridcraft_engine::numfmt::format_value_in(v, fmt, sys, &gridcraft_engine::core::region::EN_US)
+    }
 
     #[test]
     fn accounting_dropdown_offers_the_issue_currencies_with_excel_codes() {

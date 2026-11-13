@@ -268,7 +268,7 @@ impl Value {
     /// Coercion to a number as arithmetic does it: empty = 0, TRUE = 1, numeric text parses
     /// (including dates, times, percentages and currency), other text = `#VALUE!`.
     pub fn to_number(&self) -> Result<f64, CellError> {
-        self.to_number_in(crate::DateSystem::D1900)
+        self.to_number_region(crate::DateSystem::D1900, &crate::region::EN_US)
     }
     /// [`Value::to_number`] with date text read in the given workbook date system.
     pub fn to_number_in(&self, sys: crate::DateSystem) -> Result<f64, CellError> {
@@ -637,11 +637,11 @@ mod tests {
 
     #[test]
     fn coercion() {
-        assert_eq!(Value::from("12").to_number(), Ok(12.0));
-        assert_eq!(Value::from(" 1,234.5 ").to_number(), Ok(1234.5));
-        assert_eq!(Value::from("50%").to_number(), Ok(0.5));
-        assert_eq!(Value::from("abc").to_number(), Err(CellError::Value));
-        assert_eq!(Value::Bool(true).to_number(), Ok(1.0));
+        assert_eq!(Value::from("12").to_number_region(crate::DateSystem::D1900, &crate::region::EN_US), Ok(12.0));
+        assert_eq!(Value::from(" 1,234.5 ").to_number_region(crate::DateSystem::D1900, &crate::region::EN_US), Ok(1234.5));
+        assert_eq!(Value::from("50%").to_number_region(crate::DateSystem::D1900, &crate::region::EN_US), Ok(0.5));
+        assert_eq!(Value::from("abc").to_number_region(crate::DateSystem::D1900, &crate::region::EN_US), Err(CellError::Value));
+        assert_eq!(Value::Bool(true).to_number_region(crate::DateSystem::D1900, &crate::region::EN_US), Ok(1.0));
         assert_eq!(Value::Empty.to_text(), Ok(String::new()));
         assert_eq!(Value::from("true").to_bool(), Ok(true));
         assert!(Value::number(f64::NAN).is_error());
