@@ -538,13 +538,13 @@ fn borders(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
-    let Some(style) = p.get("style") else {
+    // A style's `num_fmt` is canonical, as `cell.get` returns it, so a style read and written
+    // back keeps its code in every region.
+    let Some(patch) = p.get("style").map(snake_case_keys) else {
         // Menu invocation without params: the UI opens the dialog.
         s.ui_requests.push(crate::UiRequest::Dialog("formatCells".into(), json!({})));
         return ok();
     };
-    let region = s.doc()?.wb.region;
-    let patch = canonical_num_fmt(snake_case_keys(style), region);
     // Validate by merging into the active style once.
     let base = serde_json::to_value(active_style(s)?).map_err(|e| EngineError::Other(e.to_string()))?;
     let merged = merge_json(base, &patch);
@@ -754,7 +754,7 @@ fn number_format(s: &mut Session, p: &Json) -> Result<Json> {
 const MAX_WIDEN_CELLS: usize = 1_000_000;
 
 /// Applies a number format code that is already canonical: every caller passes a built-in code or
-/// one that [`canonical_num_fmt`] converted. Canonicalizing here as well used to rewrite the
+/// one that [`number_format`] converted. Canonicalizing here as well used to rewrite the
 /// canonical `#,##0.00` into `#,##0,00` in a region that writes a decimal comma.
 fn set_fmt(s: &mut Session, p: &Json, code: &str) -> Result<Json> {
     let nf = NumFmt::new(code);
@@ -842,15 +842,6 @@ fn widen_for_numbers(s: &mut Session, p: &Json) -> Result<Json> {
         }
         Ok(Json::Null)
     })
-}
-
-/// The style patch with a `num_fmt` typed with the region's separators stored in its canonical
-/// en-US spelling, so `#.##0,00` in `pt-BR` is saved as `#,##0.00`.
-fn canonical_num_fmt(mut patch: Json, region: &gridcraft_core::Region) -> Json {
-    if let Some(Json::String(code)) = patch.get_mut("num_fmt") {
-        *code = gridcraft_numfmt::canonical_code(code, region);
-    }
-    patch
 }
 
 /// Adds or removes one decimal place in the number format (Increase/Decrease Decimal).

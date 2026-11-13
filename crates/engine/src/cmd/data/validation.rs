@@ -262,10 +262,21 @@ pub fn list_items(wb: &Workbook, sheet: usize, at: CellRef, dv: &Validation) -> 
         return items.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
     }
     let first = RangeRef::top_left(&dv.ranges).unwrap_or(at);
+    let item = |v: &Value| list_entry(v, wb);
     match gridcraft_calc::evaluate(wb, sheet, at, &formula_at(f, first, at)) {
-        Value::Array(a) => a.data.iter().filter(|v| !v.is_empty()).map(Value::display).collect(),
-        v if !v.is_empty() && !v.is_error() => vec![v.display()],
+        Value::Array(a) => a.data.iter().filter(|v| !v.is_empty()).map(item).collect(),
+        v if !v.is_empty() && !v.is_error() => vec![item(&v)],
         _ => vec![],
+    }
+}
+
+/// A list entry as the dropdown shows it. A number is listed with the region's decimal (`1,5` in
+/// pt-BR): the dropdown enters the item as typed input, which is read in the region, and typed
+/// input is matched against the list.
+fn list_entry(v: &Value, wb: &Workbook) -> String {
+    match v {
+        Value::Number(_) if wb.region.decimal != '.' => v.display().replace('.', wb.region.decimal.encode_utf8(&mut [0u8; 4])),
+        _ => v.display(),
     }
 }
 
@@ -314,12 +325,12 @@ pub fn list_search_source(wb: &Workbook, sheet: usize, at: CellRef, dv: &Validat
                     break;
                 }
                 if !v.is_empty() {
-                    out.items.push(v.display());
+                    out.items.push(list_entry(v, wb));
                 }
             }
             out
         }
-        gridcraft_calc::Bounded::Value(v) if !v.is_empty() && !v.is_error() => ListSource { items: vec![v.display()], truncated: false },
+        gridcraft_calc::Bounded::Value(v) if !v.is_empty() && !v.is_error() => ListSource { items: vec![list_entry(&v, wb)], truncated: false },
         gridcraft_calc::Bounded::Value(_) => ListSource::default(),
         gridcraft_calc::Bounded::Exhausted => ListSource { items: vec![], truncated: true },
     }
@@ -340,7 +351,7 @@ fn walk_area(wb: &Workbook, sheet: usize, range: RangeRef, budget: usize) -> Lis
         }
         seen += 1;
         if !v.is_empty() {
-            out.items.push(v.display());
+            out.items.push(list_entry(v, wb));
         }
         true
     };
