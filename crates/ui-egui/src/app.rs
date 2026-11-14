@@ -46,6 +46,9 @@ impl SheetApp {
             synthetic: Default::default(),
             ctrl_wheel: false,
             synthetic_pending: false,
+            numpad_decimal_pending: false,
+            deferred_input: Vec::new(),
+            deferred_after: None,
             synthetic_injected_at_pass: None,
             control_rx: None,
             grid: grid::GridState {
