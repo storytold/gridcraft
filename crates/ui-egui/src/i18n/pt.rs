@@ -496,6 +496,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Password" => "Senha",
         "Unhide" => "Reexibir",
         "Paste Special" => "Colar Especial",
+        "Text copied in another program is pasted only as text: choose All or All except borders and no operation, and leave Skip blanks, Transpose and Paste Link off." => {
+            "O texto copiado em outro programa só é colado como texto: escolha Tudo ou Tudo, exceto bordas, e nenhuma operação, e deixe Ignorar em branco, Transpor e Colar Vínculo desligados."
+        }
         "Series" => "Série",
         "New Comment" => "Novo Comentário",
         "Insert Hyperlink" => "Inserir Hiperlink",

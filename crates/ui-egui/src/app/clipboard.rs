@@ -53,7 +53,7 @@ impl SheetApp {
     /// clipboard is pasted.
     pub fn paste_from_clipboard(&mut self) {
         match self.system_clipboard_text() {
-            Some(text) if self.session.clipboard.is_none() || self.clipboard_text_at_copy.as_ref() != Some(&text) => self.paste_external(text),
+            Some(text) if self.external_text_wins(&text) => self.paste_external(text),
             Some(_) => self.run_or_alert("edit.paste", json!({})),
             None => match self.services.paste_image.as_mut().and_then(|read| read()) {
                 Some(image) => self.paste_picture(image),
@@ -102,6 +102,30 @@ impl SheetApp {
         }
     }
 
+    /// Whether the system clipboard's `text` is pasted rather than GridCraft's own clipboard:
+    /// nothing was copied in GridCraft, or the text changed since (copied later in another
+    /// program, or in a GridCraft window running as another process).
+    fn external_text_wins(&self, text: &str) -> bool {
+        self.session.clipboard.is_none() || self.clipboard_text_at_copy.as_deref() != Some(text)
+    }
+
+    /// Paste Special OK (`params` as the dialog's command gets them): the system clipboard's text,
+    /// chosen as Cmd/Ctrl+V chooses it, is pasted as text read in the workbook region, as Excel's
+    /// Text paste format does. `Ok(false)` when GridCraft's own clipboard is pasted instead. Text
+    /// has no formats, formulas or cells to link to, so any option other than All (or All except borders), no operation and
+    /// no box ticked is refused rather than silently ignored.
+    pub(crate) fn paste_special_external(&mut self, params: &Json) -> Result<bool, String> {
+        let Some(text) = self.system_clipboard_text().filter(|t| self.external_text_wins(t)) else { return Ok(false) };
+        let is = |key: &str, allowed: &[&str]| params.get(key).and_then(Json::as_str).is_none_or(|v| allowed.contains(&v));
+        let ticked = ["skipBlanks", "transpose", "link"].iter().any(|key| params.get(*key).and_then(Json::as_bool) == Some(true));
+        // Text has no borders, so All except borders pastes the same as All.
+        if !is("what", &["all", "allExceptBorders"]) || !is("operation", &["none"]) || ticked {
+            return Err(EXTERNAL_PASTE_SPECIAL.into());
+        }
+        self.paste_external(text);
+        Ok(true)
+    }
+
     /// The system clipboard's plain text, with the line endings of egui's `Event::Paste` text.
     /// `None` when it holds no text or the host can't read it.
     pub(super) fn system_clipboard_text(&mut self) -> Option<String> {
@@ -120,6 +144,9 @@ impl SheetApp {
         }
     }
 }
+
+/// Why Paste Special refuses an option for text copied in another program.
+const EXTERNAL_PASTE_SPECIAL: &str = "Text copied in another program is pasted only as text: choose All or All except borders and no operation, and leave Skip blanks, Transpose and Paste Link off.";
 
 /// Largest clipboard picture pasted, per side and in total (an 8K screenshot fits).
 const MAX_PICTURE_SIDE: u32 = 16_384;

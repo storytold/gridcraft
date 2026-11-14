@@ -373,7 +373,19 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                     }
                     let params = crate::dialogs::build_params(&d);
                     let home = app.ui_window();
-                    let r = app.run(cmd, params);
+                    // As OK in the window: text copied in another program is pasted instead.
+                    let r = match d.name.as_str() {
+                        "pasteSpecial" => match app.paste_special_external(&params) {
+                            Ok(true) => Ok(json!({"pasted": "text"})),
+                            Ok(false) => app.run(cmd, params),
+                            Err(e) => {
+                                // As OK in the window: Paste Link doesn't stay chosen for the next confirm.
+                                d.values.remove("link");
+                                Err(e)
+                            }
+                        },
+                        _ => app.run(cmd, params),
+                    };
                     if r.is_err() {
                         app.return_dialog(home, d);
                     }
