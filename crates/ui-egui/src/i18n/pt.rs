@@ -248,6 +248,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Auto" => "Automático",
         "Drag to freeze columns" => "Arraste para congelar colunas",
         "Drag to freeze rows" => "Arraste para congelar linhas",
+        "Drag to fill cells. Drag from inside a cell to select a range." => {
+            "Arraste para preencher células. Arraste de dentro de uma célula para selecionar um intervalo."
+        }
         "Command\nPalette" => "Paleta de\nComandos",
         "Agent\nControl" => "Controle\ndo Agente",
         "Action\nJournal" => "Registro\nde Ações",
@@ -1413,6 +1416,18 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The selection when the button is pressed" => "A seleção no momento em que o botão é pressionado",
         "Undo what the macro did before stopping" => "Desfazer o que a macro fez antes de parar",
         "Use a letter from A to Z for the shortcut." => "Use uma letra de A a Z para o atalho.",
+        "Click to copy" => "Clique para copiar",
+        "Insert Function…" => "Inserir Função…",
+        "No functions match." => "Nenhuma função corresponde.",
+        "Or select a category:" => "Ou selecione uma categoria:",
+        "Paste List" => "Colar Lista",
+        "Paste name" => "Colar nome",
+        "Paste Names…" => "Colar Nomes…",
+        "Reading direction" => "Direção da leitura",
+        "Split tabs" => "Dividir guias",
+        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => {
+            "Bloquear células ou ocultar fórmulas não tem efeito até você proteger a planilha (Revisão › Proteger Planilha)."
+        }
         _ => return None,
     })
 }
