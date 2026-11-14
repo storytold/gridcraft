@@ -115,7 +115,8 @@ pub fn parse_tokens(toks: Vec<Token>) -> Result<Expr, ParseError> {
         return Err(ParseError { msg: "name directly before `(`".into(), pos: w.first().map_or(0, |t| t.start) });
     }
     let toks = significant_spaces(toks);
-    let mut p = Parser { toks, i: 0, depth: 0, locale: crate::FormulaLocale::En };
+    // No source text: errors name each token in its canonical form.
+    let mut p = Parser { src: "", toks, i: 0, depth: 0, locale: crate::FormulaLocale::En };
     let e = p.expr(0, false)?;
     let e = finish(&mut p, e)?;
     prints_back(e)
@@ -191,7 +192,7 @@ fn parse_top(src: &str, locale: crate::FormulaLocale, allow_union: bool) -> Resu
     }
     let toks = tokenize_locale(body, locale).map_err(|e| ParseError { msg: e.msg, pos: e.pos })?;
     let toks = significant_spaces(toks);
-    let mut p = Parser { toks, i: 0, depth: 0, locale };
+    let mut p = Parser { src: body, toks, i: 0, depth: 0, locale };
     let e = p.expr(0, allow_union)?;
     finish(&mut p, e)
 }
@@ -201,7 +202,7 @@ fn finish(p: &mut Parser, e: Expr) -> Result<Expr, ParseError> {
     match p.peek() {
         Tok::Eof if wrapper_height(&e) > MAX_DEPTH => Err(ParseError { msg: "formula is nested too deeply".into(), pos: 0 }),
         Tok::Eof => Ok(e),
-        t => Err(p.err(format!("unexpected {}", describe(t)))),
+        _ => Err(p.err(format!("unexpected {}", p.typed(p.i)))),
     }
 }
 
@@ -228,8 +229,9 @@ fn wrapper_height(e: &Expr) -> usize {
     most
 }
 
-/// The token as the user typed it, in backticks, for error messages. No wildcard arm, so a new
-/// token kind has to choose its own text.
+/// A token in canonical form, in backticks, for error messages: the token a message expects, or
+/// one whose source text is unavailable. No wildcard arm, so a new token kind has to choose its
+/// own text.
 fn describe(t: &Tok) -> String {
     let typed = match t {
         Tok::Number(n) => n.to_string(),
@@ -280,7 +282,9 @@ fn significant_spaces(toks: Vec<Token>) -> Vec<Token> {
     out
 }
 
-struct Parser {
+struct Parser<'a> {
+    /// The text the tokens were read from, so errors quote what the user typed (`;`, `1,5`).
+    src: &'a str,
     toks: Vec<Token>,
     i: usize,
     depth: usize,
@@ -321,7 +325,18 @@ pub fn normalize_function_name(name: &str) -> String {
     }
 }
 
-impl Parser {
+impl Parser<'_> {
+    /// Token `index` as typed, in backticks, for error messages; `end of formula` past the end.
+    fn typed(&self, index: usize) -> String {
+        match self.toks.get(index) {
+            None | Some(Token { tok: Tok::Eof, .. }) => "end of formula".into(),
+            Some(t) => self.src.get(t.start..t.end).filter(|text| !text.is_empty()).map_or_else(|| describe(&t.tok), |text| format!("`{text}`")),
+        }
+    }
+    /// The token [`Self::next`] just returned, as typed.
+    fn typed_last(&self) -> String {
+        self.typed(self.i.saturating_sub(1))
+    }
     fn peek(&self) -> &Tok {
         self.toks.get(self.i).map(|t| &t.tok).unwrap_or(&Tok::Eof)
     }
@@ -346,7 +361,7 @@ impl Parser {
             self.next();
             Ok(())
         } else {
-            Err(self.err(format!("expected {}, found {}", describe(&t), describe(self.peek()))))
+            Err(self.err(format!("expected {}, found {}", describe(&t), self.typed(self.i))))
         }
     }
 
@@ -446,7 +461,7 @@ impl Parser {
             match self.next() {
                 Tok::Comma => continue,
                 Tok::RParen => break,
-                t => return Err(self.err(format!("expected `,` or `)`, found {}", describe(&t)))),
+                _ => return Err(self.err(format!("expected `,` or `)`, found {}", self.typed_last()))),
             }
         }
         if args.len() > 255 {
@@ -515,7 +530,7 @@ impl Parser {
                 match self.next() {
                     Tok::Word(w) => self.reference_from_word(sheet, &w),
                     Tok::Error(CellError::Ref) => Ok(Expr::Error(CellError::Ref)),
-                    t => Err(self.err(format!("expected a reference after the sheet name, found {}", describe(&t)))),
+                    _ => Err(self.err(format!("expected a reference after the sheet name, found {}", self.typed_last()))),
                 }
             }
             Tok::Word(w) => {
@@ -529,7 +544,7 @@ impl Parser {
                 self.reference_from_word(SheetSel::Current, &w)
             }
             Tok::Struct(body) => parse_struct("", &body).map(Expr::Struct).map_err(|msg| self.err(msg)),
-            t => Err(self.err(format!("unexpected {}", describe(&t)))),
+            _ => Err(self.err(format!("unexpected {}", self.typed_last()))),
         }
     }
 
@@ -609,19 +624,19 @@ impl Parser {
                 Tok::Number(n) => Expr::Number(n),
                 Tok::Op("-") => match self.next() {
                     Tok::Number(n) => Expr::Number(-n),
-                    t => return Err(self.err(format!("expected a number in array, found {}", describe(&t)))),
+                    _ => return Err(self.err(format!("expected a number in array, found {}", self.typed_last()))),
                 },
                 Tok::Op("+") => match self.next() {
                     Tok::Number(n) => Expr::Number(n),
-                    t => return Err(self.err(format!("expected a number in array, found {}", describe(&t)))),
+                    _ => return Err(self.err(format!("expected a number in array, found {}", self.typed_last()))),
                 },
                 Tok::Text(s) => Expr::Text(Arc::from(s)),
                 Tok::Bool(b) => Expr::Bool(b),
                 Tok::Word(w) if self.locale != crate::FormulaLocale::En => crate::input::boolean_alias(&w, self.locale)
                     .map(Expr::Bool)
-                    .ok_or_else(|| self.err(format!("array constants may only contain constants, found {}", describe(&Tok::Word(w)))))?,
+                    .ok_or_else(|| self.err(format!("array constants may only contain constants, found {}", self.typed_last())))?,
                 Tok::Error(e) => Expr::Error(e),
-                t => return Err(self.err(format!("array constants may only contain constants, found {}", describe(&t)))),
+                _ => return Err(self.err(format!("array constants may only contain constants, found {}", self.typed_last()))),
             };
             if let Some(r) = rows.last_mut() {
                 r.push(el);
@@ -630,7 +645,7 @@ impl Parser {
                 Tok::Comma => {}
                 Tok::Semicolon => rows.push(Vec::new()),
                 Tok::RBrace => break,
-                t => return Err(self.err(format!("expected `,`, `;` or `}}`, found {}", describe(&t)))),
+                _ => return Err(self.err(format!("expected `,`, `;` or `}}`, found {}", self.typed_last()))),
             }
         }
         let w = rows.first().map_or(0, Vec::len);
