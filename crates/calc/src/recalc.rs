@@ -4,11 +4,16 @@
 //! answers "which formulas read this cell?": single-cell precedents in a hash map, ranges as row
 //! intervals per column (wide ranges per sheet), each an interval index so a lookup costs
 //! O(log n + matches) however many ranges share the column. After an edit, the dirty set is the
-//! transitive closure of dependents; it is evaluated in topological order, with on-demand
-//! evaluation as a safety net for dynamic references. Cycles produce `#CIRC!` unless iterative
-//! calculation is on: then a formula read while it is being evaluated gives its previous value,
-//! and the formulas that read one are evaluated again until the loop settles
-//! (`PassHost::iterate_loops`).
+//! transitive closure of dependents. It is calculated in rounds (`Calc::run`). A round runs in
+//! row-major order on one thread, a formula read before its turn calculated on demand; or, with
+//! several threads and enough dirty formulas, it is planned into dependency levels
+//! (`Graph::levels`), each level calculated on worker threads or on the main thread and merged
+//! in row-major order (`PassHost::run_level`), and the round is checked against row-major order
+//! and calculated again in it where the two could differ (`Calc::agrees_with_row_major`). The
+//! write-back sends the readers of changed arrays to a further round, up to `ROUNDS` of them.
+//! Cycles produce `#CIRC!` unless iterative calculation is on: then a formula read while it is
+//! being evaluated gives its previous value, and the formulas that read one are evaluated again
+//! until the loop settles (`PassHost::iterate_loops`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -16,11 +21,14 @@ use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
 use gridcraft_model::{CalcMode, Formula, Workbook};
 
-use crate::eval::{Area, Evaluator, Host, NameCache, precedents_with, stack_position};
+use crate::eval::{Area, Evaluator, Host, NameCache, precedents_counted, stack_position};
 use crate::spill_index::{SpillIndex, indexing_pays};
 
 #[cfg(test)]
 mod tests_plan;
+
+#[cfg(test)]
+mod tests_workers;
 
 /// Changed cells (in one `cells_changed`) from which a sheet's spill areas may be indexed.
 const INDEX_SPILLS_FROM: usize = 16;
@@ -54,6 +62,7 @@ fn take_if_same(before: &mut Option<HashMap<Key, Node>>, k: Key, node: &Node) {
 
 mod graph;
 mod pass_host;
+mod threads;
 
 #[cfg(test)]
 use graph::Intervals;
@@ -63,7 +72,22 @@ pub use graph::{FxHasher, Graph, Key};
 use graph::{HashMap, HashSet, Node, Taken};
 #[cfg(test)]
 pub(crate) use graph::{PLAN_SPANS_PEAK, RANGE_LOOK_UP_WORK};
-use pass_host::{PassHost, Watch, array_as_stored, spills_as_before};
+pub(crate) use pass_host::name_lookups;
+#[cfg(test)]
+pub(crate) use pass_host::{ARRAYS_LAID_OVER, ARRAYS_OVER_LOOKUPS, COVER_CHECKS, MARKING_PROBES, NAME_LOOKUP_WALKS};
+use pass_host::{PassHost, Watch, array_as_stored, spills_as_before, worker_share};
+use threads::parallel_min;
+#[cfg(test)]
+pub(crate) use threads::processors_used;
+pub(crate) use threads::thread_count;
+#[cfg(test)]
+pub(crate) use threads::{count_and_warning, count_from, count_with_override, env_number};
+
+/// What a round reads as it found it: the time `NOW()` and `TODAY()` read.
+#[derive(Clone, Copy)]
+struct CalcStart {
+    now: f64,
+}
 
 /// What a round's formulas gave, the arrays they laid out, the circular references found, and
 /// for a planned round what [`Calc::agrees_with_row_major`] looks at.
@@ -71,6 +95,9 @@ use pass_host::{PassHost, Watch, array_as_stored, spills_as_before};
 struct RoundOut {
     results: HashMap<Key, Value>,
     spills: HashMap<Key, std::sync::Arc<Array>>,
+    /// The areas of `spills`: the host's index, kept in step with them as each is laid out or
+    /// dropped.
+    laid: SpillIndex,
     cycles: Vec<Key>,
     watch: Watch,
 }
@@ -89,8 +116,9 @@ pub(crate) enum Redo {
     /// the array was laid out.
     Order,
     /// What the dynamic formulas of the round read is unknown (noting it would have cost more
-    /// than the round's index-work budget), or checking it would, and an array of the round
-    /// changed.
+    /// than the round's index-work budget), or looking up the readers of its changed arrays
+    /// would, and an array of the round changed. The search for arrays that meet is not charged
+    /// to the budget and never gives this reason.
     Budget,
 }
 
@@ -122,6 +150,52 @@ pub struct Calc {
     /// formula holding a name is dynamic (see `precedents`). [`Calc::cells_changed`] and
     /// [`Calc::resolve_again`] build the graph again first when the workbook's setting differs.
     iterative: bool,
+    /// Levels with fewer formulas than this are calculated on the main thread (see
+    /// [`PARALLEL_MIN`]); tests lower it to put every level on worker threads.
+    pub(crate) parallel_min: usize,
+    /// Levels calculated on worker threads in the last recalculation, for tests.
+    #[cfg(test)]
+    pub(crate) worker_levels: usize,
+    /// Levels whose worker threads could not be started or failed, calculated on the main
+    /// thread instead, in the last recalculation, for tests.
+    #[cfg(test)]
+    pub(crate) worker_fallbacks: usize,
+    /// Formulas a worker thread handed back in the last recalculation: they read a formula of
+    /// their own level that wasn't done (INDIRECT, OFFSET, a spill range), and the main thread
+    /// calculated each at its turn in the merge of the level. For tests.
+    #[cfg(test)]
+    pub(crate) handed_back: usize,
+    /// Levels in which formulas after an array laid out differently from what the workbook
+    /// stores (or lost) were calculated again on the main thread, rather than merged from the
+    /// workers, in the last recalculation (see [`PassHost::run_level`]), for tests.
+    #[cfg(test)]
+    pub(crate) relaid_levels: usize,
+    /// Makes every worker thread fail, to test the fallback.
+    #[cfg(test)]
+    pub(crate) fail_workers: bool,
+    /// Formulas a worker takes at a time, to spread small workbooks over the workers.
+    #[cfg(test)]
+    pub(crate) chunk: Option<usize>,
+    /// The bytes a level's workers may keep, in place of `CACHE_BYTES_BUDGET`.
+    #[cfg(test)]
+    pub(crate) level_bytes: Option<usize>,
+    /// The most bytes of arrays and text results the workers of one level handed in, in the last
+    /// recalculation (see `PassHost::run_level`).
+    #[cfg(test)]
+    pub(crate) peak_worker_bytes: usize,
+    /// Formulas of threaded levels the main thread calculated at their turn, in the last
+    /// recalculation (see [`PassHost::run_level`]).
+    #[cfg(test)]
+    pub(crate) level_formulas_on_main: usize,
+    /// Of those, the ones whose worker result was thrown away because an array before them was
+    /// laid out differently from what the workbook stores.
+    #[cfg(test)]
+    pub(crate) level_formulas_redone: usize,
+    /// Levels calculated on worker threads in which looking up the readers of arrays laid out
+    /// differently from what the workbook stores ran out of the round's budget, in the last
+    /// recalculation (see [`PassHost::run_level`]).
+    #[cfg(test)]
+    pub(crate) marking_given_up: usize,
     /// Formulas calculated in the last recalculation over every round (a round calculated again
     /// in row-major order counts once).
     #[cfg(test)]
@@ -140,13 +214,50 @@ pub struct Calc {
     /// start, without a plan, until a formula cell is entered, edited, removed or passed as changed
     /// (see [`Calc::run`]).
     pub(crate) row_major_only: bool,
+    /// Plans a round on one thread, and a round too small for worker threads, as several threads
+    /// plan a larger one, so a test can compare the plan's decisions and values with a row-major
+    /// round's across thread counts.
+    #[cfg(test)]
+    pub(crate) plan_one_thread: bool,
+    /// Blocks of constants summed by walking the store, workers included, in the last
+    /// recalculation (see `PassHost::range_sum`).
+    #[cfg(test)]
+    pub(crate) block_walks: usize,
+    /// Walks of the store workers made, in the last recalculation, for formulas they had
+    /// already decided to hand back (see `PassHost::blocked`).
+    #[cfg(test)]
+    pub(crate) blocked_walks: usize,
+    /// Volatile and dynamic-reference functions workers called, in the last recalculation, in
+    /// formulas they had already decided to hand back (see `PassHost::blocked`).
+    #[cfg(test)]
+    pub(crate) blocked_calls: usize,
+    /// Reads of cells workers were asked for, in the last recalculation, in
+    /// formulas they had already decided to hand back (see `PassHost::blocked_reads`).
+    #[cfg(test)]
+    pub(crate) blocked_reads: usize,
+    /// Formulas worker threads calculated in the last recalculation, those they then handed back
+    /// included (see `PassHost::run_level`).
+    #[cfg(test)]
+    pub(crate) worker_calculated: usize,
+    /// Reads worker threads served from their copied blocks in the last recalculation (see
+    /// `PassHost::read_values`).
+    #[cfg(test)]
+    pub(crate) copies_read: usize,
+    /// Pairs the planned rounds of the last recalculation noted in `Watch::unforced`.
+    #[cfg(test)]
+    pub(crate) unforced_noted: usize,
+    /// Calculation threads regardless of the settings, the environment and the processors
+    /// present, so a test means what it says on any machine.
+    #[cfg(test)]
+    pub(crate) threads: Option<usize>,
     /// Caps the planner's index work, to test the row-major fallback.
     #[cfg(test)]
     pub(crate) plan_budget: Option<usize>,
     /// Caps the reads a planned round notes, in place of `Plan::note_limit`.
     #[cfg(test)]
     pub(crate) note_cap: Option<usize>,
-    /// Plans made in the last recalculation.
+    /// Plans kept in the last recalculation: a plan dropped because no level of it goes to worker
+    /// threads (`Calc::keeps_plan`) is not counted.
     #[cfg(test)]
     pub(crate) plans_made: usize,
     /// For each planned round checked against row-major order in the last recalculation: the
@@ -156,6 +267,10 @@ pub struct Calc {
     /// Index work the checks against row-major order spent in the last recalculation.
     #[cfg(test)]
     pub(crate) check_work: usize,
+    /// A kept planned round is being calculated again in row-major order to check it
+    /// (`assert_row_major_agrees`): that calculation adds nothing to the counters above.
+    #[cfg(test)]
+    shadow: bool,
 }
 
 /// Who gets the cells when two arrays want the same ones. Excel (measured by a reviewer on
@@ -267,6 +382,29 @@ impl Default for Calc {
             name_areas: 0,
             name_charges: HashMap::default(),
             iterative: false,
+            parallel_min: parallel_min(),
+            #[cfg(test)]
+            worker_levels: 0,
+            #[cfg(test)]
+            worker_fallbacks: 0,
+            #[cfg(test)]
+            handed_back: 0,
+            #[cfg(test)]
+            relaid_levels: 0,
+            #[cfg(test)]
+            fail_workers: false,
+            #[cfg(test)]
+            chunk: None,
+            #[cfg(test)]
+            level_bytes: None,
+            #[cfg(test)]
+            peak_worker_bytes: 0,
+            #[cfg(test)]
+            level_formulas_on_main: 0,
+            #[cfg(test)]
+            level_formulas_redone: 0,
+            #[cfg(test)]
+            marking_given_up: 0,
             #[cfg(test)]
             formulas_calculated: 0,
             #[cfg(test)]
@@ -277,6 +415,24 @@ impl Default for Calc {
             redo_reasons: Vec::new(),
             row_major_only: false,
             #[cfg(test)]
+            plan_one_thread: false,
+            #[cfg(test)]
+            block_walks: 0,
+            #[cfg(test)]
+            blocked_walks: 0,
+            #[cfg(test)]
+            blocked_calls: 0,
+            #[cfg(test)]
+            blocked_reads: 0,
+            #[cfg(test)]
+            worker_calculated: 0,
+            #[cfg(test)]
+            copies_read: 0,
+            #[cfg(test)]
+            unforced_noted: 0,
+            #[cfg(test)]
+            threads: None,
+            #[cfg(test)]
             plan_budget: None,
             #[cfg(test)]
             note_cap: None,
@@ -286,6 +442,8 @@ impl Default for Calc {
             watched: Vec::new(),
             #[cfg(test)]
             check_work: 0,
+            #[cfg(test)]
+            shadow: false,
         }
     }
 }
@@ -390,8 +548,8 @@ impl Calc {
                 if cell.value == Value::Error(CellError::Spill) {
                     self.spill_errors.insert((si, c));
                 }
-                if let Some((areas, dynamic)) = self.resolve_charged(&mut names, wb, (si, c), cell.formula.as_deref()) {
-                    let node = Node { areas, dynamic, formula: cell.formula.clone() };
+                if let Some((areas, dynamic, lookups)) = self.resolve_charged(&mut names, wb, (si, c), cell.formula.as_deref()) {
+                    let node = Node::counted(areas, dynamic, cell.formula.clone(), Some(lookups));
                     take_if_same(&mut before, (si, c), &node);
                     self.graph.insert((si, c), node);
                     if cell.value == Value::Error(CellError::Circ) {
@@ -400,7 +558,7 @@ impl Calc {
                 } else if cell.py.is_some() {
                     // A Python cell lays out its kept result, so it is calculated like a formula
                     // that reads nothing: its spill is blocked and unblocked like a formula's.
-                    let node = Node { areas: Vec::new(), dynamic: false, formula: None };
+                    let node = Node::new(Vec::new(), false, None);
                     take_if_same(&mut before, (si, c), &node);
                     self.graph.insert((si, c), node);
                 }
@@ -439,7 +597,7 @@ impl Calc {
     /// parse) against `names`, giving back what the cell was charged before (a key met twice in one
     /// batch) and recording what it is charged now, so the running total in `names` stays the sum
     /// of the charges in `name_charges`.
-    fn resolve_charged(&mut self, names: &mut NameCache, wb: &Workbook, k: Key, formula: Option<&Formula>) -> Option<(Vec<Area>, bool)> {
+    fn resolve_charged(&mut self, names: &mut NameCache, wb: &Workbook, k: Key, formula: Option<&Formula>) -> Option<(Vec<Area>, bool, u8)> {
         // Most workbooks charge no formula: then nothing is looked up.
         if !self.name_charges.is_empty()
             && let Some(old) = self.name_charges.remove(&k)
@@ -447,7 +605,7 @@ impl Calc {
             names.give_back(old);
         }
         let before = names.stored();
-        let resolved = formula.and_then(|f| f.with_expr(|e| precedents_with(wb, k.0, e, names)))?;
+        let resolved = formula.and_then(|f| f.with_expr(|e| precedents_counted(wb, k.0, e, names)))?;
         let charge = names.stored().saturating_sub(before);
         if charge > 0 {
             self.name_charges.insert(k, charge);
@@ -602,7 +760,7 @@ impl Calc {
         for &k in keys {
             let Some(f) = wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_ref()) else { continue };
             match self.resolve_charged(&mut names, wb, k, Some(&**f)) {
-                Some((areas, dynamic)) => self.graph.insert(k, Node { areas, dynamic, formula: Some(f.clone()) }),
+                Some((areas, dynamic, lookups)) => self.graph.insert(k, Node::counted(areas, dynamic, Some(f.clone()), Some(lookups))),
                 None => self.graph.remove(k),
             }
         }
@@ -646,10 +804,10 @@ impl Calc {
             // A Python cell whose result (if any) is not an array spills nothing.
             let spills = py.and_then(|p| p.result_value()).is_some_and(|v| matches!(v, Value::Array(_)));
             match precedent {
-                Some((areas, dynamic)) => self.graph.insert(k, Node { areas, dynamic, formula: formula.cloned() }),
+                Some((areas, dynamic, lookups)) => self.graph.insert(k, Node::counted(areas, dynamic, formula.cloned(), Some(lookups))),
                 // See `rebuild`: its spill is laid out again from its result when it is calculated.
                 None if python => {
-                    self.graph.insert(k, Node { areas: Vec::new(), dynamic: false, formula: None });
+                    self.graph.insert(k, Node::new(Vec::new(), false, None));
                     // New code has no result yet: the spill the cell had (its old result's, or a
                     // formula's) goes, and what read it is recalculated, as for a formula
                     // replaced by a constant.
@@ -828,24 +986,35 @@ impl Calc {
     /// holds an array. Random draws are keyed to the calculation (`PassHost::random`), so a
     /// formula evaluated again in a later round draws the same numbers.
     ///
-    /// A round is planned (levels) or calculated in row-major order.
+    /// A round is planned (levels, wide ones on worker threads) or calculated in row-major order.
     /// A planned round is kept only when it gives what a row-major round gives from the same
     /// state (`agrees_with_row_major`): where it may not (a formula of a level met a circular
     /// reference, two arrays meet, or a formula read cells of an array laid out differently from
     /// what the workbook stores where the two orders don't surely agree on whether the array was
     /// laid out by then), it is calculated again in row-major order before anything is written.
-    /// Every round then ends as a row-major round would, so the pass does: the plan and unrelated
-    /// formulas don't change where a loop through arrays, INDIRECT or OFFSET ends, nor when the
-    /// pass stops.
+    /// Every round then ends as a row-major round would, so the pass does: the plan, the thread
+    /// count and unrelated formulas don't change where a loop through arrays, INDIRECT or OFFSET
+    /// ends, nor when the pass stops.
     ///
     /// Once a planned round has been calculated again, the rest of the pass and the passes after
     /// it run in row-major order from the start, without a plan (`row_major_only`): the round
     /// would most likely be calculated twice again. So do they once planning a round passed its
     /// budget of index work, which the next edit would most likely spend again. That lasts until
     /// a formula cell is entered, edited, removed or passed as changed, as the readers of a
-    /// changed defined name are (`cells_changed`, `resolve_again`, or a `rebuild` that finds the
-    /// graph's formulas changed); a full recalculation alone keeps it. A row-major
+    /// changed defined name are (`cells_changed`, or a `rebuild` that finds the graph's formulas
+    /// changed), or until `resolve_again` runs, which ends it whatever it resolves: for the
+    /// readers of names rewritten in manual mode, and after a full recalculation that built a
+    /// PivotTable report's value index, for its GETPIVOTDATA readers
+    /// (`resolve_indexed_readers`). A full recalculation that does neither keeps it. A row-major
     /// round gives what a kept planned round gives, so only the cost changes.
+    ///
+    /// A round is planned only when a level of its plan goes to worker threads (`keeps_plan`, by
+    /// the test `PassHost::run_level` starts workers by); any other round is calculated in
+    /// row-major order, the reference a kept plan is checked against, without notes, a check or a
+    /// hold: the plan would cost the round time and change none of its values (random draws are
+    /// keyed to the calculation and the formula, not to the order). One thread, and a round of
+    /// fewer dirty formulas than a level needs (`parallel_min`), don't plan at all (`skips_plan`).
+    /// Several threads may set the hold where one thread doesn't.
     ///
     /// The stale-reader rule: when an array comes out differently from what the workbook stores
     /// for it (new, moved, grown, shrunk, gone, or other values), a formula that read its area
@@ -854,6 +1023,10 @@ impl Calc {
     /// - The planner (`spill_waits` in `Graph::levels`) puts the static readers of a dirty
     ///   anchor's stored spill range after it, and a reader after the nearest dirty formula above
     ///   its area in each of the area's columns, unless a cell between blocks it.
+    /// - `PassHost::run_level`, in a level calculated on worker threads: a worker reads the state
+    ///   from before the level, so the formulas after such an array in the level whose references
+    ///   meet its new area, and every dynamic formula after it, are calculated again on the main
+    ///   thread at their turn, as one thread would see them.
     /// - `write_back` sends the static readers of every changed spill area round again; the
     ///   dynamic formulas run in every round after the first, and once more after the first round
     ///   that holds an array (above).
@@ -866,17 +1039,34 @@ impl Calc {
         }
         #[cfg(test)]
         {
+            self.worker_levels = 0;
+            self.worker_fallbacks = 0;
+            self.handed_back = 0;
+            self.relaid_levels = 0;
+            self.level_formulas_redone = 0;
+            self.marking_given_up = 0;
+            self.peak_worker_bytes = 0;
+            self.block_walks = 0;
+            self.blocked_walks = 0;
+            self.blocked_calls = 0;
+            self.blocked_reads = 0;
+            self.worker_calculated = 0;
+            self.copies_read = 0;
+            self.unforced_noted = 0;
             self.formulas_calculated = 0;
             self.rounds_redone_in_row_major = 0;
             self.redo_reasons.clear();
             self.watched.clear();
             self.check_work = 0;
             self.plans_made = 0;
+            self.level_formulas_on_main = 0;
         }
+        // Iterative calculation reads previous values as it goes: one thread keeps that simple.
+        let threads = if wb.calc.iterative { 1 } else { self.calc_threads(wb) };
         // A new seed for each calculation: within it a formula draws the same numbers however many
         // rounds run it (`PassHost::random`).
         self.seed = mix_seed(self.seed);
-        // Rounds run (for the profile line, and a test reads them).
+        // Rounds run, which a test reads.
         let mut rounds = 0usize;
         for _round in 0..ROUNDS {
             if dirty.is_empty() {
@@ -890,7 +1080,8 @@ impl Calc {
             if !full {
                 self.note_standing(wb, &dirty, &mut seen);
             }
-            // Row-major order is a good topological guess; on-demand evaluation fixes the rest.
+            // Row-major order: a round without a plan calculates in it (on demand for a formula read
+            // before its turn), and a plan keeps it within each level, which `run_level` merges in it.
             dirty.sort_by_key(|(s, c)| (*s, c.row, c.col));
             let mut exprs: HashMap<Key, std::sync::Arc<Expr>> = HashMap::with_capacity_and_hasher(dirty.len(), Default::default());
             for k in &dirty {
@@ -899,16 +1090,20 @@ impl Calc {
                 }
             }
             let tp = prof_now();
-            // Planned, so the order the formulas are calculated in follows the dependencies rather
-            // than the position on the sheet. Not planned with iterative calculation on: a
-            // loop closed through INDIRECT or OFFSET is one the plan can't see, and in the plan's
-            // order it would be entered at a different cell than in row-major order and end on
-            // different values.
-            let plan = if wb.calc.iterative || self.row_major_only {
+            // Planned, so the order the formulas are calculated in follows the dependencies and
+            // wide levels can go to worker threads (one thread, or a round too small for worker
+            // threads, runs in row-major order, which gives a kept plan's values; see above). Not
+            // planned with iterative calculation on: a loop closed through INDIRECT or OFFSET is
+            // one the plan can't see, and in the plan's order it would be entered at a different
+            // cell than in row-major order and end on different values.
+            let plan = if wb.calc.iterative || self.row_major_only || self.skips_plan(threads, dirty.len()) {
                 None
             } else {
                 match self.plan(wb, &dirty) {
-                    Ok(plan) => Some(plan),
+                    Ok(plan) if self.keeps_plan(&plan, &exprs) => Some(plan),
+                    // No level of it goes to worker threads: the round runs in row-major order,
+                    // without notes or a check, and sets no hold.
+                    Ok(_) => None,
                     // Planning passed its budget: the next edit would most likely spend it again,
                     // so what follows runs in row-major order until a formula changes, as after a
                     // round calculated again (see `row_major_only`).
@@ -931,7 +1126,7 @@ impl Calc {
             {
                 let sizes: Vec<usize> = p.level_sizes().take(12).collect();
                 eprintln!(
-                    "  plan: {} levels over {} formulas, {} behind cycles, {} of {} index work, {} wide readers, level sizes {:?}, {:.1} ms",
+                    "  plan: {} levels over {} formulas, {} behind cycles, {} of {} index work, {} wide readers, level sizes {:?}, {} threads, {:.1} ms",
                     p.bounds.len(),
                     p.leveled,
                     p.order.len() - p.leveled,
@@ -939,12 +1134,13 @@ impl Calc {
                     p.budget(),
                     p.wide,
                     sizes,
+                    threads,
                     prof_now() - tp
                 );
             }
             let now = self.now();
             let te = prof_now();
-            let planned = self.calculate_round(wb, &exprs, &dirty, plan.as_ref(), now);
+            let planned = self.calculate_round(wb, &exprs, &dirty, plan.as_ref(), threads, CalcStart { now });
             let redo = match (&planned, &plan) {
                 (None, _) => Some(Redo::Cycle),
                 (Some(out), Some(p)) => {
@@ -953,17 +1149,26 @@ impl Calc {
                     #[cfg(test)]
                     {
                         self.watched.push((out.watch.reads.len(), out.watch.unknown));
+                        self.unforced_noted += out.watch.unforced.len();
                         self.check_work += p.budget().saturating_sub(budget);
                     }
                     agrees.err()
                 }
                 (Some(_), None) => None,
             };
+            #[cfg(test)]
+            let kept_plan = plan.is_some();
             // Nothing reads the plan after the check: it is let go before a round calculated again
             // in row-major order holds its results.
             drop(plan);
             let out = match (planned, redo) {
-                (Some(out), None) => out,
+                (Some(out), None) => {
+                    #[cfg(test)]
+                    if kept_plan {
+                        self.assert_row_major_agrees(wb, &exprs, &dirty, threads, CalcStart { now }, &out);
+                    }
+                    out
+                }
                 (planned, why) => {
                     // No value of the planned try is kept: the round is calculated in row-major
                     // order, as a round without a plan is (its draws are keyed to the calculation,
@@ -982,10 +1187,12 @@ impl Calc {
                             self.redo_reasons.push(why);
                         }
                     }
-                    self.calculate_round(wb, &exprs, &dirty, None, now).unwrap_or_default()
+                    self.calculate_round(wb, &exprs, &dirty, None, threads, CalcStart { now }).unwrap_or_default()
                 }
             };
-            let RoundOut { results, spills, cycles, watch: _ } = out;
+            let RoundOut { results, spills, laid, cycles, watch: _ } = out;
+            // Only the check reads the index: it goes before the write-back.
+            drop(laid);
             #[cfg(test)]
             {
                 self.formulas_calculated += results.len();
@@ -1023,9 +1230,8 @@ impl Calc {
         {
             self.rounds_calculated = rounds;
         }
-        if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
-            eprintln!("  rounds {rounds}, {} dynamic formulas", self.graph.dynamic.len());
-        }
+        #[cfg(not(test))]
+        let _ = rounds;
         // Loops among formulas the run did not evaluate stay listed while they are still formulas.
         // Iterative calculation reports none.
         if wb.calc.iterative {
@@ -1033,6 +1239,37 @@ impl Calc {
         } else {
             self.circular.retain(|k| self.graph.nodes.contains_key(k));
         }
+    }
+
+    /// Calculation threads for `wb` (see [`thread_count`]), or the count a test set (`threads`).
+    fn calc_threads(&self, wb: &Workbook) -> usize {
+        #[cfg(test)]
+        if let Some(n) = self.threads {
+            return n;
+        }
+        thread_count(&wb.calc)
+    }
+
+    /// Whether a round of `formulas` on `threads` threads is calculated without a plan (see
+    /// [`Calc::run`]): on one thread, or when the round has fewer formulas than a level needs to go
+    /// to worker threads (`parallel_min`), so that no level of it could; not in a test that set
+    /// `plan_one_thread`.
+    fn skips_plan(&self, threads: usize, formulas: usize) -> bool {
+        #[cfg(test)]
+        if self.plan_one_thread {
+            return false;
+        }
+        threads == 1 || formulas < self.parallel_min
+    }
+
+    /// Whether a round keeps `plan` (see [`Calc::run`]): when one of its levels goes to worker
+    /// threads (`worker_share`); in a test that set `plan_one_thread`, always.
+    fn keeps_plan(&self, plan: &graph::Plan, exprs: &HashMap<Key, std::sync::Arc<Expr>>) -> bool {
+        #[cfg(test)]
+        if self.plan_one_thread {
+            return true;
+        }
+        plan.levels().any(|level| worker_share(level, exprs, self.parallel_min).is_some())
     }
 
     /// The plan of a round over `dirty` (see [`Graph::levels`]), or in a test within the index
@@ -1074,25 +1311,25 @@ impl Calc {
     }
 
     /// Calculates one round's formulas: in `plan`'s order, or in row-major order (`dirty`)
-    /// without one, with `NOW()` and `TODAY()` reading `now`. What they gave, the arrays laid
+    /// without one, with `NOW()` and `TODAY()` reading `at.now`. What they gave, the arrays laid
     /// out and the circular references found, or `None` when a formula of a level met a cycle
     /// (only with a plan; the round is then calculated again without it, see `run`).
     fn calculate_round(
-        &self,
+        &mut self,
         wb: &Workbook,
         exprs: &HashMap<Key, std::sync::Arc<Expr>>,
         dirty: &[Key],
         plan: Option<&graph::Plan>,
-        now: f64,
+        threads: usize,
+        at: CalcStart,
     ) -> Option<RoundOut> {
         let python: HashMap<Key, Value> = dirty
             .iter()
             .filter_map(|k| wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.py.as_ref()).and_then(|p| p.result_value()).map(|v| (*k, v)))
             .collect();
-        let mut host = PassHost::new(wb, exprs, self.seed, now).with_python(python);
+        let mut host = PassHost::new(wb, exprs, Some(&self.graph), self.seed, at.now).with_python(python);
         host.standing = Some(&self.standing);
         host.iterate = wb.calc.iterative;
-        host.dynamic = Some(&self.graph.dynamic);
         // A planned round notes when each formula was calculated and what the dynamic ones read,
         // for `agrees_with_row_major`, as many reads as `Plan::note_limit` allows.
         host.watch = plan.is_some();
@@ -1101,6 +1338,19 @@ impl Calc {
             host.watch_out.times.reserve(dirty.len());
         }
         host.watch_out.budget = plan.map_or(0, |p| self.note_limit(p));
+        // Looking up the readers of the arrays a level on worker threads lays out differently
+        // from what is stored may cost as much as checking the round (`Plan::budget`), on its own
+        // count: a one-thread round makes no such look-ups, and the check's outcome must not
+        // depend on the thread count.
+        host.marks_left = plan.map_or(0, graph::Plan::budget);
+        #[cfg(test)]
+        {
+            host.fail_workers = self.fail_workers;
+            if let Some(n) = self.chunk {
+                host.chunk = n;
+            }
+            host.level_bytes = self.level_bytes;
+        }
         // Whether a formula of a level met a cycle: listed in `cycles` (with iteration on there
         // is no plan; see `run`). The levels after it and the formulas on or behind cycles are
         // not calculated, as the round starts again.
@@ -1108,9 +1358,7 @@ impl Calc {
         match plan {
             Some(plan) => {
                 met_cycle = plan.levels().any(|level| {
-                    for &k in level {
-                        host.calculate(k);
-                    }
+                    host.run_level(level, threads, self.parallel_min);
                     !host.cycles.is_empty()
                 });
                 if !met_cycle {
@@ -1132,11 +1380,65 @@ impl Calc {
                 eprintln!("  iterative calculation: {} passes over {} formulas", passes, host.tainted.len());
             }
         }
+        #[cfg(test)]
+        if !self.shadow {
+            self.worker_levels += host.worker_levels;
+            self.worker_fallbacks += host.fallbacks;
+            self.handed_back += host.handed_back;
+            self.relaid_levels += host.relaid_levels;
+            self.level_formulas_redone += host.redone;
+            self.marking_given_up += host.marks_given_up;
+            self.peak_worker_bytes = self.peak_worker_bytes.max(host.peak_worker_bytes);
+            self.level_formulas_on_main += host.on_main;
+            self.block_walks += host.block_walks;
+            self.blocked_walks += host.blocked_walks;
+            self.blocked_calls += host.blocked_calls;
+            self.blocked_reads += host.blocked_reads;
+            self.worker_calculated += host.worker_calculated;
+            self.copies_read += host.copies_read;
+        }
         if met_cycle {
             return None;
         }
         let watch = std::mem::take(&mut host.watch_out);
-        Some(RoundOut { results: host.results, spills: host.spills, cycles: host.cycles, watch })
+        Some(RoundOut { results: host.results, spills: host.spills, laid: host.spill_index, cycles: host.cycles, watch })
+    }
+
+    /// Test builds: calculates the kept planned round `out` again in row-major order from the same
+    /// state and asserts the two give the same results, arrays and cycles, the rule
+    /// `agrees_with_row_major` holds a planned round to. Nothing it calculates is kept. It runs on
+    /// a thread of its own and adds nothing to the `Calc` counters, so every counter a test reads
+    /// (those fields and this thread's) is as it was before it.
+    #[cfg(test)]
+    fn assert_row_major_agrees(
+        &mut self,
+        wb: &Workbook,
+        exprs: &HashMap<Key, std::sync::Arc<Expr>>,
+        dirty: &[Key],
+        threads: usize,
+        at: CalcStart,
+        out: &RoundOut,
+    ) {
+        self.shadow = true;
+        let again = std::thread::scope(|scope| {
+            let shadow = std::thread::Builder::new().stack_size(pass_host::WORKER_STACK);
+            let round = shadow.spawn_scoped(scope, || self.calculate_round(wb, exprs, dirty, None, threads, at)).expect("the check's thread starts");
+            round.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+        self.shadow = false;
+        let again = again.unwrap_or_default();
+        for (k, v) in &again.results {
+            assert_eq!(out.results.get(k), Some(v), "a kept planned round gave {k:?} a different value from row-major order");
+        }
+        assert_eq!(out.results.len(), again.results.len(), "a kept planned round calculated other formulas than row-major order");
+        assert_eq!(out.spills, again.spills, "a kept planned round laid out other arrays than row-major order");
+        let sorted = |found: &[Key]| -> Vec<Key> {
+            let mut found = found.to_vec();
+            found.sort_by_key(|(sheet, cell)| (*sheet, cell.row, cell.col));
+            found.dedup();
+            found
+        };
+        assert_eq!(sorted(&out.cycles), sorted(&again.cycles), "a kept planned round found other circular references than row-major order");
     }
 
     /// Whether the planned round `out` (over `dirty`, in row-major order) gives what a round in
@@ -1156,62 +1458,62 @@ impl Calc {
     /// - row-major: a formula is calculated at its turn, or earlier inside the calculation of a
     ///   formula before it that reads it, never before the first formula in row-major order that
     ///   may read it, directly or through others (`forcing_roots`): the array's turn before the
-    ///   reader could start, or the reader's turn before the array could start.
+    ///   reader could start, or the reader's turn before the array could start;
+    /// - or the reader comes before the anchor in row-major order, is planned after the array and
+    ///   read its cells only through blocks holding the anchor: in row-major order such a read
+    ///   calculates the anchor before it takes a value, so it reads them laid out in both orders
+    ///   (`Watch::unforced` lists the readers before an anchor that read them any other way: one
+    ///   cell, or a block the array reaches into from outside).
     ///
-    /// Two arrays of the round that meet, or an array over another anchor's stored spill, make
-    /// what a cell reads depend on which of them is done; such a round isn't kept either (the
-    /// checks above miss one shape of it, an array laid out as stored that meets a new one; see
-    /// the code). By induction over the row-major order, a round that passes reads the same
-    /// values in both orders and gives the same results and arrays; the random draws are the
-    /// exception (they come in the plan's order).
+    /// Arrays of the round that meet each other, or meet another anchor's stored spill, make what
+    /// a cell reads depend on which of them is laid out first; such a round goes back to
+    /// row-major order as `Redo::Overlap`, whether or not its arrays changed. By induction over
+    /// the row-major order, a round that passes reads the same values in both orders and gives
+    /// the same results and arrays (random draws included: they are keyed to the calculation and
+    /// the formula, not to the order).
     ///
-    /// What it costs: a pass over the round's arrays, and for each changed array the readers of
-    /// its cells, looked up through the graph for each of its two areas (the old and the new)
-    /// in two parts (the rest of the anchor's row, and the rows below): up to four look-ups an
-    /// array where `write_back` makes one. The look-ups, a unit per noted read and per array it
-    /// meets, and, only when a reader is found, the walk of `forcing_roots` are charged to
-    /// `budget` by the budget rule (`Plan::budget`, see `index_budget`), which also says why the
-    /// look-ups' per-cell probes are not. A round whose reads weren't all noted
-    /// (`Plan::note_limit`), or whose check runs out of `budget`, isn't kept when an array of it
-    /// changed; one in which no array changed is kept without looking at them.
+    /// What it costs: a search for two arrays of the round that meet, in steps the cells the
+    /// round's arrays hold bound (their formulas' results), plus a test for each pair of arrays too
+    /// tall or wide for the index's blocks (`SpillIndex::any_two_meet`); for each array of the
+    /// round that covers more than its anchor, a walk of the stored spills under it (bounded by
+    /// the array's own size); then, for each changed array, the readers of its cells, looked up
+    /// through the graph for each of its two areas (the old and the new) in two parts (the rest
+    /// of the anchor's row, and the rows below): up to four look-ups an array where `write_back`
+    /// makes one. The search and the walks are not charged and send no round back for their
+    /// cost. A unit per noted read's look-up of the changed arrays, per array and block it
+    /// inspects and per array it meets, the graph's look-ups and, only when a reader is found,
+    /// the walk of `forcing_roots` are charged to `budget` by the budget rule (`Plan::budget`,
+    /// see `index_budget`), which also says why the graph look-ups' per-cell probes are not. A
+    /// round whose reads weren't all noted (`Plan::note_limit`), or whose check runs out of
+    /// `budget`, isn't kept when an array of it changed; one in which no array changed is kept
+    /// without looking at its readers.
     fn agrees_with_row_major(&self, wb: &Workbook, dirty: &[Key], out: &RoundOut, budget: &mut usize) -> Result<(), Redo> {
-        // Arrays that meet another array of the round or another anchor's stored spill. This scan
-        // runs before the "no array changed" return below on purpose, though it costs more: two
-        // arrays that both read as stored can still have stored areas that cross, since the xlsx
-        // reader keeps Python spill areas unchecked, and such a round must go back to row-major
-        // order (see `two_arrays_stored_across_each_other_send_the_round_back`).
-        let mut laid = SpillIndex::default();
-        for (k, a) in &out.spills {
-            laid.insert(*k, a.rows, a.cols);
+        // Arrays of the round that meet each other, or meet another anchor's stored spill, send
+        // the round back to row-major order as `Redo::Overlap`. The readers checked below are
+        // only those of arrays that read differently from what is stored, so these checks come
+        // before the "no array changed" return: two arrays that both read as stored can still
+        // have stored areas that cross (the xlsx reader keeps Python spill areas unchecked), and
+        // one laid out as stored can meet a new one. Both checks return `Redo::Overlap`, so which
+        // of them finds a round first does not change the result.
+        let laid = &out.laid;
+        // Two arrays of the round that meet. The search is not charged to `budget` and sends no
+        // round back for its cost (`SpillIndex::any_two_meet` says what bounds it).
+        if laid.any_two_meet() {
+            return Err(Redo::Overlap);
         }
-        let mut hits = Vec::new();
         for (k, a) in &out.spills {
             let range = RangeRef::new(k.1, spill_end(k.1, a));
             if range.start == range.end {
                 continue;
             }
-            // Two arrays of the round that meet. When both read differently from what is stored,
-            // each is in `changed` below, and every reader of the cells they share is checked
-            // against both, so it sees the same of the two laid out in both orders and reads the
-            // same (of two, the one anchored first). When one of them reads as stored, it is not
-            // in `changed`, yet laying it out still changes what the shared cells read if it is
-            // anchored first and the other is already laid out: the checks below miss that round
-            // (see `a_read_under_an_unchanged_array_and_a_new_one_meeting_it_ends_as_in_row_major_order`).
-            // This return and the next both send it back (its stored spill is under the other
-            // array), so each is a cheap early exit while the other stands, and one of the two
-            // must stay.
-            laid.meeting(k.0, range, &mut hits);
-            if hits.iter().any(|h| *h != k.1) {
-                return Err(Redo::Overlap);
-            }
-            // An array over another anchor's stored spill. That anchor's array laid out as stored
-            // is the case above, which this return catches too. Otherwise the anchor lays out no
-            // array in the round, or one that is in `changed`, as this array is: what the shared
-            // cells read changes only when an array in `changed` is laid out, and the checks
-            // below cover their readers, so this return only sends back early a round they would
-            // decide.
+            // An array over another anchor's stored spill.
             if let Some(sh) = wb.sheet(k.0) {
                 let own = sh.spill_ranges.get(&k.1);
+                // An array inside its own stored area cannot meet another anchor's stored spill
+                // (every cell the scan below visits is in `own`), so the scan skips it.
+                if own.is_some_and(|o| o.contains_range(&range)) {
+                    continue;
+                }
                 let mut other = false;
                 pass_host::stored_spill_in(sh, range, &mut |c, _| {
                     other = !own.is_some_and(|o| o.contains(c));
@@ -1250,7 +1552,13 @@ impl Calc {
         if out.watch.unknown {
             return Err(Redo::Budget);
         }
-        let times = &out.watch.times;
+        // When each formula ran, by formula, built at the first reader checked (of two entries
+        // for one formula the later one counts, as when the host kept a map).
+        let mut times: Option<HashMap<Key, (u64, u64)>> = None;
+        // The pairs of `Watch::unforced`, as a set (see `Watch::paired`).
+        let unforced = &out.watch.paired;
+        #[cfg(test)]
+        assert_eq!(*unforced, out.watch.unforced.iter().copied().collect::<HashSet<(Key, Key)>>(), "the pairs and their set");
         // Each dirty formula's turn in row-major order, built at the first reader that needs it.
         let mut turn: Option<HashMap<Key, usize>> = None;
         let mut roots: Option<HashMap<Key, usize>> = None;
@@ -1258,6 +1566,7 @@ impl Calc {
             if reader == anchor {
                 return Err(Redo::OwnArea);
             }
+            let times = times.get_or_insert_with(|| out.watch.times.iter().map(|&(k, started, done)| (k, (started, done))).collect());
             // A formula not calculated in the round read nothing in it.
             let Some(&(r0, r1)) = times.get(&reader) else { return Ok(()) };
             let Some(&(a0, a1)) = times.get(&anchor) else { return Err(Redo::Order) };
@@ -1270,6 +1579,17 @@ impl Calc {
             };
             let turn = turn.get_or_insert_with(|| dirty.iter().enumerate().map(|(i, k)| (*k, i)).collect());
             let (Some(&rt), Some(&at)) = (turn.get(&reader), turn.get(&anchor)) else { return Err(Redo::Order) };
+            // Planned after the array, the reader read its cells laid out. A reader before the
+            // anchor in row-major order that read them only through blocks holding the anchor
+            // (`Watch::unforced` lists the readers before an anchor that read them any other way)
+            // reads them laid out in row-major order too: such a read calculates every formula in
+            // the block, the anchor among them, before it takes a value, in both orders
+            // (`PassHost::read_range`). A cell only the stored spill covered reads as stored in
+            // both: the workbook doesn't change during the round. A reader after the anchor is
+            // decided below, as it may be calculated before the anchor inside another formula.
+            if planned_after && rt < at && !unforced.contains(&(reader, anchor)) {
+                return Ok(());
+            }
             if roots.is_none() {
                 roots = Some(self.forcing_roots(dirty, &out.watch.reads, budget).ok_or(Redo::Budget)?);
             }
@@ -1314,6 +1634,7 @@ impl Calc {
             // Each array by the rectangle around its areas; a read meeting that rectangle is
             // checked when it meets one of the areas.
             let mut boxes = SpillIndex::default();
+            let mut hits = Vec::new();
             let mut areas_of: HashMap<Key, [Option<RangeRef>; 2]> = HashMap::default();
             for &(a, areas) in &changed {
                 let around = areas.into_iter().flatten().reduce(|x, y| x.union(&y)).unwrap_or(RangeRef::new(a.1, a.1));
@@ -1324,8 +1645,10 @@ impl Calc {
                 // In order, as `forcing_roots` takes it: the look-up's block walk takes the height
                 // as end minus start, and its area test misses a backward range.
                 let range = RangeRef::new(range.start, range.end);
-                boxes.meeting(sheet, range, &mut hits);
-                *budget = budget.checked_sub(hits.len().saturating_add(1)).ok_or(Redo::Budget)?;
+                // The look-up, the arrays and blocks it inspects, and the arrays it meets.
+                let left = budget.checked_sub(1).ok_or(Redo::Budget)?;
+                let inspected = boxes.meeting_within(sheet, range, &mut hits, left).ok_or(Redo::Budget)?;
+                *budget = budget.checked_sub(inspected.saturating_add(hits.len()).saturating_add(1)).ok_or(Redo::Budget)?;
                 for &anchor in &hits {
                     let meets = areas_of.get(&(sheet, anchor)).is_some_and(|areas| areas.iter().flatten().any(|r| r.intersects(&range)));
                     // Reading the anchor alone calculates it first, in both orders.
@@ -1610,7 +1933,7 @@ const ONE_SHOT_SEED: u64 = 0x1234_5678_9ABC_DEF0;
 
 fn evaluate_expr_at(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr, root: bool) -> Value {
     let exprs = HashMap::default();
-    let mut host = PassHost::new(wb, &exprs, ONE_SHOT_SEED, now_serial());
+    let mut host = PassHost::new(wb, &exprs, None, ONE_SHOT_SEED, now_serial());
     host.one_shot = true;
     host.outside = ((sheet, at), 0);
     let mut ev = Evaluator::new(&mut host, sheet, at);
@@ -1635,7 +1958,7 @@ pub fn evaluate_bounded(wb: &Workbook, sheet: usize, at: CellRef, formula: &str,
     let body = formula.strip_prefix('=').unwrap_or(formula);
     let Ok(expr) = gridcraft_formula::parse(body) else { return Bounded::Value(Value::Error(CellError::Name)) };
     let exprs = HashMap::default();
-    let mut host = PassHost::new(wb, &exprs, ONE_SHOT_SEED, now_serial());
+    let mut host = PassHost::new(wb, &exprs, None, ONE_SHOT_SEED, now_serial());
     host.one_shot = true;
     host.outside = ((sheet, at), 0);
     let mut ev = Evaluator::new(&mut host, sheet, at).with_work(work);
@@ -1664,7 +1987,7 @@ pub(crate) mod tests {
     use super::{Calc, HashMap, Host, Intervals, Key, PassHost, index_spills};
 
     /// xorshift64 for repeatable pseudo-random cases.
-    fn rng(state: &mut u64) -> u64 {
+    pub(super) fn rng(state: &mut u64) -> u64 {
         *state ^= *state << 13;
         *state ^= *state >> 7;
         *state ^= *state << 17;
@@ -1710,7 +2033,7 @@ pub(crate) mod tests {
         sh.set_cell(at("A40001"), Cell::value(Value::Number(1.0)));
 
         let exprs = HashMap::default();
-        let mut host = PassHost::new(&wb, &exprs, 1, 0.0);
+        let mut host = PassHost::new(&wb, &exprs, None, 1, 0.0);
         let mut ev = Evaluator::new(&mut host, 0, at("S1"));
         for (src, expected) in [("B2.:.Q40001", "C3:N39999"), ("TRIMRANGE(B2:Q40001,1,2)", "B3:N40001")] {
             let expr = gridcraft_formula::parse(src).unwrap();
@@ -1740,14 +2063,14 @@ pub(crate) mod tests {
         // Extend the read area before the new spill has been committed to the sheet.
         sh.set_cell(at("H5"), Cell::value(Value::Number(1.0)));
 
-        let mut host = PassHost::new(&wb, &exprs, 1, 0.0);
+        let mut host = PassHost::new(&wb, &exprs, None, 1, 0.0);
         host.calculate(anchor);
         host.calculate((0, target));
         assert_eq!(host.results.get(&(0, target)), Some(&Value::Number(5.0)), "new spill in the current pass");
 
         Calc::new().recalc_all(&mut wb);
         let exprs = HashMap::default();
-        let mut host = PassHost::new(&wb, &exprs, 1, 0.0);
+        let mut host = PassHost::new(&wb, &exprs, None, 1, 0.0);
         let consumer = gridcraft_formula::parse("COLUMNS(TRIMRANGE(C2:G4))").unwrap();
         let result = Evaluator::new(&mut host, 0, target).value(&consumer);
         assert_eq!(result, Value::Number(5.0), "stored spill from a completed recalculation");
@@ -1778,7 +2101,7 @@ pub(crate) mod tests {
     fn a_read_beside_a_large_spill_walks_none_of_it() {
         let (wb, python) = big_python_spill();
         let exprs = HashMap::default();
-        let mut host = PassHost::new(&wb, &exprs, 1, 0.0).with_python(python);
+        let mut host = PassHost::new(&wb, &exprs, None, 1, 0.0).with_python(python);
         assert_eq!(host.cell_value(0, CellRef::new(0, 0)), Value::Number(0.0));
         // Beside the spill (column ALM, the 1,001st), over the rows it covers.
         let beside = RangeRef::parse("ALM1:ALM1000").unwrap();
@@ -1816,7 +2139,7 @@ pub(crate) mod tests {
             let mut python = HashMap::default();
             python.insert((0, anchor), Value::Array(std::sync::Arc::new(array)));
             let exprs = HashMap::default();
-            let mut host = PassHost::new(&wb, &exprs, 1, 0.0).with_python(python);
+            let mut host = PassHost::new(&wb, &exprs, None, 1, 0.0).with_python(python);
             assert_eq!(host.cell_value(0, anchor), Value::Number(1.0));
             let all = RangeRef::parse("A1:C3").unwrap();
             let sum: f64 = host.range_values(0, all).iter().map(|v| if let Value::Number(n) = v { *n } else { 0.0 }).sum();
@@ -1969,7 +2292,7 @@ pub(crate) mod tests {
                 if let Some(sh) = wb.sheet_mut(0) {
                     sh.cells.set(k.1, Cell::formula(Formula::new("=1")));
                 }
-                calc.graph.insert(k, Node { areas, dynamic: false, formula: None });
+                calc.graph.insert(k, Node::new(areas, false, None));
                 keys.push(k);
                 if rng(&mut s).is_multiple_of(7) {
                     calc.graph.settle();
@@ -2173,12 +2496,47 @@ pub(crate) mod tests {
         for r in 1..=WIDTH {
             put(&mut wb, format!("B{r}"), format!("={r}*2"));
         }
-        let mut host = PassHost::new(&wb, &exprs, 1, 0.0);
+        let mut host = PassHost::new(&wb, &exprs, None, 1, 0.0);
         host.calculate((0, CellRef::parse("A1").unwrap()));
         let total = (WIDTH * (WIDTH + 1)) as f64;
         assert_eq!(host.results.get(&(0, CellRef::parse("A1").unwrap())), Some(&Value::Number(total + 63.0)));
         assert!(host.cycles.is_empty());
         assert!(host.suspensions <= 3, "{} suspensions", host.suspensions);
+    }
+
+    /// The fast block reads of [`Host`], which a planned round's host notes a decline of (see
+    /// `PassHost::fast_read`).
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) enum FastRead {
+        Sum,
+        Visit,
+        Bounds,
+    }
+
+    /// For tests of the declines of the fast block reads, which can't be reached from outside this
+    /// module: whether `read` of `range` declined, asked by the formula at `reader` in a planned
+    /// round while the formulas in `pending` (cell, formula) have not been calculated yet, and the
+    /// pairs of a reader and an anchor the host noted for the round check.
+    pub(crate) fn probe_declined_read(
+        wb: &Workbook,
+        pending: &[(&str, &str)],
+        reader: &str,
+        read: FastRead,
+        range: RangeRef,
+    ) -> (bool, Vec<(Key, Key)>) {
+        let mut exprs = HashMap::default();
+        for (at, formula) in pending {
+            let expr = gridcraft_formula::parse(formula.strip_prefix('=').unwrap_or(formula)).unwrap();
+            exprs.insert((0, CellRef::parse(at).unwrap()), std::sync::Arc::new(expr));
+        }
+        let mut host = PassHost::new(wb, &exprs, None, 1, 0.0);
+        host.watching_for((0, CellRef::parse(reader).unwrap()), 64);
+        let declined = match read {
+            FastRead::Sum => host.range_sum(0, range).is_none(),
+            FastRead::Visit => !host.visit_range(0, range, &mut |_| true),
+            FastRead::Bounds => host.range_nonempty_bounds(0, range).is_none(),
+        };
+        (declined, host.watch_out.unforced)
     }
 
     /// For tests of `PassHost::visit_range`, which can't be reached from outside this module: the
@@ -2194,7 +2552,7 @@ pub(crate) mod tests {
         // A cell in `pending` is calculated the first time something reads it, which is the state
         // of a real pass partway through; `visit_range` has to cope with the formulas it reads
         // being calculated under it.
-        let mut host = PassHost::new(wb, &exprs, 1, 0.0);
+        let mut host = PassHost::new(wb, &exprs, None, 1, 0.0);
 
         let mut seen = Vec::new();
         host.visit_range(0, range, &mut |v| {

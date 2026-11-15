@@ -1,6 +1,6 @@
 # Target-app parity: GridCraft vs Microsoft Excel
 
-> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-10 · **Change:** minor (random draws keyed to the calculation, the formula and the draw; no score change; earlier: performance: formulas using most defined names no longer recalculate on every edit; earlier: tables grow when data is typed next to them; no score change; earlier: `cargo xtask bench`: measured recalc baselines; earlier: performance: formula entry and XLSX save win back time lost since 23829d8c (#2654), 465 → 420 ms and 540 → 488 ms on the 100k-row benchmark; Sandbox refuses fcntl's asynchronous notification and the socket ioctls that notify another process on Linux (#3846); CI provisions pinned fonts for coverage tests; no score change; earlier: form controls; catalog 281 / 296; earlier: insert objects: equations; earlier: what-if and analysis: Solver Sensitivity report; no score change; earlier: chart resizing no longer listed as missing; no score change; earlier: what-if and analysis: Analysis ToolPak has all 19 tools; earlier: page layout and print: Page Setup's page order; no score change; earlier: charts: data tables with XLSX round-trip and print/PDF; no score change; earlier: what-if and analysis: Solver Options; the Insert Function dialog is named as in Excel; no score change; earlier: Solver Load/Save Model and Reset All; automation: macro interface; catalog count 276 / 292, as `cargo xtask parity` measures; automation: typed macros in the engine; several windows: a native window per workbook window, New Window on the same workbook, Arrange All; no score change) · **Target:** Microsoft Excel (Microsoft 365)
+> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-10 · **Change:** minor (recalculation runs levels of independent formulas on worker threads; earlier: random draws keyed to the calculation, the formula and the draw; no score change; earlier: performance: formulas using most defined names no longer recalculate on every edit; earlier: tables grow when data is typed next to them; no score change; earlier: `cargo xtask bench`: measured recalc baselines; earlier: performance: formula entry and XLSX save win back time lost since 23829d8c (#2654), 465 → 420 ms and 540 → 488 ms on the 100k-row benchmark; Sandbox refuses fcntl's asynchronous notification and the socket ioctls that notify another process on Linux (#3846); CI provisions pinned fonts for coverage tests; no score change; earlier: form controls; catalog 281 / 296; earlier: insert objects: equations; earlier: what-if and analysis: Solver Sensitivity report; no score change; earlier: chart resizing no longer listed as missing; no score change; earlier: what-if and analysis: Analysis ToolPak has all 19 tools; earlier: page layout and print: Page Setup's page order; no score change; earlier: charts: data tables with XLSX round-trip and print/PDF; no score change; earlier: what-if and analysis: Solver Options; the Insert Function dialog is named as in Excel; no score change; earlier: Solver Load/Save Model and Reset All; automation: macro interface; catalog count 276 / 292, as `cargo xtask parity` measures; automation: typed macros in the engine; several windows: a native window per workbook window, New Window on the same workbook, Arrange All; no score change) · **Target:** Microsoft Excel (Microsoft 365)
 
 This is the authoritative parity assessment. [`ROADMAP.md`](../ROADMAP.md) summarizes it,
 [`gaps.md`](gaps.md) lists every shortfall, and the area checklists hold the detail:
@@ -20,7 +20,7 @@ generated ribbon checklist is [`parity-checklist.md`](parity-checklist.md).
 | **Mainstream practitioner** | **~50%** | estimated; [method](#mainstream-practitioner) (69.5 depth × 0.90 × 0.92 × 0.88 = 50.6) |
 | **Essentials user** | **~63%** | estimated; [method](#essentials-user) (80.2 depth × 0.92 × 0.95 × 0.90 = 63.1) |
 | Stage | **alpha** | see [Stage](#stage) |
-| Remaining to beta | **~160–240 Opus 5.5 agent-hours** | estimated; [roadmap.md](roadmap.md#beta-gates) |
+| Remaining to beta | **~155–230 Opus 5.5 agent-hours** | estimated; [roadmap.md](roadmap.md#beta-gates) |
 | Remaining to full parity | **~700–1,100 Opus 5.5 agent-hours** | estimated; sum of the rows below |
 
 ### Readiness by audience
@@ -80,7 +80,7 @@ performance 8, stability 8, localization 4, hardware 2, platforms 2, ecosystem 2
 
 | Area | Weight | Breadth | Ready | Hours | Evidence |
 |---|---|---|---|---|---|
-| Formula language and calculation | 18 | ~92% | ~72% | 20–30 | A1/R1C1 parser, reference adjustment, dependency-graph recalc, dynamic arrays and `#SPILL!`, `A1#`, LET/LAMBDA and helpers, structured references, names, 3-D references. Open correctness bugs: 15-digit equality (#57), stale spills after structural edits and cleared blockers (#133, #139), 3-D span endpoint deletion (#140), sheet rename and qualified names (#134). Single-threaded |
+| Formula language and calculation | 18 | ~92% | ~72% | 20–30 | A1/R1C1 parser, reference adjustment, dependency-graph recalc, dynamic arrays and `#SPILL!`, `A1#`, LET/LAMBDA and helpers, structured references, names, 3-D references. Open correctness bugs: 15-digit equality (#57), stale spills after structural edits and cleared blockers (#133, #139), 3-D span endpoint deletion (#140), sheet rename and qualified names (#134) |
 | Worksheet functions | 12 | 98.3% (measured) | ~82% | 15–25 | 514 / 523 names, 505 working. Missing: IMAGE plus cloud functions. No conformance suite against Excel-computed oracles; edge-case bugs keep surfacing (#137, #138). [function-parity.md](function-parity.md) |
 | Editing, navigation, clipboard, fill | 12 | ~90% | ~70% | 15–25 | Point mode, F4, AutoComplete, Paste Special, AutoFill, Flash Fill, Find/Replace, Go To Special. Bugs: rectangular drag-select (#28), monthly fill (#132), cut across sheets (#128), Insert Copied Cells missing (#21), key tips only on part of the Home tab (#43; #33, #49). [ui-parity.md](ui-parity.md) |
 | Cell formatting, styles, conditional formatting | 10 | ~95% | ~80% | 8–14 | Full number-format language, borders, 47 cell styles, 60 table styles, all CF rule kinds including data bars, colour scales and icon sets. Gaps: font weights beyond regular/bold (#168), system fonts list (#4), themes |
@@ -105,7 +105,7 @@ performance 8, stability 8, localization 4, hardware 2, platforms 2, ecosystem 2
 | Performance | 8 | ~35% | 35–55 | [Performance](#performance) |
 | Stability | 8 | ~60% | 15–25 | Never-crash rules enforced by lint, every command fuzzed with hostile params, random command sequences fuzzed against undo/redo, XLSX round-trip and full-recalc invariants, last-resort guard in `Session::execute`. Field reports: Windows Intel GPU crash (#120), error on close (#117), freeze opening from Finder (#166), screen flashing (#76) |
 | Localization | 4 | ~10% | 100–165 | Ribbon-only catalog in five languages (ja, zh, ko, pt-BR, ru; ~12% of strings each), CJK/Thai/Hebrew font fallback, no shaping or RTL. [localization-parity.md](localization-parity.md) |
-| Hardware | 2 | ~40% | 25–40 | GPU UI via wgpu; single-threaded calc; no pen pressure; a native window per workbook window, Arrange All on one monitor. [hardware-parity.md](hardware-parity.md) |
+| Hardware | 2 | ~45% | 17–30 | GPU UI via wgpu; multi-core calc (2026-12-10); no pen pressure; a native window per workbook window, Arrange All on one monitor. [hardware-parity.md](hardware-parity.md) |
 | Platforms | 2 | ~80% | 30–60 | [Platforms](#platforms) |
 | Ecosystem / add-ins | 2 | ~10% | 25–40 | [Ecosystem and AI](#ecosystem-and-ai) |
 | AI features | 2 | ~15% | 30–50 | [Ecosystem and AI](#ecosystem-and-ai) |
@@ -202,7 +202,7 @@ Excel recalculates on every core (multi-threaded recalculation), streams large f
 | Measure | GridCraft | Excel | Kind |
 |---|---|---|---|
 | Sheet size limits | 1,048,576 × 16,384 | same | measured (`crates/core/src/addr.rs`) |
-| Recalc threads | 1 | all cores | measured (no threading in `crates/calc`) |
+| Recalc threads | levels of a planned round with 512 or more independent formulas (the default) on worker threads when more than one thread is in use, up to every core and at most 64 (2026-12-10); wasm and iterative calculation single-threaded, and no level on workers after a round calculated again in row-major order or a plan given up for its budget, until the formulas or Python cells change or their precedents are resolved again (defined names rewritten in manual mode) | all cores | measured in code (`thread_count` in `crates/calc/src/recalc/threads.rs`) |
 | Edit → recalc, 100k-deep chain | 90–106 ms (target < 100 ms) | tens of ms | measured (`cargo xtask bench`, `edit.chain`) |
 | Edit → recalc, 100k formulas reading one cell | 71–87 ms | tens of ms | measured (`edit.fanout`) |
 | Edit → 100 whole-column SUMIFS / XLOOKUP over 100k rows | 420–590 ms / 160–250 ms | not measured | measured (`edit.sumifs`, `edit.lookup`) |
@@ -210,21 +210,26 @@ Excel recalculates on every core (multi-threaded recalculation), streams large f
 | Save the 100k-row model (300k formulas) as XLSX | ~530 ms | not measured | measured (`xlsx.save`) |
 | Reopen that file | drops the last ~9,000 rows (element cap from #2413; fix in PR #2527, then ~1.3 s with full recalc) | opens | measured (`xlsx.open`) |
 | Formulas referencing defined names | static dependencies where the cells a name reads are known when the graph is built; the cases that stay dynamic are listed on the precedent walk (`precedents` in `crates/calc/src/eval/special.rs`) (2026-12-10; were dynamic: every name made its formula recalculate on every edit). With iterative calculation on, a formula holding a name, a LET variable, a LAMBDA parameter or a call to a function not built in stays dynamic, as before, so loops through or fed by one move at every calculation; a formula calling a database function or reading a spill inside a range operand (`B2:(B1#)`) is dynamic now without any name, so a loop through or fed by one moves at each unrelated edit, where it previously stayed still and Excel moves it at every calculation. A known regression: when an array is laid out in a later round because its condition reads a cell through a name, a dynamic formula (INDIRECT, OFFSET) that read the array's cells earlier keeps a stale value until a full recalculation, where it previously got the settled one (a direct reference does the same, before this change and after it, #4469) | static | measured (release build, 2011 four-core i5-2500S iMac, Linux, 2026-12-09 and 10, against main as of `eef35f26`): LAMBDA-heavy workbook of 51,014 formulas, open, three edits and save about 8× faster, ~1,292 s → ~165 s |
-| Open, edit three times and save a LAMBDA-heavy XLSX of 51,014 formulas (no cached values) | about 8× faster, ~165 s single-threaded (previously ~1,292 s), and its open alone about 2×, ~164 s (previously ~312 s; one run each); a lookup-heavy one of 41,232 formulas about 7× faster, ~21 s (previously ~145 s), and its open alone about 2×, ~17 s (previously ~36 s) | seconds, multi-threaded | measured on a 2011 four-core iMac (i5-2500S), Linux, release CLI, 2026-12-09 and 10 on this change against main as of `eef35f26`, medians of three runs (the LAMBDA-heavy open one run each); saved values hash-equal to main's on both edit runs |
+| Open, edit three times and save a LAMBDA-heavy XLSX of 51,014 formulas (no cached values) | about 3× faster on four threads than with names as static precedents alone, ~49 s against ~165 s (main ~1,292 s), and its open alone about 3×, ~48 s against ~164 s (main ~312 s; one run each); a lookup-heavy one of 41,232 formulas about 2× faster, ~10 s against ~21 s (main ~145 s), and its open alone about 3×, ~6 s against ~17 s (main ~36 s) | seconds, multi-threaded | measured on a 2011 four-core iMac (i5-2500S), Linux, release CLI, 2026-12-10, four threads, against #1499 alone in the same runs and main as of `eef35f26` |
 | Grid scrolling | virtualised, O(log n) geometry with custom row heights | smooth | measured in code |
 | Open a ~100 MB XLSX | fails (#175) | opens | user report |
 | Whole-sheet operations | Fill and Remove Duplicates on a whole-sheet selection run out of memory or time (fix in PR #152) | fine | open PR |
 
-Work: streaming XLSX reader with shared-string and style dedup, multi-threaded recalc of
-independent chains (native only; WASM stays single-threaded), whole-column reference
+Work: streaming XLSX reader with shared-string and style dedup, whole-column reference
 clamping, and faster whole-column SUMIFS and lookups (each formula rescans the column on every
 edit).
+Multi-threaded recalc landed 2026-12-10 (levels of independent formulas on worker threads,
+per-worker copies of the blocks read twice; wasm stays single-threaded; each planned round is
+checked against row-major order and calculated again in row-major order when the two could
+differ). Still to do there: block copies for the main thread, and skipping the plan and the
+threads for cheap levels.
 
 Benchmarks: `cargo xtask bench` builds ten fixed workbooks in code, times each operation through
 `Session::execute` (median of 7 after a warm-up, results checked) and compares with a baseline
-saved by `--save`. The numbers above are ranges over several runs on an Apple M2 Pro, release
-build, 100,000 rows, 2026-10-26; recalculation is single-threaded, so core count doesn't change
-them.
+saved by `--save`. The numbers of the `cargo xtask bench` rows above (`edit.chain`, `edit.fanout`,
+`edit.sumifs`, `edit.lookup`, `recalc.full`, `xlsx.save`, `xlsx.open`) are ranges over several
+runs on an Apple M2 Pro, release build, 100,000 rows, 2026-10-26, when recalculation was
+single-threaded, so core count didn't change them.
 
 ## Platforms
 
@@ -257,7 +262,7 @@ Linux, BSD and RISC-V, where Excel doesn't run.
 (ready ~50%, inside the 40–75% alpha band). Not beta: the main format, XLSX, has not been proven
 on real-world files or confirmed to open in Excel without repair, large files fail, `.xls` is
 missing and text in several scripts doesn't render. Distance to beta: ~25 points of readiness and
-~160–240 h, itemized in [roadmap.md](roadmap.md#beta-gates).
+~155–230 h, itemized in [roadmap.md](roadmap.md#beta-gates).
 
 ## Effort and calibration
 
@@ -349,6 +354,7 @@ The inventory carried over from the 2026-10-07 ROADMAP.md, updated for what land
 | Date | Change | Summary |
 |---|---|---|
 | 2026-12-10 | minor | Performance: defined names are static precedents (formulas calling LAMBDA names no longer recalculate on every edit), names parsed when written; measured on a LAMBDA-heavy and a lookup-heavy workbook; the auditing commands (Trace Precedents, Trace Dependents, Select Precedents, Trace Error) follow defined names through their static areas, so `F1 =Spot*2` with `Spot` naming `Sheet1!$B$3` traces B3, where previously nothing was traced (no score change) |
+| 2026-12-10 | minor | Performance: recalculation runs levels of independent formulas on worker threads; open times of two workbooks measured on one and four threads |
 | 2026-12-10 | minor | Random draws are keyed to the calculation, the formula, the iteration and the draw: a formula draws the same numbers in every round of one calculation (under iterative calculation, in the same iteration; each iteration draws new ones), and its draws depend on no other formula's (no score change) |
 | 2026-11-18 | minor | Tables grow as in Excel: typing, pasting or filling in the row below a table adds the row and fills its calculated columns, formats and validation down; in the column to its right it adds a column, named from its header cell or the lowest free `ColumnN` (#258). Only commands that enter data grow a table: sorting, Format Painter, Paste Special › Formats, Fill › Formats Only and checkboxes leave it as it is, as do protected sheets; no score change |
 | 2026-11-15 | minor | Performance: formula entry 465 → 420 ms and XLSX save 540 → 488 ms on the 100k-row benchmark (#2654); Sandbox refuses fcntl's asynchronous notification and notifying socket ioctls on Linux (#3846); CI provisions pinned fonts for coverage tests; no score change |

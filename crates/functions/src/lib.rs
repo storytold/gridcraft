@@ -69,6 +69,7 @@ pub(crate) mod dynamic;
 pub(crate) mod engineering;
 pub(crate) mod ets;
 pub(crate) mod financial;
+pub mod halt;
 pub(crate) mod info;
 pub(crate) mod lift;
 pub(crate) mod lookup;
@@ -80,6 +81,7 @@ pub(crate) mod text;
 pub(crate) mod util;
 
 pub use ets::Timeline;
+pub use halt::{Asked, Gather, Halt, Halted};
 pub use stat::{aggregate_values, aggregate_values_k};
 
 /// The numbers `SUM` adds from `args`, in order, with its coercion and error rules: numbers in a

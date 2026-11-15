@@ -19,8 +19,8 @@ fn reader_over(area: RangeRef) -> (Workbook, Calc, Vec<Key>) {
             sh.cells.set(k.1, Cell::formula(Formula::new("=1")));
         }
     }
-    calc.graph.insert(reader, Node { areas: vec![Area { sheet: 0, range: area }], dynamic: false, formula: None });
-    calc.graph.insert(inside, Node { areas: Vec::new(), dynamic: false, formula: None });
+    calc.graph.insert(reader, Node::new(vec![Area { sheet: 0, range: area }], false, None));
+    calc.graph.insert(inside, Node::new(Vec::new(), false, None));
     (wb, calc, vec![reader, inside])
 }
 
@@ -33,10 +33,10 @@ fn levels_over(area: RangeRef, formulas: &[CellRef], constants: &[CellRef]) -> R
     let mut calc = Calc::new();
     let reader = (0, CellRef::new(0, 9));
     let mut dirty = vec![reader];
-    calc.graph.insert(reader, Node { areas: vec![Area { sheet: 0, range: area }], dynamic: false, formula: None });
+    calc.graph.insert(reader, Node::new(vec![Area { sheet: 0, range: area }], false, None));
     for &at in formulas {
         dirty.push((0, at));
-        calc.graph.insert((0, at), Node { areas: Vec::new(), dynamic: false, formula: None });
+        calc.graph.insert((0, at), Node::new(Vec::new(), false, None));
     }
     let sh = wb.sheet_mut(0).ok_or("no sheet")?;
     for &(_, at) in &dirty {
@@ -136,21 +136,23 @@ fn a_read_the_wrong_way_round_is_looked_up_as_the_range_in_order() {
 /// checks the read met no array and the round was kept.
 #[test]
 fn a_noted_read_the_wrong_way_round_meets_the_array_it_covers() {
-    use super::{Node, Redo, RoundOut, pass_host::Watch};
+    use super::{Node, Redo, RoundOut, SpillIndex, pass_host::Watch};
     let (reader, anchor) = ((0, CellRef::new(0, 9)), (0, CellRef::new(9, 3)));
     let mut calc = Calc::new();
     for k in [reader, anchor] {
-        calc.graph.insert(k, Node { areas: Vec::new(), dynamic: false, formula: None });
+        calc.graph.insert(k, Node::new(Vec::new(), false, None));
     }
     let wb = Workbook::new();
     let dirty = [reader, anchor];
     let check = |read: RangeRef| {
         let column = gridcraft_core::Array::new(3, 1, vec![Value::Number(1.0); 3]).ok_or("no array")?;
-        let times = [(reader, (0, 1)), (anchor, (2, 3))].into_iter().collect();
-        let watch = Watch { times, reads: vec![(reader, 0, read)], ..Default::default() };
+        let watch = Watch { times: vec![(reader, 0, 1), (anchor, 2, 3)], reads: vec![(reader, 0, read)], ..Default::default() };
+        let mut laid = SpillIndex::default();
+        laid.insert(anchor, column.rows, column.cols);
         let out = RoundOut {
             results: HashMap::default(),
             spills: [(anchor, std::sync::Arc::new(column))].into_iter().collect(),
+            laid,
             cycles: Vec::new(),
             watch,
         };
