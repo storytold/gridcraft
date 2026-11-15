@@ -50,6 +50,25 @@ fn block_span(rect: &RangeRef) -> (u32, u32, u32, u32) {
     (rect.start.row / BLOCK, rect.end.row / BLOCK, rect.start.col / BLOCK, rect.end.col / BLOCK)
 }
 
+/// Whether a range touching `touched` blocks is wider than the `areas` of a sheet are many: past
+/// four blocks an area, plus 16, a look-up tests each area once instead of walking the blocks.
+fn wider_than_the_areas(touched: u64, areas: usize) -> bool {
+    touched > 4 * areas as u64 + 16
+}
+
+/// The part of `rect` inside block `(br, bc)`: its first and last row in the block, counted from
+/// the block's top, and its columns as a mask (bit `i` for the block's column `i`).
+fn part_in_block(rect: &RangeRef, (br, bc): (u32, u32)) -> Option<(usize, usize, u16)> {
+    let (top, left) = (br * BLOCK, bc * BLOCK);
+    let (r0, r1) = (rect.start.row.max(top), rect.end.row.min(top.saturating_add(BLOCK - 1)));
+    let (c0, c1) = (rect.start.col.max(left), rect.end.col.min(left.saturating_add(BLOCK - 1)));
+    if r0 > r1 || c0 > c1 {
+        return None;
+    }
+    let bits = ((1u32 << (c1 - c0 + 1)) - 1) << (c0 - left);
+    Some(((r0 - top) as usize, (r1 - top) as usize, bits as u16))
+}
+
 fn block_count(rect: &RangeRef) -> u64 {
     let (r0, r1, c0, c1) = block_span(rect);
     u64::from(r1 - r0 + 1) * u64::from(c1 - c0 + 1)
@@ -76,7 +95,8 @@ pub(crate) fn indexing_pays<'a>(areas: impl ExactSizeIterator<Item = &'a RangeRe
 }
 
 impl SpillIndex {
-    /// Whether any area is indexed on `sheet`: one look-up, whatever the areas on other sheets.
+    /// Whether any area is indexed on `sheet`.
+    #[cfg(test)]
     pub(crate) fn has_sheet(&self, sheet: usize) -> bool {
         self.sheets.get(&sheet).is_some_and(|s| !s.entries.is_empty())
     }
@@ -148,30 +168,102 @@ impl SpillIndex {
     /// The anchors of the areas whose rectangle meets `range` (an empty area counts through its
     /// anchor cell), sorted by anchor.
     pub(crate) fn meeting(&self, sheet: usize, range: RangeRef, out: &mut Vec<CellRef>) {
-        out.clear();
-        let Some(areas) = self.sheets.get(&sheet) else { return };
+        let _ = self.meeting_within(sheet, range, out, usize::MAX);
+    }
+
+    /// Whether any area's rectangle meets `range` (an empty area counts through its anchor cell):
+    /// the walk of [`SpillIndex::meeting`], ended at the first area found, with nothing collected
+    /// or sorted.
+    pub(crate) fn meets_any(&self, sheet: usize, range: RangeRef) -> bool {
+        let Some(areas) = self.sheets.get(&sheet) else { return false };
+        let meets = |a: &CellRef| areas.entries.get(a).is_some_and(|e| e.rect.intersects(&range));
         let (r0, r1, c0, c1) = block_span(&range);
         let touched = u64::from(r1 - r0 + 1) * u64::from(c1 - c0 + 1);
-        if touched > 4 * areas.entries.len() as u64 + 16 {
+        if wider_than_the_areas(touched, areas.entries.len()) {
+            // A range wider than the areas are many: each area at most once.
+            return areas.entries.values().any(|e| e.rect.intersects(&range));
+        }
+        areas.big.iter().any(meets) || (r0..=r1).any(|br| (c0..=c1).any(|bc| areas.blocks.get(&(br, bc)).is_some_and(|list| list.iter().any(meets))))
+    }
+
+    /// [`SpillIndex::meeting`] within `left` units of index work, a unit for each area tested and
+    /// each block looked up: the units it took, or `None` (with `out` incomplete) as soon as the
+    /// areas and blocks it has come to would take more than `left`.
+    pub(crate) fn meeting_within(&self, sheet: usize, range: RangeRef, out: &mut Vec<CellRef>, left: usize) -> Option<usize> {
+        out.clear();
+        let Some(areas) = self.sheets.get(&sheet) else { return Some(0) };
+        let (r0, r1, c0, c1) = block_span(&range);
+        let touched = u64::from(r1 - r0 + 1) * u64::from(c1 - c0 + 1);
+        let used;
+        if wider_than_the_areas(touched, areas.entries.len()) {
             // A range wider than the areas are many: look at each area once.
+            used = areas.entries.len();
+            if used > left {
+                return None;
+            }
             out.extend(areas.entries.iter().filter(|(_, e)| e.rect.intersects(&range)).map(|(a, _)| *a));
         } else {
+            let mut taken = areas.big.len();
             for br in r0..=r1 {
                 for bc in c0..=c1 {
-                    if let Some(list) = areas.blocks.get(&(br, bc)) {
+                    let list = areas.blocks.get(&(br, bc));
+                    taken = taken.saturating_add(1).saturating_add(list.map_or(0, Vec::len));
+                    if taken > left {
+                        return None;
+                    }
+                    if let Some(list) = list {
                         out.extend(list.iter().copied().filter(|a| areas.entries.get(a).is_some_and(|e| e.rect.intersects(&range))));
                     }
                 }
             }
+            used = taken;
             out.extend(areas.big.iter().copied().filter(|a| areas.entries.get(a).is_some_and(|e| e.rect.intersects(&range))));
         }
         out.sort_unstable();
         out.dedup();
+        Some(used)
     }
 
-    /// The rectangle indexed for `anchor` and whether it covers no cells.
-    pub(crate) fn area(&self, sheet: usize, anchor: CellRef) -> Option<(RangeRef, bool)> {
-        self.sheets.get(&sheet)?.entries.get(&anchor).map(|e| (e.rect, e.empty))
+    /// Whether two of the indexed areas of one sheet meet (an empty area counts through its
+    /// anchor cell), without a look-up for each area, which would test every big area each time.
+    /// The areas registered in a block are drawn into a mask of the block's cells, one at a time,
+    /// so two of them that meet share a cell of the mask; each big area is tested against the
+    /// masks of the blocks it spans and against each other big area. What it costs: a step for
+    /// each block an area spans and each of its rows there, which the areas and the cells they
+    /// cover bound, and a test for each pair of big areas; no area is tested against each big one.
+    pub(crate) fn any_two_meet(&self) -> bool {
+        self.sheets.values().any(|areas| {
+            let mut masks: HashMap<(u32, u32), [u16; BLOCK as usize]> = HashMap::default();
+            for (&block, list) in &areas.blocks {
+                let mut mask = [0u16; BLOCK as usize];
+                for e in list.iter().filter_map(|a| areas.entries.get(a)) {
+                    let Some((top, bottom, bits)) = part_in_block(&e.rect, block) else { continue };
+                    for row in &mut mask[top..=bottom] {
+                        if *row & bits != 0 {
+                            return true;
+                        }
+                        *row |= bits;
+                    }
+                }
+                if !areas.big.is_empty() {
+                    masks.insert(block, mask);
+                }
+            }
+            let big: Vec<RangeRef> = areas.big.iter().filter_map(|a| areas.entries.get(a)).map(|e| e.rect).collect();
+            big.iter().enumerate().any(|(i, rect)| {
+                if big[i + 1..].iter().any(|other| other.intersects(rect)) {
+                    return true;
+                }
+                let (r0, r1, c0, c1) = block_span(rect);
+                (r0..=r1).any(|br| {
+                    (c0..=c1).any(|bc| {
+                        masks.get(&(br, bc)).is_some_and(|mask| {
+                            part_in_block(rect, (br, bc)).is_some_and(|(top, bottom, bits)| mask[top..=bottom].iter().any(|row| row & bits != 0))
+                        })
+                    })
+                })
+            })
+        })
     }
 }
 
@@ -279,8 +371,62 @@ mod tests {
                 let mut got = Vec::new();
                 ix.meeting(sheet, range, &mut got);
                 assert_eq!(got, want, "{range:?}");
+                assert_eq!(ix.meets_any(sheet, range), !want.is_empty(), "any: {range:?}");
             }
         }
+    }
+
+    /// `any_two_meet` against a test of every pair of areas, on many small layouts: big areas
+    /// (kept out of the blocks) down and across, small areas inside, beside and below them,
+    /// areas just touching, areas without cells, an anchor given a new area, on two sheets.
+    #[test]
+    fn any_two_meet_matches_a_test_of_every_pair() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as u32 % n
+        };
+        let (mut met, mut apart) = (0, 0);
+        for _ in 0..4_000 {
+            let mut ix = SpillIndex::default();
+            let mut model: std::collections::BTreeMap<(usize, CellRef), RangeRef> = Default::default();
+            let mut last = RangeRef::new(at(0, 0), at(0, 0));
+            for _ in 0..2 + next(6) {
+                let sheet = next(4).min(1) as usize;
+                let anchor = match next(6) {
+                    // Just below, or just right of, the last area.
+                    0 => at(last.end.row + 1, last.start.col),
+                    1 => at(last.start.row, last.end.col + 1),
+                    // Inside the last area.
+                    2 => at(last.start.row + next(last.end.row - last.start.row + 1), last.start.col + next(last.end.col - last.start.col + 1)),
+                    // Far down, where only a tall area reaches.
+                    3 => at(17_000 + next(2_000), next(50)),
+                    _ => at(next(50), next(50)),
+                };
+                let (rows, cols) = match next(9) {
+                    0 => (17_000 + next(3_000) as usize, 1 + next(3) as usize),
+                    1 => (1 + next(2) as usize, 17_000 + next(3_000) as usize),
+                    2 => (0, 1 + next(3) as usize),
+                    3 => (1, 1),
+                    _ => (1 + next(20) as usize, 1 + next(20) as usize),
+                };
+                ix.insert((sheet, anchor), rows, cols);
+                let end = at(anchor.row + (rows as u32).saturating_sub(1), anchor.col + (cols as u32).saturating_sub(1));
+                last = RangeRef::new(anchor, end);
+                model.insert((sheet, anchor), last);
+            }
+            let want = model.iter().any(|((s, a), r)| model.iter().any(|((t, b), o)| s == t && a != b && r.intersects(o)));
+            assert_eq!(ix.any_two_meet(), want, "{model:?}");
+            if want {
+                met += 1;
+            } else {
+                apart += 1;
+            }
+        }
+        // Both answers come up often, so the comparison tests both.
+        assert!(met > 400 && apart > 400, "met {met}, apart {apart}");
     }
 
     #[test]
@@ -291,5 +437,31 @@ mod tests {
         let mut hits = Vec::new();
         ix.meeting(0, RangeRef::new(at(3, 3), at(3, 3)), &mut hits);
         assert_eq!(hits, vec![at(3, 3)]);
+    }
+
+    #[test]
+    fn a_look_up_within_a_budget_counts_what_it_inspects_and_stops_before_passing_it() {
+        // 600 two-cell areas down A:B, in 38 blocks of up to 16, and one big column area.
+        let mut ix = SpillIndex::default();
+        for r in 0..600 {
+            ix.insert((0, at(r, 0)), 1, 2);
+        }
+        ix.insert((0, at(0, 5)), 1_048_576, 1);
+        let mut hits = Vec::new();
+        // A block wider than the areas are many, meeting none of them: each of the 601 areas is
+        // tested once, met or not.
+        let far = RangeRef::new(at(9_000, 3), at(100_000, 4));
+        assert_eq!(ix.meeting_within(0, far, &mut hits, 601), Some(601));
+        assert!(hits.is_empty());
+        assert_eq!(ix.meeting_within(0, far, &mut hits, 600), None);
+        // Two blocks of A:B: each block looked up and its 16 entries, and the big area.
+        let near = RangeRef::new(at(0, 0), at(31, 1));
+        assert_eq!(ix.meeting_within(0, near, &mut hits, 35), Some(35));
+        assert_eq!(hits.len(), 32);
+        assert_eq!(ix.meeting_within(0, near, &mut hits, 34), None);
+        // Without a budget, the same anchors.
+        let mut all = Vec::new();
+        ix.meeting(0, near, &mut all);
+        assert_eq!(all.len(), 32);
     }
 }

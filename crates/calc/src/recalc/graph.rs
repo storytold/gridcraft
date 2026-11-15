@@ -67,6 +67,36 @@ pub(super) struct Node {
     /// The formula the node was resolved from (the cell's own, shared; none for a Python cell),
     /// so that `Calc::rebuild` sees a formula replaced by one that reads the same cells.
     pub(super) formula: Option<Arc<Formula>>,
+    /// The places in the formula's parsed tree that may look a defined name up
+    /// (`pass_host::name_lookups`), counted up to one past `NAME_LOOKUPS_SCANNED`, past which
+    /// `PassHost::run_level` builds the names' index whatever the rest adds; worked out once
+    /// here, by the precedent walk (see [`Node::counted`]), rather than by a walk of the tree at
+    /// every level calculated on worker threads. `None` when not counted (a node made without
+    /// that walk): `run_level` then walks the tree.
+    pub(super) name_lookups: Option<u8>,
+}
+
+impl Node {
+    pub(super) fn new(areas: Vec<Area>, dynamic: bool, formula: Option<Arc<Formula>>) -> Node {
+        Node { areas, dynamic, formula, name_lookups: None }
+    }
+
+    /// [`Node::new`] with the formula's name lookups (`name_lookups`), when the caller has them
+    /// (`lookups`, from the walk that found the references). The precedent walk
+    /// (`precedents_counted`) folds the count into its own walk as an optimisation, saving a tree
+    /// walk per formula at every graph build; under `cfg(test)` the assertion below checks every
+    /// folded count against a walk of `name_lookups`, which pins that they agree.
+    pub(super) fn counted(areas: Vec<Area>, dynamic: bool, formula: Option<Arc<Formula>>, lookups: Option<u8>) -> Node {
+        #[cfg(test)]
+        if let (Some(lookups), Some(tree)) = (lookups, formula.as_ref().and_then(|f| f.expr.as_deref())) {
+            let text = formula.as_ref().map(|f| &f.text);
+            let walked = super::name_lookups(tree, crate::eval::NAME_LOOKUPS_SCANNED);
+            assert_eq!(usize::from(lookups), walked, "folded name lookups differ for {text:?}");
+        }
+        // A formula without a parsed tree is not counted: `run_level` walks no tree for it.
+        let name_lookups = lookups.filter(|_| formula.as_ref().is_some_and(|f| f.expr.is_some()));
+        Node { areas, dynamic, formula, name_lookups }
+    }
 }
 
 /// The same references read the same way, from the same formula: the same one, or one with the
@@ -112,21 +142,27 @@ const BUDGET_PER_FORMULA: usize = 4 * EXACT;
 /// The index work of a round of `formulas` dirty formulas: the budget rule.
 ///
 /// Each phase of a round that walks the dependency index gets this figure for itself: planning
-/// ([`Graph::levels`]) and checking the planned round against row-major order
-/// (`Calc::agrees_with_row_major`). A phase is charged a unit per index entry it inspects (an
-/// area walked, a column visited, an interval-index entry or node visited, an entry stored or
+/// ([`Graph::levels`]), checking the planned round against row-major order
+/// (`Calc::agrees_with_row_major`), and, in levels calculated on worker threads, looking up the
+/// readers of the arrays laid out differently from what the workbook stores
+/// (`PassHost::mark_readers`). A phase is charged a unit per index entry it inspects (an area
+/// walked, a column visited, an interval-index entry or node visited, an entry stored or
 /// released, a reader recounted, listed or reached) and per look-up, and a look-up stops when
 /// its phase's figure runs out. Then planning gives no plan, and the checking sends the round
 /// back to be calculated again in row-major order; after either, the passes run in row-major
-/// order until a formula is entered, changed or removed (the hold, `Calc::row_major_only`). A
-/// range look-up's probes of the per-cell and column indexes ([`Graph::uncharged_probes`]) are
-/// charged before it by planning. The checking leaves them uncharged: the areas it looks up
-/// belong to arrays whose readers `write_back` looks up too, over an area holding them, when the
-/// round is kept, and running out over those probes would hold planning off for the passes
-/// after it.
+/// order until a formula cell is entered, edited, removed or passed as changed (the hold,
+/// `Calc::row_major_only`).
+/// Marking that runs out calculates the rest of its level on the main thread. A range look-up's
+/// probes of the per-cell and column indexes ([`Graph::uncharged_probes`]) are charged before
+/// it by planning and by marking for a worker's array that is thrown away. The checking, and
+/// marking for an array that is kept, leave them uncharged: the areas they look up belong to
+/// arrays whose readers `write_back` looks up too, over an area holding them, when the round is
+/// kept, and running out over those probes would hold planning off for the passes after it.
 ///
 /// What the dynamic formulas of a planned round read is noted within a limit of its own
-/// ([`Plan::note_limit`]).
+/// ([`Plan::note_limit`]). The memory a level's workers keep has limits of its own: their copied
+/// blocks share `CACHE_BYTES_BUDGET`, divided between them afresh at each level and dropped with
+/// the workers; the names' trees are the workbook's, stored when the names were written.
 fn index_budget(formulas: usize) -> usize {
     formulas.saturating_mul(BUDGET_PER_FORMULA).saturating_add(FIXED_INDEX_WORK)
 }
@@ -1024,7 +1060,7 @@ impl Graph {
             }
             bounds.push(order.len());
             // Row-major within the level (`dirty` is sorted so), whatever order released them:
-            // the same order on one thread and on many, and the sequence RAND draws in.
+            // the same order on one thread and on many.
             next.sort_unstable();
             std::mem::swap(&mut wave, &mut next);
             next.clear();
@@ -1173,8 +1209,9 @@ impl Plan {
     pub(crate) fn budget(&self) -> usize {
         self.budget
     }
-    /// The most reads the round's dynamic formulas may keep noted (see `Watch::reads`), a limit
-    /// of its own beside [`index_budget`]: one per formula of the round plus
+    /// The most note entries the round may keep, its dynamic formulas' reads (`Watch::reads`) and
+    /// the pairs of readers before an anchor (`Watch::unforced`) between them, a limit of its own
+    /// beside [`index_budget`]: one per formula of the round plus
     /// [`FIXED_INDEX_WORK`], so that the notes stay in proportion to what the round holds for
     /// its results.
     pub(crate) fn note_limit(&self) -> usize {

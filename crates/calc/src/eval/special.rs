@@ -101,6 +101,15 @@ pub fn precedents(wb: &Workbook, sheet: usize, e: &Expr) -> (Vec<Area>, bool) {
 /// [`precedents`] with the defined names resolved through `names`, shared across the formulas of
 /// one graph build.
 pub fn precedents_with(wb: &Workbook, sheet: usize, e: &Expr, names: &mut NameCache) -> (Vec<Area>, bool) {
+    let (areas, dynamic, _) = precedents_counted(wb, sheet, e, names);
+    (areas, dynamic)
+}
+
+/// [`precedents_with`], and from the same walk the places in `e` that may look a defined name up
+/// (`name_lookups`), counted up to one past [`NAME_LOOKUPS_SCANNED`] as `Node::name_lookups` keeps
+/// them; once the walk passes [`MAX_PRECEDENT_NODES`] nodes, definitions included, `name_lookups`
+/// walks the tree on its own.
+pub(crate) fn precedents_counted(wb: &Workbook, sheet: usize, e: &Expr, names: &mut NameCache) -> (Vec<Area>, bool, u8) {
     // Room for the formula's list and a few nested ones (a range's operands, a name's
     // definition), without growing.
     let mut taken = Vec::with_capacity(4);
@@ -117,8 +126,15 @@ pub fn precedents_with(wb: &Workbook, sheet: usize, e: &Expr, names: &mut NameCa
         names_met: false,
         budgeted: false,
         bound_only: HashMap::new(),
+        name_lookups: 0,
     };
     let (mut out, mut dynamic) = walk.collect(sheet, e, 0);
+    let lookups = if walk.nodes > MAX_PRECEDENT_NODES {
+        crate::recalc::name_lookups(e, NAME_LOOKUPS_SCANNED)
+    } else {
+        walk.name_lookups.min(NAME_LOOKUPS_SCANNED + 1)
+    };
+    let lookups = u8::try_from(lookups).unwrap_or(u8::MAX);
     // A database function's computed criteria read cells no reference names (see
     // `computed_criterion`): a formula calling one is dynamic.
     dynamic |= walk.database;
@@ -137,7 +153,7 @@ pub fn precedents_with(wb: &Workbook, sheet: usize, e: &Expr, names: &mut NameCa
     if walk.names_met && !dynamic {
         dynamic = out.iter().any(|a| may_be_cut(&a.range));
     }
-    (out, dynamic)
+    (out, dynamic, lookups)
 }
 
 /// The references `e` writes, in reading order, with their sheets resolved: each reference where it
@@ -372,7 +388,8 @@ pub(crate) const NAME_LOOKUPS_SCANNED: usize = 16;
 
 #[cfg(test)]
 thread_local! {
-    /// [`NameIndex`]es built on this thread, which a test reads.
+    /// [`NameIndex`]es built on this thread, which a test reads; a level's workers add theirs to
+    /// the main thread's after the level.
     pub(crate) static NAME_INDEXES_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -409,6 +426,61 @@ impl NameLookup {
             return wb.workbook_name_position(name);
         }
         self.index.insert(NameIndex::new(wb)).find_workbook(name)
+    }
+
+    /// The index, once built.
+    pub fn index(&self) -> Option<&NameIndex> {
+        self.index.as_ref()
+    }
+
+    /// [`NameLookup::find`] for one of several threads that share `shared`, one index for all of
+    /// them, built by the first that needs it: this lookup's own scans first, while it has any
+    /// left, and then that index, built once whichever thread gets there first.
+    pub fn find_shared(&mut self, wb: &Workbook, name: &str, sheet: usize, shared: &std::sync::OnceLock<NameIndex>) -> Option<usize> {
+        if let Some(index) = shared.get() {
+            return index.find(name, sheet);
+        }
+        if self.scans < NAME_LOOKUPS_SCANNED {
+            self.scans += 1;
+            return wb.name_position(name, sheet);
+        }
+        shared.get_or_init(|| NameIndex::new(wb)).find(name, sheet)
+    }
+
+    /// [`NameLookup::find_workbook`] for one of several threads that share `shared`, as
+    /// [`NameLookup::find_shared`] finds a name seen from a sheet.
+    pub fn find_shared_workbook(&mut self, wb: &Workbook, name: &str, shared: &std::sync::OnceLock<NameIndex>) -> Option<usize> {
+        if let Some(index) = shared.get() {
+            return index.find_workbook(name);
+        }
+        if self.scans < NAME_LOOKUPS_SCANNED {
+            self.scans += 1;
+            return wb.workbook_name_position(name);
+        }
+        shared.get_or_init(|| NameIndex::new(wb)).find_workbook(name)
+    }
+
+    /// Takes `index` as its own, when it has none yet: one the threads sharing it built (see
+    /// [`NameLookup::find_shared`]), so that it is not built again.
+    pub fn adopt(&mut self, index: NameIndex) {
+        if self.index.is_none() {
+            self.index = Some(index);
+        }
+    }
+
+    /// Before `lookups` lookups made where [`NameLookup::find`] can't be called (by the worker
+    /// threads of a level, which read [`NameLookup::index`]): counted as scans while they fit in
+    /// what is left of [`NAME_LOOKUPS_SCANNED`], else the index is built now, once, for them to
+    /// share.
+    pub fn expect(&mut self, wb: &Workbook, lookups: usize) {
+        if self.index.is_some() {
+            return;
+        }
+        if lookups <= NAME_LOOKUPS_SCANNED.saturating_sub(self.scans) {
+            self.scans += lookups;
+        } else {
+            self.index = Some(NameIndex::new(wb));
+        }
     }
 }
 
@@ -838,6 +910,10 @@ struct Walk<'w, 'n> {
     /// numbered in the order first met: [`Bound`] holds the numbers. They are dropped with the
     /// walk, so a build of many formulas binding their own names doesn't keep their spellings.
     bound_only: HashMap<String, usize>,
+    /// The places in the formula's own tree met so far that may look a defined name up (see
+    /// `name_lookups`): a name or a call of a name not built in that no LET variable or LAMBDA
+    /// parameter in scope binds, found unbound at its `Lookup`, and a call of INDIRECT.
+    name_lookups: usize,
 }
 
 #[cfg(test)]
@@ -1183,6 +1259,7 @@ impl Walk<'_, '_> {
                         .then(|| bound_name(name))
                         .and_then(|f| self.find_spelling(&f));
                     if !spelling.is_some_and(|n| state.bound.contains(n)) {
+                        self.name_lookups = self.name_lookups.saturating_add(usize::from(depth == 0));
                         let list = ranges.last_mut().unwrap_or(&mut out);
                         self.name(sheet, name, list, &mut state.dynamic, Site { depth, in_range });
                     } else {
@@ -1249,7 +1326,12 @@ impl Walk<'_, '_> {
                     state.pending.extend(args.iter().rev().map(|x| visit(x, false)));
                     state.pending.push(visit(callee, matches!(**callee, Expr::Invoke(..))));
                 }
-                Expr::Call(n, args) => self.visit_call(sheet, Site { depth, in_range }, n, args, ranges.last_mut().unwrap_or(&mut out), &mut state),
+                Expr::Call(n, args) => {
+                    if depth == 0 && n == "INDIRECT" {
+                        self.name_lookups = self.name_lookups.saturating_add(1);
+                    }
+                    self.visit_call(sheet, Site { depth, in_range }, n, args, ranges.last_mut().unwrap_or(&mut out), &mut state)
+                }
                 Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => {}
             }
         }
