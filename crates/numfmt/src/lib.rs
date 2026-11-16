@@ -533,16 +533,41 @@ pub fn text_function(v: &Value, code: &str, sys: DateSystem) -> Result<String, C
     if too_long(code) {
         return Err(CellError::Value);
     }
+    let scalar = v.scalar();
+    // Numeric text is converted once, for the integer path and the renderer alike.
+    let text_number = match &scalar {
+        Value::Text(t) => gridcraft_core::parse::parse_number_text(t),
+        _ => None,
+    };
+    // The commonest key-normalising call, `TEXT(id, "0")` over a whole lookup column, is an
+    // integer through the one-digit code: its answer is the integer's decimal digits, so it skips
+    // the code's lookup in the cache and the general renderer (which builds the result piece by
+    // piece per element). Anything with a fraction or a magnitude the renderer handles
+    // differently falls through; `-0` prints as `0` either way.
+    if code == "0" {
+        let n = match &scalar {
+            Value::Empty => Some(0.0),
+            Value::Number(n) => Some(*n),
+            Value::Text(_) => text_number,
+            _ => None,
+        };
+        if let Some(n) = n
+            && n.fract() == 0.0
+            && n.abs() < 1e15
+        {
+            return Ok(format!("{}", n as i64));
+        }
+    }
     let fmt = NumberFormat::parse_cached(code);
     if fmt.inner.invalid {
         return Err(CellError::Value);
     }
-    let n = match v.scalar() {
+    let n = match scalar {
         Value::Error(e) => return Err(e),
         Value::Empty => 0.0,
         Value::Number(n) => n,
         Value::Bool(b) => return Ok(fmt.format_text(if b { "TRUE" } else { "FALSE" }).text),
-        Value::Text(t) => match gridcraft_core::parse::parse_number_text(&t) {
+        Value::Text(t) => match text_number {
             Some(n) => n,
             // Every `@` repeats the text: a result past a cell's limit is `#VALUE!`, so nested
             // TEXT calls can't multiply it further.
