@@ -9,15 +9,24 @@ description = "GridCraft egui frontend (Excel-style UI); swappable — nothing b
 workspace = true
 
 [dependencies]
-# The UI runtime that hosts this egui UI (`src/framework.rs`) and the framework dialogs, from the
-# one craft-libs revision every craft-libs dependency uses (see the root Cargo.toml).
-craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+# The UI runtime that hosts this egui UI (`src/framework.rs`) and the framework dialogs, plus the
+# shared capture slot (`craft_ui::capture`) and the `cloud` feature it now also carries: the Open
+# and Save pages, the account badge, the share dialog and the conflict modal, which every app
+# takes from here rather than draws for itself (`cloud.rs` holds GridCraft's half of it). One
+# craft-libs revision, the one every craft-libs dependency in this workspace uses (see the root
+# Cargo.toml) -- it is past storytold/craft-libs#160, where `cloud` landed in craft-ui, so no
+# separate pin is needed for it anymore.
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", features = ["cloud"] }
 craft-behavior = { workspace = true }
 craft-host = { workspace = true }
 craft-keymap = { workspace = true }
 craft-print = { workspace = true }
 craft-theme = { workspace = true }
 craft-window = { workspace = true }
+# Vendor-neutral cloud types (Entry, Capability, the Files/Sharing contracts). No IO, no provider
+# name: also buildable for the web. Same revision as craft-ui above, so the contract craft-ui's
+# pages state their work through and the contract a host's backend implements are one type.
+craft-cloud = { workspace = true }
 gridcraft-engine = { workspace = true }
 gridcraft-chart = { workspace = true }
 # `monochrome_emoji_fonts` restores the Noto Emoji and emoji-icon faces that 0.37 moved behind

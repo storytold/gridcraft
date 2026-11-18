@@ -26,9 +26,11 @@ gridcraft-ui-egui = { path = "crates/ui-egui" }
 gridcraft-mcp = { path = "crates/mcp" }
 gridcraft-pdf = { path = "crates/pdf" }
 gridcraft-math = { path = "crates/math" }
-# Every craft-libs crate (craft-update, craft-window and the file-format crates here, craft-ui in
-# ui-egui, craft-print in the app, craft-web-api and craft-web-host in the web app) comes from one
-# craft-libs revision.
+# Most craft-libs crates here (craft-update, craft-window and the file-format crates below,
+# craft-print in the app, craft-web-api and craft-web-host in the web app) share one craft-libs
+# revision, the one most of these pins carry. craft-pdf, craft-gridcraft-format and craft-ui /
+# craft-cloud (the latter two in crates/ui-egui/Cargo.toml and below) have each moved on their
+# own, for a feature only that crate needed, and sit on their own newer revision instead.
 # craft-update: app-specific pretend versions apply to startup and manual checks.
 craft-update = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", version = "=0.1.0", features = ["ui"] }
 # PDF RunLength encoding; this revision also fixes the vendored JBIG2 dependency for Git consumers.
@@ -104,6 +106,10 @@ craft-host = { version = "0.1.0", git = "https://github.com/storytold/craft-libs
 craft-keymap = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
 craft-theme = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
 craft-print = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", features = ["ui"] }
+# Vendor-neutral cloud contracts (Entry, Capability; no IO, no provider name): buildable for the
+# web and testable with no service. Same craft-libs revision as every pin above, so the contract
+# craft-ui's pages state their work through and the contract a host's backend implements are one type.
+craft-cloud = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
