@@ -612,7 +612,7 @@ fn keytip_hfif_() {
 fn keytip_hfij_() {
     let mut h = harness(blank());
     sequence(&mut h, "HFIJ", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "home.justify"), "HFIJ must journal home.justify");
+    assert!(h.state().session.journal.iter().any(|(id, _)| id == "edit.fillJustify"), "HFIJ must journal edit.fillJustify");
 }
 
 #[test]
@@ -2886,6 +2886,13 @@ fn keytip_eg_() {
     let mut h = harness(blank());
     sequence(&mut h, "EG", false);
     assert!(h.state().dialog.is_some(), "EG must open the goTo dialog");
+}
+
+#[test]
+fn keytip_eij_() {
+    let mut h = harness(blank());
+    sequence(&mut h, "EIJ", false);
+    assert!(h.state().session.journal.iter().any(|(id, _)| id == "edit.fillJustify"), "EIJ must journal edit.fillJustify");
 }
 
 #[test]
