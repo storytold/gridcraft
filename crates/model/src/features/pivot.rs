@@ -291,6 +291,12 @@ struct LookupInner {
 pub struct PivotLookup(std::sync::Arc<LookupInner>);
 
 impl PivotLookup {
+    /// Whether both are the same index, not merely equal ones: a refresh, and lines inserted or
+    /// deleted inside the report, give a PivotTable a new index.
+    pub fn same(&self, other: &PivotLookup) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// The value cells, if they were set.
     pub fn cells(&self) -> Option<&[PivotDataCell]> {
         self.0.cells.get().map(Vec::as_slice)
