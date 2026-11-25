@@ -1,6 +1,7 @@
 //! Sheet density is a display transform, independent of stored zoom and physical print units.
 
 use egui_kittest::kittest::Queryable as _;
+use gridcraft_engine::cmd::print::{PrintOptions, layout_sheet};
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::{DocState, Session, Trust};
 use serde_json::json;
@@ -61,10 +62,13 @@ fn page_layout_scales_the_screen_not_the_printed_page() {
     h.state_mut().run("view.pageLayout", json!({})).unwrap();
     h.run_steps(4);
     near(cell_size(&h), base_cell_size() * 0.8);
-    let page = h.state().grid.geo.as_ref().unwrap().paper.as_ref().unwrap();
+    let app = h.state();
+    let page = app.grid.geo.as_ref().unwrap().paper.as_ref().unwrap();
     assert_eq!(page.paper_pt, (612.0, 792.0), "US Letter physical points");
-    // Check an independent conversion, not the page object's own z or scale on both sides.
-    assert!((page.page_w * 0.75 * 0.8 - 612.0).abs() < 0.01);
+    // Compare the screen layout's axes with the actual print layout, excluding screen zoom.
+    let printed = layout_sheet(&app.session.active().unwrap().wb, 0, &PrintOptions::default(), None).unwrap();
+    assert!((page.page_w * f64::from(printed.col_px_to_pt) * 0.8 - 612.0).abs() < 0.01);
+    assert!((page.page_h * f64::from(printed.row_px_to_pt) * 0.8 - 792.0).abs() < 0.01);
     let print = |h: &mut crate::common::Harness| {
         let printed = h.state_mut().session.execute("file.print", json!({"range": "A1"})).unwrap();
         assert_eq!(printed["pages"], json!(1));

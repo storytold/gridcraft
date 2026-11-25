@@ -1232,7 +1232,7 @@ pub(super) fn col_edge(geo: &Geo, sh: &Sheet, x: f32) -> Option<(u32, f32)> {
 pub(super) fn row_edge(geo: &Geo, sh: &Sheet, y: f32) -> Option<(u32, f32)> {
     let r = geo.row_at(sh, y);
     for rr in [r, r.saturating_sub(1)] {
-        let edge = geo.y(sh, rr) + sh.row_height(rr) * geo.z;
+        let edge = geo.y_end(sh, rr);
         if (y - edge).abs() <= 3.0 {
             return Some((rr, edge));
         }
@@ -1391,7 +1391,7 @@ fn chart_data_target(geo: &Geo, sh: &Sheet, orig: RangeRef, corner: crate::objec
         geo.fr
     } else {
         let row = geo.row_at(sh, y);
-        nearest_line(geo.y(sh, row), sh.row_height(row) * geo.z, row, y, MAX_ROWS)
+        nearest_line(geo.y(sh, row), geo.row_height(sh, row) * geo.z, row, y, MAX_ROWS)
     };
     let grabbed_col = if sx < 0 { orig.start.col } else { orig.end.col };
     let col_line = if grabbed_col < geo.fc && seam(x, geo.cells.left() + geo.frozen_w) {
