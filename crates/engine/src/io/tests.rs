@@ -1268,3 +1268,14 @@ fn json_without_sheets_keeps_its_text_defaults() -> std::result::Result<(), Box<
     assert_eq!(wb.macros, saved.macros);
     Ok(())
 }
+
+#[test]
+fn pivot_item_formatter_uses_general_for_overlong_codes() {
+    let overlong = format!("#,##0;{}", "\"x\"".repeat(4 * gridcraft_numfmt::MAX_FORMAT_CODE_CHARS));
+    assert!(overlong.len() > 4 * gridcraft_numfmt::MAX_FORMAT_CODE_CHARS);
+
+    let number = gridcraft_core::Value::Number(1000.5);
+    let sys = gridcraft_core::DateSystem::D1900;
+    assert_eq!(format_pivot_item(&number, &overlong, sys), "1000.5");
+    assert_eq!(format_pivot_item(&number, "0.00", sys), "1000.50");
+}

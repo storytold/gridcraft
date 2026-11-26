@@ -310,6 +310,12 @@ fn drop_damaged_values(wb: &mut Workbook) -> Vec<String> {
     vec![format!("The value saved in {first}{more} was damaged, so it was dropped{tail}.")]
 }
 
+/// Formats OOXML PivotTable item labels. `display::parsed` falls back to `General` for overlong
+/// format codes without copying or caching them.
+fn format_pivot_item(value: &gridcraft_core::Value, code: &str, sys: gridcraft_core::DateSystem) -> String {
+    gridcraft_numfmt::format_value(value, &crate::display::parsed(code), sys).text
+}
+
 /// Parses bytes that aren't encrypted, as they are.
 fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
     let kind = FileKind::from_path(name);
@@ -341,13 +347,13 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
     // Text named `.xlsx` is read as text.
     if sniffed == gridcraft_xlsx::Format::Xlsx || (kind == Some(FileKind::Xlsx) && sniffed != gridcraft_xlsx::Format::Csv) {
         // Google Sheets' export wrapper is read as the formula inside when GridCraft calculates it (#2871).
-        let (wb, report) = gridcraft_xlsx::read_xlsx_with(bytes, (XLSX_FUNCTIONS, &gridcraft_calc::is_known_function as &dyn Fn(&str) -> bool))
-            .map_err(|e| {
-                EngineError::Other(match (&e, gridcraft_xlsx::oversized_part(bytes)) {
-                    (gridcraft_xlsx::IoError::TooLarge(_), Some((part, size))) => part_too_large_message(name, &part, size),
-                    _ => format!("We can't open '{name}': {e}"),
-                })
-            })?;
+        let opts = gridcraft_xlsx::ReadOptions { functions: XLSX_FUNCTIONS, known_function: Some(&gridcraft_calc::is_known_function) };
+        let (wb, report) = gridcraft_xlsx::read_xlsx_with_formatter(bytes, opts, format_pivot_item).map_err(|e| {
+            EngineError::Other(match (&e, gridcraft_xlsx::oversized_part(bytes)) {
+                (gridcraft_xlsx::IoError::TooLarge(_), Some((part, size))) => part_too_large_message(name, &part, size),
+                _ => format!("We can't open '{name}': {e}"),
+            })
+        })?;
         return Ok((wb, report.warnings));
     }
     if let Some(read) = read_html_table(name, kind, bytes, csv_as_text) {
