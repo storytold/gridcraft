@@ -31,6 +31,8 @@ pub struct Ctx<'a> {
     pub dxfs: Vec<Style>,
     /// The solid fill colour each dxf states for a colour filter (foreground first).
     pub dxf_fill_colors: Vec<Color>,
+    /// Whether each dxf has an explicit font colour element.
+    pub dxf_has_font_color: Vec<bool>,
     pub palette: Vec<u32>,
     pub(crate) shape_outline_theme: Option<crate::drawing::OutlineTheme>,
     pub date_system: DateSystem,
@@ -326,7 +328,8 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
     if let Some(r) = find_rel(wb_rels, "styles").cloned() {
         let part = cx.pkg.read_xml_with_source(&r.target);
         if let Some((x, bytes)) = cx.optional_part(&r.target, part)? {
-            let StylesIn { xfs, dxfs, dxf_fill_colors, palette, named, num_fmts } = read_styles(&x, &checkboxes, &wb.theme.minor_font);
+            let StylesIn { xfs, dxfs, dxf_fill_colors, dxf_has_font_color, palette, named, num_fmts } =
+                read_styles(&x, &checkboxes, &wb.theme.minor_font);
             if x.child("tableStyles").and_then(|styles| styles.child("tableStyle")).is_some() {
                 match crate::table_styles::read(&bytes, &palette) {
                     Ok(styles) => wb.preserved_table_styles = styles.map(Arc::new),
@@ -343,6 +346,7 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
             cx.xf_map = xfs.into_iter().enumerate().map(|(i, s)| if i == 0 { StyleId::DEFAULT } else { cx.styles.intern(s) }).collect();
             cx.dxfs = dxfs;
             cx.dxf_fill_colors = dxf_fill_colors;
+            cx.dxf_has_font_color = dxf_has_font_color;
             cx.palette = palette;
             wb.cell_styles = named;
         }
@@ -445,6 +449,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         xf_map: vec![],
         dxfs: vec![],
         dxf_fill_colors: vec![],
+        dxf_has_font_color: vec![],
         palette: crate::tables::INDEXED.to_vec(),
         shape_outline_theme: None,
         date_system: DateSystem::D1900,

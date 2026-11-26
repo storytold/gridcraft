@@ -1349,6 +1349,7 @@ mod tests {
             xf_map: vec![],
             dxfs: vec![],
             dxf_fill_colors: vec![],
+            dxf_has_font_color: vec![],
             palette: vec![],
             shape_outline_theme: None,
             date_system: DateSystem::D1900,
