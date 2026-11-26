@@ -88,9 +88,9 @@ fn first_page_number_is_read_and_written_back() {
     // In the schema's order with the other attributes: after the scale, before Fit To.
     let mut wb = back;
     wb.sheet_mut(0).unwrap().print.scale = 80;
-    wb.sheet_mut(0).unwrap().print.fit_to = Some((1, 2));
+    wb.sheet_mut(0).unwrap().print.fit_to = Some((2, 3));
     let xml = sheet_xml(&write_xlsx(&wb).unwrap());
-    assert!(page_setup(&xml).contains(r#"scale="80" firstPageNumber="7" fitToWidth="1""#), "{xml}");
+    assert!(page_setup(&xml).contains(r#"scale="80" firstPageNumber="7" fitToWidth="2""#), "{xml}");
     // Automatic: no number, a number Excel keeps without using it, and `useFirstPageNumber="0"`.
     for body in [
         r#"<sheetData/><pageSetup paperSize="9" orientation="portrait"/>"#,
@@ -108,4 +108,81 @@ fn first_page_number_is_read_and_written_back() {
     wb.sheet_mut(0).unwrap().print.first_page_number = Some(1);
     let xml = sheet_xml(&write_xlsx(&wb).unwrap());
     assert!(xml.contains(r#"firstPageNumber="1""#) && xml.contains(r#"useFirstPageNumber="1""#), "{xml}");
+}
+
+#[test]
+fn scale_and_default_fit_to_do_not_inject_fit_to_width_or_height() {
+    // Explicit scale without fitToPage must not emit fitToWidth / fitToHeight or fitToPage.
+    let body_scale = r#"<sheetFormatPr defaultRowHeight="12.75"/><sheetData/><pageSetup scale="50" orientation="landscape"/>"#;
+    let (wb, _) = read_xlsx(&minimal(body_scale, &[], "", "")).unwrap();
+    assert_eq!(wb.sheet(0).unwrap().print.scale, 50);
+    assert_eq!(wb.sheet(0).unwrap().print.fit_to, None);
+    let xml = sheet_xml(&write_xlsx(&wb).unwrap());
+    let ps = page_setup(&xml);
+    assert!(ps.contains(r#"scale="50""#), "{ps}");
+    assert!(!ps.contains("fitToWidth") && !ps.contains("fitToHeight"), "{ps}");
+    assert!(!xml.contains("fitToPage"), "{xml}");
+    assert!(!xml.contains(r#"customHeight="1""#), "non-custom defaultRowHeight must not inject customHeight: {xml}");
+
+    // fitToPage="1" with schema-default 1x1 (omitted fitToWidth/fitToHeight) and explicit scale
+    // preserves fitToPage and scale without injecting fitToWidth="1" fitToHeight="1".
+    let body_fit = r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetFormatPr defaultRowHeight="21.95" customHeight="1"/><sheetData/><pageSetup scale="48" orientation="portrait"/>"#;
+    let (wb, _) = read_xlsx(&minimal(body_fit, &[], "", "")).unwrap();
+    assert_eq!(wb.sheet(0).unwrap().print.scale, 48);
+    assert_eq!(wb.sheet(0).unwrap().print.fit_to, Some((1, 1)));
+    let bytes = write_xlsx(&wb).unwrap();
+    let xml = sheet_xml(&bytes);
+    let ps = page_setup(&xml);
+    assert!(xml.contains(r#"<pageSetUpPr fitToPage="1"/>"#), "{xml}");
+    assert!(ps.contains(r#"scale="48""#), "{ps}");
+    assert!(!ps.contains("fitToWidth") && !ps.contains("fitToHeight"), "{ps}");
+    assert!(xml.contains(r#"defaultRowHeight="21.95" customHeight="1""#), "{xml}");
+    let (back, _) = read_xlsx(&bytes).unwrap();
+    assert_eq!(back.sheet(0).unwrap().print.scale, 48);
+    assert_eq!(back.sheet(0).unwrap().print.fit_to, Some((1, 1)));
+}
+
+#[test]
+fn imported_default_row_height_keeps_its_flag_until_edited() {
+    // Omitted and explicit false flags both stay omitted when the imported height survives JSON.
+    for flag in ["", r#" customHeight="0""#] {
+        let body = format!(r#"<sheetFormatPr defaultRowHeight="12.7"{flag}/><sheetData/>"#);
+        let (wb, _) = read_xlsx(&minimal(&body, &[], "", "")).unwrap();
+        let mut back: Workbook = serde_json::from_str(&serde_json::to_string(&wb).unwrap()).unwrap();
+        let xml = sheet_xml(&write_xlsx(&back).unwrap());
+        assert!(xml.contains(r#"defaultRowHeight="12.7""#) && !xml.contains("customHeight"), "{xml}");
+
+        // Even the next representable height is an edit, as is a change back to the app default.
+        let tiny_edit = back.sheet(0).unwrap().default_row_height.next_up();
+        for height in [tiny_edit, gridcraft_model::DEFAULT_ROW_HEIGHT] {
+            back.sheet_mut(0).unwrap().default_row_height = height;
+            let xml = sheet_xml(&write_xlsx(&back).unwrap());
+            assert!(xml.contains(r#"customHeight="1""#), "edited height {height}: {xml}");
+        }
+    }
+
+    // Explicit customHeight="1" survives JSON and a change to the app default.
+    let body_custom = r#"<sheetFormatPr defaultRowHeight="21.95" customHeight="1"/><sheetData/>"#;
+    let (wb_custom, _) = read_xlsx(&minimal(body_custom, &[], "", "")).unwrap();
+    let mut back_custom: Workbook = serde_json::from_str(&serde_json::to_string(&wb_custom).unwrap()).unwrap();
+    let xml_custom = sheet_xml(&write_xlsx(&back_custom).unwrap());
+    assert!(xml_custom.contains(r#"defaultRowHeight="21.95" customHeight="1""#), "{xml_custom}");
+    back_custom.sheet_mut(0).unwrap().default_row_height = gridcraft_model::DEFAULT_ROW_HEIGHT;
+    let xml_custom = sheet_xml(&write_xlsx(&back_custom).unwrap());
+    assert!(xml_custom.contains(r#"defaultRowHeight="15" customHeight="1""#), "{xml_custom}");
+}
+
+#[test]
+fn programmatic_default_row_height_emits_custom_height_only_for_nondefault() {
+    // 15pt (20px) is the programmatic default, including after JSON serde.
+    let mut prog = Workbook::new();
+    let prog_json = serde_json::to_string(&prog).unwrap();
+    assert!(!prog_json.contains("default_row_height_custom"), "None must be omitted from JSON: {prog_json}");
+    let xml_default = sheet_xml(&write_xlsx(&prog).unwrap());
+    assert!(!xml_default.contains(r#"customHeight="1""#), "default 15pt programmatic sheet must omit customHeight: {xml_default}");
+
+    prog.sheet_mut(0).unwrap().default_row_height = 24.0;
+    let prog_back: Workbook = serde_json::from_str(&serde_json::to_string(&prog).unwrap()).unwrap();
+    let xml_tall = sheet_xml(&write_xlsx(&prog_back).unwrap());
+    assert!(xml_tall.contains(r#"defaultRowHeight="18" customHeight="1""#), "non-15pt programmatic sheet must emit customHeight: {xml_tall}");
 }
