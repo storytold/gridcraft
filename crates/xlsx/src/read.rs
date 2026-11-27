@@ -63,7 +63,7 @@ pub struct Ctx<'a> {
     /// The current sheet's charts read from chart parts: (model chart id, chart part name). Their
     /// original XML is kept for saving (see `passthrough`).
     pub chart_parts: Vec<(u32, String)>,
-    /// Cell elements read so far, across every sheet (capped by `sheet_read::MAX_CELLS`).
+    /// Cell elements charged across retained sheets and the one being read (capped by `sheet_read::MAX_CELLS`).
     pub cells: u64,
 }
 
@@ -523,7 +523,6 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
             Err(e) => {
                 cx.warn(format!("sheet \"{name}\" could not be read: {e}"));
-                cx.legacy_formulas.clear();
                 (Sheet::new(name.clone()), Default::default())
             }
         };
