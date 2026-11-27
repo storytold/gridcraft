@@ -44,25 +44,31 @@ const MAX_SCRIPT_CHARS: usize = MAX_FORMULA_CHARS + 1;
 /// may name one script, so without it a small part could fill memory.
 pub const MAX_CODE_BYTES: usize = 64 * 1024 * 1024;
 
+/// Workbook-wide charges that can be rolled back if the worksheet is discarded.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ScriptUsage {
+    /// Bytes of code the cells may still take ([`MAX_CODE_BYTES`] in all).
+    pub(crate) budget: usize,
+    /// Python cells that kept only their value: no such script or code, or over the budget.
+    missing: usize,
+}
+
 /// The scripts read from a workbook's Python part, and what the cells took from them.
 #[derive(Default)]
 pub struct ScriptsIn {
     /// Each script's code, `None` for a script whose code the parser dropped at the element cap:
     /// a cell naming it keeps only its value, as for a script the part doesn't hold.
     scripts: Vec<Option<String>>,
-    /// Bytes of code the cells may still take ([`MAX_CODE_BYTES`] in all).
-    budget: usize,
-    /// Python cells that kept only their value: no such script or code, or over the budget.
-    missing: usize,
+    pub(crate) usage: ScriptUsage,
 }
 
 impl ScriptsIn {
     /// The warning for the Python cells that kept only their value, if any.
     pub fn warning(&self) -> Option<String> {
-        (self.missing > 0).then(|| {
+        (self.usage.missing > 0).then(|| {
             format!(
                 "{} Python cell(s) name code the file's Python part doesn't hold (or holds too much of); they kept only their values",
-                self.missing
+                self.usage.missing
             )
         })
     }
@@ -71,7 +77,7 @@ impl ScriptsIn {
 /// Reads the workbook's Python part, if it has one. A damaged part is a warning: its cells keep
 /// their values.
 pub fn read(cx: &mut Ctx<'_>, rels: &[crate::package::Rel]) -> Result<ScriptsIn, IoError> {
-    let mut out = ScriptsIn { budget: MAX_CODE_BYTES, ..ScriptsIn::default() };
+    let mut out = ScriptsIn { usage: ScriptUsage { budget: MAX_CODE_BYTES, missing: 0 }, ..ScriptsIn::default() };
     let Some(rel) = rels.iter().find(|r| !r.external && r.kind.eq_ignore_ascii_case(REL_KIND)) else { return Ok(out) };
     let bytes = match cx.pkg.read_optional_limited(&rel.target, MAX_PART_BYTES) {
         Ok(Some(b)) => b,
@@ -197,7 +203,11 @@ pub enum PyFormula {
 /// formula's own text, which keeps line breaks in literal code.
 pub fn cell_code(scripts: &mut ScriptsIn, formula: &gridcraft_model::Formula, raw: &str) -> PyFormula {
     // The cheap test first: most formulas are not `PY(` calls.
-    if !gridcraft_model::python::is_py_formula(&formula.text) {
+    if let Some((base, _, _)) = formula.expr_shifted() {
+        if !matches!(base.as_ref(), Expr::Call(name, _) if name.eq_ignore_ascii_case("PY")) {
+            return PyFormula::Not;
+        }
+    } else if !gridcraft_model::python::is_py_formula(&formula.text()) {
         return PyFormula::Not;
     }
     let expr = formula.expr_arc();
@@ -205,13 +215,13 @@ pub fn cell_code(scripts: &mut ScriptsIn, formula: &gridcraft_model::Formula, ra
         return PyCode::from_formula(raw).map_or(PyFormula::Not, PyFormula::Code);
     };
     let code = scripts.scripts.get(index).and_then(Option::as_deref).map(|code| with_params(code, params));
-    match code.filter(|c| c.len() <= scripts.budget) {
+    match code.filter(|c| c.len() <= scripts.usage.budget) {
         Some(code) => {
-            scripts.budget -= code.len();
+            scripts.usage.budget -= code.len();
             PyFormula::Code(PyCode { object, ..PyCode::new(&code) })
         }
         None => {
-            scripts.missing += 1;
+            scripts.usage.missing += 1;
             PyFormula::Missing
         }
     }
@@ -291,7 +301,7 @@ mod tests {
     }
 
     fn scripts(list: &[&str]) -> ScriptsIn {
-        ScriptsIn { scripts: list.iter().map(|s| Some(s.to_string())).collect(), budget: MAX_CODE_BYTES, missing: 0 }
+        ScriptsIn { scripts: list.iter().map(|s| Some(s.to_string())).collect(), usage: ScriptUsage { budget: MAX_CODE_BYTES, missing: 0 } }
     }
 
     #[test]
@@ -320,12 +330,12 @@ mod tests {
     #[test]
     fn hostile_scripts_are_bounded() {
         // Many formulas naming one script take from one budget.
-        let code = "x".repeat(1_000);
-        let mut s = ScriptsIn { scripts: vec![Some(code)], budget: 2_500, missing: 0 };
+        let mut s = scripts(&[&"x".repeat(1_000)]);
+        s.usage.budget = 2_500;
         let f = formula("_xlfn._xlws.PY(0,0)");
         let taken = (0..5).filter(|_| matches!(cell_code(&mut s, &f, ""), PyFormula::Code(_))).count();
         assert_eq!(taken, 2);
-        assert_eq!(s.missing, 3);
+        assert_eq!(s.usage.missing, 3);
         // A parameter repeated many times stops growing the code just past a cell's limit.
         let many = "%P2%".repeat(5_000);
         let out = with_params(&many, &[Expr::Name("A_VERY_LONG_NAME_FOR_A_RANGE".into())]);

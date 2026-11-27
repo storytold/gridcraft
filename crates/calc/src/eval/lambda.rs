@@ -95,6 +95,7 @@ impl<'h> Evaluator<'h> {
         };
         self.calls += 1;
         let saved = std::mem::replace(&mut self.env, l.env.clone());
+        let saved_shift = std::mem::replace(&mut self.shift, l.shift);
         self.env.extend(bound);
         // A LAMBDA body is a formula of its own, so Excel snaps it by the root rule in every context
         // (named, inline, LET-bound, MAP, REDUCE, SCAN, MAKEARRAY, BYROW, BYCOL; LAMBDA probe, observed
@@ -119,11 +120,13 @@ impl<'h> Evaluator<'h> {
                     self.env.clear();
                     self.env.extend(next.env.iter().cloned());
                     self.env.extend(bound);
+                    self.shift = next.shift;
                     step = if snap_root(&next.body) { Tail::Done(Ev::V(self.value_root(&next.body))) } else { self.tail_step(&next.body) };
                 }
             }
         };
         self.env = saved;
+        self.shift = saved_shift;
         self.calls -= 1;
         r
     }
@@ -155,7 +158,7 @@ impl<'h> Evaluator<'h> {
         if let Some(f) = e.and_then(|x| self.function_by_name(x)) {
             let params: Vec<String> = (0..arity).map(|i| format!("_xleta.{i}")).collect();
             let body = Expr::Call(f, params.iter().map(|p| Expr::Name(p.clone())).collect());
-            return Some(Arc::new(Lambda { params, body, env: Vec::new() }));
+            return Some(Arc::new(Lambda { params, body, env: Vec::new(), shift: (0, 0) }));
         }
         match e.map(|x| self.eval(x)) {
             Some(Ev::L(l)) => Some(l),
