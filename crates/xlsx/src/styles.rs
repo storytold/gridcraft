@@ -68,9 +68,7 @@ pub fn read_font(e: &El, palette: &[u32]) -> Font {
 fn model_font(f: &craft_xlsx::Font, palette: &[u32]) -> Font {
     let def = Font::default();
     let color = match f.color.map(|c| (c.source, c.tint)) {
-        Some((craft_xlsx::ColorSource::Theme(t), tint)) if t <= 11 => {
-            Color::Theme(t as u8, (tint * 1000.0).round().clamp(-1000.0, 1000.0) as i16)
-        }
+        Some((craft_xlsx::ColorSource::Theme(t), tint)) if t <= 11 => Color::Theme(t as u8, (tint * 1000.0).round().clamp(-1000.0, 1000.0) as i16),
         Some((craft_xlsx::ColorSource::Rgb(v), _)) => Color::Rgb(v & 0xFF_FFFF),
         Some((craft_xlsx::ColorSource::Indexed(i), _)) => palette.get(i as usize).copied().map(Color::Rgb).unwrap_or(Color::Auto),
         _ => Color::Auto,
