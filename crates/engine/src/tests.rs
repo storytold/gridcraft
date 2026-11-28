@@ -6404,7 +6404,7 @@ fn imported_pivot_chart_names_follow_edits_after_a_save() {
     let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for i in 0..input.len() {
         let mut part = input.by_index(i).unwrap();
-        if part.name() == "xl/charts/chart1.xml" {
+        if part.name().unwrap() == "xl/charts/chart1.xml" {
             let mut xml = String::new();
             part.read_to_string(&mut xml).unwrap();
             for (formula, name) in &refs {
@@ -6413,7 +6413,7 @@ fn imported_pivot_chart_names_follow_edits_after_a_save() {
                 let to = if *name == "Title" { format!("<c:f>([0]!{name})</c:f>") } else { format!("<c:f>[0]!{name}</c:f>") };
                 xml = xml.replace(&from, &to);
             }
-            output.start_file(part.name(), zip::write::SimpleFileOptions::default()).unwrap();
+            output.start_file(part.name().unwrap(), zip::write::SimpleFileOptions::default()).unwrap();
             output.write_all(xml.as_bytes()).unwrap();
         } else {
             output.raw_copy_file(part).unwrap();
