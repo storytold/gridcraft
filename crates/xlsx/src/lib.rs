@@ -18,6 +18,7 @@ mod controls;
 mod crypto;
 mod csv;
 mod drawing;
+mod extlist;
 mod feature_bags;
 mod fmla;
 mod ods;
@@ -49,7 +50,7 @@ use gridcraft_model::{CsvEncoding, Workbook};
 pub use crypto::{DecryptError, check_encryption, decrypt};
 pub use csv::{
     CsvWritten, MAX_CSV_BYTES, decode_text, decode_text_as, read_csv, read_csv_with_report, write_csv, write_csv_encoded, write_csv_encoded_report,
-    write_csv_limited,
+    write_csv_limited, write_tsv, write_tsv_encoded_report,
 };
 pub use ods::read_ods;
 pub use package::MAX_PART;

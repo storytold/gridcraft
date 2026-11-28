@@ -53,6 +53,10 @@ impl FileKind {
 /// The error for an encrypted workbook opened without a password contains this. The interface
 /// asks for the password when it sees it; programmatic callers pass `password` instead.
 pub const PASSWORD_REQUIRED: &str = "is password-protected. Enter its password to open it.";
+/// The error for a workbook with a password to modify, opened with neither that password
+/// (`modifyPassword`) nor `readOnly`, contains this. The interface asks for the password or a
+/// read-only open when it sees it.
+pub const MODIFY_PASSWORD_REQUIRED: &str = "is reserved by its author. Enter the password to modify it, or open it read-only.";
 /// The error for a wrong password contains this.
 pub const WRONG_PASSWORD: &str = "The password is incorrect.";
 /// The first open warning of a workbook decrypted with its password.
@@ -161,6 +165,7 @@ fn open_plain(name: &str, bytes: &[u8], csv_as_text: bool, encoding: CsvEncoding
     crate::cmd::controls::load_action_names(&mut wb);
     warnings.extend(adopt_python(&mut wb));
     warnings.extend(enforce_python_limits(&mut wb));
+    crate::cmd::data::migrate_loaded_autofilters(&mut wb);
     Ok((wb, warnings))
 }
 
@@ -336,10 +341,13 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool, encoding: CsvEncoding
             let mut wb: Workbook = craft_gridcraft_format::read(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
             wb.styles.rebuild_index();
             if wb.sheets.is_empty() {
-                // The file's macros are read after this (`macros::load`), so they come along.
+                // The file's macros are read after this (`macros::load`), so they come along, and
+                // so do its text defaults: a save would otherwise lose them.
                 let macros = std::mem::take(&mut wb.macros_read);
+                let text_defaults = std::mem::take(&mut wb.text_defaults);
                 wb = Workbook::new();
                 wb.macros_read = macros;
+                wb.text_defaults = text_defaults;
             }
             // The file's band placement and cell count are derived state: rebuild them from the
             // cells themselves, dropping what is outside the sheet grid (#1008).
@@ -576,14 +584,12 @@ pub fn save_bytes_as_encoded_report(wb: &Workbook, path: &str, kind: FileKind, e
         }
         // A workbook read from CSV keeps the separator and the encoding it was read with (a `;`
         // Shift-JIS file stays a `;` Shift-JIS file), unless this write names one.
-        FileKind::Csv => match wb.sheet(sheet) {
-            Some(sh) => csv(wb, sh, wb.csv_delimiter.unwrap_or(b','), encoding, explicit),
-            None => Ok((Vec::new(), None)),
-        },
-        FileKind::Tsv => match wb.sheet(sheet) {
-            Some(sh) => csv(wb, sh, b'\t', encoding, explicit),
-            None => Ok((Vec::new(), None)),
-        },
+        FileKind::Csv => wb
+            .sheet(sheet)
+            .map(|sh| csv(wb, sh, Some(wb.csv_delimiter.unwrap_or(b',')), encoding, explicit))
+            .transpose()
+            .map(Option::unwrap_or_default),
+        FileKind::Tsv => wb.sheet(sheet).map(|sh| csv(wb, sh, None, encoding, explicit)).transpose().map(Option::unwrap_or_default),
         FileKind::Json => crate::macros::json_bytes(wb).map(|bytes| (bytes, None)),
         FileKind::Html => to_html(wb, sheet).map(|text| (text.into_bytes(), None)),
     }
@@ -618,7 +624,8 @@ pub fn source_path(path: &str) -> Option<std::path::PathBuf> {
 /// `&` converts it (15 significant digits); from 1E+15 as the shortest digits that read back as
 /// the same value (every integer below 1e16 exactly, so long identifiers survive); small numbers
 /// that `&` writes in scientific notation as their 15 digits in full.
-fn csv(wb: &Workbook, sh: &Sheet, delimiter: u8, encoding: CsvEncoding, explicit: bool) -> Result<(Vec<u8>, Option<CsvLoss>)> {
+/// `delimiter` `None` writes a tab-separated file (`.tsv`, `.txt`).
+fn csv(wb: &Workbook, sh: &Sheet, delimiter: Option<u8>, encoding: CsvEncoding, explicit: bool) -> Result<(Vec<u8>, Option<CsvLoss>)> {
     write_delimited(sh, delimiter, encoding, explicit, |c| crate::display::value_text(wb, sh, c))
 }
 
@@ -654,25 +661,33 @@ impl CsvLoss {
     }
 }
 
-/// Writes one sheet as CSV/TSV in `encoding`. `explicit` says the caller named that code page:
-/// characters it cannot spell then become `?` and are counted ([`CsvLoss::replaced`]). A code page
-/// the workbook only remembered is never allowed to lose characters — the sheet is written as
-/// UTF-8 instead ([`CsvLoss::fell_back_to_utf8`]).
+/// Writes one sheet as CSV/TSV in `encoding` (`delimiter` `None`: tabs). `explicit` says the caller
+/// named that code page: characters it cannot spell then become `?` and are counted
+/// ([`CsvLoss::replaced`]). A code page the workbook only remembered is never allowed to lose
+/// characters — the sheet is written as UTF-8 instead ([`CsvLoss::fell_back_to_utf8`]).
 fn write_delimited(
     sh: &Sheet,
-    delimiter: u8,
+    delimiter: Option<u8>,
     encoding: CsvEncoding,
     explicit: bool,
     cell_text: impl Fn(CellRef) -> String,
 ) -> Result<(Vec<u8>, Option<CsvLoss>)> {
-    let written = gridcraft_xlsx::write_csv_encoded_report(sh, delimiter, encoding, &cell_text).map_err(|e| EngineError::Other(e.to_string()))?;
+    let written = match delimiter {
+        Some(d) => gridcraft_xlsx::write_csv_encoded_report(sh, d, encoding, &cell_text),
+        None => gridcraft_xlsx::write_tsv_encoded_report(sh, encoding, &cell_text),
+    }
+    .map_err(|e| EngineError::Other(e.to_string()))?;
     if written.replaced == 0 {
         return Ok((written.bytes, None));
     }
     if explicit {
         return Ok((written.bytes, Some(CsvLoss { encoding, replaced: written.replaced, fell_back_to_utf8: false })));
     }
-    let utf8 = gridcraft_xlsx::write_csv_encoded(sh, delimiter, CsvEncoding::Utf8, &cell_text).map_err(|e| EngineError::Other(e.to_string()))?;
+    let utf8 = match delimiter {
+        Some(d) => gridcraft_xlsx::write_csv_encoded(sh, d, CsvEncoding::Utf8, &cell_text),
+        None => gridcraft_xlsx::write_tsv(sh, &cell_text),
+    }
+    .map_err(|e| EngineError::Other(e.to_string()))?;
     Ok((utf8, Some(CsvLoss { encoding, replaced: 0, fell_back_to_utf8: true })))
 }
 
@@ -695,7 +710,7 @@ pub fn csv_values_bytes_report(wb: &Workbook, encoding: Option<CsvEncoding>) -> 
     let Some(sh) = wb.sheet(wb.active_sheet()) else { return Ok((Vec::new(), None)) };
     let explicit = encoding.is_some();
     let encoding = encoding.or(wb.csv_encoding).unwrap_or(CsvEncoding::Utf8);
-    write_delimited(sh, wb.csv_delimiter.unwrap_or(b','), encoding, explicit, |c| match sh.value(c) {
+    write_delimited(sh, Some(wb.csv_delimiter.unwrap_or(b',')), encoding, explicit, |c| match sh.value(c) {
         gridcraft_core::Value::Number(n) if n.is_finite() => {
             let shape = crate::display::parsed(wb.styles.get(sh.style_id(c)).num_fmt.as_str()).date_shape(n);
             match shape.zip(gridcraft_core::date::datetime_from_serial(wb.date_system, n)) {
@@ -1265,43 +1280,14 @@ pub fn write_file(path: &str, _bytes: &[u8]) -> Result<()> {
     Err(EngineError::Other(format!("{path}: no file system in the browser")))
 }
 
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 pub fn base64_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b = [chunk.first().copied().unwrap_or(0), chunk.get(1).copied().unwrap_or(0), chunk.get(2).copied().unwrap_or(0)];
-        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(B64[((n >> (18 - 6 * i)) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
+    gridcraft_model::b64::encode(data)
 }
 
+/// Base64, or a `data:` URL's base64 payload.
 pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let s = s.split_once(',').filter(|(h, _)| h.starts_with("data:")).map(|(_, b)| b).unwrap_or(s);
-    let mut out = Vec::with_capacity(s.len() / 4 * 3);
-    let mut buf = 0u32;
-    let mut bits = 0;
-    for c in s.bytes() {
-        if c == b'=' || c.is_ascii_whitespace() {
-            continue;
-        }
-        let v = B64.iter().position(|&x| x == c)? as u32;
-        buf = (buf << 6) | v;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buf >> bits) as u8);
-            buf &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
+    gridcraft_model::b64::decode(s)
 }
 
 /// Pixel size of a PNG or JPEG from its header.
