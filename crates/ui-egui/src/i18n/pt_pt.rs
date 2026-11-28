@@ -620,7 +620,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Values range (blank: second column of the selection):" => "Intervalo de valores (em branco: segunda coluna da seleção):",
         "Confidence interval" => "Intervalo de confiança",
         "Confidence level (%):" => "Nível de confiança (%):",
-        "Seasonality (auto, 0 for none, or a season length):" => "Sazonalidade (automática, 0 para nenhuma ou a duração de um período):",
+        "Seasonality (auto, 0 for none, or a season length):" => "Sazonalidade (auto, 0 para nenhuma ou a duração de um período):",
         "Fill missing points using" => "Preencher pontos em falta com",
         "Interpolation" => "Interpolação",
         "Zeros" => "Zeros",

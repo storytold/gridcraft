@@ -110,7 +110,7 @@ Localized German formulas and numbers are in PR #163. Detail: [localization-pari
 | Arabic | ar | catalog pending; shared shaping/bidi works | 0% |
 | French | fr | none | 0% |
 | Portuguese | pt-BR | menus, File view, dialogs | ~43% |
-| Portuguese (Portugal) | pt-pt | menus, File view, dialogs | ~46% |
+| Portuguese (Portugal) | pt-pt | menus, File view, dialogs | ~52% |
 | Indonesian | id | none | 0% |
 | Japanese | ja | menus, File view, dialogs, messages | ~43% |
 | German | de | menus only | ~12% |
