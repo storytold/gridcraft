@@ -6390,11 +6390,15 @@ fn imported_pivot_chart_names_follow_edits_after_a_save() {
     chart.pivot = Some("Sheet1!PivotTable1".into());
     let series = &chart.series[0];
     let refs = [(series.name.clone().unwrap(), "Title"), (series.categories.clone().unwrap(), "Labels"), (series.values.clone(), "MyValues")];
+    let mut literal = series.clone();
+    literal.name = Some("\"(Title)\"".into());
+    chart.series.push(literal);
     for (formula, name) in &refs {
         wb.names.push(DefinedName { name: (*name).into(), scope: None, formula: formula.clone(), comment: String::new(), hidden: false });
     }
     // Original fixture: write our own cell-reference caches, then change just c:f to names.
-    // This keeps the import witness independent of named-cache emission on save.
+    // This keeps the import witness independent of named-cache emission on save. A title
+    // name wrapped in parentheses must stay live while it is plotted and saved too.
     let bytes = gridcraft_xlsx::write_xlsx(wb).unwrap();
     let mut input = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -6406,7 +6410,8 @@ fn imported_pivot_chart_names_follow_edits_after_a_save() {
             for (formula, name) in &refs {
                 let from = format!("<c:f>{formula}</c:f>");
                 assert!(xml.contains(&from));
-                xml = xml.replace(&from, &format!("<c:f>[0]!{name}</c:f>"));
+                let to = if *name == "Title" { format!("<c:f>([0]!{name})</c:f>") } else { format!("<c:f>[0]!{name}</c:f>") };
+                xml = xml.replace(&from, &to);
             }
             output.start_file(part.name(), zip::write::SimpleFileOptions::default()).unwrap();
             output.write_all(xml.as_bytes()).unwrap();
@@ -6421,11 +6426,13 @@ fn imported_pivot_chart_names_follow_edits_after_a_save() {
         gridcraft_chart::resolve(wb, 0, &wb.sheet(0).unwrap().charts[0])
     };
     let before = resolved(&s);
+    assert_eq!(before.series[1].name, "(Title)");
     s.execute("range.setValues", json!({"range": "A1", "values": [[null, "Updated"], ["changed", 7]]})).unwrap();
     let after = resolved(&s);
     assert_ne!(after.series[0].values, before.series[0].values);
     assert_ne!(after.categories, before.categories);
     assert_ne!(after.series[0].name, before.series[0].name);
+    assert_eq!(after.series[1].name, before.series[1].name, "the explicitly literal title stays literal");
     let saved = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
     s.execute("file.open", json!({"name": "saved-pivot.xlsx", "base64": crate::io::base64_encode(&saved)})).unwrap();
     assert_eq!(resolved(&s), after);

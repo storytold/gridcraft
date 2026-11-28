@@ -178,7 +178,7 @@ fn pivot_charts_keep_the_cache_for_stale_missing_and_cyclic_names() {
 fn pivot_chart_names_are_loaded_before_cache_matching_and_survive_a_save() {
     // Original package built from the XML below, with matching named categories, values and title.
     let s =
-        ser(&str_cache("[0]!Title", &["Sales"]), &str_cache("Data!Labels", &["a", "b"]), &num_cache("[0]!MyValues", 2, &[(0, "1"), (1, "2")]));
+        ser(&str_cache("([0]!Title)", &["Sales"]), &str_cache("Data!Labels", &["a", "b"]), &num_cache("[0]!MyValues", 2, &[(0, "1"), (1, "2")]));
     let chart = chart_xml(true, &format!("<c:pieChart>{s}</c:pieChart>"), "");
     let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="4572000" cy="2743200"/><xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="C"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>"#;
     let rel = |kind: &str, target: &str| {
@@ -197,9 +197,9 @@ fn pivot_chart_names_are_loaded_before_cache_matching_and_survive_a_save() {
     ];
     let (wb, _) = crate::read_xlsx(&super::minimal(body, &parts, "", names)).unwrap();
     let (back, _) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
-    for wb in [&wb, &back] {
+    for (wb, title) in [(&wb, "(Title)"), (&back, "Title")] {
         let s = &wb.sheets[0].charts[0].series[0];
-        assert_eq!((s.name.as_deref(), s.categories.as_deref(), s.values.as_str()), (Some("Title"), Some("Data!Labels"), "MyValues"));
+        assert_eq!((s.name.as_deref(), s.categories.as_deref(), s.values.as_str()), (Some(title), Some("Data!Labels"), "MyValues"));
     }
 }
 
@@ -321,6 +321,22 @@ fn series_names_with_quotes_survive_a_save() {
     let xml = crate::chartex::write_chartex(&Workbook::new(), 0, &c, &mut names);
     let back = crate::chartex::read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
     assert_eq!(shown(back.series[0].name.as_deref()).as_deref(), Some("Sales \"East\""));
+}
+
+#[test]
+fn literal_parenthesized_series_titles_stay_literal_in_both_chart_formats() {
+    let mut wb = book("Graph", &[("A1", Value::text("Live title"))]);
+    wb.names.push(defined_name("Title", None, "Graph!$A$1"));
+    let s = ser("<c:v>(Title)</c:v>", "", &num_cache("Graph!$B$1", 1, &[(0, "1")]));
+    let mut c = read_in(&wb, &chart_xml(false, &format!("<c:pieChart>{s}</c:pieChart>"), ""));
+    let back = read_in(&wb, &crate::chart::write_chart(&wb, 0, &c, ""));
+    assert_eq!(back.series[0].name.as_deref(), Some("\"(Title)\""));
+
+    c.kind = ChartKind::Waterfall;
+    c.series[0].values = "{1}".into();
+    let xml = crate::chartex::write_chartex(&wb, 0, &c, &mut Vec::new());
+    let back = crate::chartex::read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+    assert_eq!(back.series[0].name.as_deref(), Some("\"(Title)\""));
 }
 
 #[test]

@@ -705,6 +705,34 @@ impl Workbook {
             .find(|n| n.scope == Some(sheet) && n.name.eq_ignore_ascii_case(name))
             .or_else(|| self.names.iter().find(|n| n.scope.is_none() && n.name.eq_ignore_ascii_case(name)))
     }
+    /// A formula that is a defined-name reference, allowing enclosing parentheses: its
+    /// explicitly qualified sheet (if any), bare name, and definition visible there. An
+    /// unknown name has no definition; other expressions and missing sheets return `None`.
+    pub fn name_reference(&self, sheet: usize, formula: &str) -> Option<(Option<usize>, String, Option<&DefinedName>)> {
+        let mut expr = gridcraft_formula::parse(formula.trim()).ok()?;
+        loop {
+            match expr {
+                Expr::Paren(inner) => expr = *inner,
+                Expr::Name(name) => return self.name_reference_parts(sheet, name),
+                _ => return None,
+            }
+        }
+    }
+
+    fn name_reference_parts(&self, sheet: usize, name: String) -> Option<(Option<usize>, String, Option<&DefinedName>)> {
+        // The parser has unquoted the sheet; preserve spaces and embedded `!`.
+        match name.rsplit_once('!') {
+            Some((qualifier, bare)) => {
+                let at = self.sheet_index(qualifier)?;
+                Some((Some(at), bare.to_string(), self.name(bare, at)))
+            }
+            None => {
+                let definition = self.name(&name, sheet);
+                Some((None, name, definition))
+            }
+        }
+    }
+
     /// The same-workbook areas of a reference-valued formula, in union order. Follows names
     /// using the evaluator's A1 context: local definitions use their scope sheet, workbook
     /// definitions the caller's sheet. Other expressions, missing sheets/names, cycles and
@@ -736,12 +764,8 @@ impl Workbook {
                         return None;
                     }
                     names_left -= 1;
-                    // The parser has unquoted the sheet; preserve spaces and embedded `!`.
-                    let (at, bare) = match n.rsplit_once('!') {
-                        Some((s, bare)) => (self.sheet_index(s)?, bare),
-                        None => (home, n.as_str()),
-                    };
-                    let def = self.name(bare, at)?;
+                    let (_, _, def) = self.name_reference_parts(home, n)?;
+                    let def = def?;
                     let expr = gridcraft_formula::parse_name(&def.formula).ok()?;
                     pending.push((def.scope.unwrap_or(home), expr, depth + 1));
                 }

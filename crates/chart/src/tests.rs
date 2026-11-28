@@ -1789,6 +1789,33 @@ fn box_whisker_draws_each_series_quartile_method() {
     assert!((heights[0] / heights[1] - 1.4).abs() < 0.001);
 }
 
+#[test]
+fn parenthesized_name_titles_follow_cells_while_literal_titles_stay_literal() {
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), Value::from("Before"));
+    wb.names.push(gridcraft_model::DefinedName {
+        name: "Title".into(), scope: None, formula: "$A$1".into(), comment: String::new(), hidden: false,
+    });
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.series = vec![Series { values: "{1}".into(), ..Series::default() }];
+    for (title, expected) in [
+        ("(Title)", "Before"),
+        ("((Title))", "Before"),
+        ("\"(Title)\"", "(Title)"),
+        ("(Missing)", "(Missing)"),
+        ("A1", "A1"),
+        ("\"Title\"", "Title"),
+        ("=\"(Title)\"", "(Title)"),
+    ] {
+        c.series[0].name = Some(title.into());
+        assert_eq!(resolve(&wb, 0, &c).series[0].name, expected, "{title}");
+    }
+    c.series[0].name = Some("(Title)".into());
+    let before = resolve(&wb, 0, &c);
+    wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), Value::from("After"));
+    assert_ne!(resolve(&wb, 0, &c).series[0].name, before.series[0].name);
+}
+
 /// Defined-name series titles on sheets with apostrophes resolve properly.
 #[test]
 fn a_series_named_by_a_name_on_a_sheet_with_an_apostrophe_resolves() {

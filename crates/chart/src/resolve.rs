@@ -468,7 +468,7 @@ fn category_table(wb: &Workbook, sheet: usize, formula: &str, values: &str, limi
 /// Whether `t` names a defined name seen from `sheet` (`Name`, or `Sheet1!Name` looked up on
 /// that sheet), the way the evaluator looks names up.
 fn is_defined_name(wb: &Workbook, sheet: usize, t: &str) -> bool {
-    defined_name(wb, sheet, t).is_some()
+    wb.name_reference(sheet, t).is_some_and(|(_, _, definition)| definition.is_some())
 }
 
 /// A series name: a reference/formula or a defined name (`[0]!Title` in a file) is evaluated,

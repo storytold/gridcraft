@@ -9,7 +9,7 @@ use craft_drawingml::color::SchemeSlot;
 use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
 use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
 use gridcraft_formula::Expr;
-use gridcraft_model::{Chart, ChartDataTable, ChartKind, Color, DefinedName, LegendPos, LineDash, Series, Trendline, TrendlineKind, Workbook};
+use gridcraft_model::{Chart, ChartDataTable, ChartKind, Color, LegendPos, LineDash, Series, Trendline, TrendlineKind, Workbook};
 
 use crate::drawing::{dml_color, srgb};
 use crate::xml::{El, esc, num};
@@ -615,7 +615,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
                 .filter(|e| e.child("trendlineType").and_then(|c| c.attr("val")).and_then(TrendlineType::from_xml).is_some());
             let values_el = sel.and_then(|e| e.child("val").or_else(|| e.child("yVal")));
             let series = Series {
-                name: s.refs.name.as_deref().map(chart_ref_from_file).or_else(|| (!s.name.is_empty()).then_some(s.name)),
+                name: s.refs.name.as_deref().map(chart_ref_from_file).or_else(|| (!s.name.is_empty()).then(|| literal_name_from_file(s.name))),
                 categories: s
                     .refs
                     .categories
@@ -859,32 +859,13 @@ fn array_items(f: &str) -> Vec<Expr> {
         _ => Vec::new(),
     }
 }
-/// A chart reference that is a name: its sheet when qualified (`Sheet1!Sales`), the bare
-/// name, and the definition formulas would find from sheet `si` (none when undefined). `None`
-/// when it isn't a name, or names a sheet the workbook doesn't have.
-fn chart_name<'a>(wb: &'a Workbook, si: usize, f: &str) -> Option<(Option<usize>, String, Option<&'a DefinedName>)> {
-    let Ok(Expr::Name(n)) = gridcraft_formula::parse(f.trim()) else { return None };
-    // The parser has already unquoted the sheet (`'Bob''s'!Name` → `Bob's!Name`, #2012): split
-    // at the last `!` (`'a!b'!Name`) and keep the name as is (`' Sales '` keeps its spaces).
-    match n.rsplit_once('!') {
-        Some((s, bare)) => {
-            let i = wb.sheet_index(s)?;
-            Some((Some(i), bare.to_string(), wb.name(bare, i)))
-        }
-        None => {
-            let def = wb.name(&n, si);
-            Some((None, n, def))
-        }
-    }
-}
-
 /// A chart reference for `<c:f>`. Excel needs a name qualified there: with a bare `Name` it
 /// draws the whole chart blank, with no repair prompt (observed in Excel for Windows,
 /// Microsoft 365). A workbook-scoped name is written `[0]!Name`, as Excel writes it, a
 /// sheet-scoped one `Sheet!Name`; an undefined name gets `[0]!`, as the file it came from had.
 fn chart_ref_to_file(wb: &Workbook, si: usize, f: &str) -> String {
     let on_sheet = |i: usize, n: &str| wb.sheet(i).map(|sh| format!("{}!{n}", gridcraft_formula::quote_sheet(&sh.name)));
-    match chart_name(wb, si, f) {
+    match wb.name_reference(si, f) {
         Some((Some(i), n, _)) => on_sheet(i, &n).unwrap_or_else(|| crate::fmla::text_to_file(f)),
         Some((None, n, def)) => def.and_then(|d| d.scope).and_then(|i| on_sheet(i, &n)).unwrap_or_else(|| format!("{THIS_BOOK}{n}")),
         None => crate::fmla::text_to_file(f),
@@ -893,7 +874,7 @@ fn chart_ref_to_file(wb: &Workbook, si: usize, f: &str) -> String {
 
 /// A series name that refers to a defined name (as opposed to literal text that parses as one).
 fn is_defined_name(wb: &Workbook, si: usize, f: &str) -> bool {
-    chart_name(wb, si, f).is_some_and(|(_, _, d)| d.is_some())
+    wb.name_reference(si, f).is_some_and(|(_, _, d)| d.is_some())
 }
 
 /// `fmt` is the format code saved with literal values (`numLit`); references save their cells'.
@@ -996,6 +977,16 @@ fn str_data(tag: &str, f: &str, wb: &Workbook, si: usize) -> String {
     }
     let _ = write!(s, "</c:strRef></c:{tag}>");
     s
+}
+
+/// Keep a file's literal parenthesized label distinct from a parenthesized name formula.
+/// Formula-bearing `c:f`/`cx:f` text never passes through this literal boundary.
+pub(crate) fn literal_name_from_file(text: String) -> String {
+    if matches!(gridcraft_formula::parse(text.trim()), Ok(Expr::Paren(_))) {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text
+    }
 }
 
 /// The text of a literal series name: a quoted formula literal (`"Sales ""East"""`) without its
