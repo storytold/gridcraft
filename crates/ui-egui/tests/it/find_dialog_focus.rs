@@ -158,3 +158,38 @@ fn enter_and_ctrl_click_on_a_find_all_result_keep_the_list_and_grid_in_step() {
     let sel = h.state().session.active().map(|d| d.selection.a1());
     assert_eq!(sel.as_deref(), Some("A2"), "and the grid still selects its cell");
 }
+
+/// A Find All result on another sheet whose protection refuses selecting the cell leaves the grid
+/// on the sheet and selection it had, so the list's selected rows still match it (#4874).
+#[test]
+fn a_refused_result_on_a_protected_sheet_leaves_the_grid_where_it_was() {
+    use egui::accesskit::Toggled;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = harness();
+    let app = h.state_mut();
+    app.session.execute("range.setValues", json!({"range": "A1", "values": [["pear"]]})).unwrap();
+    app.session.execute("home.insertSheet", json!({"name": "Locked"})).unwrap();
+    app.session.execute("range.setValues", json!({"range": "B2", "values": [["pear"]]})).unwrap();
+    app.session.execute("review.protectSheet", json!({"selectLockedCells": false})).unwrap();
+    app.session.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Key { key: Key::F, physical_key: Some(Key::F), pressed: true, repeat: false, modifiers: CTRL });
+    h.input_mut().events.push(Event::Key { key: Key::F, physical_key: Some(Key::F), pressed: false, repeat: false, modifiers: CTRL });
+    h.run_steps(6);
+    h.input_mut().events.push(Event::Text("pear".into()));
+    h.run_steps(4);
+    h.get_by_label("Within workbook").click();
+    h.run_steps(2);
+    h.get_by_label("Find All").click();
+    h.run_steps(4);
+    let first = h.get_by_label_contains("  A1  ").accesskit_node().label().map(|l| l.to_string()).unwrap_or_default();
+    h.get_by_label(&first).click();
+    h.run_steps(2);
+    let before = h.state().session.active().map(|d| (d.wb.active_sheet(), d.selection.a1()));
+    h.get_by_label_contains("Locked  B2").click();
+    h.run_steps(4);
+    assert!(h.state().message.is_some(), "the refusal is shown");
+    let after = h.state().session.active().map(|d| (d.wb.active_sheet(), d.selection.a1()));
+    assert_eq!(after, before, "the grid stays on the sheet and cells the list shows as selected");
+    assert_eq!(h.get_by_label(&first).accesskit_node().toggled(), Some(Toggled::True), "and the list still shows them");
+}

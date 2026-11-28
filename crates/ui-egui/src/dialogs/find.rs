@@ -202,10 +202,17 @@ fn select_results(app: &mut SheetApp, list: &[Json], rows: &[usize], focus: usiz
     let cells: Vec<&str> = rows.iter().filter_map(|&j| list.get(j)?["cell"].as_str()).collect();
     let Some(&last) = cells.last() else { return Err("No cells to select.".into()) };
     let active = if rows.contains(&focus) { list.get(focus).and_then(|r| r["cell"].as_str()).unwrap_or(last) } else { last };
+    let before = app.session.active().map(|doc| doc.wb.active_sheet());
     if let Some(s) = list.get(focus).and_then(|r| r["sheet"].as_str()) {
         app.run("sheet.activate", json!({"sheet": s}))?;
     }
-    app.run("selection.set", json!({"range": cells.join(","), "active": active}))?;
+    if let Err(e) = app.run("selection.set", json!({"range": cells.join(","), "active": active})) {
+        // A refused selection leaves the grid where it was, on the sheet the list's rows are on.
+        if let Some(i) = before {
+            let _ = app.run("sheet.activate", json!({"sheet": i}));
+        }
+        return Err(e);
+    }
     app.grid.ensure_visible = true;
     Ok(())
 }
