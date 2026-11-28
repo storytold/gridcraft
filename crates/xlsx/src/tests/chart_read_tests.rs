@@ -189,9 +189,9 @@ fn pivot_chart_names_are_loaded_before_cache_matching_and_survive_a_save() {
     ];
     let (wb, _) = crate::read_xlsx(&super::minimal(body, &parts, "", names)).unwrap();
     let (back, _) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
-    for (wb, title) in [(&wb, "(Title)"), (&back, "Title")] {
+    for wb in [&wb, &back] {
         let s = &wb.sheets[0].charts[0].series[0];
-        assert_eq!((s.name.as_deref(), s.categories.as_deref(), s.values.as_str()), (Some(title), Some("Data!Labels"), "MyValues"));
+        assert_eq!((s.name.as_deref(), s.categories.as_deref(), s.values.as_str()), (Some("(Title)"), Some("Data!Labels"), "MyValues"));
     }
 }
 

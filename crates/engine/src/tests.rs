@@ -6436,8 +6436,8 @@ fn imported_pivot_chart_names_follow_edits_after_a_save() {
     let saved = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
     s.execute("file.open", json!({"name": "saved-pivot.xlsx", "base64": crate::io::base64_encode(&saved)})).unwrap();
     assert_eq!(resolved(&s), after);
-    // Saving normalizes the title's parentheses, so reopen the original import before
-    // checking that a parenthesized live title also follows Name Manager edits.
+    // Reopen the original import so the rename check explicitly starts with its
+    // parenthesized title, independently of whether a save preserves or regenerates XML.
     s.execute("file.open", json!({"name": "named-pivot.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
     assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().charts[0].series[0].name.as_deref(), Some("(Title)"));
     s.execute("formulas.defineName", json!({"name": "RenamedTitle", "oldName": "Title", "refersTo": refs[0].0})).unwrap();
