@@ -1602,11 +1602,8 @@ fn formatted_chart_xml() -> String {
 /// Original generated chart fixture, also as a PivotChart whose cached values match its cells.
 fn chart_preservation_cases() -> [String; 2] {
     let chart = formatted_chart_xml();
-    let pivot = chart.replacen(
-        "<c:chart>",
-        r#"<c:pivotSource><c:name>[Book.xlsx]Data!PivotTable1</c:name><c:fmtId val="0"/></c:pivotSource><c:chart>"#,
-        1,
-    );
+    let pivot =
+        chart.replacen("<c:chart>", r#"<c:pivotSource><c:name>[Book.xlsx]Data!PivotTable1</c:name><c:fmtId val="0"/></c:pivotSource><c:chart>"#, 1);
     [chart, pivot]
 }
 
