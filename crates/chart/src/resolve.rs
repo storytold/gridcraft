@@ -66,19 +66,11 @@ pub fn default_palette(theme: &Theme, n: usize) -> Vec<Rgba> {
     (0..n.min(4096)).map(|i| series_color(theme, i)).collect()
 }
 
-/// Splits `Sheet!A1:B2` / `'My Sheet'!$A$1` / `A1:B2` into a sheet index and range.
+/// The sheet and range of a single-area reference or reference-valued name.
 fn parse_ref(wb: &Workbook, sheet: usize, formula: &str) -> Option<(usize, RangeRef)> {
-    let f = formula.trim().trim_start_matches('=').trim();
-    let (sh, addr) = match f.rfind('!') {
-        Some(i) => {
-            let name = f.get(..i)?.trim();
-            let name = gridcraft_core::unquote_sheet(name);
-            (wb.sheet_index(&name)?, f.get(i + 1..)?)
-        }
-        None => (sheet, f),
-    };
-    let r = RangeRef::parse(addr)?;
-    Some((sh, r))
+    let areas = wb.reference_areas(sheet, formula)?;
+    let [area] = areas.as_slice() else { return None };
+    Some(*area)
 }
 
 /// The parts of a union reference `(Sheet1!$A$1:$A$3,Sheet1!$A$5)`, or `None`.
@@ -157,6 +149,17 @@ fn eval_list_in(wb: &Workbook, sheet: usize, formula: &str, limit: usize, depth:
     if f.is_empty() {
         return vec![];
     }
+    if let Some(areas) = wb.reference_areas(sheet, f) {
+        let mut out = Vec::new();
+        for (at, range) in areas {
+            let rest = limit.saturating_sub(out.len());
+            if rest == 0 {
+                break;
+            }
+            out.extend(eval_values(wb, at, &range.to_string(), rest));
+        }
+        return out;
+    }
     if depth < 4
         && let Some(parts) = union_parts(f)
     {
@@ -170,6 +173,11 @@ fn eval_list_in(wb: &Workbook, sheet: usize, formula: &str, limit: usize, depth:
         }
         return out;
     }
+    eval_values(wb, sheet, f, limit)
+}
+
+/// Existing calculation and clipping rules, applied to each resolved reference area.
+fn eval_values(wb: &Workbook, sheet: usize, f: &str, limit: usize) -> Vec<Value> {
     let clipped = clipped_reference(wb, sheet, f, limit);
     match evaluate(wb, sheet, CellRef::default(), clipped.as_deref().unwrap_or(f)) {
         Value::Array(a) => a.iter().take(limit).cloned().collect(),
@@ -404,14 +412,13 @@ fn category_table(wb: &Workbook, sheet: usize, formula: &str, values: &str, limi
                 CellRef::new(r.start.row.max(end.row.saturating_sub(outer)), r.start.col)
             };
             let r = RangeRef::new(start, end);
-            let prefix = formula.rfind('!').and_then(|i| formula.get(..=i)).unwrap_or("");
             let cap = (r.width() as usize).saturating_mul(r.height() as usize);
-            (Some((sh, r)), Some((format!("{prefix}{r}"), cap)))
+            (Some((sh, r)), Some((sh, r.to_string(), cap)))
         }
         (c, _) => (c, None),
     };
     let vals = match &read {
-        Some((f, cap)) => eval_list_in(wb, sheet, f, *cap, 0),
+        Some((sh, f, cap)) => eval_list_in(wb, *sh, f, *cap, 0),
         None => eval_list_in(wb, sheet, formula, limit, 0),
     };
     let src = cells.and_then(|(sh, r)| wb.sheet(sh).map(|s| (s, r)));

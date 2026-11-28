@@ -1315,9 +1315,55 @@ fn union_series_references() {
     assert_eq!(d.series[0].values, vec![Some(1.0), Some(2.0), Some(4.0)]);
     assert_eq!(d.series[0].name, "Sum of X");
     assert_eq!(d.categories, vec!["a", "b", "d"]);
+    wb.names = vec![
+        gridcraft_model::DefinedName {
+            name: "Amounts".into(), scope: None, formula: "Sheet1!$B$1:$B$2,Sheet1!$B$4".into(), comment: String::new(), hidden: false,
+        },
+        gridcraft_model::DefinedName {
+            name: "Labels".into(), scope: None, formula: "Sheet1!$A$1:$A$2,Sheet1!$A$4".into(), comment: String::new(), hidden: false,
+        },
+    ];
+    c.series[0].categories = Some("Labels".into());
+    c.series[0].values = "Amounts".into();
+    assert_eq!(resolve(&wb, 0, &c), d, "a named union plots the same areas in the same order");
     // Deeply nested parentheses from a file are bounded, not a crash.
     c.series[0].values = format!("{}Sheet1!$B$1,Sheet1!$B$2{}", "(".repeat(5000), ")".repeat(5000));
     let _ = resolve(&wb, 0, &c);
+}
+
+#[test]
+fn named_category_blocks_keep_their_levels_and_scope() {
+    let mut wb = Workbook::new();
+    let mut data = gridcraft_model::Sheet::new(" Sales ");
+    for (r, (outer, inner, value)) in [("North", "a", 1.0), ("South", "b", 2.0)].iter().enumerate() {
+        data.set_value(CellRef::new(r as u32, 0), Value::from(*outer));
+        data.set_value(CellRef::new(r as u32, 1), Value::from(*inner));
+        data.set_value(CellRef::new(r as u32, 2), Value::Number(*value));
+    }
+    wb.sheets.push(Arc::new(data));
+    wb.names = vec![
+        gridcraft_model::DefinedName {
+            name: "Groups".into(), scope: Some(1), formula: "$A$1:$B$2".into(), comment: String::new(), hidden: false,
+        },
+        gridcraft_model::DefinedName {
+            name: "Amounts".into(), scope: Some(1), formula: "$C$1:$C$2".into(), comment: String::new(), hidden: false,
+        },
+    ];
+    for innermost in [false, true] {
+        let mut direct = chart(ChartKind::ColumnClustered);
+        direct.series = vec![Series {
+            name: Some("\"Sales\"".into()),
+            categories: Some("' Sales '!$A$1:$B$2".into()),
+            values: "' Sales '!$C$1:$C$2".into(),
+            innermost_categories: innermost,
+            ..Series::default()
+        }];
+        let expected = resolve(&wb, 0, &direct);
+        let mut named = direct;
+        named.series[0].categories = Some("' Sales '!Groups".into());
+        named.series[0].values = "' Sales '!Amounts".into();
+        assert_eq!(resolve(&wb, 0, &named), expected);
+    }
 }
 
 #[test]

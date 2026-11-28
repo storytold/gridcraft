@@ -467,9 +467,6 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         wb.sheets.push(Arc::new(Sheet::new("Sheet1")));
     }
     wb.set_active_sheet(file_to_model.get(active_tab).copied().flatten().unwrap_or(0));
-    // PivotChart series whose references don't hold their cached points plot the cache.
-    crate::chart::plot_pivot_caches(&mut wb, &cx.pivot_charts);
-
     // Defined names. Chartex parts refer to their data through hidden `_xlchart.*` names.
     let mut chart_names: Vec<(String, String)> = vec![];
     if let Some(dn) = wb_xml.child("definedNames") {
@@ -531,6 +528,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             }
         }
     }
+
+    // Names and hidden chart-name references are ready before deciding which caches to plot.
+    crate::chart::plot_pivot_caches(&mut wb, &cx.pivot_charts);
 
     // Document properties.
     if let Some(r) = find_rel(&root_rels, "core-properties").cloned()

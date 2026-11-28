@@ -6377,6 +6377,61 @@ fn filtered_copy_with_many_runs_moves_notes_and_merges_with_their_rows() {
 }
 
 #[test]
+fn imported_pivot_chart_names_follow_edits_after_a_save() {
+    use std::io::{Cursor, Read, Write};
+
+    use gridcraft_model::DefinedName;
+
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[null, "Sales"], ["a", 1], ["b", 2]]})).unwrap();
+    s.execute("insert.chart", json!({"range": "A1:B3", "type": "column"})).unwrap();
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    let chart = &mut wb.sheet_mut(0).unwrap().charts[0];
+    chart.pivot = Some("Sheet1!PivotTable1".into());
+    let series = &chart.series[0];
+    let refs = [(series.name.clone().unwrap(), "Title"), (series.categories.clone().unwrap(), "Labels"), (series.values.clone(), "MyValues")];
+    for (formula, name) in &refs {
+        wb.names.push(DefinedName { name: (*name).into(), scope: None, formula: formula.clone(), comment: String::new(), hidden: false });
+    }
+    // Original fixture: write our own cell-reference caches, then change just c:f to names.
+    // This keeps the import witness independent of named-cache emission on save.
+    let bytes = gridcraft_xlsx::write_xlsx(wb).unwrap();
+    let mut input = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..input.len() {
+        let mut part = input.by_index(i).unwrap();
+        if part.name() == "xl/charts/chart1.xml" {
+            let mut xml = String::new();
+            part.read_to_string(&mut xml).unwrap();
+            for (formula, name) in &refs {
+                let from = format!("<c:f>{formula}</c:f>");
+                assert!(xml.contains(&from));
+                xml = xml.replace(&from, &format!("<c:f>[0]!{name}</c:f>"));
+            }
+            output.start_file(part.name(), zip::write::SimpleFileOptions::default()).unwrap();
+            output.write_all(xml.as_bytes()).unwrap();
+        } else {
+            output.raw_copy_file(part).unwrap();
+        }
+    }
+    let bytes = output.finish().unwrap().into_inner();
+    s.execute("file.open", json!({"name": "named-pivot.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    let resolved = |s: &Session| {
+        let wb = &s.doc().unwrap().wb;
+        gridcraft_chart::resolve(wb, 0, &wb.sheet(0).unwrap().charts[0])
+    };
+    let before = resolved(&s);
+    s.execute("range.setValues", json!({"range": "A1", "values": [[null, "Updated"], ["changed", 7]]})).unwrap();
+    let after = resolved(&s);
+    assert_ne!(after.series[0].values, before.series[0].values);
+    assert_ne!(after.categories, before.categories);
+    assert_ne!(after.series[0].name, before.series[0].name);
+    let saved = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    s.execute("file.open", json!({"name": "saved-pivot.xlsx", "base64": crate::io::base64_encode(&saved)})).unwrap();
+    assert_eq!(resolved(&s), after);
+}
+
+#[test]
 fn a_multi_level_pivot_chart_draws_one_label_per_point_after_saves() {
     use gridcraft_model::{Anchor, Chart, ChartKind, LegendPos, Series, Workbook};
     // Two levels of row labels in A4:B7, the outer one (country) on the left, as a PivotChart

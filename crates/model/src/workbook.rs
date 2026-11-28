@@ -3,8 +3,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use gridcraft_core::DateSystem;
-use gridcraft_formula::Expr;
+use gridcraft_core::{DateSystem, RangeRef};
+use gridcraft_formula::{BinOp, Expr, SheetSel};
 use serde::{Deserialize, Serialize};
 
 use crate::cell::Formula;
@@ -705,6 +705,51 @@ impl Workbook {
             .find(|n| n.scope == Some(sheet) && n.name.eq_ignore_ascii_case(name))
             .or_else(|| self.names.iter().find(|n| n.scope.is_none() && n.name.eq_ignore_ascii_case(name)))
     }
+    /// The same-workbook areas of a reference-valued formula, in union order. Follows names
+    /// using the evaluator's A1 context: local definitions use their scope sheet, workbook
+    /// definitions the caller's sheet. Other expressions, missing sheets/names, cycles and
+    /// expansions beyond eight nested names or 64 name uses return `None`.
+    pub fn reference_areas(&self, sheet: usize, formula: &str) -> Option<Vec<(usize, RangeRef)>> {
+        const MAX_NAME_DEPTH: u8 = 8;
+        const MAX_NAMES_FOLLOWED: usize = 64;
+        let mut names_left = MAX_NAMES_FOLLOWED;
+        let mut pending = vec![(sheet, gridcraft_formula::parse(formula.trim()).ok()?, 0u8)];
+        let mut areas = Vec::new();
+        while let Some((home, e, depth)) = pending.pop() {
+            match e {
+                Expr::Ref(r) => {
+                    let si = match &r.sheet {
+                        SheetSel::Current => home,
+                        SheetSel::Named(n) => self.sheet_index(n)?,
+                        SheetSel::Span(..) => return None,
+                    };
+                    self.sheet(si)?;
+                    areas.push((si, r.range()));
+                }
+                Expr::Paren(x) => pending.push((home, *x, depth)),
+                Expr::Binary(BinOp::Union, a, b) => {
+                    pending.push((home, *b, depth));
+                    pending.push((home, *a, depth));
+                }
+                Expr::Name(n) => {
+                    if depth >= MAX_NAME_DEPTH || names_left == 0 {
+                        return None;
+                    }
+                    names_left -= 1;
+                    // The parser has unquoted the sheet; preserve spaces and embedded `!`.
+                    let (at, bare) = match n.rsplit_once('!') {
+                        Some((s, bare)) => (self.sheet_index(s)?, bare),
+                        None => (home, n.as_str()),
+                    };
+                    let def = self.name(bare, at)?;
+                    let expr = gridcraft_formula::parse_name(&def.formula).ok()?;
+                    pending.push((def.scope.unwrap_or(home), expr, depth + 1));
+                }
+                _ => return None,
+            }
+        }
+        Some(areas)
+    }
     /// Spells calls of LAMBDA names the way the names are defined (`Double(4)`, where the
     /// parser gives `DOUBLE(4)`: it upper-cases function names, as built-in ones are shown).
     pub fn name_call_case(&self, e: Expr) -> Expr {
@@ -965,6 +1010,17 @@ mod tests {
         assert!(wb.check_sheet_name("a/b", None).is_err());
         assert!(wb.check_sheet_name(&"x".repeat(32), None).is_err());
         assert!(wb.check_sheet_name("Budget 2026", None).is_ok());
+    }
+
+    #[test]
+    fn repeatedly_used_reference_names_have_one_expansion_budget() {
+        let mut wb = Workbook::new();
+        for i in 0..=6 {
+            let formula = if i == 0 { "$A$1".into() } else { format!("Block{},Block{}", i - 1, i - 1) };
+            wb.names.push(DefinedName { name: format!("Block{i}"), scope: None, formula, comment: String::new(), hidden: false });
+        }
+        assert!(wb.reference_areas(0, "Block5").is_some(), "a bounded union of repeated names resolves");
+        assert!(wb.reference_areas(0, "Block6").is_none(), "sibling branches share the expansion budget");
     }
 
     #[test]

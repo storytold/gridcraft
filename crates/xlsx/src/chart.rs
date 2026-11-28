@@ -8,7 +8,7 @@ use craft_drawingml::chart::{Chart as DmlChart, ChartType, Trendline as DmlTrend
 use craft_drawingml::color::SchemeSlot;
 use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
 use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
-use gridcraft_formula::{BinOp, Expr, Reference, SheetSel};
+use gridcraft_formula::Expr;
 use gridcraft_model::{Chart, ChartDataTable, ChartKind, Color, DefinedName, LegendPos, LineDash, Series, Trendline, TrendlineKind, Workbook};
 
 use crate::drawing::{dml_color, srgb};
@@ -253,19 +253,6 @@ fn pivot_series_cache(s: &El, budget: &mut ChartReadBudget) -> PivotSeriesCache 
     }
 }
 
-/// The references of a series formula: one area, or a union `(Sheet!$A$1:$A$3,Sheet!$A$5)`.
-fn ref_areas<'e>(e: &'e Expr, out: &mut Vec<&'e Reference>) -> bool {
-    match e {
-        Expr::Ref(r) => {
-            out.push(r);
-            true
-        }
-        Expr::Paren(x) => ref_areas(x, out),
-        Expr::Binary(BinOp::Union, a, b) => ref_areas(a, out) && ref_areas(b, out),
-        _ => false,
-    }
-}
-
 /// Whether a cell shows the cached point: numbers within rounding, text as is. A number cache
 /// leaves out cells that hold no number.
 fn point_matches(v: &Value, p: Option<&str>, numeric: bool) -> bool {
@@ -285,20 +272,11 @@ fn point_matches(v: &Value, p: Option<&str>, numeric: bool) -> bool {
 /// Whether the cells a series formula refers to (on sheet `home` when unqualified) hold the
 /// cached points, one cell per point. Of a multi-level block, the innermost level is compared.
 fn live_matches(wb: &Workbook, home: usize, f: &str, p: &CachedPoints) -> bool {
-    let Ok(e) = gridcraft_formula::parse(f) else { return false };
-    let mut refs = Vec::new();
-    if !ref_areas(&e, &mut refs) {
-        return false;
-    }
+    let Some(refs) = wb.reference_areas(home, f) else { return false };
     let mut areas = Vec::with_capacity(refs.len());
-    for r in refs {
-        let si = match &r.sheet {
-            SheetSel::Current => Some(home),
-            SheetSel::Named(n) => wb.sheet_index(n),
-            SheetSel::Span(..) => None,
-        };
-        let Some(sheet) = si.and_then(|i| wb.sheet(i)) else { return false };
-        areas.push((sheet, r.range()));
+    for (si, range) in refs {
+        let Some(sheet) = wb.sheet(si) else { return false };
+        areas.push((sheet, range));
     }
     let n = p.points.len();
     if p.multi_level {
@@ -355,7 +333,7 @@ pub(crate) fn plot_cached(wb: &Workbook, si: usize, ch: &mut Chart, caches: &[Pi
 }
 
 /// [`plot_cached`] for the PivotCharts read from a workbook (by chart id), once every sheet's
-/// cells are in.
+/// cells and defined names are in.
 pub(crate) fn plot_pivot_caches(wb: &mut Workbook, pending: &[(u32, Vec<PivotSeriesCache>)]) {
     for (id, caches) in pending {
         let at = wb.sheets.iter().enumerate().find_map(|(si, sh)| sh.charts.iter().position(|c| c.id == *id).map(|ci| (si, ci)));
@@ -840,35 +818,34 @@ fn group_for(k: ChartKind) -> G {
 
 const MAX_CACHE: u64 = 100_000;
 
-/// The sheet and range a same-workbook reference (`Sheet1!$B$2:$B$9`) names.
+/// The sheet and range a single-area reference or reference-valued name points to.
 fn ref_target(wb: &Workbook, sheet_idx: usize, f: &str) -> Option<(usize, RangeRef)> {
-    let e = gridcraft_formula::parse(f).ok()?;
-    let Expr::Ref(r) = e else { return None };
-    let si = match &r.sheet {
-        SheetSel::Current => sheet_idx,
-        SheetSel::Named(n) => wb.sheet_index(n)?,
-        SheetSel::Span(..) => return None,
-    };
-    Some((si, r.range()))
+    let areas = wb.reference_areas(sheet_idx, f)?;
+    let [area] = areas.as_slice() else { return None };
+    Some(*area)
 }
 
-/// Values of a same-workbook reference (`Sheet1!$B$2:$B$9`), row-major.
+/// Values of a same-workbook reference or reference-valued name, in union/row-major order.
 pub(crate) fn ref_values(wb: &Workbook, sheet_idx: usize, f: &str) -> Option<Vec<Value>> {
-    let (si, mut range) = ref_target(wb, sheet_idx, f)?;
-    let sheet = wb.sheet(si)?;
-    // Whole columns/rows: cut the far end at the used range. The start stays put, so point indices keep matching the reference.
-    if let Some(u) = sheet.used_range() {
-        if range.is_full_cols() {
-            range.end.row = range.end.row.min(u.end.row.max(range.start.row));
+    let areas = wb.reference_areas(sheet_idx, f)?;
+    let mut values = Vec::new();
+    for (si, mut range) in areas {
+        let sheet = wb.sheet(si)?;
+        // Whole columns/rows keep their start so point indices keep matching the reference.
+        if let Some(u) = sheet.used_range() {
+            if range.is_full_cols() {
+                range.end.row = range.end.row.min(u.end.row.max(range.start.row));
+            }
+            if range.is_full_rows() {
+                range.end.col = range.end.col.min(u.end.col.max(range.start.col));
+            }
         }
-        if range.is_full_rows() {
-            range.end.col = range.end.col.min(u.end.col.max(range.start.col));
+        if range.count() > MAX_CACHE.saturating_sub(values.len() as u64) {
+            return None;
         }
+        values.extend(range.iter().map(|c| sheet.value(c)));
     }
-    if range.count() > MAX_CACHE {
-        return None;
-    }
-    Some(range.iter().map(|c| sheet.value(c)).collect())
+    Some(values)
 }
 
 fn is_ref(f: &str) -> bool {
@@ -1057,7 +1034,7 @@ fn multi_level_cat(f: &str, values: &str, wb: &Workbook, si: usize) -> Option<St
     } else {
         (w, (0..=levels.outer as usize).filter_map(|k| (h - 1).checked_sub(k)).map(|r| (0..w).map(|c| text(r, c)).collect()).collect())
     };
-    let mut s = format!("<c:cat><c:multiLvlStrRef><c:f>{}</c:f><c:multiLvlStrCache><c:ptCount val=\"{n}\"/>", esc(&crate::fmla::text_to_file(f)));
+    let mut s = format!("<c:cat><c:multiLvlStrRef><c:f>{}</c:f><c:multiLvlStrCache><c:ptCount val=\"{n}\"/>", esc(&chart_ref_to_file(wb, si, f)));
     for lvl in &lvls {
         s.push_str("<c:lvl>");
         for (i, v) in lvl.iter().enumerate() {
