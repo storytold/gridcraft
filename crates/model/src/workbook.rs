@@ -445,6 +445,18 @@ fn rewrite_text(t: &mut String, f: &dyn Fn(Expr) -> Expr) -> bool {
     rewrite_with(t, f, gridcraft_formula::parse)
 }
 
+/// A parsed name reference, allowing parentheses but excluding quoted labels.
+fn reference_name(formula: &str) -> Option<String> {
+    let mut expr = gridcraft_formula::parse(formula.trim()).ok()?;
+    loop {
+        match expr {
+            Expr::Paren(inner) => expr = *inner,
+            Expr::Name(name) => return Some(name),
+            _ => return None,
+        }
+    }
+}
+
 impl Workbook {
     /// Rewrites every reference the workbook holds with `f`, given where each is held, in one
     /// place: cell formulas (keeping their array and spill kind), defined names, conditional
@@ -468,7 +480,7 @@ impl Workbook {
             rewrite_with(&mut n.formula, &|e| f(host, e), gridcraft_formula::parse_name);
         }
         // A series name is read by the chart as a reference when it starts with `=`, names a
-        // sheet (`!`) or is a defined name its sheet sees; anything else (a word, a table's
+        // sheet (`!`) or is a defined name (possibly parenthesized) its sheet sees; anything else (a word, a table's
         // name, `Q1`) is a label and is left as written.
         let names: Vec<(String, Option<usize>)> = self.names.iter().map(|n| (n.name.to_lowercase(), n.scope)).collect();
         // A PivotTable source that is a table's name alone reads the table before any defined
@@ -477,7 +489,12 @@ impl Workbook {
         let table_source = |t: &str| tables.contains(&t.trim().trim_start_matches('=').trim().to_lowercase());
         let label = |t: &str, si: usize| {
             let t = t.trim();
-            let defined = || names.iter().any(|(n, scope)| scope.is_none_or(|s| s == si) && *n == t.to_lowercase());
+            let defined = || {
+                reference_name(t).is_some_and(|name| {
+                    let name = name.to_lowercase();
+                    names.iter().any(|(n, scope)| scope.is_none_or(|s| s == si) && *n == name)
+                })
+            };
             !t.starts_with('=') && !t.contains('!') && !defined()
         };
         for (si, shared) in self.sheets.iter_mut().enumerate() {
@@ -709,14 +726,7 @@ impl Workbook {
     /// explicitly qualified sheet (if any), bare name, and definition visible there. An
     /// unknown name has no definition; other expressions and missing sheets return `None`.
     pub fn name_reference(&self, sheet: usize, formula: &str) -> Option<(Option<usize>, String, Option<&DefinedName>)> {
-        let mut expr = gridcraft_formula::parse(formula.trim()).ok()?;
-        loop {
-            match expr {
-                Expr::Paren(inner) => expr = *inner,
-                Expr::Name(name) => return self.name_reference_parts(sheet, name),
-                _ => return None,
-            }
-        }
+        self.name_reference_parts(sheet, reference_name(formula)?)
     }
 
     fn name_reference_parts(&self, sheet: usize, name: String) -> Option<(Option<usize>, String, Option<&DefinedName>)> {

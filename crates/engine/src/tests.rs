@@ -6436,6 +6436,18 @@ fn imported_pivot_chart_names_follow_edits_after_a_save() {
     let saved = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
     s.execute("file.open", json!({"name": "saved-pivot.xlsx", "base64": crate::io::base64_encode(&saved)})).unwrap();
     assert_eq!(resolved(&s), after);
+    // Saving normalizes the title's parentheses, so reopen the original import before
+    // checking that a parenthesized live title also follows Name Manager edits.
+    s.execute("file.open", json!({"name": "named-pivot.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().charts[0].series[0].name.as_deref(), Some("(Title)"));
+    s.execute("formulas.defineName", json!({"name": "RenamedTitle", "oldName": "Title", "refersTo": refs[0].0})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "Renamed"})).unwrap();
+    let renamed = resolved(&s);
+    assert_eq!(renamed.series[0].name, "Renamed", "the renamed title still reads its cell");
+    assert_eq!(renamed.series[1].name, before.series[1].name, "renaming a name leaves the quoted title literal");
+    let saved = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    s.execute("file.open", json!({"name": "renamed-pivot.xlsx", "base64": crate::io::base64_encode(&saved)})).unwrap();
+    assert_eq!(resolved(&s), renamed);
 }
 
 #[test]
