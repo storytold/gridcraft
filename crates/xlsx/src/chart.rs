@@ -982,11 +982,7 @@ fn str_data(tag: &str, f: &str, wb: &Workbook, si: usize) -> String {
 /// Keep a file's literal parenthesized label distinct from a parenthesized name formula.
 /// Formula-bearing `c:f`/`cx:f` text never passes through this literal boundary.
 pub(crate) fn literal_name_from_file(text: String) -> String {
-    if matches!(gridcraft_formula::parse(text.trim()), Ok(Expr::Paren(_))) {
-        format!("\"{}\"", text.replace('"', "\"\""))
-    } else {
-        text
-    }
+    if matches!(gridcraft_formula::parse(text.trim()), Ok(Expr::Paren(_))) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text }
 }
 
 /// The text of a literal series name: a quoted formula literal (`"Sales ""East"""`) without its

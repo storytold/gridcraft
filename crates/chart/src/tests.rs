@@ -1317,10 +1317,18 @@ fn union_series_references() {
     assert_eq!(d.categories, vec!["a", "b", "d"]);
     wb.names = vec![
         gridcraft_model::DefinedName {
-            name: "Amounts".into(), scope: None, formula: "Sheet1!$B$1:$B$2,Sheet1!$B$4".into(), comment: String::new(), hidden: false,
+            name: "Amounts".into(),
+            scope: None,
+            formula: "Sheet1!$B$1:$B$2,Sheet1!$B$4".into(),
+            comment: String::new(),
+            hidden: false,
         },
         gridcraft_model::DefinedName {
-            name: "Labels".into(), scope: None, formula: "Sheet1!$A$1:$A$2,Sheet1!$A$4".into(), comment: String::new(), hidden: false,
+            name: "Labels".into(),
+            scope: None,
+            formula: "Sheet1!$A$1:$A$2,Sheet1!$A$4".into(),
+            comment: String::new(),
+            hidden: false,
         },
     ];
     c.series[0].categories = Some("Labels".into());
@@ -1342,12 +1350,8 @@ fn named_category_blocks_keep_their_levels_and_scope() {
     }
     wb.sheets.push(Arc::new(data));
     wb.names = vec![
-        gridcraft_model::DefinedName {
-            name: "Groups".into(), scope: Some(1), formula: "$A$1:$B$2".into(), comment: String::new(), hidden: false,
-        },
-        gridcraft_model::DefinedName {
-            name: "Amounts".into(), scope: Some(1), formula: "$C$1:$C$2".into(), comment: String::new(), hidden: false,
-        },
+        gridcraft_model::DefinedName { name: "Groups".into(), scope: Some(1), formula: "$A$1:$B$2".into(), comment: String::new(), hidden: false },
+        gridcraft_model::DefinedName { name: "Amounts".into(), scope: Some(1), formula: "$C$1:$C$2".into(), comment: String::new(), hidden: false },
     ];
     for innermost in [false, true] {
         let mut direct = chart(ChartKind::ColumnClustered);
@@ -1793,9 +1797,7 @@ fn box_whisker_draws_each_series_quartile_method() {
 fn parenthesized_name_titles_follow_cells_while_literal_titles_stay_literal() {
     let mut wb = Workbook::new();
     wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), Value::from("Before"));
-    wb.names.push(gridcraft_model::DefinedName {
-        name: "Title".into(), scope: None, formula: "$A$1".into(), comment: String::new(), hidden: false,
-    });
+    wb.names.push(gridcraft_model::DefinedName { name: "Title".into(), scope: None, formula: "$A$1".into(), comment: String::new(), hidden: false });
     let mut c = chart(ChartKind::ColumnClustered);
     c.series = vec![Series { values: "{1}".into(), ..Series::default() }];
     for (title, expected) in [

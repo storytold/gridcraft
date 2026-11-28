@@ -135,10 +135,7 @@ fn pivot_charts_keep_named_references_when_their_scoped_cells_hold_the_cache() {
         let s = ser(&tx, &cat, &num_cache(f, 2, &[(0, "1"), (1, "2")]));
         let chart = read_in(&wb, &chart_xml(true, &format!("<c:pieChart>{s}</c:pieChart>"), ""));
         let s = &chart.series[0];
-        assert_eq!(
-            (s.name.as_deref(), s.categories.as_deref(), s.values.as_str()),
-            (Some("' Sales '!Title"), Some("' Sales '!Labels"), f)
-        );
+        assert_eq!((s.name.as_deref(), s.categories.as_deref(), s.values.as_str()), (Some("' Sales '!Title"), Some("' Sales '!Labels"), f));
     }
     let s = ser("", "", &num_cache("Together", 3, &[(0, "1"), (1, "2"), (2, "9")]));
     let chart = read_in(&wb, &chart_xml(true, &format!("<c:pieChart>{s}</c:pieChart>"), ""));
@@ -166,19 +163,14 @@ fn pivot_charts_keep_the_cache_for_stale_missing_and_cyclic_names() {
         let xml = chart_xml(true, &format!("<c:pieChart>{s}</c:pieChart>"), "");
         let chart = read_in(&wb, &xml);
         let s = &chart.series[0];
-        assert_eq!(
-            (s.name.as_deref(), s.categories.as_deref(), s.values.as_str()),
-            (Some("\"Saved\""), Some(r#"{"label"}"#), "{9}"),
-            "{f}"
-        );
+        assert_eq!((s.name.as_deref(), s.categories.as_deref(), s.values.as_str()), (Some("\"Saved\""), Some(r#"{"label"}"#), "{9}"), "{f}");
     }
 }
 
 #[test]
 fn pivot_chart_names_are_loaded_before_cache_matching_and_survive_a_save() {
     // Original package built from the XML below, with matching named categories, values and title.
-    let s =
-        ser(&str_cache("([0]!Title)", &["Sales"]), &str_cache("Data!Labels", &["a", "b"]), &num_cache("[0]!MyValues", 2, &[(0, "1"), (1, "2")]));
+    let s = ser(&str_cache("([0]!Title)", &["Sales"]), &str_cache("Data!Labels", &["a", "b"]), &num_cache("[0]!MyValues", 2, &[(0, "1"), (1, "2")]));
     let chart = chart_xml(true, &format!("<c:pieChart>{s}</c:pieChart>"), "");
     let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="4572000" cy="2743200"/><xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="C"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>"#;
     let rel = |kind: &str, target: &str| {
