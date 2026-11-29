@@ -623,7 +623,7 @@ pub(crate) fn rewrite_all_formulas_many(wb: &mut gridcraft_model::Workbook, targ
             n.formula = gridcraft_formula::print(&new);
         }
     }
-    crate::cmd::whatif::forget_moved_extracts(wb, &extracts);
+    crate::cmd::whatif::forget_moved_extracts(wb, &extracts, target, edits);
     rewrite_cell_links(wb, |host, expr| edits.iter().fold(expr, |expr, e| gridcraft_formula::adjust::adjust(expr, host, target, e)));
     rewrite_python_refs(wb, &|host, expr| edits.iter().fold(expr, |expr, e| gridcraft_formula::adjust::adjust(expr, host, target, e)))
 }

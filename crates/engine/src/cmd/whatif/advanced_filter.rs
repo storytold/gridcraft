@@ -107,15 +107,42 @@ pub(crate) fn extract_ranges(wb: &gridcraft_model::Workbook) -> Vec<(Option<usiz
         .collect()
 }
 
-/// Drops each recorded extract whose range an insert, delete or move changed. Rows inserted inside
-/// it, or moved into it, were not written by that extract, so a later copy must not clear them; with
-/// the record gone it clears nothing extra. A sheet rename keeps the range, so the record stays.
-pub(crate) fn forget_moved_extracts(wb: &mut gridcraft_model::Workbook, before: &[(Option<usize>, Option<RangeRef>)]) {
+/// Drops each recorded extract whose range an insert, delete or move changed, or that a cut-move
+/// landed in. Rows inserted inside it, or cells moved into it, were not written by that extract, so
+/// a later copy must not clear them; with the record gone it clears nothing extra. A move that
+/// lands inside leaves the range as it was, so where each move lands is checked too. A sheet
+/// rename keeps the range, so the record stays.
+pub(crate) fn forget_moved_extracts(
+    wb: &mut gridcraft_model::Workbook,
+    before: &[(Option<usize>, Option<RangeRef>)],
+    target: &str,
+    edits: &[gridcraft_formula::adjust::Edit],
+) {
+    use gridcraft_formula::adjust::Edit;
     if before.is_empty() {
         return;
     }
+    // Where each cut-move landed: the sheet and the block the moved cells now fill.
+    let landed: Vec<(Option<usize>, RangeRef)> = edits
+        .iter()
+        .filter_map(|e| match e {
+            Edit::Move { from, to_row, to_col } => Some((target, from, *to_row, *to_col)),
+            Edit::MoveToSheet { from, to_sheet, to_row, to_col } => Some((to_sheet.as_str(), from, *to_row, *to_col)),
+            _ => None,
+        })
+        .map(|(sheet, from, row, col)| {
+            let at = CellRef::new(row, col);
+            let end = at.offset_clamped(i64::from(from.height()) - 1, i64::from(from.width()) - 1);
+            (wb.sheet_index(sheet), RangeRef::new(at, end))
+        })
+        .collect();
     wb.names.retain(|n| {
-        !n.name.eq_ignore_ascii_case(EXTRACT_NAME) || before.contains(&(n.scope, RangeRef::parse(gridcraft_core::split_sheet(&n.formula).1)))
+        if !n.name.eq_ignore_ascii_case(EXTRACT_NAME) {
+            return true;
+        }
+        let range = RangeRef::parse(gridcraft_core::split_sheet(&n.formula).1);
+        let moved_into = range.is_some_and(|r| landed.iter().any(|(si, block)| si.is_some() && *si == n.scope && block.intersects(&r)));
+        before.contains(&(n.scope, range)) && !moved_into
     });
 }
 

@@ -529,3 +529,32 @@ fn advanced_filter_ignores_a_recorded_extract_an_extract_here_could_not_have_wri
         assert_eq!(v(&s, "H3"), Value::from("Mine"), "{recorded}");
     }
 }
+
+#[test]
+fn advanced_filter_stale_clear_skips_an_extract_cells_were_moved_into() {
+    // The move lands inside F1:G4 without changing its bounds, so only where it lands shows it.
+    let mut s = stale_extract_fixture();
+    copy_list_to_f1(&mut s, "A1:B4");
+    s.execute("range.setValues", json!({"range": "H6", "values": [["Mine", 7]]})).unwrap();
+    s.execute("edit.cut", json!({"range": "H6:I6"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "F3"})).unwrap();
+    copy_list_to_f1(&mut s, "A1:B2");
+    assert_eq!(n(&s, "G2"), 101.0);
+    assert_eq!((v(&s, "F3"), n(&s, "G3")), (Value::from("Mine"), 7.0), "cells moved into the extract are not the extract's");
+}
+
+#[test]
+fn advanced_filter_stale_clear_skips_an_extract_cells_from_another_sheet_were_moved_into() {
+    let mut s = stale_extract_fixture();
+    copy_list_to_f1(&mut s, "A1:B4");
+    s.execute("home.insertSheet", json!({"name": "Sheet2"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet2"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Mine", 7]]})).unwrap();
+    s.execute("edit.cut", json!({"range": "A1:B1"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "F3"})).unwrap();
+    assert_eq!(v(&s, "Sheet2!A1"), Value::Empty, "the cut left Sheet2");
+    copy_list_to_f1(&mut s, "A1:B2");
+    assert_eq!(n(&s, "Sheet1!G2"), 101.0, "the copy ran on Sheet1");
+    assert_eq!(v(&s, "Sheet1!F3"), Value::from("Mine"));
+}
