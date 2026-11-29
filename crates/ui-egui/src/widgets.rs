@@ -323,7 +323,7 @@ pub fn committed_text(ui: &mut Ui, id: egui::Id, current: &str, width: Option<f3
     let r = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(width));
     if r.lost_focus() {
         ui.data_mut(|d| d.remove::<String>(draft));
-        return (!ui.input(|i| i.key_pressed(egui::Key::Escape))).then_some(text);
+        return (!crate::framework::escape_pressed(ui.ctx())).then_some(text);
     }
     if r.has_focus() {
         ui.data_mut(|d| d.insert_temp(draft, text));
@@ -609,7 +609,28 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
     let Some((title, msg)) = app.message.clone() else { return };
     let title = app.ui.language.tr(&title).to_owned();
     let msg = app.ui.language.tr_error(&msg);
-    let mut close = false;
+    // Dismissal keys belong to this message, not `Modal` or the dialog underneath; key-repeat and modified
+    // Enter/Escape events are drained up front without dismissing the alert or closing the open dialog.
+    let (enter, escape) = ctx.input_mut(|i| {
+        let (mut enter, mut escape) = (false, false);
+        i.events.retain(|e| match e {
+            egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat, modifiers, .. } => {
+                if !*repeat && modifiers.is_none() {
+                    enter = true;
+                }
+                false
+            }
+            egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat, modifiers, .. } => {
+                if !*repeat && modifiers.is_none() {
+                    escape = true;
+                }
+                false
+            }
+            _ => true,
+        });
+        (enter, escape)
+    });
+    let mut close = enter || escape || crate::framework::take_window_cancel(ctx);
     egui::Modal::new(egui::Id::unique("message_box")).show(ctx, |ui| {
         ui.set_width(380.0);
         crate::rtl::root(ui, |ui| {
@@ -625,9 +646,7 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
             });
             ui.add_space(8.0);
             ui.with_layout(crate::rtl::far_side(ui, egui::Align::Center), |ui| {
-                if ui.button(format!("  {}  ", tr(ui, "OK"))).clicked()
-                    || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape))
-                {
+                if ui.button(format!("  {}  ", tr(ui, "OK"))).clicked() {
                     close = true;
                 }
             });

@@ -2,8 +2,9 @@
 //!
 //! `cargo run --release -p gridcraft-ui-egui --example snapshot -- [--sample sales] [--in file.xlsx]
 //!  [--size 1440x900] [--scale 2] [--cmd 'id={json}']... [--tab Insert] [--dark] [--language en|es|zh|ja|ko|ru|pt|de|cs|fr|tr|ar]
-//!  [--pane name] [--object id] [--dialog 'name={json}'] [--refedit key=A1:B2] [--backstage home|new|open|info|saveAs|print|export|options]
-//!  [--hf-edit header|footer] [--click x,y]... [--rclick x,y]... out.png` (clicks use window pixels at scale 1 and run in order)
+//!  [--pane name] [--object id] [--dialog 'name={json}'] [--quick-analysis formatting|charts|totals|tables|sparklines] [--refedit key=A1:B2]
+//!  [--backstage home|new|open|info|saveAs|print|export|options] [--hf-edit header|footer]
+//!  [--click x,y]... [--rclick x,y]... out.png` (clicks use window pixels at scale 1 and run in order)
 //!
 //! `--refedit key=range` collapses the open dialog to its reference box `key`, then selects
 //! `range` on the grid, as a person picking a range for that box does.
@@ -28,6 +29,7 @@ fn main() {
     let mut backstage: Option<String> = None;
     let mut clicks: Vec<(egui::Pos2, egui::PointerButton)> = vec![];
     let mut hf_edit: Option<String> = None;
+    let mut quick: Option<String> = None;
     let mut refedit: Option<String> = None;
     let mut out = "snapshot.png".to_string();
     let mut i = 0;
@@ -74,6 +76,10 @@ fn main() {
             "--dialog" => {
                 i += 1;
                 dialog = args.get(i).cloned();
+            }
+            "--quick-analysis" => {
+                i += 1;
+                quick = args.get(i).cloned();
             }
             "--refedit" => {
                 i += 1;
@@ -146,6 +152,19 @@ fn main() {
                 }
                 if let Some(page) = backstage.as_deref().and_then(gridcraft_ui_egui::backstage::Page::parse) {
                     app.open_backstage(page);
+                }
+                if let Some(name) = &quick {
+                    use gridcraft_ui_egui::quick_analysis::Tab;
+                    app.grid.quick_analysis.tab = match name.as_str() {
+                        "charts" => Tab::Charts,
+                        "totals" => Tab::Totals,
+                        "tables" => Tab::Tables,
+                        "sparklines" => Tab::Sparklines,
+                        _ => Tab::Formatting,
+                    };
+                    if let Err(e) = gridcraft_ui_egui::quick_analysis::toggle(&mut app, Some(true)) {
+                        eprintln!("quick analysis: {e}");
+                    }
                 }
                 // Page Layout view: edit the first page's centre header (or footer) section.
                 let active = app.session.active().and_then(|d| d.wb.active().cloned().map(|s| (d.wb.active_sheet(), s)));
