@@ -741,6 +741,13 @@ fn turn_shape(shape: &mut egui::Shape, c: Pos2, deg: f32) {
     match shape {
         Shape::Noop | Shape::Callback(_) | Shape::Band(_) => {}
         Shape::Vec(v) => v.iter_mut().for_each(|s| turn_shape(s, c, deg)),
+        Shape::PaintChunk(shapes) => {
+            for clipped in std::sync::Arc::make_mut(shapes) {
+                // The retained shape may have its own post-tessellation scale and translation.
+                let local_center = clipped.transform_after_tessellation.inverse() * c;
+                turn_shape(&mut clipped.shape, local_center, deg);
+            }
+        }
         Shape::Circle(k) => t(&mut k.center),
         Shape::Ellipse(e) => {
             let pts = (0..64)
@@ -796,6 +803,23 @@ pub(crate) mod tests {
     thread_local! {
         /// Charts resolved and rendered on this thread (a test runs on its own thread).
         pub(crate) static RENDERS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn rotating_retained_paint_keeps_shared_records_unchanged() {
+        let center = pos2(10.0, 10.0);
+        let mut clipped = egui::epaint::ClippedShape::new(Rect::EVERYTHING, egui::Shape::circle_filled(pos2(2.0, 0.0), 1.0, Color32::WHITE));
+        clipped.transform_after_tessellation = egui::emath::TSTransform::from_translation(center.to_vec2());
+        let original: std::sync::Arc<[_]> = vec![clipped].into();
+        let mut chunk = egui::Shape::PaintChunk(original.clone());
+
+        turn_shape(&mut chunk, center, 90.0);
+
+        let egui::Shape::PaintChunk(turned) = chunk else { panic!("expected retained paint") };
+        let egui::Shape::Circle(circle) = &turned[0].shape else { panic!("expected circle") };
+        assert!(circle.center.distance(pos2(0.0, 2.0)) < 0.001);
+        let egui::Shape::Circle(circle) = &original[0].shape else { panic!("expected original circle") };
+        assert_eq!(circle.center, pos2(2.0, 0.0));
     }
 
     /// The production measure is not monotone for labels with a line break: egui lays the text out
