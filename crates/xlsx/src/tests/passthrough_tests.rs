@@ -1989,6 +1989,67 @@ fn custom_document_properties_survive_native_round_trips() {
     assert_eq!(out.find(&utf16).len(), 1, "UTF-16 property XML changed or was dropped");
 }
 
+fn assert_nonstandard_custom_properties_shape(shape: &str) {
+    let (wb, report) = read_xlsx(&document_properties_package(shape)).unwrap();
+    assert_document_property_controls(&wb);
+    if shape == "missing-second" {
+        assert!(report.warnings.iter().any(|w| w.contains("docProps/second.xml is missing")));
+        assert_eq!(wb.preserved.as_deref().unwrap().package_rels.len(), 1, "only one source root could be retained");
+    }
+    assert_eq!(wb.props.custom_properties, Some(gridcraft_model::CustomProperties::XlsxOnly));
+    assert!(craft_gridcraft_format::write(&wb).unwrap_err().to_string().contains("keep the original file"));
+    let direct = write_xlsx(&wb).unwrap();
+    let u = Unpacked::new(&direct);
+    u.assert_valid();
+    if matches!(shape, "missing-dependency" | "metadata-limit" | "outgoing-unreadable") {
+        assert!(wb.preserved.as_deref().is_none_or(|p| p.package_rels.is_empty()), "{shape}");
+        assert!(!u.rels("").iter().any(|r| r.1.ends_with("/custom-properties")), "missing graph cannot be restored");
+        let (repaired, _) = read_xlsx(&direct).unwrap();
+        assert!(repaired.props.custom_properties.is_none());
+        assert!(craft_gridcraft_format::write(&repaired).is_ok(), "explicit repaired file has no custom properties");
+        return;
+    }
+    let roots: Vec<_> = u.rels("").into_iter().filter(|r| r.1.to_ascii_lowercase().ends_with("/custom-properties")).collect();
+    assert_eq!(roots.len(), if shape == "multiple" { 2 } else { 1 });
+    assert_eq!(u.find(VALUED_CUSTOM_PROPS.as_bytes()).len(), 1);
+    if shape == "relationships" {
+        let own = u.rels(&roots[0].2);
+        assert_eq!(own.len(), 1);
+        assert_eq!(u.parts.get(&own[0].2).unwrap(), b"<extra/>");
+    }
+    let (again, _) = read_xlsx(&direct).unwrap();
+    if matches!(
+        shape,
+        "duplicate-id"
+            | "missing-second"
+            | "missing-id"
+            | "missing-target"
+            | "incomplete-metadata"
+            | "outgoing-missing-id"
+            | "outgoing-missing-target"
+            | "outgoing-incomplete"
+    ) {
+        // Direct XLSX writing repairs relationship IDs and drops missing parts. Re-importing
+        // that now-supported package may promote it; the original property XML survives.
+        assert!(matches!(again.props.custom_properties.as_ref(), Some(gridcraft_model::CustomProperties::Xml(_))));
+        let bytes = craft_gridcraft_format::write(&again).unwrap();
+        let native: gridcraft_model::Workbook = craft_gridcraft_format::read(&bytes).unwrap();
+        assert_custom_property_package(&write_xlsx(&native).unwrap());
+    } else {
+        assert!(craft_gridcraft_format::write(&again).unwrap_err().to_string().contains("keep the original file"));
+    }
+    // Workbook clones/undo and native write_with_kept must retain the refusal too, even if
+    // another caller clears runtime-only pass-through. The marker is modeled document data.
+    let mut copied = wb.clone();
+    copied.preserved = None;
+    assert!(craft_gridcraft_format::write_with_kept(&copied, "future_entries", &[serde_json::json!({})]).is_err());
+    if shape == "alias" {
+        let mut duplicate = wb.clone();
+        duplicate.props.custom_properties = Some(gridcraft_model::CustomProperties::Xml(Arc::from(VALUED_CUSTOM_PROPS.as_bytes())));
+        assert!(write_xlsx(&duplicate).unwrap_err().to_string().contains("two write owners"));
+    }
+}
+
 #[test]
 fn nonstandard_custom_properties_remain_xlsx_only() {
     // An existing, well-formed but empty relationships part is as eligible as no .rels part.
@@ -2012,64 +2073,7 @@ fn nonstandard_custom_properties_remain_xlsx_only() {
         "outgoing-incomplete",
         "outgoing-unreadable",
     ] {
-        let (wb, report) = read_xlsx(&document_properties_package(shape)).unwrap();
-        assert_document_property_controls(&wb);
-        if shape == "missing-second" {
-            assert!(report.warnings.iter().any(|w| w.contains("docProps/second.xml is missing")));
-            assert_eq!(wb.preserved.as_deref().unwrap().package_rels.len(), 1, "only one source root could be retained");
-        }
-        assert_eq!(wb.props.custom_properties, Some(gridcraft_model::CustomProperties::XlsxOnly));
-        assert!(craft_gridcraft_format::write(&wb).unwrap_err().to_string().contains("keep the original file"));
-        let direct = write_xlsx(&wb).unwrap();
-        let u = Unpacked::new(&direct);
-        u.assert_valid();
-        if matches!(shape, "missing-dependency" | "metadata-limit" | "outgoing-unreadable") {
-            assert!(wb.preserved.as_deref().is_none_or(|p| p.package_rels.is_empty()), "{shape}");
-            assert!(!u.rels("").iter().any(|r| r.1.ends_with("/custom-properties")), "missing graph cannot be restored");
-            let (repaired, _) = read_xlsx(&direct).unwrap();
-            assert!(repaired.props.custom_properties.is_none());
-            assert!(craft_gridcraft_format::write(&repaired).is_ok(), "explicit repaired file has no custom properties");
-            continue;
-        }
-        let roots: Vec<_> = u.rels("").into_iter().filter(|r| r.1.to_ascii_lowercase().ends_with("/custom-properties")).collect();
-        assert_eq!(roots.len(), if shape == "multiple" { 2 } else { 1 });
-        assert_eq!(u.find(VALUED_CUSTOM_PROPS.as_bytes()).len(), 1);
-        if shape == "relationships" {
-            let own = u.rels(&roots[0].2);
-            assert_eq!(own.len(), 1);
-            assert_eq!(u.parts.get(&own[0].2).unwrap(), b"<extra/>");
-        }
-        let (again, _) = read_xlsx(&direct).unwrap();
-        if matches!(
-            shape,
-            "duplicate-id"
-                | "missing-second"
-                | "missing-id"
-                | "missing-target"
-                | "incomplete-metadata"
-                | "outgoing-missing-id"
-                | "outgoing-missing-target"
-                | "outgoing-incomplete"
-        ) {
-            // Direct XLSX writing repairs relationship IDs and drops missing parts. Re-importing
-            // that now-supported package may promote it; the original property XML survives.
-            assert!(matches!(again.props.custom_properties.as_ref(), Some(gridcraft_model::CustomProperties::Xml(_))));
-            let bytes = craft_gridcraft_format::write(&again).unwrap();
-            let native: gridcraft_model::Workbook = craft_gridcraft_format::read(&bytes).unwrap();
-            assert_custom_property_package(&write_xlsx(&native).unwrap());
-        } else {
-            assert!(craft_gridcraft_format::write(&again).unwrap_err().to_string().contains("keep the original file"));
-        }
-        // Workbook clones/undo and native write_with_kept must retain the refusal too, even if
-        // another caller clears runtime-only pass-through. The marker is modeled document data.
-        let mut copied = wb.clone();
-        copied.preserved = None;
-        assert!(craft_gridcraft_format::write_with_kept(&copied, "future_entries", &[serde_json::json!({})]).is_err());
-        if shape == "alias" {
-            let mut duplicate = wb.clone();
-            duplicate.props.custom_properties = Some(gridcraft_model::CustomProperties::Xml(Arc::from(VALUED_CUSTOM_PROPS.as_bytes())));
-            assert!(write_xlsx(&duplicate).unwrap_err().to_string().contains("two write owners"));
-        }
+        assert_nonstandard_custom_properties_shape(shape);
     }
     // A custom leaf can also be owned by an imported raw chart or VML part. Recreate the
     // pre-promotion handoff with those real imported owners and one additional shared edge.
