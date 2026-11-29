@@ -843,3 +843,19 @@ fn a_linked_picture_follows_its_python_cell_through_renames_and_inserted_lines()
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(source(&s, 1).as_deref(), Some("Sheet1!$G$5"));
 }
+
+#[test]
+fn a_linked_picture_whose_sheet_goes_is_saved_as_a_plain_picture() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({})).unwrap();
+    py(&mut s, "G5", "1 + 1");
+    link_picture(&mut s, 1, "Sheet1!$G$5");
+    s.execute("home.deleteSheet", json!({"sheet": 0})).unwrap();
+    // The reference names nothing now; the picture is kept for whatever removes such pictures.
+    assert!(source(&s, 0).is_some_and(|r| r.contains("#REF!")), "{:?}", source(&s, 0));
+    let bytes = save(&mut s, "xlsx");
+    open(&mut s, "gone.xlsx", &bytes);
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap().clone();
+    assert_eq!(sh.images.len(), 1, "the picture stays");
+    assert_eq!((sh.images[0].python_source.as_deref(), sh.images[0].alt.as_str()), (None, "plot"));
+}

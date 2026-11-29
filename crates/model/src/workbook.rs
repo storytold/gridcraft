@@ -588,8 +588,9 @@ impl Workbook {
                 });
                 v
             });
-            // The Python cell a linked picture shows: one a deleted sheet takes no longer names a
-            // cell, and a reader drops the link.
+            // The Python cell a linked picture shows. One a deleted sheet or line takes becomes `#REF!`
+            // and the picture stays: the engine, which removes a picture whose source is gone, finds
+            // it by that reference, and a save without one writes the picture as a plain one.
             let images = sh.images.iter().any(|i| i.python_source.as_deref().is_some_and(changes)).then(|| {
                 let mut v = sh.images.clone();
                 v.iter_mut().flat_map(|i| i.python_source.as_mut()).for_each(|t| {

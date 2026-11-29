@@ -77,9 +77,11 @@ fn parse_reference(reference: &str) -> Option<(String, CellRef)> {
 }
 
 /// Forgets the link of every picture whose source isn't a Python cell of this workbook, which takes
-/// every sheet to be read: opening a file never deletes a picture, and the engine removes a linked
-/// picture whose source is gone. Code too long to run counts as no Python cell, as the engine drops
-/// it. Returns how many links went.
+/// every sheet to be read: opening a file never deletes a picture. Removing a linked picture whose
+/// source an edit takes away is the engine's to do, by the `#REF!` reference that
+/// `Workbook::rewrite_references` leaves; a save writes a picture whose reference names no cell as a
+/// plain one. Code too long to run counts as no Python cell, as the engine drops it. Returns how many
+/// links went.
 pub fn settle_links(wb: &mut Workbook) -> usize {
     if !wb.sheets.iter().any(|s| s.images.iter().any(|o| o.python_source.is_some())) {
         return 0;
