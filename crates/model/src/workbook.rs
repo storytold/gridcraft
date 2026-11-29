@@ -202,6 +202,9 @@ pub struct DocProps {
     pub company: String,
     pub keywords: String,
     pub description: String,
+    /// Exact custom document property XML. Missing in older native workbooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_properties: Option<crate::CustomProperties>,
 }
 
 /// One phonetic (furigana) run of a string item (`<rPh>`): the reading `text` and the range of the

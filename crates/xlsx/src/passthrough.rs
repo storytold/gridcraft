@@ -201,7 +201,7 @@ fn kind(rel_type: &str) -> &str {
     rel_type.rsplit('/').next().unwrap_or("")
 }
 
-fn is_kind(r: &PreservedRel, kinds: &[&str]) -> bool {
+pub(crate) fn is_kind(r: &PreservedRel, kinds: &[&str]) -> bool {
     let k = kind(&r.rel_type);
     kinds.iter().any(|x| x.eq_ignore_ascii_case(k))
 }

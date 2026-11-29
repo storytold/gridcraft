@@ -563,6 +563,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         }
     }
     wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model);
+    crate::document_properties::promote(&mut wb);
     if let Some(w) = cx.python.warning() {
         cx.warn(w);
     }
