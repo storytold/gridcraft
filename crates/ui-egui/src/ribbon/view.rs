@@ -150,7 +150,7 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui, viewport: f32) {
             "dark" => "Dark",
             _ => "Light",
         };
-        craft_ui::ComboBox::from_id_salt("display_theme")
+        egui::ComboBox::from_id_salt("display_theme")
             .selected_text(lang.tr(label))
             .width(theme_w)
             .show_ui(ui, |ui| {
@@ -179,7 +179,7 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui, viewport: f32) {
         let label = ui.label(egui::RichText::new(lang.tr("Interface size")).font(theme::ui_font(11.5)).color(t.text_dim));
         let current = app.ui.interface_scale;
         let text = |v: u16| if v == 100 { lang.tr("Auto").to_string() } else { format!("{v}%") };
-        craft_ui::ComboBox::from_id_salt("ui_interface_size")
+        egui::ComboBox::from_id_salt("ui_interface_size")
             .width(scale_w)
             .selected_text(egui::RichText::new(text(current)).font(theme::ui_font(12.5)))
             .show_ui(ui, |ui| {
@@ -192,7 +192,7 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui, viewport: f32) {
             .response
             .labelled_by(label.id);
         let label = ui.label(egui::RichText::new(lang.tr("Interface language")).font(theme::ui_font(11.5)).color(t.text_dim));
-        craft_ui::ComboBox::from_id_salt("ui_language")
+        egui::ComboBox::from_id_salt("ui_language")
             .width(language_w)
             .selected_text(egui::RichText::new(lang.name()).font(theme::ui_font(12.5)))
             .show_ui(ui, |ui| {

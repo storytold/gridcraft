@@ -225,7 +225,7 @@ pub(super) fn pivot_chart(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, con
     ui.horizontal(|ui| {
         ui.label("Chart type:");
         let mut kind = d.values.get("type").and_then(Json::as_str).unwrap_or("column").to_string();
-        craft_ui::ComboBox::from_id_salt("pivot_chart_type").selected_text(kind.clone()).width(140.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("pivot_chart_type").selected_text(kind.clone()).width(140.0).show_ui(ui, |ui| {
             for k in ["column", "bar", "line", "pie", "area", "scatter"] {
                 if ui.selectable_label(kind == k, k).clicked() {
                     kind = k.to_string();

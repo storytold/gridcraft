@@ -219,7 +219,7 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
         for (label, current, key) in [("Width", fit_w, "width"), ("Height", fit_h, "height")] {
             ui.horizontal(|ui| {
                 let label_response = ui.label(egui::RichText::new(lang.tr(label)).font(crate::theme::ui_font(11.5)).color(t.text_dim));
-                craft_ui::ComboBox::from_id_salt(("scale_to_fit", key))
+                egui::ComboBox::from_id_salt(("scale_to_fit", key))
                     .width(96.0)
                     .selected_text(egui::RichText::new(pages(current)).font(crate::theme::ui_font(12.5)))
                     .show_ui(ui, |ui| {
@@ -239,7 +239,7 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let label = ui.label(egui::RichText::new(lang.tr("Scale")).font(crate::theme::ui_font(11.5)).color(t.text_dim));
             let text = if auto { lang.tr("Automatic").to_string() } else { format!("{scale}%") };
-            craft_ui::ComboBox::from_id_salt("scale_to_fit_scale")
+            egui::ComboBox::from_id_salt("scale_to_fit_scale")
                 .width(96.0)
                 .selected_text(egui::RichText::new(text).font(crate::theme::ui_font(12.5)))
                 .show_ui(ui, |ui| {
