@@ -24,7 +24,8 @@ pub(super) fn show(ui: &mut Ui, l: Language, panel: &PanelState) {
     let ratio = (limit > 0).then(|| used as f64 / limit as f64);
     let name = l.tr("Context");
     let label = ratio.map_or_else(|| format!("{name} —"), |r| format!("{name} {:.0}%", (r * 100.0).floor()));
-    let detail = format!("{}: {used} / {limit} {}. {}", l.tr("Estimated usage"), l.tr("input tokens (reply space reserved)"), l.tr(scope));
+    let window = agent.context_tokens();
+    let detail = format!("{}: {window} · {}: {used} / {limit} {}. {}", l.tr("Full context window"), l.tr("Estimated usage"), l.tr("input tokens (reply space reserved)"), l.tr(scope));
     let theme = Tokens::get(ui.ctx());
     let font = egui::TextStyle::Small.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(label.clone(), font, theme.text);

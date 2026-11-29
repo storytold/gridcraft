@@ -113,10 +113,8 @@ fn context_picker(ui: &mut Ui, l: Language, agent: &mut provider::Agent) {
         .selected_text(agent.context_choice.map_or_else(|| auto.clone(), |n| n.to_string()))
         .show_ui(ui, |ui| {
             ui.selectable_value(&mut agent.context_choice, None, auto);
-            for n in [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576, 2097152] {
-                if agent.allows_context_choice(n) {
-                    ui.selectable_value(&mut agent.context_choice, Some(n), n.to_string());
-                }
+            for n in agent.context_choices() {
+                ui.selectable_value(&mut agent.context_choice, Some(n), n.to_string());
             }
         })
         .response
