@@ -406,8 +406,10 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
         ui,
         |ui| {
             // A right-click anywhere on the status bar opens the statistics menu, the text included, so its labels are not
-            // selectable. The zoom and view controls sense clicks and handle their own.
-            let background = ui.interact(ui.max_rect(), egui::Id::unique("gridcraft.status_bar"), Sense::click());
+            // selectable. The zoom and view controls sense clicks and handle their own. On macOS a drag on the bar outside
+            // them moves the window, as the title bar does.
+            let sense = if cfg!(target_os = "macos") { Sense::click_and_drag() } else { Sense::click() };
+            let background = crate::ribbon::window_drag_area(ui, ui.max_rect(), egui::Id::unique("gridcraft.status_bar"), sense);
             background.context_menu(|ui| status_bar_menu(app, ui));
             let text = |ui: &mut Ui, rich: egui::RichText| {
                 ui.add(egui::Label::new(rich).selectable(false));
