@@ -1,5 +1,6 @@
 use super::{AgentKey, Approval, Mode, PanelState, ToolRounds, chat::CallPolicy, provider};
 use crate::{SheetApp, i18n::Language, theme::Tokens};
+use craft_wingman::message_parts;
 use egui::{Align, Align2, Button, Context, Layout, Rect, ScrollArea, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
 
@@ -609,43 +610,6 @@ fn message(ui: &mut Ui, l: Language, text: &str, finished: bool, references: &[s
             None => super::message_view::prose(ui, l, value, start, references, &mut previews_left),
         });
     });
-}
-
-/// Borrow the original code, including indentation and line endings, for the clipboard.
-/// Only a matching fence with no trailing text can close a block.
-fn message_parts<'a>(text: &'a str, mut emit: impl FnMut(Option<&'a str>, usize, &'a str, bool)) {
-    let mut fence: Option<(u8, usize, &str)> = None;
-    let (mut start, mut offset) = (0, 0);
-    for line in text.split_inclusive('\n') {
-        let bare = line.trim_end_matches(['\r', '\n']);
-        let rest = bare.trim_start_matches(' ');
-        let next = offset + line.len();
-        if bare.len() - rest.len() < 4
-            && let Some(&mark @ (b'`' | b'~')) = rest.as_bytes().first()
-        {
-            let count = rest.bytes().take_while(|&b| b == mark).count();
-            let info = rest[count..].trim();
-            match fence {
-                Some((open, n, lang)) if open == mark && count >= n && info.is_empty() => {
-                    emit(Some(lang), start, &text[start..offset], true);
-                    fence = None;
-                    start = next;
-                }
-                None if count >= 3 && (mark != b'`' || !info.contains('`')) => {
-                    if offset > start {
-                        emit(None, start, &text[start..offset], true);
-                    }
-                    fence = Some((mark, count, info.split_whitespace().next().unwrap_or("")));
-                    start = next;
-                }
-                _ => {}
-            }
-        }
-        offset = next;
-    }
-    if start < text.len() {
-        emit(fence.map(|(_, _, lang)| lang), start, &text[start..], fence.is_none());
-    }
 }
 
 fn status(ui: &mut Ui, text: &str) {
