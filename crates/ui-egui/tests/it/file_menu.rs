@@ -168,6 +168,41 @@ fn save_actions_include_the_cell_draft_and_close_keeps_the_unsaved_prompt() {
     assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(123.0));
 }
 
+#[test]
+fn a_lossy_save_as_waits_for_the_choice_in_the_dialog() {
+    use egui::accesskit::Role;
+    use serde_json::json;
+
+    let path = std::env::temp_dir().join(format!("gridcraft-confirm-sheet-{}.csv", std::process::id()));
+    let picked = path.to_string_lossy().into_owned();
+    let mut h = harness(Services { pick_save: Some(Box::new(move |_| Some(picked.clone()))), ..Default::default() });
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "omitted"})).unwrap();
+    h.state_mut().run("home.insertSheet", json!({"name": "Totals"})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "=2+3"})).unwrap();
+    h.get_by_role_and_label(Role::Button, "File").focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "File").is_focused());
+
+    h.state_mut().run("file.saveAs", json!({})).unwrap();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::AlertDialog, "Save only the active sheet?");
+    h.get_by_label_contains("Other sheet: Sheet1");
+    assert!(h.get_by_role_and_label(Role::Button, "Cancel").is_focused());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+    assert!(!path.exists());
+    assert!(h.get_by_role_and_label(Role::Button, "File").is_focused(), "Escape gives focus back to the workbook");
+
+    h.state_mut().run("file.saveAs", json!({})).unwrap();
+    h.run_steps(4);
+    click(&mut h, "Save only the active sheet");
+    assert!(h.state().dialog.is_none());
+    assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "5");
+    assert!(h.state().session.active().unwrap().is_dirty());
+    std::fs::remove_file(path).unwrap();
+}
+
 /// Where the title bar's icon button for `name` is. Its icon has no text, so it is found by
 /// hovering along the title bar until its tooltip ("Save (⌘S)") shows.
 fn title_bar_button(h: &mut egui_kittest::Harness<'static, SheetApp>, name: &str) -> egui::Pos2 {

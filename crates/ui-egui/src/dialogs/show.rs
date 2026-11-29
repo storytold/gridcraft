@@ -21,6 +21,10 @@ use gridcraft_engine::model::PageOrder;
 pub(crate) fn build_params(d: &Dialog) -> Json {
     let mut v = Json::Object(d.values.clone());
     match d.name.as_str() {
+        "saveFormatLoss" => {
+            let reviewed = d.result.as_ref().unwrap_or(&Json::Null);
+            return json!({"path": reviewed["path"], "confirm": true, "reviewed": reviewed});
+        }
         "insertLink" => {
             if d.original_link_text.as_deref().is_some_and(|text| d.values.get("text").and_then(Json::as_str) == Some(text))
                 && let Some(m) = v.as_object_mut()
@@ -145,8 +149,18 @@ fn command_error(app: &mut SheetApp, d: &mut Dialog, e: String) {
 
 /// Takes and draws the active dialog, dispatches its body by name, consumes picture-inbox results, runs OK/confirm commands, handles Esc/close and restores the back-dialog stack.
 pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
-    let Some(mut d) = app.dialog.take() else { return };
     let home = app.ui_window();
+    let save_loss_id = egui::Id::unique("saveFormatLoss").with(home);
+    let Some(mut d) = app.dialog.take() else {
+        // egui still treats the controls behind the modal as covered in the pass when it
+        // closes. Restore focus after those controls have been drawn in the following pass.
+        if let Some(Some(id)) = ctx.data_mut(|data| data.remove_temp::<Option<egui::Id>>(save_loss_id))
+            && app.message.is_none()
+        {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
+        return;
+    };
     // The macro step editor is a large resizable window of its own.
     if d.name == "macroEditor" {
         let mut open = true;
@@ -189,8 +203,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         .default_width(width)
         // A default position, not an anchor: egui anchors can't be dragged, and dialogs move by their title bar.
         .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center() + vec2(0.0, -40.0))
-        .open(&mut win_open);
+        .default_pos(ctx.content_rect().center() + vec2(0.0, -40.0));
     let window = match d.name.as_str() {
         "insertPicture" => window.default_height(240.0),
         "advancedFilter" => window.default_height(0.0),
@@ -198,7 +211,10 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     };
     let window = super::sort_dialog::window(window, &d.name, ctx, app.ui.language);
     let (window, collapsed) = place_window(app, ctx, &mut d, window, window_id);
-    let shown = window.show(ctx, |ui| {
+    let shown = if d.name == "saveFormatLoss" {
+        Some(save_format_loss(ctx, save_loss_id, app.ui.language, &mut d, &mut confirm, &mut open))
+    } else {
+        window.open(&mut win_open).show(ctx, |ui| {
             if let Some(key) = &collapsed {
                 let title = d.title.clone();
                 ref_edit(app, ui, &mut d, key, RefLabel::Named(&title), (width - 40.0).min(380.0));
@@ -403,8 +419,9 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 }
                 _ => form(app, ui, &mut d, &mut confirm, &mut open),
             }
-        });
-    window_shown(ctx, &mut d, collapsed.is_some(), shown.map(|r| r.response.rect));
+        }).map(|r| r.response.rect)
+    };
+    window_shown(ctx, &mut d, collapsed.is_some(), shown);
     // Hyperlinks inside dialogs (About ▸ Contributors) open through the host's `open_url`, since
     // the native shell has no browser integration of its own.
     if let Some(open_url) = &app.services.open_url {
@@ -508,6 +525,67 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     } else if let Some(back) = d.back.take() {
         app.dialog = Some(*back);
     }
+}
+
+/// A modal question because the named file may be overwritten. Cancel takes focus first;
+/// confirmation uses the destination and disclosures the person actually read.
+fn save_format_loss(
+    ctx: &egui::Context,
+    id: egui::Id,
+    lang: crate::i18n::Language,
+    d: &mut Dialog,
+    confirm: &mut bool,
+    open: &mut bool,
+) -> egui::Rect {
+    if !d.focus_initialized {
+        let previous = ctx.memory(|m| m.focused());
+        ctx.data_mut(|data| {
+            data.get_temp_mut_or_insert_with(id, || previous);
+        });
+    }
+    let title = lang.tr(&d.title);
+    let area = egui::Modal::default_area(id).accessible_name(title).role(egui::accesskit::Role::AlertDialog);
+    let response = egui::Modal::new(id).area(area).show(ctx, |ui| {
+        ui.set_max_width(380.0);
+        ui.heading(title);
+        let warning = d.result.as_ref().unwrap_or(&Json::Null);
+        let format = warning["format"].as_str().unwrap_or_default().to_ascii_uppercase();
+        let summary = if format == "HTML" {
+            "The web page at {path} will show only “{sheet}”. It will not keep:"
+        } else {
+            "{path} ({format}) will contain only the displayed values from “{sheet}”. It will not keep:"
+        };
+        ui.label(lang.tr_fill(
+            summary,
+            &[("sheet", warning["sheet"].as_str().unwrap_or_default()), ("path", warning["path"].as_str().unwrap_or_default()), ("format", &format)],
+        ));
+        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+            for loss in warning["losses"].as_array().into_iter().flatten().filter_map(Json::as_str) {
+                if let Some(values) = crate::i18n::unfill(gridcraft_engine::io::OMITTED_SHEET, loss) {
+                    ui.label(lang.tr_fill(gridcraft_engine::io::OMITTED_SHEET, &values));
+                } else {
+                    ui.label(lang.tr(loss));
+                }
+            }
+        });
+        ui.label(lang.tr("Cancel and save in a workbook format to keep this content."));
+        ui.horizontal(|ui| {
+            let cancel = ui.button(lang.tr("Cancel"));
+            if !d.focus_initialized {
+                cancel.request_focus();
+                d.focus_initialized = cancel.has_focus();
+            }
+            if cancel.clicked() {
+                *open = false;
+            }
+            *confirm = ui.button(lang.tr("Save only the active sheet")).clicked();
+        });
+    });
+    if response.should_close() || crate::framework::consume_escape(ctx) {
+        *open = false;
+        *confirm = false;
+    }
+    response.response.rect
 }
 
 /// OK in Open Hyperlink; returns whether the prompt closes. A pass that carries control-channel

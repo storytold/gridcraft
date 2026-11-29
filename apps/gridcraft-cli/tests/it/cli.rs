@@ -119,6 +119,17 @@ fn convert_xlsx_csv_roundtrip() {
 }
 
 #[test]
+fn run_reports_that_a_lossy_output_file_was_not_written() {
+    let dir = tmpdir("lossy-out");
+    let path = dir.join("totals.csv");
+    let output = run(&["run", "--cmd", r#"cell.set={"cell":"A1","input":"=2+3"}"#, "--out", path.to_str().unwrap(), "--quiet"]);
+    assert!(!output.status.success());
+    assert!(!path.exists());
+    assert!(String::from_utf8_lossy(&output.stderr).to_lowercase().contains("formula"));
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn commands_and_functions() {
     let out = ok(&["commands", "--search", "bold"]);
     assert!(out.contains("home.bold"));

@@ -252,6 +252,23 @@ fn save_and_open_roundtrip() {
     let _ = std::fs::remove_file(path);
 }
 
+#[test]
+fn save_workbook_reports_what_a_confirmation_accepts() {
+    let mut s = server();
+    let path = tmp("confirm.tsv");
+    std::fs::write(&path, "original").unwrap();
+    ok(&mut s, "open_workbook", json!({"path": path}));
+    ok(&mut s, "set_cell", json!({"cell": "A1", "input": "=2+3"}));
+    let pending = ok(&mut s, "save_workbook", json!({}));
+    assert_eq!(pending["saved"], false);
+    assert!(!pending["losses"].as_array().unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+    let saved = ok(&mut s, "save_workbook", json!({"confirm": true}));
+    assert_eq!(saved["losses"], pending["losses"]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "5");
+    std::fs::remove_file(path).unwrap();
+}
+
 /// #2255: `parse: false` on `write_range` stores strings as the text they are, so a dd.mm.yyyy
 /// date or a thousands separator survives, and the result names the strings the default read.
 #[test]

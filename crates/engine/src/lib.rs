@@ -231,6 +231,9 @@ pub struct DocState {
     /// The Distinct Count PivotTable value fields (sheet, pivot, value) an .xlsx save has already
     /// told the user about (#3336), so only a field not yet disclosed raises the notice again.
     pub distinct_disclosed: Vec<(usize, usize, usize)>,
+    /// The last single-sheet save this document's user approved: destination, active sheet and
+    /// disclosed losses. Only a successful write remembers the answer, and only for this session.
+    confirmed_save_loss: Option<Json>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -374,6 +377,7 @@ impl DocState {
             edits: None,
             go_to_recent: vec![],
             distinct_disclosed: vec![],
+            confirmed_save_loss: None,
         }
     }
     pub fn is_dirty(&self) -> bool {
