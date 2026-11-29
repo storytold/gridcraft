@@ -25,12 +25,13 @@ pub(crate) fn call_table(_ev: &Evaluator<'_>, _name: &str, _args: &[BoundExpr], 
 }
 
 /// Evaluates `BITAND`, `BITOR` or `BITXOR` with both arguments forced, truncating each operand
-/// to a 64-bit integer before applying the operation.
+/// to a 64-bit integer before applying the operation. A native `Integer` stays exact: converting
+/// it through `f64` would lose bits above 2^53.
 fn bitwise(name: &str, ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let values = eval_all(ev, args, ctx)?;
     let a = arg_values(name, &values);
-    let left = bit_operand(a.number(0)?, name)?;
-    let right = bit_operand(a.number(1)?, name)?;
+    let left = bit_operand(a.arg(0)?, name, 0)?;
+    let right = bit_operand(a.arg(1)?, name, 1)?;
     let result = match name {
         "BITAND" => left & right,
         "BITOR" => left | right,
@@ -42,11 +43,18 @@ fn bitwise(name: &str, ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context
 
 /// Bit operations use the truncated two's-complement `i64` value; DAX documents a signed 64-bit
 /// result, so negative operands participate through their two's-complement representation.
-fn bit_operand(value: f64, name: &str) -> Result<i64, EvalError> {
-    if !value.is_finite() || value.trunc() < -9_223_372_036_854_775_808.0 || value.trunc() >= 9_223_372_036_854_775_808.0 {
-        return Err(EvalError::new(format!("{name} argument is outside the 64-bit integer range")));
+///
+/// A native `Integer` is used as-is so whole numbers above 2^53 keep every bit. Other numeric
+/// variants are converted to `f64` (already lossy above 2^53 for `Decimal`) and truncated.
+fn bit_operand(value: &Scalar, name: &str, index: usize) -> Result<i64, EvalError> {
+    if let Scalar::Integer(integer) = value {
+        return Ok(*integer);
     }
-    Ok(value.trunc() as i64)
+    let number = value.to_number().ok_or_else(|| EvalError::new(format!("{name} argument {} must be numeric", index + 1)))?;
+    if !number.is_finite() || number.trunc() < -9_223_372_036_854_775_808.0 || number.trunc() >= 9_223_372_036_854_775_808.0 {
+        return Err(EvalError::new(format!("{name} argument {} is outside the 64-bit integer range", index + 1)));
+    }
+    Ok(number.trunc() as i64)
 }
 
 /// `IF.EAGER` evaluates the condition and both branch expressions before choosing a result, so an
