@@ -8,7 +8,10 @@ use std::sync::Arc;
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{Preserved, PreservedPart, PreservedRel, PreservedSheet, CHART_SHEET_RELATIONSHIPS, MAX_PRESERVED_BYTES, MAX_PRESERVED_PART_BYTES, MAX_PRESERVED_PARTS, REWRITTEN_RELATIONSHIPS};
+use super::{
+    CHART_SHEET_RELATIONSHIPS, MAX_PRESERVED_BYTES, MAX_PRESERVED_PART_BYTES, MAX_PRESERVED_PARTS, Preserved, PreservedPart, PreservedRel,
+    PreservedSheet, REWRITTEN_RELATIONSHIPS,
+};
 
 const MAX_RELS: usize = 10_000;
 const MAX_CHAIN: usize = 16;
@@ -44,7 +47,9 @@ fn data_read<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc<[u8]>, D:
     if text.len() > MAX_PRESERVED_PART_BYTES.div_ceil(3) * 4 {
         return Err(D::Error::custom("chart-sheet part exceeds its byte limit"));
     }
-    crate::b64::decode_limited(&text, MAX_PRESERVED_PART_BYTES).map(Arc::from).ok_or_else(|| D::Error::custom("invalid or oversized chart-sheet bytes"))
+    crate::b64::decode_limited(&text, MAX_PRESERVED_PART_BYTES)
+        .map(Arc::from)
+        .ok_or_else(|| D::Error::custom("invalid or oversized chart-sheet bytes"))
 }
 
 fn bounded<'de, D: Deserializer<'de>, T: Deserialize<'de>, const LIMIT: usize>(deserializer: D) -> Result<Vec<T>, D::Error> {
@@ -121,25 +126,29 @@ fn key(name: &str) -> Option<String> {
 
 fn rels_valid(rels: &[PreservedRel]) -> bool {
     let mut ids = HashSet::new();
-    rels.len() <= MAX_RELS && rels.iter().all(|r| {
-        !r.id.is_empty()
-            && !r.rel_type.is_empty()
-            && !r.target.is_empty()
-            && ![&r.id, &r.rel_type, &r.target].iter().any(|s| s.chars().any(char::is_control))
-            && ids.insert(r.id.as_str())
-            && (r.external || {
-                let kind = r.rel_type.rsplit('/').next().unwrap_or("");
-                key(&r.target).is_some()
-                    && (!REWRITTEN_RELATIONSHIPS.iter().any(|k| k.eq_ignore_ascii_case(kind))
-                        || CHART_SHEET_RELATIONSHIPS.iter().any(|k| k.eq_ignore_ascii_case(kind)))
-            })
-    })
+    rels.len() <= MAX_RELS
+        && rels.iter().all(|r| {
+            !r.id.is_empty()
+                && !r.rel_type.is_empty()
+                && !r.target.is_empty()
+                && ![&r.id, &r.rel_type, &r.target].iter().any(|s| s.chars().any(char::is_control))
+                && ids.insert(r.id.as_str())
+                && (r.external || {
+                    let kind = r.rel_type.rsplit('/').next().unwrap_or("");
+                    key(&r.target).is_some()
+                        && (!REWRITTEN_RELATIONSHIPS.iter().any(|k| k.eq_ignore_ascii_case(kind))
+                            || CHART_SHEET_RELATIONSHIPS.iter().any(|k| k.eq_ignore_ascii_case(kind)))
+                })
+        })
 }
 
 fn chart_sheet_rel(rel: &PreservedRel) -> bool {
     !rel.external
-        && ["http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet", "http://purl.oclc.org/ooxml/officeDocument/relationships/chartsheet"]
-            .contains(&rel.rel_type.as_str())
+        && [
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet",
+            "http://purl.oclc.org/ooxml/officeDocument/relationships/chartsheet",
+        ]
+        .contains(&rel.rel_type.as_str())
 }
 
 impl ChartSheets {
@@ -250,9 +259,11 @@ pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<
     Ok(Some(Arc::new(Preserved {
         sheets: charts.sheets,
         rels: charts.rels,
-        parts: charts.parts.into_iter().map(|p| PreservedPart {
-            name: p.name, content_type: p.content_type, data: p.data, rels: p.rels, ..Default::default()
-        }).collect(),
+        parts: charts
+            .parts
+            .into_iter()
+            .map(|p| PreservedPart { name: p.name, content_type: p.content_type, data: p.data, rels: p.rels, ..Default::default() })
+            .collect(),
         ..Default::default()
     })))
 }
@@ -265,13 +276,17 @@ mod tests {
     use crate::Workbook;
 
     fn native_graph() -> serde_json::Value {
-        let rel = |id: &str, kind: &str, target: &str| json!({
-            "id": id, "rel_type": format!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}"),
-            "target": target, "external": false
-        });
-        let part = |name: &str, content_type: &str, data: &str, rels: serde_json::Value| json!({
-            "name": name, "content_type": content_type, "data": crate::b64::encode(data.as_bytes()), "rels": rels
-        });
+        let rel = |id: &str, kind: &str, target: &str| {
+            json!({
+                "id": id, "rel_type": format!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}"),
+                "target": target, "external": false
+            })
+        };
+        let part = |name: &str, content_type: &str, data: &str, rels: serde_json::Value| {
+            json!({
+                "name": name, "content_type": content_type, "data": crate::b64::encode(data.as_bytes()), "rels": rels
+            })
+        };
         json!({
             "sheets": [{"name": "Chart1", "visibility": "Visible", "rel_id": "rId1", "before": 0, "sheet_id": 2}],
             "rels": [rel("rId1", "chartsheet", "xl/chartsheets/sheet1.xml")],
@@ -314,7 +329,9 @@ mod tests {
                     unowned["name"] = json!("xl/chartsheets/unowned.xml");
                     graph["parts"].as_array_mut().ok_or("parts")?.push(unowned);
                 }
-                5 => graph["parts"][1]["rels"][0]["rel_type"] = json!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable"),
+                5 => {
+                    graph["parts"][1]["rels"][0]["rel_type"] = json!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable")
+                }
                 _ => graph["parts"][0]["data"] = json!("invalid!"),
             }
             assert!(serde_json::from_value::<Workbook>(poisoned).is_err(), "mutation {change}");
