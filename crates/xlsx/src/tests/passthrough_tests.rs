@@ -1822,7 +1822,8 @@ fn document_properties_package(shape: &str) -> Vec<u8> {
         ("rId2", "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties", "docProps/core.xml"),
         ("rId3", "extended-properties", "docProps/app.xml"),
     ];
-    if shape != "absent" {
+    let absent = matches!(shape, "absent" | "strict-absent");
+    if !absent {
         let ty = if shape == "alias" { "https://example.invalid/Custom-Properties" } else { "custom-properties" };
         root.push(("rId4", ty, "docProps/custom.xml"));
     }
@@ -1833,6 +1834,9 @@ fn document_properties_package(shape: &str) -> Vec<u8> {
         root.push(("rId4", "extensibility", "docProps/extra.xml"));
     }
     let mut root = rels(&root);
+    if matches!(shape, "strict" | "strict-absent") {
+        root = root.replace(NS_R, "http://purl.oclc.org/ooxml/officeDocument/relationships");
+    }
     let extra = match shape {
         "missing-id" => format!(r#"<Relationship Type="{NS_R}/custom-properties" Target="docProps/custom.xml"/>"#),
         "missing-target" => format!(r#"<Relationship Id="rId5" Type="{NS_R}/custom-properties"/>"#),
@@ -1853,7 +1857,7 @@ fn document_properties_package(shape: &str) -> Vec<u8> {
         r#"<Override PartName="/docProps/custom.xml" ContentType="application/vnd.openxmlformats-officedocument.custom-properties+xml"/>"#;
     let second_type =
         r#"<Override PartName="/docProps/second.xml" ContentType="application/vnd.openxmlformats-officedocument.custom-properties+xml"/>"#;
-    let types = format!("{types}{}{}</Types>", if shape == "absent" { "" } else { custom_type }, if shape == "multiple" { second_type } else { "" });
+    let types = format!("{types}{}{}</Types>", if absent { "" } else { custom_type }, if shape == "multiple" { second_type } else { "" });
     let core =
         br#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Built-in title</dc:title></cp:coreProperties>"#;
     let app =
@@ -1879,7 +1883,7 @@ fn document_properties_package(shape: &str) -> Vec<u8> {
         ("docProps/core.xml", core.as_slice()),
         ("docProps/app.xml", app.as_slice()),
     ];
-    if shape != "absent" {
+    if !absent {
         files.push(("docProps/custom.xml", VALUED_CUSTOM_PROPS.as_bytes()));
     }
     if shape == "multiple" {
@@ -1961,6 +1965,8 @@ fn custom_document_properties_survive_native_round_trips() {
     let mut invalid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     for (shape, xml) in [
         ("wrong root", "<worksheet/>".to_string()),
+        ("no namespace", "<Properties/>".to_string()),
+        ("wrong namespace", r#"<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"/>"#.to_string()),
         ("mismatched end", VALUED_CUSTOM_PROPS.replace("</Properties>", "</wrong>")),
         ("unclosed root", VALUED_CUSTOM_PROPS.strip_suffix("</Properties>").unwrap().to_string()),
         ("second root", format!("{VALUED_CUSTOM_PROPS}<extra/>")),
@@ -1975,18 +1981,23 @@ fn custom_document_properties_survive_native_round_trips() {
     let src = VALUED_CUSTOM_PROPS.replace("encoding=\"UTF-8\"", "encoding=\"UTF-16\"");
     let mut utf16 = vec![0xFF, 0xFE];
     utf16.extend(src.encode_utf16().flat_map(u16::to_le_bytes));
-    let mut package = Unpacked::new(&document_properties_package("leaf"));
-    package.parts.insert("docProps/custom.xml".into(), utf16.clone());
-    let files: Vec<_> = package.parts.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect();
-    let (wb, _) = read_xlsx(&make_zip(&files)).unwrap();
-    assert!(matches!(
-        &wb.props.custom_properties,
-        Some(gridcraft_model::CustomProperties::Xml(data)) if data.as_ref() == utf16.as_slice()
-    ));
-    let native: gridcraft_model::Workbook = craft_gridcraft_format::read(&craft_gridcraft_format::write(&wb).unwrap()).unwrap();
-    let out = Unpacked::new(&write_xlsx(&native).unwrap());
-    out.assert_valid();
-    assert_eq!(out.find(&utf16).len(), 1, "UTF-16 property XML changed or was dropped");
+    let prefixed = VALUED_CUSTOM_PROPS
+        .replace("<Properties ", r#"<p:Properties xmlns:p="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" "#)
+        .replace("</Properties>", "</p:Properties>");
+    for payload in [utf16, prefixed.into_bytes()] {
+        let mut package = Unpacked::new(&document_properties_package("leaf"));
+        package.parts.insert("docProps/custom.xml".into(), payload.clone());
+        let files: Vec<_> = package.parts.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect();
+        let (wb, _) = read_xlsx(&make_zip(&files)).unwrap();
+        assert!(matches!(
+            &wb.props.custom_properties,
+            Some(gridcraft_model::CustomProperties::Xml(data)) if data.as_ref() == payload.as_slice()
+        ));
+        let native: gridcraft_model::Workbook = craft_gridcraft_format::read(&craft_gridcraft_format::write(&wb).unwrap()).unwrap();
+        let out = Unpacked::new(&write_xlsx(&native).unwrap());
+        out.assert_valid();
+        assert_eq!(out.find(&payload).len(), 1, "property XML changed or was dropped");
+    }
 }
 
 fn assert_nonstandard_custom_properties_shape(shape: &str) {
@@ -2001,7 +2012,10 @@ fn assert_nonstandard_custom_properties_shape(shape: &str) {
     let direct = write_xlsx(&wb).unwrap();
     let u = Unpacked::new(&direct);
     u.assert_valid();
-    if matches!(shape, "missing-dependency" | "metadata-limit" | "outgoing-unreadable") {
+    if shape == "strict" {
+        assert!(report.warnings.iter().any(|w| w.contains("Strict Open XML")));
+    }
+    if matches!(shape, "missing-dependency" | "metadata-limit" | "outgoing-unreadable" | "strict") {
         assert!(wb.preserved.as_deref().is_none_or(|p| p.package_rels.is_empty()), "{shape}");
         assert!(!u.rels("").iter().any(|r| r.1.ends_with("/custom-properties")), "missing graph cannot be restored");
         let (repaired, _) = read_xlsx(&direct).unwrap();
@@ -2052,12 +2066,17 @@ fn assert_nonstandard_custom_properties_shape(shape: &str) {
 
 #[test]
 fn nonstandard_custom_properties_remain_xlsx_only() {
+    let (absent, report) = read_xlsx(&document_properties_package("strict-absent")).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains("Strict Open XML")));
+    assert!(absent.props.custom_properties.is_none());
+    assert!(craft_gridcraft_format::write(&absent).is_ok());
     // An existing, well-formed but empty relationships part is as eligible as no .rels part.
     let (empty, _) = read_xlsx(&document_properties_package("empty-outgoing")).unwrap();
     assert!(matches!(&empty.props.custom_properties, Some(gridcraft_model::CustomProperties::Xml(_))));
     let native: gridcraft_model::Workbook = craft_gridcraft_format::read(&craft_gridcraft_format::write(&empty).unwrap()).unwrap();
     assert_custom_property_package(&write_xlsx(&native).unwrap());
     for shape in [
+        "strict",
         "multiple",
         "relationships",
         "alias",

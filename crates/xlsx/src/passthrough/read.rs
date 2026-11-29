@@ -247,7 +247,8 @@ impl KeptReader {
             if self.strict {
                 cx.warn("unmodelled content of a Strict Open XML workbook (custom XML, links, controls…) is not kept on save");
             }
-            return (None, SourceProperties { roots: Some(0), leaf: false });
+            let roots = self.package_rels.as_ref().ok().and_then(|source| source.custom_roots);
+            return (None, SourceProperties { roots, leaf: false });
         }
         let mut p = Preserved::default();
         let mut seen = HashSet::new();

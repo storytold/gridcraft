@@ -15,7 +15,9 @@ const CONTENT_TYPE: &str = "application/vnd.openxmlformats-officedocument.custom
 const PART: &str = "docProps/custom.xml";
 
 fn valid_xml(data: &[u8]) -> bool {
-    craft_xml::Options::local()
+    const NAMES: craft_xml::Canonical<'static> =
+        craft_xml::Canonical::new(&[("custom", "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties")]);
+    craft_xml::Options::canonical(&NAMES)
         .strict()
         .with_limits(craft_xml::Limits {
             max_input: MAX_CUSTOM_PROPERTIES_BYTES,
@@ -24,7 +26,7 @@ fn valid_xml(data: &[u8]) -> bool {
             ..Default::default()
         })
         .parse(data)
-        .is_ok_and(|root| root.local() == "Properties")
+        .is_ok_and(|root| root.name == "custom:Properties")
 }
 
 /// Evidence gathered while reading the original package; retained relationships alone have
