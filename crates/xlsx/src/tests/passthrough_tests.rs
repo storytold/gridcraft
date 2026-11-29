@@ -1860,14 +1860,11 @@ fn document_properties_package(shape: &str) -> Vec<u8> {
         br#"<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Company>Example Company</Company></Properties>"#;
     let empty_rels = rels(&[]);
     let own_rels = match shape {
-        "outgoing-missing-id" => empty_rels.replace(
-            "</Relationships>",
-            r#"<Relationship Type="https://example.invalid/property-data" Target="extra.xml"/></Relationships>"#,
-        ),
-        "outgoing-missing-target" => empty_rels.replace(
-            "</Relationships>",
-            r#"<Relationship Id="rId1" Type="https://example.invalid/property-data"/></Relationships>"#,
-        ),
+        "outgoing-missing-id" => empty_rels
+            .replace("</Relationships>", r#"<Relationship Type="https://example.invalid/property-data" Target="extra.xml"/></Relationships>"#),
+        "outgoing-missing-target" => {
+            empty_rels.replace("</Relationships>", r#"<Relationship Id="rId1" Type="https://example.invalid/property-data"/></Relationships>"#)
+        }
         "outgoing-incomplete" => empty_rels.replace("</Relationships>", ""),
         "outgoing-unreadable" => "<Relationships".into(),
         "empty-outgoing" => empty_rels,
@@ -1893,8 +1890,13 @@ fn document_properties_package(shape: &str) -> Vec<u8> {
     }
     if matches!(
         shape,
-        "relationships" | "missing-dependency" | "outgoing-missing-id" | "outgoing-missing-target"
-            | "outgoing-incomplete" | "outgoing-unreadable" | "empty-outgoing"
+        "relationships"
+            | "missing-dependency"
+            | "outgoing-missing-id"
+            | "outgoing-missing-target"
+            | "outgoing-incomplete"
+            | "outgoing-unreadable"
+            | "empty-outgoing"
     ) {
         files.push(("docProps/_rels/custom.xml.rels", own_rels.as_bytes()));
         if matches!(shape, "relationships" | "outgoing-missing-id") {
@@ -2040,8 +2042,14 @@ fn nonstandard_custom_properties_remain_xlsx_only() {
         let (again, _) = read_xlsx(&direct).unwrap();
         if matches!(
             shape,
-            "duplicate-id" | "missing-second" | "missing-id" | "missing-target" | "incomplete-metadata"
-                | "outgoing-missing-id" | "outgoing-missing-target" | "outgoing-incomplete"
+            "duplicate-id"
+                | "missing-second"
+                | "missing-id"
+                | "missing-target"
+                | "incomplete-metadata"
+                | "outgoing-missing-id"
+                | "outgoing-missing-target"
+                | "outgoing-incomplete"
         ) {
             // Direct XLSX writing repairs relationship IDs and drops missing parts. Re-importing
             // that now-supported package may promote it; the original property XML survives.
