@@ -172,6 +172,29 @@ fn generate_series_integer_and_boundaries() {
 }
 
 #[test]
+fn generate_series_integers_above_f64_precision_stay_exact() {
+    // `f64` cannot hold consecutive whole numbers above 2^53, so a decimal series would repeat
+    // 9007199254740992 and drop 9007199254740993.
+    let result = table("GENERATESERIES ( 9007199254740992, 9007199254740994, 1 )");
+    assert_eq!(names(&result), vec!["Value"]);
+    let values: Vec<Scalar> = result.rows.iter().map(|row| row[0].clone()).collect();
+    assert_eq!(values, vec![Scalar::Integer(9_007_199_254_740_992), Scalar::Integer(9_007_199_254_740_993), Scalar::Integer(9_007_199_254_740_994)]);
+
+    // The step itself is exact too, and the top of the `i64` range does not wrap.
+    let stepped = table("GENERATESERIES ( 9007199254740992, 9007199254740994, 2 )");
+    assert_eq!(stepped.rows, vec![vec![Scalar::Integer(9_007_199_254_740_992)], vec![Scalar::Integer(9_007_199_254_740_994)]]);
+    let top = table("GENERATESERIES ( 9223372036854775805, 9223372036854775807 )");
+    assert_eq!(
+        top.rows,
+        vec![
+            vec![Scalar::Integer(9_223_372_036_854_775_805)],
+            vec![Scalar::Integer(9_223_372_036_854_775_806)],
+            vec![Scalar::Integer(9_223_372_036_854_775_807)]
+        ]
+    );
+}
+
+#[test]
 fn generate_series_decimal_and_date_results() {
     let decimal = table("GENERATESERIES ( 0, 1, 0.1 )");
     assert_eq!(decimal.rows.len(), 11);
@@ -188,6 +211,9 @@ fn generate_series_rejects_invalid_increments_and_huge_ranges() {
     assert!(error("GENERATESERIES ( 1, 5, 0 )").contains("positive"));
     assert!(error("GENERATESERIES ( 1, 5, -1 )").contains("positive"));
     assert!(error("GENERATESERIES ( 0, 100000000, 1 )").contains("too large"));
+    // The full `i64` range is measured in `i128`, so it is rejected rather than overflowing.
+    assert!(error("GENERATESERIES ( 0, 9223372036854775807, 1 )").contains("too large"));
+    assert!(error("GENERATESERIES ( -9223372036854775807, 9223372036854775807 )").contains("too large"));
 }
 
 #[test]

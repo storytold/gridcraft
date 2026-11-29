@@ -173,6 +173,11 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
 /// positive increments (default 1). An end below the start yields an empty table.
 fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
     let values = eval_all(ev, args, ctx)?;
+    // Whole-number arguments take an exact `i64` path: `f64` cannot tell consecutive whole
+    // numbers above 2^53 apart, so a decimal series would repeat one and drop the next.
+    if let Some((start, end, increment)) = integer_series_arguments(&values) {
+        return generate_integer_series(start, end, increment);
+    }
     let call_args = super::support::args("GENERATESERIES", &values);
     let start = call_args.number(0)?;
     let end = call_args.number(1)?;
@@ -198,23 +203,60 @@ fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     if count > MAX_GENERATED_ROWS {
         return Err(EvalError::new("GENERATESERIES result is too large"));
     }
-    // The result type follows the arguments: dates stay dates, all-integer arguments stay
-    // integers, anything else is a decimal.
+    // The result type follows the arguments: dates stay dates, anything else is a decimal.
     let date = matches!(values.first(), Some(Scalar::DateTime(_)));
-    let integer = matches!(values.first(), Some(Scalar::Integer(_)))
-        && matches!(values.get(1), Some(Scalar::Integer(_)))
-        && values.get(2).is_none_or(|value| matches!(value, Scalar::Integer(_)));
     let mut rows = Vec::with_capacity(count);
     for step in 0..count {
         let value = start + step as f64 * increment;
-        let scalar = if date {
-            Scalar::DateTime(value)
-        } else if integer {
-            Scalar::Integer(value.round() as i64)
-        } else {
-            Scalar::Decimal(value)
-        };
+        let scalar = if date { Scalar::DateTime(value) } else { Scalar::Decimal(value) };
         rows.push(vec![scalar]);
+    }
+    Ok(TableValue::new(columns, rows))
+}
+
+/// The exact `i64` behind a whole-number scalar.
+fn integer_argument(value: &Scalar) -> Option<i64> {
+    match value {
+        Scalar::Integer(integer) => Some(*integer),
+        _ => None,
+    }
+}
+
+/// The `(start, end, increment)` of an all-integer `GENERATESERIES` call, with the increment
+/// defaulted to 1. Any non-integer argument sends the call down the decimal path instead.
+fn integer_series_arguments(values: &[Scalar]) -> Option<(i64, i64, i64)> {
+    let start = integer_argument(values.first()?)?;
+    let end = integer_argument(values.get(1)?)?;
+    let increment = match values.get(2) {
+        None => 1,
+        Some(value) => integer_argument(value)?,
+    };
+    Some((start, end, increment))
+}
+
+/// `GENERATESERIES` over `i64` arguments, measuring the range in `i128` so the distance between
+/// the bounds cannot overflow before the row cap rejects it.
+fn generate_integer_series(start: i64, end: i64, increment: i64) -> Result<TableValue, EvalError> {
+    if increment <= 0 {
+        return Err(EvalError::new("GENERATESERIES increment must be a positive value"));
+    }
+    let columns = vec![TableColumn { name: "Value".into() }];
+    if end < start {
+        return Ok(TableValue::new(columns, Vec::new()));
+    }
+    let steps = (i128::from(end) - i128::from(start)) / i128::from(increment);
+    let count = usize::try_from(steps + 1)
+        .ok()
+        .filter(|count| *count <= MAX_GENERATED_ROWS)
+        .ok_or_else(|| EvalError::new("GENERATESERIES result is too large"))?;
+    let mut rows = Vec::with_capacity(count);
+    let mut value = start;
+    for step in 0..count {
+        rows.push(vec![Scalar::Integer(value)]);
+        // Every value but the last stays far enough below `end` for one more exact step.
+        if step + 1 < count {
+            value += increment;
+        }
     }
     Ok(TableValue::new(columns, rows))
 }
