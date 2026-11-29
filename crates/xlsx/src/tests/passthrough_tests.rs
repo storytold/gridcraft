@@ -1826,7 +1826,7 @@ fn document_properties_package(shape: &str) -> Vec<u8> {
         let ty = if shape == "alias" { "https://example.invalid/Custom-Properties" } else { "custom-properties" };
         root.push(("rId4", ty, "docProps/custom.xml"));
     }
-    if shape == "multiple" {
+    if matches!(shape, "multiple" | "missing-second") {
         root.push(("rId5", "custom-properties", "docProps/second.xml"));
     }
     if shape == "duplicate-id" {
@@ -1930,16 +1930,46 @@ fn custom_document_properties_survive_native_round_trips() {
     assert!(!out.rels("").iter().any(|r| r.1.ends_with("/custom-properties")));
     assert_document_property_controls(&old);
     let mut invalid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    invalid["props"]["custom_properties"] = serde_json::json!(gridcraft_model::b64::encode(b"<worksheet/>"));
-    let native: gridcraft_model::Workbook = craft_gridcraft_format::read(&serde_json::to_vec(&invalid).unwrap()).unwrap();
-    assert!(write_xlsx(&native).unwrap_err().to_string().contains("not a Properties XML part"));
+    for (shape, xml) in [
+        ("wrong root", "<worksheet/>".to_string()),
+        ("mismatched end", VALUED_CUSTOM_PROPS.replace("</Properties>", "</wrong>")),
+        ("unclosed root", VALUED_CUSTOM_PROPS.strip_suffix("</Properties>").unwrap().to_string()),
+        ("second root", format!("{VALUED_CUSTOM_PROPS}<extra/>")),
+        ("trailing text", format!("{VALUED_CUSTOM_PROPS}trailing")),
+    ] {
+        invalid["props"]["custom_properties"] = serde_json::json!(gridcraft_model::b64::encode(xml.as_bytes()));
+        let native: gridcraft_model::Workbook = craft_gridcraft_format::read(&serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert!(write_xlsx(&native).unwrap_err().to_string().contains("not a Properties XML part"), "{shape}");
+    }
+    // Strict validation uses the shared reader's encoding adapter, but writes the original
+    // bytes, not its parsed tree. In particular, a valid UTF-16 property part remains eligible.
+    let src = VALUED_CUSTOM_PROPS.replace("encoding=\"UTF-8\"", "encoding=\"UTF-16\"");
+    let mut utf16 = vec![0xFF, 0xFE];
+    utf16.extend(src.encode_utf16().flat_map(u16::to_le_bytes));
+    let mut package = Unpacked::new(&document_properties_package("leaf"));
+    package.parts.insert("docProps/custom.xml".into(), utf16.clone());
+    let files: Vec<_> = package.parts.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect();
+    let (wb, _) = read_xlsx(&make_zip(&files)).unwrap();
+    assert!(matches!(
+        &wb.props.custom_properties,
+        Some(gridcraft_model::CustomProperties::Xml(data)) if data.as_ref() == utf16.as_slice()
+    ));
+    let native: gridcraft_model::Workbook = craft_gridcraft_format::read(&craft_gridcraft_format::write(&wb).unwrap()).unwrap();
+    let out = Unpacked::new(&write_xlsx(&native).unwrap());
+    out.assert_valid();
+    assert_eq!(out.find(&utf16).len(), 1, "UTF-16 property XML changed or was dropped");
 }
 
 #[test]
 fn nonstandard_custom_properties_remain_xlsx_only() {
-    for shape in ["multiple", "relationships", "alias", "duplicate-id"] {
-        let (wb, _) = read_xlsx(&document_properties_package(shape)).unwrap();
+    for shape in ["multiple", "relationships", "alias", "duplicate-id", "missing-second"] {
+        let (wb, report) = read_xlsx(&document_properties_package(shape)).unwrap();
+        if shape == "missing-second" {
+            assert!(report.warnings.iter().any(|w| w.contains("docProps/second.xml is missing")));
+            assert_eq!(wb.preserved.as_deref().unwrap().package_rels.len(), 1, "only one source root could be retained");
+        }
         assert_eq!(wb.props.custom_properties, Some(gridcraft_model::CustomProperties::XlsxOnly));
+        assert!(craft_gridcraft_format::write(&wb).unwrap_err().to_string().contains("save it as XLSX"));
         let direct = write_xlsx(&wb).unwrap();
         let u = Unpacked::new(&direct);
         u.assert_valid();
@@ -1952,9 +1982,9 @@ fn nonstandard_custom_properties_remain_xlsx_only() {
             assert_eq!(u.parts.get(&own[0].2).unwrap(), b"<extra/>");
         }
         let (again, _) = read_xlsx(&direct).unwrap();
-        if shape == "duplicate-id" {
-            // Direct XLSX writing repairs relationship IDs. Re-importing that now-supported
-            // package may promote it; both roots and the original property XML still survive.
+        if matches!(shape, "duplicate-id" | "missing-second") {
+            // Direct XLSX writing repairs relationship IDs and drops missing parts. Re-importing
+            // that now-supported package may promote it; the original property XML survives.
             assert!(matches!(again.props.custom_properties.as_ref(), Some(gridcraft_model::CustomProperties::Xml(_))));
             let bytes = craft_gridcraft_format::write(&again).unwrap();
             let native: gridcraft_model::Workbook = craft_gridcraft_format::read(&bytes).unwrap();
@@ -2002,7 +2032,7 @@ fn nonstandard_custom_properties_remain_xlsx_only() {
         } else {
             kept.vml.as_mut().unwrap().rels.push(shared);
         }
-        crate::document_properties::promote(&mut wb);
+        crate::document_properties::promote(&mut wb, 1);
         assert_eq!(wb.props.custom_properties, Some(gridcraft_model::CustomProperties::XlsxOnly), "{owner}");
         assert!(wb.preserved.as_deref().unwrap().parts.iter().any(|p| p.name == "docProps/custom.xml"));
         assert!(craft_gridcraft_format::write(&wb).is_err());

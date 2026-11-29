@@ -193,8 +193,15 @@ impl KeptReader {
         Ok(())
     }
 
-    /// Package-root and workbook-level content.
-    pub fn workbook(&mut self, cx: &mut Ctx<'_>, wb_part: &str, wb_xml: &xml::El, file_to_model: &[Option<usize>]) -> Option<Arc<Preserved>> {
+    /// Package-root and workbook-level content, and the original custom-properties root count
+    /// before missing or unsupported graphs are dropped.
+    pub fn workbook(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        wb_part: &str,
+        wb_xml: &xml::El,
+        file_to_model: &[Option<usize>],
+    ) -> (Option<Arc<Preserved>>, usize) {
         if !self.on {
             let wb_rels = raw_rels(cx, wb_part).unwrap_or_default();
             for (_, se) in chart_sheet_entries(wb_xml, &wb_rels, file_to_model) {
@@ -203,12 +210,14 @@ impl KeptReader {
             if self.strict {
                 cx.warn("unmodelled content of a Strict Open XML workbook (custom XML, links, controls…) is not kept on save");
             }
-            return None;
+            return (None, 0);
         }
         let mut p = Preserved::default();
         let mut seen = HashSet::new();
         // Package root: custom document properties, ribbon customisation, task panes.
+        let mut custom_properties_roots = 0;
         if let Ok(root) = raw_rels(cx, "") {
+            custom_properties_roots = root.iter().filter(|r| is_kind(r, &["custom-properties"])).count();
             for r in root.iter().filter(|r| is_kind(r, PACKAGE_ROOTS)) {
                 let mut q = Preserved::default();
                 match self.keep(cx, &mut q, std::slice::from_ref(r), &mut seen) {
@@ -299,7 +308,7 @@ impl KeptReader {
         }
         // calcFeatures and the self-contained extensions (x14/x15 workbookPr, Mac entries).
         crate::extlist::keep_workbook(cx, wb_xml.child("extLst"), &mut p);
-        (!p.is_empty()).then(|| Arc::new(p))
+        ((!p.is_empty()).then(|| Arc::new(p)), custom_properties_roots)
     }
 
     /// Keeps the original chart part, and the parts behind it, of each chart read into `sheet`

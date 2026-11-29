@@ -15,12 +15,27 @@ const CONTENT_TYPE: &str = "application/vnd.openxmlformats-officedocument.custom
 const PART: &str = "docProps/custom.xml";
 
 fn valid_xml(data: &[u8]) -> bool {
-    crate::xml::parse(data).is_ok_and(|root| root.name == "Properties")
+    craft_xml::Options::local()
+        .strict()
+        .with_limits(craft_xml::Limits {
+            max_input: MAX_CUSTOM_PROPERTIES_BYTES,
+            max_depth: crate::xml::MAX_DEPTH,
+            max_elements: crate::xml::MAX_XML_NODES,
+            ..Default::default()
+        })
+        .parse(data)
+        .is_ok_and(|root| root.local() == "Properties")
 }
 
 /// ECMA-376 Part 1, Custom File Properties Part: at most one internal part, with no outgoing
 /// relationships to standard parts. Preserve other shapes as XLSX, and refuse a lossy native save.
-pub fn promote(wb: &mut Workbook) {
+pub fn promote(wb: &mut Workbook, original_roots: usize) {
+    // Count the source roots, not just the ones pass-through could retain. A missing part must
+    // not turn an ambiguous source package into an apparently ordinary one-part payload.
+    if original_roots > 1 {
+        wb.props.custom_properties = Some(CustomProperties::XlsxOnly);
+        return;
+    }
     let Some(p) = wb.preserved.as_deref() else { return };
     let roots: Vec<_> = p.package_rels.iter().filter(|r| crate::passthrough::is_kind(r, &["custom-properties"])).collect();
     if roots.is_empty() {
