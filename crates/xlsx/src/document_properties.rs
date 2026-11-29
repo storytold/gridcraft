@@ -15,6 +15,25 @@ const CONTENT_TYPE: &str = "application/vnd.openxmlformats-officedocument.custom
 const PART: &str = "docProps/custom.xml";
 
 fn valid_xml(data: &[u8]) -> bool {
+    // The shared adapter intentionally repairs malformed UTF-16. Original-byte emission
+    // requires those bytes to be valid too, including its BOM-less UTF-16 forms.
+    if data.len() > MAX_CUSTOM_PROPERTIES_BYTES {
+        return false;
+    }
+    let utf16 = match data {
+        [0xFF, 0xFE, body @ ..] => Some((true, body)),
+        [0xFE, 0xFF, body @ ..] => Some((false, body)),
+        [a, 0, b, 0, ..] if *a != 0 && *b != 0 => Some((true, data)),
+        [0, a, 0, b, ..] if *a != 0 && *b != 0 => Some((false, data)),
+        _ => None,
+    };
+    if let Some((little_endian, body)) = utf16 {
+        let (pairs, trailing) = body.as_chunks::<2>();
+        let units = pairs.iter().map(|pair| if little_endian { u16::from_le_bytes(*pair) } else { u16::from_be_bytes(*pair) });
+        if !trailing.is_empty() || char::decode_utf16(units).any(|c| c.is_err()) {
+            return false;
+        }
+    }
     const NAMES: craft_xml::Canonical<'static> =
         craft_xml::Canonical::new(&[("custom", "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties")]);
     craft_xml::Options::canonical(&NAMES)

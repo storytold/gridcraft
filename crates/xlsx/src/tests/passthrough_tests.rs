@@ -1976,28 +1976,51 @@ fn custom_document_properties_survive_native_round_trips() {
         let native: gridcraft_model::Workbook = craft_gridcraft_format::read(&serde_json::to_vec(&invalid).unwrap()).unwrap();
         assert!(write_xlsx(&native).unwrap_err().to_string().contains("not a Properties XML part"), "{shape}");
     }
-    // Strict validation uses the shared reader's encoding adapter, but writes the original
-    // bytes, not its parsed tree. In particular, a valid UTF-16 property part remains eligible.
-    let src = VALUED_CUSTOM_PROPS.replace("encoding=\"UTF-8\"", "encoding=\"UTF-16\"");
-    let mut utf16 = vec![0xFF, 0xFE];
-    utf16.extend(src.encode_utf16().flat_map(u16::to_le_bytes));
+    assert_custom_property_encoding_controls();
+}
+
+fn assert_custom_property_encoding_controls() {
+    let src = VALUED_CUSTOM_PROPS.replace("encoding=\"UTF-8\"", "encoding=\"UTF-16\"").replace("Draft", "Draft \u{1f680}");
+    let units: Vec<_> = src.encode_utf16().collect();
+    let at = src[..src.find("Draft").unwrap()].encode_utf16().count();
+    for little_endian in [true, false] {
+        for bom in [true, false] {
+            let encode = |words: &[u16]| {
+                let mut bytes = if bom { if little_endian { vec![0xFF, 0xFE] } else { vec![0xFE, 0xFF] } } else { vec![] };
+                bytes.extend(words.iter().flat_map(|word| if little_endian { word.to_le_bytes() } else { word.to_be_bytes() }));
+                bytes
+            };
+            let payload = encode(&units);
+            assert_custom_property_encoded_round_trip(&payload);
+            let mut odd = payload.clone();
+            odd.push(0x20);
+            let mut high = units.clone();
+            high[at] = 0xD800;
+            let mut low = units.clone();
+            low[at] = 0xDC00;
+            for invalid in [odd, encode(&high), encode(&low)] {
+                let mut wb = gridcraft_model::Workbook::default();
+                wb.props.custom_properties = Some(gridcraft_model::CustomProperties::Xml(Arc::from(invalid)));
+                assert!(write_xlsx(&wb).unwrap_err().to_string().contains("not a Properties XML part"));
+            }
+        }
+    }
     let prefixed = VALUED_CUSTOM_PROPS
         .replace("<Properties ", r#"<p:Properties xmlns:p="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" "#)
         .replace("</Properties>", "</p:Properties>");
-    for payload in [utf16, prefixed.into_bytes()] {
-        let mut package = Unpacked::new(&document_properties_package("leaf"));
-        package.parts.insert("docProps/custom.xml".into(), payload.clone());
-        let files: Vec<_> = package.parts.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect();
-        let (wb, _) = read_xlsx(&make_zip(&files)).unwrap();
-        assert!(matches!(
-            &wb.props.custom_properties,
-            Some(gridcraft_model::CustomProperties::Xml(data)) if data.as_ref() == payload.as_slice()
-        ));
-        let native: gridcraft_model::Workbook = craft_gridcraft_format::read(&craft_gridcraft_format::write(&wb).unwrap()).unwrap();
-        let out = Unpacked::new(&write_xlsx(&native).unwrap());
-        out.assert_valid();
-        assert_eq!(out.find(&payload).len(), 1, "property XML changed or was dropped");
-    }
+    assert_custom_property_encoded_round_trip(prefixed.as_bytes());
+}
+
+fn assert_custom_property_encoded_round_trip(payload: &[u8]) {
+    let mut package = Unpacked::new(&document_properties_package("leaf"));
+    package.parts.insert("docProps/custom.xml".into(), payload.to_vec());
+    let files: Vec<_> = package.parts.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect();
+    let (wb, _) = read_xlsx(&make_zip(&files)).unwrap();
+    assert!(matches!(&wb.props.custom_properties, Some(gridcraft_model::CustomProperties::Xml(data)) if data.as_ref() == payload));
+    let native: gridcraft_model::Workbook = craft_gridcraft_format::read(&craft_gridcraft_format::write(&wb).unwrap()).unwrap();
+    let out = Unpacked::new(&write_xlsx(&native).unwrap());
+    out.assert_valid();
+    assert_eq!(out.find(payload).len(), 1, "property XML changed or was dropped");
 }
 
 fn assert_nonstandard_custom_properties_shape(shape: &str) {
