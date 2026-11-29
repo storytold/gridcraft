@@ -1253,16 +1253,19 @@ fn existing_pivot(p: &Preserved, name: &str) -> Option<ExistingPivot> {
 }
 
 /// Drops a PivotTable definition part that cannot be updated in place, together with its cache and
-/// every relationship or `<pivotCaches>` entry that named either of them, so the recreated pivot
-/// leaves neither a duplicate name nor a dangling relationship behind.
-fn drop_stale_pivot(wb: &mut Workbook, table_part: &str) {
-    let cache_part = wb
-        .preserved
-        .as_deref()
-        .and_then(|p| p.parts.iter().find(|q| q.name.eq_ignore_ascii_case(table_part)))
+/// every workbook relationship or `<pivotCaches>` entry that named either of them, so the recreated
+/// pivot leaves neither a duplicate name nor a dangling relationship behind.
+///
+/// Only the workbook's kept content is touched here so the apply can stage it on a copy; the sheet
+/// relationships to `table_part` are removed by [`remove_sheet_rels_to`] once the apply succeeds.
+fn drop_stale_pivot(p: &mut Preserved, table_part: &str) {
+    let cache_part = p
+        .parts
+        .iter()
+        .find(|q| q.name.eq_ignore_ascii_case(table_part))
         .and_then(|part| part.rels.iter().find(|r| !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE)))
         .map(|r| r.target.clone());
-    if let (Some(p), Some(cache)) = (wb.preserved.as_mut().map(Arc::make_mut), cache_part.as_deref()) {
+    if let Some(cache) = cache_part.as_deref() {
         // The cache part goes only when nothing else uses it; its workbook relationships and
         // `<pivotCaches>` entries always go, whether or not the part still exists.
         let shared = p
@@ -1285,16 +1288,8 @@ fn drop_stale_pivot(wb: &mut Workbook, table_part: &str) {
     }
     let ty = rel_uri(REL_PIVOT_TABLE);
     let targets_part = |r: &PreservedRel| r.rel_type == ty && r.target.eq_ignore_ascii_case(table_part);
-    if let Some(p) = wb.preserved.as_mut().map(Arc::make_mut) {
-        p.parts.retain(|q| !q.name.eq_ignore_ascii_case(table_part));
-        p.rels.retain(|r| !targets_part(r));
-    }
-    for i in 0..wb.sheets.len() {
-        let Some(sheet) = wb.sheet_mut(i) else { continue };
-        if let Some(preserved) = sheet.preserved.as_mut().map(Arc::make_mut) {
-            preserved.rels.retain(|r| !targets_part(r));
-        }
-    }
+    p.parts.retain(|q| !q.name.eq_ignore_ascii_case(table_part));
+    p.rels.retain(|r| !targets_part(r));
 }
 
 /// Removes the `<pivotCache>` entries of the kept `<pivotCaches>` element whose `r:id` is in `ids`;
@@ -1324,12 +1319,13 @@ fn drop_pivot_cache_entries(p: &mut Preserved, ids: &[String]) {
     }
 }
 
-/// Drops the `pivotTable` relationship of every sheet other than `keep` that points at
-/// `table_part`: an updated PivotTable lives on the sheet it was applied to, once.
-fn remove_other_sheet_rels(wb: &mut Workbook, table_part: &str, keep: usize) {
+/// Drops the `pivotTable` relationship pointing at `table_part` from every sheet except `keep`
+/// (`None` drops it from all of them): an updated PivotTable lives on the sheet it was applied to,
+/// once, and the part of a replaced stale one is related from no sheet.
+fn remove_sheet_rels_to(wb: &mut Workbook, table_part: &str, keep: Option<usize>) {
     let ty = rel_uri(REL_PIVOT_TABLE);
     for i in 0..wb.sheets.len() {
-        if i == keep {
+        if Some(i) == keep {
             continue;
         }
         let Some(sheet) = wb.sheet_mut(i) else { continue };
@@ -1352,6 +1348,10 @@ fn remove_other_sheet_rels(wb: &mut Workbook, table_part: &str, keep: usize) {
 /// definition part, its cache part and their relationship ids stay, so the workbook never holds
 /// two pivots of the same name. A kept part whose name matches but whose cache part is missing or
 /// unrelated is dropped (with the relationships that named it) and the pivot is created fresh.
+///
+/// A failed apply leaves `wb` unchanged: the kept parts, the report cells and the relationships are
+/// written only after every check passes, so a caller can retry or report the error without a
+/// half-applied pivot in the workbook.
 ///
 /// # Errors
 /// A missing sheet, an invalid location or report (outside the sheet), a duplicate cache id, a
@@ -1385,14 +1385,21 @@ pub fn attach_model_pivot(
     {
         return Err(IoError::TooLarge("the data model part is larger than 512 MB".into()));
     }
-    write_report(wb, sheet_index, location, report)?;
-
+    // A refused apply must leave the workbook unchanged, so the package change — a stale pivot's
+    // parts and `<pivotCaches>` entry included — is staged on a copy of the kept content and only
+    // assigned to `wb` once every fallible step has succeeded. The copy shares the part bytes
+    // (`Arc`), so it costs part names and relationships, never the model database.
     // A field-list pane re-applies one pivot as its fields change, so update the pivot the workbook
     // already keeps under this name instead of accumulating a second definition and cache.
     let existing = wb.preserved.as_deref().and_then(|p| existing_pivot(p, &spec.name));
-    if let Some(ExistingPivot::Stale { table_part }) = &existing {
-        drop_stale_pivot(wb, table_part);
-    }
+    let mut staged = wb.preserved.as_deref().cloned().unwrap_or_default();
+    let stale = match &existing {
+        Some(ExistingPivot::Stale { table_part }) => {
+            drop_stale_pivot(&mut staged, table_part);
+            Some(table_part.clone())
+        }
+        _ => None,
+    };
     let reused = match existing {
         Some(ExistingPivot::Usable { table_part, cache_part, cache_id }) => Some((table_part, cache_part, cache_id)),
         _ => None,
@@ -1407,7 +1414,7 @@ pub fn attach_model_pivot(
     let built = &built;
     let table_xml = build_table_xml(built, location, rows.max(1), cols.max(1));
 
-    let p = preserved(wb);
+    let p = &mut staged;
     let connection_id = ensure_connections(p, built.connection_id);
     let cache_xml = build_cache_xml(built, connection_id)?;
     let (cache_part, table_part) = match reused {
@@ -1470,11 +1477,21 @@ pub fn attach_model_pivot(
     add_pivot_cache(p, built.cache_id, &cache_rid)?;
     let resolved = resolve_connections(p, built);
     set_data_model_ext(p, &resolved);
+
+    // The apply is accepted: every step below is infallible, so the staged content is safe to
+    // write out. The cells go in only now, so a refused apply never overwrites what the sheet
+    // held; the fits check above makes the write itself infallible.
+    if let Some(table_part) = &stale {
+        remove_sheet_rels_to(wb, table_part, None);
+    }
+    write_report(wb, sheet_index, location, report)?;
     if updating {
         // One PivotTable part is related from one sheet only.
-        remove_other_sheet_rels(wb, &table_part, sheet_index);
+        remove_sheet_rels_to(wb, &table_part, Some(sheet_index));
     }
-    attach_sheet_rel(wb, sheet_index, &table_part)
+    attach_sheet_rel(wb, sheet_index, &table_part)?;
+    wb.preserved = Some(Arc::new(staged));
+    Ok(())
 }
 
 // ================================================================ reading

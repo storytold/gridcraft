@@ -1101,11 +1101,25 @@ fn a_second_pivot_cannot_claim_a_cache_id_in_use() {
     // the same pivot is still fine (it reuses the relationship id), which the update tests cover.
     let mut wb = workbook();
     attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let sheet = wb.sheet_index("Pivot").expect("the pivot sheet");
+    wb.sheet_mut(sheet).expect("the pivot sheet").set_value(at("A12"), Value::text("keep me"));
+    let kept_parts = wb.preserved.clone();
+    let kept_sheets: Vec<Option<Preserved>> = wb.sheets.iter().map(|s| s.preserved.as_deref().cloned()).collect();
+
     let mut second = spec();
     second.name = "ModelPivot2".into();
     second.connection_id = 2;
     let error = attach_model_pivot(&mut wb, "Pivot", at("A12"), &second, &report(), None).expect_err("a reused cache id must be refused");
     assert!(format!("{error}").contains("cache id"), "{error}");
+
+    // The refused apply wrote no cell where its report would have gone.
+    assert_eq!(wb.sheet(sheet).map(|s| s.value(at("A12"))), Some(Value::text("keep me")), "the refused apply overwrote the sheet");
+    // Nor did it leave a part, workbook relationship or `<pivotCaches>` entry of its own behind.
+    assert_eq!(wb.preserved, kept_parts, "the refused apply changed the kept pivot parts");
+    let sheets_now: Vec<Option<Preserved>> = wb.sheets.iter().map(|s| s.preserved.as_deref().cloned()).collect();
+    assert_eq!(sheets_now, kept_sheets, "the refused apply changed the sheet relationships");
+    // The kept package still saves as a consistent one.
+    assert_package_is_consistent(&write_xlsx(&wb).expect("the kept package still saves"));
 }
 
 #[test]
