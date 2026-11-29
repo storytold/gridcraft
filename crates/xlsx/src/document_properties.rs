@@ -27,16 +27,24 @@ fn valid_xml(data: &[u8]) -> bool {
         .is_ok_and(|root| root.local() == "Properties")
 }
 
+/// Evidence gathered while reading the original package; retained relationships alone have
+/// already lost malformed records and cannot establish that a property part was a leaf.
+#[derive(Default)]
+pub struct SourceProperties {
+    pub roots: Option<usize>,
+    pub leaf: bool,
+}
+
 /// ECMA-376 Part 1, Custom File Properties Part: at most one internal part, with no outgoing
 /// relationships to standard parts. Only complete leaves can be promoted to native data.
-pub fn promote(wb: &mut Workbook, original_roots: Option<usize>) {
+pub fn promote(wb: &mut Workbook, source: SourceProperties) {
     // Absence must be proved from complete source metadata. Refuse native serialization before
     // inspecting storage: missing attributes, parts or dependencies can leave no graph at all.
-    if original_roots == Some(0) {
+    if source.roots == Some(0) {
         return;
     }
     wb.props.custom_properties = Some(CustomProperties::XlsxOnly);
-    if original_roots != Some(1) {
+    if source.roots != Some(1) || !source.leaf {
         return;
     }
     let Some(p) = wb.preserved.as_deref() else { return };

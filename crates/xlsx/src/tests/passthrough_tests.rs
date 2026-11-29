@@ -1858,7 +1858,21 @@ fn document_properties_package(shape: &str) -> Vec<u8> {
         br#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Built-in title</dc:title></cp:coreProperties>"#;
     let app =
         br#"<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Company>Example Company</Company></Properties>"#;
-    let own_rels = rels(&[("rId1", "https://example.invalid/property-data", "extra.xml")]);
+    let empty_rels = rels(&[]);
+    let own_rels = match shape {
+        "outgoing-missing-id" => empty_rels.replace(
+            "</Relationships>",
+            r#"<Relationship Type="https://example.invalid/property-data" Target="extra.xml"/></Relationships>"#,
+        ),
+        "outgoing-missing-target" => empty_rels.replace(
+            "</Relationships>",
+            r#"<Relationship Id="rId1" Type="https://example.invalid/property-data"/></Relationships>"#,
+        ),
+        "outgoing-incomplete" => empty_rels.replace("</Relationships>", ""),
+        "outgoing-unreadable" => "<Relationships".into(),
+        "empty-outgoing" => empty_rels,
+        _ => rels(&[("rId1", "https://example.invalid/property-data", "extra.xml")]),
+    };
     let mut files = vec![
         ("[Content_Types].xml", types.as_bytes()),
         ("_rels/.rels", root.as_bytes()),
@@ -1877,9 +1891,13 @@ fn document_properties_package(shape: &str) -> Vec<u8> {
     if shape == "duplicate-id" {
         files.push(("docProps/extra.xml", b"<customUI/>"));
     }
-    if matches!(shape, "relationships" | "missing-dependency") {
+    if matches!(
+        shape,
+        "relationships" | "missing-dependency" | "outgoing-missing-id" | "outgoing-missing-target"
+            | "outgoing-incomplete" | "outgoing-unreadable" | "empty-outgoing"
+    ) {
         files.push(("docProps/_rels/custom.xml.rels", own_rels.as_bytes()));
-        if shape == "relationships" {
+        if matches!(shape, "relationships" | "outgoing-missing-id") {
             files.push(("docProps/extra.xml", b"<extra/>"));
         }
     }
@@ -1971,6 +1989,11 @@ fn custom_document_properties_survive_native_round_trips() {
 
 #[test]
 fn nonstandard_custom_properties_remain_xlsx_only() {
+    // An existing, well-formed but empty relationships part is as eligible as no .rels part.
+    let (empty, _) = read_xlsx(&document_properties_package("empty-outgoing")).unwrap();
+    assert!(matches!(&empty.props.custom_properties, Some(gridcraft_model::CustomProperties::Xml(_))));
+    let native: gridcraft_model::Workbook = craft_gridcraft_format::read(&craft_gridcraft_format::write(&empty).unwrap()).unwrap();
+    assert_custom_property_package(&write_xlsx(&native).unwrap());
     for shape in [
         "multiple",
         "relationships",
@@ -1982,6 +2005,10 @@ fn nonstandard_custom_properties_remain_xlsx_only() {
         "missing-dependency",
         "incomplete-metadata",
         "metadata-limit",
+        "outgoing-missing-id",
+        "outgoing-missing-target",
+        "outgoing-incomplete",
+        "outgoing-unreadable",
     ] {
         let (wb, report) = read_xlsx(&document_properties_package(shape)).unwrap();
         assert_document_property_controls(&wb);
@@ -1994,7 +2021,7 @@ fn nonstandard_custom_properties_remain_xlsx_only() {
         let direct = write_xlsx(&wb).unwrap();
         let u = Unpacked::new(&direct);
         u.assert_valid();
-        if matches!(shape, "missing-dependency" | "metadata-limit") {
+        if matches!(shape, "missing-dependency" | "metadata-limit" | "outgoing-unreadable") {
             assert!(wb.preserved.as_deref().is_none_or(|p| p.package_rels.is_empty()), "{shape}");
             assert!(!u.rels("").iter().any(|r| r.1.ends_with("/custom-properties")), "missing graph cannot be restored");
             let (repaired, _) = read_xlsx(&direct).unwrap();
@@ -2011,7 +2038,11 @@ fn nonstandard_custom_properties_remain_xlsx_only() {
             assert_eq!(u.parts.get(&own[0].2).unwrap(), b"<extra/>");
         }
         let (again, _) = read_xlsx(&direct).unwrap();
-        if matches!(shape, "duplicate-id" | "missing-second" | "missing-id" | "missing-target" | "incomplete-metadata") {
+        if matches!(
+            shape,
+            "duplicate-id" | "missing-second" | "missing-id" | "missing-target" | "incomplete-metadata"
+                | "outgoing-missing-id" | "outgoing-missing-target" | "outgoing-incomplete"
+        ) {
             // Direct XLSX writing repairs relationship IDs and drops missing parts. Re-importing
             // that now-supported package may promote it; the original property XML survives.
             assert!(matches!(again.props.custom_properties.as_ref(), Some(gridcraft_model::CustomProperties::Xml(_))));
@@ -2061,7 +2092,7 @@ fn nonstandard_custom_properties_remain_xlsx_only() {
         } else {
             kept.vml.as_mut().unwrap().rels.push(shared);
         }
-        crate::document_properties::promote(&mut wb, Some(1));
+        crate::document_properties::promote(&mut wb, crate::document_properties::SourceProperties { roots: Some(1), leaf: true });
         assert_eq!(wb.props.custom_properties, Some(gridcraft_model::CustomProperties::XlsxOnly), "{owner}");
         assert!(wb.preserved.as_deref().unwrap().parts.iter().any(|p| p.name == "docProps/custom.xml"));
         assert!(craft_gridcraft_format::write(&wb).is_err());

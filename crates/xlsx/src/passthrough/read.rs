@@ -1,25 +1,37 @@
 use super::*;
 
+use crate::document_properties::SourceProperties;
+
+#[derive(Clone)]
+struct RawRelationships {
+    rels: Vec<PreservedRel>,
+    custom_roots: Option<usize>,
+    leaf: bool,
+}
+
 /// A part's relationships with full type URIs. `Ok(vec![])` when it has none; an error when the
 /// rels part is damaged or too large (its part then can't be kept faithfully).
 fn raw_rels(cx: &mut Ctx<'_>, part: &str) -> Result<Vec<PreservedRel>, String> {
-    raw_rels_with_intent(cx, part).map(|(rels, _)| rels)
+    raw_rels_with_intent(cx, part, false).map(|source| source.rels)
 }
 
-/// The original custom-property count is taken before attribute filtering. `None` means root
-/// metadata could not be certified complete; best-effort relationships can still serve XLSX.
-fn raw_rels_with_intent(cx: &mut Ctx<'_>, part: &str) -> Result<(Vec<PreservedRel>, Option<usize>), String> {
+/// Counts original records before filtering. Package roots always require complete metadata;
+/// a custom property's outgoing metadata is certified only when requested. Other retained
+/// graphs keep the same lenient relationship reader.
+fn raw_rels_with_intent(cx: &mut Ctx<'_>, part: &str, certify_leaf: bool) -> Result<RawRelationships, String> {
     let name = rels_part_name(part);
     let bytes = match cx.pkg.read_limited(&name, MAX_META) {
         Ok(Some(b)) => b,
-        Ok(None) => return Ok((vec![], Some(0))),
+        Ok(None) => return Ok(RawRelationships { rels: vec![], custom_roots: Some(0), leaf: certify_leaf }),
         Err(e) => return Err(e.to_string()),
     };
     let root = xml::parse(&bytes).map_err(|e| format!("{name}: {e}"))?;
     let (dir, _) = package::split_dir(part);
     let mut out = vec![];
     let mut custom_roots = 0;
+    let mut original_rels = 0;
     for r in root.kids("Relationship") {
+        original_rels += 1;
         if kind(r.attr("Type").unwrap_or("")).eq_ignore_ascii_case("custom-properties") {
             custom_roots += 1;
         }
@@ -36,7 +48,7 @@ fn raw_rels_with_intent(cx: &mut Ctx<'_>, part: &str) -> Result<(Vec<PreservedRe
         });
     }
     drop(root);
-    let complete = !part.is_empty()
+    let complete = (!part.is_empty() && !certify_leaf)
         || craft_xml::Options::local()
             .strict()
             .with_limits(craft_xml::Limits {
@@ -47,7 +59,7 @@ fn raw_rels_with_intent(cx: &mut Ctx<'_>, part: &str) -> Result<(Vec<PreservedRe
             })
             .parse(&bytes)
             .is_ok_and(|root| root.local() == "Relationships");
-    Ok((out, complete.then_some(custom_roots)))
+    Ok(RawRelationships { rels: out, custom_roots: complete.then_some(custom_roots), leaf: certify_leaf && complete && original_rels == 0 })
 }
 
 // ---------------------------------------------------------------- reading
@@ -72,7 +84,7 @@ pub struct KeptReader {
     on: bool,
     strict: bool,
     /// Package metadata and its pre-filter intent, read once before graph retention starts.
-    package_rels: Result<(Vec<PreservedRel>, Option<usize>), String>,
+    package_rels: Result<RawRelationships, String>,
     defaults: HashMap<String, String>,
     overrides: HashMap<String, String>,
     budget: usize,
@@ -92,15 +104,15 @@ impl KeptReader {
         let mut k = KeptReader {
             on: true,
             strict: false,
-            package_rels: raw_rels_with_intent(cx, ""),
+            package_rels: raw_rels_with_intent(cx, "", false),
             defaults: HashMap::new(),
             overrides: HashMap::new(),
             budget: kept_total(),
             parts_left: MAX_KEPT_PARTS,
             pivot_caches: vec![],
         };
-        if let Ok((root, _)) = &k.package_rels
-            && root.iter().any(|r| r.rel_type.starts_with("http://purl.oclc.org/"))
+        if let Ok(root) = &k.package_rels
+            && root.rels.iter().any(|r| r.rel_type.starts_with("http://purl.oclc.org/"))
         {
             k.on = false;
             k.strict = true;
@@ -218,15 +230,15 @@ impl KeptReader {
         Ok(())
     }
 
-    /// Package-root and workbook-level content, and the original custom-properties root count
-    /// before attribute filtering and graph drops. `None` means unreadable or incomplete metadata.
+    /// Package-root and workbook-level content, with original custom-property root intent and
+    /// proof of a complete leaf, before filtering or graph retention can remove dependencies.
     pub fn workbook(
         &mut self,
         cx: &mut Ctx<'_>,
         wb_part: &str,
         wb_xml: &xml::El,
         file_to_model: &[Option<usize>],
-    ) -> (Option<Arc<Preserved>>, Option<usize>) {
+    ) -> (Option<Arc<Preserved>>, SourceProperties) {
         if !self.on {
             let wb_rels = raw_rels(cx, wb_part).unwrap_or_default();
             for (_, se) in chart_sheet_entries(wb_xml, &wb_rels, file_to_model) {
@@ -235,15 +247,18 @@ impl KeptReader {
             if self.strict {
                 cx.warn("unmodelled content of a Strict Open XML workbook (custom XML, links, controls…) is not kept on save");
             }
-            return (None, Some(0));
+            return (None, SourceProperties { roots: Some(0), leaf: false });
         }
         let mut p = Preserved::default();
         let mut seen = HashSet::new();
         // Package root: custom document properties, ribbon customisation, task panes.
-        let mut custom_properties_roots = None;
-        if let Ok((root, intent)) = self.package_rels.clone() {
-            custom_properties_roots = intent;
-            for r in root.iter().filter(|r| is_kind(r, PACKAGE_ROOTS)) {
+        let mut custom_properties = SourceProperties::default();
+        if let Ok(root) = self.package_rels.clone() {
+            custom_properties.roots = root.custom_roots;
+            for r in root.rels.iter().filter(|r| is_kind(r, PACKAGE_ROOTS)) {
+                if custom_properties.roots == Some(1) && !r.external && is_kind(r, &["custom-properties"]) {
+                    custom_properties.leaf = raw_rels_with_intent(cx, &r.target, true).is_ok_and(|source| source.leaf);
+                }
                 let mut q = Preserved::default();
                 match self.keep(cx, &mut q, std::slice::from_ref(r), &mut seen) {
                     Ok(()) => {
@@ -333,7 +348,7 @@ impl KeptReader {
         }
         // calcFeatures and the self-contained extensions (x14/x15 workbookPr, Mac entries).
         crate::extlist::keep_workbook(cx, wb_xml.child("extLst"), &mut p);
-        ((!p.is_empty()).then(|| Arc::new(p)), custom_properties_roots)
+        ((!p.is_empty()).then(|| Arc::new(p)), custom_properties)
     }
 
     /// Keeps the original chart part, and the parts behind it, of each chart read into `sheet`
