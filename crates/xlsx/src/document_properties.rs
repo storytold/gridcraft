@@ -28,12 +28,15 @@ fn valid_xml(data: &[u8]) -> bool {
 }
 
 /// ECMA-376 Part 1, Custom File Properties Part: at most one internal part, with no outgoing
-/// relationships to standard parts. Preserve other shapes as XLSX, and refuse a lossy native save.
-pub fn promote(wb: &mut Workbook, original_roots: usize) {
-    // Count the source roots, not just the ones pass-through could retain. A missing part must
-    // not turn an ambiguous source package into an apparently ordinary one-part payload.
-    if original_roots > 1 {
-        wb.props.custom_properties = Some(CustomProperties::XlsxOnly);
+/// relationships to standard parts. Only complete leaves can be promoted to native data.
+pub fn promote(wb: &mut Workbook, original_roots: Option<usize>) {
+    // Absence must be proved from complete source metadata. Refuse native serialization before
+    // inspecting storage: missing attributes, parts or dependencies can leave no graph at all.
+    if original_roots == Some(0) {
+        return;
+    }
+    wb.props.custom_properties = Some(CustomProperties::XlsxOnly);
+    if original_roots != Some(1) {
         return;
     }
     let Some(p) = wb.preserved.as_deref() else { return };
@@ -41,7 +44,6 @@ pub fn promote(wb: &mut Workbook, original_roots: usize) {
     if roots.is_empty() {
         return;
     }
-    wb.props.custom_properties = Some(CustomProperties::XlsxOnly);
     let [root] = roots.as_slice() else { return };
     if root.external || root.rel_type != REL || p.package_rels.iter().filter(|r| r.id == root.id).count() != 1 {
         return;

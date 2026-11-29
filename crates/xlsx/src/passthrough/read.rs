@@ -3,16 +3,26 @@ use super::*;
 /// A part's relationships with full type URIs. `Ok(vec![])` when it has none; an error when the
 /// rels part is damaged or too large (its part then can't be kept faithfully).
 fn raw_rels(cx: &mut Ctx<'_>, part: &str) -> Result<Vec<PreservedRel>, String> {
+    raw_rels_with_intent(cx, part).map(|(rels, _)| rels)
+}
+
+/// The original custom-property count is taken before attribute filtering. `None` means root
+/// metadata could not be certified complete; best-effort relationships can still serve XLSX.
+fn raw_rels_with_intent(cx: &mut Ctx<'_>, part: &str) -> Result<(Vec<PreservedRel>, Option<usize>), String> {
     let name = rels_part_name(part);
     let bytes = match cx.pkg.read_limited(&name, MAX_META) {
         Ok(Some(b)) => b,
-        Ok(None) => return Ok(vec![]),
+        Ok(None) => return Ok((vec![], Some(0))),
         Err(e) => return Err(e.to_string()),
     };
     let root = xml::parse(&bytes).map_err(|e| format!("{name}: {e}"))?;
     let (dir, _) = package::split_dir(part);
     let mut out = vec![];
+    let mut custom_roots = 0;
     for r in root.kids("Relationship") {
+        if kind(r.attr("Type").unwrap_or("")).eq_ignore_ascii_case("custom-properties") {
+            custom_roots += 1;
+        }
         if out.len() >= MAX_RELS {
             return Err(format!("{name}: too many relationships"));
         }
@@ -25,7 +35,19 @@ fn raw_rels(cx: &mut Ctx<'_>, part: &str) -> Result<Vec<PreservedRel>, String> {
             external,
         });
     }
-    Ok(out)
+    drop(root);
+    let complete = !part.is_empty()
+        || craft_xml::Options::local()
+            .strict()
+            .with_limits(craft_xml::Limits {
+                max_input: MAX_META as usize,
+                max_depth: xml::MAX_DEPTH,
+                max_elements: xml::MAX_XML_NODES,
+                ..Default::default()
+            })
+            .parse(&bytes)
+            .is_ok_and(|root| root.local() == "Relationships");
+    Ok((out, complete.then_some(custom_roots)))
 }
 
 // ---------------------------------------------------------------- reading
@@ -49,6 +71,8 @@ fn chart_sheet_entries<'a>(wb_xml: &'a xml::El, wb_rels: &[PreservedRel], file_t
 pub struct KeptReader {
     on: bool,
     strict: bool,
+    /// Package metadata and its pre-filter intent, read once before graph retention starts.
+    package_rels: Result<(Vec<PreservedRel>, Option<usize>), String>,
     defaults: HashMap<String, String>,
     overrides: HashMap<String, String>,
     budget: usize,
@@ -68,13 +92,14 @@ impl KeptReader {
         let mut k = KeptReader {
             on: true,
             strict: false,
+            package_rels: raw_rels_with_intent(cx, ""),
             defaults: HashMap::new(),
             overrides: HashMap::new(),
             budget: kept_total(),
             parts_left: MAX_KEPT_PARTS,
             pivot_caches: vec![],
         };
-        if let Ok(root) = raw_rels(cx, "")
+        if let Ok((root, _)) = &k.package_rels
             && root.iter().any(|r| r.rel_type.starts_with("http://purl.oclc.org/"))
         {
             k.on = false;
@@ -194,14 +219,14 @@ impl KeptReader {
     }
 
     /// Package-root and workbook-level content, and the original custom-properties root count
-    /// before missing or unsupported graphs are dropped.
+    /// before attribute filtering and graph drops. `None` means unreadable or incomplete metadata.
     pub fn workbook(
         &mut self,
         cx: &mut Ctx<'_>,
         wb_part: &str,
         wb_xml: &xml::El,
         file_to_model: &[Option<usize>],
-    ) -> (Option<Arc<Preserved>>, usize) {
+    ) -> (Option<Arc<Preserved>>, Option<usize>) {
         if !self.on {
             let wb_rels = raw_rels(cx, wb_part).unwrap_or_default();
             for (_, se) in chart_sheet_entries(wb_xml, &wb_rels, file_to_model) {
@@ -210,14 +235,14 @@ impl KeptReader {
             if self.strict {
                 cx.warn("unmodelled content of a Strict Open XML workbook (custom XML, links, controls…) is not kept on save");
             }
-            return (None, 0);
+            return (None, Some(0));
         }
         let mut p = Preserved::default();
         let mut seen = HashSet::new();
         // Package root: custom document properties, ribbon customisation, task panes.
-        let mut custom_properties_roots = 0;
-        if let Ok(root) = raw_rels(cx, "") {
-            custom_properties_roots = root.iter().filter(|r| is_kind(r, &["custom-properties"])).count();
+        let mut custom_properties_roots = None;
+        if let Ok((root, intent)) = self.package_rels.clone() {
+            custom_properties_roots = intent;
             for r in root.iter().filter(|r| is_kind(r, PACKAGE_ROOTS)) {
                 let mut q = Preserved::default();
                 match self.keep(cx, &mut q, std::slice::from_ref(r), &mut seen) {

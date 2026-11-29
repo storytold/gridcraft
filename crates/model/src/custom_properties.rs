@@ -12,8 +12,9 @@ pub const MAX_CUSTOM_PROPERTIES_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq)]
 pub enum CustomProperties {
     Xml(Arc<[u8]>),
-    /// A nonstandard package shape still owned by `Workbook::preserved`. Saving it as native
-    /// must fail rather than silently omit its relationships or pick one of several parts.
+    /// Original properties or their package relationships are unsupported or incomplete.
+    /// Pass-through may retain only some or none of the graph. Native save must refuse rather
+    /// than certify absence; retaining the original file is necessary to avoid further loss.
     XlsxOnly,
 }
 
@@ -31,7 +32,7 @@ impl Serialize for CustomProperties {
             Self::Xml(data) if data.len() <= MAX_CUSTOM_PROPERTIES_BYTES => serializer.serialize_str(&crate::b64::encode(data)),
             Self::Xml(_) => Err(serde::ser::Error::custom("custom document properties exceed the native size limit")),
             Self::XlsxOnly => Err(serde::ser::Error::custom(
-                "these custom document properties cannot be saved as native without loss; save it as XLSX to retain them",
+                "native save cannot confirm that custom document properties are complete; keep the original file because its properties or package relationships are unsupported or incomplete",
             )),
         }
     }
