@@ -358,13 +358,18 @@ pub(super) enum Indic {
 /// Indian-script faces. Windows' Nirmala UI covers all nine scripts (loaded once, see
 /// [`load_fallback`]), with the older per-script faces behind it; macOS ships Kohinoor, Noto and
 /// Sangam MN faces; Linux and the BSDs usually have Noto Sans or Lohit.
+/// A script's faces: Windows file, macOS files with the Regular face's index, Noto name, Lohit
+/// directory and file.
+#[cfg(not(target_arch = "wasm32"))]
+type IndicFaces = (&'static str, &'static [(&'static str, u32)], &'static str, (&'static str, &'static str));
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn indic(script: Indic) -> Vec<(String, u32)> {
     let mac_sys = "/System/Library/Fonts";
     let mac_sup = "/System/Library/Fonts/Supplemental";
     let win = windows_fonts();
     // (Windows face, macOS faces with the Regular face's index, Noto name, Lohit directory and file)
-    let (win_face, mac, noto, lohit): (&str, &[(&str, u32)], &str, (&str, &str)) = match script {
+    let (win_face, mac, noto, lohit): IndicFaces = match script {
         Indic::Devanagari => (
             "mangal.ttf",
             &[("{sys}/Kohinoor.ttc", 0), ("{sup}/Devanagari Sangam MN.ttc", 0), ("{sup}/ITFDevanagari.ttc", 0)],
