@@ -426,3 +426,19 @@ fn format_dates_and_times() {
     // No format (or a BLANK format) uses the general date form for dates.
     assert_eq!(text(r##"FORMAT(DATE(2019, 3, 28), BLANK())"##), "3/28/2019 12:00:00 AM");
 }
+
+#[test]
+fn format_rejects_locales_it_cannot_honour() {
+    // Formatting is invariant en-US, so a foreign locale must not silently yield English names.
+    let error = eval_error(r##"FORMAT(DATE(2019, 3, 28), "mmmm", "fr-FR")"##);
+    assert!(error.contains("fr-FR"), "{error}");
+    assert!(error.contains("not supported"), "{error}");
+    // The implemented culture and a BLANK locale keep formatting.
+    assert_eq!(text(r##"FORMAT(DATE(2019, 3, 28), "mmmm", "en-US")"##), "March");
+    assert_eq!(text(r##"FORMAT(DATE(2019, 3, 28), "mmmm", "EN-us")"##), "March");
+    assert_eq!(text(r##"FORMAT(DATE(2019, 3, 28), "mmmm", BLANK())"##), "March");
+    assert_eq!(text(r##"FORMAT(1234.567, "$#,0.00", "en-US")"##), "$1,234.57");
+    // A locale that is only rejected when the value is formatted would be inconsistent; the
+    // argument itself is unsupported, so a blank value still raises.
+    assert!(eval_error(r##"FORMAT(BLANK(), "0.00", "de-DE")"##).contains("de-DE"));
+}

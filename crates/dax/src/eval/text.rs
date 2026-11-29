@@ -10,7 +10,8 @@
 //! numeric sections plus an optional text section, digit placeholders, grouping/scaling commas,
 //! percent, scientific notation, quoted/escaped literals and the documented date/time tokens.
 //! Formatting is culture invariant (en-US separators and English month/weekday names); the
-//! optional locale argument is accepted but cannot change the output.
+//! optional locale argument therefore accepts only BLANK and `en-US` (case-insensitively) and
+//! raises an error for any other locale instead of silently formatting in the wrong language.
 #![allow(unused_imports)]
 
 use std::cmp::Ordering;
@@ -479,7 +480,16 @@ fn format_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         Some(Scalar::Blank) | None => String::new(),
         Some(other) => other.to_text(),
     };
-    // The optional LocaleName is accepted for signature compatibility; formatting is invariant.
+    // Formatting is implemented for one culture only: separators are en-US and month/weekday names
+    // are English. Honouring an arbitrary LocaleName is not possible here, so any other locale is
+    // rejected rather than silently producing English text under a foreign locale's label.
+    if let Some(locale) = a.optional(2) {
+        let requested = locale.to_text();
+        let requested = requested.trim();
+        if !requested.is_empty() && !requested.eq_ignore_ascii_case("en-US") {
+            return Err(EvalError::new(format!("FORMAT locale \"{requested}\" is not supported; only en-US (invariant) formatting is implemented")));
+        }
+    }
     if value.is_blank() {
         return Ok(Scalar::String(String::new()));
     }

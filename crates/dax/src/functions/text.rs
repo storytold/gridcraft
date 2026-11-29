@@ -157,8 +157,9 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         "Formats a value as text using a Visual Basic (OLE Automation) format string or one of \
          the predefined numeric and date/time format names; unknown strings are treated as a \
          custom format or literal. The result is always text, and BLANK produces an empty string. \
-         Month and weekday names and separators follow the model locale, which the optional \
-         LocaleName overrides where the host supports that argument.",
+         Month and weekday names and separators are the invariant en-US culture: the optional \
+         LocaleName accepts BLANK or \"en-US\", and any other locale raises an error rather than \
+         formatting in the wrong language.",
         &["FORMAT ( 0.742, \"Percent\" )", "FORMAT ( DATE ( 2019, 3, 28 ), \"yyyy-mm-dd\" )", "FORMAT ( 1234.567, \"$#,0.00\", \"en-US\" )"],
     ),
     spec(
