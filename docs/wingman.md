@@ -1,5 +1,7 @@
 # Wingman
 
+GridCraft owns the workbook tools, macro editor, approval targets and undo history. Provider transport, external-tool connections and conversation compaction use the desktop `craft-wingman` runtime.
+
 Wingman is off by default. Enable **File → Options → Features → Show Wingman pane**, then choose **Wingman** at the far right of the desktop ribbon or in command search. The tile stays in place when the ribbon groups scroll and becomes a compact button when the ribbon collapses. Drag the panel's left edge to resize it. Each workbook window has its own threads and permissions. Opening the panel does not contact a model.
 
 To remove Wingman from the ribbon, uncheck **File → Options → Features → Show Wingman pane**. This closes the dock and cancels its model requests and MCP connections in every open workbook window. Turning it back on restores the launcher without opening a pane.

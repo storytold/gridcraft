@@ -1660,6 +1660,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-wingman"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=b229b9adc29a151b332cc0655dbce66a38e4d707#b229b9adc29a151b332cc0655dbce66a38e4d707"
+dependencies = [
+ "base64 0.22.1",
+ "egui",
+ "egui_extras",
+ "futures-util",
+ "image",
+ "open",
+ "ratex-font",
+ "ratex-layout",
+ "ratex-parser",
+ "ratex-types",
+ "reqwest",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tokio",
+]
+
+[[package]]
 name = "craft-winprint-gdi"
 version = "0.1.0"
 source = "git+https://github.com/storytold/winprint.rs?rev=64e7afd4d1483512385012c340ecaaaf0f3beb7f#64e7afd4d1483512385012c340ecaaaf0f3beb7f"
@@ -2134,6 +2157,7 @@ dependencies = [
  "ahash",
  "egui",
  "enum-map",
+ "image",
  "itertools 0.15.0",
  "log",
  "profiling",
@@ -3061,26 +3085,21 @@ dependencies = [
  "craft-ui",
  "craft-update",
  "craft-window",
+ "craft-wingman",
  "egui",
  "egui_extras",
  "egui_kittest",
  "epaint_default_fonts",
- "futures-util",
  "gridcraft-chart",
  "gridcraft-engine",
  "gridcraft-xlsx",
  "image",
  "log",
- "open",
  "regex",
- "reqwest",
- "rmcp",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "skrifa 0.44.0",
  "sys-locale",
- "tokio",
  "toml",
  "unicode-bidi",
  "web-sys",

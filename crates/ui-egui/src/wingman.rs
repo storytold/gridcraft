@@ -7,21 +7,22 @@ mod composer;
 mod context_meter;
 mod history;
 mod math_preview;
-mod mcp;
-mod mermaid;
-mod message_math;
 mod message_view;
 mod panel;
-mod pixels;
-mod provider;
 pub(crate) mod script_editor;
-mod snap;
 mod transcript;
 mod vision;
 mod workbook;
 
+use craft_wingman::{mcp, mermaid, message_math, pixels, provider, snap};
 pub(crate) use panel::{ribbon_tile, show};
 pub use provider::set_config_dir;
+
+impl craft_wingman::Labels for crate::i18n::Language {
+    fn tr(self, key: &str) -> &str {
+        self.tr(key)
+    }
+}
 
 use crate::SheetApp;
 use composer::Composer;
