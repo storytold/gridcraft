@@ -125,6 +125,7 @@ pub(super) fn fallback_faces(han: HanOrder) -> Vec<(&'static str, Vec<(String, u
         ("sys-cjk-hangul", cjk_hangul()),
         ("sys-thai", thai()),
         ("sys-lao", lao()),
+        ("sys-khmer", khmer()),
         ("sys-hebrew", hebrew()),
         ("sys-arabic", arabic()),
         ("sys-symbols", symbols()),
@@ -290,6 +291,26 @@ pub(super) fn lao() -> Vec<(String, u32)> {
         v.push((format!("{d}/lao/Phetsarath_OT.ttf"), 0));
         v.push((format!("{d}/Phetsarath_OT.ttf"), 0));
     }
+    v
+}
+
+/// Khmer faces. Windows ships Khmer UI and Leelawadee UI; macOS has Khmer Sangam MN and Khmer MN;
+/// Linux usually has Noto Sans Khmer or the Khmer OS fonts. Without one of these a Khmer workbook
+/// shows tofu boxes, since Khmer workbooks usually name a font the cell chain has no face for
+/// (Khmer OS Siemreap, Khmer OS Battambang) or a Latin one (Times New Roman).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn khmer() -> Vec<(String, u32)> {
+    let mac_sup = "/System/Library/Fonts/Supplemental";
+    let win = windows_fonts();
+    let mut v: Vec<(String, u32)> = vec![
+        (format!("{win}\\KhmerUI.ttf"), 0),  // Khmer UI
+        (format!("{win}\\LeelawUI.ttf"), 0), // Leelawadee UI carries Khmer on Windows 10+
+        (format!("{mac_sup}/Khmer Sangam MN.ttf"), 0),
+        (format!("{mac_sup}/Khmer MN.ttc"), 0),
+    ];
+    v.extend(in_dirs(&linux_noto_dirs(), &["NotoSansKhmer-Regular.ttf", "khmeros/KhmerOS.ttf", "KhmerOS.ttf"]).into_iter().map(|p| (p, 0)));
+    // Fedora ships the variable Noto Sans Khmer; its default instance is Regular.
+    v.push(("/usr/share/fonts/google-noto-vf/NotoSansKhmer[wght].ttf".into(), 0));
     v
 }
 
