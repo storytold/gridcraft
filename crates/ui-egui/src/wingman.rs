@@ -4,6 +4,7 @@ mod chat;
 mod code_preview;
 mod compact;
 mod composer;
+mod context_meter;
 mod history;
 mod math_preview;
 mod mcp;
@@ -102,6 +103,8 @@ impl From<&Agent> for AgentKey {
 #[derive(Default)]
 struct Thread {
     summary: String,
+    // Invalidated with replayable history, not with the independently bounded visual transcript.
+    retained_tokens: std::cell::OnceCell<usize>,
     title: String,
     owner: Option<AgentKey>,
     // Only protocol-complete exchanges are replayed, including receipts saved when a turn stops.
@@ -110,6 +113,7 @@ struct Thread {
 }
 
 struct Line {
+    view: message_view::MessageView,
     speaker: &'static str,
     text: String,
     references: Vec<std::ops::Range<usize>>,
@@ -123,14 +127,23 @@ struct ToolDetail {
 
 impl Thread {
     fn line(&mut self, speaker: &'static str, text: impl Into<String>) {
-        let text = text.into();
+        self.line_with_view(speaker, text.into(), Default::default());
+    }
+
+    fn line_with_view(&mut self, speaker: &'static str, text: String, view: message_view::MessageView) {
         let references =
             if matches!(speaker, "You" | "Assistant") && text.contains('@') { composer::mention_spans(&text).collect() } else { Vec::new() };
-        self.record(Line { speaker, text, references, detail: None });
+        self.record(Line { view, speaker, text, references, detail: None });
     }
 
     fn tool(&mut self, speaker: &'static str, caption: impl Into<String>, details: String) {
-        self.record(Line { speaker, text: caption.into(), references: Vec::new(), detail: Some(ToolDetail { text: details, expanded: None }) });
+        self.record(Line {
+            view: Default::default(),
+            speaker,
+            text: caption.into(),
+            references: Vec::new(),
+            detail: Some(ToolDetail { text: details, expanded: None }),
+        });
     }
 
     fn record(&mut self, line: Line) {
@@ -192,6 +205,7 @@ struct Turn {
     manual_compact: bool,
     overflow_retry: bool,
     prompt_overhead: usize,
+    estimated_input: usize,
     snap_cache: std::sync::Arc<std::sync::Mutex<snap::Cache>>,
     agent: Agent,
     target: Target,
@@ -205,6 +219,7 @@ struct Turn {
     job: Option<Job>,
     partial: String,
     partial_thinking: String,
+    live_views: message_view::ReplyViews,
     // Each accepted call is queued, dispatched externally, or already has a receipt in wire.
     queue: VecDeque<ToolCall>,
     external: Option<mcp::Pending>,
@@ -287,9 +302,9 @@ impl PanelState {
             interrupted_external(&p.id, outcome)
         });
         if let Some(wire) = interrupted_history(t.wire, external, t.queue, reason) {
-            self.remember(wire);
+            self.thread.remember(wire);
         }
-        self.thread.assistant_line("Assistant (partial)", &t.partial_thinking, &t.partial, false);
+        self.thread.assistant_line("Assistant (partial)", &t.partial_thinking, &t.partial, false, t.live_views);
     }
 
     fn fresh(&mut self) {

@@ -56,7 +56,11 @@ pub(super) fn spans(text: &str, limit: usize, offset: usize, refs: &[Range<usize
         let rest = &bytes[i..];
         if let Some((kind, start, body)) = pending {
             let close = kind.close();
-            if rest.starts_with(close) {
+            if matches!(kind, Delimiter::Dollar) && (rest.starts_with(br"\(") || rest.starts_with(br"\[")) {
+                // A tentative single dollar (often a price) must not swallow a later, explicit
+                // math opener. Reconsider this very byte below; leave the earlier text literal.
+                pending = None;
+            } else if rest.starts_with(close) {
                 // A dollar following whitespace or introducing a price is not a closing delimiter.
                 if i > body
                     && (!matches!(kind, Delimiter::Dollar) || (!bytes[i - 1].is_ascii_whitespace() && !rest.get(1).is_some_and(u8::is_ascii_digit)))
@@ -150,6 +154,13 @@ mod tests {
         let spans = spans(text, 32, 0, std::slice::from_ref(&(start..end)));
         assert_eq!(spans.len(), 1);
         assert_eq!(&text[spans[0].body.clone()], "x2 + 1");
+    }
+
+    #[test]
+    fn prices_leave_explicit_math_visible_and_paired_numeric_dollars_still_render() {
+        let text = r"Cost $5.00, compute \(x+1\); cost $10, compare \[y^2\]; then $2$ and $2 + 3$.";
+        let math: Vec<_> = spans(text, 32, 0, &[]).into_iter().map(|s| (&text[s.body], s.display)).collect();
+        assert_eq!(math, [("x+1", false), ("y^2", true), ("2", false), ("2 + 3", false)]);
     }
 
     #[test]

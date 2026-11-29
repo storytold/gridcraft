@@ -39,6 +39,8 @@ The settings follow the [local model](https://zed.dev/docs/ai/use-a-local-model)
 
 ### Context limit
 
+The **Context** ring shows an estimate against the input budget, after reserving space for the reply. Hover or focus it for token counts. At rest it measures the retained conversation and its summary, not the scrollback or unsent draft. During a turn it measures the latest planned chat prompt, including tools and attachments. Snapshots, compaction or an automatic retry can change what the provider actually receives.
+
 **Context limit** sets the token budget for this model in the panel. Automatic uses the configured window, capped by any smaller window reported by **Find models**. An endpoint that reports no limit and has no configured window shows **Local estimate**, not a claim about model capacity. The budget reserves room for the reply. Changing it affects conversation compaction, not server settings. For a permanent choice, set the provider's `context_window` or the model's `max_tokens` in `available_models`; `max_output_tokens` is a separate reply limit.
 
 Wingman summarizes earlier exchanges when the estimated request needs more room. The same model receives a separate text-only request, without tools. Its handoff and recent complete exchanges are used for the next answer; the current request stays intact. The panel keeps a separate in-memory scrollback of up to 160 entries, trimming older entries above 512 KiB. A rejected context gets one smaller retry. Use `/compact` to summarize early. Stopping a summary or losing the connection leaves the original context in place.

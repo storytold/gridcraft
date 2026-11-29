@@ -40,11 +40,29 @@ pub(super) fn prepend_summary(messages: &mut [Value], text: &str) -> Result<(), 
     Ok(())
 }
 
+pub(super) fn budget(agent: &Agent) -> usize {
+    agent.input_token_budget().min(1_000_000)
+}
+
+impl Thread {
+    pub(super) fn retained(&self) -> usize {
+        *self.retained_tokens.get_or_init(|| {
+            self.history.iter().map(|b| cost(b)).sum::<usize>() + if self.summary.is_empty() { 0 } else { summary_cost(&self.summary) }
+        })
+    }
+
+    pub(super) fn remember(&mut self, messages: Vec<Value>) {
+        if !messages.is_empty() {
+            // Only count the new messages, never walk earlier tool receipts on repaint.
+            let used = self.retained() + cost(&messages);
+            self.history.push_back(messages);
+            self.retained_tokens = used.into();
+        }
+    }
+}
+
 pub(super) fn total(thread: &Thread, wire: &[Value], fixed: usize) -> usize {
-    fixed
-        + cost(wire)
-        + thread.history.iter().map(|b| cost(b)).sum::<usize>()
-        + if thread.summary.is_empty() { 0 } else { summary_cost(&thread.summary) }
+    fixed + cost(wire) + thread.retained()
 }
 
 fn append_record(s: &mut String, message: &Value) {
@@ -86,14 +104,7 @@ pub(super) struct Work {
 
 impl Work {
     pub(super) fn begin(thread: &Thread, turn: &Turn, fixed: usize, force: bool, ctx: &Context) -> Result<Option<Self>, String> {
-        let mut work = Self::plan(
-            thread,
-            &turn.wire,
-            if turn.manual_compact { 0 } else { fixed },
-            turn.agent.input_token_budget().min(1_000_000),
-            turn.manual_compact,
-            force,
-        )?;
+        let mut work = Self::plan(thread, &turn.wire, if turn.manual_compact { 0 } else { fixed }, budget(&turn.agent), turn.manual_compact, force)?;
         if let Some(w) = &mut work {
             w.start(&turn.agent, ctx)?;
         }
@@ -236,6 +247,7 @@ impl Work {
         }
         thread.tool("Context", "Conversation summary", self.summary.clone());
         thread.summary = self.summary;
+        thread.retained_tokens.take();
     }
 }
 
@@ -247,7 +259,7 @@ mod tests {
     fn maintenance_preserves_the_user_and_whole_recent_batches() {
         let user = json!({"role":"user","content":"Move A1 to B1"});
         let mut thread = Thread::default();
-        thread.history.push_back(vec![json!({"role":"user","content":"old ".repeat(1200)}), json!({"role":"assistant","content":"noted"})]);
+        thread.remember(vec![json!({"role":"user","content":"old ".repeat(1200)}), json!({"role":"assistant","content":"noted"})]);
         let call = json!({"role":"assistant","tool_calls":[{"id":"a"},{"id":"b"}]});
         let mut wire = vec![
             user.clone(),
@@ -259,11 +271,16 @@ mod tests {
         assert!(!work.prefix.archive.contains("applied"));
         assert_eq!(thread.history.len(), 1);
         work.summary = "The previous request was acknowledged.".into();
+        let handoff = summary_cost(&work.summary);
         work.apply(&mut thread, &mut wire);
         assert!(thread.history.is_empty());
+        assert_eq!(thread.retained(), handoff);
         assert_eq!(wire[0], user);
         assert_eq!(wire[1], call);
         assert_eq!(wire.len(), 4);
+        let replay = cost(&wire);
+        thread.remember(wire);
+        assert_eq!(thread.retained(), handoff + replay);
     }
 
     #[test]

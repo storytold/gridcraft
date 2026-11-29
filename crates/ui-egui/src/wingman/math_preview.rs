@@ -1,49 +1,78 @@
 //! Read-only transcript equations; no shape, workbook command, link or TeX interpreter is created.
 use crate::{equation, theme};
-use egui::{Color32, Role, Sense, TextStyle, Ui, WidgetInfo, vec2};
+use egui::{Color32, Role, Sense, TextStyle, Ui, Vec2, WidgetInfo, vec2};
 use gridcraft_engine::math::{self, Face, Item, MathList};
 use std::{collections::HashMap, sync::Arc};
 
-type Layout = Result<Arc<MathList>, &'static str>;
 const TOO_LARGE: &str = "This equation is too large to draw.";
+const MAX_PAINTED: usize = 128;
 
-// One entry per distinct source, shared by inline and display math. Cache failures too: a
-// malformed math block elsewhere in the chat must not restart a parser on every repaint.
+// Remember cheap intrinsic sizes (and failures) separately from the much larger glyph/path
+// lists. Visiting an old equation for scroll geometry does not pin its paint data.
 #[derive(Default)]
 struct Layouts {
     background: Option<Color32>,
-    entries: HashMap<Box<str>, (bool, Layout)>,
+    sizes: HashMap<Box<str>, (bool, Result<Vec2, &'static str>)>,
+    painted: HashMap<Box<str>, (bool, Arc<MathList>)>,
 }
 
 impl egui::cache::CacheTrait for Layouts {
     fn len(&self) -> usize {
-        self.entries.len()
+        self.sizes.len() + self.painted.len()
     }
 
     fn update(&mut self) {
-        self.entries.retain(|_, (used, _)| std::mem::take(used));
+        self.sizes.retain(|_, (used, _)| std::mem::take(used));
+        self.painted.retain(|_, (used, _)| std::mem::take(used));
     }
 }
 
 impl Layouts {
-    fn get(&mut self, src: &str, bg: Color32) -> Layout {
+    /// For a new row near the viewport, measure once and pass its list straight to the
+    /// painter if the allocated rectangle is actually visible.
+    fn measure(&mut self, src: &str, bg: Color32, near: bool) -> Result<(Option<Vec2>, Option<Arc<MathList>>), &'static str> {
         if src.len() > math::MAX_SOURCE_BYTES {
             return Err(TOO_LARGE);
         }
         if self.background != Some(bg) {
-            self.entries.clear();
+            self.painted.clear(); // contrast depends on the background, dimensions do not
             self.background = Some(bg);
         }
-        if let Some((used, result)) = self.entries.get_mut(src) {
-            *used = true;
-            return result.clone();
-        }
-        if self.entries.len() >= 128 {
+        if near && self.painted.len() >= MAX_PAINTED && !self.painted.contains_key(src) && self.painted.values().all(|(used, _)| *used) {
             return Err("Too many equations to preview.");
         }
+        if let Some((used, size)) = self.sizes.get_mut(src) {
+            *used = true;
+            return size.map(|s| (Some(s), None));
+        }
+        if !near {
+            return Ok((None, None));
+        }
         let result = prepare(src, bg).map(Arc::new);
-        self.entries.insert(src.into(), (true, result.clone()));
-        result
+        let size = result.as_ref().map(|l| vec2(l.width, l.total_height())).map_err(|e| *e);
+        // More than the maximum 32 previews × 160 retained messages in a transcript.
+        if self.sizes.len() < 8192 {
+            self.sizes.insert(src.into(), (true, size));
+        }
+        Ok((Some(size?), Some(result?)))
+    }
+
+    fn for_paint(&mut self, src: &str, bg: Color32, fresh: Option<Arc<MathList>>) -> Result<Arc<MathList>, &'static str> {
+        if let Some((used, list)) = self.painted.get_mut(src) {
+            *used = true;
+            return Ok(list.clone());
+        }
+        if self.painted.len() >= MAX_PAINTED {
+            // Earlier this pass only painted rows were pinned, never offscreen measurements.
+            let key = self.painted.iter().find(|(_, (used, _))| !*used).map(|(key, _)| key.clone()).ok_or("Too many equations to preview.")?;
+            self.painted.remove(&key);
+        }
+        let list = match fresh {
+            Some(list) => list,
+            None => Arc::new(prepare(src, bg)?),
+        };
+        self.painted.insert(src.into(), (true, list.clone()));
+        Ok(list)
     }
 }
 
@@ -96,27 +125,69 @@ pub(super) fn inline(ui: &mut Ui, src: &str) -> Result<(), &'static str> {
 
 fn draw(ui: &mut Ui, src: &str, display: bool) -> Result<(), &'static str> {
     let bg = ui.visuals().panel_fill;
-    let list = ui.memory_mut(|m| m.caches.cache::<Layouts>().get(src, bg))?;
     let body = TextStyle::Body.resolve(ui.style()).size;
     let em = body * if display { 1.25 } else { 1.0 };
     let pad = body * if display { 0.5 } else { 0.12 };
     let available = (if display { ui.available_width() } else { ui.max_rect().width() }).min(body * 100.0);
     let height_limit = body * if display { 14.0 } else { 5.0 };
-    let scale = em.min((available - 2.0 * pad) / list.width).min((height_limit - 2.0 * pad) / list.total_height());
+    // An inline run may wrap onto the next row; include its possible position before
+    // deciding an unmeasured equation is safely outside the viewport.
+    let cursor = ui.cursor();
+    let last_top = if display { cursor.top() } else { cursor.bottom() + ui.spacing().item_spacing.y };
+    let clip = ui.clip_rect();
+    let near = ui.is_visible() && cursor.top() <= clip.bottom() && last_top + height_limit + 1.0 >= clip.top();
+    let (known, fresh) = ui.memory_mut(|m| m.caches.cache::<Layouts>().measure(src, bg, near))?;
+    // A never-seen offscreen row gets a one-line estimate until it approaches the viewport.
+    // Once measured, even an evicted list keeps its natural width and height while scrolling.
+    let size = known.unwrap_or_else(|| vec2((src.chars().take(32).count() as f32 * 0.5).min((available - 2.0 * pad) / em).max(0.1), 1.0));
+    let scale = em.min((available - 2.0 * pad) / size.x).min((height_limit - 2.0 * pad) / size.y);
     // A long line must never expand the dock, nor appear to succeed as a strip of unreadable dots.
     if scale < body * 0.8 {
         return Err("This equation does not fit in the preview.");
     }
-    let ink_size = vec2(list.width, list.total_height()) * scale;
+    let ink_size = size * scale;
     let width = if display { available } else { (ink_size.x + 2.0 * pad).min(available) };
     let height = (ink_size.y + 2.0 * pad).max(ui.text_style_height(&TextStyle::Body));
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(Role::Math, true, src));
     response.on_hover_text(src);
     if ui.is_rect_visible(rect) {
+        let list = ui.memory_mut(|m| m.caches.cache::<Layouts>().for_paint(src, bg, fresh))?;
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 0.0, bg);
         equation::paint_at(&painter, rect.center() - ink_size / 2.0, &list, ui.visuals().text_color(), scale);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::cache::CacheTrait as _;
+
+    #[test]
+    fn scrolling_past_a_full_view_keeps_its_geometry_but_admits_the_new_reply() {
+        let bg = Color32::WHITE;
+        let mut layouts = Layouts::default();
+        let mut older = Vec::new();
+        for i in 0..MAX_PAINTED {
+            let src = format!("x_{i}");
+            let (size, fresh) = layouts.measure(&src, bg, true).unwrap();
+            layouts.for_paint(&src, bg, fresh).unwrap();
+            older.push((src, size.unwrap()));
+        }
+        for _ in 0..2 {
+            layouts.update();
+            for (src, original) in &older {
+                let (size, fresh) = layouts.measure(src, bg, false).unwrap();
+                assert_eq!(size, Some(*original));
+                assert!(fresh.is_none());
+            }
+            // A never-seen offscreen source does not invoke the parser, even for invalid input.
+            assert!(matches!(layouts.measure("x^{", bg, false), Ok((None, None))));
+            let (_, fresh) = layouts.measure("a+b", bg, true).unwrap();
+            assert!(layouts.for_paint("a+b", bg, fresh).is_ok());
+            assert!(layouts.painted.len() <= MAX_PAINTED);
+        }
+    }
 }

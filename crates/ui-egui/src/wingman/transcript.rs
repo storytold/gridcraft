@@ -19,13 +19,20 @@ pub(super) fn assistant_parts<'a>(thinking: &'a str, content: &'a str, finished:
 }
 
 impl Thread {
-    pub(super) fn assistant_line(&mut self, speaker: &'static str, thinking: &str, content: &str, finished: bool) {
+    pub(super) fn assistant_line(
+        &mut self,
+        speaker: &'static str,
+        thinking: &str,
+        content: &str,
+        finished: bool,
+        views: super::message_view::ReplyViews,
+    ) {
         let (thinking, answer) = assistant_parts(thinking, content, finished);
         if !thinking.is_empty() {
-            self.line("Thinking", thinking);
+            self.line_with_view("Thinking", thinking.to_owned(), views.thinking);
         }
         if !answer.is_empty() {
-            self.line(speaker, answer);
+            self.line_with_view(speaker, answer.to_owned(), views.answer);
         }
     }
 }
@@ -74,6 +81,7 @@ impl PanelState {
                     node.set_live(egui::accesskit::Live::Polite);
                 });
             }
+            super::context_meter::show(ui, lang, self);
             tools.id
         })
         .inner

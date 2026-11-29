@@ -96,6 +96,7 @@ impl PanelState {
             maintenance: None,
             overflow_retry: false,
             prompt_overhead: 0,
+            estimated_input: 0,
             snap_cache: Default::default(),
             agent,
             target,
@@ -108,6 +109,7 @@ impl PanelState {
             job: None,
             partial: String::new(),
             partial_thinking: String::new(),
+            live_views: Default::default(),
             queue: Default::default(),
             external: None,
             search: None,
@@ -208,8 +210,8 @@ impl PanelState {
             + super::compact::cost(&tools)
             + turn.visual.as_ref().map_or(0, |v| v.estimated_tokens(&turn.agent.model));
         turn.prompt_overhead = fixed;
-        let budget = turn.agent.input_token_budget().min(1_000_000);
-        let needed = super::compact::total(&self.thread, &turn.wire, fixed).saturating_sub(budget);
+        turn.estimated_input = super::compact::total(&self.thread, &turn.wire, fixed);
+        let needed = turn.estimated_input.saturating_sub(super::compact::budget(&turn.agent));
         let try_snap = needed != 0
             && !turn.manual_compact
             && !turn.overflow_retry
@@ -249,17 +251,11 @@ impl PanelState {
         let Some(mut turn) = self.turn.take() else { return };
         match self.advance(app, ctx, &mut turn) {
             Ok(true) => self.turn = Some(turn),
-            Ok(false) => self.remember(turn.wire),
+            Ok(false) => self.thread.remember(turn.wire),
             Err(message) => {
                 self.recover(turn, "Not applied: the turn was interrupted.");
                 self.thread.line("Stopped", message);
             }
-        }
-    }
-
-    pub(super) fn remember(&mut self, messages: Vec<Value>) {
-        if !messages.is_empty() {
-            self.thread.history.push_back(messages);
         }
     }
 
@@ -302,7 +298,7 @@ impl PanelState {
                         turn.final_answer = true;
                         turn.partial_thinking.push_str(&thinking);
                         turn.partial.push_str(&content);
-                        self.thread.assistant_line("Assistant", &turn.partial_thinking, &turn.partial, true);
+                        self.thread.assistant_line("Assistant", &turn.partial_thinking, &turn.partial, true, std::mem::take(&mut turn.live_views));
                         turn.partial_thinking.clear();
                         turn.partial.clear();
                         self.thread.line("Wingman", "No final answer arrived. Requesting a text-only response.");
@@ -324,6 +320,7 @@ impl PanelState {
                                 // A streaming proxy can reject context after it has already emitted deltas.
                                 turn.partial.clear();
                                 turn.partial_thinking.clear();
+                                turn.live_views = Default::default();
                                 turn.rounds = turn.rounds.saturating_sub(1);
                                 turn.maintenance = super::compact::Work::begin(&self.thread, turn, turn.prompt_overhead, true, ctx)?;
                                 self.note = "Provider context full. Summarizing before one retry…".into();
@@ -333,7 +330,7 @@ impl PanelState {
                         };
                         turn.overflow_retry = false;
                         turn.visual = None;
-                        self.thread.assistant_line("Assistant", &turn.partial_thinking, &reply.content, true);
+                        self.thread.assistant_line("Assistant", &turn.partial_thinking, &reply.content, true, std::mem::take(&mut turn.live_views));
                         turn.partial_thinking.clear();
                         turn.partial.clear();
                         if reply.tool_calls.is_empty() {

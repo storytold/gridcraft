@@ -278,11 +278,11 @@ impl PanelState {
                 ui.label(l.tr("What would you like to do with this workbook?"));
                 ui.weak(l.tr("Type @ to attach cells or / for panel commands."));
             }
-            for (i, line) in self.thread.log.iter_mut().enumerate() {
+            for line in &mut self.thread.log {
                 if line.speaker == "Thinking" && !self.show_thinking {
                     continue;
                 }
-                ui.push_id(i, |ui| {
+                ui.push_id(line.view.id, |ui| {
                     if let Some(detail) = &mut line.detail {
                         detail.show(ui, l, l.tr(line.speaker), &line.text, self.expand_tools);
                     } else {
@@ -300,19 +300,19 @@ impl PanelState {
                                 self.composer.request_focus();
                             }
                         });
-                        message(ui, l, &line.text, true, &line.references);
+                        message(ui, l, &line.text, true, &line.references, &mut line.view);
                     }
                     ui.separator();
                 });
             }
-            if let Some(t) = &self.turn {
+            if let Some(t) = &mut self.turn {
                 let (thinking, answer) = super::transcript::assistant_parts(&t.partial_thinking, &t.partial, false);
                 if self.show_thinking && !thinking.is_empty() {
                     ui.strong(l.tr("Thinking"));
-                    ui.push_id("live_thinking", |ui| message(ui, l, thinking, false, &[]));
+                    ui.push_id(t.live_views.thinking.id, |ui| message(ui, l, thinking, false, &[], &mut t.live_views.thinking));
                 }
                 if !answer.is_empty() {
-                    ui.push_id("live_answer", |ui| message(ui, l, answer, false, &[]));
+                    ui.push_id(t.live_views.answer.id, |ui| message(ui, l, answer, false, &[], &mut t.live_views.answer));
                 }
             }
         });
@@ -601,11 +601,13 @@ impl PanelState {
     }
 }
 
-fn message(ui: &mut Ui, l: Language, text: &str, finished: bool, references: &[std::ops::Range<usize>]) {
+fn message(ui: &mut Ui, l: Language, text: &str, finished: bool, references: &[std::ops::Range<usize>], view: &mut super::message_view::MessageView) {
     let mut previews_left = 32;
     message_parts(text, |language, start, value, closed| {
         ui.push_id(start, |ui| match language {
-            Some(language) => super::message_view::code_block(ui, l, language, value, closed, finished, &mut previews_left),
+            Some(language) => {
+                view.code_block(ui, l, super::message_view::Fence { start, language, body: value, closed, finished }, &mut previews_left)
+            }
             None => super::message_view::prose(ui, l, value, start, references, &mut previews_left),
         });
     });

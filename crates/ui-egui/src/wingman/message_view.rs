@@ -2,53 +2,88 @@
 use super::{code_preview, composer, math_preview, mermaid, message_math};
 use crate::i18n::Language;
 use egui::{Label, Ui, WidgetText};
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+/// Moves with a single message, including from the streaming row into completed or archived
+/// history. A pruned line drops its disclosures; identical text in another row starts fresh.
+pub(super) struct MessageView {
+    pub(super) id: u64,
+    source_blocks: Vec<usize>,
+}
+
+impl Default for MessageView {
+    fn default() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), source_blocks: Vec::new() }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ReplyViews {
+    pub(super) thinking: MessageView,
+    pub(super) answer: MessageView,
+}
+
+pub(super) struct Fence<'a> {
+    pub(super) start: usize,
+    pub(super) language: &'a str,
+    pub(super) body: &'a str,
+    pub(super) closed: bool,
+    pub(super) finished: bool,
+}
 
 fn without_line_ending(text: &str) -> &str {
     text.strip_suffix("\r\n").or_else(|| text.strip_suffix('\n')).unwrap_or(text)
 }
 
-pub(super) fn code_block(ui: &mut Ui, l: Language, language: &str, body: &str, closed: bool, finished: bool, left: &mut usize) {
-    let diagram = language.eq_ignore_ascii_case("mermaid");
-    let equation = ["math", "latex", "tex"].iter().any(|tag| language.eq_ignore_ascii_case(tag));
-    let size_limit = if diagram { mermaid::MAX_SOURCE_BYTES } else { gridcraft_engine::math::MAX_SOURCE_BYTES };
-    let preview = closed && (diagram || equation) && *left != 0 && body.len() <= size_limit;
-    if preview {
-        *left -= 1;
-    }
-    // Include the content in the toggle ID: when old chat entries scroll out of history their
-    // recycled row indices must not change another diagram's view.
-    let source_id = ui.scope_id().with(if preview { body } else { "" });
-    let mut source = preview && ui.data(|d| d.get_temp::<bool>(source_id).unwrap_or(false));
-    ui.horizontal_wrapped(|ui| {
-        if language.len() > 32 {
-            ui.weak(l.tr("Code"));
-        } else if !language.is_empty() {
-            ui.weak(language);
+impl MessageView {
+    pub(super) fn code_block(&mut self, ui: &mut Ui, l: Language, fence: Fence<'_>, left: &mut usize) {
+        let Fence { start, language, body, closed, finished } = fence;
+        let diagram = language.eq_ignore_ascii_case("mermaid");
+        let equation = ["math", "latex", "tex"].iter().any(|tag| language.eq_ignore_ascii_case(tag));
+        let size_limit = if diagram { mermaid::MAX_SOURCE_BYTES } else { gridcraft_engine::math::MAX_SOURCE_BYTES };
+        let preview = closed && (diagram || equation) && *left != 0 && body.len() <= size_limit;
+        if preview {
+            *left -= 1;
         }
-        if (closed || finished) && ui.small_button(l.tr("Copy code")).clicked() {
-            ui.ctx().copy_text(body.to_owned());
-        }
-        if preview && ui.toggle_value(&mut source, l.tr("Source")).changed() {
-            ui.data_mut(|d| d.insert_temp(source_id, source));
-        }
-    });
-    if preview && !source {
-        let result = if diagram { mermaid::show(ui, body) } else { math_preview::show(ui, body.trim()) };
-        match result {
-            Ok(()) => return,
-            Err(reason) => {
-                ui.weak(l.tr(reason));
+        let mut source = preview && self.source_blocks.contains(&start);
+        ui.horizontal_wrapped(|ui| {
+            if language.len() > 32 {
+                ui.weak(l.tr("Code"));
+            } else if !language.is_empty() {
+                ui.weak(language);
             }
+            if (closed || finished) && ui.small_button(l.tr("Copy code")).clicked() {
+                ui.ctx().copy_text(body.to_owned());
+            }
+            if preview && ui.toggle_value(&mut source, l.tr("Source")).changed() {
+                if source {
+                    self.source_blocks.push(start);
+                } else {
+                    self.source_blocks.retain(|&s| s != start);
+                }
+            }
+        });
+        if preview && !source {
+            let result = if diagram { mermaid::show(ui, body) } else { math_preview::show(ui, body.trim()) };
+            match result {
+                Ok(()) => return,
+                Err(reason) => {
+                    ui.weak(l.tr(reason));
+                }
+            }
+        } else if closed && (diagram || equation) && !preview {
+            ui.weak(l.tr(if body.len() > size_limit {
+                "This block is too large to preview; showing source."
+            } else {
+                "Preview limit reached; showing source."
+            }));
         }
-    } else if closed && (diagram || equation) && !preview {
-        ui.weak(l.tr(if body.len() > size_limit {
-            "This block is too large to preview; showing source."
-        } else {
-            "Preview limit reached; showing source."
-        }));
+        code_preview::show(ui, if closed { language } else { "" }, body);
     }
-    code_preview::show(ui, if closed { language } else { "" }, body);
 }
 
 fn label(ui: &mut Ui, text: &str, start: usize, refs: &[Range<usize>]) {
@@ -96,5 +131,31 @@ pub(super) fn prose(ui: &mut Ui, l: Language, raw: &str, start: usize, refs: &[R
         let after = &text[at..];
         at += if after.starts_with("\r\n") { 2 } else { usize::from(after.starts_with('\n')) };
         remaining = next;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ReplyViews;
+    use crate::wingman::Thread;
+
+    #[test]
+    fn completed_answer_keeps_its_live_disclosure_without_sharing_identical_fences() {
+        let fence = "```math\na+b\n```";
+        let mut thread = Thread::default();
+        thread.line("You", "An earlier message");
+        let mut live = ReplyViews::default();
+        live.answer.source_blocks.push(8);
+        let answer_id = live.answer.id;
+        thread.assistant_line("Assistant", fence, fence, true, live);
+        // Emulate removal of the older row and preserve the two independently-owned messages.
+        thread.log.pop_front();
+        assert_ne!(thread.log[0].view.id, answer_id);
+        assert!(thread.log[0].view.source_blocks.is_empty());
+        assert_eq!(thread.log[1].view.id, answer_id);
+        assert_eq!(thread.log[1].view.source_blocks, [8]);
+        let mut next = Thread::default();
+        next.assistant_line("Assistant", fence, fence, true, ReplyViews::default());
+        assert!(next.log.iter().all(|line| line.view.id != answer_id && line.view.source_blocks.is_empty()));
     }
 }

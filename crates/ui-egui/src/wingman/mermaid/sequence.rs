@@ -154,7 +154,19 @@ pub(super) fn parse(lines: &[&str]) -> Result<Sequence> {
         s.summary.push_str(&p.label);
     }
     for m in &s.messages {
-        caption(&mut s.summary, &s.people[m.from].label, &s.people[m.to].label, &m.label, true);
+        caption(&mut s.summary, &s.people[m.from].label, &s.people[m.to].label, &m.label, m.arrow);
     }
     Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+
+    #[test]
+    fn sequence_description_distinguishes_arrowheads_from_plain_connectors() {
+        let diagram = parse(&["Reader->Ledger: Open", "Ledger-->>Reader: Confirm"]).unwrap();
+        assert!(diagram.summary.contains("Reader — Ledger: Open"));
+        assert!(diagram.summary.contains("Ledger → Reader: Confirm"));
+    }
 }

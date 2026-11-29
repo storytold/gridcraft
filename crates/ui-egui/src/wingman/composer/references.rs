@@ -102,14 +102,17 @@ pub(super) fn in_code(text: &str) -> bool {
     code.len != 0
 }
 
-// Recognize the shape separately so an out-of-bounds address cannot silently fall back to @read.
 pub(super) fn looks_like_a1(token: &str) -> bool {
-    fn cell(s: &str) -> bool {
+    a1_shape(token, 3)
+}
+
+fn a1_shape(token: &str, max_column_letters: usize) -> bool {
+    let cell = |s: &str| {
         let s = s.strip_prefix('$').unwrap_or(s);
         let letters = s.bytes().take_while(u8::is_ascii_alphabetic).count();
         let row = s[letters..].strip_prefix('$').unwrap_or(&s[letters..]);
-        (1..=3).contains(&letters) && !row.is_empty() && row.bytes().all(|c| c.is_ascii_digit())
-    }
+        (1..=max_column_letters).contains(&letters) && !row.is_empty() && row.bytes().all(|c| c.is_ascii_digit())
+    };
     match token.split_once(':') {
         Some((a, b)) => cell(a) && cell(b),
         None => cell(token),
@@ -193,7 +196,10 @@ fn target_prefix(s: &str, form: ReadForm) -> Result<Option<Target<'_>>, String> 
     let rest = &s[start..];
     let n = token_len(rest);
     let address = &rest[..n];
-    if looks_like_a1(address) && !has_sheet_operand(&rest[n..]) {
+    // An explicit @read operand with an overlong column is an invalid target, not prose:
+    // never silently attach the active selection instead. Direct @handles keep their old grammar.
+    let candidate = if form == ReadForm::Optional { a1_shape(address, usize::MAX) } else { looks_like_a1(address) };
+    if candidate && !has_sheet_operand(&rest[n..]) {
         if gridcraft_engine::core::RangeRef::parse(address).is_none() {
             return Err(BAD_TARGET.into());
         }
@@ -340,11 +346,23 @@ mod tests {
 
     #[test]
     fn invalid_targets_do_not_paint_or_fall_back_to_the_selection() {
-        for bad in ["@read:", "@read:Q1 Sales!B2", "@B2:D", "@Sales!B2:D3:E4", "@'Q1 Sales'!", "@[External]Data!A1", "@read XFE1"] {
+        for bad in [
+            "@read:",
+            "@read:Q1 Sales!B2",
+            "@B2:D",
+            "@Sales!B2:D3:E4",
+            "@'Q1 Sales'!",
+            "@[External]Data!A1",
+            "@read XFE1",
+            "@read AAAA1",
+            "@read A1:$AAAA$4",
+        ] {
             let text = format!("{bad}, then @C3");
             assert!(mentions(&text).is_err(), "{bad}");
             assert_eq!(mention_spans(&text).map(|r| &text[r]).collect::<Vec<_>>(), ["@C3"], "{bad}");
         }
+        assert_eq!(mentions("Ask @user123 to @read").unwrap(), ["@read"]);
+        assert_eq!(mentions("@read the totals in column 1").unwrap(), ["@read"]);
     }
 
     #[test]
