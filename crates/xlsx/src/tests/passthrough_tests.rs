@@ -1848,17 +1848,12 @@ fn document_properties_package(shape: &str) -> Vec<u8> {
     let wb = format!(r#"<workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#);
     let wb_rels = rels(&[("rId1", "worksheet", "worksheets/sheet1.xml")]);
     let sheet = format!(r#"<worksheet xmlns="{NS_MAIN}"><sheetData><row r="1"><c r="A1"><v>44</v></c></row></sheetData></worksheet>"#);
-    let types =
-        r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>"#;
+    let types = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>"#;
     let custom_type =
         r#"<Override PartName="/docProps/custom.xml" ContentType="application/vnd.openxmlformats-officedocument.custom-properties+xml"/>"#;
     let second_type =
         r#"<Override PartName="/docProps/second.xml" ContentType="application/vnd.openxmlformats-officedocument.custom-properties+xml"/>"#;
-    let types = format!(
-        "{types}{}{}</Types>",
-        if shape == "absent" { "" } else { custom_type },
-        if shape == "multiple" { second_type } else { "" }
-    );
+    let types = format!("{types}{}{}</Types>", if shape == "absent" { "" } else { custom_type }, if shape == "multiple" { second_type } else { "" });
     let core =
         br#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Built-in title</dc:title></cp:coreProperties>"#;
     let app =
@@ -1977,8 +1972,16 @@ fn custom_document_properties_survive_native_round_trips() {
 #[test]
 fn nonstandard_custom_properties_remain_xlsx_only() {
     for shape in [
-        "multiple", "relationships", "alias", "duplicate-id", "missing-second", "missing-id", "missing-target",
-        "missing-dependency", "incomplete-metadata", "metadata-limit",
+        "multiple",
+        "relationships",
+        "alias",
+        "duplicate-id",
+        "missing-second",
+        "missing-id",
+        "missing-target",
+        "missing-dependency",
+        "incomplete-metadata",
+        "metadata-limit",
     ] {
         let (wb, report) = read_xlsx(&document_properties_package(shape)).unwrap();
         assert_document_property_controls(&wb);

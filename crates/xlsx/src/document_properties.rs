@@ -55,10 +55,8 @@ pub fn promote(wb: &mut Workbook, original_roots: Option<usize>) {
         return;
     }
     // Removing the leaf must not strand another owner. Includes sheet-owned pass-through graphs.
-    let other_root = p
-        .package_rels
-        .iter()
-        .any(|r| !crate::passthrough::is_kind(r, &["custom-properties"]) && !r.external && normalize(&r.target) == target);
+    let other_root =
+        p.package_rels.iter().any(|r| !crate::passthrough::is_kind(r, &["custom-properties"]) && !r.external && normalize(&r.target) == target);
     let owners = std::iter::once(p).chain(wb.sheets.iter().filter_map(|s| s.preserved.as_deref()));
     if other_root
         || owners
