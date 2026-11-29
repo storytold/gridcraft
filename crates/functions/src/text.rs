@@ -562,6 +562,54 @@ fn bahttext(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     text_val(out)
 }
 
+/// THAINUMSTRING(number): the number in Thai words, the whole part as BAHTTEXT reads it and each
+/// decimal digit after จุด (so 12.34 is สิบสองจุดสามสี่); at most 15 significant digits, as in
+/// `&`; a negative number starts with ลบ.
+fn thainumstring(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+    let x = num(a, 0)?;
+    if !x.is_finite() {
+        return Err(CellError::Num);
+    }
+    let (whole, frac) = plain_decimal(x.abs());
+    let mut out = String::new();
+    if x < 0.0 && (whole.bytes().any(|b| b != b'0') || !frac.is_empty()) {
+        out.push_str("ลบ");
+    }
+    out.push_str(&thai_number(&whole));
+    if !frac.is_empty() {
+        out.push_str("จุด");
+        for b in frac.bytes() {
+            out.push_str(THAI_DIGITS.get(usize::from(b - b'0')).copied().unwrap_or_default());
+        }
+    }
+    text_val(out)
+}
+
+/// A non-negative finite number rounded to 15 significant digits, as whole and decimal digits
+/// without an exponent and without trailing decimal zeros ("0" and "" for zero).
+fn plain_decimal(a: f64) -> (String, String) {
+    if a == 0.0 {
+        return ("0".into(), String::new());
+    }
+    let sci = format!("{a:.14e}");
+    let (mant, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let exp: i64 = exp.parse().unwrap_or(0);
+    let digits: String = mant.chars().filter(char::is_ascii_digit).collect();
+    let digits = digits.trim_end_matches('0');
+    let point = exp + 1;
+    let (whole, frac) = if point <= 0 {
+        ("0".to_string(), format!("{}{digits}", "0".repeat(usize::try_from(-point).unwrap_or(0))))
+    } else {
+        let p = usize::try_from(point).unwrap_or(0);
+        if p >= digits.len() {
+            (format!("{digits}{}", "0".repeat(p - digits.len())), String::new())
+        } else {
+            (digits.get(..p).unwrap_or_default().to_string(), digits.get(p..).unwrap_or_default().to_string())
+        }
+    };
+    (whole, frac)
+}
+
 fn t_fn(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     match scalar(arg(a, 0)?) {
         Value::Text(t) => Ok(Value::Text(t)),
@@ -1059,6 +1107,7 @@ pub(crate) fn specs() -> Vec<FnSpec> {
         ),
         f!("DOLLAR", 1, 2, Text, S, "DOLLAR(number, [decimals])", "Formats a number as currency text.", dollar),
         f!("USDOLLAR", 1, 2, Compatibility, S, "USDOLLAR(number, [decimals])", "Formats a number as currency text, like DOLLAR.", dollar),
+        f!("THAINUMSTRING", 1, 1, Text, S, "THAINUMSTRING(number)", "Spells out a number in Thai words.", thainumstring),
         f!("BAHTTEXT", 1, 1, Text, S, "BAHTTEXT(number)", "Spells out a number in Thai words with Baht.", bahttext),
         f!("T", 1, 1, Text, S, "T(value)", "Returns the value if it is text, otherwise empty text.", t_fn),
         f!(
@@ -1175,6 +1224,25 @@ mod tests {
         close(ev("NUMBERVALUE", vec![t("1,5%"), t(","), t(".")]), 0.015);
         let many = format!("1{}", "%".repeat(32_000));
         close(ev("NUMBERVALUE", vec![t(&many)]), 0.0);
+    }
+
+    #[test]
+    fn thainumstring() {
+        let ts = |x: f64| ev("THAINUMSTRING", vec![n(x)]);
+        // Public example (share.psu.ac.th/blog/sk002/9105): decimals are read digit by digit.
+        is_text(ts(12.34), "สิบสองจุดสามสี่");
+        // The whole part reads as in BAHTTEXT (เอ็ด, ยี่สิบ, ล้าน), without บาท.
+        is_text(ts(21.0), "ยี่สิบเอ็ด");
+        is_text(ts(1_000_001.0), "หนึ่งล้านเอ็ด");
+        is_text(ts(0.0), "ศูนย์");
+        is_text(ts(0.05), "ศูนย์จุดศูนย์ห้า");
+        is_text(ts(-1.5), "ลบหนึ่งจุดห้า");
+        // 15 significant digits, no exponent at either end.
+        is_text(ts(0.1 + 0.2), "ศูนย์จุดสาม");
+        is_text(ts(1e15), "หนึ่งพันล้านล้าน");
+        is_text(ts(1.5e-10), "ศูนย์จุดศูนย์ศูนย์ศูนย์ศูนย์ศูนย์ศูนย์ศูนย์ศูนย์ศูนย์หนึ่งห้า");
+        is_err(ev("THAINUMSTRING", vec![t("abc")]), CellError::Value);
+        assert!(matches!(ts(f64::MAX), Value::Text(_)));
     }
 
     #[test]

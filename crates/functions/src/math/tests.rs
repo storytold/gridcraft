@@ -515,3 +515,21 @@ fn criteria_cut_inside_a_surrogate_pair() {
     close(sumifs(format!(">={}", e.repeat(128))), 1.0 + 2.0);
     close(sumifs(format!("<={}", e.repeat(128))), 3.0);
 }
+
+#[test]
+fn round_baht_to_quarters() {
+    // Public examples (vba-msexcell.blogspot.com, 2014): up and down to 25 satang.
+    for (x, up, down) in
+        [(123.23, 123.25, 123.0), (123.456, 123.5, 123.25), (123.65, 123.75, 123.5), (123.85, 124.0, 123.75), (123.28, 123.5, 123.25)]
+    {
+        close(ev1("ROUNDBAHTUP", x), up);
+        close(ev1("ROUNDBAHTDOWN", x), down);
+    }
+    // A multiple of 0.25 stays put; negatives go away from / toward zero like ROUNDUP / ROUNDDOWN.
+    close(ev1("ROUNDBAHTUP", 7.75), 7.75);
+    close(ev1("ROUNDBAHTDOWN", 7.75), 7.75);
+    close(ev1("ROUNDBAHTUP", -1.1), -1.25);
+    close(ev1("ROUNDBAHTDOWN", -1.1), -1.0);
+    // Float noise doesn't push an exact quarter to the next one.
+    close(ev1("ROUNDBAHTUP", 0.1 + 0.15), 0.25);
+}
