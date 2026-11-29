@@ -211,6 +211,33 @@ fn dateadd_shifts_the_visible_period() {
 }
 
 #[test]
+fn dateadd_rejects_a_non_contiguous_selection() {
+    // A complete date column filtered to May 1 and May 3 has a gap at May 2. Shifting the window
+    // would sweep in May 3's source day (and any blocked day inside the range), which Microsoft's
+    // date-column DATEADD contract forbids: the visible dates must be contiguous.
+    let mut filters = FilterContext::default();
+    filters.set(
+        DATE_TABLE,
+        DATE_COLUMN,
+        [ScalarKey::from(&Scalar::DateTime(serial(2024, 5, 1))), ScalarKey::from(&Scalar::DateTime(serial(2024, 5, 3)))],
+    );
+    let error = eval_error("DATEADD('Date'[Date], 1, \"DAY\")", filters.clone());
+    assert!(error.contains("contiguous"), "{error}");
+    assert!(error.contains("5/1/2024") && error.contains("5/3/2024"), "{error}");
+    // The contract covers every interval, not just days.
+    for interval in ["MONTH", "QUARTER", "YEAR"] {
+        let source = format!("DATEADD('Date'[Date], 1, \"{interval}\")");
+        let error = eval_error(&source, filters.clone());
+        assert!(error.contains("contiguous"), "{error}");
+    }
+    // A contiguous selection still shifts: May 1-2 to May 2-3, and a single day to its neighbour.
+    let contiguous = dates((2024, 5, 1), (2024, 5, 2));
+    assert_eq!(bounds("DATEADD('Date'[Date], 1, \"DAY\")", contiguous.clone()), (serial(2024, 5, 2), serial(2024, 5, 3)));
+    assert_eq!(row_count("DATEADD('Date'[Date], 1, \"DAY\")", contiguous), 2);
+    assert_eq!(bounds("DATEADD('Date'[Date], 1, \"DAY\")", dates((2024, 5, 1), (2024, 5, 1))), (serial(2024, 5, 2), serial(2024, 5, 2)));
+}
+
+#[test]
 fn blank_date_cells_are_not_axis_dates() {
     let model = model_with_blank_date();
     // BLANK is not serial 0, so it must not become the first visible date (1899-12-30) or an axis

@@ -146,6 +146,22 @@ impl DateAxis {
         TableValue::new(vec![TableColumn { name: self.name.clone() }], rows).with_lineage(self.table)
     }
 
+    /// `DATEADD` documents a contiguous dates argument: shifting a selection with a missing day
+    /// would sweep in the blocked date, so it is an error rather than a silently wider result.
+    fn require_contiguous(&self, name: &str) -> Result<(), EvalError> {
+        let Some(pair) = self.visible_dates.windows(2).find(|pair| pair[1] != pair[0] + 1.0) else {
+            return Ok(());
+        };
+        // Report the gap by calendar day: a serial alone does not tell the reader which day the
+        // selection skipped.
+        let day = |serial: f64| Scalar::DateTime(serial).to_dax_text().split(' ').next().unwrap_or_default().to_owned();
+        Err(EvalError::new(format!(
+            "{name} needs a contiguous range of visible dates; the selection skips from {} to {}",
+            day(pair[0]),
+            day(pair[1])
+        )))
+    }
+
     /// One cell of `date` as a one-row table: the earliest cell of the day, or the latest when
     /// `last` is set. Single-date operations (`FIRSTDATE`, `LASTDATE`, `PREVIOUSDAY`, ...) must stay
     /// scalar, so they pick one exact cell value even when the day holds several timestamps; the
@@ -512,6 +528,7 @@ fn compute_table(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut C
             let Some((min, max)) = axis.visible() else {
                 return Ok(axis.empty());
             };
+            axis.require_contiguous(name)?;
             let start = shift(min, count, interval);
             let mut end = shift(max, count, interval);
             // A selection that covers a whole period selects the whole target period. A selection
