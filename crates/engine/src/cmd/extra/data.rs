@@ -169,10 +169,12 @@ pub(super) fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
     let at = paste_target(s, p)?;
     let delimiter = delimiter_param(p)?;
     let text = String::from_utf8_lossy(&bytes);
-    // A JSON array of objects, unless a separator says the text is delimited: a copied range can
-    // start with a field like `[Draft]`.
-    if delimiter.is_none() && text.trim_start().starts_with('[') {
-        let rows = json_rows(&text)?;
+    // A JSON array of objects is read as records, unless a separator says the text is delimited.
+    // Any other text, such as a copied range whose first field is `[Draft]`, is delimited.
+    if delimiter.is_none()
+        && let Some(records) = json_records(&text)
+    {
+        let rows = json_rows(&records)?;
         return write_json_rows(s, p, at, rows);
     }
     // With no separator given (0) the reader picks comma, semicolon or tab by the text. Dates are
@@ -248,12 +250,20 @@ fn doesnt_fit() -> EngineError {
     EngineError::Other("The data doesn't fit on the sheet from that cell.".into())
 }
 
-/// A JSON array of objects as rows: a header row of every key, then one row per object.
-fn json_rows(text: &str) -> Result<Vec<Vec<Json>>> {
-    let arr: Vec<Json> = serde_json::from_str(text).map_err(|e| bad("data.getData", e.to_string()))?;
+/// The records of text that is a JSON array of objects (`[]` included); `None` for any other
+/// text, which is read as delimited text.
+fn json_records(text: &str) -> Option<Vec<Json>> {
+    if !text.trim_start().starts_with('[') {
+        return None;
+    }
+    serde_json::from_str::<Vec<Json>>(text).ok().filter(|arr| arr.iter().all(Json::is_object))
+}
+
+/// JSON records as rows: a header row of every key, then one row per object.
+fn json_rows(arr: &[Json]) -> Result<Vec<Vec<Json>>> {
     let mut keys: Vec<String> = Vec::new();
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for o in &arr {
+    for o in arr {
         if let Some(m) = o.as_object() {
             for k in m.keys() {
                 if !seen.contains(k.as_str()) {
@@ -277,7 +287,7 @@ fn json_rows(text: &str) -> Result<Vec<Vec<Json>>> {
         return Err(too_many_cells());
     }
     let mut out = vec![keys.iter().map(|k| json!(k)).collect::<Vec<_>>()];
-    for o in &arr {
+    for o in arr {
         out.push(keys.iter().map(|k| o.get(k).cloned().unwrap_or(Json::Null)).collect());
     }
     Ok(out)

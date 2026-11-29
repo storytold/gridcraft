@@ -616,6 +616,29 @@ fn get_data_from_clipboard_splits_the_clipboard_text_at_the_chosen_separator() {
 }
 
 #[test]
+fn from_clipboard_without_a_separator_reads_text_starting_with_a_bracket_as_columns() {
+    // Delimited text whose first field is in brackets is not JSON, and the separator is picked
+    // by the text; a JSON array of objects is still read as records.
+    let (clipboard, services) = system_clipboard("[Draft];Oslo\nDone;Bergen\n");
+    let mut h = harness(services);
+    let sheets = |h: &Harness| h.state().session.active().unwrap().wb.sheets.len();
+    let before = sheets(&h);
+    h.state_mut().run("data.fromClipboard", json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(sheets(&h), before + 1);
+    assert_eq!(value_at(&h, "A1"), Some(Value::from("[Draft]")));
+    assert_eq!(value_at(&h, "B1"), Some(Value::from("Oslo")), "the next field is the next column");
+    assert_eq!(value_at(&h, "B2"), Some(Value::from("Bergen")));
+
+    clipboard.borrow_mut().0 = r#"[{"city": "Oslo"}]"#.into();
+    h.state_mut().run("data.fromClipboard", json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(sheets(&h), before + 2);
+    assert_eq!(value_at(&h, "A1"), Some(Value::from("city")), "the key is the header");
+    assert_eq!(value_at(&h, "A2"), Some(Value::from("Oslo")));
+}
+
+#[test]
 fn paste_data_in_the_cell_menu_splits_the_clipboard_text_into_columns_at_the_cell() {
     let (_, services) = system_clipboard("x;y\r\n1;\"a; b\"\r\n");
     let mut h = harness(services);
