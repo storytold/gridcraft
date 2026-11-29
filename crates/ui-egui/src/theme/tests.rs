@@ -556,7 +556,9 @@ fn indic_text_is_shaped_not_drawn_letter_by_letter() {
         assert_eq!(drawn("क्ष"), 1, "क + virama + ष forms the conjunct क्ष");
     }
     if has(Indic::Tamil) {
-        assert_eq!(drawn("கொ"), 3, "the vowel sign ொ splits around க");
+        // Shaped, the split vowel sign is either drawn on both sides of க (3 glyphs) or ligated with
+        // it (1, Nirmala UI); one glyph per code point (2) means no shaping.
+        assert_ne!(drawn("கொ"), 2, "the vowel sign ொ is shaped around க");
     }
 }
 
