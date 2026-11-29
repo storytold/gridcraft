@@ -119,14 +119,23 @@ fn convert_xlsx_csv_roundtrip() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // a native test: the clock is there
 fn run_reports_that_a_lossy_output_file_was_not_written() {
-    let dir = tmpdir("lossy-out");
+    // A directory unique to this run, removed even when an assertion below fails.
+    struct Remove(PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = tmpdir(&format!("lossy-out-{nanos}"));
+    let _cleanup = Remove(dir.clone());
     let path = dir.join("totals.csv");
     let output = run(&["run", "--cmd", r#"cell.set={"cell":"A1","input":"=2+3"}"#, "--out", path.to_str().unwrap(), "--quiet"]);
     assert!(!output.status.success());
     assert!(!path.exists());
     assert!(String::from_utf8_lossy(&output.stderr).to_lowercase().contains("formula"));
-    std::fs::remove_dir(dir).unwrap();
 }
 
 #[test]

@@ -70,10 +70,11 @@ impl SheetApp {
         // Requests the command made (a dialog, a draft) belong to the window it left active.
         self.follow_active_window();
         // An automation caller can answer the save question with confirm:true while it is
-        // still on screen. The file is already written; retire that question in its window.
+        // still on screen, or a later save can leave nothing to lose (the result then has no
+        // "saved" field). Either way the file is written; retire that question in its window.
         if matches!(id, "file.save" | "file.saveAs")
             && let Ok(saved) = &r
-            && saved["saved"] == true
+            && saved["saved"] != false
             && self.dialog.as_ref().is_some_and(|d| d.name == "saveFormatLoss" && d.result.as_ref().is_some_and(|q| q["path"] == saved["path"]))
         {
             self.dialog = None;

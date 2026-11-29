@@ -169,11 +169,21 @@ fn save_actions_include_the_cell_draft_and_close_keeps_the_unsaved_prompt() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // a native test: the clock is there
 fn a_lossy_save_as_waits_for_the_choice_in_the_dialog() {
     use egui::accesskit::Role;
     use serde_json::json;
 
-    let path = std::env::temp_dir().join(format!("gridcraft-confirm-sheet-{}.csv", std::process::id()));
+    // A name unique to this run, removed even when an assertion below fails.
+    struct Remove(std::path::PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let path = std::env::temp_dir().join(format!("gridcraft-confirm-sheet-{}-{nanos}.csv", std::process::id()));
+    let _cleanup = Remove(path.clone());
     let picked = path.to_string_lossy().into_owned();
     let mut h = harness(Services { pick_save: Some(Box::new(move |_| Some(picked.clone()))), ..Default::default() });
     h.state_mut().run("cell.set", json!({"cell": "A1", "input": "omitted"})).unwrap();
@@ -200,7 +210,6 @@ fn a_lossy_save_as_waits_for_the_choice_in_the_dialog() {
     assert!(h.state().dialog.is_none());
     assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "5");
     assert!(h.state().session.active().unwrap().is_dirty());
-    std::fs::remove_file(path).unwrap();
 }
 
 /// Where the title bar's icon button for `name` is. Its icon has no text, so it is found by
