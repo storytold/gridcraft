@@ -257,7 +257,17 @@ fn block(s: &Session, p: &Json) -> Result<RangeRef> {
 
 /// Rejects invalid formatting before a command mutates chart state or consumes undo history.
 /// Bounds on optional values and collection sizes also protect rendering and serialized output.
-fn validate_chart_format(cmd: &str, f: &ChartFormat) -> Result<()> {
+fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
+    if f.alt_title.as_ref().is_some_and(|title| title.chars().count() > 255)
+        || f.alt_description.as_ref().is_some_and(|description| description.chars().count() > 32_767)
+    {
+        return Err(bad(cmd, "Alt text title is limited to 255 characters and description to 32767."));
+    }
+    // A decorative object is described by its surroundings, not its alt text: Excel keeps no
+    // description for one, so setting the flag drops any description the same call carried.
+    if f.alt_decorative {
+        f.alt_description = None;
+    }
     if [f.legend_position, f.trendline_label_position].into_iter().flatten().flatten().any(|n| !n.is_finite() || !(0.0..=1.0).contains(&n)) {
         return Err(bad(cmd, "Chart annotation positions must be between 0 and 1"));
     }
@@ -406,6 +416,30 @@ mod tests {
         let mut json = serde_json::to_value(get(&s)).unwrap();
         json.as_object_mut().unwrap().remove("data_table");
         assert_eq!(serde_json::from_value::<Chart>(json).unwrap().data_table, None);
+    }
+
+    #[test]
+    fn chart_alt_text_validates_limits_and_clears_a_decorative_description() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Q", "Sales"], ["Q1", 10], ["Q2", 20]]})).unwrap();
+        s.execute("insert.chart", json!({"range": "A1:B3", "type": "column"})).unwrap();
+        let format = |s: &Session| s.active().unwrap().wb.active().unwrap().charts[0].format.clone();
+        s.execute("chart.set", json!({"format": {"alt_title": "Sales", "alt_description": "Quarterly sales"}})).unwrap();
+        assert_eq!(format(&s).alt_title.as_deref(), Some("Sales"));
+        assert_eq!(format(&s).alt_description.as_deref(), Some("Quarterly sales"));
+        // Decorative objects have no description: the same call's description is dropped.
+        s.execute("chart.set", json!({"format": {"alt_title": "Sales", "alt_description": "Quarterly sales", "alt_decorative": true}})).unwrap();
+        let f = format(&s);
+        assert_eq!((f.alt_title.as_deref(), f.alt_description.as_deref(), f.alt_decorative), (Some("Sales"), None, true));
+        // Bounds are rejected before the chart or history changes.
+        let before = s.active().unwrap().wb.clone();
+        let history = s.execute("history.list", json!({})).unwrap();
+        for params in [json!({"format": {"alt_title": "t".repeat(256)}}), json!({"format": {"alt_description": "d".repeat(32_768)}})] {
+            assert!(s.execute("chart.set", params).is_err());
+            assert_eq!(s.active().unwrap().wb, before);
+            assert_eq!(s.execute("history.list", json!({})).unwrap(), history);
+        }
     }
 
     #[test]

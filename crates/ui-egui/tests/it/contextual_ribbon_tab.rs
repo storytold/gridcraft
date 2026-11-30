@@ -2,6 +2,7 @@
 //! The tab remembered in the saved UI state, or left behind when the selection moves away, must
 //! not leave the ribbon blank: it falls back to Home.
 
+use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
 use gridcraft_engine::model::{ObjKind, ObjRef};
@@ -303,4 +304,74 @@ fn a_second_window_does_not_reset_the_first_windows_table_design_tab() {
     let d = h.state().session.active().unwrap();
     assert_eq!(d.selection.active.a1(), "A2", "the first window still selects a cell in the table");
     assert!(d.wb.active().unwrap().table_at(d.selection.active).is_some(), "the table is still there");
+}
+
+/// A column chart with two series named after the source headers, at E3.
+fn session_with_chart() -> (Session, u32) {
+    let mut session = Session::new();
+    session.new_workbook();
+    session
+        .execute("range.setValues", json!({"range": "A1", "values": [["", "Sales", "Cost"], ["Jan", 10, 4], ["Feb", 12, 5]]}))
+        .unwrap();
+    let id = session
+        .execute("insert.chart", json!({"range": "A1:C3", "type": "column", "at": "E3", "width": 300, "height": 200}))
+        .unwrap()["chart"]
+        .as_u64()
+        .unwrap() as u32;
+    (session, id)
+}
+
+#[test]
+fn a_saved_format_tab_without_a_chart_opens_on_home() {
+    let mut session = Session::new();
+    session.new_workbook();
+    let h = app_restored_on("Format", session);
+    assert_eq!(h.state().ui.ribbon_tab, "Home");
+}
+
+#[test]
+fn format_tab_is_available_only_while_a_chart_is_selected() {
+    let (session, id) = session_with_chart();
+    let mut h = harness(session);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.ribbon_tab, "Format");
+    assert!(h.query_by_label("Reset to Match Style").is_some(), "the Format tab is rendered");
+
+    h.state_mut().selected_object = None;
+    h.run_steps(2);
+    assert_eq!(h.state().ui.ribbon_tab, "Home");
+}
+
+#[test]
+fn current_selection_lists_the_charts_series() {
+    let (session, id) = session_with_chart();
+    let mut h = harness(session);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+    h.get_all_by_role(Role::ComboBox)
+        .find(|node| node.value().as_deref() == Some("Chart Area"))
+        .expect("the Current Selection combo shows the chart area")
+        .click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Series 1 — Sales").is_some(), "the first series is offered");
+    assert!(h.query_by_label("Series 2 — Cost").is_some(), "the second series is offered");
+}
+
+#[test]
+fn reset_to_match_style_sends_one_chart_set() {
+    let (mut session, id) = session_with_chart();
+    session.execute("chart.set", json!({"chart": id, "format": {"chart_area": {"fill": [255, 0, 0, 255]}}})).unwrap();
+    let mut h = harness(session);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+    h.state_mut().session.journal.clear();
+    h.get_by_label("Reset to Match Style").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.journal.iter().filter(|(cmd, _)| cmd == "chart.set").count(), 1, "reset is one undoable edit");
+    let chart = h.state().session.active().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap();
+    assert_eq!(chart.format.chart_area.fill, None, "the selected element's explicit fill is cleared");
 }

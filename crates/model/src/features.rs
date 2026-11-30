@@ -737,9 +737,25 @@ pub struct ChartFormat {
     pub plot_area: ChartSurface,
     pub gap_width: Option<f32>,
     pub overlap: Option<f32>,
+    /// Alt-text title, the drawing frame's `xdr:cNvPr@title` (Excel limits it to 255 characters).
+    #[serde(default)]
+    pub alt_title: Option<String>,
+    /// Alt-text description, the drawing frame's `xdr:cNvPr@descr` (Excel limits it to 32767).
+    #[serde(default)]
+    pub alt_description: Option<String>,
+    /// Marks the chart as decorative (`adec:decorative`, Office 2019+); such an object carries no
+    /// description, so setting this clears `alt_description`.
+    #[serde(default)]
+    pub alt_decorative: bool,
 }
 
 impl ChartFormat {
+    /// Whether every setting is at its default; alt text (all three fields included) makes it
+    /// non-default.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
     /// Resolves a text role by taking its explicit properties, then falling back to `chart`.
     ///
     /// This is a shallow field-by-field merge; values absent from both roles remain unset so the
@@ -1523,6 +1539,7 @@ mod series_kind_tests {
             source: None,
             by_rows: false,
             pivot: None,
+            format: Default::default(),
         }
     }
 

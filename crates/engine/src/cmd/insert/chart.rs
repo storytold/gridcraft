@@ -244,12 +244,12 @@ pub fn recommend_charts(s: &Session, p: &Json) -> Result<Vec<(&'static str, &'st
 /// The chart `insert.chart` would insert for these params, without inserting it: the sheet it
 /// goes on and the chart (previews in the Recommended Charts dialog).
 pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
-    let format = p
+    let mut format = p
         .get("format")
         .map(|v| serde_json::from_value::<ChartFormat>(v.clone()).map_err(|_| bad("insert.chart", "invalid chart format")))
         .transpose()?
         .unwrap_or_default();
-    validate_chart_format("insert.chart", &format)?;
+    validate_chart_format("insert.chart", &mut format)?;
     let areas = chart_areas(s, p)?;
     if areas.iter().fold(0_u64, |count, area| count.saturating_add(area.count())) > MAX_CHART_CELLS {
         return Err(bad("insert.chart", "range too large for a chart"));
@@ -336,11 +336,11 @@ fn find_chart(s: &Session, p: &Json) -> Result<(usize, usize)> {
 
 pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, ci) = find_chart(s, p)?;
-    let format = p
+    let mut format = p
         .get("format")
         .map(|v| serde_json::from_value::<ChartFormat>(v.clone()).map_err(|_| bad("chart.set", "invalid chart format")))
         .transpose()?;
-    if let Some(f) = &format {
+    if let Some(f) = &mut format {
         validate_chart_format("chart.set", f)?;
     }
     let at = cell_param_on(s, p, "at", si)?;

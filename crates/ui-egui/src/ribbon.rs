@@ -16,6 +16,7 @@ mod automate;
 mod contextual;
 mod controls;
 mod data;
+mod format;
 mod formulas;
 mod galleries;
 mod home;
@@ -31,6 +32,7 @@ use contextual::{chart_design, picture_format, shape_format, slicer_tools, table
 pub(crate) use controls::{ComboResult, editable_combo};
 use controls::{act, keytip};
 use data::data;
+use format::format_tab;
 use formulas::formulas;
 pub use home::FONTS;
 use home::home;
@@ -156,6 +158,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                             "Automate" => automate(app, ui),
                             "Table Design" => table_design(app, ui),
                             "Chart Design" => chart_design(app, ui),
+                            "Format" => format_tab(app, ui),
                             "Picture Format" => picture_format(app, ui),
                             "Shape Format" => shape_format(app, ui),
                             "Slicer" => slicer_tools(app, ui),
@@ -278,7 +281,7 @@ fn theme_choices(app: &mut SheetApp, ui: &mut Ui) {
     }
 }
 
-const CONTEXTUAL_TABS: [&str; 6] = ["Table Design", "Chart Design", "Picture Format", "Shape Format", "Slicer", crate::paper_view::TAB];
+const CONTEXTUAL_TABS: [&str; 7] = ["Table Design", "Chart Design", "Format", "Picture Format", "Shape Format", "Slicer", crate::paper_view::TAB];
 
 /// Lists the tabs available for the active table, selected object and header/footer editor.
 ///
@@ -294,7 +297,10 @@ fn contextual_tabs(app: &SheetApp) -> Vec<&'static str> {
         }
         if let Some(obj) = app.selected_object.filter(|obj| sh.object_ref(obj.id) == Some(*obj)) {
             match obj.kind {
-                ObjKind::Chart => v.push("Chart Design"),
+                ObjKind::Chart => {
+                    v.push("Chart Design");
+                    v.push("Format");
+                }
                 ObjKind::Image => v.push("Picture Format"),
                 ObjKind::Shape => v.push("Shape Format"),
                 ObjKind::Slicer => v.push("Slicer"),
@@ -322,6 +328,7 @@ mod tooltip_tests {
             include_str!("ribbon/contextual.rs"),
             include_str!("ribbon/controls.rs"),
             include_str!("ribbon/data.rs"),
+            include_str!("ribbon/format.rs"),
             include_str!("ribbon/formulas.rs"),
             include_str!("ribbon/galleries.rs"),
             include_str!("ribbon/home.rs"),

@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 
 use craft_xlsx::{Anchor as CraftAnchor, Drawing as CraftDrawing, Item as CraftItem, Marker as CraftMarker, Placement as CraftPlacement};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
-use gridcraft_model::{Anchor, AnchorMode, Color, Image, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme};
+use gridcraft_model::{Anchor, AnchorMode, ChartFormat, Color, Image, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme};
 
 use crate::IoError;
 use crate::read::Ctx;
@@ -18,6 +18,27 @@ use crate::tables::EMU_PER_PX;
 use crate::xml::{El, esc, esc_attr};
 
 mod ink;
+
+/// The Office 2019 drawing extension that marks an object as decorative.
+const DECORATIVE_NS: &str = "http://schemas.microsoft.com/office/drawing/2017/decorative";
+const DECORATIVE_URI: &str = "{C183D7F6-B498-43B3-948B-1728B52AA6E4}";
+
+/// Alt text of a chart's drawing frame: `cNvPr@title`, `@descr` and the decorative extension.
+/// A frame without them (every chart GridCraft wrote before alt text existed) reads as absent.
+fn frame_alt_text(obj: &El) -> (Option<String>, Option<String>, bool) {
+    let Some(props) = obj.path(&["nvGraphicFramePr", "cNvPr"]).or_else(|| obj.path(&["nvSpPr", "cNvPr"])) else {
+        return (None, None, false);
+    };
+    let text = |name: &str| props.attr(name).map(str::to_string);
+    let decorative = props
+        .child("extLst")
+        .into_iter()
+        .flat_map(|list| list.kids("ext"))
+        .find(|ext| ext.attr("uri") == Some(DECORATIVE_URI) || ext.child("decorative").is_some())
+        .and_then(|ext| ext.child("decorative"))
+        .is_some_and(|mark| mark.flag("val", true));
+    (text("title"), text("descr"), decorative)
+}
 
 // ---------------------------------------------------------------- reading
 
@@ -225,6 +246,10 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                                 Some((mut ch, caches)) => {
                                     ch.id = cx.next_object_id();
                                     ch.anchor = anchor;
+                                    let (alt_title, alt_description, alt_decorative) = frame_alt_text(obj);
+                                    ch.format.alt_title = alt_title;
+                                    ch.format.alt_description = alt_description;
+                                    ch.format.alt_decorative = alt_decorative;
                                     if !was_exceeded && cx.chart_budget.exceeded {
                                         cx.warn("cached chart points were dropped after the workbook's chart import budget was exceeded");
                                     }
@@ -644,6 +669,42 @@ pub enum Obj<'a> {
     Shape(&'a Shape),
 }
 
+/// Adds a chart's alt text to its frame's `cNvPr`; unset fields leave the frame untouched.
+fn write_frame_alt(props: &mut craft_xml::El, format: &ChartFormat) {
+    if format.alt_title.is_none() && format.alt_description.is_none() && !format.alt_decorative {
+        return;
+    }
+    if let Some(title) = &format.alt_title {
+        props.set_attr("title", title);
+    }
+    if let Some(description) = &format.alt_description {
+        props.set_attr("descr", description);
+    }
+    if format.alt_decorative {
+        let mark = craft_xml::El::new("adec:decorative").with_attr("xmlns:adec", DECORATIVE_NS).with_attr("val", 1);
+        let ext = craft_xml::El::new("a:ext").with_attr("uri", DECORATIVE_URI).with_child(mark);
+        props.push(craft_xml::El::new("a:extLst").with_child(ext));
+    }
+}
+
+/// The `xdr:cNvPr` of a chartex anchor's frame, alt text included when the chart sets any.
+fn chart_cnvpr(id: u32, name: &str, format: &ChartFormat) -> String {
+    let mut attrs = format!("id=\"{id}\" name=\"{}\"", esc_attr(name));
+    if let Some(title) = &format.alt_title {
+        let _ = write!(attrs, " title=\"{}\"", esc_attr(title));
+    }
+    if let Some(description) = &format.alt_description {
+        let _ = write!(attrs, " descr=\"{}\"", esc_attr(description));
+    }
+    if format.alt_decorative {
+        format!(
+            "<xdr:cNvPr {attrs}><a:extLst><a:ext uri=\"{DECORATIVE_URI}\"><adec:decorative xmlns:adec=\"{DECORATIVE_NS}\" val=\"1\"/></a:ext></a:extLst></xdr:cNvPr>"
+        )
+    } else {
+        format!("<xdr:cNvPr {attrs}/>")
+    }
+}
+
 /// The drawing part for a sheet's objects (relationship ids already assigned).
 pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
     let mut items = Vec::with_capacity(objs.len());
@@ -663,9 +724,11 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
             Obj::Chart(ch, rid) if crate::chartex::is_chartex(ch.kind) => {
                 let placement = to_placement(sheet, &ch.anchor);
                 let (prefix, ns) = crate::chartex::requires(ch.kind);
+                let choice_props = chart_cnvpr(id as u32, &format!("Chart {}", id - 1), &ch.format);
+                // The fallback shape frame carries the same alt text, as Excel writes it.
+                let fallback_props = chart_cnvpr(0, "", &ch.format);
                 let xml = format!(
-                    "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice xmlns:{prefix}=\"{ns}\" Requires=\"{prefix}\"><xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{id}\" name=\"Chart {}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>{}<a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/drawing/2014/chartex\"><cx:chart xmlns:cx=\"http://schemas.microsoft.com/office/drawing/2014/chartex\" r:id=\"{rid}\"/></a:graphicData></a:graphic></xdr:graphicFrame></mc:Choice><mc:Fallback><xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"0\" name=\"\"/><xdr:cNvSpPr><a:spLocks noTextEdit=\"1\"/></xdr:cNvSpPr></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr><xdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\"/><a:t>This chart type can't be shown by this application.</a:t></a:r></a:p></xdr:txBody></xdr:sp></mc:Fallback></mc:AlternateContent>",
-                    id - 1,
+                    "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice xmlns:{prefix}=\"{ns}\" Requires=\"{prefix}\"><xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr>{choice_props}<xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>{}<a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/drawing/2014/chartex\"><cx:chart xmlns:cx=\"http://schemas.microsoft.com/office/drawing/2014/chartex\" r:id=\"{rid}\"/></a:graphicData></a:graphic></xdr:graphicFrame></mc:Choice><mc:Fallback><xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr>{fallback_props}<xdr:cNvSpPr><a:spLocks noTextEdit=\"1\"/></xdr:cNvSpPr></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr><xdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\"/><a:t>This chart type can't be shown by this application.</a:t></a:r></a:p></xdr:txBody></xdr:sp></mc:Fallback></mc:AlternateContent>",
                     xfrm(&ch.anchor, "xdr:xfrm"),
                     xfrm(&ch.anchor, "a:xfrm")
                 );
@@ -680,6 +743,9 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
                     let e = |v: f32| ((v.max(0.0) as f64) * EMU_PER_PX).round() as i64;
                     ext.set_attr("cx", e(ch.anchor.width));
                     ext.set_attr("cy", e(ch.anchor.height));
+                }
+                if let Some(props) = anchor.object.child_mut("xdr:nvGraphicFramePr").and_then(|frame| frame.child_mut("xdr:cNvPr")) {
+                    write_frame_alt(props, &ch.format);
                 }
                 items.push(CraftItem::Anchor(anchor));
             }

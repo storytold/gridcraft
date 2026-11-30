@@ -167,6 +167,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                 "watch" => "Watch Window",
                 "selection" => "Selection",
                 "formatChart" => "Format Chart",
+                "altText" => "Alt Text",
                 _ => "",
             };
             let title = if pane == "formatChart" { chart_pane_title(app, ui.ctx()) } else { title };
@@ -194,9 +195,107 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             "watch" => watch(app, ui),
             "selection" => selection(app, ui),
             "formatChart" => format_chart(app, ui),
+            "altText" => alt_text(app, ui),
             _ => {}
         });
     });
+}
+
+/// Edits the selected chart's alt text: an optional title, a description, and the decorative flag.
+///
+/// Fields keep the user's draft until Enter or focus loss, then all pending changes go out as one
+/// `chart.set` with the cloned format, so one edit is one undo step. Marking the chart decorative
+/// clears the description, matching the engine's rule that the two cannot both be set.
+fn alt_text(app: &mut SheetApp, ui: &mut Ui) {
+    let Some(id) = app.selected_chart() else {
+        ui.label(egui::RichText::new("Select a chart to set its alt text.").italics());
+        return;
+    };
+    let Some(chart) = app.session.active().and_then(|d| d.wb.active().and_then(|s| s.charts.iter().find(|c| c.id == id).cloned())) else {
+        ui.label("The chart no longer exists.");
+        return;
+    };
+    let mut format = chart.format.clone();
+    let mut changed = false;
+
+    ui.label(crate::widgets::tr(
+        ui,
+        "Describe what the chart shows and its context for someone who cannot see it. Two detailed sentences are usually enough.",
+    ));
+    ui.add_space(8.0);
+
+    ui.label(crate::widgets::tr(ui, "Title"));
+    let title_id = egui::Id::unique(("gridcraft.alt_title", id));
+    let title = format.alt_title.clone().unwrap_or_default();
+    if let Some(text) = alt_text_field(ui, title_id, &title, "Alt text title", None) {
+        format.alt_title = (!text.is_empty()).then_some(text);
+        changed = true;
+    }
+    ui.add_space(6.0);
+
+    let description_id = egui::Id::unique(("gridcraft.alt_description", id));
+    let description = format.alt_description.clone().unwrap_or_default();
+    let decorative = format.alt_decorative;
+    ui.label(crate::widgets::tr(ui, "Description"));
+    if let Some(text) = alt_text_field(ui, description_id, &description, "Alt text description", Some(5)) {
+        format.alt_description = (!text.is_empty()).then_some(text);
+        changed = true;
+    }
+    ui.label(egui::RichText::new(crate::widgets::tr(ui, "Enter applies; Shift+Enter starts a new line.")).small().color(Tokens::get(ui.ctx()).text_dim));
+    ui.add_space(6.0);
+
+    let mut mark_decorative = decorative;
+    if ui.checkbox(&mut mark_decorative, crate::widgets::tr(ui, "Mark as decorative")).changed() {
+        format.alt_decorative = mark_decorative;
+        if mark_decorative {
+            format.alt_description = None;
+            ui.data_mut(|d| d.remove::<String>(description_id.with("draft")));
+        }
+        changed = true;
+    }
+    if format.alt_decorative {
+        format.alt_description = None;
+    }
+    if changed {
+        app.run_or_alert("chart.set", json!({"chart": id, "format": format}));
+    }
+}
+
+/// A chart alt-text field that returns the committed text on Enter or focus loss.
+///
+/// A multiline box commits on Enter instead of inserting a newline; Shift+Enter breaks the line.
+fn alt_text_field(ui: &mut Ui, id: egui::Id, current: &str, label: &str, rows: Option<usize>) -> Option<String> {
+    let draft = id.with("draft");
+    let mut text = ui.data_mut(|d| d.get_temp::<String>(draft)).unwrap_or_else(|| current.to_string());
+    let edit = match rows {
+        // Plain Enter applies (handled below); Shift+Enter starts a new line, as the hint says.
+        Some(rows) => egui::TextEdit::multiline(&mut text)
+            .desired_rows(rows)
+            .return_key(Some(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))),
+        None => egui::TextEdit::singleline(&mut text),
+    };
+    let response = ui.add(edit.id(id).desired_width(f32::INFINITY));
+    let enter = rows.is_some() && response.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, label));
+    let mut committed = None;
+    // Only an actual edit commits: a focus change alone must not spend an undo step.
+    if enter {
+        ui.data_mut(|d| d.remove::<String>(draft));
+        if text != current {
+            committed = Some(text.clone());
+        }
+        response.surrender_focus();
+    } else if response.lost_focus() {
+        ui.data_mut(|d| d.remove::<String>(draft));
+        if text != current && !crate::framework::escape_pressed(ui.ctx()) {
+            committed = Some(text.clone());
+        }
+    } else if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(draft, text.clone()));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(draft));
+    }
+    committed
 }
 
 /// Lists comments and replies, links each to its cell, and runs delete/resolve/reopen/reply commands.

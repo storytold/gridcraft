@@ -1,6 +1,6 @@
 use gridcraft_engine::model::{ObjKind, ObjRef};
 
-use super::controls::{act, anchor_keytip, control_keytip, keytip, menu_items, sep, theme_colors};
+use super::controls::{act, anchor_keytip, control_keytip, keytip, sep, theme_colors};
 use super::galleries::{paint_table_swatch, table_gallery};
 use super::{Color32, Icon, Sense, SheetApp, Stroke, StrokeKind, Tokens, Ui, big_button, color_palette, icon_button, json, keytip_table, vec2};
 
