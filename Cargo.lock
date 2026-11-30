@@ -2886,6 +2886,7 @@ version = "0.19.1"
 dependencies = [
  "gridcraft-calc",
  "gridcraft-core",
+ "gridcraft-formula",
  "gridcraft-model",
  "gridcraft-numfmt",
  "serde",
