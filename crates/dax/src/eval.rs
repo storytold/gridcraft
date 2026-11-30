@@ -2235,7 +2235,7 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
             // Positions are 1-based: a position below 1 (or blank, or past the end) is BLANK, as
             // Excel returns; clamping it would return the first item instead.
             let position = number(1)?;
-            if !(position >= 1.0) {
+            if position.is_nan() || position < 1.0 {
                 return Ok(Scalar::Blank);
             }
             let Some(part) = parts.get(position as usize - 1) else { return Ok(Scalar::Blank) };
