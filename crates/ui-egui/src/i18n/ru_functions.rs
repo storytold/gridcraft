@@ -420,7 +420,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Цена на 100 номинала ценной бумаги, выплачивающей проценты при погашении.",
     ),
     ("Price per 100 face value of a security paying periodic interest.", "Цена на 100 номинала ценной бумаги с периодическими выплатами."),
-    ("Price per 100 face value of a security with an odd first period.", "Цена на 100 номинала ценной бумаги с непервым полным первым периодом."),
+    ("Price per 100 face value of a security with an odd first period.", "Цена на 100 номинала ценной бумаги с неполным первым периодом."),
     ("Price per 100 face value of a security with an odd last period.", "Цена на 100 номинала ценной бумаги с неполным последним периодом."),
     ("Principal part of a given period's payment.", "Основная часть платежа за заданный период."),
     ("Probability from Student's t-test.", "Вероятность t-теста Стьюдента."),
