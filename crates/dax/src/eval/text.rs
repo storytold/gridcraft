@@ -138,7 +138,29 @@ fn concatenate_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> R
         orders.push((key, descending));
         index += 2;
     }
-    let mut items: Vec<(Vec<Scalar>, String)> = Vec::with_capacity(table.rows.len());
+    if orders.is_empty() {
+        // No sort keys: append directly instead of retaining a record per row.
+        let mut out = String::new();
+        let mut rows_seen = 0usize;
+        for row in &table.rows {
+            ctx.rows.push(frame_for(ev, &table, row));
+            let value = ev.eval(expression, ctx);
+            ctx.rows.pop();
+            let value = value?;
+            if rows_seen > 0 {
+                push_checked(&mut out, &delimiter)?;
+            }
+            push_checked(&mut out, &value.to_dax_text())?;
+            rows_seen += 1;
+        }
+        return Ok(if rows_seen == 0 { Scalar::Blank } else { Scalar::String(out) });
+    }
+    // Retained sort records and their key slots count against the budget too, so an empty
+    // delimiter and empty text cannot let an unbounded record vector through.
+    let record_bytes = std::mem::size_of::<(Vec<Scalar>, String)>();
+    let slot_bytes = std::mem::size_of::<Scalar>();
+    let reserve = table.rows.len().min(MAX_TEXT_LEN / record_bytes.max(1)).min(4096);
+    let mut items: Vec<(Vec<Scalar>, String)> = Vec::with_capacity(reserve);
     // The output is the delimited concatenation of every value, so its size is known before the
     // sort and must be bounded before the values are retained.
     let mut bytes = 0usize;
@@ -158,8 +180,9 @@ fn concatenate_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> R
             bytes = bytes.saturating_add(delimiter.len());
         }
         // Sort keys are retained per row as well, so they count against the same budget.
+        bytes = bytes.saturating_add(record_bytes);
         for key in &keys {
-            bytes = bytes.saturating_add(scalar_buffer_bytes(key));
+            bytes = bytes.saturating_add(scalar_buffer_bytes(key).saturating_add(slot_bytes));
         }
         if bytes > MAX_TEXT_LEN {
             return Err(EvalError::new("CONCATENATEX result exceeds the maximum supported length"));

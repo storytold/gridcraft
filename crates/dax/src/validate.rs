@@ -17,7 +17,7 @@
 
 use std::fmt;
 
-use crate::ast::{Call, Expr, ExprKind, NameStyle, Span};
+use crate::ast::{Call, Expr, ExprKind, Literal, NameStyle, Span};
 use crate::functions::{FunctionSpec, Overload, ParamKind, lookup};
 
 /// The category of a validation failure.
@@ -96,18 +96,33 @@ fn validate_call_at(call: &Call, call_span: Span) -> Vec<ValidationError> {
     }
     let mut errors = Vec::new();
     for (index, argument) in call.args.iter().enumerate() {
+        // ALL's references are a base table or base columns, never a table constructor or other
+        // dynamic table expression: `ALL({1})` must not silently become a no-op modifier.
+        if spec.name == "ALL" && index == 0 && !matches!(&argument.kind, ExprKind::Name(_)) {
+            errors.push(kind_error(spec, index, "a table or column reference", argument));
+            continue;
+        }
+        // An ungrouped SUMMARIZE writes `Name, Expression` pairs; its odd positions are string
+        // literals, which the grouped variadic overload's Reference kind would reject.
+        if spec.name == "SUMMARIZE" && index % 2 == 1 && matches!(&argument.kind, ExprKind::Literal(Literal::String(_))) {
+            continue;
+        }
         if matching.iter().any(|overload| overload_accepts(overload, index, argument)) {
             continue;
         }
         let expected = expected_kinds(&matching, index);
-        errors.push(ValidationError {
-            function: spec.name,
-            kind: ValidationErrorKind::ArgumentKind,
-            message: format!("{} argument {} must be {expected}, found {}", spec.name, index + 1, describe_argument(argument)),
-            span: argument.span,
-        });
+        errors.push(kind_error(spec, index, &expected, argument));
     }
     errors
+}
+
+fn kind_error(spec: &FunctionSpec, index: usize, expected: &str, argument: &Expr) -> ValidationError {
+    ValidationError {
+        function: spec.name,
+        kind: ValidationErrorKind::ArgumentKind,
+        message: format!("{} argument {} must be {expected}, found {}", spec.name, index + 1, describe_argument(argument)),
+        span: argument.span,
+    }
 }
 
 fn arity_error(spec: &FunctionSpec, arity: usize, span: Span) -> ValidationError {

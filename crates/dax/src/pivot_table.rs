@@ -992,30 +992,48 @@ fn lookup_chains(model: &DataModel, source: usize, target: usize, limit: usize, 
     }
     let mut steps = 0usize;
     let mut chains = Vec::new();
-    let mut stack: Vec<(usize, Vec<usize>, Vec<usize>)> = vec![(source, Vec::new(), vec![source])];
-    while let Some((table, chain, visited)) = stack.pop() {
+    // One traversal frame per table on the current path, each remembering the next outgoing edge
+    // to try. The path, edge chain and visited table set are shared and updated as frames are
+    // pushed and popped, so pending siblings never retain their own copies.
+    let mut frames: Vec<(usize, usize)> = vec![(source, 0)];
+    let mut path: Vec<usize> = vec![source];
+    let mut chain: Vec<usize> = Vec::new();
+    let mut visited: Vec<bool> = vec![false; model.tables.len()];
+    if source < visited.len() {
+        visited[source] = true;
+    }
+    while let Some(&(table, cursor)) = frames.last() {
         if !spend_step(&mut steps) {
             return ChainSearch::Exhausted;
         }
-        for &(to, index) in outgoing.get(&table).map_or(&[][..], Vec::as_slice) {
-            if !spend_step(&mut steps) {
-                return ChainSearch::Exhausted;
+        let neighbours = outgoing.get(&table).map_or(&[][..], Vec::as_slice);
+        if cursor < neighbours.len() {
+            if let Some(frame) = frames.last_mut() {
+                frame.1 = cursor + 1;
             }
-            if id_visited(&visited, to) {
+            let (to, index) = neighbours[cursor];
+            if visited.get(to).copied().unwrap_or(true) {
                 continue;
             }
-            let mut next_chain = chain.clone();
-            next_chain.push(index);
+            chain.push(index);
             if to == target {
-                chains.push(next_chain);
+                chains.push(chain.clone());
+                chain.pop();
                 if chains.len() >= limit {
                     return ChainSearch::Complete(chains);
                 }
                 continue;
             }
-            let mut next_visited = visited.clone();
-            next_visited.push(to);
-            stack.push((to, next_chain, next_visited));
+            visited[to] = true;
+            path.push(to);
+            frames.push((to, 0));
+        } else {
+            frames.pop();
+            path.pop();
+            chain.pop();
+            if table < visited.len() {
+                visited[table] = false;
+            }
         }
     }
     ChainSearch::Complete(chains)

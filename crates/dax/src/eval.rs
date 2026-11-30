@@ -610,8 +610,9 @@ impl<'a> Evaluator<'a> {
             }
             if let Some(table) = frame.lineage
                 && let Some(column) = self.model.column_index(table, name)
+                && let Some(value) = frame.get(column)
             {
-                return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
+                return Ok(value.clone());
             }
         }
         let tables = self.model.tables_with_column(name);
@@ -1964,11 +1965,24 @@ impl<'a> Evaluator<'a> {
             // INTERSECT/EXCEPT keep the first operand's columns and lineage; a KEEPFILTERS around
             // one protects those columns from an earlier sibling replacement.
             BoundExpr::Call { spec, args } if spec.name == "INTERSECT" || spec.name == "EXCEPT" => self.emitted_columns(args.first()?),
-            BoundExpr::Call { spec, args } if spec.name == "ALL" || spec.name == "REMOVEFILTERS" || spec.name == "ALLEXCEPT" => match args.first() {
-                Some(BoundExpr::Column { table, column }) => Some((*table, vec![*column])),
-                Some(inner) => self.emitted_columns(inner),
-                None => None,
-            },
+            BoundExpr::Call { spec, args } if spec.name == "ALL" || spec.name == "REMOVEFILTERS" || spec.name == "ALLEXCEPT" => {
+                if args.first().is_some_and(|arg| self.resolve_column(arg).is_some()) {
+                    // `ALL(T[A], T[B])` emits both columns; a KEEPFILTERS around it protects each.
+                    let mut table = None;
+                    let mut columns = Vec::new();
+                    for arg in args {
+                        let (arg_table, column) = self.resolve_column(arg)?;
+                        if table.is_some_and(|table| table != arg_table) {
+                            return None;
+                        }
+                        table = Some(arg_table);
+                        columns.push(column);
+                    }
+                    table.map(|table| (table, columns))
+                } else {
+                    self.emitted_columns(args.first()?)
+                }
+            }
             BoundExpr::Call { spec, args } if spec.name == "TREATAS" => {
                 let mut table = None;
                 let mut columns = Vec::new();
@@ -2008,9 +2022,13 @@ impl<'a> Evaluator<'a> {
                 // DAX boolean filters accept every comparison operator, not just equality. The
                 // column may be on either side; reverse the operator when it is on the right.
                 let (table, column, value_expr, comparison) = match (&**left, &**right) {
-                    (BoundExpr::Column { table, column }, value) => (*table, *column, value, *op),
-                    (value, BoundExpr::Column { table, column }) => (*table, *column, value, reverse_comparison(*op)),
-                    _ => return Err(EvalError::new("CALCULATE filter must compare a column")),
+                    // A value expression that itself references a column (`Sales[A] > Sales[B]`)
+                    // has to be evaluated per row; the direct path has no row context yet.
+                    (BoundExpr::Column { table, column }, value) if self.predicate_table(value).is_none() => (*table, *column, value, *op),
+                    (value, BoundExpr::Column { table, column }) if self.predicate_table(value).is_none() => {
+                        (*table, *column, value, reverse_comparison(*op))
+                    }
+                    _ => return self.apply_predicate_filter(expr, filters, keep, call, ctx),
                 };
                 let value = self.eval(value_expr, ctx)?;
                 // Build candidates without the target column's current filter: a CALCULATE filter
@@ -2183,31 +2201,7 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(())
             }
-            BoundExpr::Binary { .. } => {
-                // The remaining binary operators are Boolean predicates (`&&`, `||`, strict
-                // equality): evaluate them over the referenced table's rows and install the
-                // matching rows as a table filter.
-                let Some(table) = self.predicate_table(expr) else {
-                    return Err(EvalError::new("CALCULATE filter must reference one table"));
-                };
-                let Some(model_table) = self.model.tables.get(table) else {
-                    return Err(EvalError::new("CALCULATE filter references an unknown table"));
-                };
-                let source = self.table(table, &FilterContext::default());
-                let mut rows = Vec::new();
-                for row in &model_table.rows {
-                    ctx.rows.push(frame_for(self, &source, row));
-                    let keep_row =
-                        self.eval(expr, ctx).and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("CALCULATE filter must be Boolean")));
-                    ctx.rows.pop();
-                    if keep_row? {
-                        rows.push(row.clone());
-                    }
-                }
-                let columns: Vec<TableColumn> = model_table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect();
-                let filtered = TableValue::new(columns, rows).with_lineage(table);
-                self.install_table_filter(filtered, filters, keep, call)
-            }
+            BoundExpr::Binary { .. } => self.apply_predicate_filter(expr, filters, keep, call, ctx),
             _ => {
                 // A table expression filter replaces the existing filters on its table (that is
                 // what makes `CALCULATE(expr, PREVIOUSMONTH(Date[Date]))` override a Month
@@ -2216,6 +2210,37 @@ impl<'a> Evaluator<'a> {
                 self.install_table_filter(table, filters, keep, call)
             }
         }
+    }
+
+    /// Evaluates a Boolean predicate over the referenced table's rows and installs the matching
+    /// rows as a table filter.
+    fn apply_predicate_filter(
+        &self,
+        expr: &BoundExpr,
+        filters: &mut FilterContext,
+        keep: &BTreeSet<(usize, usize)>,
+        call: &mut CallFilters,
+        ctx: &mut Context,
+    ) -> Result<(), EvalError> {
+        let Some(table) = self.predicate_table(expr) else {
+            return Err(EvalError::new("CALCULATE filter must reference one table"));
+        };
+        let Some(model_table) = self.model.tables.get(table) else {
+            return Err(EvalError::new("CALCULATE filter references an unknown table"));
+        };
+        let source = self.table(table, &FilterContext::default());
+        let mut rows = Vec::new();
+        for row in &model_table.rows {
+            ctx.rows.push(frame_for(self, &source, row));
+            let keep_row = self.eval(expr, ctx).and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("CALCULATE filter must be Boolean")));
+            ctx.rows.pop();
+            if keep_row? {
+                rows.push(row.clone());
+            }
+        }
+        let columns: Vec<TableColumn> = model_table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect();
+        let filtered = TableValue::new(columns, rows).with_lineage(table);
+        self.install_table_filter(filtered, filters, keep, call)
     }
 
     /// Installs a table expression's rows as the `CALCULATE` filter for its lineage table.
@@ -2607,6 +2632,14 @@ fn datatable_value(value: Scalar, declared: &str) -> Result<Scalar, EvalError> {
         "STRING" | "TEXT" => Ok(Scalar::String(value.to_text())),
         _ => Err(EvalError::new(format!("DATATABLE has an unknown column type `{declared}`"))),
     }
+}
+
+/// Hour/minute/second of a serial, decoded from one rounded second-of-day value so the three
+/// components agree exactly (`DATE(2024,1,1) + 1/24` is 01:00:00, not 00:59:60).
+fn clock_components(serial: f64) -> (i64, i64, i64) {
+    let total = (serial.fract() * 86_400.0).round() as i64;
+    let wrapped = total.rem_euclid(86_400);
+    (wrapped / 3_600, (wrapped % 3_600) / 60, wrapped % 60)
 }
 
 fn literal_value(literal: &Literal) -> Scalar {
@@ -3246,9 +3279,15 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
         "YEAR" => Ok(Scalar::Integer(date_parts(number(0)?).0)),
         "MONTH" => Ok(Scalar::Integer(date_parts(number(0)?).1)),
         "DAY" => Ok(Scalar::Integer(date_parts(number(0)?).2)),
-        "HOUR" => Ok(Scalar::Integer((number(0)?.fract() * 24.0).floor() as i64)),
-        "MINUTE" => Ok(Scalar::Integer(((number(0)?.fract() * 24.0).fract() * 60.0).floor() as i64)),
-        "SECOND" => Ok(Scalar::Integer((((number(0)?.fract() * 24.0).fract() * 60.0).fract() * 60.0).round() as i64)),
+        "HOUR" | "MINUTE" | "SECOND" => {
+            let (hour, minute, second) = clock_components(number(0)?);
+            let value = match name {
+                "HOUR" => hour,
+                "MINUTE" => minute,
+                _ => second,
+            };
+            Ok(Scalar::Integer(value))
+        }
         "EOMONTH" => Ok(Scalar::DateTime(eomonth(number(0)?, number(1)? as i64))),
         "EDATE" => Ok(Scalar::DateTime(edate(number(0)?, number(1)? as i64))),
         "PATHLENGTH" => Ok(Scalar::Integer(text(0)?.split('|').count() as i64)),

@@ -602,3 +602,45 @@ fn to_csv_handles_long_delimiters_without_false_overlap() {
     assert!(!output.starts_with('"'));
     assert!(output.ends_with('d'));
 }
+
+#[test]
+fn clock_components_round_the_same_second_of_day() {
+    assert_eq!(eval("HOUR(DATE(2024,1,1) + 1/24)"), Scalar::Integer(1));
+    assert_eq!(eval("MINUTE(DATE(2024,1,1) + 1/24)"), Scalar::Integer(0));
+    assert_eq!(eval("SECOND(DATE(2024,1,1) + 1/24)"), Scalar::Integer(0));
+    assert_eq!(eval("HOUR(DATE(2024,1,1) + 1/24 - 1/86400)"), Scalar::Integer(0));
+    assert_eq!(eval("MINUTE(DATE(2024,1,1) + 1/24 - 1/86400)"), Scalar::Integer(59));
+    assert_eq!(eval("SECOND(DATE(2024,1,1) + 1/24 - 1/86400)"), Scalar::Integer(59));
+}
+
+#[test]
+fn concatenatex_charges_retained_records_against_the_budget() {
+    let rows = |prefix: &str| (0..200).map(|index| vec![Scalar::String(format!("{prefix}{index}"))]).collect::<Vec<_>>();
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable { name: "A".into(), columns: vec![ModelColumn { name: "KeyA".into(), data_type: Some("String".into()) }], rows: rows("a") },
+            ModelTable { name: "B".into(), columns: vec![ModelColumn { name: "KeyB".into(), data_type: Some("String".into()) }], rows: rows("b") },
+        ],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let error = eval_with(&model, r#"CONCATENATEX(CROSSJOIN(A, B), BLANK(), "", "")"#).expect_err("record budget");
+    assert!(error.contains("maximum supported length"), "{error}");
+}
+
+#[test]
+fn datatable_type_names_are_keywords_even_when_a_table_has_that_name() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "INTEGER".into(),
+            columns: vec![ModelColumn { name: "X".into(), data_type: Some("String".into()) }],
+            rows: vec![vec![Scalar::String("x".into())]],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let error = eval_with(&model, r#"MAXX(DATATABLE("Q", INTEGER, { { "not a number" } }), [Q])"#).expect_err("type must be enforced");
+    assert!(error.contains("not an Integer"), "{error}");
+}

@@ -302,3 +302,25 @@ fn xirr_consolidates_same_date_payments_and_uses_the_alternate() {
     let source = r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 100, 44927.0 }, { 100, 45292.0 } }), [Amount], [Date], 1e12, 42)"#;
     assert_eq!(eval(source), Ok(Scalar::Integer(42)));
 }
+
+#[test]
+fn rate_rejects_an_infinite_term_scale() {
+    assert!(eval("RATE(1, 1e308, 0, -9e307, 0, 0)").is_err());
+}
+
+#[test]
+fn xirr_keeps_small_payments_when_large_same_date_values_cancel() {
+    let source = r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 1e20, 44927.0 }, { -100, 44927.0 }, { -1e20, 44927.0 }, { 200, 45292.0 } }), [Amount], [Date], 0.1, 42)"#;
+    assert_close(number(source), 1.0, "same-date cancellation");
+}
+
+#[test]
+fn xirr_brackets_a_long_schedule_away_from_the_underflowing_bound() {
+    let source = r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 200, 59527.0 } }), [Amount], [Date], 10, 42)"#;
+    assert_close(number(source), 2f64.powf(1.0 / 40.0) - 1.0, "40-year rate");
+}
+
+#[test]
+fn xnpv_requires_both_signs() {
+    assert!(eval(r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 100, 44927.0 }, { 110, 45292.0 } }), [Amount], [Date], 0)"#).is_err());
+}

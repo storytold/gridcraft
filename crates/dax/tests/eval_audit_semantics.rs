@@ -503,3 +503,29 @@ fn keepfilters_discovers_the_columns_intersect_emits() {
     assert_eq!(eval_in_paired_sales(&outer("Sales[Amount] = 2, KEEPFILTERS(INTERSECT(VALUES(Sales[Amount]), {2.0}))")), Scalar::Integer(1));
     assert_eq!(eval_in_paired_sales(&outer("KEEPFILTERS(INTERSECT(VALUES(Sales[Amount]), {2.0})), Sales[Amount] = 2")), Scalar::Integer(1));
 }
+
+#[test]
+fn unqualified_columns_fall_back_to_outer_frames_too() {
+    assert_eq!(eval_in_sales("SUMX(Sales, SUMX(VALUES(Sales[Region]), [Amount]))"), Scalar::Decimal(600.0));
+}
+
+#[test]
+fn calculate_compares_two_columns_per_row() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![vec![Scalar::Integer(2), Scalar::Integer(1)], vec![Scalar::Integer(1), Scalar::Integer(2)]],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("CALCULATE(COUNTROWS(Sales), Sales[A] > Sales[B])").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    assert_eq!(evaluator.evaluate(&bound).expect("evaluate"), Scalar::Integer(1));
+}

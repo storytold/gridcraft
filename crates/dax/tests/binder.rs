@@ -288,3 +288,10 @@ fn concatenate_x_binds_a_bare_order_word_in_every_pair() {
     let expr = parse_expression("CONCATENATEX ( Sales, Sales[Region], \"|\", Sales[Region], SIDEWAYS )").expect("parse");
     assert!(Binder::new(&model).bind_expression(&expr).is_err());
 }
+
+#[test]
+fn range_binds_an_axis_when_include_current_is_omitted() {
+    let bound = bind(&sample_model(), "RANGE(-5, ROWS)");
+    let BoundExpr::Call { args, .. } = &bound else { panic!("expected a call") };
+    assert!(matches!(&args[1], BoundExpr::Keyword(word) if word == "ROWS"), "{:?}", args[1]);
+}

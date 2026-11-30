@@ -262,6 +262,9 @@ impl<'a> Binder<'a> {
             // as bare names. The parser cannot tell them from table/measure names, but the
             // catalog's parameter kind can: a Text position only accepts a literal or a keyword.
             let expected = spec.overload_for(call.args.len()).and_then(|overload| overload.params.get(index)).copied();
+            // A DATATABLE type slot is always a keyword: a model table named INTEGER must not
+            // turn the declared type into a table reference.
+            let force_keyword = spec.name == "DATATABLE" && index % 2 == 1;
             let keyword = match spec.name {
                 "DATATABLE" if index % 2 == 1 => keyword_name(arg),
                 "CONVERT" if index == 1 => keyword_name(arg),
@@ -310,6 +313,9 @@ impl<'a> Binder<'a> {
             // or enum keyword is not a name position: a variable called `YEAR` must not turn
             // `DATEDIFF(a, b, YEAR)` into a variable reference.
             .filter(|keyword| {
+                if force_keyword {
+                    return true;
+                }
                 let named = self.model.table_index(keyword).is_some() || self.model.measure_index(keyword).is_some();
                 let variable = matches!(expected, Some(ParamKind::Text)) && vars.iter().any(|var| var.eq_ignore_ascii_case(keyword));
                 !named && !variable
@@ -357,7 +363,8 @@ fn is_visual_keyword(function: &str, index: usize, word: &str) -> bool {
         "PREVIOUS" | "NEXT" => axis(&[2]) || order_by(&[3]) || blanks(&[4]) || reset(&[5]),
         "MOVINGAVERAGE" => axis(&[3]) || order_by(&[4]) || blanks(&[5]) || reset(&[6]),
         "RUNNINGSUM" => axis(&[1]) || order_by(&[2]) || blanks(&[3]) || reset(&[4]),
-        "RANGE" => axis(&[2]) || order_by(&[3]) || blanks(&[4]) || reset(&[5]),
+        // includeCurrent may be omitted, so the bare axis can occupy index 1 as well.
+        "RANGE" => axis(&[1, 2]) || order_by(&[3]) || blanks(&[4]) || reset(&[5]),
         _ => false,
     }
 }

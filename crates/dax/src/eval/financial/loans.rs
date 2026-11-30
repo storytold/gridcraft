@@ -420,8 +420,14 @@ fn rate_is_solution(nper: f64, pmt: f64, pv: f64, fv: f64, rate: f64) -> bool {
     // pass just because the principal is 1000.
     let pv_term = pv * factor;
     let pmt_term = pmt * series;
-    let scale = pv_term.abs() + pmt_term.abs() + fv.abs();
-    let residual = fv + pv_term + pmt_term;
+    // Normalize by the largest term first: their absolute sum can overflow to infinity even
+    // though each term is finite, which would make the tolerance infinite and accept a stall.
+    let max = pv_term.abs().max(pmt_term.abs()).max(fv.abs());
+    if max <= 0.0 || !max.is_finite() {
+        return false;
+    }
+    let residual = fv / max + pv_term / max + pmt_term / max;
+    let scale = fv.abs() / max + pv_term.abs() / max + pmt_term.abs() / max;
     residual.is_finite() && scale > 0.0 && residual.abs() <= 1e-9 * scale
 }
 
@@ -918,15 +924,32 @@ fn collect_cash_flows(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &
     }
     // Payments on the same date have the same discount factor, so sum them before solving: a
     // schedule whose same-date payments cancel must not look like a root at an arbitrary guess.
-    let mut consolidated: Vec<CashFlow> = Vec::with_capacity(flows.len());
-    for flow in flows {
-        if let Some(existing) = consolidated.iter_mut().find(|candidate| candidate.date == flow.date) {
-            existing.value += flow.value;
-        } else {
-            consolidated.push(flow);
+    // Neumaier summation keeps a small payment when large same-date payments cancel.
+    struct Sum {
+        total: f64,
+        compensation: f64,
+    }
+    impl Sum {
+        fn add(&mut self, value: f64) {
+            let next = self.total + value;
+            self.compensation += if self.total.abs() >= value.abs() { (self.total - next) + value } else { (value - next) + self.total };
+            self.total = next;
+        }
+        fn value(&self) -> f64 {
+            self.total + self.compensation
         }
     }
-    Ok(consolidated)
+    let mut consolidated: Vec<(f64, Sum)> = Vec::with_capacity(flows.len());
+    for flow in flows {
+        if let Some((_, sum)) = consolidated.iter_mut().find(|(date, _)| *date == flow.date) {
+            sum.add(flow.value);
+        } else {
+            let mut sum = Sum { total: 0.0, compensation: 0.0 };
+            sum.add(flow.value);
+            consolidated.push((flow.date, sum));
+        }
+    }
+    Ok(consolidated.into_iter().map(|(date, sum)| CashFlow { value: sum.value(), date, offset: (date - anchor) / 365.0 }).collect())
 }
 
 fn xnpv(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -939,6 +962,9 @@ fn xnpv(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     let flows = collect_cash_flows(ev, name, args, ctx)?;
     if flows.is_empty() {
         return Err(invalid(name, "needs at least one cash flow"));
+    }
+    if !flows.iter().any(|flow| flow.value > 0.0) || !flows.iter().any(|flow| flow.value < 0.0) {
+        return Err(invalid(name, "cash flows need both positive and negative values"));
     }
     let mut total = 0.0;
     for flow in &flows {
@@ -1040,8 +1066,11 @@ fn solve_xirr(flows: &[CashFlow], guess: f64) -> Option<f64> {
         }
         value = next;
     }
-    // Newton can wander out of the domain or stall; bracket the root and bisect.
-    let mut lower = -1.0 + 1e-9;
+    // Newton can wander out of the domain or stall; bracket the root and bisect. Start where the
+    // largest discount exponent still has a representable (nonzero) factor: near -1 a long
+    // schedule underflows to zero and would make the endpoint unusable.
+    let max_offset = flows.iter().map(|flow| flow.offset).fold(0.0, f64::max).max(1.0);
+    let mut lower = (-700.0 / max_offset).exp_m1().max(-1.0 + 1e-12);
     let mut lower_value = xirr_value(flows, lower).0;
     if !lower_value.is_finite() {
         return None;
