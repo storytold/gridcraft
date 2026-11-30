@@ -137,6 +137,31 @@ fn iterators_resolve_rows_of_filtered_tables() {
 }
 
 #[test]
+fn pathitem_is_blank_below_one_and_honors_the_result_type() {
+    // Positions are 1-based: below 1, blank or past the end is BLANK, never the first item.
+    assert_eq!(eval("PATHITEM(\"123|456\", 0)"), Scalar::Blank);
+    assert_eq!(eval("PATHITEM(\"123|456\", -1)"), Scalar::Blank);
+    assert_eq!(eval("PATHITEM(\"123|456\", 3)"), Scalar::Blank);
+    assert_eq!(eval("PATHITEM(\"123|456\", 1)"), Scalar::String("123".into()));
+    assert_eq!(eval("PATHITEM(\"123|456\", 2)"), Scalar::String("456".into()));
+    // The optional third argument picks TEXT (0, the default) or INTEGER (1), by keyword or number.
+    assert_eq!(eval("PATHITEM(\"123|456\", 2, TEXT)"), Scalar::String("456".into()));
+    assert_eq!(eval("PATHITEM(\"123|456\", 2, INTEGER)"), Scalar::Integer(456));
+    assert_eq!(eval("PATHITEM(\"123|456\", 2, 0)"), Scalar::String("456".into()));
+    assert_eq!(eval("PATHITEM(\"123|456\", 2, 1)"), Scalar::Integer(456));
+    // Excel asks for an integer and refuses a value that is not one.
+    let model = model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let evaluate = |src: &str| {
+        let expr = parse_expression(src).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        evaluator.evaluate(&bound)
+    };
+    assert!(evaluate("PATHITEM(\"abc|456\", 1, INTEGER)").is_err(), "text is not an integer");
+    assert!(evaluate("PATHITEM(\"123|456\", 2, 5)").is_err(), "5 is no result type");
+}
+
+#[test]
 fn calculate_accepts_filter_table_arguments() {
     assert_eq!(eval("CALCULATE([Total Sales], FILTER(Sales, Sales[Amount] > 10))"), Scalar::Decimal(50.0));
     assert_eq!(eval("CALCULATE([Total Sales], Sales[Amount] >= 20)"), Scalar::Decimal(50.0));
@@ -447,6 +472,67 @@ fn calculate_filters_replace_the_target_column_and_map_by_name() {
 
     // VALUES(Sales[Amount]) exposes one column at position 0; it must filter Amount, not Region.
     assert_eq!(eval("CALCULATE([Total Sales], VALUES(Sales[Amount]))"), Scalar::Decimal(60.0));
+}
+
+#[test]
+fn related_and_relatedtable_follow_the_userelationship_activation() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                    ModelColumn { name: "OrderDate".into(), data_type: Some("DateTime".into()) },
+                    ModelColumn { name: "ShipDate".into(), data_type: Some("DateTime".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(10), Scalar::DateTime(45292.0), Scalar::DateTime(45292.0)],
+                    vec![Scalar::Integer(20), Scalar::DateTime(45292.0), Scalar::DateTime(45293.0)],
+                    vec![Scalar::Integer(30), Scalar::DateTime(45293.0), Scalar::DateTime(45293.0)],
+                ],
+            },
+            ModelTable {
+                name: "Move".into(),
+                columns: vec![ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) }],
+                rows: vec![vec![Scalar::DateTime(45292.0)], vec![Scalar::DateTime(45293.0)]],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "OrderDate".into(),
+                to_table: "Move".into(),
+                to_column: "Date".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "ShipDate".into(),
+                to_table: "Move".into(),
+                to_column: "Date".into(),
+                bidirectional: false,
+                inactive: true,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let evaluate = |src: &str| {
+        let expr = parse_expression(src).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        evaluator.evaluate(&bound).expect("evaluate")
+    };
+    // Jan 2 sees one ordered sale but two shipped ones; Jan 1 sees two ordered and one shipped, so
+    // a lookup that reads the stored flag cannot answer like the override.
+    let shipped_on_jan2 = "SUMX('Move', IF('Move'[Date] = DATE(2024,1,2), COUNTROWS(RELATEDTABLE(Sales)), 0))";
+    assert_eq!(evaluate(shipped_on_jan2), Scalar::Decimal(1.0));
+    assert_eq!(evaluate(&format!("CALCULATE({shipped_on_jan2}, USERELATIONSHIP(Sales[ShipDate], 'Move'[Date]))")), Scalar::Decimal(2.0));
+    // RELATED reads the same flow from a Sales row.
+    let ordered_on_jan1 = "SUMX(Sales, IF(RELATED('Move'[Date]) = DATE(2024,1,1), 1, 0))";
+    assert_eq!(evaluate(ordered_on_jan1), Scalar::Decimal(2.0));
+    assert_eq!(evaluate(&format!("CALCULATE({ordered_on_jan1}, USERELATIONSHIP(Sales[ShipDate], 'Move'[Date]))")), Scalar::Decimal(1.0));
 }
 
 #[test]

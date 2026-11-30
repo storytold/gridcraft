@@ -165,6 +165,19 @@ impl RelationshipFlow {
     }
 }
 
+/// Whether relationship `index` may be traversed by `RELATED`/`RELATEDTABLE` under `filters`.
+///
+/// The flow the filter context stores for it wins over the model's `inactive` flag: `USERELATIONSHIP`
+/// activates a relationship the model stores as inactive (and deactivates the other links between
+/// the same tables), and `CROSSFILTER ( …, NONE )` disables an active one. The direction does not
+/// matter here — both lookups walk the relationship from either end — only whether it propagates.
+fn relationship_in_use(filters: &FilterContext, index: usize, inactive: bool) -> bool {
+    match filters.relationships.get(&index) {
+        Some(flow) => flow.one_to_many || flow.many_to_one,
+        None => !inactive,
+    }
+}
+
 /// A set of column-value filters. A column with several keys is an OR; different columns are
 /// ANDed.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1060,8 +1073,8 @@ impl<'a> Evaluator<'a> {
                 let Some(lineage) = table.lineage else {
                     return Err(EvalError::new("RELATEDTABLE needs a model table"));
                 };
-                for relationship in &self.model.relationships {
-                    if relationship.inactive {
+                for (index, relationship) in self.model.relationships.iter().enumerate() {
+                    if !relationship_in_use(&ctx.filters, index, relationship.inactive) {
                         continue;
                     }
                     let from = self.model.table_index(&relationship.from_table);
@@ -1747,8 +1760,8 @@ impl<'a> Evaluator<'a> {
         if let Some(result) = self.related_via_index(*table, *column, frame_table, frame, &ctx.filters) {
             return result;
         }
-        for relationship in &self.model.relationships {
-            if relationship.inactive {
+        for (index, relationship) in self.model.relationships.iter().enumerate() {
+            if !relationship_in_use(&ctx.filters, index, relationship.inactive) {
                 continue;
             }
             let from = self.model.table_index(&relationship.from_table);
@@ -1780,8 +1793,9 @@ impl<'a> Evaluator<'a> {
         filters: &FilterContext,
     ) -> Option<Result<Scalar, EvalError>> {
         let storage = self.substrate()?;
-        for relationship in storage.relationships() {
-            if relationship.inactive || relationship.from_table != frame_table || relationship.to_table != table {
+        for (index, relationship) in storage.relationships().iter().enumerate() {
+            if !relationship_in_use(filters, index, relationship.inactive) || relationship.from_table != frame_table || relationship.to_table != table
+            {
                 continue;
             }
             let key = frame.get(relationship.from_column)?;
@@ -1813,8 +1827,8 @@ impl<'a> Evaluator<'a> {
     fn related_table_via_index(&self, lineage: usize, frame_table: usize, frame: &RowFrame, filters: &FilterContext) -> Option<Vec<Vec<Scalar>>> {
         let storage = self.substrate()?;
         let table_storage = storage.table(lineage)?;
-        for relationship in storage.relationships() {
-            if relationship.inactive {
+        for (index, relationship) in storage.relationships().iter().enumerate() {
+            if !relationship_in_use(filters, index, relationship.inactive) {
                 continue;
             }
             // `RELATEDTABLE` reads both directions: a many-side row lists its one-side rows and a
@@ -2218,8 +2232,29 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
         "PATHITEM" => {
             let path = text(0)?;
             let parts: Vec<&str> = path.split('|').collect();
-            let index = number(1)?.max(1.0) as usize - 1;
-            Ok(parts.get(index).map(|value| Scalar::String((*value).to_string())).unwrap_or(Scalar::Blank))
+            // Positions are 1-based: a position below 1 (or blank, or past the end) is BLANK, as
+            // Excel returns; clamping it would return the first item instead.
+            let position = number(1)?;
+            if !(position >= 1.0) {
+                return Ok(Scalar::Blank);
+            }
+            let Some(part) = parts.get(position as usize - 1) else { return Ok(Scalar::Blank) };
+            // The optional third argument picks the result type, `TEXT` (0, the default) or
+            // `INTEGER` (1); the binder accepts either spelling.
+            let integer = match args.get(2) {
+                None => false,
+                Some(Scalar::String(word)) if word.eq_ignore_ascii_case("INTEGER") => true,
+                Some(Scalar::String(word)) if word.eq_ignore_ascii_case("TEXT") => false,
+                Some(value) => match value.to_number() {
+                    Some(1.0) => true,
+                    Some(0.0) => false,
+                    _ => return Err(EvalError::new("PATHITEM: the result type must be TEXT or INTEGER")),
+                },
+            };
+            if !integer {
+                return Ok(Scalar::String((*part).to_string()));
+            }
+            part.trim().parse::<i64>().map(Scalar::Integer).map_err(|_| EvalError::new(format!("PATHITEM: \"{part}\" is not an integer")))
         }
         "BLANK" => Ok(Scalar::Blank),
         "ERROR" => Err(EvalError::new(arg(0)?.to_text())),
