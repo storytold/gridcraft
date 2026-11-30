@@ -61,6 +61,9 @@ fn prim_bytes(p: &Prim) -> usize {
         + match p {
             Prim::Line { pts, .. } | Prim::Polygon { pts, .. } => pts.len().saturating_mul(std::mem::size_of::<[f32; 2]>()),
             Prim::Text { text, .. } => text.len(),
+            // Picture fills keep their encoded bytes in the prim, so they count against the
+            // cache budget like points and text do.
+            Prim::Image { data, .. } => data.len(),
             _ => 0,
         }
 }

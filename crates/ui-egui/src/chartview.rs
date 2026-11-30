@@ -1,10 +1,13 @@
 //! Floating objects on the sheet: charts (rendered by `gridcraft-chart` into primitives that
 //! we paint with egui), pictures, shapes, equations, slicers and form controls (`form_controls.rs`).
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::io::Cursor;
+use std::sync::{Arc, Mutex};
 
 use egui::epaint::{PathShape, PathStroke};
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
+use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle, pos2, vec2};
 use gridcraft_chart::{HAlign, Prim, VAlign};
 use gridcraft_engine::model::{Anchor, ObjKind, ObjRef, Shape, ShapeKind, Sheet, Workbook};
 
@@ -267,6 +270,7 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
             Prim::Line { pts, .. } | Prim::Polygon { pts, .. } => {
                 pts.iter().fold(Rect::NOTHING, |r, p| r.union(Rect::from_min_max(pos2(p[0], p[1]), pos2(p[0], p[1]))))
             }
+            Prim::Image { x, y, w, h, .. } => Rect::from_min_size(pos2(*x, *y), vec2(*w, *h)),
             Prim::Text { x, y, text, size, bold, format, align, valign, rotation, .. } => {
                 let sz = ui.painter().layout_no_wrap(text.clone(), text_font(format, *size, *bold), Color32::BLACK).size();
                 let ax = match align {
@@ -471,6 +475,109 @@ pub fn paint_chart(p: &Painter, rect: Rect, wb: &Workbook, sheet: usize, chart: 
     paint_prims(&p.with_clip_rect(rect.intersect(p.clip_rect())), origin, &prims, z);
 }
 
+// Picture fills are encoded bytes inside a prim, which the chart cache may keep for many frames.
+// Decoding them per frame would cost more than the whole chart render, so textures live in a
+// context-local cache keyed by payload content (hash + length) and bounded by bytes.
+
+/// Larger images are not decoded: the header is read before anything is allocated for them.
+const MAX_IMAGE_SIDE: u32 = 16_384;
+const MAX_IMAGE_PIXELS: u64 = 64_000_000;
+const MAX_IMAGE_DECODE_BYTES: u64 = 512 * 1024 * 1024;
+/// Textures kept across all chart images, dropping the least recently painted first.
+const MAX_IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_IMAGE_CACHE_ITEMS: usize = 2048;
+
+/// Identifies an image by its encoded content, so equal bytes share one texture even when they
+/// arrive from different prims (a tiled picture fill lays out many prims over one payload).
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+struct ImageKey {
+    hash: u64,
+    len: usize,
+}
+
+struct ImageEntry {
+    /// `None` when the bytes can't be decoded: kept, so they aren't tried again every frame.
+    texture: Option<TextureHandle>,
+    bytes: usize,
+    used: u64,
+}
+
+#[derive(Default)]
+struct ImageCache {
+    entries: HashMap<ImageKey, ImageEntry>,
+    bytes: usize,
+}
+
+impl ImageCache {
+    fn texture(&mut self, ctx: &egui::Context, data: &[u8]) -> Option<TextureHandle> {
+        let frame = ctx.cumulative_frame_nr();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        data.hash(&mut hasher);
+        let key = ImageKey { hash: hasher.finish(), len: data.len() };
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.used = frame;
+            return entry.texture.clone();
+        }
+        let decoded = decode_image(data);
+        let bytes = decoded.as_ref().map_or(0, |image| image.pixels.len().saturating_mul(4));
+        // Evict entries not painted this frame, so everything on screen survives the budget.
+        while self.entries.len() >= MAX_IMAGE_CACHE_ITEMS || self.bytes.saturating_add(bytes) > MAX_IMAGE_CACHE_BYTES {
+            let oldest = self.entries.iter().filter(|(_, e)| e.used.saturating_add(1) < frame).min_by_key(|(_, e)| e.used).map(|(key, _)| *key);
+            let Some(oldest) = oldest else { break };
+            if let Some(entry) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(entry.bytes);
+            }
+        }
+        let texture = decoded.map(|image| ctx.load_texture(format!("chart image {:016x}", key.hash), image, egui::TextureOptions::LINEAR));
+        // A frame with more images than the budget allows still gets its textures, but they are
+        // not retained over it.
+        if self.entries.len() < MAX_IMAGE_CACHE_ITEMS && self.bytes.saturating_add(bytes) <= MAX_IMAGE_CACHE_BYTES {
+            self.bytes = self.bytes.saturating_add(bytes);
+            self.entries.insert(key, ImageEntry { texture: texture.clone(), bytes, used: frame });
+        }
+        texture
+    }
+}
+
+/// Returns the context-local shared cache of chart-image textures.
+fn image_cache(ctx: &egui::Context) -> Arc<Mutex<ImageCache>> {
+    ctx.data_mut(|data| data.get_temp_mut_or_default::<Arc<Mutex<ImageCache>>>(egui::Id::unique("gridcraft.chart_images")).clone())
+}
+
+fn image_texture(ctx: &egui::Context, data: &[u8]) -> Option<TextureHandle> {
+    image_cache(ctx).lock().unwrap_or_else(std::sync::PoisonError::into_inner).texture(ctx, data)
+}
+
+/// Decodes PNG or JPEG bytes into an egui image. Other formats (and images too large to hold)
+/// are refused before they are decoded.
+fn decode_image(data: &[u8]) -> Option<egui::ColorImage> {
+    let format = image::guess_format(data).ok()?;
+    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+        return None;
+    }
+    let (w, h) = image::ImageReader::with_format(Cursor::new(data), format).into_dimensions().ok()?;
+    if w == 0 || h == 0 || w > MAX_IMAGE_SIDE || h > MAX_IMAGE_SIDE || u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS {
+        return None;
+    }
+    let mut reader = image::ImageReader::with_format(Cursor::new(data), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_SIDE);
+    limits.max_image_height = Some(MAX_IMAGE_SIDE);
+    limits.max_alloc = Some(MAX_IMAGE_DECODE_BYTES);
+    reader.limits(limits);
+    let rgba = reader.decode().ok()?.into_rgba8();
+    Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
+}
+
+/// The texture rectangle (`uv`) for a picture fill's `source` crop, in fractions of the image.
+fn image_uv(source: Option<[f32; 4]>) -> Rect {
+    let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let Some([l, t, r, b]) = source else { return full };
+    let clamp = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 };
+    let (l, t, r, b) = (clamp(l), clamp(t), clamp(r), clamp(b));
+    if r <= l || b <= t { full } else { Rect::from_min_max(pos2(l, t), pos2(r, b)) }
+}
+
 /// Paints chart primitives at `origin`, scaled by `z`.
 pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
     let pt = |x: f32, y: f32| pos2(origin.x + x * z, origin.y + y * z);
@@ -546,6 +653,16 @@ pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
                 }
                 if let Some((c, w)) = stroke {
                     p.circle_stroke(pt(*cx, *cy), r * z, Stroke::new(w * z.max(0.5), rgba(*c)));
+                }
+            }
+            Prim::Image { x, y, w, h, data, alpha, source, .. } => {
+                if *alpha <= 0.0 || *w <= 0.0 || *h <= 0.0 {
+                    continue;
+                }
+                if let Some(texture) = image_texture(p.ctx(), data) {
+                    // The tint is a colour multiplier: white at the fill's opacity fades it.
+                    let tint = Color32::from_white_alpha((alpha.clamp(0.0, 1.0) * 255.0).round() as u8);
+                    p.image(texture.id(), Rect::from_min_size(pt(*x, *y), vec2(w * z, h * z)), image_uv(*source), tint);
                 }
             }
             Prim::Text { x, y, text, size, color, bold, align, valign, rotation, format, .. } => {
@@ -1512,5 +1629,103 @@ mod shape_preset_paint_tests {
         assert_eq!(fill.fill, Color32::from_rgb(200, 30, 40));
         assert_eq!(stroke.stroke.color, Color32::from_rgb(10, 20, 30));
         assert_eq!(fill.rect, Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, 60.0)));
+    }
+}
+
+#[cfg(test)]
+mod chart_image_tests {
+    use super::*;
+
+    fn png(w: u32, h: u32, color: [u8; 4]) -> Vec<u8> {
+        let image = image::RgbaImage::from_pixel(w, h, image::Rgba(color));
+        let mut bytes = Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    }
+
+    fn image_prim(data: &[u8], alpha: f32, source: Option<[f32; 4]>) -> Prim {
+        Prim::Image { x: 10.0, y: 20.0, w: 40.0, h: 30.0, data: Arc::new(data.to_vec()), mime: "image/png".into(), alpha, source }
+    }
+
+    /// Paints `prims` in one frame and returns the shapes they added.
+    fn paint(ctx: &egui::Context, prims: &[Prim]) -> Vec<egui::Shape> {
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            paint_prims(ui.painter(), pos2(5.0, 7.0), prims, 2.0);
+        });
+        let shapes = out.shapes.into_iter().map(|shape| shape.shape).collect();
+        out.textures_delta.clear();
+        shapes
+    }
+
+    fn mesh_textures(shapes: &[egui::Shape]) -> Vec<egui::TextureId> {
+        let meshes: Vec<&egui::Mesh> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) => Some(&**mesh),
+                _ => None,
+            })
+            .collect();
+        for mesh in &meshes {
+            assert_eq!(mesh.indices.len(), 6, "an image is a quad");
+            assert_ne!(mesh.texture_id, egui::TextureId::default());
+        }
+        meshes.iter().map(|mesh| mesh.texture_id).collect()
+    }
+
+    fn mesh_texture(shapes: &[egui::Shape]) -> egui::TextureId {
+        let ids = mesh_textures(shapes);
+        assert_eq!(ids.len(), 1, "an image is one textured mesh");
+        ids[0]
+    }
+
+    #[test]
+    fn a_red_image_prim_decodes_to_red_and_paints_a_texture() {
+        let data = png(1, 1, [255, 0, 0, 255]);
+        let decoded = decode_image(&data).expect("a 1x1 PNG decodes");
+        assert_eq!(decoded.size, [1, 1]);
+        assert_eq!(decoded.pixels[0], Color32::from_rgba_unmultiplied(255, 0, 0, 255));
+
+        let ctx = egui::Context::default();
+        let shapes = paint(&ctx, &[image_prim(&data, 1.0, None)]);
+        mesh_texture(&shapes);
+        assert_eq!(image_cache(&ctx).lock().unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn repeated_frames_reuse_the_same_texture() {
+        let data = png(2, 2, [0, 200, 0, 255]);
+        let prim = image_prim(&data, 1.0, None);
+        let ctx = egui::Context::default();
+        let first = mesh_texture(&paint(&ctx, std::slice::from_ref(&prim)));
+        let second = mesh_texture(&paint(&ctx, std::slice::from_ref(&prim)));
+        assert_eq!(second, first, "a later frame reuses the texture");
+        // Two prims over the same bytes (a tiled fill) share it as well.
+        assert_eq!(mesh_textures(&paint(&ctx, &[prim.clone(), prim])), [first, first]);
+        assert_eq!(image_cache(&ctx).lock().unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn the_crop_and_alpha_reach_the_painted_image() {
+        let data = png(4, 4, [10, 20, 30, 255]);
+        let ctx = egui::Context::default();
+        let shapes = paint(&ctx, &[image_prim(&data, 0.5, Some([0.25, 0.5, 0.75, 1.0]))]);
+        let egui::Shape::Mesh(mesh) = &shapes[0] else { panic!("expected a textured mesh") };
+        assert_eq!(mesh.vertices[0].uv, pos2(0.25, 0.5));
+        assert_eq!(mesh.vertices[3].uv, pos2(0.75, 1.0));
+        assert_eq!(mesh.vertices[0].color, Color32::from_white_alpha(128));
+    }
+
+    #[test]
+    fn a_picture_free_chart_paints_only_what_it_did_before() {
+        let ctx = egui::Context::default();
+        let prims = [
+            Prim::Rect { x: 0.0, y: 0.0, w: 30.0, h: 20.0, fill: Some([1, 2, 3, 255]), stroke: None, radius: 0.0 },
+            Prim::Line { pts: vec![[0.0, 0.0], [30.0, 20.0]], color: [0, 0, 0, 255], width: 1.0, dash: false },
+        ];
+        let shapes = paint(&ctx, &prims);
+        assert_eq!(shapes.len(), 2);
+        assert!(matches!(shapes[0], egui::Shape::Rect(_)));
+        assert!(shapes.iter().all(|shape| !matches!(shape, egui::Shape::Mesh(_))), "no image texture is made");
+        assert!(image_cache(&ctx).lock().unwrap().entries.is_empty());
     }
 }
