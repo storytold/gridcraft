@@ -174,6 +174,7 @@ mod tests {
             content_type: String::new(),
             data: Arc::from(data),
             rels,
+            ..PreservedPart::default()
         };
         Preserved {
             rels: vec![rel("rId3", "xl/drawings/vmlDrawing2.vml")],
