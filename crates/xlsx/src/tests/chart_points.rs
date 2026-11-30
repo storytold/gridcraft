@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use gridcraft_model::{
-    Anchor, Chart, ChartFormat, ChartGradient, ChartKind, ChartPointFormat, ChartSeriesFormat, LegendPos, Series, Workbook,
+    Anchor, Chart, ChartFormat, ChartGradient, ChartKind, ChartPattern, ChartPointFormat, ChartSeriesFormat, LegendPos, Series, Workbook,
 };
 
 const EXT_URI: &str = "{CE01AC23-6FC7-453A-BE98-475249444346}";
@@ -80,6 +80,7 @@ fn point_fill_line_width_and_marker_round_trip() {
                 ChartPointFormat {
                     fill_color: Some([0xC0, 0x00, 0x00, 0xFF]),
                     gradient: None,
+                    pattern: None,
                     line_color: Some([0x00, 0x80, 0x00, 0xFF]),
                     line_width: Some(2.0),
                     marker: Some("diamond".into()),
@@ -105,6 +106,7 @@ fn point_fill_line_width_and_marker_round_trip() {
         ChartPointFormat {
             fill_color: Some([0xC0, 0x00, 0x00, 0xFF]),
             gradient: None,
+            pattern: None,
             line_color: Some([0x00, 0x80, 0x00, 0xFF]),
             line_width: Some(2.0),
             marker: Some("diamond".into()),
@@ -237,11 +239,7 @@ fn a_point_gradient_replaces_its_solid_fill() {
         ChartSeriesFormat {
             points: BTreeMap::from([(
                 1,
-                ChartPointFormat {
-                    fill_color: Some([0xAA, 0xBB, 0xCC, 0xFF]),
-                    gradient: Some(gradient.clone()),
-                    ..Default::default()
-                },
+                ChartPointFormat { fill_color: Some([0xAA, 0xBB, 0xCC, 0xFF]), gradient: Some(gradient.clone()), ..Default::default() },
             )]),
             ..Default::default()
         },
@@ -259,6 +257,113 @@ fn a_point_gradient_replaces_its_solid_fill() {
     let point = back.format.series.get(&0).expect("series format").point(1).expect("point 1");
     assert_eq!(point.gradient, gradient.sanitized());
     assert_eq!(point.fill_color, None, "only the gradient fill survives a round trip");
+}
+
+fn diag_cross_pattern() -> ChartPattern {
+    ChartPattern { preset: "diagCross".into(), foreground: [10, 20, 30, 255], background: [200, 210, 220, 128] }
+}
+
+#[test]
+fn point_pattern_round_trips() {
+    let pattern = diag_cross_pattern();
+    let mut ch = chart(ChartKind::ColumnClustered);
+    ch.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            points: BTreeMap::from([(1, ChartPointFormat { pattern: Some(pattern.clone()), ..Default::default() })]),
+            ..Default::default()
+        },
+    );
+
+    let xml = write(&ch);
+    let start = xml.find(r#"<c:dPt><c:idx val="1"/>"#).expect("pattern-only point is written");
+    let end = start + xml[start..].find("</c:dPt>").expect("dPt closes");
+    let fragment = &xml[start..end];
+    assert!(fragment.contains("<c:spPr><a:pattFill prst=\"diagCross\">"), "unexpected point XML: {fragment}");
+    assert!(fragment.contains(r#"<a:fgClr><a:srgbClr val="0A141E">"#), "foreground: {fragment}");
+    assert!(fragment.contains(r#"<a:bgClr><a:srgbClr val="C8D2DC"><a:alpha val="50196"/>"#), "background: {fragment}");
+    assert!(!fragment.contains("<a:solidFill>"), "the pattern is the fill: {fragment}");
+    assert!(!fragment.contains("<a:gradFill>"), "the pattern is the fill: {fragment}");
+
+    let back = read(&xml);
+    let point = back.format.series.get(&0).expect("series format").point(1).expect("point 1");
+    assert_eq!(point.pattern, Some(pattern.sanitized().expect("known preset")));
+    assert_eq!(point.fill_color, None);
+    assert_eq!(point.gradient, None);
+}
+
+#[test]
+fn a_point_pattern_wins_over_a_gradient_and_solid_fill() {
+    let pattern = diag_cross_pattern();
+    let gradient = ChartGradient::two_stop([0x11, 0x22, 0x33, 0xFF], [0x44, 0x55, 0x66, 0xFF]);
+    let mut ch = chart(ChartKind::ColumnClustered);
+    ch.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            points: BTreeMap::from([(
+                1,
+                ChartPointFormat {
+                    fill_color: Some([0xAA, 0xBB, 0xCC, 0xFF]),
+                    gradient: Some(gradient),
+                    pattern: Some(pattern.clone()),
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        },
+    );
+
+    let xml = write(&ch);
+    let start = xml.find(r#"<c:dPt><c:idx val="1"/>"#).expect("point is written");
+    let end = start + xml[start..].find("</c:dPt>").expect("dPt closes");
+    let fragment = &xml[start..end];
+    assert!(fragment.contains(r#"<a:pattFill prst="diagCross">"#), "the pattern is the fill: {fragment}");
+    assert!(!fragment.contains("<a:gradFill>"), "the gradient is suppressed: {fragment}");
+    assert!(!fragment.contains("AABBCC"), "the solid fill colour is not written: {fragment}");
+
+    let back = read(&xml);
+    let point = back.format.series.get(&0).expect("series format").point(1).expect("point 1");
+    assert_eq!(point.pattern, Some(pattern.sanitized().expect("known preset")));
+    assert_eq!(point.gradient, None, "only the pattern fill survives a round trip");
+    assert_eq!(point.fill_color, None, "only the pattern fill survives a round trip");
+}
+
+#[test]
+fn an_unrenderable_point_pattern_falls_back_to_the_fill_it_cannot_replace() {
+    let unknown = ChartPattern { preset: "notAPreset".into(), ..Default::default() };
+    let gradient = ChartGradient::two_stop([0x11, 0x22, 0x33, 0xFF], [0x44, 0x55, 0x66, 0xFF]);
+    let mut ch = chart(ChartKind::ColumnClustered);
+    ch.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            points: BTreeMap::from([(
+                1,
+                ChartPointFormat { fill_color: Some([0xAA, 0xBB, 0xCC, 0xFF]), pattern: Some(unknown.clone()), ..Default::default() },
+            )]),
+            ..Default::default()
+        },
+    );
+    let xml = write(&ch);
+    let start = xml.find(r#"<c:dPt><c:idx val="1"/>"#).expect("point is written");
+    let end = start + xml[start..].find("</c:dPt>").expect("dPt closes");
+    let fragment = &xml[start..end];
+    assert!(!fragment.contains("<a:pattFill"), "an unknown preset is not written: {fragment}");
+    assert!(fragment.contains("AABBCC"), "the solid fill still applies: {fragment}");
+
+    let mut ch = chart(ChartKind::ColumnClustered);
+    ch.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            points: BTreeMap::from([(1, ChartPointFormat { gradient: Some(gradient.clone()), pattern: Some(unknown.clone()), ..Default::default() })]),
+            ..Default::default()
+        },
+    );
+    let xml = write(&ch);
+    let start = xml.find(r#"<c:dPt><c:idx val="1"/>"#).expect("point is written");
+    let end = start + xml[start..].find("</c:dPt>").expect("dPt closes");
+    let fragment = &xml[start..end];
+    assert!(!fragment.contains("<a:pattFill"), "an unknown preset is not written: {fragment}");
+    assert!(fragment.contains("<a:gradFill>"), "the gradient still applies: {fragment}");
 }
 
 #[test]
@@ -283,11 +388,7 @@ fn a_native_point_gradient_wins_over_the_extension() {
             .collect();
         format!(r#"<c:spPr><a:gradFill><a:gsLst>{stops}</a:gsLst><a:lin ang="{}"/></a:gradFill></c:spPr>"#, (angle * 60000.0) as i64)
     };
-    let ser = format!(
-        "{}{}",
-        dpt(1, &gradient_xml(&native)),
-        "<c:val><c:numLit><c:ptCount val=\"4\"/></c:numLit></c:val>",
-    );
+    let ser = format!("{}{}", dpt(1, &gradient_xml(&native)), "<c:val><c:numLit><c:ptCount val=\"4\"/></c:numLit></c:val>",);
     let ext = format!(
         r#"{{"series":{{"0":{{"points":{{"1":{{"gradient":{{"stops":[{{"pos":0,"color":[{},{},{},255]}},{{"pos":1000,"color":[{},{},{},255]}}],"angle":0}}}}}}}}}}}}"#,
         stored.stops[0].color[0],

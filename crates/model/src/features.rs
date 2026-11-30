@@ -1115,6 +1115,9 @@ pub struct ChartPointFormat {
     /// Gradient fill; when present the solid `fill_color` is ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gradient: Option<ChartGradient>,
+    /// Pattern fill; when present the solid `fill_color` and `gradient` are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<ChartPattern>,
     pub line_color: Option<[u8; 4]>,
     pub line_width: Option<f32>,
     pub marker: Option<String>,
@@ -2422,6 +2425,41 @@ mod tests {
         assert!(json.get("gradient").is_none(), "an absent point gradient is not written");
         let back: ChartPointFormat = serde_json::from_value(json).expect("deserialize");
         assert_eq!(back, point);
+    }
+
+    #[test]
+    fn a_point_pattern_roundtrips_and_is_not_dropped() {
+        let pattern = diag_cross_pattern();
+        let mut format = ChartFormat::default();
+        format.point_mut(0, 1).pattern = Some(pattern.clone());
+        assert!(!format.is_default(), "a pattern-only point is a real override");
+        assert_ne!(format.series[&0].point(1).expect("point"), &ChartPointFormat::default());
+        assert_eq!(format.series[&0].points.len(), 1);
+
+        // Clearing another point must not drop the pattern-only one, nor its series entry.
+        format.clear_point(0, 9);
+        assert_eq!(format.series[&0].point(1).and_then(|p| p.pattern.clone()).as_ref(), Some(&pattern));
+        assert!(!format.is_default());
+
+        let json = serde_json::to_string(&format).expect("serialize");
+        let back: ChartFormat = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, format);
+        assert_eq!(back.series[&0].point(1).and_then(|p| p.pattern.clone()).as_ref(), Some(&pattern));
+
+        let point_json = serde_json::to_value(format.series[&0].point(1).expect("point")).expect("serialize point");
+        assert_eq!(point_json["pattern"]["preset"], "diagCross");
+        assert_eq!(point_json["pattern"]["foreground"], serde_json::json!([10, 20, 30, 255]));
+        assert_eq!(point_json["pattern"]["background"], serde_json::json!([200, 210, 220, 128]));
+    }
+
+    #[test]
+    fn a_point_without_a_pattern_omits_it() {
+        let point = ChartPointFormat::default();
+        let json = serde_json::to_value(&point).expect("serialize");
+        assert!(json.get("pattern").is_none(), "an absent point pattern is not written");
+        let back: ChartPointFormat = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, point);
+        assert_eq!(ChartPointFormat::default(), ChartPointFormat { pattern: None, ..Default::default() });
     }
 
     #[test]

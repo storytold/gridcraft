@@ -1349,9 +1349,23 @@ fn read_point_format(d: &El) -> Option<gridcraft_model::ChartPointFormat> {
     let sp = d.child("spPr");
     let ln = sp.and_then(|sp| sp.child("ln"));
     let marker = d.child("marker");
+    // One fill slot, in precedence order: a pattern, a gradient, then a solid fill.
+    let (fill_color, gradient, pattern) = match sp {
+        Some(sp) => {
+            if let Some(pattern) = sp.child("pattFill").and_then(read_pattern) {
+                (None, None, Some(pattern))
+            } else if let Some(gradient) = sp.child("gradFill").and_then(read_gradient) {
+                (None, Some(gradient), None)
+            } else {
+                (sp.child("solidFill").and_then(read_rgba), None, None)
+            }
+        }
+        None => (None, None, None),
+    };
     let point = gridcraft_model::ChartPointFormat {
-        fill_color: sp.and_then(|sp| sp.child("solidFill")).and_then(read_rgba),
-        gradient: sp.and_then(|sp| sp.child("gradFill")).and_then(read_gradient),
+        fill_color,
+        gradient,
+        pattern,
         line_color: ln.and_then(|ln| ln.child("solidFill")).and_then(read_rgba),
         line_width: ln.and_then(|ln| ln.attr("w")).and_then(|w| w.parse::<f32>().ok()).map(|w| w / 12700.0),
         marker: marker.and_then(read_point_marker),
@@ -1398,12 +1412,18 @@ fn merge_native_point(
     custom: Option<&gridcraft_model::ChartPointFormat>,
 ) -> gridcraft_model::ChartPointFormat {
     let mut point = custom.cloned().unwrap_or_default();
-    if native.gradient.is_some() {
+    if let Some(pattern) = &native.pattern {
+        point.pattern = Some(pattern.clone());
+        point.gradient = None;
+        point.fill_color = None;
+    } else if native.gradient.is_some() {
         point.gradient = native.gradient.clone();
+        point.pattern = None;
         point.fill_color = None;
     } else if native.fill_color.is_some() {
         point.fill_color = native.fill_color;
         point.gradient = None;
+        point.pattern = None;
     }
     if native.line_color.is_some() {
         point.line_color = native.line_color;
@@ -2810,13 +2830,23 @@ fn point_xml(index: u16, point: &gridcraft_model::ChartPointFormat) -> String {
         }
         x.push_str("</c:marker>");
     }
-    if point.gradient.is_some() || point.fill_color.is_some() || point.line_color.is_some() || point.line_width.is_some() {
+    if point.pattern.is_some()
+        || point.gradient.is_some()
+        || point.fill_color.is_some()
+        || point.line_color.is_some()
+        || point.line_width.is_some()
+    {
         x.push_str("<c:spPr>");
-        match point.gradient.as_ref().and_then(|gradient| gradient.sanitized()) {
-            Some(gradient) => x.push_str(&gradient_xml(&gradient)),
-            None => {
-                if let Some(fill) = point.fill_color {
-                    let _ = write!(x, "<a:solidFill>{}</a:solidFill>", rgba_xml(fill));
+        // One fill slot, in precedence order: a pattern, a gradient, then a solid fill.
+        if let Some(pattern) = point.pattern.as_ref().and_then(pattern_xml) {
+            x.push_str(&pattern);
+        } else {
+            match point.gradient.as_ref().and_then(|gradient| gradient.sanitized()) {
+                Some(gradient) => x.push_str(&gradient_xml(&gradient)),
+                None => {
+                    if let Some(fill) = point.fill_color {
+                        let _ = write!(x, "<a:solidFill>{}</a:solidFill>", rgba_xml(fill));
+                    }
                 }
             }
         }
