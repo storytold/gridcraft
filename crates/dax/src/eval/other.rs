@@ -488,11 +488,9 @@ fn parse_order_by<'a>(inner: &'a [BoundExpr], order: &mut Vec<OrderKey<'a>>) -> 
         }
         // A numeric or Boolean literal in a direction slot is the documented `0`/`FALSE`
         // (descending) and `1`/`TRUE` (ascending) spelling, not a constant sort key.
-        if let Some(key) = order.last_mut() {
-            if let Some(ascending) = direction_literal(expr) {
-                key.descending = !ascending;
-                continue;
-            }
+        if let (Some(key), Some(ascending)) = (order.last_mut(), direction_literal(expr)) {
+            key.descending = !ascending;
+            continue;
         }
         order.push(OrderKey { source: KeySource::Expr(expr), descending: false, blanks: None });
     }
