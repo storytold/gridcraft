@@ -2913,6 +2913,50 @@ fn getpivotdata_still_reads_an_older_pivottables_old_names() {
     assert_eq!(k2(&s), Value::Number(415.0), "saved and reopened");
 }
 
+/// The older names survive a save as XLSX: the reopened formula that spells one keeps its value.
+#[test]
+fn getpivotdata_still_reads_an_older_pivottables_old_names_through_xlsx() {
+    let s = older_with_getpivotdata("=\"Region\"", "");
+    assert_eq!(k2(&s), Value::Number(415.0));
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "book.xlsx").unwrap();
+    let (back, _) = crate::io::open_bytes("book.xlsx", &bytes).unwrap();
+    let mut s = Session::new();
+    s.add_document(crate::DocState::new(back, None, "Again".into(), crate::Trust::FromFile));
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(k2(&s), Value::Number(415.0));
+}
+
+/// Putting back one rename can change another's headers: that rename is put back too, and what
+/// read its report is recalculated, even though it was kept when the first was put back.
+#[test]
+fn a_rename_is_checked_again_after_another_is_put_back() {
+    let mut s = sales();
+    s.execute("range.setValues", json!({"range": "G1", "values": [["Item", "Qty"], ["x", 1], ["y", 2]]})).unwrap();
+    let a = json!({"source": "Sheet1!$A$1:$E$13", "destination": "Sheet1!P1", "rows": ["Region"], "values": ["Sales"]});
+    s.execute("insert.pivotTable", a).unwrap();
+    let b = json!({"source": "Sheet1!$G$1:$H$3", "destination": "Sheet1!T1", "rows": ["Item"], "values": ["Qty"]});
+    s.execute("insert.pivotTable", b).unwrap();
+    let mut wb = (*s.doc().unwrap().wb).clone();
+    let si = wb.sheet_index("Sheet1").unwrap();
+    let second = (si, wb.sheet(si).unwrap().pivots[1].last_range.unwrap().start);
+    wb.sheet_mut(si).unwrap().pivots.iter_mut().for_each(|p| p.names_from_values = false);
+    // The first recalculation changes the first's header, the one after putting it back the second's.
+    let mut calls: Vec<Vec<(usize, CellRef)>> = Vec::new();
+    crate::cmd::finish_recalc(&mut wb, |wb, keys| {
+        let header = match calls.len() {
+            0 => Some(("A1", "Area")),
+            1 => Some(("G1", "Thing")),
+            _ => None,
+        };
+        if let Some((at, text)) = header {
+            wb.sheet_mut(si).unwrap().set_value(CellRef::parse(at).unwrap(), Value::Text(text.into()));
+        }
+        calls.push(keys.to_vec());
+    });
+    assert!(calls.len() > 2);
+    assert!(calls[2..].iter().any(|keys| keys.contains(&second)), "{calls:?}");
+}
+
 /// A waiting PivotTable is renamed by the headers it first finds readable: a mistyped header costs
 /// the field that named it, unless the field is named by the header's plain text.
 #[test]
