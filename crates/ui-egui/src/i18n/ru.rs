@@ -939,7 +939,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Treat consecutive delimiters as one" => "Считать последовательные разделители одним",
         "Type" => "Тип",
         "Type (custom format code):" => "Тип (код пользовательского формата):",
-        "Type a command, e.g. freeze, chart, bold…" => "Введите команду, например закрепить, диаграмма, полужирный…",
+        // Поиск палитры команд матчит английские label/id (метки команд — не элементы каталога
+        // интерфейса), поэтому примеры в подсказке печатаются латиницей: «полужирный» ничего бы не нашёл.
+        "Type a command, e.g. freeze, chart, bold…" => "Введите команду: freeze, chart, bold…",
         "Undo (⌘Z)" => "Отменить (⌘Z)",
         "Undo list" => "Список отмены",
         "Unhide" => "Показать",
