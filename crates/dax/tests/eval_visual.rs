@@ -109,10 +109,12 @@ fn navigation_functions_pass_text_values_through() {
     let jan = Scalar::String("Jan".into());
     let feb = Scalar::String("Feb".into());
     let mar = Scalar::String("Mar".into());
-    assert_eq!(visual_scalars("FIRST(Sales[Month])"), vec![jan.clone(), jan.clone(), jan.clone()]);
+    // Without an ORDERBY clause the axis is ordered by its grouping column ascending, so "Feb"
+    // sorts before "Jan".
+    assert_eq!(visual_scalars("FIRST(Sales[Month])"), vec![feb.clone(), feb.clone(), feb.clone()]);
     assert_eq!(visual_scalars("LAST(Sales[Month])"), vec![mar.clone(), mar.clone(), mar.clone()]);
     assert_eq!(visual_scalars("PREVIOUS(Sales[Month])"), vec![Scalar::Blank, jan.clone(), feb.clone()]);
-    assert_eq!(visual_scalars("NEXT(Sales[Month])"), vec![feb, mar, Scalar::Blank]);
+    assert_eq!(visual_scalars("NEXT(Sales[Month])"), vec![feb.clone(), mar, Scalar::Blank]);
 }
 
 #[test]
@@ -315,4 +317,69 @@ fn a_rejected_visual_charge_stays_on_the_budget() {
     let error = eval_table("ADDCOLUMNS(Sales, \"A\", IFERROR(MOVINGAVERAGE(Sales[Amount], 4000000), -1), \"B\", RUNNINGSUM(Sales[Amount]))")
         .expect_err("the rejected charge stays on the budget");
     assert!(error.contains("budget"), "{error}");
+}
+
+#[test]
+fn first_and_last_apply_each_orderby_direction() {
+    // (A,1) (B,2) (A,2) (B,1): ordering by G ascending then V descending starts at (A,2) and ends
+    // at (B,1); ascending on both keys would start at (A,1) and end at (B,2).
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "G".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "V".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::String("A".into()), Scalar::Integer(1)],
+                vec![Scalar::String("B".into()), Scalar::Integer(2)],
+                vec![Scalar::String("A".into()), Scalar::Integer(2)],
+                vec![Scalar::String("B".into()), Scalar::Integer(1)],
+            ],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let run = |src: &str| {
+        let table = evaluator
+            .evaluate_table(&{
+                let expr = parse_expression(src).expect("parses");
+                Binder::new(&model).bind_expression(&expr).expect("binds")
+            })
+            .expect("evaluates");
+        let index = table.column_index("R").expect("R column");
+        table.rows[0][index].clone()
+    };
+    assert_eq!(run("ADDCOLUMNS(Sales, \"R\", FIRST(Sales[V], ROWS, ORDERBY(Sales[G], ASC, Sales[V], DESC)))"), Scalar::Integer(2));
+    assert_eq!(run("ADDCOLUMNS(Sales, \"R\", LAST(Sales[V], ROWS, ORDERBY(Sales[G], ASC, Sales[V], DESC)))"), Scalar::Integer(1));
+    // A single key with its own direction, spelled with a keyword and with the documented `1`.
+    assert_eq!(run("ADDCOLUMNS(Sales, \"R\", FIRST(Sales[V], ROWS, ORDERBY(Sales[V], DESC)))"), Scalar::Integer(2));
+    assert_eq!(run("ADDCOLUMNS(Sales, \"R\", FIRST(Sales[V], ROWS, ORDERBY(Sales[V], 1)))"), Scalar::Integer(1));
+}
+
+#[test]
+fn first_and_last_apply_the_blanks_policy_without_an_order_clause() {
+    // Axis values [BLANK, 5]; the LAST policy puts the blank after the value, so FIRST picks 5.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![ModelColumn { name: "V".into(), data_type: Some("Int64".into()) }],
+            rows: vec![vec![Scalar::Blank], vec![Scalar::Integer(5)]],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("evaluates");
+        let index = table.column_index("R").expect("R column");
+        table.rows[0][index].clone()
+    };
+    assert_eq!(run("ADDCOLUMNS(Sales, \"R\", FIRST(Sales[V], ROWS, \"LAST\"))"), Scalar::Integer(5));
+    assert_eq!(run("ADDCOLUMNS(Sales, \"R\", FIRST(Sales[V], ROWS, \"FIRST\"))"), Scalar::Blank);
 }

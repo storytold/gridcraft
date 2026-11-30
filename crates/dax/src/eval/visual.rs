@@ -124,6 +124,23 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str) -> Result<Axis, EvalError
     Ok(Axis { table, columns: value.columns, rows: value.rows, current })
 }
 
+/// The blanks placement `FIRST`/`LAST` accept in their clause arguments.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlanksOrder {
+    Default,
+    First,
+    Last,
+}
+
+/// A clause keyword, written bare or as a quoted string.
+fn keyword_text(expr: &BoundExpr) -> Option<String> {
+    match expr {
+        BoundExpr::Keyword(word) => Some(word.clone()),
+        BoundExpr::Literal(Literal::String(word)) => Some(word.clone()),
+        _ => None,
+    }
+}
+
 /// DAX equality for locating a row: blanks only equal blanks; everything else uses `compare`
 /// so that `Integer`/`Decimal` keys and case-insensitive strings still match.
 fn same_value(left: &Scalar, right: &Scalar) -> bool {
@@ -189,51 +206,130 @@ fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Cont
     let axis = axis(ev, ctx, name)?;
     let expr = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a column")))?;
     charge(name, 1)?;
-    // Arguments after the expression and the axis hint are the sort columns; a `DEFAULT`/`FIRST`/
-    // `LAST`/`NONE` keyword (or a string spelling of one) is the blanks/reset clause, not a key.
-    let order: Vec<&BoundExpr> = args
-        .iter()
-        .skip(2)
-        .take_while(|arg| {
-            let keyword = match arg {
-                BoundExpr::Keyword(word) => Some(word.as_str()),
-                BoundExpr::Literal(Literal::String(word)) => Some(word.as_str()),
-                _ => None,
-            };
-            !keyword.is_some_and(|word| {
-                ["DEFAULT", "FIRST", "LAST", "NONE", "KEEP"].iter().any(|known| word.eq_ignore_ascii_case(known))
-                    || word.eq_ignore_ascii_case("ROWS")
-                    || word.eq_ignore_ascii_case("COLUMNS")
-            })
-        })
-        .collect();
-    let position = if axis.rows.is_empty() {
-        None
-    } else if order.is_empty() {
-        Some(if name.eq_ignore_ascii_case("FIRST") { 0 } else { axis.rows.len() - 1 })
-    } else {
-        // Sort the axis positions by the order expressions, evaluated in each axis row.
-        let mut keys: Vec<(usize, Vec<Scalar>)> = Vec::with_capacity(axis.rows.len());
-        for position in 0..axis.rows.len() {
-            let mut values = Vec::with_capacity(order.len());
-            for key in &order {
-                values.push(eval_at(ev, key, ctx, &axis, position)?);
+    let mut keys: Vec<(&BoundExpr, bool)> = Vec::new();
+    let mut blanks = BlanksOrder::Default;
+    // The clause arguments after the expression: an `ORDERBY(...)` clause (sort keys with their
+    // own direction), the axis hint (`ROWS`/`COLUMNS`), and the blanks policy. A bare expression
+    // is accepted as an ascending key.
+    for arg in args.iter().skip(1) {
+        match arg {
+            BoundExpr::Call { spec, args: inner } if spec.name.eq_ignore_ascii_case("ORDERBY") => {
+                let mut index = 0usize;
+                while index < inner.len() {
+                    let key = &inner[index];
+                    index += 1;
+                    if let Some(text) = keyword_text(key)
+                        && let Some(direction) = direction_desc(&text)
+                    {
+                        match keys.last_mut() {
+                            Some(entry) => entry.1 = direction,
+                            None => return Err(EvalError::new(format!("{name} needs a sort expression before a direction"))),
+                        }
+                        continue;
+                    }
+                    let explicit = inner.get(index).and_then(scalar_direction);
+                    if explicit.is_some() {
+                        index += 1;
+                    }
+                    let direction = explicit.unwrap_or(false);
+                    keys.push((key, direction));
+                }
             }
-            keys.push((position, values));
+            BoundExpr::Keyword(word) | BoundExpr::Literal(Literal::String(word)) => match word.to_ascii_uppercase().as_str() {
+                "ROWS" | "COLUMNS" | "COLUMN" | "NONE" | "KEEP" => {}
+                "DEFAULT" => blanks = BlanksOrder::Default,
+                "FIRST" => blanks = BlanksOrder::First,
+                "LAST" => blanks = BlanksOrder::Last,
+                _ => {
+                    if let Some(direction) = direction_desc(word) {
+                        match keys.last_mut() {
+                            Some(entry) => entry.1 = direction,
+                            None => return Err(EvalError::new(format!("{name} needs a sort expression before a direction"))),
+                        }
+                    }
+                }
+            },
+            other => keys.push((other, false)),
         }
-        keys.sort_by(|(_, left), (_, right)| {
-            left.iter()
-                .zip(right)
-                .map(|(left, right)| total_order(left, right))
-                .find(|ordering| *ordering != Ordering::Equal)
-                .unwrap_or(Ordering::Equal)
-        });
-        Some(if name.eq_ignore_ascii_case("FIRST") { keys[0].0 } else { keys[keys.len() - 1].0 })
-    };
-    match position {
-        Some(position) => eval_at(ev, expr, ctx, &axis, position),
-        None => Ok(Scalar::Blank),
     }
+    if axis.rows.is_empty() {
+        return Ok(Scalar::Blank);
+    }
+    if keys.is_empty() {
+        // The expression itself orders the axis; `FIRST` takes the smallest value, `LAST` the
+        // largest, under the blanks policy.
+        keys.push((expr, false));
+    }
+    let mut ranked: Vec<(usize, Vec<Scalar>)> = Vec::with_capacity(axis.rows.len());
+    for position in 0..axis.rows.len() {
+        let mut values = Vec::with_capacity(keys.len());
+        for (key, _) in &keys {
+            values.push(eval_at(ev, key, ctx, &axis, position)?);
+        }
+        ranked.push((position, values));
+    }
+    ranked.sort_by(|(_, left), (_, right)| {
+        keys.iter()
+            .enumerate()
+            .map(|(index, (_, descending))| match (left.get(index), right.get(index)) {
+                (Some(left), Some(right)) => axis_order(left, right, *descending, blanks),
+                _ => Ordering::Equal,
+            })
+            .find(|ordering| *ordering != Ordering::Equal)
+            .unwrap_or(Ordering::Equal)
+    });
+    let position = if name.eq_ignore_ascii_case("FIRST") { ranked[0].0 } else { ranked[ranked.len() - 1].0 };
+    eval_at(ev, expr, ctx, &axis, position)
+}
+
+/// The documented direction spellings: `ASC`/`1`/`TRUE` ascending, `DESC`/`0`/`FALSE` descending.
+fn direction_desc(text: &str) -> Option<bool> {
+    if text.eq_ignore_ascii_case("ASC") {
+        Some(false)
+    } else if text.eq_ignore_ascii_case("DESC") {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+fn scalar_direction(expr: &BoundExpr) -> Option<bool> {
+    match expr {
+        BoundExpr::Literal(Literal::Boolean(value)) => Some(!*value),
+        BoundExpr::Literal(Literal::Integer(value)) => Some(*value == 0),
+        BoundExpr::Literal(Literal::Decimal(value)) => Some(*value == 0.0),
+        BoundExpr::Literal(Literal::String(text)) => direction_desc(text),
+        BoundExpr::Keyword(text) => direction_desc(text),
+        _ => None,
+    }
+}
+
+/// Orders two axis values for `FIRST`/`LAST`: the blanks policy pins blanks, everything else
+/// follows the model's total order with the key's own direction.
+fn axis_order(left: &Scalar, right: &Scalar, descending: bool, blanks: BlanksOrder) -> Ordering {
+    let (left_blank, right_blank) = (left.is_blank(), right.is_blank());
+    if left_blank || right_blank {
+        match (left_blank, right_blank, blanks) {
+            (true, true, _) => return Ordering::Equal,
+            (_, _, BlanksOrder::First) => return if left_blank { Ordering::Less } else { Ordering::Greater },
+            (_, _, BlanksOrder::Last) => return if left_blank { Ordering::Greater } else { Ordering::Less },
+            _ => {}
+        }
+        // DEFAULT orders a blank between zero and the negative values, like the window functions.
+        let ordering = match total_order(left, right) {
+            Ordering::Equal => {
+                if left_blank {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                }
+            }
+            other => other,
+        };
+        return if descending { ordering.reverse() } else { ordering };
+    }
+    let ordering = total_order(left, right);
+    if descending { ordering.reverse() } else { ordering }
 }
 
 /// `PREVIOUS`/`NEXT`: the expression `steps` rows before/after the current row. Rows outside the
