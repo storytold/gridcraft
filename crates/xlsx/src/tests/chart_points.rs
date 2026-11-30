@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use gridcraft_model::{Anchor, Chart, ChartFormat, ChartKind, ChartPointFormat, ChartSeriesFormat, LegendPos, Series, Workbook};
+use gridcraft_model::{
+    Anchor, Chart, ChartFormat, ChartGradient, ChartKind, ChartPointFormat, ChartSeriesFormat, LegendPos, Series, Workbook,
+};
 
 const EXT_URI: &str = "{CE01AC23-6FC7-453A-BE98-475249444346}";
 
@@ -77,6 +79,7 @@ fn point_fill_line_width_and_marker_round_trip() {
                 1,
                 ChartPointFormat {
                     fill_color: Some([0xC0, 0x00, 0x00, 0xFF]),
+                    gradient: None,
                     line_color: Some([0x00, 0x80, 0x00, 0xFF]),
                     line_width: Some(2.0),
                     marker: Some("diamond".into()),
@@ -101,6 +104,7 @@ fn point_fill_line_width_and_marker_round_trip() {
         *point,
         ChartPointFormat {
             fill_color: Some([0xC0, 0x00, 0x00, 0xFF]),
+            gradient: None,
             line_color: Some([0x00, 0x80, 0x00, 0xFF]),
             line_width: Some(2.0),
             marker: Some("diamond".into()),
@@ -194,4 +198,107 @@ fn native_dpt_wins_over_the_extension_per_property() {
     assert_eq!(point.line_width, Some(2.0), "the native width wins");
     assert_eq!(point.marker.as_deref(), Some("circle"), "the extension supplies the absent marker");
     assert_eq!(point.marker_size, Some(6.0), "the extension supplies the absent size");
+}
+
+#[test]
+fn point_gradient_round_trips() {
+    let mut gradient = ChartGradient::two_stop([0x10, 0x20, 0x30, 0xFF], [0x40, 0x50, 0x60, 0xFF]);
+    gradient.angle = Some(45.0);
+    let mut ch = chart(ChartKind::ColumnClustered);
+    ch.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            points: BTreeMap::from([(1, ChartPointFormat { gradient: Some(gradient.clone()), ..Default::default() })]),
+            ..Default::default()
+        },
+    );
+
+    let xml = write(&ch);
+    let start = xml.find(r#"<c:dPt><c:idx val="1"/>"#).expect("gradient-only point is written");
+    let end = start + xml[start..].find("</c:dPt>").expect("dPt closes");
+    let fragment = &xml[start..end];
+    assert!(fragment.contains("<c:spPr><a:gradFill><a:gsLst>"), "unexpected point XML: {fragment}");
+    assert!(fragment.contains(r#"<a:lin ang="2700000"/>"#), "unexpected point XML: {fragment}");
+    assert!(!fragment.contains("<a:solidFill>"), "a gradient replaces the solid fill: {fragment}");
+
+    let back = read(&xml);
+    let point = back.format.series.get(&0).expect("series format").point(1).expect("point 1");
+    assert_eq!(point.gradient, gradient.sanitized(), "the gradient round-trips");
+    assert_eq!(point.fill_color, None);
+}
+
+#[test]
+fn a_point_gradient_replaces_its_solid_fill() {
+    let mut gradient = ChartGradient::two_stop([0x00, 0x11, 0x22, 0xFF], [0x33, 0x44, 0x55, 0xFF]);
+    gradient.angle = Some(0.0);
+    let mut ch = chart(ChartKind::ColumnClustered);
+    ch.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            points: BTreeMap::from([(
+                1,
+                ChartPointFormat {
+                    fill_color: Some([0xAA, 0xBB, 0xCC, 0xFF]),
+                    gradient: Some(gradient.clone()),
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        },
+    );
+
+    let xml = write(&ch);
+    let start = xml.find(r#"<c:dPt><c:idx val="1"/>"#).expect("point is written");
+    let end = start + xml[start..].find("</c:dPt>").expect("dPt closes");
+    let fragment = &xml[start..end];
+    assert!(fragment.contains("<a:gradFill>"), "the gradient is the fill: {fragment}");
+    assert!(!fragment.contains("<a:solidFill>"), "the solid fill is omitted: {fragment}");
+    assert!(!fragment.contains("AABBCC"), "the solid fill colour is not written: {fragment}");
+
+    let back = read(&xml);
+    let point = back.format.series.get(&0).expect("series format").point(1).expect("point 1");
+    assert_eq!(point.gradient, gradient.sanitized());
+    assert_eq!(point.fill_color, None, "only the gradient fill survives a round trip");
+}
+
+#[test]
+fn a_native_point_gradient_wins_over_the_extension() {
+    let mut native = ChartGradient::two_stop([0x00, 0xFF, 0x00, 0xFF], [0x00, 0x00, 0xFF, 0xFF]);
+    native.angle = Some(0.0);
+    let stored = ChartGradient::two_stop([0xFF, 0x00, 0x00, 0xFF], [0xFF, 0xFF, 0x00, 0xFF]);
+    let gradient_xml = |gradient: &ChartGradient| {
+        let angle = gradient.angle.unwrap_or(0.0);
+        let stops: String = gradient
+            .stops
+            .iter()
+            .map(|stop| {
+                format!(
+                    r#"<a:gs pos="{}"><a:srgbClr val="{:02X}{:02X}{:02X}"/></a:gs>"#,
+                    u32::from(stop.pos) * 100,
+                    stop.color[0],
+                    stop.color[1],
+                    stop.color[2]
+                )
+            })
+            .collect();
+        format!(r#"<c:spPr><a:gradFill><a:gsLst>{stops}</a:gsLst><a:lin ang="{}"/></a:gradFill></c:spPr>"#, (angle * 60000.0) as i64)
+    };
+    let ser = format!(
+        "{}{}",
+        dpt(1, &gradient_xml(&native)),
+        "<c:val><c:numLit><c:ptCount val=\"4\"/></c:numLit></c:val>",
+    );
+    let ext = format!(
+        r#"{{"series":{{"0":{{"points":{{"1":{{"gradient":{{"stops":[{{"pos":0,"color":[{},{},{},255]}},{{"pos":1000,"color":[{},{},{},255]}}],"angle":0}}}}}}}}}}}}"#,
+        stored.stops[0].color[0],
+        stored.stops[0].color[1],
+        stored.stops[0].color[2],
+        stored.stops[1].color[0],
+        stored.stops[1].color[1],
+        stored.stops[1].color[2],
+    );
+    let chart = read(&native_chart(&ser, Some(&ext)));
+    let point = chart.format.series.get(&0).expect("series format").point(1).expect("point 1");
+    let expected = native.sanitized().expect("native gradient");
+    assert_eq!(point.gradient, Some(expected), "the native gradient wins over the stored extension");
 }

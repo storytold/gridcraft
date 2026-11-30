@@ -888,6 +888,9 @@ impl ChartSurface {
 #[serde(default)]
 pub struct ChartPointFormat {
     pub fill_color: Option<[u8; 4]>,
+    /// Gradient fill; when present the solid `fill_color` is ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<ChartGradient>,
     pub line_color: Option<[u8; 4]>,
     pub line_width: Option<f32>,
     pub marker: Option<String>,
@@ -1978,6 +1981,38 @@ mod tests {
         assert_eq!(back, format);
         assert_eq!(back.series[&0].points.len(), 2);
         assert_eq!(back.series[&0].point(1).and_then(|p| p.marker.as_deref()), Some("circle"));
+    }
+
+    #[test]
+    fn a_point_gradient_roundtrips_and_is_not_dropped() {
+        let gradient = ChartGradient::two_stop([4, 5, 6, 255], [7, 8, 9, 255]);
+        let mut format = ChartFormat::default();
+        format.point_mut(0, 1).gradient = Some(gradient.clone());
+        assert!(!format.is_default(), "a gradient-only point is a real override");
+        assert_eq!(format.series[&0].points.len(), 1);
+
+        // Clearing another point must not drop the gradient-only one, nor its series entry.
+        format.clear_point(0, 9);
+        assert_eq!(format.series[&0].point(1).and_then(|p| p.gradient.clone()).as_ref(), Some(&gradient));
+        assert!(!format.is_default());
+
+        let json = serde_json::to_string(&format).expect("serialize");
+        let back: ChartFormat = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, format);
+        assert_eq!(back.series[&0].point(1).and_then(|p| p.gradient.clone()).as_ref(), Some(&gradient));
+
+        let point_json = serde_json::to_value(format.series[&0].point(1).expect("point")).expect("serialize point");
+        assert_eq!(point_json["gradient"]["stops"].as_array().map(Vec::len), Some(2));
+        assert!(point_json.get("gradient").is_some());
+    }
+
+    #[test]
+    fn a_point_without_a_gradient_omits_it() {
+        let point = ChartPointFormat::default();
+        let json = serde_json::to_value(&point).expect("serialize");
+        assert!(json.get("gradient").is_none(), "an absent point gradient is not written");
+        let back: ChartPointFormat = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, point);
     }
 
     #[test]

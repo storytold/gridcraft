@@ -1169,7 +1169,7 @@ fn read_point_marker(marker: &El) -> Option<String> {
     }
 }
 
-/// The point's `spPr` fill and line (solid colours only) and `marker`; `None` when it states
+/// The point's `spPr` fill (solid or gradient), line and `marker`; `None` when it states
 /// nothing the model keeps.
 fn read_point_format(d: &El) -> Option<gridcraft_model::ChartPointFormat> {
     let sp = d.child("spPr");
@@ -1177,6 +1177,7 @@ fn read_point_format(d: &El) -> Option<gridcraft_model::ChartPointFormat> {
     let marker = d.child("marker");
     let point = gridcraft_model::ChartPointFormat {
         fill_color: sp.and_then(|sp| sp.child("solidFill")).and_then(read_rgba),
+        gradient: sp.and_then(|sp| sp.child("gradFill")).and_then(read_gradient),
         line_color: ln.and_then(|ln| ln.child("solidFill")).and_then(read_rgba),
         line_width: ln.and_then(|ln| ln.attr("w")).and_then(|w| w.parse::<f32>().ok()).map(|w| w / 12700.0),
         marker: marker.and_then(read_point_marker),
@@ -1223,8 +1224,12 @@ fn merge_native_point(
     custom: Option<&gridcraft_model::ChartPointFormat>,
 ) -> gridcraft_model::ChartPointFormat {
     let mut point = custom.cloned().unwrap_or_default();
-    if native.fill_color.is_some() {
+    if native.gradient.is_some() {
+        point.gradient = native.gradient.clone();
+        point.fill_color = None;
+    } else if native.fill_color.is_some() {
         point.fill_color = native.fill_color;
+        point.gradient = None;
     }
     if native.line_color.is_some() {
         point.line_color = native.line_color;
@@ -2351,10 +2356,15 @@ fn point_xml(index: u16, point: &gridcraft_model::ChartPointFormat) -> String {
         }
         x.push_str("</c:marker>");
     }
-    if point.fill_color.is_some() || point.line_color.is_some() || point.line_width.is_some() {
+    if point.gradient.is_some() || point.fill_color.is_some() || point.line_color.is_some() || point.line_width.is_some() {
         x.push_str("<c:spPr>");
-        if let Some(fill) = point.fill_color {
-            let _ = write!(x, "<a:solidFill>{}</a:solidFill>", rgba_xml(fill));
+        match point.gradient.as_ref().and_then(|gradient| gradient.sanitized()) {
+            Some(gradient) => x.push_str(&gradient_xml(&gradient)),
+            None => {
+                if let Some(fill) = point.fill_color {
+                    let _ = write!(x, "<a:solidFill>{}</a:solidFill>", rgba_xml(fill));
+                }
+            }
         }
         if point.line_color.is_some() || point.line_width.is_some() {
             x.push_str("<a:ln");
