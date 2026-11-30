@@ -9,6 +9,7 @@ pub enum FormulaLocale {
     #[default]
     En,
     Es,
+    Ru,
 }
 
 const SPANISH: &[(&str, &str)] = &[
@@ -30,28 +31,467 @@ const SPANISH: &[(&str, &str)] = &[
     ("FALSE", "FALSO"),
 ];
 
+// The Russian function-name table, from the ru-RU Excel aliases (tools/build_ru_names.py keeps
+// it in sync; entries whose Russian name is unknown keep the canonical spelling, which the
+// lookups below then resolve to themselves).
+const RUSSIAN: &[(&str, &str)] = &[
+    ("ACCRINT", "НАКОПДОХОД"),
+    ("ACCRINTM", "НАКОПДОХОДПОГАШ"),
+    ("ADDRESS", "АДРЕС"),
+    ("AGGREGATE", "АГРЕГАТ"),
+    ("AND", "И"),
+    ("AREAS", "ОБЛАСТИ"),
+    ("ARRAYTOTEXT", "МАССИВВТЕКСТ"),
+    ("AVEDEV", "СРОТКЛ"),
+    ("AVERAGE", "СРЗНАЧ"),
+    ("AVERAGEA", "СРЗНАЧА"),
+    ("AVERAGEIF", "СРЗНАЧЕСЛИ"),
+    ("AVERAGEIFS", "СРЗНАЧЕСЛИМН"),
+    ("BAHTTEXT", "БАТТЕКСТ"),
+    ("BESSELI", "БЕССЕЛЬ.I"),
+    ("BESSELJ", "БЕССЕЛЬ.J"),
+    ("BESSELK", "БЕССЕЛЬ.K"),
+    ("BESSELY", "БЕССЕЛЬ.Y"),
+    ("BETA.DIST", "БЕТА.РАСП"),
+    ("BETA.INV", "БЕТА.ОБР"),
+    ("BETADIST", "БЕТАРАСП"),
+    ("BETAINV", "БЕТАОБР"),
+    ("BIN2DEC", "ДВ.В.ДЕС"),
+    ("BIN2HEX", "ДВ.В.ШЕСТН"),
+    ("BIN2OCT", "ДВ.В.ВОСЬМ"),
+    ("BINOM.DIST", "БИНОМ.РАСП"),
+    ("BINOM.DIST.RANGE", "БИНОМ.РАСП.ДИАП"),
+    ("BINOM.INV", "БИНОМ.ОБР"),
+    ("BINOMDIST", "БИНОМРАСП"),
+    ("BITAND", "БИТ.И"),
+    ("BITLSHIFT", "БИТ.СДВИГЛ"),
+    ("BITOR", "БИТ.ИЛИ"),
+    ("BITRSHIFT", "БИТ.СДВИГП"),
+    ("BITXOR", "БИТ.ИСКЛИЛИ"),
+    ("BYCOL", "ПОСТОЛБ"),
+    ("BYROW", "ПОСТРОК"),
+    ("CEILING", "ОКРВВЕРХ"),
+    ("CEILING.MATH", "ОКРВВЕРХ.МАТ"),
+    ("CEILING.PRECISE", "ОКРВВЕРХ.ТОЧН"),
+    ("CELL", "ЯЧЕЙКА"),
+    ("CHAR", "СИМВОЛ"),
+    ("CHIDIST", "ХИ2РАСП"),
+    ("CHIINV", "ХИ2ОБР"),
+    ("CHISQ.DIST", "ХИ2.РАСП"),
+    ("CHISQ.DIST.RT", "ХИ2.РАСП.ПХ"),
+    ("CHISQ.INV", "ХИ2.ОБР"),
+    ("CHISQ.INV.RT", "ХИ2.ОБР.ПХ"),
+    ("CHISQ.TEST", "ХИ2.ТЕСТ"),
+    ("CHITEST", "ХИ2ТЕСТ"),
+    ("CHOOSE", "ВЫБОР"),
+    ("CHOOSECOLS", "ВЫБОРСТОЛБЦ"),
+    ("CHOOSEROWS", "ВЫБОРСТРОК"),
+    ("CLEAN", "ПЕЧСИМВ"),
+    ("CODE", "КОДСИМВ"),
+    ("COLUMN", "СТОЛБЕЦ"),
+    ("COLUMNS", "ЧИСЛСТОЛБ"),
+    ("COMBIN", "ЧИСЛКОМБ"),
+    ("COMBINA", "ЧИСЛКОМБА"),
+    ("COMPLEX", "КОМПЛЕКСН"),
+    ("CONCAT", "СЦЕП"),
+    ("CONCATENATE", "СЦЕПИТЬ"),
+    ("CONFIDENCE", "ДОВЕРИТ"),
+    ("CONFIDENCE.NORM", "ДОВЕРИТ.НОРМ"),
+    ("CONFIDENCE.T", "ДОВЕРИТ.СТЬЮДЕНТ"),
+    ("CONVERT", "ПРЕОБР"),
+    ("CORREL", "КОРРЕЛ"),
+    ("COUNT", "СЧЁТ"),
+    ("COUNTA", "СЧЁТЗ"),
+    ("COUNTBLANK", "СЧИТАТЬПУСТОТЫ"),
+    ("COUNTIF", "СЧЁТЕСЛИ"),
+    ("COUNTIFS", "СЧЁТЕСЛИМН"),
+    ("COUPDAYBS", "ДНЕЙКУПОНДО"),
+    ("COUPDAYS", "ДНЕЙКУПОН"),
+    ("COUPDAYSNC", "ДНЕЙКУПОНПОСЛЕ"),
+    ("COUPNCD", "ДАТАКУПОНПОСЛЕ"),
+    ("COUPNUM", "ЧИСЛКУПОН"),
+    ("COUPPCD", "ДАТАКУПОНДО"),
+    ("COVAR", "КОВАР"),
+    ("COVARIANCE.P", "КОВАРИАЦИЯ.Г"),
+    ("COVARIANCE.S", "КОВАРИАЦИЯ.В"),
+    ("CRITBINOM", "КРИТБИНОМ"),
+    ("CUBEKPIMEMBER", "КУБЭЛЕМЕНТКИП"),
+    ("CUBEMEMBER", "КУБЭЛЕМЕНТ"),
+    ("CUBEMEMBERPROPERTY", "КУБСВОЙСТВОЭЛЕМЕНТА"),
+    ("CUBESET", "КУБМНОЖЕСТВО"),
+    ("CUBESETCOUNT", "КУБЧИСЛОЭЛМНОЖ"),
+    ("CUBEVALUE", "КУБЗНАЧЕНИЕ"),
+    ("CUMIPMT", "ОБЩПЛАТ"),
+    ("CUMPRINC", "ОБЩДОХОД"),
+    ("DATE", "ДАТА"),
+    ("DATEDIF", "РАЗНДАТ"),
+    ("DATEVALUE", "ДАТАЗНАЧ"),
+    ("DAVERAGE", "БСРЗНАЧ"),
+    ("DAY", "ДЕНЬ"),
+    ("DAYS", "ДНИ"),
+    ("DAYS360", "ДНЕЙ360"),
+    ("DB", "ФУО"),
+    ("DCOUNT", "БСЧЁТ"),
+    ("DCOUNTA", "БСЧЁТА"),
+    ("DDB", "ДДОБ"),
+    ("DEC2BIN", "ДЕС.В.ДВ"),
+    ("DEC2HEX", "ДЕС.В.ШЕСТН"),
+    ("DEC2OCT", "ДЕС.В.ВОСЬМ"),
+    ("DECIMAL", "ДЕС"),
+    ("DEGREES", "ГРАДУСЫ"),
+    ("DELTA", "ДЕЛЬТА"),
+    ("DEVSQ", "КВАДРОТКЛ"),
+    ("DGET", "БИЗВЛЕЧЬ"),
+    ("DISC", "СКИДКА"),
+    ("DMAX", "БМАКС"),
+    ("DMIN", "БМИН"),
+    ("DOLLAR", "РУБЛЬ"),
+    ("DOLLARDE", "ДОЛЛДЕС"),
+    ("DOLLARFR", "ДОЛЛДРОБ"),
+    ("DPRODUCT", "БПРОИЗВЕД"),
+    ("DSTDEV", "БСТАНДОТКЛ"),
+    ("DSTDEVP", "БСТАНДОТКЛП"),
+    ("DSUM", "БДСУММ"),
+    ("DURATION", "ДЛИТ"),
+    ("DVAR", "БДИСП"),
+    ("DVARP", "БДИСПП"),
+    ("EDATE", "ДАТАМЕС"),
+    ("EFFECT", "ЭФФЕКТ"),
+    ("EOMONTH", "КОНМЕСЯЦА"),
+    ("ERF", "ФОШ"),
+    ("ERF.PRECISE", "ФОШ.ТОЧН"),
+    ("ERFC", "ДФОШ"),
+    ("ERFC.PRECISE", "ДФОШ.ТОЧН"),
+    ("ERROR.TYPE", "ТИП.ОШИБКИ"),
+    ("EVEN", "ЧЁТН"),
+    ("EXACT", "СОВПАД"),
+    ("EXPON.DIST", "ЭКСП.РАСП"),
+    ("EXPONDIST", "ЭКСПРАСП"),
+    ("F.DIST", "F.РАСП"),
+    ("F.DIST.RT", "F.РАСП.ПХ"),
+    ("F.INV", "F.ОБР"),
+    ("F.INV.RT", "F.ОБР.ПХ"),
+    ("F.TEST", "F.ТЕСТ"),
+    ("FACT", "ФАКТР"),
+    ("FACTDOUBLE", "ДВФАКТР"),
+    ("FALSE", "ЛОЖЬ"),
+    ("FDIST", "FРАСП"),
+    ("FILTER", "ФИЛЬТР"),
+    ("FIND", "НАЙТИ"),
+    ("FINDB", "НАЙТИБ"),
+    ("FINV", "FОБР"),
+    ("FISHER", "ФИШЕР"),
+    ("FISHERINV", "ФИШЕРОБР"),
+    ("FIXED", "ФИКСИРОВАН"),
+    ("FLOOR", "ОКРВНИЗ"),
+    ("FLOOR.MATH", "ОКРВНИЗ.МАТ"),
+    ("FLOOR.PRECISE", "ОКРВНИЗ.ТОЧН"),
+    ("FORECAST", "ПРЕДСКАЗ"),
+    ("FORECAST.ETS", "ПРЕДСКАЗ.ETS"),
+    ("FORECAST.ETS.CONFINT", "ПРЕДСКАЗ.ETS.ДОВИНТЕРВАЛ"),
+    ("FORECAST.ETS.SEASONALITY", "ПРЕДСКАЗ.ETS.СЕЗОННОСТЬ"),
+    ("FORECAST.ETS.STAT", "ПРЕДСКАЗ.ETS.СТАТ"),
+    ("FORECAST.LINEAR", "ПРЕДСКАЗ.ЛИНЕЙНЫЙ"),
+    ("FORMULATEXT", "Ф.ТЕКСТ"),
+    ("FREQUENCY", "ЧАСТОТА"),
+    ("FTEST", "FТЕСТ"),
+    ("FV", "БС"),
+    ("FVSCHEDULE", "БЗРАСПИС"),
+    ("GAMMA", "ГАММА"),
+    ("GAMMA.DIST", "ГАММА.РАСП"),
+    ("GAMMA.INV", "ГАММА.ОБР"),
+    ("GAMMADIST", "ГАММАРАСП"),
+    ("GAMMAINV", "ГАММАОБР"),
+    ("GAMMALN", "ГАММАНЛОГ"),
+    ("GAMMALN.PRECISE", "ГАММАНЛОГ.ТОЧН"),
+    ("GAUSS", "ГАУСС"),
+    ("GCD", "НОД"),
+    ("GEOMEAN", "СРГЕОМ"),
+    ("GESTEP", "ПОРОГ"),
+    ("GETPIVOTDATA", "ПОЛУЧИТЬ.ДАННЫЕ.СВОДНОЙ.ТАБЛИЦЫ"),
+    ("GROWTH", "РОСТ"),
+    ("HARMEAN", "СРГАРМ"),
+    ("HEX2BIN", "ШЕСТН.В.ДВ"),
+    ("HEX2DEC", "ШЕСТН.В.ДЕС"),
+    ("HEX2OCT", "ШЕСТН.В.ВОСЬМ"),
+    ("HLOOKUP", "ГПР"),
+    ("HOUR", "ЧАС"),
+    ("HYPERLINK", "ГИПЕРССЫЛКА"),
+    ("HYPGEOM.DIST", "ГИПЕРГЕОМ.РАСП"),
+    ("HYPGEOMDIST", "ГИПЕРГЕОМРАСП"),
+    ("IF", "ЕСЛИ"),
+    ("IFERROR", "ЕСЛИОШИБКА"),
+    ("IFNA", "ЕСНД"),
+    ("IFS", "УСЛОВИЯ"),
+    ("IMABS", "МНИМ.ABS"),
+    ("IMAGINARY", "МНИМ.ЧАСТЬ"),
+    ("IMARGUMENT", "МНИМ.АРГ"),
+    ("IMCONJUGATE", "МНИМ.СОПРЯЖ"),
+    ("IMCOS", "МНИМ.COS"),
+    ("IMDIV", "МНИМ.ДЕЛ"),
+    ("IMEXP", "МНИМ.EXP"),
+    ("IMLN", "МНИМ.LN"),
+    ("IMLOG10", "МНИМ.LOG10"),
+    ("IMLOG2", "МНИМ.LOG2"),
+    ("IMPOWER", "МНИМ.СТЕПЕНЬ"),
+    ("IMPRODUCT", "МНИМ.ПРОИЗВ"),
+    ("IMREAL", "МНИМ.ВЕЩ"),
+    ("IMSIN", "МНИМ.SIN"),
+    ("IMSQRT", "МНИМ.КОРЕНЬ"),
+    ("IMSUB", "МНИМ.РАЗН"),
+    ("IMSUM", "МНИМ.СУММ"),
+    ("INDEX", "ИНДЕКС"),
+    ("INDIRECT", "ДВССЫЛ"),
+    ("INT", "ЦЕЛОЕ"),
+    ("INTERCEPT", "ОТРЕЗОК"),
+    ("INTRATE", "ИНОРМА"),
+    ("IPMT", "ПРПЛТ"),
+    ("IRR", "ВСД"),
+    ("ISBLANK", "ЕПУСТО"),
+    ("ISERR", "ЕОШ"),
+    ("ISERROR", "ЕОШИБКА"),
+    ("ISEVEN", "ЕЧЁТ"),
+    ("ISFORMULA", "ЕФОРМУЛА"),
+    ("ISLOGICAL", "ЕЛОГИЧ"),
+    ("ISNA", "ЕНД"),
+    ("ISNONTEXT", "ЕНЕТЕКСТ"),
+    ("ISNUMBER", "ЕЧИСЛО"),
+    ("ISO.CEILING", "ОКРВВЕРХ.ТОЧНО"),
+    ("ISODD", "ЕНЕЧЁТ"),
+    ("ISOWEEKNUM", "НОМНЕДЕЛИ.ISO"),
+    ("ISPMT", "ПРОЦПЛАТ"),
+    ("ISREF", "ЕССЫЛКА"),
+    ("ISTEXT", "ЕТЕКСТ"),
+    ("KURT", "ЭКСЦЕСС"),
+    ("LARGE", "НАИБОЛЬШИЙ"),
+    ("LCM", "НОК"),
+    ("LEFT", "ЛЕВСИМВ"),
+    ("LEFTB", "ЛЕВСИМВБ"),
+    ("LEN", "ДЛСТР"),
+    ("LENB", "ДЛСТРБ"),
+    ("LINEST", "ЛИНЕЙН"),
+    ("LOGEST", "ЛГРФПРИБЛ"),
+    ("LOGINV", "ЛОГНОРМОБР"),
+    ("LOGNORM.DIST", "ЛОГНОРМ.РАСП"),
+    ("LOGNORM.INV", "ЛОГНОРМ.ОБР"),
+    ("LOGNORMDIST", "ЛОГНОРМРАСП"),
+    ("LOOKUP", "ПРОСМОТР"),
+    ("LOWER", "СТРОЧН"),
+    ("MATCH", "ПОИСКПОЗ"),
+    ("MAX", "МАКС"),
+    ("MAXA", "МАКСА"),
+    ("MAXIFS", "МАКСЕСЛИ"),
+    ("MDETERM", "МОПРЕД"),
+    ("MDURATION", "МДЛИТ"),
+    ("MEDIAN", "МЕДИАНА"),
+    ("MID", "ПСТР"),
+    ("MIDB", "ПСТРБ"),
+    ("MIN", "МИН"),
+    ("MINA", "МИНА"),
+    ("MINIFS", "МИНЕСЛИ"),
+    ("MINUTE", "МИНУТЫ"),
+    ("MINVERSE", "МОБР"),
+    ("MIRR", "МВСД"),
+    ("MMULT", "МУМНОЖ"),
+    ("MOD", "ОСТАТ"),
+    ("MODE", "МОДА"),
+    ("MODE.MULT", "МОДА.НСКЛ"),
+    ("MODE.SNGL", "МОДА.ОДН"),
+    ("MONTH", "МЕСЯЦ"),
+    ("MROUND", "ОКРУГЛТ"),
+    ("MULTINOMIAL", "МУЛЬТИНОМ"),
+    ("N", "Ч"),
+    ("NA", "НД"),
+    ("NEGBINOM.DIST", "ОТРБИНОМ.РАСП"),
+    ("NEGBINOMDIST", "ОТРБИНОМРАСП"),
+    ("NETWORKDAYS", "ЧИСТРАБДНИ"),
+    ("NETWORKDAYS.INTL", "ЧИСТРАБДНИ.МЕЖД"),
+    ("NOMINAL", "НОМИНАЛ"),
+    ("NORM.DIST", "НОРМ.РАСП"),
+    ("NORM.INV", "НОРМ.ОБР"),
+    ("NORM.S.DIST", "НОРМ.СТ.РАСП"),
+    ("NORM.S.INV", "НОРМ.СТ.ОБР"),
+    ("NORMDIST", "НОРМРАСП"),
+    ("NORMINV", "НОРМОБР"),
+    ("NORMSDIST", "НОРМСТРАСП"),
+    ("NORMSINV", "НОРМСТОБР"),
+    ("NOT", "НЕ"),
+    ("NOW", "ТДАТА"),
+    ("NPER", "КПЕР"),
+    ("NPV", "ЧПС"),
+    ("NUMBERVALUE", "ЧЗНАЧ"),
+    ("OCT2BIN", "ВОСЬМ.В.ДВ"),
+    ("OCT2DEC", "ВОСЬМ.В.ДЕС"),
+    ("OCT2HEX", "ВОСЬМ.В.ШЕСТН"),
+    ("ODD", "НЕЧЁТ"),
+    ("ODDFPRICE", "ЦЕНАПЕРВНЕРЕГ"),
+    ("ODDFYIELD", "ДОХОДПЕРВНЕРЕГ"),
+    ("ODDLPRICE", "ЦЕНАПОСЛНЕРЕГ"),
+    ("ODDLYIELD", "ДОХОДПОСЛНЕРЕГ"),
+    ("OFFSET", "СМЕЩ"),
+    ("OR", "ИЛИ"),
+    ("PEARSON", "ПИРСОН"),
+    ("PERCENTILE", "ПЕРСЕНТИЛЬ"),
+    ("PERCENTILE.EXC", "ПЕРСЕНТИЛЬ.ИСКЛ"),
+    ("PERCENTILE.INC", "ПЕРСЕНТИЛЬ.ВКЛ"),
+    ("PERCENTRANK", "ПРОЦЕНТРАНГ"),
+    ("PERCENTRANK.EXC", "ПРОЦЕНТРАНГ.ИСКЛ"),
+    ("PERCENTRANK.INC", "ПРОЦЕНТРАНГ.ВКЛ"),
+    ("PERMUT", "ПЕРЕСТ"),
+    ("PERMUTATIONA", "ПЕРЕСТА"),
+    ("PHI", "ФИ"),
+    ("PHONETIC", "ФОНЕТИЧЕСКИЙ"),
+    ("PI", "ПИ"),
+    ("PMT", "ПЛТ"),
+    ("POISSON", "ПУАССОН"),
+    ("POISSON.DIST", "ПУАССОН.РАСП"),
+    ("POWER", "СТЕПЕНЬ"),
+    ("PPMT", "ОСНПЛТ"),
+    ("PRICE", "ЦЕНА"),
+    ("PRICEDISC", "ЦЕНАСКИДКА"),
+    ("PRICEMAT", "ЦЕНАПОГАШ"),
+    ("PROB", "ВЕРОЯТНОСТЬ"),
+    ("PRODUCT", "ПРОИЗВЕД"),
+    ("PROPER", "ПРОПНАЧ"),
+    ("PV", "ПС"),
+    ("QUARTILE", "КВАРТИЛЬ"),
+    ("QUARTILE.EXC", "КВАРТИЛЬ.ИСКЛ"),
+    ("QUARTILE.INC", "КВАРТИЛЬ.ВКЛ"),
+    ("QUOTIENT", "ЧАСТНОЕ"),
+    ("RADIANS", "РАДИАНЫ"),
+    ("RAND", "СЛЧИС"),
+    ("RANDARRAY", "СЛУЧМАССИВ"),
+    ("RANDBETWEEN", "СЛУЧМЕЖДУ"),
+    ("RANK", "РАНГ"),
+    ("RANK.AVG", "РАНГ.СР"),
+    ("RANK.EQ", "РАНГ.РВ"),
+    ("RATE", "СТАВКА"),
+    ("RECEIVED", "ПОЛУЧЕНО"),
+    ("REPLACE", "ЗАМЕНИТЬ"),
+    ("REPLACEB", "ЗАМЕНИТЬБ"),
+    ("REPT", "ПОВТОР"),
+    ("RIGHT", "ПРАВСИМВ"),
+    ("RIGHTB", "ПРАВСИМВБ"),
+    ("ROMAN", "РИМСКОЕ"),
+    ("ROUND", "ОКРУГЛ"),
+    ("ROUNDDOWN", "ОКРУГЛВНИЗ"),
+    ("ROUNDUP", "ОКРУГЛВВЕРХ"),
+    ("ROW", "СТРОКА"),
+    ("ROWS", "ЧСТРОК"),
+    ("RSQ", "КВПИРСОН"),
+    ("SEARCH", "ПОИСК"),
+    ("SEARCHB", "ПОИСКБ"),
+    ("SECOND", "СЕКУНДЫ"),
+    ("SERIESSUM", "РЯД.СУММ"),
+    ("SHEET", "ЛИСТ"),
+    ("SHEETS", "ЛИСТЫ"),
+    ("SIGN", "ЗНАК"),
+    ("SKEW", "СКОС"),
+    ("SKEW.P", "СКОС.Д"),
+    ("SLN", "АПЛ"),
+    ("SLOPE", "НАКЛОН"),
+    ("SMALL", "НАИМЕНЬШИЙ"),
+    ("SORT", "СОРТ"),
+    ("SORTBY", "СОРТПО"),
+    ("SQRT", "КОРЕНЬ"),
+    ("SQRTPI", "КОРЕНЬПИ"),
+    ("STANDARDIZE", "НОРМАЛИЗАЦИЯ"),
+    ("STDEV", "СТАНДОТКЛОН"),
+    ("STDEV.P", "СТАНДОТКЛОН.Г"),
+    ("STDEV.S", "СТАНДОТКЛОН.В"),
+    ("STDEVA", "СТАНДОТКЛОНА"),
+    ("STDEVP", "СТАНДОТКЛОНП"),
+    ("STDEVPA", "СТАНДОТКЛОНПА"),
+    ("STEYX", "СТОШYX"),
+    ("SUBSTITUTE", "ПОДСТАВИТЬ"),
+    ("SUBTOTAL", "ПРОМЕЖУТОЧНЫЕ.ИТОГИ"),
+    ("SUM", "СУММ"),
+    ("SUMIF", "СУММЕСЛИ"),
+    ("SUMIFS", "СУММЕСЛИМН"),
+    ("SUMPRODUCT", "СУММПРОИЗВ"),
+    ("SUMSQ", "СУММКВ"),
+    ("SUMX2MY2", "СУММКВРАЗН"),
+    ("SUMX2PY2", "СУММСУММКВ"),
+    ("SUMXMY2", "СУММРАЗНКВ"),
+    ("SWITCH", "ПЕРЕКЛ"),
+    ("SYD", "АСЧ"),
+    ("T.DIST", "СТЬЮДЕНТ.РАСП"),
+    ("T.DIST.2T", "СТЬЮДЕНТ.РАСП.2Х"),
+    ("T.DIST.RT", "СТЬЮДЕНТ.РАСП.ПХ"),
+    ("T.INV", "СТЬЮДЕНТ.ОБР"),
+    ("T.INV.2T", "СТЬЮДЕНТ.ОБР.2Х"),
+    ("T.TEST", "СТЬЮДЕНТ.ТЕСТ"),
+    ("TBILLEQ", "РАВНОКЧЕК"),
+    ("TBILLPRICE", "ЦЕНАКЧЕК"),
+    ("TBILLYIELD", "ДОХОДКЧЕК"),
+    ("TDIST", "СТЬЮДРАСП"),
+    ("TEXT", "ТЕКСТ"),
+    ("TIME", "ВРЕМЯ"),
+    ("TIMEVALUE", "ВРЕМЗНАЧ"),
+    ("TINV", "СТЬЮДРАСПОБР"),
+    ("TODAY", "СЕГОДНЯ"),
+    ("TRANSPOSE", "ТРАНСП"),
+    ("TREND", "ТЕНДЕНЦИЯ"),
+    ("TRIM", "СЖПРОБЕЛЫ"),
+    ("TRIMMEAN", "УРЕЗСРЕДНЕЕ"),
+    ("TRUE", "ИСТИНА"),
+    ("TRUNC", "ОТБР"),
+    ("TTEST", "ТТЕСТ"),
+    ("TYPE", "ТИП"),
+    ("UNIQUE", "УНИК"),
+    ("UPPER", "ПРОПИСН"),
+    ("USDOLLAR", "ДОЛЛАР"),
+    ("VALUE", "ЗНАЧЕН"),
+    ("VAR", "ДИСП"),
+    ("VAR.P", "ДИСП.Г"),
+    ("VAR.S", "ДИСП.В"),
+    ("VARA", "ДИСПА"),
+    ("VARP", "ДИСПР"),
+    ("VARPA", "ДИСПРА"),
+    ("VDB", "ПУО"),
+    ("VLOOKUP", "ВПР"),
+    ("WEEKDAY", "ДЕНЬНЕД"),
+    ("WEEKNUM", "НОМНЕДЕЛИ"),
+    ("WEIBULL", "ВЕЙБУЛЛ"),
+    ("WEIBULL.DIST", "ВЕЙБУЛЛ.РАСП"),
+    ("WORKDAY", "РАБДЕНЬ"),
+    ("WORKDAY.INTL", "РАБДЕНЬ.МЕЖД"),
+    ("XIRR", "ЧИСТВНДОХ"),
+    ("XLOOKUP", "ПРОСМОТРX"),
+    ("XMATCH", "ПОИСКПОЗX"),
+    ("XNPV", "ЧИСТНЗ"),
+    ("XOR", "ИСКЛИЛИ"),
+    ("YEAR", "ГОД"),
+    ("YEARFRAC", "ДОЛЯГОДА"),
+    ("YIELD", "ДОХОД"),
+    ("YIELDDISC", "ДОХОДСКИДКА"),
+    ("YIELDMAT", "ДОХОДПОГАШ"),
+    ("Z.TEST", "Z.ТЕСТ"),
+    ("ZTEST", "ЖТЕСТ"),
+];
+
 impl FormulaLocale {
     pub fn list_separator(self) -> char {
-        if self == Self::Es { ';' } else { ',' }
+        if matches!(self, Self::Es | Self::Ru) { ';' } else { ',' }
     }
     pub fn decimal_separator(self) -> char {
         if self == Self::Es { ',' } else { '.' }
     }
     pub fn array_column_separator(self) -> char {
-        if self == Self::Es { '\\' } else { ',' }
+        if matches!(self, Self::Es | Self::Ru) { '\\' } else { ',' }
     }
     pub fn function_name(self, canonical: &str) -> &str {
-        if self == Self::Es {
-            SPANISH.iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, es)| *es).unwrap_or(canonical)
-        } else {
-            canonical
+        match self {
+            Self::Es => SPANISH.iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, es)| *es).unwrap_or(canonical),
+            Self::Ru => RUSSIAN.iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, ru)| *ru).unwrap_or(canonical),
+            Self::En => canonical,
         }
     }
     pub fn canonical_name(self, localized: &str) -> &str {
-        if self == Self::Es {
-            SPANISH.iter().find(|(_, es)| es.eq_ignore_ascii_case(localized)).map(|(en, _)| *en).unwrap_or(localized)
-        } else {
-            localized
+        match self {
+            Self::Es => SPANISH.iter().find(|(_, es)| es.eq_ignore_ascii_case(localized)).map(|(en, _)| *en).unwrap_or(localized),
+            Self::Ru => RUSSIAN.iter().find(|(_, ru)| eq_ignore_russian(ru, localized)).map(|(en, _)| *en).unwrap_or(localized),
+            Self::En => localized,
         }
     }
 }
@@ -60,8 +500,8 @@ impl FormulaLocale {
 /// LET/LAMBDA bindings take precedence over aliases. File and API syntax uses [`crate::parse`].
 pub fn parse_input(src: &str, locale: FormulaLocale, known_name: impl Fn(&str) -> bool) -> Result<Expr, ParseError> {
     let mut expr = parser::parse_syntax(src, locale)?;
-    if locale == FormulaLocale::Es {
-        normalize(&mut expr, &known_name, &mut Bindings::default(), 0, false)?;
+    if matches!(locale, FormulaLocale::Es | FormulaLocale::Ru) {
+        normalize(&mut expr, locale, &known_name, &mut Bindings::default(), 0, false)?;
     }
     Ok(expr)
 }
@@ -96,7 +536,7 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
         return Ok(crate::print(expr));
     }
     let mut expr = expr.clone();
-    normalize(&mut expr, &known_name, &mut Bindings::default(), 0, true)?;
+    normalize(&mut expr, locale, &known_name, &mut Bindings::default(), 0, true)?;
     let canonical = crate::print(&expr);
     let tokens = crate::lexer::tokenize(&canonical).map_err(|e| ParseError { msg: e.msg, pos: e.pos })?;
     let mut out = String::new();
@@ -121,14 +561,44 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
     Ok(out)
 }
 
-pub(crate) fn boolean_alias(name: &str) -> Option<bool> {
-    if name.eq_ignore_ascii_case("VERDADERO") {
+/// Caseless compare for Cyrillic aliases (ASCII-only `eq_ignore_ascii_case` would miss it).
+fn eq_ignore_russian(a: &str, b: &str) -> bool {
+    // Russian Excel treats `ё` and `е` as the same letter (COUNT is СЧЁТ and СЧЕТ), so folding
+    // case alone would reject the spellings users type.
+    let fold = |s: &str| s.chars().flat_map(char::to_uppercase).map(|c| if c == 'Ё' { 'Е' } else { c }).collect::<Vec<_>>();
+    fold(a) == fold(b)
+}
+
+pub(crate) fn boolean_alias(name: &str, locale: FormulaLocale) -> Option<bool> {
+    // The parser only routes non-English locales here; English spellings are lexed as Tok::Bool.
+    let (t, f) = locale.boolean_aliases();
+    if eq_ignore_russian(name, t) {
         Some(true)
-    } else if name.eq_ignore_ascii_case("FALSO") {
+    } else if eq_ignore_russian(name, f) {
         Some(false)
     } else {
         None
     }
+}
+
+impl FormulaLocale {
+    /// The locale's `TRUE`/`FALSE` literals, for displaying a boolean as a name.
+    pub(crate) fn boolean_aliases(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Es => ("VERDADERO", "FALSO"),
+            Self::Ru => (name_true(), name_false()),
+            Self::En => ("TRUE", "FALSE"),
+        }
+    }
+}
+
+/// The Russian `TRUE`/`FALSE` literals, so the parser and `normalize` agree on one spelling.
+fn name_true() -> &'static str {
+    "ИСТИНА"
+}
+
+fn name_false() -> &'static str {
+    "ЛОЖЬ"
 }
 
 /// The LET/LAMBDA names in scope, with how many times each is bound, so a lookup is one probe
@@ -167,20 +637,28 @@ impl Bindings {
     }
 }
 
-fn normalize(expr: &mut Expr, known_name: &impl Fn(&str) -> bool, bindings: &mut Bindings, depth: usize, display: bool) -> Result<(), ParseError> {
+fn normalize(
+    expr: &mut Expr,
+    locale: FormulaLocale,
+    known_name: &impl Fn(&str) -> bool,
+    bindings: &mut Bindings,
+    depth: usize,
+    display: bool,
+) -> Result<(), ParseError> {
     if depth > parser::MAX_DEPTH {
         return Err(ParseError { msg: "formula is nested too deeply".into(), pos: 0 });
     }
     let bound = |name: &str, bindings: &Bindings| bindings.contains(name) || known_name(name);
     match expr {
         Expr::Bool(value) if display => {
-            let alias = if *value { "VERDADERO" } else { "FALSO" };
+            let (t, f) = locale.boolean_aliases();
+            let alias = if *value { t } else { f };
             if !bound(alias, bindings) {
                 *expr = Expr::Name(alias.into());
             }
         }
         Expr::Name(name) if !display && !bound(name, bindings) => {
-            if let Some(value) = boolean_alias(name) {
+            if let Some(value) = boolean_alias(name, locale) {
                 *expr = Expr::Bool(value);
             }
         }
@@ -190,13 +668,13 @@ fn normalize(expr: &mut Expr, known_name: &impl Fn(&str) -> bool, bindings: &mut
                 for pair in pairs.chunks_mut(2) {
                     if let [declaration, value] = pair {
                         // The new name is not in scope in its own value expression.
-                        normalize(value, known_name, bindings, depth + 1, display)?;
+                        normalize(value, locale, known_name, bindings, depth + 1, display)?;
                         if let Expr::Name(name) = declaration {
                             bindings.push(name);
                         }
                     }
                 }
-                normalize(body, known_name, bindings, depth + 1, display)?;
+                normalize(body, locale, known_name, bindings, depth + 1, display)?;
             }
             bindings.truncate(saved);
         }
@@ -208,40 +686,40 @@ fn normalize(expr: &mut Expr, known_name: &impl Fn(&str) -> bool, bindings: &mut
                         bindings.push(name);
                     }
                 }
-                normalize(body, known_name, bindings, depth + 1, display)?;
+                normalize(body, locale, known_name, bindings, depth + 1, display)?;
             }
             bindings.truncate(saved);
         }
         Expr::Call(name, args) => {
-            let alias = if display { FormulaLocale::Es.function_name(name) } else { FormulaLocale::Es.canonical_name(name) };
+            let alias = if display { locale.function_name(name) } else { locale.canonical_name(name) };
             if !bound(name, bindings) && (!display || !bound(alias, bindings)) {
                 *name = alias.to_string();
             }
             for arg in args {
-                normalize(arg, known_name, bindings, depth + 1, display)?;
+                normalize(arg, locale, known_name, bindings, depth + 1, display)?;
             }
         }
         Expr::Invoke(callee, args) => {
-            normalize(callee, known_name, bindings, depth + 1, display)?;
+            normalize(callee, locale, known_name, bindings, depth + 1, display)?;
             for arg in args {
-                normalize(arg, known_name, bindings, depth + 1, display)?;
+                normalize(arg, locale, known_name, bindings, depth + 1, display)?;
             }
         }
-        Expr::Unary(_, child) | Expr::Paren(child) => normalize(child, known_name, bindings, depth + 1, display)?,
+        Expr::Unary(_, child) | Expr::Paren(child) => normalize(child, locale, known_name, bindings, depth + 1, display)?,
         Expr::Binary(..) => {
             // Follow the left spine of a flat chain (A1+A2+…) in a loop: it is not nesting.
             // Each call leaves `bindings` as it found them, so the order does not matter.
             let mut node = expr;
             while let Expr::Binary(_, left, right) = node {
-                normalize(right, known_name, bindings, depth + 1, display)?;
+                normalize(right, locale, known_name, bindings, depth + 1, display)?;
                 node = left;
             }
-            normalize(node, known_name, bindings, depth, display)?;
+            normalize(node, locale, known_name, bindings, depth, display)?;
         }
         Expr::Array(rows) if display => {
             for row in rows {
                 for child in row {
-                    normalize(child, known_name, bindings, depth + 1, display)?;
+                    normalize(child, locale, known_name, bindings, depth + 1, display)?;
                 }
             }
         }
