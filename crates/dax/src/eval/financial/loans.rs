@@ -78,6 +78,14 @@ fn type_flag(value: f64) -> bool {
     value != 0.0
 }
 
+/// `(1 + r)^n - 1`, evaluated without subtracting two rounded values.
+///
+/// At a tiny rate the growth factor rounds to `1.0` and `growth - 1` collapses to zero, while
+/// `expm1(n * ln1p(r))` keeps the limit `n * r`.
+fn growth_minus_one(rate: f64, nper: f64) -> f64 {
+    (nper * rate.ln_1p()).exp_m1()
+}
+
 /// `(1 + rate) ^ nper` via `ln1p`/`exp`, valid only for `rate > -1`.
 fn growth(rate: f64, nper: f64) -> f64 {
     (nper * rate.ln_1p()).exp()
@@ -113,7 +121,7 @@ fn payment(name: &str, rate: f64, nper: f64, pv: f64, fv: f64, advance: bool) ->
         return Ok(-(pv + fv) / nper);
     }
     let factor = growth(rate, nper);
-    let annuity = factor - 1.0;
+    let annuity = growth_minus_one(rate, nper);
     if annuity == 0.0 {
         return Err(division_by_zero(name));
     }
@@ -138,7 +146,7 @@ fn future_value(name: &str, rate: f64, nper: f64, pmt: f64, pv: f64, advance: bo
     }
     let factor = growth(rate, nper);
     let advance_factor = if advance { 1.0 + rate } else { 1.0 };
-    Ok(-(pv * factor + pmt * advance_factor * (factor - 1.0) / rate))
+    Ok(-(pv * factor + pmt * advance_factor * growth_minus_one(rate, nper) / rate))
 }
 
 fn pv(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
@@ -161,7 +169,7 @@ fn present_value(name: &str, rate: f64, nper: f64, pmt: f64, fv: f64, advance: b
         return Err(division_by_zero(name));
     }
     let advance_factor = if advance { 1.0 + rate } else { 1.0 };
-    Ok(-(fv + pmt * advance_factor * (factor - 1.0) / rate) / factor)
+    Ok(-(fv + pmt * advance_factor * growth_minus_one(rate, nper) / rate) / factor)
 }
 
 fn nper(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {

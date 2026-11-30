@@ -228,3 +228,11 @@ fn rate_reports_a_non_converged_candidate() {
         Err(message) => assert!(message.contains("did not converge"), "{message}"),
     }
 }
+
+#[test]
+fn tiny_rates_keep_the_annuity_limit() {
+    // `growth - 1` rounds to zero at 1e-17; the annuity factor must keep its limit of `nper`.
+    assert_close(number("PMT(1e-17, 10, 100)"), -10.0, "PMT at a tiny rate");
+    assert_close(number("FV(1e-17, 10, -10)"), 100.0, "FV at a tiny rate");
+    assert_close(number("PV(1e-17, 10, -10)"), 100.0, "PV at a tiny rate");
+}

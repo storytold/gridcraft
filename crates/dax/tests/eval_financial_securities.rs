@@ -305,3 +305,10 @@ fn accrint_false_starts_at_first_interest_after_settlement_passes_it() {
     // coupon-boundary start's 75.
     close(value("ACCRINT(DATE(2024,1,1), DATE(2025,1,1), DATE(2025,4,1), 0.1, 1000, 2, 0, FALSE)"), 25.0, 1e-12);
 }
+
+#[test]
+fn the_upper_date_limit_ignores_the_time_of_day() {
+    // 9999-12-31 at noon has serial 2958465.5; the whole day is the documented upper limit.
+    let count = value("COUPNUM(DATE(2024,1,1), DATE(9999,12,31) + 0.5, 1)");
+    assert!(count > 0.0, "{count}");
+}

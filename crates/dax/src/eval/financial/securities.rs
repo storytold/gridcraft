@@ -124,11 +124,13 @@ fn num_error(name: &str, detail: &str) -> EvalError {
 
 /// Truncated date argument (Excel truncates dates to whole days).
 fn date_arg(a: &support::Args<'_>, index: usize) -> Result<f64, EvalError> {
-    let serial = a.date(index)?;
+    // Truncate first: 9999-12-31 at noon has serial 2958465.5, and only the whole day is the
+    // documented upper limit (dates in year 10000 stay out of range).
+    let serial = a.date(index)?.floor();
     if !(0.0..=2_958_465.0).contains(&serial) {
         return Err(num_error(a.name, "date argument is out of range"));
     }
-    Ok(serial.floor())
+    Ok(serial)
 }
 
 /// Optional day-count basis: 0..4, truncated to an integer, defaulting to 0.
