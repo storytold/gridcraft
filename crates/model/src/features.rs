@@ -706,6 +706,17 @@ pub struct ChartSurface {
     pub border_width: Option<f32>,
 }
 
+/// Visual overrides for one point of a series; absent properties retain the series' own values.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartPointFormat {
+    pub fill_color: Option<[u8; 4]>,
+    pub line_color: Option<[u8; 4]>,
+    pub line_width: Option<f32>,
+    pub marker: Option<String>,
+    pub marker_size: Option<f32>,
+}
+
 /// Visual overrides for one series; absent properties retain renderer or workbook defaults.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -723,6 +734,16 @@ pub struct ChartSeriesFormat {
     pub marker_border_color: Option<[u8; 4]>,
     pub marker_border_width: Option<f32>,
     pub smooth: Option<bool>,
+    /// Per-point overrides (`c:dPt`), keyed by the point's position in the series data.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub points: std::collections::BTreeMap<u16, ChartPointFormat>,
+}
+
+impl ChartSeriesFormat {
+    /// The override for the point at `index`, if any.
+    pub fn point(&self, index: u16) -> Option<&ChartPointFormat> {
+        self.points.get(&index)
+    }
 }
 
 /// Optional chart-wide, axis, series, and text formatting.
@@ -764,6 +785,21 @@ impl ChartFormat {
     /// non-default.
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The override for a point of `series`, created (with the series' format) when missing.
+    pub fn point_mut(&mut self, series: usize, index: u16) -> &mut ChartPointFormat {
+        self.series.entry(series).or_default().points.entry(index).or_default()
+    }
+
+    /// Drops a point override, then the series' format if nothing else is set.
+    pub fn clear_point(&mut self, series: usize, index: u16) {
+        if let Some(format) = self.series.get_mut(&series) {
+            format.points.remove(&index);
+            if *format == ChartSeriesFormat::default() {
+                self.series.remove(&series);
+            }
+        }
     }
 
     /// Resolves a text role by taking its explicit properties, then falling back to `chart`.
@@ -1740,6 +1776,49 @@ mod tests {
         };
         assert!(format.text_style("title").caps, "roles inherit the chart's capitals");
         assert_eq!(ChartTextFormat::default(), ChartTextFormat { size: None, ..Default::default() });
+    }
+
+    #[test]
+    fn point_formats_roundtrip_by_index() {
+        let mut format = ChartFormat::default();
+        format.point_mut(0, 1).marker = Some("circle".into());
+        *format.point_mut(0, 3) = ChartPointFormat { fill_color: Some([9, 8, 7, 255]), line_width: Some(2.5), ..Default::default() };
+        let json = serde_json::to_string(&format).expect("serialize");
+        let back: ChartFormat = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, format);
+        assert_eq!(back.series[&0].points.len(), 2);
+        assert_eq!(back.series[&0].point(1).and_then(|p| p.marker.as_deref()), Some("circle"));
+    }
+
+    #[test]
+    fn a_default_chart_format_loads_with_no_points() {
+        let format: ChartFormat = serde_json::from_str("{}").expect("deserialize");
+        assert!(format.series.is_empty());
+        assert!(format.is_default());
+        let series: ChartSeriesFormat = serde_json::from_str(r#"{"line_width":2.0}"#).expect("deserialize");
+        assert!(series.points.is_empty());
+        let json = serde_json::to_value(&series).expect("serialize");
+        assert!(json.get("points").is_none(), "an empty map is not written");
+    }
+
+    #[test]
+    fn clearing_the_only_point_restores_default() {
+        let mut format = ChartFormat::default();
+        format.point_mut(2, 4).fill_color = Some([1, 2, 3, 255]);
+        assert!(!format.is_default());
+        format.clear_point(2, 4);
+        assert!(format.is_default(), "the empty series entry is dropped too");
+        assert!(format.series.is_empty());
+        assert!(format.point_mut(0, 0).fill_color.is_none(), "a fresh point starts empty");
+    }
+
+    #[test]
+    fn point_mut_replaces_an_existing_entry() {
+        let mut format = ChartFormat::default();
+        format.point_mut(0, 2).marker = Some("square".into());
+        format.point_mut(0, 2).marker = Some("star".into());
+        assert_eq!(format.series[&0].points.len(), 1);
+        assert_eq!(format.series[&0].point(2).and_then(|p| p.marker.as_deref()), Some("star"));
     }
 }
 
