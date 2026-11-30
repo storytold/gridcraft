@@ -447,23 +447,30 @@ impl<'a> Plan<'a> {
         self.check_budget(row_count, column_count)?;
         let columns = self.column_layout(&column_groups);
         let rows = self.row_layout(&row_groups);
+        // The layouts reference their leaf groups; the leaves themselves are read from the maps,
+        // so a subtotal never copies its prefix.
+        let column_leaves: Vec<(&Vec<ScalarKey>, &Vec<Scalar>)> = column_groups.iter().collect();
+        let row_leaves: Vec<(&Vec<ScalarKey>, &Vec<Scalar>)> = row_groups.iter().collect();
 
         let mut header = self.label_columns();
         for group in &columns {
+            let values = group_values(group.leaf, group.len, &column_leaves);
             for measure in &self.measures {
-                header.push(TableColumn { name: self.value_column_name(group, measure) });
+                header.push(TableColumn { name: self.value_column_name(group, values, measure) });
             }
         }
 
         let mut out_rows = Vec::with_capacity(rows.len());
-        let mut previous_leaf: Option<Vec<Scalar>> = None;
+        let mut previous_leaf: Option<&[Scalar]> = None;
         for row_group in &rows {
-            let mut out = self.row_header_cells(row_group, previous_leaf.as_deref());
+            let values = group_values(row_group.leaf, row_group.len, &row_leaves);
+            let mut out = self.row_header_cells(row_group, values, previous_leaf);
             if row_group.kind == RowKind::Leaf {
-                previous_leaf = Some(row_group.values.clone());
+                previous_leaf = Some(values);
             }
             for group in &columns {
-                let context = self.filter_context(&row_group.key, &group.key);
+                let context =
+                    self.filter_context(group_key(row_group.leaf, row_group.len, &row_leaves), group_key(group.leaf, group.len, &column_leaves));
                 for measure in &self.measures {
                     let value = self.evaluator.evaluate_measure(measure, context.clone()).map_err(PivotError::from)?;
                     out.push(value);
@@ -574,24 +581,22 @@ impl<'a> Plan<'a> {
     /// Every rendered column group: leaf groups plus subtotal and grand-total groups.
     fn column_layout(&self, groups: &BTreeMap<Vec<ScalarKey>, Vec<Scalar>>) -> Vec<ColumnGroup> {
         let levels = self.column_fields.len();
-        let leaves: Vec<(&Vec<ScalarKey>, &Vec<Scalar>)> = groups.iter().collect();
-        let mut out = Vec::with_capacity(leaves.len());
-        for (index, entry) in leaves.iter().enumerate() {
-            let key: &[ScalarKey] = entry.0.as_slice();
-            let values: &[Scalar] = entry.1.as_slice();
-            out.push(ColumnGroup { key: key.to_vec(), values: values.to_vec(), is_total: false });
+        let keys: Vec<&Vec<ScalarKey>> = groups.keys().collect();
+        let mut out = Vec::with_capacity(keys.len());
+        for (index, key) in keys.iter().enumerate() {
+            out.push(ColumnGroup { leaf: Some(index), len: key.len(), is_total: false });
             if !self.pivot.column_subtotals {
                 continue;
             }
-            let next = leaves.get(index + 1).map(|entry| entry.0.as_slice());
+            let next = keys.get(index + 1).map(|key| key.as_slice());
             for level in (1..levels).rev() {
                 if prefix_closed(key, next, level) {
-                    out.push(ColumnGroup { key: key[..level].to_vec(), values: values[..level].to_vec(), is_total: true });
+                    out.push(ColumnGroup { leaf: Some(index), len: level, is_total: true });
                 }
             }
         }
         if self.pivot.grand_totals && levels > 0 && !groups.is_empty() {
-            out.push(ColumnGroup { key: Vec::new(), values: Vec::new(), is_total: true });
+            out.push(ColumnGroup { leaf: None, len: 0, is_total: true });
         }
         out
     }
@@ -599,24 +604,22 @@ impl<'a> Plan<'a> {
     /// Every rendered row: leaf groups plus subtotal and grand-total rows.
     fn row_layout(&self, groups: &BTreeMap<Vec<ScalarKey>, Vec<Scalar>>) -> Vec<RowGroup> {
         let levels = self.row_fields.len();
-        let leaves: Vec<(&Vec<ScalarKey>, &Vec<Scalar>)> = groups.iter().collect();
-        let mut out = Vec::with_capacity(leaves.len());
-        for (index, entry) in leaves.iter().enumerate() {
-            let key: &[ScalarKey] = entry.0.as_slice();
-            let values: &[Scalar] = entry.1.as_slice();
-            out.push(RowGroup { key: key.to_vec(), values: values.to_vec(), kind: RowKind::Leaf });
+        let keys: Vec<&Vec<ScalarKey>> = groups.keys().collect();
+        let mut out = Vec::with_capacity(keys.len());
+        for (index, key) in keys.iter().enumerate() {
+            out.push(RowGroup { leaf: Some(index), len: key.len(), kind: RowKind::Leaf });
             if !self.pivot.row_subtotals || levels < 2 {
                 continue;
             }
-            let next = leaves.get(index + 1).map(|entry| entry.0.as_slice());
+            let next = keys.get(index + 1).map(|key| key.as_slice());
             for level in (1..levels).rev() {
                 if prefix_closed(key, next, level) {
-                    out.push(RowGroup { key: key[..level].to_vec(), values: values[..level].to_vec(), kind: RowKind::Subtotal(level) });
+                    out.push(RowGroup { leaf: Some(index), len: level, kind: RowKind::Subtotal(level) });
                 }
             }
         }
         if self.pivot.grand_totals && levels > 0 && !groups.is_empty() {
-            out.push(RowGroup { key: Vec::new(), values: Vec::new(), kind: RowKind::GrandTotal });
+            out.push(RowGroup { leaf: None, len: 0, kind: RowKind::GrandTotal });
         }
         out
     }
@@ -656,23 +659,23 @@ impl<'a> Plan<'a> {
     }
 
     /// The header of one measure column of `group`.
-    fn value_column_name(&self, group: &ColumnGroup, measure: &str) -> String {
+    fn value_column_name(&self, group: &ColumnGroup, values: &[Scalar], measure: &str) -> String {
         if self.column_fields.is_empty() {
             return measure.to_string();
         }
-        let label = group.label();
+        let label = group.label(values);
         if self.measures.len() > 1 { format!("{label}{COLUMN_SEPARATOR}{measure}") } else { label }
     }
 
     /// The label cells of one rendered row.
-    fn row_header_cells(&self, row: &RowGroup, previous_leaf: Option<&[Scalar]>) -> Vec<Scalar> {
+    fn row_header_cells(&self, row: &RowGroup, values: &[Scalar], previous_leaf: Option<&[Scalar]>) -> Vec<Scalar> {
         let levels = self.row_fields.len();
         match self.pivot.layout {
             PivotLayout::Tabular => {
                 let mut cells = vec![Scalar::Blank; levels];
                 match row.kind {
                     RowKind::Leaf | RowKind::Subtotal(_) => {
-                        for (cell, value) in cells.iter_mut().zip(&row.values) {
+                        for (cell, value) in cells.iter_mut().zip(values) {
                             *cell = value.clone();
                         }
                     }
@@ -684,11 +687,11 @@ impl<'a> Plan<'a> {
                 let mut cells = vec![Scalar::Blank; levels];
                 match row.kind {
                     RowKind::Leaf => {
-                        let deepest = row.values.len().saturating_sub(1);
+                        let deepest = values.len().saturating_sub(1);
                         // Blank a label only while every level up to it repeats the previous leaf:
                         // a new ancestor starts a new group, so its inner labels show again.
                         let mut same_prefix = previous_leaf.is_some();
-                        for (level, (cell, value)) in cells.iter_mut().zip(&row.values).enumerate() {
+                        for (level, (cell, value)) in cells.iter_mut().zip(values).enumerate() {
                             same_prefix = same_prefix && previous_leaf.is_some_and(|previous| previous.get(level) == Some(value));
                             let repeats = level < deepest && same_prefix;
                             *cell = if repeats { Scalar::Blank } else { value.clone() };
@@ -696,7 +699,7 @@ impl<'a> Plan<'a> {
                     }
                     RowKind::Subtotal(level) => {
                         if let Some(cell) = cells.get_mut(level.saturating_sub(1)) {
-                            *cell = Scalar::String(format!("{} Total", display_value(&row.values[level - 1])));
+                            *cell = Scalar::String(format!("{} Total", display_value(&values[level - 1])));
                         }
                     }
                     RowKind::GrandTotal => set_total_label(&mut cells, TOTAL_LABEL),
@@ -707,14 +710,14 @@ impl<'a> Plan<'a> {
                 let text = match row.kind {
                     RowKind::Leaf if levels == 0 => TOTAL_LABEL.to_string(),
                     RowKind::Leaf => {
-                        let indent = INDENT.repeat(row.values.len().saturating_sub(1));
-                        let deepest = row.values.last().cloned().unwrap_or(Scalar::Blank);
+                        let indent = INDENT.repeat(values.len().saturating_sub(1));
+                        let deepest = values.last().cloned().unwrap_or(Scalar::Blank);
                         format!("{indent}{}", display_value(&deepest))
                     }
                     RowKind::Subtotal(level) => {
                         let indent = INDENT.repeat(level.saturating_sub(1));
                         let field = self.row_fields.get(level - 1).map(|field| field.label.as_str()).unwrap_or_default();
-                        let value = row.values.get(level - 1).cloned().unwrap_or(Scalar::Blank);
+                        let value = values.get(level - 1).cloned().unwrap_or(Scalar::Blank);
                         format!("{indent}{field} {} Total", display_value(&value))
                     }
                     RowKind::GrandTotal => TOTAL_LABEL.to_string(),
@@ -742,33 +745,41 @@ impl<'a> Plan<'a> {
 
 /// One rendered column group: a leaf column-field combination, or a subtotal/grand-total column.
 struct ColumnGroup {
-    /// The column-field values constrained by this group; a prefix for subtotals, empty for the
-    /// grand total.
-    key: Vec<ScalarKey>,
-    /// The group's column-field values, parallel to `key`.
-    values: Vec<Scalar>,
+    /// The leaf whose key/values the group reads, or `None` for the grand total.
+    leaf: Option<usize>,
+    /// How many leading field values the group constrains (a prefix length for subtotals).
+    len: usize,
     /// `true` for a subtotal or grand-total group.
     is_total: bool,
 }
 
 impl ColumnGroup {
     /// The group's header label, before the measure name is appended.
-    fn label(&self) -> String {
+    fn label(&self, values: &[Scalar]) -> String {
         if !self.is_total {
-            return value_label(&self.values);
+            return value_label(values);
         }
-        if self.values.is_empty() { TOTAL_LABEL.to_string() } else { format!("{} Total", value_label(&self.values)) }
+        if values.is_empty() { TOTAL_LABEL.to_string() } else { format!("{} Total", value_label(values)) }
     }
 }
 
 /// One rendered row.
 struct RowGroup {
-    /// The row-field values constrained by this row; a prefix for subtotals, empty for the grand
-    /// total.
-    key: Vec<ScalarKey>,
-    /// The row's field values, parallel to `key`.
-    values: Vec<Scalar>,
+    /// The leaf whose key/values the row reads, or `None` for the grand total.
+    leaf: Option<usize>,
+    /// How many leading row-field values the row constrains.
+    len: usize,
     kind: RowKind,
+}
+
+/// The key prefix a rendered group constrains, read from the leaf list without copying it.
+fn group_key<'a>(leaf: Option<usize>, len: usize, leaves: &[(&'a Vec<ScalarKey>, &'a Vec<Scalar>)]) -> &'a [ScalarKey] {
+    leaf.and_then(|index| leaves.get(index)).map_or(&[], |(key, _)| &key[..len.min(key.len())])
+}
+
+/// The field values of a rendered group, read from the leaf list without copying them.
+fn group_values<'a>(leaf: Option<usize>, len: usize, leaves: &[(&'a Vec<ScalarKey>, &'a Vec<Scalar>)]) -> &'a [Scalar] {
+    leaf.and_then(|index| leaves.get(index)).map_or(&[], |(_, values)| &values[..len.min(values.len())])
 }
 
 /// What kind of row a [`RowGroup`] is.

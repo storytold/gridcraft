@@ -285,3 +285,56 @@ fn keepfilters_intersects_with_the_inherited_filter_in_either_order() {
         Scalar::Integer(1)
     );
 }
+
+/// Three rows where a two-column filter's projections admit a row the filter did not select:
+/// `(East, 1)`, `(West, 2)` and `(East, 2)`.
+fn paired_sales_model() -> DataModel {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::String("East".into()), Scalar::Decimal(1.0)],
+                vec![Scalar::String("West".into()), Scalar::Decimal(2.0)],
+                vec![Scalar::String("East".into()), Scalar::Decimal(2.0)],
+            ],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    model
+}
+
+fn eval_in_paired_sales(source: &str) -> Scalar {
+    let model = paired_sales_model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression(source).expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    evaluator.evaluate(&bound).expect("evaluate")
+}
+
+#[test]
+fn a_table_filter_keeps_its_row_combinations() {
+    // The filter selects (East, 1) and (West, 2); the projections Region {East, West} and
+    // Amount {1, 2} would also admit (East, 2).
+    assert_eq!(
+        eval_in_paired_sales(
+            "CALCULATE(COUNTROWS(Sales), FILTER(Sales, (Sales[Region] = \"East\" && Sales[Amount] = 1) || (Sales[Region] = \"West\" && Sales[Amount] = 2)))"
+        ),
+        Scalar::Integer(2)
+    );
+}
+
+#[test]
+fn treatas_keeps_multi_column_pairs_together() {
+    assert_eq!(
+        eval_in_paired_sales(
+            "COUNTROWS(CALCULATETABLE(Sales, TREATAS(DATATABLE(\"Region\", STRING, \"Amount\", DOUBLE, { { \"East\", 1.0 }, { \"West\", 2.0 } }), Sales[Region], Sales[Amount])))"
+        ),
+        Scalar::Integer(2)
+    );
+}

@@ -173,11 +173,36 @@ pub struct FilterContext {
     /// Relationship behaviour set by `USERELATIONSHIP`/`CROSSFILTER` inside CALCULATE:
     /// relationship index -> [`RelationshipFlow`].
     pub relationships: BTreeMap<usize, RelationshipFlow>,
+    /// Whole-row restrictions: a table's rows must project onto one of the constraints' tuples.
+    /// They keep a multi-column filter's row combinations together, which independent per-column
+    /// key sets cannot express.
+    pub row_filters: BTreeMap<usize, Vec<RowConstraint>>,
+}
+
+/// A whole-row filter over `columns` of `table`: the row's projection must be one of `tuples`.
+///
+/// `tuples` and the projected row use the same folded [`ScalarKey`], so text matching follows the
+/// model collation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowConstraint {
+    pub table: usize,
+    pub columns: Vec<usize>,
+    pub tuples: BTreeSet<Vec<ScalarKey>>,
+}
+
+impl RowConstraint {
+    /// Whether `row` projects onto one of the constraint's tuples.
+    pub fn matches(&self, row: &[Scalar]) -> bool {
+        let blank = Scalar::Blank;
+        let projection: Vec<ScalarKey> = self.columns.iter().map(|column| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&blank)))).collect();
+        self.tuples.contains(&projection)
+    }
 }
 
 impl FilterContext {
     pub fn clear(&mut self) {
         self.filters.clear();
+        self.row_filters.clear();
     }
 
     pub fn set(&mut self, table: usize, column: usize, values: impl IntoIterator<Item = ScalarKey>) {
@@ -186,6 +211,7 @@ impl FilterContext {
 
     pub fn remove_table(&mut self, table: usize) {
         self.filters.retain(|(t, _), _| *t != table);
+        self.row_filters.remove(&table);
     }
 
     fn matches(&self, table: usize, column: usize, value: &Scalar) -> bool {
@@ -600,6 +626,19 @@ impl<'a> Evaluator<'a> {
             });
         }
         let mut rows = rows.unwrap_or_else(|| (0..table_storage.row_count()).collect());
+        if let Some(constraints) = filters.row_filters.get(&table) {
+            for constraint in constraints {
+                rows.retain(|row| {
+                    let blank = Scalar::Blank;
+                    let projection: Vec<ScalarKey> = constraint
+                        .columns
+                        .iter()
+                        .map(|column| folded_key(&ScalarKey::from(table_storage.value(*column, *row).as_ref().unwrap_or(&blank))))
+                        .collect();
+                    constraint.tuples.contains(&projection)
+                });
+            }
+        }
 
         for (index, relationship) in storage.relationships().iter().enumerate() {
             let flow = filters
@@ -691,6 +730,7 @@ impl<'a> Evaluator<'a> {
             })
             .filter(|row| {
                 model_table.columns.iter().enumerate().all(|(column, _)| row.get(column).is_none_or(|value| filters.matches(table, column, value)))
+                    && filters.row_filters.get(&table).is_none_or(|constraints| constraints.iter().all(|constraint| constraint.matches(row)))
             })
             .collect();
 
@@ -1685,13 +1725,33 @@ impl<'a> Evaluator<'a> {
                 if table.columns.len() != targets.len() {
                     return Err(EvalError::new("TREATAS needs one target column per table column"));
                 }
+                let mut resolved: Vec<(usize, usize)> = Vec::with_capacity(targets.len());
                 for (index, column_expr) in targets.iter().enumerate() {
                     let Some((target_table, target_column)) = self.resolve_column(column_expr) else {
                         return Err(EvalError::new("TREATAS needs column references"));
                     };
+                    resolved.push((target_table, target_column));
                     let position = index;
                     let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
                     apply_column_filter(filters, narrowed_columns, target_table, target_column, keys);
+                }
+                // The source rows are tuples: mapping two columns with independent key sets would
+                // admit combinations the source table does not contain.
+                if let Some((target_table, _)) = resolved.first() {
+                    let mut tuples: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
+                    for row in &table.rows {
+                        let tuple = resolved
+                            .iter()
+                            .enumerate()
+                            .map(|(position, _)| folded_key(&ScalarKey::from(row.get(position).unwrap_or(&Scalar::Blank))))
+                            .collect();
+                        tuples.insert(tuple);
+                    }
+                    filters.row_filters.entry(*target_table).or_default().push(RowConstraint {
+                        table: *target_table,
+                        columns: resolved.iter().map(|(_, column)| *column).collect(),
+                        tuples,
+                    });
                 }
                 Ok(())
             }
@@ -1776,11 +1836,13 @@ impl<'a> Evaluator<'a> {
                     .collect();
                 filters.remove_table(table_index);
                 let mut emitted: BTreeSet<usize> = BTreeSet::new();
+                let mut emitted_pairs: Vec<(usize, usize)> = Vec::new();
                 for (position, column) in table.columns.iter().enumerate() {
                     // A table expression may expose a subset/reordering of the model columns
                     // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.
                     let Some(model_column) = self.model.column_index(table_index, &column.name) else { continue };
                     emitted.insert(model_column);
+                    emitted_pairs.push((model_column, position));
                     let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
                     let keys: BTreeSet<ScalarKey> = keys.into_iter().map(|key| folded_key(&key)).collect();
                     let keys = match sibling.iter().find(|(key, _)| *key == (table_index, model_column)) {
@@ -1797,6 +1859,23 @@ impl<'a> Evaluator<'a> {
                     if *filter_table == table_index && !emitted.contains(filter_column) {
                         filters.set(*filter_table, *filter_column, keys.clone());
                     }
+                }
+                // Keep the selected rows as tuples: the per-column key sets above admit every
+                // combination of the projected values, which is not what the table filter chose.
+                if !emitted_pairs.is_empty() {
+                    let mut tuples: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
+                    for row in &table.rows {
+                        let tuple = emitted_pairs
+                            .iter()
+                            .map(|(_, position)| folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank))))
+                            .collect();
+                        tuples.insert(tuple);
+                    }
+                    filters.row_filters.entry(table_index).or_default().push(RowConstraint {
+                        table: table_index,
+                        columns: emitted_pairs.iter().map(|(column, _)| *column).collect(),
+                        tuples,
+                    });
                 }
                 Ok(())
             }
