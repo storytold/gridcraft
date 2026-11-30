@@ -919,7 +919,8 @@ fn summarize_columns_rollup_level_filter_builds_its_own_auto_exist_projection() 
     // Rows (East, Widget, active), (West, Gadget, active), (East, Gadget, inactive). The level
     // filter after Product keeps only active rows for the detail level: (East, Gadget) still has
     // both values in the unfiltered table, but no active row holds them together, so the
-    // combination must not be emitted.
+    // combination must not be emitted — and its expression must not run: `N` would abort the query
+    // if the nonexistent group were evaluated before the existence check.
     let scratch = ModelTable {
         name: "Scratch".into(),
         columns: vec![
@@ -937,20 +938,21 @@ fn summarize_columns_rollup_level_filter_builds_its_own_auto_exist_projection() 
     model.tables.push(scratch);
     model.parse_formulas().expect("model parses");
     let evaluator = Evaluator::new(&model).expect("evaluator");
-    let src = "SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Scratch[Region], \"RegionTotal\", Scratch[Product], \"ProductTotal\", Scratch[Active] = 1))";
+    let src = "SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Scratch[Region], \"RegionTotal\", Scratch[Product], \"ProductTotal\", Scratch[Active] = 1), \
+               \"N\", IGNORE(IF(ISBLANK(COUNTROWS(Scratch)), ERROR(\"no group\"), 1)))";
     let expr = parse_expression(src).expect("parses");
     let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
     let table = evaluator.evaluate_table(&bound).expect("evaluates");
     assert_eq!(
         table.rows,
         vec![
-            vec![Scalar::String("East".into()), Scalar::String("Widget".into()), Scalar::Boolean(false), Scalar::Boolean(false)],
-            vec![Scalar::String("East".into()), Scalar::Blank, Scalar::Boolean(false), Scalar::Boolean(true)],
-            vec![Scalar::String("West".into()), Scalar::String("Gadget".into()), Scalar::Boolean(false), Scalar::Boolean(false)],
-            vec![Scalar::String("West".into()), Scalar::Blank, Scalar::Boolean(false), Scalar::Boolean(true)],
-            vec![Scalar::Blank, Scalar::Blank, Scalar::Boolean(true), Scalar::Boolean(true)],
+            vec![Scalar::String("East".into()), Scalar::String("Widget".into()), Scalar::Boolean(false), Scalar::Boolean(false), Scalar::Integer(1)],
+            vec![Scalar::String("East".into()), Scalar::Blank, Scalar::Boolean(false), Scalar::Boolean(true), Scalar::Integer(1)],
+            vec![Scalar::String("West".into()), Scalar::String("Gadget".into()), Scalar::Boolean(false), Scalar::Boolean(false), Scalar::Integer(1)],
+            vec![Scalar::String("West".into()), Scalar::Blank, Scalar::Boolean(false), Scalar::Boolean(true), Scalar::Integer(1)],
+            vec![Scalar::Blank, Scalar::Blank, Scalar::Boolean(true), Scalar::Boolean(true), Scalar::Integer(1)],
         ],
-        "the inactive (East, Gadget) row must not reappear as a detail combination"
+        "the inactive (East, Gadget) row must not reappear as a detail combination or run its expression"
     );
 }
 

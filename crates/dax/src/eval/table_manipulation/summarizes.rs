@@ -1321,6 +1321,42 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             products = next;
         }
         for combination in products {
+            // No measure decides visibility when every expression is IGNORE'd: the auto-exist rule
+            // keeps only combinations that exist in the data. The check runs before the
+            // expressions so an expression over a group the data does not hold cannot abort the
+            // query (the group is rejected, its expression never runs).
+            if auto_exist_only {
+                let exists = match &auto_exist {
+                    Some((varying, projections)) => {
+                        let key: Vec<ScalarKey> = varying
+                            .iter()
+                            .map(|&index| {
+                                combination
+                                    .get(index)
+                                    .and_then(|value| value.as_ref())
+                                    .map(|value| folded_key(&ScalarKey::from(value)))
+                                    .unwrap_or(ScalarKey::Blank)
+                            })
+                            .collect();
+                        projections.contains(&key)
+                    }
+                    None => {
+                        let tables: BTreeSet<usize> = parsed.columns.iter().map(|column| column.table).collect();
+                        // Existence is a grouping question, so the check reads the level filters
+                        // (a `NONVISUAL` level filter restricts the domain, not the measures).
+                        let mut existence = level_filters.clone();
+                        for (column, value) in parsed.columns.iter().zip(&combination) {
+                            if let Some(value) = value {
+                                existence.set(column.table, column.column, [ScalarKey::from(value)]);
+                            }
+                        }
+                        tables.iter().all(|table| !ev.table(*table, &existence).rows.is_empty())
+                    }
+                };
+                if !exists {
+                    continue;
+                }
+            }
             let mut filters = selection_filters.clone();
             for (column, value) in parsed.columns.iter().zip(&combination) {
                 if let Some(value) = value {
@@ -1342,44 +1378,12 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             for (_, expression, _) in &parsed.expressions {
                 expression_values.push(ev.eval(expression, &mut inner)?);
             }
-            let judged: Vec<&Scalar> =
-                parsed.expressions.iter().zip(&expression_values).filter(|((_, _, ignore), _)| !*ignore).map(|(_, value)| value).collect();
-            if judged.is_empty() {
-                // No measure decides visibility: keep only combinations that exist in the data,
-                // which is the auto-exist rule for columns of one table.
-                match &auto_exist {
-                    Some((varying, projections)) => {
-                        let key: Vec<ScalarKey> = varying
-                            .iter()
-                            .map(|&index| {
-                                combination
-                                    .get(index)
-                                    .and_then(|value| value.as_ref())
-                                    .map(|value| folded_key(&ScalarKey::from(value)))
-                                    .unwrap_or(ScalarKey::Blank)
-                            })
-                            .collect();
-                        if !projections.contains(&key) {
-                            continue;
-                        }
-                    }
-                    None => {
-                        let tables: BTreeSet<usize> = parsed.columns.iter().map(|column| column.table).collect();
-                        // Existence is a grouping question, so the check reads the level filters
-                        // (a `NONVISUAL` level filter restricts the domain, not the measures).
-                        let mut existence = level_filters.clone();
-                        for (column, value) in parsed.columns.iter().zip(&combination) {
-                            if let Some(value) = value {
-                                existence.set(column.table, column.column, [ScalarKey::from(value)]);
-                            }
-                        }
-                        if tables.iter().any(|table| ev.table(*table, &existence).rows.is_empty()) {
-                            continue;
-                        }
-                    }
+            if !auto_exist_only {
+                let judged: Vec<&Scalar> =
+                    parsed.expressions.iter().zip(&expression_values).filter(|((_, _, ignore), _)| !*ignore).map(|(_, value)| value).collect();
+                if judged.iter().all(|value| value.is_blank()) {
+                    continue;
                 }
-            } else if judged.iter().all(|value| value.is_blank()) {
-                continue;
             }
             let mut row = Vec::with_capacity(columns.len());
             for value in &combination {

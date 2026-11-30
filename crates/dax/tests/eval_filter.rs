@@ -840,9 +840,10 @@ fn keepfilters_merges_only_the_groups_its_argument_adds() {
 
 #[test]
 fn allcrossfiltered_honours_a_userrelationship_override() {
-    // Two relationships between Fact and Dim. Activating the inactive one lets the Dim filter
-    // reach Fact through it, and ALLCROSSFILTERED must walk that activated edge (not skip it as
-    // an inactive model relationship) to remove the Dim filter again.
+    // The filtered dimension is reachable only over the relationship the outer USERELATIONSHIP
+    // activates: the active DateKey edge goes to a different dimension. ALLCROSSFILTERED must walk
+    // the activated edge (not skip it as an inactive model relationship); if it ignored the
+    // override the dimension filter would stay and the sum would be 10 instead of 30.
     let mut model = DataModel {
         tables: vec![
             ModelTable {
@@ -858,7 +859,15 @@ fn allcrossfiltered_honours_a_userrelationship_override() {
                 ],
             },
             ModelTable {
-                name: "Dim".into(),
+                name: "DimDate".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Label".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("One".into())], vec![Scalar::Integer(2), Scalar::String("Two".into())]],
+            },
+            ModelTable {
+                name: "DimAlt".into(),
                 columns: vec![
                     ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
                     ModelColumn { name: "Label".into(), data_type: Some("String".into()) },
@@ -870,7 +879,7 @@ fn allcrossfiltered_honours_a_userrelationship_override() {
             Relationship {
                 from_table: "Fact".into(),
                 from_column: "DateKey".into(),
-                to_table: "Dim".into(),
+                to_table: "DimDate".into(),
                 to_column: "Key".into(),
                 bidirectional: false,
                 inactive: false,
@@ -878,7 +887,7 @@ fn allcrossfiltered_honours_a_userrelationship_override() {
             Relationship {
                 from_table: "Fact".into(),
                 from_column: "AltKey".into(),
-                to_table: "Dim".into(),
+                to_table: "DimAlt".into(),
                 to_column: "Key".into(),
                 bidirectional: false,
                 inactive: true,
@@ -893,16 +902,15 @@ fn allcrossfiltered_honours_a_userrelationship_override() {
         let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
         evaluator.evaluate(&bound).map_err(|error| error.message)
     };
-    // The default relationship selects Amount 20 for Dim key 2, so the sum proves which
-    // relationship the filter travelled over.
+    // Only the activated edge connects DimAlt to Fact, so the filter reaches the AltKey row.
     assert_eq!(
-        run("CALCULATE(SUM(Fact[Amount]), USERELATIONSHIP(Fact[AltKey], Dim[Key]), Dim[Label] = \"Two\")").expect("activated relationship"),
+        run("CALCULATE(SUM(Fact[Amount]), USERELATIONSHIP(Fact[AltKey], DimAlt[Key]), DimAlt[Label] = \"Two\")").expect("activated relationship"),
         Scalar::Decimal(10.0),
-        "the filter reaches Fact over the activated relationship (the default one would return 20)"
+        "the filter reaches Fact over the activated relationship only"
     );
     assert_eq!(
         run("CALCULATE(CALCULATE(SUM(Fact[Amount]), ALLCROSSFILTERED(Fact)), \
-             USERELATIONSHIP(Fact[AltKey], Dim[Key]), Dim[Label] = \"Two\")")
+             USERELATIONSHIP(Fact[AltKey], DimAlt[Key]), DimAlt[Label] = \"Two\")")
         .expect("allcrossfiltered over the override"),
         Scalar::Decimal(30.0),
         "ALLCROSSFILTERED removes the filter reached over the activated relationship"
@@ -990,6 +998,92 @@ fn offset_enumerates_unpinned_identity_columns_from_the_parent_context() {
             .expect("the unpinned Value column comes from the parent context"),
         Scalar::Integer(10)
     );
+}
+
+#[test]
+fn offset_emits_each_destination_row_once() {
+    // The parent context holds Id Integer(0) and Decimal(0.0), which compare equal; the relation
+    // keeps only the integer row, so both parent keys name that row and the union emits it once.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Rows".into(),
+            columns: vec![
+                ModelColumn { name: "Id".into(), data_type: Some("Double".into()) },
+                ModelColumn { name: "Value".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![vec![Scalar::Integer(0), Scalar::Integer(10)], vec![Scalar::Decimal(0.0), Scalar::Integer(20)]],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate(&bound).map_err(|error| error.message)
+    };
+    assert_eq!(
+        run("COUNTROWS(OFFSET(0, FILTER(Rows, Rows[Value] = 10), ORDERBY(Rows[Id]), MATCHBY(Rows[Id])))").expect("deduplicated union"),
+        Scalar::Integer(1)
+    );
+}
+
+#[test]
+fn offset_appends_relation_columns_to_a_nonunique_order_key() {
+    // (Seq=1, Id=10) and (Seq=1, Id=20): ORDERBY(Seq) alone cannot identify a row, so the
+    // documented fallback appends Id to the ordering and to the identity; OFFSET(0) returns both.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Rows".into(),
+            columns: vec![
+                ModelColumn { name: "Seq".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Value".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::Integer(1), Scalar::Integer(10), Scalar::Integer(100)],
+                vec![Scalar::Integer(1), Scalar::Integer(20), Scalar::Integer(200)],
+            ],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate(&bound).map_err(|error| error.message)
+    };
+    assert_eq!(run("COUNTROWS(OFFSET(0, Rows, ORDERBY(Rows[Seq])))").expect("disambiguated ordering"), Scalar::Integer(2));
+}
+
+#[test]
+fn offset_indexes_the_relation_identity_once() {
+    // One thousand distinct identities: each parent combination resolves through the single index
+    // instead of rescanning the relation, and every row is emitted once.
+    let rows: Vec<Vec<Scalar>> = (0..1_000).map(|id| vec![Scalar::Integer(id), Scalar::Integer(id * 2)]).collect();
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Big".into(),
+            columns: vec![
+                ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Value".into(), data_type: Some("Int64".into()) },
+            ],
+            rows,
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate(&bound).map_err(|error| error.message)
+    };
+    assert_eq!(run("COUNTROWS(OFFSET(0, Big, ORDERBY(Big[Id]), MATCHBY(Big[Id])))").expect("indexed identity"), Scalar::Integer(1_000));
 }
 
 #[test]

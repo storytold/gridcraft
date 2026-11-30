@@ -411,6 +411,37 @@ fn rank_matchby_keeps_large_integers_distinct() {
 }
 
 #[test]
+fn rank_keeps_large_integer_partitions_distinct() {
+    // 9007199254740992 and 9007199254740993 share an f64, so a value comparison would treat the
+    // two single-row partitions as one and number the second row 2; the exact partition keys keep
+    // them apart and each row ranks 1.
+    let scratch = ModelTable {
+        name: "Scratch".into(),
+        columns: vec![
+            ModelColumn { name: "Partition".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+        ],
+        rows: vec![
+            vec![Scalar::Integer(9_007_199_254_740_992), Scalar::Integer(10)],
+            vec![Scalar::Integer(9_007_199_254_740_993), Scalar::Integer(20)],
+        ],
+    };
+    let mut model = model();
+    model.tables.push(scratch);
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let src = "ADDCOLUMNS(Scratch, \"R\", RANK(DENSE, Scratch, ORDERBY(Scratch[Amount]), PARTITIONBY(Scratch[Partition])))";
+    let expr = parse_expression(src).expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    let ranked = evaluator.evaluate_table(&bound).expect("evaluates");
+    assert_eq!(
+        ranked.column(ranked.column_index("R").expect("rank column")),
+        vec![Scalar::Integer(1), Scalar::Integer(1)],
+        "each single-row partition ranks 1"
+    );
+}
+
+#[test]
 fn info_storage_tables_has_the_documented_schema() {
     let table = match eval_table("INFO.STORAGETABLES()") {
         Ok(table) => table,

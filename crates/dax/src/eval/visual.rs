@@ -7,10 +7,14 @@
 //! model order; the current position is found by matching the frame's model columns against the
 //! axis rows.
 //!
-//! `orderBy`, `blanks` and `reset` arguments are accepted and ignored: without a visual shape
-//! there is nothing to sort or partition by, and model order is the documented fallback ordering
-//! ("If `orderBy` is not provided, the data is sorted by the grouping columns on the default axis
-//! in ascending order by default", <https://learn.microsoft.com/dax/range-function-dax>).
+//! `FIRST` and `LAST` honour the `ORDERBY` clause (each key's direction) and the `blanks`
+//! placement. Without `ORDERBY` they use the documented fallback: ascending order on the axis
+//! grouping columns, which for this flat axis are the model-table columns ("If `orderBy` is not
+//! provided, the data is sorted by the grouping columns on the default axis in ascending order by
+//! default", <https://learn.microsoft.com/dax/range-function-dax>) — not the value the call
+//! returns. The other navigation and aggregate functions accept `orderBy`/`blanks` and keep model
+//! order. `reset` is accepted and ignored everywhere: the flat axis has no column hierarchy to
+//! reset by.
 
 use std::cell::Cell;
 use std::cmp::Ordering;

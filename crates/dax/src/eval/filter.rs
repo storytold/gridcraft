@@ -128,6 +128,9 @@ fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     let first = args.first().ok_or_else(|| EvalError::new("OFFSET needs a delta"))?;
     let delta = whole_number(ev.eval(first, ctx)?, "OFFSET delta")?;
     let (relation, clause) = relation_and_clause(ev, args, 1, ctx)?;
+    // A plain-column ordering that does not uniquely identify every relation row gets the least
+    // additional relation columns appended, for both the sort and the identity (OFFSET remarks).
+    let clause = disambiguated_clause(ev, &relation, clause)?;
     let entries = sorted_entries(ev, &relation, &clause, ctx)?;
     // Without a row frame the outer filter context names the current row. Columns it leaves open
     // take every existing combination in the parent context, and each evaluation contributes a
@@ -141,6 +144,9 @@ fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         }
     };
     let ranges = partition_ranges(&entries);
+    // Different parent combinations can name the same relation row (for example a parent key held
+    // as `Integer(0)` and as `Decimal(0.0)`); the union emits each destination row once.
+    let mut emitted = BTreeSet::new();
     let mut rows = Vec::new();
     for found in positions {
         let Some(range) = ranges.iter().find(|range| found >= range.start && found < range.end) else { continue };
@@ -148,7 +154,10 @@ fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         let index = (found - range.start) as i64;
         let index = index.saturating_add(delta);
         if index >= 0 && index < length {
-            rows.push(entries[range.start + index as usize].row.clone());
+            let destination = range.start + index as usize;
+            if emitted.insert(destination) {
+                rows.push(entries[destination].row.clone());
+            }
         }
     }
     Ok(TableValue::new(relation.columns, rows).with_lineage_if(relation.lineage))
@@ -611,6 +620,100 @@ fn entry_matches(entries: &[RowEntry], identity: &[(usize, Scalar)]) -> Result<O
     }
 }
 
+/// The key an identity comparison uses: text folds to the model collation, and every other value
+/// compares by value (`BLANK` included), matching [`values_equal`].
+fn identity_key(value: &Scalar) -> ScalarKey {
+    match value {
+        Scalar::String(text) => ScalarKey::String(text.to_lowercase()),
+        other => other.to_number().map_or_else(|| ScalarKey::from(other), |number| ScalarKey::from(&Scalar::Decimal(number))),
+    }
+}
+
+/// The relation entries keyed by the identity columns at `positions`, built once so enumerating
+/// parent combinations does not rescan the relation for every candidate. A key several entries
+/// share is recorded as ambiguous, so a lookup still distinguishes no match, one match and
+/// several matches.
+fn identity_index(entries: &[RowEntry], positions: &[usize]) -> BTreeMap<Vec<ScalarKey>, Option<usize>> {
+    let mut index: BTreeMap<Vec<ScalarKey>, Option<usize>> = BTreeMap::new();
+    for (entry_index, entry) in entries.iter().enumerate() {
+        let key: Vec<ScalarKey> =
+            positions.iter().map(|position| entry.row.get(*position).map_or_else(|| identity_key(&Scalar::Blank), identity_key)).collect();
+        match index.entry(key) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(Some(entry_index));
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                slot.insert(None);
+            }
+        }
+    }
+    index
+}
+
+/// The entry an identity names in `index`, with the same no-match/ambiguous outcomes as
+/// [`entry_matches`]. `identity` must list its columns in the order the index was built with.
+fn indexed_match(index: &BTreeMap<Vec<ScalarKey>, Option<usize>>, identity: &[(usize, Scalar)]) -> Result<Option<usize>, EvalError> {
+    let key: Vec<ScalarKey> = identity.iter().map(|(_, value)| identity_key(value)).collect();
+    match index.get(&key) {
+        None => Ok(None),
+        Some(Some(position)) => Ok(Some(*position)),
+        Some(None) => Err(EvalError::new("the window function's filters match more than one row; add a MATCHBY clause")),
+    }
+}
+
+/// `ORDERBY` gets the least additional relation columns appended when its columns (together with
+/// `PARTITIONBY`) do not uniquely identify every relation row. The documented OFFSET rule is to
+/// sort each partition by that extended set and to use it to identify the current row; an already
+/// unique ordering, a `MATCHBY` clause and an expression key are left unchanged.
+fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: WindowClause) -> Result<WindowClause, EvalError> {
+    if !clause.match_by.is_empty() {
+        return Ok(clause);
+    }
+    let Some(lineage) = relation.lineage else { return Ok(clause) };
+    let mut columns: Vec<(usize, usize)> = Vec::new();
+    for key in &clause.order {
+        match key.expr {
+            BoundExpr::Column { table, column } => columns.push((table, column)),
+            // A non-column key already identifies the row by the whole relation row.
+            _ => return Ok(clause),
+        }
+    }
+    for (table, column) in &clause.partitions {
+        if !columns.contains(&(*table, *column)) {
+            columns.push((*table, *column));
+        }
+    }
+    let mut positions = Vec::with_capacity(columns.len());
+    for (table, column) in &columns {
+        positions.push(relation_position(ev, relation, *table, *column)?);
+    }
+    let unique = |positions: &[usize]| {
+        let mut seen = BTreeSet::new();
+        relation.rows.iter().all(|row| {
+            let key: Vec<ScalarKey> =
+                positions.iter().map(|position| row.get(*position).map_or_else(|| identity_key(&Scalar::Blank), identity_key)).collect();
+            seen.insert(key)
+        })
+    };
+    if unique(&positions) {
+        return Ok(clause);
+    }
+    let mut extended = clause;
+    for column in &relation.columns {
+        let Some(model_column) = ev.model().column_index(lineage, &column.name) else { continue };
+        if columns.contains(&(lineage, model_column)) {
+            continue;
+        }
+        positions.push(relation_position(ev, relation, lineage, model_column)?);
+        columns.push((lineage, model_column));
+        extended.order.push(OrderKey { expr: BoundExpr::Column { table: lineage, column: model_column }, desc: false });
+        if unique(&positions) {
+            break;
+        }
+    }
+    Ok(extended)
+}
+
 /// The current row of a window function evaluated without a row frame, identified from the outer
 /// filter context. Every identifying column must be pinned to a single value; anything less leaves
 /// the row unresolved, and a pin that still matches several rows is ambiguous rather than guessed.
@@ -670,9 +773,12 @@ fn offset_positions(
             None => open.push(((table, column), position)),
         }
     }
+    // The identity is built in this order for every lookup, so one index serves them all.
+    let identity_positions: Vec<usize> = pinned.iter().map(|(_, _, position)| *position).chain(open.iter().map(|(_, position)| *position)).collect();
+    let index = identity_index(entries, &identity_positions);
     if open.is_empty() {
         let identity: Vec<(usize, Scalar)> = pinned.iter().map(|(_, value, position)| (*position, value.clone())).collect();
-        return Ok(entry_matches(entries, &identity)?.into_iter().collect());
+        return Ok(indexed_match(&index, &identity)?.into_iter().collect());
     }
     let Some(lineage) = relation.lineage else {
         return Err(EvalError::new("OFFSET needs a row context that identifies the current row"));
@@ -696,22 +802,22 @@ fn offset_positions(
             continue;
         }
         let combination: Vec<Scalar> = open.iter().map(|((_, column), _)| row.get(*column).cloned().unwrap_or(Scalar::Blank)).collect();
-        let key: Vec<ScalarKey> = combination.iter().map(|value| folded_key(&ScalarKey::from(value))).collect();
+        let key: Vec<ScalarKey> = combination.iter().map(identity_key).collect();
         if seen.insert(key) {
             combinations.push(combination);
         }
     }
-    let mut positions = Vec::new();
+    let mut found = Vec::new();
     for combination in combinations {
         let mut identity: Vec<(usize, Scalar)> = pinned.iter().map(|(_, value, position)| (*position, value.clone())).collect();
         for ((_, position), value) in open.iter().zip(&combination) {
             identity.push((*position, value.clone()));
         }
-        if let Some(position) = entry_matches(entries, &identity)? {
-            positions.push(position);
+        if let Some(position) = indexed_match(&index, &identity)? {
+            found.push(position);
         }
     }
-    Ok(positions)
+    Ok(found)
 }
 
 /// The single value an outer filter pins on a column; several values leave it open.
