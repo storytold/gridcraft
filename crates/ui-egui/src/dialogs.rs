@@ -1176,10 +1176,12 @@ impl Dialog {
                 let list = app.session.run("pivot.list", json!({})).unwrap_or_else(|e| json!({"error": e}));
                 // A client can confirm the dialog without a rendering pass, which is what fills the
                 // selection; preselect the active report here, else the first, so OK has a target.
+                // The value submitted is always the row's numeric `id`: the engine reads a string
+                // `pivot` as a name or a cell, so a report named `A1` would be taken for a cell.
                 if let Some(pivots) = list.as_array() {
-                    let known =
-                        d.values.get("pivot").is_some_and(|sel| pivots.iter().any(|p| p.get("name") == Some(sel) || p.get("id") == Some(sel)));
-                    if !known && let Some(id) = pivots.first().and_then(|p| p.get("id")).cloned() {
+                    let matched =
+                        d.values.get("pivot").and_then(|sel| pivots.iter().find(|p| p.get("name") == Some(sel) || p.get("id") == Some(sel)));
+                    if let Some(id) = matched.or_else(|| pivots.first()).and_then(|p| p.get("id")).cloned() {
                         d.values.insert("pivot".into(), id);
                     }
                 }

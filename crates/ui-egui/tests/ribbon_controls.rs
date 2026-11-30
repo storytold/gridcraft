@@ -469,6 +469,31 @@ fn pivot_chart_confirms_before_it_renders() {
     assert_eq!(h.state().session.active().and_then(|d| d.wb.active().map(|sh| sh.charts.len())), Some(1));
 }
 
+/// The dialog stores the matched report's numeric id even when its name reads as a cell (`A1`):
+/// the engine reads a string `pivot` as a name or a cell, so a name left in place would chart the
+/// wrong report (or fail) when OK runs before a render pass.
+#[test]
+fn pivot_chart_preselects_the_id_of_a_report_named_like_a_cell() {
+    let mut h = harness();
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10], ["West", 20]]}));
+    run(
+        &mut h,
+        "insert.pivotTable",
+        json!({"source": "Sheet1!A1:B3", "rows": ["Region"], "values": ["Sales"], "destination": "Sheet1!D1", "name": "A1"}),
+    );
+    let anchor = h.state().session.active().and_then(|d| d.wb.active().and_then(|sh| sh.pivots.first().map(|p| p.anchor)));
+    let Some(anchor) = anchor else { panic!("the PivotTable was created") };
+    // Inside the report the app charts it at once; a client can still ask for the dialog by name.
+    run(&mut h, "selection.set", json!({"cell": anchor.a1()}));
+    control(&mut h, "ui.dialog", json!({"name": "pivotChart"}));
+    let pivot = h.state().dialog.as_ref().and_then(|d| d.values.get("pivot")).cloned();
+    assert!(pivot.as_ref().and_then(Json::as_u64).is_some(), "the dialog stores the report id, not its cell-like name: {pivot:?}");
+    control(&mut h, "ui.dialog.confirm", json!({}));
+    h.run_steps(3);
+    assert!(h.state().message.is_none(), "{:?}", h.state().message);
+    assert_eq!(h.state().session.active().and_then(|d| d.wb.active().map(|sh| sh.charts.len())), Some(1));
+}
+
 /// Page Layout › Background asks for its picture through the picture dialog, but confirms through
 /// `pageLayout.background`: the picture is stored as the sheet's background (marked, at A1), not
 /// as a floating picture that Background › Clear could not remove.
