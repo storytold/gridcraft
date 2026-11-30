@@ -361,6 +361,31 @@ fn current_selection_lists_the_charts_series() {
 }
 
 #[test]
+fn format_tab_paints_its_seven_group_labels_in_order() {
+    use egui::Shape;
+
+    let (session, id) = session_with_chart();
+    let mut h = harness(session);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+    let mut xs = Vec::new();
+    for label in ["Current Selection", "Insert Shapes", "Shape Styles", "WordArt Styles", "Accessibility", "Arrange", "Size"] {
+        let x = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.job.text == label => Some(text.pos.x),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {label} group label is painted"));
+        xs.push((label, x));
+    }
+    assert!(xs.windows(2).all(|pair| pair[0].1 < pair[1].1), "group labels run left to right: {xs:?}");
+}
+
+#[test]
 fn reset_to_match_style_sends_one_chart_set() {
     let (mut session, id) = session_with_chart();
     session.execute("chart.set", json!({"chart": id, "format": {"chart_area": {"fill": [255, 0, 0, 255]}}})).unwrap();
