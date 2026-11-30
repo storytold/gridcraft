@@ -932,6 +932,11 @@ fn cased_name(name: &str, upper: bool) -> String {
 fn format_date(serial: f64, format: &str) -> Result<String, EvalError> {
     let section = split_sections(format).into_iter().next().unwrap_or_default();
     let serial = normalize_serial(serial);
+    // A serial outside the calendar range cannot produce fields: `date_parts` saturates the day
+    // count, and the raw value would overflow the day-of-year arithmetic below.
+    if !serial.is_finite() || !(-10_000_000.0..=10_000_000.0).contains(&serial) {
+        return Err(EvalError::new("FORMAT date serial is out of range"));
+    }
     let (year, month, day) = date_parts(serial);
     let weekday = date_weekday(serial);
     let fraction = serial - serial.floor();
@@ -1294,36 +1299,49 @@ fn to_csv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
     Ok(Scalar::String(out))
 }
 
-fn json_string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            control if (control as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", control as u32)),
-            other => out.push(other),
+/// Appends `text` as a JSON string literal, escaping directly into the bounded output.
+fn push_json_string(out: &mut String, text: &str) -> Result<(), EvalError> {
+    push_checked(out, "\"")?;
+    let mut chunk = 0usize;
+    for (index, ch) in text.char_indices() {
+        let escape = match ch {
+            '"' => "\\\"",
+            '\\' => "\\\\",
+            '\n' => "\\n",
+            '\r' => "\\r",
+            '\t' => "\\t",
+            '\u{8}' => "\\b",
+            '\u{c}' => "\\f",
+            control if (control as u32) < 0x20 => "",
+            _ => continue,
+        };
+        if chunk < index {
+            push_checked(out, &text[chunk..index])?;
         }
+        if escape.is_empty() {
+            push_checked(out, &format!("\\u{:04x}", ch as u32))?;
+        } else {
+            push_checked(out, escape)?;
+        }
+        chunk = index + ch.len_utf8();
     }
-    out.push('"');
-    out
+    if chunk < text.len() {
+        push_checked(out, &text[chunk..])?;
+    }
+    push_checked(out, "\"")
 }
 
-fn json_value(value: &Scalar) -> String {
+/// Appends one scalar as JSON, escaping strings through the bounded output.
+fn push_json_value(out: &mut String, value: &Scalar) -> Result<(), EvalError> {
     match value {
-        Scalar::Blank => "null".to_string(),
-        Scalar::String(text) => json_string(text),
-        Scalar::Boolean(true) => "true".to_string(),
-        Scalar::Boolean(false) => "false".to_string(),
-        Scalar::Integer(number) => number.to_string(),
-        Scalar::Currency(scaled) => currency_number_text(*scaled),
-        Scalar::Decimal(number) => json_number(*number),
-        Scalar::DateTime(serial) => json_string(&iso_datetime(*serial)),
+        Scalar::Blank => push_checked(out, "null"),
+        Scalar::String(text) => push_json_string(out, text),
+        Scalar::Boolean(true) => push_checked(out, "true"),
+        Scalar::Boolean(false) => push_checked(out, "false"),
+        Scalar::Integer(number) => push_checked(out, &number.to_string()),
+        Scalar::Currency(scaled) => push_checked(out, &currency_number_text(*scaled)),
+        Scalar::Decimal(number) => push_checked(out, &json_number(*number)),
+        Scalar::DateTime(serial) => push_json_string(out, &iso_datetime(*serial)),
     }
 }
 
@@ -1347,7 +1365,7 @@ fn to_json(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
         if index > 0 {
             out.push(',');
         }
-        push_checked(&mut out, &json_string(&column.name))?;
+        push_json_string(&mut out, &column.name)?;
     }
     push_checked(&mut out, "],\"rowCount\":")?;
     push_checked(&mut out, &table.rows.len().to_string())?;
@@ -1361,8 +1379,10 @@ fn to_json(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
             if index > 0 {
                 out.push(',');
             }
-            let value = row.get(index).map(json_value).unwrap_or_else(|| "null".to_string());
-            push_checked(&mut out, &value)?;
+            match row.get(index) {
+                Some(value) => push_json_value(&mut out, value)?,
+                None => push_checked(&mut out, "null")?,
+            }
         }
         out.push(']');
     }

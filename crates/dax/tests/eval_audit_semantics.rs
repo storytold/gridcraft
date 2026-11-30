@@ -394,3 +394,37 @@ fn keepfilters_restoration_does_not_revive_a_sibling_replacement() {
     assert_eq!(eval_in_paired_sales(region_first), Scalar::Integer(2));
     assert_eq!(eval_in_paired_sales(keepfilters_first), Scalar::Integer(2));
 }
+
+#[test]
+fn filter_removal_clears_row_constraints_too() {
+    let outer = |inner: &str| format!("CALCULATE({inner}, TREATAS({{ (\"East\", 1.0) }}, Sales[Region], Sales[Amount]))");
+    // The argument-free removal clears the inherited pair entirely.
+    assert_eq!(eval_in_paired_sales(&outer("CALCULATE(COUNTROWS(Sales), REMOVEFILTERS())")), Scalar::Integer(3));
+    // A column removal projects that coordinate out and keeps the other one.
+    assert_eq!(eval_in_paired_sales(&outer("CALCULATE(COUNTROWS(Sales), REMOVEFILTERS(Sales[Amount]))")), Scalar::Integer(2));
+    // ALLEXCEPT keeps Region and drops Amount from the constraint.
+    assert_eq!(eval_in_paired_sales(&outer("CALCULATE(COUNTROWS(Sales), ALLEXCEPT(Sales, Sales[Region]))")), Scalar::Integer(2));
+}
+
+#[test]
+fn a_table_filter_keeps_a_sibling_tuple_restriction() {
+    // TREATAS pairs (East, 1) and (West, 2); the later table filter replaces the inherited state
+    // but not the sibling tuple, so (East, 2) stays out in either order.
+    let treatas = "TREATAS({ (\"East\", 1.0), (\"West\", 2.0) }, Sales[Region], Sales[Amount])";
+    let values = "VALUES(Sales[Region])";
+    assert_eq!(eval_in_paired_sales(&format!("CALCULATE(COUNTROWS(Sales), {treatas}, {values})")), Scalar::Integer(2));
+    assert_eq!(eval_in_paired_sales(&format!("CALCULATE(COUNTROWS(Sales), {values}, {treatas})")), Scalar::Integer(2));
+}
+
+#[test]
+fn keepfilters_keeps_the_pair_when_only_some_columns_are_replaced() {
+    // Two KEEPFILTERS arguments mark both columns as intersecting, so the ordinary predicates do
+    // not replace the inherited pair in either order.
+    let inner = |order: &str| {
+        format!("CALCULATE(CALCULATE(COUNTROWS(Sales), {order}), TREATAS({{ (\"East\", 1.0), (\"West\", 2.0) }}, Sales[Region], Sales[Amount]))")
+    };
+    let ordinary_first = "Sales[Region] <> \"\", Sales[Amount] > 0, KEEPFILTERS(Sales[Region] <> \"\"), KEEPFILTERS(Sales[Amount] > 0)";
+    let keepfilters_first = "KEEPFILTERS(Sales[Region] <> \"\"), KEEPFILTERS(Sales[Amount] > 0), Sales[Region] <> \"\", Sales[Amount] > 0";
+    assert_eq!(eval_in_paired_sales(&inner(ordinary_first)), Scalar::Integer(2));
+    assert_eq!(eval_in_paired_sales(&inner(keepfilters_first)), Scalar::Integer(2));
+}

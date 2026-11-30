@@ -282,6 +282,18 @@ pub(crate) fn distinct_key(value: &Scalar) -> ScalarKey {
     }
 }
 
+/// The key relationship propagation compares: numerically equal numeric variants share one key
+/// (`strict_eq`'s join rule), a NaN never joins so it keeps its own variant, and text stays exact.
+pub(crate) fn join_key(value: &Scalar) -> ScalarKey {
+    match value {
+        Scalar::Decimal(number) | Scalar::DateTime(number) if number.is_nan() => ScalarKey::from(value),
+        _ => match exact_number(value) {
+            Some(number) => ScalarKey::from(&Scalar::Decimal(number)),
+            None => ScalarKey::from(value),
+        },
+    }
+}
+
 /// Whether an `i64` and an `f64` denote the same whole number, without routing the integer
 /// through `f64` (which would make `18014398509481985` equal the decimal `18014398509481984`).
 fn integer_float_eq(integer: i64, number: f64) -> bool {

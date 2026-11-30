@@ -60,6 +60,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::ast::{BinaryOp, Literal, UnaryOp};
 use crate::binder::{BindError, Binder, BoundExpr};
+use crate::functions::ReturnType;
 use crate::model::DataModel;
 use crate::storage::{ColumnKind, ModelStorage, StorageError, TableStorage};
 use crate::value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue, distinct_key, folded_key};
@@ -222,6 +223,14 @@ impl FilterContext {
             None => true,
         }
     }
+}
+
+/// Per-call `CALCULATE` filter state: the columns the call has filtered, and the row constraints
+/// it installed (which must survive a sibling table filter's replacement).
+#[derive(Default)]
+struct CallFilters {
+    narrowed: BTreeSet<(usize, usize)>,
+    rows: BTreeMap<usize, Vec<RowConstraint>>,
 }
 
 /// One row of the evaluation row context.
@@ -457,14 +466,16 @@ impl<'a> Evaluator<'a> {
             }
             BoundExpr::TableConstructor(_) => Err(EvalError::new("a table constructor cannot be used as a scalar")),
             BoundExpr::Tuple(_) => Err(EvalError::new("a row constructor cannot be used as a scalar")),
-            BoundExpr::Variable { index, .. } => {
-                ctx.vars.get(*index).cloned().ok_or_else(|| EvalError::new(format!("variable index {index} is out of scope")))
-            }
+            BoundExpr::Variable { index, .. } => match ctx.vars.get(*index) {
+                Some(VarValue::Scalar(value)) => Ok(value.clone()),
+                Some(VarValue::Table(_)) => Err(EvalError::new("a table variable cannot be used as a scalar")),
+                None => Err(EvalError::new(format!("variable index {index} is out of scope"))),
+            },
             BoundExpr::Keyword(name) => Ok(Scalar::String(name.clone())),
             BoundExpr::VarReturn { vars, body } => {
                 let saved = ctx.vars.len();
                 for var in vars {
-                    let value = match self.eval(&var.expr, ctx) {
+                    let value = match self.eval_var_initializer(&var.expr, ctx) {
                         Ok(value) => value,
                         Err(error) => {
                             // A failed initializer must not leave earlier variables behind: an
@@ -480,6 +491,14 @@ impl<'a> Evaluator<'a> {
                 result
             }
         }
+    }
+
+    /// Evaluates a `VAR` initializer as a table when it is one, otherwise as a scalar.
+    fn eval_var_initializer(&self, expr: &BoundExpr, ctx: &mut Context) -> Result<VarValue, EvalError> {
+        if is_table_expression(expr) {
+            return self.eval_table(expr, ctx).map(VarValue::Table);
+        }
+        self.eval(expr, ctx).map(VarValue::Scalar)
     }
 
     /// DAX context transition: the current row context becomes an equivalent filter context.
@@ -668,11 +687,11 @@ impl<'a> Evaluator<'a> {
             let other_rows = self.filtered_row_ids_inner(other, filters, visited)?;
             self.bump(|counters| &counters.relationship_lookups);
             let keys: BTreeSet<ScalarKey> =
-                other_rows.iter().filter_map(|row| storage.value(other, other_column, *row)).map(|value| ScalarKey::from(&value)).collect();
+                other_rows.iter().filter_map(|row| storage.value(other, other_column, *row)).map(|value| crate::value::join_key(&value)).collect();
             let mut retained = Vec::with_capacity(rows.len());
             for row in rows {
                 let Some(value) = storage.value(table, self_column, row) else { continue };
-                let key = ScalarKey::from(&value);
+                let key = crate::value::join_key(&value);
                 // A BLANK foreign key never joins a one-side row, whatever the related table
                 // holds: it is an orphan, exactly as `column_field_value` reads it.
                 if key == ScalarKey::Blank {
@@ -773,10 +792,10 @@ impl<'a> Evaluator<'a> {
                 continue;
             };
             let keys: BTreeSet<ScalarKey> =
-                self.table_inner(other, filters, visited).rows.iter().filter_map(|row| row.get(other_col)).map(ScalarKey::from).collect();
+                self.table_inner(other, filters, visited).rows.iter().filter_map(|row| row.get(other_col)).map(crate::value::join_key).collect();
             rows.retain(|row| {
                 let Some(value) = row.get(self_col) else { return false };
-                let key = ScalarKey::from(value);
+                let key = crate::value::join_key(value);
                 // A BLANK foreign key never joins, so it is never in the related key set.
                 key != ScalarKey::Blank && keys.contains(&key)
             });
@@ -850,6 +869,27 @@ impl<'a> Evaluator<'a> {
                     Some(width) => (1..=width).map(|index| TableColumn { name: format!("Value{index}") }).collect(),
                 };
                 Ok(TableValue::new(columns, rows))
+            }
+            BoundExpr::Variable { index, .. } => match ctx.vars.get(*index) {
+                Some(VarValue::Table(table)) => Ok(table.clone()),
+                Some(VarValue::Scalar(_)) => Err(EvalError::new("a scalar variable cannot be used as a table")),
+                None => Err(EvalError::new(format!("variable index {index} is out of scope"))),
+            },
+            BoundExpr::VarReturn { vars, body } => {
+                let saved = ctx.vars.len();
+                for var in vars {
+                    let value = match self.eval_var_initializer(&var.expr, ctx) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            ctx.vars.truncate(saved);
+                            return Err(error);
+                        }
+                    };
+                    ctx.vars.push(value);
+                }
+                let result = self.eval_table(body, ctx);
+                ctx.vars.truncate(saved);
+                result
             }
             BoundExpr::Tuple(_) => Err(EvalError::new("a row constructor is not a table")),
             _ => Err(EvalError::new("expected a table expression")),
@@ -941,28 +981,26 @@ impl<'a> Evaluator<'a> {
                 // reports that row, the way a measure reference does; the filter arguments then
                 // override the transitioned filters, and the row frames are gone.
                 let mut filters = self.transitioned_filters(ctx);
-                // A column this call already filtered: sibling predicates on it intersect
-                // instead of the last one replacing the others.
-                let mut narrowed: BTreeSet<(usize, usize)> = BTreeSet::new();
-                // DAX applies the removal modifiers to the outer context before it intersects the
-                // other filters, so the answer never depends on the order of the arguments.
-                let no_inherited = BTreeMap::new();
-                let no_inherited_rows = BTreeMap::new();
-                for arg in &args[1..] {
-                    if is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, &no_inherited, &no_inherited_rows, ctx, &mut narrowed)?;
-                    }
-                }
-                // KEEPFILTERS intersects with the inherited filter, not with a sibling predicate
-                // that replaced it, so both argument orders agree. Its row constraints are kept
-                // too: a predicate that replaced a column must not drop the inherited pairing for
-                // a later KEEPFILTERS on that column.
-                let inherited: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> =
-                    filters.filters.iter().map(|(key, keys)| (*key, keys.clone())).collect();
-                let inherited_rows = filters.row_filters.clone();
+                // Every column a KEEPFILTERS argument in this call names: an ordinary predicate on
+                // one of them intersects with the inherited filter instead of replacing it, which
+                // makes the result independent of the argument order.
+                let mut keep: BTreeSet<(usize, usize)> = BTreeSet::new();
                 for arg in &args[1..] {
                     if !is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, &inherited, &inherited_rows, ctx, &mut narrowed)?;
+                        self.collect_keep_columns(arg, &mut keep);
+                    }
+                }
+                let mut call = CallFilters::default();
+                // DAX applies the removal modifiers to the outer context before it intersects the
+                // other filters, so the answer never depends on the order of the arguments.
+                for arg in &args[1..] {
+                    if is_removal_modifier(arg) {
+                        self.apply_filter(arg, &mut filters, &keep, &mut call, ctx)?;
+                    }
+                }
+                for arg in &args[1..] {
+                    if !is_removal_modifier(arg) {
+                        self.apply_filter(arg, &mut filters, &keep, &mut call, ctx)?;
                     }
                 }
                 let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone() };
@@ -1051,6 +1089,7 @@ impl<'a> Evaluator<'a> {
         None
     }
 
+    #[allow(clippy::cognitive_complexity)] // a flat dispatcher: each arm is one table function
     fn call_table(&self, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
         match name.to_ascii_uppercase().as_str() {
             "FILTER" => {
@@ -1072,28 +1111,26 @@ impl<'a> Evaluator<'a> {
             }
             "CALCULATETABLE" => {
                 let mut filters = self.transitioned_filters(ctx);
-                // A column this call already filtered: sibling predicates on it intersect
-                // instead of the last one replacing the others.
-                let mut narrowed: BTreeSet<(usize, usize)> = BTreeSet::new();
-                // DAX applies the removal modifiers to the outer context before it intersects the
-                // other filters, so the answer never depends on the order of the arguments.
-                let no_inherited = BTreeMap::new();
-                let no_inherited_rows = BTreeMap::new();
-                for arg in &args[1..] {
-                    if is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, &no_inherited, &no_inherited_rows, ctx, &mut narrowed)?;
-                    }
-                }
-                // KEEPFILTERS intersects with the inherited filter, not with a sibling predicate
-                // that replaced it, so both argument orders agree. Its row constraints are kept
-                // too: a predicate that replaced a column must not drop the inherited pairing for
-                // a later KEEPFILTERS on that column.
-                let inherited: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> =
-                    filters.filters.iter().map(|(key, keys)| (*key, keys.clone())).collect();
-                let inherited_rows = filters.row_filters.clone();
+                // Every column a KEEPFILTERS argument in this call names: an ordinary predicate on
+                // one of them intersects with the inherited filter instead of replacing it, which
+                // makes the result independent of the argument order.
+                let mut keep: BTreeSet<(usize, usize)> = BTreeSet::new();
                 for arg in &args[1..] {
                     if !is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, &inherited, &inherited_rows, ctx, &mut narrowed)?;
+                        self.collect_keep_columns(arg, &mut keep);
+                    }
+                }
+                let mut call = CallFilters::default();
+                // DAX applies the removal modifiers to the outer context before it intersects the
+                // other filters, so the answer never depends on the order of the arguments.
+                for arg in &args[1..] {
+                    if is_removal_modifier(arg) {
+                        self.apply_filter(arg, &mut filters, &keep, &mut call, ctx)?;
+                    }
+                }
+                for arg in &args[1..] {
+                    if !is_removal_modifier(arg) {
+                        self.apply_filter(arg, &mut filters, &keep, &mut call, ctx)?;
                     }
                 }
                 let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone() };
@@ -1161,6 +1198,8 @@ impl<'a> Evaluator<'a> {
                 match arg {
                     BoundExpr::Column { table, column } => {
                         filters.filters.remove(&(*table, *column));
+                        // Removing a column's filter also drops it from whole-row constraints.
+                        forget_row_column(&mut filters, *table, *column);
                         let source = self.table(*table, &filters);
                         let column_name = source.columns.get(*column).map(|column| column.name.clone()).unwrap_or_default();
                         let rows =
@@ -1658,20 +1697,73 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Collects the columns any `KEEPFILTERS` argument of this `CALCULATE` call names.
+    ///
+    /// Those columns intersect with the inherited filter instead of replacing it, so the answer
+    /// does not depend on the order of the filter arguments.
+    fn collect_keep_columns(&self, expr: &BoundExpr, keep: &mut BTreeSet<(usize, usize)>) {
+        // Only a KEEPFILTERS argument marks columns; an ordinary predicate replaces the inherited
+        // filter on its column as before.
+        if let BoundExpr::Call { spec, args } = expr
+            && spec.name == "KEEPFILTERS"
+            && let Some(inner) = args.first()
+        {
+            self.collect_keep_columns_inner(inner, keep);
+        }
+    }
+
+    /// The columns one `KEEPFILTERS` argument constrains.
+    fn collect_keep_columns_inner(&self, expr: &BoundExpr, keep: &mut BTreeSet<(usize, usize)>) {
+        match expr {
+            BoundExpr::Call { spec, args } if spec.name == "KEEPFILTERS" => {
+                if let Some(inner) = args.first() {
+                    self.collect_keep_columns_inner(inner, keep);
+                }
+            }
+            BoundExpr::Binary {
+                op: BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge | BinaryOp::In,
+                left,
+                right,
+            } => {
+                if let Some(column) = self.resolve_column(left) {
+                    keep.insert(column);
+                }
+                if let Some(column) = self.resolve_column(right) {
+                    keep.insert(column);
+                }
+            }
+            BoundExpr::Call { spec, args } if spec.name == "TREATAS" => {
+                for target in &args[1..] {
+                    if let Some(column) = self.resolve_column(target) {
+                        keep.insert(column);
+                    }
+                }
+            }
+            BoundExpr::Table(table) => {
+                if let Some(model_table) = self.model.tables.get(*table) {
+                    for column in 0..model_table.columns.len() {
+                        keep.insert((*table, column));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Whether a `CALCULATE` argument is a removal modifier (`ALL`, `REMOVEFILTERS`, `ALLEXCEPT`):
     /// those narrow the outer context first, whatever their position in the call.
     ///
-    /// `narrowed` records the columns this call has already filtered, so a second predicate on the
-    /// same column intersects with the first instead of replacing it. Outer filters are not in the
-    /// set: one predicate still overrides the filter the call inherited.
+    /// `call.narrowed` records the columns this call has already filtered, so a second predicate on
+    /// the same column intersects with the first instead of replacing it. `keep` holds the columns
+    /// any `KEEPFILTERS` argument names: a predicate on one of those intersects even when it runs
+    /// first, so the result does not depend on the argument order.
     fn apply_filter(
         &self,
         expr: &BoundExpr,
         filters: &mut FilterContext,
-        inherited: &BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
-        inherited_rows: &BTreeMap<usize, Vec<RowConstraint>>,
+        keep: &BTreeSet<(usize, usize)>,
+        call: &mut CallFilters,
         ctx: &mut Context,
-        narrowed_columns: &mut BTreeSet<(usize, usize)>,
     ) -> Result<(), EvalError> {
         match expr {
             BoundExpr::Binary { op, left, right }
@@ -1699,7 +1791,7 @@ impl<'a> Evaluator<'a> {
                     })
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
-                apply_column_filter(filters, narrowed_columns, table, column, keys);
+                apply_column_filter(filters, keep, call, table, column, keys);
                 Ok(())
             }
             BoundExpr::Binary { op: BinaryOp::In, left, right } => {
@@ -1721,7 +1813,7 @@ impl<'a> Evaluator<'a> {
                     .filter(|candidate| members.rows.iter().any(|row| row.first().is_some_and(|member| in_equals(member, candidate))))
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
-                apply_column_filter(filters, narrowed_columns, *table, *column, keys);
+                apply_column_filter(filters, keep, call, *table, *column, keys);
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "USERELATIONSHIP" || spec.name == "CROSSFILTER" => {
@@ -1747,7 +1839,7 @@ impl<'a> Evaluator<'a> {
                     resolved.push((target_table, target_column));
                     let position = index;
                     let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-                    apply_column_filter(filters, narrowed_columns, target_table, target_column, keys);
+                    apply_column_filter(filters, keep, call, target_table, target_column, keys);
                 }
                 // The source rows are tuples: mapping two columns with independent key sets would
                 // admit combinations the source table does not contain.
@@ -1766,20 +1858,24 @@ impl<'a> Evaluator<'a> {
                         );
                     }
                     let columns = resolved.iter().filter(|(table, _)| *table == target_table).map(|(_, column)| *column).collect();
-                    filters.row_filters.entry(target_table).or_default().push(RowConstraint { table: target_table, columns, tuples });
+                    let constraint = RowConstraint { table: target_table, columns, tuples };
+                    filters.row_filters.entry(target_table).or_default().push(constraint.clone());
+                    call.rows.entry(target_table).or_default().push(constraint);
                 }
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "ALL" || spec.name == "REMOVEFILTERS" => {
                 if (spec.name == "REMOVEFILTERS" || spec.name == "ALL") && args.is_empty() {
-                    // `REMOVEFILTERS ()` removes every column filter in context; with no argument
-                    // there is no column or table to narrow the removal to.
+                    // `REMOVEFILTERS ()` removes every filter in context, including the whole-row
+                    // constraints a TREATAS or table filter installed.
                     filters.filters.clear();
+                    filters.row_filters.clear();
                 } else if args.first().is_some_and(|arg| matches!(arg, BoundExpr::Column { .. })) {
                     // ALL(column)/REMOVEFILTERS(column) clears only the named columns' filters.
                     for arg in args {
                         if let BoundExpr::Column { table, column } = arg {
                             filters.filters.remove(&(*table, *column));
+                            forget_row_column(filters, *table, *column);
                         }
                     }
                 } else if let Some(BoundExpr::Table(table)) = args.first() {
@@ -1801,6 +1897,7 @@ impl<'a> Evaluator<'a> {
                     })
                     .collect();
                 filters.filters.retain(|(filter_table, column), _| filter_table != table || keep.contains(column));
+                project_row_constraints(filters, *table, &keep);
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "KEEPFILTERS" => {
@@ -1810,20 +1907,12 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("KEEPFILTERS needs a filter"));
                 };
                 let mut narrowed = filters.clone();
-                let mut inner_narrowed: BTreeSet<(usize, usize)> = BTreeSet::new();
-                self.apply_filter(inner, &mut narrowed, inherited, inherited_rows, ctx, &mut inner_narrowed)?;
+                let mut inner_call = CallFilters { narrowed: call.narrowed.clone(), rows: call.rows.clone() };
+                self.apply_filter(inner, &mut narrowed, keep, &mut inner_call, ctx)?;
                 for (key, keys) in narrowed.filters {
                     let merged = match filters.filters.get(&key) {
                         Some(existing) => existing.intersection(&keys).cloned().collect(),
                         None => keys,
-                    };
-                    // The inherited filter still applies to the columns KEEPFILTERS constrains: an
-                    // ordinary predicate that ran first replaced it in `filters`, and dropping it
-                    // would make the result depend on the argument order. A sibling column that
-                    // KEEPFILTERS does not constrain keeps its own predicate.
-                    let merged = match inherited.get(&key).filter(|_| inner_narrowed.contains(&key)) {
-                        Some(inherited) => merged.intersection(inherited).cloned().collect(),
-                        None => merged,
                     };
                     filters.set(key.0, key.1, merged);
                 }
@@ -1840,10 +1929,17 @@ impl<'a> Evaluator<'a> {
                         }
                     }
                 }
-                restore_inherited_rows(filters, inherited_rows, &inner_narrowed, narrowed_columns);
-                // A later sibling predicate on a column KEEPFILTERS constrained must intersect
-                // with its result instead of replacing it.
-                narrowed_columns.extend(inner_narrowed);
+                // The columns KEEPFILTERS constrained, and the constraints it installed, count as
+                // this call's filters for later siblings.
+                call.narrowed.extend(inner_call.narrowed);
+                for (table, constraints) in inner_call.rows {
+                    let existing = call.rows.entry(table).or_default();
+                    for constraint in constraints {
+                        if !existing.contains(&constraint) {
+                            existing.push(constraint);
+                        }
+                    }
+                }
                 Ok(())
             }
             _ => {
@@ -1856,12 +1952,19 @@ impl<'a> Evaluator<'a> {
                 };
                 // Columns this call already constrained keep their predicate: the table filter
                 // narrows the table, and every CALCULATE filter is an AND.
-                let sibling: Vec<((usize, usize), BTreeSet<ScalarKey>)> = narrowed_columns
+                let sibling: Vec<((usize, usize), BTreeSet<ScalarKey>)> = call
+                    .narrowed
                     .iter()
                     .filter(|(filter_table, _)| *filter_table == table_index)
                     .filter_map(|key| filters.filters.get(key).map(|keys| (*key, keys.clone())))
                     .collect();
+                // A row constraint another argument of this call installed is a sibling filter:
+                // the table expression replaces the inherited state, not its siblings.
+                let sibling_rows = call.rows.get(&table_index).cloned().unwrap_or_default();
                 filters.remove_table(table_index);
+                if !sibling_rows.is_empty() {
+                    filters.row_filters.insert(table_index, sibling_rows);
+                }
                 let mut emitted: BTreeSet<usize> = BTreeSet::new();
                 let mut emitted_pairs: Vec<(usize, usize)> = Vec::new();
                 for (position, column) in table.columns.iter().enumerate() {
@@ -1877,7 +1980,7 @@ impl<'a> Evaluator<'a> {
                         None => keys,
                     };
                     filters.set(table_index, model_column, keys);
-                    narrowed_columns.insert((table_index, model_column));
+                    call.narrowed.insert((table_index, model_column));
                 }
                 // The table expression may project only some of the table's columns
                 // (`VALUES(Sales[Amount])`); a sibling predicate on a column it does not emit is
@@ -1898,11 +2001,9 @@ impl<'a> Evaluator<'a> {
                             .collect();
                         tuples.insert(tuple);
                     }
-                    filters.row_filters.entry(table_index).or_default().push(RowConstraint {
-                        table: table_index,
-                        columns: emitted_pairs.iter().map(|(column, _)| *column).collect(),
-                        tuples,
-                    });
+                    let constraint = RowConstraint { table: table_index, columns: emitted_pairs.iter().map(|(column, _)| *column).collect(), tuples };
+                    filters.row_filters.entry(table_index).or_default().push(constraint.clone());
+                    call.rows.entry(table_index).or_default().push(constraint);
                 }
                 Ok(())
             }
@@ -2123,7 +2224,24 @@ impl<'a> Evaluator<'a> {
 pub(crate) struct Context {
     pub(crate) filters: FilterContext,
     pub(crate) rows: Vec<RowFrame>,
-    pub(crate) vars: Vec<Scalar>,
+    pub(crate) vars: Vec<VarValue>,
+}
+
+/// A `VAR` binding: DAX variables can hold a scalar or a table.
+#[derive(Clone)]
+pub(crate) enum VarValue {
+    Scalar(Scalar),
+    Table(TableValue),
+}
+
+/// Whether a bound expression produces a table, so a `VAR` initializer is stored as one.
+fn is_table_expression(expr: &BoundExpr) -> bool {
+    match expr {
+        BoundExpr::Table(_) | BoundExpr::TableConstructor(_) | BoundExpr::Tuple(_) => true,
+        BoundExpr::Call { spec, .. } => spec.return_type == ReturnType::Table,
+        BoundExpr::VarReturn { body, .. } => is_table_expression(body),
+        _ => false,
+    }
 }
 
 fn literal_value(literal: &Literal) -> Scalar {
@@ -2168,69 +2286,54 @@ fn compare_order_keys(left: &[Scalar], right: &[Scalar], descending: &[bool]) ->
 
 /// Applies one `CALCULATE` predicate's column keys, intersecting with an earlier predicate on the
 /// same column *in the same call* instead of letting the later one replace it.
-fn apply_column_filter(filters: &mut FilterContext, narrowed: &mut BTreeSet<(usize, usize)>, table: usize, column: usize, keys: BTreeSet<ScalarKey>) {
+fn apply_column_filter(
+    filters: &mut FilterContext,
+    keep: &BTreeSet<(usize, usize)>,
+    call: &mut CallFilters,
+    table: usize,
+    column: usize,
+    keys: BTreeSet<ScalarKey>,
+) {
     let keys: BTreeSet<ScalarKey> = keys.into_iter().map(|key| folded_key(&key)).collect();
-    let replacing = narrowed.insert((table, column));
-    if replacing {
-        // An ordinary predicate replaces the inherited filter on its column; a whole-row
-        // constraint that still names that column would keep the inherited value in force.
+    // A column a KEEPFILTERS argument names, or one this call already filtered, intersects with
+    // what is in context; every other predicate replaces the inherited filter on its column.
+    let intersects = keep.contains(&(table, column)) || call.narrowed.contains(&(table, column));
+    if !intersects {
+        // A whole-row constraint that still names the replaced column would keep the inherited
+        // value in force.
         forget_row_column(filters, table, column);
     }
-    let merged = if replacing {
-        // The first predicate replaces whatever filter the call inherited.
-        keys
-    } else {
+    let merged = if intersects {
         match filters.filters.get(&(table, column)) {
             Some(existing) => existing.intersection(&keys).cloned().collect(),
             None => keys,
         }
+    } else {
+        keys
     };
     filters.set(table, column, merged);
+    call.narrowed.insert((table, column));
 }
 
 /// Whether a `CALCULATE`/`CALCULATETABLE` argument is a removal modifier.
-/// Restores the inherited row constraints that KEEPFILTERS keeps.
-///
-/// A predicate that ran first replaced its column and dropped that coordinate from the inherited
-/// constraint, so any inherited constraint naming a column KEEPFILTERS constrains is put back. A
-/// coordinate a *sibling* predicate replaced stays replaced: restoring it would make the result
-/// depend on the argument order again.
-fn restore_inherited_rows(
-    filters: &mut FilterContext,
-    inherited_rows: &BTreeMap<usize, Vec<RowConstraint>>,
-    inner_narrowed: &BTreeSet<(usize, usize)>,
-    narrowed_columns: &BTreeSet<(usize, usize)>,
-) {
-    let replaced: BTreeSet<(usize, usize)> = narrowed_columns.difference(inner_narrowed).copied().collect();
-    for (table, constraints) in inherited_rows {
-        for constraint in constraints {
-            if !constraint.columns.iter().any(|column| inner_narrowed.contains(&(*table, *column))) {
-                continue;
-            }
-            let positions: Vec<usize> = constraint
-                .columns
-                .iter()
-                .enumerate()
-                .filter(|(_, column)| !replaced.contains(&(*table, **column)))
-                .map(|(position, _)| position)
-                .collect();
-            if positions.is_empty() {
-                continue;
-            }
-            let restored = if positions.len() == constraint.columns.len() {
-                constraint.clone()
-            } else {
-                RowConstraint {
-                    table: *table,
-                    columns: positions.iter().map(|position| constraint.columns[*position]).collect(),
-                    tuples: constraint.tuples.iter().map(|tuple| positions.iter().map(|position| tuple[*position].clone()).collect()).collect(),
-                }
-            };
-            let existing = filters.row_filters.entry(*table).or_default();
-            if !existing.contains(&restored) {
-                existing.push(restored);
-            }
+/// Keeps only the coordinates `keep` names in each whole-row constraint of `table`.
+fn project_row_constraints(filters: &mut FilterContext, table: usize, keep: &BTreeSet<usize>) {
+    let Some(constraints) = filters.row_filters.remove(&table) else { return };
+    let mut kept = Vec::with_capacity(constraints.len());
+    for constraint in constraints {
+        let positions: Vec<usize> =
+            constraint.columns.iter().enumerate().filter(|(_, column)| keep.contains(column)).map(|(position, _)| position).collect();
+        if positions.is_empty() {
+            continue;
         }
+        kept.push(RowConstraint {
+            table,
+            columns: positions.iter().map(|position| constraint.columns[*position]).collect(),
+            tuples: constraint.tuples.iter().map(|tuple| positions.iter().map(|position| tuple[*position].clone()).collect()).collect(),
+        });
+    }
+    if !kept.is_empty() {
+        filters.row_filters.insert(table, kept);
     }
 }
 

@@ -545,3 +545,26 @@ fn csv_reservation_counts_the_real_escaped_size() {
     assert_eq!(csv.len(), 17 * 32_767 + 1 + 2);
     assert!(csv.starts_with('"') && csv.ends_with('"'));
 }
+
+#[test]
+fn out_of_range_date_serials_are_an_error() {
+    let error = eval_error(r##"FORMAT(1e30, "yyyy")"##);
+    assert!(error.contains("out of range"), "{error}");
+}
+
+#[test]
+fn json_escaping_is_bounded_and_correct() {
+    assert_eq!(
+        text(r##"TOJSON(SELECTCOLUMNS(TOPN(1, Items, Items[Qty]), "c", UNICHAR(1)))"##),
+        r#"{"header":["c"],"rowCount":1,"data":[["\u0001"]]}"#
+    );
+    // Six repeats of 32,767 control characters escape to 1,179,612 bytes: the budget must stop it
+    // while escaping, not after a temporary has been built.
+    let mut expr = "REPT(UNICHAR(1), 32767)".to_string();
+    for _ in 0..5 {
+        expr = format!("CONCATENATE({expr}, REPT(UNICHAR(1), 32767))");
+    }
+    let source = format!(r#"TOJSON(SELECTCOLUMNS(TOPN(1, Items, Items[Qty]), "c", {expr}))"#);
+    let error = eval_error(&source);
+    assert!(error.contains("maximum supported length"), "{error}");
+}

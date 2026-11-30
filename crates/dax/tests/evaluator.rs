@@ -933,3 +933,48 @@ fn treatas_targets_in_different_tables_constrain_each_table() {
     // Each table gets its own part of the mapping: A is restricted to X = 1.
     assert_eq!(eval_model(&model, "CALCULATE(COUNTROWS(A), TREATAS({ (1, 2) }, A[X], B[Y]))").expect("evaluate"), Scalar::Integer(1));
 }
+
+#[test]
+fn variables_can_hold_a_table() {
+    assert_eq!(eval("VAR T = { 1, 2 } RETURN COUNTROWS(T)"), Scalar::Integer(2));
+    assert_eq!(eval("COUNTROWS(VAR T = { 1, 2 } RETURN T)"), Scalar::Integer(2));
+    // Scalar variables keep their scope and behaviour.
+    assert_eq!(eval("VAR X = 1 RETURN X + 1"), Scalar::Integer(2));
+}
+
+#[test]
+fn relationship_propagation_matches_numerically_equal_key_variants() {
+    // The fact key is an Integer and the dimension key a Decimal; `strict_eq` joins them, so a
+    // filter on the dimension must keep the fact row.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)]],
+            },
+            ModelTable {
+                name: "Dim".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("Double".into()) },
+                    ModelColumn { name: "Category".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Decimal(1.0), Scalar::String("Hardware".into())]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Fact".into(),
+            from_column: "Key".into(),
+            to_table: "Dim".into(),
+            to_column: "Key".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    assert_eq!(eval_model(&model, "CALCULATE(SUM(Fact[Amount]), Dim[Category] = \"Hardware\")").expect("evaluate"), Scalar::Decimal(10.0));
+}

@@ -589,10 +589,8 @@ impl<'a> Plan<'a> {
                 continue;
             }
             let next = keys.get(index + 1).map(|key| key.as_slice());
-            for level in (1..levels).rev() {
-                if prefix_closed(key, next, level) {
-                    out.push(ColumnGroup { leaf: Some(index), len: level, is_total: true });
-                }
+            for level in closed_levels(key, next, levels) {
+                out.push(ColumnGroup { leaf: Some(index), len: level, is_total: true });
             }
         }
         if self.pivot.grand_totals && levels > 0 && !groups.is_empty() {
@@ -612,10 +610,8 @@ impl<'a> Plan<'a> {
                 continue;
             }
             let next = keys.get(index + 1).map(|key| key.as_slice());
-            for level in (1..levels).rev() {
-                if prefix_closed(key, next, level) {
-                    out.push(RowGroup { leaf: Some(index), len: level, kind: RowKind::Subtotal(level) });
-                }
+            for level in closed_levels(key, next, levels) {
+                out.push(RowGroup { leaf: Some(index), len: level, kind: RowKind::Subtotal(level) });
             }
         }
         if self.pivot.grand_totals && levels > 0 && !groups.is_empty() {
@@ -803,25 +799,28 @@ fn subtotal_group_count(groups: &BTreeMap<Vec<ScalarKey>, Vec<Scalar>>, levels: 
     let mut keys = groups.keys().peekable();
     while let Some(key) = keys.next() {
         let next = keys.peek().map(|next| next.as_slice());
-        for level in (1..levels).rev() {
-            if prefix_closed(key, next, level) {
-                count = count.saturating_add(1);
-            }
-        }
+        count = count.saturating_add(closed_levels(key, next, levels).count());
     }
     count
 }
 
-fn prefix_closed(key: &[ScalarKey], next: Option<&[ScalarKey]>, level: usize) -> bool {
-    if level > key.len() {
-        return false;
-    }
+/// The number of leading fields `key` shares with `next`; every field when there is no next key.
+fn common_prefix_len(key: &[ScalarKey], next: Option<&[ScalarKey]>) -> usize {
     match next {
-        Some(next) if next.len() >= level => next[..level] != key[..level],
-        // A shorter or absent next key closes every remaining prefix.
-        Some(_) => true,
-        None => true,
+        Some(next) => key.iter().zip(next).take_while(|(left, right)| left == right).count(),
+        None => key.len(),
     }
+}
+
+/// The subtotal levels of `key` that close after it, descending.
+///
+/// A level closes when the next key's prefix differs at that level (or there is no next key).
+/// Comparing the common prefix once per adjacent pair replaces a comparison per level.
+fn closed_levels(key: &[ScalarKey], next: Option<&[ScalarKey]>, levels: usize) -> impl Iterator<Item = usize> {
+    let deepest = levels.min(key.len());
+    let common = common_prefix_len(key, next);
+    let closed = if next.is_none() { deepest.saturating_sub(1) } else { deepest.saturating_sub(1).saturating_sub(common) };
+    (0..closed).map(move |offset| deepest - 1 - offset)
 }
 
 /// The source rows a render groups: row ids from the substrate, or model rows.
