@@ -417,10 +417,17 @@ fn picture_fixture(header: &str, shapes: &[(&str, &str, Vec<u8>)]) -> Harness {
             content_type: "image/png".into(),
             data: data.as_slice().into(),
             rels: vec![],
+            ..PreservedPart::default()
         });
     }
     vml.push_str("</xml>");
-    parts.push(PreservedPart { name: "xl/drawings/hf.vml".into(), content_type: String::new(), data: vml.as_bytes().into(), rels: vml_rels });
+    parts.push(PreservedPart {
+        name: "xl/drawings/hf.vml".into(),
+        content_type: String::new(),
+        data: vml.as_bytes().into(),
+        rels: vml_rels,
+        ..PreservedPart::default()
+    });
     let kept = Preserved {
         rels: vec![rel("rId9".into(), "xl/drawings/hf.vml".into())],
         elements: vec![PreservedXml { slot: "legacyDrawingHF".into(), xml: "<legacyDrawingHF r:id=\"rId9\"/>".into() }],
