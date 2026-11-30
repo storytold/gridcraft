@@ -1427,6 +1427,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "More Functions…" => "Другие функции…",
         "(Select All)" => "(Выделить всё)",
         "(Select All Search Results)" => "(Выделить все результаты поиска)",
+        "Can't Undo" => "Нечего отменять",
+        "Preview" => "Предпросмотр",
         "New colour" => "Новый цвет",
         _ => return None,
     })
