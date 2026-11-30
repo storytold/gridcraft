@@ -654,6 +654,11 @@ fn default_hole_size() -> u8 {
     50
 }
 
+/// Data labels show their value by default, so an absent option field means "shown".
+fn default_true() -> bool {
+    true
+}
+
 /// User overrides for a chart axis.
 ///
 /// `minimum`, `maximum`, and `major_unit` are optional numeric-axis overrides; invalid or
@@ -671,6 +676,13 @@ pub struct ChartAxis {
     pub major_tick: Option<String>,
     pub minor_tick: Option<String>,
     pub minor_unit: Option<f64>,
+    /// Display units (Format Axis ▸ Display units), the divisor applied to the axis labels
+    /// (for example 1000 for thousands); `None` shows the values unscaled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_unit: Option<f64>,
+    /// Whether the axis title shows the display unit's name ("Thousands").
+    #[serde(default)]
+    pub display_unit_label: bool,
     pub line: ChartStroke,
     pub tick_line: ChartStroke,
 }
@@ -877,6 +889,12 @@ pub struct ChartSurface {
 }
 
 impl ChartSurface {
+    /// Whether no fill, border, gradient, or effect is set; such a surface is omitted from JSON
+    /// and renders like an absent one.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
     /// The solid fill that applies: a gradient, when present, replaces it.
     pub fn solid_fill(&self) -> Option<[u8; 4]> {
         if self.gradient.is_some() { None } else { self.fill }
@@ -937,6 +955,56 @@ impl ChartSeriesFormat {
     }
 }
 
+/// The content and look of a chart's data labels (Add Chart Element ▸ Data Labels ▸ More
+/// Options). [`Chart::data_labels`](crate::Chart) remains the master switch; these options apply
+/// when it is on.
+///
+/// `position` holds a DrawingML label position (`center`, `insideEnd`, `insideBase`,
+/// `outsideEnd`, `bestFit`, ...) and `number_format` an Excel number format; both are validated by
+/// the writer, not here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartDataLabels {
+    #[serde(default = "default_true")]
+    pub show_value: bool,
+    pub show_series_name: bool,
+    pub show_category_name: bool,
+    pub show_percentage: bool,
+    pub show_legend_key: bool,
+    /// Separator between the shown parts; `None` uses Excel's default.
+    pub separator: Option<String>,
+    /// DrawingML label position; `None` keeps the chart kind's default.
+    pub position: Option<String>,
+    /// Number format for the values; `None` uses the series' own format.
+    pub number_format: Option<String>,
+    pub fill: ChartSurface,
+    pub text: ChartTextFormat,
+}
+
+impl Default for ChartDataLabels {
+    fn default() -> Self {
+        Self {
+            show_value: true,
+            show_series_name: false,
+            show_category_name: false,
+            show_percentage: false,
+            show_legend_key: false,
+            separator: None,
+            position: None,
+            number_format: None,
+            fill: ChartSurface::default(),
+            text: ChartTextFormat::default(),
+        }
+    }
+}
+
+impl ChartDataLabels {
+    /// Whether every option is at its default, which shows the value only.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Optional chart-wide, axis, series, and text formatting.
 ///
 /// `series` is keyed by series index. Text roles inherit unspecified values from the `chart` role
@@ -944,6 +1012,12 @@ impl ChartSeriesFormat {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChartFormat {
+    /// Legend box fill and border (Format Legend ▸ Fill & Line).
+    #[serde(default, skip_serializing_if = "ChartSurface::is_default")]
+    pub legend: ChartSurface,
+    /// Data label content and formatting; `None` keeps the chart kind's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_label_options: Option<ChartDataLabels>,
     pub legend_overlay: bool,
     pub legend_position: Option<[f32; 2]>,
     pub trendline_label_position: Option<[f32; 2]>,
@@ -2044,6 +2118,126 @@ mod tests {
         format.point_mut(0, 2).marker = Some("star".into());
         assert_eq!(format.series[&0].points.len(), 1);
         assert_eq!(format.series[&0].point(2).and_then(|p| p.marker.as_deref()), Some("star"));
+    }
+
+    #[test]
+    fn a_legend_surface_roundtrips_and_is_omitted_when_default() {
+        let plain = ChartFormat::default();
+        let json = serde_json::to_value(&plain).expect("serialize");
+        assert!(json.get("legend").is_none(), "a default legend surface is not written");
+        assert!(plain.is_default());
+
+        let format = ChartFormat {
+            legend: ChartSurface {
+                fill: Some([1, 2, 3, 255]),
+                border: Some([4, 5, 6, 255]),
+                border_width: Some(1.25),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(!format.is_default(), "a formatted legend is a real override");
+        let json = serde_json::to_string(&format).expect("serialize");
+        let back: ChartFormat = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, format);
+        assert_eq!(back.legend.fill, Some([1, 2, 3, 255]));
+        assert_eq!(back.legend.border, Some([4, 5, 6, 255]));
+        assert_eq!(back.legend.border_width, Some(1.25));
+    }
+
+    #[test]
+    fn axis_display_units_roundtrip_and_are_omitted_when_absent() {
+        let axis = ChartAxis::default();
+        let json = serde_json::to_value(&axis).expect("serialize");
+        assert!(json.get("display_unit").is_none(), "an absent display unit is not written");
+        assert_eq!(json["display_unit_label"], false);
+
+        let axis = ChartAxis { display_unit: Some(1000.0), display_unit_label: true, ..Default::default() };
+        let json = serde_json::to_string(&axis).expect("serialize");
+        let back: ChartAxis = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, axis);
+        assert_eq!(back.display_unit, Some(1000.0));
+        assert!(back.display_unit_label);
+
+        let legacy: ChartAxis = serde_json::from_str(r#"{"minimum":0.0}"#).expect("deserialize");
+        assert_eq!(legacy.display_unit, None);
+        assert!(!legacy.display_unit_label);
+
+        let format = ChartFormat {
+            x_axis: ChartAxis { display_unit: Some(1_000_000.0), display_unit_label: true, ..Default::default() },
+            ..Default::default()
+        };
+        assert!(!format.is_default());
+        let json = serde_json::to_string(&format).expect("serialize");
+        assert_eq!(serde_json::from_str::<ChartFormat>(&json).expect("deserialize"), format);
+    }
+
+    #[test]
+    fn data_label_options_roundtrip_every_field() {
+        let labels = ChartDataLabels {
+            show_value: false,
+            show_series_name: true,
+            show_category_name: true,
+            show_percentage: true,
+            show_legend_key: true,
+            separator: Some(", ".into()),
+            position: Some("outsideEnd".into()),
+            number_format: Some("#,##0.0".into()),
+            fill: ChartSurface { fill: Some([9, 8, 7, 255]), ..Default::default() },
+            text: ChartTextFormat { size: Some(9.0), bold: Some(true), ..Default::default() },
+        };
+        assert!(!labels.is_default());
+        let json = serde_json::to_string(&labels).expect("serialize");
+        let back: ChartDataLabels = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, labels);
+        assert!(!back.show_value);
+        assert!(back.show_series_name);
+        assert!(back.show_category_name);
+        assert!(back.show_percentage);
+        assert!(back.show_legend_key);
+        assert_eq!(back.separator.as_deref(), Some(", "));
+        assert_eq!(back.position.as_deref(), Some("outsideEnd"));
+        assert_eq!(back.number_format.as_deref(), Some("#,##0.0"));
+        assert_eq!(back.fill.fill, Some([9, 8, 7, 255]));
+        assert_eq!(back.text.size, Some(9.0));
+        assert_eq!(back.text.bold, Some(true));
+    }
+
+    #[test]
+    fn a_default_data_label_block_shows_the_value_only() {
+        let labels = ChartDataLabels::default();
+        assert!(labels.is_default());
+        assert!(labels.show_value);
+        assert!(!labels.show_series_name && !labels.show_category_name && !labels.show_percentage && !labels.show_legend_key);
+        assert!(labels.separator.is_none() && labels.position.is_none() && labels.number_format.is_none());
+
+        let empty: ChartDataLabels = serde_json::from_str("{}").expect("deserialize");
+        assert_eq!(empty, labels, "a missing value switch still shows the value");
+        let json = serde_json::to_value(&labels).expect("serialize");
+        assert_eq!(json["show_value"], true);
+    }
+
+    #[test]
+    fn data_label_options_are_optional_and_do_not_disturb_defaults() {
+        let plain = ChartFormat::default();
+        let json = serde_json::to_value(&plain).expect("serialize");
+        assert!(json.get("data_label_options").is_none(), "absent label options are not written");
+        assert!(json.get("legend").is_none());
+        assert!(json["x_axis"].get("display_unit").is_none());
+        assert!(json["y_axis"].get("display_unit").is_none());
+        assert!(plain.is_default());
+
+        let format = ChartFormat { data_label_options: Some(ChartDataLabels::default()), ..Default::default() };
+        assert!(!format.is_default(), "an explicit label block is an override");
+
+        let format = ChartFormat {
+            data_label_options: Some(ChartDataLabels { show_series_name: true, ..Default::default() }),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&format).expect("serialize");
+        let back: ChartFormat = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, format);
+        assert!(back.data_label_options.is_some_and(|labels| labels.show_series_name && labels.show_value));
     }
 
     fn full_effects() -> ChartEffects {
