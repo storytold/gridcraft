@@ -529,3 +529,41 @@ fn calculate_compares_two_columns_per_row() {
     let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
     assert_eq!(evaluator.evaluate(&bound).expect("evaluate"), Scalar::Integer(1));
 }
+
+#[test]
+fn keepfilters_resolves_a_table_variable_in_either_argument_order() {
+    let outer = |inner: &str| {
+        format!(
+            "CALCULATE(VAR T = VALUES(Sales[Amount]) RETURN CALCULATE(COUNTROWS(Sales), {inner}), TREATAS({{ (\"East\", 1.0), (\"West\", 2.0) }}, Sales[Region], Sales[Amount]))"
+        )
+    };
+    assert_eq!(eval_in_paired_sales(&outer("Sales[Amount] = 2, KEEPFILTERS(T)")), Scalar::Integer(1));
+    assert_eq!(eval_in_paired_sales(&outer("KEEPFILTERS(T), Sales[Amount] = 2")), Scalar::Integer(1));
+}
+
+#[test]
+fn addcolumns_does_not_turn_a_computed_name_into_model_lineage() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![vec![Scalar::String("East".into()), Scalar::Decimal(10.0)], vec![Scalar::String("East".into()), Scalar::Decimal(20.0)]],
+        }],
+        relationships: Vec::new(),
+        measures: vec![gridcraft_dax::model::Measure {
+            name: "Count Sales".into(),
+            formula: "COUNTROWS(Sales)".into(),
+            table: Some("Sales".into()),
+            format: None,
+            expr: None,
+        }],
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("SUMX(ADDCOLUMNS(VALUES(Sales[Region]), \"Amount\", 99), [Count Sales])").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    assert_eq!(evaluator.evaluate(&bound).expect("evaluate"), Scalar::Decimal(2.0));
+}

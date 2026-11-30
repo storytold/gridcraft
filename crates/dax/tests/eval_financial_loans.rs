@@ -323,4 +323,14 @@ fn xirr_brackets_a_long_schedule_away_from_the_underflowing_bound() {
 #[test]
 fn xnpv_requires_both_signs() {
     assert!(eval(r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 100, 44927.0 }, { 110, 45292.0 } }), [Amount], [Date], 0)"#).is_err());
+    assert_close(
+        number(r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 110, 44927.0 } }), [Amount], [Date], 0)"#),
+        10.0,
+        "same-date XNPV",
+    );
+}
+
+#[test]
+fn rate_rejects_an_advance_guess_at_the_domain_edge() {
+    assert!(eval("RATE(1, 1, 0, 0, 1, -1 + 1e-15)").is_err());
 }

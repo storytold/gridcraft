@@ -86,7 +86,10 @@ pub(crate) fn eval_table(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context
 pub(crate) fn frame_for(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar]) -> RowFrame {
     let names: Vec<String> = table.columns.iter().map(|column| column.name.clone()).collect();
     let model_columns: Vec<Option<usize>> = match table.lineage {
-        Some(lineage) => names.iter().map(|name| ev.model().column_index(lineage, name)).collect(),
+        Some(lineage) => match &table.column_lineage {
+            Some(mapping) if mapping.len() == names.len() => mapping.clone(),
+            _ => names.iter().map(|name| ev.model().column_index(lineage, name)).collect(),
+        },
         None => vec![None; names.len()],
     };
     RowFrame { lineage: table.lineage, names, values: row.to_vec(), model_columns }

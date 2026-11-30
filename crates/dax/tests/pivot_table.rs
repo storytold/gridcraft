@@ -525,3 +525,102 @@ fn a_wide_star_finds_a_direct_dimension_without_scanning_every_relationship() {
     let table = PivotTable::new("p", "Rows").with_row_fields(vec!["D319[Key]".into()]).render(&model).expect("unique direct path");
     assert_eq!(table.rows.len(), 1);
 }
+
+#[test]
+fn a_bidirectional_link_outside_the_lookup_path_is_rejected() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "BridgeKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Decimal(10.0)]],
+            },
+            ModelTable {
+                name: "Product".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("Widget".into())]],
+            },
+            ModelTable {
+                name: "Bridge".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("Other".into())]],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "ProductKey".into(),
+                to_table: "Product".into(),
+                to_column: "Key".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "BridgeKey".into(),
+                to_table: "Bridge".into(),
+                to_column: "Key".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Product".into(),
+                from_column: "Key".into(),
+                to_table: "Bridge".into(),
+                to_column: "Key".into(),
+                bidirectional: true,
+                inactive: false,
+            },
+        ],
+        measures: vec![Measure { name: "Total".into(), formula: "SUM(Sales[Amount])".into(), table: Some("Sales".into()), format: None, expr: None }],
+    };
+    model.parse_formulas().expect("model parses");
+    let error = PivotTable::new("p", "Total").with_row_fields(vec!["Product[Name]".into()]).render(&model).expect_err("inconsistent membership");
+    assert!(matches!(&error, PivotTableError::BidirectionalFilter { .. }), "{error:?}");
+}
+
+#[test]
+fn a_bidirectional_lookup_hop_is_still_allowed() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Decimal(10.0)]],
+            },
+            ModelTable {
+                name: "Product".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("Widget".into())]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Sales".into(),
+            from_column: "ProductKey".into(),
+            to_table: "Product".into(),
+            to_column: "Key".into(),
+            bidirectional: true,
+            inactive: false,
+        }],
+        measures: vec![Measure { name: "Total".into(), formula: "SUM(Sales[Amount])".into(), table: Some("Sales".into()), format: None, expr: None }],
+    };
+    model.parse_formulas().expect("model parses");
+    let table = PivotTable::new("p", "Total").with_row_fields(vec!["Product[Name]".into()]).render(&model).expect("lookup hop");
+    assert_eq!(table.rows.len(), 1);
+}

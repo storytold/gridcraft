@@ -486,10 +486,20 @@ fn accrint(a: &support::Args<'_>) -> Result<Scalar, EvalError> {
     require_positive(a.name, "rate", rate)?;
     require_positive(a.name, "par", par)?;
 
-    // The Calc_method switch applies only when settlement is later than first interest: before
-    // that date both methods accrue from issue.
+    // `calc_method = FALSE` accrues from first interest. Before that date the documented result
+    // starts one year before first interest (the reference example returns 66.944… rather than
+    // the issue-based 116.944…), clamped to the issue date when that year starts earlier.
     let months = period_months(freq);
-    let start = if !calc_method && settle > first_interest { first_interest } else { issue };
+    let start = if !calc_method {
+        if settle > first_interest {
+            first_interest
+        } else {
+            let one_year_before = boundary(first_interest, months, -(12 / months));
+            one_year_before.max(issue)
+        }
+    } else {
+        issue
+    };
     if settle <= start {
         return Ok(Scalar::Decimal(0.0));
     }
@@ -512,9 +522,9 @@ fn accrint(a: &support::Args<'_>) -> Result<Scalar, EvalError> {
                 _ => 360.0 / frequency_of(freq),
             };
             if normal_length > 0.0 {
-                if basis != 2 && segment_start == period_start && segment_end == period_end {
-                    // Basis 2 counts actual days over a 180-day period, so a 184-day coupon period
-                    // must not collapse to one when settlement reaches the coupon date.
+                if basis != 2 && basis != 4 && segment_start == period_start && segment_end == period_end {
+                    // Basis 2 counts actual days over 180, and basis 4 can count 181/180 for a
+                    // full period; both must not collapse to exactly one at the coupon date.
                     total += 1.0;
                 } else {
                     total += year_frac_days(segment_start, segment_end, basis) / normal_length;

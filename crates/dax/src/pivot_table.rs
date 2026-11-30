@@ -89,7 +89,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::eval::{Evaluator, FilterContext, StorageStats};
-use crate::model::DataModel;
+use crate::model::{DataModel, Relationship};
 use crate::pivot::{PivotError, PivotField, pivot_fields};
 use crate::storage::ModelStorage;
 use crate::value::{Scalar, ScalarKey, TableColumn, TableValue};
@@ -889,7 +889,66 @@ struct BoundField {
 
 /// Binds every field reference in `fields` to `source`.
 fn bind_fields(model: &DataModel, source: usize, source_name: &str, fields: &[String]) -> Result<Vec<BoundField>, PivotTableError> {
-    pivot_fields(model, fields)?.into_iter().map(|field| bind_field(model, source, source_name, field)).collect()
+    let bound = pivot_fields(model, fields)?.into_iter().map(|field| bind_field(model, source, source_name, field)).collect::<Result<Vec<_>, _>>()?;
+    if !bound.is_empty() {
+        reject_bidirectional_membership(model, source, &bound)?;
+    }
+    Ok(bound)
+}
+
+/// Rejects a model whose bidirectional link can filter the source differently from the group
+/// membership. A bidirectional relationship that is not itself one of the fields' lookup hops
+/// lets a cell filter spread to another path into the source, so a sale placed in a group can be
+/// dropped from that group's cell; reject instead of rendering inconsistent values.
+fn reject_bidirectional_membership(model: &DataModel, source: usize, fields: &[BoundField]) -> Result<(), PivotTableError> {
+    let mut relevant: BTreeSet<usize> = BTreeSet::from([source]);
+    let mut used: BTreeSet<usize> = BTreeSet::new();
+    for field in fields {
+        relevant.insert(field.field.table);
+        for hop in &field.hops {
+            relevant.insert(hop.to_table);
+            used.insert(hop.relationship);
+        }
+    }
+    // Close over active relationships reachable from the pivot's tables.
+    loop {
+        let mut changed = false;
+        for relationship in &model.relationships {
+            if relationship.inactive {
+                continue;
+            }
+            let Some(from) = model.table_index(&relationship.from_table) else { continue };
+            let Some(to) = model.table_index(&relationship.to_table) else { continue };
+            if relevant.contains(&from) != relevant.contains(&to) {
+                relevant.insert(from);
+                relevant.insert(to);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for (index, relationship) in model.relationships.iter().enumerate() {
+        if !relationship.bidirectional || relationship.inactive || used.contains(&index) {
+            continue;
+        }
+        let (Some(from), Some(to)) = (model.table_index(&relationship.from_table), model.table_index(&relationship.to_table)) else { continue };
+        if relevant.contains(&from) && relevant.contains(&to) {
+            return Err(PivotTableError::BidirectionalFilter { relationship: relationship_label(model, relationship) });
+        }
+    }
+    Ok(())
+}
+
+fn relationship_label(model: &DataModel, relationship: &Relationship) -> String {
+    let name = |table: &str, column: &str| {
+        model.table_index(table).map_or_else(
+            || format!("{table}[{column}]"),
+            |index| format!("{}[{column}]", model.tables.get(index).map_or(table, |table| table.name.as_str())),
+        )
+    };
+    format!("{} - {}", name(&relationship.from_table, &relationship.from_column), name(&relationship.to_table, &relationship.to_column))
 }
 
 /// Binds one field to the source table, resolving a field on a related table to its lookup path.
@@ -1048,38 +1107,36 @@ fn spend_step(steps: &mut usize) -> bool {
     true
 }
 
-/// Whether `table` is in `visited`. Table ids are dense, but a `Vec` keeps the search allocation
-/// small for the handful of tables a model has.
-fn id_visited(visited: &[usize], table: usize) -> bool {
-    visited.contains(&table)
-}
-
 /// Whether any chain of active relationships connects `source` and `target`, in either direction.
 ///
 /// Used only to explain a failure: a table connected this way but not by a lookup chain is on the
 /// one-to-many side of its path.
 fn reachable(model: &DataModel, source: usize, target: usize) -> bool {
-    let mut seen = vec![source];
+    // Build the undirected active-relationship graph once: the diagnostic used to rescan every
+    // relationship for every visited table, which is quadratic on a wide star.
+    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); model.tables.len()];
+    for relationship in &model.relationships {
+        if relationship.inactive {
+            continue;
+        }
+        let Some(from) = model.table_index(&relationship.from_table) else { continue };
+        let Some(to) = model.table_index(&relationship.to_table) else { continue };
+        if from == to {
+            continue;
+        }
+        adjacency[from].push(to);
+        adjacency[to].push(from);
+    }
+    let mut visited = vec![false; model.tables.len()];
     let mut pending = vec![source];
+    visited[source] = true;
     while let Some(table) = pending.pop() {
         if table == target {
             return true;
         }
-        for relationship in &model.relationships {
-            if relationship.inactive {
-                continue;
-            }
-            let Some(from) = model.table_index(&relationship.from_table) else { continue };
-            let Some(to) = model.table_index(&relationship.to_table) else { continue };
-            let next = if from == table {
-                to
-            } else if to == table {
-                from
-            } else {
-                continue;
-            };
-            if !id_visited(&seen, next) && next != table {
-                seen.push(next);
+        for &next in &adjacency[table] {
+            if !visited[next] {
+                visited[next] = true;
                 pending.push(next);
             }
         }
@@ -1246,6 +1303,11 @@ pub enum PivotTableError {
         "pivot field `{field}` on table `{table}` is reachable from `{source_table}` through {paths} relationship chains; a related pivot field needs exactly one"
     )]
     AmbiguousFieldPath { field: String, table: String, source_table: String, paths: usize },
+    /// A bidirectional relationship can filter the source outside its pivot group membership.
+    #[error(
+        "pivot cannot evaluate bidirectional relationship `{relationship}`: its filter can exclude rows the group placed in a cell; make it one-way or remove it from the pivot's filter path"
+    )]
+    BidirectionalFilter { relationship: String },
     /// A related field is reachable only through an inactive relationship.
     #[error(
         "pivot field `{field}` on table `{table}` is reachable from `{source_table}` only through an inactive relationship; activate it in the model (`USERELATIONSHIP` is not supported in pivots)"

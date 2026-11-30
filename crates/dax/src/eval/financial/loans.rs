@@ -356,6 +356,8 @@ fn rate(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
 /// Bounded Newton-Raphson solve of `fv + pv*(1+r)^n + pmt*((1+r)^n-1)/r = 0`.
 fn rate_iteration(nper: f64, pmt: f64, mut pv: f64, mut fv: f64, advance: bool, guess: f64) -> Option<f64> {
     let pmt_value = pmt;
+    let pv_original = pv;
+    let fv_original = fv;
     if advance {
         fv -= pmt_value;
         pv += pmt_value;
@@ -389,7 +391,7 @@ fn rate_iteration(nper: f64, pmt: f64, mut pv: f64, mut fv: f64, advance: bool, 
         if !term.is_finite() || !derivative.is_finite() {
             return None;
         }
-        if term.abs() < 1e-14 && rate_is_solution(nper, pmt_value, pv, fv, value) {
+        if term.abs() < 1e-14 && rate_is_solution(nper, pmt_value, pv_original, fv_original, advance, value) {
             // An absolutely tiny residual is only a solution when it is tiny relative to the
             // equation's own terms; otherwise small monetary inputs would make the initial guess
             // look converged.
@@ -403,23 +405,24 @@ fn rate_iteration(nper: f64, pmt: f64, mut pv: f64, mut fv: f64, advance: bool, 
             // A step that stops moving is only a solution when the annuity equation holds there:
             // with a zero derivative (`RATE(1, 100, 0, 0, 0, 0)` has a residual of 100 at every
             // rate) the iteration would otherwise accept an arbitrary candidate.
-            return if next > -1.0 && rate_is_solution(nper, pmt_value, pv, fv, next) { Some(next) } else { None };
+            return if next > -1.0 && rate_is_solution(nper, pmt_value, pv_original, fv_original, advance, next) { Some(next) } else { None };
         }
         value = next;
     }
-    if value > -1.0 && value.is_finite() && rate_is_solution(nper, pmt_value, pv, fv, value) { Some(value) } else { None }
+    if value > -1.0 && value.is_finite() && rate_is_solution(nper, pmt_value, pv_original, fv_original, advance, value) { Some(value) } else { None }
 }
 
 /// Whether `rate` actually solves the annuity equation, at the scale of its evaluated terms.
-fn rate_is_solution(nper: f64, pmt: f64, pv: f64, fv: f64, rate: f64) -> bool {
+fn rate_is_solution(nper: f64, pmt: f64, pv: f64, fv: f64, advance: bool, rate: f64) -> bool {
     let factor = (1.0 + rate).powf(nper);
     let series = if rate == 0.0 { nper } else { growth_minus_one(rate, nper) / rate };
     // The residual is the sum of these three terms. A single nonzero term is not a cancellation,
     // so the scale must come from the terms themselves rather than the raw principal: at
     // `RATE(120, 0, 1000, 0, 0, -0.3)` the only term is 1000·0.7^120 ≈ 2.6e-16, which must not
-    // pass just because the principal is 1000.
+    // pass just because the principal is 1000. An advance payment is one combined term
+    // `pmt·(series + factor - 1)`, not separate +1 and -1 terms that widen the tolerance.
     let pv_term = pv * factor;
-    let pmt_term = pmt * series;
+    let pmt_term = if advance { pmt * (series + factor - 1.0) } else { pmt * series };
     // Normalize by the largest term first: their absolute sum can overflow to infinity even
     // though each term is finite, which would make the tolerance infinite and accept a stall.
     let max = pv_term.abs().max(pmt_term.abs()).max(fv.abs());
@@ -885,7 +888,13 @@ struct CashFlow {
     offset: f64,
 }
 
-fn collect_cash_flows(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Vec<CashFlow>, EvalError> {
+fn collect_cash_flows(
+    ev: &Evaluator<'_>,
+    name: &str,
+    args: &[BoundExpr],
+    ctx: &mut Context,
+    combine_same_date: bool,
+) -> Result<Vec<CashFlow>, EvalError> {
     let table = eval_table(ev, args.first().ok_or_else(|| invalid(name, "needs a table"))?, ctx)?;
     let values = args.get(1).ok_or_else(|| invalid(name, "needs a values expression"))?;
     let dates = args.get(2).ok_or_else(|| invalid(name, "needs a dates expression"))?;
@@ -921,6 +930,9 @@ fn collect_cash_flows(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &
             return Err(invalid(name, "all dates must be on or after the first date"));
         }
         flow.offset = (flow.date - anchor) / 365.0;
+    }
+    if !combine_same_date {
+        return Ok(flows);
     }
     // Payments on the same date have the same discount factor, so sum them before solving: a
     // schedule whose same-date payments cancel must not look like a root at an arbitrary guess.
@@ -959,7 +971,7 @@ fn xnpv(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     };
     let rate = rate.to_number().ok_or_else(|| invalid(name, "rate must be numeric"))?;
     check_rate(name, rate)?;
-    let flows = collect_cash_flows(ev, name, args, ctx)?;
+    let flows = collect_cash_flows(ev, name, args, ctx, false)?;
     if flows.is_empty() {
         return Err(invalid(name, "needs at least one cash flow"));
     }
@@ -985,7 +997,7 @@ fn xirr(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
         }
         None => 0.1,
     };
-    let mut flows = collect_cash_flows(ev, name, args, ctx)?;
+    let mut flows = collect_cash_flows(ev, name, args, ctx, true)?;
     // Normalize before solving: an absolute residual tolerance would otherwise depend on the cash
     // flow units, letting a tiny schedule accept the default guess.
     let magnitude = flows.iter().map(|flow| flow.value.abs()).fold(0.0, f64::max);

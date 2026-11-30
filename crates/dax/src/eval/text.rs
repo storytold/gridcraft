@@ -1261,33 +1261,44 @@ fn scalar_buffer_bytes(value: &Scalar) -> usize {
     }
 }
 
-fn csv_needs_quotes(text: &str, delimiter: &str) -> bool {
-    if text.contains('"') || text.contains('\n') || text.contains('\r') || text.contains(delimiter) {
-        return true;
-    }
-    delimiter.len() > 1 && delimiter_overlap(text, delimiter)
+/// The delimiter-dependent quoting tables, built once per `TOCSV` call.
+struct CsvQuoting<'a> {
+    delimiter: &'a str,
+    forward: Vec<usize>,
+    reverse_pattern: Vec<u8>,
+    reverse: Vec<usize>,
 }
 
-/// Whether a proper suffix of `text` is a proper prefix of `delimiter`, or vice versa.
-///
-/// Both checks run the linear prefix-function scan, so a long delimiter cannot make quoting one
-/// field quadratic in its length.
-fn delimiter_overlap(text: &str, delimiter: &str) -> bool {
-    let pattern = delimiter.as_bytes();
-    let field = text.as_bytes();
-    if prefix_is_suffix(pattern, field) {
-        return true;
+impl<'a> CsvQuoting<'a> {
+    fn new(delimiter: &'a str) -> Self {
+        let mut reverse_pattern: Vec<u8> = delimiter.as_bytes().to_vec();
+        reverse_pattern.reverse();
+        CsvQuoting { delimiter, forward: prefix_table(delimiter.as_bytes()), reverse: prefix_table(&reverse_pattern), reverse_pattern }
     }
-    let reversed_pattern: Vec<u8> = pattern.iter().rev().copied().collect();
-    let reversed_field: Vec<u8> = field.iter().rev().copied().collect();
-    prefix_is_suffix(&reversed_pattern, &reversed_field)
+
+    /// Whether a field needs quoting. `adjacent` is false for a single-column row: no separator
+    /// touches a field there, so the edge-overlap check cannot matter.
+    fn needs_quotes(&self, text: &str, adjacent: bool) -> bool {
+        if text.contains('"') || text.contains('\n') || text.contains('\r') || text.contains(self.delimiter) {
+            return true;
+        }
+        if !adjacent || self.delimiter.len() <= 1 {
+            return false;
+        }
+        let field = text.as_bytes();
+        if prefix_is_suffix(self.delimiter.as_bytes(), &self.forward, field) {
+            return true;
+        }
+        // Reverse both sides to test whether a prefix of the field matches a suffix of the
+        // delimiter with the same forward scan.
+        let mut reversed_field: Vec<u8> = field.to_vec();
+        reversed_field.reverse();
+        prefix_is_suffix(&self.reverse_pattern, &self.reverse, &reversed_field)
+    }
 }
 
-/// Whether a nonempty proper prefix of `pattern` is a suffix of `text`.
-fn prefix_is_suffix(pattern: &[u8], text: &[u8]) -> bool {
-    if pattern.len() <= 1 {
-        return false;
-    }
+/// The prefix function of `pattern`, used for a linear prefix/suffix overlap scan.
+fn prefix_table(pattern: &[u8]) -> Vec<usize> {
     let mut longest = vec![0usize; pattern.len()];
     let mut matched = 0usize;
     for index in 1..pattern.len() {
@@ -1299,16 +1310,24 @@ fn prefix_is_suffix(pattern: &[u8], text: &[u8]) -> bool {
         }
         longest[index] = matched;
     }
+    longest
+}
+
+/// Whether a nonempty proper prefix of `pattern` is a suffix of `text`.
+fn prefix_is_suffix(pattern: &[u8], table: &[usize], text: &[u8]) -> bool {
+    if pattern.len() <= 1 {
+        return false;
+    }
     let mut matched = 0usize;
     for byte in text {
         while matched > 0 && pattern[matched] != *byte {
-            matched = longest[matched - 1];
+            matched = table[matched - 1];
         }
         if pattern[matched] == *byte {
             matched += 1;
         }
         if matched == pattern.len() {
-            matched = longest[matched - 1];
+            matched = table[matched - 1];
         }
     }
     matched > 0
@@ -1319,8 +1338,8 @@ fn prefix_is_suffix(pattern: &[u8], text: &[u8]) -> bool {
 /// A wide table with a long delimiter must not build an oversized line first and check it
 /// afterwards: every separator and field is appended through [`push_checked`], and the field's
 /// escaped size is reserved from the same budget.
-fn push_csv_field(out: &mut String, text: &str, delimiter: &str) -> Result<(), EvalError> {
-    let needs_quotes = csv_needs_quotes(text, delimiter);
+fn push_csv_field(out: &mut String, text: &str, quoting: &CsvQuoting<'_>, adjacent: bool) -> Result<(), EvalError> {
+    let needs_quotes = quoting.needs_quotes(text, adjacent);
     // The escaped form is the text plus the enclosing quotes plus one extra byte per embedded
     // quote; reserving twice the text would reject a field that fits.
     let reserved =
@@ -1328,12 +1347,11 @@ fn push_csv_field(out: &mut String, text: &str, delimiter: &str) -> Result<(), E
     if out.len().saturating_add(reserved) > MAX_TEXT_LEN {
         return Err(EvalError::new("TOCSV result exceeds the maximum supported length"));
     }
-    push_checked(out, &csv_field(text, delimiter))
+    push_checked(out, &csv_field(text, quoting, adjacent))
 }
 
-fn csv_field(text: &str, delimiter: &str) -> String {
-    let needs_quotes = csv_needs_quotes(text, delimiter);
-    if !needs_quotes {
+fn csv_field(text: &str, quoting: &CsvQuoting<'_>, adjacent: bool) -> String {
+    if !quoting.needs_quotes(text, adjacent) {
         return text.to_string();
     }
     let mut out = String::with_capacity(text.len() + 2);
@@ -1359,6 +1377,9 @@ fn to_csv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
     if delimiter.is_empty() {
         return Err(EvalError::new("TOCSV Delimiter must not be empty"));
     }
+    let quoting = CsvQuoting::new(&delimiter);
+    // A separator touches a field between columns or between rows; only a 1x1 result has none.
+    let adjacent = table.columns.len() > 1 || table.rows.len() > 1;
     let include_headers = match args.get(3) {
         Some(expr) => ev.eval(expr, ctx)?.to_bool().ok_or_else(|| EvalError::new("TOCSV IncludeHeaders must be Boolean"))?,
         None => true,
@@ -1372,7 +1393,7 @@ fn to_csv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
             if index > 0 {
                 push_checked(&mut out, &delimiter)?;
             }
-            push_csv_field(&mut out, &column.name, &delimiter)?;
+            push_csv_field(&mut out, &column.name, &quoting, adjacent)?;
         }
         first_line = false;
     }
@@ -1385,7 +1406,7 @@ fn to_csv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
                 push_checked(&mut out, &delimiter)?;
             }
             let text = row.get(index).map(csv_value).unwrap_or_default();
-            push_csv_field(&mut out, &text, &delimiter)?;
+            push_csv_field(&mut out, &text, &quoting, adjacent)?;
         }
         first_line = false;
     }

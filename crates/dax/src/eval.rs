@@ -1038,7 +1038,7 @@ impl<'a> Evaluator<'a> {
                 let mut keep: BTreeSet<(usize, usize)> = BTreeSet::new();
                 for arg in &args[1..] {
                     if !is_removal_modifier(arg) {
-                        self.collect_keep_columns(arg, &mut keep);
+                        self.collect_keep_columns(arg, &mut keep, ctx);
                     }
                 }
                 let mut call = CallFilters::default();
@@ -1179,7 +1179,7 @@ impl<'a> Evaluator<'a> {
                 let mut keep: BTreeSet<(usize, usize)> = BTreeSet::new();
                 for arg in &args[1..] {
                     if !is_removal_modifier(arg) {
-                        self.collect_keep_columns(arg, &mut keep);
+                        self.collect_keep_columns(arg, &mut keep, ctx);
                     }
                 }
                 let mut call = CallFilters::default();
@@ -1386,6 +1386,15 @@ impl<'a> Evaluator<'a> {
                 // ADDCOLUMNS keeps the source columns and appends to them.
                 let select = name.eq_ignore_ascii_case("SELECTCOLUMNS");
                 let mut columns = if select { Vec::new() } else { table.columns.clone() };
+                // ADDCOLUMNS keeps the source mapping and gives every appended value no model
+                // column: a computed `"Amount"` is not `Sales[Amount]` for context transition.
+                let mut column_map = if select || table.lineage.is_none() {
+                    None
+                } else {
+                    Some(table.column_lineage.clone().filter(|mapping| mapping.len() == table.columns.len()).unwrap_or_else(|| {
+                        table.columns.iter().map(|column| table.lineage.and_then(|lineage| self.model.column_index(lineage, &column.name))).collect()
+                    }))
+                };
                 let mut expressions = Vec::new();
                 for pair in args[1..].chunks(2) {
                     let name = match pair.first() {
@@ -1394,6 +1403,9 @@ impl<'a> Evaluator<'a> {
                     };
                     let expr = pair.get(1).ok_or_else(|| EvalError::new("column needs an expression"))?;
                     columns.push(TableColumn { name });
+                    if let Some(mapping) = &mut column_map {
+                        mapping.push(None);
+                    }
                     expressions.push(expr);
                 }
                 let mut rows = Vec::new();
@@ -1419,8 +1431,12 @@ impl<'a> Evaluator<'a> {
                     rows.push(out);
                 }
                 // A projected table's columns are new names, so it loses the source lineage; the
-                // added-columns form keeps it.
-                Ok(TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage }))
+                // added-columns form keeps it and the per-column model mapping.
+                let result = TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage });
+                Ok(match column_map {
+                    Some(mapping) => result.with_column_lineage(mapping),
+                    None => result,
+                })
             }
             "UNION" => {
                 let tables = args.iter().map(|arg| self.eval_table(arg, ctx)).collect::<Result<Vec<_>, _>>()?;
@@ -1892,23 +1908,23 @@ impl<'a> Evaluator<'a> {
     ///
     /// Those columns intersect with the inherited filter instead of replacing it, so the answer
     /// does not depend on the order of the filter arguments.
-    fn collect_keep_columns(&self, expr: &BoundExpr, keep: &mut BTreeSet<(usize, usize)>) {
+    fn collect_keep_columns(&self, expr: &BoundExpr, keep: &mut BTreeSet<(usize, usize)>, ctx: &Context) {
         // Only a KEEPFILTERS argument marks columns; an ordinary predicate replaces the inherited
         // filter on its column as before.
         if let BoundExpr::Call { spec, args } = expr
             && spec.name == "KEEPFILTERS"
             && let Some(inner) = args.first()
         {
-            self.collect_keep_columns_inner(inner, keep);
+            self.collect_keep_columns_inner(inner, keep, ctx);
         }
     }
 
     /// The columns one `KEEPFILTERS` argument constrains.
-    fn collect_keep_columns_inner(&self, expr: &BoundExpr, keep: &mut BTreeSet<(usize, usize)>) {
+    fn collect_keep_columns_inner(&self, expr: &BoundExpr, keep: &mut BTreeSet<(usize, usize)>, ctx: &Context) {
         match expr {
             BoundExpr::Call { spec, args } if spec.name == "KEEPFILTERS" => {
                 if let Some(inner) = args.first() {
-                    self.collect_keep_columns_inner(inner, keep);
+                    self.collect_keep_columns_inner(inner, keep, ctx);
                 }
             }
             BoundExpr::Binary {
@@ -1927,6 +1943,20 @@ impl<'a> Evaluator<'a> {
                 for target in &args[1..] {
                     if let Some(column) = self.resolve_column(target) {
                         keep.insert(column);
+                    }
+                }
+            }
+            BoundExpr::Variable { index, .. } => {
+                // A table variable defined earlier in the CALL's scope emits its columns; resolve
+                // them now so argument order cannot drop an inherited tuple coordinate.
+                if let Some(crate::eval::VarValue::Table(table)) = ctx.vars.get(*index)
+                    && let Some(lineage) = table.lineage
+                    && !table.columns.is_empty()
+                {
+                    for column in &table.columns {
+                        if let Some(model_column) = self.model.column_index(lineage, &column.name) {
+                            keep.insert((lineage, model_column));
+                        }
                     }
                 }
             }
