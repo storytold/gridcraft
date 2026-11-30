@@ -486,16 +486,10 @@ fn accrint(a: &support::Args<'_>) -> Result<Scalar, EvalError> {
     require_positive(a.name, "rate", rate)?;
     require_positive(a.name, "par", par)?;
 
-    // `Calc_method` FALSE accrues from the first interest date once settlement is past it. Before
-    // that the documented example's coupon-boundary start is kept, and TRUE always starts at issue.
+    // The Calc_method switch applies only when settlement is later than first interest: before
+    // that date both methods accrue from issue.
     let months = period_months(freq);
-    let start = if calc_method {
-        issue
-    } else if settle > first_interest {
-        first_interest
-    } else {
-        boundary(first_interest, months, index_at_or_before(issue, first_interest, months) + 1)
-    };
+    let start = if !calc_method && settle > first_interest { first_interest } else { issue };
     if settle <= start {
         return Ok(Scalar::Decimal(0.0));
     }
@@ -800,12 +794,15 @@ fn yield_from_price(settle: f64, maturity: f64, rate: f64, price: f64, redemptio
         }
         return Ok((first - second) / second * frequency * period / to_next);
     }
-    solve_yield(name, |candidate| price_value(settle, maturity, rate, candidate, redemption, freq, basis), price)
+    solve_yield(name, -(frequency_of(freq) as f64), |candidate| price_value(settle, maturity, rate, candidate, redemption, freq, basis), price)
 }
 
 /// Bracketing bisection for the yield. `price` is strictly decreasing in the yield, so a bracket
 /// always exists for a positive price.
-fn solve_yield(name: &str, value_at: impl Fn(f64) -> Result<f64, EvalError>, target: f64) -> Result<f64, EvalError> {
+///
+/// `lower` is the exclusive lower yield bound of the pricing domain (`1 + yield / frequency` must
+/// stay positive); the negative search approaches it from above instead of probing past it.
+fn solve_yield(name: &str, lower: f64, value_at: impl Fn(f64) -> Result<f64, EvalError>, target: f64) -> Result<f64, EvalError> {
     let at_zero = value_at(0.0)?;
     if (at_zero - target).abs() <= YIELD_TOLERANCE {
         return Ok(0.0);
@@ -829,15 +826,16 @@ fn solve_yield(name: &str, value_at: impl Fn(f64) -> Result<f64, EvalError>, tar
         }
     } else {
         high = 0.0;
-        let mut delta = 0.5;
+        let floor = lower + 1e-12;
+        let mut delta = 0.5_f64;
         loop {
-            let candidate = -delta;
-            if candidate <= -1_000_000.0 {
-                return Err(num_error(name, "no yield reproduces the price"));
-            }
-            if value_at(candidate)? >= target {
+            let candidate = (-delta).max(floor);
+            if value_at(candidate).is_ok_and(|value| value >= target) {
                 low = candidate;
                 break;
+            }
+            if candidate <= floor {
+                return Err(num_error(name, "no yield reproduces the price"));
             }
             delta *= 2.0;
         }
@@ -1047,8 +1045,12 @@ fn oddfyield(a: &support::Args<'_>) -> Result<Scalar, EvalError> {
     require_non_negative(a.name, "rate", rate)?;
     require_positive(a.name, "price", price)?;
     require_positive(a.name, "redemption", redemption)?;
-    let value =
-        solve_yield(a.name, |candidate| oddfprice_value(settle, maturity, issue, first_coupon, rate, candidate, redemption, freq, basis), price)?;
+    let value = solve_yield(
+        a.name,
+        -(frequency_of(freq) as f64),
+        |candidate| oddfprice_value(settle, maturity, issue, first_coupon, rate, candidate, redemption, freq, basis),
+        price,
+    )?;
     finite(a.name, value).map(Scalar::Decimal)
 }
 

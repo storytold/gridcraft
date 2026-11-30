@@ -1267,20 +1267,39 @@ impl<'a> Evaluator<'a> {
                 // ALL removes the target's filters from the context it reads the table in; the
                 // outer filters on other tables (and the relationships they propagate through)
                 // stay, as DAX defines. ALLSELECTED is different by design: it keeps them.
-                let arg = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a table or column")))?;
                 let drop_blanks = name.eq_ignore_ascii_case("ALLNOBLANKROW");
                 let mut filters = ctx.filters.clone();
-                match arg {
-                    BoundExpr::Column { table, column } => {
-                        filters.filters.remove(&(*table, *column));
-                        // Removing a column's filter also drops it from whole-row constraints.
-                        forget_row_column(&mut filters, *table, *column);
-                        let source = self.table(*table, &filters);
-                        let column_name = source.columns.get(*column).map(|column| column.name.clone()).unwrap_or_default();
-                        let rows =
-                            source.column(*column).into_iter().map(|value| vec![value]).filter(|row| !drop_blanks || !row[0].is_blank()).collect();
-                        Ok(TableValue::new(vec![TableColumn { name: column_name }], rows).distinct_rows().with_lineage(*table))
+                // `ALL` also accepts several columns of one table; their distinct combinations are
+                // projected together.
+                let mut columns: Vec<(usize, usize)> = Vec::new();
+                for arg in args {
+                    match arg {
+                        BoundExpr::Column { table, column } => columns.push((*table, *column)),
+                        BoundExpr::Table(_) => {}
+                        _ => return Err(EvalError::new(format!("{name} needs a table or column reference"))),
                     }
+                }
+                if !columns.is_empty() && columns.iter().all(|(table, _)| *table == columns[0].0) {
+                    let table = columns[0].0;
+                    for (table, column) in &columns {
+                        filters.filters.remove(&(*table, *column));
+                        forget_row_column(&mut filters, *table, *column);
+                    }
+                    let source = self.table(table, &filters);
+                    let names: Vec<TableColumn> = columns
+                        .iter()
+                        .map(|(_, column)| TableColumn { name: source.columns.get(*column).map(|column| column.name.clone()).unwrap_or_default() })
+                        .collect();
+                    let rows: Vec<Vec<Scalar>> = source
+                        .rows
+                        .iter()
+                        .map(|row| columns.iter().map(|(_, column)| row.get(*column).cloned().unwrap_or(Scalar::Blank)).collect())
+                        .filter(|row: &Vec<Scalar>| !drop_blanks || row.iter().all(|value| !value.is_blank()))
+                        .collect();
+                    return Ok(TableValue::new(names, rows).distinct_rows().with_lineage(table));
+                }
+                let arg = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a table or column")))?;
+                match arg {
                     BoundExpr::Table(table) => {
                         filters.remove_table(*table);
                         // ALLNOBLANKROW drops the blank row a relationship adds; this model stores
@@ -1413,7 +1432,8 @@ impl<'a> Evaluator<'a> {
                 let right = self.eval_table(args.get(1).ok_or_else(|| EvalError::new("needs two tables"))?, ctx)?;
                 let right_keys: BTreeSet<Vec<ScalarKey>> = right.rows.iter().map(|row| row.iter().map(ScalarKey::from).collect()).collect();
                 let keep = name.eq_ignore_ascii_case("INTERSECT");
-                let rows = left
+                let lineage = left.lineage;
+                let rows: Vec<Vec<Scalar>> = left
                     .rows
                     .into_iter()
                     .filter(|row| {
@@ -1421,7 +1441,7 @@ impl<'a> Evaluator<'a> {
                         right_keys.contains(&key) == keep
                     })
                     .collect();
-                Ok(TableValue::new(left.columns, rows))
+                Ok(TableValue::new(left.columns, rows).with_lineage_if(lineage))
             }
             "CROSSJOIN" => {
                 let tables = args.iter().map(|arg| self.eval_table(arg, ctx)).collect::<Result<Vec<_>, _>>()?;
@@ -2814,9 +2834,11 @@ fn binary(op: BinaryOp, left: Scalar, right: Scalar) -> Result<Scalar, EvalError
                     BinaryOp::Mul => a.checked_mul(*b),
                     _ => None,
                 };
-                if let Some(value) = exact {
-                    return Ok(Scalar::Integer(value));
-                }
+                return match exact {
+                    Some(value) => Ok(Scalar::Integer(value)),
+                    // The f64 fallback would saturate the cast and return a wrong integer.
+                    None => Err(EvalError::new("integer arithmetic overflowed")),
+                };
             }
             if op == BinaryOp::Div && b == 0.0 {
                 // DAX (the model engine, unlike the worksheet) yields BLANK for 0/0 and ±Infinity

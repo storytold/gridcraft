@@ -300,8 +300,8 @@ fn arrear_interest_prefix(rate: f64, end: f64, pv: f64, pmt: f64) -> f64 {
     if end <= 0.0 {
         return 0.0;
     }
-    let factor = growth(rate, end);
-    -(pv * rate + pmt) * (factor - 1.0) / rate + end * pmt
+    let series = growth_minus_one(rate, end) / rate;
+    -(pv * rate + pmt) * series + end * pmt
 }
 
 /// Sum of `IPMT` for periods `1..=end` when payments are in advance.
@@ -309,8 +309,8 @@ fn advance_interest_prefix(rate: f64, end: f64, pv: f64, pmt: f64) -> f64 {
     if end <= 1.0 {
         return 0.0;
     }
-    let factor = growth(rate, end - 1.0);
-    -(pv * rate + pmt * (1.0 + rate)) * (factor - 1.0) / rate + (end - 1.0) * pmt
+    let series = growth_minus_one(rate, end - 1.0) / rate;
+    -(pv * rate + pmt * (1.0 + rate)) * series + (end - 1.0) * pmt
 }
 
 fn ispmt(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
@@ -371,11 +371,17 @@ fn rate_iteration(nper: f64, pmt: f64, mut pv: f64, mut fv: f64, advance: bool, 
         if value <= -1.0 || !value.is_finite() {
             return None;
         }
-        let factor = (1.0 + value).powf(nper);
-        let (series, derivative_series) = if value == 0.0 {
-            (nper, nper * (nper - 1.0) / 2.0)
+        let factor = growth(value, nper);
+        // Near zero both `(factor - 1) / rate` and its derivative cancel catastrophically; the
+        // Taylor expansions of the annuity series stay stable there.
+        let (series, derivative_series) = if value.abs() < 1e-6 {
+            let n = nper;
+            (
+                n + n * (n - 1.0) / 2.0 * value + n * (n - 1.0) * (n - 2.0) / 6.0 * value * value,
+                n * (n - 1.0) / 2.0 + n * (n - 1.0) * (n - 2.0) / 6.0 * value + n * (n - 1.0) * (n - 2.0) * (n - 3.0) / 24.0 * value * value,
+            )
         } else {
-            let series = (factor - 1.0) / value;
+            let series = growth_minus_one(value, nper) / value;
             (series, nper * (1.0 + value).powf(nper - 1.0) / value - series / value)
         };
         let term = fv + pv * factor + pmt_value * series;
@@ -406,8 +412,8 @@ fn rate_iteration(nper: f64, pmt: f64, mut pv: f64, mut fv: f64, advance: bool, 
 
 /// The annuity residual the solver drives to zero.
 fn rate_residual(nper: f64, pmt: f64, pv: f64, fv: f64, rate: f64) -> f64 {
-    let factor = (1.0 + rate).powf(nper);
-    let series = if rate == 0.0 { nper } else { (factor - 1.0) / rate };
+    let factor = growth(rate, nper);
+    let series = if rate == 0.0 { nper } else { growth_minus_one(rate, nper) / rate };
     fv + pv * factor + pmt * series
 }
 
@@ -949,7 +955,15 @@ fn xirr(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
         }
         None => 0.1,
     };
-    let flows = collect_cash_flows(ev, name, args, ctx)?;
+    let mut flows = collect_cash_flows(ev, name, args, ctx)?;
+    // Normalize before solving: an absolute residual tolerance would otherwise depend on the cash
+    // flow units, letting a tiny schedule accept the default guess.
+    let magnitude = flows.iter().map(|flow| flow.value.abs()).fold(0.0, f64::max);
+    if magnitude > 0.0 && magnitude.is_finite() {
+        for flow in &mut flows {
+            flow.value /= magnitude;
+        }
+    }
     let has_positive = flows.iter().any(|flow| flow.value > 0.0);
     let has_negative = flows.iter().any(|flow| flow.value < 0.0);
     let solved = if has_positive && has_negative && guess > -1.0 && guess.is_finite() { solve_xirr(&flows, guess) } else { None };

@@ -157,6 +157,10 @@ fn concatenate_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> R
         if !items.is_empty() {
             bytes = bytes.saturating_add(delimiter.len());
         }
+        // Sort keys are retained per row as well, so they count against the same budget.
+        for key in &keys {
+            bytes = bytes.saturating_add(scalar_buffer_bytes(key));
+        }
         if bytes > MAX_TEXT_LEN {
             return Err(EvalError::new("CONCATENATEX result exceeds the maximum supported length"));
         }
@@ -1221,13 +1225,40 @@ fn csv_value(value: &Scalar) -> String {
     }
 }
 
+/// Whether a field needs quoting, including when its edge can overlap a multi-character delimiter.
+///
+/// With `||` as the delimiter, `x|` followed by `y` and `x` followed by `|y` would serialize to the
+/// same `x|||y`; quoting a field whose suffix is a delimiter prefix (or whose prefix is a delimiter
+/// suffix) keeps the records distinguishable.
+/// The bytes a retained scalar occupies, counting text by its length.
+fn scalar_buffer_bytes(value: &Scalar) -> usize {
+    match value {
+        Scalar::String(text) => text.len(),
+        _ => std::mem::size_of::<Scalar>(),
+    }
+}
+
+fn csv_needs_quotes(text: &str, delimiter: &str) -> bool {
+    if text.contains('"') || text.contains('\n') || text.contains('\r') || text.contains(delimiter) {
+        return true;
+    }
+    if delimiter.len() > 1 {
+        for (index, _) in delimiter.char_indices().skip(1) {
+            if text.ends_with(&delimiter[..index]) || text.starts_with(&delimiter[index..]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Appends `text` as one CSV field, quoted when needed and measured before it is built.
 ///
 /// A wide table with a long delimiter must not build an oversized line first and check it
 /// afterwards: every separator and field is appended through [`push_checked`], and the field's
 /// escaped size is reserved from the same budget.
 fn push_csv_field(out: &mut String, text: &str, delimiter: &str) -> Result<(), EvalError> {
-    let needs_quotes = text.contains('"') || text.contains('\n') || text.contains('\r') || text.contains(delimiter);
+    let needs_quotes = csv_needs_quotes(text, delimiter);
     // The escaped form is the text plus the enclosing quotes plus one extra byte per embedded
     // quote; reserving twice the text would reject a field that fits.
     let reserved =
@@ -1239,7 +1270,7 @@ fn push_csv_field(out: &mut String, text: &str, delimiter: &str) -> Result<(), E
 }
 
 fn csv_field(text: &str, delimiter: &str) -> String {
-    let needs_quotes = text.contains('"') || text.contains('\n') || text.contains('\r') || text.contains(delimiter);
+    let needs_quotes = csv_needs_quotes(text, delimiter);
     if !needs_quotes {
         return text.to_string();
     }

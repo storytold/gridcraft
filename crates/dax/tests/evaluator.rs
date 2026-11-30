@@ -1034,3 +1034,91 @@ fn the_evaluator_and_storage_stay_send_and_sync() {
     assert_send_sync::<Evaluator<'static>>();
     assert_send_sync::<gridcraft_dax::storage::ModelStorage>();
 }
+
+#[test]
+fn integer_addition_overflow_is_an_error() {
+    assert!(eval_error("9223372036854775807 + 1").contains("overflow"));
+}
+
+#[test]
+fn except_and_intersect_keep_the_left_lineage() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "SalesArchive".into(),
+                columns: vec![ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(2)]],
+            },
+        ],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    assert_eq!(eval_model(&model, "CALCULATE(COUNTROWS(Sales), EXCEPT(Sales, SalesArchive))").expect("evaluate"), Scalar::Integer(1));
+    assert_eq!(eval_model(&model, "CALCULATE(COUNTROWS(Sales), INTERSECT(Sales, SalesArchive))").expect("evaluate"), Scalar::Integer(1));
+}
+
+#[test]
+fn strict_equality_is_a_boolean_calculate_filter() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) }],
+            rows: vec![vec![Scalar::Blank], vec![Scalar::Integer(0)]],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    assert_eq!(eval_model(&model, "CALCULATE(COUNTROWS(Sales), Sales[Amount] == 0)").expect("evaluate"), Scalar::Integer(1));
+}
+
+#[test]
+fn all_projects_every_requested_column() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![vec![Scalar::String("East".into()), Scalar::Integer(1)], vec![Scalar::String("East".into()), Scalar::Integer(2)]],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    assert_eq!(eval_model(&model, "COUNTROWS(ALL(Sales[Region]))").expect("evaluate"), Scalar::Integer(1));
+    assert_eq!(eval_model(&model, "COUNTROWS(ALL(Sales[Region], Sales[Amount]))").expect("evaluate"), Scalar::Integer(2));
+}
+
+#[test]
+fn pivot_cross_leaves_missing_combinations_blank() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "Category".into(), data_type: Some("String".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::String("East".into()), Scalar::String("Widget".into())],
+                vec![Scalar::String("West".into()), Scalar::String("Gadget".into())],
+            ],
+        }],
+        relationships: vec![],
+        measures: vec![Measure { name: "One".into(), formula: "1".into(), table: Some("Sales".into()), format: None, expr: None }],
+    };
+    model.parse_formulas().expect("model parses");
+    let rows = gridcraft_dax::pivot::pivot_fields(&model, &["Sales[Region]".to_string()]).expect("row fields");
+    let columns = gridcraft_dax::pivot::pivot_fields(&model, &["Sales[Category]".to_string()]).expect("column fields");
+    let table = gridcraft_dax::pivot_cross(&model, "One", &rows, &columns).expect("pivot");
+    // Rows are East, West; columns are Gadget, Widget. East×Gadget and West×Widget are missing.
+    assert_eq!(table.rows[0][1], Scalar::Blank);
+    assert_eq!(table.rows[1][2], Scalar::Blank);
+}

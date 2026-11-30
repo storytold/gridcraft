@@ -145,6 +145,8 @@ fn expected_kinds(overloads: &[&Overload], index: usize) -> String {
 fn accepts(kind: ParamKind, argument: &Expr) -> bool {
     match kind {
         ParamKind::Column => is_column_reference(argument),
+        // A reference is a column or a table name; a literal or an operator is neither.
+        ParamKind::Reference => !is_obvious_scalar(argument),
         ParamKind::Table => !is_obvious_scalar(argument) && !is_column_reference(argument),
         ParamKind::Expression
         | ParamKind::Scalar
@@ -155,7 +157,6 @@ fn accepts(kind: ParamKind, argument: &Expr) -> bool {
         | ParamKind::Number
         | ParamKind::Boolean
         | ParamKind::Function
-        | ParamKind::Reference
         | ParamKind::Json
         | ParamKind::Variant => true,
     }

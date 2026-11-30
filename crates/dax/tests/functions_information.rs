@@ -361,3 +361,9 @@ fn column_and_table_arguments_are_checked_statically() {
     assert_valid("ISEMPTY ( FILTER ( Sales, Sales[Quantity] > 0 ) )");
     assert_valid("CONTAINS ( Product, Product[Color], \"Red\" )");
 }
+
+#[test]
+fn isfiltered_accepts_a_table_reference() {
+    assert!(validate_expression(&parse_expression("ISFILTERED ( Product )").expect("parse")).is_empty());
+    assert!(!validate_expression(&parse_expression("ISFILTERED ( 1 )").expect("parse")).is_empty());
+}

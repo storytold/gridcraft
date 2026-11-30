@@ -113,11 +113,6 @@ const TOTAL_LABEL: &str = "Grand Total";
 const ROW_LABELS: &str = "Row Labels";
 /// Indent unit of the compact layout, per row-field level.
 const INDENT: &str = "  ";
-/// Maximum number of relationships one related field may follow. Star and snowflake models need
-/// one hop per dimension level; the bound only exists so a cyclic relationship graph cannot make
-/// the path search unbounded.
-const MAX_RELATIONSHIP_HOPS: usize = 8;
-
 /// Maximum number of search steps one field-path lookup may spend: one per table state popped from
 /// the work stack and one per relationship examined for it. A search that spends the budget cannot
 /// prove a field's path is unique, so the field is rejected as ambiguous instead of being bound to
@@ -968,8 +963,9 @@ enum ChainSearch {
     Exhausted,
 }
 
-/// Every simple chain of at most [`MAX_RELATIONSHIP_HOPS`] many-to-one lookups from `source` to
-/// `target`, in model relationship order, stopping after `limit` chains.
+/// Every simple chain of many-to-one lookups from `source` to `target`, in model relationship
+/// order, stopping after `limit` chains. A table is never entered twice on one chain, so the
+/// visited set (not a hop count) bounds a chain's length.
 ///
 /// Only lookup steps are followed (`from_table` to `to_table`, the direction one row can resolve to
 /// a single related row) and a table is never entered twice on one chain, so a cyclic relationship
@@ -985,9 +981,6 @@ fn lookup_chains(model: &DataModel, source: usize, target: usize, limit: usize, 
     while let Some((table, chain, visited)) = stack.pop() {
         if !spend_step(&mut steps) {
             return ChainSearch::Exhausted;
-        }
-        if chain.len() >= MAX_RELATIONSHIP_HOPS {
-            continue;
         }
         for (index, relationship) in model.relationships.iter().enumerate() {
             if !spend_step(&mut steps) {

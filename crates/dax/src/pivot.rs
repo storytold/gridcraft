@@ -4,7 +4,7 @@
 //! group. This is the integration point a workbook/PivotTable adapter can call; the full
 //! PivotTable layout engine remains outside this crate.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::binder::{BindError, Binder, BoundExpr};
 use crate::eval::{Evaluator, FilterContext};
@@ -47,13 +47,22 @@ pub fn pivot_cross(model: &DataModel, measure: &str, row_fields: &[PivotField], 
 
     let mut row_groups: BTreeMap<Vec<ScalarKey>, Vec<Scalar>> = BTreeMap::new();
     let mut column_groups: BTreeMap<Vec<ScalarKey>, Vec<Scalar>> = BTreeMap::new();
+    // Which row/column combinations the source actually contains; a missing pair is BLANK, not a
+    // measure evaluated over an empty context.
+    let mut observed: BTreeSet<(Vec<ScalarKey>, Vec<ScalarKey>)> = BTreeSet::new();
     for row in &source.rows {
         let row_values = group_values(row, row_fields, table_index)?;
-        row_groups.entry(row_values.iter().map(crate::value::distinct_key).collect()).or_insert(row_values);
-        if !column_fields.is_empty() {
+        let row_key: Vec<ScalarKey> = row_values.iter().map(crate::value::distinct_key).collect();
+        row_groups.entry(row_key.clone()).or_insert(row_values);
+        let column_key: Vec<ScalarKey> = if column_fields.is_empty() {
+            Vec::new()
+        } else {
             let column_values = group_values(row, column_fields, table_index)?;
-            column_groups.entry(column_values.iter().map(crate::value::distinct_key).collect()).or_insert(column_values);
-        }
+            let key: Vec<ScalarKey> = column_values.iter().map(crate::value::distinct_key).collect();
+            column_groups.entry(key.clone()).or_insert(column_values);
+            key
+        };
+        observed.insert((row_key, column_key));
     }
     if column_fields.is_empty() {
         column_groups.insert(Vec::new(), Vec::new());
@@ -82,6 +91,10 @@ pub fn pivot_cross(model: &DataModel, measure: &str, row_fields: &[PivotField], 
     for (row_key, row_values) in row_groups {
         let mut out = row_values;
         for (column_key, _) in &column_headers {
+            if !observed.contains(&(row_key.clone(), column_key.clone())) {
+                out.push(Scalar::Blank);
+                continue;
+            }
             let mut filters = FilterContext::default();
             for (field, key) in row_fields.iter().zip(&row_key) {
                 crate::pivot_table::narrow_to_key(&mut filters, field.table, field.column, key);

@@ -568,3 +568,17 @@ fn json_escaping_is_bounded_and_correct() {
     let error = eval_error(&source);
     assert!(error.contains("maximum supported length"), "{error}");
 }
+
+#[test]
+fn csv_multi_character_delimiters_keep_field_boundaries() {
+    let first = text(r##"TOCSV(DATATABLE("C", STRING, { { "x|" }, { "y" } }), 2, "||", FALSE)"##);
+    let second = text(r##"TOCSV(DATATABLE("C", STRING, { { "x" }, { "|y" } }), 2, "||", FALSE)"##);
+    assert_ne!(first, second, "{first} vs {second}");
+    assert!(first.contains("\"x|\""), "{first}");
+}
+
+#[test]
+fn concatenate_x_budget_counts_retained_sort_keys() {
+    let error = eval_error(r##"CONCATENATEX(CROSSJOIN(CROSSJOIN(Items, Items), Items), BLANK(), "", REPT("x", 32767))"##);
+    assert!(error.contains("maximum supported length"), "{error}");
+}

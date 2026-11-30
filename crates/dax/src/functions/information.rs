@@ -675,13 +675,14 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         FunctionCategory::Information,
         1,
         1,
-        &[required("ColumnName", ParamKind::Column)],
-        &[overload(&[ParamKind::Column])],
+        &[required("ColumnName", ParamKind::Reference)],
+        &[overload(&[ParamKind::Reference])],
         ReturnType::Boolean,
         FunctionFlags::new(false, false, false, true, true),
-        "TRUE when the column carries direct filters in the current context; filters propagated \
-         from a related table do not count, so use ISCROSSFILTERED for those.",
-        &["ISFILTERED ( Product[Color] )", "ISFILTERED ( Sales[Quantity] )"],
+        "TRUE when the column, or any column of the named table, carries direct filters in the \
+         current context; filters propagated from a related table do not count, so use \
+         ISCROSSFILTERED for those.",
+        &["ISFILTERED ( Product[Color] )", "ISFILTERED ( Product )", "ISFILTERED ( Sales[Quantity] )"],
     ),
     spec(
         "ISINSCOPE",

@@ -475,3 +475,13 @@ fn repeated_relationship_endpoints_share_their_key_index() {
     assert!(std::sync::Arc::ptr_eq(&relationships[0].to_rows, &relationships[1].to_rows), "the dimension index is shared");
     assert!(!std::sync::Arc::ptr_eq(&relationships[0].from_rows, &relationships[1].from_rows), "fact indexes stay separate");
 }
+
+#[test]
+fn malformed_column_payloads_are_rejected() {
+    // A clear null bit with a code past the dictionary would read as "no value".
+    let column = ColumnStorage::new("Text", ColumnData::String { dictionary: vec!["East".into()], codes: vec![1], nulls: Bitmap::new(1) });
+    assert!(matches!(TableStorage::new("T", 1, vec![column]), Err(StorageError::MalformedColumn { .. })));
+    // An RLE column whose null bitmap does not cover the run length is malformed too.
+    let column = ColumnStorage::new("Num", ColumnData::RleInteger { values: vec![1], offsets: vec![0, 1], nulls: Bitmap::new(0) });
+    assert!(matches!(TableStorage::new("T", 1, vec![column]), Err(StorageError::MalformedColumn { .. })));
+}

@@ -134,7 +134,8 @@ fn accrint_sums_quasi_coupon_periods() {
     // The short-stub example accrues 60/180 of a 50 coupon.
     close(value("ACCRINT(DATE(2008,3,1), DATE(2008,8,31), DATE(2008,5,1), 0.1, 1000, 2, 0)"), 50.0 * 60.0 / 180.0, 1e-12);
     // calc_method FALSE skips the first (issue) quasi period.
-    close(value("ACCRINT(DATE(2007,3,1), DATE(2008,8,31), DATE(2008,5,1), 0.1, 1000, 2, 0, FALSE)"), 66.9444444444445, 1e-12);
+    // Settlement is before first interest, so Calc_method changes nothing: both accrue from issue.
+    close(value("ACCRINT(DATE(2007,3,1), DATE(2008,8,31), DATE(2008,5,1), 0.1, 1000, 2, 0, FALSE)"), 116.944444444444, 1e-12);
     fails("ACCRINT(DATE(2008,5,1), DATE(2008,8,31), DATE(2008,5,1), 0.1, 1000, 2, 0)");
     fails("ACCRINT(DATE(2008,3,1), DATE(2008,8,31), DATE(2008,5,1), 0, 1000, 2, 0)");
     fails("ACCRINT(DATE(2008,3,1), DATE(2008,8,31), DATE(2008,5,1), 0.1, 0, 2, 0)");
@@ -324,4 +325,10 @@ fn basis_two_accrual_does_not_fall_at_the_coupon_date() {
     let before = value("ACCRINT(DATE(2023,3,1), DATE(2023,9,1), DATE(2023,8,31), 0.1, 1000, 2, 2, TRUE)");
     let at = value("ACCRINT(DATE(2023,3,1), DATE(2023,9,1), DATE(2023,9,1), 0.1, 1000, 2, 2, TRUE)");
     assert!(at >= before, "accrual fell from {before} to {at}");
+}
+
+#[test]
+fn yield_approaches_the_negative_pricing_bound() {
+    // The annual zero-coupon price is 100 / (1 + yield)^2; the root is -0.9, inside the domain.
+    close(value("YIELD(DATE(2024,1,1), DATE(2026,1,1), 0, 10000, 100, 1, 0)"), -0.9, 1e-6);
 }

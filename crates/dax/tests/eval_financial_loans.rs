@@ -271,3 +271,21 @@ fn rate_accepts_a_root_whose_terms_cancel() {
 fn xirr_uses_the_alternate_for_an_empty_cash_flow_table() {
     assert_eq!(eval("XIRR(FILTER(CashFlows, FALSE()), CashFlows[Amount], CashFlows[Date], 0.1, 42)"), Ok(Scalar::Integer(42)));
 }
+
+#[test]
+fn xirr_is_independent_of_cash_flow_units() {
+    let source = "XIRR(DATATABLE(\"Amount\", DOUBLE, \"Date\", DATETIME, { { -0.000000000000001, 44927.0 }, { 0.000000000000002, 45292.0 } }), [Amount], [Date])";
+    assert_close(number(source), 1.0, "XIRR of a tiny schedule");
+}
+
+#[test]
+fn rate_solves_a_tiny_initial_rate() {
+    assert_close(number("RATE(1, -2, 1, -1, 0, 1e-17)"), 2.0, "RATE near zero");
+}
+
+#[test]
+fn cumulative_interest_at_a_tiny_rate_matches_ipmt() {
+    let cumulative = number("CUMIPMT(1e-20, 10, 1000, 1, 1, 0)");
+    let single = number("IPMT(1e-20, 1, 10, 1000, 0, 0)");
+    assert!((cumulative - single).abs() < 1e-12, "CUMIPMT {cumulative} vs IPMT {single}");
+}

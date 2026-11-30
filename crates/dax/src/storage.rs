@@ -408,6 +408,42 @@ pub enum ColumnData {
     },
 }
 
+/// Checks the encoded payload against the row count: vector lengths, dictionary codes for
+/// non-blank rows, and run offsets.
+fn column_data_is_consistent(data: &ColumnData) -> bool {
+    let len = data.len();
+    match data {
+        ColumnData::Integer { values, nulls } | ColumnData::Currency { values, nulls } => values.len() == len && nulls.len() == len,
+        ColumnData::Decimal { values, nulls } | ColumnData::DateTime { values, nulls } => values.len() == len && nulls.len() == len,
+        ColumnData::Boolean { values, nulls } => values.len() == len && nulls.len() == len,
+        ColumnData::String { dictionary, codes, nulls } => {
+            codes.len() == len
+                && nulls.len() == len
+                && codes.iter().enumerate().all(|(row, code)| nulls.get(row) || (*code as usize) < dictionary.len())
+        }
+        ColumnData::RleInteger { values, offsets, nulls } | ColumnData::RleCurrency { values, offsets, nulls } => {
+            offsets.first() == Some(&0)
+                && offsets.last() == Some(&len)
+                && offsets.len() == values.len() + 1
+                && offsets.windows(2).all(|pair| pair[0] < pair[1])
+                && nulls.len() == len
+        }
+        ColumnData::RleBoolean { values, offsets, nulls } => {
+            offsets.first() == Some(&0)
+                && offsets.last() == Some(&len)
+                && offsets.len() == values.len() + 1
+                && offsets.windows(2).all(|pair| pair[0] < pair[1])
+                && nulls.len() == len
+        }
+        ColumnData::PackedString { dictionary, packed, nulls } => {
+            packed.len() == len
+                && nulls.len() == len
+                && (0..len).all(|row| nulls.get(row) || packed.get(row).is_some_and(|code| (code as usize) < dictionary.len()))
+        }
+        ColumnData::Blank { .. } => true,
+    }
+}
+
 impl ColumnData {
     /// The number of rows covered by the column.
     pub fn len(&self) -> usize {
@@ -427,6 +463,11 @@ impl ColumnData {
     /// `true` when the column covers no rows.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Whether the encoded payload is internally consistent with the row count.
+    fn is_consistent(&self) -> bool {
+        column_data_is_consistent(self)
     }
 
     /// The physical representation of the column.
@@ -776,6 +817,13 @@ impl TableStorage {
                     column: column.name().to_string(),
                     column_len: column.len(),
                     row_count,
+                });
+            }
+            if !column.data().is_consistent() {
+                return Err(StorageError::MalformedColumn {
+                    table: name,
+                    column: column.name().to_string(),
+                    detail: "dictionary codes or run offsets do not match the row count".into(),
                 });
             }
         }
@@ -1614,6 +1662,9 @@ pub enum StorageError {
     DuplicateTable { table: String },
     #[error("column `{column}` of table `{table}` has {column_len} values but the table has {row_count} rows")]
     ColumnLengthMismatch { table: String, column: String, column_len: usize, row_count: usize },
+    /// A column's encoded data is internally inconsistent (codes or run offsets out of range).
+    #[error("column `{column}` of table `{table}` is malformed: {detail}")]
+    MalformedColumn { table: String, column: String, detail: String },
     #[error("table `{table}` does not exist")]
     UnknownTable { table: String },
     #[error("table `{table}` has no column named `{column}`")]
