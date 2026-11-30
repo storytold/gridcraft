@@ -799,41 +799,7 @@ fn read_format(root: &El, plot: &El, series: &[Series]) -> gridcraft_model::Char
             continue;
         }
         *seen = true;
-        let options = if x { &mut format.x_axis } else { &mut format.y_axis };
-        if let Some(scale) = a.child("scaling") {
-            options.minimum = scale.child_val("min").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).or(options.minimum);
-            options.maximum = scale.child_val("max").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).or(options.maximum);
-            options.reversed = scale.child_val("orientation") == Some("maxMin");
-            if scale.child("logBase").is_some() {
-                options.logarithmic = true;
-            }
-        }
-        options.major_unit =
-            a.child_val("majorUnit").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).or(options.major_unit);
-        options.major_tick = a.child_val("majorTickMark").filter(|v| matches!(*v, "in" | "out" | "cross")).map(str::to_string);
-        options.minor_tick = a.child_val("minorTickMark").filter(|v| matches!(*v, "in" | "out" | "cross")).map(str::to_string);
-        options.minor_unit =
-            a.child_val("minorUnit").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).or(options.minor_unit);
-        let surface = read_surface(a.child("spPr"));
-        options.line.color = surface.border.filter(|color| *color != [217, 217, 217, 255]);
-        options.line.width = surface.border_width;
-        if a.path(&["spPr", "ln", "noFill"]).is_some() {
-            options.line.width = Some(0.0);
-        }
-        if let Some(grid) = a.child("majorGridlines") {
-            let surface = read_surface(grid.child("spPr"));
-            let style = gridcraft_model::ChartStroke {
-                color: surface.border.filter(|color| *color != [217, 217, 217, 255]),
-                width: surface.border_width.filter(|width| *width != 1.0),
-            };
-            if x {
-                format.vertical_gridline = style;
-            } else {
-                format.horizontal_gridline = style;
-            }
-        }
-        options.number_format =
-            a.child("numFmt").filter(|n| n.attr("sourceLinked") == Some("0")).and_then(|n| n.attr("formatCode")).map(str::to_string);
+        read_axis_options(&mut format, a, x);
     }
     format.vertical_gridlines = plot
         .children
@@ -894,7 +860,6 @@ fn read_format(root: &El, plot: &El, series: &[Series]) -> gridcraft_model::Char
             }
             let ln = ser.path(&["spPr", "ln"]);
             let marker = ser.child("marker");
-            let native_smooth = bool_val(ser, "smooth");
             let width = ln.and_then(|l| l.attr("w")).and_then(|w| w.parse::<f32>().ok()).map(|w| w / 12700.0);
             let series_color = series.get(index).and_then(|series| series.color.as_ref());
             let series_fill = ser.path(&["spPr", "solidFill"]);
@@ -976,8 +941,15 @@ fn read_format(root: &El, plot: &El, series: &[Series]) -> gridcraft_model::Char
             } else {
                 spec.line_width = width.filter(|value| *value != 2.25 && !spec.no_line);
             }
-            if custom.is_some_and(|style| style.smooth.is_some()) {
-                spec.smooth = Some(native_smooth);
+            if custom.is_some_and(|style| style.smooth.is_some())
+                && let Some(smooth) = ser.child("smooth")
+            {
+                spec.smooth = Some(smooth.flag("val", true));
+            }
+            // The extension is only a fallback: each property DrawingML states natively wins,
+            // while a property whose native element is missing keeps its stored value.
+            if let Some(custom) = custom {
+                merge_stored_series(&mut spec, custom, ser, bar_area);
             }
             if spec != gridcraft_model::ChartSeriesFormat::default() {
                 format.series.insert(index, spec);
@@ -997,6 +969,134 @@ fn read_format(root: &El, plot: &El, series: &[Series]) -> gridcraft_model::Char
     merge_native_text(&mut format, root, plot);
     sanitize_chart_format(&mut format);
     format
+}
+
+/// Overlays one native axis's explicit options over the extension's stored axis options.
+fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool) {
+    let options = if x { &mut format.x_axis } else { &mut format.y_axis };
+    if let Some(scale) = a.child("scaling") {
+        options.minimum = scale.child_val("min").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).or(options.minimum);
+        options.maximum = scale.child_val("max").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).or(options.maximum);
+        if let Some(orientation) = scale.child_val("orientation") {
+            options.reversed = orientation == "maxMin";
+        }
+        if scale.child("logBase").is_some() {
+            options.logarithmic = true;
+        }
+    }
+    options.major_unit =
+        a.child_val("majorUnit").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).or(options.major_unit);
+    if let Some(v) = a.child_val("majorTickMark") {
+        options.major_tick = if matches!(v, "in" | "out" | "cross") { Some(v.to_string()) } else { None };
+    }
+    if let Some(v) = a.child_val("minorTickMark") {
+        options.minor_tick = if matches!(v, "in" | "out" | "cross") { Some(v.to_string()) } else { None };
+    }
+    options.minor_unit =
+        a.child_val("minorUnit").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).or(options.minor_unit);
+    // The extension is a fallback: only a native `a:ln` replaces its stored axis line.
+    if let Some(ln) = a.path(&["spPr", "ln"]) {
+        let surface = read_surface(a.child("spPr"));
+        options.line.color = surface.border.filter(|color| *color != [217, 217, 217, 255]);
+        options.line.width = surface.border_width;
+        if ln.child("noFill").is_some() {
+            options.line.width = Some(0.0);
+        }
+    }
+    if let Some(num_fmt) = a.child("numFmt") {
+        options.number_format =
+            num_fmt.attr("sourceLinked").filter(|linked| *linked == "0").and_then(|_| num_fmt.attr("formatCode")).map(str::to_string);
+    }
+    if let Some(grid) = a.child("majorGridlines") {
+        let surface = read_surface(grid.child("spPr"));
+        let style = gridcraft_model::ChartStroke {
+            color: surface.border.filter(|color| *color != [217, 217, 217, 255]),
+            width: surface.border_width.filter(|width| *width != 1.0),
+        };
+        if x {
+            format.vertical_gridline = style;
+        } else {
+            format.horizontal_gridline = style;
+        }
+    }
+}
+
+/// Fills series properties the native XML does not state from the extension's stored style.
+fn merge_stored_series(spec: &mut gridcraft_model::ChartSeriesFormat, custom: &gridcraft_model::ChartSeriesFormat, ser: &El, bar_area: bool) {
+    let sp = ser.child("spPr");
+    if !sp.is_some_and(|p| p.child("solidFill").is_some() || p.child("noFill").is_some()) {
+        spec.fill_color = custom.fill_color;
+    }
+    match ser.path(&["spPr", "ln"]) {
+        None => {
+            spec.line_color = custom.line_color;
+            spec.line_width = custom.line_width;
+            spec.border_width = custom.border_width;
+            spec.no_line = custom.no_line;
+            spec.dashed = custom.dashed;
+        }
+        Some(line) => {
+            if line.child("solidFill").is_none() && line.child("noFill").is_none() {
+                spec.line_color = custom.line_color;
+            }
+            if line.attr("w").is_none() {
+                if bar_area {
+                    spec.border_width = custom.border_width;
+                } else {
+                    spec.line_width = custom.line_width;
+                }
+            }
+        }
+    }
+    merge_stored_marker(spec, custom, ser.child("marker"));
+    if ser.child("smooth").is_none() {
+        spec.smooth = custom.smooth;
+    }
+}
+
+/// Fills marker properties the native `<c:marker>` does not state from the stored style.
+fn merge_stored_marker(
+    spec: &mut gridcraft_model::ChartSeriesFormat,
+    custom: &gridcraft_model::ChartSeriesFormat,
+    marker: Option<&El>,
+) {
+    let Some(mark) = marker else {
+        spec.marker = custom.marker.clone();
+        spec.marker_size = custom.marker_size;
+        spec.marker_no_fill = custom.marker_no_fill;
+        spec.marker_fill = custom.marker_fill;
+        spec.marker_border_color = custom.marker_border_color;
+        spec.marker_border_width = custom.marker_border_width;
+        return;
+    };
+    if mark.child("symbol").is_none() {
+        spec.marker = custom.marker.clone();
+    }
+    if mark.child("size").is_none() {
+        spec.marker_size = custom.marker_size;
+    }
+    let Some(msp) = mark.child("spPr") else {
+        spec.marker_no_fill = custom.marker_no_fill;
+        spec.marker_fill = custom.marker_fill;
+        spec.marker_border_color = custom.marker_border_color;
+        spec.marker_border_width = custom.marker_border_width;
+        return;
+    };
+    if msp.child("solidFill").is_none() && msp.child("noFill").is_none() {
+        spec.marker_no_fill = custom.marker_no_fill;
+        spec.marker_fill = custom.marker_fill;
+    }
+    let Some(mln) = msp.child("ln") else {
+        spec.marker_border_color = custom.marker_border_color;
+        spec.marker_border_width = custom.marker_border_width;
+        return;
+    };
+    if mln.child("solidFill").is_none() && mln.child("noFill").is_none() {
+        spec.marker_border_color = custom.marker_border_color;
+    }
+    if mln.attr("w").is_none() {
+        spec.marker_border_width = custom.marker_border_width;
+    }
 }
 
 fn read_rgba(fill: &El) -> Option<[u8; 4]> {
@@ -1108,14 +1208,18 @@ pub(crate) fn read_surface(sp: Option<&El>) -> gridcraft_model::ChartSurface {
 pub(crate) fn merge_native_surface(target: &mut gridcraft_model::ChartSurface, sp: Option<&El>) {
     let Some(sp) = sp else { return };
     let native = read_surface(Some(sp));
-    if native.fill.is_some() || sp.child("noFill").is_some() {
+    // A native fill element (or its `noFill`) replaces the stored fill; otherwise the extension
+    // remains the fallback for a property DrawingML did not state.
+    if sp.child("solidFill").is_some() || sp.child("noFill").is_some() {
         target.fill = native.fill;
     }
-    if sp.child("ln").is_some() {
-        if native.border.is_some() {
+    if let Some(ln) = sp.child("ln") {
+        // A native solid colour replaces the stored border; `noFill` only hides the width, so
+        // the stored colour survives for showing the border again.
+        if ln.child("solidFill").is_some() {
             target.border = native.border;
         }
-        if native.border_width.is_some() {
+        if ln.attr("w").is_some() || ln.child("noFill").is_some() {
             target.border_width = native.border_width;
         }
     }
@@ -1942,14 +2046,14 @@ fn trendline_xml(t: &Trendline, wb: &Workbook) -> String {
 /// A part's `c:txPr` carrying the role's explicit text properties, or empty when it has none.
 fn text_txpr(style: Option<&gridcraft_model::ChartTextFormat>, prefix: &str) -> String {
     let Some(style) = style else { return String::new() };
-    if style.size.is_none() && style.bold.is_none() && style.italic.is_none() && !style.caps && style.color.is_none() {
+    if !text_has_props(style) {
         return String::new();
     }
     format!("<{prefix}:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr>{}</a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></{prefix}:txPr>", text_def_rpr(style))
 }
 
-/// An `a:defRPr` with only the properties the role sets, so a read-back keeps them explicit.
-fn text_def_rpr(style: &gridcraft_model::ChartTextFormat) -> String {
+/// An `a:rPr`/`a:defRPr` with only the properties the role sets, in schema order.
+fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str) -> String {
     let mut attrs = String::new();
     if let Some(size) = style.size.filter(|size| size.is_finite()) {
         let _ = write!(attrs, " sz=\"{}\"", (size * 100.0).round() as i64);
@@ -1964,9 +2068,19 @@ fn text_def_rpr(style: &gridcraft_model::ChartTextFormat) -> String {
         attrs.push_str(" cap=\"all\"");
     }
     match style.color {
-        Some(color) => format!("<a:defRPr{attrs}><a:solidFill>{}</a:solidFill></a:defRPr>", rgba_xml(color)),
-        None => format!("<a:defRPr{attrs}/>"),
+        Some(color) => format!("<a:{tag}{attrs}><a:solidFill>{}</a:solidFill></a:{tag}>", rgba_xml(color)),
+        None => format!("<a:{tag}{attrs}/>"),
     }
+}
+
+/// Whether a role sets any text property the native DrawingML can carry.
+fn text_has_props(style: &gridcraft_model::ChartTextFormat) -> bool {
+    style.size.is_some() || style.bold.is_some() || style.italic.is_some() || style.caps || style.color.is_some()
+}
+
+/// An `a:defRPr` with only the properties the role sets, so a read-back keeps them explicit.
+fn text_def_rpr(style: &gridcraft_model::ChartTextFormat) -> String {
+    text_rpr(style, "defRPr")
 }
 
 fn dlbls(show: bool, txpr: &str) -> String {
@@ -2038,13 +2152,16 @@ fn group_xml(g: G, series: &[(usize, &Series)], kinds: &[ChartKind], ch: &Chart,
     }
 }
 
-fn title_xml(t: &str, txpr: &str) -> String {
+fn title_xml(t: &str, style: Option<&gridcraft_model::ChartTextFormat>) -> String {
     let mut s = String::from("<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/>");
+    // Excel reads the displayed title's colour and weight from the run properties, not from
+    // `c:txPr`; write both so the native surface and our own reader agree.
+    let run = style.filter(|style| text_has_props(style)).map(|style| text_rpr(style, "rPr")).unwrap_or_default();
     for line in t.split('\n') {
-        let _ = write!(s, "<a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:t>{}</a:t></a:r></a:p>", esc(line));
+        let _ = write!(s, "<a:p><a:pPr><a:defRPr/></a:pPr><a:r>{run}<a:t>{}</a:t></a:r></a:p>", esc(line));
     }
     s.push_str("</c:rich></c:tx><c:overlay val=\"0\"/>");
-    s.push_str(txpr);
+    s.push_str(&text_txpr(style, "c"));
     s.push_str("</c:title>");
     s
 }
@@ -2098,7 +2215,7 @@ fn axis_xml(a: &Ax<'_>, chart: &Chart) -> String {
     }
     if let Some(t) = a.title {
         let role = if a.cat { "x_axis_title" } else { "y_axis_title" };
-        s.push_str(&title_xml(t, &text_txpr(chart.format.text.get(role), "c")));
+        s.push_str(&title_xml(t, chart.format.text.get(role)));
     }
     let _ = write!(
         s,
@@ -2156,7 +2273,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
     // `None` is the automatic title; an empty title is one that was turned off.
     match &ch.title {
         Some(t) if !t.is_empty() => {
-            s.push_str(&title_xml(t, &text_txpr(ch.format.text.get("title"), "c")));
+            s.push_str(&title_xml(t, ch.format.text.get("title")));
             s.push_str("<c:autoTitleDeleted val=\"0\"/>");
         }
         Some(_) => s.push_str("<c:autoTitleDeleted val=\"1\"/>"),

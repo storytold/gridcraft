@@ -10,6 +10,8 @@ mod chart_data_table;
 mod chart_line_percent_stacked;
 mod chart_read_tests;
 mod chart_ref_offsets;
+mod chart_roundtrip_fixes;
+mod chart_size_anchor_roundtrip;
 mod chart_style_roundtrip;
 mod chart_txpr;
 mod controls_tests;

@@ -100,6 +100,19 @@ fn placement_to_anchor(p: &CraftPlacement, sheet: &Sheet) -> Anchor {
     }
 }
 
+/// A chart frame's own `a:ext` in px, axis by axis. Excel saves `0x0` there and leaves the real
+/// size to the anchor extents (the sheet's row and column metrics), so only a positive axis wins.
+fn frame_size(obj: &El) -> (Option<f32>, Option<f32>) {
+    let ext = obj.child("xfrm").and_then(|x| x.child("ext"));
+    let axis = |k: &str| {
+        ext.and_then(|e| e.attr(k))
+            .and_then(|v| v.parse::<i64>().ok())
+            .map(emu_to_px)
+            .filter(|v| *v > 0.0)
+    };
+    (axis("cx"), axis("cy"))
+}
+
 fn from_craft_el(e: &craft_xml::El) -> El {
     let name = e.name.split_once(':').map_or(e.name.as_str(), |(_, local)| local).to_string();
     let attrs = e.attrs.iter().map(|(k, v)| (k.split_once(':').map_or(k.as_str(), |(_, local)| local).to_string(), v.clone())).collect();
@@ -245,7 +258,16 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                             match read {
                                 Some((mut ch, caches)) => {
                                     ch.id = cx.next_object_id();
+                                    // GridCraft's own frame states the requested size; Excel's
+                                    // save zeroes it, leaving the anchor extents as the size.
+                                    let (ext_width, ext_height) = frame_size(obj);
                                     ch.anchor = anchor;
+                                    if let Some(width) = ext_width {
+                                        ch.anchor.width = width;
+                                    }
+                                    if let Some(height) = ext_height {
+                                        ch.anchor.height = height;
+                                    }
                                     let (alt_title, alt_description, alt_decorative) = frame_alt_text(obj);
                                     ch.format.alt_title = alt_title;
                                     ch.format.alt_description = alt_description;

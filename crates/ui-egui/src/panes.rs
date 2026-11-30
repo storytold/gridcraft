@@ -126,8 +126,8 @@ fn chart_series_controls(
             changed |= chart_number_f32(ui, "Border Width (pt)", &mut spec.border_width);
         });
     }
-    if page == 1
-        && matches!(
+    if page == 1 {
+        if matches!(
             chart.kind,
             ChartKind::ColumnClustered
                 | ChartKind::ColumnStacked
@@ -135,12 +135,12 @@ fn chart_series_controls(
                 | ChartKind::BarClustered
                 | ChartKind::BarStacked
                 | ChartKind::BarStacked100
-        )
-    {
-        changed |= chart_number_f32(ui, "Gap Width (0–500%)", &mut format.gap_width);
-        changed |= chart_number_f32(ui, "Series Overlap (-100–100%)", &mut format.overlap);
-    }
-    if page == 1 {
+        ) {
+            chart_section(ui, "Series Options", |ui| {
+                changed |= chart_number_f32(ui, "Gap Width (0–500%)", &mut format.gap_width);
+                changed |= chart_number_f32(ui, "Series Overlap (-100–100%)", &mut format.overlap);
+            });
+        }
         chart_trendline_controls(app, ui, chart, i);
     }
     changed
@@ -215,14 +215,20 @@ fn alt_text(app: &mut SheetApp, ui: &mut Ui) {
         ui.label("The chart no longer exists.");
         return;
     };
-    let mut format = chart.format.clone();
-    let mut changed = false;
-
     ui.label(crate::widgets::tr(
         ui,
         "Describe what the chart shows and its context for someone who cannot see it. Two detailed sentences are usually enough.",
     ));
     ui.add_space(8.0);
+    chart_alt_text_fields(app, ui, &chart);
+}
+
+/// The chart's alt-text title, description and decorative flag, shared by the Alt Text pane and the
+/// Format pane's `Alt Text` section. One commit is one `chart.set`, so one undo step.
+fn chart_alt_text_fields(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engine::model::Chart) {
+    let id = chart.id;
+    let mut format = chart.format.clone();
+    let mut changed = false;
 
     ui.label(crate::widgets::tr(ui, "Title"));
     let title_id = egui::Id::unique(("gridcraft.alt_title", id));
@@ -424,6 +430,48 @@ fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
 fn chart_general_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engine::model::Chart) {
     let id = chart.id;
     let theme = app.session.active().map(|d| d.wb.theme.clone()).unwrap_or_default();
+    chart_section(ui, "Size", |ui| {
+        // Keep the value being typed or dragged between frames; reloading it from the chart every frame threw the edit away.
+        let draft = egui::Id::unique(("gridcraft.chart_size_draft", id));
+        let current = (chart.anchor.width, chart.anchor.height);
+        let (mut w, mut h) = ui.data_mut(|d| d.get_temp::<(f32, f32)>(draft)).unwrap_or(current);
+        // A file can make a chart larger than the 4,000 points a field otherwise reaches. The
+        // range keeps such a size, so the field shows it instead of clamping it to 4,000.
+        let range = |v: f32| 40.0..=v.max(4000.0);
+        let mut width_row = None;
+        ui.horizontal(|ui| {
+            ui.add_sized(vec2(90.0, 20.0), egui::Label::new(crate::widgets::tr(ui, "Width")));
+            width_row = Some(ui.add(egui::DragValue::new(&mut w).speed(1.0).range(range(current.0)).suffix(" px")));
+        });
+        let mut height_row = None;
+        ui.horizontal(|ui| {
+            ui.add_sized(vec2(90.0, 20.0), egui::Label::new(crate::widgets::tr(ui, "Height")));
+            height_row = Some(ui.add(egui::DragValue::new(&mut h).speed(1.0).range(range(current.1)).suffix(" px")));
+        });
+        let (a, b) = (width_row.unwrap(), height_row.unwrap());
+        if a.drag_stopped() || a.lost_focus() || b.drag_stopped() || b.lost_focus() {
+            ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
+            if !crate::framework::escape_pressed(ui.ctx()) {
+                // Only an edited dimension is sent: the other keeps what the chart has, however
+                // large a file made it.
+                let mut params = serde_json::Map::new();
+                params.insert("chart".into(), json!(id));
+                if w != current.0 {
+                    params.insert("width".into(), json!(w));
+                }
+                if h != current.1 {
+                    params.insert("height".into(), json!(h));
+                }
+                if params.len() > 1 {
+                    app.run_or_alert("chart.set", Json::Object(params));
+                }
+            }
+        } else if a.dragged() || a.has_focus() || b.dragged() || b.has_focus() {
+            ui.data_mut(|d| d.insert_temp(draft, (w, h)));
+        } else {
+            ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
+        }
+    });
     egui::CollapsingHeader::new(crate::widgets::tr(ui, "Chart Settings")).default_open(true).show(ui, |ui| {
         ui.collapsing(crate::widgets::tr(ui, "Chart Title"), |ui| {
             let field = egui::Id::unique(("gridcraft.chart_title", id));
@@ -530,39 +578,6 @@ fn chart_general_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_eng
             });
         });
     });
-    chart_section(ui, "Size", |ui| {
-        // Keep the value being typed or dragged between frames; reloading it from the chart every frame threw the edit away.
-        let draft = egui::Id::unique(("gridcraft.chart_size_draft", id));
-        let current = (chart.anchor.width, chart.anchor.height);
-        let (mut w, mut h) = ui.data_mut(|d| d.get_temp::<(f32, f32)>(draft)).unwrap_or(current);
-        // A file can make a chart larger than the 4,000 points a field otherwise reaches. The
-        // range keeps such a size, so the field shows it instead of clamping it to 4,000.
-        let range = |v: f32| 40.0..=v.max(4000.0);
-        let a = ui.add(egui::DragValue::new(&mut w).prefix(format!("{} ", crate::widgets::tr(ui, "Width"))).range(range(current.0)));
-        let b = ui.add(egui::DragValue::new(&mut h).prefix(format!("{} ", crate::widgets::tr(ui, "Height"))).range(range(current.1)));
-        if a.drag_stopped() || a.lost_focus() || b.drag_stopped() || b.lost_focus() {
-            ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
-            if !crate::framework::escape_pressed(ui.ctx()) {
-                // Only an edited dimension is sent: the other keeps what the chart has, however
-                // large a file made it.
-                let mut params = serde_json::Map::new();
-                params.insert("chart".into(), json!(id));
-                if w != current.0 {
-                    params.insert("width".into(), json!(w));
-                }
-                if h != current.1 {
-                    params.insert("height".into(), json!(h));
-                }
-                if params.len() > 1 {
-                    app.run_or_alert("chart.set", Json::Object(params));
-                }
-            }
-        } else if a.dragged() || a.has_focus() || b.dragged() || b.has_focus() {
-            ui.data_mut(|d| d.insert_temp(draft, (w, h)));
-        } else {
-            ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
-        }
-    });
 }
 
 /// A chart slider that keeps the value being dragged in a per-chart draft and submits it once
@@ -581,6 +596,131 @@ fn chart_slider(ui: &mut Ui, draft: egui::Id, value: u32, range: std::ops::Range
         ui.data_mut(|d| d.remove::<u32>(draft));
         None
     }
+}
+
+/// The category tabs Excel shows above a chart element's Format pane. The second tab is the
+/// text-formatting category; elements without text have a single tab.
+fn chart_pane_tabs(element: crate::chartview::ChartElement) -> &'static [&'static str] {
+    use crate::chartview::ChartElement;
+    match element {
+        ChartElement::ChartArea => &["Chart Options", "Text Options"],
+        ChartElement::PlotArea => &["Plot Area Options"],
+        ChartElement::Series(_) => &["Series Options"],
+        ChartElement::Legend => &["Legend Options", "Text Options"],
+        ChartElement::DataLabels => &["Label Options", "Text Options"],
+        ChartElement::XAxis | ChartElement::YAxis => &["Axis Options", "Text Options"],
+        ChartElement::Gridlines => &["Primary Gridlines Options"],
+        ChartElement::Title | ChartElement::XAxisTitle | ChartElement::YAxisTitle => &["Title Options", "Text Options"],
+        ChartElement::TrendlineText => &["Trendline Options"],
+    }
+}
+
+/// The gallery tiles under the tabs: the pane's page selector. Only pages this element models are
+/// offered (Excel lists Effects too; chart effects are not modelled, so there is no tile for them).
+fn chart_pane_tiles(element: crate::chartview::ChartElement) -> &'static [(u8, &'static str, crate::icons::Icon)] {
+    use crate::chartview::ChartElement;
+    use crate::icons::Icon;
+    const FILL: (u8, &str, Icon) = (0, "Fill & Line", Icon::Fill);
+    const SIZE: (u8, &str, Icon) = (2, "Size & Properties", Icon::Format);
+    match element {
+        ChartElement::ChartArea | ChartElement::PlotArea => &[FILL, SIZE],
+        ChartElement::XAxis | ChartElement::YAxis => &[FILL, SIZE, (1, "Axis Options", Icon::ChartBar)],
+        ChartElement::Legend => &[FILL, (1, "Legend Options", Icon::ChartBar)],
+        ChartElement::Series(_) => &[FILL, (1, "Series Options", Icon::ChartBar)],
+        ChartElement::DataLabels => &[FILL, (1, "Label Options", Icon::ChartBar), SIZE],
+        ChartElement::Gridlines => &[FILL, (1, "Gridlines Options", Icon::ChartBar)],
+        ChartElement::Title | ChartElement::XAxisTitle | ChartElement::YAxisTitle => &[FILL, (1, "Title Options", Icon::ChartBar)],
+        ChartElement::TrendlineText => &[FILL, (1, "Trendline Options", Icon::ChartBar)],
+    }
+}
+
+/// Gallery tiles for a text-bearing element's Text Options category.
+fn chart_text_tiles() -> [(u8, &'static str, crate::icons::Icon); 3] {
+    use crate::icons::Icon;
+    [(20, "Text Fill & Outline", Icon::FontColor), (21, "Text Effects", Icon::Format), (22, "Text Box", Icon::TextBox)]
+}
+
+/// The page a category starts on, matching Excel's initial selection (Fill & Line for areas and
+/// series, the element's options page for the rest).
+fn chart_page_default(element: crate::chartview::ChartElement, category: u8) -> u8 {
+    use crate::chartview::ChartElement;
+    if category == 1 {
+        return 20;
+    }
+    if matches!(element, ChartElement::Series(_) | ChartElement::ChartArea | ChartElement::PlotArea) { 0 } else { 1 }
+}
+
+/// Excel-style text tabs with the active tab underlined.
+fn chart_tab_strip(ui: &mut Ui, tabs: &[&'static str], active: &mut u8) {
+    let t = Tokens::get(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        for (i, label) in tabs.iter().enumerate() {
+            let selected = usize::from(*active) == i;
+            let text = egui::RichText::new(crate::widgets::tr(ui, label)).color(if selected { t.text } else { t.text_dim });
+            let response = ui.add(egui::Button::new(text).frame(false).selected(selected));
+            if selected {
+                let y = response.rect.bottom() + 3.0;
+                ui.painter().line_segment(
+                    [egui::pos2(response.rect.left(), y), egui::pos2(response.rect.right(), y)],
+                    egui::Stroke::new(2.0, t.accent),
+                );
+            }
+            if response.clicked() {
+                *active = i as u8;
+            }
+            response.on_hover_text(crate::widgets::tr(ui, label));
+        }
+    });
+}
+
+/// The 40×40 gallery tiles that select a pane page.
+fn chart_tile_row(ui: &mut Ui, tiles: &[(u8, &'static str, crate::icons::Icon)], page: &mut u8) {
+    let t = Tokens::get(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (value, label, icon) in tiles {
+            let active = *page == *value;
+            let response = ui.add(egui::Button::new("").selected(active).min_size(vec2(40.0, 40.0)));
+            let accessible_label = crate::widgets::tr(ui, label);
+            let enabled = ui.is_enabled();
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, active, accessible_label));
+            if active {
+                ui.painter().rect_filled(response.rect, 4.0, t.pressed);
+            }
+            crate::icons::paint(
+                ui.painter(),
+                egui::Rect::from_center_size(response.rect.center(), vec2(20.0, 20.0)),
+                *icon,
+                if active { t.accent } else { t.text_dim },
+            );
+            if response.clicked() {
+                *page = *value;
+            }
+            response.on_hover_text(crate::widgets::tr(ui, label));
+        }
+    });
+}
+
+/// A collapsed-by-default section, as Excel opens Fill, Border and Alt Text.
+fn chart_section_closed(ui: &mut Ui, label: &str, body: impl FnOnce(&mut Ui)) {
+    chart_section_with(ui, label, false, body);
+}
+
+/// A section that stands in for an Excel section whose fields this build does not model.
+fn chart_disabled_section(ui: &mut Ui, label: &str, reason: &'static str) {
+    chart_section_with(ui, label, false, |ui| {
+        let response = ui.add_enabled(false, egui::Label::new(crate::widgets::tr(ui, reason)).wrap());
+        response.on_disabled_hover_text(crate::widgets::tr(ui, reason));
+    });
+}
+
+fn chart_section_with(ui: &mut Ui, label: &str, default_open: bool, body: impl FnOnce(&mut Ui)) {
+    let title = egui::RichText::new(crate::widgets::tr(ui, label)).strong().color(Tokens::get(ui.ctx()).accent);
+    egui::CollapsingHeader::new(title).id_salt(label).default_open(default_open).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        body(ui);
+    });
 }
 
 /// Familiar Current Selection / Axis Options / Fill & Line controls, backed by chart.set.
@@ -629,35 +769,21 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
             }
         });
     select_element(ui.ctx(), id, selected);
-    let page_id = ui.scope_id().with(("chart_pane_page", id, selected));
-    let mut page = ui
-        .ctx()
-        .data_mut(|d| d.get_temp::<u8>(page_id))
-        .unwrap_or(if matches!(selected, ChartElement::Series(_) | ChartElement::ChartArea | ChartElement::PlotArea) { 0 } else { 1 });
-    ui.horizontal(|ui| {
-        for (value, label, icon) in [
-            (0, "Fill & Line", crate::icons::Icon::Fill),
-            (1, "Element Options", crate::icons::Icon::ChartBar),
-            (2, "Size & Properties", crate::icons::Icon::Format),
-        ] {
-            let active = page == value;
-            let response = ui.add(egui::Button::new("").selected(active).min_size(vec2(36.0, 30.0)));
-            let accessible_label = crate::widgets::tr(ui, label);
-            let enabled = ui.is_enabled();
-            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, active, accessible_label));
-            let t = Tokens::get(ui.ctx());
-            crate::icons::paint(
-                ui.painter(),
-                egui::Rect::from_center_size(response.rect.center(), vec2(20.0, 20.0)),
-                icon,
-                if active { t.accent } else { t.text_dim },
-            );
-            if response.clicked() {
-                page = value;
-            }
-            response.on_hover_text(crate::widgets::tr(ui, label));
-        }
-    });
+    let category_id = ui.scope_id().with(("chart_pane_category", id, selected));
+    let mut category = ui.ctx().data_mut(|d| d.get_temp::<u8>(category_id)).unwrap_or(0);
+    let tabs = chart_pane_tabs(selected);
+    if usize::from(category) >= tabs.len() {
+        category = 0;
+    }
+    chart_tab_strip(ui, tabs, &mut category);
+    ui.ctx().data_mut(|d| d.insert_temp(category_id, category));
+    let page_id = ui.scope_id().with(("chart_pane_page", id, selected, category));
+    let mut page = ui.ctx().data_mut(|d| d.get_temp::<u8>(page_id)).unwrap_or_else(|| chart_page_default(selected, category));
+    if category == 1 {
+        chart_tile_row(ui, &chart_text_tiles(), &mut page);
+    } else {
+        chart_tile_row(ui, chart_pane_tiles(selected), &mut page);
+    }
     ui.ctx().data_mut(|d| d.insert_temp(page_id, page));
     ui.separator();
     let mut format = chart.format.clone();
@@ -683,11 +809,30 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 | ChartKind::AreaStacked100
                 | ChartKind::Combo
         );
-    egui::ScrollArea::vertical().id_salt(("chart_properties_scroll", id, selected, page)).auto_shrink([false, false]).show(ui, |ui| {
-        if page == 2 {
+    egui::ScrollArea::vertical()
+        .id_salt(("chart_properties_scroll", id, selected, category, page))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+        if category == 1 {
+            ui.push_id(("chart_text_options", id, format!("{selected:?}"), page), |ui| match page {
+                21 => chart_disabled_section(ui, "Text Effects", "Text effects (shadow, glow, soft edges and 3-D) are not modelled."),
+                22 => chart_disabled_section(ui, "Text Box", "Text box alignment, direction and margins are not modelled."),
+                _ => {
+                    chart_section(ui, "Text Fill", |ui| {
+                        if let Some(role) = crate::chart_tools::text_role(selected) {
+                            let mut color = format.text.get(role).and_then(|text| text.color);
+                            if chart_color(ui, "Text Color & Transparency", &mut color) {
+                                format.text.entry(role.to_string()).or_default().color = color;
+                                changed = true;
+                            }
+                        }
+                    });
+                    chart_disabled_section(ui, "Text Outline", "Text outline is not modelled; use Home > Font for the selected chart text.");
+                }
+            });
+        } else if page == 2 {
             chart_general_controls(app, ui, chart);
-            return;
-        }
+        } else {
         ui.push_id(("chart_format", id, format!("{selected:?}")), |ui| match selected {
             ChartElement::XAxis | ChartElement::YAxis if supported && page == 0 => {
                 let axis = if selected == ChartElement::XAxis { &mut format.x_axis } else { &mut format.y_axis };
@@ -701,16 +846,16 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
             ChartElement::XAxis | ChartElement::YAxis if supported && page == 1 => {
                 let x = selected == ChartElement::XAxis;
                 let numeric = if x { scatter || bars } else { !bars };
-                ui.label(crate::widgets::tr(ui, "Axis Title"));
-                let title = if x { chart.x_title.as_deref() } else { chart.y_title.as_deref() }.unwrap_or("");
-                if let Some(title) = crate::widgets::committed_text(ui, ui.scope_id().with("axis_title"), title, None) {
-                    let key = if x { "xTitle" } else { "yTitle" };
-                    let mut params = json!({"chart":id});
-                    params[key] = if title.is_empty() { Json::Null } else { json!(title) };
-                    app.run_or_alert("chart.set", params);
-                }
                 let axis = if x { &mut format.x_axis } else { &mut format.y_axis };
                 chart_section(ui, "Axis Options", |ui| {
+                    ui.label(crate::widgets::tr(ui, "Axis Title"));
+                    let title = if x { chart.x_title.as_deref() } else { chart.y_title.as_deref() }.unwrap_or("");
+                    if let Some(title) = crate::widgets::committed_text(ui, ui.scope_id().with("axis_title"), title, None) {
+                        let key = if x { "xTitle" } else { "yTitle" };
+                        let mut params = json!({"chart":id});
+                        params[key] = if title.is_empty() { Json::Null } else { json!(title) };
+                        app.run_or_alert("chart.set", params);
+                    }
                     if numeric {
                         ui.label(crate::widgets::tr(ui, "Bounds (blank = Automatic)"));
                         changed |= chart_number(ui, "Minimum", &mut axis.minimum);
@@ -806,13 +951,15 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 });
             }
             ChartElement::Gridlines if page == 1 => {
-                let mut grid = chart.gridlines;
-                if ui.checkbox(&mut grid, crate::widgets::tr(ui, if bars { "Primary Vertical" } else { "Primary Horizontal" })).changed() {
-                    app.run_or_alert("chart.set", json!({"chart":id,"gridlines":grid}));
-                }
-                changed |= ui
-                    .checkbox(&mut format.vertical_gridlines, crate::widgets::tr(ui, if bars { "Primary Horizontal" } else { "Primary Vertical" }))
-                    .changed();
+                chart_section(ui, "Gridlines Options", |ui| {
+                    let mut grid = chart.gridlines;
+                    if ui.checkbox(&mut grid, crate::widgets::tr(ui, if bars { "Primary Vertical" } else { "Primary Horizontal" })).changed() {
+                        app.run_or_alert("chart.set", json!({"chart":id,"gridlines":grid}));
+                    }
+                    changed |= ui
+                        .checkbox(&mut format.vertical_gridlines, crate::widgets::tr(ui, if bars { "Primary Horizontal" } else { "Primary Vertical" }))
+                        .changed();
+                });
             }
             ChartElement::Series(i) if supported && i < chart.series.len() => {
                 changed |= chart_series_controls(app, ui, chart, i, page, &mut format);
@@ -824,29 +971,64 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 changed |= chart_surface(ui, &mut format.plot_area);
             }
             ChartElement::Title if page == 1 => {
-                ui.label(crate::widgets::tr(ui, "Title Text"));
-                if let Some(title) = crate::widgets::committed_text(ui, ui.scope_id().with("title"), chart.title.as_deref().unwrap_or(""), None) {
-                    app.run_or_alert("chart.set", json!({"chart":id,"title":title}));
-                }
+                chart_section(ui, "Title Options", |ui| {
+                    ui.label(crate::widgets::tr(ui, "Title Text"));
+                    if let Some(title) = crate::widgets::committed_text(ui, ui.scope_id().with("title"), chart.title.as_deref().unwrap_or(""), None) {
+                        app.run_or_alert("chart.set", json!({"chart":id,"title":title}));
+                    }
+                    ui.label(crate::widgets::tr(ui, "Drag the title to reposition it."));
+                });
             }
             ChartElement::Legend if page == 1 => {
-                ui.label(crate::widgets::tr(ui, "Legend Position"));
-                ui.horizontal_wrapped(|ui| {
-                    for (label, pos) in [("None", "none"), ("Bottom", "bottom"), ("Top", "top"), ("Left", "left"), ("Right", "right")] {
-                        if ui.button(crate::widgets::tr(ui, label)).clicked() {
-                            app.run_or_alert("chart.set", json!({"chart":id,"legend":pos}));
+                chart_section(ui, "Legend Options", |ui| {
+                    ui.label(crate::widgets::tr(ui, "Legend Position"));
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, pos) in [("None", "none"), ("Bottom", "bottom"), ("Top", "top"), ("Left", "left"), ("Right", "right")] {
+                            if ui.button(crate::widgets::tr(ui, label)).clicked() {
+                                app.run_or_alert("chart.set", json!({"chart":id,"legend":pos}));
+                            }
                         }
+                    });
+                    let mut without_overlap = !format.legend_overlay;
+                    if ui
+                        .checkbox(&mut without_overlap, crate::widgets::tr(ui, "Show legend without overlapping the plot area"))
+                        .changed()
+                    {
+                        format.legend_overlay = !without_overlap;
+                        changed = true;
+                    }
+                    if ui.button(crate::widgets::tr(ui, "Reset Position")).clicked() {
+                        format.legend_position = None;
+                        changed = true;
                     }
                 });
-                changed |= ui.checkbox(&mut format.legend_overlay, crate::widgets::tr(ui, "Overlay Legend")).changed();
-                ui.label(crate::widgets::tr(ui, "Drag the legend inside the plot area."));
-                if ui.button(crate::widgets::tr(ui, "Reset Position")).clicked() {
-                    format.legend_position = None;
-                    changed = true;
-                }
             }
-            ChartElement::TrendlineText => {
-                if page == 1 {
+            ChartElement::DataLabels if page == 1 => {
+                chart_section(ui, "Label Options", |ui| {
+                    let mut on = chart.data_labels;
+                    if ui.checkbox(&mut on, crate::widgets::tr(ui, "Show Data Labels")).changed() {
+                        app.run_or_alert("chart.set", json!({"chart":id,"dataLabels":on}));
+                    }
+                    ui.label(crate::widgets::tr(ui, "Label contents, position and number format are set on the chart's label controls."));
+                    chart_disabled_section(ui, "Number", "Data-label number formats are not modelled.");
+                });
+                ui.label(crate::widgets::tr(ui, "Use Home > Font to format the selected chart text."));
+            }
+            ChartElement::XAxisTitle | ChartElement::YAxisTitle if page == 1 => {
+                let x = selected == ChartElement::XAxisTitle;
+                chart_section(ui, "Title Options", |ui| {
+                    ui.label(crate::widgets::tr(ui, "Title Text"));
+                    let current = if x { chart.x_title.as_deref() } else { chart.y_title.as_deref() }.unwrap_or("");
+                    if let Some(title) = crate::widgets::committed_text(ui, ui.scope_id().with("axis_title_text"), current, None) {
+                        let mut params = json!({"chart":id});
+                        params[if x { "xTitle" } else { "yTitle" }] = if title.is_empty() { Json::Null } else { json!(title) };
+                        app.run_or_alert("chart.set", params);
+                    }
+                });
+                ui.label(crate::widgets::tr(ui, "Use Home > Font to format the selected chart text."));
+            }
+            ChartElement::TrendlineText if page == 1 => {
+                chart_section(ui, "Trendline Options", |ui| {
                     let key = ui.scope_id().with(("trendline_series", id));
                     let mut i = ui.ctx().data_mut(|d| d.get_temp::<usize>(key)).unwrap_or(0).min(chart.series.len().saturating_sub(1));
                     ComboBox::from_id_salt("trendline_series")
@@ -858,21 +1040,28 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                         });
                     ui.ctx().data_mut(|d| d.insert_temp(key, i));
                     chart_trendline_controls(app, ui, chart, i);
-                }
+                    ui.label(crate::widgets::tr(ui, "Drag the equation to reposition it."));
+                    if ui.button(crate::widgets::tr(ui, "Reset Position")).clicked() {
+                        format.trendline_label_position = None;
+                        changed = true;
+                    }
+                });
                 ui.label(crate::widgets::tr(ui, "Use Home > Font to format the selected chart text."));
-                ui.label(crate::widgets::tr(ui, "Drag the equation to reposition it."));
-                if ui.button(crate::widgets::tr(ui, "Reset Position")).clicked() {
-                    format.trendline_label_position = None;
-                    changed = true;
-                }
             }
-            ChartElement::DataLabels | ChartElement::XAxisTitle | ChartElement::YAxisTitle => {
-                ui.label(crate::widgets::tr(ui, "Use Home > Font to format the selected chart text."));
+            ChartElement::Title | ChartElement::Legend | ChartElement::DataLabels | ChartElement::XAxisTitle | ChartElement::YAxisTitle | ChartElement::TrendlineText
+                if page == 0 =>
+            {
+                chart_disabled_section(ui, "Chart Fill|Fill", "Fill for this chart element is not modelled.");
+                chart_disabled_section(ui, "Chart|Border", "Border for this chart element is not modelled.");
             }
             _ => {
                 ui.label(crate::widgets::tr(ui, "Choose another category to format this element."));
             }
         });
+        }
+        if category == 0 {
+            chart_section_closed(ui, "Alt Text", |ui| chart_alt_text_fields(app, ui, chart));
+        }
     });
     if changed {
         app.run_or_alert("chart.set", json!({"chart": id, "format": format}));
@@ -968,20 +1157,16 @@ fn chart_pane_title(app: &SheetApp, ctx: &egui::Context) -> &'static str {
         Some(ChartElement::Title) => "Format Chart Title",
         Some(ChartElement::XAxisTitle | ChartElement::YAxisTitle) => "Format Axis Title",
         Some(ChartElement::Legend) => "Format Legend",
-        Some(ChartElement::Gridlines) => "Format Gridlines",
+        Some(ChartElement::Gridlines) => "Format Major Gridlines",
         Some(ChartElement::DataLabels) => "Format Data Labels",
-        Some(ChartElement::TrendlineText) => "Format Trendline Labels",
+        Some(ChartElement::TrendlineText) => "Format Trendline Label",
         Some(ChartElement::PlotArea) => "Format Plot Area",
         _ => "Format Chart Area",
     }
 }
 
 fn chart_section(ui: &mut Ui, label: &str, body: impl FnOnce(&mut Ui)) {
-    let title = egui::RichText::new(crate::widgets::tr(ui, label)).strong().color(Tokens::get(ui.ctx()).accent);
-    egui::CollapsingHeader::new(title).id_salt(label).default_open(true).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 8.0;
-        body(ui);
-    });
+    chart_section_with(ui, label, true, body);
 }
 
 fn chart_surface(ui: &mut Ui, surface: &mut gridcraft_engine::model::ChartSurface) -> bool {

@@ -178,7 +178,12 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         default_col_width: ((sheet.default_col_width - gridcraft_model::DEFAULT_COL_WIDTH).abs() > 0.01)
             .then(|| px_to_col_width(sheet.default_col_width)),
         default_row_height: Some(px_to_pt(sheet.default_row_height)),
-        custom_height: ((sheet.default_row_height - gridcraft_model::DEFAULT_ROW_HEIGHT).abs() > 0.01).then_some(true),
+        // Excel recomputes dimension-less rows from the Normal font's size and ignores the
+        // declared `defaultRowHeight` unless it is marked custom. The grid draws every row at
+        // `sheet.default_row_height`, and drawing anchors are derived from the same metrics, so
+        // declare the default as custom or Excel recomputes the rows (14.4 pt for Calibri 11)
+        // and re-derives every chart size from anchors that no longer match.
+        custom_height: Some(true),
         outline_level_row: (max_row_outline > 0).then_some(u32::from(max_row_outline)),
         outline_level_col: (max_col_outline > 0).then_some(u32::from(max_col_outline)),
         ..Default::default()

@@ -79,7 +79,7 @@ fn every_role_is_written_as_native_text_properties() {
     assert_eq!(xml.matches("<c:txPr>").count(), 8, "{xml}");
     assert!(
         xml.contains(
-            "<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx><c:overlay val=\"0\"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz=\"1800\" b=\"1\" i=\"1\" cap=\"all\"><a:solidFill><a:srgbClr val=\"112233\"><a:alpha val=\"100000\"/></a:srgbClr></a:solidFill></a:defRPr></a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></c:txPr></c:title>"
+            "<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:rPr sz=\"1800\" b=\"1\" i=\"1\" cap=\"all\"><a:solidFill><a:srgbClr val=\"112233\"><a:alpha val=\"100000\"/></a:srgbClr></a:solidFill></a:rPr><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx><c:overlay val=\"0\"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz=\"1800\" b=\"1\" i=\"1\" cap=\"all\"><a:solidFill><a:srgbClr val=\"112233\"><a:alpha val=\"100000\"/></a:srgbClr></a:solidFill></a:defRPr></a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></c:txPr></c:title>"
         ),
         "title text properties: {xml}"
     );
