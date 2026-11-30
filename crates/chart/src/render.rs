@@ -124,10 +124,11 @@ impl Ctx<'_> {
             return;
         }
         let format = self.format.text_style(role);
+        let text = if format.caps { s.to_uppercase() } else { s.to_string() };
         self.out.push(Prim::Text {
             x,
             y,
-            text: s.to_string(),
+            text,
             size: format.size.unwrap_or(size),
             color: format.color.unwrap_or(color),
             bold: format.bold.unwrap_or(false),

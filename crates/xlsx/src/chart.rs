@@ -992,6 +992,7 @@ fn read_format(root: &El, plot: &El, series: &[Series]) -> gridcraft_model::Char
     });
     merge_native_surface(&mut format.plot_area, plot.child("spPr"));
     merge_native_surface(&mut format.chart_area, root.child("spPr"));
+    merge_native_text(&mut format, root, plot);
     sanitize_chart_format(&mut format);
     format
 }
@@ -1001,6 +1002,88 @@ fn read_rgba(fill: &El) -> Option<[u8; 4]> {
     let rgb = Color::from_hex(color.attr("val")?)?.resolve(&Default::default())?;
     let alpha = color.child_val("alpha").and_then(|v| v.parse::<f32>().ok()).unwrap_or(100000.0).clamp(0.0, 100000.0);
     Some([rgb[0], rgb[1], rgb[2], (alpha * 255.0 / 100000.0).round() as u8])
+}
+
+/// Explicit text properties of an `a:defRPr` / `a:rPr`: size in points, weight, italics,
+/// capitals and the solid fill's colour. Absent properties stay unset.
+fn read_text_props(rpr: &El) -> gridcraft_model::ChartTextFormat {
+    let flag = |name: &str| rpr.attr(name).map(|v| matches!(v.trim(), "1" | "true"));
+    gridcraft_model::ChartTextFormat {
+        size: rpr.attr_f64("sz").map(|v| (v / 100.0) as f32).filter(|v| (1.0..=400.0).contains(v)),
+        bold: flag("b"),
+        italic: flag("i"),
+        caps: rpr.attr("cap") == Some("all"),
+        color: rpr.child("solidFill").and_then(read_rgba),
+        ..Default::default()
+    }
+}
+
+/// A part's own text properties: its rich text's first run, then the rich paragraph's defaults,
+/// then the part's `c:txPr`. The nearest explicit value of each property wins.
+fn text_props_from_part(part: &El) -> gridcraft_model::ChartTextFormat {
+    let mut text = gridcraft_model::ChartTextFormat::default();
+    let txpr = if part.name == "txPr" { Some(part) } else { part.child("txPr") };
+    let layers = [
+        part.path(&["tx", "rich", "p", "r", "rPr"]),
+        part.path(&["tx", "rich", "p", "pPr", "defRPr"]),
+        txpr.and_then(|t| t.path(&["p", "pPr", "defRPr"])),
+    ];
+    for rpr in layers.into_iter().flatten() {
+        let native = read_text_props(rpr);
+        text.size = text.size.or(native.size);
+        text.bold = text.bold.or(native.bold);
+        text.italic = text.italic.or(native.italic);
+        text.caps |= native.caps;
+        text.color = text.color.or(native.color);
+    }
+    text
+}
+
+/// Overlays a part's explicit native text properties over the extension's stored role.
+fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, native: &gridcraft_model::ChartTextFormat) {
+    if native.size.is_some() {
+        target.size = native.size;
+    }
+    if native.bold.is_some() {
+        target.bold = native.bold;
+    }
+    if native.italic.is_some() {
+        target.italic = native.italic;
+    }
+    if native.color.is_some() {
+        target.color = native.color;
+    }
+    target.caps |= native.caps;
+}
+
+/// Reads the chart's native `c:txPr` text properties into their roles: the chart-wide default,
+/// title, legend, data labels, and each primary axis's tick labels and title.
+fn merge_native_text(format: &mut gridcraft_model::ChartFormat, root: &El, plot: &El) {
+    fn merge(format: &mut gridcraft_model::ChartFormat, role: &str, part: Option<&El>) {
+        let Some(part) = part else { return };
+        let native = text_props_from_part(part);
+        if native == gridcraft_model::ChartTextFormat::default() {
+            return;
+        }
+        merge_text_props(format.text.entry(role.to_string()).or_default(), &native);
+    }
+    merge(format, "chart", root.child("txPr"));
+    merge(format, "title", root.path(&["chart", "title"]));
+    merge(format, "legend", root.path(&["chart", "legend"]));
+    merge(format, "data_labels", plot.children.iter().filter(|g| group_kind(g).is_some()).find_map(|g| g.child("dLbls")));
+    // The category axis is the chart's x role wherever it is drawn (a bar chart puts it on the
+    // left); a value axis is x only as a scatter chart's horizontal axis.
+    let role_is_x = |a: &El| match a.name.as_str() {
+        "catAx" | "dateAx" => true,
+        _ => matches!(a.child_val("axPos"), Some("b" | "t")),
+    };
+    let axes = || plot.children.iter().filter(|a| matches!(a.name.as_str(), "catAx" | "dateAx" | "valAx"));
+    for x in [true, false] {
+        let Some(axis) = axes().find(|a| role_is_x(a) == x) else { continue };
+        let (tick, title) = if x { ("x_axis", "x_axis_title") } else { ("y_axis", "y_axis_title") };
+        merge(format, tick, axis.child("txPr"));
+        merge(format, title, axis.child("title"));
+    }
 }
 
 pub(crate) fn read_surface(sp: Option<&El>) -> gridcraft_model::ChartSurface {
@@ -1121,7 +1204,7 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
         }
         style.size = style.size.filter(|value| value.is_finite() && (1.0..=144.0).contains(value));
         style.name = style.name.take().filter(|name| name.len() <= 256);
-        style.name.is_some() || style.size.is_some() || style.color.is_some() || style.bold.is_some() || style.italic.is_some()
+        style.name.is_some() || style.size.is_some() || style.color.is_some() || style.bold.is_some() || style.italic.is_some() || style.caps
     });
 }
 
@@ -1850,9 +1933,39 @@ fn trendline_xml(t: &Trendline, wb: &Workbook) -> String {
     x
 }
 
-fn dlbls(show: bool) -> String {
+/// A part's `c:txPr` carrying the role's explicit text properties, or empty when it has none.
+fn text_txpr(style: Option<&gridcraft_model::ChartTextFormat>, prefix: &str) -> String {
+    let Some(style) = style else { return String::new() };
+    if style.size.is_none() && style.bold.is_none() && style.italic.is_none() && !style.caps && style.color.is_none() {
+        return String::new();
+    }
+    format!("<{prefix}:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr>{}</a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></{prefix}:txPr>", text_def_rpr(style))
+}
+
+/// An `a:defRPr` with only the properties the role sets, so a read-back keeps them explicit.
+fn text_def_rpr(style: &gridcraft_model::ChartTextFormat) -> String {
+    let mut attrs = String::new();
+    if let Some(size) = style.size.filter(|size| size.is_finite()) {
+        let _ = write!(attrs, " sz=\"{}\"", (size * 100.0).round() as i64);
+    }
+    if let Some(bold) = style.bold {
+        let _ = write!(attrs, " b=\"{}\"", u8::from(bold));
+    }
+    if let Some(italic) = style.italic {
+        let _ = write!(attrs, " i=\"{}\"", u8::from(italic));
+    }
+    if style.caps {
+        attrs.push_str(" cap=\"all\"");
+    }
+    match style.color {
+        Some(color) => format!("<a:defRPr{attrs}><a:solidFill>{}</a:solidFill></a:defRPr>", rgba_xml(color)),
+        None => format!("<a:defRPr{attrs}/>"),
+    }
+}
+
+fn dlbls(show: bool, txpr: &str) -> String {
     format!(
-        "<c:dLbls><c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"0\"/><c:showBubbleSize val=\"0\"/></c:dLbls>",
+        "<c:dLbls>{txpr}<c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"0\"/><c:showBubbleSize val=\"0\"/></c:dLbls>",
         show as u8
     )
 }
@@ -1879,7 +1992,7 @@ fn group_xml(g: G, series: &[(usize, &Series)], kinds: &[ChartKind], ch: &Chart,
             )
         })
         .collect();
-    let dl = dlbls(ch.data_labels);
+    let dl = dlbls(ch.data_labels, &text_txpr(ch.format.text.get("data_labels"), "c"));
     let ax = format!("<c:axId val=\"{}\"/><c:axId val=\"{}\"/>", axes.0, axes.1);
     match g {
         G::Bar { bar, grouping } => {
@@ -1919,12 +2032,14 @@ fn group_xml(g: G, series: &[(usize, &Series)], kinds: &[ChartKind], ch: &Chart,
     }
 }
 
-fn title_xml(t: &str) -> String {
+fn title_xml(t: &str, txpr: &str) -> String {
     let mut s = String::from("<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/>");
     for line in t.split('\n') {
         let _ = write!(s, "<a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:t>{}</a:t></a:r></a:p>", esc(line));
     }
-    s.push_str("</c:rich></c:tx><c:overlay val=\"0\"/></c:title>");
+    s.push_str("</c:rich></c:tx><c:overlay val=\"0\"/>");
+    s.push_str(txpr);
+    s.push_str("</c:title>");
     s
 }
 
@@ -1976,7 +2091,8 @@ fn axis_xml(a: &Ax<'_>, chart: &Chart) -> String {
         }
     }
     if let Some(t) = a.title {
-        s.push_str(&title_xml(t));
+        let role = if a.cat { "x_axis_title" } else { "y_axis_title" };
+        s.push_str(&title_xml(t, &text_txpr(chart.format.text.get(role), "c")));
     }
     let _ = write!(
         s,
@@ -1990,6 +2106,10 @@ fn axis_xml(a: &Ax<'_>, chart: &Chart) -> String {
         &gridcraft_model::ChartSurface { border: options.line.color, border_width: options.line.width, ..Default::default() },
         "c",
     ));
+    if a.id <= 2 {
+        let role = if a.cat { "x_axis" } else { "y_axis" };
+        s.push_str(&text_txpr(chart.format.text.get(role), "c"));
+    }
     let _ = write!(s, "<c:crossAx val=\"{}\"/><c:crosses val=\"{}\"/>", a.cross, if a.crosses_max { "max" } else { "autoZero" });
     if a.cat {
         s.push_str("<c:auto val=\"1\"/><c:lblAlgn val=\"ctr\"/><c:lblOffset val=\"100\"/><c:noMultiLvlLbl val=\"0\"/></c:catAx>");
@@ -2030,7 +2150,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
     // `None` is the automatic title; an empty title is one that was turned off.
     match &ch.title {
         Some(t) if !t.is_empty() => {
-            s.push_str(&title_xml(t));
+            s.push_str(&title_xml(t, &text_txpr(ch.format.text.get("title"), "c")));
             s.push_str("<c:autoTitleDeleted val=\"0\"/>");
         }
         Some(_) => s.push_str("<c:autoTitleDeleted val=\"1\"/>"),
@@ -2172,12 +2292,18 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
         LegendPos::Right => Some("r"),
     };
     if let Some(p) = pos {
-        let _ = write!(s, "<c:legend><c:legendPos val=\"{p}\"/><c:overlay val=\"{}\"/></c:legend>", u8::from(ch.format.legend_overlay));
+        let _ = write!(
+            s,
+            "<c:legend><c:legendPos val=\"{p}\"/><c:overlay val=\"{}\"/>{}</c:legend>",
+            u8::from(ch.format.legend_overlay),
+            text_txpr(ch.format.text.get("legend"), "c")
+        );
     }
     s.push_str("<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart>");
     let mut chart_area = ch.format.chart_area.clone();
     chart_area.border_width = chart_area.border_width.or(ch.format.border_width);
     s.push_str(&surface_xml(&chart_area, "c"));
+    s.push_str(&text_txpr(ch.format.text.get("chart"), "c"));
     s.push_str(&format_extension(&ch.format, "c"));
     s.push_str("</c:chartSpace>");
     s

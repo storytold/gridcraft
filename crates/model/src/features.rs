@@ -686,6 +686,9 @@ pub struct ChartTextFormat {
     pub color: Option<[u8; 4]>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
+    /// Drawn in capitals (`cap="all"` in a file's text properties).
+    #[serde(default)]
+    pub caps: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -769,6 +772,7 @@ impl ChartFormat {
             color: local.color.or(base.color),
             bold: local.bold.or(base.bold),
             italic: local.italic.or(base.italic),
+            caps: local.caps || base.caps,
         }
     }
 }
@@ -1710,6 +1714,21 @@ mod tests {
         let legacy: Chart = serde_json::from_value(json).expect("deserialize legacy chart");
         assert_eq!(legacy.hole_size, 50, "documents saved before hole_size existed keep the old 50% hole");
         assert_eq!(chart.hole_size, 75, "new charts keep Excel's 75% default");
+    }
+
+    #[test]
+    fn chart_text_format_caps_defaults_and_roundtrips() {
+        let legacy: ChartTextFormat = serde_json::from_str(r#"{"size":12.0,"bold":true}"#).expect("deserialize");
+        assert!(!legacy.caps, "an absent caps field is off");
+        let style = ChartTextFormat { size: Some(11.0), color: Some([1, 2, 3, 255]), caps: true, ..Default::default() };
+        let json = serde_json::to_string(&style).expect("serialize");
+        assert_eq!(serde_json::from_str::<ChartTextFormat>(&json).expect("deserialize"), style);
+        let format = ChartFormat {
+            text: [("chart".to_string(), ChartTextFormat { caps: true, ..Default::default() })].into_iter().collect(),
+            ..Default::default()
+        };
+        assert!(format.text_style("title").caps, "roles inherit the chart's capitals");
+        assert_eq!(ChartTextFormat::default(), ChartTextFormat { size: None, ..Default::default() });
     }
 }
 

@@ -53,6 +53,7 @@ pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
         let t = ctx.fit(t, ctx.font_size("y_axis_title", AXIS_TITLE_SIZE), area.h);
         if !t.is_empty() {
             let format = ctx.format.text_style("y_axis_title");
+            let t = if format.caps { t.to_uppercase() } else { t };
             ctx.out.push(Prim::Text {
                 role: "y_axis_title".into(),
                 size: format.size.unwrap_or(AXIS_TITLE_SIZE),

@@ -432,6 +432,31 @@ fn chart_text_roles_keep_axis_titles_independent_from_tick_labels() {
 }
 
 #[test]
+fn a_caps_role_draws_its_text_uppercased() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    for role in ["title", "legend", "x_axis_title", "y_axis_title", "x_axis"] {
+        c.format.text.insert(role.into(), gridcraft_model::ChartTextFormat { caps: true, ..Default::default() });
+    }
+    let data = ChartData {
+        categories: ["alpha", "beta", "gamma"].map(String::from).to_vec(),
+        series: vec![series("north", &[1.0, 2.0, 3.0], [20, 96, 130, 255], ChartKind::ColumnClustered)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let drawn = |role: &str| {
+        prims.iter().find_map(|p| match p {
+            Prim::Text { text, role: actual, .. } if actual == role => Some(text.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(drawn("title").as_deref(), Some("QUARTERLY SALES"));
+    assert_eq!(drawn("x_axis_title").as_deref(), Some("QUARTER"));
+    assert_eq!(drawn("y_axis_title").as_deref(), Some("REVENUE"));
+    assert_eq!(drawn("legend").as_deref(), Some("NORTH"));
+    assert_eq!(drawn("x_axis").as_deref(), Some("ALPHA"));
+}
+
+#[test]
 fn chart_noncartesian_categories_and_axes_keep_distinct_text_roles() {
     for kind in [ChartKind::Radar, ChartKind::Funnel, ChartKind::Treemap, ChartKind::Sunburst] {
         let mut c = chart(kind);
