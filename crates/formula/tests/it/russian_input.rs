@@ -77,3 +77,20 @@ fn russian_names_ignore_yo_vs_e() {
     assert_eq!(e, with_yo);
     assert!(matches!(&e, gridcraft_formula::Expr::Call(name, _) if name == "COUNT"));
 }
+
+#[test]
+fn russian_display_names_are_unique_per_function() {
+    // A duplicated Russian alias would make one function display as another (TEXTJOIN shared
+    // СЦЕПИТЬ with CONCATENATE and printed as it). Going display -> canonical -> display must be
+    // the identity for every Russian name the parser knows.
+    for localized in ["СУММ", "СЦЕПИТЬ", "СЦЕП", "СЧЁТ", "СЧЁТЗ", "СЧЁТЕСЛИ", "ЧЁТН", "НЕЧЁТ", "ЕСЛИ", "ИСТИНА"]
+    {
+        let canonical = FormulaLocale::Ru.canonical_name(localized);
+        assert_ne!(canonical, localized, "{localized} should resolve to an English name");
+        assert_eq!(FormulaLocale::Ru.function_name(canonical), localized, "{localized} is shadowed by another function");
+    }
+    // The former collision: CONCATENATE owns СЦЕПИТЬ, TEXTJOIN has no ru-RU name and stays Latin.
+    assert_eq!(FormulaLocale::Ru.function_name("CONCATENATE"), "СЦЕПИТЬ");
+    assert_eq!(FormulaLocale::Ru.function_name("TEXTJOIN"), "TEXTJOIN");
+    assert_eq!(FormulaLocale::Ru.canonical_name("TEXTJOIN"), "TEXTJOIN");
+}
