@@ -4,8 +4,8 @@ use egui::{Color32, ComboBox, Ui, vec2};
 use serde_json::{Value as Json, json};
 
 use gridcraft_engine::model::{
-    ChartBlur, ChartEffects, ChartGlow, ChartGradient, ChartGradientPath, ChartGradientStop, ChartReflection, ChartShadow, ChartSoftEdge,
-    ObjKind, ObjRef,
+    ChartBlur, ChartEffects, ChartGlow, ChartGradient, ChartGradientPath, ChartGradientStop, ChartPattern, ChartReflection, ChartShadow,
+    ChartSoftEdge, PATTERN_PRESETS, ObjKind, ObjRef,
 };
 
 use crate::SheetApp;
@@ -129,7 +129,7 @@ fn chart_series_controls(
     if page == 0 && point == 0 && !lines && chart.kind != ChartKind::Bubble {
         let spec = format.series.entry(i).or_default();
         chart_section(ui, "Chart Fill|Fill", |ui| {
-            changed |= chart_fill_gradient(ui, &mut spec.fill_color, &mut spec.gradient);
+            changed |= chart_fill_gradient(ui, &mut spec.fill_color, &mut spec.gradient, &mut spec.pattern);
         });
         chart_section(ui, "Chart|Border", |ui| {
             changed |= chart_number_f32(ui, "Border Width (pt)", &mut spec.border_width);
@@ -1032,9 +1032,11 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                         if let Some(text) = chart_element_text(&mut format, selected) {
                             let mut color = text.color;
                             let mut gradient = text.gradient.clone();
-                            if chart_fill_gradient(ui, &mut color, &mut gradient) {
+                            let mut pattern = text.pattern.clone();
+                            if chart_fill_gradient(ui, &mut color, &mut gradient, &mut pattern) {
                                 text.color = color;
                                 text.gradient = gradient;
+                                text.pattern = pattern;
                                 changed = true;
                             }
                         }
@@ -1463,7 +1465,7 @@ fn chart_section(ui: &mut Ui, label: &str, body: impl FnOnce(&mut Ui)) {
 fn chart_surface(ui: &mut Ui, surface: &mut gridcraft_engine::model::ChartSurface) -> bool {
     let mut changed = false;
     chart_section_closed(ui, "Chart Fill|Fill", |ui| {
-        changed |= chart_fill_gradient(ui, &mut surface.fill, &mut surface.gradient);
+        changed |= chart_fill_gradient(ui, &mut surface.fill, &mut surface.gradient, &mut surface.pattern);
     });
     chart_section_closed(ui, "Chart|Border", |ui| {
         changed |= chart_color(ui, "Border Color", &mut surface.border);
@@ -1678,37 +1680,46 @@ fn chart_effect_color(ui: &mut Ui, label: &str, value: &mut Option<[u8; 4]>) -> 
                 ui.add(egui::Label::new(crate::widgets::tr(ui, label)).wrap());
             });
             let preview = value.map(|c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])).unwrap_or(Tokens::get(ui.ctx()).text_dim);
-            ui.menu_button(egui::RichText::new("■  ▾").color(preview).size(18.0), |ui| {
-                let colors = ui
-                    .ctx()
-                    .data_mut(|d| d.get_temp::<[u32; 12]>(egui::Id::unique("chart_theme_colors")))
-                    .unwrap_or_else(|| gridcraft_engine::model::Theme::default().colors);
-                if let Some(color) = crate::widgets::color_palette(ui, &colors, crate::widgets::tr(ui, "Automatic")) {
-                    *value = if color == "none" {
-                        None
-                    } else {
-                        gridcraft_engine::model::Color::from_hex(&color)
-                            .and_then(|c| c.resolve(&Default::default()))
-                            .map(|c| [c[0], c[1], c[2], value.map(|v| v[3]).unwrap_or(255)])
-                    };
-                    changed = true;
-                    ui.close();
-                }
-                ui.separator();
-                ui.label(crate::widgets::tr(ui, "HEX Color"));
-                let text = value.map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])).unwrap_or_default();
-                if let Some(text) = crate::widgets::committed_text(ui, ui.scope_id().with("hex"), &text, Some(120.0)) {
-                    if text.trim().is_empty() {
-                        *value = None;
+            let response = ui
+                .menu_button(egui::RichText::new("■  ▾").color(preview).size(18.0), |ui| {
+                    let colors = ui
+                        .ctx()
+                        .data_mut(|d| d.get_temp::<[u32; 12]>(egui::Id::unique("chart_theme_colors")))
+                        .unwrap_or_else(|| gridcraft_engine::model::Theme::default().colors);
+                    if let Some(color) = crate::widgets::color_palette(ui, &colors, crate::widgets::tr(ui, "Automatic")) {
+                        *value = if color == "none" {
+                            None
+                        } else {
+                            gridcraft_engine::model::Color::from_hex(&color)
+                                .and_then(|c| c.resolve(&Default::default()))
+                                .map(|c| [c[0], c[1], c[2], value.map(|v| v[3]).unwrap_or(255)])
+                        };
                         changed = true;
-                    } else if let Some(c) = gridcraft_engine::model::Color::from_hex(&text).and_then(|c| c.resolve(&Default::default())) {
-                        *value = Some([c[0], c[1], c[2], value.map(|v| v[3]).unwrap_or(255)]);
-                        changed = true;
+                        ui.close();
                     }
-                }
-            })
-            .response
-            .on_hover_text(crate::widgets::tr(ui, "Choose Color…"));
+                    ui.separator();
+                    ui.label(crate::widgets::tr(ui, "HEX Color"));
+                    let text = value.map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])).unwrap_or_default();
+                    let hex_label = format!("{} HEX", crate::widgets::tr(ui, label));
+                    if let Some(text) = crate::widgets::committed_text_labeled(ui, ui.scope_id().with("hex"), &text, Some(120.0), &hex_label) {
+                        if text.trim().is_empty() {
+                            if value.is_some() {
+                                *value = None;
+                                changed = true;
+                            }
+                        } else if let Some(c) = gridcraft_engine::model::Color::from_hex(&text).and_then(|c| c.resolve(&Default::default())) {
+                            let next = Some([c[0], c[1], c[2], value.map(|v| v[3]).unwrap_or(255)]);
+                            if *value != next {
+                                *value = next;
+                                changed = true;
+                            }
+                        }
+                    }
+                })
+                .response;
+            let accessible = crate::widgets::tr(ui, label);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), accessible));
+            response.on_hover_text(crate::widgets::tr(ui, "Choose Color…"));
         });
     });
     changed
@@ -1771,10 +1782,18 @@ fn chart_gradient_presets() -> [(&'static str, ChartGradient); 3] {
     ]
 }
 
-/// Solid/No Fill/Automatic/Gradient choice plus the gradient editor. Choosing Gradient leaves the
-/// solid colour stored but unused; choosing Solid clears the gradient.
-fn chart_fill_gradient(ui: &mut Ui, solid: &mut Option<[u8; 4]>, gradient: &mut Option<ChartGradient>) -> bool {
-    let mut kind = if gradient.is_some() {
+/// The pattern a `Pattern Fill` choice starts from, in Excel's black-on-white preview colours.
+fn chart_default_pattern() -> ChartPattern {
+    ChartPattern { preset: PATTERN_PRESETS[0].to_string(), ..Default::default() }
+}
+
+/// Solid/No Fill/Automatic/Gradient/Pattern choice plus the matching editor. Choosing Gradient
+/// leaves the solid colour stored but unused; choosing Pattern clears the solid colour and
+/// gradient; choosing anything else clears the pattern.
+fn chart_fill_gradient(ui: &mut Ui, solid: &mut Option<[u8; 4]>, gradient: &mut Option<ChartGradient>, pattern: &mut Option<ChartPattern>) -> bool {
+    let mut kind = if pattern.is_some() {
+        4
+    } else if gradient.is_some() {
         3
     } else {
         match solid {
@@ -1784,7 +1803,7 @@ fn chart_fill_gradient(ui: &mut Ui, solid: &mut Option<[u8; 4]>, gradient: &mut 
         }
     };
     let old = kind;
-    for (value, label) in [(0, "Automatic"), (1, "No Fill"), (2, "Solid Fill"), (3, "Gradient Fill")] {
+    for (value, label) in [(0, "Automatic"), (1, "No Fill"), (2, "Solid Fill"), (3, "Gradient Fill"), (4, "Pattern Fill")] {
         ui.radio_value(&mut kind, value, crate::widgets::tr(ui, label));
     }
     if kind != old {
@@ -1792,20 +1811,31 @@ fn chart_fill_gradient(ui: &mut Ui, solid: &mut Option<[u8; 4]>, gradient: &mut 
             0 => {
                 *solid = None;
                 *gradient = None;
+                *pattern = None;
             }
             1 => {
                 *solid = Some([0, 0, 0, 0]);
                 *gradient = None;
+                *pattern = None;
             }
             2 => {
                 *gradient = None;
+                *pattern = None;
                 if solid.is_none() {
                     *solid = Some([128, 128, 128, 255]);
                 }
             }
-            _ => {
+            3 => {
+                *pattern = None;
                 if gradient.is_none() {
                     *gradient = Some(chart_default_gradient());
+                }
+            }
+            _ => {
+                *solid = None;
+                *gradient = None;
+                if pattern.is_none() {
+                    *pattern = Some(chart_default_pattern());
                 }
             }
         }
@@ -1817,8 +1847,229 @@ fn chart_fill_gradient(ui: &mut Ui, solid: &mut Option<[u8; 4]>, gradient: &mut 
         && let Some(gradient) = gradient.as_mut()
     {
         chart_section(ui, "Gradient", |ui| changed |= chart_gradient_controls(ui, gradient));
+    } else if kind == 4
+        && let Some(pattern) = pattern.as_mut()
+    {
+        changed |= chart_pattern_controls(ui, pattern);
     }
     changed
+}
+
+/// The 54-preset Excel pattern gallery: six swatches per row, the chosen preset's name, then its
+/// foreground and background colours.
+fn chart_pattern_controls(ui: &mut Ui, pattern: &mut ChartPattern) -> bool {
+    let mut changed = false;
+    chart_section(ui, "Pattern", |ui| {
+        egui::Grid::new(("chart_pattern_gallery", ui.scope_id())).spacing(vec2(4.0, 4.0)).show(ui, |ui| {
+            for (index, preset) in PATTERN_PRESETS.iter().enumerate() {
+                if chart_pattern_swatch(ui, preset, pattern).clicked() {
+                    pattern.preset = (*preset).to_string();
+                    changed = true;
+                }
+                if (index + 1) % 6 == 0 {
+                    ui.end_row();
+                }
+            }
+        });
+        ui.label(format!("{}: {}", crate::widgets::tr(ui, "Pattern"), pattern.preset));
+        let mut foreground = Some(pattern.foreground);
+        if chart_effect_color(ui, "Foreground", &mut foreground) {
+            pattern.foreground = foreground.unwrap_or([0, 0, 0, 255]);
+            changed = true;
+        }
+        let mut background = Some(pattern.background);
+        if chart_effect_color(ui, "Background", &mut background) {
+            pattern.background = background.unwrap_or([255, 255, 255, 255]);
+            changed = true;
+        }
+    });
+    changed
+}
+
+fn chart_pattern_color(color: [u8; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(color[0], color[1], color[2], color[3])
+}
+
+/// A preset swatch painted in the pattern's colours, with its DrawingML name as accessible label.
+fn chart_pattern_swatch(ui: &mut Ui, preset: &str, pattern: &ChartPattern) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), preset));
+    if ui.is_rect_visible(rect) {
+        let tokens = Tokens::get(ui.ctx());
+        let foreground = chart_pattern_color(pattern.foreground);
+        let background = chart_pattern_color(pattern.background);
+        let painter = ui.painter();
+        painter.rect_filled(rect, 2.0, background);
+        chart_pattern_preview(painter, rect.shrink(3.0), preset, foreground);
+        let selected = pattern.preset == preset;
+        let stroke = egui::Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { tokens.accent } else { tokens.separator });
+        painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
+    }
+    response
+}
+
+/// A schematic preview: the preset's family determines the strokes drawn in the foreground colour.
+fn chart_pattern_dashed(painter: &egui::Painter, from: egui::Pos2, to: egui::Pos2, stroke: egui::Stroke) {
+    let steps = 5;
+    for step in 0..steps {
+        let t0 = step as f32 / steps as f32;
+        let t1 = (step as f32 + 0.55) / steps as f32;
+        let at = |t: f32| egui::pos2(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+        painter.line_segment([at(t0), at(t1)], stroke);
+    }
+}
+
+fn chart_pattern_horizontal(painter: &egui::Painter, rect: egui::Rect, spacing: f32, dashed: bool, stroke: egui::Stroke) {
+    let mut y = rect.top() + spacing * 0.5;
+    while y < rect.bottom() {
+        if dashed {
+            chart_pattern_dashed(painter, egui::pos2(rect.left(), y), egui::pos2(rect.right(), y), stroke);
+        } else {
+            painter.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], stroke);
+        }
+        y += spacing;
+    }
+}
+
+fn chart_pattern_vertical(painter: &egui::Painter, rect: egui::Rect, spacing: f32, dashed: bool, stroke: egui::Stroke) {
+    let mut x = rect.left() + spacing * 0.5;
+    while x < rect.right() {
+        if dashed {
+            chart_pattern_dashed(painter, egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom()), stroke);
+        } else {
+            painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], stroke);
+        }
+        x += spacing;
+    }
+}
+
+fn chart_pattern_diagonals(painter: &egui::Painter, rect: egui::Rect, downward: bool, spacing: f32, stroke: egui::Stroke) {
+    let (width, height) = (rect.width(), rect.height());
+    let mut offset = -height;
+    while offset < width {
+        let (from, to) = if downward {
+            (egui::pos2(rect.left() + offset, rect.top()), egui::pos2(rect.left() + offset + height, rect.bottom()))
+        } else {
+            (egui::pos2(rect.left() + offset, rect.bottom()), egui::pos2(rect.left() + offset + height, rect.top()))
+        };
+        painter.line_segment([from, to], stroke);
+        offset += spacing.max(2.0);
+    }
+}
+
+fn chart_pattern_dots(painter: &egui::Painter, rect: egui::Rect, spacing: f32, radius: f32, color: Color32) {
+    let mut y = rect.top() + spacing * 0.5;
+    while y < rect.bottom() {
+        let mut x = rect.left() + spacing * 0.5;
+        while x < rect.right() {
+            painter.circle_filled(egui::pos2(x, y), radius, color);
+            x += spacing;
+        }
+        y += spacing;
+    }
+}
+
+/// The preset's family determines the strokes drawn in the foreground colour.
+fn chart_pattern_preview(painter: &egui::Painter, rect: egui::Rect, preset: &str, color: Color32) {
+    let stroke = egui::Stroke::new(1.0, color);
+    if let Some(percent) = preset.strip_prefix("pct").and_then(|value| value.parse::<f32>().ok()) {
+        chart_pattern_dots(painter, rect, 2.0 + (1.0 - percent / 100.0) * 8.0, 0.9, color);
+    } else if preset.contains("Horz") || preset == "horz" {
+        chart_pattern_horizontal(painter, rect, preset_line_spacing(preset), preset.starts_with("dash"), stroke);
+    } else if preset.contains("Vert") || preset == "vert" {
+        chart_pattern_vertical(painter, rect, preset_line_spacing(preset), preset.starts_with("dash"), stroke);
+    } else if preset == "cross" {
+        chart_pattern_horizontal(painter, rect, 4.5, false, stroke);
+        chart_pattern_vertical(painter, rect, 4.5, false, stroke);
+    } else if preset.contains("Diag") || preset.contains("diag") {
+        let down = !preset.contains("UpDiag");
+        chart_pattern_diagonals(painter, rect, down, if preset.starts_with("dash") { 6.0 } else { 4.0 }, stroke);
+        if preset == "diagCross" {
+            chart_pattern_diagonals(painter, rect, !down, 4.0, stroke);
+        }
+    } else if preset == "smGrid" || preset == "lgGrid" || preset == "dotGrid" {
+        let spacing = if preset == "smGrid" { 3.5 } else { 5.0 };
+        chart_pattern_horizontal(painter, rect, spacing, false, stroke);
+        chart_pattern_vertical(painter, rect, spacing, false, stroke);
+    } else if preset.contains("Confetti") {
+        let small = preset == "smConfetti";
+        chart_pattern_dots(painter, rect, if small { 3.5 } else { 5.0 }, if small { 0.6 } else { 1.1 }, color);
+    } else if preset == "sphere" || preset == "divot" || preset == "shingle" {
+        chart_pattern_dots(painter, rect, 4.0, 1.2, color);
+    } else {
+        chart_pattern_motif(painter, rect, preset, stroke, color);
+    }
+}
+
+fn preset_line_spacing(preset: &str) -> f32 {
+    if preset.starts_with("dk") {
+        3.0
+    } else if preset.starts_with("lt") {
+        6.0
+    } else {
+        4.5
+    }
+}
+
+/// The block-shaped presets: checks, bricks, diamonds, waves and zigzags.
+fn chart_pattern_motif(painter: &egui::Painter, rect: egui::Rect, preset: &str, stroke: egui::Stroke, color: Color32) {
+    let (left, top, right, bottom) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    let (width, height) = (rect.width(), rect.height());
+    if preset == "smCheck" || preset == "lgCheck" {
+        let cell = if preset == "smCheck" { width / 3.0 } else { width / 2.0 };
+        let mut row = 0;
+        let mut y = top;
+        while y < bottom {
+            let mut column = 0;
+            let mut x = left;
+            while x < right {
+                if (row + column) % 2 == 0 {
+                    painter.rect_filled(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(cell, cell)), 0.0, color);
+                }
+                x += cell;
+                column += 1;
+            }
+            y += cell;
+            row += 1;
+        }
+    } else if preset.contains("Brick") {
+        let rows = 4;
+        for row in 0..rows {
+            let y = top + height * row as f32 / rows as f32;
+            painter.line_segment([egui::pos2(left, y), egui::pos2(right, y)], stroke);
+            let shift = if preset == "diagBrick" { row as f32 * 2.0 } else { 0.0 };
+            painter.line_segment([egui::pos2(left + shift, y), egui::pos2(left + shift, y + height / rows as f32)], stroke);
+        }
+    } else if preset.contains("Dmnd") {
+        for cy in [height * 0.5, 0.0, height] {
+            let cx = width * 0.5;
+            painter.line_segment([egui::pos2(cx, cy - 2.0), egui::pos2(cx + 3.0, cy)], stroke);
+            painter.line_segment([egui::pos2(cx + 3.0, cy), egui::pos2(cx, cy + 2.0)], stroke);
+            painter.line_segment([egui::pos2(cx, cy + 2.0), egui::pos2(cx - 3.0, cy)], stroke);
+            painter.line_segment([egui::pos2(cx - 3.0, cy), egui::pos2(cx, cy - 2.0)], stroke);
+        }
+    } else if preset == "wave" {
+        let mut points = Vec::new();
+        let steps = 12;
+        for step in 0..=steps {
+            let x = left + width * step as f32 / steps as f32;
+            let y = top + height * 0.5 + (step as f32 * 0.8).sin() * height * 0.3;
+            points.push(egui::pos2(x, y));
+        }
+        painter.add(egui::Shape::line(points, stroke));
+    } else if preset == "zigZag" {
+        for row in 0..3 {
+            let y = top + (row as f32 + 0.5) * height / 3.0;
+            let mut points = Vec::new();
+            for step in 0..5 {
+                points.push(egui::pos2(left + step as f32 * width / 4.0, y + if step % 2 == 0 { -2.0 } else { 2.0 }));
+            }
+            painter.add(egui::Shape::line(points, stroke));
+        }
+    } else {
+        chart_pattern_diagonals(painter, rect, true, 4.0, stroke);
+        chart_pattern_diagonals(painter, rect, false, 4.0, stroke);
+    }
 }
 
 /// Presets, type (linear angle or radial path) and the stop list. Stops stay sanitized on write.
@@ -1978,37 +2229,46 @@ fn chart_color(ui: &mut Ui, label: &str, value: &mut Option<[u8; 4]>) -> bool {
                 ui.add(egui::Label::new(crate::widgets::tr(ui, label)).wrap());
             });
             let preview = value.map(|c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])).unwrap_or(Tokens::get(ui.ctx()).text_dim);
-            ui.menu_button(egui::RichText::new("■  ▾").color(preview).size(18.0), |ui| {
-                let colors = ui
-                    .ctx()
-                    .data_mut(|d| d.get_temp::<[u32; 12]>(egui::Id::unique("chart_theme_colors")))
-                    .unwrap_or_else(|| gridcraft_engine::model::Theme::default().colors);
-                if let Some(color) = crate::widgets::color_palette(ui, &colors, crate::widgets::tr(ui, "Automatic")) {
-                    *value = if color == "none" {
-                        None
-                    } else {
-                        gridcraft_engine::model::Color::from_hex(&color)
-                            .and_then(|c| c.resolve(&Default::default()))
-                            .map(|c| [c[0], c[1], c[2], value.map(|v| v[3]).unwrap_or(255)])
-                    };
-                    changed = true;
-                    ui.close();
-                }
-                ui.separator();
-                ui.label(crate::widgets::tr(ui, "HEX Color"));
-                let text = value.map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])).unwrap_or_default();
-                if let Some(text) = crate::widgets::committed_text(ui, ui.scope_id().with("hex"), &text, Some(120.0)) {
-                    if text.trim().is_empty() {
-                        *value = None;
+            let response = ui
+                .menu_button(egui::RichText::new("■  ▾").color(preview).size(18.0), |ui| {
+                    let colors = ui
+                        .ctx()
+                        .data_mut(|d| d.get_temp::<[u32; 12]>(egui::Id::unique("chart_theme_colors")))
+                        .unwrap_or_else(|| gridcraft_engine::model::Theme::default().colors);
+                    if let Some(color) = crate::widgets::color_palette(ui, &colors, crate::widgets::tr(ui, "Automatic")) {
+                        *value = if color == "none" {
+                            None
+                        } else {
+                            gridcraft_engine::model::Color::from_hex(&color)
+                                .and_then(|c| c.resolve(&Default::default()))
+                                .map(|c| [c[0], c[1], c[2], value.map(|v| v[3]).unwrap_or(255)])
+                        };
                         changed = true;
-                    } else if let Some(c) = gridcraft_engine::model::Color::from_hex(&text).and_then(|c| c.resolve(&Default::default())) {
-                        *value = Some([c[0], c[1], c[2], value.map(|v| v[3]).unwrap_or(255)]);
-                        changed = true;
+                        ui.close();
                     }
-                }
-            })
-            .response
-            .on_hover_text(crate::widgets::tr(ui, "Choose Color…"));
+                    ui.separator();
+                    ui.label(crate::widgets::tr(ui, "HEX Color"));
+                    let text = value.map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])).unwrap_or_default();
+                    let hex_label = format!("{} HEX", crate::widgets::tr(ui, label));
+                    if let Some(text) = crate::widgets::committed_text_labeled(ui, ui.scope_id().with("hex"), &text, Some(120.0), &hex_label) {
+                        if text.trim().is_empty() {
+                            if value.is_some() {
+                                *value = None;
+                                changed = true;
+                            }
+                        } else if let Some(c) = gridcraft_engine::model::Color::from_hex(&text).and_then(|c| c.resolve(&Default::default())) {
+                            let next = Some([c[0], c[1], c[2], value.map(|v| v[3]).unwrap_or(255)]);
+                            if *value != next {
+                                *value = next;
+                                changed = true;
+                            }
+                        }
+                    }
+                })
+                .response;
+            let accessible = crate::widgets::tr(ui, label);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), accessible));
+            response.on_hover_text(crate::widgets::tr(ui, "Choose Color…"));
         });
         if let Some(mut c) = *value {
             let slider_id = ui.scope_id().with("transparency_draft");

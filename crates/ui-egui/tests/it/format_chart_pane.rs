@@ -511,6 +511,77 @@ fn text_fill_offers_gradient_on_the_text_role() {
     assert_eq!(gradient.expect("the text role takes a gradient").stops.len(), 2);
 }
 
+#[test]
+fn choosing_pattern_fill_writes_the_preset_and_colours_in_one_chart_set() {
+    let (mut h, id) = open_pane();
+    open_fill_section(&mut h);
+    let sets = chart_set_count(&h);
+    click_fill_radio(&mut h, "Pattern Fill");
+    let pattern = chart_format(&h, id).chart_area.pattern.expect("the chart area takes a pattern");
+    assert_eq!(pattern.preset, "pct5", "Pattern Fill starts on Excel's first preset");
+    assert_eq!(pattern.foreground, [0, 0, 0, 255], "the default pattern is black on white");
+    assert_eq!(pattern.background, [255, 255, 255, 255]);
+    assert!(chart_format(&h, id).chart_area.gradient.is_none(), "the gradient is gone");
+    assert!(chart_format(&h, id).chart_area.fill.is_none(), "the solid colour is cleared");
+    assert_eq!(chart_set_count(&h), sets + 1, "the choice is one chart.set");
+
+    click_pane_button(&mut h, "horz");
+    let pattern = chart_format(&h, id).chart_area.pattern.expect("the pattern stays");
+    assert_eq!(pattern.preset, "horz", "the swatch writes its preset");
+    assert_eq!(pattern.foreground, [0, 0, 0, 255]);
+    assert_eq!(pattern.background, [255, 255, 255, 255]);
+    assert_eq!(chart_set_count(&h), sets + 2, "the swatch is one chart.set");
+}
+
+#[test]
+fn pattern_fill_lists_all_54_presets() {
+    let (mut h, _) = open_pane();
+    open_fill_section(&mut h);
+    click_fill_radio(&mut h, "Pattern Fill");
+    for preset in gridcraft_engine::model::PATTERN_PRESETS {
+        assert!(h.get_all_by_role_and_label(Role::Button, preset).any(|node| node.rect().left() > 800.0), "the pattern gallery offers {preset}");
+    }
+}
+
+#[test]
+fn changing_the_pattern_foreground_writes_it_in_one_chart_set() {
+    let (mut h, id) = open_pane();
+    open_fill_section(&mut h);
+    click_fill_radio(&mut h, "Pattern Fill");
+    click_pane_button(&mut h, "horz");
+    click_pane_button(&mut h, "Foreground");
+    let sets = chart_set_count(&h);
+    h.get_by_role_and_label(Role::TextInput, "Foreground HEX").focus();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    for c in "#112233".chars() {
+        h.input_mut().events.push(Event::Text(c.to_string()));
+        h.run_steps(2);
+    }
+    // Tab commits the field; Enter would be swallowed by the open colour palette.
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    let pattern = chart_format(&h, id).chart_area.pattern.expect("the pattern stays");
+    assert_eq!(pattern.foreground, [0x11, 0x22, 0x33, 255], "the HEX field writes the foreground");
+    assert_eq!(pattern.preset, "horz", "the preset is untouched");
+    assert_eq!(chart_set_count(&h), sets + 1, "the colour edit is one chart.set");
+}
+
+#[test]
+fn switching_back_to_solid_clears_the_pattern() {
+    let (mut h, id) = open_pane();
+    open_fill_section(&mut h);
+    click_fill_radio(&mut h, "Pattern Fill");
+    click_pane_button(&mut h, "horz");
+    let sets = chart_set_count(&h);
+    click_fill_radio(&mut h, "Solid Fill");
+    let format = chart_format(&h, id);
+    assert!(format.chart_area.pattern.is_none(), "the pattern is gone");
+    assert_eq!(format.chart_area.fill, Some([128, 128, 128, 255]), "a solid colour replaces it");
+    assert_eq!(chart_set_count(&h), sets + 1, "the change is one chart.set");
+}
+
 /// Clicks a text field, replaces its text and presses Enter.
 fn retype_focused(h: &mut Harness, label: &str, text: &str) {
     h.get_by_role_and_label(Role::TextInput, label).focus();
