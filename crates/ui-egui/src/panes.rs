@@ -3,7 +3,9 @@
 use egui::{Color32, ComboBox, Ui, vec2};
 use serde_json::{Value as Json, json};
 
-use gridcraft_engine::model::{ObjKind, ObjRef};
+use gridcraft_engine::model::{
+    ChartBlur, ChartEffects, ChartGlow, ChartReflection, ChartShadow, ChartSoftEdge, ObjKind, ObjRef,
+};
 
 use crate::SheetApp;
 use crate::theme::{self, Tokens};
@@ -698,22 +700,25 @@ fn chart_pane_tabs(element: crate::chartview::ChartElement) -> &'static [&'stati
     }
 }
 
-/// The gallery tiles under the tabs: the pane's page selector. Only pages this element models are
-/// offered (Excel lists Effects too; chart effects are not modelled, so there is no tile for them).
+/// The gallery tiles under the tabs: the pane's page selector. Effects is offered wherever the
+/// selected element has an effects block to edit.
 fn chart_pane_tiles(element: crate::chartview::ChartElement) -> &'static [(u8, &'static str, crate::icons::Icon)] {
     use crate::chartview::ChartElement;
     use crate::icons::Icon;
     const FILL: (u8, &str, Icon) = (0, "Fill & Line", Icon::Fill);
     const SIZE: (u8, &str, Icon) = (2, "Size & Properties", Icon::Format);
+    const EFFECTS: (u8, &str, Icon) = (3, "Effects", Icon::WordArt);
     match element {
-        ChartElement::ChartArea | ChartElement::PlotArea => &[FILL, SIZE],
-        ChartElement::XAxis | ChartElement::YAxis => &[FILL, SIZE, (1, "Axis Options", Icon::ChartBar)],
-        ChartElement::Legend => &[FILL, (1, "Legend Options", Icon::ChartBar)],
-        ChartElement::Series(_) => &[FILL, (1, "Series Options", Icon::ChartBar)],
-        ChartElement::DataLabels => &[FILL, (1, "Label Options", Icon::ChartBar), SIZE],
+        ChartElement::ChartArea | ChartElement::PlotArea => &[FILL, SIZE, EFFECTS],
+        ChartElement::XAxis | ChartElement::YAxis => &[FILL, SIZE, (1, "Axis Options", Icon::ChartBar), EFFECTS],
+        ChartElement::Legend => &[FILL, (1, "Legend Options", Icon::ChartBar), EFFECTS],
+        ChartElement::Series(_) => &[FILL, (1, "Series Options", Icon::ChartBar), EFFECTS],
+        ChartElement::DataLabels => &[FILL, (1, "Label Options", Icon::ChartBar), SIZE, EFFECTS],
         ChartElement::Gridlines => &[FILL, (1, "Gridlines Options", Icon::ChartBar)],
-        ChartElement::Title | ChartElement::XAxisTitle | ChartElement::YAxisTitle => &[FILL, (1, "Title Options", Icon::ChartBar)],
-        ChartElement::TrendlineText => &[FILL, (1, "Trendline Options", Icon::ChartBar)],
+        ChartElement::Title | ChartElement::XAxisTitle | ChartElement::YAxisTitle => {
+            &[FILL, (1, "Title Options", Icon::ChartBar), EFFECTS]
+        }
+        ChartElement::TrendlineText => &[FILL, (1, "Trendline Options", Icon::ChartBar), EFFECTS],
     }
 }
 
@@ -898,7 +903,14 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
         .show(ui, |ui| {
         if category == 1 {
             ui.push_id(("chart_text_options", id, format!("{selected:?}"), page), |ui| match page {
-                21 => chart_disabled_section(ui, "Text Effects", "Text effects (shadow, glow, soft edges and 3-D) are not modelled."),
+                21 => {
+                    if let Some(role) = crate::chart_tools::text_role(selected) {
+                        let effects = &mut format.text.entry(role.to_string()).or_default().effects;
+                        changed |= chart_effects_controls(ui, effects);
+                    } else {
+                        chart_disabled_section(ui, "Text Effects", "Text effects are not modelled for this element.");
+                    }
+                }
                 22 => chart_disabled_section(ui, "Text Box", "Text box alignment, direction and margins are not modelled."),
                 _ => {
                     chart_section(ui, "Text Fill", |ui| {
@@ -915,6 +927,18 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
             });
         } else if page == 2 {
             chart_general_controls(app, ui, chart);
+        } else if page == 3 {
+            let effects = match selected {
+                ChartElement::ChartArea => Some(&mut format.chart_area.effects),
+                ChartElement::PlotArea => Some(&mut format.plot_area.effects),
+                ChartElement::Series(i) if i < chart.series.len() => Some(&mut format.series.entry(i).or_default().effects),
+                _ => crate::chart_tools::text_role(selected).map(|role| &mut format.text.entry(role.to_string()).or_default().effects),
+            };
+            if let Some(effects) = effects {
+                changed |= chart_effects_controls(ui, effects);
+            } else {
+                chart_disabled_section(ui, "Effects", "Effects are not modelled for this element.");
+            }
         } else {
         ui.push_id(("chart_format", id, format!("{selected:?}")), |ui| match selected {
             ChartElement::XAxis | ChartElement::YAxis if supported && page == 0 => {
@@ -1270,6 +1294,255 @@ fn chart_stroke(ui: &mut Ui, style: &mut gridcraft_engine::model::ChartStroke) -
     changed
 }
 
+/// The values a preset writes when no shadow/glow exists yet: Excel's black shadow with a small
+/// downward offset, and an accent-coloured glow.
+fn chart_default_outer_shadow() -> ChartShadow {
+    ChartShadow {
+        color: Some([0, 0, 0, 255]),
+        alpha: Some(40),
+        blur: Some(4.0),
+        distance: Some(3.0),
+        direction: Some(90.0),
+        ..Default::default()
+    }
+}
+
+fn chart_default_inner_shadow() -> ChartShadow {
+    ChartShadow {
+        color: Some([0, 0, 0, 255]),
+        alpha: Some(40),
+        blur: Some(5.0),
+        distance: Some(2.0),
+        direction: Some(90.0),
+        ..Default::default()
+    }
+}
+
+fn chart_default_glow() -> ChartGlow {
+    ChartGlow { color: Some([255, 192, 0, 255]), alpha: Some(50), radius: Some(5.0) }
+}
+
+/// A mirrored reflection with the given vertical size, as the preset buttons offer.
+fn chart_reflection_preset(size_y: f32) -> ChartReflection {
+    ChartReflection {
+        blur: Some(0.0),
+        start_alpha: Some(50),
+        end_alpha: Some(0),
+        start_pos: Some(0.0),
+        end_pos: Some(100.0),
+        distance: Some(0.0),
+        direction: Some(90.0),
+        size_x: Some(100.0),
+        size_y: Some(size_y),
+        rotate_with_shape: Some(false),
+    }
+}
+
+/// The Effects page, in Excel's order: presets, shadow (outer then inner), glow, soft edges,
+/// reflection and blur. Every control mutates the caller's cloned block, so the pane's tail turns
+/// one edit into one `chart.set`.
+fn chart_effects_controls(ui: &mut Ui, effects: &mut ChartEffects) -> bool {
+    let mut changed = false;
+    chart_section(ui, "Presets", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(crate::widgets::tr(ui, "No Effects")).clicked() {
+                *effects = ChartEffects::default();
+                changed = true;
+            }
+            let presets = [
+                ("Shadow Below", ChartEffects { outer_shadow: Some(chart_default_outer_shadow()), ..Default::default() }),
+                (
+                    "Shadow Offset",
+                    ChartEffects {
+                        outer_shadow: Some(ChartShadow {
+                            alpha: Some(35),
+                            blur: Some(8.0),
+                            distance: Some(6.0),
+                            direction: Some(45.0),
+                            ..chart_default_outer_shadow()
+                        }),
+                        ..Default::default()
+                    },
+                ),
+                ("Inner Shadow", ChartEffects { inner_shadow: Some(chart_default_inner_shadow()), ..Default::default() }),
+            ];
+            for (label, preset) in presets {
+                if ui.button(crate::widgets::tr(ui, label)).clicked() {
+                    *effects = preset;
+                    changed = true;
+                }
+            }
+        });
+        ui.small(crate::widgets::tr(ui, "A preset replaces the element's whole effects block."));
+    });
+    chart_section(ui, "Shadow", |ui| {
+        changed |= chart_shadow_controls(ui, "Outer Shadow", false, &mut effects.outer_shadow);
+        changed |= chart_shadow_controls(ui, "Inner Shadow", true, &mut effects.inner_shadow);
+    });
+    chart_section(ui, "Glow", |ui| {
+        let mut on = effects.glow.is_some();
+        if ui.checkbox(&mut on, crate::widgets::tr(ui, "Show Glow")).changed() {
+            effects.glow = on.then(chart_default_glow);
+            changed = true;
+        }
+        if let Some(glow) = effects.glow.as_mut() {
+            changed |= chart_effect_color(ui, "Glow Color", &mut glow.color);
+            changed |= chart_effect_percent(ui, "Glow Transparency (%)", &mut glow.alpha);
+            changed |= chart_number_f32(ui, "Glow Size (0–150 pt)", &mut glow.radius);
+        }
+    });
+    chart_section(ui, "Soft Edges", |ui| {
+        let current = effects.soft_edge.as_ref().map(|edge| edge.radius);
+        ui.horizontal_wrapped(|ui| {
+            for (label, radius) in [
+                ("None", None),
+                ("1 pt", Some(1.0)),
+                ("2.5 pt", Some(2.5)),
+                ("5 pt", Some(5.0)),
+                ("10 pt", Some(10.0)),
+                ("25 pt", Some(25.0)),
+                ("50 pt", Some(50.0)),
+                ("100 pt", Some(100.0)),
+            ] {
+                let selected = match (current, radius) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => (a - b).abs() < f32::EPSILON,
+                    _ => false,
+                };
+                if ui.selectable_label(selected, crate::widgets::tr(ui, label)).clicked() {
+                    effects.soft_edge = radius.map(|radius| ChartSoftEdge { radius });
+                    changed = true;
+                }
+            }
+        });
+    });
+    chart_section(ui, "Reflection", |ui| {
+        let presets = [("No Reflection", None), ("Tight Reflection", Some(25.0)), ("Half Reflection", Some(50.0)), ("Full Reflection", Some(100.0))];
+        ui.horizontal_wrapped(|ui| {
+            for (label, size) in presets {
+                let selected = match (&effects.reflection, size) {
+                    (None, None) => true,
+                    (Some(reflection), Some(size)) => reflection.size_y.is_some_and(|v| (v - size).abs() < f32::EPSILON),
+                    _ => false,
+                };
+                if ui.selectable_label(selected, crate::widgets::tr(ui, label)).clicked() {
+                    effects.reflection = size.map(chart_reflection_preset);
+                    changed = true;
+                }
+            }
+        });
+        if let Some(reflection) = effects.reflection.as_mut() {
+            changed |= chart_effect_percent(ui, "Reflection Start Transparency (%)", &mut reflection.start_alpha);
+            changed |= chart_effect_percent(ui, "Reflection End Transparency (%)", &mut reflection.end_alpha);
+            changed |= chart_number_f32(ui, "Reflection Size (%)", &mut reflection.size_y);
+            changed |= chart_number_f32(ui, "Reflection Horizontal Size (%)", &mut reflection.size_x);
+            changed |= chart_number_f32(ui, "Reflection Distance (pt)", &mut reflection.distance);
+            changed |= chart_number_f32(ui, "Reflection Blur (pt)", &mut reflection.blur);
+        }
+    });
+    chart_section(ui, "Blur", |ui| {
+        let mut on = effects.blur.is_some();
+        if ui.checkbox(&mut on, crate::widgets::tr(ui, "Show Blur")).changed() {
+            effects.blur = on.then_some(ChartBlur { radius: 4.0 });
+            changed = true;
+        }
+        if let Some(blur) = effects.blur.as_mut() {
+            let mut radius = Some(blur.radius);
+            if chart_number_f32(ui, "Blur (0–100 pt)", &mut radius) {
+                blur.radius = radius.unwrap_or(0.0).clamp(0.0, 100.0);
+                changed = true;
+            }
+        }
+    });
+    chart_disabled_section(ui, "3-D Format", "3-D format (bevel, material, lighting and rotation) is not modelled.");
+    changed
+}
+
+fn chart_shadow_controls(ui: &mut Ui, label: &str, inner: bool, value: &mut Option<ChartShadow>) -> bool {
+    let mut changed = false;
+    chart_section(ui, label, |ui| {
+        let mut on = value.is_some();
+        let show = format!("Show {label}");
+        if ui.checkbox(&mut on, crate::widgets::tr(ui, &show)).changed() {
+            *value = on.then(|| if inner { chart_default_inner_shadow() } else { chart_default_outer_shadow() });
+            changed = true;
+        }
+        if let Some(shadow) = value.as_mut() {
+            let color = format!("{label} Color");
+            changed |= chart_effect_color(ui, &color, &mut shadow.color);
+            let transparency = format!("{label} Transparency (%)");
+            changed |= chart_effect_percent(ui, &transparency, &mut shadow.alpha);
+            let blur = format!("{label} Blur (0–150 pt)");
+            changed |= chart_number_f32(ui, &blur, &mut shadow.blur);
+            let distance = format!("{label} Distance (0–200 pt)");
+            changed |= chart_number_f32(ui, &distance, &mut shadow.distance);
+            let angle = format!("{label} Angle (0–359°)");
+            changed |= chart_number_f32(ui, &angle, &mut shadow.direction);
+        }
+    });
+    changed
+}
+
+/// A colour swatch and HEX box for an effect. Effect transparency is a separate field, so the
+/// palette keeps the chosen colour's alpha untouched.
+fn chart_effect_color(ui: &mut Ui, label: &str, value: &mut Option<[u8; 4]>) -> bool {
+    let mut changed = false;
+    ui.push_id(label, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.allocate_ui_with_layout(vec2((ui.available_width() - 76.0).max(40.0), 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(crate::widgets::tr(ui, label)).wrap());
+            });
+            let preview = value.map(|c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])).unwrap_or(Tokens::get(ui.ctx()).text_dim);
+            ui.menu_button(egui::RichText::new("■  ▾").color(preview).size(18.0), |ui| {
+                let colors = ui
+                    .ctx()
+                    .data_mut(|d| d.get_temp::<[u32; 12]>(egui::Id::unique("chart_theme_colors")))
+                    .unwrap_or_else(|| gridcraft_engine::model::Theme::default().colors);
+                if let Some(color) = crate::widgets::color_palette(ui, &colors, crate::widgets::tr(ui, "Automatic")) {
+                    *value = if color == "none" {
+                        None
+                    } else {
+                        gridcraft_engine::model::Color::from_hex(&color)
+                            .and_then(|c| c.resolve(&Default::default()))
+                            .map(|c| [c[0], c[1], c[2], value.map(|v| v[3]).unwrap_or(255)])
+                    };
+                    changed = true;
+                    ui.close();
+                }
+                ui.separator();
+                ui.label(crate::widgets::tr(ui, "HEX Color"));
+                let text = value.map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])).unwrap_or_default();
+                if let Some(text) = crate::widgets::committed_text(ui, ui.scope_id().with("hex"), &text, Some(120.0)) {
+                    if text.trim().is_empty() {
+                        *value = None;
+                        changed = true;
+                    } else if let Some(c) = gridcraft_engine::model::Color::from_hex(&text).and_then(|c| c.resolve(&Default::default())) {
+                        *value = Some([c[0], c[1], c[2], value.map(|v| v[3]).unwrap_or(255)]);
+                        changed = true;
+                    }
+                }
+            })
+            .response
+            .on_hover_text(crate::widgets::tr(ui, "Choose Color…"));
+        });
+    });
+    changed
+}
+
+/// A 0–100 percent effect field. It commits on Enter or focus loss, like every numeric field in
+/// the pane, so a typed value becomes one `chart.set`.
+fn chart_effect_percent(ui: &mut Ui, label: &str, value: &mut Option<u8>) -> bool {
+    let mut n = value.map(f64::from);
+    if chart_number(ui, label, &mut n) {
+        *value = n.map(|v| v.round().clamp(0.0, 100.0) as u8);
+        true
+    } else {
+        false
+    }
+}
+
+
 fn chart_tick_picker(ui: &mut Ui, label: &str, value: &mut Option<String>) -> bool {
     ui.label(crate::widgets::tr(ui, label));
     let old = value.clone();
@@ -1414,6 +1687,22 @@ fn chart_number(ui: &mut Ui, label: &str, value: &mut Option<f64>) -> bool {
             }
             let (default, min, max, step) = if label == "Marker Size (2–72 pt)" {
                 (5.0, 2.0, 72.0, 1.0)
+            } else if label.ends_with("Angle (0–359°)") {
+                (90.0, 0.0, 359.0, 1.0)
+            } else if label.ends_with("Blur (0–150 pt)") {
+                (4.0, 0.0, 150.0, 1.0)
+            } else if label.ends_with("Blur (0–100 pt)") {
+                (4.0, 0.0, 100.0, 1.0)
+            } else if label.ends_with("Distance (0–200 pt)") {
+                (3.0, 0.0, 200.0, 1.0)
+            } else if label.ends_with("Size (0–150 pt)") {
+                (5.0, 0.0, 150.0, 1.0)
+            } else if label.ends_with("Size (%)") || label.ends_with("Transparency (%)") {
+                (50.0, 0.0, 100.0, 1.0)
+            } else if label.ends_with("Blur (pt)") {
+                (0.0, 0.0, 100.0, 1.0)
+            } else if label.ends_with("Distance (pt)") {
+                (0.0, 0.0, 200.0, 1.0)
             } else if label.contains("(pt") {
                 (0.75, 0.0, 20.0, 0.25)
             } else if label == "Gap Width (0–500%)" {

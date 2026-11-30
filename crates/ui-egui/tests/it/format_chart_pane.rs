@@ -4,6 +4,7 @@
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
+use gridcraft_engine::model::ChartEffects;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
@@ -79,6 +80,15 @@ fn assert_sections_in_order(h: &Harness, order: &[&str]) {
     for pair in order.windows(2) {
         assert!(top(h, pair[0]) < top(h, pair[1]), "{} sits above {}", pair[0], pair[1]);
     }
+}
+
+/// Clicks a button inside the Format pane, which sits on the right of the window.
+fn click_pane_button(h: &mut Harness, label: &str) {
+    h.get_all_by_role_and_label(Role::Button, label)
+        .find(|node| node.rect().left() > 800.0)
+        .unwrap_or_else(|| panic!("the pane offers {label}"))
+        .click_accesskit();
+    h.run_steps(2);
 }
 
 #[test]
@@ -207,4 +217,88 @@ fn clearing_a_point_restores_the_series_value_in_one_chart_set() {
     assert_eq!(series.fill_color, Some([10, 20, 30, 255]), "the series value is what the point falls back to");
     assert_eq!(chart_set_count(&h), sets + 1, "clearing is one chart.set");
     assert_eq!(undo_len(&h), undos + 1, "clearing is one undo step");
+}
+
+#[test]
+fn effects_tile_shows_the_excel_effect_sections() {
+    let (mut h, _) = open_pane();
+    assert!(
+        h.get_all_by_role_and_label(Role::Button, "Effects").any(|node| node.rect().left() > 800.0),
+        "the Effects tile sits beside the other pages"
+    );
+    click_pane_button(&mut h, "Effects");
+    assert_sections_in_order(&h, &["Presets", "Shadow", "Glow", "Soft Edges", "Reflection", "Blur", "3-D Format"]);
+    h.get_by_role_and_label(Role::DisclosureTriangle, "3-D Format").click_accesskit();
+    h.run_steps(2);
+    assert!(
+        h.query_by_label_contains("3-D format").is_some(),
+        "the unmodelled 3-D controls explain why they are disabled"
+    );
+}
+
+#[test]
+fn an_outer_shadow_preset_writes_colour_alpha_blur_and_distance_in_one_chart_set() {
+    let (mut h, id) = open_pane();
+    click_pane_button(&mut h, "Effects");
+    let sets = chart_set_count(&h);
+    click_pane_button(&mut h, "Shadow Below");
+    let format = chart_format(&h, id);
+    let shadow = format.chart_area.effects.outer_shadow.expect("the preset stores an outer shadow");
+    assert_eq!(shadow.color, Some([0, 0, 0, 255]), "the preset uses Excel's black shadow");
+    assert_eq!(shadow.alpha, Some(40), "the preset sets the shadow opacity");
+    assert_eq!(shadow.blur, Some(4.0), "the preset sets the blur radius");
+    assert_eq!(shadow.distance, Some(3.0), "the preset sets the distance");
+    assert_eq!(chart_set_count(&h), sets + 1, "the preset is one chart.set");
+}
+
+#[test]
+fn a_soft_edge_preset_writes_its_radius_in_one_chart_set() {
+    let (mut h, id) = open_pane();
+    click_pane_button(&mut h, "Effects");
+    let sets = chart_set_count(&h);
+    click_pane_button(&mut h, "5 pt");
+    let format = chart_format(&h, id);
+    assert_eq!(format.chart_area.effects.soft_edge.map(|edge| edge.radius), Some(5.0));
+    assert_eq!(chart_set_count(&h), sets + 1, "the soft-edge preset is one chart.set");
+}
+
+#[test]
+fn no_effects_clears_the_block_in_one_chart_set() {
+    let (mut h, id) = open_pane();
+    click_pane_button(&mut h, "Effects");
+    click_pane_button(&mut h, "Shadow Below");
+    assert!(!chart_format(&h, id).chart_area.effects.is_default(), "the preset applies effects");
+    let sets = chart_set_count(&h);
+    click_pane_button(&mut h, "No Effects");
+    assert_eq!(chart_format(&h, id).chart_area.effects, ChartEffects::default(), "the block is back to no effects");
+    assert_eq!(chart_set_count(&h), sets + 1, "clearing is one chart.set");
+}
+
+#[test]
+fn the_effects_tile_binds_the_selected_series_effects() {
+    let (mut h, id) = open_pane();
+    select_element(&mut h, "Chart Area", "Series 1 — North");
+    click_pane_button(&mut h, "Effects");
+    click_pane_button(&mut h, "Shadow Below");
+    let format = chart_format(&h, id);
+    assert!(format.chart_area.effects.is_default(), "the chart area keeps its own block");
+    assert!(
+        format.series.get(&0).expect("the series format is stored").effects.outer_shadow.is_some(),
+        "the preset lands on the selected series"
+    );
+}
+
+#[test]
+fn text_effects_write_the_selected_text_role_effects() {
+    let (mut h, id) = open_pane();
+    h.get_all_by_role_and_label(Role::Button, "Text Options").find(|node| node.rect().left() > 800.0).unwrap().click();
+    h.run_steps(2);
+    click_pane_button(&mut h, "Text Effects");
+    click_pane_button(&mut h, "Shadow Below");
+    let format = chart_format(&h, id);
+    assert!(format.chart_area.effects.is_default(), "the chart-area shape keeps its own block");
+    assert!(
+        format.text.get("chart").expect("the chart text role is stored").effects.outer_shadow.is_some(),
+        "the preset lands on the selected text role"
+    );
 }
