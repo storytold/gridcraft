@@ -86,7 +86,7 @@ fn colored_borders() -> Borders {
 }
 
 fn preview_lines(h: &egui_kittest::Harness<'static, SheetApp>, color: Color32) -> usize {
-    let preview = h.get_by_label("Border preview").rect();
+    let preview = h.get_by_label("Preview (Border preview)").rect();
     h.output()
         .shapes
         .iter()
