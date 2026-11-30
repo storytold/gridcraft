@@ -244,17 +244,30 @@ fn stroke_paths(pts: &[[f32; 2]], width: f32, dash: bool, closed: bool) -> Vec<P
 }
 
 /// Decodes a picture fill for the rasteriser, honouring its MIME type and bounding the decoder
-/// (an untrusted blob must not ask for a gigapixel allocation). `None` for formats this build
-/// does not decode, such as EMF/WMF.
+/// (an untrusted blob must not ask for a gigapixel allocation). `None`, with a logged reason, for
+/// formats this build does not decode, such as EMF/WMF.
 fn decode_picture(data: &[u8], mime: &str) -> Option<image::RgbaImage> {
-    let format = image::ImageFormat::from_mime_type(mime)?;
+    let Some(format) = image::ImageFormat::from_mime_type(mime) else {
+        log::warn!("chart picture {mime} cannot be rasterised; leaving it out");
+        return None;
+    };
+    if !format.reading_enabled() {
+        log::warn!("chart picture {mime} is not supported by this build; leaving it out");
+        return None;
+    }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    reader.decode().ok().map(|image| image.to_rgba8())
+    match reader.decode() {
+        Ok(image) => Some(image.to_rgba8()),
+        Err(err) => {
+            log::warn!("chart picture {mime} could not be decoded for the rasteriser ({err}); leaving it out");
+            None
+        }
+    }
 }
 
 /// Composites `image` into the canvas box, sampling it with nearest-neighbour scaling and the

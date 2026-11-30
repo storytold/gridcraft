@@ -177,6 +177,10 @@ fn decode_chart_picture(data: &[u8], mime: &str, format: Option<image::ImageForm
         log::warn!("chart picture {mime} cannot be embedded in a PDF export; leaving it out");
         return None;
     };
+    if !format.reading_enabled() {
+        log::warn!("chart picture {mime} is not supported by this build; leaving it out");
+        return None;
+    }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
@@ -695,6 +699,11 @@ mod image_tests {
 
     /// A 1×1 opaque-red PNG (70 bytes).
     const RED_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg==";
+    /// A 1×1 opaque-red GIF, BMP and TIFF (43, 58 and 143 bytes).
+    const RED_GIF_B64: &str = "R0lGODdhAQABAIEAAP8AAAAAAAAAAAAAACwAAAAAAQABAAAIBAABBAQAOw==";
+    const RED_BMP_B64: &str = "Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAADEDgAAxA4AAAAAAAAAAAAAAAD/AA==";
+    const RED_TIFF_B64: &str =
+        "SUkqAAgAAAAKAAABBAABAAAAAQAAAAEBBAABAAAAAQAAAAIBAwADAAAAhgAAAAMBAwABAAAAAQAAAAYBAwABAAAAAgAAABEBBAABAAAAjAAAABUBAwABAAAAAwAAABYBBAABAAAAAQAAABcBBAABAAAAAwAAABwBAwABAAAAAQAAAAAAAAAIAAgACAD/AAA=";
 
     fn red_png() -> std::sync::Arc<Vec<u8>> {
         std::sync::Arc::new(crate::io::base64_decode(RED_PNG_B64).unwrap())
@@ -706,17 +715,21 @@ mod image_tests {
         doc.finish().unwrap()
     }
 
-    fn image_prim(mime: &str, alpha: f32, source: Option<[f32; 4]>) -> gridcraft_chart::Prim {
+    fn image_prim_bytes(data: std::sync::Arc<Vec<u8>>, mime: &str, alpha: f32, source: Option<[f32; 4]>) -> gridcraft_chart::Prim {
         gridcraft_chart::Prim::Image {
             x: 10.0,
             y: 20.0,
             w: 50.0,
             h: 50.0,
-            data: red_png(),
+            data,
             mime: mime.into(),
             alpha,
             source,
         }
+    }
+
+    fn image_prim(mime: &str, alpha: f32, source: Option<[f32; 4]>) -> gridcraft_chart::Prim {
+        image_prim_bytes(red_png(), mime, alpha, source)
     }
 
     #[test]
@@ -734,6 +747,22 @@ mod image_tests {
         // The picture and the soft mask that carries its alpha are both image objects.
         assert_eq!(text.matches("/Subtype /Image").count(), 2, "{text}");
         assert!(text.contains("/SMask"), "the alpha becomes a soft mask: {text}");
+    }
+
+    #[test]
+    fn gif_bmp_and_tiff_pictures_embed_in_the_export() {
+        for (mime, b64, format) in [
+            ("image/gif", RED_GIF_B64, image::ImageFormat::Gif),
+            ("image/bmp", RED_BMP_B64, image::ImageFormat::Bmp),
+            ("image/tiff", RED_TIFF_B64, image::ImageFormat::Tiff),
+        ] {
+            assert!(format.reading_enabled(), "{mime} decoding is not compiled in");
+            let data = std::sync::Arc::new(crate::io::base64_decode(b64).unwrap());
+            let text = String::from_utf8_lossy(&render(&[image_prim_bytes(data, mime, 1.0, None)])).into_owned();
+            assert_eq!(text.matches("/Subtype /Image").count(), 1, "{mime}: {text}");
+            assert!(!text.contains("/SMask"), "{mime} is opaque and needs no soft mask: {text}");
+            assert!(text.contains("/Width 105") && text.contains("/Height 105"), "{mime}: {text}");
+        }
     }
 
     #[test]

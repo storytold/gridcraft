@@ -14,4 +14,5 @@ gridcraft-model = { workspace = true }
 gridcraft-calc = { workspace = true }
 gridcraft-numfmt = { workspace = true }
 image = { workspace = true }
+log = { workspace = true }
 serde = { workspace = true }

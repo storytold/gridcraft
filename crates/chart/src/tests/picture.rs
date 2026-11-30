@@ -8,6 +8,11 @@ use super::*;
 
 /// A 1×1 opaque-red PNG (70 bytes).
 const RED_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg==";
+/// A 1×1 opaque-red GIF, BMP and TIFF (43, 58 and 143 bytes).
+const RED_GIF_B64: &str = "R0lGODdhAQABAIEAAP8AAAAAAAAAAAAAACwAAAAAAQABAAAIBAABBAQAOw==";
+const RED_BMP_B64: &str = "Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAADEDgAAxA4AAAAAAAAAAAAAAAD/AA==";
+const RED_TIFF_B64: &str =
+    "SUkqAAgAAAAKAAABBAABAAAAAQAAAAEBBAABAAAAAQAAAAIBAwADAAAAhgAAAAMBAwABAAAAAQAAAAYBAwABAAAAAgAAABEBBAABAAAAjAAAABUBAwABAAAAAwAAABYBBAABAAAAAQAAABcBBAABAAAAAwAAABwBAwABAAAAAQAAAAAAAAAIAAgACAD/AAA=";
 
 const BAR: Rgba = [12, 34, 56, 255];
 
@@ -149,4 +154,28 @@ fn charts_without_pictures_emit_no_images_and_keep_their_pixels() {
     let with_empty = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
     assert_eq!(plain, with_empty);
     assert_eq!(rasterize(&plain, 240, 160, [255, 255, 255, 255]), rasterize(&with_empty, 240, 160, [255, 255, 255, 255]));
+}
+
+#[test]
+fn raster_decodes_gif_bmp_and_tiff_pictures() {
+    for (mime, b64, format) in [
+        ("image/gif", RED_GIF_B64, image::ImageFormat::Gif),
+        ("image/bmp", RED_BMP_B64, image::ImageFormat::Bmp),
+        ("image/tiff", RED_TIFF_B64, image::ImageFormat::Tiff),
+    ] {
+        assert!(format.reading_enabled(), "{mime} decoding is not compiled in");
+        let data = Arc::new(gridcraft_model::b64::decode(b64).unwrap_or_default());
+        let prim = Prim::Image { x: 0.0, y: 0.0, w: 4.0, h: 4.0, data, mime: mime.into(), alpha: 1.0, source: None };
+        let pixels = rasterize(&[prim], 4, 4, [0, 0, 0, 255]);
+        let centre = (2 * 4 + 2) * 4;
+        assert_eq!(pixels.get(centre..centre + 4), Some(&[255, 0, 0, 255][..]), "{mime}");
+        assert_eq!(pixels.get(0..4), Some(&[255, 0, 0, 255][..]), "{mime}");
+    }
+}
+
+#[test]
+fn raster_skips_pictures_in_formats_it_cannot_decode() {
+    let prim = Prim::Image { x: 0.0, y: 0.0, w: 2.0, h: 2.0, data: red_png(), mime: "image/x-emf".into(), alpha: 1.0, source: None };
+    let pixels = rasterize(&[prim], 2, 2, [7, 8, 9, 255]);
+    assert!(pixels.chunks(4).all(|p| p == [7, 8, 9, 255]), "the background is untouched: {pixels:?}");
 }
