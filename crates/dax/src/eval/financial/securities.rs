@@ -522,9 +522,9 @@ fn accrint(a: &support::Args<'_>) -> Result<Scalar, EvalError> {
                 _ => 360.0 / frequency_of(freq),
             };
             if normal_length > 0.0 {
-                if basis != 2 && basis != 4 && segment_start == period_start && segment_end == period_end {
-                    // Basis 2 counts actual days over 180, and basis 4 can count 181/180 for a
-                    // full period; both must not collapse to exactly one at the coupon date.
+                if (basis == 0 || basis == 1) && segment_start == period_start && segment_end == period_end {
+                    // Actual-day bases (2, 3, 4) can count more or less than one for a full period,
+                    // so only the 30/360 and actual/actual shortcuts collapse it to exactly one.
                     total += 1.0;
                 } else {
                     total += year_frac_days(segment_start, segment_end, basis) / normal_length;
@@ -812,9 +812,15 @@ fn yield_from_price(settle: f64, maturity: f64, rate: f64, price: f64, redemptio
 ///
 /// `lower` is the exclusive lower yield bound of the pricing domain (`1 + yield / frequency` must
 /// stay positive); the negative search approaches it from above instead of probing past it.
+/// Whether a computed price is the target to relative precision. A small absolute tolerance would
+/// accept a price millions of times the target when the price itself is tiny.
+fn price_matches(value: f64, target: f64) -> bool {
+    (value - target).abs() <= YIELD_TOLERANCE * target.abs()
+}
+
 fn solve_yield(name: &str, lower: f64, value_at: impl Fn(f64) -> Result<f64, EvalError>, target: f64) -> Result<f64, EvalError> {
     let at_zero = value_at(0.0)?;
-    if (at_zero - target).abs() <= YIELD_TOLERANCE {
+    if price_matches(at_zero, target) {
         return Ok(0.0);
     }
     // Price is decreasing in the yield, so a price above the target means a positive yield.
@@ -856,7 +862,7 @@ fn solve_yield(name: &str, lower: f64, value_at: impl Fn(f64) -> Result<f64, Eva
             break;
         }
         let middle_value = value_at(middle)?;
-        if (middle_value - target).abs() <= YIELD_TOLERANCE * target.abs().max(1.0) {
+        if price_matches(middle_value, target) {
             return Ok(middle);
         }
         if middle_value > target {
@@ -1074,11 +1080,12 @@ fn oddl_units(settle: f64, maturity: f64, last_interest: f64, freq: i64, basis: 
     if period <= 0.0 {
         return Err(EvalError::new("the coupon period is empty"));
     }
-    // Quasi-coupon periods of the odd last period are anchored on the maturity date.
+    // Quasi-coupon periods of the odd last period run forward from the last interest date, so the
+    // remaining interval is split at the intermediate quasi-coupon boundary.
     let months = period_months(freq);
-    let to_maturity = quasi_period_units(settle, maturity, maturity, months, period, basis);
-    let odd_period = quasi_period_units(last_interest, maturity, maturity, months, period, basis);
-    let accrued = quasi_period_units(last_interest, settle, maturity, months, period, basis);
+    let to_maturity = quasi_period_units(settle, maturity, last_interest, months, period, basis);
+    let odd_period = quasi_period_units(last_interest, maturity, last_interest, months, period, basis);
+    let accrued = quasi_period_units(last_interest, settle, last_interest, months, period, basis);
     Ok((to_maturity, odd_period, accrued))
 }
 

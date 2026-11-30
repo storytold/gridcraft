@@ -275,6 +275,9 @@ impl<'a> Binder<'a> {
                 "DATEDIFF" if index == 2 => keyword_name(arg),
                 // TOPN's `(expression, Order)` pairs: ASC/DESC sit at every odd index from 3.
                 "TOPN" if index >= 3 && index % 2 == 1 => clause_keyword(arg, &["ASC", "DESC"]),
+                // ISAFTER/ISONORAFTER take an order word after each comparison expression: the
+                // first sits at index 2, then every following pair at even indexes.
+                "ISAFTER" | "ISONORAFTER" if index >= 2 && index % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
                 "CROSSFILTER" if index == 2 => {
                     clause_keyword(arg, &["NONE", "ONE", "ONEWAY", "BOTH", "TWOWAY", "ONEWAY_LEFTFILTERSRIGHT", "ONEWAY_RIGHTFILTERSLEFT"])
                 }

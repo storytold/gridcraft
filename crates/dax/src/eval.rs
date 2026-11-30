@@ -1443,13 +1443,32 @@ impl<'a> Evaluator<'a> {
                 let mut tables = tables.into_iter();
                 let Some(first) = tables.next() else { return Ok(TableValue::new(Vec::new(), Vec::new())) };
                 let mut rows = first.rows.clone();
+                let lineage = first.lineage;
+                let mut mapping = self.table_model_columns(&first, lineage.unwrap_or(0));
+                let mut same_columns = true;
                 for table in tables {
                     if table.columns.len() != first.columns.len() {
                         return Err(EvalError::new("UNION requires tables with the same number of columns"));
                     }
+                    if table.lineage != lineage
+                        || !table.columns.iter().zip(&first.columns).all(|(left, right)| left.name.eq_ignore_ascii_case(&right.name))
+                    {
+                        same_columns = false;
+                    } else {
+                        let other = self.table_model_columns(&table, lineage.unwrap_or(0));
+                        for (left, right) in mapping.iter_mut().zip(other) {
+                            if *left != right {
+                                *left = None;
+                            }
+                        }
+                    }
                     rows.extend(table.rows);
                 }
-                Ok(TableValue::new(first.columns, rows))
+                // Only keep lineage when every input identifies the same base column at that
+                // position; a mix of computed values leaves the position without lineage.
+                let lineage = if same_columns && lineage.is_some() { lineage } else { None };
+                let result = TableValue::new(first.columns, rows).with_lineage_if(lineage);
+                Ok(if lineage.is_some() { result.with_column_lineage(mapping) } else { result })
             }
             "INTERSECT" | "EXCEPT" => {
                 let left = self.eval_table(args.first().ok_or_else(|| EvalError::new("needs two tables"))?, ctx)?;
@@ -1474,11 +1493,24 @@ impl<'a> Evaluator<'a> {
                 };
                 // Fold the Cartesian product over every operand: the catalog accepts more than two.
                 let mut columns = Vec::new();
+                let mut seen: BTreeSet<String> = BTreeSet::new();
                 for table in &tables {
+                    for column in &table.columns {
+                        if !seen.insert(column.name.to_lowercase()) {
+                            return Err(EvalError::new(format!("CROSSJOIN operands share the column `{}`", column.name)));
+                        }
+                    }
                     columns.extend(table.columns.clone());
                 }
                 if tables.iter().any(|table| table.rows.is_empty()) {
                     return Ok(TableValue::new(columns, Vec::new()));
+                }
+                let expected_rows = tables.iter().fold(1usize, |total, table| total.saturating_mul(table.rows.len()));
+                if expected_rows.saturating_mul(columns.len()) > MAX_TABLE_CELLS {
+                    return Err(EvalError::new(format!(
+                        "CROSSJOIN result would have {expected_rows} rows x {} columns, over the {MAX_TABLE_CELLS}-cell limit",
+                        columns.len()
+                    )));
                 }
                 let mut rows: Vec<Vec<Scalar>> = vec![Vec::new()];
                 for table in &tables {
@@ -1807,6 +1839,15 @@ impl<'a> Evaluator<'a> {
                 self.model.column_index(table, name).map(|column| (table, column))
             }
             _ => None,
+        }
+    }
+
+    /// The model column of each output column: an explicit mapping wins, otherwise names are
+    /// matched against the table's model columns (the legacy fallback).
+    fn table_model_columns(&self, table: &TableValue, table_index: usize) -> Vec<Option<usize>> {
+        match &table.column_lineage {
+            Some(mapping) if mapping.len() == table.columns.len() => mapping.clone(),
+            _ => table.columns.iter().map(|column| self.model.column_index(table_index, &column.name)).collect(),
         }
     }
 
@@ -2303,14 +2344,9 @@ impl<'a> Evaluator<'a> {
         let protected_rows = call.inherited_rows.get(&table_index).cloned().unwrap_or_default();
         // Columns this table filter replaces count as narrowed before projection, whatever order
         // the CALCULATE arguments appear in.
+        let model_columns = self.table_model_columns(&table, table_index);
         let mut replaced = call.narrowed.clone();
-        replaced.extend(
-            table
-                .columns
-                .iter()
-                .filter_map(|column| self.model.column_index(table_index, &column.name))
-                .map(|model_column| (table_index, model_column)),
-        );
+        replaced.extend(model_columns.iter().flatten().map(|model_column| (table_index, *model_column)));
         let protected_rows: Vec<RowConstraint> =
             protected_rows.iter().filter_map(|constraint| project_constraint(constraint, keep, &replaced)).collect();
         if !protected_rows.is_empty() {
@@ -2320,10 +2356,11 @@ impl<'a> Evaluator<'a> {
             call.inherited.iter().filter(|((table, _), _)| *table == table_index).map(|(key, keys)| (*key, keys.clone())).collect();
         let mut emitted: BTreeSet<usize> = BTreeSet::new();
         let mut emitted_pairs: Vec<(usize, usize)> = Vec::new();
-        for (position, column) in table.columns.iter().enumerate() {
+        for (position, _column) in table.columns.iter().enumerate() {
             // A table expression may expose a subset/reordering of the model columns
-            // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.
-            let Some(model_column) = self.model.column_index(table_index, &column.name) else { continue };
+            // (VALUES(Sales[Amount]), DATESMTD(...)), so use its resolved mapping; a computed
+            // column explicitly marked without a model column installs no filter.
+            let Some(model_column) = model_columns.get(position).copied().flatten() else { continue };
             emitted.insert(model_column);
             emitted_pairs.push((model_column, position));
             let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
@@ -2602,6 +2639,10 @@ impl<'a> Evaluator<'a> {
         })
     }
 }
+
+/// Upper bound on cells one materialized table may hold, guarding table-building functions from
+/// allocations that would abort the process before an error can be returned.
+const MAX_TABLE_CELLS: usize = 10_000_000;
 
 pub(crate) struct Context {
     pub(crate) filters: FilterContext,

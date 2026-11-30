@@ -295,3 +295,22 @@ fn range_binds_an_axis_when_include_current_is_omitted() {
     let BoundExpr::Call { args, .. } = &bound else { panic!("expected a call") };
     assert!(matches!(&args[1], BoundExpr::Keyword(word) if word == "ROWS"), "{:?}", args[1]);
 }
+
+#[test]
+fn isafter_and_isonorafter_bind_order_keywords() {
+    for source in ["ISAFTER(2, 1, ASC)", "ISONORAFTER(2, 1, DESC)"] {
+        let bound = bind(&sample_model(), source);
+        let BoundExpr::Call { args, .. } = &bound else { panic!("expected a call") };
+        assert!(args.iter().any(|arg| matches!(arg, BoundExpr::Keyword(word) if word == "ASC" || word == "DESC")), "{source}: {:?}", args);
+    }
+}
+
+#[test]
+fn a_failed_formula_parse_leaves_no_measure_expression_behind() {
+    let mut model = sample_model();
+    model.parse_formulas().expect("first parse");
+    model.measures[0].formula = "10".into();
+    model.measures[1].formula = "1 +".into();
+    assert!(model.parse_formulas().is_err());
+    assert!(model.measures.iter().all(|measure| measure.expr.is_none()), "stale expressions remain");
+}

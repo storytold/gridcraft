@@ -479,10 +479,14 @@ fn substitute_replaces_only_the_requested_instance() {
 fn text_serialization_bounds_its_buffers() {
     // A delimiter-dominated wide table fails on the size budget while the fields are written,
     // instead of building a line larger than the limit first.
-    let error = eval_error(r##"TOCSV(CROSSJOIN(Items, Items), 16, REPT("x", 32767), TRUE)"##);
+    let error = eval_error(
+        r##"TOCSV(CROSSJOIN(Items, Sales, Clock, SELECTCOLUMNS(Money, "MoneyAmount", Money[Amount]), SELECTCOLUMNS(Items, "Label2", Items[Label], "Qty2", Items[Qty], "Note2", Items[Note])), 16, REPT("x", 32767), TRUE)"##,
+    );
     assert!(error.contains("maximum supported length"), "{error}");
     // The same budget applies to the concatenation before its values are retained.
-    let error = eval_error(r##"CONCATENATEX(CROSSJOIN(CROSSJOIN(Items, Items), Items), REPT("x", 32767), ",")"##);
+    let error = eval_error(
+        r##"CONCATENATEX(CROSSJOIN(Items, Sales, Clock, SELECTCOLUMNS(Money, "MoneyAmount", Money[Amount]), SELECTCOLUMNS(Items, "Label2", Items[Label], "Qty2", Items[Qty], "Note2", Items[Note])), REPT("x", 32767), ",")"##,
+    );
     assert!(error.contains("maximum supported length"), "{error}");
 }
 
@@ -579,7 +583,9 @@ fn csv_multi_character_delimiters_keep_field_boundaries() {
 
 #[test]
 fn concatenate_x_budget_counts_retained_sort_keys() {
-    let error = eval_error(r##"CONCATENATEX(CROSSJOIN(CROSSJOIN(Items, Items), Items), BLANK(), "", REPT("x", 32767))"##);
+    let error = eval_error(
+        r##"CONCATENATEX(CROSSJOIN(Items, Sales, Clock, SELECTCOLUMNS(Money, "MoneyAmount", Money[Amount]), SELECTCOLUMNS(Items, "Label2", Items[Label], "Qty2", Items[Qty], "Note2", Items[Note])), BLANK(), "", REPT("x", 32767))"##,
+    );
     assert!(error.contains("maximum supported length"), "{error}");
 }
 

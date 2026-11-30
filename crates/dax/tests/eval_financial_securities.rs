@@ -339,3 +339,15 @@ fn basis_four_accrual_does_not_fall_at_the_coupon_date() {
     let at = value("ACCRINT(DATE(2023,2,28), DATE(2023,8,31), DATE(2023,8,31), 0.1, 1000, 2, 4)");
     assert!(at >= before, "accrual fell from {before} to {at}");
 }
+
+#[test]
+fn basis_three_accrual_does_not_fall_at_the_coupon_date() {
+    let before = value("ACCRINT(DATE(2023,3,1), DATE(2023,9,1), DATE(2023,8,31), 0.1, 1000, 2, 3)");
+    let at = value("ACCRINT(DATE(2023,3,1), DATE(2023,9,1), DATE(2023,9,1), 0.1, 1000, 2, 3)");
+    assert!(at >= before, "accrual fell from {before} to {at}");
+}
+
+#[test]
+fn yield_uses_a_relative_price_residual() {
+    close(value("YIELD(DATE(2024,1,1), DATE(2074,1,1), 0, 100/POWER(3,50), 100, 1, 0)"), 2.0, 1e-6);
+}

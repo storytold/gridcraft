@@ -48,6 +48,7 @@
 //! uncapped counts, so a truncated report still says how much it truncated.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -298,9 +299,10 @@ pub fn validate_model(model: &DataModel) -> IntegrityReport {
     let mut relationships: Vec<RelationshipCheck> = Vec::new();
     let mut adjacency: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
     let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut key_cache: BTreeMap<(usize, usize), Arc<BTreeMap<ScalarKey, Occurrence>>> = BTreeMap::new();
 
     for (index, relationship) in model.relationships.iter().enumerate() {
-        let facts = match model_facts(model, &table_index, index, relationship) {
+        let facts = match model_facts(model, &table_index, index, relationship, &mut key_cache) {
             Ok(facts) => facts,
             Err(missing) => {
                 findings.push(unknown_endpoint(index, missing));
@@ -330,9 +332,10 @@ impl ModelStorage {
         let mut relationships: Vec<RelationshipCheck> = Vec::new();
         let mut adjacency: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
         let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+        let mut key_cache: BTreeMap<(usize, usize), Arc<BTreeMap<ScalarKey, Occurrence>>> = BTreeMap::new();
 
         for (index, relationship) in self.relationships().iter().enumerate() {
-            let facts = storage_facts(self, relationship, index);
+            let facts = storage_facts(self, relationship, index, &mut key_cache);
             let (check, mut relationship_findings) = check_relationship(&facts);
             add_edges(&mut adjacency, &mut pairs, &facts);
             findings.append(&mut relationship_findings);
@@ -359,8 +362,8 @@ struct RelationshipFacts {
     inactive: bool,
     from_rows: usize,
     to_rows: usize,
-    from_keys: BTreeMap<ScalarKey, Occurrence>,
-    to_keys: BTreeMap<ScalarKey, Occurrence>,
+    from_keys: Arc<BTreeMap<ScalarKey, Occurrence>>,
+    to_keys: Arc<BTreeMap<ScalarKey, Occurrence>>,
 }
 
 /// How often one key appears, with only the first [`MAX_REPORTED_ROWS`] row ids retained.
@@ -451,6 +454,7 @@ fn model_facts(
     table_index: &BTreeMap<String, usize>,
     index: usize,
     relationship: &Relationship,
+    key_cache: &mut BTreeMap<(usize, usize), Arc<BTreeMap<ScalarKey, Occurrence>>>,
 ) -> Result<RelationshipFacts, MissingEndpoint> {
     let from_position = table_index.get(&relationship.from_table.to_lowercase()).copied();
     let to_position = table_index.get(&relationship.to_table.to_lowercase()).copied();
@@ -470,6 +474,10 @@ fn model_facts(
         return Err(MissingEndpoint::new(relationship, &missing_table.name, missing_column, missing_from));
     };
     let (from_position, to_position) = (from_position.unwrap_or(0), to_position.unwrap_or(0));
+    let from_key = (from_position, from_column);
+    let from_keys = key_cache.entry(from_key).or_insert_with(|| Arc::new(key_occurrences(from_table, from_column))).clone();
+    let to_key = (to_position, to_column);
+    let to_keys = key_cache.entry(to_key).or_insert_with(|| Arc::new(key_occurrences(to_table, to_column))).clone();
     Ok(RelationshipFacts {
         index,
         from_table_index: from_position,
@@ -482,8 +490,8 @@ fn model_facts(
         inactive: relationship.inactive,
         from_rows: from_table.rows.len(),
         to_rows: to_table.rows.len(),
-        from_keys: key_occurrences(from_table, from_column),
-        to_keys: key_occurrences(to_table, to_column),
+        from_keys,
+        to_keys,
     })
 }
 
@@ -549,7 +557,22 @@ fn key_occurrences(table: &ModelTable, column: usize) -> BTreeMap<ScalarKey, Occ
 }
 
 /// Builds the facts for one materialized relationship.
-fn storage_facts(storage: &ModelStorage, relationship: &RelationshipIndex, index: usize) -> RelationshipFacts {
+fn storage_facts(
+    storage: &ModelStorage,
+    relationship: &RelationshipIndex,
+    index: usize,
+    key_cache: &mut BTreeMap<(usize, usize), Arc<BTreeMap<ScalarKey, Occurrence>>>,
+) -> RelationshipFacts {
+    let from_key = (relationship.from_table, relationship.from_column);
+    let from_keys = key_cache
+        .entry(from_key)
+        .or_insert_with(|| Arc::new(relationship.from_rows.iter().map(|(key, rows)| (key.clone(), Occurrence::from_rows(rows))).collect()))
+        .clone();
+    let to_key = (relationship.to_table, relationship.to_column);
+    let to_keys = key_cache
+        .entry(to_key)
+        .or_insert_with(|| Arc::new(relationship.to_rows.iter().map(|(key, rows)| (key.clone(), Occurrence::from_rows(rows))).collect()))
+        .clone();
     RelationshipFacts {
         index,
         from_table_index: relationship.from_table,
@@ -562,8 +585,8 @@ fn storage_facts(storage: &ModelStorage, relationship: &RelationshipIndex, index
         inactive: relationship.inactive,
         from_rows: storage.table(relationship.from_table).map_or(0, TableStorage::row_count),
         to_rows: storage.table(relationship.to_table).map_or(0, TableStorage::row_count),
-        from_keys: relationship.from_rows.iter().map(|(key, rows)| (key.clone(), Occurrence::from_rows(rows))).collect(),
-        to_keys: relationship.to_rows.iter().map(|(key, rows)| (key.clone(), Occurrence::from_rows(rows))).collect(),
+        from_keys,
+        to_keys,
     }
 }
 
@@ -593,7 +616,7 @@ fn check_relationship(facts: &RelationshipFacts) -> (RelationshipCheck, Vec<Inte
     let mut orphan_keys = 0usize;
     let mut orphan_rows = 0usize;
     let mut reported = 0usize;
-    for (key, occurrence) in &facts.from_keys {
+    for (key, occurrence) in facts.from_keys.iter() {
         if is_blank(key) || facts.to_keys.contains_key(key) {
             continue;
         }
@@ -628,7 +651,7 @@ fn check_relationship(facts: &RelationshipFacts) -> (RelationshipCheck, Vec<Inte
 
     let mut duplicate_to_keys = 0usize;
     let mut reported = 0usize;
-    for (key, occurrence) in &facts.to_keys {
+    for (key, occurrence) in facts.to_keys.iter() {
         if is_blank(key) || occurrence.total <= 1 {
             continue;
         }

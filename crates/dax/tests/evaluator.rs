@@ -825,9 +825,17 @@ fn union_requires_matching_column_counts() {
 
 #[test]
 fn crossjoin_folds_every_operand() {
-    let table = eval_table("CROSSJOIN(Sales, Sales, Sales)");
+    let table = eval_table(
+        "CROSSJOIN(DATATABLE(\"A\", INTEGER, { { 1 }, { 2 }, { 3 } }), DATATABLE(\"B\", INTEGER, { { 1 }, { 2 }, { 3 } }), DATATABLE(\"C\", INTEGER, { { 1 }, { 2 }, { 3 } }))",
+    );
     assert_eq!(table.rows.len(), 27);
-    assert_eq!(table.columns.len(), 12);
+    assert_eq!(table.columns.len(), 3);
+}
+
+#[test]
+fn crossjoin_rejects_duplicate_column_names() {
+    let error = eval_error("COUNTROWS(CROSSJOIN(Sales, Sales))");
+    assert!(error.contains("share the column"), "{error}");
 }
 
 #[test]
@@ -1121,4 +1129,14 @@ fn pivot_cross_leaves_missing_combinations_blank() {
     // Rows are East, West; columns are Gadget, Widget. East×Gadget and West×Widget are missing.
     assert_eq!(table.rows[0][1], Scalar::Blank);
     assert_eq!(table.rows[1][2], Scalar::Blank);
+}
+
+#[test]
+fn union_preserves_lineage_when_the_inputs_agree() {
+    assert_eq!(eval("CALCULATE(COUNTROWS(Sales), UNION(VALUES(Sales[Region]), VALUES(Sales[Region])))"), Scalar::Integer(3));
+}
+
+#[test]
+fn table_filters_use_the_explicit_computed_column_mapping() {
+    assert_eq!(eval("CALCULATE(COUNTROWS(Sales), ADDCOLUMNS(VALUES(Sales[Region]), \"Amount\", 99))"), Scalar::Integer(3));
 }

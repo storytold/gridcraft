@@ -1124,18 +1124,21 @@ fn replace(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
     if !count.is_finite() || count < 0.0 {
         return Err(EvalError::new("REPLACE NumberOfCharacters must not be negative"));
     }
-    let characters: Vec<char> = text.chars().collect();
     // Positions and lengths are character based (REPLACE is documented as one character per
-    // character; a surrogate pair is still one character).
+    // character; a surrogate pair is still one character). Byte offsets are located with the
+    // character iterator, so the retained prefix and suffix are appended without building a
+    // `Vec<char>` or a temporary copy of the whole text.
     let start_index = (start as usize).saturating_sub(1);
-    let prefix_length = start_index.min(characters.len());
-    let remove = (count as usize).min(characters.len() - prefix_length);
-    let mut out = String::with_capacity(text.len() + new_text.len());
-    let prefix: String = characters[..prefix_length].iter().collect();
-    push_checked(&mut out, &prefix)?;
-    push_checked(&mut out, &new_text)?;
-    let suffix: String = characters[prefix_length + remove..].iter().collect();
-    push_checked(&mut out, &suffix)?;
+    let prefix_end = text.char_indices().nth(start_index).map(|(byte, _)| byte).unwrap_or(text.len());
+    let suffix_start = text[prefix_end..].char_indices().nth(count as usize).map(|(byte, _)| prefix_end + byte).unwrap_or(text.len());
+    let retained = prefix_end.saturating_add(text.len() - suffix_start);
+    if retained.saturating_add(new_text.len()) > MAX_TEXT_LEN {
+        return Err(EvalError::new("REPLACE result exceeds the maximum supported length"));
+    }
+    let mut out = String::with_capacity(retained + new_text.len());
+    out.push_str(&text[..prefix_end]);
+    out.push_str(&new_text);
+    out.push_str(&text[suffix_start..]);
     Ok(Scalar::String(out))
 }
 
@@ -1270,6 +1273,10 @@ struct CsvQuoting<'a> {
 }
 
 impl<'a> CsvQuoting<'a> {
+    fn plain(delimiter: &'a str) -> Self {
+        CsvQuoting { delimiter, forward: Vec::new(), reverse_pattern: Vec::new(), reverse: Vec::new() }
+    }
+
     fn new(delimiter: &'a str) -> Self {
         let mut reverse_pattern: Vec<u8> = delimiter.as_bytes().to_vec();
         reverse_pattern.reverse();
@@ -1377,14 +1384,18 @@ fn to_csv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
     if delimiter.is_empty() {
         return Err(EvalError::new("TOCSV Delimiter must not be empty"));
     }
-    let quoting = CsvQuoting::new(&delimiter);
-    // A separator touches a field between columns or between rows; only a 1x1 result has none.
-    let adjacent = table.columns.len() > 1 || table.rows.len() > 1;
     let include_headers = match args.get(3) {
         Some(expr) => ev.eval(expr, ctx)?.to_bool().ok_or_else(|| EvalError::new("TOCSV IncludeHeaders must be Boolean"))?,
         None => true,
     };
     let limit = row_limit(max_rows, table.rows.len());
+    // A separator touches a field between columns or between emitted rows; only a 1x1 result has
+    // none, and then a long delimiter never appears and needs no overlap tables.
+    let adjacent = table.columns.len() > 1 || limit > 1;
+    if adjacent && delimiter.len() > MAX_TEXT_LEN {
+        return Err(EvalError::new("TOCSV delimiter exceeds the maximum supported length"));
+    }
+    let quoting = if adjacent { CsvQuoting::new(&delimiter) } else { CsvQuoting::plain(&delimiter) };
 
     let mut out = String::new();
     let mut first_line = true;

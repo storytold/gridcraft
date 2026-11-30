@@ -249,14 +249,21 @@ impl DataModel {
             self.require_column(&relationship.to_table, &relationship.to_column)?;
         }
 
-        let mut names = BTreeMap::new();
+        // A failed parse must not leave some measures prepared and others stale.
         for measure in &mut self.measures {
+            measure.expr = None;
+        }
+        let mut names = BTreeMap::new();
+        let mut parsed = Vec::with_capacity(self.measures.len());
+        for measure in &self.measures {
             // Measure names are compared case-insensitively everywhere else, so a duplicate would
             // silently hide the second formula.
             if names.insert(measure.name.to_lowercase(), ()).is_some() {
                 return Err(ModelError::new(format!("duplicate measure `{}`", measure.name)));
             }
-            let expr = parse_expression(&measure.formula).map_err(|error| ModelError::new(format!("measure `{}`: {error}", measure.name)))?;
+            parsed.push(parse_expression(&measure.formula).map_err(|error| ModelError::new(format!("measure `{}`: {error}", measure.name)))?);
+        }
+        for (measure, expr) in self.measures.iter_mut().zip(parsed) {
             measure.expr = Some(expr);
         }
         Ok(())
