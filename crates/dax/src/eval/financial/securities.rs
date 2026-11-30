@@ -794,7 +794,7 @@ fn yield_from_price(settle: f64, maturity: f64, rate: f64, price: f64, redemptio
         }
         return Ok((first - second) / second * frequency * period / to_next);
     }
-    solve_yield(name, -(frequency_of(freq) as f64), |candidate| price_value(settle, maturity, rate, candidate, redemption, freq, basis), price)
+    solve_yield(name, -frequency_of(freq), |candidate| price_value(settle, maturity, rate, candidate, redemption, freq, basis), price)
 }
 
 /// Bracketing bisection for the yield. `price` is strictly decreasing in the yield, so a bracket
@@ -1047,7 +1047,7 @@ fn oddfyield(a: &support::Args<'_>) -> Result<Scalar, EvalError> {
     require_positive(a.name, "redemption", redemption)?;
     let value = solve_yield(
         a.name,
-        -(frequency_of(freq) as f64),
+        -frequency_of(freq),
         |candidate| oddfprice_value(settle, maturity, issue, first_coupon, rate, candidate, redemption, freq, basis),
         price,
     )?;
