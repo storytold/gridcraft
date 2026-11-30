@@ -684,6 +684,92 @@ pub struct ChartStroke {
     pub width: Option<f32>,
 }
 
+/// DrawingML effects (`a:effectLst`) applied to one chart object.
+///
+/// Every member is optional; an all-default block means "no effects, use the renderer's defaults"
+/// and is omitted from JSON. Lengths are chart points and angles are degrees clockwise.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartEffects {
+    pub blur: Option<ChartBlur>,
+    pub outer_shadow: Option<ChartShadow>,
+    pub inner_shadow: Option<ChartShadow>,
+    pub glow: Option<ChartGlow>,
+    pub soft_edge: Option<ChartSoftEdge>,
+    pub reflection: Option<ChartReflection>,
+}
+
+impl ChartEffects {
+    /// Whether no effect is set; such a block renders like an absent one.
+    pub fn is_default(&self) -> bool {
+        self.blur.is_none()
+            && self.outer_shadow.is_none()
+            && self.inner_shadow.is_none()
+            && self.glow.is_none()
+            && self.soft_edge.is_none()
+            && self.reflection.is_none()
+    }
+}
+
+/// A Gaussian blur (`a:blur`); `radius` is in points.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartBlur {
+    pub radius: f32,
+}
+
+/// An inner or outer shadow (`a:innerShdw` / `a:outerShdw`).
+///
+/// `alpha` is 0–100 percent opacity, `blur` and `distance` are in points, `direction` is degrees
+/// clockwise from DrawingML's zero (3 o'clock), and `align` is one of `tl`, `t`, `tr`, `l`, `ctr`,
+/// `r`, `bl`, `b`, `br`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartShadow {
+    pub color: Option<[u8; 4]>,
+    pub alpha: Option<u8>,
+    pub blur: Option<f32>,
+    pub distance: Option<f32>,
+    pub direction: Option<f32>,
+    pub align: Option<String>,
+    pub rotate_with_shape: Option<bool>,
+}
+
+/// A glow (`a:glow`); `radius` is in points and `alpha` is 0–100 percent opacity.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartGlow {
+    pub color: Option<[u8; 4]>,
+    pub alpha: Option<u8>,
+    pub radius: Option<f32>,
+}
+
+/// A soft (feathered) edge (`a:softEdge`); `radius` is in points.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartSoftEdge {
+    pub radius: f32,
+}
+
+/// A mirrored reflection (`a:reflection`).
+///
+/// `blur`, `distance`, `start_pos`, and `end_pos` are in points, `size_x`/`size_y` are percentages
+/// of the shape, `direction` is degrees clockwise, and the alpha endpoints are 0–100 percent.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartReflection {
+    pub blur: Option<f32>,
+    pub start_alpha: Option<u8>,
+    pub end_alpha: Option<u8>,
+    pub start_pos: Option<f32>,
+    pub end_pos: Option<f32>,
+    pub distance: Option<f32>,
+    pub direction: Option<f32>,
+    pub size_x: Option<f32>,
+    pub size_y: Option<f32>,
+    pub rotate_with_shape: Option<bool>,
+}
+
 /// Text overrides for one chart role, such as `title`, `x_axis`, or `legend`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -696,6 +782,9 @@ pub struct ChartTextFormat {
     /// Drawn in capitals (`cap="all"` in a file's text properties).
     #[serde(default)]
     pub caps: bool,
+    /// Effects written into the text's `a:effectLst`.
+    #[serde(default, skip_serializing_if = "ChartEffects::is_default")]
+    pub effects: ChartEffects,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -704,6 +793,9 @@ pub struct ChartSurface {
     pub fill: Option<[u8; 4]>,
     pub border: Option<[u8; 4]>,
     pub border_width: Option<f32>,
+    /// Effects written into the surface's `a:effectLst`.
+    #[serde(default, skip_serializing_if = "ChartEffects::is_default")]
+    pub effects: ChartEffects,
 }
 
 /// Visual overrides for one point of a series; absent properties retain the series' own values.
@@ -734,6 +826,9 @@ pub struct ChartSeriesFormat {
     pub marker_border_color: Option<[u8; 4]>,
     pub marker_border_width: Option<f32>,
     pub smooth: Option<bool>,
+    /// Effects written into the series' `a:effectLst`.
+    #[serde(default, skip_serializing_if = "ChartEffects::is_default")]
+    pub effects: ChartEffects,
     /// Per-point overrides (`c:dPt`), keyed by the point's position in the series data.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub points: std::collections::BTreeMap<u16, ChartPointFormat>,
@@ -816,6 +911,7 @@ impl ChartFormat {
             bold: local.bold.or(base.bold),
             italic: local.italic.or(base.italic),
             caps: local.caps || base.caps,
+            effects: if local.effects.is_default() { base.effects } else { local.effects },
         }
     }
 }
@@ -1819,6 +1915,131 @@ mod tests {
         format.point_mut(0, 2).marker = Some("star".into());
         assert_eq!(format.series[&0].points.len(), 1);
         assert_eq!(format.series[&0].point(2).and_then(|p| p.marker.as_deref()), Some("star"));
+    }
+
+    fn full_effects() -> ChartEffects {
+        ChartEffects {
+            blur: Some(ChartBlur { radius: 3.5 }),
+            outer_shadow: Some(ChartShadow {
+                color: Some([0, 0, 0, 255]),
+                alpha: Some(35),
+                blur: Some(5.0),
+                distance: Some(3.0),
+                direction: Some(90.0),
+                align: Some("b".into()),
+                rotate_with_shape: Some(false),
+            }),
+            inner_shadow: Some(ChartShadow {
+                color: Some([255, 255, 255, 255]),
+                alpha: Some(50),
+                blur: Some(2.0),
+                distance: Some(1.0),
+                direction: Some(270.0),
+                align: Some("ctr".into()),
+                rotate_with_shape: Some(true),
+            }),
+            glow: Some(ChartGlow { color: Some([68, 114, 196, 255]), alpha: Some(40), radius: Some(5.0) }),
+            soft_edge: Some(ChartSoftEdge { radius: 2.0 }),
+            reflection: Some(ChartReflection {
+                blur: Some(1.5),
+                start_alpha: Some(80),
+                end_alpha: Some(0),
+                start_pos: Some(0.0),
+                end_pos: Some(3.0),
+                distance: Some(2.0),
+                direction: Some(90.0),
+                size_x: Some(100.0),
+                size_y: Some(50.0),
+                rotate_with_shape: Some(false),
+            }),
+        }
+    }
+
+    #[test]
+    fn each_effect_roundtrips_on_a_surface_a_series_and_a_text_format() {
+        let one_of_each = [
+            ChartEffects { blur: Some(ChartBlur { radius: 1.25 }), ..Default::default() },
+            ChartEffects { outer_shadow: Some(ChartShadow { blur: Some(2.0), ..Default::default() }), ..Default::default() },
+            ChartEffects { inner_shadow: Some(ChartShadow { distance: Some(1.5), ..Default::default() }), ..Default::default() },
+            ChartEffects { glow: Some(ChartGlow { radius: Some(4.0), ..Default::default() }), ..Default::default() },
+            ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 0.75 }), ..Default::default() },
+            ChartEffects { reflection: Some(ChartReflection { end_alpha: Some(10), ..Default::default() }), ..Default::default() },
+        ];
+        for effects in &one_of_each {
+            let surface = ChartSurface { effects: effects.clone(), ..Default::default() };
+            let back: ChartSurface = serde_json::from_str(&serde_json::to_string(&surface).expect("serialize")).expect("deserialize");
+            assert_eq!(back, surface);
+
+            let series = ChartSeriesFormat { effects: effects.clone(), ..Default::default() };
+            let back: ChartSeriesFormat = serde_json::from_str(&serde_json::to_string(&series).expect("serialize")).expect("deserialize");
+            assert_eq!(back, series);
+
+            let text = ChartTextFormat { effects: effects.clone(), ..Default::default() };
+            let back: ChartTextFormat = serde_json::from_str(&serde_json::to_string(&text).expect("serialize")).expect("deserialize");
+            assert_eq!(back, text);
+        }
+
+        // The whole block survives on each carrier and inside a chart format.
+        let effects = full_effects();
+        let format = ChartFormat {
+            text: [("title".to_string(), ChartTextFormat { effects: effects.clone(), ..Default::default() })].into_iter().collect(),
+            series: [(0, ChartSeriesFormat { effects: effects.clone(), ..Default::default() })].into_iter().collect(),
+            chart_area: ChartSurface { effects: effects.clone(), ..Default::default() },
+            plot_area: ChartSurface { effects: effects.clone(), ..Default::default() },
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&format).expect("serialize");
+        let back: ChartFormat = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, format);
+        assert_eq!(back.chart_area.effects, effects);
+    }
+
+    #[test]
+    fn an_all_default_effects_block_is_default_and_is_not_written() {
+        assert!(ChartEffects::default().is_default());
+        assert!(!full_effects().is_default());
+
+        let surface = ChartSurface { effects: ChartEffects::default(), ..Default::default() };
+        let json = serde_json::to_value(&surface).expect("serialize");
+        assert!(json.get("effects").is_none(), "an all-default effects block is not written");
+        assert_eq!(surface, ChartSurface::default());
+
+        let format = ChartFormat {
+            text: [("chart".to_string(), ChartTextFormat::default())].into_iter().collect(),
+            series: [(0, ChartSeriesFormat::default())].into_iter().collect(),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&format).expect("serialize");
+        assert!(json.as_object().expect("format object").get("effects").is_none());
+        assert!(json["chart_area"].get("effects").is_none());
+        assert!(json["text"]["chart"].get("effects").is_none());
+        assert!(json["series"]["0"].get("effects").is_none());
+
+        let plain = ChartFormat {
+            chart_area: ChartSurface { effects: ChartEffects::default(), ..Default::default() },
+            plot_area: ChartSurface { effects: ChartEffects::default(), ..Default::default() },
+            ..Default::default()
+        };
+        assert!(plain.is_default(), "all-default effects do not make a format non-default");
+
+        let mut set = ChartFormat::default();
+        set.plot_area.effects.soft_edge = Some(ChartSoftEdge { radius: 2.0 });
+        assert!(!set.is_default(), "a real effect makes the format non-default");
+    }
+
+    #[test]
+    fn text_roles_inherit_effects_and_default_floats_are_finite() {
+        let blur = ChartEffects { blur: Some(ChartBlur { radius: 2.0 }), ..Default::default() };
+        let format = ChartFormat {
+            text: [("chart".to_string(), ChartTextFormat { effects: blur.clone(), ..Default::default() })].into_iter().collect(),
+            ..Default::default()
+        };
+        assert_eq!(format.text_style("title").effects, blur);
+
+        assert!(ChartBlur::default().radius.is_finite());
+        assert!(ChartSoftEdge::default().radius.is_finite());
+        assert!(ChartShadow::default().blur.is_none() && ChartGlow::default().radius.is_none());
+        assert!(ChartReflection::default().start_alpha.is_none());
     }
 }
 
