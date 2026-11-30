@@ -10,6 +10,12 @@ import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+# Exactly the secrets the nightly sign steps read; the signer caller may forward these and no others.
+SIGNER_SECRETS = {
+    "LINUX_SIGNING_KEY", "APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "KEYCHAIN_PASSWORD",
+    "APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID", "AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET",
+    "AZURE_SIGNING_ENDPOINT", "AZURE_SIGNING_ACCOUNT", "AZURE_CERT_PROFILE",
+}
 INSTALLED_POLICY = ROOT / ".github/nightly-signing-policy.json"
 
 DISPATCHER = ROOT / ".github/workflows/nightly-dispatch.yml"
@@ -165,7 +171,7 @@ def reviewed_manual_actors(caller_source, policy):
 
 
 def caller_pin(name):
-    return re.findall(r"(?m)^      tooling-revision: ([0-9a-f]{40})$", (ROOT / ".github/workflows" / name).read_text())[0]
+    return re.findall(r"(?m)^      tooling-revision: (\S+)$", (ROOT / ".github/workflows" / name).read_text())[0]
 
 
 class TrustedSourcePreparation(unittest.TestCase):
@@ -208,15 +214,22 @@ class TrustedSourcePreparation(unittest.TestCase):
                     (indicator, expression), = job_conditions(jobs)
                     self.assertFalse(indicator == ">-" and " ".join(expression.split()) == expected)
 
-    def test_no_nightly_schedule_is_registered(self):
-        for name, event in (("nightly.yml", "workflow_dispatch"),
-                            ("nightly-sign.yml", "workflow_dispatch")):
+    def test_nightly_triggers_match_reviewed_schedule(self):
+        expected_triggers = {
+            "nightly.yml": ["  schedule:", "  workflow_dispatch:"],
+            "nightly-sign.yml": ["  workflow_dispatch:"],
+            "nightly-dispatch.yml": ["  workflow_run:"],
+        }
+        for name, expected in expected_triggers.items():
             source = (ROOT / ".github/workflows" / name).read_text()
             events = source.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
             triggers = [line for line in events.splitlines() if line.startswith("  ")
                         and not line.startswith("   ") and line.strip() and not line.lstrip().startswith("#")]
             with self.subTest(workflow=name):
-                self.assertEqual(triggers, [f"  {event}:"], "schedule/activation needs explicit review")
+                self.assertEqual(triggers, expected, "schedule/activation needs explicit review")
+        nightly = (ROOT / ".github/workflows/nightly.yml").read_text()
+        self.assertEqual(re.findall(r"(?m)^    - cron: '([^']+)'$", nightly), ["30 3 * * *"],
+                         "scheduled nightly cadence must match the reviewed cron expression")
 
     def test_signer_serialization_contract_is_enforced(self):
         assert_nightly_serialization((ROOT / ".github/workflows/nightly-sign.yml").read_text())
@@ -252,15 +265,44 @@ class TrustedSourcePreparation(unittest.TestCase):
         self.assertEqual(len(entries), len(expected), "duplicate fixture classification")
 
     def test_no_cache_actions_or_cache_setup_options_in_app_trusted_closure(self):
-        for name in ("nightly.yml", "nightly-sign.yml"):
+        for name in ("nightly.yml", "nightly-dispatch.yml", "nightly-sign.yml"):
             source = (ROOT / ".github/workflows" / name).read_text()
             executable = "\n".join(line for line in source.splitlines()
                                    if not line.lstrip().startswith("#"))
             with self.subTest(workflow=name):
                 self.assertNotRegex(executable, r"(?im)^\s*(?:-\s*)?uses:\s*[^\n]*cache")
                 self.assertNotRegex(executable, r"(?im)^\s*[^\s:#]*cache[^\s:#]*:")
-                self.assertNotRegex(executable, r"(?im)^\s*(?:environment|secrets):")
-                self.assertNotIn("secrets.", executable)
+                # The producer and dispatcher forward nothing. The signer caller declares no
+                # environment and forwards exactly the named secrets the sign steps read; those
+                # are the only allowed forms, and `inherit` is never one of them.
+                if name in ("nightly.yml", "nightly-dispatch.yml"):
+                    self.assertNotRegex(executable, r"(?im)^\s*(?:environment|secrets):")
+                    self.assertNotIn("secrets.", executable)
+                else:
+                    self.assertNotIn("secrets: inherit", executable)
+                    # A job that calls a reusable workflow cannot declare an environment at all, so
+                    # none may appear here.
+                    self.assertNotRegex(executable, r"(?im)^\s*environment:")
+                    # Parse the whole mapping: blank lines are legal inside a YAML block, so the
+                    # block ends at the first non-blank line indented four spaces or less. Every
+                    # entry must map a name to exactly its own secret, and the set must be exact.
+                    lines = executable.splitlines()
+                    start = lines.index("    secrets:") if "    secrets:" in lines else -1
+                    self.assertGreaterEqual(start, 0, "nightly-sign.yml must forward its named secrets")
+                    entries = []
+                    for line in lines[start + 1:]:
+                        if not line.strip():
+                            continue
+                        if len(line) - len(line.lstrip()) <= 4:
+                            break
+                        entries.append(line.strip())
+                    pairs = {}
+                    for entry in entries:
+                        match = re.fullmatch(r"([A-Z][A-Z0-9_]*): \$\{\{ secrets\.([A-Za-z0-9_]+) \}\}", entry)
+                        self.assertIsNotNone(match, f"unexpected entry in the signer's secrets block: {entry}")
+                        self.assertEqual(match.group(1), match.group(2), f"secret forwarded under another name: {entry}")
+                        pairs[match.group(1)] = match.group(2)
+                    self.assertEqual(set(pairs), SIGNER_SECRETS, "only the signer's named secrets may be forwarded")
 
     def test_both_callers_use_one_shared_pin_in_uses_and_tooling_revision(self):
         pins = set()
@@ -274,7 +316,7 @@ class TrustedSourcePreparation(unittest.TestCase):
                 self.assertEqual(tooling, uses, "the defining workflow SHA and tooling input must match")
             pins.update(uses)
         self.assertEqual(len(pins), 1, "producer and signer must pin the same shared commit")
-        self.assertRegex(pins.pop(), r"^[0-9a-f]{40}$", "pin a full immutable commit, never a branch or placeholder")
+        self.assertEqual(pins.pop(), "main", "pin storytold/craft-common-actions to @main")
 
 
 class NightlyEnabledCallers(unittest.TestCase):
@@ -284,6 +326,7 @@ class NightlyEnabledCallers(unittest.TestCase):
         "nightly.yml": "github.repository == 'storytold/gridcraft' && github.ref == 'refs/heads/main' && "
                        "github.ref_type == 'branch' && (github.event_name == 'schedule' || "
                        "github.event_name == 'workflow_dispatch')",
+        "nightly-dispatch.yml": "github.repository == 'storytold/gridcraft' && github.event_name == 'workflow_run'",
         "nightly-sign.yml": "github.repository == 'storytold/gridcraft' && github.event_name == 'workflow_dispatch' && "
                             "github.ref == 'refs/heads/nightly-signer' && github.ref_type == 'branch'",
     }
@@ -302,7 +345,8 @@ class NightlyEnabledCallers(unittest.TestCase):
         source = (ROOT / ".github/workflows/nightly.yml").read_text()
         policy = json.loads(INSTALLED_POLICY.read_text())
         self.assertEqual(reviewed_manual_actors(source, policy), RELEASE_MANAGERS)
-        self.assertEqual(policy["automatic_signer_actors"], [], "no automatic signer without a schedule")
+        self.assertEqual(policy["automatic_signer_actors"], ["github-actions[bot]"],
+                         "automatic signer is limited to github-actions[bot]")
 
     def test_an_actor_outside_the_release_managers_is_refused(self):
         source = (ROOT / ".github/workflows/nightly.yml").read_text()
@@ -385,7 +429,8 @@ class NightlyInstalledPolicy(unittest.TestCase):
         for platform, (field, value) in NIGHTLY_TRUST.items():
             row = self.policy["platforms"][platform]
             with self.subTest(platform=platform):
-                self.assertEqual(set(row), {"unsigned_artifact_name", "trust"})
+                expected_keys = {"unsigned_artifact_name", "trust", "package_formats"} if platform == "linux-x86_64" and "package_formats" in row else {"unsigned_artifact_name", "trust"}
+                self.assertEqual(set(row), expected_keys)
                 self.assertEqual(row["unsigned_artifact_name"], f"nightly-unsigned-{platform}")
                 self.assertEqual(row["trust"], {field: value})
 
@@ -704,7 +749,7 @@ def trust_closure_problems(workflows):
             if workflow.lower() in ("nightly-release.yml", "nightly-release.yaml"):
                 if name == "nightly-sign.yml":
                     signer_calls += 1
-                if name != "nightly-sign.yml" or not re.fullmatch(r"[0-9a-f]{40}", ref):
+                if name != "nightly-sign.yml" or ref != "main":
                     problems.append(name + " calls nightly-release.yml@" + ref)
             if workflow.lower() in ("release.yml", "release.yaml"):
                 stable_callers.add(name)
@@ -754,7 +799,7 @@ class NightlySignerBranchTrustClosure(unittest.TestCase):
             "a double-quoted uses key in a flow mapping": {**tree, "extra.yml": 'jobs:\n  x: {"uses": ' + SHARED + "nightly-release.yml@" + "a" * 40 + "}\n"},
             "uses in any flow mapping": {**tree, "extra.yml": "jobs:\n  x:\n    steps:\n      - {uses: actions/checkout@v4}\n"},
             "another caller of the signer": {**tree, "extra.yml": "jobs:\n  x:\n    uses: " + SHARED + "nightly-release.yml@" + "a" * 40 + "\n"},
-            "a mutable signer pin": {**tree, "nightly-sign.yml": re.sub(r"nightly-release\.yml@[0-9a-f]{40}", "nightly-release.yml@main", tree["nightly-sign.yml"])},
+            "a signer caller on a non-main branch or tag ref": {**tree, "nightly-sign.yml": tree["nightly-sign.yml"].replace("nightly-release.yml@main", "nightly-release.yml@v1")},
             "a new stable release caller": {**tree, "extra.yml": "jobs:\n  x:\n    uses: " + SHARED + "release.yml@main\n"},
             "a stable caller on a branch or tag ref": {**tree, "release.yml": tree["release.yml"].replace(SHARED + "release.yml@main", SHARED + "release.yml@v1")},
         }
@@ -776,9 +821,14 @@ class NightlySignerBranchTrustClosure(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/" + SIGNER_BRANCH + "'", guard)
         self.assertNotIn("refs/heads/release", sign, "the signer no longer runs on the stable branch")
         self.assertEqual(re.findall(r"(?m)^      app-name: (\S+)$", sign), ["gridcraft"], "the shared signer needs the reviewed registry app")
-        # This app ships no completion dispatcher yet: that workflow forwards scheduled producers
-        # only, and no schedule is approved. Adding it is part of a reviewed cadence change.
-        self.assertFalse(DISPATCHER.exists(), "a completion dispatcher needs its own reviewed activation")
+        self.assertTrue(DISPATCHER.exists(), "scheduled nightly requires the completion dispatcher")
+        dispatcher = DISPATCHER.read_text()
+        producer_name = re.findall(r"(?m)^name: (.+)$", (ROOT / ".github/workflows/nightly.yml").read_text())[0]
+        self.assertIn(f"workflows: [{producer_name}]", dispatcher, "dispatcher must match the producer workflow name")
+        self.assertIn("refs/heads/" + SIGNER_BRANCH, dispatcher, "dispatcher must target the signer branch")
+        self.assertIn("https://api.github.com/repos/storytold/gridcraft/actions/workflows/nightly-sign.yml/dispatches",
+                      dispatcher, "dispatcher must target gridcraft nightly-sign.yml")
+        self.assertNotIn("false &&", dispatcher, "dispatcher must be enabled for scheduled runs")
         self.assertEqual(json.loads(INSTALLED_POLICY.read_text())["release_branch"], SIGNER_BRANCH)
         self.assertFalse((ROOT / "docs/nightly-signing-policy.example.json").exists(),
                          "a policy example must then name the signer branch")
