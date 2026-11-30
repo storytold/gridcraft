@@ -493,12 +493,19 @@ fn draw_bar_series(ctx: &mut Ctx, chart: &Chart, s: &SeriesData, row: &[Option<(
                 let x = c - g.group_width / 2.0 + opts.slot * g.separation * g.bw;
                 Bx { x, y: lo, w: g.bw, h: len }
             };
-            // Series effects sit behind the bar. Hairline bars merged per pixel column skip them:
-            // sub-pixel widths would turn a shadow into noise.
-            if let Some(fx) = chart.format.series.get(&opts.series).map(|f| &f.effects) {
-                ctx.out.extend(effects::backdrop(&effects::Shape::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h }, fill, fx));
+            // Series effects with an outer shadow/glow/reflection sit behind the bar; inner
+            // shadow and soft edge are alpha overlays painted after the fill. Hairline bars
+            // merged per pixel column skip every effect: sub-pixel widths would turn a shadow
+            // into noise.
+            let fx = chart.format.series.get(&opts.series).map(|f| &f.effects);
+            let shape = effects::Shape::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
+            if let Some(fx) = fx {
+                ctx.out.extend(effects::backdrop(&shape, fill, fx));
             }
             ctx.fill_rect(rect, gradient, Some(fill), edge(stroke, rect.w, rect.h));
+            if let Some(fx) = fx {
+                ctx.out.extend(effects::overlay(&shape, fill, fx));
+            }
         }
         if !g.labels_on {
             continue;

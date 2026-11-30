@@ -1,22 +1,27 @@
-//! DrawingML effects approximated with primitives drawn *behind* the shape they belong to.
+//! DrawingML effects approximated with primitives, split into a backdrop and an overlay.
 //!
 //! The primitive list has no filters, masks or even-odd multi-contour fills, so every effect is
-//! approximated by a small number of offset/expanded/inset copies:
+//! approximated by a small number of offset/expanded/inset copies. Effects that belong outside or
+//! below the shape ([`backdrop`]) are emitted first; effects that must remain visible over an
+//! opaque fill ([`overlay`]) are emitted after the fill:
 //!
 //! - **Outer shadow** — the shape copied at its direction/distance offset. A non-zero blur adds
-//!   [`OUTER_SHADOW_LAYERS`] outward-growing copies with fading alpha (an approximation of the
-//!   Gaussian falloff, not the falloff itself).
+//!   [`BLUR_LAYERS`] outward-growing copies. Their alphas follow a Gaussian kernel
+//!   `exp(-r² / (2σ²))` (with `σ = blur / 2`) normalized to sum to the requested opacity.
+//!   This is a multi-layer approximation of the falloff, not a raster Gaussian.
 //! - **Inner shadow** — a ring of quads between the shape's boundary and an inward copy, drawn
-//!   only for rectangles and polygons. Because the ring is part of the backdrop group it is covered
-//!   by an opaque fill: it shows through translucent fills only.
-//! - **Glow** — [`GLOW_RINGS`] outlines grown by `radius × k / rings` with decreasing alpha.
-//! - **Soft edge** — [`SOFT_EDGE_LAYERS`] inset copies of the fill with decreasing alpha. Like the
-//!   inner shadow it sits behind the fill and is therefore covered by an opaque one.
-//! - **Reflection** — mirrored strips below a rectangle, fading from `start_alpha` to `end_alpha`.
-//!   Only rectangles are supported; the mirrored copy is flat (one colour per strip) because a
-//!   primitive carries a single fill.
+//!   *over* the fill with alpha so an opaque fill cannot hide it. Rectangles and polygons only.
+//! - **Glow** — [`BLUR_LAYERS`] outlines grown by `radius × k / layers`, weighted by the same
+//!   Gaussian kernel in place of a raster glow.
+//! - **Soft edge** — [`SOFT_EDGE_LAYERS`] inset bands inside the boundary, painted over the fill
+//!   with alpha fading to transparent away from the edge. Rectangles and polygons only.
+//! - **Reflection** — mirrored strips below the shape, fading from `start_alpha` to `end_alpha`.
+//!   Rectangles keep flat horizontal strips. Polygons and wedges are mirrored across their bottom
+//!   edge and clipped into strips with Sutherland–Hodgman, so each strip is one multi-point
+//!   polygon carrying a single fill.
 //! - **Blur** — skipped: no primitive can filter the shapes already emitted (or the shape's edge)
-//!   without a raster pass. Documented and ignored.
+//!   without a raster pass. Documented and ignored. (An outer shadow's/glow's `blur` is the
+//!   Gaussian-weighted layer stack above.)
 //!
 //! Also ignored, with reason:
 //! - `align` and `rotate_with_shape` on shadows: primitives carry no transform, so the shadow is
@@ -25,6 +30,7 @@
 //!   `start_pos`, `end_pos`: the approximation is a straight downward mirror at full width.
 //! - Wedge (pie/doughnut) inner shadows and soft edges: a wedge has no polygon ring that could be
 //!   inset without a clip path; its glow is stroked along both arcs and the two radial edges.
+//!   Reflections do support wedges through a polygonal outline.
 //! - Text: [`Prim::Text`](crate::Prim) carries one colour, so text effects cannot be drawn.
 //! - Series effects cover the shapes a series fills — columns/bars, area strips and pie/doughnut
 //!   wedges. Line series, point markers, funnel/treemap shapes and legend swatches have no effects
@@ -37,11 +43,9 @@ use gridcraft_model::{ChartEffects, ChartGlow, ChartReflection, ChartShadow, Cha
 
 use super::{Prim, Rgba};
 
-/// Outward copies that approximate an outer shadow's blur (the spec allows 3–6).
-const OUTER_SHADOW_LAYERS: usize = 4;
-/// Outlines that approximate a glow.
-const GLOW_RINGS: usize = 4;
-/// Inset copies that approximate a soft edge.
+/// Layers in the Gaussian-weighted stack that approximates a blur (outer shadow and glow).
+const BLUR_LAYERS: usize = 8;
+/// Inset bands that approximate a soft edge.
 const SOFT_EDGE_LAYERS: usize = 3;
 /// Horizontal strips a reflected rectangle is split into, so alpha can fade.
 const REFLECTION_SLICES: usize = 8;
@@ -58,14 +62,14 @@ pub(super) enum Shape<'a> {
     Wedge { cx: f32, cy: f32, r_outer: f32, r_inner: f32, a0: f32, a1: f32 },
 }
 
-/// The primitives to paint behind `shape`. Empty (and allocation-free) when `effects` is default,
-/// which keeps the no-effect output byte-identical to a renderer without effects.
+/// The primitives to paint behind `shape`. Empty (and allocation-free) when no backdrop effect is
+/// set, which keeps the no-effect output byte-identical to a renderer without effects.
 ///
-/// `fill` is the shape's effective fill (the gradient's midpoint for a gradient surface); only
-/// effects that default to the shape's colour use it — the glow when it has no explicit colour and
-/// the reflection.
+/// `fill` is the shape's effective fill (the gradient's midpoint for a gradient surface); effects
+/// that default to the shape's colour use it — the glow when it has no explicit colour and the
+/// reflection.
 pub(super) fn backdrop(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects) -> Vec<Prim> {
-    if effects.is_default() {
+    if effects.outer_shadow.is_none() && effects.reflection.is_none() && effects.glow.is_none() {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -78,13 +82,24 @@ pub(super) fn backdrop(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects) ->
     if let Some(spec) = &effects.glow {
         glow(shape, fill, spec, &mut out);
     }
+    // `effects.blur` is intentionally skipped: see the module documentation.
+    out
+}
+
+/// The primitives to paint *over* `shape`'s fill. Inner shadows and soft edges are alpha overlays;
+/// emitting them after the fill is what makes them visible over an opaque one. Empty (and
+/// allocation-free) when neither effect is set.
+pub(super) fn overlay(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects) -> Vec<Prim> {
+    if effects.soft_edge.is_none() && effects.inner_shadow.is_none() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
     if let Some(spec) = &effects.soft_edge {
         soft_edge(shape, fill, spec, &mut out);
     }
     if let Some(spec) = &effects.inner_shadow {
         inner_shadow(shape, spec, &mut out);
     }
-    // `effects.blur` is intentionally skipped: see the module documentation.
     out
 }
 
@@ -210,7 +225,28 @@ fn shadow_offset(shadow: &ChartShadow) -> ShadowOffset {
     ShadowOffset { dx: distance * degrees.cos(), dy: distance * degrees.sin(), blur: length(shadow.blur) }
 }
 
-/// An outer shadow: one offset copy, or a fan of expanding copies when it has a blur radius.
+/// Normalized Gaussian weights for [`BLUR_LAYERS`] copies spaced `radius / BLUR_LAYERS` apart.
+/// `radius` is the outermost offset and `sigma` the Gaussian standard deviation; the weights
+/// decrease from the innermost copy outwards and sum to 1, so the layer alphas sum to the
+/// requested opacity. This is a multi-layer approximation, not a raster Gaussian.
+fn gaussian_weights(radius: f32, sigma: f32) -> [f32; BLUR_LAYERS] {
+    let mut weights = [0.0; BLUR_LAYERS];
+    let mut sum = 0.0;
+    for (i, weight) in weights.iter_mut().enumerate() {
+        let r = radius * (i + 1) as f32 / BLUR_LAYERS as f32;
+        *weight = (-(r * r) / (2.0 * sigma * sigma)).exp();
+        sum += *weight;
+    }
+    if sum > 0.0 {
+        for weight in &mut weights {
+            *weight /= sum;
+        }
+    }
+    weights
+}
+
+/// An outer shadow: one offset copy, or a Gaussian-weighted stack of expanding copies when it has
+/// a blur radius.
 fn outer_shadow(shape: &Shape<'_>, shadow: &ChartShadow, out: &mut Vec<Prim>) {
     let color = shadow.color.unwrap_or(BLACK);
     let opacity = percent(shadow.alpha);
@@ -218,14 +254,18 @@ fn outer_shadow(shape: &Shape<'_>, shadow: &ChartShadow, out: &mut Vec<Prim>) {
     if opacity <= 0.0 || (dx == 0.0 && dy == 0.0 && blur <= 0.0) {
         return;
     }
-    let layers = if blur > 0.0 { OUTER_SHADOW_LAYERS } else { 1 };
-    // Outermost (largest, faintest) first, so the copies build up towards the shape. A single
-    // unblurred copy keeps the requested opacity; blurred copies share it across the fan.
-    for i in (1..=layers).rev() {
-        let level = (layers + 1 - i) as f32;
-        let grow = blur * i as f32 / layers as f32;
-        let layer_opacity = if layers == 1 { opacity } else { opacity * level / (layers + 1) as f32 };
-        if let Some(copy) = grown(shape, grow, color).and_then(|p| tinted(p, color, layer_opacity)) {
+    if blur <= 0.0 {
+        if let Some(copy) = grown(shape, 0.0, color).and_then(|p| tinted(p, color, opacity)) {
+            out.push(shifted(copy, dx, dy));
+        }
+        return;
+    }
+    // Outermost (largest, faintest) first, so the copies build up towards the shape. `sigma` is
+    // `blur / 2`, which puts the requested blur radius at two standard deviations.
+    let weights = gaussian_weights(blur, blur / 2.0);
+    for i in (1..=BLUR_LAYERS).rev() {
+        let grow = blur * i as f32 / BLUR_LAYERS as f32;
+        if let Some(copy) = grown(shape, grow, color).and_then(|p| tinted(p, color, opacity * weights[i - 1])) {
             out.push(shifted(copy, dx, dy));
         }
     }
@@ -243,7 +283,8 @@ fn tinted(prim: Prim, color: Rgba, opacity: f32) -> Option<Prim> {
     Some(prim)
 }
 
-/// A glow: expanding outlines with decreasing alpha, painted from the outermost inwards.
+/// A glow: expanding outlines weighted by the same Gaussian kernel, painted from the outermost
+/// inwards. A multi-layer approximation of a raster glow.
 fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, out: &mut Vec<Prim>) {
     let radius = length(glow.radius);
     if radius <= 0.0 {
@@ -254,12 +295,11 @@ fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, out: &mut Vec<Prim>) {
     if opacity <= 0.0 {
         return;
     }
-    let width = (radius / GLOW_RINGS as f32).max(0.5);
-    for ring in (1..=GLOW_RINGS).rev() {
-        let grow = radius * ring as f32 / GLOW_RINGS as f32;
-        // The outermost ring is faintest; the innermost keeps most of the requested opacity.
-        let level = (GLOW_RINGS + 1 - ring) as f32 / (GLOW_RINGS + 1) as f32;
-        if let Some(color) = tint(color, opacity * level)
+    let width = (radius / BLUR_LAYERS as f32).max(0.5);
+    let weights = gaussian_weights(radius, radius / 2.0);
+    for ring in (1..=BLUR_LAYERS).rev() {
+        let grow = radius * ring as f32 / BLUR_LAYERS as f32;
+        if let Some(color) = tint(color, opacity * weights[ring - 1])
             && let Some(prim) = outline(shape, grow, color, width)
         {
             out.push(prim);
@@ -267,38 +307,36 @@ fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, out: &mut Vec<Prim>) {
     }
 }
 
-/// A soft edge: inset copies of the fill, deepest first, with alpha fading towards the boundary.
+/// A soft edge: inset bands inside the boundary, painted over the fill. The band touching the edge
+/// carries the most alpha and deeper bands fade to transparent, approximating a feathered edge.
 fn soft_edge(shape: &Shape<'_>, fill: Rgba, soft: &ChartSoftEdge, out: &mut Vec<Prim>) {
     let radius = length(Some(soft.radius));
     if radius <= 0.0 {
         return;
     }
-    for layer in (1..=SOFT_EDGE_LAYERS).rev() {
-        let inset = radius * layer as f32 / SOFT_EDGE_LAYERS as f32;
-        let level = layer as f32 / (SOFT_EDGE_LAYERS + 1) as f32;
+    let band = radius / SOFT_EDGE_LAYERS as f32;
+    for layer in 0..SOFT_EDGE_LAYERS {
+        let (outer, inner) = (band * layer as f32, band * (layer + 1) as f32);
+        let (Some(outer_pts), Some(inner_pts)) = (inset_outline(shape, outer), inset_outline(shape, inner)) else {
+            continue;
+        };
+        // The outermost band keeps most of the fill's alpha; the innermost fades to transparent.
+        let level = (SOFT_EDGE_LAYERS - layer) as f32 / (SOFT_EDGE_LAYERS + 1) as f32;
         let Some(color) = tint(fill, level) else { continue };
-        if let Some(prim) = inset_copy(shape, inset, color) {
-            out.push(prim);
-        }
+        edge_quads(&outer_pts, &inner_pts, color, out);
     }
 }
 
-/// The shape shrunk by `inset` points on every side, filled with `color`.
-fn inset_copy(shape: &Shape<'_>, inset: f32, color: Rgba) -> Option<Prim> {
+/// The shape's boundary shrunk by `inset` points, as polygon points. Wedges have no inset ring.
+fn inset_outline(shape: &Shape<'_>, inset: f32) -> Option<Vec<[f32; 2]>> {
     match *shape {
         Shape::Rect { x, y, w, h } => {
             let (w, h) = (w - 2.0 * inset, h - 2.0 * inset);
-            (w > 0.0 && h > 0.0).then_some(Prim::Rect { x: x + inset, y: y + inset, w, h, fill: Some(color), stroke: None, radius: 0.0 })
+            (w > 0.0 && h > 0.0)
+                .then(|| vec![[x + inset, y + inset], [x + inset + w, y + inset], [x + inset + w, y + inset + h], [x + inset, y + inset + h]])
         }
-        Shape::Polygon(pts) => {
-            let pts = deflate(pts, inset);
-            (pts.len() >= 3).then_some(Prim::Polygon { pts, fill: color, stroke: None })
-        }
-        Shape::Wedge { cx, cy, r_outer, r_inner, a0, a1 } => {
-            let outer = r_outer - inset;
-            let inner = r_inner + inset;
-            (outer > inner).then_some(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0, a1, fill: color, stroke: None })
-        }
+        Shape::Polygon(pts) => (pts.len() >= 3).then(|| deflate(pts, inset)),
+        Shape::Wedge { .. } => None,
     }
 }
 
@@ -345,25 +383,125 @@ fn edge_quads(outer: &[[f32; 2]], inner: &[[f32; 2]], color: Rgba, out: &mut Vec
     }
 }
 
-/// A mirrored rectangle: horizontal strips below it, fading from `start_alpha` to `end_alpha`.
-/// The mirror is flat (each strip carries one colour) and points down, as documented.
+/// A reflection: strips below the shape, fading from `start_alpha` to `end_alpha`.
+///
+/// Rectangles keep flat horizontal strips. Polygons and wedge outlines are mirrored across their
+/// bottom edge and clipped into the same numbered strips with Sutherland–Hodgman, so a mirrored
+/// copy is divided into fading bands while each primitive still carries one fill.
 fn reflection(shape: &Shape<'_>, fill: Rgba, reflection: &ChartReflection, out: &mut Vec<Prim>) {
-    let Shape::Rect { x, y, w, h } = *shape else { return };
     let size_y = reflection.size_y.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 });
-    let height = h * size_y;
-    if !(height > 0.0 && w > 0.0) {
-        return;
-    }
     let start = reflection.start_alpha.unwrap_or(100).min(100) as f32 / 100.0;
     let end = reflection.end_alpha.unwrap_or(0).min(100) as f32 / 100.0;
     let distance = length(reflection.distance);
-    let slice = height / REFLECTION_SLICES as f32;
-    for i in 0..REFLECTION_SLICES {
-        let t = (i as f32 + 0.5) / REFLECTION_SLICES as f32;
-        let opacity = start + (end - start) * t;
-        let Some(color) = tint(fill, opacity) else { continue };
-        out.push(Prim::Rect { x, y: y + h + distance + i as f32 * slice, w, h: slice, fill: Some(color), stroke: None, radius: 0.0 });
+    match *shape {
+        Shape::Rect { x, y, w, h } => {
+            let height = h * size_y;
+            if height <= 0.0 || w <= 0.0 || !height.is_finite() {
+                return;
+            }
+            let slice = height / REFLECTION_SLICES as f32;
+            for i in 0..REFLECTION_SLICES {
+                let Some(color) = tint(fill, reflection_opacity(start, end, i)) else { continue };
+                out.push(Prim::Rect { x, y: y + h + distance + i as f32 * slice, w, h: slice, fill: Some(color), stroke: None, radius: 0.0 });
+            }
+        }
+        Shape::Polygon(_) | Shape::Wedge { .. } => {
+            let pts = shape_outline(shape);
+            let (top, bottom) = y_extent(&pts);
+            let height = (bottom - top) * size_y;
+            if pts.len() < 3 || height <= 0.0 || !height.is_finite() {
+                return;
+            }
+            // Mirror across the bottom edge: y -> 2 * bottom - y.
+            let mirrored: Vec<[f32; 2]> = pts.iter().map(|p| [p[0], 2.0 * bottom - p[1]]).collect();
+            let slice = height / REFLECTION_SLICES as f32;
+            for i in 0..REFLECTION_SLICES {
+                let band_top = bottom + distance + i as f32 * slice;
+                let clipped = clip_y_band(&mirrored, band_top, band_top + slice);
+                if clipped.len() < 3 {
+                    continue;
+                }
+                let Some(color) = tint(fill, reflection_opacity(start, end, i)) else { continue };
+                out.push(Prim::Polygon { pts: clipped, fill: color, stroke: None });
+            }
+        }
     }
+}
+
+/// The fade fraction of reflection strip `index`, at the strip's midpoint.
+fn reflection_opacity(start: f32, end: f32, index: usize) -> f32 {
+    let t = (index as f32 + 0.5) / REFLECTION_SLICES as f32;
+    start + (end - start) * t
+}
+
+/// The shape's boundary as polygon points; wedges are sampled along both arcs and radial edges.
+fn shape_outline(shape: &Shape<'_>) -> Vec<[f32; 2]> {
+    match *shape {
+        Shape::Rect { x, y, w, h } => vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
+        Shape::Polygon(pts) => pts.to_vec(),
+        Shape::Wedge { cx, cy, r_outer, r_inner, a0, a1 } => {
+            let mut pts = arc_points(cx, cy, r_outer, a0, a1);
+            if r_inner > 0.0 {
+                pts.extend(arc_points(cx, cy, r_inner, a1, a0));
+            } else {
+                pts.push([cx, cy]);
+            }
+            pts
+        }
+    }
+}
+
+/// Points along a circle's arc from `a0` to `a1`; angles are radians clockwise from 12 o'clock.
+fn arc_points(cx: f32, cy: f32, r: f32, a0: f32, a1: f32) -> Vec<[f32; 2]> {
+    let sweep = a1 - a0;
+    let steps = ((r.abs() * sweep.abs() / 2.0).ceil() as usize).clamp(4, 256);
+    (0..=steps)
+        .map(|k| {
+            let a = a0 + sweep * k as f32 / steps as f32;
+            [cx + r * a.sin(), cy - r * a.cos()]
+        })
+        .collect()
+}
+
+/// The lowest and highest y of a point set; `(0, 0)` for an empty one.
+fn y_extent(pts: &[[f32; 2]]) -> (f32, f32) {
+    pts.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(top, bottom), p| (top.min(p[1]), bottom.max(p[1])))
+}
+
+/// Sutherland–Hodgman clipping of a polygon to the horizontal band `y_min..=y_max`.
+fn clip_y_band(pts: &[[f32; 2]], y_min: f32, y_max: f32) -> Vec<[f32; 2]> {
+    let above = clip_half_plane(pts, y_min, true);
+    clip_half_plane(&above, y_max, false)
+}
+
+/// Clips a polygon to one horizontal half-plane (`p.y >= bound` or `p.y <= bound`).
+fn clip_half_plane(pts: &[[f32; 2]], bound: f32, keep_above: bool) -> Vec<[f32; 2]> {
+    let mut out = Vec::new();
+    let Some(&last) = pts.last() else { return out };
+    let inside = |p: [f32; 2]| if keep_above { p[1] >= bound } else { p[1] <= bound };
+    let mut prev = last;
+    let mut prev_in = inside(prev);
+    for &cur in pts {
+        let cur_in = inside(cur);
+        if cur_in {
+            if !prev_in {
+                out.push(intersect_y(prev, cur, bound));
+            }
+            out.push(cur);
+        } else if prev_in {
+            out.push(intersect_y(prev, cur, bound));
+        }
+        prev = cur;
+        prev_in = cur_in;
+    }
+    out
+}
+
+/// The point on the segment `a..b` at height `y`.
+fn intersect_y(a: [f32; 2], b: [f32; 2], y: f32) -> [f32; 2] {
+    let dy = b[1] - a[1];
+    let t = if dy.abs() < 1e-6 { 0.0 } else { (y - a[1]) / dy };
+    [a[0] + (b[0] - a[0]) * t, y]
 }
 
 #[cfg(test)]
@@ -375,8 +513,13 @@ mod tests {
         Shape::Rect { x: 10.0, y: 20.0, w: 40.0, h: 30.0 }
     }
 
+    const FILL: Rgba = [0x15, 0x60, 0x82, 0xFF];
+
+    /// Both groups in draw order: backdrop first, overlay after the fill.
     fn prims(effects: &ChartEffects) -> Vec<Prim> {
-        backdrop(&rect(), [0x15, 0x60, 0x82, 0xFF], effects)
+        let mut out = backdrop(&rect(), FILL, effects);
+        out.extend(overlay(&rect(), FILL, effects));
+        out
     }
 
     fn rect_prim(p: &Prim) -> Option<(f32, f32, f32, f32, Rgba)> {
@@ -425,16 +568,37 @@ mod tests {
             ..Default::default()
         };
         let out = prims(&effects);
-        assert_eq!(out.len(), OUTER_SHADOW_LAYERS);
+        assert_eq!(out.len(), BLUR_LAYERS);
         let widths: Vec<f32> = out.iter().filter_map(|p| rect_prim(p).map(|(_, _, w, _, _)| w)).collect();
-        assert_eq!(widths.len(), OUTER_SHADOW_LAYERS);
-        assert!(widths[0] > widths[1] && widths[1] > widths[2] && widths[2] > widths[3], "outermost first: {widths:?}");
+        assert_eq!(widths.len(), BLUR_LAYERS);
+        assert!(widths.windows(2).all(|w| w[0] > w[1]), "outermost first: {widths:?}");
         let alphas: Vec<u8> = out.iter().filter_map(|p| rect_prim(p).map(|(_, _, _, _, c)| c[3])).collect();
-        assert!(alphas[0] < alphas[3], "the outermost copy is the faintest: {alphas:?}");
+        assert!(alphas.windows(2).all(|w| w[0] < w[1]), "the outermost copy is the faintest: {alphas:?}");
         // Direction 90° points down: the outermost copy starts one grow above the shifted top.
         let (_, y, w, _, _) = rect_prim(&out[0]).expect("a rect copy");
         let grow = (w - 40.0) / 2.0;
         assert!((y - (20.0 - grow + 2.0)).abs() < 0.01, "offset downwards: {y} (grow {grow})");
+    }
+
+    #[test]
+    fn blur_layers_are_gaussian_and_sum_to_the_opacity() {
+        let effects = ChartEffects {
+            outer_shadow: Some(ChartShadow {
+                color: Some([0, 0, 0, 255]),
+                alpha: Some(100),
+                distance: Some(1.0),
+                blur: Some(8.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let out = prims(&effects);
+        let alphas: Vec<u32> = out.iter().filter_map(|p| rect_prim(p).map(|(_, _, _, _, c)| c[3] as u32)).collect();
+        assert_eq!(alphas.len(), BLUR_LAYERS);
+        // Painted outermost first: alpha decreases towards the outside.
+        assert!(alphas.windows(2).all(|w| w[0] < w[1]), "Gaussian falloff outward: {alphas:?}");
+        let sum: u32 = alphas.iter().sum();
+        assert!((sum as i32 - 255).abs() <= 12, "weights sum to the requested opacity: {sum}");
     }
 
     #[test]
@@ -459,13 +623,15 @@ mod tests {
     }
 
     #[test]
-    fn soft_edge_insets_the_fill() {
+    fn soft_edge_bands_inset_the_fill() {
         let effects = ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 4.0 }), ..Default::default() };
         let out = prims(&effects);
-        assert_eq!(out.len(), SOFT_EDGE_LAYERS);
+        assert_eq!(out.len(), SOFT_EDGE_LAYERS * 4, "one quad per edge of each band: {out:?}");
         for p in &out {
-            let (x, y, w, h, _) = rect_prim(p).expect("a filled rect");
-            assert!(x > 10.0 && y > 20.0 && w < 40.0 && h < 30.0, "inset: {p:?}");
+            let Prim::Polygon { pts, fill, .. } = p else { panic!("soft-edge band quad: {p:?}") };
+            assert_eq!(pts.len(), 4);
+            assert!(pts.iter().all(|q| (10.0..=50.0).contains(&q[0]) && (20.0..=50.0).contains(&q[1])), "inside: {p:?}");
+            assert!(fill[3] > 0 && fill[3] < 255, "alpha overlay: {fill:?}");
         }
     }
 
@@ -483,17 +649,33 @@ mod tests {
     }
 
     #[test]
-    fn reflection_mirrors_only_rectangles() {
+    fn reflection_mirrors_rectangles_polygons_and_wedges() {
         let effects = ChartEffects {
             reflection: Some(ChartReflection { distance: Some(2.0), size_y: Some(50.0), ..Default::default() }),
             ..Default::default()
         };
         let out = prims(&effects);
-        assert_eq!(out.len(), REFLECTION_SLICES);
+        assert_eq!(out.len(), REFLECTION_SLICES, "rectangles keep their flat strips");
         let (_, y, _, h, _) = rect_prim(&out[0]).expect("a rect strip");
         assert!((y - 52.0).abs() < 0.01 && (h - 30.0 * 0.5 / REFLECTION_SLICES as f32).abs() < 0.01, "{y},{h}");
-        let poly = Shape::Polygon(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]);
-        assert!(backdrop(&poly, [0, 0, 0, 255], &effects).is_empty());
+
+        let poly_pts = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let poly = backdrop(&Shape::Polygon(&poly_pts), [0, 0, 0, 255], &effects);
+        assert!(!poly.is_empty(), "polygon reflection emits mirrored strips");
+        for p in &poly {
+            let Prim::Polygon { pts, .. } = p else { panic!("a mirrored polygon strip: {p:?}") };
+            assert!(pts.len() >= 3);
+            assert!(pts.iter().all(|q| q[1] >= 10.0 - 0.01), "below the bottom edge: {pts:?}");
+        }
+
+        let wedge = Shape::Wedge { cx: 20.0, cy: 20.0, r_outer: 10.0, r_inner: 0.0, a0: 0.0, a1: std::f32::consts::PI };
+        let wedge_out = backdrop(&wedge, [0, 0, 0, 255], &effects);
+        assert!(!wedge_out.is_empty(), "wedge reflection emits mirrored strips");
+        for p in &wedge_out {
+            let Prim::Polygon { pts, .. } = p else { panic!("a mirrored wedge strip: {p:?}") };
+            assert!(pts.len() >= 3);
+            assert!(pts.iter().all(|q| q[1] >= 30.0 - 0.01), "below the wedge's bottom: {pts:?}");
+        }
     }
 
     #[test]

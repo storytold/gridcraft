@@ -111,8 +111,10 @@ fn plot_surface(ctx: &mut Ctx, plot: Bx, chart: &Chart) {
     let style = &chart.format.plot_area;
     let width = style.border_width.unwrap_or(if style.border.is_some() { 1.0 } else { 0.0 });
     let fill_color = style.solid_fill().or_else(|| style.gradient.as_ref().map(fill::mid_color)).unwrap_or(WHITE);
-    ctx.out.extend(effects::backdrop(&effects::Shape::Rect { x: plot.x, y: plot.y, w: plot.w, h: plot.h }, fill_color, &style.effects));
+    let shape = effects::Shape::Rect { x: plot.x, y: plot.y, w: plot.w, h: plot.h };
+    ctx.out.extend(effects::backdrop(&shape, fill_color, &style.effects));
     ctx.fill_rect(plot, style.gradient.as_ref(), style.fill, (width > 0.0).then_some((style.border.unwrap_or(GRID), width)));
+    ctx.out.extend(effects::overlay(&shape, fill_color, &style.effects));
 }
 
 fn tick(ctx: &mut Ctx, x: f32, y: f32, horizontal_axis: bool, kind: Option<&str>, style: &gridcraft_model::ChartStroke) {

@@ -194,22 +194,32 @@ fn wedge(ctx: &mut Ctx, ring: &Ring, a0: f32, sweep: f32, fill: Rgba, fx: Option
     if sweep <= 1e-4 {
         return;
     }
-    if let Some(fx) = fx.filter(|e| !e.is_default()) {
-        let start = a0.rem_euclid(TAU);
-        ctx.out.extend(effects::backdrop(&effects::Shape::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1: start + sweep }, fill, fx));
+    // Backdrop effects sit behind the fills; inner shadow/soft edge are alpha overlays painted
+    // after them (and before the separator line so the line stays crisp).
+    let start = a0.rem_euclid(TAU);
+    let fx = fx.filter(|e| !e.is_default());
+    let shape = effects::Shape::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1: start + sweep };
+    if let Some(fx) = fx {
+        ctx.out.extend(effects::backdrop(&shape, fill, fx));
     }
     // A slice that starts past 12 o'clock still has to be split against 12 o'clock, not against
     // its unwrapped start: otherwise the half after TAU is drawn from 0 over its neighbours.
-    let a0 = a0.rem_euclid(TAU);
+    let a0 = start;
     let a1 = a0 + sweep;
     if a1 <= TAU {
         ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0, a1, fill, stroke });
+        if let Some(fx) = fx {
+            ctx.out.extend(effects::overlay(&shape, fill, fx));
+        }
         return;
     }
     // The halves are filled without a stroke: each would outline its own radial edge at 12
     // o'clock, painting the white separator straight through the slice.
     ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0, a1: TAU, fill, stroke: None });
     ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: 0.0, a1: a1 - TAU, fill, stroke: None });
+    if let Some(fx) = fx {
+        ctx.out.extend(effects::overlay(&shape, fill, fx));
+    }
     if let Some((color, width)) = stroke {
         // One outline for the whole slice: the outer and inner arcs run through 12 o'clock, and
         // the two radial edges at the slice's own start and end close the path.

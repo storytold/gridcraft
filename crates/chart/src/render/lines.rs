@@ -410,23 +410,33 @@ pub(super) fn draw_area_run(
             base = vec![[b[0] - cw * 0.3, b[1]], [b[0] + cw * 0.3, b[1]]];
         }
     }
-    // Series effects sit behind the filled strip. The shape is the top/baseline outline; the
-    // decimated fill may differ by a few vertices at the pixel scale, which is imperceptible.
-    if let Some(fx) = fx.filter(|e| !e.is_default()) {
-        let mut pts = top.clone();
-        pts.extend(base.iter().rev().copied());
-        ctx.out.extend(effects::backdrop(&effects::Shape::Polygon(&pts), color, fx));
+    // Series effects with an outer shadow/glow/reflection sit behind the filled strip; inner
+    // shadow/soft edge are alpha overlays painted after it. The shape is the top/baseline
+    // outline; the decimated fill may differ by a few vertices at the pixel scale, which is
+    // imperceptible.
+    let fx = fx.filter(|e| !e.is_default());
+    let mut outline = top.clone();
+    outline.extend(base.iter().rev().copied());
+    let shape = effects::Shape::Polygon(&outline);
+    if let Some(fx) = fx {
+        ctx.out.extend(effects::backdrop(&shape, color, fx));
     }
     // A gradient paints the strip as clipped band polygons (sampled to a bounded segment count).
     if let Some(g) = gradient
         && let Some(bands) = fill::area_bands(&top, &base, g)
     {
         ctx.out.extend(bands);
+        if let Some(fx) = fx {
+            ctx.out.extend(effects::overlay(&shape, color, fx));
+        }
         return;
     }
     let poly = decimate_area(top, base, MAX_LINE_PTS * 2);
     if poly.len() >= 3 {
         ctx.out.push(Prim::Polygon { pts: poly, fill: color, stroke: None });
+    }
+    if let Some(fx) = fx {
+        ctx.out.extend(effects::overlay(&shape, color, fx));
     }
 }
 
