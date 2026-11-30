@@ -669,6 +669,127 @@ fn bar_series_border_uses_configured_line_color() {
 }
 
 #[test]
+fn bar_point_formats_override_fill_and_border() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    let mut data = sample(ChartKind::ColumnClustered);
+    data.series.truncate(1);
+    let series_color = data.series[0].color;
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    c.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat {
+            points: std::collections::BTreeMap::from([
+                (1u16, gridcraft_model::ChartPointFormat { fill_color: Some(red), ..Default::default() }),
+                (2u16, gridcraft_model::ChartPointFormat { line_color: Some(blue), line_width: Some(2.0), ..Default::default() }),
+            ]),
+            ..Default::default()
+        },
+    );
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let bars: Vec<(Rgba, Option<(Rgba, f32)>)> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Rect { fill: Some(fill), stroke, w, h, .. } if *w > 1.0 && *h > 1.0 => Some((*fill, *stroke)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bars.iter().filter(|(fill, _)| *fill == red).count(), 1, "point 1's fill wins");
+    assert!(bars.iter().any(|(_, stroke)| *stroke == Some((blue, 2.0))), "point 2's border wins");
+    assert!(bars.iter().any(|(fill, _)| *fill == series_color), "other bars keep the series colour");
+}
+
+#[test]
+fn line_point_format_overrides_its_marker() {
+    let mut c = chart(ChartKind::Line);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    let mut data = sample(ChartKind::Line);
+    data.series.truncate(1);
+    c.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat {
+            points: std::collections::BTreeMap::from([(
+                0u16,
+                gridcraft_model::ChartPointFormat { marker: Some("square".into()), marker_size: Some(9.0), ..Default::default() },
+            )]),
+            ..Default::default()
+        },
+    );
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let squares: Vec<&Vec<[f32; 2]>> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Polygon { pts, .. } if pts.len() == 4 => Some(pts),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(squares.len(), 1, "only the point with a marker override adds a marker");
+    let square = squares[0];
+    let width = square.iter().map(|p| p[0]).fold(f32::MIN, f32::max) - square.iter().map(|p| p[0]).fold(f32::MAX, f32::min);
+    assert!((width - 9.0).abs() < 1e-3, "marker_size is the marker's diameter: {width}");
+}
+
+#[test]
+fn radar_point_format_draws_its_marker() {
+    let mut c = chart(ChartKind::Radar);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    let mut data = sample(ChartKind::Radar);
+    data.series.truncate(1);
+    c.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat {
+            points: std::collections::BTreeMap::from([(
+                1u16,
+                gridcraft_model::ChartPointFormat { marker: Some("diamond".into()), marker_size: Some(8.0), ..Default::default() },
+            )]),
+            ..Default::default()
+        },
+    );
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert!(prims.iter().any(|p| matches!(p, Prim::Polygon { pts, .. } if pts.len() == 4)), "the radar point's diamond marker is drawn");
+}
+
+#[test]
+fn empty_point_format_map_does_not_change_rendering() {
+    for kind in [
+        ChartKind::ColumnClustered,
+        ChartKind::BarStacked,
+        ChartKind::LineMarkers,
+        ChartKind::ScatterLines,
+        ChartKind::Pie,
+        ChartKind::Doughnut,
+        ChartKind::Radar,
+    ] {
+        let data = sample(kind);
+        let plain = render(&chart(kind), &data, 640.0, 400.0, &ApproxMeasure);
+        let mut empty = chart(kind);
+        empty.format.series.insert(0, gridcraft_model::ChartSeriesFormat { points: std::collections::BTreeMap::new(), ..Default::default() });
+        assert_eq!(plain, render(&empty, &data, 640.0, 400.0, &ApproxMeasure), "{kind:?}");
+
+        // An empty map also leaves the series' existing format untouched.
+        let mut styled = chart(kind);
+        styled.format.series.insert(0, gridcraft_model::ChartSeriesFormat { border_width: Some(2.0), ..Default::default() });
+        let mut styled_empty = chart(kind);
+        styled_empty.format.series.insert(
+            0,
+            gridcraft_model::ChartSeriesFormat { border_width: Some(2.0), points: std::collections::BTreeMap::new(), ..Default::default() },
+        );
+        assert_eq!(
+            render(&styled, &data, 640.0, 400.0, &ApproxMeasure),
+            render(&styled_empty, &data, 640.0, 400.0, &ApproxMeasure),
+            "{kind:?} with a series border"
+        );
+    }
+}
+
+#[test]
 fn hollow_markers_have_independent_contours_and_number_formats_are_axis_only() {
     let mut c = chart(ChartKind::ScatterLines);
     c.format.y_axis.number_format = Some("0.0 \"kg\"".into());

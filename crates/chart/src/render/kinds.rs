@@ -1,5 +1,6 @@
 use super::frame::{Bx, CatAxis, ValAxis, frame, on, value_range};
 use super::legend::{cat_label, point_color};
+use super::points;
 use super::{
     AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_LABELS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES, Prim,
     QuartileMethod, Rgba, STOCK, SeriesData, TAU, TEXT, UP, VAlign, WHITE, clean, nice_scale,
@@ -177,6 +178,7 @@ fn largest_slices(vals: &[f64], cap: usize) -> Vec<(usize, f64)> {
 }
 
 /// One ring's geometry and separator stroke: the slices of a ring differ only in angle and colour.
+#[derive(Clone, Copy)]
 struct Ring {
     cx: f32,
     cy: f32,
@@ -236,7 +238,6 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
         return;
     }
     let ri = r * inner;
-    let ring = Ring { cx, cy, outer: r, inner: ri, stroke: Some((WHITE, 1.5)) };
     let f = Fmt::new(&s.number_format);
     let role = if names { "x_axis" } else { "data_labels" };
     let mut a = (chart.first_slice_angle % 360) as f32 * TAU / 360.0;
@@ -244,8 +245,9 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
     for (j, v) in vals.iter().enumerate() {
         let sweep = (*v / total) as f32 * TAU;
         if sweep > 1e-4 {
-            let fill = point_color(data, j);
-            wedge(ctx, &ring, a, sweep, fill);
+            // A slice's own format wins over its palette colour; the white separator is the default.
+            let (fill, stroke) = points::point_fill(chart, 0, j, point_color(data, j), Some((WHITE, 1.5)));
+            wedge(ctx, &Ring { cx, cy, outer: r, inner: ri, stroke }, a, sweep, fill);
             if (chart.data_labels || names) && vals.len() <= MAX_LABELS {
                 let t = if names { cat_label(data, j) } else { f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None) };
                 let mid = a + sweep / 2.0;
@@ -288,7 +290,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
     // Only rings with a pixel of band are drawn, and the wedge budget is shared across them in
     // drawing order: the innermost ring (the first series) gets its slices first, and the outer
     // rings are capped instead of the series × category product growing without bound.
-    let rings: Vec<(&SeriesData, f32, f32)> = data
+    let rings: Vec<(usize, &SeriesData, f32, f32)> = data
         .series
         .iter()
         .take(nser)
@@ -296,12 +298,12 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
         .filter_map(|(si, s)| {
             let outer = (r - (nser - 1 - si) as f32 * band).min(r);
             let inner = (r - (nser - si) as f32 * band).max(ri);
-            (outer - inner >= 1.0).then_some((s, outer, inner))
+            (outer - inner >= 1.0).then_some((si, s, outer, inner))
         })
         .collect();
     let mut budget = MAX_WEDGES;
     let mut labels = Vec::new();
-    for (k, (s, outer, inner)) in rings.iter().enumerate() {
+    for (k, (si, s, outer, inner)) in rings.iter().enumerate() {
         // The white separator is 1.5 units wide, wider than a one-pixel band: on a thin ring it
         // would paint over the fill of this ring and its neighbour, so such rings keep only fill.
         let stroke = if outer - inner > 1.0 { Some((WHITE, 1.5)) } else { None };
@@ -320,8 +322,8 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
         for (j, v) in slices {
             let sweep = (v / total) as f32 * TAU;
             if sweep > 1e-4 {
-                let fill = point_color(data, j);
-                wedge(ctx, &ring, a, sweep, fill);
+                let (fill, stroke) = points::point_fill(chart, *si, j, point_color(data, j), stroke);
+                wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill);
                 if chart.data_labels && n <= MAX_LABELS {
                     let t = f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None);
                     let mid = a + sweep / 2.0;
@@ -494,12 +496,26 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         let t = ctx.fit(labels.get(j).map(String::as_str).unwrap_or(""), ctx.font_size("x_axis", LABEL_SIZE), lw.max(20.0));
         ctx.text_role("x_axis", p[0], p[1], &t, LABEL_SIZE, TEXT, align, valign);
     }
-    for s in &data.series {
+    for (si, s) in data.series.iter().enumerate() {
         let mut pts: Vec<[f32; 2]> = (0..ncat).map(|j| pt(ang(j), sc.frac(s.values.get(j).copied().flatten().unwrap_or(sc.min)) * r)).collect();
         if let Some(p) = pts.first().copied() {
             pts.push(p);
         }
-        ctx.line(pts, s.color, 2.0);
+        ctx.line(pts.clone(), s.color, 2.0);
+        // The segment ending at a point takes the point's line colour; a point's own marker is
+        // drawn even though the series itself has none.
+        for j in 0..ncat {
+            if let Some(color) = points::line_color(chart, si, j)
+                && let (Some(from), Some(to)) = (pts.get(if j == 0 { ncat - 1 } else { j - 1 }).copied(), pts.get(j).copied())
+            {
+                ctx.line(vec![from, to], color, 2.0);
+            }
+        }
+        for (j, at) in pts.iter().enumerate().take(ncat) {
+            if let Some(m) = points::mark(chart, si, j, 3.5, s.color) {
+                points::draw_mark(ctx, *at, &m);
+            }
+        }
     }
 }
 

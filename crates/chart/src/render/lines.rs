@@ -1,6 +1,8 @@
 use super::frame::Bx;
+use super::points;
 use super::trend::clip_unit;
 use super::{Ctx, DARK_TEXT, MAX_LINE_PTS, MAX_MARKERS, PI, Prim, Rgba, WHITE};
+use crate::Chart;
 use std::collections::HashSet;
 
 // ---------------------------------------------------------------- helpers
@@ -225,6 +227,68 @@ pub(super) fn draw_markers(ctx: &mut Ctx, pts: impl Iterator<Item = [f32; 2]>, r
 /// Whether a marker lies within the inclusive plot bounds.
 pub(super) fn inside_plot(p: [f32; 2], plot: Bx) -> bool {
     p[0] >= plot.x && p[0] <= plot.right() && p[1] >= plot.y && p[1] <= plot.bottom()
+}
+
+/// The series' regular markers, leaving out points whose own format replaces or hides theirs
+/// (those are drawn after [`style_series`] so the series style cannot overwrite them).
+pub(super) fn draw_base_markers(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &[Option<[f32; 2]>], r: f32, color: Rgba, plot: Option<Bx>) {
+    let inside = |p: &[f32; 2]| plot.is_none_or(|b| inside_plot(*p, b));
+    if !points::has_overrides(chart, si) {
+        let it = pts.iter().flatten().copied();
+        match plot {
+            Some(b) => draw_markers(ctx, it.filter(|p| inside_plot(*p, b)), r, color),
+            None => draw_markers(ctx, it, r, color),
+        }
+        return;
+    }
+    let mut seen = HashSet::new();
+    for (j, p) in pts.iter().enumerate() {
+        let Some(p) = p else { continue };
+        if !inside(p) || points::hides_marker(chart, si, j) || points::replaces_marker(chart, si, j) {
+            continue;
+        }
+        if seen.len() >= MAX_MARKERS {
+            break;
+        }
+        if seen.insert(((p[0] * 0.5) as i32, (p[1] * 0.5) as i32)) {
+            ctx.out.push(Prim::Circle { cx: p[0], cy: p[1], r, fill: Some(color), stroke: Some((WHITE, 0.75)) });
+        }
+    }
+}
+
+/// Markers a point's own format asks for, drawn over the series-styled line and markers.
+pub(super) fn draw_point_markers(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &[Option<[f32; 2]>], r: f32, color: Rgba, plot: Option<Bx>) {
+    if !points::has_overrides(chart, si) {
+        return;
+    }
+    let inside = |p: &[f32; 2]| plot.is_none_or(|b| inside_plot(*p, b));
+    let mut drawn = 0usize;
+    for (j, p) in pts.iter().enumerate() {
+        let Some(p) = p else { continue };
+        if !inside(p) || drawn >= MAX_MARKERS {
+            continue;
+        }
+        if let Some(m) = points::mark(chart, si, j, r, color) {
+            points::draw_mark(ctx, *p, &m);
+            drawn += 1;
+        }
+    }
+}
+
+/// Redraws the segments that end at a point with the point's line colour. The segment runs from
+/// the previous plotted point, so a gap (or a point outside the plot) keeps the series colour.
+pub(super) fn draw_point_segments(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &[Option<[f32; 2]>], width: f32, plot: Option<Bx>) {
+    if !points::has_overrides(chart, si) {
+        return;
+    }
+    let inside = |p: &[f32; 2]| plot.is_none_or(|b| inside_plot(*p, b));
+    for (j, p) in pts.iter().enumerate().skip(1) {
+        let Some(color) = points::line_color(chart, si, j) else { continue };
+        let (Some(a), Some(b)) = (pts.get(j - 1).copied().flatten(), p.as_ref().copied()) else { continue };
+        if inside(&a) && inside(&b) {
+            ctx.line(vec![a, b], color, width);
+        }
+    }
 }
 
 /// Clips disconnected runs to the plot before drawing or smoothing them.

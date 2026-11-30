@@ -15,6 +15,7 @@ mod frame;
 mod kinds;
 mod legend;
 mod lines;
+mod points;
 mod table;
 mod trend;
 

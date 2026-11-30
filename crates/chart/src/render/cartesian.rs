@@ -1,6 +1,7 @@
 use super::frame::{Bx, CatAxis, ValAxis, frame, on, value_range};
 use super::legend::cat_label;
-use super::lines::{draw_area_run, draw_clipped_runs, draw_markers, inside_plot, style_series};
+use super::lines::{draw_area_run, draw_base_markers, draw_clipped_runs, draw_point_markers, draw_point_segments, inside_plot, style_series};
+use super::points;
 use super::trend::{draw_trend_labels, draw_trendlines, max_backward, max_forward, max_forward_slots, supports_trendline};
 use super::{
     Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, MAX_CATS, MAX_LABELS, MAX_MARKERS, MIN_BAR_PX, Prim, Rgba, Scale, SeriesData, TEXT,
@@ -434,16 +435,28 @@ fn draw_area_series(
     draw_area_run(ctx, top, base, g.cw, s.color);
 }
 
+/// Per-point overrides a bar series takes from its format.
+#[derive(Clone, Copy)]
+struct BarOpts {
+    series: usize,
+    slot: f32,
+    stacked: bool,
+}
+
 /// Draws one column/bar series: a rectangle per category (merged hairlines per pixel column),
-/// with data labels placed inside or beside the bar.
-fn draw_bar_series(ctx: &mut Ctx, s: &SeriesData, row: &[Option<(f64, f64)>], sc: &Scale, g: &SeriesGeom, slot: f32, stacked: bool) {
+/// with data labels placed inside or beside the bar. Point formats override the fill and border
+/// of their own bar; such a series is never merged per pixel column, since the bars differ.
+fn draw_bar_series(ctx: &mut Ctx, chart: &Chart, s: &SeriesData, row: &[Option<(f64, f64)>], sc: &Scale, g: &SeriesGeom, opts: BarOpts) {
     let fmt = Fmt::new(&s.number_format);
+    let base_stroke = (g.style == 9).then_some((WHITE, 1.0));
+    let per_point = points::has_overrides(chart, opts.series);
     // Hairline bars are merged per pixel column (their envelope is what shows).
-    let cull = merge_hairlines(g.bw, g.labels_on);
-    let stroke = (g.style == 9).then_some((WHITE, 1.0));
-    let mut sink = BarSink::new(g.bw, g.horizontal, s.color, stroke, g.nslots, slot);
+    let cull = merge_hairlines(g.bw, g.labels_on) && !per_point;
+    let (series_fill, series_stroke) = points::fill(chart, opts.series, None, s.color, base_stroke);
+    let mut sink = BarSink::new(g.bw, g.horizontal, series_fill, series_stroke, g.nslots, opts.slot);
     for (j, sp) in row.iter().enumerate() {
         let Some((b, t)) = sp else { continue };
+        let (fill, stroke) = if per_point { points::fill(chart, opts.series, Some(j), s.color, base_stroke) } else { (series_fill, series_stroke) };
         let baseline = if sc.logarithmic && *b <= 0.0 { sc.min } else { *b };
         let (pb, pt) = (val_pos(baseline, sc, g), val_pos(*t, sc, g));
         let c = cat_center(g, j);
@@ -452,11 +465,11 @@ fn draw_bar_series(ctx: &mut Ctx, s: &SeriesData, row: &[Option<(f64, f64)>], sc
         if cull {
             sink.bar(ctx, true, c, lo, len);
         } else if g.horizontal {
-            let y = c + g.group_width / 2.0 - g.bw - slot * g.separation * g.bw;
-            ctx.rect(lo, y, len, g.bw, s.color, edge(stroke, g.bw, len));
+            let y = c + g.group_width / 2.0 - g.bw - opts.slot * g.separation * g.bw;
+            ctx.rect(lo, y, len, g.bw, fill, edge(stroke, g.bw, len));
         } else {
-            let x = c - g.group_width / 2.0 + slot * g.separation * g.bw;
-            ctx.rect(x, lo, g.bw, len, s.color, edge(stroke, g.bw, len));
+            let x = c - g.group_width / 2.0 + opts.slot * g.separation * g.bw;
+            ctx.rect(x, lo, g.bw, len, fill, edge(stroke, g.bw, len));
         }
         if !g.labels_on {
             continue;
@@ -465,18 +478,18 @@ fn draw_bar_series(ctx: &mut Ctx, s: &SeriesData, row: &[Option<(f64, f64)>], sc
         let text = fmt.format(v, None);
         let mid = (pb + pt) / 2.0;
         if g.horizontal {
-            let y = c + g.group_width / 2.0 - g.bw / 2.0 - slot * g.separation * g.bw;
-            if stacked {
-                ctx.text(mid, y, &text, LABEL_SIZE, on(s.color), (HAlign::Center, VAlign::Middle));
+            let y = c + g.group_width / 2.0 - g.bw / 2.0 - opts.slot * g.separation * g.bw;
+            if opts.stacked {
+                ctx.text(mid, y, &text, LABEL_SIZE, on(fill), (HAlign::Center, VAlign::Middle));
             } else if v >= 0.0 {
                 ctx.text(pb.max(pt) + 3.0, y, &text, LABEL_SIZE, TEXT, (HAlign::Left, VAlign::Middle));
             } else {
                 ctx.text(lo - 3.0, y, &text, LABEL_SIZE, TEXT, (HAlign::Right, VAlign::Middle));
             }
         } else {
-            let x = c - g.group_width / 2.0 + g.bw / 2.0 + slot * g.separation * g.bw;
-            if stacked {
-                ctx.text(x, mid, &text, LABEL_SIZE, on(s.color), (HAlign::Center, VAlign::Middle));
+            let x = c - g.group_width / 2.0 + g.bw / 2.0 + opts.slot * g.separation * g.bw;
+            if opts.stacked {
+                ctx.text(x, mid, &text, LABEL_SIZE, on(fill), (HAlign::Center, VAlign::Middle));
             } else if v >= 0.0 {
                 ctx.text(x, lo - 2.0, &text, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
             } else {
@@ -490,13 +503,16 @@ fn draw_bar_series(ctx: &mut Ctx, s: &SeriesData, row: &[Option<(f64, f64)>], sc
 /// Per-series overrides a line takes from its format: stroke width, smoothing and markers.
 #[derive(Clone, Copy)]
 struct LineOpts {
+    series: usize,
     width: f32,
     smooth: bool,
     markers: bool,
 }
 
-/// Draws one line series: clipped, log-filtered runs, then point markers and data labels.
-fn draw_line_series(ctx: &mut Ctx, s: &SeriesData, row: &[Option<(f64, f64)>], sc: &Scale, g: &SeriesGeom, opts: LineOpts) {
+/// Draws one line series: clipped, log-filtered runs, then point markers and data labels. The
+/// series formatting is applied here so per-point markers and segment colours can be drawn over
+/// it, and the data labels stay on top.
+fn draw_line_series(ctx: &mut Ctx, chart: &Chart, s: &SeriesData, row: &[Option<(f64, f64)>], sc: &Scale, g: &SeriesGeom, opts: LineOpts) {
     let fmt = Fmt::new(&s.number_format);
     let pts: Vec<Option<[f32; 2]>> = row
         .iter()
@@ -519,7 +535,17 @@ fn draw_line_series(ctx: &mut Ctx, s: &SeriesData, row: &[Option<(f64, f64)>], s
         }
     }
     if opts.markers && g.cw >= 3.0 {
-        draw_markers(ctx, pts.iter().flatten().copied().filter(|p| inside_plot(*p, g.plot)), 3.5, s.color);
+        draw_base_markers(ctx, chart, opts.series, &pts, 3.5, s.color, Some(g.plot));
+    }
+    let spec = chart.format.series.get(&opts.series);
+    style_series(ctx, start, spec, s.color);
+    // A smoothed curve has no straight segment to recolour, so its points keep the series line.
+    let width = spec.and_then(|s| s.line_width).unwrap_or(opts.width);
+    if !opts.smooth && !spec.is_some_and(|s| s.no_line) {
+        draw_point_segments(ctx, chart, opts.series, &pts, width, Some(g.plot));
+    }
+    if g.cw >= 3.0 {
+        draw_point_markers(ctx, chart, opts.series, &pts, 3.5, s.color, Some(g.plot));
     }
     if g.labels_on {
         for (j, p) in pts.iter().enumerate() {
@@ -611,21 +637,34 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
             let style_start = ctx.out.len();
             match pass {
                 0 => draw_area_series(ctx, s, row, &sc, &geom, &mut area_labels),
-                1 => draw_bar_series(ctx, s, row, &sc, &geom, slot_of.get(i).copied().unwrap_or(0) as f32, fam != Fam::Col),
+                1 => draw_bar_series(
+                    ctx,
+                    chart,
+                    s,
+                    row,
+                    &sc,
+                    &geom,
+                    BarOpts { series: i, slot: slot_of.get(i).copied().unwrap_or(0) as f32, stacked: fam != Fam::Col },
+                ),
                 _ => {
                     let kind = kinds.get(i).copied().unwrap_or(ChartKind::Line);
                     let smooth = chart.format.series.get(&i).and_then(|f| f.smooth).unwrap_or(s.smooth);
+                    // Point overrides are applied inside the line and bar passes, after their
+                    // series formatting; only areas still take the series style here.
                     draw_line_series(
                         ctx,
+                        chart,
                         s,
                         row,
                         &sc,
                         &geom,
-                        LineOpts { width: line_style_width(chart.style), smooth, markers: has_markers(chart, i, kind) },
+                        LineOpts { series: i, width: line_style_width(chart.style), smooth, markers: has_markers(chart, i, kind) },
                     );
                 }
             }
-            style_series(ctx, style_start, chart.format.series.get(&i), s.color);
+            if pass == 0 {
+                style_series(ctx, style_start, chart.format.series.get(&i), s.color);
+            }
         }
         for (x, y, t) in area_labels.drain(..) {
             ctx.text(x, y, &t, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
@@ -729,18 +768,23 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                 ctx.out.push(Prim::Circle { cx: p[0], cy: p[1], r, fill: Some(fill), stroke: Some((WHITE, 0.75)) });
             }
         } else {
+            let spec = chart.format.series.get(&i);
+            let smooth = spec.and_then(|s| s.smooth).unwrap_or(s.smooth);
             let lines = chart.kind == ChartKind::ScatterLines
                 || s.kind == ChartKind::ScatterLines
-                || chart.format.series.get(&i).is_some_and(|s| s.line_width.is_some() && !s.no_line);
+                || spec.is_some_and(|s| s.line_width.is_some() && !s.no_line);
             if lines {
-                draw_clipped_runs(ctx, &px, s.color, plot, chart.format.series.get(&i).and_then(|s| s.smooth).unwrap_or(s.smooth));
+                draw_clipped_runs(ctx, &px, s.color, plot, smooth);
             }
             if !lines || px.len() <= 500 {
-                draw_markers(ctx, px.iter().flatten().copied().filter(|p| inside_plot(*p, plot)), 3.5, s.color);
+                draw_base_markers(ctx, chart, i, &px, 3.5, s.color, Some(plot));
             }
-        }
-        if !bubble {
-            style_series(ctx, style_start, chart.format.series.get(&i), s.color);
+            style_series(ctx, style_start, spec, s.color);
+            let width = spec.and_then(|s| s.line_width).unwrap_or(2.25);
+            if lines && !smooth && !spec.is_some_and(|s| s.no_line) {
+                draw_point_segments(ctx, chart, i, &px, width, Some(plot));
+            }
+            draw_point_markers(ctx, chart, i, &px, 3.5, s.color, Some(plot));
         }
         if chart.data_labels && pts.len() <= MAX_LABELS {
             let label_format = Fmt::new(&s.number_format);
