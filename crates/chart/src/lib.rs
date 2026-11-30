@@ -89,6 +89,22 @@ pub enum Prim {
         fill: Option<Rgba>,
         stroke: Option<(Rgba, f32)>,
     },
+    /// A picture fill: encoded image bytes drawn into the `x`/`y`/`w`/`h` box.
+    ///
+    /// `source` crops the decoded picture, as `[left, top, right, bottom]` fractions of its
+    /// width and height (`None` is the whole picture); tiling is laid out as many `Image` prims,
+    /// each already clipped to its shape. `alpha` is the opacity in `0.0..=1.0`.
+    Image {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        #[serde(with = "gridcraft_model::b64::shared")]
+        data: std::sync::Arc<Vec<u8>>,
+        mime: String,
+        alpha: f32,
+        source: Option<[f32; 4]>,
+    },
     /// Text anchored at `(x, y)` per `align`/`valign`, rotated by `rotation` radians about the anchor.
     Text {
         /// Element used to select and format the text (title, legend, axes, data labels, trendline).

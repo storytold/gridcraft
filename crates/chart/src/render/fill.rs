@@ -295,6 +295,108 @@ fn lerp(a: Rgba, b: Rgba, f: f32) -> Rgba {
     [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2]), mix(a[3], b[3])]
 }
 
+/// Most picture tiles one fill may produce; past this the remaining shape is left unpainted,
+/// keeping a hostile `a:tile` from flooding the primitive list.
+const MAX_IMAGE_TILES: i64 = 256;
+/// Smallest tile edge in points, so tiny scales cannot ask for billions of tiles.
+const MIN_TILE: f32 = 1.0;
+
+/// Image primitives for `picture` inside `rect`, clipped to the shape.
+///
+/// Without a tile this is one primitive stretching the (cropped) picture across `rect`. A tile
+/// repeats the picture in a grid: the scale is the tile size as a percentage of the shape, the
+/// offsets shift the grid, and the alignment token anchors it. Each emitted box is the tile's
+/// visible part, its `source` reduced to the same part of the picture. `None` when the picture cannot be rendered at all (so the caller keeps the
+/// solid fill); an empty vector when it is valid but paints nothing, such as a zero tile scale.
+pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFill) -> Option<Vec<Prim>> {
+    let picture = picture.clone().sanitized()?;
+    if ![rect.x, rect.y, rect.w, rect.h].iter().all(|v| v.is_finite()) || rect.w <= 0.0 || rect.h <= 0.0 {
+        return Some(Vec::new());
+    }
+    let alpha = picture.alpha.map_or(1.0, |a| f32::from(a) / 100.0).clamp(0.0, 1.0);
+    let full = [0.0, 0.0, 1.0, 1.0];
+    let crop = picture.source_rect.map_or(full, |r| [r[0] / 100.0, r[1] / 100.0, r[2] / 100.0, r[3] / 100.0]);
+    if crop[2] - crop[0] <= EPS || crop[3] - crop[1] <= EPS {
+        return Some(Vec::new());
+    }
+    let image = |x: f32, y: f32, w: f32, h: f32, source: Option<[f32; 4]>| Prim::Image {
+        x,
+        y,
+        w,
+        h,
+        data: picture.data.clone(),
+        mime: picture.mime.clone(),
+        alpha,
+        source,
+    };
+    let Some(tile) = picture.tile.as_ref() else {
+        return Some(vec![image(rect.x, rect.y, rect.w, rect.h, (crop != full).then_some(crop))]);
+    };
+    let scale = |v: Option<f32>| v.map_or(1.0, |pct| (pct / 100.0).clamp(0.0, 1.0));
+    let (sx, sy) = (scale(tile.scale_x), scale(tile.scale_y));
+    if sx <= 0.0 || sy <= 0.0 {
+        return Some(Vec::new());
+    }
+    let (tw, th) = ((rect.w * sx).max(MIN_TILE), (rect.h * sy).max(MIN_TILE));
+    let (ax, ay) = tile_align(tile.align.as_deref());
+    let ox = rect.x + ax * (rect.w - tw) + tile.offset_x.unwrap_or(0.0) / 100.0 * tw;
+    let oy = rect.y + ay * (rect.h - th) + tile.offset_y.unwrap_or(0.0) / 100.0 * th;
+    // Tile indices whose box intersects the shape. Float-to-int casts saturate, and the budget
+    // stops a grid the shape cannot reasonably need.
+    let k0 = (((rect.x - ox) / tw).floor() as i64).max(-MAX_IMAGE_TILES);
+    let k1 = (((rect.right() - ox) / tw).ceil() as i64).min(MAX_IMAGE_TILES);
+    let l0 = (((rect.y - oy) / th).floor() as i64).max(-MAX_IMAGE_TILES);
+    let l1 = (((rect.bottom() - oy) / th).ceil() as i64).min(MAX_IMAGE_TILES);
+    let mut out = Vec::new();
+    for j in l0..l1 {
+        let ty = oy + j as f32 * th;
+        let y0 = ty.max(rect.y);
+        let y1 = (ty + th).min(rect.bottom());
+        if y1 <= y0 {
+            continue;
+        }
+        let v0 = ((y0 - ty) / th).clamp(0.0, 1.0);
+        let v1 = ((y1 - ty) / th).clamp(0.0, 1.0);
+        for k in k0..k1 {
+            if out.len() >= MAX_IMAGE_TILES as usize {
+                return Some(out);
+            }
+            let tx = ox + k as f32 * tw;
+            let x0 = tx.max(rect.x);
+            let x1 = (tx + tw).min(rect.right());
+            if x1 <= x0 {
+                continue;
+            }
+            let u0 = ((x0 - tx) / tw).clamp(0.0, 1.0);
+            let u1 = ((x1 - tx) / tw).clamp(0.0, 1.0);
+            let source = [
+                crop[0] + (crop[2] - crop[0]) * u0,
+                crop[1] + (crop[3] - crop[1]) * v0,
+                crop[0] + (crop[2] - crop[0]) * u1,
+                crop[1] + (crop[3] - crop[1]) * v1,
+            ];
+            let cropped = source != full;
+            out.push(image(x0, y0, x1 - x0, y1 - y0, cropped.then_some(source)));
+        }
+    }
+    Some(out)
+}
+
+/// The tile grid's anchor inside the shape for a DrawingML `a:tile@algn` token.
+fn tile_align(align: Option<&str>) -> (f32, f32) {
+    match align.unwrap_or("tl") {
+        "ctr" => (0.5, 0.5),
+        "tr" => (1.0, 0.0),
+        "br" => (1.0, 1.0),
+        "bl" => (0.0, 1.0),
+        "t" => (0.5, 0.0),
+        "b" => (0.5, 1.0),
+        "l" => (0.0, 0.5),
+        "r" => (1.0, 0.5),
+        _ => (0.0, 0.0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

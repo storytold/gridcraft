@@ -8,6 +8,7 @@ use crate::*;
 mod budget;
 mod data_table;
 mod effects;
+mod picture;
 
 const ALL_KINDS: [ChartKind; 28] = [
     ChartKind::ColumnClustered,
@@ -879,6 +880,7 @@ fn coords(p: &Prim) -> Vec<f32> {
         Prim::Polygon { pts, .. } => pts.iter().flat_map(|p| [p[0], p[1]]).collect(),
         Prim::Wedge { cx, cy, r_outer, r_inner, a0, a1, .. } => vec![*cx, *cy, *r_outer, *r_inner, *a0, *a1],
         Prim::Circle { cx, cy, r, .. } => vec![*cx, *cy, *r],
+        Prim::Image { x, y, w, h, .. } => vec![*x, *y, x + w, y + h],
         Prim::Text { x, y, size, rotation, .. } => vec![*x, *y, *size, *rotation],
     }
 }
@@ -889,7 +891,9 @@ fn assert_sane(prims: &[Prim], w: f32, h: f32) {
         assert!(coords(p).iter().all(|v| v.is_finite()), "non-finite: {p:?}");
         let inside = |x: f32, y: f32| x >= -eps && x <= w + eps && y >= -eps && y <= h + eps;
         match p {
-            Prim::Rect { x, y, w: rw, h: rh, .. } => assert!(inside(*x, *y) && inside(x + rw, y + rh), "{p:?}"),
+            Prim::Rect { x, y, w: rw, h: rh, .. } | Prim::Image { x, y, w: rw, h: rh, .. } => {
+                assert!(inside(*x, *y) && inside(x + rw, y + rh), "{p:?}");
+            }
             Prim::Line { pts, .. } | Prim::Polygon { pts, .. } => assert!(pts.iter().all(|q| inside(q[0], q[1])), "{p:?}"),
             Prim::Wedge { cx, cy, r_outer, .. } => assert!(inside(cx - r_outer, cy - r_outer) && inside(cx + r_outer, cy + r_outer), "{p:?}"),
             Prim::Circle { cx, cy, r, .. } => assert!(inside(cx - r, cy - r) && inside(cx + r, cy + r), "{p:?}"),

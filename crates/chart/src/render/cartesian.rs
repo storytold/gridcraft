@@ -541,6 +541,7 @@ fn draw_bar_series(
     let (series_fill, series_stroke) = points::fill(chart, opts.series, None, s.color, base_stroke);
     let series_pattern = chart.format.series.get(&opts.series).and_then(|f| f.pattern.as_ref()).filter(|p| pattern::renderable(p));
     let series_gradient = chart.format.series.get(&opts.series).and_then(|f| f.gradient.as_ref()).filter(|g| fill::renderable(g));
+    let series_picture = chart.format.series.get(&opts.series).and_then(|f| f.picture.as_ref());
     // Merged hairline runs cannot show a pattern or ramp, so they keep its background colour.
     let solid = match series_pattern {
         Some(p) => pattern::mid_color(p).unwrap_or(series_fill),
@@ -564,18 +565,20 @@ fn draw_bar_series(
             sink.bar(ctx, true, c, lo, len);
         } else {
             // A point gradient beats its own solid fill and the series format; a point solid
-            // fill beats the series pattern. Within the series format, pattern beats gradient.
-            // The budget degrades remaining bars to the background/midpoint colour.
-            let (bar_pattern, gradient, fill) = if let Some(g) = point_gradient {
-                (None, band(g, &mut band_budget), fill::mid_color(g))
+            // fill beats the series pattern. Within the series format, picture beats pattern,
+            // which beats gradient. The budget degrades remaining bars to the background colour.
+            let (picture, bar_pattern, gradient, fill) = if let Some(g) = point_gradient {
+                (None, None, band(g, &mut band_budget), fill::mid_color(g))
             } else if point_fill {
-                (None, None, fill)
+                (None, None, None, fill)
+            } else if let Some(p) = series_picture {
+                (Some(p), None, None, solid)
             } else if let Some(p) = series_pattern {
-                (Some(p), None, pattern::mid_color(p).unwrap_or(solid))
+                (None, Some(p), None, pattern::mid_color(p).unwrap_or(solid))
             } else if let Some(g) = series_gradient {
-                (None, band(g, &mut band_budget), solid)
+                (None, None, band(g, &mut band_budget), solid)
             } else {
-                (None, None, fill)
+                (None, None, None, fill)
             };
             let rect = if g.horizontal {
                 let y = c + g.group_width / 2.0 - g.bw - opts.slot * g.separation * g.bw;
@@ -593,7 +596,7 @@ fn draw_bar_series(
             if let Some(fx) = fx {
                 ctx.out.extend(effects::backdrop(&shape, fill, fx));
             }
-            ctx.fill_rect(rect, bar_pattern, gradient, Some(fill), edge(stroke, rect.w, rect.h));
+            ctx.fill_rect(rect, picture, bar_pattern, gradient, Some(fill), edge(stroke, rect.w, rect.h));
             if let Some(fx) = fx {
                 ctx.out.extend(effects::overlay(&shape, fill, fx));
             }

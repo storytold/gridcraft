@@ -91,9 +91,11 @@ pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
         if !t.is_empty() {
             let format = ctx.format.text_style("y_axis_title");
             let t = if format.caps { t.to_uppercase() } else { t };
+            let size = format.size.unwrap_or(AXIS_TITLE_SIZE);
+            ctx.text_picture(area.x, area.cy(), &t, size, HAlign::Center, VAlign::Top, format.picture.as_ref());
             ctx.text_prim(Prim::Text {
                 role: "y_axis_title".into(),
-                size: format.size.unwrap_or(AXIS_TITLE_SIZE),
+                size,
                 color: format.color.unwrap_or(TEXT),
                 bold: format.bold.unwrap_or(false),
                 format: Box::new(format),
@@ -159,6 +161,7 @@ fn plot_surface(ctx: &mut Ctx, plot: Bx, chart: &Chart) {
     ctx.out.extend(effects::backdrop(&shape, fill_color, &style.effects));
     ctx.fill_rect(
         plot,
+        style.picture.as_ref(),
         style.pattern.as_ref(),
         style.gradient.as_ref(),
         style.fill,

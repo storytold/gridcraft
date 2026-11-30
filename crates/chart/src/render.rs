@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
 
-use gridcraft_model::{Chart, ChartGradient, ChartKind, ChartPattern, LegendPos, LineDash, QuartileMethod, Theme, TrendlineKind};
+use gridcraft_model::{Chart, ChartGradient, ChartKind, ChartPattern, ChartPictureFill, LegendPos, LineDash, QuartileMethod, Theme, TrendlineKind};
 
 use crate::axis::{Fmt, Scale, clean, configured_scale, fixed_scale, nice_scale};
 use crate::resolve::{MAX_POINTS, MAX_SERIES, MAX_TRENDLINES, points_per_series, series_color};
@@ -200,11 +200,13 @@ impl Ctx<'_> {
         }
         let format = self.format.text_style(role);
         let text = if format.caps { s.to_uppercase() } else { s.to_string() };
+        let size = format.size.unwrap_or(size);
+        self.text_picture(x, y, &text, size, align, valign, format.picture.as_ref());
         self.text_prim(Prim::Text {
             x,
             y,
             text,
-            size: format.size.unwrap_or(size),
+            size,
             color: format.color.unwrap_or(color),
             bold: format.bold.unwrap_or(false),
             align,
@@ -234,6 +236,7 @@ impl Ctx<'_> {
             style.color = text.color.or(style.color);
             style.gradient = text.gradient.clone().or(style.gradient);
             style.pattern = text.pattern.clone().or(style.pattern);
+            style.picture = text.picture.clone().or(style.picture);
             style.bold = text.bold.or(style.bold);
             style.italic = text.italic.or(style.italic);
             style.caps = text.caps || style.caps;
@@ -269,9 +272,10 @@ impl Ctx<'_> {
                 .unwrap_or([0, 0, 0, 0]);
             self.out.extend(effects::backdrop(&shape, backdrop, &surface.effects));
             let stroke = surface.border.map(|c| (c, surface.border_width.unwrap_or(1.0))).filter(|(_, w)| *w > 0.0);
-            self.fill_rect(rect, surface.pattern.as_ref(), surface.gradient.as_ref(), fill, stroke);
+            self.fill_rect(rect, surface.picture.as_ref(), surface.pattern.as_ref(), surface.gradient.as_ref(), fill, stroke);
             self.out.extend(effects::overlay(&shape, backdrop, &surface.effects));
         }
+        self.text_picture(x, y, &text, size, align, valign, style.picture.as_ref());
         self.text_prim(Prim::Text {
             x,
             y,
@@ -289,16 +293,28 @@ impl Ctx<'_> {
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, fill: Rgba, stroke: Option<(Rgba, f32)>) {
         self.out.push(Prim::Rect { x, y, w, h, fill: Some(fill), stroke, radius: 0.0 });
     }
-    /// A filled rectangle: the pattern's motifs, else the gradient's bands, else the solid fill
-    /// (which may be transparent). The border is drawn over the fill.
+    /// A filled rectangle: the picture, else the pattern's motifs, else the gradient's bands,
+    /// else the solid fill (which may be transparent). The border is drawn over the fill. An
+    /// unrenderable picture falls through, so an empty blob keeps the solid fill.
+    #[allow(clippy::too_many_arguments)]
     fn fill_rect(
         &mut self,
         rect: Bx,
+        picture: Option<&ChartPictureFill>,
         pattern: Option<&ChartPattern>,
         gradient: Option<&ChartGradient>,
         fill: Option<Rgba>,
         stroke: Option<(Rgba, f32)>,
     ) {
+        if let Some(picture) = picture
+            && let Some(mut prims) = fill::picture_prims(rect, picture)
+        {
+            if let Some(stroke) = stroke {
+                prims.push(Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some(stroke), radius: 0.0 });
+            }
+            self.out.extend(prims);
+            return;
+        }
         if let Some(p) = pattern.filter(|p| pattern::renderable(p)) {
             let outline =
                 stroke.map(|stroke| Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some(stroke), radius: 0.0 });
@@ -310,6 +326,28 @@ impl Ctx<'_> {
         } else {
             self.out.push(Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill, stroke, radius: 0.0 });
         }
+    }
+    /// Paints a text role's picture fill behind its text box (the glyphs themselves cannot take a
+    /// picture fill, so the image covers the box the text spans).
+    #[allow(clippy::too_many_arguments)]
+    fn text_picture(&mut self, x: f32, y: f32, s: &str, size: f32, align: HAlign, valign: VAlign, picture: Option<&ChartPictureFill>) {
+        let Some(picture) = picture else { return };
+        let w = self.tw(s, size);
+        if w <= 0.0 {
+            return;
+        }
+        let h = size * 1.3;
+        let x0 = x - match align {
+            HAlign::Left => 0.0,
+            HAlign::Center => w / 2.0,
+            HAlign::Right => w,
+        };
+        let y0 = y - match valign {
+            VAlign::Top => 0.0,
+            VAlign::Middle => h / 2.0,
+            VAlign::Bottom => h,
+        };
+        self.out.extend(fill::picture_prims(Bx { x: x0, y: y0, w, h }, picture).unwrap_or_default());
     }
     fn line(&mut self, pts: Vec<[f32; 2]>, color: Rgba, width: f32) {
         if pts.len() >= 2 && width > 0.0 {
@@ -428,6 +466,7 @@ pub fn render(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure) 
     ctx.out.extend(effects::backdrop(&effects::Shape::Rect { x: 0.0, y: 0.0, w, h }, chart_fill, &area_style.effects));
     ctx.fill_rect(
         Bx { x: 0.0, y: 0.0, w, h },
+        area_style.picture.as_ref(),
         area_style.pattern.as_ref(),
         area_style.gradient.as_ref(),
         Some(area_style.fill.unwrap_or(WHITE)),
@@ -554,6 +593,33 @@ pub(crate) fn finalize(prims: Vec<Prim>, w: f32, h: f32) -> Vec<Prim> {
                 }
                 Some(Prim::Circle { cx: x, cy: y, r, fill, stroke: clamp_stroke(stroke) })
             }
+            Prim::Image { x, y, w: iw, h: ih, data, mime, alpha, source } => {
+                if !(fin(x) && fin(y) && fin(iw) && fin(ih)) || data.is_empty() || mime.is_empty() {
+                    return None;
+                }
+                let (x0, x1) = (cx(x.min(x + iw)), cx(x.max(x + iw)));
+                let (y0, y1) = (cy(y.min(y + ih)), cy(y.max(y + ih)));
+                if x1 - x0 <= 0.0 || y1 - y0 <= 0.0 {
+                    return None;
+                }
+                let source = source.and_then(|rect| {
+                    if !rect.iter().all(|v| fin(*v)) {
+                        return None;
+                    }
+                    let rect = rect.map(|v| v.clamp(0.0, 1.0));
+                    (rect[2] > rect[0] && rect[3] > rect[1]).then_some(rect)
+                });
+                Some(Prim::Image {
+                    x: x0,
+                    y: y0,
+                    w: x1 - x0,
+                    h: y1 - y0,
+                    data,
+                    mime,
+                    alpha: if fin(alpha) { alpha.clamp(0.0, 1.0) } else { 0.0 },
+                    source,
+                })
+            }
             Prim::Text { x, y, text, size, color, bold, align, valign, rotation, role, format } => {
                 if !(fin(x) && fin(y) && fin(size) && fin(rotation)) || text.is_empty() {
                     return None;
@@ -595,7 +661,7 @@ fn place_group(ctx: &mut Ctx, start: usize, position: [f32; 2], plot: Bx) {
                 include(x, y);
                 include(x + w, y + h);
             }
-            Prim::Rect { x, y, w, h, .. } => {
+            Prim::Rect { x, y, w, h, .. } | Prim::Image { x, y, w, h, .. } => {
                 include(*x, *y);
                 include(x + w, y + h);
             }
@@ -621,7 +687,7 @@ fn place_group(ctx: &mut Ctx, start: usize, position: [f32; 2], plot: Bx) {
     let dy = (position[1] * ctx.size[1]).clamp(plot.y, (plot.bottom() - (hi[1] - lo[1])).max(plot.y)) - lo[1];
     for p in ctx.out.iter_mut().skip(start) {
         match p {
-            Prim::Rect { x, y, .. } | Prim::Text { x, y, .. } => {
+            Prim::Rect { x, y, .. } | Prim::Text { x, y, .. } | Prim::Image { x, y, .. } => {
                 *x += dx;
                 *y += dy;
             }

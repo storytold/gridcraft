@@ -123,7 +123,7 @@ fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
     let backdrop = fill_color.unwrap_or([0, 0, 0, 0]);
     ctx.out.extend(effects::backdrop(&shape, backdrop, &surface.effects));
     let stroke = (width > 0.0).then_some((surface.border.unwrap_or(GRID), width));
-    ctx.fill_rect(rect, surface.pattern.as_ref(), surface.gradient.as_ref(), surface.fill, stroke);
+    ctx.fill_rect(rect, surface.picture.as_ref(), surface.pattern.as_ref(), surface.gradient.as_ref(), surface.fill, stroke);
     ctx.out.extend(effects::overlay(&shape, backdrop, &surface.effects));
 }
 

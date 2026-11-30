@@ -243,6 +243,62 @@ fn stroke_paths(pts: &[[f32; 2]], width: f32, dash: bool, closed: bool) -> Vec<P
         .collect()
 }
 
+/// Decodes a picture fill for the rasteriser, honouring its MIME type and bounding the decoder
+/// (an untrusted blob must not ask for a gigapixel allocation). `None` for formats this build
+/// does not decode, such as EMF/WMF.
+fn decode_picture(data: &[u8], mime: &str) -> Option<image::RgbaImage> {
+    let format = image::ImageFormat::from_mime_type(mime)?;
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    reader.decode().ok().map(|image| image.to_rgba8())
+}
+
+/// Composites `image` into the canvas box, sampling it with nearest-neighbour scaling and the
+/// normalized `source` crop. Consumes one unit of the scan work per drawn pixel.
+#[allow(clippy::too_many_arguments)]
+fn draw_picture(cv: &mut Canvas, x: f32, y: f32, w: f32, h: f32, image: &image::RgbaImage, alpha: f32, source: Option<[f32; 4]>) {
+    if ![x, y, w, h, alpha].iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 || alpha <= 0.0 {
+        return;
+    }
+    let (sw, sh) = (image.width() as usize, image.height() as usize);
+    if sw == 0 || sh == 0 {
+        return;
+    }
+    let crop = source.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    let crop = [crop[0].clamp(0.0, 1.0), crop[1].clamp(0.0, 1.0), crop[2].clamp(0.0, 1.0), crop[3].clamp(0.0, 1.0)];
+    if crop[2] <= crop[0] || crop[3] <= crop[1] {
+        return;
+    }
+    let x0 = x.floor().max(0.0).min(cv.w as f32) as usize;
+    let x1 = (x + w).ceil().max(0.0).min(cv.w as f32) as usize;
+    let y0 = y.floor().max(0.0).min(cv.h as f32) as usize;
+    let y1 = (y + h).ceil().max(0.0).min(cv.h as f32) as usize;
+    let raw = image.as_raw();
+    let alpha = alpha.clamp(0.0, 1.0);
+    for py in y0..y1 {
+        if cv.work == 0 {
+            return;
+        }
+        let v = crop[1] + (crop[3] - crop[1]) * ((py as f32 + 0.5 - y) / h).clamp(0.0, 0.999_999);
+        let sy = (v * sh as f32) as usize % sh;
+        for px in x0..x1 {
+            if cv.work == 0 {
+                return;
+            }
+            cv.work -= 1;
+            let u = crop[0] + (crop[2] - crop[0]) * ((px as f32 + 0.5 - x) / w).clamp(0.0, 0.999_999);
+            let sx = (u * sw as f32) as usize % sw;
+            let Some(p) = raw.get((sy * sw + sx) * 4..(sy * sw + sx) * 4 + 4) else { continue };
+            let a = (f32::from(p[3]) * alpha).round().clamp(0.0, 255.0) as u8;
+            cv.blend(px, py, [p[0], p[1], p[2], a], 1.0);
+        }
+    }
+}
+
 /// Rasterises primitives to straight RGBA8 (`w*h*4` bytes) over `background`. Empty for a zero
 /// or oversized image. Text primitives are skipped.
 pub fn rasterize(prims: &[Prim], w: u32, h: u32, background: Rgba) -> Vec<u8> {
@@ -256,6 +312,8 @@ pub fn rasterize(prims: &[Prim], w: u32, h: u32, background: Rgba) -> Vec<u8> {
         buf.extend_from_slice(&background);
     }
     let mut cv = Canvas { w, h, buf, acc: Vec::new(), work: MAX_SCAN_WORK };
+    // Tiles of one picture share their encoded bytes; decode each payload once per call.
+    let mut pictures: std::collections::HashMap<(usize, String), Option<image::RgbaImage>> = std::collections::HashMap::new();
     for p in prims {
         match p {
             Prim::Rect { x, y, w, h, fill, stroke, radius } => {
@@ -305,6 +363,13 @@ pub fn rasterize(prims: &[Prim], w: u32, h: u32, background: Rgba) -> Vec<u8> {
                 if let Some((c, sw)) = stroke {
                     let sw = sw.clamp(0.5, 50.0);
                     cv.fill(&vec![circle(*cx, *cy, r + sw / 2.0), circle(*cx, *cy, (r - sw / 2.0).max(0.0))], *c);
+                }
+            }
+            Prim::Image { x, y, w, h, data, mime, alpha, source } => {
+                let key = (std::sync::Arc::as_ptr(data) as usize, mime.clone());
+                let decoded = pictures.entry(key).or_insert_with(|| decode_picture(data, mime));
+                if let Some(image) = decoded.as_ref() {
+                    draw_picture(&mut cv, *x, *y, *w, *h, image, *alpha, *source);
                 }
             }
             Prim::Text { .. } => {}
