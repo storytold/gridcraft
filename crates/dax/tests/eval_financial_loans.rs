@@ -257,3 +257,12 @@ fn rate_scales_the_initial_guess_check_to_the_cash_flows() {
     assert_close(number("RATE(1, -2, 1, 0, 0, 0)"), 1.0, "RATE in major units");
     assert_close(number("RATE(1, -0.0000000000000002, 0.0000000000000001, 0, 0, 0)"), 1.0, "RATE in tiny units");
 }
+
+#[test]
+fn rate_accepts_a_root_whose_terms_cancel() {
+    // At 0.41 the present-value and payment terms are both near 0.084 but the inputs are ~1e-16,
+    // so the tolerance must follow the evaluated terms, not the raw inputs.
+    assert_close(number("RATE(100, -0.000000000000000041, 0.0000000000000001, -0.0000000000000001, 0, 0.41)"), 0.41, "RATE with cancelling terms");
+    // An ordinary-scale root still converges.
+    assert_close(number("RATE(1, -100, 50, 0, 0, 0.1)"), 1.0, "RATE with an ordinary root");
+}

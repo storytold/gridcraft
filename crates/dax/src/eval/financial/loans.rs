@@ -417,7 +417,11 @@ fn rate_is_solution(nper: f64, pmt: f64, pv: f64, fv: f64, rate: f64) -> bool {
     // Scale to the equation's own terms: a fixed floor would accept a constant residual whenever
     // the payments are small, so a change of monetary units must not turn a non-convergent
     // equation into a solution.
-    let scale = pv.abs().max(fv.abs()).max(pmt.abs() * nper.abs());
+    let factor = (1.0 + rate).powf(nper);
+    let series = if rate == 0.0 { nper } else { (factor - 1.0) / rate };
+    // The residual is the sum of these terms, so their magnitudes — not just the inputs — bound
+    // the rounding error left when they cancel at a root.
+    let scale = pv.abs().max(fv.abs()).max(pmt.abs() * nper.abs()).max((pv * factor).abs()).max((pmt * series).abs());
     residual.is_finite() && residual.abs() <= 1e-9 * scale
 }
 
