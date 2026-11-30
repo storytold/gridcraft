@@ -1,23 +1,892 @@
-//! Basic shapes.
+//! Basic shapes: circles, polygons, hearts, braces, action buttons and chart placeholders.
+//!
+//! Geometry follows the ECMA-376 preset definitions where those are simple (regular polygons,
+//! parallelogram/trapezoid guide values, plus, gears, ...). Curved presets (heart, cloud, braces)
+//! are flattened from the same curves Excel draws, sampled densely enough to render smoothly.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use super::{fallback, polygon};
+use super::polygon;
 use crate::{Path, ShapePreset};
 
+/// A closed path from a point list.
+fn closed(points: Vec<[f32; 2]>) -> Path {
+    Path { points, closed: true }
+}
+
+/// A stroked (unfilled) path from a point list.
+fn open(points: Vec<[f32; 2]>) -> Path {
+    Path { points, closed: false }
+}
+
+fn clamp_paths(mut paths: Vec<Path>, w: f32, h: f32) -> Vec<Path> {
+    for path in &mut paths {
+        for point in &mut path.points {
+            point[0] = point[0].clamp(0.0, w);
+            point[1] = point[1].clamp(0.0, h);
+        }
+    }
+    paths
+}
+
+/// `steps` points evenly spaced over a full ellipse, starting at 3 o'clock, y down.
+fn ellipse_points(cx: f32, cy: f32, rx: f32, ry: f32, steps: usize) -> Vec<[f32; 2]> {
+    (0..steps)
+        .map(|i| {
+            let angle = TAU * i as f32 / steps as f32;
+            [cx + rx * angle.cos(), cy + ry * angle.sin()]
+        })
+        .collect()
+}
+
+/// Inclusive arc from `start` to `end` (radians, y down).
+fn arc_points(
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    start: f32,
+    end: f32,
+    steps: usize,
+) -> Vec<[f32; 2]> {
+    (0..=steps)
+        .map(|i| {
+            let angle = start + (end - start) * i as f32 / steps as f32;
+            [cx + rx * angle.cos(), cy + ry * angle.sin()]
+        })
+        .collect()
+}
+
+/// A cubic Bézier curve, endpoints included.
+fn cubic_points(
+    p0: [f32; 2],
+    c1: [f32; 2],
+    c2: [f32; 2],
+    p1: [f32; 2],
+    steps: usize,
+) -> Vec<[f32; 2]> {
+    (0..=steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32;
+            let u = 1.0 - t;
+            let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+            [
+                a * p0[0] + b * c1[0] + c * c2[0] + d * p1[0],
+                a * p0[1] + b * c1[1] + c * c2[1] + d * p1[1],
+            ]
+        })
+        .collect()
+}
+
+/// One cubic Bézier segment: start, two controls, end.
+type CubicSegment = ([f32; 2], [f32; 2], [f32; 2], [f32; 2]);
+
+/// Flatten a chain of cubic segments, dropping duplicated joins.
+fn cubic_chain(segments: &[CubicSegment], steps: usize) -> Vec<[f32; 2]> {
+    let mut points = Vec::with_capacity(segments.len() * steps + 1);
+    for (i, &(p0, c1, c2, p1)) in segments.iter().enumerate() {
+        let segment = cubic_points(p0, c1, c2, p1, steps);
+        if i == 0 {
+            points.extend(segment);
+        } else {
+            points.extend_from_slice(&segment[1..]);
+        }
+    }
+    points
+}
+
+fn ellipse(w: f32, h: f32) -> Vec<Path> {
+    polygon(ellipse_points(w / 2.0, h / 2.0, w / 2.0, h / 2.0, 40))
+}
+
+/// Regular `n`-gon inscribed in the box, first vertex at 12 o'clock.
+fn regular_polygon(w: f32, h: f32, sides: usize) -> Vec<[f32; 2]> {
+    (0..sides)
+        .map(|i| {
+            let angle = -FRAC_PI_2 + TAU * i as f32 / sides as f32;
+            [w / 2.0 + w / 2.0 * angle.cos(), h / 2.0 + h / 2.0 * angle.sin()]
+        })
+        .collect()
+}
+
+/// Star with `points` tips; `inner_ratio` is the waist radius relative to the tip radius.
+fn star(w: f32, h: f32, points: usize, inner_ratio: f32) -> Vec<Path> {
+    let vertices = (0..points * 2)
+        .map(|i| {
+            let angle = -FRAC_PI_2 + PI * i as f32 / points as f32;
+            let radius = if i % 2 == 0 { 1.0 } else { inner_ratio };
+            [w / 2.0 + w / 2.0 * radius * angle.cos(), h / 2.0 + h / 2.0 * radius * angle.sin()]
+        })
+        .collect();
+    polygon(vertices)
+}
+
+/// Rounded rectangle with `radius` corners, flattened to a polyline.
+fn rounded_rect(w: f32, h: f32, radius: f32) -> Vec<Path> {
+    let radius = radius.min(w / 2.0).min(h / 2.0).max(0.0);
+    let steps = 6;
+    let corners = [
+        (w - radius, radius, -FRAC_PI_2),
+        (w - radius, h - radius, 0.0),
+        (radius, h - radius, FRAC_PI_2),
+        (radius, radius, PI),
+    ];
+    let mut points = Vec::with_capacity(4 * (steps + 1));
+    for (i, (cx, cy, start)) in corners.into_iter().enumerate() {
+        let arc = arc_points(cx, cy, radius, radius, start, start + FRAC_PI_2, steps);
+        if i == 0 {
+            points.extend(arc);
+        } else {
+            points.extend_from_slice(&arc[1..]);
+        }
+    }
+    vec![closed(points)]
+}
+
+fn heart(w: f32, h: f32) -> Vec<Path> {
+    let s = |x: f32, y: f32| [x / 100.0 * w, y / 100.0 * h];
+    let segments = [
+        (s(50.0, 90.0), s(20.0, 65.0), s(0.0, 45.0), s(0.0, 28.0)),
+        (s(0.0, 28.0), s(0.0, 10.0), s(15.0, 0.0), s(30.0, 0.0)),
+        (s(30.0, 0.0), s(40.0, 0.0), s(47.0, 5.0), s(50.0, 12.0)),
+        (s(50.0, 12.0), s(53.0, 5.0), s(60.0, 0.0), s(70.0, 0.0)),
+        (s(70.0, 0.0), s(85.0, 0.0), s(100.0, 10.0), s(100.0, 28.0)),
+        (s(100.0, 28.0), s(100.0, 45.0), s(80.0, 65.0), s(50.0, 90.0)),
+    ];
+    let mut points = cubic_chain(&segments, 12);
+    points.pop(); // the last point repeats the first
+    vec![closed(points)]
+}
+
+fn lightning_bolt(w: f32, h: f32) -> Vec<Path> {
+    let unit = [
+        [0.55, 0.0],
+        [0.95, 0.0],
+        [0.68, 0.40],
+        [0.92, 0.40],
+        [0.28, 1.0],
+        [0.42, 0.55],
+        [0.08, 0.55],
+        [0.32, 0.30],
+    ];
+    polygon(unit.iter().map(|&[x, y]| [x * w, y * h]).collect())
+}
+
+fn sun(w: f32, h: f32) -> Vec<Path> {
+    // Eight rays: alternating tip and waist vertices.
+    let points = (0..16)
+        .map(|i| {
+            let angle = -FRAC_PI_2 + TAU * i as f32 / 16.0;
+            let radius = if i % 2 == 0 { 1.0 } else { 0.62 };
+            [w / 2.0 + w / 2.0 * radius * angle.cos(), h / 2.0 + h / 2.0 * radius * angle.sin()]
+        })
+        .collect();
+    polygon(points)
+}
+
+fn moon(w: f32, h: f32) -> Vec<Path> {
+    // Outer left half of the ellipse plus a shallower inner arc: a lune opening to the right.
+    let mut points = arc_points(w / 2.0, h / 2.0, w / 2.0, h / 2.0, FRAC_PI_2, 3.0 * FRAC_PI_2, 16);
+    let inner = arc_points(w / 2.0, h / 2.0, w * 0.22, h / 2.0, 3.0 * FRAC_PI_2, FRAC_PI_2, 16);
+    points.extend_from_slice(&inner[1..]);
+    let last = points.len() - 1;
+    if points[last] == points[0] {
+        points.pop();
+    }
+    vec![closed(points)]
+}
+
+fn cloud(w: f32, h: f32) -> Vec<Path> {
+    // Union of four puffs over a flat base, sampled radially from the middle.
+    let circles = [
+        (0.22f32, 0.58f32, 0.20f32),
+        (0.40, 0.42, 0.24),
+        (0.62, 0.40, 0.23),
+        (0.80, 0.58, 0.19),
+    ];
+    let inside = |x: f32, y: f32| {
+        circles.iter().any(|&(cx, cy, r)| (x - cx).powi(2) + (y - cy).powi(2) <= r * r)
+            || (0.10..=0.88).contains(&x) && (0.42..=0.80).contains(&y)
+    };
+    let (cx, cy) = (0.5f32, 0.55f32);
+    let samples = 56;
+    let points = (0..samples)
+        .map(|i| {
+            let angle = TAU * i as f32 / samples as f32;
+            let (dx, dy) = (angle.cos(), angle.sin());
+            let (mut low, mut high) = (0.0f32, 0.55f32);
+            for _ in 0..20 {
+                let mid = (low + high) / 2.0;
+                if inside(cx + dx * mid, cy + dy * mid) {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            [(cx + dx * low) * w, (cy + dy * low) * h]
+        })
+        .collect();
+    polygon(points)
+}
+
+fn teardrop(w: f32, h: f32) -> Vec<[f32; 2]> {
+    let s = |x: f32, y: f32| [x * w, y * h];
+    cubic_chain(
+        &[
+            (s(0.95, 0.0), s(1.0, 0.15), s(0.95, 0.35), s(0.85, 0.50)),
+            (s(0.85, 0.50), s(0.75, 0.85), s(0.40, 1.0), s(0.20, 0.85)),
+            (s(0.20, 0.85), s(0.0, 0.70), s(0.0, 0.25), s(0.25, 0.10)),
+            (s(0.25, 0.10), s(0.45, 0.0), s(0.80, 0.0), s(0.95, 0.0)),
+        ],
+        14,
+    )
+}
+
+fn frame(w: f32, h: f32) -> Vec<Path> {
+    let t = 0.125 * w.min(h);
+    vec![
+        closed(vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]),
+        closed(vec![[t, t], [w - t, t], [w - t, h - t], [t, h - t]]),
+    ]
+}
+
+fn half_frame(w: f32, h: f32) -> Vec<Path> {
+    let t = 0.125 * w.min(h);
+    polygon(vec![[0.0, 0.0], [w, 0.0], [w, t], [t, t], [t, h], [0.0, h]])
+}
+
+fn corner(w: f32, h: f32) -> Vec<Path> {
+    let t = 0.5 * w.min(h);
+    polygon(vec![[0.0, 0.0], [w, 0.0], [w, h - t], [t, h - t], [t, h], [0.0, h]])
+}
+
+fn diag_stripe(w: f32, h: f32) -> Vec<Path> {
+    let t = 0.3 * w.min(h);
+    polygon(vec![[0.0, h], [w, 0.0], [w, t], [t, h]])
+}
+
+fn plus(w: f32, h: f32, thickness: f32) -> Vec<Path> {
+    let t = thickness.min(w / 2.0).min(h / 2.0);
+    polygon(vec![
+        [t, 0.0],
+        [w - t, 0.0],
+        [w - t, t],
+        [w, t],
+        [w, h - t],
+        [w - t, h - t],
+        [w - t, h],
+        [t, h],
+        [t, h - t],
+        [0.0, h - t],
+        [0.0, t],
+        [t, t],
+    ])
+}
+
+fn plaque_tabs(w: f32, h: f32) -> Vec<Path> {
+    let m = 0.10 * w.min(h);
+    let tab = 0.22 * w.min(h);
+    let mut paths = rounded_rect(w - 2.0 * m, h - 2.0 * m, 0.12 * w.min(h));
+    if let Some(path) = paths.first_mut() {
+        for point in &mut path.points {
+            point[0] += m;
+            point[1] += m;
+        }
+    }
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let tabs = [
+        [cx - tab / 2.0, 0.0, cx + tab / 2.0, m * 1.2],
+        [cx - tab / 2.0, h - m * 1.2, cx + tab / 2.0, h],
+        [0.0, cy - tab / 2.0, m * 1.2, cy + tab / 2.0],
+        [w - m * 1.2, cy - tab / 2.0, w, cy + tab / 2.0],
+    ];
+    for [x0, y0, x1, y1] in tabs {
+        paths.push(closed(vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]));
+    }
+    paths
+}
+
+fn square_tabs(w: f32, h: f32) -> Vec<Path> {
+    let m = 0.12 * w.min(h);
+    let tab = 0.26 * w.min(h);
+    let mut paths = vec![closed(vec![
+        [m, m],
+        [w - m, m],
+        [w - m, h - m],
+        [m, h - m],
+    ])];
+    let corners = [
+        (0.0, 0.0),
+        (w - tab, 0.0),
+        (0.0, h - tab),
+        (w - tab, h - tab),
+    ];
+    for (x0, y0) in corners {
+        paths.push(closed(vec![
+            [x0, y0],
+            [x0 + tab, y0],
+            [x0 + tab, y0 + tab],
+            [x0, y0 + tab],
+        ]));
+    }
+    paths
+}
+
+fn corner_tabs(w: f32, h: f32) -> Vec<Path> {
+    let m = 0.12 * w.min(h);
+    let tab = 0.24 * w.min(h);
+    let mut paths = vec![closed(vec![
+        [m, m],
+        [w - m, m],
+        [w - m, h - m],
+        [m, h - m],
+    ])];
+    let centers = [
+        (tab * 0.5, tab * 0.5),
+        (w - tab * 0.5, tab * 0.5),
+        (tab * 0.5, h - tab * 0.5),
+        (w - tab * 0.5, h - tab * 0.5),
+    ];
+    for (cx, cy) in centers {
+        paths.push(polygon(vec![
+            [cx, cy - tab / 2.0],
+            [cx + tab / 2.0, cy],
+            [cx, cy + tab / 2.0],
+            [cx - tab / 2.0, cy],
+        ])[0]
+        .clone());
+    }
+    paths
+}
+
+fn can(w: f32, h: f32) -> Vec<Path> {
+    let ry = 0.25 * w.min(h);
+    let (cx, cy) = (w / 2.0, h - ry);
+    let mut points = vec![[0.0, ry], [0.0, h - ry]];
+    points.extend_from_slice(&arc_points(cx, cy, w / 2.0, ry, PI, 0.0, 16)[1..]);
+    points.push([w, ry]);
+    let top = arc_points(w / 2.0, ry, w / 2.0, ry, 0.0, -PI, 16);
+    points.extend_from_slice(&top[1..]);
+    points.pop(); // repeats the starting point
+    vec![
+        closed(points),
+        closed(ellipse_points(w / 2.0, ry, w / 2.0, ry, 32)),
+    ]
+}
+
+fn cube(w: f32, h: f32) -> Vec<Path> {
+    let d = (0.25 * w.min(h)).min(w / 2.0).min(h / 2.0);
+    vec![
+        closed(vec![[0.0, d], [w - d, d], [w - d, h], [0.0, h]]),
+        closed(vec![[0.0, d], [d, 0.0], [w, 0.0], [w - d, d]]),
+        closed(vec![[w - d, d], [w, 0.0], [w, h - d], [w - d, h]]),
+    ]
+}
+
+fn bevel(w: f32, h: f32) -> Vec<Path> {
+    let t = (0.25 * w.min(h)).min(w / 2.0).min(h / 2.0);
+    polygon(vec![
+        [t, 0.0],
+        [w - t, 0.0],
+        [w, t],
+        [w, h - t],
+        [w - t, h],
+        [t, h],
+        [0.0, h - t],
+        [0.0, t],
+    ])
+}
+
+fn block_arc(w: f32, h: f32) -> Vec<Path> {
+    let t = 0.25 * w.min(h);
+    let mut points = arc_points(w / 2.0, h / 2.0, w / 2.0, h / 2.0, PI, TAU, 24);
+    let inner = arc_points(
+        w / 2.0,
+        h / 2.0,
+        (w / 2.0 - t).max(w * 0.05),
+        (h / 2.0 - t).max(h * 0.05),
+        TAU,
+        PI,
+        24,
+    );
+    points.extend(inner);
+    vec![closed(points)]
+}
+
+fn smiley_face(w: f32, h: f32) -> Vec<Path> {
+    let ss = w.min(h);
+    let eye_rx = 0.07 * ss;
+    let eye_ry = 0.11 * ss;
+    let face = polygon(ellipse_points(w / 2.0, h / 2.0, w / 2.0, h / 2.0, 40));
+    vec![
+        face[0].clone(),
+        closed(ellipse_points(0.32 * w, 0.35 * h, eye_rx, eye_ry, 16)),
+        closed(ellipse_points(0.68 * w, 0.35 * h, eye_rx, eye_ry, 16)),
+        open(arc_points(0.5 * w, 0.5 * h, 0.28 * w, 0.30 * h, 0.35, PI - 0.35, 16)),
+    ]
+}
+
+fn donut(w: f32, h: f32) -> Vec<Path> {
+    let t = 0.25 * w.min(h);
+    vec![
+        closed(ellipse_points(w / 2.0, h / 2.0, w / 2.0, h / 2.0, 40)),
+        closed(ellipse_points(w / 2.0, h / 2.0, w / 2.0 - t, h / 2.0 - t, 40)),
+    ]
+}
+
+fn no_smoking(w: f32, h: f32) -> Vec<Path> {
+    let ss = w.min(h);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let (rx, ry) = (w / 2.0, h / 2.0);
+    let t = 0.11 * ss;
+    let outer = closed(ellipse_points(cx, cy, rx, ry, 40));
+    let inner = closed(ellipse_points(
+        cx,
+        cy,
+        (rx - t).max(rx * 0.05),
+        (ry - t).max(ry * 0.05),
+        40,
+    ));
+    let p0 = [cx - 0.62 * rx, cy - 0.62 * ry];
+    let p1 = [cx + 0.62 * rx, cy + 0.62 * ry];
+    let (dx, dy) = (p1[0] - p0[0], p1[1] - p0[1]);
+    let len = (dx * dx + dy * dy).sqrt().max(f32::EPSILON);
+    let half = 0.12 * ss / 2.0;
+    let (nx, ny) = (-dy / len * half, dx / len * half);
+    let bar = closed(vec![
+        [p0[0] + nx, p0[1] + ny],
+        [p1[0] + nx, p1[1] + ny],
+        [p1[0] - nx, p1[1] - ny],
+        [p0[0] - nx, p0[1] - ny],
+    ]);
+    vec![outer, inner, bar]
+}
+
+fn folded_corner(w: f32, h: f32) -> Vec<Path> {
+    let d = (0.25 * w.min(h)).min(w / 2.0).min(h / 2.0);
+    vec![
+        closed(vec![[0.0, 0.0], [w - d, 0.0], [w, d], [w, h], [0.0, h]]),
+        closed(vec![[w - d, 0.0], [w, d], [w - d, d]]),
+    ]
+}
+
+/// Normalised brace "{" points: strokes from the top-right end to the bottom-right end, with the
+/// sharp point on the left at mid-height.
+fn brace_norm() -> Vec<[f32; 2]> {
+    cubic_chain(
+        &[
+            ([0.95, 0.0], [0.55, 0.0], [0.62, 0.10], [0.62, 0.22]),
+            ([0.62, 0.22], [0.62, 0.38], [0.52, 0.46], [0.32, 0.50]),
+            ([0.32, 0.50], [0.52, 0.54], [0.62, 0.62], [0.62, 0.78]),
+            ([0.62, 0.78], [0.62, 0.90], [0.55, 1.0], [0.95, 1.0]),
+        ],
+        10,
+    )
+}
+
+fn brace(x0: f32, span: f32, h: f32, mirror: bool) -> Path {
+    let points = brace_norm()
+        .into_iter()
+        .map(|[x, y]| {
+            let x = if mirror { 1.0 - x } else { x };
+            [x0 + x * span, y * h]
+        })
+        .collect();
+    open(points)
+}
+
+fn bracket(w: f32, h: f32, mirror: bool) -> Path {
+    let arm = (0.25 * w.min(h)).min(w / 2.0);
+    if mirror {
+        open(vec![[w - arm, 0.0], [w, 0.0], [w, h], [w - arm, h]])
+    } else {
+        open(vec![[arm, 0.0], [0.0, 0.0], [0.0, h], [arm, h]])
+    }
+}
+
+fn gear(w: f32, h: f32, teeth: usize) -> Vec<Path> {
+    let step = TAU / teeth as f32;
+    let mut points = Vec::with_capacity(teeth * 4);
+    for i in 0..teeth {
+        let base = step * i as f32;
+        for (fraction, radius) in [(0.0, 0.72), (0.18, 1.0), (0.42, 1.0), (0.60, 0.72)] {
+            let angle = base + step * fraction;
+            points.push([
+                w / 2.0 + w / 2.0 * radius * angle.cos(),
+                h / 2.0 + h / 2.0 * radius * angle.sin(),
+            ]);
+        }
+    }
+    vec![
+        closed(points),
+        closed(ellipse_points(w / 2.0, h / 2.0, 0.15 * w, 0.15 * h, 24)),
+    ]
+}
+
+fn funnel(w: f32, h: f32) -> Vec<Path> {
+    let neck = 0.18 * w;
+    polygon(vec![
+        [0.0, 0.0],
+        [w, 0.0],
+        [w / 2.0 + neck, 0.72 * h],
+        [w / 2.0 + neck, h],
+        [w / 2.0 - neck, h],
+        [w / 2.0 - neck, 0.72 * h],
+    ])
+}
+
+// ---------------------------------------------------------------------------------------------
+// Action buttons: a rounded rectangle base plus a glyph built from the same path primitives.
+// ---------------------------------------------------------------------------------------------
+
+fn button(w: f32, h: f32, mut glyphs: Vec<Path>) -> Vec<Path> {
+    let mut paths = rounded_rect(w, h, 0.14 * w.min(h));
+    paths.append(&mut glyphs);
+    paths
+}
+
+fn action_button_back_previous(w: f32, h: f32) -> Vec<Path> {
+    button(w, h, vec![closed(vec![[0.58 * w, 0.30 * h], [0.58 * w, 0.70 * h], [0.36 * w, 0.50 * h]])])
+}
+
+fn action_button_beginning(w: f32, h: f32) -> Vec<Path> {
+    button(
+        w,
+        h,
+        vec![
+            closed(vec![[0.30 * w, 0.30 * h], [0.36 * w, 0.30 * h], [0.36 * w, 0.70 * h], [0.30 * w, 0.70 * h]]),
+            closed(vec![[0.66 * w, 0.30 * h], [0.66 * w, 0.70 * h], [0.44 * w, 0.50 * h]]),
+        ],
+    )
+}
+
+fn action_button_end(w: f32, h: f32) -> Vec<Path> {
+    button(
+        w,
+        h,
+        vec![
+            closed(vec![[0.34 * w, 0.30 * h], [0.34 * w, 0.70 * h], [0.56 * w, 0.50 * h]]),
+            closed(vec![[0.64 * w, 0.30 * h], [0.70 * w, 0.30 * h], [0.70 * w, 0.70 * h], [0.64 * w, 0.70 * h]]),
+        ],
+    )
+}
+
+fn action_button_forward_next(w: f32, h: f32) -> Vec<Path> {
+    button(w, h, vec![closed(vec![[0.38 * w, 0.30 * h], [0.38 * w, 0.70 * h], [0.62 * w, 0.50 * h]])])
+}
+
+fn action_button_return(w: f32, h: f32) -> Vec<Path> {
+    button(
+        w,
+        h,
+        vec![
+            open(vec![[0.64 * w, 0.32 * h], [0.64 * w, 0.60 * h], [0.42 * w, 0.60 * h]]),
+            closed(vec![[0.42 * w, 0.50 * h], [0.42 * w, 0.70 * h], [0.30 * w, 0.60 * h]]),
+        ],
+    )
+}
+
+fn action_button_home(w: f32, h: f32) -> Vec<Path> {
+    button(
+        w,
+        h,
+        vec![
+            closed(vec![[0.50 * w, 0.28 * h], [0.72 * w, 0.48 * h], [0.28 * w, 0.48 * h]]),
+            closed(vec![[0.36 * w, 0.48 * h], [0.64 * w, 0.48 * h], [0.64 * w, 0.72 * h], [0.36 * w, 0.72 * h]]),
+        ],
+    )
+}
+
+fn action_button_help(w: f32, h: f32) -> Vec<Path> {
+    button(
+        w,
+        h,
+        vec![
+            open(vec![
+                [0.40 * w, 0.40 * h],
+                [0.42 * w, 0.32 * h],
+                [0.50 * w, 0.28 * h],
+                [0.58 * w, 0.32 * h],
+                [0.58 * w, 0.40 * h],
+                [0.50 * w, 0.48 * h],
+                [0.50 * w, 0.56 * h],
+            ]),
+            closed(ellipse_points(0.50 * w, 0.66 * h, 0.035 * w, 0.045 * h, 12)),
+        ],
+    )
+}
+
+fn action_button_information(w: f32, h: f32) -> Vec<Path> {
+    button(
+        w,
+        h,
+        vec![
+            closed(ellipse_points(0.50 * w, 0.32 * h, 0.035 * w, 0.05 * h, 12)),
+            closed(vec![[0.46 * w, 0.42 * h], [0.54 * w, 0.42 * h], [0.54 * w, 0.70 * h], [0.46 * w, 0.70 * h]]),
+        ],
+    )
+}
+
+fn action_button_document(w: f32, h: f32) -> Vec<Path> {
+    button(
+        w,
+        h,
+        vec![
+            closed(vec![[0.38 * w, 0.28 * h], [0.62 * w, 0.28 * h], [0.62 * w, 0.72 * h], [0.38 * w, 0.72 * h]]),
+            open(vec![[0.43 * w, 0.40 * h], [0.57 * w, 0.40 * h]]),
+            open(vec![[0.43 * w, 0.50 * h], [0.57 * w, 0.50 * h]]),
+            open(vec![[0.43 * w, 0.60 * h], [0.57 * w, 0.60 * h]]),
+        ],
+    )
+}
+
+fn action_button_movie(w: f32, h: f32) -> Vec<Path> {
+    button(
+        w,
+        h,
+        vec![
+            closed(vec![[0.26 * w, 0.36 * h], [0.56 * w, 0.36 * h], [0.56 * w, 0.64 * h], [0.26 * w, 0.64 * h]]),
+            closed(vec![[0.58 * w, 0.42 * h], [0.72 * w, 0.34 * h], [0.72 * w, 0.66 * h], [0.58 * w, 0.58 * h]]),
+        ],
+    )
+}
+
+fn action_button_sound(w: f32, h: f32) -> Vec<Path> {
+    button(
+        w,
+        h,
+        vec![
+            closed(vec![
+                [0.34 * w, 0.42 * h],
+                [0.42 * w, 0.42 * h],
+                [0.52 * w, 0.32 * h],
+                [0.52 * w, 0.68 * h],
+                [0.42 * w, 0.58 * h],
+                [0.34 * w, 0.58 * h],
+            ]),
+            open(arc_points(0.52 * w, 0.50 * h, 0.08 * w, 0.12 * h, -0.7, 0.7, 10)),
+            open(arc_points(0.52 * w, 0.50 * h, 0.15 * w, 0.22 * h, -0.7, 0.7, 12)),
+        ],
+    )
+}
+
+fn chart_x(w: f32, h: f32) -> Vec<Path> {
+    let thickness = 0.16 * w.min(h);
+    let half = thickness / 2.0;
+    let bar = |p0: [f32; 2], p1: [f32; 2]| {
+        let (dx, dy) = (p1[0] - p0[0], p1[1] - p0[1]);
+        let len = (dx * dx + dy * dy).sqrt().max(f32::EPSILON);
+        let (nx, ny) = (-dy / len * half, dx / len * half);
+        closed(vec![
+            [p0[0] + nx, p0[1] + ny],
+            [p1[0] + nx, p1[1] + ny],
+            [p1[0] - nx, p1[1] - ny],
+            [p0[0] - nx, p0[1] - ny],
+        ])
+    };
+    vec![
+        bar([0.20 * w, 0.20 * h], [0.80 * w, 0.80 * h]),
+        bar([0.20 * w, 0.80 * h], [0.80 * w, 0.20 * h]),
+    ]
+}
+
 pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
-    match preset {
-        ShapePreset::Ellipse => {
+    let paths = match preset {
+        // Basic shapes.
+        ShapePreset::Ellipse => ellipse(w, h),
+        ShapePreset::Triangle => polygon(vec![[w / 2.0, 0.0], [w, h], [0.0, h]]),
+        ShapePreset::RtTriangle => polygon(vec![[0.0, 0.0], [w, h], [0.0, h]]),
+        ShapePreset::Parallelogram => {
+            polygon(vec![[0.25 * w, 0.0], [w, 0.0], [0.75 * w, h], [0.0, h]])
+        }
+        ShapePreset::Trapezoid => {
+            polygon(vec![[0.25 * w, 0.0], [0.75 * w, 0.0], [w, h], [0.0, h]])
+        }
+        ShapePreset::NonIsoscelesTrapezoid => {
+            polygon(vec![[0.15 * w, 0.0], [0.65 * w, 0.0], [w, h], [0.0, h]])
+        }
+        ShapePreset::Diamond => {
+            polygon(vec![[w / 2.0, 0.0], [w, h / 2.0], [w / 2.0, h], [0.0, h / 2.0]])
+        }
+        ShapePreset::Pentagon => polygon(regular_polygon(w, h, 5)),
+        ShapePreset::Hexagon => polygon(regular_polygon(w, h, 6)),
+        ShapePreset::Heptagon => polygon(regular_polygon(w, h, 7)),
+        ShapePreset::Octagon => polygon(regular_polygon(w, h, 8)),
+        ShapePreset::Decagon => polygon(regular_polygon(w, h, 10)),
+        ShapePreset::Dodecagon => polygon(regular_polygon(w, h, 12)),
+        ShapePreset::Pie => {
             let (cx, cy) = (w / 2.0, h / 2.0);
-            let points = (0..32)
-                .map(|i| {
-                    let angle = TAU * i as f32 / 32.0;
-                    [cx + cx * angle.cos(), cy + cy * angle.sin()]
-                })
-                .collect();
+            let mut points = vec![[cx, cy]];
+            points.extend(arc_points(cx, cy, w / 2.0, h / 2.0, 0.0, 3.0 * FRAC_PI_2, 30));
             polygon(points)
         }
-        ShapePreset::Triangle => polygon(vec![[w / 2.0, 0.0], [w, h], [0.0, h]]),
-        _ => fallback(w, h),
+        ShapePreset::PieWedge => {
+            let (cx, cy) = (w / 2.0, h / 2.0);
+            let mut points = vec![[cx, cy]];
+            points.extend(arc_points(cx, cy, w / 2.0, h / 2.0, FRAC_PI_2, 3.0 * FRAC_PI_2, 20));
+            polygon(points)
+        }
+        ShapePreset::Chord => {
+            polygon(arc_points(w / 2.0, h / 2.0, w / 2.0, h / 2.0, FRAC_PI_2 / 2.0, 3.0 * FRAC_PI_2, 28))
+        }
+        ShapePreset::Teardrop => polygon(teardrop(w, h)),
+        ShapePreset::Frame => frame(w, h),
+        ShapePreset::HalfFrame => half_frame(w, h),
+        ShapePreset::Corner => corner(w, h),
+        ShapePreset::DiagStripe => diag_stripe(w, h),
+        ShapePreset::Plus => plus(w, h, 0.25 * w.min(h)),
+        ShapePreset::Plaque => rounded_rect(w, h, 0.16667 * w.min(h)),
+        ShapePreset::PlaqueTabs => plaque_tabs(w, h),
+        ShapePreset::SquareTabs => square_tabs(w, h),
+        ShapePreset::CornerTabs => corner_tabs(w, h),
+        ShapePreset::Can => can(w, h),
+        ShapePreset::Cube => cube(w, h),
+        ShapePreset::Bevel => bevel(w, h),
+        ShapePreset::BlockArc => block_arc(w, h),
+        ShapePreset::SmileyFace => smiley_face(w, h),
+        ShapePreset::Heart => heart(w, h),
+        ShapePreset::LightningBolt => lightning_bolt(w, h),
+        ShapePreset::Sun => sun(w, h),
+        ShapePreset::Moon => moon(w, h),
+        ShapePreset::Cloud => cloud(w, h),
+        ShapePreset::Donut => donut(w, h),
+        ShapePreset::NoSmoking => no_smoking(w, h),
+        ShapePreset::FoldedCorner => folded_corner(w, h),
+        ShapePreset::LeftBrace => vec![brace(0.0, w, h, false)],
+        ShapePreset::RightBrace => vec![brace(0.0, w, h, true)],
+        ShapePreset::LeftBracket => vec![bracket(w, h, false)],
+        ShapePreset::RightBracket => vec![bracket(w, h, true)],
+        ShapePreset::BracePair => vec![
+            brace(0.0, 0.46 * w, h, false),
+            brace(0.54 * w, 0.46 * w, h, true),
+        ],
+        ShapePreset::BracketPair => vec![
+            open(vec![
+                [0.20 * w, 0.0],
+                [0.0, 0.0],
+                [0.0, h],
+                [0.20 * w, h],
+            ]),
+            open(vec![
+                [0.80 * w, 0.0],
+                [w, 0.0],
+                [w, h],
+                [0.80 * w, h],
+            ]),
+        ],
+        ShapePreset::Gear6 => gear(w, h, 6),
+        ShapePreset::Gear9 => gear(w, h, 9),
+        ShapePreset::Funnel => funnel(w, h),
+
+        // Action buttons.
+        ShapePreset::ActionButtonBlank => rounded_rect(w, h, 0.14 * w.min(h)),
+        ShapePreset::ActionButtonBackPrevious => action_button_back_previous(w, h),
+        ShapePreset::ActionButtonBeginning => action_button_beginning(w, h),
+        ShapePreset::ActionButtonDocument => action_button_document(w, h),
+        ShapePreset::ActionButtonEnd => action_button_end(w, h),
+        ShapePreset::ActionButtonForwardNext => action_button_forward_next(w, h),
+        ShapePreset::ActionButtonHelp => action_button_help(w, h),
+        ShapePreset::ActionButtonHome => action_button_home(w, h),
+        ShapePreset::ActionButtonInformation => action_button_information(w, h),
+        ShapePreset::ActionButtonMovie => action_button_movie(w, h),
+        ShapePreset::ActionButtonReturn => action_button_return(w, h),
+        ShapePreset::ActionButtonSound => action_button_sound(w, h),
+
+        // Chart placeholders.
+        ShapePreset::ChartPlus => plus(w, h, 0.3 * w.min(h)),
+        ShapePreset::ChartStar => star(w, h, 5, 0.45),
+        ShapePreset::ChartX => chart_x(w, h),
+
+        _ => unreachable!("basic::path called with non-basic preset {preset:?}"),
+    };
+    clamp_paths(paths, w, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::Category;
+
+    const SIZES: [(f32, f32); 3] = [(100.0, 100.0), (200.0, 60.0), (60.0, 200.0)];
+
+    fn basic_presets() -> Vec<ShapePreset> {
+        ShapePreset::ALL
+            .iter()
+            .copied()
+            .filter(|preset| preset.category() == Category::BasicShapes)
+            .collect()
+    }
+
+    #[test]
+    fn every_basic_preset_is_implemented_and_in_bounds() {
+        let presets = basic_presets();
+        assert_eq!(presets.len(), 63);
+        for &(w, h) in &SIZES {
+            for preset in &presets {
+                let paths = path(*preset, w, h);
+                assert!(!paths.is_empty(), "{} returned no paths", preset.xml_name());
+                for path in &paths {
+                    assert!(!path.points.is_empty(), "{} returned an empty path", preset.xml_name());
+                    for &[x, y] in &path.points {
+                        assert!(x.is_finite() && y.is_finite(), "{}: non-finite point", preset.xml_name());
+                        assert!(
+                            (-0.01..=w + 0.01).contains(&x) && (-0.01..=h + 0.01).contains(&y),
+                            "{}: ({x}, {y}) outside {w}x{h}",
+                            preset.xml_name()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn action_buttons_and_chart_placeholders_are_distinct() {
+        let mut presets: Vec<ShapePreset> = basic_presets()
+            .into_iter()
+            .filter(|preset| {
+                preset.xml_name().starts_with("actionButton") || preset.xml_name().starts_with("chart")
+            })
+            .collect();
+        assert_eq!(presets.len(), 15);
+        presets.sort_by_key(|preset| preset.xml_name());
+        let mut signatures = HashSet::new();
+        for preset in presets {
+            let signature = format!("{:?}", path(preset, 100.0, 100.0));
+            assert!(
+                signatures.insert(signature),
+                "{} duplicates another action/chart shape",
+                preset.xml_name()
+            );
+        }
+    }
+
+    #[test]
+    fn spot_check_curved_presets() {
+        let heart = path(ShapePreset::Heart, 100.0, 100.0);
+        assert_eq!(heart.len(), 1);
+        assert!(heart[0].closed);
+        assert!(heart[0].points.len() >= 60);
+
+        let bolt = path(ShapePreset::LightningBolt, 100.0, 100.0);
+        assert_eq!(bolt.len(), 1);
+        assert_eq!(bolt[0].points.len(), 8);
+        assert!(bolt[0].closed);
+
+        let sun = path(ShapePreset::Sun, 100.0, 100.0);
+        assert_eq!(sun.len(), 1);
+        assert_eq!(sun[0].points.len(), 16);
+
+        let smiley = path(ShapePreset::SmileyFace, 100.0, 100.0);
+        assert_eq!(smiley.len(), 4);
+        assert!(smiley[0].closed);
+        assert!(!smiley[3].closed, "the mouth is a stroked arc");
+
+        let moon = path(ShapePreset::Moon, 100.0, 100.0);
+        assert_eq!(moon.len(), 1);
+        assert!(moon[0].points.len() >= 30);
+        assert!(moon[0].closed);
     }
 }
