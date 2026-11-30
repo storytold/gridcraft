@@ -473,3 +473,16 @@ fn a_currency_at_the_positive_bound_does_not_join_a_higher_decimal() {
     assert!(!Scalar::Currency(i64::MAX).strict_eq(&Scalar::Decimal(i64::MAX as f64 / 10_000.0)));
     assert!(Scalar::Currency(10_000).strict_eq(&Scalar::Decimal(1.0)));
 }
+
+#[test]
+fn a_table_filter_projects_inherited_pairs_in_either_order() {
+    // The table filter replaces Region, so projecting the inherited pair must drop Region before
+    // the sibling predicate runs, in either argument order.
+    let outer = |inner: &str| {
+        format!("CALCULATE(CALCULATE(COUNTROWS(Sales), {inner}), TREATAS({{ (\"East\", 1.0), (\"West\", 2.0) }}, Sales[Region], Sales[Amount]))")
+    };
+    let predicate_first = "Sales[Region] = \"East\", FILTER(ALL(Sales), TRUE()), KEEPFILTERS(Sales[Amount] > 0)";
+    let table_first = "FILTER(ALL(Sales), TRUE()), Sales[Region] = \"East\", KEEPFILTERS(Sales[Amount] > 0)";
+    assert_eq!(eval_in_paired_sales(&outer(predicate_first)), Scalar::Integer(2));
+    assert_eq!(eval_in_paired_sales(&outer(table_first)), Scalar::Integer(2));
+}

@@ -472,6 +472,6 @@ fn repeated_relationship_endpoints_share_their_key_index() {
     let storage = ModelStorage::from_model(&model).expect("storage");
     let relationships = storage.relationships();
     assert_eq!(relationships.len(), 2);
-    assert!(std::rc::Rc::ptr_eq(&relationships[0].to_rows, &relationships[1].to_rows), "the dimension index is shared");
-    assert!(!std::rc::Rc::ptr_eq(&relationships[0].from_rows, &relationships[1].from_rows), "fact indexes stay separate");
+    assert!(std::sync::Arc::ptr_eq(&relationships[0].to_rows, &relationships[1].to_rows), "the dimension index is shared");
+    assert!(!std::sync::Arc::ptr_eq(&relationships[0].from_rows, &relationships[1].from_rows), "fact indexes stay separate");
 }

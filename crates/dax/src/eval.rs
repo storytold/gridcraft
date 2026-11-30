@@ -2147,8 +2147,18 @@ impl<'a> Evaluator<'a> {
         }
         // KEEPFILTERS protects these inherited filters from the table replacement.
         let protected_rows = call.inherited_rows.get(&table_index).cloned().unwrap_or_default();
+        // Columns this table filter replaces count as narrowed before projection, whatever order
+        // the CALCULATE arguments appear in.
+        let mut replaced = call.narrowed.clone();
+        replaced.extend(
+            table
+                .columns
+                .iter()
+                .filter_map(|column| self.model.column_index(table_index, &column.name))
+                .map(|model_column| (table_index, model_column)),
+        );
         let protected_rows: Vec<RowConstraint> =
-            protected_rows.iter().filter_map(|constraint| project_constraint(constraint, keep, &call.narrowed)).collect();
+            protected_rows.iter().filter_map(|constraint| project_constraint(constraint, keep, &replaced)).collect();
         if !protected_rows.is_empty() {
             filters.row_filters.entry(table_index).or_default().extend(protected_rows);
         }

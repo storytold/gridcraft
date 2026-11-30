@@ -90,7 +90,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::model::DataModel;
 use crate::value::{Scalar, ScalarKey, distinct_key, folded_key};
@@ -1385,7 +1385,7 @@ impl StorageFootprint {
 /// maps a key value to row ids in the `to` table (the one side). Duplicate keys keep every row id
 /// in ascending order, and blank keys are indexed like any other value.
 /// One endpoint's key index: key value to row ids, shared across relationships.
-type SharedKeyIndex = Rc<BTreeMap<ScalarKey, Vec<usize>>>;
+type SharedKeyIndex = Arc<BTreeMap<ScalarKey, Vec<usize>>>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelationshipIndex {
@@ -1641,7 +1641,7 @@ fn storage_round_trips(storage: &TableStorage, table: &crate::model::ModelTable)
 
 /// The cached key index for one endpoint, built once and shared by every relationship using it.
 fn shared_key_index(cache: &mut BTreeMap<(usize, usize), SharedKeyIndex>, table: &TableStorage, table_index: usize, column: usize) -> SharedKeyIndex {
-    cache.entry((table_index, column)).or_insert_with(|| Rc::new(build_key_index(table, column))).clone()
+    cache.entry((table_index, column)).or_insert_with(|| Arc::new(build_key_index(table, column))).clone()
 }
 
 fn build_key_index(table: &TableStorage, column: usize) -> BTreeMap<ScalarKey, Vec<usize>> {
