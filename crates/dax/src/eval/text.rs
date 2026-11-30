@@ -482,12 +482,14 @@ fn format_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     };
     // Formatting is implemented for one culture only: separators are en-US and month/weekday names
     // are English. Honouring an arbitrary LocaleName is not possible here, so any other locale is
-    // rejected rather than silently producing English text under a foreign locale's label.
-    if let Some(locale) = a.optional(2) {
+    // rejected rather than silently producing English text under a foreign locale's label. Only a
+    // BLANK argument means "no locale"; an empty or whitespace-only string is an unsupported name.
+    if let Some(locale) = a.optional(2)
+        && !matches!(locale, Scalar::Blank)
+    {
         let requested = locale.to_text();
-        let requested = requested.trim();
-        if !requested.is_empty() && !requested.eq_ignore_ascii_case("en-US") {
-            return Err(EvalError::new(format!("FORMAT locale \"{requested}\" is not supported; only en-US (invariant) formatting is implemented")));
+        if !requested.trim().eq_ignore_ascii_case("en-US") {
+            return Err(EvalError::new(format!("FORMAT locale {requested:?} is not supported; only en-US (invariant) formatting is implemented")));
         }
     }
     if value.is_blank() {

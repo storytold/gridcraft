@@ -441,4 +441,7 @@ fn format_rejects_locales_it_cannot_honour() {
     // A locale that is only rejected when the value is formatted would be inconsistent; the
     // argument itself is unsupported, so a blank value still raises.
     assert!(eval_error(r##"FORMAT(BLANK(), "0.00", "de-DE")"##).contains("de-DE"));
+    // Only `Scalar::Blank` means "no locale": an empty or whitespace-only name is unsupported.
+    assert!(eval_error(r##"FORMAT(1, "0.00", "")"##).contains("not supported"));
+    assert!(eval_error(r##"FORMAT(1, "0.00", "   ")"##).contains("not supported"));
 }
