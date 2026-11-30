@@ -21,6 +21,8 @@ const ACCOUNTING_SYMBOLS: &[(&str, &str)] = &[
     ("₩ Korean", "_-[$₩-412]* #,##0_-;-[$₩-412]* #,##0_-;_-[$₩-412]* \"-\"_-;_-@_-"),
     ("R$ Portuguese (Brazil)", "_-[$R$-416]* #,##0.00_-;-[$R$-416]* #,##0.00_-;_-[$R$-416]* \"-\"??_-;_-@_-"),
     ("₽ Russian", "_-[$₽-419]* #,##0.00_-;-[$₽-419]* #,##0.00_-;_-[$₽-419]* \"-\"??_-;_-@_-"),
+    // Spanish (Costa Rica), 0x140A in [MS-LCID] §2.2.
+    ("₡ Costa Rican colón (CRC)", "_-[$₡-140A]* #,##0.00_-;-[$₡-140A]* #,##0.00_-;_-[$₡-140A]* \"-\"??_-;_-@_-"),
 ];
 
 /// Draws the Home tab: clipboard/paste menu, font, alignment, number, style, cell and editing commands with keytips.
@@ -809,6 +811,7 @@ mod accounting_symbol_tests {
             ("₩ Korean", "[$₩-412]", "₩1,235"),
             ("¥ Chinese (PRC)", "[$¥-804]", "¥1,234.50"),
             ("¥ Japanese", "[$¥-411]", "¥1,235"),
+            ("₡ Costa Rican colón (CRC)", "[$₡-140A]", "₡1,234.50"),
         ] {
             let code = ACCOUNTING_SYMBOLS.iter().find(|(l, _)| *l == label).map(|(_, c)| *c);
             let Some(code) = code else { panic!("{label} is not in the Accounting dropdown") };
@@ -818,6 +821,59 @@ mod accounting_symbol_tests {
             let symbol = tag.trim_start_matches("[$").split('-').next().unwrap_or_default();
             assert_eq!(out.fill.map(|(c, at)| (c, out.text[..at].trim_start())), Some((' ', symbol)), "{label}");
         }
+    }
+
+    #[test]
+    fn crc_accounting_format_round_trips_and_undoes() {
+        use egui_kittest::kittest::Queryable;
+        use gridcraft_engine::core::CellRef;
+        use gridcraft_engine::model::NumFmt;
+
+        let code = ACCOUNTING_SYMBOLS.iter().find(|(label, _)| *label == "₡ Costa Rican colón (CRC)").expect("CRC preset").1;
+        assert_eq!(NumberFormat::parse(code).kind(), gridcraft_engine::numfmt::FormatKind::Accounting);
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session.execute("range.setValues", json!({"range": "A1:A3", "values": [[125000], [-125000], [0]]})).unwrap();
+        session.execute("home.bold", json!({"range": "A2", "on": true})).unwrap();
+        session.execute("selection.set", json!({"range": "A1:A3"})).unwrap();
+        let original = session.active().unwrap().wb.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                craft_ui::fonts::load(ctx, crate::theme::pinned_font_definitions());
+                crate::theme::apply(ctx, false);
+            })
+            .build_ui_state(
+                |ui, app: &mut SheetApp| {
+                    let items: Vec<_> = ACCOUNTING_SYMBOLS.iter().map(|(label, code)| (*label, "home.numberFormat", json!({"code": code}))).collect();
+                    menu_items(app, ui, &items);
+                },
+                SheetApp::new(session, Default::default()),
+            );
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "₡ Costa Rican colón (CRC)").click();
+        h.run_steps(2);
+
+        let workbook = &h.state().session.active().unwrap().wb;
+        let bytes = gridcraft_xlsx::write_xlsx(workbook).unwrap();
+        let (reopened, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+        for workbook in [workbook, &reopened] {
+            let sheet = workbook.active().unwrap();
+            for (cell, value, shown) in [("A1", 125000.0, "₡125,000.00"), ("A2", -125000.0, "-₡125,000.00"), ("A3", 0.0, "₡-")] {
+                let cell = CellRef::parse(cell).unwrap();
+                let style = workbook.styles.get(sheet.style_id(cell));
+                assert_eq!(style.num_fmt.as_str(), code);
+                assert_eq!(sheet.value(cell), Value::Number(value));
+                let rendered = gridcraft_engine::display::cell_text(workbook, sheet, cell);
+                assert_eq!(rendered.split_whitespace().collect::<String>(), shown);
+            }
+            assert!(workbook.styles.get(sheet.style_id(CellRef::parse("A2").unwrap())).font.bold);
+            assert_eq!(workbook.styles.get(sheet.style_id(CellRef::parse("B1").unwrap())).num_fmt, NumFmt::default());
+        }
+
+        h.state_mut().session.execute("edit.undo", json!({})).unwrap();
+        let workbook = &h.state().session.active().unwrap().wb;
+        assert_eq!(workbook.active().unwrap().cells, original.active().unwrap().cells);
     }
 }
 
