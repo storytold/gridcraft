@@ -18,4 +18,4 @@ pub use addr::{
 pub use date::DateSystem;
 pub use picture::{MAX_PICTURE_PIXELS, PictureSizing};
 pub use region::Region;
-pub use value::{Array, CellError, Value, compare, compare_numbers, compare_text, number_to_text, sort_compare};
+pub use value::{Array, CellError, MAX_TEXT_CHARS, Value, cap_text, cap_value, compare, compare_numbers, compare_text, number_to_text, sort_compare};
