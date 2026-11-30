@@ -280,11 +280,15 @@ fn column_access(ev: &Evaluator<'_>, table: &TableValue, column: &ColumnRef) -> 
     // Only a table with the full model layout can be read at the model index; a projection
     // (`VALUES(Sales[Region])`, `ALL(Sales[Region])`) is read by column name instead. A qualified
     // column of an unrelated table must not borrow a same-named column of this table: a projection
-    // of the column's own table resolves by name, and so does a lineage-less intermediate table
-    // (`SUMMARIZECOLUMNS`/`SUMMARIZE` output), whose columns keep their model names for exactly
-    // this `GROUPBY` pattern.
+    // of the column's own table resolves by name, and a lineage-less intermediate table
+    // (`SUMMARIZECOLUMNS`/`SUMMARIZE` output) resolves a qualified column through the model
+    // identity its columns carry, never through a same-named column of another table.
     let direct = (table.lineage == Some(column.table) && table.column_index(&column.name) == Some(column.column)).then_some(column.column);
-    let by_name = if table.lineage.is_none() || table.lineage == Some(column.table) { table.column_index(&column.name) } else { None };
+    let by_name = if table.lineage == Some(column.table) {
+        table.column_index(&column.name)
+    } else {
+        (0..table.columns.len()).find(|&index| table.column_origin(index) == Some((column.table, column.column)))
+    };
     ColumnAccess { name: column.name.clone(), direct, related: related_links(ev, table, column.table, column.column), by_name }
 }
 
@@ -782,7 +786,9 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         }
         output.push(row);
     }
-    Ok(TableValue::new(columns, output))
+    let origins: Vec<Option<(usize, usize)>> =
+        layout.columns.iter().map(|column| Some((column.table, column.column))).chain(parsed.expressions.iter().map(|_| None)).collect();
+    Ok(TableValue::new(columns, output).with_column_origins(origins))
 }
 
 fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -832,7 +838,12 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         }
         rows.push(row);
     }
-    Ok(TableValue::new(output_columns, rows))
+    let origins: Vec<Option<(usize, usize)>> = columns
+        .iter()
+        .map(|column| column.derived.map_or(Some((column.table, column.column)), |_| None))
+        .chain(parsed.expressions.iter().map(|_| None))
+        .collect();
+    Ok(TableValue::new(output_columns, rows).with_column_origins(origins))
 }
 
 fn parse_summarize_columns<'a>(ev: &Evaluator<'_>, args: &'a [BoundExpr]) -> Result<SummarizeColumnsArgs<'a>, EvalError> {
@@ -1441,7 +1452,10 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     rows.sort_by(|left, right| compare_values(left, right));
     let mut seen: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
     rows.retain(|row| seen.insert(row.iter().map(ScalarKey::from).collect()));
-    Ok(TableValue::new(columns, rows))
+    // The grouping columns keep their model identity; the subtotal flags and expressions do not.
+    let mut origins: Vec<Option<(usize, usize)>> = parsed.columns.iter().map(|column| Some((column.table, column.column))).collect();
+    origins.resize(columns.len(), None);
+    Ok(TableValue::new(columns, rows).with_column_origins(origins))
 }
 
 #[allow(clippy::cognitive_complexity)]

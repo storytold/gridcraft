@@ -377,10 +377,6 @@ impl Occurrence {
             self.rows.push(row);
         }
     }
-
-    fn from_rows(rows: &[usize], key: ScalarKey) -> Self {
-        Occurrence { key, total: rows.len(), rows: rows.iter().copied().take(MAX_REPORTED_ROWS).collect() }
-    }
 }
 
 fn add_edges(adjacency: &mut BTreeMap<usize, Vec<(usize, usize)>>, facts: &RelationshipFacts) {
@@ -563,19 +559,23 @@ fn storage_facts(storage: &ModelStorage, relationship: &RelationshipIndex, index
         inactive: relationship.inactive,
         from_rows: storage.table(relationship.from_table).map_or(0, TableStorage::row_count),
         to_rows: storage.table(relationship.to_table).map_or(0, TableStorage::row_count),
-        from_keys: normalized_occurrences(&relationship.from_rows),
-        to_keys: normalized_occurrences(&relationship.to_rows),
+        // Validation builds its own strict view: the evaluator's index folds text and numeric
+        // variants for filtering, while `strict_eq` keeps text case-sensitive.
+        from_keys: column_occurrences(storage, relationship.from_table, relationship.from_column),
+        to_keys: column_occurrences(storage, relationship.to_table, relationship.to_column),
     }
 }
 
-/// Merges the exact-key index buckets under the relationship identity, so the validation compares
-/// numeric keys the way `strict_eq` joins them. The evaluator's own probes keep the exact index.
-fn normalized_occurrences(index: &BTreeMap<ScalarKey, Vec<usize>>) -> BTreeMap<ScalarKey, Occurrence> {
-    let mut merged: BTreeMap<ScalarKey, (ScalarKey, Vec<usize>)> = BTreeMap::new();
-    for (key, rows) in index {
-        merged.entry(strict_relationship_key(&key.to_scalar())).or_insert_with(|| (key.clone(), Vec::new())).1.extend(rows.iter().copied());
+/// One validation bucket per row of `column`, keyed by the strict relationship identity (numbers
+/// by value, text by exact spelling), with the original key kept for the finding.
+fn column_occurrences(storage: &ModelStorage, table: usize, column: usize) -> BTreeMap<ScalarKey, Occurrence> {
+    let mut keys: BTreeMap<ScalarKey, Occurrence> = BTreeMap::new();
+    for row in 0..storage.table(table).map_or(0, TableStorage::row_count) {
+        let value = storage.value(table, column, row).unwrap_or(Scalar::Blank);
+        let key = ScalarKey::from(&value);
+        keys.entry(strict_relationship_key(&value)).or_insert_with(|| Occurrence { key, total: 0, rows: Vec::new() }).push(row);
     }
-    merged.into_iter().map(|(normalized, (key, rows))| (normalized, Occurrence::from_rows(&rows, key))).collect()
+    keys
 }
 
 fn table_name(storage: &ModelStorage, table: usize) -> String {

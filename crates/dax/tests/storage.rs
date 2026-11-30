@@ -4,6 +4,11 @@ use gridcraft_dax::model::{DataModel, ModelColumn, ModelTable, Relationship};
 use gridcraft_dax::storage::{Aggregate, Bitmap, ColumnData, ColumnKind, ColumnStorage, ModelStorage, StorageError, TableStorage};
 use gridcraft_dax::value::{Scalar, ScalarKey};
 
+/// The key the relationship index uses for a number: the numeric identity, not the variant.
+fn numeric_key(value: i64) -> ScalarKey {
+    ScalarKey::from(&Scalar::Decimal(value as f64))
+}
+
 fn sample_model() -> DataModel {
     DataModel {
         tables: vec![
@@ -303,17 +308,17 @@ fn relationship_indexes_map_keys_to_row_ids() {
     assert!(!relationship.inactive);
 
     // Duplicate keys on both sides keep every row id.
-    assert_eq!(relationship.rows_from(&ScalarKey::Integer(2)), &[0, 2]);
-    assert_eq!(relationship.rows_from(&ScalarKey::Integer(1)), &[1]);
-    assert_eq!(relationship.rows_from(&ScalarKey::Integer(3)), &[3]);
-    assert_eq!(relationship.rows_from(&ScalarKey::Integer(99)), &[4]);
+    assert_eq!(relationship.rows_from(&numeric_key(2)), &[0, 2]);
+    assert_eq!(relationship.rows_from(&numeric_key(1)), &[1]);
+    assert_eq!(relationship.rows_from(&numeric_key(3)), &[3]);
+    assert_eq!(relationship.rows_from(&numeric_key(99)), &[4]);
     assert_eq!(relationship.rows_from(&ScalarKey::Blank), &[5]);
-    assert!(relationship.rows_from(&ScalarKey::Integer(1000)).is_empty());
+    assert!(relationship.rows_from(&numeric_key(1000)).is_empty());
 
-    assert_eq!(relationship.rows_to(&ScalarKey::Integer(2)), &[1, 2]);
-    assert_eq!(relationship.rows_to(&ScalarKey::Integer(1)), &[0]);
-    assert_eq!(relationship.rows_to(&ScalarKey::Integer(3)), &[3]);
-    assert!(relationship.rows_to(&ScalarKey::Integer(99)).is_empty());
+    assert_eq!(relationship.rows_to(&numeric_key(2)), &[1, 2]);
+    assert_eq!(relationship.rows_to(&numeric_key(1)), &[0]);
+    assert_eq!(relationship.rows_to(&numeric_key(3)), &[3]);
+    assert!(relationship.rows_to(&numeric_key(99)).is_empty());
     assert!(relationship.rows_to(&ScalarKey::Blank).is_empty());
 
     assert_eq!(relationship.from_key_count(), 5);
@@ -327,7 +332,7 @@ fn relationship_indexes_map_keys_to_row_ids() {
     // The index joins to a filtered key: product 2 selects Sales rows 0 and 2.
     let sales = sales(&storage);
     let amount = column_index(sales, "Amount");
-    assert_eq!(sales.sum(amount, relationship.rows_from(&ScalarKey::Integer(2))), Ok(Scalar::Integer(40)));
+    assert_eq!(sales.sum(amount, relationship.rows_from(&numeric_key(2))), Ok(Scalar::Integer(40)));
 }
 
 #[test]

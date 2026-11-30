@@ -1430,6 +1430,25 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     let mut columns = group_columns;
     let mut scan_columns: Vec<Vec<TableColumn>> = Vec::new();
     let mut rows = Vec::new();
+    if groups.is_empty() {
+        // An empty group domain still evaluates each scan once under the context filters, so the
+        // result keeps its scan columns and headers (with no rows).
+        let mut filters = ctx.filters.clone();
+        for table in &filter_tables {
+            apply_table_filter(ev, table, &mut filters);
+        }
+        for scan in &scans {
+            let table = eval_table_with(ev, scan, ctx, &filters)?;
+            if let Some(first) = scan_columns.first()
+                && *first != table.columns
+            {
+                return Err(EvalError::new("FILTERCLUSTER table scans must have the same columns"));
+            }
+            if scan_columns.len() < scans.len() {
+                scan_columns.push(table.columns.clone());
+            }
+        }
+    }
     for group in &groups {
         let mut filters = ctx.filters.clone();
         for table in &filter_tables {

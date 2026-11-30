@@ -626,6 +626,53 @@ fn apply_functions_reject_cross_joins_above_the_row_limit() {
 }
 
 #[test]
+fn filtercluster_keeps_the_scan_columns_without_groups() {
+    // `NoSales[Region]` has no rows, so the group product is empty; the scan still runs once so the
+    // result keeps its columns (and no rows).
+    let table = eval_table("FILTERCLUSTER(NoSales[Region], ALL(Sales), \"\", ROW(\"X\", 1))").expect("empty group domain");
+    assert!(table.rows.is_empty());
+    assert_eq!(table.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["Region", "X"]);
+}
+
+#[test]
+fn relatedtable_matches_numeric_key_variants() {
+    // The index and the probe share one relationship identity: an `Integer(2)` fact key finds a
+    // `Decimal(2.0)` dimension key.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "Dim".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("Double".into()) },
+                    ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Decimal(2.0), Scalar::String("Two".into())]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Fact".into(),
+            from_column: "Key".into(),
+            to_table: "Dim".into(),
+            to_column: "Key".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let expr = parse_expression("ADDCOLUMNS(Dim, \"N\", COUNTROWS(RELATEDTABLE(Fact)))").expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    let table = evaluator.evaluate_table(&bound).expect("evaluates");
+    assert_eq!(column(&table, "N"), vec![Scalar::Integer(1)]);
+}
+
+#[test]
 fn group_cross_apply_keeps_the_scan_columns_without_groups() {
     // An empty group domain must still return the scan columns, not the group columns alone.
     let table = eval_table("GROUPCROSSAPPLYTABLE(NoSales[Region], ALL(Sales), \"\", ROW(\"X\", 1))").expect("empty group domain");

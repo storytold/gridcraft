@@ -416,7 +416,18 @@ fn groupby_groups_a_summarized_result_by_its_source_column() {
         eval_table("GROUPBY(SUMMARIZECOLUMNS(Sales[Region], \"Amount\", SUM(Sales[Amount])), Sales[Region], \"Rows\", COUNTROWS(CURRENTGROUP()))")
             .expect("groupby a summarized input by its source column");
     assert_columns(&table, &["Region", "Rows"]);
-    assert_eq!(table.rows.len(), 4, "{:?}", table.rows);
+    assert_eq!(
+        table.column(table.column_index("Region").expect("Region column")),
+        vec![text("East"), text("North"), text("West"), Scalar::Blank],
+        "the summary keeps the Sales regions, including the blank group"
+    );
+    // The summary keeps the Sales identity, so a qualified column of another table is rejected
+    // even though the intermediate table has no lineage.
+    let error = eval_table(
+        "GROUPBY(SUMMARIZECOLUMNS(Products[Category], \"Amount\", SUM(Sales[Amount])), Sales[Region], \"Rows\", COUNTROWS(CURRENTGROUP()))",
+    )
+    .expect_err("unrelated qualified column");
+    assert!(error.contains("not available"), "{error}");
 }
 
 #[test]

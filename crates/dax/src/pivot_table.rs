@@ -1017,7 +1017,7 @@ fn column_field_value(storage: &ModelStorage, table: usize, row: usize, field: &
     let mut current_row = row;
     for hop in &field.hops {
         let key = storage.value(current_table, hop.from_column, current_row).unwrap_or(Scalar::Blank);
-        let key = ScalarKey::from(&key);
+        let key = crate::value::relationship_key(&key);
         // A BLANK key never joins, even when the related table has its own BLANK key row: DAX
         // treats it as an orphan, and `model_field_value` groups it as one too.
         if key == ScalarKey::Blank {

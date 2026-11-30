@@ -366,11 +366,16 @@ pub struct TableValue {
     /// The model table this value came from, when known. It lets row-context evaluation avoid
     /// guessing from column names.
     pub lineage: Option<usize>,
+    /// The model column each output column came from, when known. A derived table that keeps its
+    /// source columns (`SUMMARIZECOLUMNS`, `SUMMARIZE`, `GROUPBY`) records their identity here, so
+    /// a later qualified reference resolves by identity rather than by name.
+    pub origins: Vec<Option<(usize, usize)>>,
 }
 
 impl TableValue {
     pub fn new(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>) -> Self {
-        TableValue { columns, rows, lineage: None }
+        let origins = vec![None; columns.len()];
+        TableValue { columns, rows, lineage: None, origins }
     }
 
     pub fn with_lineage(mut self, lineage: usize) -> Self {
@@ -386,7 +391,19 @@ impl TableValue {
 
     /// Builds a table from rows whose column names are given.
     pub fn from_rows(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>, lineage: Option<usize>) -> Self {
-        TableValue { columns, rows, lineage }
+        let origins = vec![None; columns.len()];
+        TableValue { columns, rows, lineage, origins }
+    }
+
+    /// Records the model column each output column came from (parallel to `columns`).
+    pub fn with_column_origins(mut self, origins: Vec<Option<(usize, usize)>>) -> Self {
+        self.origins = origins;
+        self
+    }
+
+    /// The model column at `index` came from, when the table kept its identity.
+    pub fn column_origin(&self, index: usize) -> Option<(usize, usize)> {
+        self.origins.get(index).copied().flatten()
     }
 
     pub fn column_index(&self, name: &str) -> Option<usize> {
@@ -406,7 +423,7 @@ impl TableValue {
                 rows.push(row.clone());
             }
         }
-        TableValue { columns: self.columns.clone(), rows, lineage: self.lineage }
+        TableValue { columns: self.columns.clone(), rows, lineage: self.lineage, origins: self.origins.clone() }
     }
 }
 

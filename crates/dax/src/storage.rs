@@ -92,7 +92,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::DataModel;
-use crate::value::{Scalar, ScalarKey, distinct_key, folded_key};
+use crate::value::{Scalar, ScalarKey, distinct_key, folded_key, relationship_key};
 
 /// A bitset used for column blank/null bitmaps.
 ///
@@ -1713,7 +1713,9 @@ fn build_key_index(table: &TableStorage, column: usize) -> BTreeMap<ScalarKey, V
     let mut index: BTreeMap<ScalarKey, Vec<usize>> = BTreeMap::new();
     for row in 0..table.row_count() {
         if let Some(value) = table.value(column, row) {
-            index.entry(ScalarKey::from(&value)).or_default().push(row);
+            // The evaluator's relationship identity: numeric variants share a key and text folds,
+            // the same rule filter propagation uses.
+            index.entry(relationship_key(&value)).or_default().push(row);
         }
     }
     index

@@ -1994,7 +1994,7 @@ impl<'a> Evaluator<'a> {
             if is_nan_key(key) {
                 return None;
             }
-            let key = ScalarKey::from(key);
+            let key = relationship_key(key);
             self.bump(|counters| &counters.relationship_lookups);
             let rows = self.filtered_row_ids(table, filters)?;
             let found = relationship.rows_to(&key).iter().copied().find(|row| rows.binary_search(row).is_ok());
@@ -2033,7 +2033,7 @@ impl<'a> Evaluator<'a> {
             if is_nan_key(key) {
                 return None;
             }
-            let key = ScalarKey::from(key);
+            let key = relationship_key(key);
             self.bump(|counters| &counters.relationship_lookups);
             let candidates = if forward { relationship.rows_to(&key) } else { relationship.rows_from(&key) };
             let rows = self.filtered_row_ids(lineage, filters)?;
