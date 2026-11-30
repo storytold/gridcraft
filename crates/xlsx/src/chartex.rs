@@ -152,6 +152,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
     let mut format = root.and_then(crate::chart::read_custom_format).unwrap_or_default();
     if let Some(root) = root {
         format.legend_overlay = root.path(&["chart", "legend"]).is_some_and(|legend| legend.flag("overlay", false));
+        crate::chart::merge_native_surface(&mut format.legend, root.path(&["chart", "legend", "spPr"]));
         crate::chart::merge_native_surface(&mut format.chart_area, root.child("spPr"));
         if let Some(plot) = root.path(&["chart", "plotArea"]) {
             crate::chart::merge_native_surface(&mut format.plot_area, plot.child("spPr"));
@@ -205,6 +206,40 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 }
             }
         }
+    }
+    let native_labels = series_els
+        .iter()
+        .find_map(|series| series.child("dataLabels"))
+        .or_else(|| root.and_then(|r| r.path(&["chart", "plotArea"])).and_then(|plot| plot.child("dataLabels")));
+    if let Some(dl) = native_labels {
+        let mut options = format.data_label_options.take().unwrap_or_default();
+        if let Some(visibility) = dl.child("visibility") {
+            if let Some(value) = visibility.attr_bool("value") {
+                options.show_value = value;
+            }
+            if let Some(value) = visibility.attr_bool("seriesName") {
+                options.show_series_name = value;
+            }
+            if let Some(value) = visibility.attr_bool("categoryName") {
+                options.show_category_name = value;
+            }
+        }
+        if let Some(position) = dl.attr("pos").and_then(crate::chart::label_position_to_model) {
+            options.position = Some(position.to_string());
+        }
+        if let Some(num_fmt) = dl.child("numFmt")
+            && num_fmt.attr("sourceLinked").is_none_or(|linked| linked == "0")
+            && let Some(code) = num_fmt.attr("formatCode").filter(|code| !code.is_empty())
+        {
+            options.number_format = Some(code.to_string());
+        }
+        if let Some(separator) = dl.child("separator") {
+            options.separator = Some(separator.text.clone());
+        }
+        crate::chart::merge_native_surface(&mut options.fill, dl.child("spPr"));
+        let native_text = crate::chart::text_props_from_part(dl);
+        crate::chart::merge_text_props(&mut options.text, &native_text);
+        format.data_label_options = (!options.is_default()).then_some(options);
     }
     crate::chart::sanitize_chart_format(&mut format);
     // The horizontal gridlines are the value axis's `majorGridlines`, exactly what the writer
@@ -413,7 +448,7 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
             _ => {}
         }
         if ch.data_labels {
-            s.push_str("<cx:dataLabels><cx:visibility seriesName=\"0\" categoryName=\"0\" value=\"1\"/></cx:dataLabels>");
+            s.push_str(&data_labels_xml(ch));
         }
         let _ = write!(s, "<cx:dataId val=\"{i}\"/>");
         match ch.kind {
@@ -473,7 +508,16 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         LegendPos::Right => Some("r"),
     };
     if let Some(p) = pos {
-        let _ = write!(s, "<cx:legend pos=\"{p}\" align=\"ctr\" overlay=\"{}\"/>", u8::from(ch.format.legend_overlay));
+        let surface = crate::chart::surface_xml(&ch.format.legend, "cx");
+        if surface.is_empty() {
+            let _ = write!(s, "<cx:legend pos=\"{p}\" align=\"ctr\" overlay=\"{}\"/>", u8::from(ch.format.legend_overlay));
+        } else {
+            let _ = write!(
+                s,
+                "<cx:legend pos=\"{p}\" align=\"ctr\" overlay=\"{}\">{surface}</cx:legend>",
+                u8::from(ch.format.legend_overlay)
+            );
+        }
     }
     s.push_str("</cx:chart>");
     // A white chart area with a light border, like other charts.
@@ -491,6 +535,41 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
     }
     s.push_str(&crate::chart::format_extension(&ch.format, "cx"));
     s.push_str("</cx:chartSpace>");
+    s
+}
+
+/// A series' chartex `cx:dataLabels`: the model's options where set, otherwise the value-only
+/// default. Chartex has no percentage or legend-key visibility.
+fn data_labels_xml(ch: &Chart) -> String {
+    let options = ch.format.data_label_options.as_ref();
+    let mut s = String::from("<cx:dataLabels");
+    if let Some(position) = options.and_then(|options| options.position.as_deref()).and_then(crate::chart::label_position_to_xml) {
+        let _ = write!(s, " pos=\"{position}\"");
+    }
+    s.push('>');
+    match options {
+        Some(options) => {
+            if let Some(number_format) = options.number_format.as_deref().filter(|format| !format.is_empty()) {
+                let _ = write!(s, "<cx:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
+            }
+            s.push_str(&crate::chart::surface_xml(&options.fill, "cx"));
+            if crate::chart::text_has_props(&options.text) {
+                s.push_str(&crate::chart::text_txpr(Some(&options.text), "cx"));
+            }
+            let _ = write!(
+                s,
+                "<cx:visibility seriesName=\"{}\" categoryName=\"{}\" value=\"{}\"/>",
+                u8::from(options.show_series_name),
+                u8::from(options.show_category_name),
+                u8::from(options.show_value)
+            );
+            if let Some(separator) = &options.separator {
+                let _ = write!(s, "<cx:separator>{}</cx:separator>", esc(separator));
+            }
+        }
+        None => s.push_str("<cx:visibility seriesName=\"0\" categoryName=\"0\" value=\"1\"/>"),
+    }
+    s.push_str("</cx:dataLabels>");
     s
 }
 

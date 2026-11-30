@@ -731,7 +731,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         title,
         series,
         legend,
-        data_labels: dc.data_labels || series_labels,
+        data_labels: dc.data_labels || series_labels || plot.is_some_and(native_data_labels),
         data_table: dc.data_table.map(|t| ChartDataTable {
             show_keys: t.show_keys,
             horizontal_border: t.horizontal_border,
@@ -793,6 +793,8 @@ fn read_format(root: &El, plot: &El, series: &[Series]) -> gridcraft_model::Char
         ..Default::default()
     });
     format.legend_overlay = root.path(&["chart", "legend"]).is_some_and(|legend| bool_val(legend, "overlay"));
+    merge_native_surface(&mut format.legend, root.path(&["chart", "legend", "spPr"]));
+    read_data_label_options(&mut format, plot);
     let mut seen_x = false;
     let mut seen_y = false;
     for a in plot.children.iter().filter(|a| matches!(a.name.as_str(), "catAx" | "dateAx" | "valAx")) {
@@ -983,6 +985,97 @@ fn read_format(root: &El, plot: &El, series: &[Series]) -> gridcraft_model::Char
     format
 }
 
+/// The model name of a DrawingML data-label position (`ctr` → `center`).
+pub(crate) fn label_position_to_model(value: &str) -> Option<&'static str> {
+    Some(match value {
+        "center" | "ctr" => "center",
+        "insideEnd" | "inEnd" => "insideEnd",
+        "insideBase" | "inBase" => "insideBase",
+        "outsideEnd" | "outEnd" => "outsideEnd",
+        "bestFit" => "bestFit",
+        "left" | "l" => "left",
+        "right" | "r" => "right",
+        "top" | "t" => "top",
+        "bottom" | "b" => "bottom",
+        _ => return None,
+    })
+}
+
+/// The DrawingML value for a model data-label position, accepting either spelling.
+pub(crate) fn label_position_to_xml(value: &str) -> Option<&'static str> {
+    Some(match value {
+        "center" | "ctr" => "ctr",
+        "insideEnd" | "inEnd" => "inEnd",
+        "insideBase" | "inBase" => "inBase",
+        "outsideEnd" | "outEnd" => "outEnd",
+        "bestFit" => "bestFit",
+        "left" | "l" => "l",
+        "right" | "r" => "r",
+        "top" | "t" => "t",
+        "bottom" | "b" => "b",
+        _ => return None,
+    })
+}
+
+/// Whether a chart group's `c:dLbls` shows any label: one of its show flags is on and it is not
+/// deleted. An empty `dLbls` shows none.
+fn d_lbls_shows(dl: &El) -> bool {
+    const FLAGS: [&str; 6] = ["showLegendKey", "showVal", "showCatName", "showSerName", "showPercent", "showBubbleSize"];
+    !dl.child("delete").is_some_and(|e| e.flag("val", true))
+        && FLAGS.iter().any(|name| dl.child(name).is_some_and(|e| e.flag("val", true)))
+}
+
+/// Whether any chart group's native `c:dLbls` shows labels.
+fn native_data_labels(plot: &El) -> bool {
+    plot.children
+        .iter()
+        .filter(|g| group_kind(g).is_some())
+        .filter_map(|g| g.child("dLbls"))
+        .any(d_lbls_shows)
+}
+
+/// Reads chart-group data-label options into the format. Only a `dLbls` that shows labels
+/// speaks; a disabled one leaves the extension's stored options untouched.
+fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El) {
+    let Some(dl) = plot.children.iter().filter(|g| group_kind(g).is_some()).find_map(|g| g.child("dLbls")) else { return };
+    if !d_lbls_shows(dl) {
+        return;
+    }
+    let mut options = format.data_label_options.take().unwrap_or_default();
+    let flag = |name: &str| dl.child(name).map(|e| e.flag("val", true));
+    if let Some(value) = flag("showVal") {
+        options.show_value = value;
+    }
+    if let Some(value) = flag("showSerName") {
+        options.show_series_name = value;
+    }
+    if let Some(value) = flag("showCatName") {
+        options.show_category_name = value;
+    }
+    if let Some(value) = flag("showPercent") {
+        options.show_percentage = value;
+    }
+    if let Some(value) = flag("showLegendKey") {
+        options.show_legend_key = value;
+    }
+    if let Some(separator) = dl.child("separator") {
+        options.separator = Some(separator.text.clone());
+    }
+    if let Some(position) = dl.child_val("dLblPos").and_then(label_position_to_model) {
+        options.position = Some(position.to_string());
+    }
+    if let Some(num_fmt) = dl.child("numFmt")
+        && num_fmt.attr("sourceLinked").is_none_or(|linked| linked == "0")
+        && let Some(code) = num_fmt.attr("formatCode").filter(|code| !code.is_empty())
+    {
+        options.number_format = Some(code.to_string());
+    }
+    merge_native_surface(&mut options.fill, dl.child("spPr"));
+    let native_text = text_props_from_part(dl);
+    merge_text_props(&mut options.text, &native_text);
+    format.data_label_options = (!options.is_default()).then_some(options);
+}
+
 /// Overlays one native axis's explicit options over the extension's stored axis options.
 fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool) {
     let options = if x { &mut format.x_axis } else { &mut format.y_axis };
@@ -1006,6 +1099,11 @@ fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool)
     }
     options.minor_unit =
         a.child_val("minorUnit").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).or(options.minor_unit);
+    if let Some(units) = a.child("dispUnits") {
+        options.display_unit = builtin_unit_value(units.child_val("builtInUnit"))
+            .or_else(|| units.child_val("custUnit").and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0));
+        options.display_unit_label = units.child("dispUnitsLbl").is_some();
+    }
     // The extension is a fallback: only a native `a:ln` replaces its stored axis line.
     if let Some(ln) = a.path(&["spPr", "ln"]) {
         let surface = read_surface(a.child("spPr"));
@@ -1031,6 +1129,38 @@ fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool)
             format.horizontal_gridline = style;
         }
     }
+}
+
+/// The divisor of a DrawingML built-in display unit (`thousands` → 1000).
+fn builtin_unit_value(unit: Option<&str>) -> Option<f64> {
+    Some(match unit? {
+        "hundreds" => 100.0,
+        "thousands" => 1_000.0,
+        "tenThousands" => 10_000.0,
+        "hundredThousands" => 100_000.0,
+        "millions" => 1_000_000.0,
+        "tenMillions" => 10_000_000.0,
+        "hundredMillions" => 100_000_000.0,
+        "billions" => 1_000_000_000.0,
+        "trillions" => 1_000_000_000_000.0,
+        _ => return None,
+    })
+}
+
+/// The DrawingML built-in name for a divisor, so the writer prefers it over a custom unit.
+fn builtin_unit_name(value: f64) -> Option<&'static str> {
+    Some(match value {
+        100.0 => "hundreds",
+        1_000.0 => "thousands",
+        10_000.0 => "tenThousands",
+        100_000.0 => "hundredThousands",
+        1_000_000.0 => "millions",
+        10_000_000.0 => "tenMillions",
+        100_000_000.0 => "hundredMillions",
+        1_000_000_000.0 => "billions",
+        1_000_000_000_000.0 => "trillions",
+        _ => return None,
+    })
 }
 
 /// Fills series properties the native XML does not state from the extension's stored style.
@@ -1277,7 +1407,7 @@ fn read_text_props(rpr: &El) -> gridcraft_model::ChartTextFormat {
 
 /// A part's own text properties: its rich text's first run, then the rich paragraph's defaults,
 /// then the part's `c:txPr`. The nearest explicit value of each property wins.
-fn text_props_from_part(part: &El) -> gridcraft_model::ChartTextFormat {
+pub(crate) fn text_props_from_part(part: &El) -> gridcraft_model::ChartTextFormat {
     let mut text = gridcraft_model::ChartTextFormat::default();
     let txpr = if part.name == "txPr" { Some(part) } else { part.child("txPr") };
     let layers = [
@@ -1308,7 +1438,7 @@ fn text_props_from_part(part: &El) -> gridcraft_model::ChartTextFormat {
 }
 
 /// Overlays a part's explicit native text properties over the extension's stored role.
-fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, native: &gridcraft_model::ChartTextFormat) {
+pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, native: &gridcraft_model::ChartTextFormat) {
     if native.size.is_some() {
         target.size = native.size;
     }
@@ -1705,6 +1835,10 @@ fn sanitize_axis_values(axis: &mut gridcraft_model::ChartAxis) {
     }
     axis.major_unit = axis.major_unit.filter(|value| value.is_finite() && *value > 0.0 && *value <= 1e100);
     axis.minor_unit = axis.minor_unit.filter(|value| value.is_finite() && *value > 0.0 && *value <= 1e100);
+    axis.display_unit = axis.display_unit.filter(|value| value.is_finite() && *value > 0.0 && *value <= 1e100);
+    if axis.display_unit.is_none() {
+        axis.display_unit_label = false;
+    }
     axis.number_format = axis.number_format.take().filter(|value| value.len() <= 256);
     axis.major_tick = axis.major_tick.take().filter(|value| matches!(value.as_str(), "none" | "in" | "out" | "cross"));
     axis.minor_tick = axis.minor_tick.take().filter(|value| matches!(value.as_str(), "none" | "in" | "out" | "cross"));
@@ -1765,6 +1899,17 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
     sanitize_width(&mut format.border_width);
     sanitize_width(&mut format.chart_area.border_width);
     sanitize_width(&mut format.plot_area.border_width);
+    format.legend.gradient = format.legend.gradient.take().and_then(|gradient| gradient.sanitized());
+    sanitize_effects(&mut format.legend.effects);
+    if let Some(mut options) = format.data_label_options.take() {
+        options.position = options.position.take().and_then(|position| label_position_to_model(&position).map(str::to_string));
+        options.number_format = options.number_format.take().filter(|format| !format.is_empty() && format.len() <= 256);
+        options.fill.gradient = options.fill.gradient.take().and_then(|gradient| gradient.sanitized());
+        sanitize_effects(&mut options.fill.effects);
+        options.text.gradient = options.text.gradient.take().and_then(|gradient| gradient.sanitized());
+        sanitize_effects(&mut options.text.effects);
+        format.data_label_options = (!options.is_default()).then_some(options);
+    }
     for surface in [&mut format.chart_area, &mut format.plot_area] {
         surface.gradient = surface.gradient.take().and_then(|gradient| gradient.sanitized());
         sanitize_effects(&mut surface.effects);
@@ -2630,7 +2775,7 @@ fn trendline_xml(t: &Trendline, wb: &Workbook) -> String {
 }
 
 /// A part's `c:txPr` carrying the role's explicit text properties, or empty when it has none.
-fn text_txpr(style: Option<&gridcraft_model::ChartTextFormat>, prefix: &str) -> String {
+pub(crate) fn text_txpr(style: Option<&gridcraft_model::ChartTextFormat>, prefix: &str) -> String {
     let Some(style) = style else { return String::new() };
     if !text_has_props(style) {
         return String::new();
@@ -2671,7 +2816,7 @@ fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str) -> String {
 }
 
 /// Whether a role sets any text property the native DrawingML can carry.
-fn text_has_props(style: &gridcraft_model::ChartTextFormat) -> bool {
+pub(crate) fn text_has_props(style: &gridcraft_model::ChartTextFormat) -> bool {
     style.size.is_some()
         || style.bold.is_some()
         || style.italic.is_some()
@@ -2686,11 +2831,50 @@ fn text_def_rpr(style: &gridcraft_model::ChartTextFormat) -> String {
     text_rpr(style, "defRPr")
 }
 
-fn dlbls(show: bool, txpr: &str) -> String {
-    format!(
-        "<c:dLbls>{txpr}<c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"0\"/><c:showBubbleSize val=\"0\"/></c:dLbls>",
-        show as u8
-    )
+fn dlbls(ch: &Chart) -> String {
+    let show = ch.data_labels;
+    let options = ch.format.data_label_options.as_ref().filter(|_| show);
+    let role_txpr = text_txpr(ch.format.text.get("data_labels"), "c");
+    let mut s = String::from("<c:dLbls>");
+    match options {
+        Some(options) => {
+            if let Some(number_format) = options.number_format.as_deref().filter(|format| !format.is_empty()) {
+                let _ = write!(s, "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
+            }
+            s.push_str(&surface_xml(&options.fill, "c"));
+            if text_has_props(&options.text) {
+                s.push_str(&text_txpr(Some(&options.text), "c"));
+            } else {
+                s.push_str(&role_txpr);
+            }
+            if let Some(position) = options.position.as_deref().and_then(label_position_to_xml) {
+                let _ = write!(s, "<c:dLblPos val=\"{position}\"/>");
+            }
+            let flags = [
+                ("showLegendKey", options.show_legend_key),
+                ("showVal", options.show_value),
+                ("showCatName", options.show_category_name),
+                ("showSerName", options.show_series_name),
+                ("showPercent", options.show_percentage),
+                ("showBubbleSize", false),
+            ];
+            for (name, value) in flags {
+                let _ = write!(s, "<c:{name} val=\"{}\"/>", u8::from(value));
+            }
+            if let Some(separator) = &options.separator {
+                let _ = write!(s, "<c:separator>{}</c:separator>", esc(separator));
+            }
+        }
+        None => {
+            let _ = write!(
+                s,
+                "{role_txpr}<c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"0\"/><c:showBubbleSize val=\"0\"/>",
+                u8::from(show)
+            );
+        }
+    }
+    s.push_str("</c:dLbls>");
+    s
 }
 
 /// Group `g` of `series`, each drawn as its kind in `kinds` (by series index).
@@ -2715,7 +2899,7 @@ fn group_xml(g: G, series: &[(usize, &Series)], kinds: &[ChartKind], ch: &Chart,
             )
         })
         .collect();
-    let dl = dlbls(ch.data_labels, &text_txpr(ch.format.text.get("data_labels"), "c"));
+    let dl = dlbls(ch);
     let ax = format!("<c:axId val=\"{}\"/><c:axId val=\"{}\"/>", axes.0, axes.1);
     match g {
         G::Bar { bar, grouping } => {
@@ -2846,6 +3030,20 @@ fn axis_xml(a: &Ax<'_>, chart: &Chart) -> String {
         }
         if let Some(v) = options.minor_unit.filter(|_| !options.logarithmic) {
             let _ = write!(s, "<c:minorUnit val=\"{v}\"/>");
+        }
+        if let Some(unit) = options.display_unit.filter(|unit| unit.is_finite() && *unit > 0.0) {
+            match builtin_unit_name(unit) {
+                Some(name) => {
+                    let _ = write!(s, "<c:dispUnits><c:builtInUnit val=\"{name}\"/>");
+                }
+                None => {
+                    let _ = write!(s, "<c:dispUnits><c:custUnit val=\"{}\"/>", num(unit));
+                }
+            }
+            if options.display_unit_label {
+                s.push_str("<c:dispUnitsLbl/>");
+            }
+            s.push_str("</c:dispUnits>");
         }
         s.push_str("</c:valAx>");
     }
@@ -3020,8 +3218,9 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
     if let Some(p) = pos {
         let _ = write!(
             s,
-            "<c:legend><c:legendPos val=\"{p}\"/><c:overlay val=\"{}\"/>{}</c:legend>",
+            "<c:legend><c:legendPos val=\"{p}\"/><c:overlay val=\"{}\"/>{}{}</c:legend>",
             u8::from(ch.format.legend_overlay),
+            surface_xml(&ch.format.legend, "c"),
             text_txpr(ch.format.text.get("legend"), "c")
         );
     }
