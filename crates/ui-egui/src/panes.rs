@@ -171,11 +171,8 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                 _ => "",
             };
             let title = if pane == "formatChart" { chart_pane_title(app, ui.ctx()) } else { title };
-            ui.label(egui::RichText::new(app.ui.language.tr(title)).font(theme::ui_font(20.0)).color(if pane == "formatChart" {
-                t.accent
-            } else {
-                t.text
-            }));
+            let font = if pane == "formatChart" { theme::ui_bold(16.0) } else { theme::ui_font(20.0) };
+            ui.label(egui::RichText::new(app.ui.language.tr(title)).font(font).color(t.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Close", vec2(22.0, 22.0)).clicked() {
                     if pane == "comments" {
@@ -438,17 +435,18 @@ fn chart_general_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_eng
         // A file can make a chart larger than the 4,000 points a field otherwise reaches. The
         // range keeps such a size, so the field shows it instead of clamping it to 4,000.
         let range = |v: f32| 40.0..=v.max(4000.0);
-        let mut width_row = None;
-        ui.horizontal(|ui| {
-            ui.add_sized(vec2(90.0, 20.0), egui::Label::new(crate::widgets::tr(ui, "Width")));
-            width_row = Some(ui.add(egui::DragValue::new(&mut w).speed(1.0).range(range(current.0)).suffix(" px")));
-        });
-        let mut height_row = None;
-        ui.horizontal(|ui| {
-            ui.add_sized(vec2(90.0, 20.0), egui::Label::new(crate::widgets::tr(ui, "Height")));
-            height_row = Some(ui.add(egui::DragValue::new(&mut h).speed(1.0).range(range(current.1)).suffix(" px")));
-        });
-        let (a, b) = (width_row.unwrap(), height_row.unwrap());
+        let a = ui
+            .horizontal(|ui| {
+                ui.add_sized(vec2(90.0, 20.0), egui::Label::new(crate::widgets::tr(ui, "Width")));
+                ui.add(egui::DragValue::new(&mut w).speed(1.0).range(range(current.0)).suffix(" px"))
+            })
+            .inner;
+        let b = ui
+            .horizontal(|ui| {
+                ui.add_sized(vec2(90.0, 20.0), egui::Label::new(crate::widgets::tr(ui, "Height")));
+                ui.add(egui::DragValue::new(&mut h).speed(1.0).range(range(current.1)).suffix(" px"))
+            })
+            .inner;
         if a.drag_stopped() || a.lost_focus() || b.drag_stopped() || b.lost_focus() {
             ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
             if !crate::framework::escape_pressed(ui.ctx()) {
@@ -716,7 +714,7 @@ fn chart_disabled_section(ui: &mut Ui, label: &str, reason: &'static str) {
 }
 
 fn chart_section_with(ui: &mut Ui, label: &str, default_open: bool, body: impl FnOnce(&mut Ui)) {
-    let title = egui::RichText::new(crate::widgets::tr(ui, label)).strong().color(Tokens::get(ui.ctx()).accent);
+    let title = egui::RichText::new(crate::widgets::tr(ui, label)).strong().color(Tokens::get(ui.ctx()).text);
     egui::CollapsingHeader::new(title).id_salt(label).default_open(default_open).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
         body(ui);
@@ -1171,10 +1169,10 @@ fn chart_section(ui: &mut Ui, label: &str, body: impl FnOnce(&mut Ui)) {
 
 fn chart_surface(ui: &mut Ui, surface: &mut gridcraft_engine::model::ChartSurface) -> bool {
     let mut changed = false;
-    chart_section(ui, "Chart Fill|Fill", |ui| {
+    chart_section_closed(ui, "Chart Fill|Fill", |ui| {
         changed |= chart_fill(ui, &mut surface.fill);
     });
-    chart_section(ui, "Chart|Border", |ui| {
+    chart_section_closed(ui, "Chart|Border", |ui| {
         changed |= chart_color(ui, "Border Color", &mut surface.border);
         changed |= chart_number_f32(ui, "Border Width (pt; 0 = no border)", &mut surface.border_width);
     });
