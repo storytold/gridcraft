@@ -472,7 +472,17 @@ fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut R
                 // Unchanged since it was read: the original part, with what the model doesn't hold.
                 Some(k) => crate::passthrough::write_kept_chart(k, &name, &mut drels, out),
                 None => {
-                    out.part(&name, Some(CT_CHART), crate::chart::write_chart(wb, si, ch, &out.book_name).into_bytes());
+                    let book_name = out.book_name.clone();
+                    let mut chart_rels = crate::write::Rels::default();
+                    let xml = {
+                        let mut media = crate::chart::ChartMedia::new(out, &mut chart_rels);
+                        crate::chart::write_chart_with_media(wb, si, ch, &book_name, &mut media)
+                    };
+                    out.part(&name, Some(CT_CHART), xml.into_bytes());
+                    if !chart_rels.is_empty() {
+                        let rels_name = format!("xl/charts/_rels/chart{}.xml.rels", out.charts);
+                        out.part(&rels_name, None, chart_rels.xml().into_bytes());
+                    }
                     drels.add("chart", &format!("../charts/chart{}.xml", out.charts))
                 }
             }

@@ -174,6 +174,16 @@ impl Out {
         self.media.insert(key, file.clone());
         file
     }
+    /// The `xl/media` file name (`imageN.ext`) holding a fresh copy of `data`. Used for chart
+    /// pictures: each chart part owns its media part even when another chart embeds the same
+    /// bytes. The copy is indexed like any other, so a sheet picture may still share it.
+    pub fn unique_image_part(&mut self, ext: &str, data: &[u8]) -> String {
+        self.images += 1;
+        let file = format!("image{}.{ext}", self.images);
+        self.parts.push((format!("xl/media/{file}"), data.to_vec()));
+        self.media.entry((ext.to_string(), sha2::Sha256::digest(data).into())).or_insert_with(|| file.clone());
+        file
+    }
     /// Replaces the bytes of a part already added.
     pub fn replace(&mut self, name: &str, data: Vec<u8>) {
         if let Some(p) = self.parts.iter_mut().find(|(n, _)| n == name) {

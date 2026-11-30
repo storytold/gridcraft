@@ -106,12 +106,7 @@ fn placement_to_anchor(p: &CraftPlacement, sheet: &Sheet) -> Anchor {
 /// size to the anchor extents (the sheet's row and column metrics), so only a positive axis wins.
 fn frame_size(obj: &El) -> (Option<f32>, Option<f32>) {
     let ext = obj.child("xfrm").and_then(|x| x.child("ext"));
-    let axis = |k: &str| {
-        ext.and_then(|e| e.attr(k))
-            .and_then(|v| v.parse::<i64>().ok())
-            .map(emu_to_px)
-            .filter(|v| *v > 0.0)
-    };
+    let axis = |k: &str| ext.and_then(|e| e.attr(k)).and_then(|v| v.parse::<i64>().ok()).map(emu_to_px).filter(|v| *v > 0.0);
     (axis("cx"), axis("cy"))
 }
 
@@ -173,6 +168,25 @@ fn mime_for(name: &str) -> &'static str {
         "webp" => "image/webp",
         _ => "application/octet-stream",
     }
+}
+
+/// The embedded pictures a chart part's relationships point at, by relationship id.
+fn chart_pictures(cx: &mut Ctx<'_>, part: &str) -> std::collections::HashMap<String, gridcraft_model::ChartPictureFill> {
+    let mut pictures = std::collections::HashMap::new();
+    let Ok(rels) = cx.pkg.rels(part) else { return pictures };
+    for rel in rels {
+        if rel.external || !(rel.kind == "image" || rel.kind.ends_with("/image")) {
+            continue;
+        }
+        let mime = mime_for(&rel.target);
+        if mime == "application/octet-stream" {
+            continue;
+        }
+        if let Ok(Some(data)) = cx.pkg.read(&rel.target) {
+            pictures.insert(rel.id, gridcraft_model::ChartPictureFill { data: data.into(), mime: mime.to_string(), ..Default::default() });
+        }
+    }
+    pictures
 }
 
 pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(), IoError> {
@@ -252,10 +266,12 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                         if let Some(cx_xml) = cx.optional_xml(&target)? {
                             let chartex = uri.contains("chartex");
                             let was_exceeded = cx.chart_budget.exceeded;
+                            let pictures = if chartex { Default::default() } else { chart_pictures(cx, &target) };
+                            let lookup = |rid: &str| pictures.get(rid).cloned();
                             let read = if chartex {
                                 crate::chartex::read_chartex(&cx_xml).map(|c| (c, Vec::new()))
                             } else {
-                                crate::chart::read_chart_with_budget(&cx_xml, &mut cx.chart_budget)
+                                crate::chart::read_chart_media(&cx_xml, &mut cx.chart_budget, Some(&lookup))
                             };
                             match read {
                                 Some((mut ch, caches)) => {

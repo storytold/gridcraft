@@ -12,6 +12,7 @@ mod chart_gradient;
 mod chart_legend_labels;
 mod chart_line_percent_stacked;
 mod chart_pattern;
+mod chart_picture;
 mod chart_points;
 mod chart_read_tests;
 mod chart_ref_offsets;
