@@ -3279,6 +3279,36 @@ fn pattern_beats_a_gradient_on_the_same_surface() {
 }
 
 #[test]
+fn point_pattern_draws_over_its_bar_and_suppresses_the_series_fill() {
+    let (mut c, data) = plain_column();
+    let series_color = [20, 96, 130, 255];
+    c.format.point_mut(0, 1).pattern = Some(pattern("horz"));
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(pattern_lines(&prims) > 5, "{} horizontal pattern lines", pattern_lines(&prims));
+    let solid = prims.iter().filter(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == series_color)).count();
+    assert_eq!(solid, 3, "the patterned bar replaces its series fill");
+}
+
+#[test]
+fn point_pattern_beats_its_point_gradient() {
+    let (mut c, data) = plain_column();
+    c.format.point_mut(0, 1).gradient = Some(red_blue(0.0));
+    c.format.point_mut(0, 1).pattern = Some(pattern("horz"));
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(pattern_lines(&prims) > 5, "the point's pattern is drawn");
+    assert!(gradient_bands(&prims).is_empty(), "the point's gradient is not banded");
+}
+
+#[test]
+fn unrenderable_point_patterns_leave_the_bars_identical() {
+    let (base, data) = plain_column();
+    let baseline = render(&base, &data, 400.0, 300.0, &ApproxMeasure);
+    let mut unknown = base.clone();
+    unknown.format.point_mut(0, 1).pattern = Some(gridcraft_model::ChartPattern { preset: "notAPreset".into(), ..Default::default() });
+    assert_eq!(baseline, render(&unknown, &data, 400.0, 300.0, &ApproxMeasure));
+}
+
+#[test]
 fn area_pattern_fragments_stay_inside_the_plot() {
     let mut c = chart(ChartKind::Area);
     c.title = None;
@@ -3337,6 +3367,28 @@ fn pie_pattern_motifs_are_clipped_to_the_slice() {
         for q in pts {
             assert!((q[0] - cx).powi(2) + (q[1] - cy).powi(2) <= r * r, "{q:?} is outside the pie");
         }
+    }
+}
+
+#[test]
+fn slice_point_pattern_replaces_the_slice_and_beats_its_point_gradient() {
+    for kind in [ChartKind::Pie, ChartKind::Doughnut] {
+        let mut c = chart(kind);
+        c.title = None;
+        c.legend = LegendPos::None;
+        c.x_title = None;
+        c.y_title = None;
+        c.data_labels = false;
+        let data = ChartData {
+            categories: ["A".into(), "B".into()].to_vec(),
+            series: vec![series("S", &[1.0, 1.0], [20, 96, 130, 255], kind)],
+            ..Default::default()
+        };
+        c.format.point_mut(0, 1).gradient = Some(red_blue(0.0));
+        c.format.point_mut(0, 1).pattern = Some(pattern("horz"));
+        let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+        assert!(pattern_lines(&prims) > 5, "{kind:?}: {} pattern lines", pattern_lines(&prims));
+        assert!(gradient_bands(&prims).is_empty(), "{kind:?}: the point pattern beats the point gradient");
     }
 }
 

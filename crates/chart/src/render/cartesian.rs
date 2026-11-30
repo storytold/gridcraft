@@ -553,7 +553,9 @@ fn draw_bar_series(
         let Some((b, t)) = sp else { continue };
         let (fill, stroke) = if per_point { points::fill(chart, opts.series, Some(j), s.color, base_stroke) } else { (series_fill, series_stroke) };
         let point = per_point.then(|| points::point(chart, opts.series, j)).flatten();
-        // Point gradient > point solid fill > series gradient > series solid > default.
+        // Point pattern > point gradient > point solid fill > series pattern/gradient > series
+        // solid > default.
+        let point_pattern = point.and_then(|p| p.pattern.as_ref()).filter(|p| pattern::renderable(p));
         let point_gradient = point.and_then(|p| p.gradient.as_ref()).filter(|g| fill::renderable(g));
         let point_fill = point.is_some_and(|p| p.fill_color.is_some());
         let baseline = if sc.logarithmic && *b <= 0.0 { sc.min } else { *b };
@@ -564,10 +566,13 @@ fn draw_bar_series(
         if cull {
             sink.bar(ctx, true, c, lo, len);
         } else {
-            // A point gradient beats its own solid fill and the series format; a point solid
-            // fill beats the series pattern. Within the series format, picture beats pattern,
-            // which beats gradient. The budget degrades remaining bars to the background colour.
-            let (picture, bar_pattern, gradient, fill) = if let Some(g) = point_gradient {
+            // A point pattern beats its own gradient and solid fill and the series format; a
+            // point gradient beats its own solid fill; a point solid fill beats the series
+            // pattern. Within the series format, picture beats pattern, which beats gradient.
+            // The budget degrades remaining bars to the background colour.
+            let (picture, bar_pattern, gradient, fill) = if let Some(p) = point_pattern {
+                (None, Some(p), None, pattern::mid_color(p).unwrap_or(fill))
+            } else if let Some(g) = point_gradient {
                 (None, None, band(g, &mut band_budget), fill::mid_color(g))
             } else if point_fill {
                 (None, None, None, fill)

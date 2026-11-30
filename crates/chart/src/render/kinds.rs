@@ -294,10 +294,13 @@ fn wedge_gradient<'a>(
     Some(gradient)
 }
 
-/// The series pattern for slice `j`, unless the slice has its own fill (a point gradient or
-/// solid fill overrides the series' pattern). `ChartPointFormat` has no pattern of its own.
+/// The pattern for slice `j`: the point's own pattern, else the series pattern unless the point
+/// has its own solid fill or gradient (a point fill overrides the series' pattern).
 fn slice_pattern(chart: &Chart, si: usize, j: usize) -> Option<&gridcraft_model::ChartPattern> {
     let point = points::point(chart, si, j);
+    if let Some(p) = point.and_then(|p| p.pattern.as_ref()).filter(|p| pattern::renderable(p)) {
+        return Some(p);
+    }
     let overridden = point.is_some_and(|p| {
         p.fill_color.is_some() || p.gradient.as_ref().is_some_and(fill::renderable)
     });
