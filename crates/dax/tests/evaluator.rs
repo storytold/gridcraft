@@ -810,3 +810,83 @@ fn add_columns_refuses_a_column_name_the_table_already_has() {
     assert!(evaluate("SELECTCOLUMNS(Sales, \"Amount\", 1)").is_ok());
     assert!(evaluate("SELECTCOLUMNS(Sales, \"A\", 1, \"a\", 2)").is_err());
 }
+
+#[test]
+fn selectedvalue_uses_the_visible_distinct_values() {
+    let mut model = model();
+    model.tables[0].rows.push(vec![Scalar::Blank, Scalar::Integer(0), Scalar::Integer(0), Scalar::Boolean(false)]);
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let run = |src: &str, filters: FilterContext| {
+        let expr = parse_expression(src).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        evaluator.evaluate_with(&bound, filters).expect("evaluate")
+    };
+    let one = |value: &str| {
+        let mut filters = FilterContext::default();
+        filters.set(0, 0, [gridcraft_dax::ScalarKey::String(value.into())]);
+        filters
+    };
+    // One visible value (BLANK included) is the selection; several or none take the alternative.
+    assert_eq!(run("SELECTEDVALUE(Sales[Region])", one("East")), Scalar::String("East".into()));
+    let mut blank = FilterContext::default();
+    blank.set(0, 0, [gridcraft_dax::ScalarKey::from(&Scalar::Blank)]);
+    assert_eq!(run("SELECTEDVALUE(Sales[Region], \"alt\")", blank), Scalar::Blank, "a selected BLANK is the selection");
+    assert_eq!(run("SELECTEDVALUE(Sales[Region], \"many\")", FilterContext::default()), Scalar::String("many".into()));
+    assert_eq!(run("SELECTEDVALUE(Sales[Region])", FilterContext::default()), Scalar::Blank);
+}
+
+#[test]
+fn a_blank_foreign_key_belongs_to_the_blank_member_only() {
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "Day".into(),
+        columns: vec![
+            ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) },
+            ModelColumn { name: "Flag".into(), data_type: Some("String".into()) },
+        ],
+        rows: vec![vec![Scalar::Blank, Scalar::String("a".into())], vec![Scalar::DateTime(45292.0), Scalar::String("x".into())]],
+    });
+    model.relationships.push(Relationship {
+        from_table: "Sales".into(),
+        from_column: "Region".into(),
+        to_table: "Day".into(),
+        to_column: "Date".into(),
+        bidirectional: false,
+        inactive: false,
+    });
+    // Sales[Region] is the foreign key: one row has no region (BLANK), one names the Day row.
+    model.tables[0].rows.push(vec![Scalar::Blank, Scalar::Integer(5), Scalar::Integer(1), Scalar::Boolean(false)]);
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let run = |filters: FilterContext| {
+        let expr = parse_expression("COUNTROWS(Sales)").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        evaluator.evaluate_with(&bound, filters).expect("evaluate")
+    };
+    let mut only_date = FilterContext::default();
+    only_date.set(2, 0, [gridcraft_dax::ScalarKey::from(&Scalar::Blank)]);
+    // Every filter on the dimension admits BLANK, so its synthetic member carries the rows whose
+    // key has no dimension row: all four, none of them being a Day date.
+    assert_eq!(run(only_date), Scalar::Integer(4));
+    // A filter on another dimension column rejects BLANK: the synthetic member is out, and the
+    // fact row whose key is BLANK is not matched by the physical BLANK key either.
+    let mut both = FilterContext::default();
+    both.set(2, 0, [gridcraft_dax::ScalarKey::from(&Scalar::Blank)]);
+    both.set(2, 1, [gridcraft_dax::ScalarKey::String("x".into())]);
+    assert_eq!(run(both), Scalar::Blank);
+}
+
+#[test]
+fn treatas_refuses_more_than_one_column() {
+    // Per-column key sets would accept every cross-column combination, which is not the filter
+    // TREATAS means; it is refused rather than returning a broader result.
+    // One column works: the source table passes through, and as a CALCULATE filter it narrows.
+    assert_eq!(eval("COUNTROWS(TREATAS({\"East\"}, Sales[Region]))"), Scalar::Integer(1));
+    assert_eq!(eval("CALCULATE([Total Sales], TREATAS({\"East\"}, Sales[Region]))"), Scalar::Decimal(40.0));
+    let model = model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("CALCULATE([Total Sales], TREATAS({1}, Sales[Region], Sales[Amount]))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    assert!(evaluator.evaluate(&bound).is_err());
+}

@@ -623,8 +623,10 @@ impl<'a> Evaluator<'a> {
             for row in rows {
                 let Some(value) = storage.value(table, self_column, row) else { continue };
                 let key = ScalarKey::from(&value);
+                // A BLANK foreign key never joins a dimension row, even one whose key is blank: it
+                // belongs to the synthetic BLANK member, which is what `blank_member` decides.
                 let orphan = key == ScalarKey::Blank || index_of(&key).is_empty();
-                if keys.contains(&key) || (blank_member && orphan) {
+                if (!orphan && keys.contains(&key)) || (blank_member && orphan) {
                     retained.push(row);
                 }
             }
@@ -734,7 +736,10 @@ impl<'a> Evaluator<'a> {
             rows.retain(|row| {
                 let Some(value) = row.get(self_col) else { return false };
                 let key = ScalarKey::from(value);
-                keys.contains(&key) || (blank_member && (key == ScalarKey::Blank || !known.contains(&key)))
+                // A BLANK foreign key belongs to the synthetic BLANK member only, never to a
+                // physical dimension row whose key happens to be blank.
+                let orphan = key == ScalarKey::Blank || !known.contains(&key);
+                (!orphan && keys.contains(&key)) || (blank_member && orphan)
             });
         }
 
@@ -788,7 +793,11 @@ impl<'a> Evaluator<'a> {
         if !visited.insert(table) {
             return false;
         }
-        if filters.filters.iter().any(|((filtered, _), keys)| *filtered == table && keys.contains(&ScalarKey::Blank)) {
+        // The synthetic BLANK member has BLANK in every column, so it is selected only by filters
+        // that all admit it: one filter on another column can exclude it.
+        let direct: Vec<&BTreeSet<ScalarKey>> =
+            filters.filters.iter().filter(|((filtered, _), _)| *filtered == table).map(|(_, keys)| keys).collect();
+        if !direct.is_empty() && direct.iter().all(|keys| keys.contains(&ScalarKey::Blank)) {
             return true;
         }
         for (index, relationship) in self.model.relationships.iter().enumerate() {
@@ -964,9 +973,22 @@ impl<'a> Evaluator<'a> {
                 return Ok(Scalar::Blank);
             }
             "SELECTEDVALUE" => {
-                let value = self.eval(args.first().ok_or_else(|| EvalError::new("SELECTEDVALUE needs a column"))?, ctx);
-                return match value {
-                    Ok(value) if !value.is_blank() => Ok(value),
+                let argument = args.first().ok_or_else(|| EvalError::new("SELECTEDVALUE needs a column"))?;
+                // DAX: the column's sole distinct value in the current context, BLANK included; the
+                // alternative is for *no* value or *several*, never for a selected BLANK.
+                let Some((table, column)) = self.resolve_column(argument) else {
+                    return self.eval(argument, ctx);
+                };
+                let mut distinct: BTreeSet<ScalarKey> = BTreeSet::new();
+                let values: Vec<Scalar> = match self.storage_distinct_values(table, column, &ctx.filters) {
+                    Some(values) => values,
+                    None => {
+                        self.table(table, &ctx.filters).column(column).into_iter().filter(|value| distinct.insert(ScalarKey::from(value))).collect()
+                    }
+                };
+                let mut values = values.into_iter();
+                return match (values.next(), values.next()) {
+                    (Some(value), None) => Ok(value),
                     _ => match args.get(1) {
                         Some(alternative) => self.eval(alternative, ctx),
                         None => Ok(Scalar::Blank),
@@ -1621,6 +1643,11 @@ impl<'a> Evaluator<'a> {
                 }
                 if table.columns.len() != targets.len() {
                     return Err(EvalError::new("TREATAS needs one target column per table column"));
+                }
+                if table.columns.len() > 1 {
+                    // Per-column key sets would accept every cross-column combination, which is not
+                    // what TREATAS filters on; the context cannot express the row tuples yet.
+                    return Err(EvalError::new("TREATAS with more than one column is not supported: its row combinations cannot be filtered"));
                 }
                 for (index, column_expr) in targets.iter().enumerate() {
                     let Some((target_table, target_column)) = self.resolve_column(column_expr) else {
