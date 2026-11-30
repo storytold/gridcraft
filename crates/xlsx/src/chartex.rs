@@ -184,13 +184,20 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 .unwrap_or_default();
             for (i, native_series) in native_series.into_iter().enumerate() {
                 let Some(sp) = native_series.child("spPr") else { continue };
-                if sp.path(&["solidFill", "srgbClr"]).is_none() && sp.child("noFill").is_none() {
+                let surface = crate::chart::read_surface(Some(sp));
+                if sp.path(&["solidFill", "srgbClr"]).is_none()
+                    && sp.child("noFill").is_none()
+                    && surface.gradient.is_none()
+                    && surface.pattern.is_none()
+                {
                     continue;
                 }
                 let native_color = sp.child("solidFill").and_then(dml_color);
-                let fill = crate::chart::read_surface(Some(sp)).fill;
+                let fill = surface.fill;
                 let same_as_series = native_color.as_ref() == series.get(i).and_then(|series| series.color.as_ref())
-                    && fill.is_none_or(|fill| fill[3] == 255);
+                    && fill.is_none_or(|fill| fill[3] == 255)
+                    && surface.gradient.is_none()
+                    && surface.pattern.is_none();
                 if same_as_series {
                     let remove = if let Some(style) = format.series.get_mut(&i) {
                         style.fill_color = None;
@@ -202,7 +209,10 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                         format.series.remove(&i);
                     }
                 } else {
-                    format.series.entry(i).or_default().fill_color = fill;
+                    let style = format.series.entry(i).or_default();
+                    style.fill_color = fill;
+                    style.gradient = surface.gradient;
+                    style.pattern = surface.pattern;
                 }
             }
         }
@@ -426,8 +436,14 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         // Fills are written out: they don't come from the style part. Waterfall decreases and
         // treemap/sunburst boxes get their own colours.
         let color = ser.color.as_ref().and_then(|c| srgb(c, &wb.theme)).unwrap_or_else(|| accent(i));
-        if let Some(fill) = ch.format.series.get(&i).and_then(|style| style.fill_color) {
-            s.push_str(&crate::chart::surface_xml(&gridcraft_model::ChartSurface { fill: Some(fill), ..Default::default() }, "cx"));
+        let custom_fill = ch.format.series.get(&i).map(|style| gridcraft_model::ChartSurface {
+            fill: style.fill_color,
+            gradient: style.gradient.clone(),
+            pattern: style.pattern.clone(),
+            ..Default::default()
+        });
+        if let Some(xml) = custom_fill.filter(|surface| !surface.is_default()).map(|surface| crate::chart::surface_xml(&surface, "cx")) {
+            s.push_str(&xml);
         } else {
             s.push_str(&fill_xml(&color, ch.kind == ChartKind::BoxWhisker));
         }

@@ -10,8 +10,8 @@ use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
 use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
 use gridcraft_formula::{BinOp, Expr, Reference, SheetSel};
 use gridcraft_model::{
-    Chart, ChartBlur, ChartDataTable, ChartEffects, ChartGlow, ChartGradient, ChartGradientPath, ChartGradientStop, ChartKind, ChartReflection,
-    ChartShadow, ChartSoftEdge, Color, DefinedName, LegendPos, LineDash, Series, Trendline, TrendlineKind, Workbook,
+    Chart, ChartBlur, ChartDataTable, ChartEffects, ChartGlow, ChartGradient, ChartGradientPath, ChartGradientStop, ChartKind, ChartPattern,
+    ChartReflection, ChartShadow, ChartSoftEdge, Color, DefinedName, LegendPos, LineDash, Series, Trendline, TrendlineKind, Workbook,
 };
 
 use crate::drawing::{dml_color, srgb};
@@ -873,10 +873,12 @@ fn read_format(root: &El, plot: &El, series: &[Series]) -> gridcraft_model::Char
             let width = ln.and_then(|l| l.attr("w")).and_then(|w| w.parse::<f32>().ok()).map(|w| w / 12700.0);
             let series_color = series.get(index).and_then(|series| series.color.as_ref());
             let series_fill = ser.path(&["spPr", "solidFill"]);
-            let series_gradient = ser.path(&["spPr", "gradFill"]).and_then(read_gradient);
+            let series_pattern = ser.path(&["spPr", "pattFill"]).and_then(read_pattern);
+            let series_gradient = if series_pattern.is_some() { None } else { ser.path(&["spPr", "gradFill"]).and_then(read_gradient) };
             let series_fill_color = series_fill.and_then(dml_color);
             let fill_color = series_fill.and_then(read_rgba).filter(|fill| {
-                custom.is_some_and(|style| style.fill_color.is_some()) || fill[3] != 255 || series_fill_color.as_ref() != series_color
+                series_pattern.is_none()
+                    && (custom.is_some_and(|style| style.fill_color.is_some()) || fill[3] != 255 || series_fill_color.as_ref() != series_color)
             });
             let line_fill = ln.and_then(|line| line.child("solidFill"));
             let line_color = line_fill.and_then(read_rgba).filter(|fill| {
@@ -929,8 +931,9 @@ fn read_format(root: &El, plot: &El, series: &[Series]) -> gridcraft_model::Char
                     // border or an explicitly configured dark border must survive.
                     !bar_area || *color != [38, 38, 38, 255] || custom.is_none_or(|style| style.line_color.is_some())
                 }),
-                fill_color: if series_gradient.is_some() { None } else { fill_color },
+                fill_color: if series_gradient.is_some() || series_pattern.is_some() { None } else { fill_color },
                 gradient: series_gradient,
+                pattern: series_pattern,
                 effects: read_effects(ser.child("spPr").and_then(|sp| sp.child("effectLst"))),
                 ..Default::default()
             };
@@ -1169,10 +1172,13 @@ fn merge_stored_series(spec: &mut gridcraft_model::ChartSeriesFormat, custom: &g
     if sp.is_none_or(|p| p.child("effectLst").is_none()) {
         spec.effects = custom.effects.clone();
     }
-    let native_fill = sp.is_some_and(|p| p.child("solidFill").is_some() || p.child("noFill").is_some() || p.child("gradFill").is_some());
+    let native_fill = sp.is_some_and(|p| {
+        p.child("solidFill").is_some() || p.child("noFill").is_some() || p.child("gradFill").is_some() || p.child("pattFill").is_some()
+    });
     if !native_fill {
         spec.fill_color = custom.fill_color;
         spec.gradient = custom.gradient.clone();
+        spec.pattern = custom.pattern.clone();
     }
     match ser.path(&["spPr", "ln"]) {
         None => {
@@ -1251,6 +1257,16 @@ fn read_rgba(fill: &El) -> Option<[u8; 4]> {
     let rgb = Color::from_hex(color.attr("val")?)?.resolve(&Default::default())?;
     let alpha = color.child_val("alpha").and_then(|v| v.parse::<f32>().ok()).unwrap_or(100000.0).clamp(0.0, 100000.0);
     Some([rgb[0], rgb[1], rgb[2], (alpha * 255.0 / 100000.0).round() as u8])
+}
+
+/// An `a:pattFill`: its `prst` and its foreground/background colours. A preset outside
+/// [`gridcraft_model::PATTERN_PRESETS`] reads as absent; a missing colour keeps the default.
+fn read_pattern(fill: &El) -> Option<ChartPattern> {
+    let preset = fill.attr("prst")?.to_string();
+    let fallback = ChartPattern::default();
+    let foreground = fill.child("fgClr").and_then(read_rgba).unwrap_or(fallback.foreground);
+    let background = fill.child("bgClr").and_then(read_rgba).unwrap_or(fallback.background);
+    ChartPattern { preset, foreground, background }.sanitized()
 }
 
 /// One `a:gs` gradient stop: its position in permille, colour, and optional 0–100 opacity.
@@ -1393,14 +1409,20 @@ fn read_series_points(
 /// capitals and the solid fill's colour. Absent properties stay unset.
 fn read_text_props(rpr: &El) -> gridcraft_model::ChartTextFormat {
     let flag = |name: &str| rpr.attr(name).map(|v| matches!(v.trim(), "1" | "true"));
+    // One fill slot: a pattern wins over a gradient, which wins over a solid fill.
+    let pattern = rpr.child("pattFill").and_then(read_pattern);
+    let gradient = if pattern.is_some() { None } else { rpr.child("gradFill").and_then(read_gradient) };
+    let color = if pattern.is_some() || gradient.is_some() { None } else { rpr.child("solidFill").and_then(read_rgba) };
     gridcraft_model::ChartTextFormat {
         name: None,
         size: rpr.attr_f64("sz").map(|v| (v / 100.0) as f32).filter(|v| (1.0..=400.0).contains(v)),
         bold: flag("b"),
         italic: flag("i"),
         caps: rpr.attr("cap") == Some("all"),
-        color: rpr.child("solidFill").and_then(read_rgba),
-        gradient: rpr.child("gradFill").and_then(read_gradient),
+        color,
+        gradient,
+        pattern,
+        picture: None,
         effects: read_effects(rpr.child("effectLst")),
     }
 }
@@ -1423,10 +1445,12 @@ pub(crate) fn text_props_from_part(part: &El) -> gridcraft_model::ChartTextForma
         text.bold = text.bold.or(native.bold);
         text.italic = text.italic.or(native.italic);
         text.caps |= native.caps;
-        // A solid fill and a gradient are one choice: the nearest layer that states either wins.
-        if !fill_seen && (rpr.child("solidFill").is_some() || rpr.child("gradFill").is_some()) {
+        // A solid fill, a gradient, and a pattern are one choice: the nearest layer that
+        // states any of them wins.
+        if !fill_seen && (rpr.child("solidFill").is_some() || rpr.child("gradFill").is_some() || rpr.child("pattFill").is_some()) {
             text.color = native.color;
             text.gradient = native.gradient;
+            text.pattern = native.pattern;
             fill_seen = true;
         }
         if !effects_seen && rpr.child("effectLst").is_some() {
@@ -1448,12 +1472,18 @@ pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, na
     if native.italic.is_some() {
         target.italic = native.italic;
     }
-    if native.gradient.is_some() {
+    if native.pattern.is_some() {
+        target.pattern = native.pattern.clone();
+        target.gradient = None;
+        target.color = None;
+    } else if native.gradient.is_some() {
         target.gradient = native.gradient.clone();
+        target.pattern = None;
         target.color = None;
     } else if native.color.is_some() {
         target.color = native.color;
         target.gradient = None;
+        target.pattern = None;
     }
     target.caps |= native.caps;
     if !native.effects.is_default() {
@@ -1589,8 +1619,14 @@ pub(crate) fn read_surface(sp: Option<&El>) -> gridcraft_model::ChartSurface {
     let mut surface = gridcraft_model::ChartSurface::default();
     if let Some(sp) = sp {
         surface.effects = read_effects(sp.child("effectLst"));
-        surface.fill = sp.child("solidFill").and_then(read_rgba);
-        surface.gradient = sp.child("gradFill").and_then(read_gradient);
+        // One fill slot, in precedence order: a pattern, then a gradient, then a solid fill.
+        if let Some(pattern) = sp.child("pattFill").and_then(read_pattern) {
+            surface.pattern = Some(pattern);
+        } else if let Some(gradient) = sp.child("gradFill").and_then(read_gradient) {
+            surface.gradient = Some(gradient);
+        } else {
+            surface.fill = sp.child("solidFill").and_then(read_rgba);
+        }
         surface.border = sp.path(&["ln", "solidFill"]).and_then(read_rgba);
         surface.border_width = sp.child("ln").and_then(|l| l.attr("w")).and_then(|v| v.parse::<f32>().ok()).map(|v| v / 12700.0);
         if sp.path(&["ln", "noFill"]).is_some() {
@@ -1599,6 +1635,7 @@ pub(crate) fn read_surface(sp: Option<&El>) -> gridcraft_model::ChartSurface {
         if sp.child("noFill").is_some() {
             surface.fill = Some([0, 0, 0, 0]);
             surface.gradient = None;
+            surface.pattern = None;
         }
     }
     surface
@@ -1608,11 +1645,12 @@ pub(crate) fn read_surface(sp: Option<&El>) -> gridcraft_model::ChartSurface {
 pub(crate) fn merge_native_surface(target: &mut gridcraft_model::ChartSurface, sp: Option<&El>) {
     let Some(sp) = sp else { return };
     let native = read_surface(Some(sp));
-    // A native fill element (solid, gradient, or `noFill`) replaces the stored fill; otherwise the
-    // extension remains the fallback for a property DrawingML did not state.
-    if sp.child("solidFill").is_some() || sp.child("noFill").is_some() || sp.child("gradFill").is_some() {
+    // A native fill element (solid, gradient, pattern, or `noFill`) replaces the stored fill;
+    // otherwise the extension remains the fallback for a property DrawingML did not state.
+    if sp.child("solidFill").is_some() || sp.child("noFill").is_some() || sp.child("gradFill").is_some() || sp.child("pattFill").is_some() {
         target.fill = native.fill;
         target.gradient = native.gradient.clone();
+        target.pattern = native.pattern.clone();
     }
     if sp.child("effectLst").is_some() {
         target.effects = native.effects.clone();
@@ -1796,12 +1834,26 @@ fn gradient_xml(gradient: &ChartGradient) -> String {
     s
 }
 
+/// An `a:pattFill` for a known preset, with the foreground and background colours; `None` when
+/// the preset cannot render.
+fn pattern_xml(pattern: &ChartPattern) -> Option<String> {
+    let pattern = pattern.clone().sanitized()?;
+    Some(format!(
+        r#"<a:pattFill prst="{}"><a:fgClr>{}</a:fgClr><a:bgClr>{}</a:bgClr></a:pattFill>"#,
+        pattern.preset,
+        rgba_xml(pattern.foreground),
+        rgba_xml(pattern.background)
+    ))
+}
+
 pub(crate) fn surface_xml(style: &gridcraft_model::ChartSurface, prefix: &str) -> String {
     if *style == Default::default() {
         return String::new();
     }
     let mut s = format!("<{prefix}:spPr>");
-    if let Some(gradient) = style.gradient.as_ref().and_then(|gradient| gradient.sanitized()) {
+    if let Some(pattern) = style.pattern.as_ref().and_then(pattern_xml) {
+        s.push_str(&pattern);
+    } else if let Some(gradient) = style.gradient.as_ref().and_then(|gradient| gradient.sanitized()) {
         s.push_str(&gradient_xml(&gradient));
     } else if let Some(fill) = style.fill {
         let _ = write!(s, "<a:solidFill>{}</a:solidFill>", rgba_xml(fill));
@@ -1900,18 +1952,22 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
     sanitize_width(&mut format.chart_area.border_width);
     sanitize_width(&mut format.plot_area.border_width);
     format.legend.gradient = format.legend.gradient.take().and_then(|gradient| gradient.sanitized());
+    format.legend.pattern = format.legend.pattern.take().and_then(|pattern| pattern.sanitized());
     sanitize_effects(&mut format.legend.effects);
     if let Some(mut options) = format.data_label_options.take() {
         options.position = options.position.take().and_then(|position| label_position_to_model(&position).map(str::to_string));
         options.number_format = options.number_format.take().filter(|format| !format.is_empty() && format.len() <= 256);
         options.fill.gradient = options.fill.gradient.take().and_then(|gradient| gradient.sanitized());
+        options.fill.pattern = options.fill.pattern.take().and_then(|pattern| pattern.sanitized());
         sanitize_effects(&mut options.fill.effects);
         options.text.gradient = options.text.gradient.take().and_then(|gradient| gradient.sanitized());
+        options.text.pattern = options.text.pattern.take().and_then(|pattern| pattern.sanitized());
         sanitize_effects(&mut options.text.effects);
         format.data_label_options = (!options.is_default()).then_some(options);
     }
     for surface in [&mut format.chart_area, &mut format.plot_area] {
         surface.gradient = surface.gradient.take().and_then(|gradient| gradient.sanitized());
+        surface.pattern = surface.pattern.take().and_then(|pattern| pattern.sanitized());
         sanitize_effects(&mut surface.effects);
     }
     format.gap_width = format.gap_width.filter(|value| value.is_finite() && (0.0..=500.0).contains(value));
@@ -1923,6 +1979,7 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
         sanitize_width(&mut style.border_width);
         sanitize_width(&mut style.marker_border_width);
         style.gradient = style.gradient.take().and_then(|gradient| gradient.sanitized());
+        style.pattern = style.pattern.take().and_then(|pattern| pattern.sanitized());
         sanitize_effects(&mut style.effects);
         style.marker_size = style.marker_size.filter(|value| value.is_finite() && (2.0..=72.0).contains(value));
         style.marker = style
@@ -1952,12 +2009,14 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
         }
         style.size = style.size.filter(|value| value.is_finite() && (1.0..=144.0).contains(value));
         style.gradient = style.gradient.take().and_then(|gradient| gradient.sanitized());
+        style.pattern = style.pattern.take().and_then(|pattern| pattern.sanitized());
         sanitize_effects(&mut style.effects);
         style.name = style.name.take().filter(|name| name.len() <= 256);
         style.name.is_some()
             || style.size.is_some()
             || style.color.is_some()
             || style.gradient.is_some()
+            || style.pattern.is_some()
             || !style.effects.is_default()
             || style.bold.is_some()
             || style.italic.is_some()
@@ -2138,6 +2197,8 @@ mod native_merge_tests {
             border_width: Some(3.0),
             effects: Default::default(),
             gradient: Default::default(),
+            pattern: Default::default(),
+            picture: Default::default(),
         };
         let native = crate::xml::parse(b"<spPr><ln w=\"25400\"/></spPr>").unwrap();
 
@@ -2534,9 +2595,12 @@ fn series_format_xml(spec: &gridcraft_model::ChartSeriesFormat, idx: usize, g: G
     let mut x = String::new();
     let c = color.map(str::to_owned).unwrap_or_else(|| format!("<a:schemeClr val=\"accent{}\"/>", idx % 6 + 1));
     let width = if matches!(g, G::Bar { .. } | G::Area { .. }) { spec.border_width.unwrap_or(0.0) } else { spec.line_width.unwrap_or(2.25) };
-    let fill = match spec.gradient.as_ref().and_then(|gradient| gradient.sanitized()) {
-        Some(gradient) => gradient_xml(&gradient),
-        None => format!("<a:solidFill>{}</a:solidFill>", spec.fill_color.map(rgba_xml).unwrap_or_else(|| c.clone())),
+    let fill = match spec.pattern.as_ref().and_then(pattern_xml) {
+        Some(pattern) => pattern,
+        None => match spec.gradient.as_ref().and_then(|gradient| gradient.sanitized()) {
+            Some(gradient) => gradient_xml(&gradient),
+            None => format!("<a:solidFill>{}</a:solidFill>", spec.fill_color.map(rgba_xml).unwrap_or_else(|| c.clone())),
+        },
     };
     let line = spec.line_color.map(rgba_xml).unwrap_or_else(|| c.clone());
     let _ = write!(x, "<c:spPr>{fill}<a:ln w=\"{}\">", (width * 12700.0).round() as u32);
@@ -2799,11 +2863,15 @@ fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str) -> String {
         attrs.push_str(" cap=\"all\"");
     }
     let mut inner = String::new();
-    match style.gradient.as_ref().and_then(|gradient| gradient.sanitized()) {
-        Some(gradient) => inner.push_str(&gradient_xml(&gradient)),
-        None => {
-            if let Some(color) = style.color {
-                let _ = write!(inner, "<a:solidFill>{}</a:solidFill>", rgba_xml(color));
+    if let Some(pattern) = style.pattern.as_ref().and_then(pattern_xml) {
+        inner.push_str(&pattern);
+    } else {
+        match style.gradient.as_ref().and_then(|gradient| gradient.sanitized()) {
+            Some(gradient) => inner.push_str(&gradient_xml(&gradient)),
+            None => {
+                if let Some(color) = style.color {
+                    let _ = write!(inner, "<a:solidFill>{}</a:solidFill>", rgba_xml(color));
+                }
             }
         }
     }
@@ -2823,6 +2891,7 @@ pub(crate) fn text_has_props(style: &gridcraft_model::ChartTextFormat) -> bool {
         || style.caps
         || style.color.is_some()
         || style.gradient.is_some()
+        || style.pattern.is_some()
         || !style.effects.is_default()
 }
 
