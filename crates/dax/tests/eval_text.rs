@@ -495,3 +495,27 @@ fn serialization_keeps_currency_digits_exact() {
     assert!(json.contains("900719925474.0992"), "{json}");
     assert!(json.contains("900719925474.0993"), "{json}");
 }
+
+#[test]
+fn scalar_text_arguments_are_optional_and_validated() {
+    // LEFT/RIGHT default to one character, as the catalog declares.
+    assert_eq!(text("LEFT(\"abc\")"), "a");
+    assert_eq!(text("RIGHT(\"abc\")"), "c");
+    assert_eq!(text("LEFT(\"abc\", 2)"), "ab");
+    // UNICHAR rejects zero and surrogates instead of returning NUL or BLANK.
+    assert_eq!(text("UNICHAR(65)"), "A");
+    assert!(eval_error("UNICHAR(0)").contains("UNICHAR"));
+    assert!(eval_error("UNICHAR(55296)").contains("UNICHAR"));
+    // REPT counts characters, so a two-byte character still fits the 32,767-character limit.
+    assert_eq!(eval("LEN(REPT(\"é\", 16384))"), Scalar::Integer(16_384));
+    assert!(eval_error("REPT(\"é\", 40000)").contains("too long"));
+}
+
+#[test]
+fn numeric_patterns_with_a_leading_decimal_point_are_fractional() {
+    assert_eq!(text(r##"FORMAT(0.5, ".00")"##), ".50");
+    // Without integer placeholders the whole part still shows when it is not zero.
+    assert_eq!(text(r##"FORMAT(1.5, ".0")"##), "1.5");
+    // A leading integer placeholder keeps the same digits integer.
+    assert_eq!(text(r##"FORMAT(0.5, "0.00")"##), "0.50");
+}

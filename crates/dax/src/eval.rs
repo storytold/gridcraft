@@ -2292,7 +2292,14 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
                 },
             }
         }
-        "UNICHAR" => Ok(char::from_u32(number(0)?.max(0.0) as u32).map(|c| Scalar::String(c.to_string())).unwrap_or(Scalar::Blank)),
+        "UNICHAR" => {
+            let code = number(0)? as i64;
+            if !(1..=0x10FFFF).contains(&code) {
+                return Err(EvalError::new("UNICHAR argument must be a positive Unicode code point"));
+            }
+            let ch = char::from_u32(code as u32).ok_or_else(|| EvalError::new("UNICHAR argument must not be a surrogate"))?;
+            Ok(Scalar::String(ch.to_string()))
+        }
         "GCD" => {
             let value = gcd(number(0)? as i64, number(1)? as i64);
             // Excel answers `#NUM!` when the divisor does not fit the integer type.
@@ -2316,10 +2323,14 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
         "LEN" => Ok(Scalar::Integer(text(0)?.chars().count() as i64)),
         "UPPER" => Ok(Scalar::String(text(0)?.to_uppercase())),
         "LOWER" => Ok(Scalar::String(text(0)?.to_lowercase())),
-        "LEFT" => Ok(Scalar::String(text(0)?.chars().take(number(1)? as usize).collect())),
+        // The count is optional and defaults to 1 character.
+        "LEFT" => {
+            let count = if args.len() > 1 { number(1)? as usize } else { 1 };
+            Ok(Scalar::String(text(0)?.chars().take(count).collect()))
+        }
         "RIGHT" => {
             let value = text(0)?;
-            let n = number(1)? as usize;
+            let n = if args.len() > 1 { number(1)? as usize } else { 1 };
             Ok(Scalar::String(value.chars().rev().take(n).collect::<Vec<_>>().into_iter().rev().collect()))
         }
         "MID" => {
@@ -2333,7 +2344,8 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
         "REPT" => {
             let value = text(0)?;
             let count = number(1)?.max(0.0) as usize;
-            if value.len().checked_mul(count).is_none_or(|len| len > 32_767) {
+            // The documented limit counts characters, not UTF-8 bytes.
+            if value.chars().count().checked_mul(count).is_none_or(|len| len > 32_767) {
                 return Err(EvalError::new("REPT result is too long"));
             }
             Ok(Scalar::String(value.repeat(count)))

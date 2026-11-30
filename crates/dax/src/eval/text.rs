@@ -413,13 +413,13 @@ fn apply_text_section(section: &str, text: &str) -> Result<String, EvalError> {
                     if ch == '"' {
                         break;
                     }
-                    out.push(ch);
+                    push_checked(&mut out, &ch.to_string())?;
                 }
             }
             '\\' => {
                 index += 1;
                 if let Some(ch) = chars.get(index) {
-                    out.push(*ch);
+                    push_checked(&mut out, &ch.to_string())?;
                     index += 1;
                 }
             }
@@ -757,7 +757,9 @@ fn format_numeric(value: f64, pattern: &str) -> Result<String, EvalError> {
 
     let mut integer_pattern = String::new();
     let mut fraction_pattern = String::new();
-    let mut seen_dot = false;
+    // A pattern that starts with the decimal point (`.00`) has no integer placeholders: every
+    // digit after the dot is fractional.
+    let mut seen_dot = dot_index.is_some_and(|dot| first > dot);
     for token in &tokens[first..=last] {
         match token {
             NumericToken::Digit(ch) => {
