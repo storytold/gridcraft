@@ -88,7 +88,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                 paint(&mut out, *fill, *stroke);
                 out.push_str("/>");
             }
-            Prim::Image { x, y, w, h, data, mime, alpha, source } => {
+            Prim::Image { x, y, w, h, data, mime, alpha, source, clip } => {
                 if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) || *w <= 0.0 || *h <= 0.0 || data.is_empty() {
                     continue;
                 }
@@ -103,38 +103,60 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                     return None;
                 }
                 let crop = source.and_then(full_crop);
-                if let Some(c) = crop {
-                    let (l, t, r, b) = (c[0], c[1], c[2], c[3]);
-                    let (cw, ch) = (r - l, b - t);
-                    // The full picture is scaled so that its crop lands on the box, then clipped
-                    // to the box: the part outside the crop is never shown.
-                    let (iw, ih, ix, iy) = (w / cw, h / ch, x - l * w / cw, y - t * h / ch);
-                    let _ = write!(
-                        out,
-                        "<defs><clipPath id=\"{}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/></clipPath></defs>\
-                         <image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" image-rendering=\"auto\" clip-path=\"url(#{})\"",
-                        image_clip_id(*x, *y, *w, *h, c),
-                        num(*x),
-                        num(*y),
-                        num(*w),
-                        num(*h),
-                        num(ix),
-                        num(iy),
-                        num(iw),
-                        num(ih),
-                        image_clip_id(*x, *y, *w, *h, c),
-                    );
-                } else {
-                    let _ = write!(
-                        out,
-                        "<image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" image-rendering=\"auto\"",
-                        num(*x),
-                        num(*y),
-                        num(*w),
-                        num(*h)
-                    );
+                // A degenerate polygon would clip everything away; drop it as the chart crate does.
+                let clip: Option<&[[f32; 2]]> = clip
+                    .as_deref()
+                    .filter(|pts| pts.len() >= 3 && pts.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
+                // The full picture is scaled so that its crop lands on the box, then clipped
+                // to the box: the part outside the crop is never shown.
+                let (ix, iy, iw, ih) = match crop {
+                    Some([l, t, r, b]) => {
+                        let (cw, ch) = (r - l, b - t);
+                        (*x - l * *w / cw, *y - t * *h / ch, *w / cw, *h / ch)
+                    }
+                    None => (*x, *y, *w, *h),
+                };
+                let crop_id = crop.map(|c| image_clip_id(*x, *y, *w, *h, c));
+                let poly_id = clip.map(|pts| image_poly_clip_id(*x, *y, *w, *h, crop, pts));
+                if crop_id.is_some() || poly_id.is_some() {
+                    out.push_str("<defs>");
+                    if let Some(id) = &crop_id {
+                        let _ = write!(
+                            out,
+                            "<clipPath id=\"{id}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/></clipPath>",
+                            num(*x),
+                            num(*y),
+                            num(*w),
+                            num(*h)
+                        );
+                    }
+                    if let (Some(id), Some(pts)) = (poly_id.as_ref(), clip) {
+                        let _ = write!(out, "<clipPath id=\"{id}\"><polygon points=\"{}\" clip-rule=\"evenodd\"/></clipPath>", points(pts));
+                    }
+                    out.push_str("</defs>");
+                }
+                // A crop scales the picture beyond its box, so both clips are needed at once:
+                // the group intersects the box, the image its polygon (SVG unions the shapes of
+                // one clipPath, which would let the box swallow the polygon).
+                let nested = crop_id.is_some() && poly_id.is_some();
+                if let Some(id) = crop_id.as_ref().filter(|_| nested) {
+                    let _ = write!(out, "<g clip-path=\"url(#{id})\">");
+                }
+                let _ = write!(
+                    out,
+                    "<image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" image-rendering=\"auto\"",
+                    num(ix),
+                    num(iy),
+                    num(iw),
+                    num(ih)
+                );
+                if let Some(id) = poly_id.as_ref().or_else(|| crop_id.as_ref().filter(|_| !nested)) {
+                    let _ = write!(out, " clip-path=\"url(#{id})\"");
                 }
                 let _ = write!(out, " href=\"data:{};base64,{}\" opacity=\"{:.2}\"/>", esc(mime), crate::io::base64_encode(data), alpha);
+                if nested {
+                    out.push_str("</g>");
+                }
             }
             Prim::Text { x, y, text, size, color, bold, format, align, valign, rotation, .. } => {
                 // Baseline offsets as in the PDF export.
@@ -219,6 +241,28 @@ fn image_clip_id(x: f32, y: f32, w: f32, h: f32, crop: [f32; 4]) -> String {
     for v in [x, y, w, h, crop[0], crop[1], crop[2], crop[3]] {
         hash ^= u64::from(v.to_bits());
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("img-clip-{hash:016x}")
+}
+
+/// A clip id for a picture's mask polygon, mixed with its box and crop so two pictures with the
+/// same geometry share an id and no other geometry does.
+fn image_poly_clip_id(x: f32, y: f32, w: f32, h: f32, crop: Option<[f32; 4]>, clip: &[[f32; 2]]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    // A crop tag keeps a polygon id from colliding with a rectangle id of the same values.
+    for v in [x, y, w, h, f32::NAN] {
+        hash ^= u64::from(v.to_bits());
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    for v in crop.unwrap_or([0.0; 4]) {
+        hash ^= u64::from(v.to_bits());
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    for p in clip {
+        for v in *p {
+            hash ^= u64::from(v.to_bits());
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
     }
     format!("img-clip-{hash:016x}")
 }
@@ -320,6 +364,7 @@ mod tests {
             mime: "image/png".into(),
             alpha: 0.4,
             source: None,
+            clip: None,
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
         assert!(svg.contains("<image x=\"10\" y=\"20\" width=\"30\" height=\"40\""), "{svg}");
@@ -341,6 +386,7 @@ mod tests {
             mime: "image/jpeg".into(),
             alpha: 1.0,
             source: Some([0.25, 0.0, 0.75, 0.5]),
+            clip: None,
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
         assert!(svg.contains("href=\"data:image/jpeg;base64,"), "{svg}");
@@ -350,6 +396,72 @@ mod tests {
         assert!(svg.contains("<clipPath id=\"img-clip-"), "{svg}");
         assert!(svg.contains("<rect x=\"10\" y=\"20\" width=\"40\" height=\"20\"/>"), "{svg}");
         assert!(svg.contains("clip-path=\"url(#img-clip-"), "{svg}");
+    }
+
+    #[test]
+    fn a_clipped_picture_prim_is_masked_by_its_polygon() {
+        let clip = vec![[10.0, 20.0], [50.0, 20.0], [10.0, 60.0]];
+        let prim = Prim::Image {
+            x: 10.0,
+            y: 20.0,
+            w: 40.0,
+            h: 40.0,
+            data: std::sync::Arc::new(b"png-bytes".to_vec()),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: Some(clip),
+        };
+        let svg = prims_svg(&[prim], 100.0, 100.0, "");
+        assert!(svg.contains("<clipPath id=\"img-clip-"), "{svg}");
+        assert!(svg.contains("<polygon points=\"10,20 50,20 10,60\" clip-rule=\"evenodd\"/>"), "{svg}");
+        assert!(svg.contains("<image x=\"10\" y=\"20\" width=\"40\" height=\"40\""), "{svg}");
+        assert!(svg.contains("clip-path=\"url(#img-clip-"), "{svg}");
+        // A picture without a crop keeps its own box; no group is needed.
+        assert!(!svg.contains("<g "), "a clip without a crop needs no group: {svg}");
+    }
+
+    #[test]
+    fn a_tiled_and_cropped_picture_intersects_its_box_with_its_clip_polygon() {
+        // One tile of a tiled fill: the source crop scales the picture past the box, and the
+        // clip polygon masks what the box already limits.
+        let prim = Prim::Image {
+            x: 10.0,
+            y: 20.0,
+            w: 40.0,
+            h: 20.0,
+            data: std::sync::Arc::new(b"jpeg-bytes".to_vec()),
+            mime: "image/jpeg".into(),
+            alpha: 1.0,
+            source: Some([0.25, 0.0, 0.75, 0.5]),
+            clip: Some(vec![[10.0, 20.0], [50.0, 20.0], [30.0, 40.0]]),
+        };
+        let svg = prims_svg(&[prim], 100.0, 100.0, "");
+        assert_eq!(svg.matches("<clipPath id=").count(), 2, "{svg}");
+        assert!(svg.contains("<g clip-path=\"url(#img-clip-"), "the crop becomes a group clip: {svg}");
+        assert!(svg.contains("</g>"), "{svg}");
+        assert!(svg.contains("<image x=\"-10\" y=\"20\" width=\"80\" height=\"40\""), "{svg}");
+        assert!(svg.contains("<polygon points=\"10,20 50,20 30,40\" clip-rule=\"evenodd\"/>"), "{svg}");
+        // The image itself carries the polygon clip, inside the crop group.
+        let image = &svg[svg.find("<image ").unwrap()..];
+        assert!(image.contains("clip-path=\"url(#img-clip-"), "{svg}");
+    }
+
+    #[test]
+    fn a_degenerate_clip_polygon_leaves_the_picture_unclipped() {
+        let prim = Prim::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+            data: std::sync::Arc::new(b"png-bytes".to_vec()),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: Some(vec![[0.0, 0.0], [1.0, 1.0]]),
+        };
+        let svg = prims_svg(&[prim], 100.0, 100.0, "");
+        assert!(!svg.contains("clipPath"), "two points mask nothing: {svg}");
     }
 
     #[test]
@@ -363,6 +475,7 @@ mod tests {
             mime: "image/png".into(),
             alpha: 1.0,
             source: None,
+            clip: None,
         };
         assert_eq!(prims_svg_within(std::slice::from_ref(&prim), 10.0, 10.0, "", 1_000), None);
         assert!(prims_svg(&[prim], 10.0, 10.0, "").contains("data:image/png;base64,"));

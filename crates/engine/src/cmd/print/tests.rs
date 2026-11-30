@@ -856,6 +856,33 @@ fn a_chart_picture_fill_prints_as_one_image() {
 }
 
 #[test]
+fn a_polygon_clipped_chart_picture_prints_through_a_soft_mask() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Fruit", "Qty"], ["Apples", 3], ["Pears", 5]]})).unwrap();
+    s.execute("insert.chart", json!({"range": "A1:B3", "type": "pie"})).unwrap();
+    // A 1×1 opaque-red PNG; the wedge polygon is the only thing that can make it translucent.
+    let red = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg==";
+    s.execute("chart.set", json!({"format": {"series": {"0": {"picture": {"data": red, "mime": "image/png"}}}}})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("/Subtype /Image"), "the wedge pictures are embedded: {text}");
+    assert!(text.contains("/SMask"), "the wedge polygon masks the picture into a soft mask: {text}");
+}
+
+#[test]
+fn an_unclipped_opaque_chart_picture_prints_without_a_mask() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Qty", "Sold"], ["Apples", 3]]})).unwrap();
+    s.execute("insert.chart", json!({"range": "A1:B2", "type": "column"})).unwrap();
+    let red = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg==";
+    s.execute("chart.set", json!({"format": {"series": {"0": {"picture": {"data": red, "mime": "image/png"}}}}})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    let text = String::from_utf8_lossy(&pdf);
+    assert_eq!(text.matches("/Subtype /Image").count(), 1, "one opaque picture, no mask: {text}");
+    assert!(!text.contains("/SMask"), "a bar picture is a rectangle and needs no mask: {text}");
+}
+
+#[test]
 fn charts_and_images_are_drawn() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Fruit", "Qty"], ["Apples", 3], ["Pears", 5]]})).unwrap();

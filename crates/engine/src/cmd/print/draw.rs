@@ -111,6 +111,7 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
     // Tiles of one picture share their encoded bytes: decode each payload once per call, as the
     // chart crate's rasteriser does.
     let mut pictures: HashMap<(usize, usize, Option<image::ImageFormat>), Option<image::RgbaImage>> = HashMap::new();
+    let mut clip_note = false;
     for p in prims {
         match p {
             Prim::Rect { x, y, w, h, fill, stroke, .. } => {
@@ -145,8 +146,16 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
                 let (px, py) = xf.p(*cx, *cy);
                 pg.circle(px, py, r * k, fill.map(blend), stroke.map(|(c, w)| (blend(c), (w * k).max(0.1))));
             }
-            Prim::Image { x, y, w, h, data, mime, alpha, source } => {
-                draw_chart_picture(pg, xf, (*x, *y, *w, *h), data, mime, *alpha, *source, &mut pictures);
+            Prim::Image { x, y, w, h, data, mime, alpha, source, clip } => {
+                // The PDF backend clips rectangles only, so a polygon mask is baked into the
+                // picture's alpha plane at print resolution; note it once per chart.
+                if clip.as_ref().is_some_and(|c| c.len() >= 3) && !clip_note {
+                    log::info!(
+                        "chart picture clipped to a polygon is rasterised at print resolution with its mask: the PDF backend has no polygon clip"
+                    );
+                    clip_note = true;
+                }
+                draw_chart_picture(pg, xf, (*x, *y, *w, *h), data, mime, *alpha, *source, clip.as_deref(), &mut pictures);
             }
             Prim::Text { x, y, text, size, color, bold, format, align, valign, rotation, .. } => {
                 let font = Font::styled(Font::family_for(format.name.as_deref().unwrap_or("Helvetica")), *bold, format.italic.unwrap_or(false));
@@ -223,7 +232,8 @@ fn picture_pixels(image: &image::RgbaImage, source: Option<[f32; 4]>, tw: u32, t
 }
 
 /// Draws one `Prim::Image` box, through the same [`Page::image_rgba`] path as inserted pictures:
-/// at most 150 dpi, cropped to the fill's source rectangle and faded by its alpha.
+/// at most 150 dpi, cropped to the fill's source rectangle, faded by its alpha, and masked by the
+/// polygon in chart coordinates (the backend clips rectangles only).
 #[allow(clippy::too_many_arguments)]
 fn draw_chart_picture(
     pg: &mut Page,
@@ -233,6 +243,7 @@ fn draw_chart_picture(
     mime: &str,
     alpha: f32,
     source: Option<[f32; 4]>,
+    clip: Option<&[[f32; 2]]>,
     cache: &mut HashMap<(usize, usize, Option<image::ImageFormat>), Option<image::RgbaImage>>,
 ) {
     let alpha = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 0.0 };
@@ -250,8 +261,50 @@ fn draw_chart_picture(
     let format = image::ImageFormat::from_mime_type(mime);
     let decoded = cache.entry((std::sync::Arc::as_ptr(data) as usize, data.len(), format)).or_insert_with(|| decode_chart_picture(data, mime, format));
     let Some(image) = decoded.as_ref() else { return };
-    let Some((rgba, pw, ph)) = picture_pixels(image, source, tw, th, alpha) else { return };
+    let Some((mut rgba, pw, ph)) = picture_pixels(image, source, tw, th, alpha) else { return };
+    if let Some(poly) = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
+        mask_picture_to_polygon(&mut rgba, pw, ph, (x, y, w, h), poly);
+    }
     pg.image_rgba(Rect::new(px, py, dw, dh), &rgba, [pw, ph]);
+}
+
+/// Zeroes the alpha of every pixel of a `pw`×`ph` picture whose centre, mapped back onto the
+/// `x`/`y`/`w`/`h` chart box, falls outside the even-odd `clip` polygon in chart coordinates.
+/// Pixels only ever lose opacity, so the picture can be embedded with a soft mask.
+fn mask_picture_to_polygon(rgba: &mut [u8], pw: u32, ph: u32, (x, y, w, h): (f32, f32, f32, f32), clip: &[[f32; 2]]) {
+    let (pw, ph) = (pw as usize, ph as usize);
+    if pw == 0 || ph == 0 || rgba.len() < pw * ph * 4 || !(w > 0.0 && h > 0.0) {
+        return;
+    }
+    // One scanline at a time, as the chart crate's rasteriser: the crossings of the polygon edges
+    // are sorted once per row, then each pixel only asks whether an odd number lie to its left.
+    let mut spans: Vec<f32> = Vec::with_capacity(clip.len());
+    for row in 0..ph {
+        let scan_y = y + (row as f32 + 0.5) / ph as f32 * h;
+        spans.clear();
+        for (k, p) in clip.iter().enumerate() {
+            let q = clip.get((k + 1) % clip.len()).copied().unwrap_or(*p);
+            if (p[1] > scan_y) != (q[1] > scan_y) {
+                let t = (scan_y - p[1]) / (q[1] - p[1]);
+                let at = p[0] + t * (q[0] - p[0]);
+                if at.is_finite() {
+                    spans.push(at);
+                }
+            }
+        }
+        spans.sort_by(f32::total_cmp);
+        let base = row * pw * 4;
+        let mut crossings = 0;
+        for col in 0..pw {
+            let scan_x = x + (col as f32 + 0.5) / pw as f32 * w;
+            while crossings < spans.len() && spans[crossings] <= scan_x {
+                crossings += 1;
+            }
+            if crossings % 2 == 0 {
+                rgba[base + col * 4 + 3] = 0;
+            }
+        }
+    }
 }
 
 /// Everything needed to draw one page block (a run of rows × a run of columns).
@@ -725,6 +778,7 @@ mod image_tests {
             mime: mime.into(),
             alpha,
             source,
+            clip: None,
         }
     }
 
@@ -739,6 +793,44 @@ mod image_tests {
         assert!(!text.contains("/SMask"), "an opaque picture needs no soft mask");
         // 50pt at 150 dpi is 105px.
         assert!(text.contains("/Width 105") && text.contains("/Height 105"), "{text}");
+    }
+
+    #[test]
+    fn a_clipped_picture_prim_is_masked_into_a_soft_mask() {
+        let clipped = gridcraft_chart::Prim::Image {
+            x: 10.0,
+            y: 20.0,
+            w: 50.0,
+            h: 50.0,
+            data: red_png(),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: Some(vec![[10.0, 20.0], [60.0, 20.0], [10.0, 70.0]]),
+        };
+        let text = String::from_utf8_lossy(&render(&[clipped])).into_owned();
+        // The picture and the soft mask built from its polygon are both image objects; the
+        // source picture is opaque, so the mask proves the polygon was applied.
+        assert_eq!(text.matches("/Subtype /Image").count(), 2, "{text}");
+        assert!(text.contains("/SMask"), "the polygon mask becomes a soft mask: {text}");
+    }
+
+    #[test]
+    fn a_polygon_covering_the_whole_box_leaves_an_opaque_picture_unmasked() {
+        let covered = gridcraft_chart::Prim::Image {
+            x: 10.0,
+            y: 20.0,
+            w: 50.0,
+            h: 50.0,
+            data: red_png(),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: Some(vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]),
+        };
+        let text = String::from_utf8_lossy(&render(&[covered])).into_owned();
+        assert_eq!(text.matches("/Subtype /Image").count(), 1, "no pixel loses opacity: {text}");
+        assert!(!text.contains("/SMask"), "{text}");
     }
 
     #[test]
