@@ -3,7 +3,7 @@ use super::lines::style_series;
 use super::trend::supports_trendline;
 use super::{
     Chart, ChartData, ChartKind, Ctx, DOWN, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_SERIES, MAX_TRENDLINES, Prim, Rgba, TEXT, Theme, UP, VAlign,
-    auto_name, effects, fill, series_color,
+    auto_name, effects, fill, pattern, series_color,
 };
 use gridcraft_model::LegendPos;
 
@@ -115,12 +115,15 @@ fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
         return;
     }
     let width = surface.border_width.unwrap_or(if surface.border.is_some() { 1.0 } else { 0.0 });
-    let fill_color = surface.solid_fill().or_else(|| surface.gradient.as_ref().map(fill::mid_color));
+    let fill_color = surface
+        .solid_fill()
+        .or_else(|| surface.pattern.as_ref().and_then(pattern::mid_color))
+        .or_else(|| surface.gradient.as_ref().map(fill::mid_color));
     let shape = effects::Shape::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
     let backdrop = fill_color.unwrap_or([0, 0, 0, 0]);
     ctx.out.extend(effects::backdrop(&shape, backdrop, &surface.effects));
     let stroke = (width > 0.0).then_some((surface.border.unwrap_or(GRID), width));
-    ctx.fill_rect(rect, surface.gradient.as_ref(), surface.fill, stroke);
+    ctx.fill_rect(rect, surface.pattern.as_ref(), surface.gradient.as_ref(), surface.fill, stroke);
     ctx.out.extend(effects::overlay(&shape, backdrop, &surface.effects));
 }
 

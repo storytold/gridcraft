@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
 
-use gridcraft_model::{Chart, ChartGradient, ChartKind, LegendPos, LineDash, QuartileMethod, Theme, TrendlineKind};
+use gridcraft_model::{Chart, ChartGradient, ChartKind, ChartPattern, LegendPos, LineDash, QuartileMethod, Theme, TrendlineKind};
 
 use crate::axis::{Fmt, Scale, clean, configured_scale, fixed_scale, nice_scale};
 use crate::resolve::{MAX_POINTS, MAX_SERIES, MAX_TRENDLINES, points_per_series, series_color};
@@ -17,6 +17,7 @@ mod frame;
 mod kinds;
 mod legend;
 mod lines;
+mod pattern;
 mod points;
 mod table;
 mod trend;
@@ -199,7 +200,7 @@ impl Ctx<'_> {
         }
         let format = self.format.text_style(role);
         let text = if format.caps { s.to_uppercase() } else { s.to_string() };
-        self.out.push(Prim::Text {
+        self.text_prim(Prim::Text {
             x,
             y,
             text,
@@ -212,6 +213,12 @@ impl Ctx<'_> {
             role: role.into(),
             format: Box::new(format),
         });
+    }
+    /// Pushes a text primitive with its modelled effects (shadow and glow copies) behind it. With
+    /// no effects this is exactly one primitive, unchanged.
+    fn text_prim(&mut self, text: Prim) {
+        self.out.extend(effects::text_effects(&text));
+        self.out.push(text);
     }
     /// Draws a data label: the fill behind it from the label options, then its text in the merged
     /// label style. Without options this is exactly the previous value-only text primitive.
@@ -226,6 +233,7 @@ impl Ctx<'_> {
             style.size = text.size.or(style.size);
             style.color = text.color.or(style.color);
             style.gradient = text.gradient.clone().or(style.gradient);
+            style.pattern = text.pattern.clone().or(style.pattern);
             style.bold = text.bold.or(style.bold);
             style.italic = text.italic.or(style.italic);
             style.caps = text.caps || style.caps;
@@ -254,13 +262,17 @@ impl Ctx<'_> {
             let rect = Bx { x: x0, y: y0, w, h };
             let fill = surface.fill;
             let shape = effects::Shape::Rect { x: x0, y: y0, w, h };
-            let backdrop = surface.solid_fill().or_else(|| surface.gradient.as_ref().map(fill::mid_color)).unwrap_or([0, 0, 0, 0]);
+            let backdrop = surface
+                .solid_fill()
+                .or_else(|| surface.pattern.as_ref().and_then(pattern::mid_color))
+                .or_else(|| surface.gradient.as_ref().map(fill::mid_color))
+                .unwrap_or([0, 0, 0, 0]);
             self.out.extend(effects::backdrop(&shape, backdrop, &surface.effects));
             let stroke = surface.border.map(|c| (c, surface.border_width.unwrap_or(1.0))).filter(|(_, w)| *w > 0.0);
-            self.fill_rect(rect, surface.gradient.as_ref(), fill, stroke);
+            self.fill_rect(rect, surface.pattern.as_ref(), surface.gradient.as_ref(), fill, stroke);
             self.out.extend(effects::overlay(&shape, backdrop, &surface.effects));
         }
-        self.out.push(Prim::Text {
+        self.text_prim(Prim::Text {
             x,
             y,
             text,
@@ -277,10 +289,21 @@ impl Ctx<'_> {
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, fill: Rgba, stroke: Option<(Rgba, f32)>) {
         self.out.push(Prim::Rect { x, y, w, h, fill: Some(fill), stroke, radius: 0.0 });
     }
-    /// A filled rectangle: the gradient's bands when it can be tessellated, else the solid fill
-    /// (which may be transparent). The border is drawn over the bands.
-    fn fill_rect(&mut self, rect: Bx, gradient: Option<&ChartGradient>, fill: Option<Rgba>, stroke: Option<(Rgba, f32)>) {
-        if let Some(g) = gradient.filter(|g| fill::renderable(g)) {
+    /// A filled rectangle: the pattern's motifs, else the gradient's bands, else the solid fill
+    /// (which may be transparent). The border is drawn over the fill.
+    fn fill_rect(
+        &mut self,
+        rect: Bx,
+        pattern: Option<&ChartPattern>,
+        gradient: Option<&ChartGradient>,
+        fill: Option<Rgba>,
+        stroke: Option<(Rgba, f32)>,
+    ) {
+        if let Some(p) = pattern.filter(|p| pattern::renderable(p)) {
+            let outline =
+                stroke.map(|stroke| Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some(stroke), radius: 0.0 });
+            self.out.extend(pattern::rect_prims(rect, p, outline.into_iter().collect()));
+        } else if let Some(g) = gradient.filter(|g| fill::renderable(g)) {
             let outline =
                 stroke.map(|stroke| Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some(stroke), radius: 0.0 });
             self.out.extend(fill::fill_prims(rect, g, outline.into_iter().collect()));
@@ -397,10 +420,15 @@ pub fn render(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure) 
     let mut ctx = Ctx { out: Vec::new(), m, format: &chart.format, size: [w, h], plot: None };
     let area_style = &chart.format.chart_area;
     let border = area_style.border_width.or(chart.format.border_width).unwrap_or(1.0);
-    let chart_fill = area_style.solid_fill().or_else(|| area_style.gradient.as_ref().map(fill::mid_color)).unwrap_or(WHITE);
+    let chart_fill = area_style
+        .solid_fill()
+        .or_else(|| area_style.pattern.as_ref().and_then(pattern::mid_color))
+        .or_else(|| area_style.gradient.as_ref().map(fill::mid_color))
+        .unwrap_or(WHITE);
     ctx.out.extend(effects::backdrop(&effects::Shape::Rect { x: 0.0, y: 0.0, w, h }, chart_fill, &area_style.effects));
     ctx.fill_rect(
         Bx { x: 0.0, y: 0.0, w, h },
+        area_style.pattern.as_ref(),
         area_style.gradient.as_ref(),
         Some(area_style.fill.unwrap_or(WHITE)),
         (border > 0.0).then_some((area_style.border.unwrap_or(GRID), border)),

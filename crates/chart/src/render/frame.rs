@@ -1,6 +1,6 @@
 use super::{
     AXIS, AXIS_TITLE_SIZE, Chart, ChartData, ChartKind, Ctx, DARK_TEXT, Fmt, GRID, HAlign, LABEL_SIZE, PI, Prim, Rgba, Scale, TEXT, VAlign, WHITE,
-    display_unit_name, effects, fill,
+    display_unit_name, effects, fill, pattern,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -91,7 +91,7 @@ pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
         if !t.is_empty() {
             let format = ctx.format.text_style("y_axis_title");
             let t = if format.caps { t.to_uppercase() } else { t };
-            ctx.out.push(Prim::Text {
+            ctx.text_prim(Prim::Text {
                 role: "y_axis_title".into(),
                 size: format.size.unwrap_or(AXIS_TITLE_SIZE),
                 color: format.color.unwrap_or(TEXT),
@@ -150,10 +150,20 @@ fn plot_surface(ctx: &mut Ctx, plot: Bx, chart: &Chart) {
     ctx.plot = Some(plot);
     let style = &chart.format.plot_area;
     let width = style.border_width.unwrap_or(if style.border.is_some() { 1.0 } else { 0.0 });
-    let fill_color = style.solid_fill().or_else(|| style.gradient.as_ref().map(fill::mid_color)).unwrap_or(WHITE);
+    let fill_color = style
+        .solid_fill()
+        .or_else(|| style.pattern.as_ref().and_then(pattern::mid_color))
+        .or_else(|| style.gradient.as_ref().map(fill::mid_color))
+        .unwrap_or(WHITE);
     let shape = effects::Shape::Rect { x: plot.x, y: plot.y, w: plot.w, h: plot.h };
     ctx.out.extend(effects::backdrop(&shape, fill_color, &style.effects));
-    ctx.fill_rect(plot, style.gradient.as_ref(), style.fill, (width > 0.0).then_some((style.border.unwrap_or(GRID), width)));
+    ctx.fill_rect(
+        plot,
+        style.pattern.as_ref(),
+        style.gradient.as_ref(),
+        style.fill,
+        (width > 0.0).then_some((style.border.unwrap_or(GRID), width)),
+    );
     ctx.out.extend(effects::overlay(&shape, fill_color, &style.effects));
 }
 

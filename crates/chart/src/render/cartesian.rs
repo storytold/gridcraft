@@ -4,6 +4,7 @@ use super::frame::{AxisUnit, Bx, CatAxis, ValAxis, frame, on, value_range};
 use super::legend::cat_label;
 use super::lines::{draw_area_run, draw_base_markers, draw_clipped_runs, draw_point_markers, draw_point_segments, inside_plot, style_series};
 use super::points;
+use super::pattern;
 use super::trend::{draw_trend_labels, draw_trendlines, max_backward, max_forward, max_forward_slots, supports_trendline};
 use super::{
     Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, MAX_CATS, MAX_LABELS, MAX_MARKERS, MIN_BAR_PX, Prim, Rgba, Scale, SeriesData, TEXT,
@@ -418,6 +419,46 @@ fn val_pos(v: f64, sc: &Scale, g: &SeriesGeom) -> f32 {
     if g.horizontal { g.plot.x + f * g.plot.w } else { g.plot.bottom() - f * g.plot.h }
 }
 
+/// Draws an area run with the series pattern when it has one, else the gradient/solid run.
+#[allow(clippy::too_many_arguments)]
+fn draw_area_run_pattern(
+    ctx: &mut Ctx,
+    mut top: Vec<[f32; 2]>,
+    mut base: Vec<[f32; 2]>,
+    cw: f32,
+    color: Rgba,
+    pattern: Option<&gridcraft_model::ChartPattern>,
+    gradient: Option<&gridcraft_model::ChartGradient>,
+    fx: Option<&gridcraft_model::ChartEffects>,
+) {
+    let Some(p) = pattern.filter(|p| pattern::renderable(p)) else {
+        draw_area_run(ctx, top, base, cw, color, gradient, fx);
+        return;
+    };
+    if top.len() == 1
+        && let (Some(t), Some(b)) = (top.first().copied(), base.first().copied())
+    {
+        top = vec![[t[0] - cw * 0.3, t[1]], [t[0] + cw * 0.3, t[1]]];
+        base = vec![[b[0] - cw * 0.3, b[1]], [b[0] + cw * 0.3, b[1]]];
+    }
+    let fill = pattern::mid_color(p).unwrap_or(color);
+    let mut outline = top.clone();
+    outline.extend(base.iter().rev().copied());
+    let shape = effects::Shape::Polygon(&outline);
+    let fx = fx.filter(|e| !e.is_default());
+    if let Some(fx) = fx {
+        ctx.out.extend(effects::backdrop(&shape, fill, fx));
+    }
+    if let Some(prims) = pattern::area_prims(&top, &base, p) {
+        ctx.out.extend(prims);
+    } else if outline.len() >= 3 {
+        ctx.out.push(Prim::Polygon { pts: outline.clone(), fill, stroke: None });
+    }
+    if let Some(fx) = fx {
+        ctx.out.extend(effects::overlay(&shape, fill, fx));
+    }
+}
+
 /// Draws one area series, breaking the fill where a logarithmic axis has no positive stack total.
 #[allow(clippy::too_many_arguments)]
 fn draw_area_series(
@@ -432,6 +473,7 @@ fn draw_area_series(
     style: Option<&gridcraft_model::ChartSeriesFormat>,
 ) {
     let gradient = style.and_then(|f| f.gradient.as_ref());
+    let pattern = style.and_then(|f| f.pattern.as_ref()).filter(|p| pattern::renderable(p));
     let fx = style.map(|f| &f.effects);
     let fmt = Fmt::new(label_number_format(chart, &s.number_format));
     let position = chart.format.data_label_options.as_ref().and_then(|o| o.position.as_deref());
@@ -440,7 +482,7 @@ fn draw_area_series(
     for (j, sp) in row.iter().enumerate() {
         let (b, t) = sp.unwrap_or((0.0, 0.0));
         if sc.logarithmic && !(t.is_finite() && t > 0.0) {
-            draw_area_run(ctx, std::mem::take(&mut top), std::mem::take(&mut base), g.cw, s.color, gradient, fx);
+            draw_area_run_pattern(ctx, std::mem::take(&mut top), std::mem::take(&mut base), g.cw, s.color, pattern, gradient, fx);
             continue;
         }
         let c = cat_center(g, j);
@@ -465,7 +507,7 @@ fn draw_area_series(
             area_labels.push((c, y, text, valign));
         }
     }
-    draw_area_run(ctx, top, base, g.cw, s.color, gradient, fx);
+    draw_area_run_pattern(ctx, top, base, g.cw, s.color, pattern, gradient, fx);
 }
 
 /// Per-point overrides a bar series takes from its format.
@@ -497,9 +539,13 @@ fn draw_bar_series(
     // Hairline bars are merged per pixel column (their envelope is what shows).
     let cull = merge_hairlines(g.bw, g.labels_on) && !per_point;
     let (series_fill, series_stroke) = points::fill(chart, opts.series, None, s.color, base_stroke);
+    let series_pattern = chart.format.series.get(&opts.series).and_then(|f| f.pattern.as_ref()).filter(|p| pattern::renderable(p));
     let series_gradient = chart.format.series.get(&opts.series).and_then(|f| f.gradient.as_ref()).filter(|g| fill::renderable(g));
-    // Merged hairline runs cannot show a ramp, so they keep the gradient's midpoint colour.
-    let solid = series_gradient.map_or(series_fill, fill::mid_color);
+    // Merged hairline runs cannot show a pattern or ramp, so they keep its background colour.
+    let solid = match series_pattern {
+        Some(p) => pattern::mid_color(p).unwrap_or(series_fill),
+        None => series_gradient.map_or(series_fill, fill::mid_color),
+    };
     let mut sink = BarSink::new(g.bw, g.horizontal, solid, series_stroke, g.nslots, opts.slot);
     let mut band_budget = MAX_GRADIENT_BAR_BANDS;
     for (j, sp) in row.iter().enumerate() {
@@ -517,17 +563,19 @@ fn draw_bar_series(
         if cull {
             sink.bar(ctx, true, c, lo, len);
         } else {
-            // A point gradient beats its own solid fill and the series gradient; a point solid
-            // fill beats the series gradient. The band budget degrades the remaining bars to the
-            // gradient's midpoint colour.
-            let (gradient, fill) = if let Some(g) = point_gradient {
-                (band(g, &mut band_budget), fill::mid_color(g))
+            // A point gradient beats its own solid fill and the series format; a point solid
+            // fill beats the series pattern. Within the series format, pattern beats gradient.
+            // The budget degrades remaining bars to the background/midpoint colour.
+            let (bar_pattern, gradient, fill) = if let Some(g) = point_gradient {
+                (None, band(g, &mut band_budget), fill::mid_color(g))
             } else if point_fill {
-                (None, fill)
+                (None, None, fill)
+            } else if let Some(p) = series_pattern {
+                (Some(p), None, pattern::mid_color(p).unwrap_or(solid))
             } else if let Some(g) = series_gradient {
-                (band(g, &mut band_budget), solid)
+                (None, band(g, &mut band_budget), solid)
             } else {
-                (None, fill)
+                (None, None, fill)
             };
             let rect = if g.horizontal {
                 let y = c + g.group_width / 2.0 - g.bw - opts.slot * g.separation * g.bw;
@@ -545,7 +593,7 @@ fn draw_bar_series(
             if let Some(fx) = fx {
                 ctx.out.extend(effects::backdrop(&shape, fill, fx));
             }
-            ctx.fill_rect(rect, gradient, Some(fill), edge(stroke, rect.w, rect.h));
+            ctx.fill_rect(rect, bar_pattern, gradient, Some(fill), edge(stroke, rect.w, rect.h));
             if let Some(fx) = fx {
                 ctx.out.extend(effects::overlay(&shape, fill, fx));
             }

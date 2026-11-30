@@ -3224,6 +3224,127 @@ fn unrenderable_point_gradients_leave_the_bars_identical() {
     assert_eq!(baseline, render(&radial, &data, 400.0, 300.0, &ApproxMeasure));
 }
 
+// ---------------------------------------------------------------- pattern fills
+
+fn pattern(name: &str) -> gridcraft_model::ChartPattern {
+    gridcraft_model::ChartPattern { preset: name.into(), foreground: [10, 20, 30, 255], background: [200, 210, 220, 255] }
+}
+
+fn pattern_lines(prims: &[Prim]) -> usize {
+    prims.iter().filter(|p| matches!(p, Prim::Line { color, .. } if *color == [10, 20, 30, 255])).count()
+}
+
+fn pattern_polygons(prims: &[Prim]) -> usize {
+    prims.iter().filter(|p| matches!(p, Prim::Polygon { fill, .. } if *fill == [10, 20, 30, 255])).count()
+}
+
+#[test]
+fn horz_pattern_draws_more_than_five_line_prims() {
+    let (mut c, data) = plain_column();
+    c.format.plot_area.pattern = Some(pattern("horz"));
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(pattern_lines(&prims) > 5, "{} horizontal pattern lines", pattern_lines(&prims));
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == [200, 210, 220, 255])),
+        "the pattern paints its background"
+    );
+}
+
+#[test]
+fn pct50_dots_are_denser_than_pct5() {
+    let (mut dense, data) = plain_column();
+    dense.format.plot_area.pattern = Some(pattern("pct50"));
+    let dense = pattern_polygons(&render(&dense, &data, 400.0, 300.0, &ApproxMeasure));
+
+    let (mut sparse, _) = plain_column();
+    sparse.format.plot_area.pattern = Some(pattern("pct5"));
+    let sparse = pattern_polygons(&render(&sparse, &data, 400.0, 300.0, &ApproxMeasure));
+
+    assert!(sparse > 5, "{sparse} pct5 dots");
+    assert!(dense > sparse * 2, "pct50 has {dense} dots, pct5 has {sparse}");
+}
+
+#[test]
+fn pattern_beats_a_gradient_on_the_same_surface() {
+    let (mut c, data) = plain_column();
+    c.format.plot_area.pattern = Some(pattern("horz"));
+    c.format.plot_area.gradient = Some(red_blue(0.0));
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(gradient_bands(&prims).is_empty(), "the gradient is not banded");
+    assert!(pattern_lines(&prims) > 5, "the pattern is drawn instead");
+}
+
+#[test]
+fn area_pattern_fragments_stay_inside_the_plot() {
+    let mut c = chart(ChartKind::Area);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { pattern: Some(pattern("diagCross")), ..Default::default() });
+    let data = ChartData {
+        categories: ["A", "B", "C", "D"].map(String::from).to_vec(),
+        series: vec![series("S", &[10.0, 20.0, 30.0, 40.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(pattern_lines(&prims) + pattern_polygons(&prims) > 5, "the area is patterned");
+    for p in &prims {
+        if let Prim::Line { color, pts, .. } = p
+            && *color == [10, 20, 30, 255]
+        {
+            assert!(pts.iter().all(|q| (0.0..=400.0).contains(&q[0]) && (0.0..=300.0).contains(&q[1])), "{q:?}", q = pts);
+        }
+        if let Prim::Polygon { fill, pts, .. } = p
+            && *fill == [10, 20, 30, 255]
+        {
+            assert!(pts.iter().all(|q| (0.0..=400.0).contains(&q[0]) && (0.0..=300.0).contains(&q[1])), "{q:?}", q = pts);
+        }
+    }
+}
+
+#[test]
+fn pie_pattern_motifs_are_clipped_to_the_slice() {
+    let mut c = chart(ChartKind::Pie);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let data = ChartData {
+        categories: ["A".into(), "B".into()].to_vec(),
+        series: vec![series("S", &[1.0, 1.0], [20, 96, 130, 255], ChartKind::Pie)],
+        ..Default::default()
+    };
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { pattern: Some(pattern("diagCross")), ..Default::default() });
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(pattern_polygons(&prims) + pattern_lines(&prims) > 5, "the slices are patterned");
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Wedge { fill, .. } if *fill == [20, 96, 130, 255])), "the palette wedge is replaced");
+    // The pie is centred in the padded area; every motif stays inside its radius.
+    let (cx, cy) = (200.0, 150.0);
+    let r = 128.0 + 3.0;
+    for p in &prims {
+        let pts: &[[f32; 2]] = match p {
+            Prim::Line { color, pts, .. } if *color == [10, 20, 30, 255] => pts,
+            Prim::Polygon { fill, pts, .. } if *fill == [10, 20, 30, 255] => pts,
+            _ => continue,
+        };
+        for q in pts {
+            assert!((q[0] - cx).powi(2) + (q[1] - cy).powi(2) <= r * r, "{q:?} is outside the pie");
+        }
+    }
+}
+
+#[test]
+fn unknown_patterns_leave_the_drawing_identical() {
+    let (base, data) = plain_column();
+    let baseline = render(&base, &data, 400.0, 300.0, &ApproxMeasure);
+    let mut unknown = base.clone();
+    unknown.format.plot_area.pattern = Some(gridcraft_model::ChartPattern { preset: "notAPreset".into(), ..Default::default() });
+    assert_eq!(baseline, render(&unknown, &data, 400.0, 300.0, &ApproxMeasure));
+}
+
 // ---------------------------------------------------------------- legend surface, display units, data labels
 
 #[test]

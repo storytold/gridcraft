@@ -225,7 +225,7 @@ fn band_prim(rect: Bx, dir: [f32; 2], t0: f32, t1: f32, fill: Rgba) -> Option<Pr
 
 /// Sutherland–Hodgman clip of a convex polygon against `dot(p, dir) >= c` (`keep_ge`) or
 /// `<= c`. Both the band slab and its subjects (rectangles/quads) are convex.
-fn clip(poly: &[[f32; 2]], dir: [f32; 2], c: f32, keep_ge: bool) -> Vec<[f32; 2]> {
+pub(super) fn clip(poly: &[[f32; 2]], dir: [f32; 2], c: f32, keep_ge: bool) -> Vec<[f32; 2]> {
     if poly.len() < 3 {
         return Vec::new();
     }
