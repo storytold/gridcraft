@@ -385,6 +385,37 @@ fn format_tab_paints_its_seven_group_labels_in_order() {
     assert!(xs.windows(2).all(|pair| pair[0].1 < pair[1].1), "group labels run left to right: {xs:?}");
 }
 
+/// Excel's Size group: two labelled spinners in points and the Size and Properties launcher. One
+/// width edit is one undoable `chart.set`, carrying the other field's current value with it.
+#[test]
+fn size_group_shows_both_fields_and_commits_one_width_edit() {
+    let (session, id) = session_with_chart();
+    // Wide enough for the Format tab's 1844 px of groups, so the Size group is on screen to click.
+    // Build on Home first: a harness built directly on Format audits before the tab settles.
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(egui::vec2(1980.0, 800.0)), crate::common::app(session), 4);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+
+    let height = h.get_by_role_and_label(Role::SpinButton, "Height");
+    let width = h.get_by_role_and_label(Role::SpinButton, "Width");
+    assert!(height.value().as_deref().is_some_and(|v| v.contains("200")), "the Height field shows the anchor height: {:?}", height.value());
+    assert!(width.value().as_deref().is_some_and(|v| v.contains("300")), "the Width field shows the anchor width: {:?}", width.value());
+    assert!(h.query_by_label("Increase Width").is_some(), "Width has an up stepper");
+    assert!(h.query_by_label("Decrease Width").is_some(), "Width has a down stepper");
+    assert!(h.query_by_label("Increase Height").is_some(), "Height has an up stepper");
+    assert!(h.query_by_label("Decrease Height").is_some(), "Height has a down stepper");
+    assert!(h.query_by_label("Size and Properties").is_some(), "the group has its dialog launcher");
+
+    h.state_mut().session.journal.clear();
+    h.get_by_label("Increase Width").click();
+    h.run_steps(3);
+    let edits: Vec<_> = h.state().session.journal.iter().filter(|(cmd, _)| cmd == "chart.set").collect();
+    assert_eq!(edits.len(), 1, "a stepper edit is one undoable chart.set");
+    assert_eq!(edits[0].1["width"], json!(301.0), "the up stepper advances Width by one point");
+    assert_eq!(edits[0].1["height"], json!(200.0), "the untouched Height travels with it");
+}
+
 #[test]
 fn reset_to_match_style_sends_one_chart_set() {
     let (mut session, id) = session_with_chart();
@@ -399,4 +430,160 @@ fn reset_to_match_style_sends_one_chart_set() {
     assert_eq!(h.state().session.journal.iter().filter(|(cmd, _)| cmd == "chart.set").count(), 1, "reset is one undoable edit");
     let chart = h.state().session.active().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap();
     assert_eq!(chart.format.chart_area.fill, None, "the selected element's explicit fill is cleared");
+}
+
+/// The Format tab at `width`, with its chart selected and the Format tab open.
+fn format_at(width: f32) -> Harness {
+    let (session, id) = session_with_chart();
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(egui::vec2(width, 700.0)), crate::common::app(session), 3);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+    h
+}
+
+fn button_rect(h: &Harness, label: &str) -> egui::Rect {
+    h.get_by_role_and_label(Role::Button, label).rect()
+}
+
+/// The union of a split button's main half and its arrow.
+fn split_rect(h: &Harness, label: &str) -> egui::Rect {
+    button_rect(h, label).union(button_rect(h, &format!("{label} options")))
+}
+
+#[test]
+fn format_style_groups_use_excel_tile_and_row_geometry() {
+    let h = format_at(1980.0);
+    // Shape Styles: three 70 px tiles, then the More arrow, then the wide rows.
+    let black = button_rect(&h, "Colored Outline - Black, Dark 1");
+    let blue = button_rect(&h, "Colored Outline - Blue, Accent 1");
+    assert!((black.width() - 70.0).abs() < 0.5 && (black.height() - 70.0).abs() < 0.5, "a 70x70 tile: {black:?}");
+    assert!((blue.left() - black.right()).abs() < 0.5, "tiles sit side by side without a gap: {black:?} {blue:?}");
+    let more = h.get_all_by_role_and_label(Role::Button, "More").next().expect("the Shape Styles More arrow").rect();
+    let fill = split_rect(&h, "Shape Fill");
+    let outline = split_rect(&h, "Shape Outline");
+    let effects = button_rect(&h, "Shape Effects");
+    assert!((fill.width() - 164.0).abs() < 0.5 && (fill.height() - 30.0).abs() < 0.5, "Shape Fill is 164x30: {fill:?}");
+    assert!((outline.width() - 176.0).abs() < 0.5 && (effects.width() - 167.0).abs() < 0.5, "Excel's row widths: {outline:?} {effects:?}");
+    assert!(fill.left() > more.right(), "the button column starts after the gallery: {fill:?} {more:?}");
+    assert!((outline.top() - fill.top() - 32.0).abs() < 0.5 && (effects.top() - outline.top() - 32.0).abs() < 0.5, "30 px rows 2 px apart");
+    let launcher = button_rect(&h, "Format Object");
+    assert!((launcher.width() - 20.0).abs() < 0.5 && (launcher.height() - 20.0).abs() < 0.5, "the 20 px launcher row: {launcher:?}");
+    assert!((launcher.top() - fill.top() - 98.0).abs() < 0.5, "the launcher sits in the fourth row");
+
+    // WordArt Styles: the inline A tiles are 70 px; the rows are 60/60/50 px wide and 30 px tall.
+    let a = button_rect(&h, "Fill: Black, Text 1; Shadow");
+    let a2 = button_rect(&h, "Fill: Blue, Accent 1; Shadow");
+    assert!((a.width() - 70.0).abs() < 0.5 && (a.height() - 70.0).abs() < 0.5, "a 70x70 A tile: {a:?}");
+    assert!((a2.left() - a.right()).abs() < 0.5, "A tiles sit side by side: {a:?} {a2:?}");
+    let text_fill = split_rect(&h, "Text Fill");
+    let text_outline = split_rect(&h, "Text Outline");
+    let text_effects = button_rect(&h, "Text Effects");
+    assert!((text_fill.width() - 60.0).abs() < 0.5 && (text_outline.width() - 60.0).abs() < 0.5, "{text_fill:?} {text_outline:?}");
+    assert!((text_effects.width() - 50.0).abs() < 0.5 && (text_effects.height() - 30.0).abs() < 0.5, "{text_effects:?}");
+    assert!((text_outline.top() - text_fill.top() - 32.0).abs() < 0.5, "WordArt uses 30 px rows too");
+    let format_text = button_rect(&h, "Format Text Effects");
+    assert!((format_text.width() - 20.0).abs() < 0.5 && (format_text.height() - 20.0).abs() < 0.5, "{format_text:?}");
+}
+
+/// Excel's Insert > Shapes gallery: every visible preset once, under its eight section headings in
+/// gallery order. The Recent section has no picks in a fresh session, so it stays hidden.
+#[test]
+fn shape_gallery_lists_every_visible_preset_in_excel_order() {
+    use gridcraft_shapes::{Category, ShapePreset};
+
+    let (session, id) = session_with_chart();
+    let mut h = harness(session);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+    h.get_by_label("More Shapes").click();
+    h.run_steps(3);
+
+    let order = [
+        (Category::Lines, "Lines"),
+        (Category::BasicShapes, "Basic Shapes"),
+        (Category::BlockArrows, "Block Arrows"),
+        (Category::Rectangles, "Rectangles"),
+        (Category::EquationShapes, "Equation Shapes"),
+        (Category::Flowchart, "Flowchart"),
+        (Category::StarsAndBanners, "Stars and Banners"),
+        (Category::Callouts, "Callouts"),
+    ];
+    let mut expected = Vec::new();
+    for (category, heading) in order {
+        assert!(h.query_by_label(heading).is_some(), "the {heading} heading is shown");
+        expected.extend(ShapePreset::ALL.iter().copied().filter(|preset| preset.excel_visible() && preset.category() == category));
+    }
+    assert_eq!(expected.len(), 150, "Excel shows 150 of the 187 presets");
+    for hidden in ShapePreset::ALL.iter().copied().filter(|preset| !preset.excel_visible()) {
+        assert_eq!(h.query_all_by_label(hidden.label()).count(), 0, "{} is hidden from Excel's gallery", hidden.label());
+    }
+
+    let mut tiles: Vec<(egui::Rect, &str)> = expected
+        .iter()
+        .map(|preset| {
+            // The group's preview tiles reuse the same accessible names; the gallery's copy is
+            // the one below the ribbon.
+            let rect = h
+                .query_all_by_label(preset.label())
+                .map(|node| node.rect())
+                .max_by(|a, b| a.top().total_cmp(&b.top()))
+                .unwrap_or_else(|| panic!("{} is in the gallery", preset.label()));
+            (rect, preset.label())
+        })
+        .collect();
+    tiles.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()).then(a.0.left().total_cmp(&b.0.left())));
+    let shown: Vec<&str> = tiles.iter().map(|(_, label)| *label).collect();
+    let wanted: Vec<&str> = expected.iter().map(|preset| preset.label()).collect();
+    assert_eq!(shown, wanted, "the gallery lists the presets in section order");
+}
+
+/// A thumbnail paints the preset's own geometry as vector primitives inside its tile.
+#[test]
+fn shape_gallery_tile_paints_the_preset_geometry() {
+    use egui::Shape;
+
+    let (session, id) = session_with_chart();
+    let mut h = harness(session);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+    h.get_by_label("More Shapes").click();
+    h.run_steps(3);
+    let tile = h.get_by_label("Arc").rect();
+    let paths = h
+        .output()
+        .shapes
+        .iter()
+        .filter(|clipped| match &clipped.shape {
+            Shape::Path(path) => path.points.len() >= 2 && path.points.iter().all(|point| tile.contains(*point)),
+            _ => false,
+        })
+        .count();
+    assert!(paths > 0, "the Arc tile paints its geometry inside {tile:?}");
+}
+
+/// Picking a gallery tile inserts that preset at the chart's anchor cell and feeds Recent.
+#[test]
+fn shape_gallery_tile_sends_its_preset() {
+    let (session, id) = session_with_chart();
+    let mut h = harness(session);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+    h.get_by_label("More Shapes").click();
+    h.run_steps(3);
+    h.state_mut().session.journal.clear();
+    h.get_by_label("Arc").click();
+    h.run_steps(3);
+    let (_, params) =
+        h.state().session.journal.iter().rev().find(|(command, _)| command == "insert.shape").expect("a gallery tile runs insert.shape");
+    assert_eq!(params["preset"], json!("arc"), "the tile sends its ECMA-376 preset token");
+    assert_eq!(params["at"], json!("E3"), "it inserts at the chart's anchor cell");
+
+    h.get_by_label("More Shapes").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Recent").is_some(), "the last pick opens the Recent section");
+    assert_eq!(h.query_all_by_label("Arc").count(), 2, "Arc is in Recent and in Lines");
 }
