@@ -1040,8 +1040,8 @@ fn storage_mirrors_model(storage: &ModelStorage, model: &DataModel) -> bool {
     relationships.len() == model.relationships.len()
         && relationships.iter().zip(&model.relationships).all(|(index, relationship)| {
             index.inactive == relationship.inactive
-                && storage.tables().get(index.from_table).is_some_and(|table| table.name().eq_ignore_ascii_case(&relationship.from_table))
-                && storage.tables().get(index.to_table).is_some_and(|table| table.name().eq_ignore_ascii_case(&relationship.to_table))
+                && storage.tables().get(index.from_table).is_some_and(|table| crate::model::identifier_eq(table.name(), &relationship.from_table))
+                && storage.tables().get(index.to_table).is_some_and(|table| crate::model::identifier_eq(table.name(), &relationship.to_table))
         })
 }
 

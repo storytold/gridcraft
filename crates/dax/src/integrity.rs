@@ -416,7 +416,7 @@ fn sort_edges(adjacency: &mut BTreeMap<usize, Vec<(usize, usize)>>) {
 fn table_index_map(model: &DataModel, findings: &mut Vec<IntegrityFinding>) -> BTreeMap<String, usize> {
     let mut index: BTreeMap<String, usize> = BTreeMap::new();
     for (position, table) in model.tables.iter().enumerate() {
-        let key = table.name.to_ascii_lowercase();
+        let key = table.name.to_lowercase();
         if let Some(first) = index.get(&key).copied() {
             findings.push(IntegrityFinding {
                 check: IntegrityCheck::DuplicateTable,
@@ -449,8 +449,8 @@ fn model_facts(
     index: usize,
     relationship: &Relationship,
 ) -> Result<RelationshipFacts, MissingEndpoint> {
-    let from_position = table_index.get(&relationship.from_table.to_ascii_lowercase()).copied();
-    let to_position = table_index.get(&relationship.to_table.to_ascii_lowercase()).copied();
+    let from_position = table_index.get(&relationship.from_table.to_lowercase()).copied();
+    let to_position = table_index.get(&relationship.to_table.to_lowercase()).copied();
     let Some(from_table) = from_position.and_then(|position| model.tables.get(position)) else {
         return Err(MissingEndpoint::new(relationship, &relationship.from_table, &relationship.from_column, true));
     };
@@ -524,7 +524,7 @@ fn unknown_endpoint(index: usize, missing: MissingEndpoint) -> IntegrityFinding 
 }
 
 fn column_index(table: &ModelTable, name: &str) -> Option<usize> {
-    table.columns.iter().position(|column| column.name.eq_ignore_ascii_case(name))
+    table.columns.iter().position(|column| crate::model::identifier_eq(&column.name, name))
 }
 
 fn column_name(table: &ModelTable, column: usize) -> String {

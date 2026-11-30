@@ -766,7 +766,7 @@ impl TableStorage {
         let name = name.into();
         let mut names = BTreeSet::new();
         for column in &columns {
-            if !names.insert(column.name().to_ascii_lowercase()) {
+            if !names.insert(column.name().to_lowercase()) {
                 return Err(StorageError::DuplicateColumn { table: name, column: column.name().to_string() });
             }
             if column.len() != row_count {
@@ -825,12 +825,12 @@ impl TableStorage {
 
     /// The index of a column by name, ignoring case.
     pub fn column_index(&self, name: &str) -> Option<usize> {
-        self.columns.iter().position(|column| column.name.eq_ignore_ascii_case(name))
+        self.columns.iter().position(|column| crate::model::identifier_eq(column.name(), name))
     }
 
     /// The column with this name, ignoring case.
     pub fn column_by_name(&self, name: &str) -> Option<&ColumnStorage> {
-        self.columns.iter().find(|column| column.name.eq_ignore_ascii_case(name))
+        self.columns.iter().find(|column| crate::model::identifier_eq(column.name(), name))
     }
 
     /// The value at `(column, row)`, or `None` when either is out of range.
@@ -1448,7 +1448,7 @@ impl ModelStorage {
         let mut names = BTreeSet::new();
         let mut faithful = true;
         for table in &model.tables {
-            if !names.insert(table.name.to_ascii_lowercase()) {
+            if !names.insert(table.name.to_lowercase()) {
                 return Err(StorageError::DuplicateTable { table: table.name.clone() });
             }
             let column_names = table.columns.iter().map(|column| column.name.clone()).collect();
@@ -1545,18 +1545,18 @@ impl ModelStorage {
     /// The `from` side must match exactly; the `to` side is compared for convenience.
     pub fn relationship(&self, from_table: &str, from_column: &str, to_table: &str, to_column: &str) -> Option<&RelationshipIndex> {
         self.relationships.iter().find(|relationship| {
-            self.tables.get(relationship.from_table).is_some_and(|table| table.name().eq_ignore_ascii_case(from_table))
-                && self.tables.get(relationship.to_table).is_some_and(|table| table.name().eq_ignore_ascii_case(to_table))
+            self.tables.get(relationship.from_table).is_some_and(|table| crate::model::identifier_eq(table.name(), from_table))
+                && self.tables.get(relationship.to_table).is_some_and(|table| crate::model::identifier_eq(table.name(), to_table))
                 && self
                     .tables
                     .get(relationship.from_table)
                     .and_then(|table| table.column(relationship.from_column))
-                    .is_some_and(|column| column.name().eq_ignore_ascii_case(from_column))
+                    .is_some_and(|column| crate::model::identifier_eq(column.name(), from_column))
                 && self
                     .tables
                     .get(relationship.to_table)
                     .and_then(|table| table.column(relationship.to_column))
-                    .is_some_and(|column| column.name().eq_ignore_ascii_case(to_column))
+                    .is_some_and(|column| crate::model::identifier_eq(column.name(), to_column))
         })
     }
 
@@ -1606,7 +1606,7 @@ pub enum StorageError {
 }
 
 fn table_index_by_name(tables: &[TableStorage], name: &str) -> Option<usize> {
-    tables.iter().position(|table| table.name().eq_ignore_ascii_case(name))
+    tables.iter().position(|table| crate::model::identifier_eq(table.name(), name))
 }
 
 /// Whether `storage` is a rectangular, value-for-value copy of `table`'s rows.

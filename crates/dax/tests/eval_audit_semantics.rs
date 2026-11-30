@@ -261,3 +261,27 @@ fn a_table_expression_keeps_siblings_on_the_columns_it_does_not_emit() {
     // `VALUES(Sales[Amount])` replaces only Amount; the Region predicate is still an AND term.
     assert_eq!(eval_in_sales("CALCULATE(COUNTROWS(Sales), Sales[Region] = \"East\", VALUES(Sales[Amount]))"), Scalar::Integer(2));
 }
+
+#[test]
+fn all_without_arguments_clears_the_whole_filter_context() {
+    // The bare `ALL()` is the documented way to clear every filter, like `REMOVEFILTERS()`.
+    assert_eq!(eval_in_sales("CALCULATE(CALCULATE(COUNTROWS(Sales), ALL()), Sales[Amount] = 10)"), Scalar::Integer(5));
+}
+
+#[test]
+fn keepfilters_intersects_with_the_inherited_filter_in_either_order() {
+    let inherited_then_predicate = "CALCULATE(CALCULATE(COUNTROWS(Sales), Sales[Region] = \"West\", KEEPFILTERS(Sales[Region] IN {\"East\", \"West\"})), Sales[Region] = \"East\")";
+    let predicate_then_inherited = "CALCULATE(CALCULATE(COUNTROWS(Sales), KEEPFILTERS(Sales[Region] IN {\"East\", \"West\"}), Sales[Region] = \"West\"), Sales[Region] = \"East\")";
+    // The inherited East filter, the West predicate and the KEEPFILTERS set cannot all hold.
+    assert_eq!(eval_in_sales(inherited_then_predicate), Scalar::Blank);
+    assert_eq!(eval_in_sales(predicate_then_inherited), Scalar::Blank);
+    // Without an inherited filter both orders select West.
+    assert_eq!(
+        eval_in_sales("CALCULATE(COUNTROWS(Sales), Sales[Region] = \"West\", KEEPFILTERS(Sales[Region] IN {\"East\", \"West\"}))"),
+        Scalar::Integer(1)
+    );
+    assert_eq!(
+        eval_in_sales("CALCULATE(COUNTROWS(Sales), KEEPFILTERS(Sales[Region] IN {\"East\", \"West\"}), Sales[Region] = \"West\")"),
+        Scalar::Integer(1)
+    );
+}

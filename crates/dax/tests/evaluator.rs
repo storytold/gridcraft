@@ -690,3 +690,196 @@ fn error_paths_restore_the_row_stack() {
     // A failed VAR initializer must not leave earlier variables for the fallback to read.
     assert_eq!(eval("IFERROR(VAR A = 1 VAR B = ERROR(\"x\") RETURN B, VAR C = 2 RETURN C)"), Scalar::Integer(2));
 }
+
+fn eval_model(model: &DataModel, src: &str) -> Result<Scalar, String> {
+    let evaluator = Evaluator::new(model).map_err(|error| error.to_string())?;
+    let expr = parse_expression(src).map_err(|error| error.to_string())?;
+    let bound = Binder::new(model).bind_expression(&expr).map_err(|error| error.to_string())?;
+    evaluator.evaluate(&bound).map_err(|error| error.to_string())
+}
+
+/// Stores and Products both filter Sales, one row per store/product pair.
+fn dimension_model() -> DataModel {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Stores".into(),
+                columns: vec![ModelColumn { name: "Name".into(), data_type: Some("String".into()) }],
+                rows: vec![vec![Scalar::String("S1".into())], vec![Scalar::String("S2".into())]],
+            },
+            ModelTable {
+                name: "Products".into(),
+                columns: vec![ModelColumn { name: "Name".into(), data_type: Some("String".into()) }],
+                rows: vec![vec![Scalar::String("P1".into())], vec![Scalar::String("P2".into())]],
+            },
+            ModelTable {
+                name: "Sales2".into(),
+                columns: vec![
+                    ModelColumn { name: "Store".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Product".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::String("S1".into()), Scalar::String("P1".into()), Scalar::Integer(10)],
+                    vec![Scalar::String("S1".into()), Scalar::String("P2".into()), Scalar::Integer(10)],
+                    vec![Scalar::String("S2".into()), Scalar::String("P1".into()), Scalar::Integer(10)],
+                    vec![Scalar::String("S2".into()), Scalar::String("P2".into()), Scalar::Integer(10)],
+                ],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "Sales2".into(),
+                from_column: "Store".into(),
+                to_table: "Stores".into(),
+                to_column: "Name".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Sales2".into(),
+                from_column: "Product".into(),
+                to_table: "Products".into(),
+                to_column: "Name".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![Measure { name: "Revenue".into(), formula: "SUM(Sales2[Amount])".into(), table: None, format: None, expr: None }],
+    };
+    model.parse_formulas().expect("model parses");
+    model
+}
+
+#[test]
+fn context_transition_includes_every_row_frame() {
+    // Both the store and the product row restrict the measure: 2 × 2 pairs of 10 sum to 40.
+    assert_eq!(eval_model(&dimension_model(), "SUMX(Stores, SUMX(Products, [Revenue]))").expect("evaluate"), Scalar::Decimal(40.0));
+}
+
+#[test]
+fn relatedtable_uses_the_current_context_and_effective_relationships() {
+    let model = dimension_model();
+    // Without a row context the call is the table in the current context.
+    assert_eq!(eval_model(&model, "COUNTROWS(RELATEDTABLE(Sales2))").expect("no row context"), Scalar::Integer(4));
+    assert_eq!(eval_model(&model, "SUMX(Products, COUNTROWS(RELATEDTABLE(Sales2)))").expect("iterator"), Scalar::Decimal(4.0));
+    // `RELATED` reads its row by key even when the target table's row is filtered out; CROSSFILTER
+    // NONE stops that filter from emptying Sales2.
+    assert_eq!(
+        eval_model(
+            &model,
+            "CALCULATE(CONCATENATEX(Sales2, RELATED(Products[Name]), \",\"), Products[Name] = \"none\", CROSSFILTER(Sales2[Product], Products[Name], NONE))"
+        )
+        .expect("related ignores target filters"),
+        Scalar::String("P1,P2,P1,P2".into())
+    );
+}
+
+#[test]
+fn a_related_table_index_falls_back_to_the_row_scan_for_mixed_keys() {
+    // The fact key is an Integer and the related key a Decimal: `strict_eq` matches them, but the
+    // index is keyed by variant, so an empty lookup must fall back to the row scan.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)]],
+            },
+            ModelTable {
+                name: "Dim".into(),
+                columns: vec![ModelColumn { name: "Key".into(), data_type: Some("Double".into()) }],
+                rows: vec![vec![Scalar::Decimal(1.0)]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Fact".into(),
+            from_column: "Key".into(),
+            to_table: "Dim".into(),
+            to_column: "Key".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    assert_eq!(eval_model(&model, "SUMX(Dim, COUNTROWS(RELATEDTABLE(Fact)))").expect("mixed key lookup"), Scalar::Decimal(1.0));
+}
+
+#[test]
+fn table_constructors_accept_row_tuples_and_reject_mixed_widths() {
+    assert_eq!(eval("COUNTROWS({ (1, 2), (3, 4) })"), Scalar::Integer(2));
+    assert_eq!(eval("(1, 2) IN { (1, 2) }"), Scalar::Boolean(true));
+    assert_eq!(eval("COUNTROWS({ 1, 2 })"), Scalar::Integer(2));
+    assert!(eval_error("COUNTROWS({ (1, 2), (3) })").contains("row"));
+}
+
+#[test]
+fn union_requires_matching_column_counts() {
+    let error = eval_error("COUNTROWS(UNION(Sales, SELECTCOLUMNS(Sales, \"A\", Sales[Amount], \"B\", Sales[Region])))");
+    assert!(error.contains("same number of columns"), "{error}");
+}
+
+#[test]
+fn crossjoin_folds_every_operand() {
+    let table = eval_table("CROSSJOIN(Sales, Sales, Sales)");
+    assert_eq!(table.rows.len(), 27);
+    assert_eq!(table.columns.len(), 12);
+}
+
+#[test]
+fn datatable_accepts_the_documented_brace_rows() {
+    assert_eq!(eval("COUNTROWS(DATATABLE(\"Name\", STRING, \"Ordinal\", INTEGER, { { \"Small\", 1 }, { \"Large\", 3 } }))"), Scalar::Integer(2));
+}
+
+#[test]
+fn values_on_a_table_keeps_duplicate_rows() {
+    assert_eq!(eval("COUNTROWS(VALUES({ 1, 1 }))"), Scalar::Integer(2));
+    assert_eq!(eval("COUNTROWS(DISTINCT({ 1, 1 }))"), Scalar::Integer(1));
+}
+
+#[test]
+fn a_deep_acyclic_measure_chain_errors_instead_of_overflowing() {
+    let mut measures = Vec::new();
+    for index in 0..300 {
+        let formula = if index == 0 { "1".to_string() } else { format!("[M{}]", index - 1) };
+        measures.push(Measure { name: format!("M{index}"), formula, table: None, format: None, expr: None });
+    }
+    let mut model = DataModel { tables: vec![], relationships: vec![], measures };
+    model.parse_formulas().expect("model parses");
+    let error = eval_model(&model, "[M299]").expect_err("depth cap");
+    assert!(error.contains("too deep"), "{error}");
+}
+
+#[test]
+fn unicode_identifiers_are_case_insensitive() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Données".into(),
+            columns: vec![
+                ModelColumn { name: "État".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "état".into(), data_type: Some("String".into()) },
+            ],
+            rows: vec![],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    assert!(model.parse_formulas().is_err(), "État and état are the same column");
+
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Données".into(),
+            columns: vec![ModelColumn { name: "État".into(), data_type: Some("String".into()) }],
+            rows: vec![vec![Scalar::String("Auvergne".into())]],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("distinct names");
+    assert_eq!(model.table_index("données"), Some(0));
+    assert_eq!(model.column_index(0, "état"), Some(0));
+}
