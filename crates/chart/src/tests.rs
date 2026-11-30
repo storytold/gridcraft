@@ -1991,6 +1991,9 @@ fn volatile_defined_names_are_followed() {
     wb.sheets.push(Arc::new(gridcraft_model::Sheet::new("Other")));
     assert!(!has_volatile_series(&wb, 1, &with("=Dice")));
     assert!(has_volatile_series(&wb, 1, &with("=FreshClock")));
+    wb.names.push(name("FreshClock", Some(1), "42"));
+    assert!(!has_volatile_series(&wb, 1, &with("=FreshClock")));
+    assert!(has_volatile_series(&wb, 1, &with("=[0]!FreshClock")));
 }
 
 /// Explicit Excel chart styles should affect default series colours,

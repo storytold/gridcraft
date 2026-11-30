@@ -410,8 +410,8 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
         if let Some((old_name, old_scope)) = &old {
             // Formulas are renamed while the old name is still defined, so a chart series named
             // by it is still read as a reference.
-            if !old_name.eq_ignore_ascii_case(&name) {
-                rename_name_in_formulas(&mut cx.wb, old_name, *old_scope, &name)?;
+            if !old_name.eq_ignore_ascii_case(&name) || *old_scope != scope {
+                rename_name_in_formulas(&mut cx.wb, old_name, *old_scope, &name, scope)?;
             }
             cx.wb.names.retain(|n| !(n.name.eq_ignore_ascii_case(old_name) && n.scope == *old_scope));
         }
@@ -426,26 +426,39 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
 /// ([`gridcraft_model::Workbook::rewrite_references`]) and Python cells' `xl()` references, on
 /// the sheets where `old` resolves to the renamed name (its own sheet for a sheet-scoped name;
 /// every sheet without a same-named sheet-level name for a workbook-level one).
-fn rename_name_in_formulas(wb: &mut gridcraft_model::Workbook, old: &str, old_scope: Option<usize>, new: &str) -> Result<()> {
+fn rename_name_in_formulas(
+    wb: &mut gridcraft_model::Workbook,
+    old: &str,
+    old_scope: Option<usize>,
+    new: &str,
+    new_scope: Option<usize>,
+) -> Result<()> {
     let shadowed: Vec<usize> = wb.names.iter().filter(|n| n.name.eq_ignore_ascii_case(old)).filter_map(|n| n.scope).collect();
     let applies = |sheet: usize| match old_scope {
         Some(s) => s == sheet,
         None => !shadowed.contains(&sheet),
     };
+    let sheet_of: std::collections::HashMap<String, usize> = wb.sheets.iter().enumerate().map(|(i, s)| (s.name.to_ascii_lowercase(), i)).collect();
+    let workbook = gridcraft_formula::WORKBOOK_NAME_PREFIX.trim_end_matches('!');
+    let old_qualifier = |qualifier: &str| {
+        if qualifier == workbook { old_scope.is_none() } else { sheet_of.get(&qualifier.to_ascii_lowercase()).copied().is_some_and(applies) }
+    };
+    let new_qualifier = (old_scope != new_scope).then(|| new_scope.and_then(|i| wb.sheet(i)).map_or(workbook, |s| &s.name).to_string());
     // Set when an occurrence would be captured by a LET or LAMBDA local of the new name.
     let captured = std::cell::Cell::new(false);
-    let rename = |e: gridcraft_formula::Expr| {
-        let mut bound = Vec::new();
-        rename_free_name(e, old, new, &mut bound, &captured, 0)
+    let rename = |sheet: Option<usize>, e: gridcraft_formula::Expr| {
+        let names = NameRename {
+            old,
+            new,
+            bare: !old.eq_ignore_ascii_case(new) && sheet.is_none_or(applies),
+            old_qualifier: &old_qualifier,
+            new_qualifier: new_qualifier.as_deref(),
+        };
+        rename_free_name(e, &names, &mut Vec::new(), &captured, 0)
     };
-    // Every reference held where the renamed name is the one meant: on its sheet (or, for a
-    // workbook name, every sheet without one of its own), and in workbook names.
-    wb.rewrite_references(&|host, e| if host.sheet.is_none_or(applies) { rename(e) } else { e });
+    wb.rewrite_references(&|host, e| rename(host.sheet, e));
     // Python cells' `xl("…")` references too.
-    let sheet_of: std::collections::HashMap<String, usize> = wb.sheets.iter().enumerate().map(|(i, s)| (s.name.to_ascii_lowercase(), i)).collect();
-    crate::cmd::edit::rewrite_python_refs(wb, &|host, e| {
-        if sheet_of.get(&host.to_ascii_lowercase()).copied().is_none_or(applies) { rename(e) } else { e }
-    })?;
+    crate::cmd::edit::rewrite_python_refs(wb, &|host, e| rename(sheet_of.get(&host.to_ascii_lowercase()).copied(), e))?;
     if captured.get() {
         return Err(EngineError::Other(format!(
             "The name can't be changed to {new}: a LET or LAMBDA in a formula that uses it already has a local name {new}."
@@ -454,14 +467,21 @@ fn rename_name_in_formulas(wb: &mut gridcraft_model::Workbook, old: &str, old_sc
     Ok(())
 }
 
+struct NameRename<'a> {
+    old: &'a str,
+    new: &'a str,
+    bare: bool,
+    old_qualifier: &'a dyn Fn(&str) -> bool,
+    new_qualifier: Option<&'a str>,
+}
+
 /// `e` with every free occurrence of the name `old` renamed to `new`. A LET or LAMBDA local is not
 /// the defined name, so its own occurrences (of `old`) are left alone, and a free occurrence
 /// inside the scope of a local named `new` would be captured by it: that sets `captured`. `bound`
 /// holds the locals in scope. Nesting deeper than any formula the parser accepts is left as it is.
 fn rename_free_name(
     e: gridcraft_formula::Expr,
-    old: &str,
-    new: &str,
+    names: &NameRename<'_>,
     bound: &mut Vec<String>,
     captured: &std::cell::Cell<bool>,
     depth: usize,
@@ -472,13 +492,21 @@ fn rename_free_name(
         return e;
     }
     let is_bound = |bound: &[String], n: &str| bound.iter().any(|b| b.eq_ignore_ascii_case(n));
-    let walk = |e: Expr, bound: &mut Vec<String>| rename_free_name(e, old, new, bound, captured, depth + 1);
+    let walk = |e: Expr, bound: &mut Vec<String>| rename_free_name(e, names, bound, captured, depth + 1);
     match e {
-        Expr::Name(n) if n.eq_ignore_ascii_case(old) && !is_bound(bound, &n) => {
-            if is_bound(bound, new) {
-                captured.set(true);
+        Expr::Name(n) => {
+            if let Some((qualifier, bare)) = n.rsplit_once('!') {
+                if bare.eq_ignore_ascii_case(names.old) && (names.old_qualifier)(qualifier) {
+                    let qualifier = names.new_qualifier.unwrap_or(qualifier);
+                    return Expr::Name(format!("{qualifier}!{}", names.new));
+                }
+            } else if names.bare && n.eq_ignore_ascii_case(names.old) && !is_bound(bound, &n) {
+                if is_bound(bound, names.new) {
+                    captured.set(true);
+                }
+                return Expr::Name(names.new.to_string());
             }
-            Expr::Name(new.to_string())
+            Expr::Name(n)
         }
         Expr::Call(name, args) if name == "LET" && args.len() >= 3 && !args.len().is_multiple_of(2) => {
             let saved = bound.len();

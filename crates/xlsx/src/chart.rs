@@ -356,42 +356,10 @@ fn literal_array(e: Option<&El>, budget: &mut ChartReadBudget) -> Option<String>
     None
 }
 
-/// Excel's file notation for "this workbook" in front of a workbook-scoped defined name.
-const THIS_BOOK: &str = "[0]!";
-
-/// A chart reference (`<c:f>`) read from a file → model text: drops a leading `=` and the
-/// `[0]!` in front of workbook-scoped names (`[0]!Sales` → `Sales`), which the formula parser
-/// would take for a structured reference. External books (`[1]Sheet1!$A$1`), quoted sheet
-/// names and string literals are kept as they are.
+/// A chart reference (`<c:f>`) read from a file → model text. Keep explicit workbook scope.
 pub(crate) fn chart_ref_from_file(text: &str) -> String {
-    let t = text.trim();
-    let t = t.strip_prefix('=').unwrap_or(t);
-    let mut out = String::with_capacity(t.len());
-    let mut quote: Option<char> = None;
-    // The last character kept: `[0]!` only counts at the start or after an operator,
-    // never inside a structured reference (`T[[0]]`) or a longer name.
-    let mut prev: Option<char> = None;
-    let mut i = 0;
-    while let Some(c) = t.get(i..).and_then(|r| r.chars().next()) {
-        let rest = t.get(i..).unwrap_or("");
-        if quote.is_none()
-            && rest.starts_with(THIS_BOOK)
-            && prev.is_none_or(|p| !(p.is_alphanumeric() || "_.\\[]'\"!$#".contains(p)))
-            && rest.get(THIS_BOOK.len()..).and_then(|n| n.chars().next()).is_some_and(|n| n.is_alphabetic() || n == '_' || n == '\\')
-        {
-            i += THIS_BOOK.len();
-            continue;
-        }
-        match (c, quote) {
-            ('"' | '\'', None) => quote = Some(c),
-            (q, Some(open)) if q == open => quote = None,
-            _ => {}
-        }
-        out.push(c);
-        prev = Some(c);
-        i += c.len_utf8();
-    }
-    out
+    let text = text.trim();
+    text.strip_prefix('=').unwrap_or(text).to_string()
 }
 
 const DASHES: [(LineDash, &str); 11] = [
@@ -867,7 +835,9 @@ fn chart_ref_to_file(wb: &Workbook, si: usize, f: &str) -> String {
     let on_sheet = |i: usize, n: &str| wb.sheet(i).map(|sh| format!("{}!{n}", gridcraft_formula::quote_sheet(&sh.name)));
     match wb.name_reference(si, f) {
         Some((Some(i), n, _)) => on_sheet(i, &n).unwrap_or_else(|| crate::fmla::text_to_file(f)),
-        Some((None, n, def)) => def.and_then(|d| d.scope).and_then(|i| on_sheet(i, &n)).unwrap_or_else(|| format!("{THIS_BOOK}{n}")),
+        Some((None, n, def)) => {
+            def.and_then(|d| d.scope).and_then(|i| on_sheet(i, &n)).unwrap_or_else(|| format!("{}{n}", gridcraft_formula::WORKBOOK_NAME_PREFIX))
+        }
         None => crate::fmla::text_to_file(f),
     }
 }

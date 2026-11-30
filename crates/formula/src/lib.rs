@@ -15,6 +15,9 @@ pub use input::{FormulaLocale, parse_input, print_input};
 pub use parser::{MAX_FORMULA_LEN, ParseError, normalize_function_name, parse, parse_closing_parens, parse_name};
 pub use printer::{print, print_r1c1, quote_sheet};
 
+/// The XLSX qualifier for an explicit workbook-scoped defined name.
+pub const WORKBOOK_NAME_PREFIX: &str = "[0]!";
+
 /// Whether two LET/LAMBDA names are the same: case-insensitive in any script, as in Excel
 /// (`dług` = `DŁUG`, `ß` = `ẞ`). Close to Unicode's default case folding: lower case, plus the
 /// folds lower-casing misses for letters a name may hold (`ß`/`ẞ` -> `ss`, `ſ` -> `s`, `ς` -> `σ`).

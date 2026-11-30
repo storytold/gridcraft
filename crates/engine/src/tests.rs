@@ -6396,6 +6396,8 @@ fn imported_pivot_chart_names_follow_edits_after_a_save() {
     for (formula, name) in &refs {
         wb.names.push(DefinedName { name: (*name).into(), scope: None, formula: formula.clone(), comment: String::new(), hidden: false });
     }
+    // A sheet-local name must not hide an explicitly workbook-scoped reference.
+    wb.names.push(DefinedName { name: "Title".into(), scope: Some(0), formula: "$A$2".into(), comment: String::new(), hidden: false });
     // Original fixture: write our own cell-reference caches, then change just c:f to names.
     // This keeps the import witness independent of named-cache emission on save. A title
     // name wrapped in parentheses must stay live while it is plotted and saved too.
@@ -6439,7 +6441,7 @@ fn imported_pivot_chart_names_follow_edits_after_a_save() {
     // Reopen the original import so the rename check explicitly starts with its
     // parenthesized title, independently of whether a save preserves or regenerates XML.
     s.execute("file.open", json!({"name": "named-pivot.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
-    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().charts[0].series[0].name.as_deref(), Some("(Title)"));
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().charts[0].series[0].name.as_deref(), Some("([0]!Title)"));
     s.execute("formulas.defineName", json!({"name": "RenamedTitle", "oldName": "Title", "refersTo": refs[0].0})).unwrap();
     s.execute("cell.set", json!({"cell": "B1", "input": "Renamed"})).unwrap();
     let renamed = resolved(&s);
@@ -6448,6 +6450,11 @@ fn imported_pivot_chart_names_follow_edits_after_a_save() {
     let saved = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
     s.execute("file.open", json!({"name": "renamed-pivot.xlsx", "base64": crate::io::base64_encode(&saved)})).unwrap();
     assert_eq!(resolved(&s), renamed);
+    s.execute("formulas.defineName", json!({"name": "RenamedTitle", "oldName": "RenamedTitle", "scope": "Sheet1", "refersTo": refs[0].0})).unwrap();
+    assert_eq!(resolved(&s), renamed, "moving the workbook name to the chart sheet preserves the binding");
+    s.execute("formulas.defineName", json!({"name": "WorkbookTitle", "oldName": "RenamedTitle", "oldScope": "Sheet1", "refersTo": refs[0].0}))
+        .unwrap();
+    assert_eq!(resolved(&s), renamed, "moving and renaming the sheet name preserves the binding");
 }
 
 #[test]

@@ -279,6 +279,9 @@ fn name_tokens(f: &str) -> Vec<&str> {
                 continue;
             }
             '\'' => quoted_end(f, i, '\'').unwrap_or(f.len()),
+            '[' if f[start..].starts_with(gridcraft_formula::WORKBOOK_NAME_PREFIX) => {
+                ident_end(f, start + gridcraft_formula::WORKBOOK_NAME_PREFIX.len())
+            }
             c if is_ident_char(c) => ident_end(f, i),
             c => {
                 i += c.len_utf8();
@@ -302,6 +305,10 @@ fn name_tokens(f: &str) -> Vec<&str> {
 /// The defined name `t` (`Name` or `Sheet1!Name`) seen from `sheet`, and the sheet its own
 /// formula is read on.
 fn defined_name<'a>(wb: &'a Workbook, sheet: usize, t: &str) -> Option<(&'a gridcraft_model::DefinedName, usize)> {
+    if t.starts_with(gridcraft_formula::WORKBOOK_NAME_PREFIX) {
+        let (_, _, definition) = wb.parsed_name_reference(sheet, t)?;
+        return Some((definition?, sheet));
+    }
     // `'Bob''s'!Name`: the sheet is unquoted as everywhere else (#2012).
     let (at, bare) = match gridcraft_core::split_sheet(t) {
         (Some(s), bare) => (wb.sheet_index(&s)?, bare),

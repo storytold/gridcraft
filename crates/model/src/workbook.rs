@@ -726,20 +726,24 @@ impl Workbook {
     /// explicitly qualified sheet (if any), bare name, and definition visible there. An
     /// unknown name has no definition; other expressions and missing sheets return `None`.
     pub fn name_reference(&self, sheet: usize, formula: &str) -> Option<(Option<usize>, String, Option<&DefinedName>)> {
-        self.name_reference_parts(sheet, reference_name(formula)?)
+        let name = reference_name(formula)?;
+        let (at, bare, definition) = self.parsed_name_reference(sheet, &name)?;
+        Some((at, bare.to_string(), definition))
     }
 
-    fn name_reference_parts(&self, sheet: usize, name: String) -> Option<(Option<usize>, String, Option<&DefinedName>)> {
+    /// Resolve the spelling of a parsed name. Workbook qualification bypasses sheet shadowing.
+    pub fn parsed_name_reference<'a>(&self, sheet: usize, name: &'a str) -> Option<(Option<usize>, &'a str, Option<&DefinedName>)> {
+        if let Some(bare) = name.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX) {
+            let definition = self.names.iter().find(|n| n.scope.is_none() && n.name.eq_ignore_ascii_case(bare));
+            return Some((None, bare, definition));
+        }
         // The parser has unquoted the sheet; preserve spaces and embedded `!`.
         match name.rsplit_once('!') {
             Some((qualifier, bare)) => {
                 let at = self.sheet_index(qualifier)?;
-                Some((Some(at), bare.to_string(), self.name(bare, at)))
+                Some((Some(at), bare, self.name(bare, at)))
             }
-            None => {
-                let definition = self.name(&name, sheet);
-                Some((None, name, definition))
-            }
+            None => Some((None, name, self.name(name, sheet))),
         }
     }
 
@@ -774,7 +778,7 @@ impl Workbook {
                         return None;
                     }
                     names_left -= 1;
-                    let (_, _, def) = self.name_reference_parts(home, n)?;
+                    let (_, _, def) = self.parsed_name_reference(home, &n)?;
                     let def = def?;
                     let expr = gridcraft_formula::parse_name(&def.formula).ok()?;
                     pending.push((def.scope.unwrap_or(home), expr, depth + 1));

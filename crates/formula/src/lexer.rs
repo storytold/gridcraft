@@ -295,6 +295,17 @@ pub fn tokenize_locale(src: &str, locale: crate::FormulaLocale) -> Result<Vec<To
             '#' => {
                 i = error_literal(src, &chars, i, start, &mut out)?;
             }
+            '[' if src[start..].starts_with(crate::WORKBOOK_NAME_PREFIX)
+                && ch(i + crate::WORKBOOK_NAME_PREFIX.len()).is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | '\\')) =>
+            {
+                // Preserve the workbook qualifier as part of the defined name, not a sheet.
+                let mut end = i + crate::WORKBOOK_NAME_PREFIX.len() + 1;
+                while ch(end).is_some_and(is_word_char) {
+                    end += 1;
+                }
+                push(&mut out, Tok::Word(src[start..pos_of(end)].to_string()), end);
+                i = end;
+            }
             '[' => {
                 i = structured_ref(src, &chars, i, start, &mut out)?;
             }

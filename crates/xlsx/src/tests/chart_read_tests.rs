@@ -147,6 +147,42 @@ fn pivot_charts_keep_named_references_when_their_scoped_cells_hold_the_cache() {
 }
 
 #[test]
+fn pivot_chart_workbook_and_sheet_names_stay_live_when_the_local_name_shadows() {
+    let mut wb = book("First", &[]);
+    wb.sheets.extend(book("Graph", &[("A1", Value::Number(9.0)), ("B1", Value::Number(1.0))]).sheets);
+    wb.names = vec![defined_name("MyValues", None, "Graph!$A$1"), defined_name("MyValues", Some(1), "$B$1")];
+
+    let global = ser("", "", &num_cache("[0]!MyValues", 1, &[(0, "9")]));
+    let local = ser("", "", &num_cache("Graph!MyValues", 1, &[(0, "1")])).replace(r#"val="0""#, r#"val="1""#);
+    let xml = chart_xml(
+        true,
+        &format!(r#"<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{global}{local}<c:axId val="1"/><c:axId val="2"/></c:barChart>"#),
+        "",
+    );
+    let (mut chart, caches) = crate::chart::read_chart(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+    crate::chart::plot_cached(&wb, 1, &mut chart, &caches);
+    assert_eq!(chart.series[0].values, "[0]!MyValues");
+    assert_eq!(chart.series[1].values, "Graph!MyValues");
+
+    let assert_values = |wb: &Workbook, chart: &Chart, global_value| {
+        assert_eq!(crate::chart::ref_values(wb, 1, &chart.series[0].values), Some(vec![Value::Number(global_value)]));
+        assert_eq!(crate::chart::ref_values(wb, 1, &chart.series[1].values), Some(vec![Value::Number(1.0)]));
+    };
+    assert_values(&wb, &chart, 9.0);
+    wb.sheet_mut(1).unwrap().set_value(CellRef::new(0, 0), Value::Number(10.0));
+    assert_values(&wb, &chart, 10.0);
+
+    chart.anchor.width = 480.0;
+    chart.anchor.height = 300.0;
+    wb.sheet_mut(1).unwrap().charts.push(chart);
+    let (back, _) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
+    let round_trip = &back.sheets[1].charts[0];
+    assert_eq!(round_trip.series[0].values, "[0]!MyValues");
+    assert_eq!(round_trip.series[1].values, "Graph!MyValues");
+    assert_values(&back, round_trip, 10.0);
+}
+
+#[test]
 fn pivot_charts_keep_the_cache_for_stale_missing_and_cyclic_names() {
     let mut wb = book("Graph", &[("A1", Value::Number(9.0)), ("B1", Value::Number(1.0))]);
     wb.names = vec![
@@ -191,7 +227,7 @@ fn pivot_chart_names_are_loaded_before_cache_matching_and_survive_a_save() {
     let (back, _) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
     for wb in [&wb, &back] {
         let s = &wb.sheets[0].charts[0].series[0];
-        assert_eq!((s.name.as_deref(), s.categories.as_deref(), s.values.as_str()), (Some("(Title)"), Some("Data!Labels"), "MyValues"));
+        assert_eq!((s.name.as_deref(), s.categories.as_deref(), s.values.as_str()), (Some("([0]!Title)"), Some("Data!Labels"), "[0]!MyValues"));
     }
 }
 
@@ -284,11 +320,11 @@ fn multi_level_pivot_categories_plot_their_innermost_level() {
     wb.names.push(defined_name("Groups", None, "Graph!$A$4:$B$7"));
     let named = two_levels.replace("Graph!$A$4:$B$7", "[0]!Groups");
     let c = read_in(&wb, &named);
-    assert_eq!((c.series[0].categories.as_deref(), c.series[0].innermost_categories), (Some("Groups"), true));
+    assert_eq!((c.series[0].categories.as_deref(), c.series[0].innermost_categories), (Some("[0]!Groups"), true));
     let saved = crate::chart::write_chart(&wb, 0, &c, "");
     assert!(saved.contains("<c:multiLvlStrRef><c:f>[0]!Groups</c:f>"));
     let back = read_in(&wb, &saved);
-    assert_eq!((back.series[0].categories.as_deref(), back.series[0].innermost_categories), (Some("Groups"), true));
+    assert_eq!((back.series[0].categories.as_deref(), back.series[0].innermost_categories), (Some("[0]!Groups"), true));
 }
 
 /// A series name as the chart shows it: a quoted literal without its quotes, `""` read as `"`.

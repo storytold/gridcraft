@@ -258,6 +258,7 @@ fn write_expr(s: &mut String, e: &Expr, r1c1: Option<CellRef>) {
             Some(at) => s.push_str(&reference_r1c1(r, at)),
             None => push_range_a1(s, r, ":"),
         },
+        Expr::Name(n) if n.starts_with(crate::WORKBOOK_NAME_PREFIX) => s.push_str(n),
         Expr::Name(n) => match sheet_split(n) {
             // A sheet-qualified name is stored with the bare sheet name (`My Sheet!Total`): quote it so it parses back.
             Some((sheet, name)) => {
