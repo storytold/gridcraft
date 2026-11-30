@@ -398,6 +398,10 @@ fn main() -> eframe::Result<()> {
     if let Some(code) = gridcraft_sandbox::handle_args(&raw) {
         std::process::exit(code);
     }
+    // New workbooks show dates and numbers in the system locale's conventions (tr_TR → dd.mm.yyyy).
+    if let Some(r) = gridcraft_engine::core::region::system_region() {
+        gridcraft_engine::core::region::set_default_region(r);
+    }
     // Then the Launcher protocol and the version query (see `prepare_launch`).
     let Some(arguments) = prepare_launch() else { return Ok(()) };
     // A nightly profile owns its control tokens as well, so even a nightly build that is asked

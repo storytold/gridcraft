@@ -88,6 +88,10 @@ fn main() -> ExitCode {
     if let Some(code) = gridcraft_sandbox::handle_args(&raw) {
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
+    // New workbooks show dates and numbers in the system locale's conventions (tr_TR → dd.mm.yyyy).
+    if let Some(r) = gridcraft_engine::core::region::system_region() {
+        gridcraft_engine::core::region::set_default_region(r);
+    }
     // The nightly profile protocol belongs to the desktop app: the Launcher's selector is not a
     // CLI option, and a CLI that silently ignored it would act on the wrong files.
     if let Some(flag) = launch_profile_argument(&raw) {
