@@ -6,7 +6,7 @@ use std::sync::Arc;
 use egui::epaint::{PathShape, PathStroke};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use gridcraft_chart::{HAlign, Prim, VAlign};
-use gridcraft_engine::model::{Anchor, ObjKind, ObjRef, ShapeKind, Sheet, Workbook};
+use gridcraft_engine::model::{Anchor, ObjKind, ObjRef, Shape, ShapeKind, Sheet, Workbook};
 
 use crate::SheetApp;
 use crate::grid::Geo;
@@ -622,6 +622,84 @@ fn area_mesh(v: &[Pos2], col: Color32) -> egui::Mesh {
     mesh
 }
 
+/// Paints `sp`'s outline inside `r` and returns whether its text label still has to be painted.
+///
+/// A preset draws the shared ECMA-376 geometry (also used by the gallery and PDF output);
+/// `kind` stays the geometric fallback for shapes without a preset.
+fn paint_shape_geometry(p: &Painter, r: Rect, sp: &Shape, wb: &Workbook, z: f32, fill: Color32, line: Color32) -> bool {
+    if let Some(preset) = sp.preset {
+        for path in gridcraft_shapes::geometry(preset, r.width(), r.height()) {
+            let pts: Vec<Pos2> = path.points.iter().map(|q| pos2(r.left() + q[0], r.top() + q[1])).collect();
+            if pts.len() < 2 {
+                continue;
+            }
+            let stroke = PathStroke::new(1.0, line);
+            if path.closed {
+                p.add(PathShape::convex_polygon(pts, fill, stroke));
+            } else {
+                p.add(PathShape::line(pts, stroke));
+            }
+        }
+        return true;
+    }
+    match sp.kind {
+        // WordArt is only its text (no fill or outline of its own).
+        ShapeKind::WordArt => {}
+        ShapeKind::Rectangle | ShapeKind::TextBox => {
+            p.rect_filled(r, 0.0, fill);
+            p.rect_stroke(r, 0.0, Stroke::new(1.0, line), StrokeKind::Inside);
+        }
+        ShapeKind::RoundedRectangle => {
+            p.rect_filled(r, 10.0 * z, fill);
+            p.rect_stroke(r, 10.0 * z, Stroke::new(1.0, line), StrokeKind::Inside);
+        }
+        ShapeKind::Ellipse => {
+            let pts: Vec<Pos2> = (0..64)
+                .map(|i| {
+                    let a = i as f32 / 64.0 * std::f32::consts::TAU;
+                    pos2(r.center().x + r.width() / 2.0 * a.cos(), r.center().y + r.height() / 2.0 * a.sin())
+                })
+                .collect();
+            p.add(PathShape::convex_polygon(pts, fill, Stroke::new(1.0, line)));
+        }
+        ShapeKind::Triangle => {
+            p.add(PathShape::convex_polygon(vec![pos2(r.center().x, r.top()), r.right_bottom(), r.left_bottom()], fill, Stroke::new(1.0, line)));
+        }
+        ShapeKind::Ink => {
+            let pt = gridcraft_engine::cmd::draw::ink_width(sp);
+            let w = pt * z;
+            let pts: Vec<Pos2> =
+                gridcraft_engine::cmd::draw::ink_points(sp).iter().map(|q| pos2(r.left() + q[0] * z, r.top() + q[1] * z)).collect();
+            if pts.len() >= 2 {
+                let col = ink_color(line, pt);
+                p.add(PathShape::line(pts, PathStroke::new(w, col)));
+            }
+            return false;
+        }
+        ShapeKind::Icon => {
+            if let Some(icon) = crate::icons::from_name(&sp.text) {
+                let t = Tokens::get(p.ctx());
+                crate::icons::paint_on_sheet(p, r, icon, if fill == Color32::TRANSPARENT { t.cell_text } else { fill });
+            }
+            return false;
+        }
+        ShapeKind::Equation => {
+            crate::equation::paint_shape(p, r, sp, wb, z);
+            return false;
+        }
+        ShapeKind::Line | ShapeKind::Arrow => {
+            p.line_segment([r.left_top(), r.right_bottom()], Stroke::new(2.0, line));
+            if sp.kind == ShapeKind::Arrow {
+                let d = (r.right_bottom() - r.left_top()).normalized();
+                let n = vec2(-d.y, d.x);
+                let tip = r.right_bottom();
+                p.add(PathShape::convex_polygon(vec![tip, tip - d * 10.0 + n * 5.0, tip - d * 10.0 - n * 5.0], line, Stroke::NONE));
+            }
+        }
+    }
+    true
+}
+
 /// A shape's text with its formatting: size, bold/italic, typeface, colour, outline, horizontal
 /// alignment and vertical anchor. Shapes other than text boxes default to white text centred in
 /// the shape; text boxes to black text at the top left.
@@ -754,65 +832,10 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
             continue;
         }
         let start = p.add(egui::Shape::Noop);
-        let mut label = true;
         let fill = sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::TRANSPARENT);
         let line =
             if sp.format.no_line { Color32::TRANSPARENT } else { sp.line.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::DARK_GRAY) };
-        match sp.kind {
-            // WordArt is only its text (no fill or outline of its own).
-            ShapeKind::WordArt => {}
-            ShapeKind::Rectangle | ShapeKind::TextBox => {
-                p.rect_filled(r, 0.0, fill);
-                p.rect_stroke(r, 0.0, Stroke::new(1.0, line), StrokeKind::Inside);
-            }
-            ShapeKind::RoundedRectangle => {
-                p.rect_filled(r, 10.0 * geo.z, fill);
-                p.rect_stroke(r, 10.0 * geo.z, Stroke::new(1.0, line), StrokeKind::Inside);
-            }
-            ShapeKind::Ellipse => {
-                let pts: Vec<Pos2> = (0..64)
-                    .map(|i| {
-                        let a = i as f32 / 64.0 * std::f32::consts::TAU;
-                        pos2(r.center().x + r.width() / 2.0 * a.cos(), r.center().y + r.height() / 2.0 * a.sin())
-                    })
-                    .collect();
-                p.add(PathShape::convex_polygon(pts, fill, Stroke::new(1.0, line)));
-            }
-            ShapeKind::Triangle => {
-                p.add(PathShape::convex_polygon(vec![pos2(r.center().x, r.top()), r.right_bottom(), r.left_bottom()], fill, Stroke::new(1.0, line)));
-            }
-            ShapeKind::Ink => {
-                let pt = gridcraft_engine::cmd::draw::ink_width(sp);
-                let w = pt * geo.z;
-                let pts: Vec<Pos2> =
-                    gridcraft_engine::cmd::draw::ink_points(sp).iter().map(|q| pos2(r.left() + q[0] * geo.z, r.top() + q[1] * geo.z)).collect();
-                if pts.len() >= 2 {
-                    let col = ink_color(line, pt);
-                    p.add(PathShape::line(pts, PathStroke::new(w, col)));
-                }
-                label = false;
-            }
-            ShapeKind::Icon => {
-                if let Some(icon) = crate::icons::from_name(&sp.text) {
-                    let t = Tokens::get(p.ctx());
-                    crate::icons::paint_on_sheet(p, r, icon, if fill == Color32::TRANSPARENT { t.cell_text } else { fill });
-                }
-                label = false;
-            }
-            ShapeKind::Equation => {
-                crate::equation::paint_shape(p, r, sp, wb, geo.z);
-                label = false;
-            }
-            ShapeKind::Line | ShapeKind::Arrow => {
-                p.line_segment([r.left_top(), r.right_bottom()], Stroke::new(2.0, line));
-                if sp.kind == ShapeKind::Arrow {
-                    let d = (r.right_bottom() - r.left_top()).normalized();
-                    let n = vec2(-d.y, d.x);
-                    let tip = r.right_bottom();
-                    p.add(PathShape::convex_polygon(vec![tip, tip - d * 10.0 + n * 5.0, tip - d * 10.0 - n * 5.0], line, Stroke::NONE));
-                }
-            }
-        }
+        let label = paint_shape_geometry(p, r, sp, wb, geo.z, fill, line);
         if label && !sp.text.is_empty() && !app.editing_text_box(sp.id) {
             paint_shape_text(p, wb, sp, r, geo.z);
         }
@@ -1349,5 +1372,89 @@ mod selection_tests {
         assert!(matches!(marks[0], SeriesSelectionMark::Shape(_)));
         assert!(matches!(marks[1], SeriesSelectionMark::Shape(_)));
         assert_eq!(marks[2..], [SeriesSelectionMark::Point(egui::pos2(10.0, 20.0)), SeriesSelectionMark::Point(egui::pos2(20.0, 25.0)),]);
+    }
+}
+
+#[cfg(test)]
+mod shape_preset_paint_tests {
+    use gridcraft_engine::model::{Anchor, Color, EquationCache, ShapeFormat};
+    use gridcraft_shapes::ShapePreset;
+
+    use super::*;
+
+    /// A shape painting its preset (or its legacy kind) into a plain painter, so the test sees the
+    /// primitives the sheet would add.
+    fn paint(preset: Option<ShapePreset>, kind: ShapeKind, fill: Color, line: Color, no_line: bool) -> Vec<egui::Shape> {
+        let sp = Shape {
+            id: 1,
+            kind,
+            preset,
+            anchor: Anchor { width: 100.0, height: 60.0, ..Anchor::default() },
+            fill,
+            line,
+            text: String::new(),
+            format: ShapeFormat { no_line, ..ShapeFormat::default() },
+            rotation: 0.0,
+            math: EquationCache::default(),
+        };
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let wb = &session.doc().unwrap().wb;
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let r = Rect::from_min_size(pos2(10.0, 20.0), vec2(sp.anchor.width, sp.anchor.height));
+            let fill = sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::TRANSPARENT);
+            let line =
+                if sp.format.no_line { Color32::TRANSPARENT } else { sp.line.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::DARK_GRAY) };
+            assert!(paint_shape_geometry(ui.painter(), r, &sp, wb, 1.0, fill, line));
+        });
+        out.textures_delta.clear();
+        out.shapes.into_iter().map(|s| s.shape).collect()
+    }
+
+    #[test]
+    fn star5_preset_paints_its_geometry_filled_and_stroked() {
+        let (fill, line) = (Color::rgb(200, 30, 40), Color::rgb(10, 20, 30));
+        let painted = paint(Some(ShapePreset::Star5), ShapeKind::Rectangle, fill, line, false);
+        assert_eq!(painted.len(), 1, "a star is one closed path: fill plus its outline");
+        let egui::Shape::Path(path) = &painted[0] else { panic!("expected a path, got {:?}", painted[0]) };
+        let geometry = gridcraft_shapes::geometry(ShapePreset::Star5, 100.0, 60.0);
+        assert_eq!(path.points.len(), geometry[0].points.len());
+        assert!(path.closed);
+        assert_eq!(path.fill, Color32::from_rgb(200, 30, 40));
+        assert_eq!(path.stroke.color, egui::epaint::ColorMode::Solid(Color32::from_rgb(10, 20, 30)));
+        // Translated into the anchor rect, not painted at the origin.
+        assert!(path.points.iter().any(|p| p.x >= 10.0 && p.y >= 20.0));
+        assert!(path.points.iter().all(|p| p.x <= 110.0 && p.y <= 80.0));
+    }
+
+    #[test]
+    fn open_line_preset_strokes_without_filling() {
+        let (fill, line) = (Color::rgb(200, 30, 40), Color::rgb(10, 20, 30));
+        let painted = paint(Some(ShapePreset::Line), ShapeKind::Rectangle, fill, line, false);
+        assert_eq!(painted.len(), 1);
+        let egui::Shape::Path(path) = &painted[0] else { panic!("expected a path, got {:?}", painted[0]) };
+        assert!(!path.closed);
+        assert_eq!(path.fill, Color32::TRANSPARENT);
+        assert_eq!(path.stroke.color, egui::epaint::ColorMode::Solid(Color32::from_rgb(10, 20, 30)));
+        assert_eq!(path.points, vec![pos2(10.0, 20.0), pos2(110.0, 80.0)]);
+    }
+
+    #[test]
+    fn preset_honours_no_line() {
+        let painted = paint(Some(ShapePreset::Star5), ShapeKind::Rectangle, Color::rgb(200, 30, 40), Color::rgb(10, 20, 30), true);
+        let egui::Shape::Path(path) = &painted[0] else { panic!("expected a path") };
+        assert_eq!(path.stroke.color, egui::epaint::ColorMode::TRANSPARENT);
+        assert_eq!(path.fill, Color32::from_rgb(200, 30, 40));
+    }
+
+    #[test]
+    fn preset_less_rectangle_keeps_its_primitive_rectangles() {
+        let painted = paint(None, ShapeKind::Rectangle, Color::rgb(200, 30, 40), Color::rgb(10, 20, 30), false);
+        assert_eq!(painted.len(), 2, "a legacy rectangle is a fill and a stroke");
+        let [egui::Shape::Rect(fill), egui::Shape::Rect(stroke)] = &painted[..] else { panic!("expected two rects") };
+        assert_eq!(fill.fill, Color32::from_rgb(200, 30, 40));
+        assert_eq!(stroke.stroke.color, Color32::from_rgb(10, 20, 30));
+        assert_eq!(fill.rect, Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, 60.0)));
     }
 }
