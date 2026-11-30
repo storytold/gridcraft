@@ -135,6 +135,12 @@ fn index_orders_descending_and_by_expressions() {
     let highest = eval_table("INDEX(1, Sales, ORDERBY(Sales[Amount], DESC))").expect("INDEX");
     assert_eq!(column(&highest, "Amount"), vec![Scalar::Integer(400)]);
 
+    // The documented `0` spelling sorts descending and `1` ascending.
+    let numeric_desc = eval_table("INDEX(1, Sales, ORDERBY(Sales[Amount], 0))").expect("INDEX numeric desc");
+    assert_eq!(column(&numeric_desc, "Amount"), vec![Scalar::Integer(400)]);
+    let numeric_asc = eval_table("INDEX(1, Sales, ORDERBY(Sales[Amount], 1))").expect("INDEX numeric asc");
+    assert_eq!(column(&numeric_asc, "Amount"), vec![Scalar::Integer(100)]);
+
     // ORDERBY over an expression, not only a column.
     let smallest = eval_table("INDEX(1, Sales, ORDERBY(Sales[Amount] * -1))").expect("INDEX");
     assert_eq!(column(&smallest, "Amount"), vec![Scalar::Integer(400)]);
@@ -630,4 +636,7 @@ fn topn_applies_each_order_pair_and_keeps_ties() {
     // The second pair breaks the ties of the first: East rows first, larger amount first.
     let two_keys = eval_table("TOPN(2, Sales, Sales[Region], ASC, Sales[Amount], DESC)").expect("TOPN two keys");
     assert_eq!(column(&two_keys, "Amount"), vec![Scalar::Integer(300), Scalar::Integer(100)]);
+    // Ties at the cutoff are all kept: both East rows come back for one requested row.
+    let tie = eval_table("TOPN(1, Sales, Sales[Region], ASC)").expect("TOPN tie");
+    assert_eq!(column(&tie, "Amount"), vec![Scalar::Integer(100), Scalar::Integer(300)]);
 }

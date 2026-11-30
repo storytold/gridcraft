@@ -104,6 +104,9 @@ fn bit_shifts_follow_two_complement_semantics() {
     assert_eq!(scalar("BITLSHIFT(1, 64)"), Scalar::Integer(0));
     // Shift amounts are truncated to integers, like the engine's integer expressions.
     assert_eq!(scalar("BITLSHIFT(1.9, 2.9)"), Scalar::Integer(4));
+    // A whole number beyond f64's exact range keeps its low bit: the operand is read as an
+    // integer instead of through `f64`, which would return ...992.
+    assert_eq!(scalar("BITLSHIFT(9007199254740993, 0)"), Scalar::Integer(9_007_199_254_740_993));
 
     assert_eq!(scalar("BITRSHIFT(8, 2)"), Scalar::Integer(2));
     assert_eq!(scalar("BITRSHIFT(4, -2)"), Scalar::Integer(16));
@@ -216,6 +219,10 @@ fn rownumber_numbers_rows_in_order() {
     // Descending order reverses the numbering: [5, 2, 3, 1, 4], so the weighted sum is
     // 10*5 + 30*2 + 20*3 + 40*1 + 20*4 = 290.
     assert_eq!(scalar("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount], DESC)) * Sales[Amount])"), Scalar::Decimal(290.0));
+    // The documented `0`/`1` direction spellings sort descending and ascending instead of
+    // becoming an extra constant sort key.
+    assert_eq!(scalar("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount], 0)) * Sales[Amount])"), Scalar::Decimal(290.0));
+    assert_eq!(scalar("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount], 1)) * Sales[Amount])"), Scalar::Decimal(430.0));
 }
 
 #[test]
@@ -283,6 +290,12 @@ fn rank_partitions_text_case_insensitively() {
         vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(1)],
         "East rows are numbered 1, 2 and West is 1"
     );
+
+    // `RANK` reads the same partition comparison: split spellings would rank every row 1.
+    let ranked = run("ADDCOLUMNS(Scratch, \"R\", RANK(Scratch, ORDERBY(Scratch[Amount]), PARTITIONBY(Scratch[Region])))");
+    let ranks: Vec<f64> =
+        ranked.column(ranked.column_index("R").expect("rank column")).iter().map(|value| value.to_number().unwrap_or(f64::NAN)).collect();
+    assert_eq!(ranks, vec![1.0, 2.0, 1.0], "East rows rank 1 and 2 inside one folded partition");
 }
 
 #[test]

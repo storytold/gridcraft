@@ -192,10 +192,11 @@ fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     if end < start {
         return Ok(TableValue::new(columns, Vec::new()));
     }
-    // `0.3 / 0.1` is 2.9999999999999996; a relative tolerance keeps an end value the series
-    // actually reaches.
+    // `0.3 / 0.1` is 2.9999999999999996; a tolerance of a few ulps keeps a step the series
+    // actually reaches without admitting one whose value passes `end`.
     let raw = (end - start) / increment;
-    let steps = (raw + raw.abs().max(1.0) * 1e-12).floor();
+    let tolerance = raw.abs().max(1.0) * f64::EPSILON * 4.0;
+    let steps = (raw + tolerance).floor();
     if !steps.is_finite() || steps < 0.0 || steps > MAX_GENERATED_ROWS as f64 {
         return Err(EvalError::new("GENERATESERIES result is too large"));
     }
@@ -346,6 +347,9 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
             .collect();
         match matches.get(&key) {
             Some(indices) => {
+                if rows.len() + indices.len() > MAX_GENERATED_ROWS {
+                    return Err(EvalError::new("natural join result is too large"));
+                }
                 for index in indices {
                     let mut row = left_row.clone();
                     row.extend(right_only.iter().map(|column| right.rows[*index].get(*column).cloned().unwrap_or(Scalar::Blank)));
@@ -609,7 +613,10 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
             Some(BoundExpr::Literal(Literal::Decimal(value))) => Some(*value != 0.0),
             _ => None,
         };
-        order_specs.push((&args[index], flag.unwrap_or(true)));
+        // An omitted order sorts descending, like RANKX and SUBSTITUTEWITHINDEX's documented
+        // default; an explicit `0`/`FALSE`/`DESC` keeps that direction and `1`/`TRUE`/`ASC`
+        // reverses it.
+        order_specs.push((&args[index], flag.unwrap_or(false)));
         index += if flag.is_some() { 2 } else { 1 };
     }
 

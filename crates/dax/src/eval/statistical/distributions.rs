@@ -281,7 +281,9 @@ fn confidence_norm(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     if size < 1.0 {
         return Err(domain("CONFIDENCE.NORM", "Size must be at least 1"));
     }
-    decimal("CONFIDENCE.NORM", norm_inv(1.0 - alpha / 2.0) * standard_deviation / size.sqrt())
+    // A tiny alpha makes `1 - alpha / 2` round to 1.0, which has no inverse: the normal is
+    // symmetric, so the upper-tail quantile comes from the lower tail instead.
+    decimal("CONFIDENCE.NORM", -norm_inv(alpha / 2.0) * standard_deviation / size.sqrt())
 }
 
 fn confidence_t(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {

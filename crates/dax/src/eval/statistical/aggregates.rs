@@ -73,8 +73,11 @@ fn combinatoric(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, kind:
     let name = kind.name();
     let values = eval_all(ev, args, ctx)?;
     let arguments = super::super::support::args(name, &values);
-    let number = truncated_argument(arguments.number(0)?, name, 1)?;
-    let chosen = truncated_argument(arguments.number(1)?, name, 2)?;
+    // `COMBINA` rounds each argument to the nearest integer; `COMBIN` and `PERMUT` truncate.
+    let (number, chosen) = match kind {
+        Combinatoric::Combina => (rounded_argument(arguments.number(0)?, name, 1)?, rounded_argument(arguments.number(1)?, name, 2)?),
+        _ => (truncated_argument(arguments.number(0)?, name, 1)?, truncated_argument(arguments.number(1)?, name, 2)?),
+    };
     match kind {
         Combinatoric::Combin => {
             if number < 0 || chosen < 0 || number < chosen {
@@ -83,13 +86,19 @@ fn combinatoric(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, kind:
             combinations_to_integer(number, chosen, name)
         }
         Combinatoric::Combina => {
-            if number < 0 || chosen < 0 || number < chosen {
-                return Err(EvalError::new("COMBINA requires Number >= Number_chosen >= 0"));
+            if number < 0 || chosen < 0 {
+                return Err(EvalError::new("COMBINA requires Number >= 0 and Number_chosen >= 0"));
             }
-            // C(N+M-1, M); choosing nothing from nothing is the single empty selection.
-            if number == 0 && chosen == 0 {
-                return Ok(Scalar::Integer(1));
+            // Repetition allows more items chosen than the pool holds; only an empty pool is
+            // restricted, and choosing nothing from nothing is the single empty selection.
+            if number == 0 {
+                return if chosen == 0 {
+                    Ok(Scalar::Integer(1))
+                } else {
+                    Err(EvalError::new("COMBINA requires Number_chosen to be 0 when Number is 0"))
+                };
             }
+            // C(N+M-1, M), with N + M - 1 below 2^54 for the accepted arguments.
             combinations_to_integer(number + chosen - 1, chosen, name)
         }
         Combinatoric::Permut => {
@@ -117,6 +126,14 @@ fn truncated_argument(value: f64, name: &str, position: usize) -> Result<i64, Ev
         return Err(EvalError::new(format!("{name} argument {position} must be a finite number")));
     }
     Ok(value.trunc() as i64)
+}
+
+/// Rounds like DAX: `COMBINA(4.6, 2)` counts 5 choose 2, and half values round away from zero.
+fn rounded_argument(value: f64, name: &str, position: usize) -> Result<i64, EvalError> {
+    if !value.is_finite() || value.abs() > 9.0e15 {
+        return Err(EvalError::new(format!("{name} argument {position} must be a finite number")));
+    }
+    Ok(value.round() as i64)
 }
 
 /// Exact combination count for small k, accumulated in `u128` so integer results within the
@@ -335,8 +352,17 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
                 return Err(EvalError::new(format!("{name} requires at least two non-blank numeric values")));
             }
             let count = numbers.len() as f64;
-            let mean = numbers.iter().sum::<f64>() / count;
-            let sum_squares: f64 = numbers.iter().map(|number| (number - mean) * (number - mean)).sum();
+            // The absolute mean of huge, nearly equal values is often not representable, while
+            // their deviations are: center on the first observation before averaging.
+            let origin = numbers[0];
+            let mean = numbers.iter().map(|number| number - origin).sum::<f64>() / count;
+            let sum_squares: f64 = numbers
+                .iter()
+                .map(|number| {
+                    let deviation = (number - origin) - mean;
+                    deviation * deviation
+                })
+                .sum();
             let variance = if statistic.sample() { sum_squares / (count - 1.0) } else { sum_squares / count };
             let result = if statistic.standard_deviation() { variance.sqrt() } else { variance };
             if !result.is_finite() {

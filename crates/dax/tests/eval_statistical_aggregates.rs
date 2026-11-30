@@ -47,6 +47,12 @@ fn model() -> DataModel {
                 ],
             },
             ModelTable {
+                name: "Wide".into(),
+                columns: vec![column("Value", "Double")],
+                // Consecutive doubles above 2^53: each is exact, their mean is not.
+                rows: vec![vec![Scalar::Decimal(1.0e16)], vec![Scalar::Decimal(1.0e16 + 2.0)]],
+            },
+            ModelTable {
                 name: "Mixed".into(),
                 columns: vec![column("Value", "Any")],
                 rows: vec![
@@ -121,6 +127,11 @@ fn combinatorics() {
     assert_integer(eval("COMBINA(10, 3)").expect("COMBINA"), 220);
     assert_integer(eval("COMBINA(0, 0)").expect("COMBINA both zero"), 1);
     assert_integer(eval("COMBINA(5, 0)").expect("COMBINA nothing chosen"), 1);
+    // Repetition allows more items chosen than the pool holds.
+    assert_integer(eval("COMBINA(3, 5)").expect("COMBINA more chosen than available"), 21);
+    assert_integer(eval("COMBINA(2, 3)").expect("COMBINA more chosen than available"), 4);
+    // Arguments round to the nearest integer instead of truncating.
+    assert_integer(eval("COMBINA(4.6, 2)").expect("COMBINA rounds"), 15);
 
     assert_close(eval("PERMUT(8, 3)").expect("PERMUT"), 336.0);
     assert_close(eval("PERMUT(5, 0)").expect("PERMUT"), 1.0);
@@ -133,8 +144,9 @@ fn combinatoric_domain_errors() {
     assert!(eval("COMBIN(-1, 0)").is_err());
     assert!(eval("COMBIN(2, 3)").is_err());
     assert!(eval("COMBIN(8, -1)").is_err());
-    assert!(eval("COMBINA(2, 3)").is_err());
     assert!(eval("COMBINA(-1, 0)").is_err());
+    // An empty pool admits nothing but the empty selection.
+    assert!(eval("COMBINA(0, 1)").is_err());
     assert!(eval("PERMUT(0, 0)").is_err());
     assert!(eval("PERMUT(3, 4)").is_err());
     assert!(eval("PERMUT(-3, 1)").is_err());
@@ -239,6 +251,10 @@ fn variance_and_standard_deviation() {
     assert_close(eval("VAR.S(Sparse[Value])").expect("VAR.S blanks"), 2.0);
     assert_close(eval("STDEVX.P(Sparse, Sparse[Value])").expect("STDEVX.P blanks"), 1.0);
     assert_close(eval("STDEVX.S(Sparse, Sparse[Value])").expect("STDEVX.S blanks"), 2.0_f64.sqrt());
+    // The mean of 1e16 and 1e16 + 2 is not representable, but their deviations (-1, 1) are: the
+    // variance is still 2 for the sample form. Averaging absolute values would return 4.
+    assert_close(eval("VAR.S(Wide[Value])").expect("VAR.S wide"), 2.0);
+    assert_close(eval("STDEV.S(Wide[Value])").expect("STDEV.S wide"), 2.0_f64.sqrt());
 }
 
 #[test]

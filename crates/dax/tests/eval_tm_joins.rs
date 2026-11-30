@@ -207,6 +207,20 @@ fn generate_series_decimal_and_date_results() {
 }
 
 #[test]
+fn generate_series_decimal_stops_at_the_end() {
+    // 0.9999999999995 is below the first step, so a single value is all the series holds: the
+    // step tolerance must not round it up into an extra value above `End`.
+    let short = table("GENERATESERIES ( 0, 0.9999999999995, 1 )");
+    assert_eq!(short.rows, vec![vec![Scalar::Decimal(0.0)]]);
+
+    // A step that lands on `End` through binary rounding still reaches it.
+    let tenths = table("GENERATESERIES ( 0, 0.3, 0.1 )");
+    assert_eq!(tenths.rows.len(), 4);
+    let last = tenths.rows[3][0].to_number().unwrap_or(f64::NAN);
+    assert!((last - 0.3).abs() < 1e-12, "{last}");
+}
+
+#[test]
 fn generate_series_rejects_invalid_increments_and_huge_ranges() {
     assert!(error("GENERATESERIES ( 1, 5, 0 )").contains("positive"));
     assert!(error("GENERATESERIES ( 1, 5, -1 )").contains("positive"));
@@ -460,6 +474,10 @@ fn substitute_with_index_replaces_common_columns() {
             vec![Scalar::String("b".into()), Scalar::Integer(1)],
         ]
     );
+
+    // An omitted order flag sorts descending, the documented default.
+    let default = table(&format!("SUBSTITUTEWITHINDEX ( {shuffled}, \"Idx\", {right}, [K] )"));
+    assert_eq!(default.rows, descending.rows);
 }
 
 #[test]

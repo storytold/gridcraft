@@ -170,6 +170,12 @@ fn confidence_intervals_exponential_and_poisson() {
     close(number("CONFIDENCE.T(0.05, 2.5, 50)"), 0.710_492_138_739_324_6);
     close(number("CONFIDENCE.T(0.05, 1, 50)"), 0.284_196_855_495_729_87);
 
+    // `1 - alpha / 2` rounds to 1 for a tiny alpha, so the width comes from the lower tail; the
+    // normal is symmetric, which makes this the exact upper-tail quantile.
+    close(number("CONFIDENCE.NORM(1e-20, 1, 1)"), -number("NORM.S.INV(1e-20 / 2)"));
+    let tiny = number("CONFIDENCE.NORM(1e-20, 1, 1)");
+    assert!(tiny.is_finite() && tiny > 8.0 && tiny < 10.0, "{tiny}");
+
     close(number("EXPON.DIST(0.2, 10, TRUE)"), 0.864_664_716_763_387_3);
     close(number("EXPON.DIST(0.2, 10, FALSE)"), 1.353_352_832_366_127);
     close(number("EXPON.DIST(0, 10, TRUE)"), 0.0);

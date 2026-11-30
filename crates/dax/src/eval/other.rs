@@ -63,9 +63,20 @@ pub(crate) fn call_table(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ct
 fn bit_shift(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context, left: bool) -> Result<Scalar, EvalError> {
     let values = eval_all(ev, exprs, ctx)?;
     let a = args(name, &values);
-    let number = truncated_integer(a.number(0)?, name, 1)?;
-    let shift = truncated_integer(a.number(1)?, name, 2)?;
+    let number = integer_operand(a.arg(0)?, name, 1)?;
+    let shift = integer_operand(a.arg(1)?, name, 2)?;
     Ok(Scalar::Integer(shift_bits(number, shift, left)))
+}
+
+/// The exact `i64` behind a numeric operand: an `Integer` keeps every bit, other numbers truncate.
+fn integer_operand(value: &Scalar, name: &str, position: usize) -> Result<i64, EvalError> {
+    match value {
+        Scalar::Integer(integer) => Ok(*integer),
+        other => {
+            let number = other.to_number().ok_or_else(|| EvalError::new(format!("{name} argument {position} must be numeric")))?;
+            truncated_integer(number, name, position)
+        }
+    }
 }
 
 fn shift_bits(number: i64, shift: i64, left: bool) -> i64 {
@@ -475,9 +486,28 @@ fn parse_order_by<'a>(inner: &'a [BoundExpr], order: &mut Vec<OrderKey<'a>>) -> 
                 _ => {}
             }
         }
+        // A numeric or Boolean literal in a direction slot is the documented `0`/`FALSE`
+        // (descending) and `1`/`TRUE` (ascending) spelling, not a constant sort key.
+        if let Some(key) = order.last_mut() {
+            if let Some(ascending) = direction_literal(expr) {
+                key.descending = !ascending;
+                continue;
+            }
+        }
         order.push(OrderKey { source: KeySource::Expr(expr), descending: false, blanks: None });
     }
     Ok(())
+}
+
+/// The documented direction spellings beyond `ASC`/`DESC`: `1`/`TRUE` sorts ascending and
+/// `0`/`FALSE` descending.
+fn direction_literal(expr: &BoundExpr) -> Option<bool> {
+    match expr {
+        BoundExpr::Literal(Literal::Boolean(value)) => Some(*value),
+        BoundExpr::Literal(Literal::Integer(value)) => Some(*value != 0),
+        BoundExpr::Literal(Literal::Decimal(value)) => Some(*value != 0.0),
+        _ => None,
+    }
 }
 
 fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context, rank: bool) -> Result<Scalar, EvalError> {

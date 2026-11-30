@@ -334,18 +334,24 @@ fn parse_order_by(expr: &BoundExpr) -> Result<Vec<OrderKey>, EvalError> {
     Ok(keys)
 }
 
+/// Whether a clause entry is a sort direction, and whether it sorts descending. `ASC`/`DESC` and
+/// their quoted spellings are accepted, as are the documented `1`/`TRUE` (ascending) and
+/// `0`/`FALSE` (descending).
 fn direction_of(expr: &BoundExpr) -> Option<bool> {
-    let word = match expr {
-        BoundExpr::Keyword(word) => word.as_str(),
-        BoundExpr::Literal(Literal::String(word)) => word.as_str(),
-        _ => return None,
-    };
-    if word.eq_ignore_ascii_case("ASC") {
-        Some(false)
-    } else if word.eq_ignore_ascii_case("DESC") {
-        Some(true)
-    } else {
-        None
+    match expr {
+        BoundExpr::Keyword(word) | BoundExpr::Literal(Literal::String(word)) => {
+            if word.eq_ignore_ascii_case("ASC") {
+                Some(false)
+            } else if word.eq_ignore_ascii_case("DESC") {
+                Some(true)
+            } else {
+                None
+            }
+        }
+        BoundExpr::Literal(Literal::Boolean(value)) => Some(!*value),
+        BoundExpr::Literal(Literal::Integer(value)) => Some(*value == 0),
+        BoundExpr::Literal(Literal::Decimal(value)) => Some(*value == 0.0),
+        _ => None,
     }
 }
 
@@ -407,7 +413,7 @@ fn default_relation(ev: &Evaluator<'_>, clause: &WindowClause) -> Result<TableVa
         if projected.len() != selected.len() {
             continue;
         }
-        let key: Vec<ScalarKey> = projected.iter().map(ScalarKey::from).collect();
+        let key: Vec<ScalarKey> = projected.iter().map(|value| folded_key(&ScalarKey::from(value))).collect();
         if seen.insert(key) {
             rows.push(projected);
         }
@@ -982,7 +988,7 @@ fn distinct_group_values(ev: &Evaluator<'_>, table: usize, groups: &[(usize, usi
         if group.len() != groups.len() {
             continue;
         }
-        let key: Vec<ScalarKey> = group.iter().map(ScalarKey::from).collect();
+        let key: Vec<ScalarKey> = group.iter().map(|value| folded_key(&ScalarKey::from(value))).collect();
         if seen.insert(key) {
             values.push(group);
         }
