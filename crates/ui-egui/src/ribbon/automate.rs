@@ -76,6 +76,11 @@ pub(super) fn automate(app: &mut SheetApp, ui: &mut Ui) {
     if __k.clicked() {
         act(app, "automate.recordActions", json!({}));
     }
+    let __k = big_button(ui, Icon::Script, "All\nScripts", "Every saved script", false);
+    control_keytip(app, ui, &__k, "automate.allScripts");
+    if __k.clicked() {
+        act(app, "automate.allScripts", json!({}));
+    }
     sep(ui);
     let __k = big_button(ui, Icon::Script, "Command\nPalette", "Search and run any command", false);
     control_keytip(app, ui, &__k, "commandSearch");

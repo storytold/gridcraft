@@ -1,6 +1,5 @@
 use super::controls::{act, control_keytip, keytip, menu_items, sep};
 use super::{Icon, SheetApp, Ui, big_button, json, keytip_table, small_button};
-
 pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
     let gd = big_button(ui, Icon::Folder, "Get Data\n(Text/CSV)", "Import a text or CSV file", false);
     control_keytip(app, ui, &gd, "data.getData");
@@ -23,7 +22,6 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         act(app, "data.refreshAll", json!({}));
     }
     let __k = big_button(ui, Icon::Book, "Queries &\nConnections", "Queries & Connections", false);
-    __k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Queries & Connections"));
     control_keytip(app, ui, &__k, "data.queriesConnections");
     if __k.clicked() {
         act(app, "data.queriesConnections", json!({}));
@@ -80,7 +78,6 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         act(app, "edit.flashFill", json!({}));
     }
     let __k = big_button(ui, Icon::Merge, "Consolidate", "Consolidate", false);
-    __k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Consolidate"));
     control_keytip(app, ui, &__k, "data.consolidate");
     if __k.clicked() {
         act(app, "data.consolidate", json!({}));

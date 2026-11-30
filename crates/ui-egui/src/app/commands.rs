@@ -192,6 +192,7 @@ impl SheetApp {
             "data.queriesConnections" => Some("queriesConnections"),
             "review.thesaurus" => Some("thesaurus"),
             "view.customViews" => Some("customViews"),
+            "automate.allScripts" => Some("allScripts"),
             _ => None,
         };
         if let Some(name) = result_dialog.filter(|_| params.as_object().is_none_or(|m| m.is_empty())) {

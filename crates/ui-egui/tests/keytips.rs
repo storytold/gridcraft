@@ -844,6 +844,7 @@ fn chart_category_keytips_open_their_menus() {
     sequence(&mut h, &[Key::N, Key::S, Key::D], false);
     h.run_steps(3);
     assert!(h.state().message.is_none() && h.state().toast.is_none());
-    // "Combo" also names the menu's only item; one label is enough.
-    assert!(h.query_all_by_label("Combo").count() >= 1, "NSD opens the Combo menu");
+    // The closed launcher is named from its tooltip "Combo"; the open menu's only item adds a
+    // second match, so two prove the popup opened.
+    assert!(h.query_all_by_label("Combo").count() >= 2, "NSD opens the Combo menu");
 }

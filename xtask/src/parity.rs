@@ -222,11 +222,17 @@ fn summary_line() -> String {
 /// edit that moves, duplicates or loses a marker fails loudly instead of quietly deleting the
 /// prose between the figure and the next occurrence of the marker.
 fn replace_between(text: &mut String, file: &str, start: &str, end: &str, value: &str) -> Result<(), String> {
-    let found = text.match_indices(start).collect::<Vec<_>>();
+    // A doc checked out with CRLF end lines (Git for Windows' `core.autocrlf`) has `\r\n` where a
+    // marker spanning lines has `\n`, so accept both spellings of the same marker.
+    let mut starts = vec![start.to_string()];
+    if start.contains('\n') {
+        starts.push(start.replace('\n', "\r\n"));
+    }
+    let found: Vec<(usize, usize)> = starts.iter().flat_map(|s| text.match_indices(s.as_str()).map(move |(at, m)| (at, m.len()))).collect();
     if found.len() != 1 {
         return Err(format!("{file}: expected one `{start}`, found {}", found.len()));
     }
-    let at = found[0].0 + start.len();
+    let at = found[0].0 + found[0].1;
     let line_end = text[at..].find('\n').map_or(text.len(), |i| at + i);
     let len = text[at..line_end].find(end).ok_or_else(|| format!("{file}: `{start}` is not followed by `{end}` on the same line"))?;
     text.replace_range(at..at + len, value);
@@ -430,6 +436,14 @@ mod tests {
     fn replace_between_rejects_repeated_markers() {
         let mut text = "figure (275 / 291) and again figure (275 / 291)".to_string();
         assert!(replace_between(&mut text, "doc.md", "figure (", ")", "277 / 292").is_err());
+    }
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn replace_between_accepts_a_crlf_marker_that_spans_lines() {
+        let mut text = "figures against the\r\n  275 / 291 command ids registered".to_string();
+        assert_eq!(replace_between(&mut text, "doc.md", "against the\n  ", " command", "277 / 292"), Ok(()));
+        assert_eq!(text, "figures against the\r\n  277 / 292 command ids registered");
     }
 
     #[test]

@@ -2,12 +2,10 @@ use super::controls::{act, anchor_keytip, control_keytip, invoke, popup_command,
 use super::{
     Icon, Sense, SheetApp, Stroke, StrokeKind, Tokens, Ui, big_button, big_split_button, icons, json, small_button, small_toggle_button, vec2,
 };
-
 /// The card width below which the Insert tab tightens its group separators and spacing. The tab
 /// carries Excel's full set of groups; with the CI fonts' wider labels the last ones (Equation,
 /// Symbol) would otherwise scroll past the card's edge at 1400 px.
 const INSERT_TAB_COMPACT_WIDTH: f32 = 1450.0;
-
 /// Draws the Insert tab: PivotTable, Table, Pictures, Shapes, Icons, charts, slicer, sparklines, form controls (button, slider, spin button), checkbox, links, comments, text box, header/footer and symbols.
 pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui, viewport: f32) {
     let compact = viewport < INSERT_TAB_COMPACT_WIDTH;
@@ -91,7 +89,6 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui, viewport: f32) {
     sep_wide(ui, break_width);
     // Cell Controls (Excel keeps them after Illustrations).
     let cb = big_button(ui, Icon::Checkbox, "Checkbox", "Insert checkboxes in the selected cells", false);
-    cb.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Checkbox"));
     control_keytip(app, ui, &cb, "insert.checkbox");
     if cb.clicked() {
         act(app, "insert.checkbox", json!({}));
@@ -184,7 +181,6 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui, viewport: f32) {
         act(app, "insert.slicer", json!({}));
     }
     let __k = big_button(ui, Icon::Chart, "PivotChart", "PivotChart", false);
-    __k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "PivotChart"));
     control_keytip(app, ui, &__k, "insert.pivotChart");
     if __k.clicked() {
         act(app, "insert.pivotChart", json!({}));
@@ -286,7 +282,6 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui, viewport: f32) {
         });
     });
 }
-
 pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui) {
     let tool = app.session.draw_tool.clone();
     let __k = big_button(ui, Icon::Shapes, "Select\nObjects", "Select and move ink and shapes", false);

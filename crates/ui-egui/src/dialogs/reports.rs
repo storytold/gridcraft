@@ -46,7 +46,7 @@ pub(super) fn result_rows(app: &SheetApp, ui: &mut egui::Ui, result: Option<&Jso
         other => vec![other],
     };
     if rows.is_empty() {
-        ui.label(egui::RichText::new("(None)").italics());
+        ui.label(egui::RichText::new(app.ui.language.tr("(None)")).italics());
         return;
     }
     let dim = theme::Tokens::get(ui.ctx()).text_dim;
@@ -73,7 +73,7 @@ pub(super) fn add_ins(app: &SheetApp, ui: &mut egui::Ui, d: &Dialog) {
     }
     let list = r.get("addIns").and_then(Json::as_array).cloned().unwrap_or_default();
     if list.is_empty() {
-        ui.label("No add-ins are installed.");
+        ui.label(app.ui.language.tr("No add-ins are installed."));
     } else {
         for item in &list {
             ui.label(row_label(item));
@@ -87,11 +87,12 @@ pub(super) fn add_ins(app: &SheetApp, ui: &mut egui::Ui, d: &Dialog) {
 
 /// Review › Thesaurus: look a word up and list the related words the dictionary knows.
 pub(super) fn thesaurus(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open: &mut bool) {
+    let lang = app.ui.language;
     let mut word = d.values.get("word").and_then(Json::as_str).unwrap_or("").to_string();
-    ui.label("Insert word or phrase:");
+    ui.label(lang.tr("Insert word or phrase:"));
     let field = ui.add(egui::TextEdit::singleline(&mut word).desired_width(300.0));
     d.values.insert("word".into(), json!(word));
-    let mut look_up = ui.button("Look Up").clicked();
+    let mut look_up = ui.button(lang.tr("Look Up")).clicked();
     if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
         look_up = true;
     }
@@ -105,9 +106,9 @@ pub(super) fn thesaurus(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, o
     } else {
         let words: Vec<String> = r.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
         if words.is_empty() {
-            ui.label(egui::RichText::new("No related words found.").italics());
+            ui.label(egui::RichText::new(lang.tr("No related words found.")).italics());
         } else {
-            ui.label(egui::RichText::new("Related words").strong());
+            ui.label(egui::RichText::new(lang.tr("Related words")).strong());
             egui::ScrollArea::vertical().max_height(200.0).id_salt("thesaurus_words").show(ui, |ui| {
                 for w in &words {
                     ui.label(w);
@@ -115,7 +116,7 @@ pub(super) fn thesaurus(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, o
             });
         }
     }
-    if ui.button("Close").clicked() {
+    if ui.button(lang.tr("Close")).clicked() {
         *open = false;
     }
 }
@@ -129,7 +130,8 @@ pub(super) fn custom_views(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
         return;
     }
     let names: Vec<String> = r.as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
-    ui.label(egui::RichText::new("Views").strong());
+    let lang = app.ui.language;
+    ui.label(egui::RichText::new(lang.tr("Views")).strong());
     egui::ScrollArea::vertical().max_height(180.0).id_salt("custom_views").show(ui, |ui| {
         for (i, name) in names.iter().enumerate() {
             if ui.selectable_label(d.list_index == i, name).clicked() {
@@ -137,19 +139,19 @@ pub(super) fn custom_views(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             }
         }
         if names.is_empty() {
-            ui.label(egui::RichText::new("(No views saved)").italics());
+            ui.label(egui::RichText::new(lang.tr("(No views saved)")).italics());
         }
     });
     let picked = names.get(d.list_index).cloned();
     let mut refresh = false;
     ui.horizontal(|ui| {
-        if ui.add_enabled(picked.is_some(), egui::Button::new("Show")).clicked()
+        if ui.add_enabled(picked.is_some(), egui::Button::new(lang.tr("Show"))).clicked()
             && let Some(name) = &picked
         {
             app.run_or_alert("view.customViews", json!({"show": name}));
             *open = false;
         }
-        if ui.add_enabled(picked.is_some(), egui::Button::new("Delete")).clicked()
+        if ui.add_enabled(picked.is_some(), egui::Button::new(lang.tr("Delete"))).clicked()
             && let Some(name) = &picked
         {
             if let Err(e) = app.session.run("view.customViews", json!({"delete": name})) {
@@ -160,13 +162,13 @@ pub(super) fn custom_views(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
         }
     });
     ui.separator();
-    ui.label("Add the current view:");
+    ui.label(lang.tr("Add the current view:"));
     let mut name = d.values.get("name").and_then(Json::as_str).unwrap_or("").to_string();
     if ui.add(egui::TextEdit::singleline(&mut name).desired_width(240.0)).changed() {
         d.values.insert("name".into(), json!(name));
     }
     let blank = d.values.get("name").and_then(Json::as_str).is_none_or(|n| n.trim().is_empty());
-    if ui.add_enabled(!blank, egui::Button::new("Add")).clicked() {
+    if ui.add_enabled(!blank, egui::Button::new(lang.tr("Add"))).clicked() {
         let typed = d.values.get("name").and_then(Json::as_str).unwrap_or("").trim().to_string();
         if let Err(e) = app.session.run("view.customViews", json!({"save": typed})) {
             app.message = Some((d.title.clone(), crate::clean_error(&e)));
@@ -193,15 +195,16 @@ pub(super) fn pivot_chart(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, con
         return;
     }
     let pivots = r.as_array().cloned().unwrap_or_default();
+    let lang = app.ui.language;
     if pivots.is_empty() {
-        ui.label("This workbook has no PivotTable to chart.");
-        ui.label(egui::RichText::new("Insert › PivotTable builds one from the selected data; PivotChart then charts that report.").small());
-        if ui.button("Close").clicked() {
+        ui.label(lang.tr("This workbook has no PivotTable to chart."));
+        ui.label(egui::RichText::new(lang.tr("Insert › PivotTable builds one from the selected data; PivotChart then charts that report.")).small());
+        if ui.button(lang.tr("Close")).clicked() {
             *open = false;
         }
         return;
     }
-    ui.label("PivotTable:");
+    ui.label(lang.tr("PivotTable:"));
     let selected = d.values.get("pivot").cloned().unwrap_or(Json::Null);
     // The report at the active cell is preselected; otherwise the first one, so OK always targets
     // one. The selection is submitted as the row's `id`: the engine reads a string `pivot` as a
@@ -223,7 +226,7 @@ pub(super) fn pivot_chart(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, con
         d.values.insert("pivot".into(), id);
     }
     ui.horizontal(|ui| {
-        ui.label("Chart type:");
+        ui.label(lang.tr("Chart type:"));
         let mut kind = d.values.get("type").and_then(Json::as_str).unwrap_or("column").to_string();
         egui::ComboBox::from_id_salt("pivot_chart_type").selected_text(kind.clone()).width(140.0).show_ui(ui, |ui| {
             for k in ["column", "bar", "line", "pie", "area", "scatter"] {
@@ -238,21 +241,25 @@ pub(super) fn pivot_chart(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, con
 }
 
 /// Insert › Recommended PivotTables: the suggestions the engine found for the selected data, picked
-/// by index. OK applies the pick (`{"apply": i}`), which builds that PivotTable.
-pub(super) fn recommended_pivot_tables(ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
+/// by index. OK applies the pick (`{"apply": i}`, plus the `source` the list came from), which
+/// builds that PivotTable.
+pub(super) fn recommended_pivot_tables(lang: crate::i18n::Language, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
     let suggestions = d.result.as_ref().and_then(|r| r.get("suggestions")).and_then(Json::as_array).cloned().unwrap_or_default();
     if suggestions.is_empty() {
-        ui.label("No PivotTable suggestion for the selected data.");
+        ui.label(lang.tr("No PivotTable suggestion for the selected data."));
         ui.label(
-            egui::RichText::new("Select a range with a header row and at least one category or number column; Excel's suggestions use them.").small(),
+            egui::RichText::new(
+                lang.tr("Select a range with a header row and at least one category or number column; Excel's suggestions use them."),
+            )
+            .small(),
         );
-        if ui.button("Close").clicked() {
+        if ui.button(lang.tr("Close")).clicked() {
             *open = false;
         }
         return;
     }
-    ui.label("PivotTable suggestions for the selected data:");
-    let title = |s: &Json| s.get("title").and_then(Json::as_str).unwrap_or("PivotTable").to_string();
+    ui.label(lang.tr("PivotTable suggestions for the selected data:"));
+    let title = |s: &Json| s.get("title").and_then(Json::as_str).unwrap_or(lang.tr("PivotTable")).to_string();
     egui::ScrollArea::vertical().max_height(220.0).id_salt("recommended_pivots").show(ui, |ui| {
         for (i, s) in suggestions.iter().enumerate() {
             if ui.selectable_label(d.list_index == i, title(s)).clicked() {

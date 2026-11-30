@@ -1,11 +1,9 @@
 use super::controls::{act, anchor_keytip, checkbox_on, control_keytip, invoke, keytip, menu_items, popup_command, sep_wide};
 use super::{Icon, Rect, SheetApp, Tokens, Ui, big_button, json, keytip_table, pos2, small_button, theme, vec2};
-
 /// The card width below which the View tab uses its compact layout. A constant, not a measurement:
 /// the tab must not depend on font metrics or frame order, and 1280 leaves the wide layout room on
 /// a maximised window while keeping the compact one comfortably inside 1200 px on every font.
 const VIEW_TAB_COMPACT_WIDTH: f32 = 1280.0;
-
 /// Draws the View tab: view modes, ruler/gridlines/formula-bar/headings toggles, zoom, the Window
 /// and Macros groups, theme, animations, interface size and language. It carries the most
 /// controls: below [`VIEW_TAB_COMPACT_WIDTH`] it uses tighter spacing and separators, narrower
@@ -34,7 +32,6 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui, viewport: f32) {
         }
     }
     let __k = big_button(ui, Icon::Book, "Custom\nViews", "Custom Views", false);
-    __k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Custom Views"));
     control_keytip(app, ui, &__k, "view.customViews");
     if __k.clicked() {
         act(app, "view.customViews", json!({}));
@@ -122,23 +119,22 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui, viewport: f32) {
         );
     });
     ui.vertical(|ui| {
-        let __k = small_button(ui, Icon::PageBreak, if compact { "" } else { "Split" }, "Split", false);
-        __k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Split"));
-        control_keytip(app, ui, &__k, "view.split");
-        if __k.clicked() {
-            act(app, "view.split", json!({}));
-        }
-        let __k = small_button(ui, Icon::Close, if compact { "" } else { "Hide" }, "Hide Window", false);
-        __k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Hide"));
-        control_keytip(app, ui, &__k, "view.hideWindow");
-        if __k.clicked() {
-            act(app, "view.hideWindow", json!({}));
-        }
-        let __k = small_button(ui, Icon::OpenFolder, if compact { "" } else { "Unhide" }, "Unhide Window", false);
-        __k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Unhide"));
-        control_keytip(app, ui, &__k, "view.unhideWindow");
-        if __k.clicked() {
-            act(app, "view.unhideWindow", json!({}));
+        for (icon, visible, tip, name, cmd) in [
+            (Icon::PageBreak, "Split", "Split", "Split", "view.split"),
+            (Icon::Close, "Hide", "Hide Window", "Hide", "view.hideWindow"),
+            (Icon::OpenFolder, "Unhide", "Unhide Window", "Unhide", "view.unhideWindow"),
+        ] {
+            let __k = small_button(ui, icon, if compact { "" } else { visible }, tip, false);
+            // Icon-only in the compact layout: `small_button` names it from the tooltip, which for
+            // Hide and Unhide reads "Hide Window"/"Unhide Window". Keep the control's own name,
+            // translated, so the accessible name starts with what the wide layout shows.
+            if compact {
+                __k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), lang.tr(name)));
+            }
+            control_keytip(app, ui, &__k, cmd);
+            if __k.clicked() {
+                act(app, cmd, json!({}));
+            }
         }
     });
     switch_windows(app, ui);
@@ -208,7 +204,6 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui, viewport: f32) {
     sep_wide(ui, break_width);
     // Macros
     let mb = big_button(ui, Icon::Script, "Macros", "Macros and scripts", true);
-    mb.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Macros"));
     // WM is the menu's own badge (WMR Record Macro, WMV View Macros), so it is shown on the
     // button rather than looking up a badge for `view.macros`, which no sequence targets.
     anchor_keytip(app, ui, &mb, &["recordMacro", "dialog:macros"]);
@@ -223,7 +218,6 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui, viewport: f32) {
         }
     });
 }
-
 /// View › Switch Windows: the open workbooks, the active one checked and unsaved ones marked;
 /// choosing one brings it forward.
 fn switch_windows(app: &mut SheetApp, ui: &mut Ui) {

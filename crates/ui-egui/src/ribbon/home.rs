@@ -7,7 +7,6 @@ use super::{
     HAlign, Icon, Key, Modifiers, Rect, SheetApp, Style, Tokens, Ui, VAlign, big_button, color_palette, icon_button, json, keytip_table,
     small_button, small_split_button, split_button, theme, toggle_button, vec2,
 };
-
 /// The Accounting Number Format dropdown: label and the code Excel applies for that symbol.
 const ACCOUNTING_SYMBOLS: &[(&str, &str)] = &[
     ("$ English (United States)", "_(\"$\"* #,##0.00_);_(\"$\"* \\(#,##0.00\\);_(\"$\"* \"-\"??_);_(@_)"),
@@ -22,7 +21,6 @@ const ACCOUNTING_SYMBOLS: &[(&str, &str)] = &[
     ("R$ Portuguese (Brazil)", "_-[$R$-416]* #,##0.00_-;-[$R$-416]* #,##0.00_-;_-[$R$-416]* \"-\"??_-;_-@_-"),
     ("₽ Russian", "_-[$₽-419]* #,##0.00_-;-[$₽-419]* #,##0.00_-;_-[$₽-419]* \"-\"??_-;_-@_-"),
 ];
-
 /// Draws the Home tab: clipboard/paste menu, font, alignment, number, style, cell and editing commands with keytips.
 pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
@@ -574,13 +572,11 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
     sep(ui);
     // Add-ins
     let __k = big_button(ui, Icon::Theme, "Add-ins", "Add-ins", false);
-    __k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Add-ins"));
     control_keytip(app, ui, &__k, "home.addIns");
     if __k.clicked() {
         act(app, "home.addIns", json!({}));
     }
 }
-
 fn font_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
     let name = st.font.name.clone();
     // The trailing grow atom left-aligns the existing label inside the button.
@@ -592,7 +588,6 @@ fn font_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
         act(app, "home.fontName", json!({"name": value}));
     }
 }
-
 pub const FONTS: &[&str] = &[
     "Aptos",
     "Aptos Narrow",
@@ -612,7 +607,6 @@ pub const FONTS: &[&str] = &[
     "Trebuchet MS",
     "Verdana",
 ];
-
 /// Excel's size box: type a size and press Enter to apply exactly that number (the command refuses
 /// sizes outside 1 to 409), Escape or clicking away reverts; the arrow opens the standard sizes.
 fn size_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
@@ -681,7 +675,6 @@ fn size_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
         act(app, "home.fontSize", json!({"size": v}));
     }
 }
-
 fn number_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
     let code = st.num_fmt.as_str().to_string();
     let kind = gridcraft_engine::display::number_format(&code).kind();
@@ -708,7 +701,6 @@ fn number_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
         }
     }
 }
-
 fn cf_menu(app: &mut SheetApp, ui: &mut Ui) {
     let lang = app.ui.language;
     ui.menu_button("Highlight Cells Rules", |ui| {
@@ -800,13 +792,11 @@ fn cf_menu(app: &mut SheetApp, ui: &mut Ui) {
         app.open_dialog("manageRules", json!({}));
     }
 }
-
 #[cfg(test)]
 mod accounting_symbol_tests {
     use super::*;
     use gridcraft_engine::core::{DateSystem, Value};
     use gridcraft_engine::numfmt::{NumberFormat, format_value};
-
     #[test]
     fn accounting_dropdown_offers_the_issue_currencies_with_excel_codes() {
         // #1063: label, Excel's [$symbol-LCID] tag, and 1234.5 as Excel shows it (fill and the
@@ -828,12 +818,10 @@ mod accounting_symbol_tests {
         }
     }
 }
-
 #[cfg(test)]
 mod cf_menu_tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
-
     #[test]
     fn new_rule_opens_the_rule_type_list_with_the_formula_entry() {
         let mut session = gridcraft_engine::Session::new();
@@ -855,7 +843,6 @@ mod cf_menu_tests {
         // Formula rules stay reachable: New Rule… shows Excel's rule-type list, formula entry included.
         h.get_by_label("Use a formula to determine which cells to format");
     }
-
     #[test]
     fn more_rules_follows_the_interface_language() {
         let mut session = gridcraft_engine::Session::new();

@@ -214,7 +214,11 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
     let (fit_w, fit_h) = fit.unwrap_or((0, 0));
     let auto = fits_automatic(fit);
     let t = Tokens::get(ui.ctx());
-    let pages = |n: u16| if n == 0 { lang.tr("Automatic").to_string() } else { format!("{n} {}", lang.tr("pages")) };
+    let pages = |n: u16| match n {
+        0 => lang.tr("Automatic").to_string(),
+        1 => format!("1 {}", lang.tr("page")),
+        n => format!("{n} {}", lang.tr("pages")),
+    };
     ui.vertical(|ui| {
         for (label, current, key) in [("Width", fit_w, "width"), ("Height", fit_h, "height")] {
             ui.horizontal(|ui| {

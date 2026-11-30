@@ -321,6 +321,13 @@ fn the_automate_tab_offers_record_actions_and_macros() {
     click(&mut h, "Macros");
     assert_eq!(dialog_name(&h).as_deref(), Some("macros"), "Macros opens the macros dialog");
     assert!(h.state().message.is_none(), "{:?}", h.state().message);
+    control(&mut h, "ui.dialog.cancel", json!({}));
+    h.run_steps(2);
+    // Scripting Tools also has All Scripts, which shows the saved scripts instead of discarding
+    // what `automate.allScripts` returned.
+    click(&mut h, "All Scripts");
+    assert_eq!(dialog_name(&h).as_deref(), Some("allScripts"), "All Scripts opens the saved-script list");
+    assert!(h.state().message.is_none(), "{:?}", h.state().message);
 }
 
 /// Commands the app implements itself rather than the engine (`SheetApp::run_ui_command`). A
@@ -413,6 +420,53 @@ fn recommended_pivot_tables_list_their_suggestions_and_apply_the_pick() {
     assert!(h.state().dialog.is_none(), "OK closes the dialog");
     assert!(h.state().message.is_none(), "{:?}", h.state().message);
     assert_eq!(h.state().session.active().and_then(|d| d.wb.active().map(|sh| sh.pivots.len())), Some(1));
+}
+
+/// The dialog pins the range its suggestions came from: moving the selection while it stays open
+/// still applies the suggestion the user saw, not an index into a list for the new range.
+#[test]
+fn recommended_pivot_tables_apply_the_pinned_source() {
+    let mut h = harness();
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10], ["West", 20]]}));
+    run(&mut h, "range.setValues", json!({"range": "D1", "values": [["Area", "Costs"], ["North", 7], ["South", 9]]}));
+    run(&mut h, "selection.set", json!({"range": "A1:B3"}));
+    tab(&mut h, "Insert");
+    click(&mut h, "PivotTable options");
+    click(&mut h, "Recommended PivotTables");
+    let d = h.state().dialog.as_ref().expect("Recommended PivotTables opens its dialog");
+    let pinned = d.values.get("source").and_then(Json::as_str).map(str::to_string).expect("the dialog pins the source it listed");
+    assert_eq!(
+        d.result.as_ref().and_then(|r| r.get("source")).and_then(Json::as_str),
+        Some(pinned.as_str()),
+        "the pinned source is the one the engine listed"
+    );
+    // Another range with its own suggestions: OK still builds from the pinned one.
+    run(&mut h, "selection.set", json!({"range": "D1:E3"}));
+    control(&mut h, "ui.dialog.set", json!({"field": "apply", "value": 1}));
+    control(&mut h, "ui.dialog.confirm", json!({}));
+    h.run_steps(3);
+    assert!(h.state().message.is_none(), "{:?}", h.state().message);
+    let source = h.state().session.active().and_then(|d| d.wb.active().and_then(|sh| sh.pivots.first().map(|p| p.source.clone())));
+    assert_eq!(source.as_deref(), Some(pinned.as_str()), "the PivotTable uses the range the dialog listed");
+}
+
+/// A client that queues `ui.dialog` and `ui.dialog.confirm` before any rendering pass charts a
+/// report: the dialog preselects one when it opens, not only when it is drawn.
+#[test]
+fn pivot_chart_confirms_before_it_renders() {
+    let mut h = harness();
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10], ["West", 20]]}));
+    run(&mut h, "insert.pivotTable", json!({"source": "Sheet1!A1:B3", "rows": ["Region"], "values": ["Sales"], "destination": "Sheet1!D1"}));
+    run(&mut h, "selection.set", json!({"cell": "H2"}));
+    control(&mut h, "ui.dialog", json!({"name": "pivotChart"}));
+    assert!(
+        h.state().dialog.as_ref().and_then(|d| d.values.get("pivot")).and_then(Json::as_u64).is_some(),
+        "the dialog preselects the workbook's report when it opens"
+    );
+    control(&mut h, "ui.dialog.confirm", json!({}));
+    h.run_steps(3);
+    assert!(h.state().message.is_none(), "{:?}", h.state().message);
+    assert_eq!(h.state().session.active().and_then(|d| d.wb.active().map(|sh| sh.charts.len())), Some(1));
 }
 
 /// Page Layout › Background asks for its picture through the picture dialog, but confirms through

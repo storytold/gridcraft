@@ -1154,6 +1154,11 @@ impl Dialog {
                 d.result = Some(reports::thesaurus_result(app, &word));
                 d
             }
+            "allScripts" => {
+                let mut d = Dialog::custom("allScripts", "All Scripts", json!({}));
+                d.result = Some(app.session.run("automate.allScripts", json!({})).unwrap_or_else(|e| json!({"error": e})));
+                d
+            }
             "customViews" => {
                 let mut d = Dialog::custom("customViews", "Custom Views", json!({"name": ""}));
                 d.result = Some(app.session.run("view.customViews", json!({})).unwrap_or_else(|e| json!({"error": e})));
@@ -1168,7 +1173,17 @@ impl Dialog {
                     json!({"pivot": crate::pivot_pane::active_pivot(app).unwrap_or_default(), "type": "column"}),
                 );
                 d.command = Some("insert.pivotChart");
-                d.result = Some(app.session.run("pivot.list", json!({})).unwrap_or_else(|e| json!({"error": e})));
+                let list = app.session.run("pivot.list", json!({})).unwrap_or_else(|e| json!({"error": e}));
+                // A client can confirm the dialog without a rendering pass, which is what fills the
+                // selection; preselect the active report here, else the first, so OK has a target.
+                if let Some(pivots) = list.as_array() {
+                    let known =
+                        d.values.get("pivot").is_some_and(|sel| pivots.iter().any(|p| p.get("name") == Some(sel) || p.get("id") == Some(sel)));
+                    if !known && let Some(id) = pivots.first().and_then(|p| p.get("id")).cloned() {
+                        d.values.insert("pivot".into(), id);
+                    }
+                }
+                d.result = Some(list);
                 d
             }
             "consolidate" => {
@@ -1233,7 +1248,11 @@ fn recommended_pivot_tables_dialog(app: &mut SheetApp) -> Option<Dialog> {
             return None;
         }
     };
-    let mut d = Dialog::custom("recommendedPivotTables", "Recommended PivotTables", json!({"apply": 0}));
+    // OK applies an index into a list the engine recomputes from the range it was asked about, so
+    // the dialog pins that range: a selection change while it stays open then applies the same
+    // suggestion the user saw instead of one from a different list.
+    let source = recs.get("source").cloned().unwrap_or(Json::Null);
+    let mut d = Dialog::custom("recommendedPivotTables", "Recommended PivotTables", json!({"apply": 0, "source": source}));
     d.command = Some("insert.recommendedPivotTables");
     d.result = Some(recs);
     Some(d)
