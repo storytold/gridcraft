@@ -947,18 +947,22 @@ impl<'a> Evaluator<'a> {
                 // DAX applies the removal modifiers to the outer context before it intersects the
                 // other filters, so the answer never depends on the order of the arguments.
                 let no_inherited = BTreeMap::new();
+                let no_inherited_rows = BTreeMap::new();
                 for arg in &args[1..] {
                     if is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, &no_inherited, ctx, &mut narrowed)?;
+                        self.apply_filter(arg, &mut filters, &no_inherited, &no_inherited_rows, ctx, &mut narrowed)?;
                     }
                 }
                 // KEEPFILTERS intersects with the inherited filter, not with a sibling predicate
-                // that replaced it, so both argument orders agree.
+                // that replaced it, so both argument orders agree. Its row constraints are kept
+                // too: a predicate that replaced a column must not drop the inherited pairing for
+                // a later KEEPFILTERS on that column.
                 let inherited: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> =
                     filters.filters.iter().map(|(key, keys)| (*key, keys.clone())).collect();
+                let inherited_rows = filters.row_filters.clone();
                 for arg in &args[1..] {
                     if !is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, &inherited, ctx, &mut narrowed)?;
+                        self.apply_filter(arg, &mut filters, &inherited, &inherited_rows, ctx, &mut narrowed)?;
                     }
                 }
                 let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone() };
@@ -1074,18 +1078,22 @@ impl<'a> Evaluator<'a> {
                 // DAX applies the removal modifiers to the outer context before it intersects the
                 // other filters, so the answer never depends on the order of the arguments.
                 let no_inherited = BTreeMap::new();
+                let no_inherited_rows = BTreeMap::new();
                 for arg in &args[1..] {
                     if is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, &no_inherited, ctx, &mut narrowed)?;
+                        self.apply_filter(arg, &mut filters, &no_inherited, &no_inherited_rows, ctx, &mut narrowed)?;
                     }
                 }
                 // KEEPFILTERS intersects with the inherited filter, not with a sibling predicate
-                // that replaced it, so both argument orders agree.
+                // that replaced it, so both argument orders agree. Its row constraints are kept
+                // too: a predicate that replaced a column must not drop the inherited pairing for
+                // a later KEEPFILTERS on that column.
                 let inherited: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> =
                     filters.filters.iter().map(|(key, keys)| (*key, keys.clone())).collect();
+                let inherited_rows = filters.row_filters.clone();
                 for arg in &args[1..] {
                     if !is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, &inherited, ctx, &mut narrowed)?;
+                        self.apply_filter(arg, &mut filters, &inherited, &inherited_rows, ctx, &mut narrowed)?;
                     }
                 }
                 let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone() };
@@ -1661,6 +1669,7 @@ impl<'a> Evaluator<'a> {
         expr: &BoundExpr,
         filters: &mut FilterContext,
         inherited: &BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
+        inherited_rows: &BTreeMap<usize, Vec<RowConstraint>>,
         ctx: &mut Context,
         narrowed_columns: &mut BTreeSet<(usize, usize)>,
     ) -> Result<(), EvalError> {
@@ -1802,7 +1811,7 @@ impl<'a> Evaluator<'a> {
                 };
                 let mut narrowed = filters.clone();
                 let mut inner_narrowed: BTreeSet<(usize, usize)> = BTreeSet::new();
-                self.apply_filter(inner, &mut narrowed, inherited, ctx, &mut inner_narrowed)?;
+                self.apply_filter(inner, &mut narrowed, inherited, inherited_rows, ctx, &mut inner_narrowed)?;
                 for (key, keys) in narrowed.filters {
                     let merged = match filters.filters.get(&key) {
                         Some(existing) => existing.intersection(&keys).cloned().collect(),
@@ -1828,6 +1837,20 @@ impl<'a> Evaluator<'a> {
                     for constraint in constraints {
                         if !existing.contains(&constraint) {
                             existing.push(constraint);
+                        }
+                    }
+                }
+                // A predicate that ran first replaced its column and dropped that coordinate from
+                // the inherited constraint; KEEPFILTERS must keep the inherited restriction on the
+                // columns it constrains, so restore any inherited constraint that names one.
+                for (table, constraints) in inherited_rows {
+                    for constraint in constraints {
+                        if !constraint.columns.iter().any(|column| inner_narrowed.contains(&(*table, *column))) {
+                            continue;
+                        }
+                        let existing = filters.row_filters.entry(*table).or_default();
+                        if !existing.contains(constraint) {
+                            existing.push(constraint.clone());
                         }
                     }
                 }

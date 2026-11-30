@@ -372,3 +372,14 @@ fn an_ordinary_predicate_drops_the_inherited_row_constraint_on_its_column() {
         Scalar::Integer(1)
     );
 }
+
+#[test]
+fn keepfilters_keeps_the_inherited_pair_whatever_the_argument_order() {
+    // The outer TREATAS pairs (East, 1) and (West, 2); the inner Amount = 2 predicate replaces the
+    // Amount filter, but KEEPFILTERS(Amount > 0) must keep the inherited pairing in force. Both
+    // argument orders therefore select only (West, 2).
+    let first = "CALCULATE(CALCULATE(COUNTROWS(Sales), Sales[Amount] = 2, KEEPFILTERS(Sales[Amount] > 0)), TREATAS({ (\"East\", 1.0), (\"West\", 2.0) }, Sales[Region], Sales[Amount]))";
+    let reversed = "CALCULATE(CALCULATE(COUNTROWS(Sales), KEEPFILTERS(Sales[Amount] > 0), Sales[Amount] = 2), TREATAS({ (\"East\", 1.0), (\"West\", 2.0) }, Sales[Region], Sales[Amount]))";
+    assert_eq!(eval_in_paired_sales(first), Scalar::Integer(1));
+    assert_eq!(eval_in_paired_sales(reversed), Scalar::Integer(1));
+}
