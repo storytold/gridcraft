@@ -12,3 +12,7 @@ workspace = true
 gridcraft-core = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+gridcraft-calc = { workspace = true }
+gridcraft-model = { workspace = true }

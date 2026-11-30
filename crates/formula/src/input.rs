@@ -34,7 +34,9 @@ const SPANISH: &[(&str, &str)] = &[
 // The Russian function-name table, from the ru-RU Excel aliases (tools/build_ru_names.py keeps
 // it in sync; entries whose Russian name is unknown keep the canonical spelling, which the
 // lookups below then resolve to themselves).
-const RUSSIAN: &[(&str, &str)] = &[
+// Visible to the regression tests in tests/it: they check the whole table for alias
+// collisions, which a hand-picked list of names cannot.
+pub const RUSSIAN: &[(&str, &str)] = &[
     ("ACCRINT", "НАКОПДОХОД"),
     ("ACCRINTM", "НАКОПДОХОДПОГАШ"),
     ("ADDRESS", "АДРЕС"),

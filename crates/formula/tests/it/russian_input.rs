@@ -1,7 +1,7 @@
 // Russian function-name aliases and `;`-separated argument lists at the formula-entry
 // boundary; file syntax stays English. Names are Cyrillic (upper case in ru-RU Excel),
 // so the comparisons here are case-folded beyond ASCII.
-use gridcraft_formula::{FormulaLocale, parse, parse_input, print, print_input};
+use gridcraft_formula::{FormulaLocale, RUSSIAN, parse, parse_input, print, print_input};
 
 fn ru(src: &str) -> String {
     print(&parse_input(src, FormulaLocale::Ru, |_| false).unwrap())
@@ -81,16 +81,43 @@ fn russian_names_ignore_yo_vs_e() {
 #[test]
 fn russian_display_names_are_unique_per_function() {
     // A duplicated Russian alias would make one function display as another (TEXTJOIN shared
-    // СЦЕПИТЬ with CONCATENATE and printed as it). Going display -> canonical -> display must be
-    // the identity for every Russian name the parser knows.
-    for localized in ["СУММ", "СЦЕПИТЬ", "СЦЕП", "СЧЁТ", "СЧЁТЗ", "СЧЁТЕСЛИ", "ЧЁТН", "НЕЧЁТ", "ЕСЛИ", "ИСТИНА"]
-    {
-        let canonical = FormulaLocale::Ru.canonical_name(localized);
-        assert_ne!(canonical, localized, "{localized} should resolve to an English name");
-        assert_eq!(FormulaLocale::Ru.function_name(canonical), localized, "{localized} is shadowed by another function");
+    // СЦЕПИТЬ with CONCATENATE and printed as it). The whole table, not a sample, must stay
+    // one-to-one after the ё/е fold the parser applies on entry.
+    let fold = |s: &str| -> String { s.chars().flat_map(char::to_uppercase).map(|c| if c == 'Ё' { 'Е' } else { c }).collect() };
+    let mut owner: std::collections::HashMap<String, &str> = Default::default();
+    for (en, ru) in RUSSIAN {
+        if let Some(prev) = owner.insert(fold(ru), en) {
+            panic!("Russian alias {ru} is shared by {prev} and {en}");
+        }
     }
-    // The former collision: CONCATENATE owns СЦЕПИТЬ, TEXTJOIN has no ru-RU name and stays Latin.
+    // Display and canonical lookups agree for every entry, in both directions.
+    for (en, ru) in RUSSIAN {
+        assert_eq!(FormulaLocale::Ru.function_name(en), *ru);
+        assert_eq!(FormulaLocale::Ru.canonical_name(ru), *en);
+    }
+    // The former collision stays resolved: CONCATENATE owns СЦЕПИТЬ; TEXTJOIN keeps its canonical
+    // name (no ru-RU alias in this table; decision recorded on the review thread).
     assert_eq!(FormulaLocale::Ru.function_name("CONCATENATE"), "СЦЕПИТЬ");
+    assert_eq!(FormulaLocale::Ru.canonical_name("СЦЕПИТЬ"), "CONCATENATE");
     assert_eq!(FormulaLocale::Ru.function_name("TEXTJOIN"), "TEXTJOIN");
     assert_eq!(FormulaLocale::Ru.canonical_name("TEXTJOIN"), "TEXTJOIN");
+}
+
+#[test]
+fn russian_textjoin_round_trips_and_evaluates() {
+    // The collision opened as "TEXTJOIN prints as СЦЕПИТЬ": pin the whole loop for the function —
+    // Russian-style entry parses to the real TEXTJOIN, the evaluator computes it, and the
+    // localized print does not borrow CONCATENATE's alias.
+    use gridcraft_calc::evaluate;
+    use gridcraft_core::{CellRef, Value};
+    use gridcraft_model::{Cell, Formula, Workbook};
+    let localized = "TEXTJOIN(\"-\";ИСТИНА;\"a\";\"б\";\"c\")";
+    let expr = parse_input(localized, FormulaLocale::Ru, |_| false).unwrap();
+    assert!(matches!(&expr, gridcraft_formula::Expr::Call(name, _) if name == "TEXTJOIN"));
+    let canonical = print(&expr);
+    assert_eq!(FormulaLocale::Ru.function_name("TEXTJOIN"), "TEXTJOIN");
+    let mut wb = Workbook::new();
+    let at = CellRef::parse("A1").unwrap();
+    wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new(&canonical)));
+    assert_eq!(evaluate(&wb, 0, at, &canonical), Value::Text("a-б-c".into()));
 }
