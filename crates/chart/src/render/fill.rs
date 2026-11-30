@@ -300,15 +300,54 @@ fn lerp(a: Rgba, b: Rgba, f: f32) -> Rgba {
 const MAX_IMAGE_TILES: i64 = 256;
 /// Smallest tile edge in points, so tiny scales cannot ask for billions of tiles.
 const MIN_TILE: f32 = 1.0;
+/// Most points a picture's clip polygon may have. Area/line shapes can carry a point per data
+/// sample; sampling the clipping outline bounds the vector each renderer copies.
+const MAX_CLIP_POINTS: usize = 4096;
 
-/// Image primitives for `picture` inside `rect`, clipped to the shape.
+/// The tight box around a polygon, or `None` when it is empty, degenerate or non-finite.
+pub(crate) fn polygon_rect(pts: &[[f32; 2]]) -> Option<Bx> {
+    if pts.len() < 3 || !pts.iter().all(|p| p[0].is_finite() && p[1].is_finite()) {
+        return None;
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for p in pts {
+        x0 = x0.min(p[0]);
+        y0 = y0.min(p[1]);
+        x1 = x1.max(p[0]);
+        y1 = y1.max(p[1]);
+    }
+    (x1 > x0 && y1 > y0).then_some(Bx { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+}
+
+/// The polygon in the shape every renderer can bound: finite, without a repeated closing point,
+/// and sampled evenly down to [`MAX_CLIP_POINTS`] when a data-driven outline is larger.
+fn clip_polygon(pts: &[[f32; 2]]) -> Option<Vec<[f32; 2]>> {
+    if pts.len() < 3 || !pts.iter().all(|p| p[0].is_finite() && p[1].is_finite()) {
+        return None;
+    }
+    let mut pts = pts.to_vec();
+    if pts.first() == pts.last() {
+        pts.pop();
+    }
+    if pts.len() > MAX_CLIP_POINTS {
+        let last = pts.len() - 1;
+        pts = (0..MAX_CLIP_POINTS).map(|k| pts[k * last / (MAX_CLIP_POINTS - 1)]).collect();
+    }
+    (pts.len() >= 3).then_some(pts)
+}
+
+/// Image primitives for `picture` inside `rect`, clipped to the polygon `clip` when given.
 ///
 /// Without a tile this is one primitive stretching the (cropped) picture across `rect`. A tile
 /// repeats the picture in a grid: the scale is the tile size as a percentage of the shape, the
 /// offsets shift the grid, and the alignment token anchors it. Each emitted box is the tile's
 /// visible part, its `source` reduced to the same part of the picture. `None` when the picture cannot be rendered at all (so the caller keeps the
 /// solid fill); an empty vector when it is valid but paints nothing, such as a zero tile scale.
-pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFill) -> Option<Vec<Prim>> {
+pub(crate) fn picture_prims(
+    rect: Bx,
+    picture: &gridcraft_model::ChartPictureFill,
+    clip: Option<&[[f32; 2]]>,
+) -> Option<Vec<Prim>> {
     let picture = picture.clone().sanitized()?;
     if ![rect.x, rect.y, rect.w, rect.h].iter().all(|v| v.is_finite()) || rect.w <= 0.0 || rect.h <= 0.0 {
         return Some(Vec::new());
@@ -319,7 +358,8 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
     if crop[2] - crop[0] <= EPS || crop[3] - crop[1] <= EPS {
         return Some(Vec::new());
     }
-    let image = |x: f32, y: f32, w: f32, h: f32, source: Option<[f32; 4]>| Prim::Image {
+    let clip = clip.and_then(clip_polygon);
+    let image = |x: f32, y: f32, w: f32, h: f32, source: Option<[f32; 4]>, clip: Option<Vec<[f32; 2]>>| Prim::Image {
         x,
         y,
         w,
@@ -328,9 +368,10 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
         mime: picture.mime.clone(),
         alpha,
         source,
+        clip,
     };
     let Some(tile) = picture.tile.as_ref() else {
-        return Some(vec![image(rect.x, rect.y, rect.w, rect.h, (crop != full).then_some(crop))]);
+        return Some(vec![image(rect.x, rect.y, rect.w, rect.h, (crop != full).then_some(crop), clip)]);
     };
     let scale = |v: Option<f32>| v.map_or(1.0, |pct| (pct / 100.0).clamp(0.0, 1.0));
     let (sx, sy) = (scale(tile.scale_x), scale(tile.scale_y));
@@ -376,7 +417,7 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
                 crop[1] + (crop[3] - crop[1]) * v1,
             ];
             let cropped = source != full;
-            out.push(image(x0, y0, x1 - x0, y1 - y0, cropped.then_some(source)));
+            out.push(image(x0, y0, x1 - x0, y1 - y0, cropped.then_some(source), clip.clone()));
         }
     }
     Some(out)

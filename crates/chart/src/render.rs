@@ -307,7 +307,7 @@ impl Ctx<'_> {
         stroke: Option<(Rgba, f32)>,
     ) {
         if let Some(picture) = picture
-            && let Some(mut prims) = fill::picture_prims(rect, picture)
+            && let Some(mut prims) = fill::picture_prims(rect, picture, None)
         {
             if let Some(stroke) = stroke {
                 prims.push(Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some(stroke), radius: 0.0 });
@@ -347,7 +347,7 @@ impl Ctx<'_> {
             VAlign::Middle => h / 2.0,
             VAlign::Bottom => h,
         };
-        self.out.extend(fill::picture_prims(Bx { x: x0, y: y0, w, h }, picture).unwrap_or_default());
+        self.out.extend(fill::picture_prims(Bx { x: x0, y: y0, w, h }, picture, None).unwrap_or_default());
     }
     fn line(&mut self, pts: Vec<[f32; 2]>, color: Rgba, width: f32) {
         if pts.len() >= 2 && width > 0.0 {
@@ -593,7 +593,7 @@ pub(crate) fn finalize(prims: Vec<Prim>, w: f32, h: f32) -> Vec<Prim> {
                 }
                 Some(Prim::Circle { cx: x, cy: y, r, fill, stroke: clamp_stroke(stroke) })
             }
-            Prim::Image { x, y, w: iw, h: ih, data, mime, alpha, source } => {
+            Prim::Image { x, y, w: iw, h: ih, data, mime, alpha, source, clip } => {
                 if !(fin(x) && fin(y) && fin(iw) && fin(ih)) || data.is_empty() || mime.is_empty() {
                     return None;
                 }
@@ -609,6 +609,18 @@ pub(crate) fn finalize(prims: Vec<Prim>, w: f32, h: f32) -> Vec<Prim> {
                     let rect = rect.map(|v| v.clamp(0.0, 1.0));
                     (rect[2] > rect[0] && rect[3] > rect[1]).then_some(rect)
                 });
+                // A clip polygon only ever hides pixels, so a degenerate one is dropped rather
+                // than dropping the picture.
+                let clip = clip.and_then(|pts| {
+                    if !pts_ok(&pts) {
+                        return None;
+                    }
+                    let mut pts: Vec<[f32; 2]> = pts.into_iter().map(|p| [cx(p[0]), cy(p[1])]).collect();
+                    if pts.first() == pts.last() {
+                        pts.pop();
+                    }
+                    (pts.len() >= 3).then_some(pts)
+                });
                 Some(Prim::Image {
                     x: x0,
                     y: y0,
@@ -618,6 +630,7 @@ pub(crate) fn finalize(prims: Vec<Prim>, w: f32, h: f32) -> Vec<Prim> {
                     mime,
                     alpha: if fin(alpha) { alpha.clamp(0.0, 1.0) } else { 0.0 },
                     source,
+                    clip,
                 })
             }
             Prim::Text { x, y, text, size, color, bold, align, valign, rotation, role, format } => {

@@ -199,8 +199,9 @@ struct Ring {
 }
 
 /// A wedge of `ring`, split at 12 o'clock when it crosses the end of the circle. A renderable
-/// pattern replaces the flat fill with motifs clipped to the sector, then a renderable point
-/// gradient with bands; when the sector is too degenerate to draw them, its background/midpoint
+/// picture replaces the flat fill with image pixels masked to the sector; failing that, a
+/// renderable pattern replaces it with motifs clipped to the sector, then a renderable point
+/// gradient with bands. When the sector is too degenerate to draw them, its background/midpoint
 /// colour is used instead.
 #[allow(clippy::too_many_arguments)]
 fn wedge(
@@ -209,6 +210,7 @@ fn wedge(
     a0: f32,
     sweep: f32,
     fill: Rgba,
+    picture: Option<&gridcraft_model::ChartPictureFill>,
     gradient: Option<&gridcraft_model::ChartGradient>,
     pattern: Option<&gridcraft_model::ChartPattern>,
     fx: Option<&gridcraft_model::ChartEffects>,
@@ -222,10 +224,26 @@ fn wedge(
     let start = a0.rem_euclid(TAU);
     let fx = fx.filter(|e| !e.is_default());
     let a1 = start + sweep;
+    let mut clip = wedge_outline(cx, cy, outer, inner, start, a1);
+    clip.pop();
+    let picture_prims = picture.and_then(|p| {
+        let rect = fill::polygon_rect(&clip)?;
+        fill::picture_prims(rect, p, Some(&clip))
+    });
     let pattern = pattern.filter(|p| pattern::renderable(p));
-    let pattern_prims = pattern.and_then(|p| pattern::wedge_prims(cx, cy, outer, inner, start, sweep, p));
-    let bands = if pattern.is_some() { None } else { gradient.and_then(|g| fill::wedge_bands(cx, cy, outer, inner, start, sweep, g)) };
-    let fill = if let Some(p) = pattern {
+    let pattern_prims = if picture_prims.is_none() {
+        pattern.and_then(|p| pattern::wedge_prims(cx, cy, outer, inner, start, sweep, p))
+    } else {
+        None
+    };
+    let bands = if picture_prims.is_some() || pattern.is_some() {
+        None
+    } else {
+        gradient.and_then(|g| fill::wedge_bands(cx, cy, outer, inner, start, sweep, g))
+    };
+    let fill = if picture_prims.is_some() {
+        fill
+    } else if let Some(p) = pattern {
         pattern::mid_color(p).unwrap_or(fill)
     } else if bands.is_none() {
         gradient.map_or(fill, fill::mid_color)
@@ -235,6 +253,16 @@ fn wedge(
     let shape = effects::Shape::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1 };
     if let Some(fx) = fx {
         ctx.out.extend(effects::backdrop(&shape, fill, fx));
+    }
+    if let Some(prims) = picture_prims {
+        ctx.out.extend(prims);
+        if let Some((color, width)) = stroke {
+            ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
+        }
+        if let Some(fx) = fx {
+            ctx.out.extend(effects::overlay(&shape, fill, fx));
+        }
+        return;
     }
     if let Some(prims) = pattern_prims {
         ctx.out.extend(prims);
@@ -310,6 +338,20 @@ fn slice_pattern(chart: &Chart, si: usize, j: usize) -> Option<&gridcraft_model:
     chart.format.series.get(&si).and_then(|f| f.pattern.as_ref()).filter(|p| pattern::renderable(p))
 }
 
+/// The picture for slice `j`: the series picture unless the point has its own fill, gradient or
+/// pattern (a point format outranks the series format).
+fn slice_picture(chart: &Chart, si: usize, j: usize) -> Option<&gridcraft_model::ChartPictureFill> {
+    let overridden = points::point(chart, si, j).is_some_and(|p| {
+        p.fill_color.is_some()
+            || p.gradient.as_ref().is_some_and(fill::renderable)
+            || p.pattern.as_ref().is_some_and(pattern::renderable)
+    });
+    if overridden {
+        return None;
+    }
+    chart.format.series.get(&si).and_then(|f| f.picture.as_ref())
+}
+
 /// One outline for a whole slice: the outer and inner arcs run through 12 o'clock, and the two
 /// radial edges at the slice's own start and end close the path.
 fn wedge_outline(cx: f32, cy: f32, outer: f32, inner: f32, a0: f32, a1: f32) -> Vec<[f32; 2]> {
@@ -353,8 +395,9 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
         if sweep > 1e-4 {
             // A slice's own format wins over its palette colour; the white separator is the default.
             let (fill, stroke) = points::point_fill(chart, 0, j, point_color(data, j), Some((WHITE, 1.5)));
+            let picture = slice_picture(chart, 0, j);
             let pattern = slice_pattern(chart, 0, j);
-            let gradient = if pattern.is_some() {
+            let gradient = if picture.is_some() || pattern.is_some() {
                 None
             } else {
                 wedge_gradient(points::point(chart, 0, j).and_then(|p| p.gradient.as_ref()), &mut band_budget)
@@ -363,7 +406,7 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                 .and_then(pattern::mid_color)
                 .or_else(|| gradient.map(fill::mid_color))
                 .unwrap_or(fill);
-            wedge(ctx, &Ring { cx, cy, outer: r, inner: ri, stroke }, a, sweep, fill, gradient, pattern, fx);
+            wedge(ctx, &Ring { cx, cy, outer: r, inner: ri, stroke }, a, sweep, fill, picture, gradient, pattern, fx);
             if (chart.data_labels || names) && vals.len() <= MAX_LABELS {
                 let t = if names {
                     cat_label(data, j)
@@ -461,8 +504,9 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
             let sweep = (v / total) as f32 * TAU;
             if sweep > 1e-4 {
                 let (fill, stroke) = points::point_fill(chart, *si, j, point_color(data, j), stroke);
+                let picture = slice_picture(chart, *si, j);
                 let pattern = slice_pattern(chart, *si, j);
-                let gradient = if pattern.is_some() {
+                let gradient = if picture.is_some() || pattern.is_some() {
                     None
                 } else {
                     wedge_gradient(points::point(chart, *si, j).and_then(|p| p.gradient.as_ref()), &mut band_budget)
@@ -471,7 +515,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                     .and_then(pattern::mid_color)
                     .or_else(|| gradient.map(fill::mid_color))
                     .unwrap_or(fill);
-                wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill, gradient, pattern, fx);
+                wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill, picture, gradient, pattern, fx);
                 if chart.data_labels && n <= MAX_LABELS {
                     let value = s.values.get(j).copied().flatten().unwrap_or(0.0);
                     let t = data_label_text(chart, value, &f, &s.name, Some(&cat_label(data, j)), Some(v / total));

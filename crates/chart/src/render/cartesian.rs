@@ -419,7 +419,8 @@ fn val_pos(v: f64, sc: &Scale, g: &SeriesGeom) -> f32 {
     if g.horizontal { g.plot.x + f * g.plot.w } else { g.plot.bottom() - f * g.plot.h }
 }
 
-/// Draws an area run with the series pattern when it has one, else the gradient/solid run.
+/// Draws an area run with the series picture when it has one, else its pattern, else the
+/// gradient/solid run.
 #[allow(clippy::too_many_arguments)]
 fn draw_area_run_pattern(
     ctx: &mut Ctx,
@@ -427,23 +428,41 @@ fn draw_area_run_pattern(
     mut base: Vec<[f32; 2]>,
     cw: f32,
     color: Rgba,
+    picture: Option<&gridcraft_model::ChartPictureFill>,
     pattern: Option<&gridcraft_model::ChartPattern>,
     gradient: Option<&gridcraft_model::ChartGradient>,
     fx: Option<&gridcraft_model::ChartEffects>,
 ) {
-    let Some(p) = pattern.filter(|p| pattern::renderable(p)) else {
-        draw_area_run(ctx, top, base, cw, color, gradient, fx);
-        return;
-    };
     if top.len() == 1
         && let (Some(t), Some(b)) = (top.first().copied(), base.first().copied())
     {
         top = vec![[t[0] - cw * 0.3, t[1]], [t[0] + cw * 0.3, t[1]]];
         base = vec![[b[0] - cw * 0.3, b[1]], [b[0] + cw * 0.3, b[1]]];
     }
-    let fill = pattern::mid_color(p).unwrap_or(color);
     let mut outline = top.clone();
     outline.extend(base.iter().rev().copied());
+    // The picture fills the strip's own box and is masked by its outline, so a curve or a
+    // sloping baseline never spills outside the area.
+    if let Some(picture) = picture
+        && let Some(rect) = fill::polygon_rect(&outline)
+        && let Some(prims) = fill::picture_prims(rect, picture, Some(&outline))
+    {
+        let shape = effects::Shape::Polygon(&outline);
+        let fx = fx.filter(|e| !e.is_default());
+        if let Some(fx) = fx {
+            ctx.out.extend(effects::backdrop(&shape, color, fx));
+        }
+        ctx.out.extend(prims);
+        if let Some(fx) = fx {
+            ctx.out.extend(effects::overlay(&shape, color, fx));
+        }
+        return;
+    }
+    let Some(p) = pattern.filter(|p| pattern::renderable(p)) else {
+        draw_area_run(ctx, top, base, cw, color, gradient, fx);
+        return;
+    };
+    let fill = pattern::mid_color(p).unwrap_or(color);
     let shape = effects::Shape::Polygon(&outline);
     let fx = fx.filter(|e| !e.is_default());
     if let Some(fx) = fx {
@@ -472,6 +491,7 @@ fn draw_area_series(
     area_labels: &mut Vec<(f32, f32, String, VAlign)>,
     style: Option<&gridcraft_model::ChartSeriesFormat>,
 ) {
+    let picture = style.and_then(|f| f.picture.as_ref());
     let gradient = style.and_then(|f| f.gradient.as_ref());
     let pattern = style.and_then(|f| f.pattern.as_ref()).filter(|p| pattern::renderable(p));
     let fx = style.map(|f| &f.effects);
@@ -482,7 +502,7 @@ fn draw_area_series(
     for (j, sp) in row.iter().enumerate() {
         let (b, t) = sp.unwrap_or((0.0, 0.0));
         if sc.logarithmic && !(t.is_finite() && t > 0.0) {
-            draw_area_run_pattern(ctx, std::mem::take(&mut top), std::mem::take(&mut base), g.cw, s.color, pattern, gradient, fx);
+            draw_area_run_pattern(ctx, std::mem::take(&mut top), std::mem::take(&mut base), g.cw, s.color, picture, pattern, gradient, fx);
             continue;
         }
         let c = cat_center(g, j);
@@ -507,7 +527,7 @@ fn draw_area_series(
             area_labels.push((c, y, text, valign));
         }
     }
-    draw_area_run_pattern(ctx, top, base, g.cw, s.color, pattern, gradient, fx);
+    draw_area_run_pattern(ctx, top, base, g.cw, s.color, picture, pattern, gradient, fx);
 }
 
 /// Per-point overrides a bar series takes from its format.

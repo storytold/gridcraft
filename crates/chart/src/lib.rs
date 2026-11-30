@@ -93,7 +93,8 @@ pub enum Prim {
     ///
     /// `source` crops the decoded picture, as `[left, top, right, bottom]` fractions of its
     /// width and height (`None` is the whole picture); tiling is laid out as many `Image` prims,
-    /// each already clipped to its shape. `alpha` is the opacity in `0.0..=1.0`.
+    /// each already clipped to its shape. `alpha` is the opacity in `0.0..=1.0`. `clip` masks the
+    /// image to a polygon in chart coordinates (even-odd fill); `None` keeps the whole box.
     Image {
         x: f32,
         y: f32,
@@ -104,6 +105,8 @@ pub enum Prim {
         mime: String,
         alpha: f32,
         source: Option<[f32; 4]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<Vec<[f32; 2]>>,
     },
     /// Text anchored at `(x, y)` per `align`/`valign`, rotated by `rotation` radians about the anchor.
     Text {

@@ -270,13 +270,43 @@ fn decode_picture(data: &[u8], mime: &str) -> Option<image::RgbaImage> {
     }
 }
 
+/// The even-odd crossings of `clip` with the horizontal line through `scan_y`, sorted and
+/// clamped to the canvas columns `x0..x1`. Pairs of consecutive crossings bound the inside spans.
+fn clip_spans(clip: &[[f32; 2]], scan_y: f32, x0: usize, x1: usize) -> Vec<f32> {
+    let (lo, hi) = (x0 as f32, x1 as f32);
+    let mut xs = Vec::new();
+    for (k, p) in clip.iter().enumerate() {
+        let q = clip.get((k + 1) % clip.len()).copied().unwrap_or(*p);
+        if (p[1] > scan_y) != (q[1] > scan_y) {
+            let x = p[0] + (scan_y - p[1]) * (q[0] - p[0]) / (q[1] - p[1]);
+            if x.is_finite() {
+                xs.push(x.clamp(lo, hi));
+            }
+        }
+    }
+    xs.sort_by(f32::total_cmp);
+    xs
+}
+
 /// Composites `image` into the canvas box, sampling it with nearest-neighbour scaling and the
-/// normalized `source` crop. Consumes one unit of the scan work per drawn pixel.
+/// normalized `source` crop. `clip` masks the image with an even-odd polygon fill. Consumes one
+/// unit of the scan work per drawn pixel, plus one per clip edge and row.
 #[allow(clippy::too_many_arguments)]
-fn draw_picture(cv: &mut Canvas, x: f32, y: f32, w: f32, h: f32, image: &image::RgbaImage, alpha: f32, source: Option<[f32; 4]>) {
+fn draw_picture(
+    cv: &mut Canvas,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    image: &image::RgbaImage,
+    alpha: f32,
+    source: Option<[f32; 4]>,
+    clip: Option<&[[f32; 2]]>,
+) {
     if ![x, y, w, h, alpha].iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 || alpha <= 0.0 {
         return;
     }
+    let clip = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
     let (sw, sh) = (image.width() as usize, image.height() as usize);
     if sw == 0 || sh == 0 {
         return;
@@ -296,13 +326,39 @@ fn draw_picture(cv: &mut Canvas, x: f32, y: f32, w: f32, h: f32, image: &image::
         if cv.work == 0 {
             return;
         }
+        let spans = if let Some(poly) = clip {
+            // One edge test per clip point for this row, charged before any pixel is sampled.
+            let cost = poly.len() as u64;
+            if cost > cv.work {
+                cv.work = 0;
+                return;
+            }
+            cv.work -= cost;
+            Some(clip_spans(poly, py as f32 + 0.5, x0, x1))
+        } else {
+            None
+        };
         let v = crop[1] + (crop[3] - crop[1]) * ((py as f32 + 0.5 - y) / h).clamp(0.0, 0.999_999);
         let sy = (v * sh as f32) as usize % sh;
+        let mut span = 0;
         for px in x0..x1 {
             if cv.work == 0 {
                 return;
             }
             cv.work -= 1;
+            let inside = match &spans {
+                None => true,
+                Some(spans) => {
+                    let xc = px as f32 + 0.5;
+                    while span + 1 < spans.len() && spans[span + 1] <= xc {
+                        span += 2;
+                    }
+                    span + 1 < spans.len() && spans[span] <= xc
+                }
+            };
+            if !inside {
+                continue;
+            }
             let u = crop[0] + (crop[2] - crop[0]) * ((px as f32 + 0.5 - x) / w).clamp(0.0, 0.999_999);
             let sx = (u * sw as f32) as usize % sw;
             let Some(p) = raw.get((sy * sw + sx) * 4..(sy * sw + sx) * 4 + 4) else { continue };
@@ -378,11 +434,11 @@ pub fn rasterize(prims: &[Prim], w: u32, h: u32, background: Rgba) -> Vec<u8> {
                     cv.fill(&vec![circle(*cx, *cy, r + sw / 2.0), circle(*cx, *cy, (r - sw / 2.0).max(0.0))], *c);
                 }
             }
-            Prim::Image { x, y, w, h, data, mime, alpha, source } => {
+            Prim::Image { x, y, w, h, data, mime, alpha, source, clip } => {
                 let key = (std::sync::Arc::as_ptr(data) as usize, mime.clone());
                 let decoded = pictures.entry(key).or_insert_with(|| decode_picture(data, mime));
                 if let Some(image) = decoded.as_ref() {
-                    draw_picture(&mut cv, *x, *y, *w, *h, image, *alpha, *source);
+                    draw_picture(&mut cv, *x, *y, *w, *h, image, *alpha, *source, clip.as_deref());
                 }
             }
             Prim::Text { .. } => {}

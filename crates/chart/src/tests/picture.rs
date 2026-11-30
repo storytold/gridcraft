@@ -65,7 +65,7 @@ fn a_bar_picture_is_one_image_prim_for_the_bar_rect() {
     let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
     let found = images(&prims);
     assert_eq!(found.len(), 1, "one picture, one image primitive: {found:?}");
-    let Prim::Image { x, y, w, h, data: bytes, mime, alpha, source } = found[0] else { return };
+    let Prim::Image { x, y, w, h, data: bytes, mime, alpha, source, clip } = found[0] else { return };
     let eps = 0.01;
     assert!((x - expected[0]).abs() < eps && (y - expected[1]).abs() < eps, "{x},{y} vs {expected:?}");
     assert!((w - expected[2]).abs() < eps && (h - expected[3]).abs() < eps, "{w},{h} vs {expected:?}");
@@ -73,7 +73,95 @@ fn a_bar_picture_is_one_image_prim_for_the_bar_rect() {
     assert_eq!(mime, "image/png");
     assert_eq!(bytes.as_slice(), red_png().as_slice());
     assert!(source.is_none(), "an uncropped, untiled picture needs no source rect");
+    assert!(clip.is_none(), "a rectangle needs no clip polygon");
     assert!(bar_rect(&prims).iter().all(|v| *v == 0.0), "the picture replaces the bar's solid fill");
+}
+
+/// A one-slice pie: one wedge with nothing else that could paint its area.
+fn pie_chart() -> (Chart, ChartData) {
+    let mut c = chart(ChartKind::Pie);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.x_title = None;
+    c.y_title = None;
+    let data = ChartData {
+        categories: vec!["A".into()],
+        series: vec![series("S", &[5.0], BAR, ChartKind::Pie)],
+        ..Default::default()
+    };
+    (c, data)
+}
+
+#[test]
+fn a_wedge_picture_is_one_image_clipped_to_its_sector() {
+    let (mut c, data) = pie_chart();
+    let plain = render(&c, &data, 320.0, 240.0, &ApproxMeasure);
+    assert!(images(&plain).is_empty(), "a plain wedge paints no picture");
+    assert!(plain.iter().any(|p| matches!(p, Prim::Wedge { .. })), "the plain slice stays a wedge");
+
+    c.format.series.insert(0, ChartSeriesFormat { picture: Some(red_picture(None)), ..Default::default() });
+    let prims = render(&c, &data, 320.0, 240.0, &ApproxMeasure);
+    let found = images(&prims);
+    assert_eq!(found.len(), 1, "one picture, one image primitive: {found:?}");
+    let Prim::Image { x, y, w, h, clip: Some(clip), .. } = found[0] else {
+        panic!("the wedge picture is an image with a clip polygon: {:?}", found[0]);
+    };
+    assert!(clip.len() > 4, "a sector is not a rectangle: {clip:?}");
+    assert!(clip.iter().all(|p| p[0].is_finite() && p[1].is_finite()), "{clip:?}");
+    // The clip stays inside the image box (with a little slack for the arcs' chord points).
+    let eps = 0.5;
+    assert!(clip.iter().all(|p| p[0] >= *x - eps && p[0] <= x + w + eps && p[1] >= *y - eps && p[1] <= y + h + eps), "{clip:?} vs {x},{y},{w},{h}");
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Wedge { .. })), "the picture replaces the solid wedge");
+}
+
+#[test]
+fn raster_masks_a_picture_by_its_clip_polygon() {
+    let clip = vec![[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]];
+    let prim = Prim::Image {
+        x: 0.0,
+        y: 0.0,
+        w: 10.0,
+        h: 10.0,
+        data: red_png(),
+        mime: "image/png".into(),
+        alpha: 1.0,
+        source: None,
+        clip: Some(clip),
+    };
+    let background = [0, 0, 255, 255];
+    let pixels = rasterize(&[prim], 10, 10, background);
+    let at = |x: usize, y: usize| (y * 10 + x) * 4;
+    assert_eq!(pixels.get(at(1, 1)..at(1, 1) + 4), Some(&[255, 0, 0, 255][..]), "inside the triangle");
+    assert_eq!(pixels.get(at(9, 9)..at(9, 9) + 4), Some(&background[..]), "outside the triangle stays background");
+    assert_eq!(pixels.get(at(8, 8)..at(8, 8) + 4), Some(&background[..]), "past the hypotenuse stays background");
+}
+
+#[test]
+fn a_wedge_picture_raster_keeps_pixels_outside_the_sector() {
+    let (mut c, data) = pie_chart();
+    c.format.series.insert(0, ChartSeriesFormat { picture: Some(red_picture(None)), ..Default::default() });
+    let prims = render(&c, &data, 160.0, 120.0, &ApproxMeasure);
+    let pixels = rasterize(&prims, 160, 120, [255, 255, 255, 255]);
+    let at = |x: usize, y: usize| (y * 160 + x) * 4;
+    assert_eq!(pixels.get(at(70, 40)..at(70, 40) + 4), Some(&[255, 0, 0, 255][..]), "inside the sector shows the image");
+    assert_eq!(pixels.get(at(1, 1)..at(1, 1) + 4), Some(&[255, 255, 255, 255][..]), "the corner stays background");
+}
+
+#[test]
+fn an_area_picture_is_clipped_to_its_strip() {
+    let mut c = chart(ChartKind::Area);
+    c.format.series.insert(0, ChartSeriesFormat { picture: Some(red_picture(None)), ..Default::default() });
+    let data = sample(ChartKind::Area);
+    let prims = render(&c, &data, 320.0, 240.0, &ApproxMeasure);
+    let found = images(&prims);
+    assert!(!found.is_empty(), "the area picture is drawn");
+    for p in found {
+        let Prim::Image { x, y, w, h, clip: Some(clip), .. } = p else { panic!("an area picture needs a clip polygon: {p:?}") };
+        let eps = 0.5;
+        assert!(clip.len() >= 3, "{clip:?}");
+        assert!(clip.iter().all(|q| q[0] >= *x - eps && q[0] <= x + w + eps && q[1] >= *y - eps && q[1] <= y + h + eps), "{clip:?} vs {x},{y},{w},{h}");
+    }
 }
 
 #[test]
@@ -120,7 +208,7 @@ fn a_text_picture_paints_behind_its_text_role() {
 
 #[test]
 fn raster_paints_the_picture_into_the_centre_pixel() {
-    let prim = Prim::Image { x: 0.0, y: 0.0, w: 10.0, h: 10.0, data: red_png(), mime: "image/png".into(), alpha: 1.0, source: None };
+    let prim = Prim::Image { x: 0.0, y: 0.0, w: 10.0, h: 10.0, data: red_png(), mime: "image/png".into(), alpha: 1.0, source: None, clip: None };
     let pixels = rasterize(&[prim], 10, 10, [0, 0, 0, 255]);
     assert_eq!(pixels.len(), 10 * 10 * 4);
     let centre = (5 * 10 + 5) * 4;
@@ -130,7 +218,7 @@ fn raster_paints_the_picture_into_the_centre_pixel() {
 
 #[test]
 fn raster_composites_the_picture_alpha_over_the_background() {
-    let prim = Prim::Image { x: 0.0, y: 0.0, w: 4.0, h: 4.0, data: red_png(), mime: "image/png".into(), alpha: 0.5, source: None };
+    let prim = Prim::Image { x: 0.0, y: 0.0, w: 4.0, h: 4.0, data: red_png(), mime: "image/png".into(), alpha: 0.5, source: None, clip: None };
     let pixels = rasterize(&[prim], 4, 4, [255, 255, 255, 255]);
     assert_eq!(pixels.first(), Some(&255), "red stays");
     let green = pixels.get(1).copied().unwrap_or(0);
@@ -165,7 +253,7 @@ fn raster_decodes_gif_bmp_and_tiff_pictures() {
     ] {
         assert!(format.reading_enabled(), "{mime} decoding is not compiled in");
         let data = Arc::new(gridcraft_model::b64::decode(b64).unwrap_or_default());
-        let prim = Prim::Image { x: 0.0, y: 0.0, w: 4.0, h: 4.0, data, mime: mime.into(), alpha: 1.0, source: None };
+        let prim = Prim::Image { x: 0.0, y: 0.0, w: 4.0, h: 4.0, data, mime: mime.into(), alpha: 1.0, source: None, clip: None };
         let pixels = rasterize(&[prim], 4, 4, [0, 0, 0, 255]);
         let centre = (2 * 4 + 2) * 4;
         assert_eq!(pixels.get(centre..centre + 4), Some(&[255, 0, 0, 255][..]), "{mime}");
@@ -175,7 +263,7 @@ fn raster_decodes_gif_bmp_and_tiff_pictures() {
 
 #[test]
 fn raster_skips_pictures_in_formats_it_cannot_decode() {
-    let prim = Prim::Image { x: 0.0, y: 0.0, w: 2.0, h: 2.0, data: red_png(), mime: "image/x-emf".into(), alpha: 1.0, source: None };
+    let prim = Prim::Image { x: 0.0, y: 0.0, w: 2.0, h: 2.0, data: red_png(), mime: "image/x-emf".into(), alpha: 1.0, source: None, clip: None };
     let pixels = rasterize(&[prim], 2, 2, [7, 8, 9, 255]);
     assert!(pixels.chunks(4).all(|p| p == [7, 8, 9, 255]), "the background is untouched: {pixels:?}");
 }
