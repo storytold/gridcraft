@@ -481,8 +481,16 @@ fn accrint(a: &support::Args<'_>) -> Result<Scalar, EvalError> {
     require_positive(a.name, "rate", rate)?;
     require_positive(a.name, "par", par)?;
 
+    // `Calc_method` FALSE accrues from the first interest date once settlement is past it. Before
+    // that the documented example's coupon-boundary start is kept, and TRUE always starts at issue.
     let months = period_months(freq);
-    let start = if calc_method { issue } else { boundary(first_interest, months, index_at_or_before(issue, first_interest, months) + 1) };
+    let start = if calc_method {
+        issue
+    } else if settle > first_interest {
+        first_interest
+    } else {
+        boundary(first_interest, months, index_at_or_before(issue, first_interest, months) + 1)
+    };
     if settle <= start {
         return Ok(Scalar::Decimal(0.0));
     }

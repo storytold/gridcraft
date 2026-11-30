@@ -383,11 +383,28 @@ fn rate_iteration(nper: f64, pmt: f64, mut pv: f64, mut fv: f64, advance: bool, 
             return None;
         }
         if (next - value).abs() < 1e-13 {
-            return if next > -1.0 { Some(next) } else { None };
+            // A step that stops moving is only a solution when the annuity equation holds there:
+            // with a zero derivative (`RATE(1, 100, 0, 0, 0, 0)` has a residual of 100 at every
+            // rate) the iteration would otherwise accept an arbitrary candidate.
+            return if next > -1.0 && rate_is_solution(nper, pmt_value, pv, fv, next) { Some(next) } else { None };
         }
         value = next;
     }
-    if value > -1.0 && value.is_finite() { Some(value) } else { None }
+    if value > -1.0 && value.is_finite() && rate_is_solution(nper, pmt_value, pv, fv, value) { Some(value) } else { None }
+}
+
+/// The annuity residual the solver drives to zero.
+fn rate_residual(nper: f64, pmt: f64, pv: f64, fv: f64, rate: f64) -> f64 {
+    let factor = (1.0 + rate).powf(nper);
+    let series = if rate == 0.0 { nper } else { (factor - 1.0) / rate };
+    fv + pv * factor + pmt * series
+}
+
+/// Whether `rate` actually solves the annuity equation, at the scale of its terms.
+fn rate_is_solution(nper: f64, pmt: f64, pv: f64, fv: f64, rate: f64) -> bool {
+    let residual = rate_residual(nper, pmt, pv, fv, rate);
+    let scale = 1.0 + pv.abs() + fv.abs() + pmt.abs() * nper.abs();
+    residual.is_finite() && residual.abs() <= 1e-9 * scale
 }
 
 fn pduration(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {

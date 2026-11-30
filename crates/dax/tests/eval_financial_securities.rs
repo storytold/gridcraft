@@ -297,3 +297,11 @@ fn odd_first_period_price_and_yield() {
     fails("ODDFYIELD(DATE(2008,11,11), DATE(2021,3,1), DATE(2008,10,15), DATE(2009,3,1), 0.0575, 0, 100, 2, 0)");
     fails("ODDFYIELD(DATE(2008,11,11), DATE(2021,3,1), DATE(2008,10,15), DATE(2009,3,1), 0.0575, 84.5, 100, 3, 0)");
 }
+
+#[test]
+fn accrint_false_starts_at_first_interest_after_settlement_passes_it() {
+    // Issue 2024-01-01, first interest 2025-01-01, settlement 2025-04-01: with calc_method FALSE
+    // the accrual runs from first interest, so a quarter year at 10% on par 1000 is 25 — not the
+    // coupon-boundary start's 75.
+    close(value("ACCRINT(DATE(2024,1,1), DATE(2025,1,1), DATE(2025,4,1), 0.1, 1000, 2, 0, FALSE)"), 25.0, 1e-12);
+}

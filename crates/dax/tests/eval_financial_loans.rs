@@ -218,3 +218,13 @@ fn irregular_cash_flows() {
         "XIRR alternate result"
     );
 }
+
+#[test]
+fn rate_reports_a_non_converged_candidate() {
+    // With a zero present and future value the residual is the payment at every rate, so no rate
+    // solves the annuity equation and the solver must not return the value where its step stalled.
+    match eval("RATE(1, 100, 0, 0, 0, 0)") {
+        Ok(value) => panic!("RATE must not return {value:?} without a solution"),
+        Err(message) => assert!(message.contains("did not converge"), "{message}"),
+    }
+}
