@@ -1,3 +1,4 @@
+use super::effects;
 use super::fill;
 use super::frame::{Bx, CatAxis, ValAxis, frame, on, value_range};
 use super::legend::cat_label;
@@ -414,15 +415,17 @@ fn draw_area_series(
     sc: &Scale,
     g: &SeriesGeom,
     area_labels: &mut Vec<(f32, f32, String)>,
-    gradient: Option<&gridcraft_model::ChartGradient>,
+    style: Option<&gridcraft_model::ChartSeriesFormat>,
 ) {
+    let gradient = style.and_then(|f| f.gradient.as_ref());
+    let fx = style.map(|f| &f.effects);
     let fmt = Fmt::new(&s.number_format);
     let mut top = Vec::with_capacity(row.len() * 2);
     let mut base = Vec::with_capacity(row.len());
     for (j, sp) in row.iter().enumerate() {
         let (b, t) = sp.unwrap_or((0.0, 0.0));
         if sc.logarithmic && !(t.is_finite() && t > 0.0) {
-            draw_area_run(ctx, std::mem::take(&mut top), std::mem::take(&mut base), g.cw, s.color, gradient);
+            draw_area_run(ctx, std::mem::take(&mut top), std::mem::take(&mut base), g.cw, s.color, gradient, fx);
             continue;
         }
         let c = cat_center(g, j);
@@ -438,7 +441,7 @@ fn draw_area_series(
             area_labels.push((c, ty - 5.0, fmt.format(v, None)));
         }
     }
-    draw_area_run(ctx, top, base, g.cw, s.color, gradient);
+    draw_area_run(ctx, top, base, g.cw, s.color, gradient, fx);
 }
 
 /// Per-point overrides a bar series takes from its format.
@@ -490,6 +493,11 @@ fn draw_bar_series(ctx: &mut Ctx, chart: &Chart, s: &SeriesData, row: &[Option<(
                 let x = c - g.group_width / 2.0 + opts.slot * g.separation * g.bw;
                 Bx { x, y: lo, w: g.bw, h: len }
             };
+            // Series effects sit behind the bar. Hairline bars merged per pixel column skip them:
+            // sub-pixel widths would turn a shadow into noise.
+            if let Some(fx) = chart.format.series.get(&opts.series).map(|f| &f.effects) {
+                ctx.out.extend(effects::backdrop(&effects::Shape::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h }, fill, fx));
+            }
             ctx.fill_rect(rect, gradient, Some(fill), edge(stroke, rect.w, rect.h));
         }
         if !g.labels_on {
@@ -657,7 +665,7 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
             let sc = scale_of(i);
             let style_start = ctx.out.len();
             match pass {
-                0 => draw_area_series(ctx, s, row, &sc, &geom, &mut area_labels, chart.format.series.get(&i).and_then(|f| f.gradient.as_ref())),
+                0 => draw_area_series(ctx, s, row, &sc, &geom, &mut area_labels, chart.format.series.get(&i)),
                 1 => draw_bar_series(
                     ctx,
                     chart,

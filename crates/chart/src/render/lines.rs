@@ -1,10 +1,11 @@
+use super::effects;
 use super::fill;
 use super::frame::Bx;
 use super::points;
 use super::trend::clip_unit;
 use super::{Ctx, DARK_TEXT, MAX_LINE_PTS, MAX_MARKERS, PI, Prim, Rgba, WHITE};
 use crate::Chart;
-use gridcraft_model::ChartGradient;
+use gridcraft_model::{ChartEffects, ChartGradient};
 use std::collections::HashSet;
 
 // ---------------------------------------------------------------- helpers
@@ -393,13 +394,28 @@ pub(super) fn style_series(ctx: &mut Ctx, start: usize, spec: Option<&gridcraft_
     }
 }
 
-pub(super) fn draw_area_run(ctx: &mut Ctx, mut top: Vec<[f32; 2]>, mut base: Vec<[f32; 2]>, cw: f32, color: Rgba, gradient: Option<&ChartGradient>) {
+pub(super) fn draw_area_run(
+    ctx: &mut Ctx,
+    mut top: Vec<[f32; 2]>,
+    mut base: Vec<[f32; 2]>,
+    cw: f32,
+    color: Rgba,
+    gradient: Option<&ChartGradient>,
+    fx: Option<&ChartEffects>,
+) {
     if top.len() == 1 {
         // A single point: give it some width.
         if let (Some(t), Some(b)) = (top.first().copied(), base.first().copied()) {
             top = vec![[t[0] - cw * 0.3, t[1]], [t[0] + cw * 0.3, t[1]]];
             base = vec![[b[0] - cw * 0.3, b[1]], [b[0] + cw * 0.3, b[1]]];
         }
+    }
+    // Series effects sit behind the filled strip. The shape is the top/baseline outline; the
+    // decimated fill may differ by a few vertices at the pixel scale, which is imperceptible.
+    if let Some(fx) = fx.filter(|e| !e.is_default()) {
+        let mut pts = top.clone();
+        pts.extend(base.iter().rev().copied());
+        ctx.out.extend(effects::backdrop(&effects::Shape::Polygon(&pts), color, fx));
     }
     // A gradient paints the strip as clipped band polygons (sampled to a bounded segment count).
     if let Some(g) = gradient

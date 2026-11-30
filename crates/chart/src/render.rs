@@ -11,6 +11,7 @@ use crate::trend::{auto_name, fit_trendline, moving_average};
 use crate::{ChartData, HAlign, Measure, Prim, Rgba, SeriesData, VAlign};
 
 mod cartesian;
+mod effects;
 mod fill;
 mod frame;
 mod kinds;
@@ -264,6 +265,8 @@ pub fn render(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure) 
     let mut ctx = Ctx { out: Vec::new(), m, format: &chart.format, size: [w, h], plot: None };
     let area_style = &chart.format.chart_area;
     let border = area_style.border_width.or(chart.format.border_width).unwrap_or(1.0);
+    let chart_fill = area_style.solid_fill().or_else(|| area_style.gradient.as_ref().map(fill::mid_color)).unwrap_or(WHITE);
+    ctx.out.extend(effects::backdrop(&effects::Shape::Rect { x: 0.0, y: 0.0, w, h }, chart_fill, &area_style.effects));
     ctx.fill_rect(
         Bx { x: 0.0, y: 0.0, w, h },
         area_style.gradient.as_ref(),

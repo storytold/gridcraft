@@ -1,3 +1,4 @@
+use super::effects;
 use super::frame::{Bx, CatAxis, ValAxis, frame, on, value_range};
 use super::legend::{cat_label, point_color};
 use super::points;
@@ -188,10 +189,14 @@ struct Ring {
 }
 
 /// A wedge of `ring`, split at 12 o'clock when it crosses the end of the circle.
-fn wedge(ctx: &mut Ctx, ring: &Ring, a0: f32, sweep: f32, fill: Rgba) {
+fn wedge(ctx: &mut Ctx, ring: &Ring, a0: f32, sweep: f32, fill: Rgba, fx: Option<&gridcraft_model::ChartEffects>) {
     let Ring { cx, cy, outer, inner, stroke } = *ring;
     if sweep <= 1e-4 {
         return;
+    }
+    if let Some(fx) = fx.filter(|e| !e.is_default()) {
+        let start = a0.rem_euclid(TAU);
+        ctx.out.extend(effects::backdrop(&effects::Shape::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1: start + sweep }, fill, fx));
     }
     // A slice that starts past 12 o'clock still has to be split against 12 o'clock, not against
     // its unwrapped start: otherwise the half after TAU is drawn from 0 over its neighbours.
@@ -241,13 +246,14 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
     let f = Fmt::new(&s.number_format);
     let role = if names { "x_axis" } else { "data_labels" };
     let mut a = (chart.first_slice_angle % 360) as f32 * TAU / 360.0;
+    let fx = chart.format.series.get(&0).map(|f| &f.effects);
     let mut labels = Vec::new();
     for (j, v) in vals.iter().enumerate() {
         let sweep = (*v / total) as f32 * TAU;
         if sweep > 1e-4 {
             // A slice's own format wins over its palette colour; the white separator is the default.
             let (fill, stroke) = points::point_fill(chart, 0, j, point_color(data, j), Some((WHITE, 1.5)));
-            wedge(ctx, &Ring { cx, cy, outer: r, inner: ri, stroke }, a, sweep, fill);
+            wedge(ctx, &Ring { cx, cy, outer: r, inner: ri, stroke }, a, sweep, fill, fx);
             if (chart.data_labels || names) && vals.len() <= MAX_LABELS {
                 let t = if names { cat_label(data, j) } else { f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None) };
                 let mid = a + sweep / 2.0;
@@ -317,13 +323,14 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
         }
         let n = slices.len();
         budget = budget.saturating_sub(n);
+        let fx = chart.format.series.get(si).map(|f| &f.effects);
         let f = Fmt::new(&s.number_format);
         let mut a = start;
         for (j, v) in slices {
             let sweep = (v / total) as f32 * TAU;
             if sweep > 1e-4 {
                 let (fill, stroke) = points::point_fill(chart, *si, j, point_color(data, j), stroke);
-                wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill);
+                wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill, fx);
                 if chart.data_labels && n <= MAX_LABELS {
                     let t = f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None);
                     let mid = a + sweep / 2.0;

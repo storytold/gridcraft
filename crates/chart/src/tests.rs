@@ -7,6 +7,7 @@ use crate::*;
 
 mod budget;
 mod data_table;
+mod effects;
 
 const ALL_KINDS: [ChartKind; 28] = [
     ChartKind::ColumnClustered,
