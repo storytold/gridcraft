@@ -869,3 +869,94 @@ fn browsing_the_legend_and_label_pages_writes_nothing() {
     assert!(chart_format(&h, id).is_default(), "opening the label page leaves every option unset");
     assert!(chart_format(&h, id).data_label_options.is_none(), "no label options are stored until edited");
 }
+
+#[test]
+fn data_labels_page_offers_a_point_selector() {
+    let (mut h, _) = open_pane();
+    select_element(&mut h, "Chart Area", "Data Labels");
+    assert!(h.query_by_label("Point").is_some(), "the label page names the point selector");
+    pick_point(&mut h, "Point 2");
+    assert!(
+        h.get_all_by_role(Role::ComboBox).any(|node| node.rect().left() > 800.0 && node.value().as_deref() == Some("Point 2")),
+        "the selector shows the chosen point"
+    );
+}
+
+#[test]
+fn selecting_a_data_label_point_sets_show_value_and_position() {
+    let (mut h, id) = open_pane();
+    select_element(&mut h, "Chart Area", "Data Labels");
+    pick_point(&mut h, "Point 2");
+    let sets = chart_set_count(&h);
+
+    h.get_by_role_and_label(Role::CheckBox, "Value").click_accesskit();
+    h.run_steps(2);
+    let options = chart_format(&h, id).data_label_options.expect("the point override is stored");
+    let point = options.points.get(&1).expect("point 2 has its own label options");
+    assert_eq!(point.show_value, Some(false), "unchecking Value overrides the inherited on");
+    assert_eq!(chart_set_count(&h), sets + 1, "the checkbox is one chart.set");
+
+    h.get_all_by_role(Role::ComboBox)
+        .find(|node| node.rect().left() > 800.0 && node.value().as_deref() == Some("Automatic"))
+        .expect("the point page offers a Position selector")
+        .click_accesskit();
+    h.run_steps(3);
+    h.get_all_by_role_and_label(Role::Button, "Above")
+        .find(|node| node.rect().left() > 800.0)
+        .expect("the position list offers Above")
+        .click_accesskit();
+    h.run_steps(3);
+    let options = chart_format(&h, id).data_label_options.expect("the point override stays");
+    let point = options.points.get(&1).expect("point 2 keeps its label options");
+    assert_eq!(point.position.as_deref(), Some("above"), "the point's position is written");
+    assert_eq!(chart_set_count(&h), sets + 2, "the position is one chart.set");
+}
+
+#[test]
+fn deleting_a_data_label_point_writes_delete_true() {
+    let (mut h, id) = open_pane();
+    select_element(&mut h, "Chart Area", "Data Labels");
+    pick_point(&mut h, "Point 2");
+    let sets = chart_set_count(&h);
+    h.get_by_role_and_label(Role::CheckBox, "Delete label").click_accesskit();
+    h.run_steps(2);
+    let options = chart_format(&h, id).data_label_options.expect("the point override is stored");
+    assert!(options.points.get(&1).expect("point 2 has its own label options").delete, "Delete label writes the delete flag");
+    assert_eq!(chart_set_count(&h), sets + 1, "deleting is one chart.set");
+}
+
+#[test]
+fn clearing_a_data_label_point_removes_its_override() {
+    let (mut h, id) = open_pane();
+    select_element(&mut h, "Chart Area", "Data Labels");
+    pick_point(&mut h, "Point 2");
+    h.get_by_role_and_label(Role::CheckBox, "Value").click_accesskit();
+    h.run_steps(2);
+    assert!(
+        chart_format(&h, id).data_label_options.expect("the override is stored").points.contains_key(&1),
+        "editing the point stores its override"
+    );
+    let sets = chart_set_count(&h);
+    h.get_all_by_role_and_label(Role::Button, "Clear point label")
+        .find(|node| node.rect().left() > 800.0)
+        .expect("the point page offers Clear point label")
+        .click_accesskit();
+    h.run_steps(2);
+    let options = chart_format(&h, id).data_label_options.expect("the options remain");
+    assert!(!options.points.contains_key(&1), "the point override is gone");
+    assert_eq!(chart_set_count(&h), sets + 1, "clearing is one chart.set");
+}
+
+#[test]
+fn all_keeps_the_chart_wide_label_controls() {
+    let (mut h, id) = open_pane();
+    select_element(&mut h, "Chart Area", "Data Labels");
+    let sets = chart_set_count(&h);
+    assert!(chart_format(&h, id).data_label_options.is_none(), "no options are stored on browsing");
+    h.get_by_role_and_label(Role::CheckBox, "Series name").click_accesskit();
+    h.run_steps(2);
+    let options = chart_format(&h, id).data_label_options.expect("the chart-wide options are stored");
+    assert!(options.show_series_name, "All edits the chart's label options");
+    assert!(options.points.is_empty(), "All writes no point override");
+    assert_eq!(chart_set_count(&h), sets + 1, "the edit is one chart.set");
+}

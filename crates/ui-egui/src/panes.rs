@@ -195,6 +195,133 @@ fn chart_point_controls(
     changed
 }
 
+/// A point label flag shown with the value it inherits until it is overridden; hovering names
+/// that inherited value, so an unset checkbox never reads as an explicit choice.
+fn chart_point_flag(ui: &mut Ui, label: &str, value: &mut Option<bool>, inherited: bool) -> bool {
+    let mut shown = value.unwrap_or(inherited);
+    let response = ui.checkbox(&mut shown, crate::widgets::tr(ui, label));
+    let response = if value.is_some() {
+        response
+    } else {
+        response.on_hover_text(format!(
+            "{}: {}",
+            crate::widgets::tr(ui, "Inherited"),
+            crate::widgets::tr(ui, if inherited { "on" } else { "off" })
+        ))
+    };
+    if response.changed() {
+        *value = Some(shown);
+        true
+    } else {
+        false
+    }
+}
+
+/// A committed text field whose hint shows the value the point inherits from the chart.
+fn chart_point_text(ui: &mut Ui, id: egui::Id, current: &str, hint: &str, label: &str) -> Option<String> {
+    let draft = id.with("draft");
+    let mut text = ui.data_mut(|d| d.get_temp::<String>(draft)).unwrap_or_else(|| current.to_string());
+    let r = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(id)
+            .desired_width(ui.spacing().text_edit_width)
+            .hint_text(hint),
+    );
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), label));
+    if r.lost_focus() {
+        ui.data_mut(|d| d.remove::<String>(draft));
+        return (!crate::framework::escape_pressed(ui.ctx())).then_some(text);
+    }
+    if r.has_focus() {
+        ui.data_mut(|d| d.insert_temp(draft, text));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(draft));
+    }
+    None
+}
+
+/// Content and formatting overrides for one data label, stored in the chart's
+/// `data_label_options.points`; "Clear point label" drops the override so the chart's own
+/// label options apply again.
+fn chart_data_label_point_controls(
+    ui: &mut Ui,
+    chart: &gridcraft_engine::model::Chart,
+    options: &mut gridcraft_engine::model::ChartDataLabels,
+    point: usize,
+) -> bool {
+    let index = (point - 1) as u16;
+    let inherited = (
+        options.show_value,
+        options.show_series_name,
+        options.show_category_name,
+        options.show_percentage,
+        options.show_legend_key,
+        options.position.clone(),
+        options.number_format.clone(),
+    );
+    let mut changed = false;
+    let mut clear = false;
+    {
+        let spec = options.points.entry(index).or_default();
+        chart_section(ui, "Label Options", |ui| {
+            changed |= ui.checkbox(&mut spec.delete, crate::widgets::tr(ui, "Delete label")).changed();
+            ui.label(crate::widgets::tr(ui, "The label inherits the chart's options until you change one."));
+            ui.separator();
+            ui.label(crate::widgets::tr(ui, "Label Contains"));
+            changed |= chart_point_flag(ui, "Value", &mut spec.show_value, inherited.0);
+            changed |= chart_point_flag(ui, "Series name", &mut spec.show_series_name, inherited.1);
+            changed |= chart_point_flag(ui, "Category name", &mut spec.show_category_name, inherited.2);
+            changed |= chart_point_flag(ui, "Percentage", &mut spec.show_percentage, inherited.3);
+            changed |= chart_point_flag(ui, "Legend key", &mut spec.show_legend_key, inherited.4);
+            ui.label(crate::widgets::tr(ui, "Position"));
+            let inherited_label = inherited.5.as_deref().and_then(data_label_position_label).unwrap_or("Automatic");
+            let selected = spec.position.as_deref().and_then(data_label_position_label).unwrap_or(inherited_label);
+            ComboBox::from_id_salt(("data_label_point_position", chart.id, point))
+                .selected_text(crate::widgets::tr(ui, selected))
+                .show_ui(ui, |ui| {
+                    let automatic = spec.position.is_none();
+                    if ui.selectable_label(automatic, crate::widgets::tr(ui, "Automatic")).clicked() && !automatic {
+                        spec.position = None;
+                        changed = true;
+                    }
+                    for (value, label) in DATA_LABEL_POSITIONS {
+                        let supported = data_label_position_supported(chart.kind, value);
+                        let response = ui.add_enabled(
+                            supported,
+                            egui::Button::selectable(spec.position.as_deref() == Some(value), crate::widgets::tr(ui, label)),
+                        );
+                        if !supported {
+                            response.on_disabled_hover_text(crate::widgets::tr(ui, "Not supported by this chart type."));
+                        } else if response.clicked() {
+                            spec.position = Some(value.to_string());
+                            changed = true;
+                        }
+                    }
+                });
+            ui.label(crate::widgets::tr(ui, "Number Format"));
+            let hint = inherited.6.clone().unwrap_or_else(|| crate::widgets::tr(ui, "Inherited from chart").to_string());
+            if let Some(code) = chart_point_text(
+                ui,
+                ui.scope_id().with(("data_label_point_number_format", chart.id, point)),
+                spec.number_format.as_deref().unwrap_or(""),
+                &hint,
+                crate::widgets::tr(ui, "Number Format"),
+            ) {
+                spec.number_format = if code.trim().is_empty() { None } else { Some(code) };
+                changed = true;
+            }
+            ui.small(crate::widgets::tr(ui, "Examples: 0.00; 0%; 0.00E+00."));
+            ui.separator();
+            clear = ui.button(crate::widgets::tr(ui, "Clear point label")).clicked();
+        });
+    }
+    if clear {
+        options.points.remove(&index);
+        changed = true;
+    }
+    changed
+}
+
 /// The marker-shape dropdown shared by series and point formatting.
 fn chart_marker_picker(ui: &mut Ui, id_salt: &str, marker: &mut Option<String>) -> bool {
     let old = marker.clone();
@@ -835,13 +962,19 @@ fn chart_section_with(ui: &mut Ui, label: &str, default_open: bool, body: impl F
 }
 
 /// The text-formatting block an element's Text Options pages edit. Data labels carry their own
-/// block inside `data_label_options`; every other element uses the chart-format text roles.
+/// block inside `data_label_options`, or in the selected point's override; every other element
+/// uses the chart-format text roles.
 fn chart_element_text(
     format: &mut gridcraft_engine::model::ChartFormat,
     element: crate::chartview::ChartElement,
+    point: usize,
 ) -> Option<&mut gridcraft_engine::model::ChartTextFormat> {
     if element == crate::chartview::ChartElement::DataLabels {
-        return Some(&mut format.data_label_options.get_or_insert_default().text);
+        let options = format.data_label_options.get_or_insert_default();
+        if point > 0 {
+            return Some(&mut options.points.entry((point - 1) as u16).or_default().text);
+        }
+        return Some(&mut options.text);
     }
     crate::chart_tools::text_role(element).map(|role| format.text.entry(role.to_string()).or_default())
 }
@@ -859,6 +992,11 @@ const DATA_LABEL_POSITIONS: [(&str, &str); 9] = [
     ("left", "Left"),
     ("right", "Right"),
 ];
+
+/// The pane label for a DrawingML data-label position.
+fn data_label_position_label(position: &str) -> Option<&'static str> {
+    DATA_LABEL_POSITIONS.iter().find(|(value, _)| *value == position).map(|(_, label)| *label)
+}
 
 /// Whether `kind` places its data labels at `position`, matching Excel's per-chart-type list.
 fn data_label_position_supported(kind: gridcraft_engine::model::ChartKind, position: &str) -> bool {
@@ -989,6 +1127,44 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
         chart_tile_row(ui, chart_pane_tiles(selected), &mut page);
     }
     ui.ctx().data_mut(|d| d.insert_temp(page_id, page));
+    // Data labels edit either the chart-wide options or one point's override; the selector picks
+    // which, and keeps the choice while browsing the element's pages.
+    let label_point_count = if selected == ChartElement::DataLabels {
+        app.session
+            .active()
+            .map(|d| {
+                gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart)
+                    .series
+                    .iter()
+                    .map(|series| series.values.len())
+                    .max()
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let mut label_point = 0usize;
+    if label_point_count > 0 && (category == 1 || page != 2) {
+        let key = ui.scope_id().with(("chart_data_label_point", id));
+        let mut picked = ui.ctx().data_mut(|d| d.get_temp::<usize>(key)).unwrap_or(0);
+        if picked > label_point_count {
+            picked = 0;
+        }
+        ui.horizontal(|ui| {
+            ui.label(crate::widgets::tr(ui, "Point"));
+            ComboBox::from_id_salt(("chart_data_label_point", id))
+                .selected_text(if picked == 0 { "All".to_string() } else { format!("Point {picked}") })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut picked, 0, crate::widgets::tr(ui, "All"));
+                    for n in 1..=label_point_count {
+                        ui.selectable_value(&mut picked, n, format!("Point {n}"));
+                    }
+                });
+        });
+        ui.ctx().data_mut(|d| d.insert_temp(key, picked));
+        label_point = picked;
+    }
     ui.separator();
     let mut format = chart.format.clone();
     let mut changed = false;
@@ -1020,7 +1196,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
         if category == 1 {
             ui.push_id(("chart_text_options", id, format!("{selected:?}"), page), |ui| match page {
                 21 => {
-                    if let Some(text) = chart_element_text(&mut format, selected) {
+                    if let Some(text) = chart_element_text(&mut format, selected, label_point) {
                         changed |= chart_effects_controls(ui, &mut text.effects);
                     } else {
                         chart_disabled_section(ui, "Text Effects", "Text effects are not modelled for this element.");
@@ -1029,7 +1205,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 22 => chart_disabled_section(ui, "Text Box", "Text box alignment, direction and margins are not modelled."),
                 _ => {
                     chart_section(ui, "Text Fill", |ui| {
-                        if let Some(text) = chart_element_text(&mut format, selected) {
+                        if let Some(text) = chart_element_text(&mut format, selected, label_point) {
                             let mut color = text.color;
                             let mut gradient = text.gradient.clone();
                             let mut pattern = text.pattern.clone();
@@ -1053,6 +1229,16 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 ChartElement::ChartArea => Some(&mut format.chart_area.effects),
                 ChartElement::PlotArea => Some(&mut format.plot_area.effects),
                 ChartElement::Series(i) if i < chart.series.len() => Some(&mut format.series.entry(i).or_default().effects),
+                ChartElement::DataLabels if label_point > 0 => Some(
+                    &mut format
+                        .data_label_options
+                        .get_or_insert_default()
+                        .points
+                        .entry((label_point - 1) as u16)
+                        .or_default()
+                        .text
+                        .effects,
+                ),
                 _ => crate::chart_tools::text_role(selected).map(|role| &mut format.text.entry(role.to_string()).or_default().effects),
             };
             if let Some(effects) = effects {
@@ -1216,7 +1402,12 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
             }
             ChartElement::DataLabels if page == 0 => {
                 let options = format.data_label_options.get_or_insert_default();
-                changed |= chart_surface(app, ui, &mut options.fill);
+                if label_point > 0 {
+                    let point = options.points.entry((label_point - 1) as u16).or_default();
+                    changed |= chart_surface(app, ui, &mut point.fill);
+                } else {
+                    changed |= chart_surface(app, ui, &mut options.fill);
+                }
             }
             ChartElement::Legend if page == 1 => {
                 chart_section(ui, "Legend Options", |ui| {
@@ -1243,6 +1434,10 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 });
             }
             ChartElement::DataLabels if page == 1 => {
+                if label_point > 0 {
+                    let options = format.data_label_options.get_or_insert_default();
+                    changed |= chart_data_label_point_controls(ui, chart, options, label_point);
+                } else {
                 chart_section(ui, "Label Options", |ui| {
                     let mut on = chart.data_labels;
                     if ui.checkbox(&mut on, crate::widgets::tr(ui, "Show Data Labels")).changed() {
@@ -1308,6 +1503,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                     ui.small(crate::widgets::tr(ui, "Examples: 0.00; 0%; 0.00E+00."));
                 });
                 ui.label(crate::widgets::tr(ui, "Use Home > Font to format the selected chart text."));
+                }
             }
             ChartElement::XAxisTitle | ChartElement::YAxisTitle if page == 1 => {
                 let x = selected == ChartElement::XAxisTitle;
