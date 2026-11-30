@@ -22,7 +22,7 @@ pub(crate) const CATALOG: &[(&str, &str)] = &[
     ("100% Stacked Column", "100% 堆疊直條圖"),
     ("100% Stacked Line", "100% 堆疊折線圖"),
     ("100% Stacked Line with Markers", "含標記的 100% 堆疊折線圖"),
-    ("2-Color Scale", "二色色階"),
+    ("2-Color Scale", "雙色色階"),
     ("20% - Accent1", "20% - 輔色 1"),
     ("20% - Accent2", "20% - 輔色 2"),
     ("20% - Accent3", "20% - 輔色 3"),
