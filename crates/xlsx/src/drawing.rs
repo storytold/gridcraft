@@ -10,7 +10,9 @@ use std::fmt::Write as _;
 
 use craft_xlsx::{Anchor as CraftAnchor, Drawing as CraftDrawing, Item as CraftItem, Marker as CraftMarker, Placement as CraftPlacement};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
-use gridcraft_model::{Anchor, AnchorMode, ChartFormat, Color, Image, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme};
+use gridcraft_model::{
+    Anchor, AnchorMode, ChartFormat, Color, Image, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme, preset_from_xml_name,
+};
 
 use crate::IoError;
 use crate::read::Ctx;
@@ -313,7 +315,9 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
     if let Some(shape) = ink::read(obj, anchor) {
         return Some(shape);
     }
-    let prst = sp.child("prstGeom").and_then(|g| g.attr("prst")).unwrap_or("rect");
+    let prst_name = sp.child("prstGeom").and_then(|g| g.attr("prst"));
+    let preset = prst_name.and_then(preset_from_xml_name);
+    let prst = prst_name.unwrap_or("rect");
     let tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).is_some_and(|c| c.flag("txBox", false));
     let ln = sp.child("ln");
     let arrow = ln.is_some_and(|l| l.child("tailEnd").or_else(|| l.child("headEnd")).is_some_and(|t| t.attr("type").is_some_and(|v| v != "none")));
@@ -365,6 +369,7 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
             fill: Color::Auto,
             line: ink,
             text,
+            preset: None,
             format: Default::default(),
             rotation: 0.0,
             math: Default::default(),
@@ -381,7 +386,7 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
         .and_then(|r| r.parse::<f64>().ok())
         .filter(|r| r.is_finite())
         .map_or(0.0, |r| ((r / 60000.0).rem_euclid(360.0)) as f32);
-    Some(Shape { id: 0, kind, anchor, fill, line, text, format, rotation, math: Default::default() })
+    Some(Shape { id: 0, kind, preset, anchor, fill, line, text, format, rotation, math: Default::default() })
 }
 
 /// A shape's text formatting: vertical anchor (`a:bodyPr anchor`), the first paragraph's
@@ -799,7 +804,7 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
 }
 
 fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
-    let (prst, tx) = match sh.kind {
+    let (fallback, tx) = match sh.kind {
         ShapeKind::Rectangle => ("rect", false),
         ShapeKind::RoundedRectangle => ("roundRect", false),
         ShapeKind::Ellipse => ("ellipse", false),
@@ -809,6 +814,7 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
         ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation => ("rect", true),
         ShapeKind::Icon | ShapeKind::Ink => ("rect", false),
     };
+    let prst = sh.preset.map_or(fallback, |preset| preset.xml_name());
     let _ = write!(
         s,
         "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",

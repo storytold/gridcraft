@@ -949,6 +949,7 @@ mod tests {
                 text: String::new(),
                 rotation: 0.0,
                 format: ShapeFormat::default(),
+                preset: None,
                 math: EquationCache::default(),
             }),
             ObjKind::Slicer => {

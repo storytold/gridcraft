@@ -6,7 +6,7 @@ use gridcraft_formula::adjust::{Axis, Edit};
 use gridcraft_model::{
     Anchor, BorderLine, BorderStyle, Borders, Cell, CellPicture, CfOperator, CfRule, CfValueKind, Chart, ChartKind, Color, Comment, CondFormat, Fill,
     Formula, Hyperlink, Image, LegendPos, ObjKind, ObjRef, Series, Shape, ShapeKind, Sheet, Sparkline, SparklineKind, Style, Table, TableColumn,
-    TotalsFn, Underline, Workbook,
+    TotalsFn, Underline, Workbook, preset_from_xml_name,
 };
 use serde_json::{Value as Json, json};
 
@@ -142,7 +142,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shapes",
             ["Insert", "Illustrations"],
             None,
-            "{kind: rectangle|roundedRectangle|ellipse|triangle|line|arrow|textBox, at?, width?, height?, text?, fill?, line?}",
+            "{kind: rectangle|roundedRectangle|ellipse|triangle|line|arrow|textBox, preset?: <ECMA-376 preset name, e.g. roundRect|star5|flowChartDecision>, at?, width?, height?, text?, fill?, line?}",
             has_doc,
             insert_shape
         ),

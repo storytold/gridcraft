@@ -6,6 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::style::{Color, Style};
 
+pub use gridcraft_shapes::ShapePreset;
+
+/// The preset an `a:prstGeom/@prst` token names, if it is one of the ECMA-376 [`ShapePreset`]s.
+pub fn preset_from_xml_name(name: &str) -> Option<ShapePreset> {
+    ShapePreset::ALL.iter().copied().find(|preset| preset.xml_name() == name)
+}
+
 mod pivot;
 mod print;
 
@@ -1060,6 +1067,10 @@ pub enum ShapeKind {
 pub struct Shape {
     pub id: u32,
     pub kind: ShapeKind,
+    /// The ECMA-376 preset this shape was drawn as (`a:prstGeom/@prst`), when it has one.
+    /// `kind` stays the geometric fallback for presets without a legacy kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<ShapePreset>,
     pub anchor: Anchor,
     pub fill: Color,
     pub line: Color,
