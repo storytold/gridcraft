@@ -1,0 +1,12 @@
+[package]
+name = "gridcraft-shapes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GridCraft shape presets: the 187 ECMA-376 ST_ShapeType values, metadata and geometry"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }

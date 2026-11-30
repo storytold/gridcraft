@@ -3032,6 +3032,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gridcraft-shapes"
+version = "0.20.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "gridcraft-ui-egui"
 version = "0.20.0"
 dependencies = [
