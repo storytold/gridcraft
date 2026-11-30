@@ -619,7 +619,7 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
         });
         ui.add_space(8.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("  OK  ").clicked() {
+            if ui.button(format!("  {}  ", tr(ui, "OK"))).clicked() {
                 close = true;
             }
         });
