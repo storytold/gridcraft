@@ -582,3 +582,23 @@ fn concatenate_x_budget_counts_retained_sort_keys() {
     let error = eval_error(r##"CONCATENATEX(CROSSJOIN(CROSSJOIN(Items, Items), Items), BLANK(), "", REPT("x", 32767))"##);
     assert!(error.contains("maximum supported length"), "{error}");
 }
+
+#[test]
+fn datatable_datetime_accepts_documented_text_values() {
+    let value = eval(r#"MAXX(DATATABLE("When", DATETIME, { { "2009-04-15 02:45:21" } }), [When])"#);
+    assert_eq!(value, Scalar::DateTime(39918.11482638889));
+}
+
+#[test]
+fn to_csv_handles_long_delimiters_without_false_overlap() {
+    // Neither a proper prefix nor a proper suffix of the delimiter overlaps the cell, so no quotes.
+    let text = "b".repeat(6) + "d";
+    let delimiter = "a".to_string() + &"b".repeat(6) + "c";
+    let source = format!("TOCSV(DATATABLE(\"C\", STRING, {{ {{ \"{text}\" }} }}), 1, \"{delimiter}\", FALSE)");
+    let output = match eval(&source) {
+        Scalar::String(text) => text,
+        other => panic!("{other:?}"),
+    };
+    assert!(!output.starts_with('"'));
+    assert!(output.ends_with('d'));
+}

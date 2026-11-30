@@ -457,3 +457,10 @@ fn validate_call_reports_arities_and_kinds() {
     assert!(call_errors("VALUES ( Store )").is_empty());
     assert!(call_errors("SUMMARIZECOLUMNS ( )").is_empty());
 }
+
+#[test]
+fn summarize_accepts_extension_columns_without_group_by_columns() {
+    let call = parse("SUMMARIZE ( Sales, \"Total\", SUM ( Sales[Amount] ) )");
+    let ExprKind::Call(call) = &call.kind else { panic!("expected a call") };
+    assert!(validate_call(call).is_empty(), "{:?}", validate_call(call));
+}

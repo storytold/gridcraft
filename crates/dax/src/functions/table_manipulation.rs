@@ -494,6 +494,8 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         &[
             overload(&[ParamKind::Table]),
             overload(&[ParamKind::Table, ParamKind::Reference]),
+            // Extension columns need no group-by column: `SUMMARIZE(Sales, "Total", SUM(…))`.
+            overload(&[ParamKind::Table, ParamKind::Text, ParamKind::Expression]),
             variadic(&[ParamKind::Table, ParamKind::Reference, ParamKind::Any]),
         ],
         ReturnType::Table,

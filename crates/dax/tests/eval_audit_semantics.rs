@@ -486,3 +486,20 @@ fn a_table_filter_projects_inherited_pairs_in_either_order() {
     assert_eq!(eval_in_paired_sales(&outer(predicate_first)), Scalar::Integer(2));
     assert_eq!(eval_in_paired_sales(&outer(table_first)), Scalar::Integer(2));
 }
+
+#[test]
+fn a_projection_frame_falls_back_to_the_outer_row_for_omitted_columns() {
+    // The inner VALUES frame carries Sales lineage but only Region; Amount must come from the
+    // outer Sales row of the same iterator, not fail as out of range.
+    // Four distinct regions x the outer row's Amount for each of five rows.
+    assert_eq!(eval_in_sales("SUMX(Sales, SUMX(VALUES(Sales[Region]), Sales[Amount]))"), Scalar::Decimal(600.0));
+}
+
+#[test]
+fn keepfilters_discovers_the_columns_intersect_emits() {
+    let outer = |inner: &str| {
+        format!("CALCULATE(CALCULATE(COUNTROWS(Sales), {inner}), TREATAS({{ (\"East\", 1.0), (\"West\", 2.0) }}, Sales[Region], Sales[Amount]))")
+    };
+    assert_eq!(eval_in_paired_sales(&outer("Sales[Amount] = 2, KEEPFILTERS(INTERSECT(VALUES(Sales[Amount]), {2.0}))")), Scalar::Integer(1));
+    assert_eq!(eval_in_paired_sales(&outer("KEEPFILTERS(INTERSECT(VALUES(Sales[Amount]), {2.0})), Sales[Amount] = 2")), Scalar::Integer(1));
+}

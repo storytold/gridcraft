@@ -386,9 +386,8 @@ fn pivot_cross_is_bounded_by_max_cells() {
 #[test]
 fn a_dense_relationship_graph_reports_ambiguity_instead_of_searching_forever() {
     // Fourteen tables with a forward lookup relationship between every pair, plus a table no
-    // relationship reaches. Enumerating every simple path to `Nowhere` would take hundreds of
-    // thousands of steps, so the path search spends its budget and the field is rejected as
-    // ambiguous instead of being bound to a partial (or empty) chain.
+    // relationship reaches. The outgoing index lets the search prove `Nowhere` is unreachable
+    // (ForeignField), while a reachable target with several chains is still rejected as ambiguous.
     const TABLES: usize = 14;
     let mut tables = (0..TABLES)
         .map(|index| ModelTable {
@@ -421,9 +420,11 @@ fn a_dense_relationship_graph_reports_ambiguity_instead_of_searching_forever() {
     };
     model.parse_formulas().expect("model parses");
 
-    let error = PivotTable::new("p", "Rows").with_row_fields(vec!["Nowhere[Key]".into()]).render(&model).expect_err("exhausted path search");
+    let error = PivotTable::new("p", "Rows").with_row_fields(vec!["Nowhere[Key]".into()]).render(&model).expect_err("unreachable path");
+    assert!(matches!(&error, PivotTableError::ForeignField { field, .. } if field == "Key"), "{error:?}");
+    let error = PivotTable::new("p", "Rows").with_row_fields(vec!["T13[Key]".into()]).render(&model).expect_err("several paths");
     assert!(
-        matches!(&error, PivotTableError::AmbiguousFieldPath { field, table, source_table, .. } if field == "Key" && table == "Nowhere" && source_table == "T0"),
+        matches!(&error, PivotTableError::AmbiguousFieldPath { field, table, source_table, .. } if field == "Key" && table == "T13" && source_table == "T0"),
         "{error:?}"
     );
 }
@@ -468,4 +469,59 @@ fn label_cells_are_bounded_before_the_layout() {
         .with_max_cells(usize::MAX / 2);
     let error = pivot.render(&model).expect_err("label budget");
     assert!(matches!(&error, PivotTableError::TooManyLabels { .. }), "{error:?}");
+}
+
+#[test]
+fn leaf_label_cells_are_bounded_for_repeated_rows() {
+    // One leaf field repeated 1,001 times over 1,000 distinct rows: the measure-cell budget is
+    // satisfied (1,000 cells) but the stored label cells exceed MAX_LABEL_CELLS.
+    const ROWS: usize = 1_000;
+    const FIELDS: usize = 1_001;
+    let rows: Vec<Vec<Scalar>> = (0..ROWS).map(|index| vec![Scalar::Integer(index as i64)]).collect();
+    let mut model = DataModel {
+        tables: vec![ModelTable { name: "Wide".into(), columns: vec![ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }], rows }],
+        relationships: Vec::new(),
+        measures: vec![Measure { name: "One".into(), formula: "1".into(), table: Some("Wide".into()), format: None, expr: None }],
+    };
+    model.parse_formulas().expect("model parses");
+    let fields: Vec<String> = (0..FIELDS).map(|_| "Wide[Key]".to_string()).collect();
+    let pivot = PivotTable::new("Repeated labels", "One").with_row_fields(fields).with_max_cells(usize::MAX / 2);
+    let error = pivot.render(&model).expect_err("label budget");
+    assert!(matches!(&error, PivotTableError::TooManyLabels { .. }), "{error:?}");
+}
+
+#[test]
+fn a_wide_star_finds_a_direct_dimension_without_scanning_every_relationship() {
+    const DIMENSIONS: usize = 320;
+    let mut tables = Vec::with_capacity(DIMENSIONS + 1);
+    tables.push(ModelTable {
+        name: "Fact".into(),
+        columns: vec![ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }],
+        rows: vec![vec![Scalar::Integer(1)]],
+    });
+    for index in 0..DIMENSIONS {
+        tables.push(ModelTable {
+            name: format!("D{index}"),
+            columns: vec![ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }],
+            rows: vec![vec![Scalar::Integer(1)]],
+        });
+    }
+    let relationships = (0..DIMENSIONS)
+        .map(|index| Relationship {
+            from_table: "Fact".into(),
+            from_column: "Key".into(),
+            to_table: format!("D{index}"),
+            to_column: "Key".into(),
+            bidirectional: false,
+            inactive: false,
+        })
+        .collect::<Vec<_>>();
+    let mut model = DataModel {
+        tables,
+        relationships,
+        measures: vec![Measure { name: "Rows".into(), formula: "COUNTROWS(Fact)".into(), table: Some("Fact".into()), format: None, expr: None }],
+    };
+    model.parse_formulas().expect("model parses");
+    let table = PivotTable::new("p", "Rows").with_row_fields(vec!["D319[Key]".into()]).render(&model).expect("unique direct path");
+    assert_eq!(table.rows.len(), 1);
 }

@@ -585,8 +585,15 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn column_value(&self, table: usize, column: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
-        if let Some(frame) = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(table)) {
-            return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
+        // A projection frame may carry the table's lineage but omit the requested column
+        // (`VALUES(Sales[Region])` inside `SUMX(Sales, …)`): keep looking outward for the
+        // innermost frame that supplies both, and prefer it over a filter.
+        for frame in ctx.rows.iter().rev() {
+            if frame.lineage == Some(table)
+                && let Some(value) = frame.get(column)
+            {
+                return Ok(value.clone());
+            }
         }
         if let Some(values) = ctx.filters.filters.get(&(table, column))
             && values.len() == 1
@@ -1954,6 +1961,9 @@ impl<'a> Evaluator<'a> {
                 None => None,
             },
             BoundExpr::Call { spec, args } if spec.name == "FILTER" => self.emitted_columns(args.first()?),
+            // INTERSECT/EXCEPT keep the first operand's columns and lineage; a KEEPFILTERS around
+            // one protects those columns from an earlier sibling replacement.
+            BoundExpr::Call { spec, args } if spec.name == "INTERSECT" || spec.name == "EXCEPT" => self.emitted_columns(args.first()?),
             BoundExpr::Call { spec, args } if spec.name == "ALL" || spec.name == "REMOVEFILTERS" || spec.name == "ALLEXCEPT" => match args.first() {
                 Some(BoundExpr::Column { table, column }) => Some((*table, vec![*column])),
                 Some(inner) => self.emitted_columns(inner),
@@ -2590,8 +2600,7 @@ fn datatable_value(value: Scalar, declared: &str) -> Result<Scalar, EvalError> {
             .filter(|number| number.is_finite())
             .map(Scalar::Decimal)
             .ok_or_else(|| EvalError::new("DATATABLE value is not a number")),
-        "DATETIME" => value
-            .to_number()
+        "DATETIME" => support::date_value(&value)
             .filter(|number| number.is_finite())
             .map(Scalar::DateTime)
             .ok_or_else(|| EvalError::new("DATATABLE value is not a DateTime")),

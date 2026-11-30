@@ -410,25 +410,19 @@ fn rate_iteration(nper: f64, pmt: f64, mut pv: f64, mut fv: f64, advance: bool, 
     if value > -1.0 && value.is_finite() && rate_is_solution(nper, pmt_value, pv, fv, value) { Some(value) } else { None }
 }
 
-/// The annuity residual the solver drives to zero.
-fn rate_residual(nper: f64, pmt: f64, pv: f64, fv: f64, rate: f64) -> f64 {
-    let factor = growth(rate, nper);
-    let series = if rate == 0.0 { nper } else { growth_minus_one(rate, nper) / rate };
-    fv + pv * factor + pmt * series
-}
-
-/// Whether `rate` actually solves the annuity equation, at the scale of its terms.
+/// Whether `rate` actually solves the annuity equation, at the scale of its evaluated terms.
 fn rate_is_solution(nper: f64, pmt: f64, pv: f64, fv: f64, rate: f64) -> bool {
-    let residual = rate_residual(nper, pmt, pv, fv, rate);
-    // Scale to the equation's own terms: a fixed floor would accept a constant residual whenever
-    // the payments are small, so a change of monetary units must not turn a non-convergent
-    // equation into a solution.
     let factor = (1.0 + rate).powf(nper);
-    let series = if rate == 0.0 { nper } else { (factor - 1.0) / rate };
-    // The residual is the sum of these terms, so their magnitudes — not just the inputs — bound
-    // the rounding error left when they cancel at a root.
-    let scale = pv.abs().max(fv.abs()).max(pmt.abs() * nper.abs()).max((pv * factor).abs()).max((pmt * series).abs());
-    residual.is_finite() && residual.abs() <= 1e-9 * scale
+    let series = if rate == 0.0 { nper } else { growth_minus_one(rate, nper) / rate };
+    // The residual is the sum of these three terms. A single nonzero term is not a cancellation,
+    // so the scale must come from the terms themselves rather than the raw principal: at
+    // `RATE(120, 0, 1000, 0, 0, -0.3)` the only term is 1000·0.7^120 ≈ 2.6e-16, which must not
+    // pass just because the principal is 1000.
+    let pv_term = pv * factor;
+    let pmt_term = pmt * series;
+    let scale = pv_term.abs() + pmt_term.abs() + fv.abs();
+    let residual = fv + pv_term + pmt_term;
+    residual.is_finite() && scale > 0.0 && residual.abs() <= 1e-9 * scale
 }
 
 fn pduration(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
@@ -922,7 +916,17 @@ fn collect_cash_flows(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &
         }
         flow.offset = (flow.date - anchor) / 365.0;
     }
-    Ok(flows)
+    // Payments on the same date have the same discount factor, so sum them before solving: a
+    // schedule whose same-date payments cancel must not look like a root at an arbitrary guess.
+    let mut consolidated: Vec<CashFlow> = Vec::with_capacity(flows.len());
+    for flow in flows {
+        if let Some(existing) = consolidated.iter_mut().find(|candidate| candidate.date == flow.date) {
+            existing.value += flow.value;
+        } else {
+            consolidated.push(flow);
+        }
+    }
+    Ok(consolidated)
 }
 
 fn xnpv(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -993,6 +997,22 @@ fn xirr_value(flows: &[CashFlow], rate: f64) -> (f64, f64) {
     (value, derivative)
 }
 
+/// Whether `rate` is a root at the scale of the discounted terms that make up the residual.
+fn xirr_is_solution(flows: &[CashFlow], rate: f64) -> bool {
+    let mut residual = 0.0;
+    let mut scale = 0.0;
+    for flow in flows {
+        let factor = (flow.offset * rate.ln_1p()).exp();
+        if !factor.is_finite() || factor == 0.0 {
+            return false;
+        }
+        let term = flow.value / factor;
+        residual += term;
+        scale += term.abs();
+    }
+    residual.is_finite() && scale > 0.0 && residual.abs() <= 1e-9 * scale
+}
+
 fn solve_xirr(flows: &[CashFlow], guess: f64) -> Option<f64> {
     let scale = flows.iter().map(|flow| flow.value.abs()).sum::<f64>().max(1.0);
     let tolerance = 1e-12 * scale;
@@ -1005,7 +1025,7 @@ fn solve_xirr(flows: &[CashFlow], guess: f64) -> Option<f64> {
         if !f.is_finite() || !df.is_finite() {
             break;
         }
-        if f.abs() < tolerance {
+        if f.abs() < tolerance && xirr_is_solution(flows, value) {
             return Some(value);
         }
         if df == 0.0 {
@@ -1016,8 +1036,7 @@ fn solve_xirr(flows: &[CashFlow], guess: f64) -> Option<f64> {
             break;
         }
         if (next - value).abs() < 1e-14 {
-            let (f, _) = xirr_value(flows, next);
-            return if f.abs() < 1e-6 * scale { Some(next) } else { None };
+            return if xirr_is_solution(flows, next) { Some(next) } else { None };
         }
         value = next;
     }
@@ -1050,7 +1069,7 @@ fn solve_xirr(flows: &[CashFlow], guess: f64) -> Option<f64> {
         if !middle_value.is_finite() {
             return None;
         }
-        if middle_value.abs() < tolerance {
+        if middle_value.abs() < tolerance && xirr_is_solution(flows, middle) {
             return Some(middle);
         }
         if middle_value.signum() == lower_value.signum() {
@@ -1060,5 +1079,6 @@ fn solve_xirr(flows: &[CashFlow], guess: f64) -> Option<f64> {
             upper = middle;
         }
     }
-    Some((lower + upper) / 2.0)
+    let candidate = (lower + upper) / 2.0;
+    if xirr_is_solution(flows, candidate) { Some(candidate) } else { None }
 }

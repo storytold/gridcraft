@@ -1242,14 +1242,53 @@ fn csv_needs_quotes(text: &str, delimiter: &str) -> bool {
     if text.contains('"') || text.contains('\n') || text.contains('\r') || text.contains(delimiter) {
         return true;
     }
-    if delimiter.len() > 1 {
-        for (index, _) in delimiter.char_indices().skip(1) {
-            if text.ends_with(&delimiter[..index]) || text.starts_with(&delimiter[index..]) {
-                return true;
-            }
+    delimiter.len() > 1 && delimiter_overlap(text, delimiter)
+}
+
+/// Whether a proper suffix of `text` is a proper prefix of `delimiter`, or vice versa.
+///
+/// Both checks run the linear prefix-function scan, so a long delimiter cannot make quoting one
+/// field quadratic in its length.
+fn delimiter_overlap(text: &str, delimiter: &str) -> bool {
+    let pattern = delimiter.as_bytes();
+    let field = text.as_bytes();
+    if prefix_is_suffix(pattern, field) {
+        return true;
+    }
+    let reversed_pattern: Vec<u8> = pattern.iter().rev().copied().collect();
+    let reversed_field: Vec<u8> = field.iter().rev().copied().collect();
+    prefix_is_suffix(&reversed_pattern, &reversed_field)
+}
+
+/// Whether a nonempty proper prefix of `pattern` is a suffix of `text`.
+fn prefix_is_suffix(pattern: &[u8], text: &[u8]) -> bool {
+    if pattern.len() <= 1 {
+        return false;
+    }
+    let mut longest = vec![0usize; pattern.len()];
+    let mut matched = 0usize;
+    for index in 1..pattern.len() {
+        while matched > 0 && pattern[index] != pattern[matched] {
+            matched = longest[matched - 1];
+        }
+        if pattern[index] == pattern[matched] {
+            matched += 1;
+        }
+        longest[index] = matched;
+    }
+    let mut matched = 0usize;
+    for byte in text {
+        while matched > 0 && pattern[matched] != *byte {
+            matched = longest[matched - 1];
+        }
+        if pattern[matched] == *byte {
+            matched += 1;
+        }
+        if matched == pattern.len() {
+            matched = longest[matched - 1];
         }
     }
-    false
+    matched > 0
 }
 
 /// Appends `text` as one CSV field, quoted when needed and measured before it is built.

@@ -451,6 +451,10 @@ impl<'a> Plan<'a> {
             PivotLayout::Tabular | PivotLayout::Outline => self.row_fields.len(),
         };
         let label_cells = row_count.saturating_mul(label_width);
+        // Compact layout stores one joined label per field, so the per-leaf header text is
+        // `leaf groups × fields` even when the count above looks small.
+        let leaf_label_cells = row_groups.len().saturating_mul(self.row_fields.len());
+        let label_cells = label_cells.max(leaf_label_cells);
         if label_cells > MAX_LABEL_CELLS {
             return Err(PivotTableError::TooManyLabels { pivot: self.pivot.display_name(), labels: label_cells, limit: MAX_LABEL_CELLS });
         }
@@ -975,6 +979,17 @@ enum ChainSearch {
 /// The search is bounded by [`MAX_PATH_SEARCH_STEPS`]: a dense graph whose path count explodes
 /// returns [`ChainSearch::Exhausted`] instead of enumerating paths, and never a partial chain list.
 fn lookup_chains(model: &DataModel, source: usize, target: usize, limit: usize, include_inactive: bool) -> ChainSearch {
+    // Index each table's outgoing relationships once: a search that touches many tables must not
+    // rescan every relationship (and spend the step budget) for tables with no outgoing edge.
+    let mut outgoing: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+    for (index, relationship) in model.relationships.iter().enumerate() {
+        if relationship.inactive && !include_inactive {
+            continue;
+        }
+        let Some(from) = model.table_index(&relationship.from_table) else { continue };
+        let Some(to) = model.table_index(&relationship.to_table) else { continue };
+        outgoing.entry(from).or_default().push((to, index));
+    }
     let mut steps = 0usize;
     let mut chains = Vec::new();
     let mut stack: Vec<(usize, Vec<usize>, Vec<usize>)> = vec![(source, Vec::new(), vec![source])];
@@ -982,16 +997,11 @@ fn lookup_chains(model: &DataModel, source: usize, target: usize, limit: usize, 
         if !spend_step(&mut steps) {
             return ChainSearch::Exhausted;
         }
-        for (index, relationship) in model.relationships.iter().enumerate() {
+        for &(to, index) in outgoing.get(&table).map_or(&[][..], Vec::as_slice) {
             if !spend_step(&mut steps) {
                 return ChainSearch::Exhausted;
             }
-            if relationship.inactive && !include_inactive {
-                continue;
-            }
-            let Some(from) = model.table_index(&relationship.from_table) else { continue };
-            let Some(to) = model.table_index(&relationship.to_table) else { continue };
-            if from != table || id_visited(&visited, to) {
+            if id_visited(&visited, to) {
                 continue;
             }
             let mut next_chain = chain.clone();

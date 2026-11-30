@@ -289,3 +289,16 @@ fn cumulative_interest_at_a_tiny_rate_matches_ipmt() {
     let single = number("IPMT(1e-20, 1, 10, 1000, 0, 0)");
     assert!((cumulative - single).abs() < 1e-12, "CUMIPMT {cumulative} vs IPMT {single}");
 }
+
+#[test]
+fn rate_rejects_a_tiny_discounted_term_with_no_root() {
+    // 1000·(1+r)^120 never reaches zero for r > -1; the tiny residual at -0.3 is the only term,
+    // not a cancellation.
+    assert!(eval("RATE(120, 0, 1000, 0, 0, -0.3)").is_err());
+}
+
+#[test]
+fn xirr_consolidates_same_date_payments_and_uses_the_alternate() {
+    let source = r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 100, 44927.0 }, { 100, 45292.0 } }), [Amount], [Date], 1e12, 42)"#;
+    assert_eq!(eval(source), Ok(Scalar::Integer(42)));
+}

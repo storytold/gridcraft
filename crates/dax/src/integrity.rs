@@ -297,6 +297,7 @@ pub fn validate_model(model: &DataModel) -> IntegrityReport {
     let rows = model.tables.iter().map(|table| table.rows.len()).sum();
     let mut relationships: Vec<RelationshipCheck> = Vec::new();
     let mut adjacency: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+    let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
 
     for (index, relationship) in model.relationships.iter().enumerate() {
         let facts = match model_facts(model, &table_index, index, relationship) {
@@ -307,7 +308,7 @@ pub fn validate_model(model: &DataModel) -> IntegrityReport {
             }
         };
         let (check, mut relationship_findings) = check_relationship(&facts);
-        add_edges(&mut adjacency, &facts);
+        add_edges(&mut adjacency, &mut pairs, &facts);
         findings.append(&mut relationship_findings);
         relationships.push(check);
     }
@@ -328,11 +329,12 @@ impl ModelStorage {
         let mut findings: Vec<IntegrityFinding> = Vec::new();
         let mut relationships: Vec<RelationshipCheck> = Vec::new();
         let mut adjacency: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
 
         for (index, relationship) in self.relationships().iter().enumerate() {
             let facts = storage_facts(self, relationship, index);
             let (check, mut relationship_findings) = check_relationship(&facts);
-            add_edges(&mut adjacency, &facts);
+            add_edges(&mut adjacency, &mut pairs, &facts);
             findings.append(&mut relationship_findings);
             relationships.push(check);
         }
@@ -381,7 +383,7 @@ impl Occurrence {
     }
 }
 
-fn add_edges(adjacency: &mut BTreeMap<usize, Vec<(usize, usize)>>, facts: &RelationshipFacts) {
+fn add_edges(adjacency: &mut BTreeMap<usize, Vec<(usize, usize)>>, pairs: &mut BTreeSet<(usize, usize)>, facts: &RelationshipFacts) {
     // An inactive relationship takes no part in the default filter-propagation graph, so it cannot
     // close a chain: `USERELATIONSHIP` deactivates the other link between the same two tables.
     // Its own checks (keys, cardinality) still cover it.
@@ -396,9 +398,10 @@ fn add_edges(adjacency: &mut BTreeMap<usize, Vec<(usize, usize)>>, facts: &Relat
     //
     // A second active relationship between the same pair of tables is a filter path of its own,
     // in either direction, so it adds both edges and the pair closes a chain.
-    let duplicate =
-        adjacency.get(&facts.to_table_index).is_some_and(|neighbours| neighbours.iter().any(|(other, _)| *other == facts.from_table_index))
-            || adjacency.get(&facts.from_table_index).is_some_and(|neighbours| neighbours.iter().any(|(other, _)| *other == facts.to_table_index));
+    // A star's facts all point at the same dimension; scanning its growing neighbour list once
+    // per link would be quadratic, so active pairs are tracked in a set.
+    let pair = (facts.from_table_index.min(facts.to_table_index), facts.from_table_index.max(facts.to_table_index));
+    let duplicate = !pairs.insert(pair);
     adjacency.entry(facts.to_table_index).or_default().push((facts.from_table_index, facts.index));
     if facts.bidirectional || duplicate {
         adjacency.entry(facts.from_table_index).or_default().push((facts.to_table_index, facts.index));
