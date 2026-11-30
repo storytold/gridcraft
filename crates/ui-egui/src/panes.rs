@@ -4,7 +4,8 @@ use egui::{Color32, ComboBox, Ui, vec2};
 use serde_json::{Value as Json, json};
 
 use gridcraft_engine::model::{
-    ChartBlur, ChartEffects, ChartGlow, ChartReflection, ChartShadow, ChartSoftEdge, ObjKind, ObjRef,
+    ChartBlur, ChartEffects, ChartGlow, ChartGradient, ChartGradientPath, ChartGradientStop, ChartReflection, ChartShadow, ChartSoftEdge,
+    ObjKind, ObjRef,
 };
 
 use crate::SheetApp;
@@ -128,7 +129,7 @@ fn chart_series_controls(
     if page == 0 && point == 0 && !lines && chart.kind != ChartKind::Bubble {
         let spec = format.series.entry(i).or_default();
         chart_section(ui, "Chart Fill|Fill", |ui| {
-            changed |= chart_fill(ui, &mut spec.fill_color);
+            changed |= chart_fill_gradient(ui, &mut spec.fill_color, &mut spec.gradient);
         });
         chart_section(ui, "Chart|Border", |ui| {
             changed |= chart_number_f32(ui, "Border Width (pt)", &mut spec.border_width);
@@ -916,8 +917,11 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                     chart_section(ui, "Text Fill", |ui| {
                         if let Some(role) = crate::chart_tools::text_role(selected) {
                             let mut color = format.text.get(role).and_then(|text| text.color);
-                            if chart_color(ui, "Text Color & Transparency", &mut color) {
-                                format.text.entry(role.to_string()).or_default().color = color;
+                            let mut gradient = format.text.get(role).and_then(|text| text.gradient.clone());
+                            if chart_fill_gradient(ui, &mut color, &mut gradient) {
+                                let text = format.text.entry(role.to_string()).or_default();
+                                text.color = color;
+                                text.gradient = gradient;
                                 changed = true;
                             }
                         }
@@ -1279,7 +1283,7 @@ fn chart_section(ui: &mut Ui, label: &str, body: impl FnOnce(&mut Ui)) {
 fn chart_surface(ui: &mut Ui, surface: &mut gridcraft_engine::model::ChartSurface) -> bool {
     let mut changed = false;
     chart_section_closed(ui, "Chart Fill|Fill", |ui| {
-        changed |= chart_fill(ui, &mut surface.fill);
+        changed |= chart_fill_gradient(ui, &mut surface.fill, &mut surface.gradient);
     });
     chart_section_closed(ui, "Chart|Border", |ui| {
         changed |= chart_color(ui, "Border Color", &mut surface.border);
@@ -1564,6 +1568,201 @@ fn chart_tick_picker(ui: &mut Ui, label: &str, value: &mut Option<String>) -> bo
     old != *value
 }
 
+/// The gradient a `Gradient Fill` choice starts from: a light top-to-bottom ramp.
+fn chart_default_gradient() -> ChartGradient {
+    let mut gradient = ChartGradient::two_stop([255, 255, 255, 255], [166, 166, 166, 255]);
+    gradient.angle = Some(90.0);
+    gradient.path = Some(ChartGradientPath::Linear);
+    gradient
+}
+
+/// The gallery's two-stop presets, each with the angle that makes its name readable.
+fn chart_gradient_presets() -> [(&'static str, ChartGradient); 3] {
+    let preset = |from: [u8; 4], to: [u8; 4], angle: f32| {
+        let mut gradient = ChartGradient::two_stop(from, to);
+        gradient.angle = Some(angle);
+        gradient.path = Some(ChartGradientPath::Linear);
+        gradient
+    };
+    [
+        ("Light Variation", preset([255, 255, 255, 255], [217, 217, 217, 255], 90.0)),
+        ("Dark Variation", preset([89, 89, 89, 255], [0, 0, 0, 255], 90.0)),
+        ("Top Spotlight", preset([255, 255, 255, 255], [128, 128, 128, 255], 270.0)),
+    ]
+}
+
+/// Solid/No Fill/Automatic/Gradient choice plus the gradient editor. Choosing Gradient leaves the
+/// solid colour stored but unused; choosing Solid clears the gradient.
+fn chart_fill_gradient(ui: &mut Ui, solid: &mut Option<[u8; 4]>, gradient: &mut Option<ChartGradient>) -> bool {
+    let mut kind = if gradient.is_some() {
+        3
+    } else {
+        match solid {
+            None => 0,
+            Some(color) if color[3] == 0 => 1,
+            _ => 2,
+        }
+    };
+    let old = kind;
+    for (value, label) in [(0, "Automatic"), (1, "No Fill"), (2, "Solid Fill"), (3, "Gradient Fill")] {
+        ui.radio_value(&mut kind, value, crate::widgets::tr(ui, label));
+    }
+    if kind != old {
+        match kind {
+            0 => {
+                *solid = None;
+                *gradient = None;
+            }
+            1 => {
+                *solid = Some([0, 0, 0, 0]);
+                *gradient = None;
+            }
+            2 => {
+                *gradient = None;
+                if solid.is_none() {
+                    *solid = Some([128, 128, 128, 255]);
+                }
+            }
+            _ => {
+                if gradient.is_none() {
+                    *gradient = Some(chart_default_gradient());
+                }
+            }
+        }
+    }
+    let mut changed = kind != old;
+    if kind == 2 {
+        changed |= chart_color(ui, "Color", solid);
+    } else if kind == 3
+        && let Some(gradient) = gradient.as_mut()
+    {
+        chart_section(ui, "Gradient", |ui| changed |= chart_gradient_controls(ui, gradient));
+    }
+    changed
+}
+
+/// Presets, type (linear angle or radial path) and the stop list. Stops stay sanitized on write.
+fn chart_gradient_controls(ui: &mut Ui, gradient: &mut ChartGradient) -> bool {
+    let mut changed = false;
+    chart_section(ui, "Presets", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (label, preset) in chart_gradient_presets() {
+                if ui.button(crate::widgets::tr(ui, label)).clicked() {
+                    *gradient = preset;
+                    changed = true;
+                }
+            }
+        });
+        ui.small(crate::widgets::tr(ui, "A preset replaces both stops."));
+    });
+    chart_section(ui, "Type", |ui| {
+        let mut linear = !matches!(gradient.path, Some(ChartGradientPath::Circle | ChartGradientPath::Rect | ChartGradientPath::Shape));
+        let was_linear = linear;
+        ui.horizontal_wrapped(|ui| {
+            ui.radio_value(&mut linear, true, crate::widgets::tr(ui, "Linear"));
+            ui.radio_value(&mut linear, false, crate::widgets::tr(ui, "Radial"));
+        });
+        if linear != was_linear {
+            if linear {
+                gradient.angle = Some(gradient.angle.unwrap_or(0.0));
+                gradient.path = Some(ChartGradientPath::Linear);
+            } else {
+                gradient.angle = None;
+                if !matches!(gradient.path, Some(ChartGradientPath::Circle | ChartGradientPath::Rect | ChartGradientPath::Shape)) {
+                    gradient.path = Some(ChartGradientPath::Circle);
+                }
+            }
+            changed = true;
+        }
+        if linear {
+            changed |= chart_number_f32(ui, "Angle (0–359°)", &mut gradient.angle);
+        } else {
+            let mut path = gradient.path.unwrap_or(ChartGradientPath::Circle);
+            let old = path;
+            ui.horizontal_wrapped(|ui| {
+                for (value, label) in
+                    [(ChartGradientPath::Circle, "Circle"), (ChartGradientPath::Rect, "Rectangle"), (ChartGradientPath::Shape, "Shape")]
+                {
+                    ui.radio_value(&mut path, value, crate::widgets::tr(ui, label));
+                }
+            });
+            if path != old {
+                gradient.path = Some(path);
+                changed = true;
+            }
+        }
+    });
+    chart_section(ui, "Stops", |ui| {
+        ui.small(crate::widgets::tr(ui, "Two to ten stops, from 0% to 100%."));
+        changed |= chart_gradient_stops(ui, gradient);
+    });
+    if changed
+        && let Some(clean) = gradient.sanitized()
+    {
+        *gradient = clean;
+    }
+    changed
+}
+
+fn chart_gradient_stops(ui: &mut Ui, gradient: &mut ChartGradient) -> bool {
+    let mut changed = false;
+    let count = gradient.stops.len();
+    let can_remove = count > 2;
+    for index in 0..count {
+        let remove = ui
+            .push_id(("gradient_stop", index), |ui| {
+                let stop = &mut gradient.stops[index];
+                ui.label(format!("{} {}", crate::widgets::tr(ui, "Stop"), index + 1));
+                let mut position = Some(f64::from(stop.pos) / 10.0);
+                if chart_number(ui, "Position (%)", &mut position) {
+                    stop.pos = (position.unwrap_or(0.0).clamp(0.0, 100.0) * 10.0).round() as u16;
+                    changed = true;
+                }
+                let color_label = format!("{} {} — {}", crate::widgets::tr(ui, "Stop"), index + 1, crate::widgets::tr(ui, "Color"));
+                let mut color = Some(stop.color);
+                if chart_effect_color(ui, &color_label, &mut color) {
+                    if let Some(color) = color {
+                        stop.color = color;
+                    }
+                    changed = true;
+                }
+                changed |= chart_gradient_stop_transparency(ui, stop);
+                let remove_label = format!("{} {}", crate::widgets::tr(ui, "Remove Stop"), index + 1);
+                ui.add_enabled(can_remove, egui::Button::new(remove_label)).clicked()
+            })
+            .inner;
+        if remove {
+            gradient.stops.remove(index);
+            changed = true;
+            break;
+        }
+    }
+    if ui.add_enabled(gradient.stops.len() < 10, egui::Button::new(crate::widgets::tr(ui, "Add Stop"))).clicked() {
+        let pos = (0..=10).map(|i| i * 100).find(|pos| !gradient.stops.iter().any(|stop| stop.pos == *pos)).unwrap_or(500);
+        let color = gradient.stops.last().map_or([128, 128, 128, 255], |stop| stop.color);
+        gradient.stops.push(ChartGradientStop { pos, color, alpha: None });
+        changed = true;
+    }
+    changed
+}
+
+/// Excel shows transparency, while the model stores the inverse opacity; 0% is opaque (`None`).
+fn chart_gradient_stop_transparency(ui: &mut Ui, stop: &mut ChartGradientStop) -> bool {
+    let mut transparency = Some(100 - stop.alpha.unwrap_or(100));
+    if !chart_effect_percent(ui, "Transparency (%)", &mut transparency) {
+        return false;
+    }
+    let transparency = transparency.unwrap_or(0).min(100);
+    stop.alpha = if transparency >= 100 {
+        Some(0)
+    } else if transparency == 0 {
+        None
+    } else {
+        Some(100 - transparency)
+    };
+    true
+}
+
 /// Commit RGB/HEX and transparency edits as commands, rather than one undo entry per slider frame.
 fn chart_fill(ui: &mut Ui, value: &mut Option<[u8; 4]>) -> bool {
     let mut kind = match value {
@@ -1661,6 +1860,7 @@ fn chart_number(ui: &mut Ui, label: &str, value: &mut Option<f64>) -> bool {
                 "Line Width (pt)" | "Border Width (pt)" | "Marker Border Width (pt)" | "Border Width (pt; 0 = no border)" => "Width",
                 "Gap Width (0–500%)" => "Gap Width",
                 "Series Overlap (-100–100%)" => "Series Overlap",
+                "Position (%)" => "Position",
                 _ => label,
             };
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -1709,6 +1909,8 @@ fn chart_number(ui: &mut Ui, label: &str, value: &mut Option<f64>) -> bool {
                 (150.0, 0.0, 500.0, 1.0)
             } else if label == "Series Overlap (-100–100%)" {
                 (0.0, -100.0, 100.0, 1.0)
+            } else if label == "Position (%)" {
+                (50.0, 0.0, 100.0, 1.0)
             } else if matches!(label, "Major Unit" | "Minor Unit") {
                 (1.0, 0.000001, 1e100, 0.1)
             } else {

@@ -2,9 +2,9 @@
 //! gallery tiles that select a page, the section order per element, and the Alt Text section.
 
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gridcraft_engine::Session;
-use gridcraft_engine::model::ChartEffects;
+use gridcraft_engine::model::{ChartEffects, ChartGradientPath};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
@@ -12,6 +12,11 @@ type Harness = egui_kittest::Harness<'static, SheetApp>;
 
 /// A two-series line chart with the Format pane open on it.
 fn open_pane() -> (Harness, u32) {
+    open_pane_with("line")
+}
+
+/// A two-series chart of `kind` with the Format pane open on it.
+fn open_pane_with(kind: &str) -> (Harness, u32) {
     let mut session = Session::new();
     session.new_workbook();
     session
@@ -21,7 +26,11 @@ fn open_pane() -> (Harness, u32) {
         )
         .unwrap();
     session.execute("selection.set", json!({"range": "A1:C4"})).unwrap();
-    let chart = session.execute("insert.chart", json!({"type": "line", "subtype": "markers", "at": "E3"})).unwrap();
+    let mut params = json!({"type": kind, "at": "E3"});
+    if kind == "line" {
+        params["subtype"] = json!("markers");
+    }
+    let chart = session.execute("insert.chart", params).unwrap();
     let id = chart["chart"].as_u64().unwrap() as u32;
     let mut h = crate::support::harness(session, 4);
     h.state_mut().select_object_id(Some(id));
@@ -89,6 +98,24 @@ fn click_pane_button(h: &mut Harness, label: &str) {
         .unwrap_or_else(|| panic!("the pane offers {label}"))
         .click_accesskit();
     h.run_steps(2);
+}
+
+/// Opens the collapsed Fill section of the element's Fill & Line page.
+fn open_fill_section(h: &mut Harness) {
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Fill").click_accesskit();
+    h.run_steps(2);
+}
+
+fn click_fill_radio(h: &mut Harness, label: &str) {
+    h.get_all_by_role_and_label(Role::RadioButton, label)
+        .find(|node| node.rect().left() > 800.0)
+        .unwrap_or_else(|| panic!("the fill section offers {label}"))
+        .click_accesskit();
+    h.run_steps(2);
+}
+
+fn chart_area_gradient(h: &Harness, id: u32) -> Option<gridcraft_engine::model::ChartGradient> {
+    chart_format(h, id).chart_area.gradient
 }
 
 #[test]
@@ -301,4 +328,134 @@ fn text_effects_write_the_selected_text_role_effects() {
         format.text.get("chart").expect("the chart text role is stored").effects.outer_shadow.is_some(),
         "the preset lands on the selected text role"
     );
+}
+
+#[test]
+fn choosing_gradient_fill_writes_two_stops_in_one_chart_set() {
+    let (mut h, id) = open_pane();
+    open_fill_section(&mut h);
+    let sets = chart_set_count(&h);
+    click_fill_radio(&mut h, "Gradient Fill");
+    let gradient = chart_area_gradient(&h, id).expect("the chart area takes a gradient");
+    assert_eq!(gradient.stops.len(), 2, "the default gradient has two stops");
+    assert_eq!(gradient.stops[0].pos, 0);
+    assert_eq!(gradient.stops[0].color, [255, 255, 255, 255]);
+    assert_eq!(gradient.stops[1].pos, 1000);
+    assert_eq!(gradient.stops[1].color, [166, 166, 166, 255]);
+    assert_eq!(gradient.angle, Some(90.0), "the default gradient is vertical");
+    assert_eq!(gradient.path, Some(ChartGradientPath::Linear));
+    assert_eq!(chart_set_count(&h), sets + 1, "the choice is one chart.set");
+}
+
+#[test]
+fn a_gradient_preset_writes_its_two_stops_in_one_chart_set() {
+    let (mut h, id) = open_pane();
+    open_fill_section(&mut h);
+    click_fill_radio(&mut h, "Gradient Fill");
+    let sets = chart_set_count(&h);
+    click_pane_button(&mut h, "Top Spotlight");
+    let gradient = chart_area_gradient(&h, id).expect("the preset stores a gradient");
+    assert_eq!(gradient.stops.len(), 2);
+    assert_eq!(gradient.stops[0].color, [255, 255, 255, 255]);
+    assert_eq!(gradient.stops[1].color, [128, 128, 128, 255]);
+    assert_eq!(gradient.angle, Some(270.0), "the spotlight runs top to bottom");
+    assert_eq!(chart_set_count(&h), sets + 1, "the preset is one chart.set");
+}
+
+#[test]
+fn changing_the_gradient_angle_writes_it_in_one_chart_set() {
+    let (mut h, id) = open_pane();
+    open_fill_section(&mut h);
+    click_fill_radio(&mut h, "Gradient Fill");
+    let sets = chart_set_count(&h);
+    h.get_all_by_role_and_label(Role::Button, "+")
+        .find(|node| node.rect().left() > 800.0)
+        .expect("the angle field has a step button")
+        .click_accesskit();
+    h.run_steps(2);
+    assert_eq!(chart_area_gradient(&h, id).and_then(|gradient| gradient.angle), Some(91.0));
+    assert_eq!(chart_set_count(&h), sets + 1, "the step is one chart.set");
+}
+
+#[test]
+fn switching_back_to_solid_clears_the_gradient() {
+    let (mut h, id) = open_pane();
+    open_fill_section(&mut h);
+    click_fill_radio(&mut h, "Gradient Fill");
+    let sets = chart_set_count(&h);
+    click_fill_radio(&mut h, "Solid Fill");
+    let format = chart_format(&h, id);
+    assert!(format.chart_area.gradient.is_none(), "the gradient is gone");
+    assert_eq!(format.chart_area.fill, Some([128, 128, 128, 255]), "a solid colour replaces it");
+    assert_eq!(chart_set_count(&h), sets + 1, "the change is one chart.set");
+}
+
+#[test]
+fn a_radial_gradient_keeps_its_path_and_drops_the_angle() {
+    let (mut h, id) = open_pane();
+    open_fill_section(&mut h);
+    click_fill_radio(&mut h, "Gradient Fill");
+    click_fill_radio(&mut h, "Radial");
+    let gradient = chart_area_gradient(&h, id).expect("the radial gradient stays");
+    assert_eq!(gradient.angle, None, "a radial gradient has no linear angle");
+    assert_eq!(gradient.path, Some(ChartGradientPath::Circle));
+    click_fill_radio(&mut h, "Rectangle");
+    assert_eq!(
+        chart_area_gradient(&h, id).and_then(|gradient| gradient.path),
+        Some(ChartGradientPath::Rect),
+        "the path radios choose another shape"
+    );
+}
+
+#[test]
+fn the_stops_editor_guards_two_to_ten_stops() {
+    let (mut h, id) = open_pane();
+    open_fill_section(&mut h);
+    click_fill_radio(&mut h, "Gradient Fill");
+    assert!(
+        h.get_by_label("Remove Stop 1").accesskit_node().is_disabled(),
+        "two stops is the minimum, so no stop can be removed"
+    );
+    let sets = chart_set_count(&h);
+    click_pane_button(&mut h, "Remove Stop 1");
+    assert_eq!(chart_set_count(&h), sets, "a disabled remove sends nothing");
+    for _ in 0..8 {
+        click_pane_button(&mut h, "Add Stop");
+    }
+    assert_eq!(chart_area_gradient(&h, id).expect("the gradient stays").stops.len(), 10);
+    assert!(h.get_by_label("Add Stop").accesskit_node().is_disabled(), "ten stops is the maximum");
+    let sets = chart_set_count(&h);
+    click_pane_button(&mut h, "Add Stop");
+    assert_eq!(chart_area_gradient(&h, id).expect("the gradient stays").stops.len(), 10);
+    assert_eq!(chart_set_count(&h), sets, "a disabled add sends nothing");
+    for n in (3..=10).rev() {
+        click_pane_button(&mut h, &format!("Remove Stop {n}"));
+    }
+    assert_eq!(chart_area_gradient(&h, id).expect("the gradient stays").stops.len(), 2);
+    assert!(
+        h.get_by_label("Remove Stop 1").accesskit_node().is_disabled(),
+        "removal stops at the second stop"
+    );
+}
+
+#[test]
+fn the_gradient_fill_binds_the_selected_series() {
+    let (mut h, id) = open_pane_with("column");
+    select_element(&mut h, "Chart Area", "Series 1 — North");
+    // A filled series opens its Fill section by default.
+    click_fill_radio(&mut h, "Gradient Fill");
+    let gradient = chart_format(&h, id).series.get(&0).expect("the series format is stored").gradient.clone();
+    let gradient = gradient.expect("the series takes a gradient");
+    assert_eq!(gradient.stops.len(), 2);
+    assert!(chart_format(&h, id).chart_area.gradient.is_none(), "the chart area keeps its own fill");
+}
+
+#[test]
+fn text_fill_offers_gradient_on_the_text_role() {
+    let (mut h, id) = open_pane();
+    h.get_all_by_role_and_label(Role::Button, "Text Options").find(|node| node.rect().left() > 800.0).unwrap().click();
+    h.run_steps(2);
+    click_fill_radio(&mut h, "Gradient Fill");
+    let gradient = chart_format(&h, id).text.get("chart").and_then(|text| text.gradient.clone());
+    assert_eq!(gradient.expect("the text role takes a gradient").stops.len(), 2);
 }
