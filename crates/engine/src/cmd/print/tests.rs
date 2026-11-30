@@ -1725,7 +1725,7 @@ fn a_missing_picture_part_is_reported_and_the_rest_prints_and_saves() {
     for i in 0..zip.len() {
         let mut f = zip.by_index(i).unwrap();
         let mut body = String::new();
-        if f.name().ends_with(".rels") && std::io::Read::read_to_string(&mut f, &mut body).is_ok() {
+        if f.name().is_ok_and(|n| n.ends_with(".rels")) && std::io::Read::read_to_string(&mut f, &mut body).is_ok() {
             assert!(!body.contains("missing.png"), "{body}");
         }
     }

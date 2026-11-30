@@ -328,7 +328,7 @@ mod tests {
             name: name.into(),
             content_type: if name.ends_with(".png") { "image/png".into() } else { String::new() },
             data: Arc::from(data),
-            rels,
+            rels, ..PreservedPart::default()
         };
         Preserved {
             rels: vec![rel("rId3", "xl/drawings/vmlDrawing2.vml")],
