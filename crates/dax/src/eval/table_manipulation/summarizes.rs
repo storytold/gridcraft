@@ -330,6 +330,12 @@ fn group_value(ev: &Evaluator<'_>, row: &[Scalar], access: &ColumnAccess, cache:
     Err(EvalError::new(format!("column [{}] is not available in this table", access.name)))
 }
 
+/// Relationship equality: numbers compare by value and text under the model collation, the same
+/// rule [`relationship_key`] buckets by.
+fn values_equal_for_relationship(left: &Scalar, right: &Scalar) -> bool {
+    left.strict_eq(right) || left.compare(right) == Some(Ordering::Equal)
+}
+
 /// Follows the resolved active relationships for one row, reusing the key map each relationship
 /// built on first use. The relationships are tried in model order and the map's bucket is
 /// re-checked with `strict_eq`, matching the original row-by-row linear scan.
@@ -342,7 +348,7 @@ fn related_value(ev: &Evaluator<'_>, row: &[Scalar], links: &[RelatedLink], cach
         let Some(target_table) = model.tables.get(link.target_table) else { continue };
         for index in indices {
             let Some(target_row) = target_table.rows.get(*index) else { continue };
-            if target_row.get(link.target_key).is_some_and(|value| value.strict_eq(key)) {
+            if target_row.get(link.target_key).is_some_and(|value| values_equal_for_relationship(value, key)) {
                 return target_row.get(link.target_column).cloned();
             }
         }
@@ -637,14 +643,14 @@ fn prepare_group(
                 .any(|(table, column, keys)| ctx.filters.filters.get(&(*table, *column)).is_some_and(|outer| !keys.is_subset(outer)));
             // Tuple filters this group installed on the lineage table narrow in memory as well;
             // one on another table has to go through the evaluator.
-            let mut group_tuples: Option<&crate::eval::RowTuples> = None;
+            let mut group_tuples: Option<&Vec<crate::eval::RowTuples>> = None;
             let mut tuple_elsewhere = false;
-            for (table, tuples) in &filters.tuples {
-                if ctx.filters.tuples.get(table) == Some(tuples) {
+            for (table, groups) in &filters.tuples {
+                if ctx.filters.tuples.get(table) == Some(groups) {
                     continue;
                 }
                 if *table == lineage {
-                    group_tuples = Some(tuples);
+                    group_tuples = Some(groups);
                 } else {
                     tuple_elsewhere = true;
                 }
@@ -937,6 +943,14 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                     };
                     filters.filters.insert(key, merged);
                 }
+                // The tuple representation is part of the filter too: dropping it would let the
+                // KEEPFILTERS argument widen the rows instead of narrowing them.
+                for (table, groups) in applied.tuples {
+                    for group in groups {
+                        let columns = group.iter().next().map(|(columns, _)| columns.clone()).unwrap_or_default();
+                        filters.push_tuples(table, columns, group.into_iter().map(|(_, values)| values));
+                    }
+                }
                 return Ok(());
             }
             "TREATAS" => {
@@ -1003,7 +1017,7 @@ fn apply_table_values(ev: &Evaluator<'_>, table: &TableValue, filters: &mut Filt
     for (table_index, columns) in by_table {
         if columns.len() > 1 {
             let rows = table.rows.iter().map(|row| columns.iter().filter_map(|(position, _)| row.get(*position)).map(distinct_key).collect());
-            filters.set_tuples(table_index, columns.iter().map(|(_, column)| *column).collect(), rows);
+            filters.push_tuples(table_index, columns.iter().map(|(_, column)| *column).collect(), rows);
         } else if let Some((position, column_index)) = columns.first() {
             let keys: BTreeSet<ScalarKey> =
                 table.rows.iter().filter_map(|row| row.get(*position)).map(|value| folded_key(&ScalarKey::from(value))).collect();
@@ -1040,7 +1054,7 @@ impl LineageBase {
     /// The base rows matching every group value set: a column with several keys is an OR and
     /// different columns are ANDed, exactly as a [`FilterContext`] reads them. Only a matching row
     /// is cloned, so a group pays for its own rows rather than for the whole lineage.
-    fn matching(&self, sets: &[(usize, usize, BTreeSet<ScalarKey>)], tuple: Option<&crate::eval::RowTuples>) -> Vec<Vec<Scalar>> {
+    fn matching(&self, sets: &[(usize, usize, BTreeSet<ScalarKey>)], tuple: Option<&Vec<crate::eval::RowTuples>>) -> Vec<Vec<Scalar>> {
         // Probe the narrowest single-value bucket from the per-column index and check the
         // remaining predicates on those rows only. A tuple filter probes its first column.
         let mut probes: Vec<(usize, ScalarKey)> = sets
@@ -1048,7 +1062,7 @@ impl LineageBase {
             .filter(|(table, _, _)| *table == self.lineage)
             .flat_map(|(_, column, keys)| keys.iter().map(move |key| (*column, key.clone())))
             .collect();
-        if let Some((columns, values)) = tuple.and_then(|tuples| tuples.iter().next())
+        if let Some((columns, values)) = tuple.and_then(|groups| groups.first()).and_then(|tuples| tuples.iter().next())
             && let (Some(column), Some(key)) = (columns.first(), values.first())
         {
             probes.push((*column, key.clone()));
@@ -1066,9 +1080,11 @@ impl LineageBase {
                 sets.iter().all(|(table, column, keys)| {
                     *table == self.lineage
                         && keys.contains(&row.get(*column).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
-                }) && tuple.is_none_or(|tuples| {
-                    tuples.iter().any(|(columns, values)| {
-                        columns.iter().zip(values).all(|(column, key)| row.get(*column).is_some_and(|value| distinct_key(value) == *key))
+                }) && tuple.is_none_or(|groups| {
+                    groups.iter().all(|tuples| {
+                        tuples.iter().any(|(columns, values)| {
+                            columns.iter().zip(values).all(|(column, key)| row.get(*column).is_some_and(|value| distinct_key(value) == *key))
+                        })
                     })
                 })
             })
@@ -1262,7 +1278,9 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         let mut selection_filters = measure_filters.clone();
         for (dimension, depth) in parsed.dimensions.iter().zip(&selection) {
             for (level, expr) in &dimension.filters {
-                if *depth > *level {
+                // `depth` counts rolled-up levels from the end and `level` counts levels from the
+                // start, so a filter after level L applies from the selection that retains L.
+                if *depth >= dimension.levels.len() - *level {
                     apply_filter_arg(ev, expr, &mut selection_filters, ctx)?;
                 }
             }

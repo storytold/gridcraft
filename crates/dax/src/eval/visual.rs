@@ -97,17 +97,29 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str) -> Result<Axis, EvalError
     if key.is_empty() {
         return Err(EvalError::new("visual calculation cannot locate the current row: the row carries no model columns"));
     }
+    // An exhausted budget must fail before the axis is materialized, or an `IFERROR` inside an
+    // iterator would materialize a fresh axis for every later row.
+    charge(name, 0)?;
     let value = ev.table(table, &ctx.filters);
     // Charge the axis rows before copying them into the axis, so a rejected charge leaves no
     // materialization behind.
     charge(name, value.rows.len())?;
     let matches = |row: &Vec<Scalar>| key.iter().all(|(column, key)| row.get(*column).is_some_and(|value| same_value(key, value)));
-    // Duplicate axis values are told apart by the frame's position in the table it came from; the
-    // values are checked as well, so a frame from a derived table falls back to the first match.
-    let positioned = frame.position.filter(|position| value.rows.get(*position).is_some_and(matches));
+    // A frame's position identifies an axis row only when the iterator walked a table with as
+    // many rows as the axis: a derived table's index (after `FILTER` dropped rows) means nothing.
+    let positioned = frame.position.filter(|position| frame.table_rows == Some(value.rows.len()) && value.rows.get(*position).is_some_and(matches));
     let current = match positioned {
         Some(position) => position,
-        None => value.rows.iter().position(matches).ok_or_else(|| EvalError::new("the current row is not part of the visual axis"))?,
+        None => {
+            let mut matching = value.rows.iter().enumerate().filter(|(_, row)| matches(row)).map(|(position, _)| position);
+            match (matching.next(), matching.next()) {
+                (Some(position), None) => position,
+                (Some(_), Some(_)) => {
+                    return Err(EvalError::new("visual calculation cannot tell duplicate axis rows apart; use a table with a key column"));
+                }
+                (None, _) => return Err(EvalError::new("the current row is not part of the visual axis")),
+            }
+        }
     };
     Ok(Axis { table, columns: value.columns, rows: value.rows, current })
 }
@@ -171,12 +183,53 @@ fn boolean_arg(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, index:
     value.to_bool().ok_or_else(|| EvalError::new("expected a Boolean argument"))
 }
 
-/// `FIRST`/`LAST`: the expression at the first or last row of the axis.
+/// `FIRST`/`LAST`: the expression at the first or last row of the axis, in the order the
+/// `ORDERBY`-style arguments name when they are supplied (model order otherwise).
 fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let axis = axis(ev, ctx, name)?;
     let expr = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a column")))?;
     charge(name, 1)?;
-    let position = if name.eq_ignore_ascii_case("FIRST") { Some(0) } else { axis.rows.len().checked_sub(1) };
+    // Arguments after the expression and the axis hint are the sort columns; a `DEFAULT`/`FIRST`/
+    // `LAST`/`NONE` keyword (or a string spelling of one) is the blanks/reset clause, not a key.
+    let order: Vec<&BoundExpr> = args
+        .iter()
+        .skip(2)
+        .take_while(|arg| {
+            let keyword = match arg {
+                BoundExpr::Keyword(word) => Some(word.as_str()),
+                BoundExpr::Literal(Literal::String(word)) => Some(word.as_str()),
+                _ => None,
+            };
+            !keyword.is_some_and(|word| {
+                ["DEFAULT", "FIRST", "LAST", "NONE", "KEEP"].iter().any(|known| word.eq_ignore_ascii_case(known))
+                    || word.eq_ignore_ascii_case("ROWS")
+                    || word.eq_ignore_ascii_case("COLUMNS")
+            })
+        })
+        .collect();
+    let position = if axis.rows.is_empty() {
+        None
+    } else if order.is_empty() {
+        Some(if name.eq_ignore_ascii_case("FIRST") { 0 } else { axis.rows.len() - 1 })
+    } else {
+        // Sort the axis positions by the order expressions, evaluated in each axis row.
+        let mut keys: Vec<(usize, Vec<Scalar>)> = Vec::with_capacity(axis.rows.len());
+        for position in 0..axis.rows.len() {
+            let mut values = Vec::with_capacity(order.len());
+            for key in &order {
+                values.push(eval_at(ev, key, ctx, &axis, position)?);
+            }
+            keys.push((position, values));
+        }
+        keys.sort_by(|(_, left), (_, right)| {
+            left.iter()
+                .zip(right)
+                .map(|(left, right)| total_order(left, right))
+                .find(|ordering| *ordering != Ordering::Equal)
+                .unwrap_or(Ordering::Equal)
+        });
+        Some(if name.eq_ignore_ascii_case("FIRST") { keys[0].0 } else { keys[keys.len() - 1].0 })
+    };
     match position {
         Some(position) => eval_at(ev, expr, ctx, &axis, position),
         None => Ok(Scalar::Blank),

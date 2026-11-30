@@ -213,16 +213,19 @@ fn generate_series_decimal_stops_at_the_end() {
     let short = table("GENERATESERIES ( 0, 0.9999999999995, 1 )");
     assert_eq!(short.rows, vec![vec![Scalar::Decimal(0.0)]]);
 
-    // A step whose accumulated value passes `End` is not emitted: 3 * 0.1 is 0.30000000000000004,
-    // above 0.3, so the series stops at 0.2.
+    // A step that is `End` up to binary rounding is the endpoint: 3 * 0.1 is 0.30000000000000004
+    // and is clamped to 0.3, and Microsoft's documented `GENERATESERIES(1.2, 2.4, 0.4)` keeps its
+    // four rows with the last value at 2.4, not 2.4000000000000004.
     let tenths = table("GENERATESERIES ( 0, 0.3, 0.1 )");
-    assert_eq!(tenths.rows.len(), 3);
-    let last = tenths.rows[2][0].to_number().unwrap_or(f64::NAN);
-    assert!((last - 0.2).abs() < 1e-12, "{last}");
+    assert_eq!(tenths.rows.len(), 4);
+    assert_eq!(tenths.rows[3], vec![Scalar::Decimal(0.3)]);
+    let documented = table("GENERATESERIES ( 1.2, 2.4, 0.4 )");
+    assert_eq!(documented.rows.len(), 4);
+    assert_eq!(documented.rows[3], vec![Scalar::Decimal(2.4)]);
 
-    // One ulp below the first step stays out of the series.
+    // One ulp below the first step is still the endpoint: the value is clamped, never above End.
     let nearly = table("GENERATESERIES ( 0, 0.9999999999999999, 1 )");
-    assert_eq!(nearly.rows, vec![vec![Scalar::Decimal(0.0)]]);
+    assert_eq!(nearly.rows, vec![vec![Scalar::Decimal(0.0)], vec![Scalar::Decimal(0.9999999999999999)]]);
 }
 
 #[test]

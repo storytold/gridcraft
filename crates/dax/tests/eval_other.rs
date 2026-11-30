@@ -339,9 +339,12 @@ fn rank_matches_the_current_row_within_its_partition() {
 }
 
 #[test]
-fn rank_requires_a_current_row() {
-    assert!(eval("RANK(SKIP, Sales, ORDERBY(Sales[Amount]))").is_err());
-    assert!(eval("RANK(\"SKIP\", Sales, ORDERBY(Sales[Amount]))").is_err());
+fn rank_is_blank_without_a_current_row() {
+    // "RANK returns a blank value for total rows": outside a row context and without a
+    // single-value filter there is no row to rank.
+    assert_eq!(eval("RANK(SKIP, Sales, ORDERBY(Sales[Amount]))"), Ok(Scalar::Blank));
+    assert_eq!(eval("RANK(\"SKIP\", Sales, ORDERBY(Sales[Amount]))"), Ok(Scalar::Blank));
+    // ROWNUMBER has no blank contract: it needs the current row.
     assert!(eval("ROWNUMBER(Sales, ORDERBY(Sales[Amount]))").is_err());
 }
 

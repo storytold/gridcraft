@@ -208,12 +208,16 @@ fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     let date = matches!(values.first(), Some(Scalar::DateTime(_)));
     let mut rows = Vec::with_capacity(count);
     for step in 0..count {
-        let value = start + step as f64 * increment;
-        // The sequence stops at the last value that is at most `End`. The step estimate allows a
-        // division tolerance (`0.3 / 0.1`), so the strict check here is what keeps a final value
-        // such as `1.0` out of a series ending at `0.9999999999999999`.
+        let mut value = start + step as f64 * increment;
+        // The sequence stops at `End`: a step whose value is `End` up to binary rounding
+        // (`1.2 + 3 * 0.4` is `2.4000000000000004`) is the endpoint itself, and anything further
+        // is past it.
         if value > end {
-            break;
+            let tolerance = end.abs().max(1.0) * f64::EPSILON * 4.0;
+            if value - end > tolerance {
+                break;
+            }
+            value = end;
         }
         let scalar = if date { Scalar::DateTime(value) } else { Scalar::Decimal(value) };
         rows.push(vec![scalar]);

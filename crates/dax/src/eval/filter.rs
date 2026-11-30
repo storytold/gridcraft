@@ -545,8 +545,9 @@ fn partition_ranges(entries: &[RowEntry]) -> Vec<std::ops::Range<usize>> {
 
 /// The current row of a window function evaluated without a row frame, identified from the outer
 /// filter context: the `MATCHBY` columns when the call has them, otherwise the plain-column
-/// `ORDERBY` keys, otherwise every relation column. Every identifying column must be pinned to a
-/// single value; anything less leaves the row unresolved instead of guessing.
+/// `ORDERBY` keys, together with the `PARTITIONBY` columns, and otherwise every relation column.
+/// Every identifying column must be pinned to a single value; anything less leaves the row
+/// unresolved, and a pin that still matches several rows is ambiguous rather than guessed.
 fn pinned_entry(
     ev: &Evaluator<'_>,
     relation: &TableValue,
@@ -554,24 +555,30 @@ fn pinned_entry(
     entries: &[RowEntry],
     ctx: &Context,
 ) -> Result<Option<usize>, EvalError> {
-    let mut pinned: Vec<(usize, Scalar)> = Vec::new();
+    let mut columns: Vec<(usize, usize)> = Vec::new();
     if !clause.match_by.is_empty() {
-        for (table, column) in &clause.match_by {
-            let Some(value) = single_filter_value(ctx, *table, *column) else { return Ok(None) };
-            pinned.push((relation_position(ev, relation, *table, *column)?, value));
-        }
+        columns.extend(clause.match_by.iter().copied());
     } else {
         for key in &clause.order {
-            let BoundExpr::Column { table, column } = key.expr else {
-                pinned.clear();
-                break;
-            };
-            let Some(value) = single_filter_value(ctx, table, column) else {
-                pinned.clear();
-                break;
-            };
-            pinned.push((relation_position(ev, relation, table, column)?, value));
+            match key.expr {
+                BoundExpr::Column { table, column } => columns.push((table, column)),
+                _ => {
+                    columns.clear();
+                    break;
+                }
+            }
         }
+    }
+    // A partition is part of the identity: two partitions can hold the same value.
+    for (table, column) in &clause.partitions {
+        if !columns.contains(&(*table, *column)) {
+            columns.push((*table, *column));
+        }
+    }
+    let mut pinned: Vec<(usize, Scalar)> = Vec::new();
+    for (table, column) in columns {
+        let Some(value) = single_filter_value(ctx, table, column) else { return Ok(None) };
+        pinned.push((relation_position(ev, relation, table, column)?, value));
     }
     if pinned.is_empty() {
         let Some(lineage) = relation.lineage else { return Ok(None) };
@@ -584,9 +591,16 @@ fn pinned_entry(
     if pinned.is_empty() {
         return Ok(None);
     }
-    Ok(entries
+    let mut matching = entries
         .iter()
-        .position(|entry| pinned.iter().all(|(position, value)| entry.row.get(*position).is_some_and(|candidate| candidate.strict_eq(value)))))
+        .enumerate()
+        .filter(|(_, entry)| pinned.iter().all(|(position, value)| entry.row.get(*position).is_some_and(|candidate| values_equal(candidate, value))))
+        .map(|(index, _)| index);
+    match (matching.next(), matching.next()) {
+        (Some(index), None) => Ok(Some(index)),
+        (Some(_), Some(_)) => Err(EvalError::new("the window function's filters match more than one row; add a MATCHBY clause")),
+        (None, _) => Ok(None),
+    }
 }
 
 /// The single value an outer filter pins on a column; several values leave it open.
@@ -1165,7 +1179,7 @@ fn apply_table_filter(ev: &Evaluator<'_>, table: &TableValue, filters: &mut Filt
         // A multi-column filter table is a set of rows: projecting it into independent column sets
         // would admit combinations the table never held.
         let rows = table.rows.iter().map(|row| positions.iter().filter_map(|position| row.get(*position)).map(distinct_key).collect());
-        filters.set_tuples(lineage, columns, rows);
+        filters.push_tuples(lineage, columns, rows);
     } else if let Some((position, model_column)) = positions.first().zip(columns.first()) {
         let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
         filters.set(lineage, *model_column, keys);

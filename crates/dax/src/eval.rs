@@ -177,7 +177,7 @@ pub struct FilterContext {
     /// Multi-column filters: a row of `table` must match one listed `(columns, values)` tuple. A
     /// filter table with several columns is a set of *rows*, not independent per-column sets, so
     /// `(A=1,B=1)` and `(A=2,B=2)` must not admit `(A=1,B=2)`.
-    pub tuples: BTreeMap<usize, RowTuples>,
+    pub tuples: BTreeMap<usize, Vec<RowTuples>>,
     /// Relationship behaviour set by `USERELATIONSHIP`/`CROSSFILTER` inside CALCULATE:
     /// relationship index -> [`RelationshipFlow`].
     pub relationships: BTreeMap<usize, RelationshipFlow>,
@@ -198,18 +198,21 @@ impl FilterContext {
         self.tuples.remove(&table);
     }
 
-    /// Replaces `table`'s multi-column filter with the rows of a filter table, keeping each row's
-    /// values together.
-    pub(crate) fn set_tuples(&mut self, table: usize, columns: Vec<usize>, rows: impl Iterator<Item = Vec<ScalarKey>>) {
-        self.tuples.insert(table, rows.map(|values| (columns.clone(), values)).collect());
+    /// Adds one multi-column filter table for `table`: its rows stay together, and several filter
+    /// tables on the same table are ANDed rather than replacing each other.
+    pub(crate) fn push_tuples(&mut self, table: usize, columns: Vec<usize>, rows: impl Iterator<Item = Vec<ScalarKey>>) {
+        let set: RowTuples = rows.map(|values| (columns.clone(), values)).collect();
+        self.tuples.entry(table).or_default().push(set);
     }
 
     /// Whether `row` matches every multi-column filter of its table. A table without tuple
     /// filters admits every row the per-column filters already keep.
     fn matches_tuples(&self, table: usize, row: &[Scalar]) -> bool {
-        let Some(tuples) = self.tuples.get(&table) else { return true };
-        tuples.iter().any(|(columns, values)| {
-            columns.iter().zip(values).all(|(column, key)| row.get(*column).is_some_and(|value| *key == distinct_key(value)))
+        let Some(groups) = self.tuples.get(&table) else { return true };
+        groups.iter().all(|tuples| {
+            tuples.iter().any(|(columns, values)| {
+                columns.iter().zip(values).all(|(column, key)| row.get(*column).is_some_and(|value| *key == distinct_key(value)))
+            })
         })
     }
 
@@ -240,6 +243,9 @@ pub(crate) struct RowFrame {
     /// The row's index in the table the iterator walked, when it knows: visual calculations use
     /// it to tell duplicate axis rows apart by identity instead of by value.
     pub(crate) position: Option<usize>,
+    /// The row count of the table the frame was read from: a position only identifies an axis row
+    /// when that table held as many rows as the axis (a derived table's index means nothing).
+    pub(crate) table_rows: Option<usize>,
 }
 
 impl RowFrame {
@@ -790,7 +796,7 @@ impl<'a> Evaluator<'a> {
         if !visited.insert(table) {
             return false;
         }
-        if filters.filters.keys().any(|(filtered, _)| *filtered == table) {
+        if filters.filters.keys().any(|(filtered, _)| *filtered == table) || filters.tuples.contains_key(&table) {
             return true;
         }
         for (index, relationship) in self.model.relationships.iter().enumerate() {
@@ -1665,6 +1671,15 @@ impl<'a> Evaluator<'a> {
                 for (key, state) in narrowed.relationships {
                     filters.relationships.insert(key, state);
                 }
+                for (table, groups) in narrowed.tuples {
+                    for group in groups {
+                        filters.push_tuples(
+                            table,
+                            group.iter().next().map(|(columns, _)| columns.clone()).unwrap_or_default(),
+                            group.into_iter().map(|(_, values)| values),
+                        );
+                    }
+                }
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "ALLCROSSFILTERED" => {
@@ -1677,7 +1692,7 @@ impl<'a> Evaluator<'a> {
                 let mut reachable = BTreeSet::from([*table]);
                 loop {
                     let mut grew = false;
-                    for relationship in &self.model.relationships {
+                    for (index, relationship) in self.model.relationships.iter().enumerate() {
                         if relationship.inactive {
                             continue;
                         }
@@ -1686,9 +1701,22 @@ impl<'a> Evaluator<'a> {
                         else {
                             continue;
                         };
-                        if reachable.contains(&from) || reachable.contains(&to) {
-                            grew |= reachable.insert(from);
+                        // Only an edge along which a filter reaches the target can restrict it: a
+                        // filter on `from` flows to `to` when the flow is one-to-many, and a
+                        // filter on `to` flows to `from` when it is many-to-one.
+                        let flow = filters
+                            .relationships
+                            .get(&index)
+                            .copied()
+                            .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+                        // Mirror `table_inner`: a filter on `to` restricts `from` when the flow is
+                        // one-to-many, and a filter on `from` restricts `to` when it is
+                        // many-to-one.
+                        if reachable.contains(&from) && flow.one_to_many {
                             grew |= reachable.insert(to);
+                        }
+                        if reachable.contains(&to) && flow.many_to_one {
+                            grew |= reachable.insert(from);
                         }
                     }
                     if !grew {
@@ -1722,7 +1750,7 @@ impl<'a> Evaluator<'a> {
                     // A multi-column filter table is a set of rows, so its columns stay together:
                     // `(A=1, B=1)` and `(A=2, B=2)` must not admit `(A=1, B=2)`.
                     let rows = table.rows.iter().map(|row| positions.iter().filter_map(|position| row.get(*position)).map(distinct_key).collect());
-                    filters.set_tuples(table_index, columns, rows);
+                    filters.push_tuples(table_index, columns, rows);
                 } else if let Some((position, model_column)) = positions.first().zip(columns.first()) {
                     let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
                     filters.set(table_index, *model_column, keys);
@@ -1992,7 +2020,8 @@ fn is_removal_modifier(expr: &BoundExpr) -> bool {
     matches!(expr, BoundExpr::Call { spec, .. }
         if spec.name.eq_ignore_ascii_case("ALL")
             || spec.name.eq_ignore_ascii_case("REMOVEFILTERS")
-            || spec.name.eq_ignore_ascii_case("ALLEXCEPT"))
+            || spec.name.eq_ignore_ascii_case("ALLEXCEPT")
+            || spec.name.eq_ignore_ascii_case("ALLCROSSFILTERED"))
 }
 
 /// Whether a scalar is a NaN number. [`ScalarKey`] folds NaNs into one key while `strict_eq`

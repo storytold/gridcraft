@@ -651,29 +651,31 @@ fn current_row_index(
     ctx: &Context,
 ) -> Result<Option<usize>, EvalError> {
     let frame = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(relation_table));
-    let mut wanted: Vec<(usize, Scalar)> = Vec::new();
+    // The third slot marks a `PARTITIONBY` value: partitions compare with BLANK kept apart from
+    // zero, while the other identity columns use the value comparison.
+    let mut wanted: Vec<(usize, Scalar, bool)> = Vec::new();
     if let Some(frame) = frame {
         if match_by.is_empty() {
             for (position, column) in frame.model_columns.iter().enumerate() {
                 if let (Some(column), Some(value)) = (column, frame.values.get(position)) {
-                    wanted.push((*column, value.clone()));
+                    wanted.push((*column, value.clone(), false));
                 }
             }
         } else {
             for expr in match_by {
                 let (_, column) = resolve_column_reference(ev, expr, ctx, "MATCHBY")?;
                 let value = frame.get(column).cloned().ok_or_else(|| EvalError::new("MATCHBY column is not part of the current row"))?;
-                wanted.push((column, value));
+                wanted.push((column, value, false));
             }
             // `matchBy` identifies the row together with `partitionBy`, so a `MATCHBY` column only
             // has to be unique inside its partition.
             for expr in partition {
                 let (_, column) = resolve_column_reference(ev, expr, ctx, "PARTITIONBY")?;
-                if wanted.iter().any(|(existing, _)| *existing == column) {
+                if wanted.iter().any(|(existing, _, _)| *existing == column) {
                     continue;
                 }
                 let value = frame.get(column).cloned().ok_or_else(|| EvalError::new("PARTITIONBY column is not part of the current row"))?;
-                wanted.push((column, value));
+                wanted.push((column, value, true));
             }
         }
     } else {
@@ -682,31 +684,40 @@ fn current_row_index(
                 continue;
             }
             if let Some(value) = values.iter().next() {
-                wanted.push((column, value.to_scalar()));
+                wanted.push((column, value.to_scalar(), false));
             }
         }
     }
     if wanted.is_empty() {
-        return Err(EvalError::new("RANK/ROWNUMBER requires a row context or a single-value filter context"));
+        return Ok(None);
     }
     // `wanted` holds model column indexes; the relation may be a projection of the model table
     // (`ALL(Sales[Region])`), so translate each to its position in the relation by name.
     let names = ev.model().tables.get(relation_table).map(|table| &table.columns);
-    let wanted: Vec<(usize, Scalar)> = wanted
+    let wanted: Vec<(usize, Scalar, bool)> = wanted
         .into_iter()
-        .filter_map(|(column, value)| {
+        .filter_map(|(column, value, partition)| {
             let name = names?.get(column)?.name.as_str();
-            table.column_index(name).map(|position| (position, value))
+            table.column_index(name).map(|position| (position, value, partition))
         })
         .collect();
     if wanted.is_empty() {
-        return Err(EvalError::new("RANK/ROWNUMBER requires a row context or a single-value filter context"));
+        return Ok(None);
     }
     table
         .rows
         .iter()
-        .position(|row| wanted.iter().all(|(column, value)| row.get(*column).is_some_and(|candidate| values_match(candidate, value))))
+        .position(|row| {
+            wanted.iter().all(|(column, value, partition)| {
+                row.get(*column).is_some_and(|candidate| if *partition { partition_match(candidate, value) } else { values_match(candidate, value) })
+            })
+        })
         .map_or(Ok(None), |index| Ok(Some(index)))
+}
+
+/// Partition identity: BLANK is its own partition, never equal to zero.
+fn partition_match(left: &Scalar, right: &Scalar) -> bool {
+    left.is_blank() == right.is_blank() && values_match(left, right)
 }
 
 fn compare_values(left: &Scalar, right: &Scalar, descending: bool, blanks: BlanksOrder) -> Ordering {
