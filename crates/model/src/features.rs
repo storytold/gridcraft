@@ -936,6 +936,118 @@ impl ChartPattern {
     }
 }
 
+/// How a picture fill repeats across the shape (`a:tile`).
+///
+/// Offsets are percentages of the picture and may be negative; scales are percentages where 100
+/// keeps the picture's own size. [`Self::sanitized`] drops non-finite values and clamps the rest.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartTile {
+    /// Horizontal offset in percent (−100 to 100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_x: Option<f32>,
+    /// Vertical offset in percent (−100 to 100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_y: Option<f32>,
+    /// Horizontal scale in percent (0 to 100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_x: Option<f32>,
+    /// Vertical scale in percent (0 to 100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_y: Option<f32>,
+    /// DrawingML `a:tile@algn` alignment token, such as `tl`, `ctr`, or `br`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<String>,
+    /// DrawingML `a:tile@flip` token: `none`, `x`, `y`, or `xy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<String>,
+}
+
+impl ChartTile {
+    /// The tile clamped to what can be rendered, or `None` when nothing is set.
+    ///
+    /// Non-finite offsets and scales are dropped; offsets are clamped to −100–100 percent and
+    /// scales to 0–100 percent. Empty alignment and mirror tokens are dropped.
+    pub fn sanitized(self) -> Option<Self> {
+        let token = |value: Option<String>| value.map(|value| value.trim().to_ascii_lowercase()).filter(|value| !value.is_empty());
+        let tile = Self {
+            offset_x: self.offset_x.and_then(|value| value.is_finite().then(|| value.clamp(-100.0, 100.0))),
+            offset_y: self.offset_y.and_then(|value| value.is_finite().then(|| value.clamp(-100.0, 100.0))),
+            scale_x: self.scale_x.and_then(|value| value.is_finite().then(|| value.clamp(0.0, 100.0))),
+            scale_y: self.scale_y.and_then(|value| value.is_finite().then(|| value.clamp(0.0, 100.0))),
+            align: token(self.align),
+            mirror: token(self.mirror),
+        };
+        (tile != Self::default()).then_some(tile)
+    }
+}
+
+/// A picture fill (`a:blipFill`): encoded image bytes, optionally cropped and tiled.
+///
+/// `data` uses the same shared, base64-in-JSON byte representation as [`Image::data`], so copies
+/// of a workbook (undo steps included) keep sharing one payload.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartPictureFill {
+    /// Encoded image bytes (PNG/JPEG/GIF/BMP/TIFF/EMF/WMF), base64 in JSON; shared like an
+    /// [`Image`]'s bytes.
+    #[serde(with = "crate::b64::shared")]
+    pub data: std::sync::Arc<Vec<u8>>,
+    /// The image's MIME type, one of `image/png`, `image/jpeg`, `image/gif`, `image/bmp`,
+    /// `image/tiff`, `image/x-emf`, or `image/x-wmf`.
+    pub mime: String,
+    /// Opacity in percent (0–100); `None` is fully opaque.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<u8>,
+    /// Tiling; `None` stretches the picture across the fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tile: Option<ChartTile>,
+    /// Crop rectangle `[left, top, right, bottom]` in percent of the picture (0–100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_rect: Option<[f32; 4]>,
+}
+
+impl ChartPictureFill {
+    /// The fill clamped to what can be rendered, or `None` when it cannot: empty data or a MIME
+    /// type other than `image/png|jpeg|gif|bmp|tiff|emf|wmf` (the `x-emf`/`x-wmf` spellings and
+    /// `image/jpg` are accepted and normalized). Alpha is clamped to 0–100, tiling and the crop
+    /// rectangle are sanitized, and non-finite crop values become 0.
+    pub fn sanitized(self) -> Option<Self> {
+        if self.data.is_empty() {
+            return None;
+        }
+        let lower = self.mime.trim().to_ascii_lowercase();
+        let mime = match lower.as_str() {
+            "image/png" => "image/png",
+            "image/jpeg" | "image/jpg" => "image/jpeg",
+            "image/gif" => "image/gif",
+            "image/bmp" => "image/bmp",
+            "image/tiff" => "image/tiff",
+            "image/emf" | "image/x-emf" => "image/x-emf",
+            "image/wmf" | "image/x-wmf" => "image/x-wmf",
+            _ => return None,
+        }
+        .to_string();
+        let source_rect = self.source_rect.map(|rect| {
+            let mut rect = rect.map(|value| if value.is_finite() { value.clamp(0.0, 100.0) } else { 0.0 });
+            if rect[0] > rect[2] {
+                rect.swap(0, 2);
+            }
+            if rect[1] > rect[3] {
+                rect.swap(1, 3);
+            }
+            rect
+        });
+        Some(Self {
+            data: self.data,
+            mime,
+            alpha: self.alpha.map(|alpha| alpha.min(100)),
+            tile: self.tile.and_then(ChartTile::sanitized),
+            source_rect,
+        })
+    }
+}
+
 /// Text overrides for one chart role, such as `title`, `x_axis`, or `legend`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -949,6 +1061,9 @@ pub struct ChartTextFormat {
     /// Pattern fill; when present the solid `color` and `gradient` are ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<ChartPattern>,
+    /// Picture fill; when present the solid `color`, `gradient`, and `pattern` are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<ChartPictureFill>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     /// Drawn in capitals (`cap="all"` in a file's text properties).
@@ -969,6 +1084,9 @@ pub struct ChartSurface {
     /// Pattern fill; when present the solid `fill` and `gradient` are ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<ChartPattern>,
+    /// Picture fill; when present the solid `fill`, `gradient`, and `pattern` are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<ChartPictureFill>,
     pub border: Option<[u8; 4]>,
     pub border_width: Option<f32>,
     /// Effects written into the surface's `a:effectLst`.
@@ -983,9 +1101,9 @@ impl ChartSurface {
         *self == Self::default()
     }
 
-    /// The solid fill that applies: a gradient or pattern, when present, replaces it.
+    /// The solid fill that applies: a gradient, pattern, or picture, when present, replaces it.
     pub fn solid_fill(&self) -> Option<[u8; 4]> {
-        if self.gradient.is_some() || self.pattern.is_some() { None } else { self.fill }
+        if self.gradient.is_some() || self.pattern.is_some() || self.picture.is_some() { None } else { self.fill }
     }
 }
 
@@ -1020,6 +1138,9 @@ pub struct ChartSeriesFormat {
     /// Pattern fill; when present the solid `fill_color` and `gradient` are ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<ChartPattern>,
+    /// Picture fill; when present the solid `fill_color`, `gradient`, and `pattern` are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<ChartPictureFill>,
     pub line_color: Option<[u8; 4]>,
     pub marker_fill: Option<[u8; 4]>,
     pub marker_no_fill: bool,
@@ -1040,9 +1161,9 @@ impl ChartSeriesFormat {
         self.points.get(&index)
     }
 
-    /// The solid fill that applies: a gradient or pattern, when present, replaces it.
+    /// The solid fill that applies: a gradient, pattern, or picture, when present, replaces it.
     pub fn solid_fill(&self) -> Option<[u8; 4]> {
-        if self.gradient.is_some() || self.pattern.is_some() { None } else { self.fill_color }
+        if self.gradient.is_some() || self.pattern.is_some() || self.picture.is_some() { None } else { self.fill_color }
     }
 }
 
@@ -1171,6 +1292,7 @@ impl ChartFormat {
             color: local.color.or(base.color),
             gradient: local.gradient.or(base.gradient),
             pattern: local.pattern.or(base.pattern),
+            picture: local.picture.or(base.picture),
             bold: local.bold.or(base.bold),
             italic: local.italic.or(base.italic),
             caps: local.caps || base.caps,
@@ -2135,6 +2257,127 @@ mod tests {
         };
         assert!(format.text_style("title").caps, "roles inherit the chart's capitals");
         assert_eq!(ChartTextFormat::default(), ChartTextFormat { size: None, ..Default::default() });
+    }
+
+    fn picture(data: &[u8]) -> ChartPictureFill {
+        ChartPictureFill { data: std::sync::Arc::new(data.to_vec()), mime: "image/png".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_picture_fill_roundtrips_sharing_its_bytes() {
+        let fill = ChartPictureFill {
+            data: std::sync::Arc::new((0..=255u8).collect()),
+            mime: "image/png".into(),
+            alpha: Some(40),
+            tile: Some(ChartTile {
+                offset_x: Some(12.5),
+                offset_y: Some(-4.0),
+                scale_x: Some(80.0),
+                scale_y: Some(75.0),
+                align: Some("ctr".into()),
+                mirror: Some("xy".into()),
+            }),
+            source_rect: Some([5.0, 10.0, 90.0, 80.0]),
+        };
+        let json = serde_json::to_string(&fill).expect("serialize");
+        let back: ChartPictureFill = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, fill);
+        assert_eq!(*back.data, *fill.data);
+        let clone = fill.clone();
+        assert!(std::sync::Arc::ptr_eq(&clone.data, &fill.data), "a copy shares the picture payload");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("json");
+        assert_eq!(value["data"].as_str(), Some(crate::b64::encode(&fill.data).as_str()), "bytes are base64, not an array");
+        assert_eq!(back.tile.as_ref().and_then(|tile| tile.align.as_deref()), Some("ctr"));
+        assert_eq!(back.source_rect, Some([5.0, 10.0, 90.0, 80.0]));
+    }
+
+    #[test]
+    fn picture_tiling_is_sanitized_and_survives_serde() {
+        let tile = ChartTile {
+            offset_x: Some(-250.0),
+            offset_y: Some(f32::NAN),
+            scale_x: Some(400.0),
+            scale_y: Some(25.0),
+            align: Some(" CTR ".into()),
+            mirror: Some(String::new()),
+        };
+        let sanitized = tile.sanitized().expect("tile");
+        assert_eq!(sanitized.offset_x, Some(-100.0));
+        assert_eq!(sanitized.offset_y, None);
+        assert_eq!(sanitized.scale_x, Some(100.0));
+        assert_eq!(sanitized.scale_y, Some(25.0));
+        assert_eq!(sanitized.align.as_deref(), Some("ctr"));
+        assert_eq!(sanitized.mirror, None);
+        assert!(ChartTile::default().sanitized().is_none(), "an empty tile is not a tile");
+        let fill = ChartPictureFill { tile: Some(sanitized.clone()), ..picture(b"png") };
+        let back: ChartPictureFill = serde_json::from_str(&serde_json::to_string(&fill).expect("serialize")).expect("deserialize");
+        assert_eq!(back.tile, Some(sanitized));
+    }
+
+    #[test]
+    fn picture_fill_sanitize_rejects_empty_data_and_unknown_mime() {
+        assert!(picture(b"").sanitized().is_none(), "no bytes, no fill");
+        let mut fill = picture(b"png");
+        fill.mime = "image/svg+xml".into();
+        assert!(fill.clone().sanitized().is_none(), "svg is not an accepted chart picture fill");
+        fill.mime = "IMAGE/PNG".into();
+        assert_eq!(fill.clone().sanitized().expect("known mime").mime, "image/png");
+        fill.mime = "image/jpg".into();
+        assert_eq!(fill.clone().sanitized().expect("jpg alias").mime, "image/jpeg");
+        fill.mime = "image/emf".into();
+        assert_eq!(fill.sanitized().expect("emf").mime, "image/x-emf");
+
+        let mut fill = picture(b"png");
+        fill.alpha = Some(250);
+        fill.source_rect = Some([120.0, f32::NAN, 10.0, 85.0]);
+        let sanitized = fill.sanitized().expect("sanitized");
+        assert_eq!(sanitized.alpha, Some(100));
+        assert_eq!(sanitized.source_rect, Some([10.0, 0.0, 100.0, 85.0]), "clamped, finite, and ordered");
+        assert_eq!(picture(b"png").sanitized().expect("png").mime, "image/png");
+    }
+
+    #[test]
+    fn a_picture_fill_suppresses_the_solid_fill() {
+        let fill = picture(b"png");
+        let surface = ChartSurface { fill: Some([1, 2, 3, 255]), picture: Some(fill.clone()), ..Default::default() };
+        assert_eq!(surface.solid_fill(), None);
+        let series = ChartSeriesFormat { fill_color: Some([1, 2, 3, 255]), picture: Some(fill), ..Default::default() };
+        assert_eq!(series.solid_fill(), None);
+        assert_eq!(ChartSurface { fill: Some([1, 2, 3, 255]), ..Default::default() }.solid_fill(), Some([1, 2, 3, 255]));
+    }
+
+    #[test]
+    fn a_default_chart_format_omits_pictures_and_stays_default() {
+        for value in [
+            serde_json::to_value(ChartSurface::default()).expect("surface"),
+            serde_json::to_value(ChartSeriesFormat::default()).expect("series"),
+            serde_json::to_value(ChartTextFormat::default()).expect("text"),
+        ] {
+            assert!(value.get("picture").is_none(), "an absent picture is not written: {value}");
+        }
+        assert!(ChartFormat::default().is_default());
+        let mut format = ChartFormat::default();
+        format.text.insert("chart".into(), ChartTextFormat { picture: Some(picture(b"png")), ..Default::default() });
+        assert!(!format.is_default(), "a picture is a real override");
+    }
+
+    #[test]
+    fn text_roles_inherit_the_chart_picture() {
+        let base = picture(b"png");
+        let local = picture(b"jpeg");
+        let format = ChartFormat {
+            text: [
+                ("chart".to_string(), ChartTextFormat { picture: Some(base.clone()), ..Default::default() }),
+                ("title".to_string(), ChartTextFormat { size: Some(10.0), ..Default::default() }),
+                ("x_axis".to_string(), ChartTextFormat { picture: Some(local.clone()), ..Default::default() }),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        assert_eq!(format.text_style("title").picture, Some(base.clone()));
+        assert_eq!(format.text_style("x_axis").picture, Some(local));
+        assert_eq!(format.text_style("legend").picture, Some(base), "roles without their own picture inherit the chart's");
     }
 
     #[test]
