@@ -294,9 +294,11 @@ fn offset_identifies_the_row_with_matchby() {
 }
 
 #[test]
-fn offset_outside_the_relation_needs_a_row_context() {
-    let error = eval_table("OFFSET(-1, Sales, ORDERBY(Sales[OrderKey]))").expect_err("no row context");
-    assert!(error.contains("row context"), "{error}");
+fn offset_without_a_row_context_enumerates_the_parent_context() {
+    // With no outer value for OrderKey, OFFSET evaluates every combination of existing values in
+    // the parent context and unions the rows: rows 2..4 have a predecessor, so 1, 2 and 3 return.
+    let table = eval_table("OFFSET(-1, Sales, ORDERBY(Sales[OrderKey]))").expect("OFFSET enumerates the parent context");
+    assert_eq!(column(&table, "OrderKey"), vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(3)]);
 
     // An empty result is not an error: the row context exists but the delta leaves the partition.
     let table = eval_table("ADDCOLUMNS(Notes, \"Shifted\", COUNTROWS(OFFSET(5, Notes, ORDERBY(Notes[Key]))))").expect("OFFSET");
@@ -891,16 +893,18 @@ fn allcrossfiltered_honours_a_userrelationship_override() {
         let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
         evaluator.evaluate(&bound).map_err(|error| error.message)
     };
+    // The default relationship selects Amount 20 for Dim key 2, so the sum proves which
+    // relationship the filter travelled over.
     assert_eq!(
-        run("CALCULATE(COUNTROWS(Fact), USERELATIONSHIP(Fact[AltKey], Dim[Key]), Dim[Label] = \"Two\")").expect("activated relationship"),
-        Scalar::Integer(1),
-        "the filter reaches Fact over the activated relationship"
+        run("CALCULATE(SUM(Fact[Amount]), USERELATIONSHIP(Fact[AltKey], Dim[Key]), Dim[Label] = \"Two\")").expect("activated relationship"),
+        Scalar::Decimal(10.0),
+        "the filter reaches Fact over the activated relationship (the default one would return 20)"
     );
     assert_eq!(
-        run("CALCULATE(CALCULATE(COUNTROWS(Fact), ALLCROSSFILTERED(Fact)), \
+        run("CALCULATE(CALCULATE(SUM(Fact[Amount]), ALLCROSSFILTERED(Fact)), \
              USERELATIONSHIP(Fact[AltKey], Dim[Key]), Dim[Label] = \"Two\")")
         .expect("allcrossfiltered over the override"),
-        Scalar::Integer(2),
+        Scalar::Decimal(30.0),
         "ALLCROSSFILTERED removes the filter reached over the activated relationship"
     );
 }
@@ -938,12 +942,54 @@ fn offset_non_column_order_key_needs_the_whole_relation_row() {
         let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
         evaluator.evaluate_with(&bound, filters).map_err(|error| error.message)
     };
-    // The plain-column form already refuses to name a row: Seq 99 is pinned but absent.
-    let plain = run("MAXX(OFFSET(0, ALL(Rows), ORDERBY(Rows[Seq])), Rows[Seq])");
-    // The expression form used to identify the row by the Region partition alone and returned the
-    // East row even though its Seq does not match the outer filter.
-    let expression = run("MAXX(OFFSET(0, ALL(Rows), ORDERBY(Rows[Seq] + 0), PARTITIONBY(Rows[Region])), Rows[Seq])");
-    assert_eq!(expression, plain, "both ORDERBY forms must resolve the current row the same way");
+    // `Seq = 99` is absent from the relation, so both ORDERBY forms resolve to no current row and
+    // return the documented empty relation — not a missing-row-context error.
+    let plain = run("COUNTROWS(OFFSET(0, ALL(Rows), ORDERBY(Rows[Seq])))").expect("the plain-column form resolves to no row");
+    let expression =
+        run("COUNTROWS(OFFSET(0, ALL(Rows), ORDERBY(Rows[Seq] + 0), PARTITIONBY(Rows[Region])))").expect("the expression form resolves to no row");
+    assert_eq!(plain, Scalar::Blank);
+    assert_eq!(expression, Scalar::Blank);
+}
+
+#[test]
+fn offset_enumerates_unpinned_identity_columns_from_the_parent_context() {
+    // A non-column ORDERBY key makes the whole relation row the identity. With Seq and Region
+    // pinned but Value open, the parent context holds one row (East/1/10), so OFFSET resolves it
+    // instead of failing for a missing row context.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Rows".into(),
+            columns: vec![
+                ModelColumn { name: "Seq".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                number_column("Value"),
+            ],
+            rows: vec![
+                vec![Scalar::Integer(1), Scalar::String("East".into()), Scalar::Integer(10)],
+                vec![Scalar::Integer(2), Scalar::String("West".into()), Scalar::Integer(20)],
+            ],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let rows = model.table_index("Rows").expect("Rows");
+    let region = model.column_index(rows, "Region").expect("Region");
+    let seq = model.column_index(rows, "Seq").expect("Seq");
+    let run = |src: &str, seq_value: i64| {
+        let mut filters = FilterContext::default();
+        filters.set(rows, region, [ScalarKey::from(&Scalar::String("East".into()))]);
+        filters.set(rows, seq, [ScalarKey::from(&Scalar::Integer(seq_value))]);
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate_with(&bound, filters).map_err(|error| error.message)
+    };
+    assert_eq!(
+        run("MAXX(OFFSET(0, ALL(Rows), ORDERBY(Rows[Seq] + 0), PARTITIONBY(Rows[Region])), Rows[Value])", 1)
+            .expect("the unpinned Value column comes from the parent context"),
+        Scalar::Integer(10)
+    );
 }
 
 #[test]

@@ -711,10 +711,14 @@ fn current_row_index(
         .map_or(Ok(None), |index| Ok(Some(index)))
 }
 
-/// Identity of a `MATCHBY`/`PARTITIONBY` value: BLANK is its own value, never equal to zero, while
-/// text still matches case-insensitively under the model collation.
+/// Identity of a `MATCHBY`/`PARTITIONBY` value: BLANK is its own value, never equal to zero, text
+/// matches case-insensitively under the model collation, and every other value compares exactly —
+/// two integers beyond `f64`'s exact range must not collapse into one identity through `compare`.
 fn identity_match(left: &Scalar, right: &Scalar) -> bool {
-    left.is_blank() == right.is_blank() && values_match(left, right)
+    match (left, right) {
+        (Scalar::String(left), Scalar::String(right)) => left.to_lowercase() == right.to_lowercase(),
+        _ => left.strict_eq(right),
+    }
 }
 
 fn compare_values(left: &Scalar, right: &Scalar, descending: bool, blanks: BlanksOrder) -> Ordering {
@@ -780,13 +784,6 @@ fn compare_partition(left: &[Scalar], right: &[Scalar]) -> Ordering {
         }
     }
     left.len().cmp(&right.len())
-}
-
-fn values_match(left: &Scalar, right: &Scalar) -> bool {
-    match left.compare(right) {
-        Some(ordering) => ordering == Ordering::Equal,
-        None => left.strict_eq(right),
-    }
 }
 
 // ---------------------------------------------------------------------------------------------

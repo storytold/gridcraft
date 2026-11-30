@@ -129,18 +129,28 @@ fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     let delta = whole_number(ev.eval(first, ctx)?, "OFFSET delta")?;
     let (relation, clause) = relation_and_clause(ev, args, 1, ctx)?;
     let entries = sorted_entries(ev, &relation, &clause, ctx)?;
-    let Some(found) = current_entry(ev, &relation, &clause, &entries, ctx)? else {
-        return Err(EvalError::new("OFFSET needs a row context that identifies the current row"));
+    // Without a row frame the outer filter context names the current row. Columns it leaves open
+    // take every existing combination in the parent context, and each evaluation contributes a
+    // row to the union; a frame that names no relation row keeps the row-context error.
+    let positions: Vec<usize> = if ctx.rows.is_empty() {
+        offset_positions(ev, &relation, &clause, &entries, ctx)?
+    } else {
+        match current_entry(ev, &relation, &clause, &entries, ctx)? {
+            Some(position) => vec![position],
+            None => return Err(EvalError::new("OFFSET needs a row context that identifies the current row")),
+        }
     };
     let ranges = partition_ranges(&entries);
-    let range = ranges
-        .into_iter()
-        .find(|range| found >= range.start && found < range.end)
-        .ok_or_else(|| EvalError::new("OFFSET could not identify the current partition"))?;
-    let length = (range.end - range.start) as i64;
-    let index = (found - range.start) as i64;
-    let index = index.saturating_add(delta);
-    let rows = if index >= 0 && index < length { vec![entries[range.start + index as usize].row.clone()] } else { Vec::new() };
+    let mut rows = Vec::new();
+    for found in positions {
+        let Some(range) = ranges.iter().find(|range| found >= range.start && found < range.end) else { continue };
+        let length = (range.end - range.start) as i64;
+        let index = (found - range.start) as i64;
+        let index = index.saturating_add(delta);
+        if index >= 0 && index < length {
+            rows.push(entries[range.start + index as usize].row.clone());
+        }
+    }
     Ok(TableValue::new(relation.columns, rows).with_lineage_if(relation.lineage))
 }
 
@@ -543,18 +553,10 @@ fn partition_ranges(entries: &[RowEntry]) -> Vec<std::ops::Range<usize>> {
     ranges
 }
 
-/// The current row of a window function evaluated without a row frame, identified from the outer
-/// filter context: the `MATCHBY` columns when the call has them, otherwise the plain-column
-/// `ORDERBY` keys, together with the `PARTITIONBY` columns, and otherwise every relation column.
-/// Every identifying column must be pinned to a single value; anything less leaves the row
-/// unresolved, and a pin that still matches several rows is ambiguous rather than guessed.
-fn pinned_entry(
-    ev: &Evaluator<'_>,
-    relation: &TableValue,
-    clause: &WindowClause,
-    entries: &[RowEntry],
-    ctx: &Context,
-) -> Result<Option<usize>, EvalError> {
+/// The model columns that identify the current row of `relation` without a row frame: the
+/// `MATCHBY` columns when the call has them, otherwise the plain-column `ORDERBY` keys (or every
+/// relation column when a key is not a column), together with the `PARTITIONBY` columns.
+fn identity_columns(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClause) -> Result<Vec<(usize, usize)>, EvalError> {
     let mut columns: Vec<(usize, usize)> = Vec::new();
     if !clause.match_by.is_empty() {
         columns.extend(clause.match_by.iter().copied());
@@ -589,8 +591,38 @@ fn pinned_entry(
             columns.push((*table, *column));
         }
     }
+    Ok(columns)
+}
+
+/// The single entry `identity` (relation position, value) matches, `None` when the values do not
+/// exist in the relation, and an error when they still match several entries.
+fn entry_matches(entries: &[RowEntry], identity: &[(usize, Scalar)]) -> Result<Option<usize>, EvalError> {
+    let mut matching = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            identity.iter().all(|(position, value)| entry.row.get(*position).is_some_and(|candidate| values_equal(candidate, value)))
+        })
+        .map(|(index, _)| index);
+    match (matching.next(), matching.next()) {
+        (Some(index), None) => Ok(Some(index)),
+        (Some(_), Some(_)) => Err(EvalError::new("the window function's filters match more than one row; add a MATCHBY clause")),
+        (None, _) => Ok(None),
+    }
+}
+
+/// The current row of a window function evaluated without a row frame, identified from the outer
+/// filter context. Every identifying column must be pinned to a single value; anything less leaves
+/// the row unresolved, and a pin that still matches several rows is ambiguous rather than guessed.
+fn pinned_entry(
+    ev: &Evaluator<'_>,
+    relation: &TableValue,
+    clause: &WindowClause,
+    entries: &[RowEntry],
+    ctx: &Context,
+) -> Result<Option<usize>, EvalError> {
     let mut pinned: Vec<(usize, Scalar)> = Vec::new();
-    for (table, column) in columns {
+    for (table, column) in identity_columns(ev, relation, clause)? {
         let Some(value) = single_filter_value(ctx, table, column) else { return Ok(None) };
         pinned.push((relation_position(ev, relation, table, column)?, value));
     }
@@ -605,16 +637,81 @@ fn pinned_entry(
     if pinned.is_empty() {
         return Ok(None);
     }
-    let mut matching = entries
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| pinned.iter().all(|(position, value)| entry.row.get(*position).is_some_and(|candidate| values_equal(candidate, value))))
-        .map(|(index, _)| index);
-    match (matching.next(), matching.next()) {
-        (Some(index), None) => Ok(Some(index)),
-        (Some(_), Some(_)) => Err(EvalError::new("the window function's filters match more than one row; add a MATCHBY clause")),
-        (None, _) => Ok(None),
+    entry_matches(entries, &pinned)
+}
+
+/// The entries that identify the current row when there is no row frame, for `OFFSET`. A column the
+/// outer context does not pin takes every combination of existing values the parent context holds,
+/// and `OFFSET` is evaluated for each combination and unions the rows (the documented behavior for
+/// a missing corresponding outer column).
+fn offset_positions(
+    ev: &Evaluator<'_>,
+    relation: &TableValue,
+    clause: &WindowClause,
+    entries: &[RowEntry],
+    ctx: &Context,
+) -> Result<Vec<usize>, EvalError> {
+    let mut columns = identity_columns(ev, relation, clause)?;
+    if columns.is_empty() {
+        // The clause names no identity column: the whole relation row identifies it.
+        let Some(lineage) = relation.lineage else {
+            return Err(EvalError::new("OFFSET needs a row context that identifies the current row"));
+        };
+        columns.extend(
+            relation.columns.iter().filter_map(|column| ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column))),
+        );
     }
+    let mut pinned: Vec<((usize, usize), Scalar, usize)> = Vec::new();
+    let mut open: Vec<((usize, usize), usize)> = Vec::new();
+    for (table, column) in columns {
+        let position = relation_position(ev, relation, table, column)?;
+        match single_filter_value(ctx, table, column) {
+            Some(value) => pinned.push(((table, column), value, position)),
+            None => open.push(((table, column), position)),
+        }
+    }
+    if open.is_empty() {
+        let identity: Vec<(usize, Scalar)> = pinned.iter().map(|(_, value, position)| (*position, value.clone())).collect();
+        return Ok(entry_matches(entries, &identity)?.into_iter().collect());
+    }
+    let Some(lineage) = relation.lineage else {
+        return Err(EvalError::new("OFFSET needs a row context that identifies the current row"));
+    };
+    if open.iter().any(|((table, _), _)| *table != lineage) {
+        return Err(EvalError::new("OFFSET needs a row context that identifies the current row"));
+    }
+    // Every combination of the open columns' existing values in the parent context, with the
+    // pinned columns fixed: a combination the parent context does not hold yields no row.
+    let parent = ev.table(lineage, &ctx.filters);
+    let mut seen: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
+    let mut combinations: Vec<Vec<Scalar>> = Vec::new();
+    for row in &parent.rows {
+        // The parent table is read under the outer filters, so a pinned column of another table is
+        // already enforced through relationship propagation; a pinned column of this table is
+        // re-checked here.
+        let keeps_pinned = pinned
+            .iter()
+            .all(|((table, column), value, _)| *table != lineage || row.get(*column).is_some_and(|candidate| values_equal(candidate, value)));
+        if !keeps_pinned {
+            continue;
+        }
+        let combination: Vec<Scalar> = open.iter().map(|((_, column), _)| row.get(*column).cloned().unwrap_or(Scalar::Blank)).collect();
+        let key: Vec<ScalarKey> = combination.iter().map(|value| folded_key(&ScalarKey::from(value))).collect();
+        if seen.insert(key) {
+            combinations.push(combination);
+        }
+    }
+    let mut positions = Vec::new();
+    for combination in combinations {
+        let mut identity: Vec<(usize, Scalar)> = pinned.iter().map(|(_, value, position)| (*position, value.clone())).collect();
+        for ((_, position), value) in open.iter().zip(&combination) {
+            identity.push((*position, value.clone()));
+        }
+        if let Some(position) = entry_matches(entries, &identity)? {
+            positions.push(position);
+        }
+    }
+    Ok(positions)
 }
 
 /// The single value an outer filter pins on a column; several values leave it open.

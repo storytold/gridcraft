@@ -81,11 +81,74 @@ fn running_sum_accepts_a_measure() {
 
 #[test]
 fn first_and_last_return_the_axis_boundaries() {
-    assert_eq!(visual_column("FIRST(Sales[Amount])"), vec![Some(10.0), Some(10.0), Some(10.0)]);
+    // Without ORDERBY the default order is ascending on the axis grouping columns (Month), so the
+    // first axis row is Feb: FIRST returns that row's Amount, not the smallest Amount.
+    assert_eq!(visual_column("FIRST(Sales[Amount])"), vec![Some(20.0), Some(20.0), Some(20.0)]);
     assert_eq!(visual_column("LAST(Sales[Amount])"), vec![Some(30.0), Some(30.0), Some(30.0)]);
     // The optional axis argument is a layout hint and does not change the result.
-    assert_eq!(visual_column("FIRST(Sales[Amount], ROWS)"), vec![Some(10.0), Some(10.0), Some(10.0)]);
+    assert_eq!(visual_column("FIRST(Sales[Amount], ROWS)"), vec![Some(20.0), Some(20.0), Some(20.0)]);
     assert_eq!(visual_column("LAST(Sales[Amount], ROWS)"), vec![Some(30.0), Some(30.0), Some(30.0)]);
+}
+
+#[test]
+fn first_and_last_default_to_the_axis_grouping_order() {
+    // Axis grouped by Id: (1, 90), (2, 10). Without ORDERBY, FIRST returns the value of the first
+    // axis row ordered by its grouping columns (Id) — 90 — not the smallest Amount.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Axis".into(),
+            columns: vec![
+                ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![vec![Scalar::Integer(1), Scalar::Integer(90)], vec![Scalar::Integer(2), Scalar::Integer(10)]],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("evaluates");
+        let index = table.column_index("R").expect("R column");
+        table.rows[0][index].clone()
+    };
+    assert_eq!(run("ADDCOLUMNS(Axis, \"R\", FIRST(Axis[Amount], ROWS))"), Scalar::Integer(90));
+    assert_eq!(run("ADDCOLUMNS(Axis, \"R\", LAST(Axis[Amount], ROWS))"), Scalar::Integer(10));
+    // An explicit ORDERBY still sorts by the key it names.
+    assert_eq!(run("ADDCOLUMNS(Axis, \"R\", FIRST(Axis[Amount], ROWS, ORDERBY(Axis[Amount])))"), Scalar::Integer(10));
+}
+
+#[test]
+fn first_and_last_ignore_a_numeric_reset_argument() {
+    // The rows are stored out of Id order. A trailing numeric literal is the documented `reset`
+    // slot (`0` means no reset), not a constant sort key: with a constant key every row ties and
+    // the stable sort would return the first stored row (90) instead of the first axis row (10).
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Axis".into(),
+            columns: vec![
+                ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![vec![Scalar::Integer(2), Scalar::Integer(90)], vec![Scalar::Integer(1), Scalar::Integer(10)]],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("evaluates");
+        let index = table.column_index("R").expect("R column");
+        table.rows[0][index].clone()
+    };
+    assert_eq!(run("ADDCOLUMNS(Axis, \"R\", FIRST(Axis[Amount], ROWS))"), Scalar::Integer(10));
+    assert_eq!(run("ADDCOLUMNS(Axis, \"R\", FIRST(Axis[Amount], ROWS, 0))"), Scalar::Integer(10), "reset 0 does not change the ordering");
 }
 
 #[test]

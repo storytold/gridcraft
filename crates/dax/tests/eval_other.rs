@@ -380,6 +380,37 @@ fn rank_matchby_keeps_blank_distinct_from_zero() {
 }
 
 #[test]
+fn rank_matchby_keeps_large_integers_distinct() {
+    // 9007199254740992 and 9007199254740993 share an f64, so a value comparison would let the
+    // second row match the first row's identity and take its rank.
+    let scratch = ModelTable {
+        name: "Scratch".into(),
+        columns: vec![
+            ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+            ModelColumn { name: "ID".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+        ],
+        rows: vec![
+            vec![Scalar::String("East".into()), Scalar::Integer(9_007_199_254_740_992), Scalar::Integer(10)],
+            vec![Scalar::String("East".into()), Scalar::Integer(9_007_199_254_740_993), Scalar::Integer(20)],
+        ],
+    };
+    let mut model = model();
+    model.tables.push(scratch);
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let src = "ADDCOLUMNS(Scratch, \"R\", RANK(DENSE, Scratch, ORDERBY(Scratch[Amount]), PARTITIONBY(Scratch[Region]), MATCHBY(Scratch[ID])))";
+    let expr = parse_expression(src).expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    let ranked = evaluator.evaluate_table(&bound).expect("evaluates");
+    assert_eq!(
+        ranked.column(ranked.column_index("R").expect("rank column")),
+        vec![Scalar::Integer(1), Scalar::Integer(2)],
+        "the large-ID row ranks by its own Amount instead of matching the rounded identity"
+    );
+}
+
+#[test]
 fn info_storage_tables_has_the_documented_schema() {
     let table = match eval_table("INFO.STORAGETABLES()") {
         Ok(table) => table,

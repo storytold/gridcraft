@@ -933,6 +933,23 @@ fn parse_rollup_dimension<'a>(
     Ok(dimension)
 }
 
+/// Applies one level-scoped rollup filter. A `NONVISUAL` filter restricts the group domain only,
+/// so it never narrows the measure context of the rows it keeps; an ordinary visual filter applies
+/// to both.
+fn apply_level_filter(
+    ev: &Evaluator<'_>,
+    expr: &BoundExpr,
+    selection_filters: &mut FilterContext,
+    level_filters: &mut FilterContext,
+    ctx: &mut Context,
+) -> Result<(), EvalError> {
+    apply_filter_arg(ev, expr, level_filters, ctx)?;
+    if !matches!(expr, BoundExpr::Call { spec, .. } if spec.name == "NONVISUAL") {
+        apply_filter_arg(ev, expr, selection_filters, ctx)?;
+    }
+    Ok(())
+}
+
 fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterContext, ctx: &mut Context) -> Result<(), EvalError> {
     if let BoundExpr::Call { spec, args } = expr {
         match spec.name {
@@ -1204,16 +1221,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     } else {
         None
     };
-    let auto_exist_rows = single_table.and_then(|table| {
-        let width = ev.model().tables.get(table).map_or(0, |model_table| model_table.columns.len());
-        // The projection set must come from the same filters the group domain used: a NONVISUAL
-        // filter restricts the grouping, so a domain value it admits would otherwise be dropped by
-        // a projection built without it.
-        let rows = ev.table(table, &group_filters).rows;
-        // The row-scan filter treats a missing trailing cell as matching every filter, which a
-        // projection key cannot express; such (ragged) models keep the per-combination check.
-        rows.iter().all(|row| row.len() >= width).then_some(rows)
-    });
+    let auto_exist_width = single_table.map(|table| ev.model().tables.get(table).map_or(0, |model_table| model_table.columns.len()));
 
     let mut rows: Vec<Vec<Scalar>> = Vec::new();
     for selection in rollup_selections(&parsed.dimensions)? {
@@ -1227,8 +1235,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         for (dimension, depth) in parsed.dimensions.iter().zip(&selection) {
             for expr in &dimension.grandtotal {
                 if *depth == dimension.levels.len() {
-                    apply_filter_arg(ev, expr, &mut selection_filters, ctx)?;
-                    apply_filter_arg(ev, expr, &mut level_filters, ctx)?;
+                    apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, ctx)?;
                 }
             }
             for (level, expr) in &dimension.filters {
@@ -1236,8 +1243,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 // start: a filter after level L applies exactly to the selection that retains L
                 // as its deepest level, and never to the grand total.
                 if *depth + *level + 1 == dimension.levels.len() {
-                    apply_filter_arg(ev, expr, &mut selection_filters, ctx)?;
-                    apply_filter_arg(ev, expr, &mut level_filters, ctx)?;
+                    apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, ctx)?;
                 }
             }
         }
@@ -1264,26 +1270,37 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         }
         // For a single-table layout this selection's existing group values are hashed once; the
         // per-combination check below then only looks a key up. The empty projection is the grand
-        // total, which exists whenever the table has a row under the measure filters.
-        let auto_exist = match (auto_exist_only, &auto_exist_rows) {
-            (true, Some(table_rows)) => {
-                let varying: Vec<usize> = (0..parsed.columns.len()).filter(|index| !rolled.contains(index)).collect();
-                let mut projections: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
-                for row in table_rows {
-                    // The domains above keep the first spelling of a text value, and
-                    // `FilterContext::set` folds filter keys to the model collation, so the
-                    // projections must fold too: otherwise a candidate built from the kept
-                    // spelling misses a projection stored under another spelling.
-                    projections.insert(
-                        varying
-                            .iter()
-                            .map(|&index| {
-                                row.get(parsed.columns[index].column).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank)
-                            })
-                            .collect(),
-                    );
+        // total, which exists whenever the table has a row under this selection's filters. The
+        // projection must be read under the same filters as the group domain: a selection's level
+        // filters can remove the row that holds a combination together even when its values still
+        // appear separately in the unfiltered table.
+        let auto_exist = match (auto_exist_width, single_table) {
+            (Some(width), Some(table)) => {
+                let table_rows = ev.table(table, &level_filters).rows;
+                // The row-scan filter treats a missing trailing cell as matching every filter,
+                // which a projection key cannot express; such (ragged) models keep the
+                // per-combination check.
+                if table_rows.iter().all(|row| row.len() >= width) {
+                    let varying: Vec<usize> = (0..parsed.columns.len()).filter(|index| !rolled.contains(index)).collect();
+                    let mut projections: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
+                    for row in &table_rows {
+                        // The domains above keep the first spelling of a text value, and
+                        // `FilterContext::set` folds filter keys to the model collation, so the
+                        // projections must fold too: otherwise a candidate built from the kept
+                        // spelling misses a projection stored under another spelling.
+                        projections.insert(
+                            varying
+                                .iter()
+                                .map(|&index| {
+                                    row.get(parsed.columns[index].column).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank)
+                                })
+                                .collect(),
+                        );
+                    }
+                    Some((varying, projections))
+                } else {
+                    None
                 }
-                Some((varying, projections))
             }
             _ => None,
         };
@@ -1348,7 +1365,15 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                     }
                     None => {
                         let tables: BTreeSet<usize> = parsed.columns.iter().map(|column| column.table).collect();
-                        if tables.iter().any(|table| ev.table(*table, &inner.filters).rows.is_empty()) {
+                        // Existence is a grouping question, so the check reads the level filters
+                        // (a `NONVISUAL` level filter restricts the domain, not the measures).
+                        let mut existence = level_filters.clone();
+                        for (column, value) in parsed.columns.iter().zip(&combination) {
+                            if let Some(value) = value {
+                                existence.set(column.table, column.column, [ScalarKey::from(value)]);
+                            }
+                        }
+                        if tables.iter().any(|table| ev.table(*table, &existence).rows.is_empty()) {
                             continue;
                         }
                     }

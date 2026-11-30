@@ -255,29 +255,42 @@ fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Cont
                     }
                 }
             },
+            BoundExpr::Literal(Literal::Integer(_)) | BoundExpr::Literal(Literal::Decimal(_)) => {
+                // A numeric literal after the axis is the documented `reset` argument (`0` means
+                // no reset), not a constant sort key.
+            }
             other => keys.push((other, false)),
         }
     }
     if axis.rows.is_empty() {
         return Ok(Scalar::Blank);
     }
-    if keys.is_empty() {
-        // The expression itself orders the axis; `FIRST` takes the smallest value, `LAST` the
-        // largest, under the blanks policy.
-        keys.push((expr, false));
-    }
+    // Without an `ORDERBY` the documented default is ascending order on the axis grouping columns,
+    // not on the value the call returns: `FIRST(Amount)` returns the amount of the first axis row.
+    // The axis table's columns are the grouping columns this evaluator knows.
+    let default_axis_order = keys.is_empty();
+    let directions: Vec<bool> =
+        if default_axis_order { vec![false; axis.columns.len()] } else { keys.iter().map(|(_, descending)| *descending).collect() };
+    // Charge the per-key work (or the default order's row copies) before allocating the ranking.
+    charge(name, axis.rows.len().saturating_mul(keys.len().max(1)))?;
     let mut ranked: Vec<(usize, Vec<Scalar>)> = Vec::with_capacity(axis.rows.len());
     for position in 0..axis.rows.len() {
-        let mut values = Vec::with_capacity(keys.len());
-        for (key, _) in &keys {
-            values.push(eval_at(ev, key, ctx, &axis, position)?);
-        }
+        let values = if default_axis_order {
+            axis.rows[position].clone()
+        } else {
+            let mut values = Vec::with_capacity(keys.len());
+            for (key, _) in &keys {
+                values.push(eval_at(ev, key, ctx, &axis, position)?);
+            }
+            values
+        };
         ranked.push((position, values));
     }
     ranked.sort_by(|(_, left), (_, right)| {
-        keys.iter()
+        directions
+            .iter()
             .enumerate()
-            .map(|(index, (_, descending))| match (left.get(index), right.get(index)) {
+            .map(|(index, descending)| match (left.get(index), right.get(index)) {
                 (Some(left), Some(right)) => axis_order(left, right, *descending, blanks),
                 _ => Ordering::Equal,
             })

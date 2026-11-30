@@ -915,6 +915,62 @@ fn summarize_columns_keepfilters_merges_only_new_tuple_groups() {
 }
 
 #[test]
+fn summarize_columns_rollup_level_filter_builds_its_own_auto_exist_projection() {
+    // Rows (East, Widget, active), (West, Gadget, active), (East, Gadget, inactive). The level
+    // filter after Product keeps only active rows for the detail level: (East, Gadget) still has
+    // both values in the unfiltered table, but no active row holds them together, so the
+    // combination must not be emitted.
+    let scratch = ModelTable {
+        name: "Scratch".into(),
+        columns: vec![
+            ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+            ModelColumn { name: "Product".into(), data_type: Some("String".into()) },
+            ModelColumn { name: "Active".into(), data_type: Some("Int64".into()) },
+        ],
+        rows: vec![
+            vec![Scalar::String("East".into()), Scalar::String("Widget".into()), Scalar::Integer(1)],
+            vec![Scalar::String("West".into()), Scalar::String("Gadget".into()), Scalar::Integer(1)],
+            vec![Scalar::String("East".into()), Scalar::String("Gadget".into()), Scalar::Integer(0)],
+        ],
+    };
+    let mut model = model();
+    model.tables.push(scratch);
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let src = "SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Scratch[Region], \"RegionTotal\", Scratch[Product], \"ProductTotal\", Scratch[Active] = 1))";
+    let expr = parse_expression(src).expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    let table = evaluator.evaluate_table(&bound).expect("evaluates");
+    assert_eq!(
+        table.rows,
+        vec![
+            vec![Scalar::String("East".into()), Scalar::String("Widget".into()), Scalar::Boolean(false), Scalar::Boolean(false)],
+            vec![Scalar::String("East".into()), Scalar::Blank, Scalar::Boolean(false), Scalar::Boolean(true)],
+            vec![Scalar::String("West".into()), Scalar::String("Gadget".into()), Scalar::Boolean(false), Scalar::Boolean(false)],
+            vec![Scalar::String("West".into()), Scalar::Blank, Scalar::Boolean(false), Scalar::Boolean(true)],
+            vec![Scalar::Blank, Scalar::Blank, Scalar::Boolean(true), Scalar::Boolean(true)],
+        ],
+        "the inactive (East, Gadget) row must not reappear as a detail combination"
+    );
+}
+
+#[test]
+fn summarize_columns_rollup_nonvisual_level_filter_does_not_restrict_measures() {
+    // A NONVISUAL level filter restricts the group domain only: only regions with Widget rows keep
+    // a detail row, but East still reports its full 45 rather than its Widget-only 15.
+    let table = eval_table(
+        "SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Sales[Region], \"RegionTotal\", NONVISUAL(TREATAS({\"Widget\"}, Sales[Product]))), \
+         \"Amount\", SUM(Sales[Amount]))",
+    )
+    .expect("nonvisual level filter");
+    let details: Vec<(Scalar, Scalar)> =
+        table.rows.iter().filter(|row| row[1] == Scalar::Boolean(false)).map(|row| (row[0].clone(), row[2].clone())).collect();
+    assert_eq!(details, vec![(text("East"), money(45.0)), (text("West"), money(20.0))]);
+    let total = table.rows.iter().find(|row| row[1] == Scalar::Boolean(true)).expect("grand total row");
+    assert_eq!(total[2], money(122.0), "a level filter never restricts the grand total");
+}
+
+#[test]
 fn summarize_columns_rollup_applies_a_leading_grandtotal_filter_only_to_the_grand_total() {
     // A leading `grandtotalFilter` restricts the grand total and leaves the detail rows alone:
     // East 10 and West 20, so the details keep both rows and the grand total is East's 10.
