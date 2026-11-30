@@ -158,15 +158,52 @@ pub fn field_names(formula: &str) -> Vec<String> {
 }
 
 /// A calculated-field formula with the field names `rename` maps written as their new names (the
-/// rest as they are). `None` when the formula can't be read; it is then left as it is.
+/// rest as they are). A longer name can take the formula past [`MAX_FORMULA_LEN`], which
+/// [`compile`] refuses: the spaces outside text values and quoted names are then dropped where
+/// they separate nothing. `None` when the formula can't be read, or still doesn't fit; it is then
+/// left as it is.
 pub fn rename_fields(formula: &str, rename: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     let trimmed = formula.trim();
     let (prefix, text) = match trimmed.strip_prefix('=') {
         Some(t) => ("=", t),
         None => ("", trimmed),
     };
-    let body = scan(text, &mut |name, _| Ok(rename(name).map(|n| written(&n))));
-    body.ok().map(|b| format!("{prefix}{b}"))
+    let body = scan(text, &mut |name, _| Ok(rename(name).map(|n| written(&n)))).ok()?;
+    let body = if body.trim().len() > MAX_FORMULA_LEN { compact(&body) } else { body };
+    (body.trim().len() <= MAX_FORMULA_LEN).then(|| format!("{prefix}{body}"))
+}
+
+/// A formula without the spaces that separate nothing: a run of spaces outside text values and
+/// quoted names is dropped next to an operator, a parenthesis or a separator, and kept as one
+/// space between two operands (where a space is the intersection operator).
+fn compact(text: &str) -> String {
+    let joins = |c: Option<char>| c.is_none_or(|c| "+-*/^&=<>(),;%:{}".contains(c));
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while let Some(&c) = chars.get(i) {
+        if quote.is_none() && c.is_whitespace() {
+            let mut end = i;
+            while chars.get(end).is_some_and(|c| c.is_whitespace()) {
+                end += 1;
+            }
+            if !joins(out.chars().last()) && !joins(chars.get(end).copied()) {
+                out.push(' ');
+            }
+            i = end;
+            continue;
+        }
+        // A doubled quote inside a quoted run closes and reopens it, which leaves it the same.
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            _ => {}
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
 }
 
 /// Parses a calculated-field formula. `field` maps a written name to the canonical name of a
@@ -388,6 +425,23 @@ mod tests {
         let odd = |_: &str| Some("it's A1".to_string());
         assert_eq!(rename_fields("=Amount", &odd).as_deref(), Some("='it''s A1'"));
         assert_eq!(rename_fields("='open", &to), None);
+    }
+
+    /// A rename that takes a formula past the length limit drops the spaces that separate nothing,
+    /// keeping text values and the space between two operands, or leaves the formula when it still
+    /// doesn't fit.
+    #[test]
+    fn a_renamed_formula_is_kept_within_the_length_limit() {
+        let to = |n: &str| (n == "Amount").then(|| "Amount2".to_string());
+        let pad = " ".repeat(MAX_FORMULA_LEN - "Amount+\" \"+Units  1".len());
+        let at_limit = format!("=Amount+\" \"+Units {pad} 1");
+        assert!(at_limit.len() - 1 <= MAX_FORMULA_LEN);
+        let renamed = rename_fields(&at_limit, &to).unwrap();
+        assert!(renamed.len() - 1 <= MAX_FORMULA_LEN, "it fits");
+        assert!(renamed.contains("\" \"") && renamed.contains("Units 1"), "text and an intersection keep their spaces: {renamed}");
+        assert!(renamed.starts_with("=Amount2+"));
+        let text = format!("=Amount&\"{}\"", "x".repeat(MAX_FORMULA_LEN - "Amount&\"\"".len()));
+        assert_eq!(rename_fields(&text, &to), None, "no spaces to drop");
     }
 
     #[test]

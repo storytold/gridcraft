@@ -275,6 +275,8 @@ fn readings(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Readin
 /// is renamed (`Margin2`), with the values that show it, as Excel doesn't allow the two to share a
 /// name. Worksheet formulas are not rewritten: each changed name is kept in
 /// `older_names`, where GETPIVOTDATA finds a field a formula still spells the older way.
+/// A calculated formula that a longer name would take past the length limit even without its
+/// spare spaces keeps its text, and shows its error until it is shortened.
 fn migrated(pt: &PivotTable, read: &Readings) -> PivotTable {
     let current = &read.current;
     let calc_name = |n: &str| pt.calculated_fields.iter().any(|c| c.name.trim().eq_ignore_ascii_case(n.trim()));
