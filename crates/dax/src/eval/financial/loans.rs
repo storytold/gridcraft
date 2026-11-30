@@ -383,7 +383,10 @@ fn rate_iteration(nper: f64, pmt: f64, mut pv: f64, mut fv: f64, advance: bool, 
         if !term.is_finite() || !derivative.is_finite() {
             return None;
         }
-        if term.abs() < 1e-14 {
+        if term.abs() < 1e-14 && rate_is_solution(nper, pmt_value, pv, fv, value) {
+            // An absolutely tiny residual is only a solution when it is tiny relative to the
+            // equation's own terms; otherwise small monetary inputs would make the initial guess
+            // look converged.
             return Some(value);
         }
         let next = if derivative == 0.0 { value + 1e-14 } else { value - term / derivative };

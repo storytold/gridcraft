@@ -255,3 +255,9 @@ fn the_integer_float_bound_is_exclusive_at_two_to_the_63() {
     // `-2^63` is representable and must stay matchable.
     assert!(Scalar::Integer(i64::MIN).strict_eq(&Scalar::Decimal(-9_223_372_036_854_775_808.0)));
 }
+
+#[test]
+fn a_table_expression_keeps_siblings_on_the_columns_it_does_not_emit() {
+    // `VALUES(Sales[Amount])` replaces only Amount; the Region predicate is still an AND term.
+    assert_eq!(eval_in_sales("CALCULATE(COUNTROWS(Sales), Sales[Region] = \"East\", VALUES(Sales[Amount]))"), Scalar::Integer(2));
+}

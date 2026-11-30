@@ -249,3 +249,11 @@ fn rate_rejects_a_constant_residual_at_any_scale() {
         }
     }
 }
+
+#[test]
+fn rate_scales_the_initial_guess_check_to_the_cash_flows() {
+    // The same equation in smaller units: pv 1e-16, payment -2e-16 has the solution 1, and the
+    // initial guess's tiny absolute residual must not be accepted as converged at 0.1.
+    assert_close(number("RATE(1, -2, 1, 0, 0, 0)"), 1.0, "RATE in major units");
+    assert_close(number("RATE(1, -0.0000000000000002, 0.0000000000000001, 0, 0, 0)"), 1.0, "RATE in tiny units");
+}

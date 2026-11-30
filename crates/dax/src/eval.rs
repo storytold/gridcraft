@@ -1693,10 +1693,12 @@ impl<'a> Evaluator<'a> {
                     .filter_map(|key| filters.filters.get(key).map(|keys| (*key, keys.clone())))
                     .collect();
                 filters.remove_table(table_index);
+                let mut emitted: BTreeSet<usize> = BTreeSet::new();
                 for (position, column) in table.columns.iter().enumerate() {
                     // A table expression may expose a subset/reordering of the model columns
                     // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.
                     let Some(model_column) = self.model.column_index(table_index, &column.name) else { continue };
+                    emitted.insert(model_column);
                     let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
                     let keys: BTreeSet<ScalarKey> = keys.into_iter().map(|key| folded_key(&key)).collect();
                     let keys = match sibling.iter().find(|(key, _)| *key == (table_index, model_column)) {
@@ -1705,6 +1707,14 @@ impl<'a> Evaluator<'a> {
                     };
                     filters.set(table_index, model_column, keys);
                     narrowed_columns.insert((table_index, model_column));
+                }
+                // The table expression may project only some of the table's columns
+                // (`VALUES(Sales[Amount])`); a sibling predicate on a column it does not emit is
+                // still an AND term and must survive the table replacement.
+                for ((filter_table, filter_column), keys) in &sibling {
+                    if *filter_table == table_index && !emitted.contains(filter_column) {
+                        filters.set(*filter_table, *filter_column, keys.clone());
+                    }
                 }
                 Ok(())
             }
