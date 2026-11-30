@@ -20,8 +20,8 @@
 //!   area;
 //! * `xl/connections.xml` with the workbook's model connection (`type="5"`, reused or extended when
 //!   the workbook already has one);
-//! * the workbook's `<pivotCaches>` element and the `x15:dataModel` extension, the cache and
-//!   connection relationships, the owning sheet's PivotTable relationship, and (when supplied)
+//! * the workbook's `<pivotCache>` entry for the cache and the `x15:dataModel` extension, the cache
+//!   and connection relationships, the owning sheet's PivotTable relationship, and (when supplied)
 //!   `xl/model/item.data`.
 //!
 //! Applying the same pivot again (the field-list pane does, once per Apply) updates the pivot the
@@ -31,11 +31,11 @@
 //! When the existing part's cache is gone or its relationships no longer point at one, the old
 //! part is removed (with every relationship that named it) and a fresh pivot is created instead.
 //!
-//! Seams with other work on the same files: the `<pivotCaches>` element is kept under the
-//! `pivotCaches` slot ([`SLOT_PIVOT_CACHES`]) — PR #2499's per-cache `pivotCache` slot supersedes
-//! that representation and only [`add_pivot_cache`] has to change; the `x15:dataModel` extension
-//! uses the generic `ext` slot that PR #2492 also writes, so both are concatenated into the same
-//! `<extLst>` rather than either owning it.
+//! Seams with other work on the same files: the workbook's `<pivotCaches>` entries are kept one
+//! element per cache under the `pivotCache` slot, which the pass-through writer re-emits inside a
+//! single `<pivotCaches>` wrapper and reserves the kept `cacheId`s for the range PivotTables it
+//! writes; the `x15:dataModel` extension uses the generic `ext` slot the pass-through reader also
+//! keeps, so both are concatenated into the same `<extLst>` rather than either owning it.
 //!
 //! [`write_model_pivot`] attaches and then returns the saved package, for a caller that just wants
 //! the bytes.
@@ -74,10 +74,6 @@ pub const CT_MODEL_DATA: &str = "application/vnd.openxmlformats-officedocument.m
 
 /// The workbook part that carries the Spreadsheet Data Model (`xl/model/item.data`).
 pub const MODEL_DATA_PART: &str = "xl/model/item.data";
-/// How many PivotTable parts a read may keep as pass-through content. Each external-cache
-/// PivotTable costs up to three parts (definition, cache, records), so a dashboard with a few
-/// dozen pivots fits; the cap only stops a hostile package from making the read unbounded.
-const MAX_KEPT_PIVOT_PARTS: usize = 256;
 const REL_PIVOT_TABLE: &str = "pivotTable";
 const REL_PIVOT_CACHE: &str = "pivotCacheDefinition";
 const REL_CONNECTIONS: &str = "connections";
@@ -88,7 +84,7 @@ const REL_MODEL: &str = "powerPivotData";
 /// PR #2499 replaces this with one `PreservedXml { slot: "pivotCache" }` entry per cache and a
 /// `kept_entries` merge in `PivotWriter::workbook_xml`; when that lands, `add_pivot_cache` is the
 /// only function to change — it is the single writer and reader of this slot.
-const SLOT_PIVOT_CACHES: &str = "pivotCaches";
+const SLOT_PIVOT_CACHE: &str = "pivotCache";
 const EXT_DATA_MODEL: &str = "{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}";
 const NS_X15: &str = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main";
 /// The model connection every data-model PivotTable's cache points at.
@@ -979,11 +975,6 @@ fn rel_uri(kind: &str) -> String {
     format!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}")
 }
 
-/// The workbook's pass-through content, created (empty) when the workbook has none yet.
-fn preserved(wb: &mut Workbook) -> &mut Preserved {
-    Arc::make_mut(wb.preserved.get_or_insert_with(|| Arc::new(Preserved::default())))
-}
-
 /// A relationship id that no kept relationship of `p` uses. The writer reassigns every id, so it
 /// only has to be unique here.
 fn fresh_rel_id(p: &Preserved) -> String {
@@ -1159,34 +1150,24 @@ fn fnv1a(s: &str) -> u64 {
 fn add_pivot_cache(p: &mut Preserved, cache_id: u32, rid: &str) -> Result<(), IoError> {
     // `cacheId="0"` is not a valid pivot cache id: the first cache is 1.
     let cache_id = cache_id.max(1);
-    let cache_attr = format!("cacheId=\"{cache_id}\"");
-    let rid_attr = format!("r:id=\"{}\"", esc_attr(rid));
-    let child = format!("<pivotCache cacheId=\"{cache_id}\" r:id=\"{}\"/>", esc_attr(rid));
-    if let Some(element) = p.elements.iter_mut().find(|e| e.slot == SLOT_PIVOT_CACHES) {
-        // Each entry is one element, so a `cacheId` match cannot borrow another entry's `r:id`.
-        // Re-applying the same pivot keeps its relationship id and is a no-op; a different cache
-        // claiming the id would leave one cache part unreachable from `<pivotCaches>`.
-        for entry in element.xml.split('<') {
-            let Some(rest) = entry.strip_prefix("pivotCache") else { continue };
-            if rest.starts_with('s') {
-                // The `<pivotCaches>` container itself, not one of its entries.
-                continue;
-            }
-            let head = entry.split('>').next().unwrap_or(entry);
-            if !head.contains(&cache_attr) {
-                continue;
-            }
-            if head.contains(&rid_attr) {
-                return Ok(());
-            }
-            return Err(IoError::Format(format!("pivot cache id {cache_id} is already used by another pivot cache")));
+    // One kept element per entry, in the writer's `pivotCache` slot: the writer re-emits them in a
+    // single `<pivotCaches>` wrapper with their `r:id`s rewritten. Re-applying the same pivot keeps
+    // its relationship id and is a no-op; a different cache claiming the id would leave one cache
+    // part unreachable from `<pivotCaches>`.
+    for element in p.elements.iter().filter(|e| e.slot == SLOT_PIVOT_CACHE) {
+        let Ok(entry) = crate::xml::parse(element.xml.as_bytes()) else { continue };
+        if entry.name != "pivotCache" || entry.attr_u32("cacheId") != Some(cache_id) {
+            continue;
         }
-        if !append_xml_before(&mut element.xml, "</pivotCaches>", &child) {
-            return Err(IoError::Xml("the workbook's kept <pivotCaches> element is not closed".into()));
+        if entry.attr("id") == Some(rid) {
+            return Ok(());
         }
-        return Ok(());
+        return Err(IoError::Format(format!("pivot cache id {cache_id} is already used by another pivot cache")));
     }
-    p.elements.push(PreservedXml { slot: SLOT_PIVOT_CACHES.to_string(), xml: format!("<pivotCaches xmlns:r=\"{NS_REL}\">{child}</pivotCaches>") });
+    p.elements.push(PreservedXml {
+        slot: SLOT_PIVOT_CACHE.to_string(),
+        xml: format!("<pivotCache xmlns:r=\"{NS_REL}\" cacheId=\"{cache_id}\" r:id=\"{}\" />", esc_attr(rid)),
+    });
     Ok(())
 }
 
@@ -1292,31 +1273,19 @@ fn drop_stale_pivot(p: &mut Preserved, table_part: &str) {
     p.rels.retain(|r| !targets_part(r));
 }
 
-/// Removes the `<pivotCache>` entries of the kept `<pivotCaches>` element whose `r:id` is in `ids`;
-/// the element itself goes when no entry is left (adding a cache recreates it).
+/// Removes the kept `<pivotCache>` entries whose `r:id` is in `ids`: the caches they named are
+/// going away, and an entry without its cache would make Excel repair the package.
 fn drop_pivot_cache_entries(p: &mut Preserved, ids: &[String]) {
     if ids.is_empty() {
         return;
     }
-    let Some(element) = p.elements.iter_mut().find(|e| e.slot == SLOT_PIVOT_CACHES) else { return };
-    let wanted: Vec<String> = ids.iter().map(|id| format!("r:id=\"{}\"", esc_attr(id))).collect();
-    let mut out = String::with_capacity(element.xml.len());
-    let mut rest = element.xml.as_str();
-    while let Some(at) = rest.find("<pivotCache ") {
-        out.push_str(rest.get(..at).unwrap_or_default());
-        let tail = rest.get(at..).unwrap_or_default();
-        let end = tail.find("/>").map(|i| i.saturating_add(2)).unwrap_or(tail.len());
-        let tag = tail.get(..end).unwrap_or_default();
-        if !wanted.iter().any(|id| tag.contains(id.as_str())) {
-            out.push_str(tag);
+    p.elements.retain(|element| {
+        if element.slot != SLOT_PIVOT_CACHE {
+            return true;
         }
-        rest = tail.get(end..).unwrap_or_default();
-    }
-    out.push_str(rest);
-    element.xml = out;
-    if !element.xml.contains("<pivotCache ") {
-        p.elements.retain(|e| e.slot != SLOT_PIVOT_CACHES);
-    }
+        let Ok(entry) = crate::xml::parse(element.xml.as_bytes()) else { return true };
+        !entry.attr("id").is_some_and(|id| ids.iter().any(|dropped| dropped == id))
+    });
 }
 
 /// Drops the `pivotTable` relationship pointing at `table_part` from every sheet except `keep`
@@ -1452,6 +1421,7 @@ pub fn attach_model_pivot(
             content_type: CT_PIVOT_TABLE.to_string(),
             data: Arc::from(table_xml.into_bytes()),
             rels: vec![cache_rel],
+            ..Default::default()
         }),
     }
     if let Some(data) = model_data {
@@ -1610,311 +1580,6 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
         out.push(ModelPivotPartInfo { sheet, location: info.0, spec: info.1 });
     }
     Ok((out, report))
-}
-
-/// Content types declared by `[Content_Types].xml`, by part name and by extension.
-#[derive(Default)]
-struct PartTypes {
-    defaults: HashMap<String, String>,
-    overrides: HashMap<String, String>,
-}
-
-impl PartTypes {
-    fn read(pkg: &mut Package<'_>) -> PartTypes {
-        let mut types = PartTypes::default();
-        let Ok(Some(bytes)) = pkg.read_limited("[Content_Types].xml", 16 * 1024 * 1024) else { return types };
-        let Ok(root) = crate::xml::parse(&bytes) else { return types };
-        for d in root.kids("Default") {
-            if let (Some(ext), Some(ct)) = (d.attr("Extension"), d.attr("ContentType")) {
-                types.defaults.insert(ext.to_ascii_lowercase(), ct.to_string());
-            }
-        }
-        for o in root.kids("Override") {
-            if let (Some(part), Some(ct)) = (o.attr("PartName"), o.attr("ContentType")) {
-                types.overrides.insert(crate::package::normalize(part), ct.to_string());
-            }
-        }
-        types
-    }
-
-    /// The content type of `part`: its `Override`, else the one of its extension.
-    fn get(&self, part: &str) -> Option<String> {
-        let key = crate::package::normalize(part);
-        if let Some(ct) = self.overrides.get(&key) {
-            return Some(ct.clone());
-        }
-        let ext = key.rsplit_once('.')?.1;
-        self.defaults.get(ext).cloned()
-    }
-}
-
-/// The part's relationships with full type URIs, as pass-through content stores them.
-fn kept_rels(pkg: &mut Package<'_>, part: &str) -> Vec<PreservedRel> {
-    pkg.rels(part)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|r| PreservedRel { id: r.id, rel_type: rel_uri(&r.kind), target: r.target, external: r.external })
-        .collect()
-}
-
-/// Whether `part` is a cache definition whose source is external (the data model, an OLAP server
-/// or another workbook): the range-pivot reader does not model those, so they are kept verbatim.
-fn external_cache(pkg: &mut Package<'_>, part: &str, report: &mut ReadReport) -> bool {
-    match pkg.read_xml(part) {
-        Ok(Some(x)) => x.name == "pivotCacheDefinition" && x.child("cacheSource").and_then(|s| s.attr("type")) == Some("external"),
-        Ok(None) => false,
-        Err(e) => {
-            // Every PivotTable on this cache is skipped without it; say so rather than dropping them
-            // silently on the next save.
-            report.warn(format!("PivotTable cache {part} could not be read, so its external PivotTables could not be kept: {e}"));
-            false
-        }
-    }
-}
-
-/// The cache part of a PivotTable definition, when that cache is one of the workbook's external
-/// caches (`caches`: `cacheId`, relationship id, part).
-fn external_cache_of(
-    pkg: &mut Package<'_>,
-    table_part: &str,
-    table: &El,
-    caches: &[(u32, String, String)],
-    report: &mut ReadReport,
-) -> Option<String> {
-    let rels = match pkg.rels(table_part) {
-        Ok(rels) => rels,
-        Err(e) => {
-            report.warn(format!("PivotTable {table_part} could not be kept: its relationship part could not be read: {e}"));
-            return None;
-        }
-    };
-    if let Some(r) = rels.iter().find(|r| r.kind == REL_PIVOT_CACHE && !r.external) {
-        return caches.iter().any(|(_, _, p)| p.eq_ignore_ascii_case(&r.target)).then_some(r.target.clone());
-    }
-    let id = table.attr_u32("cacheId")?;
-    caches.iter().find(|(cache_id, _, _)| *cache_id == id).map(|(_, _, p)| p.clone())
-}
-
-/// The `id` of the workbook's model connection in the kept `xl/connections.xml`, if any.
-fn kept_model_connection(pkg: &mut Package<'_>) -> Option<u32> {
-    let bytes = pkg.read_limited("xl/connections.xml", MAX_PART).ok().flatten()?;
-    let text = String::from_utf8_lossy(&bytes);
-    model_connection_id(&text)
-}
-
-/// Whether `part` is a cache definition that reads the workbook's data model (`model_id`).
-fn cache_is_model_backed(pkg: &mut Package<'_>, part: &str, model_id: Option<u32>) -> bool {
-    let Some(model_id) = model_id else { return false };
-    let Ok(Some(cache)) = pkg.read_xml(part) else { return false };
-    cache.child("cacheSource").and_then(|source| source.attr_u32("connectionId")) == Some(model_id)
-}
-
-/// Adds `part` and the cache/records parts its relationships reach to `out`, unless already there
-/// (by part name). Malformed or unreadable parts are skipped; the caller keeps what it can.
-fn keep_pivot_parts(pkg: &mut Package<'_>, types: &PartTypes, roots: &[String], out: &mut Vec<PreservedPart>) {
-    let mut queue: Vec<String> = roots.to_vec();
-    let mut seen: std::collections::HashSet<String> = out.iter().map(|p| crate::package::normalize(&p.name)).collect();
-    while let Some(name) = queue.pop() {
-        let key = crate::package::normalize(&name);
-        if !seen.insert(key) {
-            continue;
-        }
-        // We only ever keep rewrite-blocked PivotTable content, so the graph is a handful of
-        // parts (the definition, its cache, the cache's records snapshot).
-        if out.len() >= MAX_KEPT_PIVOT_PARTS {
-            return;
-        }
-        let Ok(Some(data)) = pkg.read_limited(&name, MAX_PART) else { continue };
-        let content_type = types.get(&name).unwrap_or_else(|| {
-            let lower = name.to_ascii_lowercase();
-            if lower.contains("pivotcacherecords") {
-                crate::pivot::CT_PIVOT_CACHE_REC.to_string()
-            } else if lower.contains("pivotcachedefinition") {
-                CT_PIVOT_CACHE_DEF.to_string()
-            } else {
-                CT_PIVOT_TABLE.to_string()
-            }
-        });
-        let rels = kept_rels(pkg, &name);
-        for r in &rels {
-            if !r.external && (r.rel_type == rel_uri(REL_PIVOT_CACHE) || r.rel_type == rel_uri("pivotCacheRecords")) {
-                queue.push(r.target.clone());
-            }
-        }
-        out.push(PreservedPart { name, content_type, data: Arc::from(data), rels });
-    }
-}
-
-/// The workbook's `x15:dataModel` extension element, verbatim from the source XML.
-///
-/// It declares the model's tables and relationships; [`read_model_pivots`] reads them back from
-/// there, so a reopen-and-save must keep it. The element is patched with `xmlns:x15` when the
-/// source declared the prefix on the workbook element instead of on the extension itself.
-fn kept_data_model_ext(pkg: &mut Package<'_>, wb_part: &str) -> Option<String> {
-    let bytes = pkg.read(wb_part).ok()??;
-    let text = String::from_utf8_lossy(&bytes);
-    let at = text.find("x15:dataModel")?;
-    let start = text.get(..at)?.rfind("<ext")?;
-    let after = text.get(start + 4..)?;
-    if !(after.starts_with(' ') || after.starts_with('>')) {
-        return None;
-    }
-    let rest = text.get(start..)?;
-    let end = rest.find("</ext>")?.checked_add("</ext>".len())?;
-    let mut xml = rest.get(..end)?.to_string();
-    if !xml.contains("xmlns:x15=") {
-        xml.insert_str(4, &format!(" xmlns:x15=\"{NS_X15}\""));
-    }
-    Some(xml)
-}
-
-/// Keeps the data-model (external-cache) PivotTables a package is read with as pass-through
-/// content, so that a save of the read [`Workbook`] still has them.
-///
-/// [`crate::read_xlsx`] reads range PivotTables into the model; a PivotTable whose cache source is
-/// `external` (the workbook data model, an OLAP server, another workbook) is deliberately left
-/// unmodelled, and the pass-through reader does not keep it because the relationship graph reaches
-/// rewritten content. This function retains exactly that graph — the definition part, its cache
-/// (and records) part, the workbook's cache relationship and `<pivotCaches>` entry, and the sheet's
-/// relationship — plus the workbook's `x15:dataModel` extension. GridCraft then writes them back
-/// unchanged on every later save, and [`read_model_pivots`] finds the same pivot in the result.
-/// What [`keep_external_pivots`] needs from the package it is reading.
-pub(crate) struct KeepContext<'a> {
-    /// The workbook part the relationships are read from.
-    pub wb_part: &'a str,
-    /// The parsed workbook XML.
-    pub wb_xml: &'a El,
-    /// The workbook's relationships, with full type URIs.
-    pub wb_rels: &'a [crate::package::Rel],
-    /// Sheet index per workbook `<sheet>` entry, as the reader built it.
-    pub file_to_model: &'a [Option<usize>],
-    /// Whether the workbook's model database (`xl/model/item.data`) survived the keep budget.
-    ///
-    /// A model-backed PivotTable cannot work without it, so when the part was dropped for size the
-    /// pivots that read the model are skipped rather than saved half-alive; OLAP and other-workbook
-    /// caches are unaffected. A pivot written without a model still opens (it only cannot refresh),
-    /// so an absent part alone is not a drop.
-    pub model_data_kept: bool,
-}
-
-pub(crate) fn keep_external_pivots(wb: &mut Workbook, pkg: &mut Package<'_>, cx: &KeepContext<'_>, report: &mut ReadReport) {
-    let KeepContext { wb_part, wb_xml, wb_rels, file_to_model, model_data_kept } = *cx;
-    let Some(cache_el) = wb_xml.child("pivotCaches") else { return };
-    let model_connection = kept_model_connection(pkg);
-    let mut caches: Vec<(u32, String, String)> = Vec::new();
-    for c in cache_el.kids("pivotCache") {
-        let (Some(cache_id), Some(rid)) = (c.attr_u32("cacheId"), c.attr("id")) else { continue };
-        let Some(rel) = wb_rels.iter().find(|r| r.id == rid && !r.external) else { continue };
-        if external_cache(pkg, &rel.target, report) {
-            caches.push((cache_id, rid.to_string(), rel.target.clone()));
-        }
-    }
-    if caches.is_empty() {
-        return;
-    }
-    let types = PartTypes::read(pkg);
-    let mut kept: Vec<PreservedPart> = Vec::new();
-    // (model sheet index, sheet relationship id, definition part) of the kept tables.
-    let mut sheet_links: Vec<(usize, String, String)> = Vec::new();
-    let mut kept_caches: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let sheets: Vec<&El> = wb_xml.child("sheets").map(|s| s.kids("sheet").collect()).unwrap_or_default();
-    for (file_index, se) in sheets.iter().enumerate() {
-        let Some(Some(model_index)) = file_to_model.get(file_index).copied() else { continue };
-        let Some(rid) = se.attr("id") else { continue };
-        let Some(sheet_rel) = wb_rels.iter().find(|r| r.id == rid && !r.external) else { continue };
-        let rels = match pkg.rels(&sheet_rel.target) {
-            Ok(rels) => rels,
-            Err(e) => {
-                report.warn(format!("PivotTables on sheet \"{}\" could not be kept: {e}", se.attr("name").unwrap_or("")));
-                continue;
-            }
-        };
-        for rel in rels.iter().filter(|r| r.kind == REL_PIVOT_TABLE && !r.external) {
-            let table = match pkg.read_xml(&rel.target) {
-                Ok(Some(table)) => table,
-                Ok(None) => continue,
-                Err(e) => {
-                    report.warn(format!("PivotTable {} could not be kept: its definition could not be read: {e}", rel.target));
-                    continue;
-                }
-            };
-            if table.name != "pivotTableDefinition" {
-                continue;
-            }
-            let Some(cache_part) = external_cache_of(pkg, &rel.target, &table, &caches, report) else { continue };
-            if !model_data_kept && cache_is_model_backed(pkg, &cache_part, model_connection) {
-                // The model database (`xl/model/item.data`) was over the keep budget: a pivot whose
-                // cache reads the model cannot work without it, while OLAP and other-workbook
-                // caches are unaffected.
-                report.warn(format!("PivotTable {} could not be kept: its model database was dropped", rel.target));
-                continue;
-            }
-            // A PivotTable is only usable when both its definition and its cache part are kept:
-            // recording the cache and the sheet link for a pivot whose part was unreadable (or over
-            // the part cap) would drop the pivot on save without a word, or leave a definition
-            // without its cache relationship and make Excel offer a repair.
-            let mark = kept.len();
-            keep_pivot_parts(pkg, &types, &[rel.target.clone(), cache_part.clone()], &mut kept);
-            let kept_part = |name: &str| kept.iter().any(|part| part.name.eq_ignore_ascii_case(name));
-            if !kept_part(&rel.target) || !kept_part(&cache_part) {
-                kept.truncate(mark);
-                report.warn(format!("PivotTable {} could not be kept: its parts were unreadable or over the part limit", rel.target));
-                continue;
-            }
-            // A cache whose records part was not kept would keep a relationship the save skips, so
-            // the pivot is dropped rather than writing a cache definition with a dangling `r:id`.
-            let records_dropped = kept
-                .iter()
-                .find(|part| part.name.eq_ignore_ascii_case(&cache_part))
-                .is_some_and(|cache| cache.rels.iter().any(|r| !r.external && r.rel_type == rel_uri("pivotCacheRecords") && !kept_part(&r.target)));
-            if records_dropped {
-                kept.truncate(mark);
-                report.warn(format!("PivotTable {} could not be kept: its pivotCacheRecords part could not be read", rel.target));
-                continue;
-            }
-            kept_caches.insert(crate::package::normalize(&cache_part));
-            sheet_links.push((model_index, rel.id.clone(), rel.target.clone()));
-        }
-    }
-    if kept.is_empty() {
-        return;
-    }
-
-    let p = preserved(wb);
-    for part in kept {
-        if !p.parts.iter().any(|q| q.name.eq_ignore_ascii_case(&part.name)) {
-            p.parts.push(part);
-        }
-    }
-    let retained: Vec<&(u32, String, String)> = caches.iter().filter(|(_, _, part)| kept_caches.contains(&crate::package::normalize(part))).collect();
-    let mut entries = String::new();
-    for (cache_id, rid, part) in retained.iter().copied() {
-        let ty = rel_uri(REL_PIVOT_CACHE);
-        if !p.rels.iter().any(|r| r.id == *rid && r.rel_type == ty) {
-            p.rels.push(PreservedRel { id: rid.clone(), rel_type: ty, target: part.clone(), external: false });
-        }
-        let _ = write!(entries, "<pivotCache cacheId=\"{cache_id}\" r:id=\"{}\"/>", esc_attr(rid));
-    }
-    if !entries.is_empty() {
-        let xml = format!("<pivotCaches xmlns:r=\"{NS_REL}\">{entries}</pivotCaches>");
-        match p.elements.iter_mut().find(|e| e.slot == SLOT_PIVOT_CACHES) {
-            Some(element) => element.xml = xml,
-            None => p.elements.push(PreservedXml { slot: SLOT_PIVOT_CACHES.to_string(), xml }),
-        }
-    }
-    if let Some(ext) = kept_data_model_ext(pkg, wb_part)
-        && !p.elements.iter().any(|e| e.slot == "ext" && e.xml.contains("x15:dataModel"))
-    {
-        p.elements.push(PreservedXml { slot: "ext".to_string(), xml: ext });
-    }
-    for (model_index, rid, table_part) in sheet_links {
-        let Some(sheet) = wb.sheet_mut(model_index) else { continue };
-        let sheet_preserved = Arc::make_mut(sheet.preserved.get_or_insert_with(|| Arc::new(Preserved::default())));
-        let ty = rel_uri(REL_PIVOT_TABLE);
-        if !sheet_preserved.rels.iter().any(|r| r.rel_type == ty && r.target.eq_ignore_ascii_case(&table_part)) {
-            sheet_preserved.rels.push(PreservedRel { id: rid, rel_type: ty, target: table_part, external: false });
-        }
-    }
 }
 
 struct CacheRead {

@@ -14,7 +14,7 @@ use crate::{
     ModelPivotScalar, ModelPivotSpec, ModelPivotTable, ModelPivotValue, attach_model_pivot, read_model_pivots, read_xlsx, write_model_pivot,
     write_xlsx,
 };
-use gridcraft_model::preserved::{Preserved, PreservedPart};
+use gridcraft_model::preserved::{Preserved, PreservedPart, PreservedXml};
 
 fn at(a: &str) -> CellRef {
     CellRef::parse(a).unwrap()
@@ -136,7 +136,7 @@ fn written() -> Vec<u8> {
 /// Every part name in the package, in written order and duplicates included.
 fn part_names(bytes: &[u8]) -> Vec<String> {
     let z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    z.file_names().map(str::to_string).collect()
+    z.file_names().map(|name| name.unwrap().to_string()).collect()
 }
 
 fn entries(bytes: &[u8]) -> HashMap<String, Vec<u8>> {
@@ -144,9 +144,10 @@ fn entries(bytes: &[u8]) -> HashMap<String, Vec<u8>> {
     let mut m = HashMap::new();
     for i in 0..z.len() {
         let mut f = z.by_index(i).unwrap();
+        let name = f.name().unwrap().to_string();
         let mut b = Vec::new();
         f.read_to_end(&mut b).unwrap();
-        m.insert(f.name().to_string(), b);
+        m.insert(name, b);
     }
     m
 }
@@ -429,8 +430,8 @@ fn a_kept_model_pivot_and_a_range_pivot_do_not_collide() {
 
 #[test]
 fn a_cache_id_in_a_comment_is_not_a_cache_id() {
-    // The kept `<pivotCaches>` text is parsed as XML: a `cacheId="` that sits in a comment (or any
-    // other non-cache position) must not push the generated caches' ids past Excel's own.
+    // The kept `<pivotCache>` entries are parsed as XML: a `cacheId="` that sits in a comment (or
+    // any other non-cache position) must not push the written caches' ids past Excel's own.
     let mut wb = workbook();
     {
         let data = wb.sheet_mut(0).expect("the Data sheet");
@@ -443,8 +444,7 @@ fn a_cache_id_in_a_comment_is_not_a_cache_id() {
     attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
     {
         let preserved = Arc::make_mut(wb.preserved.as_mut().expect("the model PivotTable is kept"));
-        let element = preserved.elements.iter_mut().find(|element| element.slot == "pivotCaches").expect("the kept <pivotCaches>");
-        element.xml = element.xml.replacen("<pivotCache ", "<!-- cacheId=\"90\" --><pivotCache ", 1);
+        preserved.elements.push(PreservedXml { slot: "pivotCache".into(), xml: "<!-- cacheId=\"90\" -->".into() });
     }
     wb.sheet_mut(1).expect("the Pivot sheet").pivots.push(PivotTable {
         id: 1,
@@ -459,38 +459,28 @@ fn a_cache_id_in_a_comment_is_not_a_cache_id() {
     let bytes = write_xlsx(&wb).unwrap();
     let parts = entries(&bytes);
     let wb_xml = text(&parts, "xl/workbook.xml");
-    assert!(wb_xml.contains("<!-- cacheId=\"90\" -->"), "the kept comment is carried through: {wb_xml}");
+    assert!(!wb_xml.contains("<!-- cacheId=\"90\" -->"), "a comment is no cache entry: {wb_xml}");
     assert_eq!(wb_xml.matches("cacheId=\"1\"").count(), 1, "the kept model cache keeps id 1: {wb_xml}");
     assert_eq!(wb_xml.matches("cacheId=\"2\"").count(), 1, "the range cache takes the id above the real one: {wb_xml}");
     assert!(!wb_xml.contains("cacheId=\"91\""), "a cache id in a comment must not allocate an id: {wb_xml}");
 }
 
 #[test]
-fn kept_pivot_caches_elements_merge_into_one_wrapper() {
-    // Two kept parts can each bring their own `<pivotCaches>` element. XLSX holds one, so the
-    // saved workbook must carry a single wrapper with both `pivotCache` children — not two
-    // sibling wrappers (or the tags between them) inside one.
+fn kept_pivot_caches_share_one_pivot_caches_wrapper() {
+    // Each kept cache is one element in the workbook's kept content; XLSX holds a single
+    // `<pivotCaches>` element, so the saved workbook must carry one wrapper listing both, never
+    // two sibling wrappers.
     let mut wb = workbook();
-    {
-        let data = wb.sheet_mut(0).expect("the Data sheet");
-        for (c, header) in ["Region", "Sales"].iter().enumerate() {
-            data.cells.set(CellRef::new(0, c as u32), Cell::value(Value::text(*header)));
-        }
-        data.cells.set(CellRef::new(1, 0), Cell::value(Value::text("East")));
-        data.cells.set(CellRef::new(1, 1), Cell::value(Value::number(10.0)));
-    }
     attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
-    {
-        let preserved = Arc::make_mut(wb.preserved.as_mut().expect("the model PivotTable is kept"));
-        let first = preserved.elements.iter().find(|element| element.slot == "pivotCaches").expect("the kept <pivotCaches>").clone();
-        let mut second = first.clone();
-        second.xml = second.xml.replace("cacheId=\"1\"", "cacheId=\"5\"");
-        preserved.elements.push(second);
-    }
+    let mut second = spec();
+    second.name = "ModelPivot2".into();
+    second.cache_id = 5;
+    second.connection_id = 2;
+    attach_model_pivot(&mut wb, "Pivot", at("A12"), &second, &report(), None).unwrap();
 
     let parts = entries(&write_xlsx(&wb).unwrap());
     let wb_xml = text(&parts, "xl/workbook.xml");
-    assert_eq!(wb_xml.matches("<pivotCaches").count(), 1, "one wrapper, not the kept siblings: {wb_xml}");
+    assert_eq!(wb_xml.matches("<pivotCaches").count(), 1, "one wrapper: {wb_xml}");
     assert_eq!(wb_xml.matches("</pivotCaches>").count(), 1, "the element is not nested: {wb_xml}");
     assert_eq!(wb_xml.matches("cacheId=\"1\"").count(), 1, "the first child is kept: {wb_xml}");
     assert_eq!(wb_xml.matches("cacheId=\"5\"").count(), 1, "the second kept child is kept: {wb_xml}");
@@ -505,7 +495,7 @@ fn an_existing_connections_part_is_reused_and_patched() {
             name: "xl/connections.xml".into(),
             content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml".into(),
             data: Arc::from(kept.as_bytes().to_vec()),
-            rels: vec![],
+            ..Default::default()
         }],
         ..Default::default()
     }));
@@ -533,7 +523,7 @@ fn an_existing_model_connection_id_wins() {
             name: "xl/connections.xml".into(),
             content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml".into(),
             data: Arc::from(kept.as_bytes().to_vec()),
-            rels: vec![],
+            ..Default::default()
         }],
         ..Default::default()
     }));

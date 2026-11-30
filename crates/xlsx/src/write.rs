@@ -6,10 +6,11 @@ use std::fmt::Write as _;
 use gridcraft_core::RangeRef;
 use gridcraft_formula::quote_sheet;
 use gridcraft_model::{CalcMode, CalcSettings, PhoneticString, ShowObjects, Style, Visibility, Workbook, WorkbookView};
+use sha2::Digest as _;
 
 use crate::package::ZipOut;
 use crate::xml::{esc, esc_attr};
-use crate::{IoError, XlsxKind};
+use crate::{FunctionInfo, IoError, XlsxKind};
 
 pub const NS_MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 pub const NS_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -110,8 +111,15 @@ pub struct Out {
     overrides: Vec<(String, String)>,
     defaults: BTreeMap<String, String>,
     pub dxfs: Vec<Style>,
+    /// Number format ids assigned so far (inline `x14:dxf` formats); `styles.xml` adds the rest.
+    pub num_fmts: crate::styles::NumFmts,
+    /// Excel 2010 conditional format rules written so far (each needs a unique id).
+    pub x14_cf_rules: u32,
     pub sst: Sst,
     pub images: u32,
+    /// Media parts written so far, by extension and SHA-256 of their bytes: a picture used again
+    /// is found here instead of being compared byte by byte with every earlier one.
+    media: HashMap<(String, [u8; 32]), String>,
     pub charts: u32,
     /// The workbook's file name, which a PivotChart's link to its PivotTable names in brackets.
     pub book_name: String,
@@ -132,6 +140,10 @@ pub struct Out {
     pub cell_pictures: crate::richdata::PicturesOut,
     /// Kept (pass-through) parts written so far.
     pub kept: crate::passthrough::KeptOut,
+    /// Decides which formulas need dynamic-array metadata.
+    pub functions: FunctionInfo,
+    /// Defined names analysed for implicit intersection, shared by every formula written.
+    pub(crate) names: crate::array_formula::NameCache,
     /// The code of the Python cells written so far, in order: script `i` of the Python part.
     pub python_scripts: Vec<String>,
 }
@@ -141,21 +153,32 @@ impl Out {
         if let Some(ct) = content_type {
             self.overrides.push((format!("/{name}"), ct.to_string()));
         }
+        // Every `xl/media/image*.ext` part is indexed as it is added, preserved ones included, so a
+        // later identical picture finds it instead of writing a second copy.
+        if let Some((ext, file)) = name.strip_prefix("xl/media/").filter(|f| f.starts_with("image")).and_then(|f| Some((f.rsplit_once('.')?.1, f))) {
+            self.media.entry((ext.to_string(), sha2::Sha256::digest(&data).into())).or_insert_with(|| file.to_string());
+        }
         self.parts.push((name.to_string(), data));
     }
     /// The `xl/media` file name (`imageN.ext`) holding `data`. A picture used on several sheets,
     /// or twice on one, is written once and every drawing points to that part, as in Excel.
     pub fn image_part(&mut self, ext: &str, data: &[u8]) -> String {
-        let existing = self.parts.iter().find(|(name, bytes)| {
-            name.strip_prefix("xl/media/image").is_some_and(|rest| rest.ends_with(&format!(".{ext}"))) && bytes.as_slice() == data
-        });
-        if let Some((name, _)) = existing {
-            return name.trim_start_matches("xl/media/").to_string();
+        let key = (ext.to_string(), sha2::Sha256::digest(data).into());
+        if let Some(file) = self.media.get(&key) {
+            return file.clone();
         }
         self.images += 1;
         let file = format!("image{}.{ext}", self.images);
-        self.part(&format!("xl/media/{file}"), None, data.to_vec());
+        // Not through `part`: that would hash the same bytes again to index them.
+        self.parts.push((format!("xl/media/{file}"), data.to_vec()));
+        self.media.insert(key, file.clone());
         file
+    }
+    /// Replaces the bytes of a part already added.
+    pub fn replace(&mut self, name: &str, data: Vec<u8>) {
+        if let Some(p) = self.parts.iter_mut().find(|(n, _)| n == name) {
+            p.1 = data;
+        }
     }
     /// Declares `ct` as the content type a `.ext` part gets by default. Returns whether the
     /// default for `ext` is that type: the first registration wins, so a part whose own type
@@ -171,6 +194,12 @@ pub fn person_guid(i: usize) -> String {
     format!("{{00000000-0000-4000-8002-{:012X}}}", i as u64 & 0xFFFF_FFFF_FFFF)
 }
 
+/// Id of the i-th Excel 2010 conditional format rule of the package (deterministic and unique,
+/// like [`person_guid`]).
+pub fn x14_cf_rule_guid(i: u32) -> String {
+    format!("{{00000000-0000-4000-8003-{i:012X}}}")
+}
+
 /// `$A$1:$D$20` (or `$1:$3` / `$A:$C`).
 pub fn abs_range(r: &RangeRef) -> String {
     let c = |col: u32| gridcraft_core::col_to_letters(col);
@@ -184,185 +213,6 @@ pub fn abs_range(r: &RangeRef) -> String {
         return format!("${}${}", c(r.start.col), r.start.row + 1);
     }
     format!("${}${}:${}${}", c(r.start.col), r.start.row + 1, c(r.end.col), r.end.row + 1)
-}
-
-/// The `<pivotCache>` children of every kept `<pivotCaches>` element, concatenated.
-///
-/// Kept XML is preserved verbatim, so a wrapper may bind a prefix the fresh workbook root does
-/// not declare (`xmlns:rel`, say, where the root only has `xmlns:r`). The wrappers are dropped
-/// but the children are kept, so each wrapper's own bindings are re-declared on its children and
-/// the merged children stay well-formed — even when two wrappers bind the same prefix to
-/// different namespaces, because every binding is scoped to its own child.
-fn pivot_caches_children(xml: &str) -> String {
-    const OPEN: &str = "<pivotCaches";
-    const CLOSE: &str = "</pivotCaches>";
-    let mut children = String::new();
-    let mut rest = xml;
-    while let Some(open) = rest.find(OPEN) {
-        let Some(after) = rest.get(open..) else { break };
-        // `OPEN` is a prefix: only `<pivotCaches` followed by whitespace, `>` or `/` opens the
-        // element. Anything else (a longer element name starting with those bytes) is skipped.
-        let is_open = after
-            .get(OPEN.len()..OPEN.len() + 1)
-            .is_some_and(|next| next == " " || next == ">" || next == "/" || next.starts_with(['\t', '\n', '\r']));
-        if !is_open {
-            rest = after.get(OPEN.len()..).unwrap_or("");
-            continue;
-        }
-        let Some(tag_end) = after.find('>').map(|i| open + i) else { break };
-        let Some(tag) = rest.get(open..=tag_end) else { break };
-        let after_tag = rest.get(tag_end + 1..).unwrap_or("");
-        // `<pivotCaches/>` holds no children: skip it rather than stop at it.
-        if rest.get(tag_end.saturating_sub(1)..tag_end) == Some("/") {
-            rest = after_tag;
-            continue;
-        }
-        let Some(end) = after_tag.find(CLOSE) else { break };
-        let body = after_tag.get(..end).unwrap_or("");
-        children.push_str(&scope_wrapper_bindings(tag, body));
-        rest = after_tag.get(end + CLOSE.len()..).unwrap_or("");
-    }
-    children
-}
-
-/// The wrapper's own `xmlns`/`xmlns:prefix` bindings (`xmlns:rel="…"`, say), in opener order.
-///
-/// Read off the opener text: the kept fragment is not well-formed XML on its own (one slot can
-/// hold several sibling elements), so a real parser cannot see it. Every binding starts after
-/// whitespace (never at the `<pivotCaches` name itself) and is `name="value"` with a double
-/// quote — the writer only emits double quotes, and kept fragments come from the same reader.
-fn wrapper_bindings(tag: &str) -> Vec<&str> {
-    let mut bindings = Vec::new();
-    for piece in tag.split(|c: char| c.is_whitespace()) {
-        // The opener's closing `>` rides on the last piece (`…"…">`); drop it before matching.
-        // A self-closing `/>` opener holds no children and never reaches this scan.
-        let piece = piece.strip_suffix('>').unwrap_or(piece);
-        let Some(name) = piece.strip_prefix("xmlns") else { continue };
-        let name = name.split('=').next().unwrap_or("");
-        if !name.is_empty() && !name.starts_with(':') {
-            continue;
-        }
-        if name.contains(['>', '/', '<', '"', '\'']) {
-            continue;
-        }
-        if !piece.contains('=') || !piece.ends_with('"') || piece.matches('"').count() != 2 {
-            continue;
-        }
-        if !bindings.iter().any(|kept: &&str| kept.split('=').next() == piece.split('=').next()) {
-            bindings.push(piece);
-        }
-    }
-    bindings
-}
-
-/// The wrapper's own `xmlns`/`xmlns:prefix` bindings, re-declared on every top-level child so
-/// the surviving children keep the prefixes their attributes use.
-///
-/// `<pivotCache>` children are empty elements in practice but the writer does not assume it:
-/// the bindings go on each top-level child's own opener, and nested tags inherit them from
-/// their parent. A child that already declares a prefix keeps its own binding; the wrapper's
-/// copy of that prefix is dropped on that child, so conflicting bindings stay scoped.
-fn scope_wrapper_bindings(tag: &str, body: &str) -> String {
-    let bindings = wrapper_bindings(tag);
-    if bindings.is_empty() {
-        return body.to_string();
-    }
-    if bindings.iter().any(|binding| binding.starts_with("xmlns:r=")) {
-        // The fresh workbook root already binds `r` to the relationships namespace — the shape
-        // `keep_external_pivots` and `add_pivot_cache` write — so re-declaring it on every child
-        // would only bloat the saved workbook. Other prefixes still need their own bindings.
-        let extra: Vec<&&str> = bindings.iter().filter(|binding| !binding.starts_with("xmlns:r=")).collect();
-        if extra.is_empty() {
-            return body.to_string();
-        }
-        scope_with_bindings(&extra, body)
-    } else {
-        scope_with_bindings(&bindings.iter().collect::<Vec<_>>(), body)
-    }
-}
-
-/// The `bindings` re-declared on every top-level child of `body`, so the surviving children
-/// keep the prefixes their attributes use. `<pivotCache>` children are empty elements in
-/// practice but the writer does not assume it: the bindings go on each top-level child's own
-/// opener, and nested tags inherit them from their parent. A child that already declares a
-/// prefix keeps its own binding; the wrapper's copy of that prefix is dropped on that child,
-/// so conflicting bindings stay scoped.
-fn scope_with_bindings(bindings: &[&&str], body: &str) -> String {
-    let mut scoped = String::with_capacity(body.len() + bindings.iter().map(|binding| binding.len()).sum::<usize>());
-    let mut rest = body;
-    let mut depth = 0usize;
-    while let Some(start) = rest.find('<') {
-        let Some(tag_end) = rest.get(start..).and_then(|tag| tag.find('>')).map(|offset| start + offset) else { break };
-        let opener = rest.get(start..=tag_end).unwrap_or("");
-        let self_closed = opener.ends_with("/>") || opener.starts_with("<?") || opener.starts_with("<!");
-        let verbatim = opener.starts_with("</") || opener.starts_with("<!--") || opener.starts_with("<?") || opener.starts_with("<!");
-        // Comments, declarations and close tags carry no prefix bindings of their own: copy them
-        // verbatim and leave the depth alone. A comment's text may mention `cacheId="` or look
-        // like markup; treating it as a child would corrupt the kept comment on the way through.
-        if verbatim {
-            scoped.push_str(rest.get(..=tag_end).unwrap_or(""));
-            rest = rest.get(tag_end + 1..).unwrap_or("");
-            // A comment's own `-->` already closed it above; only a `</…>` closes an element.
-            if opener.starts_with("</") {
-                depth = depth.saturating_sub(1);
-            }
-            continue;
-        }
-        if depth == 0 {
-            // Compare exact attribute names: a child declaring `xmlns:related` must not count
-            // as satisfying the wrapper's `xmlns:rel` — substring matching would omit `xmlns:rel`
-            // and leave the child's `rel:id` unbound in the saved workbook.
-            let missing: Vec<&str> =
-                bindings.iter().copied().copied().filter(|binding| !has_attr_name(opener, binding.split('=').next().unwrap_or(""))).collect();
-            if missing.is_empty() {
-                scoped.push_str(rest.get(..=tag_end).unwrap_or(""));
-            } else {
-                let joined = missing.iter().map(|binding| binding.to_string()).collect::<Vec<_>>().join(" ");
-                // A self-closing opener ends in `/>`: the bindings go before the `/`, or `<a/>`
-                // becomes the malformed `<a/ xmlns:b="…">`.
-                let insert_at = if self_closed { tag_end.saturating_sub(1) } else { tag_end };
-                scoped.push_str(rest.get(..insert_at).unwrap_or(""));
-                scoped.push(' ');
-                scoped.push_str(&joined);
-                scoped.push_str(rest.get(insert_at..=tag_end).unwrap_or(""));
-            }
-        } else {
-            scoped.push_str(rest.get(..=tag_end).unwrap_or(""));
-        }
-        rest = rest.get(tag_end + 1..).unwrap_or("");
-        if !self_closed {
-            depth += 1;
-        }
-    }
-    scoped.push_str(rest);
-    scoped
-}
-
-/// Whether `opener` (a `<…>` tag; comments and declarations already excluded by the caller)
-/// declares the attribute `name`: exact name match, so `xmlns:rel` does not match
-/// `xmlns:related`. A boundary (`=`, whitespace, `/`, `>`) must follow the name, and
-/// whitespace, `<` or the string start must precede it.
-fn has_attr_name(opener: &str, name: &str) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    let mut rest = opener;
-    while let Some(found) = rest.find(name) {
-        let before_ok = found == 0 || rest.get(..found).is_some_and(|head| head.ends_with([' ', '\t', '\n', '\r', '<']));
-        let after = rest.get(found + name.len()..).unwrap_or("");
-        let after_ok = after.starts_with(['=', ' ', '\t', '\n', '\r', '/', '>']);
-        if before_ok && after_ok {
-            return true;
-        }
-        rest = after;
-    }
-    false
-}
-/// The `<pivotCache>`-child scan, exposed so an integration test can pin the element-name
-/// boundary without going through a whole workbook write.
-#[cfg(test)]
-pub(crate) fn pivot_caches_children_for_test(xml: &str) -> String {
-    pivot_caches_children(xml)
 }
 
 /// Refuses sheet names XLSX cannot hold. The reader repairs such names (cuts, strips, renames
@@ -392,8 +242,31 @@ fn check_sheet_names(wb: &Workbook) -> Result<(), IoError> {
 /// Workbook name written in a PivotChart's link when the file name isn't known.
 const DEFAULT_BOOK_NAME: &str = "Workbook.xlsx";
 
-pub fn write_xlsx(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
-    write_xlsx_named(wb, kind, None)
+fn append_file_sharing(w: &mut String, wb: &Workbook) {
+    let Some(r) = &wb.write_reservation else { return };
+    w.push_str("<fileSharing");
+    if r.read_only_recommended {
+        w.push_str(" readOnlyRecommended=\"1\"");
+    }
+    // Office needs a userName beside a legacy reservationPassword, so a nameless one gets a placeholder
+    // rather than losing the password.
+    let legacy = matches!(r.password, Some(gridcraft_model::PasswordHash::Legacy(_)));
+    let name = if r.user_name.is_empty() && legacy { "GridCraft" } else { r.user_name.as_str() };
+    if !name.is_empty() {
+        let _ = write!(w, " userName=\"{}\"", esc_attr(name));
+    }
+    match &r.password {
+        Some(gridcraft_model::PasswordHash::Legacy(h)) => {
+            let _ = write!(w, " reservationPassword=\"{h:04X}\"");
+        }
+        Some(h) => w.push_str(&crate::sheet_write::password_attrs(h, "")),
+        None => {}
+    }
+    w.push_str("/>");
+}
+
+pub fn write_xlsx(wb: &Workbook, kind: XlsxKind, functions: FunctionInfo) -> Result<Vec<u8>, IoError> {
+    write_xlsx_named_with(wb, kind, None, functions)
 }
 
 /// The `<workbookView>` attributes beyond `activeTab`: the window's display settings
@@ -420,7 +293,7 @@ fn workbook_view_attrs(wb: &Workbook) -> String {
 
 /// Writes the workbook for the file `book_name` (a bare file name). A PivotChart is bound to its
 /// PivotTable in Excel only when its link starts with the workbook in brackets.
-pub fn write_xlsx_named(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>) -> Result<Vec<u8>, IoError> {
+fn validate_xlsx_workbook(wb: &Workbook) -> Result<(), IoError> {
     // Fail closed: the reader could not keep the data model, so this package can't be written
     // back without losing the model. Refuse before writing anything.
     if let Some(model) = wb.dropped_model.as_ref() {
@@ -432,14 +305,21 @@ pub fn write_xlsx_named(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>) 
     if wb.sheets.iter().any(|sheet| sheet.cell_pictures.keys().any(|c| sheet.cell(*c).is_some_and(|cell| cell.formula.is_some()))) {
         return Err(IoError::Format("a static cell picture cannot also contain a formula".into()));
     }
-    check_sheet_names(wb)?;
+    check_sheet_names(wb)
+}
+
+pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>, functions: FunctionInfo) -> Result<Vec<u8>, IoError> {
+    validate_xlsx_workbook(wb)?;
     let mut out = Out {
         parts: vec![],
         overrides: vec![],
         defaults: BTreeMap::new(),
         dxfs: vec![],
+        num_fmts: Default::default(),
+        x14_cf_rules: 0,
         sst: Sst::default(),
         images: 0,
+        media: HashMap::new(),
         charts: 0,
         book_name: book_name.filter(|n| !n.is_empty() && !n.contains(['[', ']'])).unwrap_or(DEFAULT_BOOK_NAME).to_string(),
         chart_names: vec![],
@@ -455,6 +335,8 @@ pub fn write_xlsx_named(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>) 
         needs_calc: false,
         cell_pictures: Default::default(),
         kept: Default::default(),
+        functions,
+        names: Default::default(),
         python_scripts: vec![],
     };
     out.kept.reserve_vml_blocks(wb);
@@ -469,77 +351,23 @@ pub fn write_xlsx_named(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>) 
     };
 
     let mut wb_rels = Rels::default();
-    let (sheets_xml, kept, pivots) = write_sheets(wb, &mut out, active, &mut wb_rels)?;
+    let (sheets_xml, kept, mut pivots) = write_sheets(wb, &mut out, active, &mut wb_rels);
 
     let names = write_defined_names(wb, &kept, &out.chart_names);
 
-    let mut w = format!("{XML_DECL}<workbook xmlns=\"{NS_MAIN}\" xmlns:r=\"{NS_REL}\">");
-    // A workbook read from a file keeps its <fileVersion> as it was: Excel trusts the saved values
-    // only when appName is "xl" (#799). One without names GridCraft (#1699), and Excel recalculates it.
-    let file_version = crate::passthrough::workbook_elements(wb, "fileVersion");
-    w.push_str(if file_version.is_empty() { "<fileVersion appName=\"gridcraft\"/>" } else { &file_version });
-    w.push_str("<workbookPr");
-    match wb.show_objects {
-        ShowObjects::All => {}
-        ShowObjects::Placeholders => w.push_str(" showObjects=\"placeholders\""),
-        ShowObjects::None => w.push_str(" showObjects=\"none\""),
-    }
-    if wb.date_system == gridcraft_core::DateSystem::D1904 {
-        w.push_str(" date1904=\"1\"");
-    }
-    if wb.remove_personal_info {
-        w.push_str(" filterPrivacy=\"1\"");
-    }
-    w.push_str("/>");
-    if wb.protected_structure {
-        let pw = wb.structure_password.as_ref().map(|h| crate::sheet_write::password_attrs(h, "workbook")).unwrap_or_default();
-        let _ = write!(w, "<workbookProtection{pw} lockStructure=\"1\"/>");
-    }
-    let _ = write!(w, "<bookViews><workbookView activeTab=\"{}\"", kept.file_index(active));
-    w.push_str(&workbook_view_attrs(wb));
-    let _ = write!(w, "/></bookViews><sheets>{sheets_xml}</sheets>");
-    w.push_str(&kept.elements);
-    if !names.is_empty() {
-        let _ = write!(w, "<definedNames>{names}</definedNames>");
-    }
-    w.push_str("<calcPr calcId=\"191029\"");
-    match wb.calc.mode {
-        CalcMode::Automatic => {}
-        CalcMode::Manual => w.push_str(" calcMode=\"manual\""),
-        CalcMode::AutomaticExceptTables => w.push_str(" calcMode=\"autoNoTable\""),
-    }
-    // CT_CalcPr defaults: iterate off, 100 iterations, 0.001 maximum change. The limits are kept
-    // while iteration is off, as Options keeps them.
-    let calc = &wb.calc;
-    if calc.iterative {
-        w.push_str(" iterate=\"1\"");
-    }
-    if calc.iterative || calc.max_iterations != CalcSettings::DEFAULT_ITERATIONS {
-        let _ = write!(w, " iterateCount=\"{}\"", calc.max_iterations);
-    }
-    if calc.iterative || calc.max_change != CalcSettings::DEFAULT_CHANGE {
-        let _ = write!(w, " iterateDelta=\"{}\"", crate::xml::num(calc.max_change));
-    }
-    if wb.calc.precision_as_displayed {
-        w.push_str(" fullPrecision=\"0\"");
-    }
-    if wb.calc.r1c1 {
-        w.push_str(" refMode=\"R1C1\"");
-    }
-    if out.needs_calc {
-        w.push_str(" fullCalcOnLoad=\"1\"");
-    }
-    w.push_str("/>");
-    w.push_str(&pivot_caches_element(&pivots, &kept, wb, &mut wb_rels));
-    let exts = crate::passthrough::workbook_elements(wb, "ext");
-    if !exts.is_empty() {
-        let _ = write!(w, "<extLst>{exts}</extLst>");
-    }
-    w.push_str("</workbook>");
+    let w = write_workbook_xml(WorkbookHeader { wb, active }, &sheets_xml, &names, &kept, &mut pivots, &mut wb_rels, out.needs_calc);
 
     // Workbook-level parts.
-    let (styles, fmt_ids) = crate::styles::write_styles(wb, &out.dxfs, &pivots.number_formats(wb));
-    pivots.finish(wb, &mut out, &|code: &str| crate::tables::builtin_id(code).or_else(|| fmt_ids.get(code).copied()));
+    let mut extra_fmts = pivots.number_formats(wb);
+    for code in out.kept.num_fmt_codes() {
+        if !extra_fmts.contains(&code) {
+            extra_fmts.push(code);
+        }
+    }
+    let (styles, fmt_ids) = crate::styles::write_styles(wb, &out.dxfs, &extra_fmts, std::mem::take(&mut out.num_fmts));
+    let fmt_id = |code: &str| crate::tables::builtin_id(code).or_else(|| fmt_ids.get(code).copied());
+    pivots.finish(wb, &mut out, &fmt_id);
+    crate::passthrough::finish_style_ids(&mut out, &fmt_id);
     out.part("xl/styles.xml", Some("application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"), styles.into_bytes());
     wb_rels.add("styles", "styles.xml");
     if !out.python_scripts.is_empty() {
@@ -662,41 +490,86 @@ pub fn write_xlsx_named(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>) 
     zip.finish()
 }
 
-/// The workbook's `<pivotCaches>` element, or an empty string when the workbook has no caches.
-///
-/// It holds the caches of the range PivotTables GridCraft models and those of the data-model
-/// PivotTables kept as pass-through content; one element holds both, so the children of each are
-/// written inside a single wrapper.
-fn pivot_caches_element(pivots: &crate::pivot::PivotWriter, kept: &crate::passthrough::WorkbookKept, wb: &Workbook, wb_rels: &mut Rels) -> String {
-    let mut caches = String::new();
-    for xml in [pivots.workbook_xml(wb_rels), kept.element(wb, "pivotCaches")] {
-        caches.push_str(&pivot_caches_children(&xml));
-    }
-    if caches.is_empty() { String::new() } else { format!("<pivotCaches>{caches}</pivotCaches>") }
+struct WorkbookHeader<'a> {
+    wb: &'a Workbook,
+    active: usize,
 }
 
-/// One past the highest `cacheId` the workbook's kept `<pivotCaches>` element uses.
-///
-/// The element is parsed as XML and only the `cacheId` attributes of its `pivotCache` children
-/// count: a `cacheId="` inside a comment, a text node or another attribute is not a cache id, and
-/// treating it as one would allocate an id Excel resolves to the wrong cache.
-fn next_kept_cache_id(xml: &str) -> Result<u32, IoError> {
-    if xml.trim().is_empty() {
-        return Ok(1);
+fn write_workbook_xml(
+    header: WorkbookHeader<'_>,
+    sheets_xml: &str,
+    names: &str,
+    kept: &crate::passthrough::WorkbookKept,
+    pivots: &mut crate::pivot::PivotWriter,
+    wb_rels: &mut Rels,
+    needs_calc: bool,
+) -> String {
+    let WorkbookHeader { wb, active } = header;
+    let mut w = format!("{XML_DECL}<workbook xmlns=\"{NS_MAIN}\" xmlns:r=\"{NS_REL}\">");
+    // A workbook read from a file keeps its <fileVersion> as it was: Excel trusts the saved values
+    // only when appName is "xl" (#799). One without names GridCraft (#1699), and Excel recalculates it.
+    let file_version = crate::passthrough::workbook_elements(wb, "fileVersion");
+    w.push_str(if file_version.is_empty() { "<fileVersion appName=\"gridcraft\"/>" } else { &file_version });
+    append_file_sharing(&mut w, wb);
+    w.push_str("<workbookPr");
+    match wb.show_objects {
+        ShowObjects::All => {}
+        ShowObjects::Placeholders => w.push_str(" showObjects=\"placeholders\""),
+        ShowObjects::None => w.push_str(" showObjects=\"none\""),
     }
-    // The kept slot can hold more than one `<pivotCaches>` element (one per kept part), which is
-    // not a well-formed document on its own, so a wrapper gives them a single root.
-    let wrapped = format!("<keptPivotCaches>{xml}</keptPivotCaches>");
-    let root = crate::xml::parse(wrapped.as_bytes())?;
-    let mut next = 1u32;
-    for caches in root.kids("pivotCaches") {
-        for cache in caches.kids("pivotCache") {
-            if let Some(id) = cache.attr_u32("cacheId") {
-                next = next.max(id.saturating_add(1));
-            }
-        }
+    if wb.date_system == gridcraft_core::DateSystem::D1904 {
+        w.push_str(" date1904=\"1\"");
     }
-    Ok(next)
+    if wb.remove_personal_info {
+        w.push_str(" filterPrivacy=\"1\"");
+    }
+    w.push_str("/>");
+    if wb.protected_structure {
+        let pw = wb.structure_password.as_ref().map(|h| crate::sheet_write::password_attrs(h, "workbook")).unwrap_or_default();
+        let _ = write!(w, "<workbookProtection{pw} lockStructure=\"1\"/>");
+    }
+    let _ = write!(w, "<bookViews><workbookView activeTab=\"{}\"", kept.file_index(active));
+    w.push_str(&workbook_view_attrs(wb));
+    let _ = write!(w, "/></bookViews><sheets>{sheets_xml}</sheets>");
+    w.push_str(&kept.elements);
+    if !names.is_empty() {
+        let _ = write!(w, "<definedNames>{names}</definedNames>");
+    }
+    w.push_str("<calcPr calcId=\"191029\"");
+    match wb.calc.mode {
+        CalcMode::Automatic => {}
+        CalcMode::Manual => w.push_str(" calcMode=\"manual\""),
+        CalcMode::AutomaticExceptTables => w.push_str(" calcMode=\"autoNoTable\""),
+    }
+    // CT_CalcPr defaults: iterate off, 100 iterations, 0.001 maximum change. The limits are kept
+    // while iteration is off, as Options keeps them.
+    let calc = &wb.calc;
+    if calc.iterative {
+        w.push_str(" iterate=\"1\"");
+    }
+    if calc.iterative || calc.max_iterations != CalcSettings::DEFAULT_ITERATIONS {
+        let _ = write!(w, " iterateCount=\"{}\"", calc.max_iterations);
+    }
+    if calc.iterative || calc.max_change != CalcSettings::DEFAULT_CHANGE {
+        let _ = write!(w, " iterateDelta=\"{}\"", crate::xml::num(calc.max_change));
+    }
+    if wb.calc.precision_as_displayed {
+        w.push_str(" fullPrecision=\"0\"");
+    }
+    if wb.calc.r1c1 {
+        w.push_str(" refMode=\"R1C1\"");
+    }
+    if needs_calc {
+        w.push_str(" fullCalcOnLoad=\"1\"");
+    }
+    w.push_str("/>");
+    w.push_str(&pivots.workbook_xml(wb_rels));
+    let exts = crate::passthrough::workbook_elements(wb, "ext");
+    if !exts.is_empty() {
+        let _ = write!(w, "<extLst>{exts}</extLst>");
+    }
+    w.push_str("</workbook>");
+    w
 }
 
 fn write_sheets(
@@ -704,12 +577,10 @@ fn write_sheets(
     out: &mut Out,
     active: usize,
     wb_rels: &mut Rels,
-) -> Result<(String, crate::passthrough::WorkbookKept, crate::pivot::PivotWriter), IoError> {
+) -> (String, crate::passthrough::WorkbookKept, crate::pivot::PivotWriter) {
     // Kept content first: the chart sheets among the worksheets need their relationship ids.
     let kept = crate::passthrough::write_workbook(wb, wb_rels, out);
-    // Kept data-model caches and the range PivotTables written below share the workbook's
-    // `<pivotCaches>` element, so the generated ids start above the kept ones.
-    let mut pivots = crate::pivot::PivotWriter::new(next_kept_cache_id(&kept.element(wb, "pivotCaches"))?);
+    let mut pivots = crate::pivot::PivotWriter::new(kept.pivot_cache_ids(), kept.pivot_cache_entries());
     let mut sheets_xml = String::new();
     let any_visible = wb.sheets.iter().any(|s| s.visibility == Visibility::Visible);
     let mut ids = crate::passthrough::SheetIds::new(wb, &kept);
@@ -735,7 +606,7 @@ fn write_sheets(
     }
     sheets_xml.push_str(&kept.sheet_entries(wb.sheets.len(), true, &mut ids));
 
-    Ok((sheets_xml, kept, pivots))
+    (sheets_xml, kept, pivots)
 }
 
 fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, chart_names: &[String]) -> String {
@@ -804,3 +675,7 @@ fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, c
 
 /// Cell metadata declaring dynamic-array formulas (MS-XLSX `XLDAPR`).
 const METADATA: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<metadata xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:xda=\"http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray\"><metadataTypes count=\"1\"><metadataType name=\"XLDAPR\" minSupportedVersion=\"120000\" copy=\"1\" pasteAll=\"1\" pasteValues=\"1\" merge=\"1\" splitFirst=\"1\" rowColShift=\"1\" clearFormats=\"1\" clearComments=\"1\" assign=\"1\" coerce=\"1\" cellMeta=\"1\"/></metadataTypes><futureMetadata name=\"XLDAPR\" count=\"1\"><bk><extLst><ext uri=\"{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}\"><xda:dynamicArrayProperties fDynamic=\"1\" fCollapsed=\"0\"/></ext></extLst></bk></futureMetadata><cellMetadata count=\"1\"><bk><rc t=\"1\" v=\"0\"/></bk></cellMetadata></metadata>";
+/// Writes a workbook with a caller-supplied file name and the default function facts.
+pub fn write_xlsx_named(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>) -> Result<Vec<u8>, IoError> {
+    write_xlsx_named_with(wb, kind, book_name, FunctionInfo::default())
+}
