@@ -10,8 +10,8 @@ use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
 use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
 use gridcraft_formula::{BinOp, Expr, Reference, SheetSel};
 use gridcraft_model::{
-    Chart, ChartDataTable, ChartGradient, ChartGradientPath, ChartGradientStop, ChartKind, Color, DefinedName, LegendPos, LineDash, Series,
-    Trendline, TrendlineKind, Workbook,
+    Chart, ChartBlur, ChartDataTable, ChartEffects, ChartGlow, ChartGradient, ChartGradientPath, ChartGradientStop, ChartKind, ChartReflection,
+    ChartShadow, ChartSoftEdge, Color, DefinedName, LegendPos, LineDash, Series, Trendline, TrendlineKind, Workbook,
 };
 
 use crate::drawing::{dml_color, srgb};
@@ -857,6 +857,9 @@ fn read_format(root: &El, plot: &El, series: &[Series]) -> gridcraft_model::Char
                 // intentionally contains only the chart kind's defaults.
                 let mut style = custom.cloned().unwrap_or_default();
                 style.points = read_series_points(ser, custom);
+                if let Some(effects) = ser.child("spPr").and_then(|sp| sp.child("effectLst")) {
+                    style.effects = read_effects(Some(effects));
+                }
                 if style != gridcraft_model::ChartSeriesFormat::default() {
                     format.series.insert(index, style);
                 }
@@ -926,6 +929,7 @@ fn read_format(root: &El, plot: &El, series: &[Series]) -> gridcraft_model::Char
                 }),
                 fill_color: if series_gradient.is_some() { None } else { fill_color },
                 gradient: series_gradient,
+                effects: read_effects(ser.child("spPr").and_then(|sp| sp.child("effectLst"))),
                 ..Default::default()
             };
             if bar_area {
@@ -1032,6 +1036,9 @@ fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool)
 /// Fills series properties the native XML does not state from the extension's stored style.
 fn merge_stored_series(spec: &mut gridcraft_model::ChartSeriesFormat, custom: &gridcraft_model::ChartSeriesFormat, ser: &El, bar_area: bool) {
     let sp = ser.child("spPr");
+    if sp.is_none_or(|p| p.child("effectLst").is_none()) {
+        spec.effects = custom.effects.clone();
+    }
     let native_fill = sp.is_some_and(|p| p.child("solidFill").is_some() || p.child("noFill").is_some() || p.child("gradFill").is_some());
     if !native_fill {
         spec.fill_color = custom.fill_color;
@@ -1252,13 +1259,14 @@ fn read_series_points(
 fn read_text_props(rpr: &El) -> gridcraft_model::ChartTextFormat {
     let flag = |name: &str| rpr.attr(name).map(|v| matches!(v.trim(), "1" | "true"));
     gridcraft_model::ChartTextFormat {
+        name: None,
         size: rpr.attr_f64("sz").map(|v| (v / 100.0) as f32).filter(|v| (1.0..=400.0).contains(v)),
         bold: flag("b"),
         italic: flag("i"),
         caps: rpr.attr("cap") == Some("all"),
         color: rpr.child("solidFill").and_then(read_rgba),
         gradient: rpr.child("gradFill").and_then(read_gradient),
-        ..Default::default()
+        effects: read_effects(rpr.child("effectLst")),
     }
 }
 
@@ -1273,6 +1281,7 @@ fn text_props_from_part(part: &El) -> gridcraft_model::ChartTextFormat {
         txpr.and_then(|t| t.path(&["p", "pPr", "defRPr"])),
     ];
     let mut fill_seen = false;
+    let mut effects_seen = false;
     for rpr in layers.into_iter().flatten() {
         let native = read_text_props(rpr);
         text.size = text.size.or(native.size);
@@ -1284,6 +1293,10 @@ fn text_props_from_part(part: &El) -> gridcraft_model::ChartTextFormat {
             text.color = native.color;
             text.gradient = native.gradient;
             fill_seen = true;
+        }
+        if !effects_seen && rpr.child("effectLst").is_some() {
+            text.effects = native.effects;
+            effects_seen = true;
         }
     }
     text
@@ -1308,6 +1321,22 @@ fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, native: &grid
         target.gradient = None;
     }
     target.caps |= native.caps;
+    if !native.effects.is_default() {
+        target.effects = native.effects.clone();
+    }
+}
+
+/// Whether any text-property layer of a part states an `a:effectLst`, even an empty one.
+fn part_states_effects(part: &El) -> bool {
+    let txpr = if part.name == "txPr" { Some(part) } else { part.child("txPr") };
+    [
+        part.path(&["tx", "rich", "p", "r", "rPr"]),
+        part.path(&["tx", "rich", "p", "pPr", "defRPr"]),
+        txpr.and_then(|t| t.path(&["p", "pPr", "defRPr"])),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|rpr| rpr.child("effectLst").is_some())
 }
 
 /// Reads the chart's native `c:txPr` text properties into their roles: the chart-wide default,
@@ -1316,10 +1345,15 @@ fn merge_native_text(format: &mut gridcraft_model::ChartFormat, root: &El, plot:
     fn merge(format: &mut gridcraft_model::ChartFormat, role: &str, part: Option<&El>) {
         let Some(part) = part else { return };
         let native = text_props_from_part(part);
-        if native == gridcraft_model::ChartTextFormat::default() {
+        let states_effects = part_states_effects(part);
+        if native == gridcraft_model::ChartTextFormat::default() && !states_effects {
             return;
         }
-        merge_text_props(format.text.entry(role.to_string()).or_default(), &native);
+        let target = format.text.entry(role.to_string()).or_default();
+        merge_text_props(target, &native);
+        if states_effects && native.effects.is_default() {
+            target.effects = gridcraft_model::ChartEffects::default();
+        }
     }
     merge(format, "chart", root.child("txPr"));
     merge(format, "title", root.path(&["chart", "title"]));
@@ -1340,9 +1374,86 @@ fn merge_native_text(format: &mut gridcraft_model::ChartFormat, root: &El, plot:
     }
 }
 
+/// A positive DrawingML length attribute in EMU, converted to chart points.
+fn emu_attr(e: &El, name: &str) -> Option<f32> {
+    e.attr(name).and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).map(|v| v / 12700.0)
+}
+
+/// A DrawingML angle attribute in 1/60000°, converted to degrees clockwise.
+fn angle_attr(e: &El, name: &str) -> Option<f32> {
+    e.attr(name).and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).map(|v| v / 60000.0)
+}
+
+/// An `a:srgbClr` child and its `a:alpha` (1000ths of a percent) as an RGB colour and 0–100 opacity.
+fn read_effect_color(e: &El) -> (Option<[u8; 4]>, Option<u8>) {
+    let Some(color) = e.child("srgbClr") else { return (None, None) };
+    let rgb = color
+        .attr("val")
+        .and_then(Color::from_hex)
+        .and_then(|color| color.resolve(&Default::default()));
+    let alpha = color
+        .child_val("alpha")
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .map(|v| (v / 1000.0).round().clamp(0.0, 100.0) as u8);
+    (rgb.map(|rgb| [rgb[0], rgb[1], rgb[2], 255]), alpha)
+}
+
+fn read_shadow(e: &El) -> ChartShadow {
+    let (color, alpha) = read_effect_color(e);
+    ChartShadow {
+        color,
+        alpha,
+        blur: emu_attr(e, "blurRad"),
+        distance: emu_attr(e, "dist"),
+        direction: angle_attr(e, "dir"),
+        align: e
+            .attr("algn")
+            .filter(|align| matches!(*align, "tl" | "t" | "tr" | "l" | "ctr" | "r" | "bl" | "b" | "br"))
+            .map(str::to_string),
+        rotate_with_shape: e.attr("rotWithShape").map(|v| matches!(v.trim(), "1" | "true")),
+    }
+}
+
+fn read_reflection(e: &El) -> ChartReflection {
+    let percent = |name: &str| {
+        e.attr(name).and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).map(|v| v / 1000.0)
+    };
+    let alpha = |name: &str| percent(name).map(|v| v.clamp(0.0, 100.0).round() as u8);
+    ChartReflection {
+        blur: emu_attr(e, "blurRad"),
+        start_alpha: alpha("stA"),
+        end_alpha: alpha("endA"),
+        start_pos: emu_attr(e, "stPos"),
+        end_pos: emu_attr(e, "endPos"),
+        distance: emu_attr(e, "dist"),
+        direction: angle_attr(e, "dir"),
+        size_x: percent("sx"),
+        size_y: percent("sy"),
+        rotate_with_shape: e.attr("rotWithShape").map(|v| matches!(v.trim(), "1" | "true")),
+    }
+}
+
+/// Reads an `a:effectLst` into the model; an absent list means no effects.
+pub(crate) fn read_effects(effect_lst: Option<&El>) -> ChartEffects {
+    let Some(el) = effect_lst else { return ChartEffects::default() };
+    ChartEffects {
+        blur: el.child("blur").map(|blur| ChartBlur { radius: emu_attr(blur, "rad").unwrap_or(0.0) }),
+        outer_shadow: el.child("outerShdw").map(read_shadow),
+        inner_shadow: el.child("innerShdw").map(read_shadow),
+        glow: el.child("glow").map(|glow| {
+            let (color, alpha) = read_effect_color(glow);
+            ChartGlow { color, alpha, radius: emu_attr(glow, "rad") }
+        }),
+        soft_edge: el.child("softEdge").map(|edge| ChartSoftEdge { radius: emu_attr(edge, "rad").unwrap_or(0.0) }),
+        reflection: el.child("reflection").map(read_reflection),
+    }
+}
+
 pub(crate) fn read_surface(sp: Option<&El>) -> gridcraft_model::ChartSurface {
     let mut surface = gridcraft_model::ChartSurface::default();
     if let Some(sp) = sp {
+        surface.effects = read_effects(sp.child("effectLst"));
         surface.fill = sp.child("solidFill").and_then(read_rgba);
         surface.gradient = sp.child("gradFill").and_then(read_gradient);
         surface.border = sp.path(&["ln", "solidFill"]).and_then(read_rgba);
@@ -1368,6 +1479,9 @@ pub(crate) fn merge_native_surface(target: &mut gridcraft_model::ChartSurface, s
         target.fill = native.fill;
         target.gradient = native.gradient.clone();
     }
+    if sp.child("effectLst").is_some() {
+        target.effects = native.effects.clone();
+    }
     if let Some(ln) = sp.child("ln") {
         // A native solid colour replaces the stored border; `noFill` only hides the width, so
         // the stored colour survives for showing the border again.
@@ -1382,6 +1496,129 @@ pub(crate) fn merge_native_surface(target: &mut gridcraft_model::ChartSurface, s
 
 fn rgba_xml(c: [u8; 4]) -> String {
     format!("<a:srgbClr val=\"{:02X}{:02X}{:02X}\"><a:alpha val=\"{}\"/></a:srgbClr>", c[0], c[1], c[2], (c[3] as u32 * 100000 + 127) / 255)
+}
+
+/// A non-negative finite length in points as DrawingML EMUs.
+fn emu_xml(value: Option<f32>) -> Option<i64> {
+    value.filter(|value| value.is_finite() && *value >= 0.0).map(|value| (f64::from(value) * 12700.0).round() as i64)
+}
+
+/// A finite direction in degrees as DrawingML's 1/60000°.
+fn angle_xml(value: Option<f32>) -> Option<i64> {
+    value.filter(|value| value.is_finite()).map(|value| (f64::from(value.rem_euclid(360.0)) * 60000.0).round() as i64)
+}
+
+/// A non-negative finite percentage as DrawingML's 1000ths of a percent.
+fn percent_xml(value: Option<f32>) -> Option<i64> {
+    value.filter(|value| value.is_finite() && *value >= 0.0).map(|value| (f64::from(value) * 1000.0).round() as i64)
+}
+
+fn effect_align(align: Option<&str>) -> Option<&str> {
+    align.filter(|align| matches!(*align, "tl" | "t" | "tr" | "l" | "ctr" | "r" | "bl" | "b" | "br"))
+}
+
+/// An effect colour with its 0–100 opacity; a colour's own alpha is used when none is set.
+fn effect_color_xml(color: Option<[u8; 4]>, alpha: Option<u8>) -> String {
+    let Some(color) = color else { return String::new() };
+    let alpha = alpha.or_else(|| (color[3] != 255).then_some(((u16::from(color[3]) * 100 + 127) / 255) as u8));
+    let rgb = format!("<a:srgbClr val=\"{:02X}{:02X}{:02X}\"", color[0], color[1], color[2]);
+    match alpha {
+        Some(alpha) => format!("{rgb}><a:alpha val=\"{}\"/></a:srgbClr>", u32::from(alpha.min(100)) * 1000),
+        None => format!("{rgb}/>"),
+    }
+}
+
+fn shadow_xml(tag: &str, shadow: &ChartShadow, outer: bool) -> String {
+    let mut attrs = String::new();
+    if let Some(blur) = emu_xml(shadow.blur) {
+        let _ = write!(attrs, " blurRad=\"{blur}\"");
+    }
+    if let Some(dist) = emu_xml(shadow.distance) {
+        let _ = write!(attrs, " dist=\"{dist}\"");
+    }
+    if let Some(dir) = angle_xml(shadow.direction) {
+        let _ = write!(attrs, " dir=\"{dir}\"");
+    }
+    if outer {
+        if let Some(align) = effect_align(shadow.align.as_deref()) {
+            let _ = write!(attrs, " algn=\"{align}\"");
+        }
+        if let Some(rotate) = shadow.rotate_with_shape {
+            let _ = write!(attrs, " rotWithShape=\"{}\"", u8::from(rotate));
+        }
+    }
+    let color = effect_color_xml(shadow.color, shadow.alpha);
+    if color.is_empty() {
+        format!("<a:{tag}{attrs}/>")
+    } else {
+        format!("<a:{tag}{attrs}>{color}</a:{tag}>")
+    }
+}
+
+fn reflection_xml(reflection: &ChartReflection) -> String {
+    let mut attrs = String::new();
+    for (name, value) in
+        [("blurRad", emu_xml(reflection.blur)), ("stA", percent_xml(reflection.start_alpha.map(f32::from))), ("stPos", emu_xml(reflection.start_pos))]
+    {
+        if let Some(value) = value {
+            let _ = write!(attrs, " {name}=\"{value}\"");
+        }
+    }
+    for (name, value) in [
+        ("endA", percent_xml(reflection.end_alpha.map(f32::from))),
+        ("endPos", emu_xml(reflection.end_pos)),
+        ("dist", emu_xml(reflection.distance)),
+        ("dir", angle_xml(reflection.direction)),
+        ("sx", percent_xml(reflection.size_x)),
+        ("sy", percent_xml(reflection.size_y)),
+    ] {
+        if let Some(value) = value {
+            let _ = write!(attrs, " {name}=\"{value}\"");
+        }
+    }
+    if let Some(rotate) = reflection.rotate_with_shape {
+        let _ = write!(attrs, " rotWithShape=\"{}\"", u8::from(rotate));
+    }
+    format!("<a:reflection{attrs}/>")
+}
+
+/// An `a:effectLst` in schema order (blur, glow, inner and outer shadow, reflection, soft edge),
+/// or empty when no effect is set.
+fn effects_xml(effects: &ChartEffects) -> String {
+    if effects.is_default() {
+        return String::new();
+    }
+    let mut s = String::from("<a:effectLst>");
+    if let Some(blur) = &effects.blur
+        && let Some(rad) = emu_xml(Some(blur.radius))
+    {
+        let _ = write!(s, "<a:blur rad=\"{rad}\"/>");
+    }
+    if let Some(glow) = &effects.glow {
+        let rad = emu_xml(glow.radius).map(|rad| format!(" rad=\"{rad}\"")).unwrap_or_default();
+        let color = effect_color_xml(glow.color, glow.alpha);
+        if color.is_empty() {
+            let _ = write!(s, "<a:glow{rad}/>");
+        } else {
+            let _ = write!(s, "<a:glow{rad}>{color}</a:glow>");
+        }
+    }
+    if let Some(shadow) = &effects.inner_shadow {
+        s.push_str(&shadow_xml("innerShdw", shadow, false));
+    }
+    if let Some(shadow) = &effects.outer_shadow {
+        s.push_str(&shadow_xml("outerShdw", shadow, true));
+    }
+    if let Some(reflection) = &effects.reflection {
+        s.push_str(&reflection_xml(reflection));
+    }
+    if let Some(edge) = &effects.soft_edge
+        && let Some(rad) = emu_xml(Some(edge.radius))
+    {
+        let _ = write!(s, "<a:softEdge rad=\"{rad}\"/>");
+    }
+    s.push_str("</a:effectLst>");
+    s
 }
 
 /// An `a:gradFill` for a sanitized gradient: stops in permille (written as 1000ths of a percent)
@@ -1444,6 +1681,7 @@ pub(crate) fn surface_xml(style: &gridcraft_model::ChartSurface, prefix: &str) -
         }
         s.push_str("</a:ln>");
     }
+    s.push_str(&effects_xml(&style.effects));
     let _ = write!(s, "</{prefix}:spPr>");
     s
 }
@@ -1469,6 +1707,46 @@ fn sanitize_axis_values(axis: &mut gridcraft_model::ChartAxis) {
     sanitize_width(&mut axis.tick_line.width);
 }
 
+fn sanitize_shadow(mut shadow: ChartShadow) -> Option<ChartShadow> {
+    let length = |value: Option<f32>| value.filter(|value| value.is_finite() && *value >= 0.0);
+    shadow.alpha = shadow.alpha.map(|alpha| alpha.min(100));
+    shadow.blur = length(shadow.blur);
+    shadow.distance = length(shadow.distance);
+    shadow.direction = shadow.direction.filter(|value| value.is_finite()).map(|value| value.rem_euclid(360.0));
+    shadow.align = effect_align(shadow.align.as_deref()).map(str::to_string);
+    (shadow != ChartShadow::default()).then_some(shadow)
+}
+
+/// Drops effect values DrawingML cannot express (negative or non-finite lengths, out-of-range
+/// opacity, unknown shadow alignment) and normalizes directions to 0–360°.
+fn sanitize_effects(effects: &mut ChartEffects) {
+    let length = |value: Option<f32>| value.filter(|value| value.is_finite() && *value >= 0.0);
+    effects.blur = effects.blur.take().filter(|blur| blur.radius.is_finite() && blur.radius >= 0.0);
+    effects.outer_shadow = effects.outer_shadow.take().and_then(sanitize_shadow);
+    effects.inner_shadow = effects.inner_shadow.take().and_then(sanitize_shadow);
+    effects.glow = effects.glow.take().and_then(|mut glow| {
+        glow.alpha = glow.alpha.map(|alpha| alpha.min(100));
+        if glow.color.is_none() {
+            glow.alpha = None;
+        }
+        glow.radius = length(glow.radius);
+        (glow != ChartGlow::default()).then_some(glow)
+    });
+    effects.soft_edge = effects.soft_edge.take().filter(|edge| edge.radius.is_finite() && edge.radius >= 0.0);
+    effects.reflection = effects.reflection.take().and_then(|mut reflection| {
+        reflection.start_alpha = reflection.start_alpha.map(|alpha| alpha.min(100));
+        reflection.end_alpha = reflection.end_alpha.map(|alpha| alpha.min(100));
+        reflection.blur = length(reflection.blur);
+        reflection.start_pos = length(reflection.start_pos);
+        reflection.end_pos = length(reflection.end_pos);
+        reflection.distance = length(reflection.distance);
+        reflection.direction = reflection.direction.filter(|value| value.is_finite()).map(|value| value.rem_euclid(360.0));
+        reflection.size_x = length(reflection.size_x);
+        reflection.size_y = length(reflection.size_y);
+        (reflection != ChartReflection::default()).then_some(reflection)
+    });
+}
+
 /// Normalizes imported formatting to the bounds accepted by chart editing commands.
 /// Call after native properties have been merged over an optional GridCraft extension.
 pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
@@ -1484,6 +1762,7 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
     sanitize_width(&mut format.plot_area.border_width);
     for surface in [&mut format.chart_area, &mut format.plot_area] {
         surface.gradient = surface.gradient.take().and_then(|gradient| gradient.sanitized());
+        sanitize_effects(&mut surface.effects);
     }
     format.gap_width = format.gap_width.filter(|value| value.is_finite() && (0.0..=500.0).contains(value));
     format.overlap = format.overlap.filter(|value| value.is_finite() && (-100.0..=100.0).contains(value));
@@ -1494,6 +1773,7 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
         sanitize_width(&mut style.border_width);
         sanitize_width(&mut style.marker_border_width);
         style.gradient = style.gradient.take().and_then(|gradient| gradient.sanitized());
+        sanitize_effects(&mut style.effects);
         style.marker_size = style.marker_size.filter(|value| value.is_finite() && (2.0..=72.0).contains(value));
         style.marker = style
             .marker
@@ -1522,11 +1802,13 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
         }
         style.size = style.size.filter(|value| value.is_finite() && (1.0..=144.0).contains(value));
         style.gradient = style.gradient.take().and_then(|gradient| gradient.sanitized());
+        sanitize_effects(&mut style.effects);
         style.name = style.name.take().filter(|name| name.len() <= 256);
         style.name.is_some()
             || style.size.is_some()
             || style.color.is_some()
             || style.gradient.is_some()
+            || !style.effects.is_default()
             || style.bold.is_some()
             || style.italic.is_some()
             || style.caps
@@ -2114,7 +2396,9 @@ fn series_format_xml(spec: &gridcraft_model::ChartSeriesFormat, idx: usize, g: G
     if spec.dashed {
         x.push_str("<a:prstDash val=\"dash\"/>");
     }
-    x.push_str("</a:ln></c:spPr>");
+    x.push_str("</a:ln>");
+    x.push_str(&effects_xml(&spec.effects));
+    x.push_str("</c:spPr>");
     if matches!(g, G::Line { .. } | G::Scatter { .. }) {
         // Styling a line must retain its marker-free default. Markers are opt-in on
         // ScatterLines, just as they are on a line chart without markers.
@@ -2359,18 +2643,32 @@ fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str) -> String {
     if style.caps {
         attrs.push_str(" cap=\"all\"");
     }
+    let mut inner = String::new();
     match style.gradient.as_ref().and_then(|gradient| gradient.sanitized()) {
-        Some(gradient) => format!("<a:{tag}{attrs}>{}</a:{tag}>", gradient_xml(&gradient)),
-        None => match style.color {
-            Some(color) => format!("<a:{tag}{attrs}><a:solidFill>{}</a:solidFill></a:{tag}>", rgba_xml(color)),
-            None => format!("<a:{tag}{attrs}/>"),
-        },
+        Some(gradient) => inner.push_str(&gradient_xml(&gradient)),
+        None => {
+            if let Some(color) = style.color {
+                let _ = write!(inner, "<a:solidFill>{}</a:solidFill>", rgba_xml(color));
+            }
+        }
+    }
+    inner.push_str(&effects_xml(&style.effects));
+    if inner.is_empty() {
+        format!("<a:{tag}{attrs}/>")
+    } else {
+        format!("<a:{tag}{attrs}>{inner}</a:{tag}>")
     }
 }
 
 /// Whether a role sets any text property the native DrawingML can carry.
 fn text_has_props(style: &gridcraft_model::ChartTextFormat) -> bool {
-    style.size.is_some() || style.bold.is_some() || style.italic.is_some() || style.caps || style.color.is_some() || style.gradient.is_some()
+    style.size.is_some()
+        || style.bold.is_some()
+        || style.italic.is_some()
+        || style.caps
+        || style.color.is_some()
+        || style.gradient.is_some()
+        || !style.effects.is_default()
 }
 
 /// An `a:defRPr` with only the properties the role sets, so a read-back keeps them explicit.
