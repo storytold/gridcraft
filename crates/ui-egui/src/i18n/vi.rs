@@ -1370,7 +1370,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Formula" => "Công thức",
         "More Rules…" => "Thêm quy tắc…",
         // Conditional formatting: the formatting presets the rule editor offers.
-
         "Picture" => "Ảnh",
         "Format\nPicture" => "Định dạng\nẢnh",
         "Format Picture" => "Định dạng Ảnh",
