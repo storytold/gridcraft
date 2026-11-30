@@ -1350,11 +1350,43 @@ fn a_requested_connection_id_taken_by_another_connection_is_replaced() {
 }
 
 #[test]
-fn a_connections_part_that_cannot_be_extended_refuses_the_apply() {
+fn an_empty_connections_part_is_extended_and_a_broken_one_refuses_the_apply() {
+    // A valid empty root (`<connections …/>`) has no close tag, but it takes the model connection.
+    let make = |xml: &str| {
+        let mut wb = workbook();
+        wb.preserved = Some(Arc::new(gridcraft_model::Preserved {
+            parts: vec![gridcraft_model::PreservedPart {
+                name: "xl/connections.xml".into(),
+                content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml".into(),
+                data: Arc::from(xml.as_bytes().to_vec()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        wb
+    };
+    let mut wb = make("<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>");
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let parts = entries(&write_xlsx(&wb).unwrap());
+    let connections = text(&parts, "xl/connections.xml");
+    assert!(connections.contains("name=\"ThisWorkbookDataModel\""), "{connections}");
+    assert!(crate::xml::parse(connections.as_bytes()).is_ok(), "the extended part is well-formed: {connections}");
+
+    // A part that is not a connections element cannot take the connection: the refused apply
+    // leaves the workbook unchanged.
+    let mut wb = make("<connections><connection id=\"1\"");
+    let before = wb.preserved.clone();
+    let error = attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).expect_err("a broken connections part is refused");
+    assert!(format!("{error}").contains("connections.xml"), "{error}");
+    assert_eq!(wb.preserved, before, "the refused apply changed the kept parts");
+}
+
+#[test]
+fn a_connection_id_is_read_through_the_xml_not_by_spacing() {
+    // The kept part spells its attribute across a line: the writer must still see id 1 and give the
+    // model connection the next free id instead of duplicating it.
     let mut wb = workbook();
-    // A connections part with no closing element can't take the model connection: the refused
-    // apply must leave the workbook unchanged rather than point the cache at an unwritten id.
-    let kept = "<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>";
+    let kept = "<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\n  <connection\n      id='1' name='Query - Sales' type='1'/>\n</connections>";
     wb.preserved = Some(Arc::new(gridcraft_model::Preserved {
         parts: vec![gridcraft_model::PreservedPart {
             name: "xl/connections.xml".into(),
@@ -1364,8 +1396,98 @@ fn a_connections_part_that_cannot_be_extended_refuses_the_apply() {
         }],
         ..Default::default()
     }));
-    let before = wb.preserved.clone();
-    let error = attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).expect_err("an unextendable connections part is refused");
-    assert!(format!("{error}").contains("connections.xml"), "{error}");
-    assert_eq!(wb.preserved, before, "the refused apply changed the kept parts");
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let parts = entries(&write_xlsx(&wb).unwrap());
+    let connections = text(&parts, "xl/connections.xml");
+    assert!(connections.contains("id=\"2\" keepAlive=\"1\" name=\"ThisWorkbookDataModel\""), "{connections}");
+    assert!(text(&parts, "xl/pivotCache/pivotCacheDefinition1.xml").contains("connectionId=\"2\""));
+}
+
+#[test]
+fn row_items_follow_the_rendered_tuples_not_the_field_members() {
+    // Two row fields whose rendered combinations are not the full cross product: the item cache
+    // lists the three shown tuples, each naming one member per level.
+    let mut wb = workbook();
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region"), field("Products", "Category")];
+    spec.row_members = vec![
+        vec![ModelPivotScalar::Text("East".into()), ModelPivotScalar::Text("West".into())],
+        vec![ModelPivotScalar::Text("Hardware".into()), ModelPivotScalar::Text("Software".into())],
+    ];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    let report = vec![
+        // One page row (the spec keeps one filter), then the header row, then the data rows.
+        vec![Value::text("Segment"), Value::text("Consumer")],
+        vec![Value::text("Region"), Value::text("Category"), Value::text("Amount")],
+        vec![Value::text("East"), Value::text("Hardware"), Value::number(10.0)],
+        vec![Value::text("East"), Value::text("Software"), Value::number(20.0)],
+        vec![Value::text("West"), Value::text("Hardware"), Value::number(30.0)],
+        vec![Value::text("Grand Total"), Value::default(), Value::number(60.0)],
+    ];
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report, None).unwrap();
+    let parts = entries(&write_xlsx(&wb).unwrap());
+    let table = text(&parts, "xl/pivotTables/pivotTable1.xml");
+    let items = table.split("<rowItems").nth(1).unwrap_or_default();
+    let items = items.split("</rowItems>").next().unwrap_or_default();
+    assert!(items.starts_with(" count=\"4\""), "three tuples plus the total: {items}");
+    assert_eq!(items.matches("<i>").count(), 3, "{items}");
+    assert_eq!(items.matches("<i t=\"grand\">").count(), 1, "{items}");
+    // Each tuple names one member per level; the per-field listing would have written five <i>s.
+    assert_eq!(items.matches("<x").count(), 3 * 2 + 1, "{items}");
+}
+
+#[test]
+fn an_update_leaves_a_cache_another_pivot_shares_untouched() {
+    // A file can point two PivotTables at one cache part. Re-applying one must not rewrite the
+    // cache the other reads: it keeps that part and gets a cache of its own.
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let mut second = spec();
+    second.name = "ModelPivot2".into();
+    second.cache_id = 2;
+    second.connection_id = 2;
+    attach_model_pivot(&mut wb, "Pivot", at("A12"), &second, &report(), None).unwrap();
+    {
+        let preserved = Arc::make_mut(wb.preserved.as_mut().expect("the pivots are kept"));
+        let first_cache = preserved
+            .parts
+            .iter()
+            .find(|part| part.name.eq_ignore_ascii_case("xl/pivotCache/pivotCacheDefinition1.xml"))
+            .expect("cache 1")
+            .name
+            .clone();
+        let second_table = preserved.parts.iter_mut().find(|part| part.name.eq_ignore_ascii_case("xl/pivotTables/pivotTable2.xml")).expect("table 2");
+        for rel in &mut second_table.rels {
+            if rel.rel_type.ends_with("pivotCacheDefinition") {
+                rel.target = first_cache.clone();
+            }
+        }
+        // The definition names the same cache id as the part it now relates to.
+        let xml = String::from_utf8_lossy(&second_table.data).replacen("cacheId=\"2\"", "cacheId=\"1\"", 1);
+        second_table.data = Arc::from(xml.into_bytes());
+    }
+    let shared = wb
+        .preserved
+        .as_deref()
+        .and_then(|p| p.parts.iter().find(|part| part.name.eq_ignore_ascii_case("xl/pivotCache/pivotCacheDefinition1.xml")))
+        .expect("cache 1")
+        .data
+        .clone();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let preserved = wb.preserved.as_deref().expect("the pivots are kept");
+    let shared_now =
+        preserved.parts.iter().find(|part| part.name.eq_ignore_ascii_case("xl/pivotCache/pivotCacheDefinition1.xml")).expect("cache 1").data.clone();
+    assert_eq!(shared_now, shared, "the cache the other pivot reads is unchanged");
+    assert!(
+        preserved.parts.iter().any(|part| part.name.eq_ignore_ascii_case("xl/pivotCache/pivotCacheDefinition3.xml")),
+        "the re-applied pivot has a cache of its own: {:?}",
+        preserved.parts.iter().map(|part| part.name.clone()).collect::<Vec<_>>()
+    );
+    let parts = entries(&write_xlsx(&wb).unwrap());
+    let wb_xml = text(&parts, "xl/workbook.xml");
+    assert_eq!(wb_xml.matches("<pivotCache ").count(), 2, "one entry per cache: {wb_xml}");
+    // The second pivot still reads the cache it was pointed at.
+    let second_table = text(&parts, "xl/pivotTables/pivotTable2.xml");
+    assert!(second_table.contains("cacheId=\"1\""), "the second pivot keeps the shared cache: {second_table}");
 }

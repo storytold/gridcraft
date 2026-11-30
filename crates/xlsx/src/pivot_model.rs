@@ -745,7 +745,70 @@ fn build_cache_xml(spec: &ModelPivotSpec, connection_id: u32) -> Result<String, 
     Ok(s)
 }
 
-fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: usize) -> String {
+/// The member indices one rendered row or column of a pivot report names, per level.
+type AxisTuple = Vec<usize>;
+
+/// The member tuple each rendered row and column of `report` shows, when the grid spells them out.
+///
+/// The report starts with one row per page field and one header row; the last row is the grand
+/// total when the pivot has one. A row is a tuple only when every label cell names a member of its
+/// field, which header, page and subtotal rows do not. `None` keeps the per-field listing, which
+/// Excel also accepts, for layouts that combine their labels (compact) or add subtotal rows.
+fn report_axis_tuples(
+    spec: &ModelPivotSpec,
+    fields: &[CacheField],
+    row_x: &[usize],
+    col_x: &[usize],
+    report: &[Vec<Value>],
+) -> (Option<Vec<AxisTuple>>, Option<Vec<AxisTuple>>) {
+    let shown_tuples = |levels: &[usize], cells: &[Vec<Value>]| -> Option<Vec<AxisTuple>> {
+        if levels.is_empty() {
+            return Some(Vec::new());
+        }
+        let mut tuples: Vec<AxisTuple> = Vec::with_capacity(cells.len());
+        let mut previous: Vec<Option<usize>> = vec![None; levels.len()];
+        for cells in cells {
+            let mut tuple = Vec::with_capacity(levels.len());
+            for (level, field) in levels.iter().enumerate() {
+                let item = fields.get(*field)?;
+                let text = cells.get(level)?.to_text().ok()?;
+                let index = if text.is_empty() {
+                    // Outline and compact layouts blank a repeated ancestor level.
+                    previous.get(level).copied().flatten()?
+                } else {
+                    item.items.iter().position(|member| member.label() == text)?
+                };
+                if let Some(slot) = previous.get_mut(level) {
+                    *slot = Some(index);
+                }
+                tuple.push(index);
+            }
+            tuples.push(tuple);
+        }
+        (!tuples.is_empty()).then_some(tuples)
+    };
+    let header_rows = 1usize;
+    let data_start = spec.filters.len().saturating_add(header_rows).min(report.len());
+    let data_end = report.len().saturating_sub(usize::from(spec.grand_totals && !spec.row_fields.is_empty()));
+    let data_rows: Vec<Vec<Value>> = report.get(data_start..data_end.max(data_start)).map(<[Vec<Value>]>::to_vec).unwrap_or_default();
+    let row_tuples = match spec.layout {
+        ModelPivotLayout::Tabular | ModelPivotLayout::Outline => shown_tuples(row_x, &data_rows),
+        ModelPivotLayout::Compact => None,
+    };
+    // One header row holds the column members after the row-label columns; the trailing cell of a
+    // pivot with totals is the column grand total, which is not a member.
+    let column_cells: Vec<Vec<Value>> = match (spec.column_fields.len(), report.get(spec.filters.len())) {
+        (1, Some(header)) => {
+            let end = header.len().saturating_sub(usize::from(spec.grand_totals));
+            header.get(spec.row_fields.len()..end).map(|cells| cells.iter().cloned().map(|cell| vec![cell]).collect()).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
+    let column_tuples = if spec.column_fields.len() == 1 { shown_tuples(col_x, &column_cells) } else { None };
+    (row_tuples, column_tuples)
+}
+
+fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: usize, report: &[Vec<Value>]) -> String {
     let (hierarchies, fields, _) = plan_fields(spec);
     let last_row = u32::try_from(rows.saturating_sub(1)).unwrap_or(u32::MAX);
     let last_col = u32::try_from(cols.saturating_sub(1)).unwrap_or(u32::MAX);
@@ -851,32 +914,58 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
     }
     s.push_str("</pivotFields>");
 
-    // The item cache of one axis: one `<i>` per member, the first as `<x/>` (index 0), then the
-    // grand total row Excel always ends an axis with.
-    let item_cache = |tag: &str, list: &[usize]| -> String {
+    let row_x: Vec<usize> = spec.row_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
+    let col_x: Vec<usize> = spec.column_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
+
+    let (row_tuples, column_tuples) = report_axis_tuples(spec, &fields, &row_x, &col_x, report);
+    let item_cache = |tag: &str, list: &[usize], tuples: Option<Vec<Vec<usize>>>| -> String {
         let counts: Vec<usize> = list.iter().map(|i| fields.get(*i).map(|f| f.items.len()).unwrap_or(0)).collect();
         if counts.iter().all(|c| *c == 0) {
             return String::new();
         }
-        let total: usize = counts.iter().sum::<usize>().saturating_add(usize::from(spec.grand_totals));
-        let mut out = format!("<{tag} count=\"{total}\">");
-        for (k, count) in counts.iter().enumerate() {
-            for i in 0..*count {
-                if k == 0 && i == 0 {
-                    out.push_str("<i><x/></i>");
-                } else {
-                    let _ = write!(out, "<i><x v=\"{i}\"/></i>");
+        match tuples {
+            Some(tuples) => {
+                let total = tuples.len().saturating_add(usize::from(spec.grand_totals));
+                let mut out = format!("<{tag} count=\"{total}\">");
+                for tuple in &tuples {
+                    out.push_str("<i>");
+                    for (level, index) in tuple.iter().enumerate() {
+                        // The first member of the first level is Excel's `<x/>`.
+                        if level == 0 && *index == 0 {
+                            out.push_str("<x/>");
+                        } else {
+                            let _ = write!(out, "<x v=\"{index}\"/>");
+                        }
+                    }
+                    out.push_str("</i>");
                 }
+                if spec.grand_totals {
+                    out.push_str("<i t=\"grand\"><x/></i>");
+                }
+                let _ = write!(out, "</{tag}>");
+                out
+            }
+            None => {
+                // Per-field listing: one `<i>` per member of every field on the axis.
+                let total: usize = counts.iter().sum::<usize>().saturating_add(usize::from(spec.grand_totals));
+                let mut out = format!("<{tag} count=\"{total}\">");
+                for (k, count) in counts.iter().enumerate() {
+                    for i in 0..*count {
+                        if k == 0 && i == 0 {
+                            out.push_str("<i><x/></i>");
+                        } else {
+                            let _ = write!(out, "<i><x v=\"{i}\"/></i>");
+                        }
+                    }
+                }
+                if spec.grand_totals {
+                    out.push_str("<i t=\"grand\"><x/></i>");
+                }
+                let _ = write!(out, "</{tag}>");
+                out
             }
         }
-        if spec.grand_totals {
-            out.push_str("<i t=\"grand\"><x/></i>");
-        }
-        let _ = write!(out, "</{tag}>");
-        out
     };
-    let row_x: Vec<usize> = spec.row_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
-    let col_x: Vec<usize> = spec.column_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
     let values_on_columns = spec.values.len() > 1;
     let axis_xml = |tag: &str, list: &[usize], values: bool| -> String {
         let n = list.len() + usize::from(values);
@@ -894,9 +983,9 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
         out
     };
     s.push_str(&axis_xml("rowFields", &row_x, false));
-    s.push_str(&item_cache("rowItems", &row_x));
+    s.push_str(&item_cache("rowItems", &row_x, row_tuples));
     s.push_str(&axis_xml("colFields", &col_x, values_on_columns));
-    s.push_str(&item_cache("colItems", &col_x));
+    s.push_str(&item_cache("colItems", &col_x, column_tuples));
 
     if !spec.filters.is_empty() {
         let _ = write!(s, "<pageFields count=\"{}\">", spec.filters.len());
@@ -1052,15 +1141,12 @@ fn model_connection_id(xml: &str) -> Option<u32> {
 }
 
 /// `wanted` when no other connection in `text` declares it, else the lowest free connection id.
+///
+/// The ids are read through the XML parser: attribute spacing, quoting and line breaks are the
+/// document's business, and a missed `id` here would duplicate one.
 fn free_connection_id(text: &str, wanted: u32) -> u32 {
-    let used: std::collections::BTreeSet<u32> = text
-        .split("<connection ")
-        .skip(1)
-        .filter_map(|rest| rest.split('>').next())
-        .filter_map(|head| head.split("id=\"").nth(1))
-        .filter_map(|value| value.split('"').next())
-        .filter_map(|value| value.parse().ok())
-        .collect();
+    let used: std::collections::BTreeSet<u32> =
+        crate::xml::parse(text.as_bytes()).map(|root| root.kids("connection").filter_map(|c| c.attr_u32("id")).collect()).unwrap_or_default();
     if !used.contains(&wanted) {
         return wanted;
     }
@@ -1085,9 +1171,14 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Result<u32, IoEr
         let id = free_connection_id(&text, wanted);
         let mut patched = text;
         if !append_xml_before(&mut patched, "</connections>", &model_connection_xml(id)) {
-            // Returning an id the part does not declare would point the cache at a connection that
-            // does not exist; the staged apply is refused instead.
-            return Err(IoError::Xml("the workbook's kept xl/connections.xml is not a <connections> element".into()));
+            // A valid empty connections part (`<connections …/>`) has no close tag to insert
+            // before: open it in place. Anything else cannot take the connection.
+            let Some(slash) = patched.rfind("/>") else {
+                // Returning an id the part does not declare would point the cache at a connection
+                // that does not exist; the staged apply is refused instead.
+                return Err(IoError::Xml("the workbook's kept xl/connections.xml is not a <connections> element".into()));
+            };
+            patched.replace_range(slash..slash + 2, &format!(">{}</connections>", model_connection_xml(id)));
         }
         part.data = Arc::from(patched.into_bytes());
         return Ok(id);
@@ -1317,6 +1408,22 @@ fn drop_pivot_cache_entries(p: &mut Preserved, ids: &[String]) {
     });
 }
 
+/// One past the highest `<pivotCache>` id the workbook keeps.
+///
+/// A pivot whose cache part is shared with another needs its own `<pivotCaches>` entry, and an id
+/// already in use would point Excel at the other cache.
+fn next_free_cache_id(p: &Preserved) -> u32 {
+    let mut next = 1u32;
+    for element in p.elements.iter().filter(|e| e.slot == SLOT_PIVOT_CACHE) {
+        if let Ok(entry) = crate::xml::parse(element.xml.as_bytes())
+            && let Some(id) = entry.attr_u32("cacheId")
+        {
+            next = next.max(id.saturating_add(1));
+        }
+    }
+    next
+}
+
 /// Drops the `pivotTable` relationship pointing at `table_part` from every sheet except `keep`
 /// (`None` drops it from all of them): an updated PivotTable lives on the sheet it was applied to,
 /// once, and the part of a replaced stale one is related from no sheet.
@@ -1403,20 +1510,34 @@ pub fn attach_model_pivot(
         _ => None,
     };
     let updating = reused.is_some();
+    let p = &mut staged;
+    // Another kept PivotTable can share this pivot's cache part. Its bytes carry the cache the
+    // other pivot reads, so an update that rewrote them would change that pivot too: the shared
+    // cache keeps its part, and this pivot gets a new one (and a fresh `<pivotCaches>` id).
+    let shared_cache = reused.as_ref().is_some_and(|(table_part, cache_part, _)| {
+        p.parts.iter().any(|part| {
+            !part.name.eq_ignore_ascii_case(table_part)
+                && part
+                    .rels
+                    .iter()
+                    .any(|rel| !rel.external && rel.rel_type == rel_uri(REL_PIVOT_CACHE) && rel.target.eq_ignore_ascii_case(cache_part))
+        })
+    });
     // The definition carries the id the file already uses, so it keeps matching its
     // `<pivotCaches>` entry.
     let mut built = spec.clone();
-    if let Some((_, _, cache_id)) = &reused {
-        built.cache_id = *cache_id;
+    match &reused {
+        Some(_) if shared_cache => built.cache_id = next_free_cache_id(p),
+        Some((_, _, cache_id)) => built.cache_id = *cache_id,
+        None => {}
     }
     let built = &built;
-    let table_xml = build_table_xml(built, location, rows.max(1), cols.max(1));
-
-    let p = &mut staged;
+    let table_xml = build_table_xml(built, location, rows.max(1), cols.max(1), report);
     let connection_id = ensure_connections(p, built.connection_id)?;
     let cache_xml = build_cache_xml(built, connection_id)?;
-    let (cache_part, table_part) = match reused {
-        Some((table_part, cache_part, _)) => (cache_part, table_part),
+    let (cache_part, table_part) = match &reused {
+        Some((table_part, cache_part, _)) if !shared_cache => (cache_part.clone(), table_part.clone()),
+        Some((table_part, _, _)) => (fresh_part_name(p, "xl/pivotCache", "pivotCacheDefinition", ".xml", built.cache_id)?, table_part.clone()),
         None => (
             fresh_part_name(p, "xl/pivotCache", "pivotCacheDefinition", ".xml", built.cache_id)?,
             fresh_part_name(p, "xl/pivotTables", "pivotTable", ".xml", built.cache_id)?,
@@ -1543,6 +1664,19 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
                 continue;
             };
             let Some(cache) = read_cache(&mut pkg, &cache_part, &mut report)? else { continue };
+            // A cache on another workbook or on a plain data connection also uses
+            // `type="external"`, so the cache alone does not say it reads the model; only the
+            // connection it names does.
+            match connection_kind(&mut pkg, &wb_rels, cache.connection_id) {
+                ConnectionKind::DataModel | ConnectionKind::Unknown => {}
+                ConnectionKind::Other => {
+                    report.warn(format!(
+                        "PivotTable {} is on connection {} that is not the workbook's Data Model; skipped",
+                        rel.target, cache.connection_id
+                    ));
+                    continue;
+                }
+            }
             if let Some(info) = read_table(&table_xml, &cache, &model_tables, &relationships, &mut report) {
                 out.push(ModelPivotPartInfo { sheet: name.clone(), location: info.0, spec: info.1 });
             }
@@ -1552,6 +1686,34 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
         report.warn("the workbook has no x15:dataModel declaration; the model PivotTable's tables could not be read");
     }
     Ok((out, report))
+}
+
+/// What a pivot cache's `connectionId` names, as far as `xl/connections.xml` says.
+enum ConnectionKind {
+    /// The workbook's Data Model connection (`type="5"`, or the x15 model flag).
+    DataModel,
+    /// Another connection: a workbook query, another workbook, an OLAP server.
+    Other,
+    /// No connections part, or no connection with that id: nothing says otherwise.
+    Unknown,
+}
+
+/// Whether the pivot cache's connection is the workbook's model connection.
+///
+/// The model connection is the only connection a data-model PivotTable can refresh through; the
+/// `x15:dataModel` declaration does not require the model part to be present, so its absence is not
+/// a reason to treat the cache as foreign.
+fn connection_kind(pkg: &mut Package<'_>, wb_rels: &[crate::package::Rel], connection_id: u32) -> ConnectionKind {
+    let Some(rel) = wb_rels.iter().find(|r| r.kind == REL_CONNECTIONS && !r.external) else { return ConnectionKind::Unknown };
+    let Ok(Some(bytes)) = pkg.read(&rel.target) else { return ConnectionKind::Unknown };
+    let Ok(root) = crate::xml::parse(&bytes) else { return ConnectionKind::Unknown };
+    let Some(connection) = root.kids("connection").find(|c| c.attr_u32("id") == Some(connection_id)) else {
+        return ConnectionKind::Unknown;
+    };
+    let model = connection.attr("type") == Some("5")
+        || connection.attr("name").is_some_and(|name| name == MODEL_CONNECTION_NAME)
+        || connection.child("extLst").and_then(|ext| ext.child("connection")).is_some_and(|ext| ext.attr("model") == Some("1"));
+    if model { ConnectionKind::DataModel } else { ConnectionKind::Other }
 }
 
 /// Reads the data-model PivotTables the workbook keeps as pass-through parts, without writing the
@@ -1930,10 +2092,14 @@ fn read_table(
             let field_def = cache.fields.get(idx);
             let field_def_items = field_def.map(|f| f.items.as_slice()).unwrap_or(&[]);
             let multi = pivot_fields.get(idx).is_some_and(|p| p.flag("multipleItemSelectionAllowed", false));
-            let mut named = page.attr("cap").unwrap_or("");
-            if named.eq_ignore_ascii_case("All") || named == "(All)" {
-                named = "";
-            }
+            // `cap` is Excel's display caption: "(All)" is the All member, but "All" can also be a
+            // real member whose value is literally All. Only the member's own qualified name (and
+            // the selection attributes) decide, which is what the `item`/`name` handling below reads.
+            let caption = page.attr("cap").unwrap_or("");
+            let qualified = page.attr("name").unwrap_or("");
+            let keyed_member = qualified.contains(".&[");
+            let all_member = !keyed_member && (caption == "(All)" || qualified.is_empty() || qualified.ends_with(".[All]"));
+            let named = if all_member { "" } else { caption };
             // A multi-value filter lists its members in the field's `<items>`; a single value is
             // named by `<pageField item=..>` or, when the cache holds no shared items (Excel leaves
             // them empty for an OLAP filter), by the member inside its `name` attribute.
@@ -1954,7 +2120,12 @@ fn read_table(
             } else if !named.is_empty() {
                 let member = member_from_name(page.attr("name").unwrap_or(""));
                 match member {
-                    Some(text) => vec![ModelPivotScalar::Text(text)],
+                    // Reuse the cache's typed shared item when one carries this label, so a blank
+                    // or Boolean member keeps its type instead of being read back as text.
+                    Some(text) => {
+                        let typed = field_def_items.iter().find(|item| item.label() == text).cloned();
+                        vec![typed.unwrap_or(ModelPivotScalar::Text(text))]
+                    }
                     None => field_def_items.to_vec(),
                 }
             } else {

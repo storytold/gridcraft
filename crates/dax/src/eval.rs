@@ -839,6 +839,20 @@ impl<'a> Evaluator<'a> {
                     rows.push(row);
                 }
                 let width = rows.first().map_or(1, Vec::len);
+                // DAX gives a constructed column one type: one text value makes the column text.
+                for column in 0..width {
+                    let has_text = rows.iter().filter_map(|row| row.get(column)).any(|value| matches!(value, Scalar::String(_)));
+                    if !has_text {
+                        continue;
+                    }
+                    for row in &mut rows {
+                        if let Some(value) = row.get_mut(column)
+                            && !value.is_blank()
+                        {
+                            *value = Scalar::String(value.to_dax_text());
+                        }
+                    }
+                }
                 let columns = (0..width)
                     .map(|index| TableColumn { name: if width == 1 { "Value".to_string() } else { format!("Value{}", index + 1) } })
                     .collect();
@@ -2023,10 +2037,16 @@ fn unary(op: UnaryOp, value: Scalar) -> Result<Scalar, EvalError> {
 /// Equality for `IN`: BLANK equals only BLANK, and every other pair follows [`Scalar::compare`],
 /// so numbers compare by value across variants and text ignores case.
 fn in_equals(left: &Scalar, right: &Scalar) -> bool {
-    match (left.is_blank(), right.is_blank()) {
-        (true, true) => true,
-        (true, false) | (false, true) => false,
-        (false, false) => left.compare(right) == Some(Ordering::Equal),
+    match (left, right) {
+        // Exact for every 64-bit value: `compare` would round both through f64 above 2^53 and
+        // make the neighbouring integers equal.
+        (Scalar::Integer(a), Scalar::Integer(b)) => a == b,
+        (Scalar::Currency(a), Scalar::Currency(b)) => a == b,
+        _ => match (left.is_blank(), right.is_blank()) {
+            (true, true) => true,
+            (true, false) | (false, true) => false,
+            (false, false) => left.compare(right) == Some(Ordering::Equal),
+        },
     }
 }
 

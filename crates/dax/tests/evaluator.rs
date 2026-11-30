@@ -789,8 +789,9 @@ fn values_of_a_table_keeps_duplicate_rows() {
 fn a_failed_iterator_row_does_not_leak_its_frame() {
     // IFERROR swallows the failure. A leaked row frame would then turn the measure into a context
     // transition on one row (its amount) instead of the whole table.
-    assert_eq!(eval("IFERROR(SUMX(Sales, ADDCOLUMNS(Sales, \"x\", ERROR(\"boom\"))), 0) + [Total Sales]"), Scalar::Decimal(60.0));
-    assert_eq!(eval("IFERROR(SUMX(Sales, TOPN(1, Sales, ERROR(\"boom\"))), 0) + [Total Sales]"), Scalar::Decimal(60.0));
+    // COUNTROWS evaluates its argument as a table, so the ADDCOLUMNS/TOPN branches really run.
+    assert_eq!(eval("IFERROR(COUNTROWS(ADDCOLUMNS(Sales, \"x\", ERROR(\"boom\"))), 0) + [Total Sales]"), Scalar::Decimal(60.0));
+    assert_eq!(eval("IFERROR(COUNTROWS(TOPN(1, Sales, ERROR(\"boom\"))), 0) + [Total Sales]"), Scalar::Decimal(60.0));
 }
 
 #[test]
@@ -908,4 +909,37 @@ fn a_pivot_cell_with_no_source_rows_is_blank_without_evaluating_the_measure() {
     assert_eq!(table.rows[east][2], Scalar::Integer(1));
     assert_eq!(table.rows[west][1], Scalar::Integer(1));
     assert_eq!(table.rows[west][2], Scalar::Blank);
+}
+
+#[test]
+fn constructed_columns_are_coerced_to_one_type() {
+    // DAX gives each constructed column a single type: a text value makes the whole column text.
+    let table = eval_table("{(1, \"a\"), (\"2\", \"b\")}");
+    assert_eq!(
+        table.rows,
+        vec![vec![Scalar::String("1".into()), Scalar::String("a".into())], vec![Scalar::String("2".into()), Scalar::String("b".into())]]
+    );
+    // Homogeneous integer columns stay integers.
+    let numbers = eval_table("{1, 2}");
+    assert_eq!(numbers.rows, vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]]);
+}
+
+#[test]
+fn in_filters_keep_exact_integer_identity() {
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "Numbers".into(),
+        columns: vec![ModelColumn { name: "N".into(), data_type: Some("Int64".into()) }],
+        rows: vec![vec![Scalar::Integer(9_007_199_254_740_992)], vec![Scalar::Integer(9_007_199_254_740_993)]],
+    });
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        evaluator.evaluate(&bound).expect("evaluate")
+    };
+    // 2^53 and 2^53 + 1 are distinct i64s; an f64 comparison would select both.
+    assert_eq!(run("CALCULATE(COUNTROWS(Numbers), Numbers[N] IN {9007199254740992})"), Scalar::Integer(1));
+    assert_eq!(run("CALCULATE(COUNTROWS(Numbers), Numbers[N] IN {9007199254740993})"), Scalar::Integer(1));
 }
