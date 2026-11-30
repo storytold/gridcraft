@@ -109,29 +109,31 @@ fn a_sheet_with_only_kept_extensions_gets_an_ext_list() {
 }
 
 #[test]
-fn planmaker_settings_are_reported_separately_from_other_dropped_extensions() {
+fn exact_planmaker_uri_is_ignored_without_hiding_other_dropped_extensions() {
     let planmaker = r#"<ext uri="smNativeData"><pm:pageFlags xmlns:pm="smNativeData" printColHead="1"/></ext>"#;
-    let notice = "SoftMaker PlanMaker settings (smNativeData) were ignored";
-    let sheet = format!("<sheetData/><extLst>{planmaker}</extLst>");
-    let (_, report) = read_xlsx(&super::minimal(&sheet, &[], "", "")).unwrap();
-    assert!(report.warnings.iter().any(|w| w.contains(notice)), "{:?}", report.warnings);
-    assert!(!report.warnings.iter().any(|w| w.contains("XLSX extension")), "{:?}", report.warnings);
+    for extensions in [planmaker.to_string(), format!("{planmaker}{planmaker}")] {
+        let sheet = format!("<sheetData/><extLst>{extensions}</extLst>");
+        let (_, report) = read_xlsx(&super::minimal(&sheet, &[], "", "")).unwrap();
+        assert!(!report.warnings.iter().any(|w| w.contains("XLSX extension") || w.contains("smNativeData")), "{:?}", report.warnings);
+    }
 
+    let variant = r#"<ext uri="SMNATIVEDATA"/>"#;
     let web_uri = "{F7C9EE02-42E1-4005-9D12-6889AFFD525C}";
     let unknown_uri = "urn:example:extension";
-    let sheet = format!(
-        r#"<sheetData/><extLst>{planmaker}{PLV}<ext uri="{web_uri}" xmlns:x15="{NS_X15}"><x15:webExtensions/></ext><ext uri="{unknown_uri}"/></extLst>"#
-    );
-    let bytes = super::minimal(&sheet, &[], "", "");
-    let (wb, report) = read_xlsx(&bytes).unwrap();
-    let warnings = &report.warnings;
-    assert_eq!(warnings.iter().filter(|w| w.contains(notice)).count(), 1, "{warnings:?}");
-    let dropped: Vec<_> = warnings.iter().filter(|w| w.contains("XLSX extension")).collect();
-    assert_eq!(dropped.len(), 1, "{warnings:?}");
-    assert!(dropped[0].contains("2 XLSX extensions") && dropped[0].contains(web_uri) && dropped[0].contains(unknown_uri), "{warnings:?}");
-    assert!(!dropped[0].contains("smNativeData"), "{warnings:?}");
-    assert!(!warnings.iter().any(|w| w.contains("Excel extension")), "{warnings:?}");
-    assert_eq!(ext_lst(&part(&write_xlsx(&wb).unwrap(), "xl/worksheets/sheet1.xml")), format!("<extLst>{PLV}</extLst>"));
+    for (first, second) in [(planmaker, variant), (variant, planmaker)] {
+        let sheet = format!(
+            r#"<sheetData/><extLst>{first}{second}{PLV}<ext uri="{web_uri}" xmlns:x15="{NS_X15}"><x15:webExtensions/></ext><ext uri="{unknown_uri}"/></extLst>"#
+        );
+        let bytes = super::minimal(&sheet, &[], "", "");
+        let (wb, report) = read_xlsx(&bytes).unwrap();
+        let warnings = &report.warnings;
+        let dropped: Vec<_> = warnings.iter().filter(|w| w.contains("XLSX extension")).collect();
+        assert_eq!(dropped.len(), 1, "{warnings:?}");
+        assert!(dropped[0].contains("3 XLSX extensions"), "{warnings:?}");
+        assert!(dropped[0].contains(&format!("(SMNATIVEDATA, {web_uri}, {unknown_uri})")), "{warnings:?}");
+        assert!(!warnings.iter().any(|w| w.contains("smNativeData") || w.contains("Excel extension")), "{warnings:?}");
+        assert_eq!(ext_lst(&part(&write_xlsx(&wb).unwrap(), "xl/worksheets/sheet1.xml")), format!("<extLst>{PLV}</extLst>"));
+    }
 }
 
 #[test]
