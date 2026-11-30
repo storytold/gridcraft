@@ -754,3 +754,243 @@ fn offset_matches_the_current_row_under_the_text_collation() {
     let table = evaluator.evaluate_table(&bound).expect("evaluates");
     assert_eq!(table.column(table.column_index("Rows").expect("Rows column")), vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)]);
 }
+
+#[test]
+fn calculate_filter_arguments_intersect_instead_of_replacing_each_other() {
+    // Grid holds (1,1) and (2,2). The two table-filter arguments are ANDed, so the intersection
+    // is empty; the second argument must not delete the tuple group the first installed.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Grid".into(),
+            columns: vec![
+                ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2)]],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate(&bound).map_err(|error| error.message)
+    };
+    assert_eq!(
+        run("CALCULATE(COUNTROWS(Grid), FILTER(Grid, Grid[A] = 1), FILTER(Grid, Grid[A] = 2))").expect("intersection"),
+        Scalar::Blank,
+        "the two sibling table filters keep an empty intersection"
+    );
+    assert_eq!(
+        run("CALCULATE(COUNTROWS(Grid), FILTER(Grid, Grid[A] >= 1), FILTER(Grid, Grid[B] <= 2))").expect("conjunction"),
+        Scalar::Integer(2),
+        "both sibling groups restrict the rows"
+    );
+    assert_eq!(
+        run("CALCULATE(COUNTROWS(Grid), Grid[A] = 1, Grid[A] = 2)").expect("scalar intersection"),
+        Scalar::Blank,
+        "two scalar filter arguments on one column intersect"
+    );
+    assert_eq!(
+        run("CALCULATE(COUNTROWS(Grid), Grid[A] = 1, FILTER(Grid, Grid[B] = 1))").expect("scalar and table"),
+        Scalar::Integer(1),
+        "a scalar sibling and a table sibling narrow each other"
+    );
+}
+
+#[test]
+fn keepfilters_merges_only_the_groups_its_argument_adds() {
+    // The outer table filter installs one tuple group. Every `KEEPFILTERS` argument narrows by
+    // its own filter and must not re-append the inherited group, which doubles the group list per
+    // argument (an exponential list for the sixteen arguments below) without narrowing anything.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Grid".into(),
+            columns: vec![
+                ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::Integer(1), Scalar::Integer(1)],
+                vec![Scalar::Integer(1), Scalar::Integer(2)],
+                vec![Scalar::Integer(2), Scalar::Integer(1)],
+                vec![Scalar::Integer(2), Scalar::Integer(2)],
+            ],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate(&bound).map_err(|error| error.message)
+    };
+    let arguments = vec!["KEEPFILTERS(Grid[A] = 1)"; 16].join(", ");
+    let src = format!("CALCULATE(CALCULATE(COUNTROWS(Grid), {arguments}), FILTER(Grid, Grid[A] >= 1))");
+    assert_eq!(run(&src).expect("nested keepfilters"), Scalar::Integer(2), "the intersection still keeps the A=1 rows");
+    // A KEEPFILTERS argument that adds an empty group still rejects every row.
+    assert_eq!(
+        run("CALCULATE(COUNTROWS(Grid), FILTER(Grid, Grid[A] >= 1), KEEPFILTERS(FILTER(Grid, FALSE)))").expect("empty group"),
+        Scalar::Blank
+    );
+}
+
+#[test]
+fn allcrossfiltered_honours_a_userrelationship_override() {
+    // Two relationships between Fact and Dim. Activating the inactive one lets the Dim filter
+    // reach Fact through it, and ALLCROSSFILTERED must walk that activated edge (not skip it as
+    // an inactive model relationship) to remove the Dim filter again.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![
+                    ModelColumn { name: "DateKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "AltKey".into(), data_type: Some("Int64".into()) },
+                    number_column("Amount"),
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(10)],
+                    vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::Integer(20)],
+                ],
+            },
+            ModelTable {
+                name: "Dim".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Label".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("One".into())], vec![Scalar::Integer(2), Scalar::String("Two".into())]],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "Fact".into(),
+                from_column: "DateKey".into(),
+                to_table: "Dim".into(),
+                to_column: "Key".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Fact".into(),
+                from_column: "AltKey".into(),
+                to_table: "Dim".into(),
+                to_column: "Key".into(),
+                bidirectional: false,
+                inactive: true,
+            },
+        ],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate(&bound).map_err(|error| error.message)
+    };
+    assert_eq!(
+        run("CALCULATE(COUNTROWS(Fact), USERELATIONSHIP(Fact[AltKey], Dim[Key]), Dim[Label] = \"Two\")").expect("activated relationship"),
+        Scalar::Integer(1),
+        "the filter reaches Fact over the activated relationship"
+    );
+    assert_eq!(
+        run(
+            "CALCULATE(CALCULATE(COUNTROWS(Fact), ALLCROSSFILTERED(Fact)), \
+             USERELATIONSHIP(Fact[AltKey], Dim[Key]), Dim[Label] = \"Two\")"
+        )
+        .expect("allcrossfiltered over the override"),
+        Scalar::Integer(2),
+        "ALLCROSSFILTERED removes the filter reached over the activated relationship"
+    );
+}
+
+#[test]
+fn offset_non_column_order_key_needs_the_whole_relation_row() {
+    // With no MATCHBY, a non-column ORDERBY key cannot name a row: a partition pin alone must not
+    // stand in for the whole row identity, so the unpinnable key leaves the current row unknown.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Rows".into(),
+            columns: vec![
+                ModelColumn { name: "Seq".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                number_column("Value"),
+            ],
+            rows: vec![
+                vec![Scalar::Integer(1), Scalar::String("East".into()), Scalar::Integer(10)],
+                vec![Scalar::Integer(2), Scalar::String("West".into()), Scalar::Integer(20)],
+            ],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let rows = model.table_index("Rows").expect("Rows");
+    let region = model.column_index(rows, "Region").expect("Region");
+    let seq = model.column_index(rows, "Seq").expect("Seq");
+    let run = |src: &str| {
+        let mut filters = FilterContext::default();
+        filters.set(rows, region, [ScalarKey::from(&Scalar::String("East".into()))]);
+        filters.set(rows, seq, [ScalarKey::from(&Scalar::Integer(99))]);
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate_with(&bound, filters).map_err(|error| error.message)
+    };
+    // The plain-column form already refuses to name a row: Seq 99 is pinned but absent.
+    let plain = run("MAXX(OFFSET(0, ALL(Rows), ORDERBY(Rows[Seq])), Rows[Seq])");
+    // The expression form used to identify the row by the Region partition alone and returned the
+    // East row even though its Seq does not match the outer filter.
+    let expression = run("MAXX(OFFSET(0, ALL(Rows), ORDERBY(Rows[Seq] + 0), PARTITIONBY(Rows[Region])), Rows[Seq])");
+    assert_eq!(expression, plain, "both ORDERBY forms must resolve the current row the same way");
+}
+
+#[test]
+fn relationship_filter_scans_fold_text_like_the_grouping_lookup() {
+    // The fact key "east" and the dimension key "East" are one value under the model collation, so
+    // a filter on the dimension's label must keep the fact row instead of dropping it.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![ModelColumn { name: "Key".into(), data_type: Some("String".into()) }, number_column("Amount")],
+                rows: vec![vec![Scalar::String("east".into()), Scalar::Integer(10)]],
+            },
+            ModelTable {
+                name: "Dim".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Label".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::String("East".into()), Scalar::String("Retail".into())]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Fact".into(),
+            from_column: "Key".into(),
+            to_table: "Dim".into(),
+            to_column: "Key".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate(&bound).map_err(|error| error.message)
+    };
+    assert_eq!(
+        run("CALCULATE(SUM(Fact[Amount]), Dim[Label] = \"Retail\")").expect("folded filter scan"),
+        Scalar::Decimal(10.0),
+        "the case-different fact key still joins the filtered dimension row"
+    );
+}

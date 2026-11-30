@@ -87,8 +87,12 @@ struct RollupDimension<'a> {
     levels: Vec<Vec<usize>>,
     /// Subtotal indicator name per level, in argument order.
     flags: Vec<(usize, String)>,
-    /// Filters written after a level, with that level's index: they restrict only the selections
-    /// where that level (and everything below it) is rolled up, never the detail rows.
+    /// The leading `grandtotalFilter` of the documented syntax: it restricts only the selection
+    /// where every level of this dimension is rolled up.
+    grandtotal: Vec<&'a BoundExpr>,
+    /// `groupLevelFilter`s, each with the index of the level it follows: they restrict only the
+    /// selection that retains exactly that level and rolls up everything below it, never the
+    /// grand total.
     filters: Vec<(usize, &'a BoundExpr)>,
 }
 
@@ -869,7 +873,7 @@ fn parse_rollup_dimension<'a>(
     columns: &mut Vec<ColumnRef>,
     filters: &mut Vec<(&'a BoundExpr, bool)>,
 ) -> Result<RollupDimension<'a>, EvalError> {
-    let mut dimension = RollupDimension { levels: Vec::new(), flags: Vec::new(), filters: Vec::new() };
+    let mut dimension = RollupDimension { levels: Vec::new(), flags: Vec::new(), grandtotal: Vec::new(), filters: Vec::new() };
     let mut index = 0usize;
     while index < args.len() {
         let members = match &args[index] {
@@ -880,10 +884,14 @@ fn parse_rollup_dimension<'a>(
                 }
                 inner.iter().map(|column| resolve_column(ev, column)).collect::<Result<Vec<_>, _>>()?
             }
-            // A filter before the pairs restricts the whole grouping; one written between levels
-            // is handled below, where it is attached to the level it subtotals.
+            // The documented syntax opens with an optional `grandtotalFilter`; one written between
+            // levels is handled below, where it is attached to the level it subtotals.
             other => {
-                filters.push((other, false));
+                if dimension.levels.is_empty() {
+                    dimension.grandtotal.push(other);
+                } else {
+                    filters.push((other, false));
+                }
                 index += 1;
                 continue;
             }
@@ -910,9 +918,10 @@ fn parse_rollup_dimension<'a>(
                 _ => true,
             };
             if is_filter {
-                // A filter after a level restricts only that level's subtotal, not the detail
-                // rows: `ROLLUPADDISSUBTOTAL(T[R], "GT", TREATAS({"East"}, T[R]))` keeps every
-                // detail row and restricts the grand total to East.
+                // A `groupLevelFilter` restricts the rows where its level is the deepest retained
+                // one: in `ROLLUPADDISSUBTOTAL(T[Category], "C", catFilter, T[Sub], "S", subFilter)`
+                // the category filter restricts the category subtotals and the subcategory filter
+                // the detail rows, and neither restricts the grand total.
                 dimension.filters.push((level, next));
                 index += 1;
             }
@@ -944,13 +953,10 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                     filters.filters.insert(key, merged);
                 }
                 // The tuple representation is part of the filter too: dropping it would let the
-                // KEEPFILTERS argument widen the rows instead of narrowing them.
-                for (table, groups) in applied.tuples {
-                    for group in groups {
-                        let columns = group.iter().next().map(|(columns, _)| columns.clone()).unwrap_or_default();
-                        filters.push_tuples(table, columns, group.into_iter().map(|(_, values)| values));
-                    }
-                }
+                // KEEPFILTERS argument widen the rows instead of narrowing them. Only the groups
+                // the inner argument added are merged; re-appending the inherited ones would
+                // multiply them with every filter argument.
+                filters.merge_new_tuples(&applied.tuples);
                 return Ok(());
             }
             "TREATAS" => {
@@ -1212,13 +1218,36 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     let mut rows: Vec<Vec<Scalar>> = Vec::new();
     for selection in rollup_selections(&parsed.dimensions)? {
         let rolled = rolled_columns(&parsed.dimensions, &selection);
+        // The filters attached to a level restrict that selection: the domain of the columns it
+        // retains and the rows its measures see. A `grandtotalFilter` restricts only the
+        // selection that rolls the whole dimension up; a `groupLevelFilter` only the selection
+        // that retains exactly the level it follows.
+        let mut selection_filters = measure_filters.clone();
+        let mut level_filters = group_filters.clone();
+        for (dimension, depth) in parsed.dimensions.iter().zip(&selection) {
+            for expr in &dimension.grandtotal {
+                if *depth == dimension.levels.len() {
+                    apply_filter_arg(ev, expr, &mut selection_filters, ctx)?;
+                    apply_filter_arg(ev, expr, &mut level_filters, ctx)?;
+                }
+            }
+            for (level, expr) in &dimension.filters {
+                // `depth` counts rolled-up levels from the end and `level` counts levels from the
+                // start: a filter after level L applies exactly to the selection that retains L
+                // as its deepest level, and never to the grand total.
+                if *depth + *level + 1 == dimension.levels.len() {
+                    apply_filter_arg(ev, expr, &mut selection_filters, ctx)?;
+                    apply_filter_arg(ev, expr, &mut level_filters, ctx)?;
+                }
+            }
+        }
         let mut domains: Vec<Vec<Option<Scalar>>> = Vec::with_capacity(parsed.columns.len());
         let mut combinations = 1usize;
         for (index, column) in parsed.columns.iter().enumerate() {
             if rolled.contains(&index) {
                 domains.push(vec![None]);
             } else {
-                let values = column_domain(ev, column, &group_filters);
+                let values = column_domain(ev, column, &level_filters);
                 combinations = combinations.saturating_mul(values.len().max(1));
                 domains.push(values.into_iter().map(Some).collect());
             }
@@ -1273,17 +1302,6 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 }
             }
             products = next;
-        }
-        // The filters attached to a rolled-up level restrict only the levels they subtotal.
-        let mut selection_filters = measure_filters.clone();
-        for (dimension, depth) in parsed.dimensions.iter().zip(&selection) {
-            for (level, expr) in &dimension.filters {
-                // `depth` counts rolled-up levels from the end and `level` counts levels from the
-                // start, so a filter after level L applies from the selection that retains L.
-                if *depth >= dimension.levels.len() - *level {
-                    apply_filter_arg(ev, expr, &mut selection_filters, ctx)?;
-                }
-            }
         }
         for combination in products {
             let mut filters = selection_filters.clone();

@@ -360,6 +360,32 @@ fn first_and_last_apply_each_orderby_direction() {
 }
 
 #[test]
+fn nested_visual_calls_keep_the_enclosing_axis_position() {
+    // The axis has duplicate keys, so a nested PREVIOUS cannot match its row by value. The
+    // enclosing FIRST evaluates it at a known axis position, which the frame must carry.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Axis".into(),
+            columns: vec![ModelColumn { name: "V".into(), data_type: Some("Int64".into()) }],
+            rows: vec![vec![Scalar::Integer(5)], vec![Scalar::Integer(5)], vec![Scalar::Integer(9)]],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("ADDCOLUMNS(Axis, \"Result\", FIRST(Axis[V], ORDERBY(PREVIOUS(Axis[V]))))").expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    let table = evaluator.evaluate_table(&bound).expect("the duplicate axis row resolves through the enclosing position");
+    let index = table.column_index("Result").expect("Result column");
+    assert_eq!(
+        table.rows.iter().map(|row| row[index].clone()).collect::<Vec<_>>(),
+        vec![Scalar::Integer(5), Scalar::Integer(5), Scalar::Integer(5)],
+        "the ordering key reads PREVIOUS at each position: blank, 5 and 5, so FIRST takes the blank row"
+    );
+}
+
+#[test]
 fn first_and_last_apply_the_blanks_policy_without_an_order_clause() {
     // Axis values [BLANK, 5]; the LAST policy puts the blank after the value, so FIRST picks 5.
     let mut model = DataModel {

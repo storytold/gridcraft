@@ -862,19 +862,62 @@ fn addmissingitems_defaults_to_all_columns_when_the_list_is_omitted() {
 
 #[test]
 fn summarize_columns_rollup_filter_restricts_only_its_level() {
-    // The filter written after the Region level restricts the grand total to East (45) and leaves
-    // every detail row alone; applying it to the whole grouping would have dropped North and West.
+    // A `groupLevelFilter` after the Region level restricts the level it follows — for a single
+    // level that is the detail rows — and never the grand total, matching the documented
+    // Category/Subcategory example where the Subcategory filter restricts the detail rows.
     let table = eval_table(
         "SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Sales[Region], \"RegionTotal\", TREATAS({\"East\"}, Sales[Region])), \
          \"Amount\", SUM(Sales[Amount]))",
     )
     .expect("rollup filter");
     let total = table.rows.iter().find(|row| row[1] == Scalar::Boolean(true)).expect("grand total row");
+    assert_eq!(total[2], money(122.0), "the grand total is not restricted by a groupLevelFilter");
+    let details: Vec<(Scalar, Scalar)> =
+        table.rows.iter().filter(|row| row[1] == Scalar::Boolean(false)).map(|row| (row[0].clone(), row[2].clone())).collect();
+    assert_eq!(details, vec![(text("East"), money(45.0))], "only the East detail row keeps a value");
+}
+
+#[test]
+fn summarize_columns_rollup_applies_each_group_level_filter_at_its_level() {
+    // The documented two-level example: the filter after Region restricts the Region subtotals,
+    // the filter after Product restricts the detail rows, and neither restricts the grand total.
+    let table = eval_table(
+        "SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Sales[Region], \"RegionTotal\", TREATAS({\"East\"}, Sales[Region]), \
+         Sales[Product], \"ProductTotal\", TREATAS({\"Widget\"}, Sales[Product])), \
+         \"Amount\", SUM(Sales[Amount]))",
+    )
+    .expect("two-level rollup filters");
+    assert_columns(&table, &["Region", "Product", "RegionTotal", "ProductTotal", "Amount"]);
+    assert_eq!(
+        table.rows,
+        vec![
+            vec![text("East"), text("Widget"), Scalar::Boolean(false), Scalar::Boolean(false), money(15.0)],
+            vec![text("East"), Scalar::Blank, Scalar::Boolean(false), Scalar::Boolean(true), money(45.0)],
+            vec![text("West"), text("Widget"), Scalar::Boolean(false), Scalar::Boolean(false), money(20.0)],
+            vec![Scalar::Blank, Scalar::Blank, Scalar::Boolean(true), Scalar::Boolean(true), money(122.0)],
+        ],
+        "the Product filter keeps the detail rows, the Region filter the Region subtotals, the grand total stays whole"
+    );
+}
+
+#[test]
+fn summarize_columns_rollup_applies_a_leading_grandtotal_filter_only_to_the_grand_total() {
+    // A leading `grandtotalFilter` restricts the grand total and leaves the detail rows alone:
+    // East 10 and West 20, so the details keep both rows and the grand total is East's 10.
+    let table = eval_table(
+        "SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(TREATAS({\"East\"}, Sales[Region]), Sales[Region], \"RegionTotal\"), \
+         \"Amount\", SUM(Sales[Amount]))",
+    )
+    .expect("grand total filter");
+    let total = table.rows.iter().find(|row| row[1] == Scalar::Boolean(true)).expect("grand total row");
     assert_eq!(total[2], money(45.0), "the grand total is restricted to East");
     let details: Vec<(Scalar, Scalar)> =
         table.rows.iter().filter(|row| row[1] == Scalar::Boolean(false)).map(|row| (row[0].clone(), row[2].clone())).collect();
-    assert!(details.contains(&(text("West"), money(20.0))), "West keeps its detail row: {details:?}");
-    assert!(details.contains(&(text("North"), money(50.0))), "North keeps its detail row: {details:?}");
+    assert_eq!(
+        details,
+        vec![(text("East"), money(45.0)), (text("North"), money(50.0)), (text("West"), money(20.0)), (Scalar::Blank, money(7.0))],
+        "every region keeps its detail row"
+    );
 }
 
 #[test]

@@ -559,14 +559,30 @@ fn pinned_entry(
     if !clause.match_by.is_empty() {
         columns.extend(clause.match_by.iter().copied());
     } else {
+        let mut non_column_key = false;
         for key in &clause.order {
             match key.expr {
                 BoundExpr::Column { table, column } => columns.push((table, column)),
+                // A non-column `ORDERBY` key cannot name a row, and a partition pin alone must
+                // not stand in for one: identify the current entry by its whole relation row.
+                // Plain-column keys keep identifying the row only by themselves and the
+                // partitions, so both forms agree whenever the keys are columns.
                 _ => {
                     columns.clear();
+                    non_column_key = true;
                     break;
                 }
             }
+        }
+        if non_column_key
+            && let Some(lineage) = relation.lineage
+        {
+            columns.extend(
+                relation
+                    .columns
+                    .iter()
+                    .filter_map(|column| ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column))),
+            );
         }
     }
     // A partition is part of the identity: two partitions can hold the same value.

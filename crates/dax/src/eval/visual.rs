@@ -154,7 +154,13 @@ fn same_value(left: &Scalar, right: &Scalar) -> bool {
 /// Evaluates an expression with the axis row at `position` as the row context.
 fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis, position: usize) -> Result<Scalar, EvalError> {
     let Some(row) = axis.rows.get(position) else { return Ok(Scalar::Blank) };
-    ctx.rows.push(model_row_frame(ev, axis.table, row.clone()));
+    let mut frame = model_row_frame(ev, axis.table, row.clone());
+    // The enclosing visual call already knows which axis row it selected, so carry that identity
+    // into the nested evaluation: otherwise a nested lookup has to match by value and fails on an
+    // axis with duplicate keys. Ordinary model iteration leaves both fields unset.
+    frame.position = Some(position);
+    frame.table_rows = Some(axis.rows.len());
+    ctx.rows.push(frame);
     let result = ev.eval(expr, ctx);
     ctx.rows.pop();
     result
