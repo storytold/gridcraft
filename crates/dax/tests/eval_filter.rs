@@ -833,10 +833,7 @@ fn keepfilters_merges_only_the_groups_its_argument_adds() {
     let src = format!("CALCULATE(CALCULATE(COUNTROWS(Grid), {arguments}), FILTER(Grid, Grid[A] >= 1))");
     assert_eq!(run(&src).expect("nested keepfilters"), Scalar::Integer(2), "the intersection still keeps the A=1 rows");
     // A KEEPFILTERS argument that adds an empty group still rejects every row.
-    assert_eq!(
-        run("CALCULATE(COUNTROWS(Grid), FILTER(Grid, Grid[A] >= 1), KEEPFILTERS(FILTER(Grid, FALSE)))").expect("empty group"),
-        Scalar::Blank
-    );
+    assert_eq!(run("CALCULATE(COUNTROWS(Grid), FILTER(Grid, Grid[A] >= 1), KEEPFILTERS(FILTER(Grid, FALSE)))").expect("empty group"), Scalar::Blank);
 }
 
 #[test]
@@ -900,10 +897,8 @@ fn allcrossfiltered_honours_a_userrelationship_override() {
         "the filter reaches Fact over the activated relationship"
     );
     assert_eq!(
-        run(
-            "CALCULATE(CALCULATE(COUNTROWS(Fact), ALLCROSSFILTERED(Fact)), \
-             USERELATIONSHIP(Fact[AltKey], Dim[Key]), Dim[Label] = \"Two\")"
-        )
+        run("CALCULATE(CALCULATE(COUNTROWS(Fact), ALLCROSSFILTERED(Fact)), \
+             USERELATIONSHIP(Fact[AltKey], Dim[Key]), Dim[Label] = \"Two\")")
         .expect("allcrossfiltered over the override"),
         Scalar::Integer(2),
         "ALLCROSSFILTERED removes the filter reached over the activated relationship"

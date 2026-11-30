@@ -574,9 +574,7 @@ fn pinned_entry(
                 }
             }
         }
-        if non_column_key
-            && let Some(lineage) = relation.lineage
-        {
+        if non_column_key && let Some(lineage) = relation.lineage {
             columns.extend(
                 relation
                     .columns
