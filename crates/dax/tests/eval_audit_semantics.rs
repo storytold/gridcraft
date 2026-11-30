@@ -428,3 +428,29 @@ fn keepfilters_keeps_the_pair_when_only_some_columns_are_replaced() {
     assert_eq!(eval_in_paired_sales(&inner(ordinary_first)), Scalar::Integer(2));
     assert_eq!(eval_in_paired_sales(&inner(keepfilters_first)), Scalar::Integer(2));
 }
+
+#[test]
+fn keepfilters_discovers_the_columns_a_wrapped_table_filter_emits() {
+    // KEEPFILTERS(VALUES(Amount)) protects Amount even before the table is evaluated: the ordinary
+    // Amount = 2 predicate then intersects with the inherited pair instead of replacing it.
+    let outer = |inner: &str| {
+        format!("CALCULATE(CALCULATE(COUNTROWS(Sales), {inner}), TREATAS({{ (\"East\", 1.0), (\"West\", 2.0) }}, Sales[Region], Sales[Amount]))")
+    };
+    assert_eq!(eval_in_paired_sales(&outer("Sales[Amount] = 2, KEEPFILTERS(VALUES(Sales[Amount]))")), Scalar::Integer(1));
+    assert_eq!(eval_in_paired_sales(&outer("KEEPFILTERS(VALUES(Sales[Amount])), Sales[Amount] = 2")), Scalar::Integer(1));
+}
+
+#[test]
+fn a_table_filter_keeps_the_filters_keepfilters_protects() {
+    // The inherited Amount = 1 survives the table replacement because KEEPFILTERS names Amount.
+    let outer = |inner: &str| format!("CALCULATE(CALCULATE(COUNTROWS(Sales), {inner}), TREATAS({{ 1.0 }}, Sales[Amount]))");
+    assert_eq!(eval_in_paired_sales(&outer("FILTER(ALL(Sales), TRUE()), KEEPFILTERS(Sales[Amount] > 0)")), Scalar::Integer(1));
+    assert_eq!(eval_in_paired_sales(&outer("KEEPFILTERS(Sales[Amount] > 0), FILTER(ALL(Sales), TRUE())")), Scalar::Integer(1));
+}
+
+#[test]
+fn calculate_accepts_compound_boolean_filters() {
+    // AND keeps one row; OR keeps all three.
+    assert_eq!(eval_in_paired_sales("CALCULATE(COUNTROWS(Sales), Sales[Region] = \"East\" && Sales[Amount] = 1)"), Scalar::Integer(1));
+    assert_eq!(eval_in_paired_sales("CALCULATE(COUNTROWS(Sales), Sales[Amount] = 1 || Sales[Amount] = 2)"), Scalar::Integer(3));
+}

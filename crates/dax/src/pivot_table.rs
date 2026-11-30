@@ -554,11 +554,24 @@ impl<'a> Plan<'a> {
     /// propagation restricts the source table exactly as a slicer on that dimension would.
     fn filter_context(&self, row_key: &[ScalarKey], column_key: &[ScalarKey]) -> FilterContext {
         let mut context = FilterContext::default();
+        // A column the cell's own group key narrows does not need the slicer set copied into the
+        // cell first: the group constraint replaces it. Skipping the copy keeps a slicer with many
+        // values from being cloned once per cell.
+        let provided: BTreeSet<(usize, usize)> = self
+            .row_fields
+            .iter()
+            .take(row_key.len())
+            .chain(self.column_fields.iter().take(column_key.len()))
+            .map(|field| (field.field.table, field.field.column))
+            .collect();
         // Several filters on one column intersect, the same way `passes` ANDs them for the groups:
         // the last one must not silently win in the cells while the groups use all of them.
         let mut merged: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
         for (field, allowed) in &self.filters {
             let key = (field.field.table, field.field.column);
+            if provided.contains(&key) {
+                continue;
+            }
             match merged.get_mut(&key) {
                 Some(existing) => *existing = existing.intersection(allowed).cloned().collect(),
                 None => {

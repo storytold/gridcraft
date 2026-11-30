@@ -905,7 +905,9 @@ fn collect_cash_flows(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &
         flows.push(CashFlow { value, date, offset: 0.0 });
     }
     if flows.is_empty() {
-        return Err(invalid(name, "needs at least one cash flow"));
+        // An empty table has no solution; the caller decides whether that is an error (XNPV) or the
+        // alternate-result branch (XIRR).
+        return Ok(flows);
     }
     let anchor = flows[0].date;
     for flow in &mut flows {
@@ -925,6 +927,9 @@ fn xnpv(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     let rate = rate.to_number().ok_or_else(|| invalid(name, "rate must be numeric"))?;
     check_rate(name, rate)?;
     let flows = collect_cash_flows(ev, name, args, ctx)?;
+    if flows.is_empty() {
+        return Err(invalid(name, "needs at least one cash flow"));
+    }
     let mut total = 0.0;
     for flow in &flows {
         let factor = growth(rate, flow.offset);

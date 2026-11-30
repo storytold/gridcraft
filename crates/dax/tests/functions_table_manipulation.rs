@@ -34,7 +34,7 @@ const FUNCTIONS: [(&str, usize, usize); 35] = [
     ("ROW", 2, usize::MAX),
     ("SAMPLEAXISWITHLOCALMINMAX", 5, usize::MAX),
     ("SELECTCOLUMNS", 1, usize::MAX),
-    ("SUBSTITUTEWITHINDEX", 4, usize::MAX),
+    ("SUBSTITUTEWITHINDEX", 3, usize::MAX),
     ("SUMMARIZE", 1, usize::MAX),
     ("SUMMARIZECOLUMNS", 0, usize::MAX),
     ("TOPN", 2, usize::MAX),
@@ -219,6 +219,7 @@ fn overloads_model_the_documented_signatures() {
     assert_eq!(overload_kinds(spec("SELECTCOLUMNS"), 1), Some(vec![ParamKind::Table]));
     assert_eq!(overload_kinds(spec("SELECTCOLUMNS"), 2), Some(vec![ParamKind::Table, ParamKind::Any]));
 
+    assert_eq!(overload_kinds(spec("SUBSTITUTEWITHINDEX"), 3), Some(vec![ParamKind::Table, ParamKind::Text, ParamKind::Table]));
     assert_eq!(
         overload_kinds(spec("SUBSTITUTEWITHINDEX"), 4),
         Some(vec![ParamKind::Table, ParamKind::Text, ParamKind::Table, ParamKind::Expression])
@@ -308,7 +309,6 @@ fn arity_boundaries_accept_and_reject_the_right_calls() {
         "ROW ( \"Value\" )",
         "SAMPLEAXISWITHLOCALMINMAX ( 100, Sales, Sales[Order Date], Sales[Amount] )",
         "SELECTCOLUMNS ( )",
-        "SUBSTITUTEWITHINDEX ( Sales, \"Index\", Products )",
         "SUMMARIZE ( )",
         "TOPN ( 10 )",
         "TOPNPERLEVEL ( 10, Sales, Levels, Expanded, Boundaries )",
@@ -378,6 +378,7 @@ fn column_and_table_parameters_are_statically_checked() {
         "GENERATE ( Sales, RELATEDTABLE ( Sales ) )",
         "NONVISUAL ( TREATAS ( { 1 }, Sales[Region] ) )",
         "SELECTCOLUMNS ( Sales, \"Amount\", Sales[Amount] )",
+        "SUBSTITUTEWITHINDEX ( Sales, \"Index\", DISTINCT ( Sales[ProductKey] ) )",
         "SUBSTITUTEWITHINDEX ( Sales, \"Index\", DISTINCT ( Sales[ProductKey] ), Sales[ProductKey] )",
         "TREATAS ( { 1, 2 }, Sales[Region] )",
         "UNION ( Sales, SalesArchive )",

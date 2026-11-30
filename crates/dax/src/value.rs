@@ -284,13 +284,16 @@ pub(crate) fn distinct_key(value: &Scalar) -> ScalarKey {
 
 /// The key relationship propagation compares: numerically equal numeric variants share one key
 /// (`strict_eq`'s join rule), a NaN never joins so it keeps its own variant, and text stays exact.
-pub(crate) fn join_key(value: &Scalar) -> ScalarKey {
+pub(crate) fn join_key(value: &Scalar) -> Option<ScalarKey> {
+    if matches!(value, Scalar::Decimal(number) | Scalar::DateTime(number) if number.is_nan()) {
+        // `strict_eq` never matches a NaN, so it never joins.
+        return None;
+    }
     match value {
-        Scalar::Decimal(number) | Scalar::DateTime(number) if number.is_nan() => ScalarKey::from(value),
-        _ => match exact_number(value) {
-            Some(number) => ScalarKey::from(&Scalar::Decimal(number)),
-            None => ScalarKey::from(value),
-        },
+        Scalar::Integer(_) | Scalar::Currency(_) | Scalar::Decimal(_) | Scalar::DateTime(_) => {
+            Some(exact_number(value).map_or_else(|| ScalarKey::from(value), |number| ScalarKey::from(&Scalar::Decimal(number))))
+        }
+        _ => Some(ScalarKey::from(value)),
     }
 }
 
@@ -312,10 +315,19 @@ fn integer_float_eq(integer: i64, number: f64) -> bool {
 /// beyond it `9007199254740992` and `9007199254740993` share an `f64`, and a relationship must not
 /// treat two distinct keys as the same one.
 fn exact_number(value: &Scalar) -> Option<f64> {
-    const LIMIT: i64 = 1 << 53;
     match value {
-        Scalar::Integer(number) if number.unsigned_abs() <= LIMIT as u64 => Some(*number as f64),
-        Scalar::Currency(number) if number.unsigned_abs() <= LIMIT as u64 => Some(*number as f64 / 10_000.0),
+        // The conversion must round-trip: `9007199254740993 as f64` is 2^53, which would make two
+        // distinct keys equal, while 2^53 + 2 converts exactly and must match its decimal.
+        Scalar::Integer(number) => {
+            let converted = *number as f64;
+            integer_float_eq(*number, converted).then_some(converted)
+        }
+        Scalar::Currency(number) => {
+            let major = *number as f64 / 10_000.0;
+            // The division must land back on the stored amount; two distinct currencies that round
+            // to the same major unit keep their exact scaled keys instead.
+            ((major * 10_000.0).round() as i64 == *number).then_some(major)
+        }
         Scalar::Decimal(number) | Scalar::DateTime(number) => Some(*number),
         _ => None,
     }

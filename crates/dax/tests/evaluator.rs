@@ -978,3 +978,23 @@ fn relationship_propagation_matches_numerically_equal_key_variants() {
     model.parse_formulas().expect("model parses");
     assert_eq!(eval_model(&model, "CALCULATE(SUM(Fact[Amount]), Dim[Category] = \"Hardware\")").expect("evaluate"), Scalar::Decimal(10.0));
 }
+
+#[test]
+fn datatable_applies_the_declared_column_type() {
+    let error = eval_error("COUNTROWS(DATATABLE(\"Q\", INTEGER, { { \"not a number\" } }))");
+    assert!(error.contains("Integer"), "{error}");
+    assert_eq!(eval_table("DATATABLE(\"Q\", INTEGER, { { 5 } })").rows.len(), 1);
+    // A numeric text literal converts to the declared type.
+    assert_eq!(eval_model(&model(), "SUMX(DATATABLE(\"Q\", INTEGER, { { \"5\" } }), [Q])").expect("evaluate"), Scalar::Decimal(5.0));
+}
+
+#[test]
+fn topn_keeps_large_integer_keys_distinct() {
+    // Both keys collapse into one f64; they must not be reported as tied at the cutoff.
+    assert_eq!(eval("COUNTROWS(TOPN(1, DATATABLE(\"K\", INTEGER, { { 9007199254740993 }, { 9007199254740992 } }), [K], DESC))"), Scalar::Integer(1));
+}
+
+#[test]
+fn a_table_variable_can_alias_another_table_variable() {
+    assert_eq!(eval("VAR T = { 1, 2 } VAR U = T RETURN COUNTROWS(U)"), Scalar::Integer(2));
+}

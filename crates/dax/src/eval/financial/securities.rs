@@ -404,11 +404,14 @@ fn accrued_days(previous: f64, settle: f64, basis: i64) -> f64 {
 /// Days from settlement to the next coupon date. Excel uses `E - A` for the 30/360 bases and the
 /// actual count for the others, which is why `A + DSC` can differ from `E` for act/360.
 fn days_to_next_coupon(settle: f64, next: f64, previous: f64, freq: i64, basis: i64) -> f64 {
-    if basis == 0 || basis == 4 {
+    let days = if basis == 0 || basis == 4 {
         coupon_period_length(previous, next, freq, basis) - accrued_days(previous, settle, basis)
     } else {
         year_frac_days(settle, next, basis)
-    }
+    };
+    // A month-end basis-4 period can make the two lengths disagree by a day or two; the count of
+    // days to the next coupon is never negative.
+    days.max(0.0)
 }
 
 /// Common settlement/maturity/frequency handling for the coupon date functions.
@@ -515,7 +518,9 @@ fn accrint(a: &support::Args<'_>) -> Result<Scalar, EvalError> {
                 _ => 360.0 / frequency_of(freq),
             };
             if normal_length > 0.0 {
-                if segment_start == period_start && segment_end == period_end {
+                if basis != 2 && segment_start == period_start && segment_end == period_end {
+                    // Basis 2 counts actual days over a 180-day period, so a 184-day coupon period
+                    // must not collapse to one when settlement reaches the coupon date.
                     total += 1.0;
                 } else {
                     total += year_frac_days(segment_start, segment_end, basis) / normal_length;

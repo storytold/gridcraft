@@ -459,16 +459,19 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
     spec(
         "SUBSTITUTEWITHINDEX",
         FunctionCategory::TableManipulation,
-        4,
+        3,
         usize::MAX,
         &[
             required("Table", ParamKind::Table),
             required("Name", ParamKind::Text),
             required("SemiJoinIndexTable", ParamKind::Table),
-            required("Expression", ParamKind::Expression),
+            optional("Expression", ParamKind::Expression),
             optional("Order", ParamKind::Number),
         ],
-        &[variadic(&[ParamKind::Table, ParamKind::Text, ParamKind::Table, ParamKind::Expression])],
+        &[
+            overload(&[ParamKind::Table, ParamKind::Text, ParamKind::Table]),
+            variadic(&[ParamKind::Table, ParamKind::Text, ParamKind::Table, ParamKind::Expression]),
+        ],
         ReturnType::Table,
         ITERATOR,
         "Semijoins two tables and replaces the common columns with a zero-based index column. \

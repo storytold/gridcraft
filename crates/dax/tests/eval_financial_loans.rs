@@ -266,3 +266,8 @@ fn rate_accepts_a_root_whose_terms_cancel() {
     // An ordinary-scale root still converges.
     assert_close(number("RATE(1, -100, 50, 0, 0, 0.1)"), 1.0, "RATE with an ordinary root");
 }
+
+#[test]
+fn xirr_uses_the_alternate_for_an_empty_cash_flow_table() {
+    assert_eq!(eval("XIRR(FILTER(CashFlows, FALSE()), CashFlows[Amount], CashFlows[Date], 0.1, 42)"), Ok(Scalar::Integer(42)));
+}

@@ -312,3 +312,16 @@ fn the_upper_date_limit_ignores_the_time_of_day() {
     let count = value("COUPNUM(DATE(2024,1,1), DATE(9999,12,31) + 0.5, 1)");
     assert!(count > 0.0, "{count}");
 }
+
+#[test]
+fn coupon_days_to_next_is_never_negative() {
+    let days = value("COUPDAYSNC(DATE(2023,8,30), DATE(2023,8,31), 2, 4)");
+    assert!(days >= 0.0, "{days}");
+}
+
+#[test]
+fn basis_two_accrual_does_not_fall_at_the_coupon_date() {
+    let before = value("ACCRINT(DATE(2023,3,1), DATE(2023,9,1), DATE(2023,8,31), 0.1, 1000, 2, 2, TRUE)");
+    let at = value("ACCRINT(DATE(2023,3,1), DATE(2023,9,1), DATE(2023,9,1), 0.1, 1000, 2, 2, TRUE)");
+    assert!(at >= before, "accrual fell from {before} to {at}");
+}

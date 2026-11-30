@@ -786,10 +786,15 @@ impl TableStorage {
     /// Missing trailing cells in ragged rows are read as BLANK. The row count is the number of
     /// supplied rows; extra cells beyond `column_names.len()` are ignored.
     pub fn from_rows(name: impl Into<String>, column_names: Vec<String>, rows: Vec<Vec<Scalar>>) -> Result<Self, StorageError> {
+        Self::from_rows_ref(name, column_names, &rows)
+    }
+
+    /// [`Self::from_rows`] over borrowed rows, so a model need not clone its rows to build storage.
+    pub(crate) fn from_rows_ref(name: impl Into<String>, column_names: Vec<String>, rows: &[Vec<Scalar>]) -> Result<Self, StorageError> {
         let name = name.into();
         let row_count = rows.len();
         let columns =
-            column_names.into_iter().enumerate().map(|(index, column_name)| ColumnStorage::new(column_name, build_column(&rows, index))).collect();
+            column_names.into_iter().enumerate().map(|(index, column_name)| ColumnStorage::new(column_name, build_column(rows, index))).collect();
         TableStorage::new(name, row_count, columns)
     }
 
@@ -1452,7 +1457,7 @@ impl ModelStorage {
                 return Err(StorageError::DuplicateTable { table: table.name.clone() });
             }
             let column_names = table.columns.iter().map(|column| column.name.clone()).collect();
-            let storage = TableStorage::from_rows(table.name.clone(), column_names, table.rows.clone())?;
+            let storage = TableStorage::from_rows_ref(table.name.clone(), column_names, &table.rows)?;
             faithful &= storage_round_trips(&storage, table);
             tables.push(storage);
         }
@@ -1887,8 +1892,24 @@ fn run_length_i64(values: &[i64]) -> Option<(Vec<i64>, Vec<usize>)> {
     if values.is_empty() {
         return None;
     }
-    let mut runs: Vec<i64> = Vec::new();
-    let mut offsets: Vec<usize> = Vec::new();
+    // Count the runs first: a run needs one value and one offset, so a column that cannot save the
+    // minimum must not allocate its buffers at all.
+    let plain = values.len().checked_mul(std::mem::size_of::<i64>())?;
+    let per_run = std::mem::size_of::<i64>() + std::mem::size_of::<usize>();
+    let max_runs = plain.saturating_sub(MIN_ENCODING_SAVING) / per_run;
+    let mut count = 0usize;
+    let mut previous: Option<i64> = None;
+    for value in values {
+        if previous != Some(*value) {
+            count += 1;
+            if count > max_runs {
+                return None;
+            }
+            previous = Some(*value);
+        }
+    }
+    let mut runs: Vec<i64> = Vec::with_capacity(count);
+    let mut offsets: Vec<usize> = Vec::with_capacity(count + 1);
     for (row, value) in values.iter().enumerate() {
         if runs.last() != Some(value) {
             runs.push(*value);
@@ -1896,9 +1917,7 @@ fn run_length_i64(values: &[i64]) -> Option<(Vec<i64>, Vec<usize>)> {
         }
     }
     offsets.push(values.len());
-    let encoded = runs.len().checked_mul(std::mem::size_of::<i64>())?.checked_add(offsets.len().checked_mul(std::mem::size_of::<usize>())?)?;
-    let plain = values.len().checked_mul(std::mem::size_of::<i64>())?;
-    (encoded.saturating_add(MIN_ENCODING_SAVING) <= plain).then_some((runs, offsets))
+    Some((runs, offsets))
 }
 
 /// Run-length encodes a boolean vector under the same size rule as [`run_length_i64`].
@@ -1906,8 +1925,22 @@ fn run_length_bool(values: &[bool]) -> Option<(Vec<bool>, Vec<usize>)> {
     if values.is_empty() {
         return None;
     }
-    let mut runs: Vec<bool> = Vec::new();
-    let mut offsets: Vec<usize> = Vec::new();
+    let plain = values.len();
+    let per_run = 1 + std::mem::size_of::<usize>();
+    let max_runs = plain.saturating_sub(MIN_ENCODING_SAVING) / per_run;
+    let mut count = 0usize;
+    let mut previous: Option<bool> = None;
+    for value in values {
+        if previous != Some(*value) {
+            count += 1;
+            if count > max_runs {
+                return None;
+            }
+            previous = Some(*value);
+        }
+    }
+    let mut runs: Vec<bool> = Vec::with_capacity(count);
+    let mut offsets: Vec<usize> = Vec::with_capacity(count + 1);
     for (row, value) in values.iter().enumerate() {
         if runs.last() != Some(value) {
             runs.push(*value);
@@ -1915,7 +1948,5 @@ fn run_length_bool(values: &[bool]) -> Option<(Vec<bool>, Vec<usize>)> {
         }
     }
     offsets.push(values.len());
-    let encoded = runs.len().checked_add(offsets.len().checked_mul(std::mem::size_of::<usize>())?)?;
-    let plain = values.len();
-    (encoded.saturating_add(MIN_ENCODING_SAVING) <= plain).then_some((runs, offsets))
+    Some((runs, offsets))
 }

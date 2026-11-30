@@ -150,8 +150,51 @@ pub(crate) fn total_order(left: &Scalar, right: &Scalar) -> Ordering {
         Ordering::Equal => match (left, right) {
             (Scalar::String(a), Scalar::String(b)) => a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)),
             (Scalar::Boolean(a), Scalar::Boolean(b)) => a.cmp(b),
-            _ => number(left).total_cmp(&number(right)),
+            _ => number_order(left, right),
         },
+        ordering => ordering,
+    }
+}
+
+/// A total numeric order that keeps integers exact at the `f64` boundary.
+///
+/// Same-variant integers compare exactly, and an integer against an `f64` compares by the real
+/// values: `9007199254740992` and `9007199254740993` are distinct even though one `f64` represents
+/// both. Other mixed numeric pairs use the `f64` order, with NaN last.
+fn number_order(left: &Scalar, right: &Scalar) -> Ordering {
+    match (left, right) {
+        (Scalar::Integer(a), Scalar::Integer(b)) => a.cmp(b),
+        (Scalar::Currency(a), Scalar::Currency(b)) => a.cmp(b),
+        (Scalar::Integer(a), Scalar::Decimal(b) | Scalar::DateTime(b)) => integer_float_order(*a, *b),
+        (Scalar::Decimal(b) | Scalar::DateTime(b), Scalar::Integer(a)) => integer_float_order(*a, *b).reverse(),
+        _ => left.to_number().unwrap_or(f64::NAN).total_cmp(&right.to_number().unwrap_or(f64::NAN)),
+    }
+}
+
+/// Compares an `i64` with an `f64` by their real values, keeping the integer exact.
+fn integer_float_order(integer: i64, number: f64) -> Ordering {
+    const TWO_TO_63: f64 = 9_223_372_036_854_775_808.0;
+    if number.is_nan() {
+        return Ordering::Greater;
+    }
+    if number >= TWO_TO_63 {
+        return Ordering::Less;
+    }
+    if number < -TWO_TO_63 {
+        return Ordering::Greater;
+    }
+    let integral = number.trunc();
+    match integer.cmp(&(integral as i64)) {
+        Ordering::Equal => {
+            let fraction = number - integral;
+            if fraction > 0.0 {
+                Ordering::Less
+            } else if fraction < 0.0 {
+                Ordering::Greater
+            } else {
+                Ordering::Equal
+            }
+        }
         ordering => ordering,
     }
 }
