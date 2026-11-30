@@ -97,6 +97,12 @@ use crate::value::{Scalar, ScalarKey, TableColumn, TableValue};
 /// The default [`PivotTable::max_cells`] budget.
 pub const DEFAULT_MAX_CELLS: usize = 1_000_000;
 
+/// Upper bound on the row-label cells a render retains.
+///
+/// `max_cells` bounds measure cells; a wide layout with subtotals also materializes one label cell
+/// per row field per rendered row, which needs its own bound.
+pub const MAX_LABEL_CELLS: usize = 1_000_000;
+
 /// Separator used when a header collapses several column fields.
 const COLUMN_SEPARATOR: &str = " | ";
 /// Text used for a BLANK group in a label.
@@ -445,6 +451,14 @@ impl<'a> Plan<'a> {
         let row_count = self.row_group_count(&row_groups);
         let column_count = self.column_group_count(&column_groups);
         self.check_budget(row_count, column_count)?;
+        let label_width = match self.pivot.layout {
+            PivotLayout::Compact => 1,
+            PivotLayout::Tabular | PivotLayout::Outline => self.row_fields.len(),
+        };
+        let label_cells = row_count.saturating_mul(label_width);
+        if label_cells > MAX_LABEL_CELLS {
+            return Err(PivotTableError::TooManyLabels { pivot: self.pivot.display_name(), labels: label_cells, limit: MAX_LABEL_CELLS });
+        }
         let columns = self.column_layout(&column_groups);
         let rows = self.row_layout(&row_groups);
         // The layouts reference their leaf groups; the leaves themselves are read from the maps,
@@ -1224,6 +1238,9 @@ pub enum PivotTableError {
     /// The rendered table would exceed the cell budget.
     #[error("pivot `{pivot}` would materialize {rows} rows x {columns} columns x {measures} values, over the limit of {limit} cells")]
     TooManyCells { pivot: String, rows: usize, columns: usize, measures: usize, limit: usize },
+    /// The rendered label cells would exceed [`MAX_LABEL_CELLS`].
+    #[error("pivot `{pivot}` would materialize {labels} label cells, over the limit of {limit}")]
+    TooManyLabels { pivot: String, labels: usize, limit: usize },
 }
 
 #[cfg(test)]

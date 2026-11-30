@@ -485,3 +485,9 @@ fn text_parameters_are_not_statically_restricted() {
         assert_valid(src);
     }
 }
+
+#[test]
+fn find_infers_a_type_for_its_fallback_result() {
+    let expr = parse_expression("FIND(\"z\", \"abc\", 1, \"missing\") = \"missing\"").expect("parse");
+    assert!(gridcraft_dax::types::infer_type(&expr).is_ok(), "{:?}", gridcraft_dax::types::infer_type(&expr));
+}

@@ -998,3 +998,17 @@ fn topn_keeps_large_integer_keys_distinct() {
 fn a_table_variable_can_alias_another_table_variable() {
     assert_eq!(eval("VAR T = { 1, 2 } VAR U = T RETURN COUNTROWS(U)"), Scalar::Integer(2));
 }
+
+#[test]
+fn nested_var_declarations_resolve_their_aliases_in_scope() {
+    assert_eq!(eval("VAR U = (VAR T = { 1, 2 } VAR V = T RETURN V) RETURN COUNTROWS(U)"), Scalar::Integer(2));
+}
+
+#[test]
+fn relatedtable_uses_every_active_row_frame() {
+    // Each (store, product) pair has one sale; both store and product rows restrict the result.
+    assert_eq!(
+        eval_model(&dimension_model(), "SUMX(Stores, SUMX(Products, COUNTROWS(RELATEDTABLE(Sales2))))").expect("evaluate"),
+        Scalar::Decimal(4.0)
+    );
+}

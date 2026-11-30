@@ -507,24 +507,35 @@ impl<'a> Evaluator<'a> {
 
     /// Whether a `VAR` initializer produces a table, resolving aliases to the active bindings.
     fn initializer_is_table(&self, expr: &BoundExpr, ctx: &Context) -> bool {
-        match expr {
-            BoundExpr::Variable { index, .. } => matches!(ctx.vars.get(*index), Some(VarValue::Table(_))),
-            BoundExpr::VarReturn { vars, body } => self.var_return_is_table(vars, body, ctx),
-            other => is_table_expression(other),
-        }
+        self.initializer_is_table_with(expr, ctx, &[])
     }
 
-    fn var_return_is_table(&self, vars: &[crate::binder::BoundVariable], body: &BoundExpr, ctx: &Context) -> bool {
-        match body {
+    /// [`Self::initializer_is_table`] with the kinds of `pending` local declarations known.
+    ///
+    /// `pending[i]` is the kind of the variable at index `ctx.vars.len() + i`, which is how a
+    /// nested `VAR..RETURN` resolves an alias to a local declaration before it is installed.
+    fn initializer_is_table_with(&self, expr: &BoundExpr, ctx: &Context, pending: &[bool]) -> bool {
+        match expr {
             BoundExpr::Variable { index, .. } => {
                 let base = ctx.vars.len();
                 if *index >= base {
-                    vars.get(*index - base).is_some_and(|var| self.initializer_is_table(&var.expr, ctx))
+                    pending.get(*index - base).copied().unwrap_or(false)
                 } else {
                     matches!(ctx.vars.get(*index), Some(VarValue::Table(_)))
                 }
             }
-            other => self.initializer_is_table(other, ctx),
+            BoundExpr::VarReturn { vars, body } => {
+                let mut kinds: Vec<bool> = Vec::with_capacity(vars.len());
+                for var in vars {
+                    let mut scope = pending.to_vec();
+                    scope.extend_from_slice(&kinds);
+                    kinds.push(self.initializer_is_table_with(&var.expr, ctx, &scope));
+                }
+                let mut scope = pending.to_vec();
+                scope.extend_from_slice(&kinds);
+                self.initializer_is_table_with(body, ctx, &scope)
+            }
+            other => is_table_expression(other),
         }
     }
 
@@ -1198,12 +1209,15 @@ impl<'a> Evaluator<'a> {
             }
             "RELATEDTABLE" => {
                 let argument = args.first().ok_or_else(|| EvalError::new("RELATEDTABLE needs a table"))?;
+                // `RELATEDTABLE ( t )` is `CALCULATETABLE ( t )`: every active row frame joins the
+                // filter context, not only the innermost one.
+                let transitioned = self.transitioned_filters(ctx);
                 // A plain model table over a row context needs no materialized source table: the
                 // index gives the matching row ids directly.
                 if let BoundExpr::Table(lineage) = argument
                     && let Some(frame) = ctx.rows.last()
                     && let Some(frame_table) = frame.lineage
-                    && let Some(rows) = self.related_table_via_index(*lineage, frame_table, frame, &ctx.filters)
+                    && let Some(rows) = self.related_table_via_index(*lineage, frame_table, frame, &transitioned)
                 {
                     let columns = self
                         .model
@@ -1213,7 +1227,13 @@ impl<'a> Evaluator<'a> {
                         .unwrap_or_default();
                     return Ok(TableValue::new(columns, rows).with_lineage(*lineage));
                 }
-                let table = self.eval_table(argument, ctx)?;
+                let table = match argument {
+                    BoundExpr::Table(lineage) => self.table(*lineage, &transitioned),
+                    _ => {
+                        let mut inner = Context { filters: transitioned.clone(), rows: Vec::new(), vars: ctx.vars.clone() };
+                        self.eval_table(argument, &mut inner)?
+                    }
+                };
                 let Some(frame) = ctx.rows.last() else {
                     // With no row context `RELATEDTABLE ( t )` is the table in the current
                     // context, exactly like `CALCULATETABLE ( t )`.
@@ -2087,20 +2107,26 @@ impl<'a> Evaluator<'a> {
                 }
                 let columns: Vec<TableColumn> = model_table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect();
                 let filtered = TableValue::new(columns, rows).with_lineage(table);
-                self.install_table_filter(filtered, filters, call)
+                self.install_table_filter(filtered, filters, keep, call)
             }
             _ => {
                 // A table expression filter replaces the existing filters on its table (that is
                 // what makes `CALCULATE(expr, PREVIOUSMONTH(Date[Date]))` override a Month
                 // slicer); filters on other tables keep applying.
                 let table = self.eval_table(expr, ctx)?;
-                self.install_table_filter(table, filters, call)
+                self.install_table_filter(table, filters, keep, call)
             }
         }
     }
 
     /// Installs a table expression's rows as the `CALCULATE` filter for its lineage table.
-    fn install_table_filter(&self, table: TableValue, filters: &mut FilterContext, call: &mut CallFilters) -> Result<(), EvalError> {
+    fn install_table_filter(
+        &self,
+        table: TableValue,
+        filters: &mut FilterContext,
+        keep: &BTreeSet<(usize, usize)>,
+        call: &mut CallFilters,
+    ) -> Result<(), EvalError> {
         let Some(table_index) = table.lineage else {
             return Err(EvalError::new("CALCULATE table filter has no source table"));
         };
@@ -2121,6 +2147,8 @@ impl<'a> Evaluator<'a> {
         }
         // KEEPFILTERS protects these inherited filters from the table replacement.
         let protected_rows = call.inherited_rows.get(&table_index).cloned().unwrap_or_default();
+        let protected_rows: Vec<RowConstraint> =
+            protected_rows.iter().filter_map(|constraint| project_constraint(constraint, keep, &call.narrowed)).collect();
         if !protected_rows.is_empty() {
             filters.row_filters.entry(table_index).or_default().extend(protected_rows);
         }
@@ -2542,6 +2570,32 @@ fn apply_column_filter(
 }
 
 /// Whether a `CALCULATE`/`CALCULATETABLE` argument is a removal modifier.
+/// Projects a protected inherited constraint onto the coordinates a sibling did not replace.
+///
+/// A coordinate a `KEEPFILTERS` argument protects stays even when a sibling replaced it (the
+/// restore is what keeps the pairing); a coordinate a sibling replaced and nothing protects stays
+/// replaced, so restoring it cannot make the result order-dependent.
+fn project_constraint(constraint: &RowConstraint, keep: &BTreeSet<(usize, usize)>, narrowed: &BTreeSet<(usize, usize)>) -> Option<RowConstraint> {
+    if constraint.tuples.iter().any(|tuple| tuple.len() != constraint.columns.len()) {
+        return None;
+    }
+    let positions: Vec<usize> = constraint
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, column)| keep.contains(&(constraint.table, **column)) || !narrowed.contains(&(constraint.table, **column)))
+        .map(|(position, _)| position)
+        .collect();
+    if positions.is_empty() {
+        return None;
+    }
+    Some(RowConstraint {
+        table: constraint.table,
+        columns: positions.iter().map(|position| constraint.columns[*position]).collect(),
+        tuples: constraint.tuples.iter().map(|tuple| positions.iter().map(|position| tuple[*position].clone()).collect()).collect(),
+    })
+}
+
 /// Keeps only the coordinates `keep` names in each whole-row constraint of `table`.
 fn project_row_constraints(filters: &mut FilterContext, table: usize, keep: &BTreeSet<usize>) {
     let Some(constraints) = filters.row_filters.remove(&table) else { return };

@@ -397,6 +397,11 @@ fn call_type(call: &Call) -> InferredType {
     let Some(spec) = crate::functions::lookup(&call.name.text) else {
         return InferredType::Unknown;
     };
+    // `FIND`/`SEARCH` return the position on a hit and the caller's NotFoundValue on a miss, so a
+    // fallback argument widens the inferred type beyond the catalog's Integer.
+    if call.args.len() > 3 && (spec.name.eq_ignore_ascii_case("FIND") || spec.name.eq_ignore_ascii_case("SEARCH")) {
+        return InferredType::Unknown;
+    }
     match spec.return_type {
         crate::functions::ReturnType::Integer => InferredType::Data(DataType::Integer),
         crate::functions::ReturnType::Decimal => InferredType::Data(DataType::Decimal),

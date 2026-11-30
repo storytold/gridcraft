@@ -445,3 +445,33 @@ fn integer_columns_round_trip_values_above_two_to_the_53() {
     assert_eq!(table.value(0, 1), Some(Scalar::Integer(9_007_199_254_740_992)));
     assert_eq!(table.value(0, 2), Some(Scalar::Blank));
 }
+
+#[test]
+fn repeated_relationship_endpoints_share_their_key_index() {
+    let table = |name: &str, key: i64| ModelTable {
+        name: name.into(),
+        columns: vec![
+            ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+        ],
+        rows: vec![vec![Scalar::Integer(key), Scalar::Integer(1)]],
+    };
+    let linkage = |from: &str, to: &str| Relationship {
+        from_table: from.into(),
+        from_column: "Key".into(),
+        to_table: to.into(),
+        to_column: "Key".into(),
+        bidirectional: false,
+        inactive: false,
+    };
+    let model = DataModel {
+        tables: vec![table("Fact1", 1), table("Fact2", 1), table("Dim", 1)],
+        relationships: vec![linkage("Fact1", "Dim"), linkage("Fact2", "Dim")],
+        measures: Vec::new(),
+    };
+    let storage = ModelStorage::from_model(&model).expect("storage");
+    let relationships = storage.relationships();
+    assert_eq!(relationships.len(), 2);
+    assert!(std::rc::Rc::ptr_eq(&relationships[0].to_rows, &relationships[1].to_rows), "the dimension index is shared");
+    assert!(!std::rc::Rc::ptr_eq(&relationships[0].from_rows, &relationships[1].from_rows), "fact indexes stay separate");
+}

@@ -454,3 +454,22 @@ fn calculate_accepts_compound_boolean_filters() {
     assert_eq!(eval_in_paired_sales("CALCULATE(COUNTROWS(Sales), Sales[Region] = \"East\" && Sales[Amount] = 1)"), Scalar::Integer(1));
     assert_eq!(eval_in_paired_sales("CALCULATE(COUNTROWS(Sales), Sales[Amount] = 1 || Sales[Amount] = 2)"), Scalar::Integer(3));
 }
+
+#[test]
+fn a_protected_table_filter_does_not_revive_a_replaced_sibling_coordinate() {
+    // Region is replaced by its own predicate; Amount is protected by KEEPFILTERS. The table
+    // filter must not restore the inherited Region coordinate, in either order.
+    let outer = |inner: &str| {
+        format!("CALCULATE(CALCULATE(COUNTROWS(Sales), {inner}), TREATAS({{ (\"East\", 1.0), (\"West\", 2.0) }}, Sales[Region], Sales[Amount]))")
+    };
+    let region_first = "Sales[Region] = \"East\", VALUES(Sales[Amount]), KEEPFILTERS(Sales[Amount] > 0)";
+    let values_first = "VALUES(Sales[Amount]), Sales[Region] = \"East\", KEEPFILTERS(Sales[Amount] > 0)";
+    assert_eq!(eval_in_paired_sales(&outer(region_first)), Scalar::Integer(2));
+    assert_eq!(eval_in_paired_sales(&outer(values_first)), Scalar::Integer(2));
+}
+
+#[test]
+fn a_currency_at_the_positive_bound_does_not_join_a_higher_decimal() {
+    assert!(!Scalar::Currency(i64::MAX).strict_eq(&Scalar::Decimal(i64::MAX as f64 / 10_000.0)));
+    assert!(Scalar::Currency(10_000).strict_eq(&Scalar::Decimal(1.0)));
+}

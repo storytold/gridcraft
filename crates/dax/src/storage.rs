@@ -90,6 +90,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use crate::model::DataModel;
 use crate::value::{Scalar, ScalarKey, distinct_key, folded_key};
@@ -1383,6 +1384,9 @@ impl StorageFootprint {
 /// value to row ids in the `from` table (the many side in a typical star schema), and `to_rows`
 /// maps a key value to row ids in the `to` table (the one side). Duplicate keys keep every row id
 /// in ascending order, and blank keys are indexed like any other value.
+/// One endpoint's key index: key value to row ids, shared across relationships.
+type SharedKeyIndex = Rc<BTreeMap<ScalarKey, Vec<usize>>>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelationshipIndex {
     pub from_table: usize,
@@ -1391,10 +1395,11 @@ pub struct RelationshipIndex {
     pub to_column: usize,
     pub bidirectional: bool,
     pub inactive: bool,
-    /// Key value to row ids in the `from` table.
-    pub from_rows: BTreeMap<ScalarKey, Vec<usize>>,
-    /// Key value to row ids in the `to` table.
-    pub to_rows: BTreeMap<ScalarKey, Vec<usize>>,
+    /// Key value to row ids in the `from` table. Shared between relationships that use the same
+    /// endpoint, so a dimension with many facts has one index.
+    pub from_rows: SharedKeyIndex,
+    /// Key value to row ids in the `to` table, shared like `from_rows`.
+    pub to_rows: SharedKeyIndex,
 }
 
 impl RelationshipIndex {
@@ -1463,6 +1468,9 @@ impl ModelStorage {
         }
 
         let mut relationships = Vec::with_capacity(model.relationships.len());
+        // One immutable key index per (table, column): several facts commonly reference the same
+        // dimension column, and each link would otherwise rebuild and retain the whole index.
+        let mut key_indexes: BTreeMap<(usize, usize), SharedKeyIndex> = BTreeMap::new();
         for relationship in &model.relationships {
             let from_table = table_index_by_name(&tables, &relationship.from_table)
                 .ok_or_else(|| StorageError::UnknownTable { table: relationship.from_table.clone() })?;
@@ -1477,6 +1485,8 @@ impl ModelStorage {
             let to_column = to_storage
                 .column_index(&relationship.to_column)
                 .ok_or_else(|| StorageError::UnknownColumn { table: relationship.to_table.clone(), column: relationship.to_column.clone() })?;
+            let from_rows = shared_key_index(&mut key_indexes, from_storage, from_table, from_column);
+            let to_rows = shared_key_index(&mut key_indexes, to_storage, to_table, to_column);
             relationships.push(RelationshipIndex {
                 from_table,
                 from_column,
@@ -1484,8 +1494,8 @@ impl ModelStorage {
                 to_column,
                 bidirectional: relationship.bidirectional,
                 inactive: relationship.inactive,
-                from_rows: build_key_index(from_storage, from_column),
-                to_rows: build_key_index(to_storage, to_column),
+                from_rows,
+                to_rows,
             });
         }
 
@@ -1627,6 +1637,11 @@ fn storage_round_trips(storage: &TableStorage, table: &crate::model::ModelTable)
         cells.len() == table.columns.len()
             && storage.columns().iter().enumerate().all(|(column, _)| storage.value(column, row).as_ref() == cells.get(column))
     })
+}
+
+/// The cached key index for one endpoint, built once and shared by every relationship using it.
+fn shared_key_index(cache: &mut BTreeMap<(usize, usize), SharedKeyIndex>, table: &TableStorage, table_index: usize, column: usize) -> SharedKeyIndex {
+    cache.entry((table_index, column)).or_insert_with(|| Rc::new(build_key_index(table, column))).clone()
 }
 
 fn build_key_index(table: &TableStorage, column: usize) -> BTreeMap<ScalarKey, Vec<usize>> {

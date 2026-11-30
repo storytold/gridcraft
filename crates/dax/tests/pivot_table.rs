@@ -446,3 +446,26 @@ fn the_cell_budget_is_checked_before_subtotal_layouts_allocate() {
     let error = pivot.render(&model).expect_err("over budget");
     assert!(matches!(&error, PivotTableError::TooManyCells { .. }), "{error:?}");
 }
+
+#[test]
+fn label_cells_are_bounded_before_the_layout() {
+    // 2,000 row fields with subtotals and a generous measure-cell budget: the label slots alone
+    // (about 4 million) exceed MAX_LABEL_CELLS, so the render is rejected before layout.
+    const FIELDS: usize = 2_000;
+    let columns: Vec<ModelColumn> = (0..FIELDS).map(|index| ModelColumn { name: format!("F{index}"), data_type: Some("Int64".into()) }).collect();
+    let row: Vec<Scalar> = (0..FIELDS).map(|index| Scalar::Integer(index as i64)).collect();
+    let mut model = DataModel {
+        tables: vec![ModelTable { name: "Wide".into(), columns, rows: vec![row] }],
+        relationships: Vec::new(),
+        measures: vec![Measure { name: "One".into(), formula: "1".into(), table: Some("Wide".into()), format: None, expr: None }],
+    };
+    model.parse_formulas().expect("model parses");
+    let fields: Vec<String> = (0..FIELDS).map(|index| format!("Wide[F{index}]")).collect();
+    let pivot = PivotTable::new("Wide labels", "One")
+        .with_row_fields(fields)
+        .with_row_subtotals(true)
+        .with_layout(PivotLayout::Tabular)
+        .with_max_cells(usize::MAX / 2);
+    let error = pivot.render(&model).expect_err("label budget");
+    assert!(matches!(&error, PivotTableError::TooManyLabels { .. }), "{error:?}");
+}

@@ -282,8 +282,8 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         FunctionCategory::TimeIntelligence,
         2,
         2,
-        &[required("ColumnName", ParamKind::Column), required("Expression", ParamKind::Expression)],
-        &[overload(&[ParamKind::Column, ParamKind::Expression])],
+        &[required("ColumnName", ParamKind::Expression), required("Expression", ParamKind::Expression)],
+        &[overload(&[ParamKind::Expression, ParamKind::Expression])],
         ReturnType::Table,
         FunctionFlags::new(true, false, false, true, true),
         "Iterates the column in its sort order and returns the first value for which the \
@@ -297,8 +297,8 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         FunctionCategory::TimeIntelligence,
         2,
         2,
-        &[required("ColumnName", ParamKind::Column), required("Expression", ParamKind::Expression)],
-        &[overload(&[ParamKind::Column, ParamKind::Expression])],
+        &[required("ColumnName", ParamKind::Expression), required("Expression", ParamKind::Expression)],
+        &[overload(&[ParamKind::Expression, ParamKind::Expression])],
         ReturnType::Any,
         FunctionFlags::new(true, false, false, true, true),
         "Returns the expression evaluated at the start of the visible time window: the first \
@@ -326,8 +326,8 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         FunctionCategory::TimeIntelligence,
         2,
         2,
-        &[required("ColumnName", ParamKind::Column), required("Expression", ParamKind::Expression)],
-        &[overload(&[ParamKind::Column, ParamKind::Expression])],
+        &[required("ColumnName", ParamKind::Expression), required("Expression", ParamKind::Expression)],
+        &[overload(&[ParamKind::Expression, ParamKind::Expression])],
         ReturnType::Table,
         FunctionFlags::new(true, false, false, true, true),
         "Iterates the column in its sort order and returns the last value for which the \
@@ -341,8 +341,8 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         FunctionCategory::TimeIntelligence,
         2,
         2,
-        &[required("ColumnName", ParamKind::Column), required("Expression", ParamKind::Expression)],
-        &[overload(&[ParamKind::Column, ParamKind::Expression])],
+        &[required("ColumnName", ParamKind::Expression), required("Expression", ParamKind::Expression)],
+        &[overload(&[ParamKind::Expression, ParamKind::Expression])],
         ReturnType::Any,
         FunctionFlags::new(true, false, false, true, true),
         "Returns the expression evaluated at the end of the visible time window: the last value \

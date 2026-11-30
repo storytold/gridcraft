@@ -324,9 +324,14 @@ fn exact_number(value: &Scalar) -> Option<f64> {
         }
         Scalar::Currency(number) => {
             let major = *number as f64 / 10_000.0;
-            // The division must land back on the stored amount; two distinct currencies that round
-            // to the same major unit keep their exact scaled keys instead.
-            ((major * 10_000.0).round() as i64 == *number).then_some(major)
+            let scaled = major * 10_000.0;
+            // `i64::MAX as f64` rounds up to 2^63, and a saturating cast would round-trip anyway;
+            // the bound is exclusive. The division must also land back on the stored amount, so two
+            // distinct currencies that share a major float keep their exact scaled keys.
+            if !(scaled >= i64::MIN as f64 && scaled < 9_223_372_036_854_775_808.0) {
+                return None;
+            }
+            (scaled.round() as i64 == *number).then_some(major)
         }
         Scalar::Decimal(number) | Scalar::DateTime(number) => Some(*number),
         _ => None,
