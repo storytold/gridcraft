@@ -532,4 +532,7 @@ fn round_baht_to_quarters() {
     close(ev1("ROUNDBAHTDOWN", -1.1), -1.0);
     // Float noise doesn't push an exact quarter to the next one.
     close(ev1("ROUNDBAHTUP", 0.1 + 0.15), 0.25);
+    // Large finite numbers are already multiples of 0.25 and come back unchanged.
+    close(ev1("ROUNDBAHTUP", 1e308), 1e308);
+    close(ev1("ROUNDBAHTDOWN", -1e308), -1e308);
 }

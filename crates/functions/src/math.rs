@@ -200,9 +200,14 @@ fn rounddown(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     num_val(round_dir(num(a, 0)?, digits_arg(a, 1)?, false))
 }
 /// ROUNDBAHTUP / ROUNDBAHTDOWN(number): rounds to a multiple of 0.25 (25 satang), away from or
-/// toward zero like ROUNDUP and ROUNDDOWN. Scaling by 4 is exact in binary floating point.
+/// toward zero like ROUNDUP and ROUNDDOWN. Scaling by 4 is exact in binary floating point; from
+/// 2^50 up every double is already a multiple of 0.25 and scaling could overflow, so it is kept.
 fn round_baht(a: &[Arg], up: bool) -> R<Value> {
-    num_val(round_dir(num(a, 0)? * 4.0, 0, up) / 4.0)
+    let x = num(a, 0)?;
+    if x.abs() >= 2f64.powi(50) {
+        return num_val(x);
+    }
+    num_val(round_dir(x * 4.0, 0, up) / 4.0)
 }
 fn roundbahtup(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     round_baht(a, true)
