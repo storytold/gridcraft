@@ -1012,3 +1012,25 @@ fn relatedtable_uses_every_active_row_frame() {
         Scalar::Decimal(4.0)
     );
 }
+
+#[test]
+fn treatas_as_a_table_function_keeps_only_values_in_the_target_domain() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Products".into(),
+            columns: vec![ModelColumn { name: "Color".into(), data_type: Some("String".into()) }],
+            rows: vec![vec![Scalar::String("Red".into())]],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    assert_eq!(eval_model(&model, "COUNTROWS(TREATAS({ \"Red\", \"Yellow\" }, Products[Color]))").expect("evaluate"), Scalar::Integer(1));
+}
+
+#[test]
+fn the_evaluator_and_storage_stay_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Evaluator<'static>>();
+    assert_send_sync::<gridcraft_dax::storage::ModelStorage>();
+}
