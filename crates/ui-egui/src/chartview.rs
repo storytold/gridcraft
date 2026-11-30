@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 
-use egui::epaint::{PathShape, PathStroke};
+use egui::epaint::{PathShape, PathStroke, Vertex};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle, pos2, vec2};
 use gridcraft_chart::{HAlign, Prim, VAlign};
 use gridcraft_engine::model::{Anchor, ObjKind, ObjRef, Shape, ShapeKind, Sheet, Workbook};
@@ -655,14 +655,36 @@ pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
                     p.circle_stroke(pt(*cx, *cy), r * z, Stroke::new(w * z.max(0.5), rgba(*c)));
                 }
             }
-            Prim::Image { x, y, w, h, data, alpha, source, .. } => {
+            Prim::Image { x, y, w, h, data, alpha, source, clip, .. } => {
                 if *alpha <= 0.0 || *w <= 0.0 || *h <= 0.0 {
                     continue;
                 }
                 if let Some(texture) = image_texture(p.ctx(), data) {
                     // The tint is a colour multiplier: white at the fill's opacity fades it.
                     let tint = Color32::from_white_alpha((alpha.clamp(0.0, 1.0) * 255.0).round() as u8);
-                    p.image(texture.id(), Rect::from_min_size(pt(*x, *y), vec2(w * z, h * z)), image_uv(*source), tint);
+                    let uv = image_uv(*source);
+                    let clip = clip.as_deref().filter(|pts| pts.len() >= 3 && pts.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
+                    // A clipped picture is the image's texture masked by the polygon: split it
+                    // into triangles and map each vertex's position back into the texture.
+                    if let Some(clip) = clip {
+                        let indices = gridcraft_shapes::triangulate::triangle_indices(clip);
+                        if !indices.is_empty() {
+                            let mut mesh = egui::Mesh::with_texture(texture.id());
+                            mesh.vertices.reserve(clip.len());
+                            for &q in clip {
+                                let fx = ((q[0] - x) / w).clamp(0.0, 1.0);
+                                let fy = ((q[1] - y) / h).clamp(0.0, 1.0);
+                                let uv = pos2(uv.min.x + fx * uv.width(), uv.min.y + fy * uv.height());
+                                mesh.vertices.push(Vertex { pos: pt(q[0], q[1]), uv, color: tint });
+                            }
+                            for [a, b, c] in indices {
+                                mesh.add_triangle(a, b, c);
+                            }
+                            p.add(egui::Shape::mesh(mesh));
+                        }
+                        continue;
+                    }
+                    p.image(texture.id(), Rect::from_min_size(pt(*x, *y), vec2(w * z, h * z)), uv, tint);
                 }
             }
             Prim::Text { x, y, text, size, color, bold, align, valign, rotation, format, .. } => {
@@ -1644,7 +1666,11 @@ mod chart_image_tests {
     }
 
     fn image_prim(data: &[u8], alpha: f32, source: Option<[f32; 4]>) -> Prim {
-        Prim::Image { x: 10.0, y: 20.0, w: 40.0, h: 30.0, data: Arc::new(data.to_vec()), mime: "image/png".into(), alpha, source }
+        image_prim_with_clip(data, alpha, source, None)
+    }
+
+    fn image_prim_with_clip(data: &[u8], alpha: f32, source: Option<[f32; 4]>, clip: Option<Vec<[f32; 2]>>) -> Prim {
+        Prim::Image { x: 10.0, y: 20.0, w: 40.0, h: 30.0, data: Arc::new(data.to_vec()), mime: "image/png".into(), alpha, source, clip }
     }
 
     /// Paints `prims` in one frame and returns the shapes they added.
@@ -1713,6 +1739,57 @@ mod chart_image_tests {
         assert_eq!(mesh.vertices[0].uv, pos2(0.25, 0.5));
         assert_eq!(mesh.vertices[3].uv, pos2(0.75, 1.0));
         assert_eq!(mesh.vertices[0].color, Color32::from_white_alpha(128));
+    }
+
+    #[test]
+    fn a_clipped_image_paints_one_textured_mesh_inside_its_polygon() {
+        let data = png(2, 2, [0, 0, 255, 255]);
+        // A convex hexagon inside the prim's box (chart coords: 10..50 × 20..50).
+        let clip: Vec<[f32; 2]> = (0..6)
+            .map(|i| {
+                let a = std::f32::consts::TAU * i as f32 / 6.0;
+                [30.0 + 12.0 * a.cos(), 35.0 + 9.0 * a.sin()]
+            })
+            .collect();
+        let ctx = egui::Context::default();
+        let prim = image_prim_with_clip(&data, 0.5, Some([0.25, 0.5, 0.75, 1.0]), Some(clip.clone()));
+        let shapes = paint(&ctx, std::slice::from_ref(&prim));
+        assert_eq!(shapes.len(), 1, "a clipped image is one mesh");
+        let egui::Shape::Mesh(mesh) = &shapes[0] else { panic!("expected a textured mesh, got {:?}", shapes[0]) };
+        assert_ne!(mesh.texture_id, egui::TextureId::default());
+        assert_eq!(mesh.vertices.len(), clip.len(), "one shared vertex per clip point");
+        assert_eq!(mesh.indices.len(), 3 * (clip.len() - 2), "ear clipping triangulates an n-gon into n-2 triangles");
+        assert!(mesh.vertices.iter().all(|v| v.color == Color32::from_white_alpha(128)), "the alpha tint reaches every vertex");
+        // Each vertex sits on its clip point (inverse of `origin + q*z`), inside the polygon,
+        // and its UV is that point's fraction of the image box mapped into the source crop.
+        let contains = |q: [f32; 2]| {
+            let mut inside = false;
+            for (a, b) in clip.iter().zip(clip.iter().cycle().skip(1)).take(clip.len()) {
+                if (a[1] > q[1]) != (b[1] > q[1]) && q[0] < (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]) + a[0] {
+                    inside = !inside;
+                }
+            }
+            inside
+        };
+        for v in &mesh.vertices {
+            let q = [(v.pos.x - 5.0) / 2.0, (v.pos.y - 7.0) / 2.0];
+            assert!(clip.iter().any(|c| (c[0] - q[0]).abs() < 1e-4 && (c[1] - q[1]).abs() < 1e-4), "{q:?} is not a clip vertex");
+            // Vertices sit on the polygon's boundary; the mesh never reaches outside it.
+            let on_edge = clip.iter().zip(clip.iter().cycle().skip(1)).take(clip.len()).any(|(a, b)| {
+                let (ab, aq) = ([b[0] - a[0], b[1] - a[1]], [q[0] - a[0], q[1] - a[1]]);
+                let t = ((aq[0] * ab[0] + aq[1] * ab[1]) / (ab[0] * ab[0] + ab[1] * ab[1]).max(1e-6)).clamp(0.0, 1.0);
+                (aq[0] - ab[0] * t).hypot(aq[1] - ab[1] * t) < 1e-3
+            });
+            assert!(on_edge || contains(q), "{q:?} is outside the clip polygon");
+            let u = 0.25 + (q[0] - 10.0) / 40.0 * 0.5;
+            let t = 0.5 + (q[1] - 20.0) / 30.0 * 0.5;
+            assert!((v.uv.x - u).abs() < 1e-4 && (v.uv.y - t).abs() < 1e-4, "uv {:?} should be ({u}, {t})", v.uv);
+        }
+        // Clipping does not change the texture cache: the same bytes are one entry, reused.
+        let again = paint(&ctx, std::slice::from_ref(&prim));
+        let egui::Shape::Mesh(again) = &again[0] else { panic!("expected a textured mesh") };
+        assert_eq!(again.texture_id, mesh.texture_id);
+        assert_eq!(image_cache(&ctx).lock().unwrap().entries.len(), 1);
     }
 
     #[test]
