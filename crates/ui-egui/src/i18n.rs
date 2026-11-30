@@ -24,6 +24,7 @@ mod pt;
 mod pt_functions;
 mod ro;
 mod ru;
+mod sk;
 mod sr;
 mod tr;
 mod uk;
@@ -54,10 +55,11 @@ pub enum Language {
     Vi,
     Nl,
     Ro,
+    Sk,
 }
 
 impl Language {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::En,
         Self::Es,
         Self::El,
@@ -76,6 +78,7 @@ impl Language {
         Self::Vi,
         Self::Nl,
         Self::Ro,
+        Self::Sk,
         Self::Tr,
     ];
 
@@ -110,6 +113,7 @@ impl Language {
             Self::Vi => "Tiếng Việt",
             Self::Nl => "Nederlands",
             Self::Ro => "Română",
+            Self::Sk => "Slovenčina",
         }
     }
 
@@ -135,6 +139,7 @@ impl Language {
             Self::Vi => "vi",
             Self::Nl => "nl",
             Self::Ro => "ro",
+            Self::Sk => "sk",
         }
     }
 
@@ -169,6 +174,7 @@ impl Language {
             "vi" => Some(Self::Vi),
             "nl" => Some(Self::Nl),
             "ro" => Some(Self::Ro),
+            "sk" => Some(Self::Sk),
             _ => None,
         }
     }
@@ -227,6 +233,7 @@ impl Language {
             Self::Vi => vi::translate(text),
             Self::Nl => nl::translate(text),
             Self::Ro => ro::translate(text),
+            Self::Sk => sk::translate(text),
         }
     }
 
@@ -770,6 +777,9 @@ mod tests {
         assert_eq!(Language::from_tag("ro-RO"), Some(Language::Ro));
         assert_eq!(Language::from_tag("ro_MD.UTF-8"), Some(Language::Ro));
         assert_eq!(Language::parse("ro"), Some(Language::Ro));
+        assert_eq!(Language::from_tag("sk-SK"), Some(Language::Sk));
+        assert_eq!(Language::from_tag("sk_SK.UTF-8"), Some(Language::Sk));
+        assert_eq!(Language::parse("sk"), Some(Language::Sk));
     }
     #[test]
     fn an_unset_language_preference_is_english_until_the_app_applies_the_system_one() {
