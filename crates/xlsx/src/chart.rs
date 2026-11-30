@@ -930,7 +930,9 @@ fn read_format(root: &El, plot: &El, series: &[Series]) -> gridcraft_model::Char
             };
             let mut spec = gridcraft_model::ChartSeriesFormat {
                 no_line: !matches!(kind, ChartKind::Scatter) && ln.is_some_and(|l| l.child("noFill").is_some()),
-                dashed: ln.and_then(|l| l.child_val("prstDash")).is_some_and(|v| v != "solid"),
+                // Only an explicit extension style marks a dash: a native dash alone is not
+                // modelled, so a chart written from the model must not emit it.
+                dashed: custom.is_some_and(|style| style.dashed),
                 marker: marker
                     .and_then(|m| m.child_val("symbol"))
                     .filter(|v| matches!(*v, "none" | "circle" | "square" | "diamond" | "triangle" | "x" | "plus" | "star" | "dash"))
@@ -1727,7 +1729,11 @@ fn series_format_xml(spec: &gridcraft_model::ChartSeriesFormat, idx: usize, g: G
     } else {
         let _ = write!(x, "<a:solidFill>{line}</a:solidFill>");
     }
-    let _ = write!(x, "<a:prstDash val=\"{}\"/></a:ln></c:spPr>", if spec.dashed { "dash" } else { "solid" });
+    // Solid is the default; omit it so a series without a modelled dash emits none.
+    if spec.dashed {
+        x.push_str("<a:prstDash val=\"dash\"/>");
+    }
+    x.push_str("</a:ln></c:spPr>");
     if matches!(g, G::Line { .. } | G::Scatter { .. }) {
         // Styling a line must retain its marker-free default. Markers are opt-in on
         // ScatterLines, just as they are on a line chart without markers.

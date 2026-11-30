@@ -207,6 +207,12 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         }
     }
     crate::chart::sanitize_chart_format(&mut format);
+    // The horizontal gridlines are the value axis's `majorGridlines`, exactly what the writer
+    // emitted; the parsed chart's default would otherwise turn them on after every save.
+    let gridlines = match root.and_then(|r| r.path(&["chart", "plotArea"])) {
+        Some(plot) => plot.kids("axis").find(|axis| axis.attr("id") == Some("1")).is_some_and(|axis| axis.child("majorGridlines").is_some()),
+        None => dc.gridlines,
+    };
     Some(Chart {
         id: 0,
         kind,
@@ -216,7 +222,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         legend,
         data_labels: dc.data_labels,
         data_table: None,
-        gridlines: dc.gridlines,
+        gridlines,
         style: 2,
         hole_size: 75,
         first_slice_angle: 0,
