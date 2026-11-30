@@ -1427,6 +1427,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "More Functions…" => "Другие функции…",
         "(Select All)" => "(Выделить всё)",
         "(Select All Search Results)" => "(Выделить все результаты поиска)",
+        "Type an equation in LaTeX, such as x^2 + y^2 = r^2" => "Введите формулу на LaTeX, например x^2 + y^2 = r^2",
         "Can't Undo" => "Нечего отменять",
         "Preview" => "Предпросмотр",
         "New colour" => "Новый цвет",
