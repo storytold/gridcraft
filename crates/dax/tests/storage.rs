@@ -432,3 +432,16 @@ fn construction_and_lookup_failures_are_bounded() {
     duplicate.tables.push(first);
     assert_eq!(ModelStorage::from_model(&duplicate), Err(StorageError::DuplicateTable { table: "Sales".into() }));
 }
+
+#[test]
+fn integer_columns_round_trip_values_above_two_to_the_53() {
+    let rows = vec![vec![Scalar::Integer(9_007_199_254_740_993)], vec![Scalar::Integer(9_007_199_254_740_992)], vec![Scalar::Blank]];
+    let table = match TableStorage::from_rows("Large", vec!["Key".to_string()], rows) {
+        Ok(table) => table,
+        Err(error) => panic!("large integer table builds: {error}"),
+    };
+    // The f64 route stored both values as 2^53, collapsing two distinct integer keys.
+    assert_eq!(table.value(0, 0), Some(Scalar::Integer(9_007_199_254_740_993)));
+    assert_eq!(table.value(0, 1), Some(Scalar::Integer(9_007_199_254_740_992)));
+    assert_eq!(table.value(0, 2), Some(Scalar::Blank));
+}

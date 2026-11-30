@@ -1710,7 +1710,12 @@ fn infer_kind(rows: &[Vec<Scalar>], index: usize) -> ColumnKind {
 }
 
 fn numeric_i64(value: &Scalar) -> i64 {
-    value.to_number().map_or(0, |number| number as i64)
+    // The stored integer is read directly: `to_number` routes an `i64` above 2^53 through `f64`
+    // and stores a different value, which breaks an `Integer` column's round trip.
+    match value {
+        Scalar::Integer(number) => *number,
+        other => other.to_number().map_or(0, |number| number as i64),
+    }
 }
 
 fn numeric_f64(value: &Scalar) -> f64 {

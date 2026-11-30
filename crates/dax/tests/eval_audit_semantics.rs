@@ -195,3 +195,37 @@ fn calculate_applies_removal_modifiers_before_its_filters() {
     // ALL on a column clears only that column, so the Amount filter survives.
     assert_eq!(eval_in_sales("CALCULATE(COUNTROWS(Sales), Sales[Amount] = 10, ALL(Sales[Region]))"), Scalar::Integer(1));
 }
+
+#[test]
+fn large_integers_stay_exact_in_comparison_and_joins() {
+    // 2^53 and 2^53 + 1 are distinct integers even though one `f64` represents both.
+    assert_eq!(Scalar::Integer(9_007_199_254_740_992).compare(&Scalar::Integer(9_007_199_254_740_993)), Some(std::cmp::Ordering::Less));
+    assert_eq!(Scalar::Integer(9_007_199_254_740_993).compare(&Scalar::Integer(9_007_199_254_740_992)), Some(std::cmp::Ordering::Greater));
+    assert_eq!(Scalar::Currency(9_007_199_254_740_993).compare(&Scalar::Currency(9_007_199_254_740_992)), Some(std::cmp::Ordering::Greater));
+    // A decimal key that is exactly a whole number still joins that integer key above 2^53.
+    assert!(Scalar::Integer(18_014_398_509_481_984).strict_eq(&Scalar::Decimal(18_014_398_509_481_984.0)));
+    // The next integer up cannot be represented by that decimal, so it must not join.
+    assert!(!Scalar::Integer(18_014_398_509_481_985).strict_eq(&Scalar::Decimal(18_014_398_509_481_984.0)));
+}
+
+#[test]
+fn calculate_intersects_sibling_predicates_on_one_column() {
+    // Both predicates apply: the second narrows the first instead of replacing it. Amounts are
+    // 10, 20, 30, 40 and 50, so only 30 and 40 satisfy both.
+    assert_eq!(eval_in_sales("COUNTROWS(CALCULATETABLE(Sales, Sales[Amount] > 20, Sales[Amount] < 45))"), Scalar::Integer(2));
+    // The predicates are independent, so an empty intersection filters everything out; COUNTROWS
+    // reports BLANK for an empty table in this engine.
+    assert_eq!(eval_in_sales("CALCULATE(COUNTROWS(Sales), Sales[Amount] = 10, Sales[Amount] > 20)"), Scalar::Blank);
+    // One predicate still overrides the filter the call inherited from an enclosing CALCULATE.
+    assert_eq!(eval_in_sales("CALCULATE(CALCULATE(COUNTROWS(Sales), Sales[Amount] = 10), Sales[Amount] > 20)"), Scalar::Integer(1));
+}
+
+#[test]
+fn removefilters_without_an_argument_clears_every_filter() {
+    // `REMOVEFILTERS ()` removes the outer `Amount = 10`; without the zero-argument branch the
+    // modifier did nothing and the concatenation still saw one row.
+    assert_eq!(
+        eval_in_sales("CALCULATE(CALCULATE(CONCATENATEX(Sales, Sales[Region], \",\"), REMOVEFILTERS()), Sales[Amount] = 10)"),
+        Scalar::String("East,West,East,North,South".into())
+    );
+}

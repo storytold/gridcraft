@@ -638,3 +638,55 @@ fn a_blank_dimension_member_drops_orphan_fact_rows() {
     filters.set(1, 0, [gridcraft_dax::ScalarKey::String("A".into())]);
     assert_eq!(evaluator.evaluate_with(&bound, filters).expect("matched member"), Scalar::Decimal(10.0));
 }
+
+fn eval_error(src: &str) -> String {
+    let model = model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression(src).expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    match evaluator.evaluate(&bound) {
+        Ok(value) => panic!("{src} should fail, got {value:?}"),
+        Err(error) => error.message,
+    }
+}
+
+#[test]
+fn integer_arithmetic_stays_exact_above_two_to_the_53() {
+    // The f64 route loses the unit above 2^53; integer operands stay exact.
+    assert_eq!(eval("9007199254740992 + 1"), Scalar::Integer(9_007_199_254_740_993));
+    assert_eq!(eval("9007199254740993 - 1"), Scalar::Integer(9_007_199_254_740_992));
+    assert_eq!(eval("9007199254740993 * 1"), Scalar::Integer(9_007_199_254_740_993));
+}
+
+#[test]
+fn unary_minus_reports_an_integer_overflow() {
+    // `0 - 2^63-1 - 1` is the smallest integer; negating it has no positive counterpart.
+    let error = eval_error("-(0 - 9223372036854775807 - 1)");
+    assert!(error.contains("overflow"), "{error}");
+}
+
+#[test]
+fn selectedvalue_reads_the_distinct_visible_values() {
+    // Two visible regions: the alternative answers, as it does for no value.
+    assert_eq!(eval("SELECTEDVALUE(Sales[Region], \"none\")"), Scalar::String("none".into()));
+    assert_eq!(eval("CALCULATE(SELECTEDVALUE(Sales[Region], \"none\"), Sales[Quantity] >= 3)"), Scalar::String("none".into()));
+    // One visible region: that value is selected, without needing a row frame or a key filter.
+    assert_eq!(eval("CALCULATE(SELECTEDVALUE(Sales[Region], \"none\"), Sales[Quantity] >= 4)"), Scalar::String("East".into()));
+}
+
+#[test]
+fn error_paths_restore_the_row_stack() {
+    // `TOPN` scores its key inside a row frame; a failing key that `IFERROR` recovers from must
+    // not leave that frame on the stack, or the fallback reads the wrong row.
+    assert_eq!(
+        eval("CONCATENATEX(Sales, IFERROR(COUNTROWS(TOPN(1, Sales, ERROR(\"x\"))), Sales[Region]), \",\")"),
+        Scalar::String("East,West,East".into())
+    );
+    // `ADDCOLUMNS` pushes its source row frame for the same reason.
+    assert_eq!(
+        eval("CONCATENATEX(Sales, IFERROR(COUNTROWS(ADDCOLUMNS(Sales, \"Bad\", ERROR(\"x\"))), Sales[Region]), \",\")"),
+        Scalar::String("East,West,East".into())
+    );
+    // A failed VAR initializer must not leave earlier variables for the fallback to read.
+    assert_eq!(eval("IFERROR(VAR A = 1 VAR B = ERROR(\"x\") RETURN B, VAR C = 2 RETURN C)"), Scalar::Integer(2));
+}

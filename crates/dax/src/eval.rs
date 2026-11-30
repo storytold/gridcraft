@@ -435,7 +435,15 @@ impl<'a> Evaluator<'a> {
             BoundExpr::VarReturn { vars, body } => {
                 let saved = ctx.vars.len();
                 for var in vars {
-                    let value = self.eval(&var.expr, ctx)?;
+                    let value = match self.eval(&var.expr, ctx) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            // A failed initializer must not leave earlier variables behind: an
+                            // `IFERROR` fallback declares its own VAR at the same index.
+                            ctx.vars.truncate(saved);
+                            return Err(error);
+                        }
+                    };
                     ctx.vars.push(value);
                 }
                 let result = self.eval(body, ctx);
@@ -848,16 +856,19 @@ impl<'a> Evaluator<'a> {
                 // reports that row, the way a measure reference does; the filter arguments then
                 // override the transitioned filters, and the row frames are gone.
                 let mut filters = self.transitioned_filters(ctx);
+                // A column this call already filtered: sibling predicates on it intersect
+                // instead of the last one replacing the others.
+                let mut narrowed: BTreeSet<(usize, usize)> = BTreeSet::new();
                 // DAX applies the removal modifiers to the outer context before it intersects the
                 // other filters, so the answer never depends on the order of the arguments.
                 for arg in &args[1..] {
                     if is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, ctx)?;
+                        self.apply_filter(arg, &mut filters, ctx, &mut narrowed)?;
                     }
                 }
                 for arg in &args[1..] {
                     if !is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, ctx)?;
+                        self.apply_filter(arg, &mut filters, ctx, &mut narrowed)?;
                     }
                 }
                 let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone() };
@@ -886,16 +897,7 @@ impl<'a> Evaluator<'a> {
                 let _ = self.eval_table(args.first().ok_or_else(|| EvalError::new("VALUES needs a table"))?, ctx)?;
                 return Ok(Scalar::Blank);
             }
-            "SELECTEDVALUE" => {
-                let value = self.eval(args.first().ok_or_else(|| EvalError::new("SELECTEDVALUE needs a column"))?, ctx);
-                return match value {
-                    Ok(value) if !value.is_blank() => Ok(value),
-                    _ => match args.get(1) {
-                        Some(alternative) => self.eval(alternative, ctx),
-                        None => Ok(Scalar::Blank),
-                    },
-                };
-            }
+            "SELECTEDVALUE" => return self.selected_value(args, ctx),
             "RELATED" => return self.related(args.first(), ctx),
             "RELATEDTABLE" => return Err(EvalError::new("RELATEDTABLE returns a table and cannot be used as a scalar")),
             "USERELATIONSHIP" | "CROSSFILTER" => {
@@ -976,16 +978,19 @@ impl<'a> Evaluator<'a> {
             }
             "CALCULATETABLE" => {
                 let mut filters = self.transitioned_filters(ctx);
+                // A column this call already filtered: sibling predicates on it intersect
+                // instead of the last one replacing the others.
+                let mut narrowed: BTreeSet<(usize, usize)> = BTreeSet::new();
                 // DAX applies the removal modifiers to the outer context before it intersects the
                 // other filters, so the answer never depends on the order of the arguments.
                 for arg in &args[1..] {
                     if is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, ctx)?;
+                        self.apply_filter(arg, &mut filters, ctx, &mut narrowed)?;
                     }
                 }
                 for arg in &args[1..] {
                     if !is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, ctx)?;
+                        self.apply_filter(arg, &mut filters, ctx, &mut narrowed)?;
                     }
                 }
                 let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone() };
@@ -1145,10 +1150,22 @@ impl<'a> Evaluator<'a> {
                 for row in &table.rows {
                     ctx.rows.push(frame_for(self, &table, row));
                     let mut out = if select { Vec::new() } else { row.clone() };
+                    let mut failure = None;
                     for expr in &expressions {
-                        out.push(self.eval(expr, ctx)?);
+                        match self.eval(expr, ctx) {
+                            Ok(value) => out.push(value),
+                            Err(error) => {
+                                failure = Some(error);
+                                break;
+                            }
+                        }
                     }
+                    // Propagate only after the inner frame is gone, so an `IFERROR` handler does
+                    // not read this computed row as the enclosing iterator's row.
                     ctx.rows.pop();
+                    if let Some(error) = failure {
+                        return Err(error);
+                    }
                     rows.push(out);
                 }
                 // A projected table's columns are new names, so it loses the source lineage; the
@@ -1227,10 +1244,22 @@ impl<'a> Evaluator<'a> {
                 for row in &table.rows {
                     ctx.rows.push(frame_for(self, &table, row));
                     let mut keys = Vec::with_capacity(pairs.len());
+                    let mut failure = None;
                     for (expr, _) in &pairs {
-                        keys.push(self.eval(expr, ctx)?);
+                        match self.eval(expr, ctx) {
+                            Ok(key) => keys.push(key),
+                            Err(error) => {
+                                failure = Some(error);
+                                break;
+                            }
+                        }
                     }
+                    // The frame must be gone before the error propagates: an `IFERROR` handler
+                    // continues in this context and would otherwise read this row.
                     ctx.rows.pop();
+                    if let Some(error) = failure {
+                        return Err(error);
+                    }
                     scored.push((keys, row.clone()));
                 }
                 scored.sort_by(|(left, _), (right, _)| compare_order_keys(left, right, &descending));
@@ -1445,6 +1474,38 @@ impl<'a> Evaluator<'a> {
         Some(numbers)
     }
 
+    /// `SELECTEDVALUE ( column [, alternative] )`: the single distinct value the column has in the
+    /// current filter context, or the alternative when the context leaves none or several.
+    ///
+    /// A scalar column lookup only answers inside a row context or with a single-key filter, so
+    /// the visible values are read through the same column path the aggregates use.
+    fn selected_value(&self, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
+        let column = args.first().ok_or_else(|| EvalError::new("SELECTEDVALUE needs a column"))?;
+        let fallback = |evaluator: &Self, ctx: &mut Context| match args.get(1) {
+            Some(alternative) => evaluator.eval(alternative, ctx),
+            None => Ok(Scalar::Blank),
+        };
+        let values = match self.resolve_column(column) {
+            Some((table, column)) => match self.storage_distinct_values(table, column, &ctx.filters) {
+                Some(values) => values,
+                None => self.table(table, &ctx.filters).column(column),
+            },
+            // A column reference is the documented form; any other expression keeps the scalar
+            // path so a single row value still answers.
+            None => match self.eval(column, ctx) {
+                Ok(value) if !value.is_blank() => return Ok(value),
+                _ => return fallback(self, ctx),
+            },
+        };
+        // The distinctness rule is the model collation's (`"A"`/`"a"` are one value), so a column
+        // that holds one value in any spelling is selected.
+        let distinct: BTreeSet<ScalarKey> = values.iter().map(distinct_key).collect();
+        match (distinct.len(), values.first()) {
+            (1, Some(value)) => Ok(value.clone()),
+            _ => fallback(self, ctx),
+        }
+    }
+
     fn column_values(&self, expr: &BoundExpr, ctx: &mut Context) -> Result<Vec<Scalar>, EvalError> {
         match expr {
             BoundExpr::Column { table, column } => {
@@ -1472,7 +1533,17 @@ impl<'a> Evaluator<'a> {
 
     /// Whether a `CALCULATE` argument is a removal modifier (`ALL`, `REMOVEFILTERS`, `ALLEXCEPT`):
     /// those narrow the outer context first, whatever their position in the call.
-    fn apply_filter(&self, expr: &BoundExpr, filters: &mut FilterContext, ctx: &mut Context) -> Result<(), EvalError> {
+    ///
+    /// `narrowed` records the columns this call has already filtered, so a second predicate on the
+    /// same column intersects with the first instead of replacing it. Outer filters are not in the
+    /// set: one predicate still overrides the filter the call inherited.
+    fn apply_filter(
+        &self,
+        expr: &BoundExpr,
+        filters: &mut FilterContext,
+        ctx: &mut Context,
+        narrowed: &mut BTreeSet<(usize, usize)>,
+    ) -> Result<(), EvalError> {
         match expr {
             BoundExpr::Binary { op, left, right }
                 if matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge) =>
@@ -1499,7 +1570,7 @@ impl<'a> Evaluator<'a> {
                     })
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
-                filters.set(table, column, keys);
+                apply_column_filter(filters, narrowed, table, column, keys);
                 Ok(())
             }
             BoundExpr::Binary { op: BinaryOp::In, left, right } => {
@@ -1521,7 +1592,7 @@ impl<'a> Evaluator<'a> {
                     .filter(|candidate| members.rows.iter().any(|row| row.first().is_some_and(|member| in_equals(member, candidate))))
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
-                filters.set(*table, *column, keys);
+                apply_column_filter(filters, narrowed, *table, *column, keys);
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "USERELATIONSHIP" || spec.name == "CROSSFILTER" => {
@@ -1550,7 +1621,11 @@ impl<'a> Evaluator<'a> {
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "ALL" || spec.name == "REMOVEFILTERS" => {
-                if args.first().is_some_and(|arg| matches!(arg, BoundExpr::Column { .. })) {
+                if spec.name == "REMOVEFILTERS" && args.is_empty() {
+                    // `REMOVEFILTERS ()` removes every column filter in context; with no argument
+                    // there is no column or table to narrow the removal to.
+                    filters.filters.clear();
+                } else if args.first().is_some_and(|arg| matches!(arg, BoundExpr::Column { .. })) {
                     // ALL(column)/REMOVEFILTERS(column) clears only the named columns' filters.
                     for arg in args {
                         if let BoundExpr::Column { table, column } = arg {
@@ -1585,7 +1660,7 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("KEEPFILTERS needs a filter"));
                 };
                 let mut narrowed = filters.clone();
-                self.apply_filter(inner, &mut narrowed, ctx)?;
+                self.apply_filter(inner, &mut narrowed, ctx, &mut BTreeSet::new())?;
                 for (key, keys) in narrowed.filters {
                     let merged = match filters.filters.get(&key) {
                         Some(existing) => existing.intersection(&keys).cloned().collect(),
@@ -1869,6 +1944,22 @@ fn compare_order_keys(left: &[Scalar], right: &[Scalar], descending: &[bool]) ->
     Ordering::Equal
 }
 
+/// Applies one `CALCULATE` predicate's column keys, intersecting with an earlier predicate on the
+/// same column *in the same call* instead of letting the later one replace it.
+fn apply_column_filter(filters: &mut FilterContext, narrowed: &mut BTreeSet<(usize, usize)>, table: usize, column: usize, keys: BTreeSet<ScalarKey>) {
+    let keys: BTreeSet<ScalarKey> = keys.into_iter().map(|key| folded_key(&key)).collect();
+    let merged = if narrowed.insert((table, column)) {
+        // The first predicate replaces whatever filter the call inherited.
+        keys
+    } else {
+        match filters.filters.get(&(table, column)) {
+            Some(existing) => existing.intersection(&keys).cloned().collect(),
+            None => keys,
+        }
+    };
+    filters.set(table, column, merged);
+}
+
 /// Whether a `CALCULATE`/`CALCULATETABLE` argument is a removal modifier.
 fn is_removal_modifier(expr: &BoundExpr) -> bool {
     matches!(expr, BoundExpr::Call { spec, .. }
@@ -1902,8 +1993,10 @@ fn unary(op: UnaryOp, value: Scalar) -> Result<Scalar, EvalError> {
         UnaryOp::Plus => Ok(value),
         UnaryOp::Neg => match value {
             Scalar::Blank => Ok(Scalar::Blank),
-            Scalar::Integer(value) => Ok(Scalar::Integer(-value)),
-            Scalar::Currency(value) => Ok(Scalar::Currency(-value)),
+            Scalar::Integer(value) => value.checked_neg().map(Scalar::Integer).ok_or_else(|| EvalError::new("unary minus overflows an integer")),
+            Scalar::Currency(value) => {
+                value.checked_neg().map(Scalar::Currency).ok_or_else(|| EvalError::new("unary minus overflows a currency amount"))
+            }
             other => other.to_number().map(|value| Scalar::Decimal(-value)).ok_or_else(|| EvalError::new("unary minus needs a number")),
         },
     }
@@ -1932,6 +2025,22 @@ fn binary(op: BinaryOp, left: Scalar, right: Scalar) -> Result<Scalar, EvalError
             }
             let a = left.to_number().ok_or_else(|| EvalError::new("arithmetic needs numbers"))?;
             let b = right.to_number().ok_or_else(|| EvalError::new("arithmetic needs numbers"))?;
+            // Two Integer operands stay exact for the operators that can stay inside the integer
+            // range: the f64 route loses a unit above 2^53 (`9007199254740992 + 1`). Overflow
+            // falls through to the existing numeric path.
+            if let (Scalar::Integer(a), Scalar::Integer(b)) = (&left, &right)
+                && matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul)
+            {
+                let exact = match op {
+                    BinaryOp::Add => a.checked_add(*b),
+                    BinaryOp::Sub => a.checked_sub(*b),
+                    BinaryOp::Mul => a.checked_mul(*b),
+                    _ => None,
+                };
+                if let Some(value) = exact {
+                    return Ok(Scalar::Integer(value));
+                }
+            }
             if op == BinaryOp::Div && b == 0.0 {
                 // DAX (the model engine, unlike the worksheet) yields BLANK for 0/0 and ±Infinity
                 // for x/0 — including x/BLANK, which coerces to 0 — instead of an error.
@@ -2024,6 +2133,77 @@ fn find_text(haystack: &str, needle: &str, start: usize, insensitive: bool) -> O
         .map(|position| folded[position].0)
 }
 
+/// One token of a `SEARCH` pattern: `?` matches one character, `*` any run, and `~` escapes the
+/// character after it so `~?` and `~*` are literals.
+enum SearchToken {
+    Any,
+    Star,
+    Literal(char),
+}
+
+fn search_tokens(pattern: &str) -> Vec<SearchToken> {
+    let mut tokens = Vec::new();
+    let mut chars = pattern.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '~' => tokens.push(SearchToken::Literal(chars.next().unwrap_or('~'))),
+            '?' => tokens.push(SearchToken::Any),
+            '*' => tokens.push(SearchToken::Star),
+            literal => tokens.push(SearchToken::Literal(literal)),
+        }
+    }
+    tokens
+}
+
+/// Case-insensitive character equality, which is how `SEARCH` compares text.
+fn search_char_eq(left: char, right: char) -> bool {
+    left == right || left.to_lowercase().eq(right.to_lowercase())
+}
+
+/// `SEARCH` with wildcards: the first character index at or after `start` where `pattern` matches.
+fn search_wildcard(haystack: &str, pattern: &str, start: usize) -> Option<usize> {
+    let chars: Vec<char> = haystack.chars().collect();
+    if start > chars.len() {
+        return None;
+    }
+    let tokens = search_tokens(pattern);
+    (start..=chars.len()).find(|&offset| wildcard_prefix(&chars[offset..], &tokens))
+}
+
+/// Whether `tokens` match a prefix of `text`, allowing the pattern to end before the text does.
+fn wildcard_prefix(text: &[char], tokens: &[SearchToken]) -> bool {
+    let (mut position, mut token) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut resume = 0usize;
+    while position < text.len() {
+        match tokens.get(token) {
+            Some(SearchToken::Star) => {
+                star = Some(token);
+                resume = position;
+                token += 1;
+            }
+            Some(SearchToken::Any) => {
+                position += 1;
+                token += 1;
+            }
+            Some(SearchToken::Literal(expected)) if search_char_eq(text[position], *expected) => {
+                position += 1;
+                token += 1;
+            }
+            _ => match star {
+                // Retry the last `*` with one more character consumed, keeping the same start.
+                Some(star_token) => {
+                    resume += 1;
+                    position = resume;
+                    token = star_token + 1;
+                }
+                None => return false,
+            },
+        }
+    }
+    tokens[token..].iter().all(|remaining| matches!(remaining, SearchToken::Star))
+}
+
 /// `CEILING`/`ISO.CEILING`: the closest multiple of `significance` at or above `value`.
 ///
 /// `ISO.CEILING` takes the magnitude of the significance and always rounds up; plain `CEILING`
@@ -2097,7 +2277,13 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
             let haystack = text(1)?;
             let start = if args.len() > 2 { number(2)?.max(1.0) as usize - 1 } else { 0 };
             let insensitive = name.eq_ignore_ascii_case("SEARCH");
-            match find_text(&haystack, &needle, start, insensitive) {
+            // `SEARCH` interprets the documented wildcards; `FIND` matches literally.
+            let found = if insensitive && (needle.contains('?') || needle.contains('*') || needle.contains('~')) {
+                search_wildcard(&haystack, &needle, start)
+            } else {
+                find_text(&haystack, &needle, start, insensitive)
+            };
+            match found {
                 Some(index) => Ok(Scalar::Integer((index + 1) as i64)),
                 // DAX raises an error for absent text unless a `NotFoundValue` was supplied.
                 None => match args.get(3) {
@@ -2156,7 +2342,34 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
             let value = text(0)?;
             let old = text(1)?;
             let new = text(2)?;
-            if old.is_empty() { Ok(Scalar::String(value)) } else { Ok(Scalar::String(value.replace(&old, &new))) }
+            if old.is_empty() {
+                return Ok(Scalar::String(value));
+            }
+            let Some(instance) = args.get(3) else {
+                return Ok(Scalar::String(value.replace(&old, &new)));
+            };
+            let instance = instance.to_number().ok_or_else(|| EvalError::new("SUBSTITUTE InstanceNumber must be numeric"))?;
+            if !instance.is_finite() || instance < 1.0 {
+                return Err(EvalError::new("SUBSTITUTE InstanceNumber must be at least 1"));
+            }
+            // Replace only the requested occurrence; an instance past the last match leaves the
+            // text unchanged, as DAX documents.
+            let instance = instance as usize;
+            let mut seen = 0usize;
+            let mut out = String::with_capacity(value.len());
+            let mut rest = value.as_str();
+            while let Some(position) = rest.find(&old) {
+                seen += 1;
+                out.push_str(&rest[..position]);
+                if seen == instance {
+                    out.push_str(&new);
+                    out.push_str(&rest[position + old.len()..]);
+                    return Ok(Scalar::String(out));
+                }
+                out.push_str(&old);
+                rest = &rest[position + old.len()..];
+            }
+            Ok(Scalar::String(value))
         }
         "VALUE" => Ok(Scalar::Decimal(number(0)?)),
         "ISBLANK" => Ok(Scalar::Boolean(arg(0)?.is_blank())),

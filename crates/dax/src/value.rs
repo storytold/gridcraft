@@ -191,6 +191,10 @@ impl Scalar {
             (Scalar::String(a), Scalar::String(b)) => Some(a.to_lowercase().cmp(&b.to_lowercase())),
             (Scalar::String(_), _) | (_, Scalar::String(_)) => None,
             (Scalar::Boolean(a), Scalar::Boolean(b)) => Some(a.cmp(b)),
+            // Two values of the same integer variant compare exactly: above 2^53 the f64 route
+            // would report distinct values (`9007199254740992` and `9007199254740993`) as equal.
+            (Scalar::Integer(a), Scalar::Integer(b)) => Some(a.cmp(b)),
+            (Scalar::Currency(a), Scalar::Currency(b)) => Some(a.cmp(b)),
             _ => self.to_number()?.partial_cmp(&other.to_number()?),
         }
     }
@@ -206,6 +210,15 @@ impl Scalar {
                 // Two keys of the same variant compare exactly, however large they are.
                 if std::mem::discriminant(a) == std::mem::discriminant(b) {
                     return a == b;
+                }
+                // An integer key may still match a decimal key above the `f64` cutoff when the
+                // decimal is exactly that whole number; the comparison never routes the integer
+                // through `f64`, so `18014398509481985` does not match the decimal
+                // `18014398509481984`.
+                match (a, b) {
+                    (Scalar::Integer(x), Scalar::Decimal(y) | Scalar::DateTime(y))
+                    | (Scalar::Decimal(y) | Scalar::DateTime(y), Scalar::Integer(x)) => return integer_float_eq(*x, *y),
+                    _ => {}
                 }
                 match (exact_number(a), exact_number(b)) {
                     (Some(x), Some(y)) => x == y,
@@ -267,6 +280,16 @@ pub(crate) fn distinct_key(value: &Scalar) -> ScalarKey {
         Scalar::String(text) => ScalarKey::String(text.to_lowercase()),
         other => ScalarKey::from(other),
     }
+}
+
+/// Whether an `i64` and an `f64` denote the same whole number, without routing the integer
+/// through `f64` (which would make `18014398509481985` equal the decimal `18014398509481984`).
+fn integer_float_eq(integer: i64, number: f64) -> bool {
+    if !number.is_finite() || number.fract() != 0.0 || number < i64::MIN as f64 || number > i64::MAX as f64 {
+        return false;
+    }
+    let rounded = number as i64;
+    rounded == integer && (rounded as f64) == number
 }
 
 /// The numeric value of a variant that an `f64` holds exactly.
