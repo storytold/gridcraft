@@ -2466,6 +2466,7 @@ fn issue_778_xlsx_xml_import_save_reopen_roundtrip() {
         source: None,
         by_rows: false,
         pivot: None,
+        format: Default::default(),
     });
     wb.sheets[0] = Arc::new(s);
 

@@ -1189,8 +1189,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Summarize by Distinct Count" => "Resumir por contagem distinta",
         "A calculated field can't use Distinct Count." => "Um campo calculado não pode usar «Contagem distinta».",
         "Numerical Count" => "Contagem Numérica",
-        "Minimum" => "Mínimo",
-        "Maximum" => "Máximo",
         "Circular References: {cell}" => "Referências Circulares: {cell}",
         "Width: {chars} ({pixels} pixels)" => "Largura: {chars} ({pixels} pixels)",
         "Height: {points} ({pixels} pixels)" => "Altura: {points} ({pixels} pixels)",

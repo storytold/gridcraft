@@ -1,7 +1,6 @@
 //! Right-hand task panes: Comments, Watch Window, Selection Pane, Format Chart.
 
-use craft_ui::ComboBox;
-use egui::{Color32, Ui, vec2};
+use egui::{Color32, ComboBox, Ui, vec2};
 use serde_json::{Value as Json, json};
 
 use gridcraft_engine::model::{ObjKind, ObjRef};
@@ -840,7 +839,7 @@ fn chart_type_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engine
 
 /// Adds supported trendlines through engine commands; draft options do not mutate chart state.
 fn chart_trendline_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engine::model::Chart, series: usize) {
-    if !gridcraft_chart::supports_trendline(gridcraft_chart::series_plot_kind(chart, series)) {
+    if !gridcraft_chart::supports_trendline(chart.series_kind(series)) {
         return;
     }
     ui.collapsing(crate::widgets::tr(ui, "Trendline"),|ui| {

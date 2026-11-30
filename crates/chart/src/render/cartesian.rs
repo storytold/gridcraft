@@ -117,6 +117,11 @@ fn merge_hairlines(bw: f32, labels_on: bool) -> bool {
     bw < MIN_BAR_PX && !labels_on
 }
 
+/// A bar's outline, omitted when the bar is no wider/taller than the stroke so the fill stays visible.
+fn edge(stroke: Option<(Rgba, f32)>, w: f32, h: f32) -> Option<(Rgba, f32)> {
+    stroke.filter(|(_, sw)| w > *sw && h > *sw)
+}
+
 /// Draws the bars of one series: a rectangle each, or, for hairline bars, one merged [`BarRun`]
 /// per pixel column.
 struct BarSink {
@@ -153,9 +158,7 @@ impl BarSink {
         let band = self.band();
         if !merge {
             let (x, y, w, h) = if self.horizontal { (lo, pos, len, self.bw) } else { (pos, lo, self.bw, len) };
-            // Omit the outline when a bar is no wider/taller than the stroke, so the inner fill never disappears.
-            let stroke = self.stroke.filter(|(_, sw)| w > *sw && h > *sw);
-            ctx.rect(x, y, w, h, self.color, stroke);
+            ctx.rect(x, y, w, h, self.color, edge(self.stroke, w, h));
             return;
         }
         match &mut self.run {
@@ -366,6 +369,169 @@ fn reversed_categories(chart: &Chart, horizontal: bool) -> bool {
     }
 }
 
+/// Geometry shared by the per-series drawing passes of a Cartesian chart.
+#[derive(Clone, Copy)]
+struct SeriesGeom {
+    plot: Bx,
+    horizontal: bool,
+    /// The category axis runs from the last category to the first.
+    reverse: bool,
+    ncat_slots: usize,
+    cw: f32,
+    bw: f32,
+    group_width: f32,
+    separation: f32,
+    nslots: f32,
+    labels_on: bool,
+    /// Explicit Excel chart style (style 9 outlines columns and bars in white).
+    style: u32,
+}
+
+/// Category center along the category axis, honouring a reversed axis.
+fn cat_center(g: &SeriesGeom, j: usize) -> f32 {
+    let j = if g.reverse { g.ncat_slots - 1 - j } else { j };
+    if g.horizontal { g.plot.bottom() - (j as f32 + 0.5) * g.cw } else { g.plot.x + (j as f32 + 0.5) * g.cw }
+}
+
+/// Value position along the value axis; a non-positive value on a logarithmic axis is NaN.
+fn val_pos(v: f64, sc: &Scale, g: &SeriesGeom) -> f32 {
+    let v = if sc.logarithmic && v <= 0.0 { f64::NAN } else { v };
+    let f = sc.frac(v).clamp(0.0, 1.0);
+    if g.horizontal { g.plot.x + f * g.plot.w } else { g.plot.bottom() - f * g.plot.h }
+}
+
+/// Draws one area series, breaking the fill where a logarithmic axis has no positive stack total.
+fn draw_area_series(
+    ctx: &mut Ctx,
+    s: &SeriesData,
+    row: &[Option<(f64, f64)>],
+    sc: &Scale,
+    g: &SeriesGeom,
+    area_labels: &mut Vec<(f32, f32, String)>,
+) {
+    let fmt = Fmt::new(&s.number_format);
+    let mut top = Vec::with_capacity(row.len() * 2);
+    let mut base = Vec::with_capacity(row.len());
+    for (j, sp) in row.iter().enumerate() {
+        let (b, t) = sp.unwrap_or((0.0, 0.0));
+        if sc.logarithmic && !(t.is_finite() && t > 0.0) {
+            draw_area_run(ctx, std::mem::take(&mut top), std::mem::take(&mut base), g.cw, s.color);
+            continue;
+        }
+        let c = cat_center(g, j);
+        let ty = val_pos(t, sc, g);
+        top.push([c, ty]);
+        let baseline = if sc.logarithmic && b <= 0.0 { sc.min } else { b };
+        base.push([c, val_pos(baseline, sc, g)]);
+        // Source values (not stack totals), just above the top edge like the line labels.
+        if g.labels_on
+            && sp.is_some()
+            && let Some(v) = s.values.get(j).copied().flatten()
+        {
+            area_labels.push((c, ty - 5.0, fmt.format(v, None)));
+        }
+    }
+    draw_area_run(ctx, top, base, g.cw, s.color);
+}
+
+/// Draws one column/bar series: a rectangle per category (merged hairlines per pixel column),
+/// with data labels placed inside or beside the bar.
+fn draw_bar_series(ctx: &mut Ctx, s: &SeriesData, row: &[Option<(f64, f64)>], sc: &Scale, g: &SeriesGeom, slot: f32, stacked: bool) {
+    let fmt = Fmt::new(&s.number_format);
+    // Hairline bars are merged per pixel column (their envelope is what shows).
+    let cull = merge_hairlines(g.bw, g.labels_on);
+    let stroke = (g.style == 9).then_some((WHITE, 1.0));
+    let mut sink = BarSink::new(g.bw, g.horizontal, s.color, stroke, g.nslots, slot);
+    for (j, sp) in row.iter().enumerate() {
+        let Some((b, t)) = sp else { continue };
+        let baseline = if sc.logarithmic && *b <= 0.0 { sc.min } else { *b };
+        let (pb, pt) = (val_pos(baseline, sc, g), val_pos(*t, sc, g));
+        let c = cat_center(g, j);
+        let lo = pb.min(pt);
+        let len = (pb - pt).abs();
+        if cull {
+            sink.bar(ctx, true, c, lo, len);
+        } else if g.horizontal {
+            let y = c + g.group_width / 2.0 - g.bw - slot * g.separation * g.bw;
+            ctx.rect(lo, y, len, g.bw, s.color, edge(stroke, g.bw, len));
+        } else {
+            let x = c - g.group_width / 2.0 + slot * g.separation * g.bw;
+            ctx.rect(x, lo, g.bw, len, s.color, edge(stroke, g.bw, len));
+        }
+        if !g.labels_on {
+            continue;
+        }
+        let Some(v) = s.values.get(j).copied().flatten() else { continue };
+        let text = fmt.format(v, None);
+        let mid = (pb + pt) / 2.0;
+        if g.horizontal {
+            let y = c + g.group_width / 2.0 - g.bw / 2.0 - slot * g.separation * g.bw;
+            if stacked {
+                ctx.text(mid, y, &text, LABEL_SIZE, on(s.color), (HAlign::Center, VAlign::Middle));
+            } else if v >= 0.0 {
+                ctx.text(pb.max(pt) + 3.0, y, &text, LABEL_SIZE, TEXT, (HAlign::Left, VAlign::Middle));
+            } else {
+                ctx.text(lo - 3.0, y, &text, LABEL_SIZE, TEXT, (HAlign::Right, VAlign::Middle));
+            }
+        } else {
+            let x = c - g.group_width / 2.0 + g.bw / 2.0 + slot * g.separation * g.bw;
+            if stacked {
+                ctx.text(x, mid, &text, LABEL_SIZE, on(s.color), (HAlign::Center, VAlign::Middle));
+            } else if v >= 0.0 {
+                ctx.text(x, lo - 2.0, &text, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
+            } else {
+                ctx.text(x, lo + len + 2.0, &text, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Top));
+            }
+        }
+    }
+    sink.finish(ctx);
+}
+
+/// Per-series overrides a line takes from its format: stroke width, smoothing and markers.
+#[derive(Clone, Copy)]
+struct LineOpts {
+    width: f32,
+    smooth: bool,
+    markers: bool,
+}
+
+/// Draws one line series: clipped, log-filtered runs, then point markers and data labels.
+fn draw_line_series(ctx: &mut Ctx, s: &SeriesData, row: &[Option<(f64, f64)>], sc: &Scale, g: &SeriesGeom, opts: LineOpts) {
+    let fmt = Fmt::new(&s.number_format);
+    let pts: Vec<Option<[f32; 2]>> = row
+        .iter()
+        .enumerate()
+        .map(|(j, sp)| {
+            sp.filter(|(_, t)| !sc.logarithmic || *t > 0.0).map(|(_, t)| {
+                let f = sc.frac_raw(t);
+                if g.horizontal { [g.plot.x + f * g.plot.w, cat_center(g, j)] } else { [cat_center(g, j), g.plot.bottom() - f * g.plot.h] }
+            })
+        })
+        .collect();
+    let start = ctx.out.len();
+    draw_clipped_runs(ctx, &pts, s.color, g.plot, opts.smooth);
+    // Clipped runs draw 2.25pt lines; an explicit chart style sets the stroke width.
+    for prim in ctx.out.iter_mut().skip(start) {
+        if let Prim::Line { color, width, .. } = prim
+            && *color == s.color
+        {
+            *width = opts.width;
+        }
+    }
+    if opts.markers && g.cw >= 3.0 {
+        draw_markers(ctx, pts.iter().flatten().copied().filter(|p| inside_plot(*p, g.plot)), 3.5, s.color);
+    }
+    if g.labels_on {
+        for (j, p) in pts.iter().enumerate() {
+            if let (Some(p), Some(v)) = (p, s.values.get(j).copied().flatten())
+                && inside_plot(*p, g.plot)
+            {
+                ctx.text(p[0], p[1] - 5.0, &fmt.format(v, None), LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
+            }
+        }
+    }
+}
+
 pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizontal: bool) {
     let ncat = data.categories.len().max(data.series.iter().map(|s| s.values.len()).max().unwrap_or(0)).min(MAX_CATS);
     if ncat == 0 {
@@ -404,16 +570,6 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
     let scale_of = |i: usize| -> Scale { if sec.get(i).copied().unwrap_or(false) { y2.as_ref().map(|a| a.scale).unwrap_or(*s1) } else { *s1 } };
     let cat_len = if horizontal { plot.h } else { plot.w };
     let cw = cat_len / ncat_slots as f32;
-    let center = |j: usize| {
-        let reverse = if horizontal { chart.format.y_axis.reversed } else { chart.format.x_axis.reversed };
-        let j = if reverse { ncat_slots - 1 - j } else { j };
-        if horizontal { plot.bottom() - (j as f32 + 0.5) * cw } else { plot.x + (j as f32 + 0.5) * cw }
-    };
-    let vpos = |v: f64, sc: &Scale| {
-        let v = if sc.logarithmic && v <= 0.0 { f64::NAN } else { v };
-        let f = sc.frac(v).clamp(0.0, 1.0);
-        if horizontal { plot.x + f * plot.w } else { plot.bottom() - f * plot.h }
-    };
 
     let (slot_of, nslots) = column_slots(&fams, &sec);
     let gap = chart.format.gap_width.unwrap_or(150.0).clamp(0.0, 500.0) / 100.0;
@@ -424,6 +580,19 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
     let labels_on = chart.data_labels && ncat <= MAX_LABELS;
     // Area labels wait until every area is filled, so a later (stacked) area can't paint over them.
     let mut area_labels = Vec::new();
+    let geom = SeriesGeom {
+        plot,
+        horizontal,
+        reverse: if horizontal { chart.format.y_axis.reversed } else { chart.format.x_axis.reversed },
+        ncat_slots,
+        cw,
+        bw,
+        group_width,
+        separation,
+        nslots,
+        labels_on,
+        style: chart.style,
+    };
 
     // Areas first, then columns, then lines on top.
     for pass in 0..3 {
@@ -437,121 +606,23 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
             if !want {
                 continue;
             }
+            let Some(row) = spans.get(i) else { continue };
             let sc = scale_of(i);
             let style_start = ctx.out.len();
-            let fmt = Fmt::new(&s.number_format);
-            let row = match spans.get(i) {
-                Some(r) => r,
-                None => continue,
-            };
             match pass {
-                0 => {
-                    let mut top = Vec::with_capacity(ncat * 2);
-                    let mut base = Vec::with_capacity(ncat);
-                    for (j, sp) in row.iter().enumerate() {
-                        let (b, t) = sp.unwrap_or((0.0, 0.0));
-                        if sc.logarithmic && !(t.is_finite() && t > 0.0) {
-                            draw_area_run(ctx, std::mem::take(&mut top), std::mem::take(&mut base), cw, s.color);
-                            continue;
-                        }
-                        let c = center(j);
-                        top.push([c, vpos(t, &sc)]);
-                        let baseline = if sc.logarithmic && b <= 0.0 { sc.min } else { b };
-                        base.push([c, vpos(baseline, &sc)]);
-                        // Source values (not stack totals), just above the top edge like the line labels.
-                        if labels_on
-                            && sp.is_some()
-                            && let Some(v) = s.values.get(j).copied().flatten()
-                        {
-                            area_labels.push((c, vpos(t, &sc) - 5.0, fmt.format(v, None)));
-                        }
-                    }
-                    draw_area_run(ctx, top, base, cw, s.color);
-                }
-                1 => {
-                    let k = slot_of.get(i).copied().unwrap_or(0) as f32;
-                    // Hairline bars are merged per pixel column (their envelope is what shows).
-                    let cull = merge_hairlines(bw, labels_on);
-                    let stroke = (chart.style == 9).then_some((WHITE, 1.0));
-                    let mut sink = BarSink::new(bw, horizontal, s.color, stroke, nslots, k);
-                    for (j, sp) in row.iter().enumerate() {
-                        let Some((b, t)) = sp else { continue };
-                        let baseline = if sc.logarithmic && *b <= 0.0 { sc.min } else { *b };
-                        let (pb, pt) = (vpos(baseline, &sc), vpos(*t, &sc));
-                        let c = center(j);
-                        let lo = pb.min(pt);
-                        let len = (pb - pt).abs();
-                        if cull {
-                            sink.bar(ctx, true, c, lo, len);
-                        } else if horizontal {
-                            let y = c + group_width / 2.0 - bw - k * separation * bw;
-                            ctx.rect(lo, y, len, bw, s.color, None);
-                        } else {
-                            let x = c - group_width / 2.0 + k * separation * bw;
-                            ctx.rect(x, lo, bw, len, s.color, None);
-                        }
-                        if labels_on && let Some(v) = s.values.get(j).copied().flatten() {
-                            let t = fmt.format(v, None);
-                            let stacked = fam != Fam::Col;
-                            let mid = (pb + pt) / 2.0;
-                            if horizontal {
-                                let y = c + group_width / 2.0 - bw / 2.0 - k * separation * bw;
-                                if stacked {
-                                    ctx.text(mid, y, &t, LABEL_SIZE, on(s.color), (HAlign::Center, VAlign::Middle));
-                                } else if v >= 0.0 {
-                                    ctx.text(pb.max(pt) + 3.0, y, &t, LABEL_SIZE, TEXT, (HAlign::Left, VAlign::Middle));
-                                } else {
-                                    ctx.text(lo - 3.0, y, &t, LABEL_SIZE, TEXT, (HAlign::Right, VAlign::Middle));
-                                }
-                            } else {
-                                let x = c - group_width / 2.0 + bw / 2.0 + k * separation * bw;
-                                if stacked {
-                                    ctx.text(x, mid, &t, LABEL_SIZE, on(s.color), (HAlign::Center, VAlign::Middle));
-                                } else if v >= 0.0 {
-                                    ctx.text(x, lo - 2.0, &t, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
-                                } else {
-                                    ctx.text(x, lo + len + 2.0, &t, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Top));
-                                }
-                            }
-                        }
-                    }
-                    sink.finish(ctx);
-                }
+                0 => draw_area_series(ctx, s, row, &sc, &geom, &mut area_labels),
+                1 => draw_bar_series(ctx, s, row, &sc, &geom, slot_of.get(i).copied().unwrap_or(0) as f32, fam != Fam::Col),
                 _ => {
-                    let pts: Vec<Option<[f32; 2]>> = row
-                        .iter()
-                        .enumerate()
-                        .map(|(j, sp)| {
-                            sp.filter(|(_, t)| !sc.logarithmic || *t > 0.0).map(|(_, t)| {
-                                let f = sc.frac_raw(t);
-                                if horizontal { [plot.x + f * plot.w, center(j)] } else { [center(j), plot.bottom() - f * plot.h] }
-                            })
-                        })
-                        .collect();
-                    let start = ctx.out.len();
-                    draw_clipped_runs(ctx, &pts, s.color, plot, chart.format.series.get(&i).and_then(|s| s.smooth).unwrap_or(s.smooth));
-                    // Clipped runs draw 2.25pt lines; an explicit chart style sets the stroke width.
-                    let width = line_style_width(chart.style);
-                    for prim in ctx.out.iter_mut().skip(start) {
-                        if let Prim::Line { color, width: w, .. } = prim
-                            && *color == s.color
-                        {
-                            *w = width;
-                        }
-                    }
-                    let k = kinds.get(i).copied().unwrap_or(ChartKind::Line);
-                    if has_markers(chart, i, k) && cw >= 3.0 {
-                        draw_markers(ctx, pts.iter().flatten().copied().filter(|p| inside_plot(*p, plot)), 3.5, s.color);
-                    }
-                    if labels_on {
-                        for (j, p) in pts.iter().enumerate() {
-                            if let (Some(p), Some(v)) = (p, s.values.get(j).copied().flatten())
-                                && inside_plot(*p, plot)
-                            {
-                                ctx.text(p[0], p[1] - 5.0, &fmt.format(v, None), LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
-                            }
-                        }
-                    }
+                    let kind = kinds.get(i).copied().unwrap_or(ChartKind::Line);
+                    let smooth = chart.format.series.get(&i).and_then(|f| f.smooth).unwrap_or(s.smooth);
+                    draw_line_series(
+                        ctx,
+                        s,
+                        row,
+                        &sc,
+                        &geom,
+                        LineOpts { width: line_style_width(chart.style), smooth, markers: has_markers(chart, i, kind) },
+                    );
                 }
             }
             style_series(ctx, style_start, chart.format.series.get(&i), s.color);
