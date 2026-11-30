@@ -1,6 +1,8 @@
 //! Render-level coverage for the modelled effects (see `render::effects`).
 
-use gridcraft_model::{Chart, ChartEffects, ChartGlow, ChartReflection, ChartSeriesFormat, ChartShadow, ChartSoftEdge};
+use gridcraft_model::{
+    Chart, ChartEffects, ChartGlow, ChartReflection, ChartSeriesFormat, ChartShadow, ChartSoftEdge, ChartTextFormat,
+};
 
 use super::{ApproxMeasure, ChartKind, Prim, chart, render, sample};
 
@@ -20,6 +22,119 @@ fn default_effects_do_not_change_the_output() {
     with.format.plot_area.effects = ChartEffects::default();
     with.format.series.insert(0, ChartSeriesFormat { effects: ChartEffects::default(), ..Default::default() });
     assert_eq!(before, rendered(&with, kind));
+}
+
+#[test]
+fn default_text_effects_do_not_change_the_output() {
+    let kind = ChartKind::ColumnClustered;
+    let plain = chart(kind);
+    let before = rendered(&plain, kind);
+    let mut with = plain.clone();
+    // Explicit empty effect blocks take the text-effect code path but must emit nothing.
+    for role in ["chart", "title", "x_axis_title", "y_axis_title", "x_axis", "y_axis", "legend", "data_labels"] {
+        with.format.text.insert(role.into(), ChartTextFormat { effects: ChartEffects::default(), ..Default::default() });
+    }
+    assert_eq!(before, rendered(&with, kind));
+}
+
+fn title_shadow() -> ChartTextFormat {
+    ChartTextFormat {
+        effects: ChartEffects {
+            outer_shadow: Some(ChartShadow {
+                color: Some([255, 0, 0, 255]),
+                alpha: Some(50),
+                distance: Some(4.0),
+                direction: Some(90.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+#[test]
+fn text_outer_shadow_adds_an_offset_copy_behind_the_title() {
+    let kind = ChartKind::ColumnClustered;
+    let mut with = chart(kind);
+    with.format.text.insert("title".into(), title_shadow());
+    let prims = rendered(&with, kind);
+    let title = prims
+        .iter()
+        .position(|p| matches!(p, Prim::Text { role, color, .. } if role == "title" && color[3] == 255))
+        .expect("title");
+    let Prim::Text { x, y, text: main, format, .. } = &prims[title] else { panic!("title is text") };
+    let Prim::Text { x: sx, y: sy, text, color, format: copy, .. } = &prims[title - 1] else {
+        panic!("the shadow copy is directly behind the title")
+    };
+    assert_eq!(text, main);
+    assert!((sx - x).abs() < 0.01 && (sy - y - 4.0).abs() < 0.01, "offset along 90° (down): {sx},{sy} vs {x},{y}");
+    assert_eq!(&color[..3], &[255, 0, 0]);
+    assert!((126..=129).contains(&color[3]), "50% alpha: {color:?}");
+    assert_eq!(copy.effects, ChartEffects::default(), "copies carry no effects");
+    assert_eq!(format.effects.outer_shadow.as_ref(), title_shadow().effects.outer_shadow.as_ref());
+}
+
+#[test]
+fn text_shadow_reaches_every_text_role() {
+    let kind = ChartKind::ColumnClustered;
+    for role in ["title", "x_axis_title", "y_axis_title", "x_axis", "y_axis", "legend", "data_labels"] {
+        let mut with = chart(kind);
+        with.format.text.insert(role.into(), title_shadow());
+        let prims = rendered(&with, kind);
+        let main = prims
+            .iter()
+            .position(|p| matches!(p, Prim::Text { role: actual, color, .. } if actual == role && color[3] == 255))
+            .unwrap_or_else(|| panic!("{role} text"));
+        assert!(
+            matches!(&prims[main - 1], Prim::Text { color, role: actual, .. } if actual == role && color[3] < 255),
+            "{role} shadow copy is the primitive before it"
+        );
+    }
+}
+
+#[test]
+fn text_glow_adds_more_than_two_copies() {
+    let kind = ChartKind::ColumnClustered;
+    let mut with = chart(kind);
+    with.format.text.insert(
+        "title".into(),
+        ChartTextFormat {
+            effects: ChartEffects {
+                glow: Some(ChartGlow { color: Some([0, 128, 0, 255]), alpha: Some(100), radius: Some(3.0) }),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let prims = rendered(&with, kind);
+    let title = prims
+        .iter()
+        .position(|p| matches!(p, Prim::Text { role, color, .. } if role == "title" && color[3] == 255))
+        .expect("title");
+    let copies = prims[..title]
+        .iter()
+        .filter(|p| matches!(p, Prim::Text { text, color, .. } if text == "Quarterly Sales" && color[..3] == [0, 128, 0] && color[3] < 255))
+        .count();
+    assert!(copies > 2, "a glow is a fan of copies: {copies}");
+}
+
+#[test]
+fn zero_radius_text_glow_is_a_no_op() {
+    let kind = ChartKind::ColumnClustered;
+    let plain = chart(kind);
+    let before = rendered(&plain, kind);
+    let mut with = plain.clone();
+    with.format.text.insert(
+        "title".into(),
+        ChartTextFormat {
+            effects: ChartEffects { glow: Some(ChartGlow { radius: Some(0.0), ..Default::default() }), ..Default::default() },
+            ..Default::default()
+        },
+    );
+    let after = rendered(&with, kind);
+    assert_eq!(after.len(), before.len(), "zero radius emits no copies");
+    assert!(!after.iter().any(|p| matches!(p, Prim::Text { role, color, .. } if role == "title" && color[3] < 255)));
 }
 
 #[test]

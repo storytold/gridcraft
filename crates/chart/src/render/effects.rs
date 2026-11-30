@@ -26,12 +26,19 @@
 //! Also ignored, with reason:
 //! - `align` and `rotate_with_shape` on shadows: primitives carry no transform, so the shadow is
 //!   always the unrotated copy offset along `direction`.
+//! - Text inner shadow, soft edge, blur and reflection: glyphs have no polygon outline to inset,
+//!   feather or mirror, and no primitive can filter already-emitted text, so these are skipped.
+//!   A text shadow's `blur` is the Gaussian-weighted copy fan below.
 //! - The direction of a reflection (`direction`, `rotate_with_shape`), `size_x`, `blur`,
 //!   `start_pos`, `end_pos`: the approximation is a straight downward mirror at full width.
 //! - Wedge (pie/doughnut) inner shadows and soft edges: a wedge has no polygon ring that could be
 //!   inset without a clip path; its glow is stroked along both arcs and the two radial edges.
 //!   Reflections do support wedges through a polygonal outline.
-//! - Text: [`Prim::Text`](crate::Prim) carries one colour, so text effects cannot be drawn.
+//! - **Text** effects are a stack of offset copies of the same [`Prim::Text`](crate::Prim) drawn
+//!   behind the real one (see [`text_effects`]): the outer shadow as copies offset by
+//!   `direction`/`distance` (a Gaussian-weighted fan along `direction` when it has a blur), and the
+//!   glow as copies around a circle at `radius`. A text gradient keeps its solid colour: the
+//!   primitive holds one colour per copy.
 //! - Series effects cover the shapes a series fills — columns/bars, area strips and pie/doughnut
 //!   wedges. Line series, point markers, funnel/treemap shapes and legend swatches have no effects
 //!   draw site and render unchanged.
@@ -504,6 +511,100 @@ fn intersect_y(a: [f32; 2], b: [f32; 2], y: f32) -> [f32; 2] {
     [a[0] + (b[0] - a[0]) * t, y]
 }
 
+// ------------------------------------------------------------------ text effects
+
+/// Opacity of one glow copy relative to the requested glow opacity: eight overlapping copies build
+/// up a faint halo instead of opaque text.
+const TEXT_GLOW_ALPHA: f32 = 0.25;
+
+/// The text copies to paint behind `base` (an otherwise fully built `Prim::Text`).
+///
+/// Each copy repeats the glyph run at an offset with the effect colour/alpha and no effects of its
+/// own, so drawing the returned primitives before `base` puts them behind the real text. Empty (and
+/// allocation-free) when no outer shadow or glow is set, keeping effect-free output byte-identical.
+pub(super) fn text_effects(base: &Prim) -> Vec<Prim> {
+    let Prim::Text { format, color, .. } = base else { return Vec::new() };
+    let effects = &format.effects;
+    if effects.outer_shadow.is_none() && effects.glow.is_none() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Some(shadow) = &effects.outer_shadow {
+        text_shadow(base, shadow, &mut out);
+    }
+    if let Some(glow) = &effects.glow {
+        text_glow(base, *color, glow, &mut out);
+    }
+    out
+}
+
+/// The same text at `(dx, dy)`, in `color`, with its effects cleared so copies never recurse.
+fn text_copy(base: &Prim, dx: f32, dy: f32, color: Rgba) -> Prim {
+    let Prim::Text { x, y, text, size, bold, align, valign, rotation, role, format, color: _ } = base else {
+        return base.clone();
+    };
+    let mut format = format.clone();
+    format.effects = ChartEffects::default();
+    Prim::Text {
+        x: x + dx,
+        y: y + dy,
+        text: text.clone(),
+        size: *size,
+        color,
+        bold: *bold,
+        align: *align,
+        valign: *valign,
+        rotation: *rotation,
+        role: role.clone(),
+        format,
+    }
+}
+
+/// An outer text shadow: one offset copy, or a Gaussian-weighted fan pushed further along
+/// `direction` when it has a blur radius. The fan's alphas sum to the requested opacity.
+fn text_shadow(base: &Prim, shadow: &ChartShadow, out: &mut Vec<Prim>) {
+    let color = shadow.color.unwrap_or(BLACK);
+    let opacity = percent(shadow.alpha);
+    let distance = length(shadow.distance);
+    let blur = length(shadow.blur);
+    if opacity <= 0.0 || (distance == 0.0 && blur == 0.0) {
+        return;
+    }
+    let angle = shadow.direction.filter(|v| v.is_finite()).unwrap_or(0.0).to_radians();
+    let (ux, uy) = (angle.cos(), angle.sin());
+    if blur <= 0.0 {
+        if let Some(color) = tint(color, opacity) {
+            out.push(text_copy(base, distance * ux, distance * uy, color));
+        }
+        return;
+    }
+    // Outermost (faintest) first, so the copies build up towards the text. `sigma = blur / 2`
+    // puts the requested radius at two standard deviations; this is a layer stack, not a raster
+    // blur.
+    let weights = gaussian_weights(blur, blur / 2.0);
+    for layer in (1..=BLUR_LAYERS).rev() {
+        let offset = distance + blur * layer as f32 / BLUR_LAYERS as f32;
+        if let Some(color) = tint(color, opacity * weights[layer - 1]) {
+            out.push(text_copy(base, offset * ux, offset * uy, color));
+        }
+    }
+}
+
+/// A text glow: [`BLUR_LAYERS`] copies spread evenly around a circle at `radius`, each at a low
+/// alpha. A zero radius emits nothing.
+fn text_glow(base: &Prim, color: Rgba, glow: &ChartGlow, out: &mut Vec<Prim>) {
+    let radius = length(glow.radius);
+    if radius <= 0.0 {
+        return;
+    }
+    let opacity = percent(glow.alpha) * TEXT_GLOW_ALPHA;
+    let Some(color) = tint(glow.color.unwrap_or(color), opacity) else { return };
+    for layer in 0..BLUR_LAYERS {
+        let angle = std::f32::consts::TAU * layer as f32 / BLUR_LAYERS as f32;
+        out.push(text_copy(base, radius * angle.cos(), radius * angle.sin(), color));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,6 +633,32 @@ mod tests {
     #[test]
     fn default_effects_emit_nothing() {
         assert!(prims(&ChartEffects::default()).is_empty());
+    }
+
+    #[test]
+    fn text_shadow_emits_an_offset_copy() {
+        let effects = ChartEffects {
+            outer_shadow: Some(ChartShadow { distance: Some(5.0), ..Default::default() }),
+            ..Default::default()
+        };
+        let base = Prim::Text {
+            role: "title".into(),
+            format: Box::new(gridcraft_model::ChartTextFormat { effects, ..Default::default() }),
+            x: 10.0,
+            y: 20.0,
+            text: "Hi".into(),
+            size: 12.0,
+            color: [0, 0, 0, 255],
+            bold: false,
+            align: crate::HAlign::Center,
+            valign: crate::VAlign::Top,
+            rotation: 0.0,
+        };
+        let out = text_effects(&base);
+        assert_eq!(out.len(), 1, "{out:?}");
+        let Prim::Text { x, y, color, .. } = &out[0] else { panic!("text copy: {out:?}") };
+        assert!((x - 15.0).abs() < 0.01 && (y - 20.0).abs() < 0.01);
+        assert!(color[3] > 0);
     }
 
     #[test]
