@@ -126,16 +126,20 @@ fn dropped(list: &mut Vec<String>, uri: &str) {
 
 /// The read warning naming the dropped extension URIs of `owner` ("the workbook", "sheet \"A\"").
 fn warn_dropped(cx: &mut Ctx<'_>, owner: &str, list: &[String]) {
-    if list.is_empty() {
+    let other: Vec<_> = list.iter().map(String::as_str).filter(|u| *u != "smNativeData").collect();
+    if other.len() != list.len() {
+        cx.warn(format!("{owner}: SoftMaker PlanMaker settings (smNativeData) were ignored"));
+    }
+    if other.is_empty() {
         return;
     }
-    let mut named = list.iter().take(MAX_NAMED).cloned().collect::<Vec<_>>().join(", ");
-    if list.len() > MAX_NAMED {
-        let _ = write!(named, " and {} more", list.len() - MAX_NAMED);
+    let n = other.len();
+    let mut named = other[..n.min(MAX_NAMED)].join(", ");
+    if n > MAX_NAMED {
+        let _ = write!(named, " and {} more", n - MAX_NAMED);
     }
-    let n = list.len();
     cx.warn(format!(
-        "{owner}: {n} Excel extension{} GridCraft does not model {} dropped ({named})",
+        "{owner}: {n} XLSX extension{} GridCraft does not model {} dropped ({named})",
         if n == 1 { "" } else { "s" },
         if n == 1 { "was" } else { "were" }
     ));

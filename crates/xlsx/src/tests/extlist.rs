@@ -59,15 +59,15 @@ fn self_contained_extensions_survive_saves_in_source_order() {
     let (wb, report) = read_xlsx(&package()).unwrap();
     let w = report.warnings.iter().find(|w| w.starts_with("the workbook:")).unwrap_or_else(|| panic!("{:?}", report.warnings));
     assert!(
-        w.contains("2 Excel extensions") && w.contains("{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}") && w.contains("GOOGLESHEETSCUSTOMDATAVERSION2"),
+        w.contains("2 XLSX extensions") && w.contains("{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}") && w.contains("GOOGLESHEETSCUSTOMDATAVERSION2"),
         "{w}"
     );
     let s = report.warnings.iter().find(|w| w.starts_with("sheet \"A\":")).unwrap_or_else(|| panic!("{:?}", report.warnings));
-    assert!(s.contains("1 Excel extension ") && s.contains("{F7C9EE02-42E1-4005-9D12-6889AFFD525C}"), "{s}");
+    assert!(s.contains("1 XLSX extension ") && s.contains("{F7C9EE02-42E1-4005-9D12-6889AFFD525C}"), "{s}");
     // Twice: what was kept on the first save is read back and kept again.
     let first = write_xlsx(&wb).unwrap();
     let (again, report) = read_xlsx(&first).unwrap();
-    assert!(!report.warnings.iter().any(|w| w.contains("Excel extension")), "{:?}", report.warnings);
+    assert!(!report.warnings.iter().any(|w| w.contains("XLSX extension")), "{:?}", report.warnings);
     for saved in [first, write_xlsx(&again).unwrap()] {
         let book = part(&saved, "xl/workbook.xml");
         assert_eq!(ext_lst(&book), format!("<extLst>{X14_WB}{X15_WB}{CALC}{XLWCV}{ARCH_ID}</extLst>"));
@@ -101,11 +101,37 @@ fn a_sheet_with_only_kept_extensions_gets_an_ext_list() {
         ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
     ]);
     let (wb, report) = read_xlsx(&bytes).unwrap();
-    assert!(!report.warnings.iter().any(|w| w.contains("Excel extension")), "{:?}", report.warnings);
+    assert!(!report.warnings.iter().any(|w| w.contains("XLSX extension")), "{:?}", report.warnings);
     let saved = write_xlsx(&wb).unwrap();
     assert!(part(&saved, "xl/worksheets/sheet1.xml").ends_with(&format!("<extLst>{PLV}</extLst></worksheet>")));
     // No extension on the workbook: none written.
     assert!(!part(&saved, "xl/workbook.xml").contains("extLst"));
+}
+
+#[test]
+fn planmaker_settings_are_reported_separately_from_other_dropped_extensions() {
+    let planmaker = r#"<ext uri="smNativeData"><pm:pageFlags xmlns:pm="smNativeData" printColHead="1"/></ext>"#;
+    let notice = "SoftMaker PlanMaker settings (smNativeData) were ignored";
+    let sheet = format!("<sheetData/><extLst>{planmaker}</extLst>");
+    let (_, report) = read_xlsx(&super::minimal(&sheet, &[], "", "")).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains(notice)), "{:?}", report.warnings);
+    assert!(!report.warnings.iter().any(|w| w.contains("XLSX extension")), "{:?}", report.warnings);
+
+    let web_uri = "{F7C9EE02-42E1-4005-9D12-6889AFFD525C}";
+    let unknown_uri = "urn:example:extension";
+    let sheet = format!(
+        r#"<sheetData/><extLst>{planmaker}{PLV}<ext uri="{web_uri}" xmlns:x15="{NS_X15}"><x15:webExtensions/></ext><ext uri="{unknown_uri}"/></extLst>"#
+    );
+    let bytes = super::minimal(&sheet, &[], "", "");
+    let (wb, report) = read_xlsx(&bytes).unwrap();
+    let warnings = &report.warnings;
+    assert_eq!(warnings.iter().filter(|w| w.contains(notice)).count(), 1, "{warnings:?}");
+    let dropped: Vec<_> = warnings.iter().filter(|w| w.contains("XLSX extension")).collect();
+    assert_eq!(dropped.len(), 1, "{warnings:?}");
+    assert!(dropped[0].contains("2 XLSX extensions") && dropped[0].contains(web_uri) && dropped[0].contains(unknown_uri), "{warnings:?}");
+    assert!(!dropped[0].contains("smNativeData"), "{warnings:?}");
+    assert!(!warnings.iter().any(|w| w.contains("Excel extension")), "{warnings:?}");
+    assert_eq!(ext_lst(&part(&write_xlsx(&wb).unwrap(), "xl/worksheets/sheet1.xml")), format!("<extLst>{PLV}</extLst>"));
 }
 
 #[test]
