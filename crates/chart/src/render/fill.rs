@@ -7,9 +7,10 @@
 //! Shapes this module cannot band:
 //! - **Text** is one `Prim::Text` with a single colour, so a text gradient keeps the solid
 //!   fallback (the role's `color`).
-//! - **Wedges and other non-rectangular prims** (pie/doughnut slices, funnels, radar/tree-map
-//!   polygons) stay on their solid series colour; only rectangles (surfaces, columns/bars) and
-//!   the paired-polyline strip of an area series are banded here.
+//! - **Pie/doughnut sectors** are banded as their sector polygon clipped by the gradient slabs.
+//! - **Other non-rectangular prims** (funnels, radar/tree-map polygons) stay on their solid
+//!   series colour; rectangles (surfaces, columns/bars), area strips and pie/doughnut sectors
+//!   are the shapes banded here.
 //! - **Non-linear gradient paths** (`Circle`/`Rect`/`Shape`) have no linear angle to tessellate;
 //!   the caller falls back to its solid fill.
 //!
@@ -100,6 +101,58 @@ pub(crate) fn area_bands(top: &[[f32; 2]], base: &[[f32; 2]], gradient: &ChartGr
             if poly.len() >= 3 {
                 out.push(Prim::Polygon { pts: poly, fill, stroke: None });
             }
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Solid bands clipped to the annular sector of an inner radius `r_inner` and outer radius
+/// `r_outer` around `(cx, cy)`, spanning `a0..a0 + sweep` (radians, 0 at 12 o'clock, clockwise).
+/// Used by pie and doughnut slices, the only non-rectangular shapes this module bands.
+pub(crate) fn wedge_bands(
+    cx: f32,
+    cy: f32,
+    r_outer: f32,
+    r_inner: f32,
+    a0: f32,
+    sweep: f32,
+    gradient: &ChartGradient,
+) -> Option<Vec<Prim>> {
+    if !(cx.is_finite() && cy.is_finite() && r_outer.is_finite() && r_inner.is_finite()) || r_outer <= 0.0 || sweep.abs() <= EPS {
+        return None;
+    }
+    let (angle, stops) = linear(gradient)?;
+    let inner = r_inner.max(0.0).min(r_outer);
+    let dir = direction(angle);
+    // The sector outline is the subject: the outer arc, then the inner arc back (or the centre
+    // for a full pie slice). The bands are convex slabs clipped against it.
+    let steps = ((r_outer * sweep.abs() / 2.0).ceil() as usize).clamp(4, 256);
+    let at = |r: f32, a: f32| [cx + r * a.sin(), cy - r * a.cos()];
+    let mut poly: Vec<[f32; 2]> = (0..=steps).map(|k| at(r_outer, a0 + sweep * k as f32 / steps as f32)).collect();
+    if inner > 0.0 {
+        poly.extend((0..=steps).rev().map(|k| at(inner, a0 + sweep * k as f32 / steps as f32)));
+    } else {
+        poly.push([cx, cy]);
+    }
+    let mut lo = f32::INFINITY;
+    let mut hi = f32::NEG_INFINITY;
+    for p in &poly {
+        let d = p[0] * dir[0] + p[1] * dir[1];
+        lo = lo.min(d);
+        hi = hi.max(d);
+    }
+    if hi - lo <= EPS {
+        return None;
+    }
+    let step = (hi - lo) / BANDS as f32;
+    let mut out = Vec::new();
+    for i in 0..BANDS {
+        let t0 = lo + step * i as f32;
+        let t1 = if i + 1 == BANDS { hi } else { t0 + step };
+        let fill = color_at(&stops, ((t0 + t1) * 0.5 - lo) / (hi - lo));
+        let band = clip(&clip(&poly, dir, t0, true), dir, t1, false);
+        if band.len() >= 3 {
+            out.push(Prim::Polygon { pts: band, fill, stroke: None });
         }
     }
     (!out.is_empty()).then_some(out)

@@ -1,4 +1,5 @@
 use super::effects;
+use super::fill;
 use super::frame::{Bx, CatAxis, ValAxis, frame, on, value_range};
 use super::legend::{cat_label, point_color};
 use super::points;
@@ -188,8 +189,18 @@ struct Ring {
     stroke: Option<(Rgba, f32)>,
 }
 
-/// A wedge of `ring`, split at 12 o'clock when it crosses the end of the circle.
-fn wedge(ctx: &mut Ctx, ring: &Ring, a0: f32, sweep: f32, fill: Rgba, fx: Option<&gridcraft_model::ChartEffects>) {
+/// A wedge of `ring`, split at 12 o'clock when it crosses the end of the circle. A renderable
+/// point gradient replaces the flat fill with bands clipped to the sector; when the sector is too
+/// degenerate to band, the gradient's midpoint colour is used instead.
+fn wedge(
+    ctx: &mut Ctx,
+    ring: &Ring,
+    a0: f32,
+    sweep: f32,
+    fill: Rgba,
+    gradient: Option<&gridcraft_model::ChartGradient>,
+    fx: Option<&gridcraft_model::ChartEffects>,
+) {
     let Ring { cx, cy, outer, inner, stroke } = *ring;
     if sweep <= 1e-4 {
         return;
@@ -198,16 +209,30 @@ fn wedge(ctx: &mut Ctx, ring: &Ring, a0: f32, sweep: f32, fill: Rgba, fx: Option
     // after them (and before the separator line so the line stays crisp).
     let start = a0.rem_euclid(TAU);
     let fx = fx.filter(|e| !e.is_default());
-    let shape = effects::Shape::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1: start + sweep };
+    let a1 = start + sweep;
+    let bands = gradient.and_then(|g| fill::wedge_bands(cx, cy, outer, inner, start, sweep, g));
+    let fill = match (gradient, &bands) {
+        (Some(g), None) => fill::mid_color(g),
+        _ => fill,
+    };
+    let shape = effects::Shape::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1 };
     if let Some(fx) = fx {
         ctx.out.extend(effects::backdrop(&shape, fill, fx));
     }
+    if let Some(bands) = bands {
+        ctx.out.extend(bands);
+        if let Some((color, width)) = stroke {
+            ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
+        }
+        if let Some(fx) = fx {
+            ctx.out.extend(effects::overlay(&shape, fill, fx));
+        }
+        return;
+    }
     // A slice that starts past 12 o'clock still has to be split against 12 o'clock, not against
     // its unwrapped start: otherwise the half after TAU is drawn from 0 over its neighbours.
-    let a0 = start;
-    let a1 = a0 + sweep;
     if a1 <= TAU {
-        ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0, a1, fill, stroke });
+        ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1, fill, stroke });
         if let Some(fx) = fx {
             ctx.out.extend(effects::overlay(&shape, fill, fx));
         }
@@ -215,29 +240,50 @@ fn wedge(ctx: &mut Ctx, ring: &Ring, a0: f32, sweep: f32, fill: Rgba, fx: Option
     }
     // The halves are filled without a stroke: each would outline its own radial edge at 12
     // o'clock, painting the white separator straight through the slice.
-    ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0, a1: TAU, fill, stroke: None });
+    ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1: TAU, fill, stroke: None });
     ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: 0.0, a1: a1 - TAU, fill, stroke: None });
     if let Some(fx) = fx {
         ctx.out.extend(effects::overlay(&shape, fill, fx));
     }
     if let Some((color, width)) = stroke {
-        // One outline for the whole slice: the outer and inner arcs run through 12 o'clock, and
-        // the two radial edges at the slice's own start and end close the path.
-        let arc = |r: f32, from: f32, to: f32| -> Vec<[f32; 2]> {
-            let steps = ((r.abs() * (to - from).abs() / 2.0).ceil() as usize).clamp(4, 512);
-            let at = |a: f32| [cx + r * a.sin(), cy - r * a.cos()];
-            (0..=steps).map(|k| at(from + (to - from) * k as f32 / steps as f32)).collect()
-        };
-        let mut pts = arc(outer, a0, a1);
-        if inner > 0.0 {
-            pts.extend(arc(inner, a1, a0));
-        } else {
-            pts.push([cx, cy]);
-        }
-        let start = pts[0];
-        pts.push(start);
-        ctx.out.push(Prim::Line { pts, color, width, dash: false });
+        ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
     }
+}
+
+/// Bands pie/doughnut slices may spend on point gradients; beyond it the slices keep the
+/// gradient's midpoint colour, keeping the primitive list bounded.
+const MAX_GRADIENT_WEDGE_BANDS: usize = 4096;
+
+/// A point's renderable gradient when the shared band budget still affords it.
+fn wedge_gradient<'a>(
+    gradient: Option<&'a gridcraft_model::ChartGradient>,
+    budget: &mut usize,
+) -> Option<&'a gridcraft_model::ChartGradient> {
+    let gradient = gradient.filter(|g| fill::renderable(g))?;
+    if *budget < fill::BANDS {
+        return None;
+    }
+    *budget -= fill::BANDS;
+    Some(gradient)
+}
+
+/// One outline for a whole slice: the outer and inner arcs run through 12 o'clock, and the two
+/// radial edges at the slice's own start and end close the path.
+fn wedge_outline(cx: f32, cy: f32, outer: f32, inner: f32, a0: f32, a1: f32) -> Vec<[f32; 2]> {
+    let arc = |r: f32, from: f32, to: f32| -> Vec<[f32; 2]> {
+        let steps = ((r.abs() * (to - from).abs() / 2.0).ceil() as usize).clamp(4, 512);
+        let at = |a: f32| [cx + r * a.sin(), cy - r * a.cos()];
+        (0..=steps).map(|k| at(from + (to - from) * k as f32 / steps as f32)).collect()
+    };
+    let mut pts = arc(outer, a0, a1);
+    if inner > 0.0 {
+        pts.extend(arc(inner, a1, a0));
+    } else {
+        pts.push([cx, cy]);
+    }
+    let start = pts[0];
+    pts.push(start);
+    pts
 }
 
 pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inner: f32, names: bool) {
@@ -257,20 +303,23 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
     let role = if names { "x_axis" } else { "data_labels" };
     let mut a = (chart.first_slice_angle % 360) as f32 * TAU / 360.0;
     let fx = chart.format.series.get(&0).map(|f| &f.effects);
+    let mut band_budget = MAX_GRADIENT_WEDGE_BANDS;
     let mut labels = Vec::new();
     for (j, v) in vals.iter().enumerate() {
         let sweep = (*v / total) as f32 * TAU;
         if sweep > 1e-4 {
             // A slice's own format wins over its palette colour; the white separator is the default.
             let (fill, stroke) = points::point_fill(chart, 0, j, point_color(data, j), Some((WHITE, 1.5)));
-            wedge(ctx, &Ring { cx, cy, outer: r, inner: ri, stroke }, a, sweep, fill, fx);
+            let gradient = wedge_gradient(points::point(chart, 0, j).and_then(|p| p.gradient.as_ref()), &mut band_budget);
+            let label_fill = gradient.map_or(fill, fill::mid_color);
+            wedge(ctx, &Ring { cx, cy, outer: r, inner: ri, stroke }, a, sweep, fill, gradient, fx);
             if (chart.data_labels || names) && vals.len() <= MAX_LABELS {
                 let t = if names { cat_label(data, j) } else { f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None) };
                 let mid = a + sweep / 2.0;
                 let rr = if ri > 0.0 { (r + ri) / 2.0 } else { r * 0.65 };
                 let room = sweep * rr;
                 if ctx.tw(&t, LABEL_SIZE) <= room.max(r - ri) && room >= LABEL_SIZE {
-                    labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, on(fill)));
+                    labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, on(label_fill)));
                 }
             }
         }
@@ -318,6 +367,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
         })
         .collect();
     let mut budget = MAX_WEDGES;
+    let mut band_budget = MAX_GRADIENT_WEDGE_BANDS;
     let mut labels = Vec::new();
     for (k, (si, s, outer, inner)) in rings.iter().enumerate() {
         // The white separator is 1.5 units wide, wider than a one-pixel band: on a thin ring it
@@ -340,13 +390,16 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
             let sweep = (v / total) as f32 * TAU;
             if sweep > 1e-4 {
                 let (fill, stroke) = points::point_fill(chart, *si, j, point_color(data, j), stroke);
-                wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill, fx);
+                let gradient =
+                    wedge_gradient(points::point(chart, *si, j).and_then(|p| p.gradient.as_ref()), &mut band_budget);
+                let label_fill = gradient.map_or(fill, fill::mid_color);
+                wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill, gradient, fx);
                 if chart.data_labels && n <= MAX_LABELS {
                     let t = f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None);
                     let mid = a + sweep / 2.0;
                     let rr = (outer + inner) / 2.0;
                     if ctx.tw(&t, LABEL_SIZE) <= (sweep * rr).max(outer - inner) && sweep * rr >= LABEL_SIZE {
-                        labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, on(fill)));
+                        labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, on(label_fill)));
                     }
                 }
             }

@@ -3106,3 +3106,121 @@ fn unrenderable_gradients_leave_the_drawing_identical() {
     text.format.text.insert("title".into(), gridcraft_model::ChartTextFormat { gradient: Some(red_blue(90.0)), ..Default::default() });
     assert_eq!(baseline, render(&text, &data, 400.0, 300.0, &ApproxMeasure));
 }
+
+/// Interpolated pure green→yellow band colour (green stays 255, blue stays 0 as red rises).
+fn is_green_yellow_band(color: Rgba) -> bool {
+    color[1] == 255 && color[2] == 0 && color[3] == 255
+}
+
+fn green_yellow(angle: f32) -> gridcraft_model::ChartGradient {
+    let mut gradient = gridcraft_model::ChartGradient::two_stop([0, 255, 0, 255], [255, 255, 0, 255]);
+    gradient.angle = Some(angle);
+    gradient
+}
+
+fn bands_matching(prims: &[Prim], pred: fn(Rgba) -> bool) -> usize {
+    prims
+        .iter()
+        .filter(|p| match p {
+            Prim::Rect { fill: Some(fill), .. } | Prim::Polygon { fill, .. } => pred(*fill),
+            _ => false,
+        })
+        .count()
+}
+
+fn plain_column() -> (Chart, ChartData) {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let data = ChartData {
+        categories: ["A", "B", "C", "D"].map(String::from).to_vec(),
+        series: vec![series("S", &[10.0, 20.0, 30.0, 40.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    (c, data)
+}
+
+#[test]
+fn bar_point_gradient_bands_its_bar_and_ignores_the_series_fill() {
+    let (mut c, data) = plain_column();
+    let series_color = [20, 96, 130, 255];
+    c.format.point_mut(0, 1).gradient = Some(red_blue(0.0));
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    let bands = gradient_bands(&prims);
+    assert!(bands.len() > 10, "{} band primitives for one bar", bands.len());
+    let solid = prims.iter().filter(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == series_color)).count();
+    assert_eq!(solid, 3, "the other three bars keep the series fill");
+}
+
+#[test]
+fn point_solid_fill_wins_over_the_series_gradient() {
+    let (mut c, data) = plain_column();
+    let point_color = [9, 9, 9, 255];
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(red_blue(0.0)), ..Default::default() });
+    c.format.point_mut(0, 1).fill_color = Some(point_color);
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == point_color)), "the point's solid fill is painted");
+    let bands = gradient_bands(&prims);
+    assert!(bands.len() >= 24 * 3, "{} band primitives for the three un-overridden bars", bands.len());
+    assert!(bands.len() < 24 * 4, "the overridden bar is not banded: {}", bands.len());
+}
+
+#[test]
+fn point_gradient_wins_over_its_solid_fill_and_the_series_gradient() {
+    let (mut c, data) = plain_column();
+    let point_solid = [9, 9, 9, 255];
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(green_yellow(0.0)), ..Default::default() });
+    c.format.point_mut(0, 1).gradient = Some(red_blue(0.0));
+    c.format.point_mut(0, 1).fill_color = Some(point_solid);
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == point_solid)), "the point gradient replaces its solid fill");
+    assert!(gradient_bands(&prims).len() >= 24, "the point's own gradient is drawn");
+    let series_bands = bands_matching(&prims, is_green_yellow_band);
+    assert!(series_bands >= 24 * 3, "{series_bands} series-gradient bands for the other bars");
+    assert!(series_bands < 24 * 4, "the point bar does not keep the series gradient: {series_bands}");
+}
+
+#[test]
+fn pie_point_gradient_bands_the_slice_with_finite_polygons() {
+    let mut c = chart(ChartKind::Pie);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let data = ChartData {
+        categories: ["A".into(), "B".into()].to_vec(),
+        series: vec![series("S", &[1.0, 1.0], [20, 96, 130, 255], ChartKind::Pie)],
+        ..Default::default()
+    };
+    c.format.point_mut(0, 1).gradient = Some(red_blue(0.0));
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    let bands = gradient_bands(&prims);
+    assert!(bands.len() > 10, "{} wedge band primitives", bands.len());
+    assert!(prims.iter().any(|p| matches!(p, Prim::Wedge { .. })), "the un-overridden slice stays a solid wedge");
+    assert!(prims.iter().all(|p| match p {
+        Prim::Polygon { pts, .. } => pts.len() >= 3 && pts.iter().all(|q| q[0].is_finite() && q[1].is_finite()),
+        _ => true,
+    }));
+}
+
+#[test]
+fn unrenderable_point_gradients_leave_the_bars_identical() {
+    let (base, data) = plain_column();
+    let baseline = render(&base, &data, 400.0, 300.0, &ApproxMeasure);
+
+    let mut empty = base.clone();
+    empty.format.point_mut(0, 1).gradient = Some(gridcraft_model::ChartGradient::default());
+    assert_eq!(baseline, render(&empty, &data, 400.0, 300.0, &ApproxMeasure));
+
+    let mut radial = base.clone();
+    let mut circle = red_blue(0.0);
+    circle.angle = None;
+    circle.path = Some(gridcraft_model::ChartGradientPath::Circle);
+    radial.format.point_mut(0, 1).gradient = Some(circle);
+    assert_eq!(baseline, render(&radial, &data, 400.0, 300.0, &ApproxMeasure));
+}
+

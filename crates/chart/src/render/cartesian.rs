@@ -16,6 +16,16 @@ use super::{
 /// midpoint colour, keeping the primitive list bounded for charts with many wide bars.
 const MAX_GRADIENT_BAR_BANDS: usize = 4096;
 
+/// `gradient` when the remaining band budget can afford its bands, else `None` (the bar keeps the
+/// gradient's midpoint colour). Consumes the bands from `budget` on success.
+fn band<'a>(gradient: &'a gridcraft_model::ChartGradient, budget: &mut usize) -> Option<&'a gridcraft_model::ChartGradient> {
+    if *budget < fill::BANDS {
+        return None;
+    }
+    *budget -= fill::BANDS;
+    Some(gradient)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fam {
     Col,
@@ -470,7 +480,10 @@ fn draw_bar_series(ctx: &mut Ctx, chart: &Chart, s: &SeriesData, row: &[Option<(
     for (j, sp) in row.iter().enumerate() {
         let Some((b, t)) = sp else { continue };
         let (fill, stroke) = if per_point { points::fill(chart, opts.series, Some(j), s.color, base_stroke) } else { (series_fill, series_stroke) };
-        let point_fill = per_point && points::point(chart, opts.series, j).is_some_and(|p| p.fill_color.is_some());
+        let point = per_point.then(|| points::point(chart, opts.series, j)).flatten();
+        // Point gradient > point solid fill > series gradient > series solid > default.
+        let point_gradient = point.and_then(|p| p.gradient.as_ref()).filter(|g| fill::renderable(g));
+        let point_fill = point.is_some_and(|p| p.fill_color.is_some());
         let baseline = if sc.logarithmic && *b <= 0.0 { sc.min } else { *b };
         let (pb, pt) = (val_pos(baseline, sc, g), val_pos(*t, sc, g));
         let c = cat_center(g, j);
@@ -479,13 +492,18 @@ fn draw_bar_series(ctx: &mut Ctx, chart: &Chart, s: &SeriesData, row: &[Option<(
         if cull {
             sink.bar(ctx, true, c, lo, len);
         } else {
-            // A point's own fill overrides the series gradient; the band budget degrades the
-            // remaining bars to the gradient's midpoint colour.
-            let gradient = series_gradient.filter(|_| !point_fill && band_budget >= fill::BANDS);
-            if gradient.is_some() {
-                band_budget -= fill::BANDS;
-            }
-            let fill = if series_gradient.is_some() && !point_fill { solid } else { fill };
+            // A point gradient beats its own solid fill and the series gradient; a point solid
+            // fill beats the series gradient. The band budget degrades the remaining bars to the
+            // gradient's midpoint colour.
+            let (gradient, fill) = if let Some(g) = point_gradient {
+                (band(g, &mut band_budget), fill::mid_color(g))
+            } else if point_fill {
+                (None, fill)
+            } else if let Some(g) = series_gradient {
+                (band(g, &mut band_budget), solid)
+            } else {
+                (None, fill)
+            };
             let rect = if g.horizontal {
                 let y = c + g.group_width / 2.0 - g.bw - opts.slot * g.separation * g.bw;
                 Bx { x: lo, y, w: len, h: g.bw }
