@@ -8,6 +8,7 @@ mod chart_bool_default;
 mod chart_combo_kinds;
 mod chart_data_table;
 mod chart_line_percent_stacked;
+mod chart_points;
 mod chart_read_tests;
 mod chart_ref_offsets;
 mod chart_roundtrip_fixes;

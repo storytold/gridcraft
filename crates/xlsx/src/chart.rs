@@ -852,8 +852,10 @@ fn read_format(root: &El, plot: &El, series: &[Series]) -> gridcraft_model::Char
             if matches!(kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Stock) {
                 // These groups keep per-series overrides in the GridCraft extension; native XML
                 // intentionally contains only the chart kind's defaults.
-                if let Some(style) = custom {
-                    format.series.insert(index, style.clone());
+                let mut style = custom.cloned().unwrap_or_default();
+                style.points = read_series_points(ser, custom);
+                if style != gridcraft_model::ChartSeriesFormat::default() {
+                    format.series.insert(index, style);
                 }
                 series_index += 1;
                 continue;
@@ -951,6 +953,7 @@ fn read_format(root: &El, plot: &El, series: &[Series]) -> gridcraft_model::Char
             if let Some(custom) = custom {
                 merge_stored_series(&mut spec, custom, ser, bar_area);
             }
+            spec.points = read_series_points(ser, custom);
             if spec != gridcraft_model::ChartSeriesFormat::default() {
                 format.series.insert(index, spec);
             }
@@ -1104,6 +1107,104 @@ fn read_rgba(fill: &El) -> Option<[u8; 4]> {
     let rgb = Color::from_hex(color.attr("val")?)?.resolve(&Default::default())?;
     let alpha = color.child_val("alpha").and_then(|v| v.parse::<f32>().ok()).unwrap_or(100000.0).clamp(0.0, 100000.0);
     Some([rgb[0], rgb[1], rgb[2], (alpha * 255.0 / 100000.0).round() as u8])
+}
+
+/// Marker symbols a point override may state, in the model's spelling.
+const POINT_MARKERS: [&str; 9] = ["none", "circle", "square", "diamond", "triangle", "cross", "plus", "star", "dash"];
+/// Most per-point overrides kept per series (Excel emits one `c:dPt` per formatted point).
+const MAX_POINT_FORMATS: usize = 1024;
+
+fn read_point_marker(marker: &El) -> Option<String> {
+    match marker.child_val("symbol")? {
+        "x" => Some("cross".into()),
+        value if POINT_MARKERS.contains(&value) => Some(value.into()),
+        _ => None,
+    }
+}
+
+/// The point's `spPr` fill and line (solid colours only) and `marker`; `None` when it states
+/// nothing the model keeps.
+fn read_point_format(d: &El) -> Option<gridcraft_model::ChartPointFormat> {
+    let sp = d.child("spPr");
+    let ln = sp.and_then(|sp| sp.child("ln"));
+    let marker = d.child("marker");
+    let point = gridcraft_model::ChartPointFormat {
+        fill_color: sp.and_then(|sp| sp.child("solidFill")).and_then(read_rgba),
+        line_color: ln.and_then(|ln| ln.child("solidFill")).and_then(read_rgba),
+        line_width: ln.and_then(|ln| ln.attr("w")).and_then(|w| w.parse::<f32>().ok()).map(|w| w / 12700.0),
+        marker: marker.and_then(read_point_marker),
+        marker_size: marker.and_then(|m| m.child_val("size")).and_then(|size| size.parse::<f32>().ok()),
+    };
+    (point != gridcraft_model::ChartPointFormat::default()).then_some(point)
+}
+
+/// Number of data points a series' cached categories or values state, bounding `c:dPt` indices.
+fn point_count(ser: &El) -> Option<u32> {
+    ["val", "yVal", "cat", "xVal"].into_iter().find_map(|tag| {
+        let data = ser.child(tag)?;
+        ["numRef", "strRef", "numLit", "strLit", "multiLvlStrRef"].into_iter().find_map(|kind| {
+            let source = data.child(kind)?;
+            let cache = source.child("numCache").or_else(|| source.child("strCache")).or_else(|| source.child("multiLvlStrCache")).unwrap_or(source);
+            cache.child("ptCount")?.attr_u32("val")
+        })
+    })
+}
+
+/// The series' `<c:dPt>` overrides by point index: out-of-range indices and repeats are ignored
+/// (the first entry for an index wins) and at most [`MAX_POINT_FORMATS`] are kept.
+fn read_point_formats(ser: &El, count: Option<u32>) -> std::collections::BTreeMap<u16, gridcraft_model::ChartPointFormat> {
+    let mut points = std::collections::BTreeMap::new();
+    for d in ser.kids("dPt") {
+        let Some(index) = d.child("idx").and_then(|idx| idx.attr_u32("val")) else { continue };
+        if count.is_some_and(|count| index >= count) {
+            continue;
+        }
+        let index = index.min(u32::from(u16::MAX)) as u16;
+        if points.contains_key(&index) || points.len() >= MAX_POINT_FORMATS {
+            continue;
+        }
+        if let Some(point) = read_point_format(d) {
+            points.insert(index, point);
+        }
+    }
+    points
+}
+
+/// A native point override over its stored extension counterpart, property by property.
+fn merge_native_point(
+    native: &gridcraft_model::ChartPointFormat,
+    custom: Option<&gridcraft_model::ChartPointFormat>,
+) -> gridcraft_model::ChartPointFormat {
+    let mut point = custom.cloned().unwrap_or_default();
+    if native.fill_color.is_some() {
+        point.fill_color = native.fill_color;
+    }
+    if native.line_color.is_some() {
+        point.line_color = native.line_color;
+    }
+    if native.line_width.is_some() {
+        point.line_width = native.line_width;
+    }
+    if native.marker.is_some() {
+        point.marker = native.marker.clone();
+    }
+    if native.marker_size.is_some() {
+        point.marker_size = native.marker_size;
+    }
+    point
+}
+
+/// The series' native point overrides merged over the stored extension's, property by property.
+fn read_series_points(
+    ser: &El,
+    custom: Option<&gridcraft_model::ChartSeriesFormat>,
+) -> std::collections::BTreeMap<u16, gridcraft_model::ChartPointFormat> {
+    let mut points = custom.map(|style| style.points.clone()).unwrap_or_default();
+    for (index, native) in read_point_formats(ser, point_count(ser)) {
+        let merged = merge_native_point(&native, points.get(&index));
+        points.insert(index, merged);
+    }
+    points
 }
 
 /// Explicit text properties of an `a:defRPr` / `a:rPr`: size in points, weight, italics,
@@ -1298,6 +1399,17 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
             .marker
             .take()
             .filter(|marker| matches!(marker.as_str(), "none" | "circle" | "square" | "diamond" | "triangle" | "cross" | "plus" | "star" | "dash"));
+        let mut kept = 0;
+        style.points.retain(|_, point| {
+            sanitize_width(&mut point.line_width);
+            point.marker_size = point.marker_size.filter(|value| value.is_finite() && (2.0..=72.0).contains(value));
+            point.marker = point.marker.take().filter(|marker| POINT_MARKERS.contains(&marker.as_str()));
+            if *point == gridcraft_model::ChartPointFormat::default() {
+                return false;
+            }
+            kept += 1;
+            kept <= MAX_POINT_FORMATS
+        });
     }
     format.series.retain(|_, style| *style != gridcraft_model::ChartSeriesFormat::default());
 
@@ -1481,7 +1593,13 @@ mod native_merge_tests {
 
     #[test]
     fn native_surface_merges_only_components_present_in_xml() {
-        let mut surface = gridcraft_model::ChartSurface { fill: Some([10, 20, 30, 255]), border: Some([40, 50, 60, 255]), border_width: Some(3.0) };
+        let mut surface = gridcraft_model::ChartSurface {
+            fill: Some([10, 20, 30, 255]),
+            border: Some([40, 50, 60, 255]),
+            border_width: Some(3.0),
+            effects: Default::default(),
+            gradient: Default::default(),
+        };
         let native = crate::xml::parse(b"<spPr><ln w=\"25400\"/></spPr>").unwrap();
 
         merge_native_surface(&mut surface, Some(&native));
@@ -1818,6 +1936,55 @@ fn multi_level_cat(f: &str, values: &str, wb: &Workbook, si: usize) -> Option<St
     Some(s)
 }
 
+/// `<c:dPt>` with children in schema order: idx, marker, spPr. Only the properties the point
+/// states are emitted.
+fn point_xml(index: u16, point: &gridcraft_model::ChartPointFormat) -> String {
+    let mut x = format!("<c:dPt><c:idx val=\"{index}\"/>");
+    if point.marker.is_some() || point.marker_size.is_some() {
+        x.push_str("<c:marker>");
+        if let Some(marker) = &point.marker {
+            let marker = match marker.as_str() {
+                "none" => "none",
+                "circle" => "circle",
+                "square" => "square",
+                "diamond" => "diamond",
+                "triangle" => "triangle",
+                "cross" | "x" => "x",
+                "plus" => "plus",
+                "star" => "star",
+                "dash" => "dash",
+                _ => "circle",
+            };
+            let _ = write!(x, "<c:symbol val=\"{marker}\"/>");
+        }
+        if let Some(size) = point.marker_size.filter(|size| size.is_finite()) {
+            let _ = write!(x, "<c:size val=\"{}\"/>", size.round().clamp(2.0, 72.0) as u32);
+        }
+        x.push_str("</c:marker>");
+    }
+    if point.fill_color.is_some() || point.line_color.is_some() || point.line_width.is_some() {
+        x.push_str("<c:spPr>");
+        if let Some(fill) = point.fill_color {
+            let _ = write!(x, "<a:solidFill>{}</a:solidFill>", rgba_xml(fill));
+        }
+        if point.line_color.is_some() || point.line_width.is_some() {
+            x.push_str("<a:ln");
+            if let Some(width) = point.line_width.filter(|width| width.is_finite()) {
+                let emu = (f64::from(width) * 12700.0).round().clamp(0.0, 20_116_800.0) as u32;
+                let _ = write!(x, " w=\"{emu}\"");
+            }
+            if let Some(line) = point.line_color {
+                let _ = write!(x, "><a:solidFill>{}</a:solidFill></a:ln>", rgba_xml(line));
+            } else {
+                x.push_str("/>");
+            }
+        }
+        x.push_str("</c:spPr>");
+    }
+    x.push_str("</c:dPt>");
+    x
+}
+
 /// Native series styling; the GridCraft extension retains properties not represented here.
 fn series_format_xml(spec: &gridcraft_model::ChartSeriesFormat, idx: usize, g: G, color: Option<&str>) -> String {
     let mut x = String::new();
@@ -1906,6 +2073,7 @@ fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>) -> String {
     };
     // These groups color individual slices or use stock-specific no-fill lines.
     // Keep their series overrides in the extension without flattening native styling.
+    let stored = spec;
     let spec = spec.filter(|_| !matches!(g, G::Pie | G::Doughnut | G::Stock));
     let smooth = spec.and_then(|s| s.smooth).unwrap_or(s.smooth);
     let mut x = format!("<c:ser><c:idx val=\"{idx}\"/><c:order val=\"{idx}\"/>");
@@ -1951,6 +2119,20 @@ fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>) -> String {
         }
         G::Bubble => x.push_str("<c:invertIfNegative val=\"0\"/>"),
         _ => {}
+    }
+    // Per-point overrides follow the series marker (line, scatter, radar) or invertIfNegative
+    // (bar, bubble), before dLbls and trendlines. Pie, doughnut and stock series state only
+    // these overrides natively.
+    let points = match g {
+        G::Pie | G::Doughnut | G::Stock => stored,
+        _ => spec,
+    };
+    if let Some(points) = points {
+        for (index, point) in &points.points {
+            if *point != gridcraft_model::ChartPointFormat::default() {
+                x.push_str(&point_xml(*index, point));
+            }
+        }
     }
     // Trendlines sit between dLbls and the data in CT_LineSer, CT_BarSer, CT_AreaSer,
     // CT_ScatterSer and CT_BubbleSer; pie and radar series have none.
