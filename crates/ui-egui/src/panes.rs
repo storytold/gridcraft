@@ -834,6 +834,99 @@ fn chart_section_with(ui: &mut Ui, label: &str, default_open: bool, body: impl F
     });
 }
 
+/// The text-formatting block an element's Text Options pages edit. Data labels carry their own
+/// block inside `data_label_options`; every other element uses the chart-format text roles.
+fn chart_element_text(
+    format: &mut gridcraft_engine::model::ChartFormat,
+    element: crate::chartview::ChartElement,
+) -> Option<&mut gridcraft_engine::model::ChartTextFormat> {
+    if element == crate::chartview::ChartElement::DataLabels {
+        return Some(&mut format.data_label_options.get_or_insert_default().text);
+    }
+    crate::chart_tools::text_role(element).map(|role| format.text.entry(role.to_string()).or_default())
+}
+
+/// The DrawingML data-label positions the pane offers, in Excel's order. Chart kinds vary in what
+/// they accept; unsupported entries stay visible but disabled so the reason stays discoverable.
+const DATA_LABEL_POSITIONS: [(&str, &str); 9] = [
+    ("center", "Center"),
+    ("insideEnd", "Inside End"),
+    ("insideBase", "Inside Base"),
+    ("outsideEnd", "Outside End"),
+    ("bestFit", "Best Fit"),
+    ("above", "Above"),
+    ("below", "Below"),
+    ("left", "Left"),
+    ("right", "Right"),
+];
+
+/// Whether `kind` places its data labels at `position`, matching Excel's per-chart-type list.
+fn data_label_position_supported(kind: gridcraft_engine::model::ChartKind, position: &str) -> bool {
+    use gridcraft_engine::model::ChartKind::*;
+    match kind {
+        ColumnClustered | ColumnStacked | ColumnStacked100 | BarClustered | BarStacked | BarStacked100 | Histogram | Waterfall | Funnel => {
+            matches!(position, "center" | "insideEnd" | "insideBase" | "outsideEnd")
+        }
+        Line | LineMarkers | LineStacked | LineStacked100 | LineStacked100Markers | Scatter | ScatterLines | Bubble => {
+            matches!(position, "center" | "above" | "below" | "left" | "right")
+        }
+        Pie | Doughnut => matches!(position, "center" | "insideEnd" | "outsideEnd" | "bestFit"),
+        Area | AreaStacked | AreaStacked100 => matches!(position, "center" | "insideEnd" | "insideBase"),
+        Radar | Stock => matches!(position, "center"),
+        Treemap | Sunburst | BoxWhisker => false,
+        Combo => true,
+    }
+}
+
+/// Format Axis ▸ Display units: the divisor applied to the axis labels, with Excel's presets and
+/// a custom divisor. `None` leaves the labels unscaled. `custom_id` remembers that Custom was
+/// picked while the divisor still matches a preset, which the value alone cannot express.
+fn chart_display_units(ui: &mut Ui, axis: &mut gridcraft_engine::model::ChartAxis, custom_id: egui::Id) -> bool {
+    const PRESETS: [(&str, Option<f64>); 10] = [
+        ("None", None),
+        ("Hundreds", Some(100.0)),
+        ("Thousands", Some(1_000.0)),
+        ("Ten Thousands", Some(10_000.0)),
+        ("Hundred Thousands", Some(100_000.0)),
+        ("Millions", Some(1_000_000.0)),
+        ("Ten Millions", Some(10_000_000.0)),
+        ("Hundred Millions", Some(100_000_000.0)),
+        ("Billions", Some(1_000_000_000.0)),
+        ("Trillions", Some(1_000_000_000_000.0)),
+    ];
+    let preset = PRESETS.iter().find(|(_, value)| *value == axis.display_unit);
+    let mut custom = ui.ctx().data_mut(|d| d.get_temp::<bool>(custom_id)).unwrap_or(false)
+        || (axis.display_unit.is_some() && preset.is_none());
+    let mut changed = false;
+    let mut pick: Option<Option<f64>> = None;
+    ui.horizontal(|ui| {
+        ui.label(crate::widgets::tr(ui, "Display Units"));
+        ComboBox::from_id_salt("axis_display_units")
+            .selected_text(crate::widgets::tr(ui, if custom { "Custom" } else { preset.map_or("Custom", |(label, _)| *label) }))
+            .show_ui(ui, |ui| {
+                for (label, value) in PRESETS {
+                    if ui.selectable_label(preset.is_some_and(|(current, _)| *current == label), crate::widgets::tr(ui, label)).clicked() {
+                        pick = Some(value);
+                        custom = false;
+                    }
+                }
+                if ui.selectable_label(custom, crate::widgets::tr(ui, "Custom")).clicked() {
+                    custom = true;
+                }
+            });
+    });
+    if let Some(value) = pick {
+        axis.display_unit = value;
+        changed = true;
+    }
+    if custom || (axis.display_unit.is_some() && PRESETS.iter().all(|(_, value)| *value != axis.display_unit)) {
+        changed |= chart_number(ui, "Custom Divisor", &mut axis.display_unit);
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(custom_id, custom));
+    changed |= ui.checkbox(&mut axis.display_unit_label, crate::widgets::tr(ui, "Show display unit label")).changed();
+    changed
+}
+
 /// Familiar Current Selection / Axis Options / Fill & Line controls, backed by chart.set.
 fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engine::model::Chart) {
     use crate::chartview::{ChartElement, select_element, selected_element};
@@ -927,9 +1020,8 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
         if category == 1 {
             ui.push_id(("chart_text_options", id, format!("{selected:?}"), page), |ui| match page {
                 21 => {
-                    if let Some(role) = crate::chart_tools::text_role(selected) {
-                        let effects = &mut format.text.entry(role.to_string()).or_default().effects;
-                        changed |= chart_effects_controls(ui, effects);
+                    if let Some(text) = chart_element_text(&mut format, selected) {
+                        changed |= chart_effects_controls(ui, &mut text.effects);
                     } else {
                         chart_disabled_section(ui, "Text Effects", "Text effects are not modelled for this element.");
                     }
@@ -937,11 +1029,10 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 22 => chart_disabled_section(ui, "Text Box", "Text box alignment, direction and margins are not modelled."),
                 _ => {
                     chart_section(ui, "Text Fill", |ui| {
-                        if let Some(role) = crate::chart_tools::text_role(selected) {
-                            let mut color = format.text.get(role).and_then(|text| text.color);
-                            let mut gradient = format.text.get(role).and_then(|text| text.gradient.clone());
+                        if let Some(text) = chart_element_text(&mut format, selected) {
+                            let mut color = text.color;
+                            let mut gradient = text.gradient.clone();
                             if chart_fill_gradient(ui, &mut color, &mut gradient) {
-                                let text = format.text.entry(role.to_string()).or_default();
                                 text.color = color;
                                 text.gradient = gradient;
                                 changed = true;
@@ -1007,6 +1098,10 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                             crate::widgets::tr(ui, if numeric { "Values in reverse order" } else { "Categories in reverse order" }),
                         )
                         .changed();
+                    if numeric {
+                        ui.separator();
+                        changed |= chart_display_units(ui, axis, egui::Id::unique(("axis_display_units_custom", x)));
+                    }
                 });
                 chart_section(ui, "Tick Marks", |ui| {
                     changed |= chart_tick_picker(ui, "Minor Tick Marks", &mut axis.minor_tick);
@@ -1112,6 +1207,13 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                     ui.label(crate::widgets::tr(ui, "Drag the title to reposition it."));
                 });
             }
+            ChartElement::Legend if page == 0 => {
+                changed |= chart_surface(ui, &mut format.legend);
+            }
+            ChartElement::DataLabels if page == 0 => {
+                let options = format.data_label_options.get_or_insert_default();
+                changed |= chart_surface(ui, &mut options.fill);
+            }
             ChartElement::Legend if page == 1 => {
                 chart_section(ui, "Legend Options", |ui| {
                     ui.label(crate::widgets::tr(ui, "Legend Position"));
@@ -1142,8 +1244,64 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                     if ui.checkbox(&mut on, crate::widgets::tr(ui, "Show Data Labels")).changed() {
                         app.run_or_alert("chart.set", json!({"chart":id,"dataLabels":on}));
                     }
-                    ui.label(crate::widgets::tr(ui, "Label contents, position and number format are set on the chart's label controls."));
-                    chart_disabled_section(ui, "Number", "Data-label number formats are not modelled.");
+                    let options = format.data_label_options.get_or_insert_default();
+                    ui.separator();
+                    ui.label(crate::widgets::tr(ui, "Label Contains"));
+                    changed |= ui.checkbox(&mut options.show_value, crate::widgets::tr(ui, "Value")).changed();
+                    changed |= ui.checkbox(&mut options.show_series_name, crate::widgets::tr(ui, "Series name")).changed();
+                    changed |= ui.checkbox(&mut options.show_category_name, crate::widgets::tr(ui, "Category name")).changed();
+                    changed |= ui.checkbox(&mut options.show_percentage, crate::widgets::tr(ui, "Percentage")).changed();
+                    changed |= ui.checkbox(&mut options.show_legend_key, crate::widgets::tr(ui, "Legend key")).changed();
+                    ui.label(crate::widgets::tr(ui, "Separator"));
+                    if let Some(separator) = crate::widgets::committed_text_labeled(
+                        ui,
+                        ui.scope_id().with("data_label_separator"),
+                        options.separator.as_deref().unwrap_or(""),
+                        None,
+                        crate::widgets::tr(ui, "Separator"),
+                    ) {
+                        options.separator = if separator.is_empty() { None } else { Some(separator) };
+                        changed = true;
+                    }
+                    ui.label(crate::widgets::tr(ui, "Position"));
+                    let position_label = options
+                        .position
+                        .as_deref()
+                        .and_then(|position| DATA_LABEL_POSITIONS.iter().find(|(value, _)| *value == position).map(|(_, label)| *label))
+                        .unwrap_or("Automatic");
+                    ComboBox::from_id_salt("data_label_position")
+                        .selected_text(crate::widgets::tr(ui, position_label))
+                        .show_ui(ui, |ui| {
+                            if ui.selectable_label(options.position.is_none(), crate::widgets::tr(ui, "Automatic")).clicked() {
+                                options.position = None;
+                                changed = true;
+                            }
+                            for (value, label) in DATA_LABEL_POSITIONS {
+                                let supported = data_label_position_supported(chart.kind, value);
+                                let response = ui.add_enabled(
+                                    supported,
+                                    egui::Button::selectable(options.position.as_deref() == Some(value), crate::widgets::tr(ui, label)),
+                                );
+                                if !supported {
+                                    response.on_disabled_hover_text(crate::widgets::tr(ui, "Not supported by this chart type."));
+                                } else if response.clicked() {
+                                    options.position = Some(value.to_string());
+                                    changed = true;
+                                }
+                            }
+                        });
+                    ui.label(crate::widgets::tr(ui, "Number Format"));
+                    if let Some(code) = crate::widgets::committed_text_labeled(
+                        ui,
+                        ui.scope_id().with("data_label_number_format"),
+                        options.number_format.as_deref().unwrap_or(""),
+                        None,
+                        crate::widgets::tr(ui, "Number Format"),
+                    ) {
+                        options.number_format = if code.trim().is_empty() { None } else { Some(code) };
+                        changed = true;
+                    }
+                    ui.small(crate::widgets::tr(ui, "Examples: 0.00; 0%; 0.00E+00."));
                 });
                 ui.label(crate::widgets::tr(ui, "Use Home > Font to format the selected chart text."));
             }

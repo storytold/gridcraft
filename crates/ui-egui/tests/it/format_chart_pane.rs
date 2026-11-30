@@ -1,7 +1,7 @@
 //! The Format pane's Excel-shaped frame: the element-specific title, the category tabs, the
 //! gallery tiles that select a page, the section order per element, and the Alt Text section.
 
-use egui::accesskit::Role;
+use egui::{Event, Key, Modifiers, accesskit::Role};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gridcraft_engine::Session;
 use gridcraft_engine::model::{ChartEffects, ChartGradientPath};
@@ -509,4 +509,161 @@ fn text_fill_offers_gradient_on_the_text_role() {
     click_fill_radio(&mut h, "Gradient Fill");
     let gradient = chart_format(&h, id).text.get("chart").and_then(|text| text.gradient.clone());
     assert_eq!(gradient.expect("the text role takes a gradient").stops.len(), 2);
+}
+
+/// Clicks a text field, replaces its text and presses Enter.
+fn retype_focused(h: &mut Harness, label: &str, text: &str) {
+    h.get_by_role_and_label(Role::TextInput, label).focus();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    for c in text.chars() {
+        h.input_mut().events.push(Event::Text(c.to_string()));
+        h.run_steps(2);
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+}
+
+/// Clicks a text field, replaces its text and presses Enter.
+fn retype(h: &mut Harness, field: egui::Rect, text: &str) {
+    let pos = field.center();
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    h.run_steps(1);
+    h.input_mut().events.push(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.step();
+    h.input_mut().events.push(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    for c in text.chars() {
+        h.input_mut().events.push(Event::Text(c.to_string()));
+        h.run_steps(2);
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+}
+
+#[test]
+fn legend_fill_and_border_bind_the_legend_surface() {
+    let (mut h, id) = open_pane();
+    select_element(&mut h, "Chart Area", "Legend");
+    click_pane_button(&mut h, "Fill & Line");
+    open_fill_section(&mut h);
+    let sets = chart_set_count(&h);
+    click_fill_radio(&mut h, "Solid Fill");
+    let format = chart_format(&h, id);
+    assert_eq!(format.legend.fill, Some([128, 128, 128, 255]), "the legend takes the solid fill");
+    assert!(format.chart_area.is_default(), "the chart area keeps its own fill");
+    assert_eq!(chart_set_count(&h), sets + 1, "the fill choice is one chart.set");
+
+    click_fill_radio(&mut h, "Gradient Fill");
+    assert!(chart_format(&h, id).legend.gradient.is_some(), "the legend takes a gradient");
+    assert!(chart_format(&h, id).chart_area.gradient.is_none(), "the chart area keeps its own gradient");
+}
+
+#[test]
+fn axis_display_units_write_the_divisor_and_the_label() {
+    let (mut h, id) = open_pane();
+    select_element(&mut h, "Chart Area", "Vertical Axis");
+    let label = h.query_by_label("Display Units").expect("the axis page names Display Units").rect();
+    let combo = h
+        .get_all_by_role(Role::ComboBox)
+        .find(|node| {
+            node.rect().left() > 800.0
+                && node.value().as_deref() == Some("None")
+                && (node.rect().center().y - label.center().y).abs() < 12.0
+        })
+        .expect("the axis page offers a display-units selector");
+    combo.click_accesskit();
+    h.run_steps(3);
+    h.get_all_by_role_and_label(Role::Button, "Thousands")
+        .find(|node| node.rect().left() > 800.0)
+        .expect("the display-units list offers Thousands")
+        .click_accesskit();
+    h.run_steps(3);
+    let sets = chart_set_count(&h);
+    assert_eq!(chart_format(&h, id).y_axis.display_unit, Some(1000.0), "Thousands divides the labels by 1000");
+    assert!(!chart_format(&h, id).y_axis.display_unit_label, "the label stays off until checked");
+    assert_eq!(sets, 1, "choosing units is one chart.set");
+
+    h.get_by_role_and_label(Role::CheckBox, "Show display unit label").click();
+    h.run_steps(2);
+    assert!(chart_format(&h, id).y_axis.display_unit_label, "the checkbox writes the label flag");
+    assert_eq!(chart_set_count(&h), sets + 1, "the checkbox is one chart.set");
+}
+
+#[test]
+fn data_label_options_write_contents_separator_and_number_format() {
+    let (mut h, id) = open_pane();
+    select_element(&mut h, "Chart Area", "Data Labels");
+    let sets = chart_set_count(&h);
+    h.get_by_role_and_label(Role::CheckBox, "Series name").click();
+    h.run_steps(2);
+    let options = chart_format(&h, id).data_label_options.expect("the label options are stored");
+    assert!(options.show_series_name, "the content checkbox writes the series-name flag");
+    assert!(options.show_value, "the default value stays on");
+    assert_eq!(chart_set_count(&h), sets + 1, "the checkbox is one chart.set");
+
+    h.get_by_role_and_label(Role::CheckBox, "Legend key").click();
+    h.run_steps(2);
+    assert!(chart_format(&h, id).data_label_options.expect("the options stay").show_legend_key);
+
+    let separator = h.get_by_role_and_label(Role::TextInput, "Separator").rect();
+    retype(&mut h, separator, " / ");
+    assert_eq!(
+        chart_format(&h, id).data_label_options.expect("the options stay").separator.as_deref(),
+        Some(" / "),
+        "the separator field writes its text"
+    );
+
+    retype_focused(&mut h, "Number Format", "0.0%");
+    assert_eq!(
+        chart_format(&h, id).data_label_options.expect("the options stay").number_format.as_deref(),
+        Some("0.0%"),
+        "the number-format field writes its code"
+    );
+}
+
+#[test]
+fn unsupported_data_label_positions_are_disabled() {
+    let (mut h, id) = open_pane();
+    select_element(&mut h, "Chart Area", "Data Labels");
+    h.get_all_by_role(Role::ComboBox)
+        .find(|node| node.rect().left() > 800.0 && node.value().as_deref() == Some("Automatic"))
+        .expect("the label page offers a Position selector")
+        .click_accesskit();
+    h.run_steps(3);
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Inside Base").accesskit_node().is_disabled(),
+        "a line chart cannot place labels inside a base"
+    );
+    assert!(
+        !h.get_by_role_and_label(Role::Button, "Above").accesskit_node().is_disabled(),
+        "Above is a line-chart position"
+    );
+    h.get_by_role_and_label(Role::Button, "Above").click_accesskit();
+    h.run_steps(3);
+    assert_eq!(
+        chart_format(&h, id).data_label_options.expect("the options are stored").position.as_deref(),
+        Some("above"),
+        "a supported position writes its DrawingML value"
+    );
+}
+
+#[test]
+fn browsing_the_legend_and_label_pages_writes_nothing() {
+    let (mut h, id) = open_pane();
+    assert!(chart_format(&h, id).is_default(), "an inserted chart starts with default formatting");
+    select_element(&mut h, "Chart Area", "Legend");
+    click_pane_button(&mut h, "Fill & Line");
+    open_fill_section(&mut h);
+    assert_eq!(chart_set_count(&h), 0, "browsing the legend pages sends no chart.set");
+    assert!(chart_format(&h, id).is_default(), "opening the legend pages leaves every option unset");
+
+    let (mut h, id) = open_pane();
+    select_element(&mut h, "Chart Area", "Data Labels");
+    assert_eq!(chart_set_count(&h), 0, "browsing the label page sends no chart.set");
+    assert!(chart_format(&h, id).is_default(), "opening the label page leaves every option unset");
+    assert!(chart_format(&h, id).data_label_options.is_none(), "no label options are stored until edited");
 }
