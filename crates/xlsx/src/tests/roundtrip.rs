@@ -412,6 +412,7 @@ fn sample() -> Workbook {
         alt: "Logo \"x\"".into(),
     });
     s.shapes.push(Shape {
+        preset: None,
         math: Default::default(),
         id: 11,
         kind: ShapeKind::Ellipse,
@@ -423,6 +424,7 @@ fn sample() -> Workbook {
         rotation: 30.0,
     });
     s.shapes.push(Shape {
+        preset: None,
         math: Default::default(),
         id: 12,
         kind: ShapeKind::Arrow,
@@ -434,6 +436,7 @@ fn sample() -> Workbook {
         rotation: 0.0,
     });
     s.shapes.push(Shape {
+        preset: None,
         math: Default::default(),
         id: 13,
         kind: ShapeKind::TextBox,
@@ -2441,6 +2444,7 @@ fn issue_778_xlsx_xml_import_save_reopen_roundtrip() {
         text: "Box".into(),
         format: Default::default(),
         rotation: 0.0,
+        preset: None,
         math: Default::default(),
     });
     s.charts.push(Chart {
