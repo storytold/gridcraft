@@ -62,7 +62,7 @@ use crate::ast::{BinaryOp, Literal, UnaryOp};
 use crate::binder::{BindError, Binder, BoundExpr};
 use crate::model::DataModel;
 use crate::storage::{ColumnKind, ModelStorage, StorageError, TableStorage};
-use crate::value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue, distinct_key, folded_key};
+use crate::value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue, distinct_key, folded_key, relationship_key};
 
 use support::*;
 
@@ -723,21 +723,21 @@ impl<'a> Evaluator<'a> {
             }
             let other_rows = self.filtered_row_ids_inner(other, filters, visited)?;
             self.bump(|counters| &counters.relationship_lookups);
-            // Fold text keys the way the grouping lookup does: the model collation treats
-            // `"east"` and `"East"` as one key, so the filter scan must match them too.
-            let keys: BTreeSet<ScalarKey> = other_rows
-                .iter()
-                .filter_map(|row| storage.value(other, other_column, *row))
-                .map(|value| folded_key(&ScalarKey::from(&value)))
-                .collect();
-            // The related BLANK member is also the virtual member of the unmatched fact rows: when
-            // it is selected, a row whose key is BLANK or has no row on the related side is kept.
+            // Relationship identity: numbers compare by value across variants and text folds, the
+            // same key the join itself uses, so an `Integer(2)` fact key finds a `Decimal(2.0)`
+            // member and an exact large integer stays distinct.
+            let keys: BTreeSet<ScalarKey> =
+                other_rows.iter().filter_map(|row| storage.value(other, other_column, *row)).map(|value| relationship_key(&value)).collect();
+            // The BLANK member is the virtual member of the unmatched fact rows, but only while the
+            // filter flows from the one side to the many side; reverse propagation keeps members by
+            // selected membership.
+            let many_side = relationship.from_table == table;
+            let blank_member = many_side && keys.contains(&ScalarKey::Blank);
             // Every key the related table holds tells an orphan from a filtered-out member.
-            let blank_member = keys.contains(&ScalarKey::Blank);
             let related_keys: BTreeSet<ScalarKey> = if blank_member {
                 (0..storage.table(other).map_or(0, TableStorage::row_count))
                     .filter_map(|row| storage.value(other, other_column, row))
-                    .map(|value| folded_key(&ScalarKey::from(&value)))
+                    .map(|value| relationship_key(&value))
                     .collect()
             } else {
                 BTreeSet::new()
@@ -745,12 +745,16 @@ impl<'a> Evaluator<'a> {
             let mut retained = Vec::with_capacity(rows.len());
             for row in rows {
                 let Some(value) = storage.value(table, self_column, row) else { continue };
-                let key = folded_key(&ScalarKey::from(&value));
-                let kept = if blank_member {
-                    key == ScalarKey::Blank || !related_keys.contains(&key) || keys.contains(&key)
+                let key = relationship_key(&value);
+                let kept = if many_side {
+                    if blank_member {
+                        key == ScalarKey::Blank || !related_keys.contains(&key) || keys.contains(&key)
+                    } else {
+                        // Without the BLANK member, a BLANK foreign key has no one-side row to join.
+                        key != ScalarKey::Blank && keys.contains(&key)
+                    }
                 } else {
-                    // Without the BLANK member, a BLANK foreign key has no one-side row to join.
-                    key != ScalarKey::Blank && keys.contains(&key)
+                    keys.contains(&key)
                 };
                 if kept {
                     retained.push(row);
@@ -846,35 +850,35 @@ impl<'a> Evaluator<'a> {
             else {
                 continue;
             };
-            // Fold text keys the way the grouping lookup does: the model collation treats
-            // `"east"` and `"East"` as one key, so the filter scan must match them too.
-            let keys: BTreeSet<ScalarKey> = self
-                .table_inner(other, filters, visited)
-                .rows
-                .iter()
-                .filter_map(|row| row.get(other_col))
-                .map(|value| folded_key(&ScalarKey::from(value)))
-                .collect();
-            // Selecting the related BLANK member also keeps the unmatched fact rows (BLANK key or
-            // no row on the related side), like the columnar scan path.
-            let blank_member = keys.contains(&ScalarKey::Blank);
+            // Relationship identity, the same key the join itself uses.
+            let keys: BTreeSet<ScalarKey> =
+                self.table_inner(other, filters, visited).rows.iter().filter_map(|row| row.get(other_col)).map(relationship_key).collect();
+            // The related BLANK member is the virtual member of the unmatched fact rows only while
+            // the filter flows from the one side to the many side; reverse propagation keeps the
+            // members the filter selected.
+            let many_side = from == table;
+            let blank_member = many_side && keys.contains(&ScalarKey::Blank);
             let related_keys: BTreeSet<ScalarKey> = if blank_member {
                 self.model
                     .tables
                     .get(other)
-                    .map(|table| table.rows.iter().filter_map(|row| row.get(other_col)).map(|value| folded_key(&ScalarKey::from(value))).collect())
+                    .map(|table| table.rows.iter().filter_map(|row| row.get(other_col)).map(relationship_key).collect())
                     .unwrap_or_default()
             } else {
                 BTreeSet::new()
             };
             rows.retain(|row| {
                 let Some(value) = row.get(self_col) else { return false };
-                let key = folded_key(&ScalarKey::from(value));
-                if blank_member {
-                    key == ScalarKey::Blank || !related_keys.contains(&key) || keys.contains(&key)
+                let key = relationship_key(value);
+                if many_side {
+                    if blank_member {
+                        key == ScalarKey::Blank || !related_keys.contains(&key) || keys.contains(&key)
+                    } else {
+                        // A BLANK foreign key never joins, so it is never in the related key set.
+                        key != ScalarKey::Blank && keys.contains(&key)
+                    }
                 } else {
-                    // A BLANK foreign key never joins, so it is never in the related key set.
-                    key != ScalarKey::Blank && keys.contains(&key)
+                    keys.contains(&key)
                 }
             });
         }

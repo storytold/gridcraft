@@ -279,10 +279,12 @@ fn column_access(ev: &Evaluator<'_>, table: &TableValue, column: &ColumnRef) -> 
     }
     // Only a table with the full model layout can be read at the model index; a projection
     // (`VALUES(Sales[Region])`, `ALL(Sales[Region])`) is read by column name instead. A qualified
-    // column of an unrelated table must not borrow a same-named column of this table: only a
-    // projection of the column's own table resolves by name.
+    // column of an unrelated table must not borrow a same-named column of this table: a projection
+    // of the column's own table resolves by name, and so does a lineage-less intermediate table
+    // (`SUMMARIZECOLUMNS`/`SUMMARIZE` output), whose columns keep their model names for exactly
+    // this `GROUPBY` pattern.
     let direct = (table.lineage == Some(column.table) && table.column_index(&column.name) == Some(column.column)).then_some(column.column);
-    let by_name = if table.lineage == Some(column.table) { table.column_index(&column.name) } else { None };
+    let by_name = if table.lineage.is_none() || table.lineage == Some(column.table) { table.column_index(&column.name) } else { None };
     ColumnAccess { name: column.name.clone(), direct, related: related_links(ev, table, column.table, column.column), by_name }
 }
 

@@ -1124,7 +1124,12 @@ fn offset_resolves_matchby_inside_the_frame_partition() {
     };
     model.parse_formulas().expect("model parses");
     let evaluator = evaluator(&model);
-    let expr = parse_expression("ADDCOLUMNS(Rows, \"R\", MAXX(OFFSET(0, Rows, PARTITIONBY(Rows[P]), MATCHBY(Rows[Id])), Rows[V]))").expect("parses");
+    // The filter names both partition values, so `sorted_entries` keeps both partitions: without
+    // the partition comparison the second row would resolve to partition 1's row.
+    let expr = parse_expression(
+        "CALCULATETABLE(ADDCOLUMNS(Rows, \"R\", MAXX(OFFSET(0, Rows, PARTITIONBY(Rows[P]), MATCHBY(Rows[Id])), Rows[V])), Rows[P] IN {1, 2})",
+    )
+    .expect("parses");
     let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
     let table = evaluator.evaluate_table(&bound).expect("evaluates");
     assert_eq!(column(&table, "R"), vec![Scalar::Integer(100), Scalar::Integer(200)]);

@@ -409,6 +409,17 @@ fn groupby_groups_a_derived_input_column() {
 }
 
 #[test]
+fn groupby_groups_a_summarized_result_by_its_source_column() {
+    // The intermediate table keeps the source column names but no lineage; the documented pattern
+    // groups it by the qualified source column.
+    let table =
+        eval_table("GROUPBY(SUMMARIZECOLUMNS(Sales[Region], \"Amount\", SUM(Sales[Amount])), Sales[Region], \"Rows\", COUNTROWS(CURRENTGROUP()))")
+            .expect("groupby a summarized input by its source column");
+    assert_columns(&table, &["Region", "Rows"]);
+    assert_eq!(table.rows.len(), 4, "{:?}", table.rows);
+}
+
+#[test]
 fn summarize_rejects_a_qualified_column_of_an_unrelated_table() {
     // `Other[Region]` shares its name with `Sales[Region]` but has no relationship to the
     // summarized table, so it must not borrow the Sales column.

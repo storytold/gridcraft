@@ -916,23 +916,35 @@ fn current_entry(
         }
         return Ok(entries.iter().position(|entry| entry.row.iter().zip(&needle).all(|(value, needle)| identity_key(value) == identity_key(needle))));
     }
-    // The row identified by `MATCHBY` also lives in its partition: two partitions can hold the same
-    // `MATCHBY` value, so the frame's partition values take part in the lookup.
-    let mut columns = clause.match_by.clone();
-    for (table, column) in &clause.partitions {
-        if !columns.contains(&(*table, *column)) {
-            columns.push((*table, *column));
-        }
-    }
-    for (table, column) in &columns {
+    // `MATCHBY` names columns of the relation. `PARTITIONBY` is matched through the partition keys
+    // `sorted_entries` computed, so a partition column of a related table needs no physical column
+    // in the relation; the two partitions that hold the same `MATCHBY` value stay distinguishable.
+    for (table, column) in &clause.match_by {
         needle.push(ev.eval(&BoundExpr::Column { table: *table, column: *column }, ctx)?);
     }
-    let positions: Vec<usize> = columns.iter().map(|(table, column)| relation_position(ev, relation, *table, *column)).collect::<Result<_, _>>()?;
-    Ok(entries.iter().position(|entry| {
-        needle.iter().enumerate().all(|(needle_index, value)| {
-            entry.row.get(positions[needle_index]).is_some_and(|candidate| identity_key(candidate) == identity_key(value))
+    let positions: Vec<usize> =
+        clause.match_by.iter().map(|(table, column)| relation_position(ev, relation, *table, *column)).collect::<Result<_, _>>()?;
+    let mut partition: Vec<ScalarKey> = Vec::with_capacity(clause.partitions.len());
+    for (table, column) in &clause.partitions {
+        let value = ev.eval(&BoundExpr::Column { table: *table, column: *column }, ctx)?;
+        partition.push(folded_key(&ScalarKey::from(&value)));
+    }
+    let mut matching = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            entry.partition == partition
+                && needle
+                    .iter()
+                    .enumerate()
+                    .all(|(index, value)| entry.row.get(positions[index]).is_some_and(|candidate| identity_key(candidate) == identity_key(value)))
         })
-    }))
+        .map(|(index, _)| index);
+    match (matching.next(), matching.next()) {
+        (Some(index), None) => Ok(Some(index)),
+        (Some(_), Some(_)) => Err(EvalError::new("the window function's MATCHBY and PARTITIONBY columns do not identify a single row")),
+        (None, _) => Ok(None),
+    }
 }
 
 fn relation_position(ev: &Evaluator<'_>, relation: &TableValue, table: usize, column: usize) -> Result<usize, EvalError> {
@@ -1392,7 +1404,17 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     }
     let mut groups: Vec<Vec<Scalar>> = vec![vec![Scalar::Blank; split.groups.len()]];
     for (domain, positions) in domains.iter().zip(&positions) {
-        let mut next = Vec::with_capacity(groups.len().saturating_mul(domain.len()));
+        if domain.is_empty() {
+            groups.clear();
+            break;
+        }
+        // Check the product before reserving it: two large domains would otherwise be allocated
+        // (and the process exhausted) before the limit is noticed.
+        let product = groups.len().saturating_mul(domain.len());
+        if product > MAX_APPLY_ROWS {
+            return Err(EvalError::new("FILTERCLUSTER result is too large"));
+        }
+        let mut next = Vec::with_capacity(product);
         for prefix in &groups {
             for values in domain {
                 let mut combined = prefix.clone();
@@ -1401,9 +1423,6 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
                 }
                 next.push(combined);
             }
-        }
-        if next.len() > MAX_APPLY_ROWS {
-            return Err(EvalError::new("FILTERCLUSTER result is too large"));
         }
         groups = next;
     }
