@@ -48,6 +48,32 @@ fn top(h: &Harness, label: &str) -> f32 {
     h.get_by_role_and_label(Role::DisclosureTriangle, label).rect().top()
 }
 
+/// Picks a point from the series page's Point selector, which starts on `All`.
+fn pick_point(h: &mut Harness, label: &str) {
+    h.get_all_by_role(Role::ComboBox)
+        .find(|node| node.rect().left() > 800.0 && node.value().as_deref() == Some("All"))
+        .expect("the series page offers a point selector")
+        .click_accesskit();
+    h.run_steps(3);
+    h.get_all_by_role_and_label(Role::Button, label)
+        .find(|node| node.rect().left() > 800.0)
+        .unwrap_or_else(|| panic!("the point list offers {label}"))
+        .click_accesskit();
+    h.run_steps(3);
+}
+
+fn chart_format(h: &Harness, id: u32) -> gridcraft_engine::model::ChartFormat {
+    h.state().session.active().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap().format.clone()
+}
+
+fn chart_set_count(h: &Harness) -> usize {
+    h.state().session.journal.iter().filter(|(cmd, _)| cmd == "chart.set").count()
+}
+
+fn undo_len(h: &Harness) -> usize {
+    h.state().session.active().unwrap().undo.len()
+}
+
 /// Asserts the section headers appear top to bottom in `order`.
 fn assert_sections_in_order(h: &Harness, order: &[&str]) {
     for pair in order.windows(2) {
@@ -119,4 +145,66 @@ fn data_labels_pane_has_label_options_and_alt_text() {
     select_element(&mut h, "Chart Area", "Data Labels");
     assert!(h.query_by_label("Format Data Labels").is_some(), "the header names the labels");
     assert_sections_in_order(&h, &["Label Options", "Alt Text"]);
+}
+
+#[test]
+fn series_pane_offers_a_point_selector() {
+    let (mut h, _) = open_pane();
+    select_element(&mut h, "Chart Area", "Series 1 — North");
+    assert!(h.query_by_label("Point").is_some(), "the series page names the point selector");
+    let selector = h
+        .get_all_by_role(Role::ComboBox)
+        .find(|node| node.rect().left() > 800.0 && node.value().as_deref() == Some("All"))
+        .expect("the point selector starts on All");
+    assert!(selector.rect().width() > 0.0);
+    pick_point(&mut h, "Point 2");
+    assert!(
+        h.get_all_by_role(Role::ComboBox).any(|node| node.rect().left() > 800.0 && node.value().as_deref() == Some("Point 2")),
+        "the selector shows the chosen point"
+    );
+}
+
+#[test]
+fn picking_a_point_and_setting_a_fill_writes_its_override() {
+    let (mut h, id) = open_pane();
+    select_element(&mut h, "Chart Area", "Series 1 — North");
+    pick_point(&mut h, "Point 2");
+    h.get_all_by_role_and_label(Role::RadioButton, "Solid Fill")
+        .find(|node| node.rect().left() > 800.0)
+        .expect("the point fill offers Solid Fill")
+        .click_accesskit();
+    h.run_steps(2);
+    let format = chart_format(&h, id);
+    let point = format.series.get(&0).and_then(|series| series.points.get(&1)).expect("point 2 keeps its own format");
+    assert_eq!(point.fill_color, Some([128, 128, 128, 255]), "the point takes the chosen fill");
+}
+
+#[test]
+fn clearing_a_point_restores_the_series_value_in_one_chart_set() {
+    let (mut h, id) = open_pane();
+    h.state_mut()
+        .session
+        .execute("chart.set", json!({"chart": id, "format": {"series": {"0": {"fill_color": [10, 20, 30, 255]}}}}))
+        .unwrap();
+    h.run_steps(2);
+    select_element(&mut h, "Chart Area", "Series 1 — North");
+    pick_point(&mut h, "Point 2");
+    h.get_all_by_role_and_label(Role::RadioButton, "Solid Fill")
+        .find(|node| node.rect().left() > 800.0)
+        .expect("the point fill offers Solid Fill")
+        .click_accesskit();
+    h.run_steps(2);
+    let sets = chart_set_count(&h);
+    let undos = undo_len(&h);
+    h.get_all_by_role_and_label(Role::Button, "Clear point formatting")
+        .find(|node| node.rect().left() > 800.0)
+        .expect("the point page offers Clear point formatting")
+        .click_accesskit();
+    h.run_steps(2);
+    let format = chart_format(&h, id);
+    let series = format.series.get(&0).expect("the series keeps its own format");
+    assert!(!series.points.contains_key(&1), "the point override is gone");
+    assert_eq!(series.fill_color, Some([10, 20, 30, 255]), "the series value is what the point falls back to");
+    assert_eq!(chart_set_count(&h), sets + 1, "clearing is one chart.set");
+    assert_eq!(undo_len(&h), undos + 1, "clearing is one undo step");
 }

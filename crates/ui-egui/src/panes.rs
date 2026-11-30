@@ -21,7 +21,44 @@ fn chart_series_controls(
     let id = chart.id;
     let mut changed = false;
     let colors = app.session.active().map(|d| d.wb.theme.colors).unwrap_or_default();
-    if page == 0 {
+    // The resolved series gives its point count; the selector offers the series itself or one point.
+    let point_count = if page == 0 {
+        app.session
+            .active()
+            .map(|d| {
+                gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart)
+                    .series
+                    .get(i)
+                    .map(|series| series.values.len())
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let mut point = 0usize;
+    if page == 0 && point_count > 0 {
+        // 0 is the series ("All"); n addresses point n. The choice persists between frames.
+        let key = ui.scope_id().with(("chart_series_point", id, i));
+        let mut picked = ui.ctx().data_mut(|d| d.get_temp::<usize>(key)).unwrap_or(0);
+        if picked > point_count {
+            picked = 0;
+        }
+        ui.horizontal(|ui| {
+            ui.label(crate::widgets::tr(ui, "Point"));
+            ComboBox::from_id_salt(("chart_series_point", id, i))
+                .selected_text(if picked == 0 { "All".to_string() } else { format!("Point {picked}") })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut picked, 0, crate::widgets::tr(ui, "All"));
+                    for n in 1..=point_count {
+                        ui.selectable_value(&mut picked, n, format!("Point {n}"));
+                    }
+                });
+        });
+        point = picked;
+        ui.ctx().data_mut(|d| d.insert_temp(key, picked));
+    }
+    if page == 0 && point == 0 {
         ui.menu_button(crate::widgets::tr(ui, "Series Color…"), |ui| {
             if let Some(color) = crate::widgets::color_palette(ui, &colors, crate::widgets::tr(ui, "Automatic")) {
                 app.run_or_alert("chart.formatSelection", json!({"chart":id,"series":i,"color":if color=="none" {Json::Null}else{json!(color)}}));
@@ -29,7 +66,6 @@ fn chart_series_controls(
             }
         });
     }
-    let spec = format.series.entry(i).or_default();
 
     let lines = matches!(
         chart.kind,
@@ -42,7 +78,10 @@ fn chart_series_controls(
             | ChartKind::LineStacked100Markers
             | ChartKind::Combo
     );
-    if page == 0 && lines {
+    if page == 0 && point > 0 {
+        changed |= chart_point_controls(ui, format, i, point, lines);
+    } else if page == 0 && lines {
+        let spec = format.series.entry(i).or_default();
         let marker_id = ui.scope_id().with("line_or_marker");
         let mut marker = ui.ctx().data_mut(|d| d.get_temp::<bool>(marker_id)).unwrap_or(false);
         ui.horizontal(|ui| {
@@ -71,41 +110,7 @@ fn chart_series_controls(
             });
         } else {
             chart_section(ui, "Marker Options", |ui| {
-                let old = spec.marker.clone();
-                ComboBox::from_id_salt("marker_type")
-                    .selected_text(crate::widgets::tr(
-                        ui,
-                        match spec.marker.as_deref() {
-                            None => "Automatic",
-                            Some("none") => "None",
-                            Some("circle") => "Circle",
-                            Some("square") => "Square",
-                            Some("diamond") => "Diamond",
-                            Some("triangle") => "Triangle",
-                            Some("cross") => "X",
-                            Some("plus") => "Plus (+)",
-                            Some("star") => "Star",
-                            Some("dash") => "Dash",
-                            _ => "Automatic",
-                        },
-                    ))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut spec.marker, None, crate::widgets::tr(ui, "Automatic"));
-                        for (key, label) in [
-                            ("none", "None"),
-                            ("circle", "Circle"),
-                            ("square", "Square"),
-                            ("diamond", "Diamond"),
-                            ("triangle", "Triangle"),
-                            ("cross", "X"),
-                            ("plus", "Plus (+)"),
-                            ("star", "Star"),
-                            ("dash", "Dash"),
-                        ] {
-                            ui.selectable_value(&mut spec.marker, Some(key.into()), crate::widgets::tr(ui, label));
-                        }
-                    });
-                changed |= old != spec.marker;
+                changed |= chart_marker_picker(ui, "marker_type", &mut spec.marker);
                 changed |= chart_number_f32(ui, "Marker Size (2–72 pt)", &mut spec.marker_size);
             });
             chart_section(ui, "Chart Fill|Fill", |ui| {
@@ -118,7 +123,8 @@ fn chart_series_controls(
             });
         }
     }
-    if page == 0 && !lines && chart.kind != ChartKind::Bubble {
+    if page == 0 && point == 0 && !lines && chart.kind != ChartKind::Bubble {
+        let spec = format.series.entry(i).or_default();
         chart_section(ui, "Chart Fill|Fill", |ui| {
             changed |= chart_fill(ui, &mut spec.fill_color);
         });
@@ -144,6 +150,85 @@ fn chart_series_controls(
         chart_trendline_controls(app, ui, chart, i);
     }
     changed
+}
+
+/// Fill, line and marker overrides for one point of `series`, stored in its `points` map.
+///
+/// The controls mirror the series ones so a point reads the same way; "Clear point formatting"
+/// drops the whole override, letting the renderer fall back to the series' values.
+fn chart_point_controls(
+    ui: &mut Ui,
+    format: &mut gridcraft_engine::model::ChartFormat,
+    series: usize,
+    point: usize,
+    lines: bool,
+) -> bool {
+    let mut changed = false;
+    let clear = {
+        let spec = format.point_mut(series, (point - 1) as u16);
+        if lines {
+            chart_section(ui, "Chart Fill|Fill", |ui| {
+                changed |= chart_fill(ui, &mut spec.fill_color);
+            });
+            chart_section(ui, "Chart|Line", |ui| {
+                changed |= chart_number_f32(ui, "Line Width (pt)", &mut spec.line_width);
+                changed |= chart_color(ui, "Line Color & Transparency", &mut spec.line_color);
+            });
+            chart_section(ui, "Marker Options", |ui| {
+                changed |= chart_marker_picker(ui, "point_marker_type", &mut spec.marker);
+                changed |= chart_number_f32(ui, "Marker Size (2–72 pt)", &mut spec.marker_size);
+            });
+        } else {
+            chart_section(ui, "Chart Fill|Fill", |ui| {
+                changed |= chart_fill(ui, &mut spec.fill_color);
+            });
+        }
+        ui.button(crate::widgets::tr(ui, "Clear point formatting")).clicked()
+    };
+    if clear {
+        format.clear_point(series, (point - 1) as u16);
+        changed = true;
+    }
+    changed
+}
+
+/// The marker-shape dropdown shared by series and point formatting.
+fn chart_marker_picker(ui: &mut Ui, id_salt: &str, marker: &mut Option<String>) -> bool {
+    let old = marker.clone();
+    ComboBox::from_id_salt(id_salt)
+        .selected_text(crate::widgets::tr(
+            ui,
+            match marker.as_deref() {
+                None => "Automatic",
+                Some("none") => "None",
+                Some("circle") => "Circle",
+                Some("square") => "Square",
+                Some("diamond") => "Diamond",
+                Some("triangle") => "Triangle",
+                Some("cross") => "X",
+                Some("plus") => "Plus (+)",
+                Some("star") => "Star",
+                Some("dash") => "Dash",
+                _ => "Automatic",
+            },
+        ))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(marker, None, crate::widgets::tr(ui, "Automatic"));
+            for (key, label) in [
+                ("none", "None"),
+                ("circle", "Circle"),
+                ("square", "Square"),
+                ("diamond", "Diamond"),
+                ("triangle", "Triangle"),
+                ("cross", "X"),
+                ("plus", "Plus (+)"),
+                ("star", "Star"),
+                ("dash", "Dash"),
+            ] {
+                ui.selectable_value(marker, Some(key.into()), crate::widgets::tr(ui, label));
+            }
+        });
+    old != *marker
 }
 
 pub fn show(app: &mut SheetApp, ui: &mut Ui) {
