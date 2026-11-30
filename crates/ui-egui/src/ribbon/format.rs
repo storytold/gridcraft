@@ -15,9 +15,9 @@ use egui::Ui;
 use crate::SheetApp;
 use crate::chartview::ChartElement;
 use crate::icons::Icon;
-use crate::widgets::{big_button, small_button, small_split_button};
+use crate::widgets::big_button;
 
-use super::controls::{group, wide_button};
+use super::controls::{group, wide_button_h, wide_split_button_h};
 
 /// Excel's measured group widths at 1920 px, including the separator to the next group.
 const GROUP_WIDTHS: [f32; 7] = [328.0, 210.0, 446.0, 330.0, 95.0, 295.0, 140.0];
@@ -43,23 +43,25 @@ fn disabled_big(ui: &mut Ui, icon: Icon, label: &str, tip: &str, reason: &str) {
     let _ = response.on_disabled_hover_text(reason);
 }
 
-/// A compact disabled button; `dropdown` draws the arrow of a menu item.
-fn disabled_small(ui: &mut Ui, icon: Icon, label: &str, tip: &str, reason: &str, dropdown: bool) {
-    let response = ui.add_enabled_ui(false, |ui| small_button(ui, icon, label, tip, dropdown)).inner;
+/// A compact (23 px) disabled button stretched to Excel's measured width, with the reason on hover.
+fn disabled_wide(ui: &mut Ui, icon: Icon, label: &str, tip: &str, reason: &str, dropdown: bool, width: f32) {
+    disabled_wide_h(ui, icon, label, tip, reason, dropdown, egui::vec2(width, 23.0));
+}
+
+/// A disabled button stretched to Excel's measured `size`, with the reason on hover.
+fn disabled_wide_h(ui: &mut Ui, icon: Icon, label: &str, tip: &str, reason: &str, dropdown: bool, size: egui::Vec2) {
+    let response = ui.add_enabled_ui(false, |ui| wide_button_h(ui, icon, label, tip, dropdown, size.x, size.y)).inner;
     let _ = response.on_disabled_hover_text(reason);
 }
 
-/// A compact disabled split button with the reason on both halves.
-fn disabled_small_split(ui: &mut Ui, icon: Icon, label: &str, tip: &str, reason: &str) {
-    let (main, arrow) = ui.add_enabled_ui(false, |ui| small_split_button(ui, icon, label, tip)).inner;
+/// A disabled split button stretched to Excel's measured width and `height`, with the reason on
+/// both halves.
+fn disabled_wide_split(ui: &mut Ui, icon: Icon, label: &str, tip: &str, reason: &str, width: f32, height: f32) {
+    let (main, arrow) = ui
+        .add_enabled_ui(false, |ui| wide_split_button_h(ui, icon, label, tip, width, height))
+        .inner;
     let _ = main.on_disabled_hover_text(reason);
     let _ = arrow.on_disabled_hover_text(reason);
-}
-
-/// A compact disabled button stretched to Excel's measured width, with the reason on hover.
-fn disabled_wide(ui: &mut Ui, icon: Icon, label: &str, tip: &str, reason: &str, dropdown: bool, width: f32) {
-    let response = ui.add_enabled_ui(false, |ui| wide_button(ui, icon, label, tip, dropdown, width)).inner;
-    let _ = response.on_disabled_hover_text(reason);
 }
 
 /// An explicit palette colour; `None` for an unparseable value.

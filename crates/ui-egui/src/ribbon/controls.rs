@@ -36,13 +36,19 @@ pub(super) fn group(ui: &mut Ui, label: &str, width: f32, add: impl FnOnce(&mut 
     ui.painter().line_segment([pos2(x, rect.top() + 4.0), pos2(x, content.bottom())], Stroke::new(1.0, t.separator));
 }
 
-/// A small ribbon button stretched to Excel's measured width. Mirrors `widgets::small_button`,
-/// which sizes itself to its label; the extra width stays part of the button's click area.
+/// A compact (23 px) ribbon button stretched to Excel's measured width.
 pub(super) fn wide_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str, dropdown: bool, width: f32) -> egui::Response {
+    wide_button_h(ui, icon, label, tip, dropdown, width, 23.0)
+}
+
+/// A ribbon button stretched to Excel's measured width and `height`. Mirrors
+/// `widgets::small_button`, which sizes itself to its label; the extra width stays part of the
+/// button's click area. The Format tab's style groups use Excel's 30 px rows.
+pub(super) fn wide_button_h(ui: &mut Ui, icon: Icon, label: &str, tip: &str, dropdown: bool, width: f32, height: f32) -> egui::Response {
     let t = Tokens::get(ui.ctx());
     let font = theme::ui_font(12.5);
     let label = tr(ui, label);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 23.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     if response.is_pointer_button_down_on() {
         ui.painter().rect_filled(rect, 4.0, t.pressed);
     } else if response.hovered() {
@@ -61,13 +67,18 @@ pub(super) fn wide_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str, dropd
     response.on_hover_text(tr(ui, tip))
 }
 
-/// A small split button stretched to Excel's measured width; the main half runs the default
-/// action and the 14 px arrow opens the menu. Mirrors `widgets::small_split_button`.
+/// A compact (23 px) split button stretched to Excel's measured width.
 pub(super) fn wide_split_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str, width: f32) -> (egui::Response, egui::Response) {
+    wide_split_button_h(ui, icon, label, tip, width, 23.0)
+}
+
+/// A split button stretched to Excel's measured width and `height`; the main half runs the
+/// default action and the 14 px arrow opens the menu. Mirrors `widgets::small_split_button`.
+pub(super) fn wide_split_button_h(ui: &mut Ui, icon: Icon, label: &str, tip: &str, width: f32, height: f32) -> (egui::Response, egui::Response) {
     let t = Tokens::get(ui.ctx());
     let font = theme::ui_font(12.5);
     let label = tr(ui, label);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 23.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let main = Rect::from_min_size(rect.min, vec2((width - 14.0).max(16.0), rect.height()));
     let arrow = Rect::from_min_max(pos2(main.right(), rect.top()), rect.max);
     let m = ui.interact(main, ui.scope_id().with((tip, "wide-split-main")), Sense::click());
@@ -84,7 +95,7 @@ pub(super) fn wide_split_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str,
     icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), vec2(16.0, 16.0)), icon, t.text);
     ui.painter().text(pos2(rect.left() + 24.0, rect.center().y), Align2::LEFT_CENTER, label, font, t.text);
     icons::paint(ui.painter(), Rect::from_center_size(pos2(arrow.center().x, rect.center().y + 1.0), vec2(10.0, 10.0)), Icon::Chevron, t.text_dim);
-    let name = label.replace('\n', " ");
+    let name = if label.is_empty() { tr(ui, tip).to_string() } else { label.replace('\n', " ") };
     let enabled = ui.is_enabled();
     m.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
     a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{name} options")));

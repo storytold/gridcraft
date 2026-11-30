@@ -50,8 +50,10 @@ const _: () = assert!(TITLE_CONTROL_H < TITLE_BAR_H, "title-bar controls keep a 
 
 /// Height of the ribbon card on ordinary tabs.
 const CARD_H: f32 = 88.0;
-/// Height of the Format tab's card: its labelled groups need three compact rows plus a label row.
-pub(crate) const FORMAT_CARD_H: f32 = 104.0;
+/// Height of the Format tab's card. Its groups lay out Excel's measured geometry: a 120 px body
+/// (2 px top pad, three 30 px rows, a 20 px launcher row) plus the 12 px card margin and 15 px
+/// group label.
+pub(crate) const FORMAT_CARD_H: f32 = 147.0;
 
 /// Draws the ribbon tabs and the active tab's horizontally scrollable card, resetting an unavailable contextual tab to Home.
 pub fn show(app: &mut SheetApp, ui: &mut Ui) {

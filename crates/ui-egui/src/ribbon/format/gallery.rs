@@ -23,19 +23,21 @@ pub(super) struct Picked {
     pub more: Option<egui::Response>,
 }
 
-/// Height of a gallery tile inside the group's three compact rows.
-const TILE_H: f32 = 66.0;
+/// Excel's 70 px gallery tile. Three tiles plus [`MORE_W`] fill the 248 px gallery control.
+const TILE: f32 = 70.0;
+/// Width of the More arrow beside the tiles; the gallery control is 248 px wide.
+pub(super) const MORE_W: f32 = 38.0;
 
-/// Draws `tiles` at `tile_w` wide followed by the More arrow. When `enabled` is false the whole
-/// strip is disabled and hovers explain `reason`.
-pub(super) fn strip(ui: &mut Ui, tiles: &[Tile], tile_w: f32, glyph_size: f32, enabled: bool, reason: &str) -> Picked {
+/// Draws `tiles` followed by the More arrow. When `enabled` is false the whole strip is disabled
+/// and hovers explain `reason`.
+pub(super) fn strip(ui: &mut Ui, tiles: &[Tile], glyph_size: f32, enabled: bool, reason: &str) -> Picked {
     let t = Tokens::get(ui.ctx());
     let mut picked = Picked { tile: None, more: None };
     ui.add_enabled_ui(enabled, |ui| {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             for (index, tile) in tiles.iter().enumerate() {
-                let (rect, response) = ui.allocate_exact_size(vec2(tile_w, TILE_H), Sense::click());
+                let (rect, response) = ui.allocate_exact_size(vec2(TILE, TILE), Sense::click());
                 if response.hovered() && enabled {
                     ui.painter().rect_filled(rect, 4.0, t.hover);
                 }
@@ -45,18 +47,22 @@ pub(super) fn strip(ui: &mut Ui, tiles: &[Tile], tile_w: f32, glyph_size: f32, e
                 let font = crate::theme::ui_font(glyph_size);
                 let galley = ui.painter().layout_no_wrap(tile.glyph.to_string(), font, tile.text);
                 ui.painter().galley(face.center() - galley.size() / 2.0, galley, tile.text);
-                let response = response.on_hover_text(tr(ui, tile.tip));
+                let name = tr(ui, tile.tip);
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+                let response = response.on_hover_text(name);
                 if enabled && response.clicked() {
                     picked.tile = Some(index);
                 }
                 let _ = response.on_disabled_hover_text(reason);
             }
-            let (rect, response) = ui.allocate_exact_size(vec2(16.0, TILE_H), Sense::click());
+            let (rect, response) = ui.allocate_exact_size(vec2(MORE_W, TILE), Sense::click());
             if response.hovered() && enabled {
                 ui.painter().rect_filled(rect, 4.0, t.hover);
             }
             icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(10.0, 10.0)), Icon::Chevron, t.text_dim);
-            let response = response.on_hover_text(tr(ui, "More"));
+            let name = tr(ui, "More");
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+            let response = response.on_hover_text(name);
             picked.more = Some(response.on_disabled_hover_text(reason));
         });
     });

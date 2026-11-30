@@ -1,16 +1,25 @@
 //! Shape Styles: the theme-style strip, Shape Fill, Shape Outline, Shape Effects and Format Object.
-use egui::{Color32, Layout, Ui};
+use egui::{Align, Color32, Layout, Ui, vec2};
 use gridcraft_engine::model::Chart;
 use serde_json::json;
 
 use crate::SheetApp;
 use crate::chartview::ChartElement;
 use crate::icons::Icon;
-use crate::widgets::{small_button, small_split_button, tr};
+use crate::widgets::tr;
 
-use super::super::controls::{act, theme_colors};
+use super::super::controls::{act, theme_colors, wide_button_h, wide_split_button_h};
 use super::gallery::{self, Tile};
-use super::{disabled_small, disabled_small_split, hex_color};
+use super::{disabled_wide_h, disabled_wide_split, hex_color};
+
+/// Excel's 30 px control rows.
+const ROW_H: f32 = 30.0;
+/// The gallery control starts 2 px below the body top and the tiles 12 px further down.
+const TILE_TOP: f32 = 14.0;
+/// The style strip plus More fills Excel's 248 px gallery control.
+const GALLERY_W: f32 = 248.0;
+/// Width of the button column; the widest row (Shape Outline) is 176 px.
+const COL_W: f32 = 176.0;
 
 /// The modelled half of each theme style: its outline colour. Excel's first row, in order.
 fn style_tiles(colors: &[u32; 12]) -> [Tile; 3] {
@@ -57,11 +66,13 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart, elem
     let colors = theme_colors(app);
     let tiles = style_tiles(&colors);
     let line_ok = crate::chart_tools::line_is_modelled(element);
+    let body_h = ui.available_height();
     let mut pick = None;
     ui.add_space(10.0);
     let picked = ui
-        .allocate_ui_with_layout(egui::vec2(248.0, 77.0), Layout::left_to_right(egui::Align::Min), |ui| {
-            gallery::strip(ui, &tiles, 72.0, 16.0, line_ok, "Outline is not modelled for this element yet")
+        .allocate_ui_with_layout(vec2(GALLERY_W, body_h), Layout::top_down(Align::Min), |ui| {
+            ui.add_space(TILE_TOP);
+            gallery::strip(ui, &tiles, 18.0, line_ok, "Outline is not modelled for this element yet")
         })
         .inner;
     if line_ok {
@@ -83,52 +94,61 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart, elem
             act(app, "chart.set", json!({"chart": id, "format": format}));
         }
     }
-    ui.vertical(|ui| {
-        if crate::chart_tools::fill_is_modelled(element) {
-            let (fill, fill_menu) = small_split_button(ui, Icon::Fill, "Shape Fill", "Shape Fill");
-            for anchor in [&fill, &fill_menu] {
-                egui::Popup::menu(anchor).show(|ui| {
-                    let Some(hex) = crate::widgets::color_palette(ui, &colors, tr(ui, "No Fill")) else { return };
-                    let color = if hex == "none" { Some([0, 0, 0, 0]) } else { hex_color(&hex) };
-                    if let Some(color) = color {
+    ui.allocate_ui_with_layout(vec2(COL_W, body_h), Layout::top_down(Align::Min), |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add_space(2.0);
+        ui.allocate_ui_with_layout(vec2(164.0, ROW_H), Layout::left_to_right(Align::Center), |ui| {
+            if crate::chart_tools::fill_is_modelled(element) {
+                let (fill, fill_menu) = wide_split_button_h(ui, Icon::Fill, "Shape Fill", "Shape Fill", 164.0, ROW_H);
+                for anchor in [&fill, &fill_menu] {
+                    egui::Popup::menu(anchor).show(|ui| {
+                        let Some(hex) = crate::widgets::color_palette(ui, &colors, tr(ui, "No Fill")) else { return };
+                        let color = if hex == "none" { Some([0, 0, 0, 0]) } else { hex_color(&hex) };
+                        if let Some(color) = color {
+                            let mut format = chart.format.clone();
+                            crate::chart_tools::set_fill(&mut format, element, color);
+                            act(app, "chart.set", json!({"chart": id, "format": format}));
+                        }
+                        ui.close();
+                    });
+                }
+            } else {
+                disabled_wide_split(ui, Icon::Fill, "Shape Fill", "Shape Fill", "Fill is not modelled for this element yet", 164.0, ROW_H);
+            }
+        });
+        ui.add_space(2.0);
+        ui.allocate_ui_with_layout(vec2(176.0, ROW_H), Layout::left_to_right(Align::Center), |ui| {
+            if line_ok {
+                let (outline, outline_menu) = wide_split_button_h(ui, Icon::Borders, "Shape Outline", "Shape Outline", 176.0, ROW_H);
+                for anchor in [&outline, &outline_menu] {
+                    egui::Popup::menu(anchor).show(|ui| {
+                        let Some(hex) = crate::widgets::color_palette(ui, &colors, tr(ui, "No Outline")) else { return };
                         let mut format = chart.format.clone();
-                        crate::chart_tools::set_fill(&mut format, element, color);
-                        act(app, "chart.set", json!({"chart": id, "format": format}));
-                    }
-                    ui.close();
-                });
+                        let applied = if hex == "none" {
+                            crate::chart_tools::clear_line(&mut format, element)
+                        } else {
+                            hex_color(&hex).is_some_and(|color| crate::chart_tools::set_line(&mut format, element, color))
+                        };
+                        if applied {
+                            act(app, "chart.set", json!({"chart": id, "format": format}));
+                        }
+                        ui.close();
+                    });
+                }
+            } else {
+                disabled_wide_split(ui, Icon::Borders, "Shape Outline", "Shape Outline", "Outline is not modelled for this element yet", 176.0, ROW_H);
             }
-        } else {
-            disabled_small_split(ui, Icon::Fill, "Shape Fill", "Shape Fill", "Fill is not modelled for this element yet");
-        }
-        if line_ok {
-            let (outline, outline_menu) = small_split_button(ui, Icon::Borders, "Shape Outline", "Shape Outline");
-            for anchor in [&outline, &outline_menu] {
-                egui::Popup::menu(anchor).show(|ui| {
-                    let Some(hex) = crate::widgets::color_palette(ui, &colors, tr(ui, "No Outline")) else { return };
-                    let mut format = chart.format.clone();
-                    let applied = if hex == "none" {
-                        crate::chart_tools::clear_line(&mut format, element)
-                    } else {
-                        hex_color(&hex).is_some_and(|color| crate::chart_tools::set_line(&mut format, element, color))
-                    };
-                    if applied {
-                        act(app, "chart.set", json!({"chart": id, "format": format}));
-                    }
-                    ui.close();
-                });
+        });
+        ui.add_space(2.0);
+        ui.allocate_ui_with_layout(vec2(167.0, ROW_H), Layout::left_to_right(Align::Center), |ui| {
+            disabled_wide_h(ui, Icon::WordArt, "Shape Effects", "Shape Effects", "Effects are not modelled yet", true, vec2(167.0, ROW_H));
+        });
+        ui.add_space(4.0);
+        // The dialog launcher sits in Excel's fourth, 20 px row at the group's right edge.
+        ui.allocate_ui_with_layout(vec2(COL_W, 20.0), Layout::right_to_left(Align::Center), |ui| {
+            if wide_button_h(ui, Icon::Settings, "", "Format Object", false, 20.0, 20.0).clicked() {
+                app.grid.pane = Some("formatChart".into());
             }
-        } else {
-            disabled_small_split(ui, Icon::Borders, "Shape Outline", "Shape Outline", "Outline is not modelled for this element yet");
-        }
-        disabled_small(ui, Icon::WordArt, "Shape Effects", "Shape Effects", "Effects are not modelled yet", true);
-    });
-    // The dialog launcher sits in Excel's fourth, 20 px row at the group's right edge.
-    let launcher = (ui.available_width() - 24.0).max(0.0);
-    ui.add_space(launcher);
-    ui.allocate_ui_with_layout(egui::vec2(24.0, 77.0), Layout::bottom_up(egui::Align::Center), |ui| {
-        if small_button(ui, Icon::Settings, "", "Format Object", false).clicked() {
-            app.grid.pane = Some("formatChart".into());
-        }
+        });
     });
 }
