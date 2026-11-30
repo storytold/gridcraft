@@ -299,6 +299,49 @@ fn rank_partitions_text_case_insensitively() {
 }
 
 #[test]
+fn rank_is_blank_when_the_current_row_is_not_in_the_relation() {
+    // "If a match cannot be found then the rank is blank" (RANK docs). The relation keeps only
+    // West rows, so the East/North/South rows have no rank; a surrounding ADDCOLUMNS must not
+    // abort.
+    let ranked = eval_table(
+        "ADDCOLUMNS(Sales, \"R\", RANK(FILTER(Sales, Sales[Region] = \"West\"), ORDERBY(Sales[Amount]), MATCHBY(Sales[Amount], Sales[Region])))",
+    )
+    .expect("RANK with an unmatched row");
+    assert_eq!(
+        ranked.column(ranked.column_index("R").expect("rank column")),
+        vec![Scalar::Blank, Scalar::Integer(1), Scalar::Blank, Scalar::Blank, Scalar::Blank]
+    );
+}
+
+#[test]
+fn rank_matches_the_current_row_within_its_partition() {
+    // `MATCHBY` identifies the row together with `PARTITIONBY`: ID 1 exists in both partitions,
+    // and the West row must rank inside West (1), not by East's ID 1 row (2).
+    let scratch = ModelTable {
+        name: "Scratch".into(),
+        columns: vec![
+            ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+            ModelColumn { name: "ID".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+        ],
+        rows: vec![
+            vec![Scalar::String("East".into()), Scalar::Integer(1), Scalar::Integer(30)],
+            vec![Scalar::String("East".into()), Scalar::Integer(2), Scalar::Integer(10)],
+            vec![Scalar::String("West".into()), Scalar::Integer(1), Scalar::Integer(20)],
+        ],
+    };
+    let mut model = model();
+    model.tables.push(scratch);
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let src = "ADDCOLUMNS(Scratch, \"R\", RANK(DENSE, Scratch, ORDERBY(Scratch[Amount]), PARTITIONBY(Scratch[Region]), MATCHBY(Scratch[ID])))";
+    let expr = parse_expression(src).expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    let ranked = evaluator.evaluate_table(&bound).expect("evaluates");
+    assert_eq!(ranked.column(ranked.column_index("R").expect("rank column")), vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::Integer(1)]);
+}
+
+#[test]
 fn rank_requires_a_current_row() {
     assert!(eval("RANK(SKIP, Sales, ORDERBY(Sales[Amount]))").is_err());
     assert!(eval("RANK(\"SKIP\", Sales, ORDERBY(Sales[Amount]))").is_err());

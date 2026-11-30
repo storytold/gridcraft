@@ -39,6 +39,20 @@ fn model() -> DataModel {
                     vec![Scalar::Decimal(6.0), Scalar::Decimal(5.0), Scalar::Decimal(15.2)],
                 ],
             },
+            ModelTable {
+                name: "Tiny".into(),
+                columns: vec![
+                    ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                    ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                ],
+                // Predictor units a hundred orders of magnitude below the response: the centred
+                // cross-product is ~2e-302, which an absolute collinearity cutoff would drop.
+                rows: vec![
+                    vec![Scalar::Decimal(0.0), Scalar::Decimal(0.0)],
+                    vec![Scalar::Decimal(1e-151), Scalar::Decimal(1.0)],
+                    vec![Scalar::Decimal(2e-151), Scalar::Decimal(2.5)],
+                ],
+            },
         ],
         relationships: Vec::new(),
         measures: Vec::new(),
@@ -215,6 +229,27 @@ fn linest_single_predictor() {
     close(cell(&table, "DegreesOfFreedom"), 2.0);
     close(cell(&table, "RegressionSumOfSquares"), 19.208_000_000_000_002);
     close(cell(&table, "ResidualSumOfSquares"), 0.031_999_999_999_999_74);
+}
+
+#[test]
+fn large_shape_gamma_and_tail_inverses_converge() {
+    // 1e10 degrees of freedom at x = df evaluate the gamma series at a = x = 5e9, which needs
+    // about 5e5 terms: a fixed 10,000-term cap returned ~0.056 instead of the median. Summing
+    // that many terms leaves a few parts per million, so the tolerance is 1e-3, not 1e-9.
+    let median = number("CHISQ.DIST(1e10, 1e10, TRUE)");
+    assert!((median - 0.5).abs() < 1e-3, "large-shape median, got {median}");
+
+    // The uniform beta's quantile equals the probability, including a probability 1e-100 away
+    // from the bracket start that 300 halvings of [0, 1] could not reach.
+    close(number("BETA.INV(1e-100, 1, 1)"), 1e-100);
+    close(number("BETA.INV(1e-100, 1, 1, 0, 1e100)"), 1.0);
+}
+
+#[test]
+fn linest_keeps_a_predictor_with_tiny_units() {
+    let table = eval_table("LINEST(Tiny[Y], Tiny[X])").expect("LINEST evaluates");
+    let slope = cell(&table, "Slope1");
+    assert!(slope.is_finite() && slope > 1.0e150, "a small-unit predictor must not be dropped, got {slope}");
 }
 
 #[test]

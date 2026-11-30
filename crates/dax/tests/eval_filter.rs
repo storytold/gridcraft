@@ -53,8 +53,14 @@ fn model() -> DataModel {
         columns: vec![ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }, number_column("Score")],
         rows: vec![vec![Scalar::Integer(1), Scalar::Blank], vec![Scalar::Integer(2), Scalar::Integer(5)]],
     };
+    // A table with no rows drives the empty group domain of the apply/cluster forms.
+    let no_sales = ModelTable {
+        name: "NoSales".into(),
+        columns: vec![ModelColumn { name: "Region".into(), data_type: Some("String".into()) }],
+        rows: Vec::new(),
+    };
     let mut model = DataModel {
-        tables: vec![products, sales, notes],
+        tables: vec![products, sales, notes, no_sales],
         relationships: vec![Relationship {
             from_table: "Sales".into(),
             from_column: "ProductKey".into(),
@@ -298,6 +304,25 @@ fn offset_outside_the_relation_needs_a_row_context() {
 }
 
 #[test]
+fn offset_resolves_the_current_row_from_an_outer_filter() {
+    // A measure context that pins `Sales[OrderKey]` names the current row without any row frame.
+    let model = model();
+    let evaluator = evaluator(&model);
+    let sales = model.table_index("Sales").expect("Sales");
+    let key = model.column_index(sales, "OrderKey").expect("OrderKey");
+    let run = |src: &str, order_key: i64| {
+        let mut filters = FilterContext::default();
+        filters.set(sales, key, [ScalarKey::from(&Scalar::Integer(order_key))]);
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate_with(&bound, filters).map_err(|error| error.message)
+    };
+    assert_eq!(run("MAXX(OFFSET(-1, ALL(Sales), ORDERBY(Sales[OrderKey])), Sales[OrderKey])", 2).expect("OFFSET from a filter"), Scalar::Integer(1));
+    // The first order has no predecessor, so the step leaves the partition.
+    assert_eq!(run("MAXX(OFFSET(-1, ALL(Sales), ORDERBY(Sales[OrderKey])), Sales[OrderKey])", 1).expect("first order"), Scalar::Blank);
+}
+
+#[test]
 fn offset_reads_the_frame_of_the_relation_own_table() {
     // `OFFSET` runs inside `SUMX(Products, …)` while the window relation is `Sales`: the row
     // context stack is [Sales, Products] and the frame that identifies the current Sales row is
@@ -425,6 +450,15 @@ fn lookupvalue_handles_duplicates_and_errors() {
 
     let error = eval("LOOKUPVALUE(Sales[Amount], Products[ProductKey], 1)").expect_err("different tables");
     assert!(error.contains("result column's table"), "{error}");
+}
+
+#[test]
+fn lookupvalue_evaluates_the_alternate_before_the_lookup() {
+    // The alternate is an ordinary scalar argument, so DAX evaluates it even when the search
+    // finds a match.
+    let error = eval("LOOKUPVALUE(Products[Name], Products[ProductKey], 2, ERROR(\"bad alternate\"))").expect_err("alternate evaluated");
+    assert!(error.contains("bad alternate"), "{error}");
+    assert_eq!(eval("LOOKUPVALUE(Products[Name], Products[ProductKey], 2, \"Unknown\")"), Ok(Scalar::String("Gadget".into())));
 }
 
 #[test]
@@ -571,6 +605,14 @@ fn apply_functions_reject_cross_joins_above_the_row_limit() {
         let error = eval_table(expression).expect_err("oversized cross join");
         assert!(error.contains("too large"), "{function}: {error}");
     }
+}
+
+#[test]
+fn group_cross_apply_keeps_the_scan_columns_without_groups() {
+    // An empty group domain must still return the scan columns, not the group columns alone.
+    let table = eval_table("GROUPCROSSAPPLYTABLE(NoSales[Region], ALL(Sales), \"\", ROW(\"X\", 1))").expect("empty group domain");
+    assert!(table.rows.is_empty());
+    assert_eq!(table.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["Region", "X"]);
 }
 
 #[test]

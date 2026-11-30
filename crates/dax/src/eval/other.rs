@@ -557,7 +557,14 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
         rows.push(WindowRow { index, keys: keys?, partition: partition? });
     }
 
-    let current = current_row_index(ev, &table, relation_table, &spec.match_by, ctx)?;
+    let current = current_row_index(ev, &table, relation_table, &spec.match_by, &spec.partition, ctx)?;
+    let Some(current) = current else {
+        // "If a match cannot be found then the rank is blank" (RANK docs).
+        if rank {
+            return Ok(Scalar::Blank);
+        }
+        return Err(EvalError::new(format!("{name} could not locate the current row in the relation")));
+    };
 
     // Partition first, then the ordering keys; stable so equal rows keep the relation's order.
     rows.sort_by(|left, right| {
@@ -640,8 +647,9 @@ fn current_row_index(
     table: &TableValue,
     relation_table: usize,
     match_by: &[&BoundExpr],
+    partition: &[&BoundExpr],
     ctx: &Context,
-) -> Result<usize, EvalError> {
+) -> Result<Option<usize>, EvalError> {
     let frame = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(relation_table));
     let mut wanted: Vec<(usize, Scalar)> = Vec::new();
     if let Some(frame) = frame {
@@ -655,6 +663,16 @@ fn current_row_index(
             for expr in match_by {
                 let (_, column) = resolve_column_reference(ev, expr, ctx, "MATCHBY")?;
                 let value = frame.get(column).cloned().ok_or_else(|| EvalError::new("MATCHBY column is not part of the current row"))?;
+                wanted.push((column, value));
+            }
+            // `matchBy` identifies the row together with `partitionBy`, so a `MATCHBY` column only
+            // has to be unique inside its partition.
+            for expr in partition {
+                let (_, column) = resolve_column_reference(ev, expr, ctx, "PARTITIONBY")?;
+                if wanted.iter().any(|(existing, _)| *existing == column) {
+                    continue;
+                }
+                let value = frame.get(column).cloned().ok_or_else(|| EvalError::new("PARTITIONBY column is not part of the current row"))?;
                 wanted.push((column, value));
             }
         }
@@ -688,7 +706,7 @@ fn current_row_index(
         .rows
         .iter()
         .position(|row| wanted.iter().all(|(column, value)| row.get(*column).is_some_and(|candidate| values_match(candidate, value))))
-        .ok_or_else(|| EvalError::new("RANK/ROWNUMBER could not match the current row in the relation"))
+        .map_or(Ok(None), |index| Ok(Some(index)))
 }
 
 fn compare_values(left: &Scalar, right: &Scalar, descending: bool, blanks: BlanksOrder) -> Ordering {

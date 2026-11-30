@@ -761,7 +761,9 @@ fn inverse_symmetric(matrix: &[Vec<f64>]) -> (Vec<Vec<f64>>, Vec<bool>) {
     for pivot_index in 0..size {
         let pivot = work.get(pivot_index).and_then(|row| row.get(pivot_index)).copied().unwrap_or(0.0);
         let scale = matrix.get(pivot_index).and_then(|row| row.get(pivot_index)).copied().unwrap_or(0.0).abs();
-        if pivot.abs() <= 1e-12 * scale || pivot.abs() < 1e-300 {
+        // Collinearity is relative to the predictor's own cross-product. An absolute floor would
+        // drop a valid predictor whose units are simply tiny (`X = 0, 1e-151, 2e-151`).
+        if pivot.abs() <= 1e-12 * scale || pivot == 0.0 {
             if let Some(flag) = dropped.get_mut(pivot_index) {
                 *flag = true;
             }
@@ -888,17 +890,31 @@ fn reg_gamma_q(a: f64, x: f64) -> f64 {
     if x < a + 1.0 { 1.0 - gamma_series(a, x) } else { gamma_cf(a, x) }
 }
 
+/// The iteration budget of the gamma series and continued fraction. Near the mean the series
+/// needs about `2·sqrt(x)` terms, so a fixed cap truncates a large-shape value: `CHISQ.DIST` with
+/// 1e10 degrees of freedom evaluates at `a = x = 5e9` and needs half a million terms. The growth
+/// is bounded so a pathological call still terminates.
+fn gamma_iterations(x: f64) -> usize {
+    10_000usize.saturating_add((16.0 * x.sqrt()) as usize).min(4_000_000)
+}
+
 fn gamma_series(a: f64, x: f64) -> f64 {
     let mut ap = a;
     let mut sum = 1.0 / a;
     let mut delta = sum;
-    for _ in 0..10_000 {
+    let mut converged = false;
+    for _ in 0..gamma_iterations(x) {
         ap += 1.0;
         delta *= x / ap;
         sum += delta;
         if delta.abs() < sum.abs() * 1e-17 {
+            converged = true;
             break;
         }
+    }
+    if !converged {
+        // A truncated series is not a probability: report it instead of returning a wrong CDF.
+        return f64::NAN;
     }
     sum * (-x + a * x.ln() - ln_gamma(a)).exp()
 }
@@ -909,7 +925,8 @@ fn gamma_cf(a: f64, x: f64) -> f64 {
     let mut c = 1.0 / tiny;
     let mut d = 1.0 / b;
     let mut h = d;
-    for i in 1..10_000 {
+    let mut converged = false;
+    for i in 1..gamma_iterations(x) {
         let index = i as f64;
         let an = -index * (index - a);
         b += 2.0;
@@ -925,8 +942,12 @@ fn gamma_cf(a: f64, x: f64) -> f64 {
         let delta = d * c;
         h *= delta;
         if (delta - 1.0).abs() < 1e-17 {
+            converged = true;
             break;
         }
+    }
+    if !converged {
+        return f64::NAN;
     }
     (-x + a * x.ln() - ln_gamma(a)).exp() * h
 }
@@ -1111,9 +1132,15 @@ fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) ->
         return f64::NAN;
     }
     let lo_negative = f_lo < 0.0;
-    for _ in 0..300 {
+    let mut converged = false;
+    // Bisection halves the absolute bracket, so reaching a relative 1e-15 near a quantile such as
+    // 1e-100 needs ~380 halvings, not 300. The extra iterations only run in that tail: an
+    // ordinary quantile stops at the tolerance after a few dozen.
+    for _ in 0..1100 {
         let mid = 0.5 * (lo + hi);
         if mid <= lo || mid >= hi {
+            // The bracket is at the smallest representable step, so it cannot narrow further.
+            converged = true;
             break;
         }
         let f_mid = f(mid) - target;
@@ -1126,8 +1153,13 @@ fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) ->
             hi = mid;
         }
         if (hi - lo).abs() <= 1e-15 * mid.abs().max(1e-300) {
+            converged = true;
             break;
         }
+    }
+    if !converged {
+        // An unconverged bracket is not a quantile: report it instead of returning a midpoint.
+        return f64::NAN;
     }
     0.5 * (lo + hi)
 }

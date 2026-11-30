@@ -543,6 +543,61 @@ fn partition_ranges(entries: &[RowEntry]) -> Vec<std::ops::Range<usize>> {
     ranges
 }
 
+/// The current row of a window function evaluated without a row frame, identified from the outer
+/// filter context: the `MATCHBY` columns when the call has them, otherwise the plain-column
+/// `ORDERBY` keys, otherwise every relation column. Every identifying column must be pinned to a
+/// single value; anything less leaves the row unresolved instead of guessing.
+fn pinned_entry(
+    ev: &Evaluator<'_>,
+    relation: &TableValue,
+    clause: &WindowClause,
+    entries: &[RowEntry],
+    ctx: &Context,
+) -> Result<Option<usize>, EvalError> {
+    let mut pinned: Vec<(usize, Scalar)> = Vec::new();
+    if !clause.match_by.is_empty() {
+        for (table, column) in &clause.match_by {
+            let Some(value) = single_filter_value(ctx, *table, *column) else { return Ok(None) };
+            pinned.push((relation_position(ev, relation, *table, *column)?, value));
+        }
+    } else {
+        for key in &clause.order {
+            let BoundExpr::Column { table, column } = key.expr else {
+                pinned.clear();
+                break;
+            };
+            let Some(value) = single_filter_value(ctx, table, column) else {
+                pinned.clear();
+                break;
+            };
+            pinned.push((relation_position(ev, relation, table, column)?, value));
+        }
+    }
+    if pinned.is_empty() {
+        let Some(lineage) = relation.lineage else { return Ok(None) };
+        for (position, column) in relation.columns.iter().enumerate() {
+            let Some(model_column) = ev.model().column_index(lineage, &column.name) else { return Ok(None) };
+            let Some(value) = single_filter_value(ctx, lineage, model_column) else { return Ok(None) };
+            pinned.push((position, value));
+        }
+    }
+    if pinned.is_empty() {
+        return Ok(None);
+    }
+    Ok(entries
+        .iter()
+        .position(|entry| pinned.iter().all(|(position, value)| entry.row.get(*position).is_some_and(|candidate| candidate.strict_eq(value)))))
+}
+
+/// The single value an outer filter pins on a column; several values leave it open.
+fn single_filter_value(ctx: &Context, table: usize, column: usize) -> Option<Scalar> {
+    let keys = ctx.filters.filters.get(&(table, column))?;
+    if keys.len() != 1 {
+        return None;
+    }
+    keys.iter().next().map(ScalarKey::to_scalar)
+}
+
 /// Position of the current row in the sorted relation, identified by `MATCHBY` columns or by the
 /// whole relation row.
 fn current_entry(
@@ -553,7 +608,9 @@ fn current_entry(
     ctx: &mut Context,
 ) -> Result<Option<usize>, EvalError> {
     if ctx.rows.is_empty() {
-        return Ok(None);
+        // No row frame: an outer filter context can still name the current row, provided every
+        // column that identifies it is pinned to a single value.
+        return pinned_entry(ev, relation, clause, entries, ctx);
     }
     let mut needle: Vec<Scalar> = Vec::new();
     if clause.match_by.is_empty() {
@@ -636,6 +693,12 @@ fn lookup_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         return Err(EvalError::new("LOOKUPVALUE needs at least one search pair"));
     }
 
+    // The alternate is an ordinary scalar argument, so it is evaluated before the lookup: an
+    // alternate that raises an error raises it even when the search finds a match.
+    let alternate = match args.last() {
+        Some(expr) if has_alternate => Some(ev.eval(expr, ctx)?),
+        _ => None,
+    };
     let source = ev.table(result_table, &FilterContext::default());
     let mut found: Option<Scalar> = None;
     for row in &source.rows {
@@ -646,8 +709,8 @@ fn lookup_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         let value = row.get(result_column).cloned().unwrap_or(Scalar::Blank);
         match &found {
             Some(previous) if !previous.strict_eq(&value) => {
-                return match alternate(args, has_alternate, ev, ctx) {
-                    Some(value) => value,
+                return match alternate {
+                    Some(value) => Ok(value),
                     None => Err(EvalError::new("LOOKUPVALUE found multiple different values; use an alternate result")),
                 };
             }
@@ -657,12 +720,8 @@ fn lookup_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     }
     match found {
         Some(value) => Ok(value),
-        None => alternate(args, has_alternate, ev, ctx).unwrap_or(Ok(Scalar::Blank)),
+        None => Ok(alternate.unwrap_or(Scalar::Blank)),
     }
-}
-
-fn alternate(args: &[BoundExpr], has_alternate: bool, ev: &Evaluator<'_>, ctx: &mut Context) -> Option<Result<Scalar, EvalError>> {
-    if has_alternate { args.last().map(|expr| ev.eval(expr, ctx)) } else { None }
 }
 
 fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: bool) -> Result<Scalar, EvalError> {
@@ -908,6 +967,15 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     let mut columns = group_columns;
     let mut scan_columns: Vec<Vec<TableColumn>> = Vec::new();
     let mut rows: Vec<Vec<Scalar>> = Vec::new();
+    if table_mode && groups.is_empty() {
+        // The group loop is the only place that collects scan headers, so an empty group domain
+        // would return the group columns alone. Resolve the scan schema once from the outer
+        // context so an empty result keeps the same columns as a non-empty one.
+        let filters = ctx.filters.clone();
+        for expression in &scans {
+            scan_columns.push(eval_table_with(ev, expression, ctx, &filters)?.columns.clone());
+        }
+    }
     for group in &groups {
         let mut filters = ctx.filters.clone();
         // The filter tables are cross-joined first; the group-by filter then pins the group's own
