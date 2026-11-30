@@ -2954,7 +2954,9 @@ dependencies = [
 name = "gridcraft-formula"
 version = "0.20.0"
 dependencies = [
+ "gridcraft-calc",
  "gridcraft-core",
+ "gridcraft-model",
  "serde",
  "thiserror 2.0.21",
 ]
