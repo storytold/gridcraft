@@ -236,3 +236,16 @@ fn tiny_rates_keep_the_annuity_limit() {
     assert_close(number("FV(1e-17, 10, -10)"), 100.0, "FV at a tiny rate");
     assert_close(number("PV(1e-17, 10, -10)"), 100.0, "PV at a tiny rate");
 }
+
+#[test]
+fn rate_rejects_a_constant_residual_at_any_scale() {
+    // A zero present/future value makes the payment the residual at every rate; shrinking the
+    // payment must not shrink the residual below a fixed tolerance.
+    for payment in ["100", "0.0000000001"] {
+        let source = format!("RATE(1, {payment}, 0, 0, 0, 0)");
+        match eval(&source) {
+            Ok(value) => panic!("RATE must not return {value:?} for `{source}`"),
+            Err(message) => assert!(message.contains("did not converge"), "{message}"),
+        }
+    }
+}

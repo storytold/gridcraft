@@ -397,9 +397,9 @@ fn the_family_map_attributes_a_function_to_its_own_family() {
     assert_eq!(function_family("ACCRINT"), Some("financial"));
     assert!(family_linked("text"));
     assert!(family_linked("financial"));
-    // An unlinked family is exempt; `INFO.*` belongs to `model_info`, not `information`.
+    // `INFO.*` belongs to `model_info`, not `information`; whether that family is linked is a
+    // build property, so the test does not require it to be absent.
     assert_eq!(function_family("INFO.TABLES"), Some("model_info"));
-    assert!(!family_linked("model_info"));
     // Core functions are always dispatched by the evaluator itself.
     assert_eq!(function_family("RELATED"), None);
     // Every catalogued function resolves to a declared family or to the core dispatch.

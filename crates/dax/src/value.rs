@@ -285,7 +285,9 @@ pub(crate) fn distinct_key(value: &Scalar) -> ScalarKey {
 /// Whether an `i64` and an `f64` denote the same whole number, without routing the integer
 /// through `f64` (which would make `18014398509481985` equal the decimal `18014398509481984`).
 fn integer_float_eq(integer: i64, number: f64) -> bool {
-    if !number.is_finite() || number.fract() != 0.0 || number < i64::MIN as f64 || number > i64::MAX as f64 {
+    // `i64::MAX as f64` rounds up to 2^63, so the upper bound is that exclusive value: a decimal
+    // at 2^63 must not match `i64::MAX`. `-2^63` is representable and stays valid.
+    if !number.is_finite() || number.fract() != 0.0 || number < i64::MIN as f64 || number >= 9_223_372_036_854_775_808.0 {
         return false;
     }
     let rounded = number as i64;

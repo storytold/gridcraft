@@ -519,3 +519,29 @@ fn numeric_patterns_with_a_leading_decimal_point_are_fractional() {
     // A leading integer placeholder keeps the same digits integer.
     assert_eq!(text(r##"FORMAT(0.5, "0.00")"##), "0.50");
 }
+
+#[test]
+fn search_matches_a_prefix_and_advances_through_the_text() {
+    // A completed pattern is a substring match: the text may continue past it.
+    assert_eq!(eval("SEARCH(\"a?\", \"abcd\", 1, -1)"), Scalar::Integer(1));
+    assert_eq!(eval("SEARCH(\"a?\", \"abcd\")"), Scalar::Integer(1));
+    // A leading `*` absorbs the gap, so the match starts at the search position.
+    assert_eq!(eval("SEARCH(\"*z\", \"abz\")"), Scalar::Integer(1));
+    assert_eq!(eval("SEARCH(\"a*z\", \"xxabcz\")"), Scalar::Integer(3));
+    // A no-match wildcard search visits the text once instead of rescanning every suffix.
+    assert_eq!(eval("SEARCH(\"*z\", REPT(\"a\", 32767), 1, -1)"), Scalar::Integer(-1));
+}
+
+#[test]
+fn csv_reservation_counts_the_real_escaped_size() {
+    // 17 × 32,767 `a`s plus the comma stay under 1 MiB after quoting (557,041 bytes), so the
+    // field must not be rejected by a reservation of twice its length.
+    let mut expr = "REPT(\"a\", 32767)".to_string();
+    for _ in 0..16 {
+        expr = format!("CONCATENATE({expr}, REPT(\"a\", 32767))");
+    }
+    let source = format!(r#"TOCSV(SELECTCOLUMNS(TOPN(1, Items, Items[Qty]), "Big", CONCATENATE({expr}, ",")), 1, ",", FALSE)"#);
+    let csv = text(&source);
+    assert_eq!(csv.len(), 17 * 32_767 + 1 + 2);
+    assert!(csv.starts_with('"') && csv.ends_with('"'));
+}

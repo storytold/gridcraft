@@ -1542,7 +1542,7 @@ impl<'a> Evaluator<'a> {
         expr: &BoundExpr,
         filters: &mut FilterContext,
         ctx: &mut Context,
-        narrowed: &mut BTreeSet<(usize, usize)>,
+        narrowed_columns: &mut BTreeSet<(usize, usize)>,
     ) -> Result<(), EvalError> {
         match expr {
             BoundExpr::Binary { op, left, right }
@@ -1570,7 +1570,7 @@ impl<'a> Evaluator<'a> {
                     })
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
-                apply_column_filter(filters, narrowed, table, column, keys);
+                apply_column_filter(filters, narrowed_columns, table, column, keys);
                 Ok(())
             }
             BoundExpr::Binary { op: BinaryOp::In, left, right } => {
@@ -1592,7 +1592,7 @@ impl<'a> Evaluator<'a> {
                     .filter(|candidate| members.rows.iter().any(|row| row.first().is_some_and(|member| in_equals(member, candidate))))
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
-                apply_column_filter(filters, narrowed, *table, *column, keys);
+                apply_column_filter(filters, narrowed_columns, *table, *column, keys);
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "USERELATIONSHIP" || spec.name == "CROSSFILTER" => {
@@ -1616,7 +1616,7 @@ impl<'a> Evaluator<'a> {
                     };
                     let position = index;
                     let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-                    filters.set(target_table, target_column, keys);
+                    apply_column_filter(filters, narrowed_columns, target_table, target_column, keys);
                 }
                 Ok(())
             }
@@ -1660,7 +1660,8 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("KEEPFILTERS needs a filter"));
                 };
                 let mut narrowed = filters.clone();
-                self.apply_filter(inner, &mut narrowed, ctx, &mut BTreeSet::new())?;
+                let mut inner_narrowed: BTreeSet<(usize, usize)> = BTreeSet::new();
+                self.apply_filter(inner, &mut narrowed, ctx, &mut inner_narrowed)?;
                 for (key, keys) in narrowed.filters {
                     let merged = match filters.filters.get(&key) {
                         Some(existing) => existing.intersection(&keys).cloned().collect(),
@@ -1671,6 +1672,9 @@ impl<'a> Evaluator<'a> {
                 for (key, state) in narrowed.relationships {
                     filters.relationships.insert(key, state);
                 }
+                // A later sibling predicate on a column KEEPFILTERS constrained must intersect
+                // with its result instead of replacing it.
+                narrowed_columns.extend(inner_narrowed);
                 Ok(())
             }
             _ => {
@@ -1681,13 +1685,26 @@ impl<'a> Evaluator<'a> {
                 let Some(table_index) = table.lineage else {
                     return Err(EvalError::new("CALCULATE table filter has no source table"));
                 };
+                // Columns this call already constrained keep their predicate: the table filter
+                // narrows the table, and every CALCULATE filter is an AND.
+                let sibling: Vec<((usize, usize), BTreeSet<ScalarKey>)> = narrowed_columns
+                    .iter()
+                    .filter(|(filter_table, _)| *filter_table == table_index)
+                    .filter_map(|key| filters.filters.get(key).map(|keys| (*key, keys.clone())))
+                    .collect();
                 filters.remove_table(table_index);
                 for (position, column) in table.columns.iter().enumerate() {
                     // A table expression may expose a subset/reordering of the model columns
                     // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.
                     let Some(model_column) = self.model.column_index(table_index, &column.name) else { continue };
                     let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
+                    let keys: BTreeSet<ScalarKey> = keys.into_iter().map(|key| folded_key(&key)).collect();
+                    let keys = match sibling.iter().find(|(key, _)| *key == (table_index, model_column)) {
+                        Some((_, existing)) => existing.intersection(&keys).cloned().collect(),
+                        None => keys,
+                    };
                     filters.set(table_index, model_column, keys);
+                    narrowed_columns.insert((table_index, model_column));
                 }
                 Ok(())
             }
@@ -2161,13 +2178,49 @@ fn search_char_eq(left: char, right: char) -> bool {
 }
 
 /// `SEARCH` with wildcards: the first character index at or after `start` where `pattern` matches.
+///
+/// Candidate starts are narrowed by the pattern's first literal instead of running the whole
+/// wildcard match from every offset: `SEARCH("*z", <all a's>)` visits each character once and
+/// finds no `z`, rather than rescanning the suffix 32,767 times.
 fn search_wildcard(haystack: &str, pattern: &str, start: usize) -> Option<usize> {
     let chars: Vec<char> = haystack.chars().collect();
     if start > chars.len() {
         return None;
     }
     let tokens = search_tokens(pattern);
-    (start..=chars.len()).find(|&offset| wildcard_prefix(&chars[offset..], &tokens))
+    // A leading `*` absorbs any gap, so the match starts at `start` whenever the rest of the
+    // pattern occurs at or after it.
+    let mut first = 0;
+    while matches!(tokens.get(first), Some(SearchToken::Star)) {
+        first += 1;
+    }
+    if first > 0 {
+        let rest = &tokens[first..];
+        if rest.is_empty() {
+            return Some(start);
+        }
+        return wildcard_occurs(&chars, rest, start).then_some(start);
+    }
+    // Without a leading `*` the first token must match at the candidate start; a literal narrows
+    // the candidates to its own positions.
+    match tokens.first() {
+        Some(SearchToken::Literal(expected)) => {
+            let expected = *expected;
+            (start..chars.len()).filter(|&offset| search_char_eq(chars[offset], expected)).find(|&offset| wildcard_prefix(&chars[offset..], &tokens))
+        }
+        _ => (start..chars.len()).find(|&offset| wildcard_prefix(&chars[offset..], &tokens)),
+    }
+}
+
+/// Whether `tokens` match somewhere at or after `start`, used after a leading `*`.
+fn wildcard_occurs(chars: &[char], tokens: &[SearchToken], start: usize) -> bool {
+    match tokens.first() {
+        Some(SearchToken::Literal(expected)) => {
+            let expected = *expected;
+            (start..chars.len()).filter(|&offset| search_char_eq(chars[offset], expected)).any(|offset| wildcard_prefix(&chars[offset..], tokens))
+        }
+        _ => (start..chars.len()).any(|offset| wildcard_prefix(&chars[offset..], tokens)),
+    }
 }
 
 /// Whether `tokens` match a prefix of `text`, allowing the pattern to end before the text does.
@@ -2176,6 +2229,10 @@ fn wildcard_prefix(text: &[char], tokens: &[SearchToken]) -> bool {
     let mut star: Option<usize> = None;
     let mut resume = 0usize;
     while position < text.len() {
+        // The pattern may end before the text does: a substring match, not a whole-suffix match.
+        if token >= tokens.len() {
+            return true;
+        }
         match tokens.get(token) {
             Some(SearchToken::Star) => {
                 star = Some(token);

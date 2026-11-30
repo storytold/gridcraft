@@ -1223,7 +1223,10 @@ fn csv_value(value: &Scalar) -> String {
 /// escaped size is reserved from the same budget.
 fn push_csv_field(out: &mut String, text: &str, delimiter: &str) -> Result<(), EvalError> {
     let needs_quotes = text.contains('"') || text.contains('\n') || text.contains('\r') || text.contains(delimiter);
-    let reserved = if needs_quotes { text.len().saturating_mul(2).saturating_add(2) } else { text.len() };
+    // The escaped form is the text plus the enclosing quotes plus one extra byte per embedded
+    // quote; reserving twice the text would reject a field that fits.
+    let reserved =
+        if needs_quotes { text.len().saturating_add(2).saturating_add(text.bytes().filter(|byte| *byte == b'"').count()) } else { text.len() };
     if out.len().saturating_add(reserved) > MAX_TEXT_LEN {
         return Err(EvalError::new("TOCSV result exceeds the maximum supported length"));
     }

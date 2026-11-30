@@ -229,3 +229,29 @@ fn removefilters_without_an_argument_clears_every_filter() {
         Scalar::String("East,West,East,North,South".into())
     );
 }
+
+#[test]
+fn keepfilters_composes_with_a_sibling_predicate() {
+    // Amounts are 10, 20, 30, 40 and 50. Both restrictions apply in either argument order:
+    // KEEPFILTERS does not let the later predicate replace the column.
+    assert_eq!(eval_in_sales("CALCULATE(COUNTROWS(Sales), KEEPFILTERS(Sales[Amount] > 20), Sales[Amount] < 45)"), Scalar::Integer(2));
+    assert_eq!(eval_in_sales("CALCULATE(COUNTROWS(Sales), Sales[Amount] < 45, KEEPFILTERS(Sales[Amount] > 20))"), Scalar::Integer(2));
+}
+
+#[test]
+fn table_filters_compose_with_a_sibling_predicate() {
+    // A table filter and a column predicate are both CALCULATE filters, so they intersect.
+    assert_eq!(eval_in_sales("CALCULATE(COUNTROWS(Sales), Sales[Amount] > 20, FILTER(Sales, Sales[Amount] < 45))"), Scalar::Integer(2));
+    assert_eq!(
+        eval_in_sales("CALCULATE(COUNTROWS(Sales), Sales[Amount] > 20, TREATAS({10.0, 20.0, 30.0, 40.0}, Sales[Amount]))"),
+        Scalar::Integer(2)
+    );
+}
+
+#[test]
+fn the_integer_float_bound_is_exclusive_at_two_to_the_63() {
+    // `i64::MAX as f64` rounds up to 2^63; the decimal at 2^63 is not an integer key.
+    assert!(!Scalar::Integer(i64::MAX).strict_eq(&Scalar::Decimal(9_223_372_036_854_775_808.0)));
+    // `-2^63` is representable and must stay matchable.
+    assert!(Scalar::Integer(i64::MIN).strict_eq(&Scalar::Decimal(-9_223_372_036_854_775_808.0)));
+}

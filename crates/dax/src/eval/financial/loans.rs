@@ -411,7 +411,10 @@ fn rate_residual(nper: f64, pmt: f64, pv: f64, fv: f64, rate: f64) -> f64 {
 /// Whether `rate` actually solves the annuity equation, at the scale of its terms.
 fn rate_is_solution(nper: f64, pmt: f64, pv: f64, fv: f64, rate: f64) -> bool {
     let residual = rate_residual(nper, pmt, pv, fv, rate);
-    let scale = 1.0 + pv.abs() + fv.abs() + pmt.abs() * nper.abs();
+    // Scale to the equation's own terms: a fixed floor would accept a constant residual whenever
+    // the payments are small, so a change of monetary units must not turn a non-convergent
+    // equation into a solution.
+    let scale = pv.abs().max(fv.abs()).max(pmt.abs() * nper.abs());
     residual.is_finite() && residual.abs() <= 1e-9 * scale
 }
 
