@@ -86,7 +86,10 @@ fn colored_borders() -> Borders {
 }
 
 fn preview_lines(h: &egui_kittest::Harness<'static, SheetApp>, color: Color32) -> usize {
-    let preview = h.get_by_label("Preview (Border preview)").rect();
+    // The accessible name is assembled from catalog keys, so build the expected string
+    // the same way instead of hard-coding one language's wording.
+    let lang = gridcraft_ui_egui::i18n::Language::default();
+    let preview = h.get_by_label(&format!("{} ({})", lang.tr("Preview"), lang.tr("Border preview"))).rect();
     h.output()
         .shapes
         .iter()

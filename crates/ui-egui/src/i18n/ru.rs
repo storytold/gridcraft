@@ -21,6 +21,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Cut" => "Вырезать",
         "Copy" => "Копировать",
         "Format Painter (double-click to keep it on)" => "Формат по образцу (дважды щёлкните, чтобы закрепить)",
+        // Доступное имя превью рамок: "<Подбор> (<Border preview>)" в border_preview.rs.
+        "Border preview" => "Предпросмотр рамок",
         "Bold" => "Полужирный",
         "Italic" => "Курсив",
         "Double Underline" => "Двойное подчёркивание",

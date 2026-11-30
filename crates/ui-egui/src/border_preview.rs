@@ -58,8 +58,10 @@ pub(crate) fn sample(ui: &mut Ui, borders: &Borders, theme: &Theme) {
     ui.label(caption);
     let (area, response) = ui.allocate_exact_size(vec2(248.0, 104.0), Sense::hover());
     // A translated name that starts with the visible caption, as the a11y learnings ask; the old
-    // fixed "Border preview" was English in every interface language.
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{} (Border preview)", caption)));
+    // fixed "Border preview" was English in every interface language. The qualifier is a catalog
+    // key too, so no language sees a Latin suffix.
+    let qualifier = lang.tr("Border preview");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{} ({})", caption, qualifier)));
     let t = Tokens::get(ui.ctx());
     ui.painter().rect_filled(area, 4.0, t.grid_bg);
     ui.painter().rect_stroke(area, 4.0, Stroke::new(1.0, t.input_border), StrokeKind::Inside);
