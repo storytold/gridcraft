@@ -116,6 +116,93 @@ fn pdf_export_rotates_a_shape_outline_and_its_text() {
     assert_ne!(red_path(&upright), red_path(&turned), "the rectangle's printed outline is rotated");
     assert!(turned.contains("0 -1 1 0") && turned.contains("(TURNED) Tj"), "shape text uses the rotation matrix: {turned}");
 }
+
+/// The vertices of the first path filled with `fill` on `page`, in PDF coordinates.
+fn filled_path(page: &str, fill: &str) -> Vec<[f32; 2]> {
+    let start = page.find(fill).expect("the shape's fill colour") + fill.len();
+    let end = page[start..].find(" B").expect("a filled and stroked path") + start;
+    // Path operators share one content line: pairs of coordinates followed by `m` or `l`.
+    let tokens: Vec<&str> = page[start..end].split_whitespace().collect();
+    tokens
+        .windows(3)
+        .filter(|w| matches!(w[2], "m" | "l"))
+        .filter_map(|w| Some([w[0].parse().ok()?, w[1].parse().ok()?]))
+        .collect()
+}
+
+/// `preset`'s geometry in the box `actual` fills, with the page's y flip undone.
+fn expected_preset_points(preset: gridcraft_shapes::ShapePreset, actual: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let min_x = actual.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+    let max_x = actual.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+    let top = actual.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+    let bottom = actual.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+    let paths = gridcraft_shapes::geometry(preset, max_x - min_x, top - bottom);
+    assert_eq!(paths.len(), 1, "{preset:?} is one closed path");
+    paths[0].points.iter().map(|[x, y]| [min_x + x, top - y]).collect()
+}
+
+fn assert_close(actual: &[[f32; 2]], expected: &[[f32; 2]]) {
+    assert_eq!(actual.len(), expected.len(), "{actual:?} vs {expected:?}");
+    for (a, e) in actual.iter().zip(expected) {
+        assert!((a[0] - e[0]).abs() < 0.02 && (a[1] - e[1]).abs() < 0.02, "{actual:?} vs {expected:?}");
+    }
+}
+
+#[test]
+fn preset_star_prints_its_shared_geometry() {
+    let mut s = s();
+    s.execute(
+        "insert.shape",
+        json!({"preset": "star5", "at": "A1", "width": 120, "height": 120, "fill": "#FF0000", "line": "#0000FF"}),
+    )
+    .unwrap();
+    let page = pdf_pages(&mut s).remove(0);
+    let points = filled_path(&page, "1 0 0 rg");
+    // Ten alternating outer and inner vertices, starting at the top point.
+    assert_eq!(points.len(), 10);
+    let expected = expected_preset_points(gridcraft_shapes::ShapePreset::Star5, &points);
+    assert_close(&points, &expected);
+    let cx = points.iter().map(|p| p[0]).sum::<f32>() / points.len() as f32;
+    let top = points[0];
+    assert!((top[0] - cx).abs() < 0.02, "the star starts at its top point: {top:?}");
+}
+
+#[test]
+fn preset_flowchart_decision_prints_a_diamond() {
+    let mut s = s();
+    s.execute(
+        "insert.shape",
+        json!({"preset": "flowChartDecision", "at": "B2", "width": 100, "height": 60, "fill": "#FF0000", "line": "#0000FF"}),
+    )
+    .unwrap();
+    let page = pdf_pages(&mut s).remove(0);
+    let points = filled_path(&page, "1 0 0 rg");
+    assert_eq!(points.len(), 4);
+    let expected = expected_preset_points(gridcraft_shapes::ShapePreset::FlowChartDecision, &points);
+    assert_close(&points, &expected);
+    // The four vertices are the edge midpoints of the shape's box.
+    let (min_x, max_x) = (expected.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min), expected.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max));
+    let (top, bottom) = (expected.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max), expected.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min));
+    let mid_x = (min_x + max_x) / 2.0;
+    let mid_y = (top + bottom) / 2.0;
+    assert_close(&points, &[[mid_x, top], [max_x, mid_y], [mid_x, bottom], [min_x, mid_y]]);
+}
+
+#[test]
+fn legacy_triangle_outline_is_unchanged() {
+    let mut s = s();
+    s.execute(
+        "insert.shape",
+        json!({"kind": "triangle", "at": "A1", "width": 120, "height": 90, "fill": "#FF0000", "line": "#0000FF"}),
+    )
+    .unwrap();
+    let page = pdf_pages(&mut s).remove(0);
+    let points = filled_path(&page, "1 0 0 rg");
+    assert_eq!(points.len(), 3);
+    let (min_x, max_x) = (points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min), points.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max));
+    let (top, bottom) = (points.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max), points.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min));
+    assert_close(&points, &[[(min_x + max_x) / 2.0, top], [max_x, bottom], [min_x, bottom]]);
+}
 #[test]
 fn arabic_with_characters_its_font_lacks_still_exports() {
     let mut s = s();

@@ -2939,6 +2939,7 @@ dependencies = [
  "gridcraft-model",
  "gridcraft-numfmt",
  "gridcraft-pdf",
+ "gridcraft-shapes",
  "gridcraft-xlsx",
  "image",
  "log",
