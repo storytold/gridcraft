@@ -6,7 +6,7 @@ use serde_json::json;
 use crate::SheetApp;
 use crate::chartview::{ChartElement, select_element, selected_element};
 use crate::icons::Icon;
-use crate::widgets::small_button;
+use crate::widgets::{small_button, tr};
 
 use super::super::controls::act;
 
@@ -21,11 +21,13 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) -> C
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
         // Excel's combo spans the group; the label lives under the group, not beside the control.
-        ComboBox::from_id_salt(("ribbon_chart_element", id)).width(308.0).selected_text(shown).show_ui(ui, |ui| {
+        let name = tr(ui, "Current Selection");
+        let combo = ComboBox::from_id_salt(("ribbon_chart_element", id)).width(308.0).selected_text(shown).show_ui(ui, |ui| {
             for (choice, label) in &choices {
                 ui.selectable_value(&mut element, *choice, label.clone());
             }
         });
+        combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name));
         select_element(ui.ctx(), id, element);
         if small_button(ui, Icon::Format, "Format Selection", "Format Selection", false).clicked() {
             app.grid.pane = Some("formatChart".into());
