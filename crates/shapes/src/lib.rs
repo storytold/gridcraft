@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 pub mod categories;
+pub mod triangulate;
 
 /// Number of ECMA-376 `ST_ShapeType` presets.
 pub const PRESET_COUNT: usize = 187;

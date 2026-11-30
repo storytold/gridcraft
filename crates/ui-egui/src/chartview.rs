@@ -635,7 +635,13 @@ fn paint_shape_geometry(p: &Painter, r: Rect, sp: &Shape, wb: &Workbook, z: f32,
             }
             let stroke = PathStroke::new(1.0, line);
             if path.closed {
-                p.add(PathShape::convex_polygon(pts, fill, stroke));
+                // Closed presets can be concave: egui fan-fills a `convex_polygon`, so fill the
+                // ear-clipped triangles and stroke the full outline on top.
+                for tri in gridcraft_shapes::triangulate::triangles(&path.points) {
+                    let tri: Vec<Pos2> = tri.iter().map(|q| pos2(r.left() + q[0], r.top() + q[1])).collect();
+                    p.add(PathShape::convex_polygon(tri, fill, PathStroke::NONE));
+                }
+                p.add(PathShape::closed_line(pts, stroke));
             } else {
                 p.add(PathShape::line(pts, stroke));
             }
@@ -1416,16 +1422,33 @@ mod shape_preset_paint_tests {
     fn star5_preset_paints_its_geometry_filled_and_stroked() {
         let (fill, line) = (Color::rgb(200, 30, 40), Color::rgb(10, 20, 30));
         let painted = paint(Some(ShapePreset::Star5), ShapeKind::Rectangle, fill, line, false);
-        assert_eq!(painted.len(), 1, "a star is one closed path: fill plus its outline");
-        let egui::Shape::Path(path) = &painted[0] else { panic!("expected a path, got {:?}", painted[0]) };
         let geometry = gridcraft_shapes::geometry(ShapePreset::Star5, 100.0, 60.0);
-        assert_eq!(path.points.len(), geometry[0].points.len());
-        assert!(path.closed);
-        assert_eq!(path.fill, Color32::from_rgb(200, 30, 40));
-        assert_eq!(path.stroke.color, egui::epaint::ColorMode::Solid(Color32::from_rgb(10, 20, 30)));
-        // Translated into the anchor rect, not painted at the origin.
-        assert!(path.points.iter().any(|p| p.x >= 10.0 && p.y >= 20.0));
-        assert!(path.points.iter().all(|p| p.x <= 110.0 && p.y <= 80.0));
+        let outline = &geometry[0].points;
+        let tris = gridcraft_shapes::triangulate::triangles(outline);
+        assert_eq!(painted.len(), tris.len() + 1, "a star is ear-clipped triangles plus its outline");
+
+        // Every fill primitive is one ear-clipped triangle with no stroke of its own.
+        for shape in &painted[..tris.len()] {
+            let egui::Shape::Path(path) = shape else { panic!("expected a triangle, got {shape:?}") };
+            assert_eq!(path.points.len(), 3);
+            assert!(path.closed);
+            assert_eq!(path.fill, Color32::from_rgb(200, 30, 40));
+            assert_eq!(path.stroke.color, egui::epaint::ColorMode::TRANSPARENT);
+            // Translated into the anchor rect, not painted at the origin.
+            assert!(path.points.iter().all(|p| p.x >= 10.0 && p.y >= 20.0));
+            assert!(path.points.iter().all(|p| p.x <= 110.0 && p.y <= 80.0));
+        }
+
+        // The full outline is stroked on top, unfilled.
+        let egui::Shape::Path(stroked) = &painted[tris.len()] else { panic!("expected the outline path") };
+        assert_eq!(stroked.points.len(), outline.len());
+        assert!(stroked.closed);
+        assert_eq!(stroked.fill, Color32::TRANSPARENT);
+        assert_eq!(stroked.stroke.color, egui::epaint::ColorMode::Solid(Color32::from_rgb(10, 20, 30)));
+        assert_eq!(
+            stroked.points,
+            outline.iter().map(|q| pos2(10.0 + q[0], 20.0 + q[1])).collect::<Vec<_>>(),
+        );
     }
 
     #[test]
