@@ -209,6 +209,12 @@ fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     let mut rows = Vec::with_capacity(count);
     for step in 0..count {
         let value = start + step as f64 * increment;
+        // The sequence stops at the last value that is at most `End`. The step estimate allows a
+        // division tolerance (`0.3 / 0.1`), so the strict check here is what keeps a final value
+        // such as `1.0` out of a series ending at `0.9999999999999999`.
+        if value > end {
+            break;
+        }
         let scalar = if date { Scalar::DateTime(value) } else { Scalar::Decimal(value) };
         rows.push(vec![scalar]);
     }

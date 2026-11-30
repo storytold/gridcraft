@@ -643,7 +643,7 @@ fn current_entry(
     }
 
     if clause.match_by.is_empty() {
-        return Ok(entries.iter().position(|entry| entry.row.iter().zip(&needle).all(|(value, needle)| value.strict_eq(needle))));
+        return Ok(entries.iter().position(|entry| entry.row.iter().zip(&needle).all(|(value, needle)| values_equal(value, needle))));
     }
     let positions: Vec<usize> =
         clause.match_by.iter().map(|(table, column)| relation_position(ev, relation, *table, *column)).collect::<Result<_, _>>()?;

@@ -733,3 +733,24 @@ fn apply_table_filters_keep_their_row_combinations() {
     assert_eq!(run("COUNTROWS(Grid)").expect("unfiltered"), Scalar::Integer(4));
     assert_eq!(run("COUNTROWS(CALCULATETABLE(Grid, FILTER(Grid, Grid[A] = Grid[B])))").expect("tuple filter"), Scalar::Integer(2));
 }
+
+#[test]
+fn offset_matches_the_current_row_under_the_text_collation() {
+    // The model collation ignores case, so the "east" row finds its own position in the relation
+    // instead of failing to match "East".
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Tag".into(),
+            columns: vec![ModelColumn { name: "Name".into(), data_type: Some("String".into()) }],
+            rows: vec![vec![Scalar::String("East".into())], vec![Scalar::String("east".into())], vec![Scalar::String("West".into())]],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let expr = parse_expression("ADDCOLUMNS(Tag, \"Rows\", COUNTROWS(OFFSET(0, ORDERBY(Tag[Name]))))").expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    let table = evaluator.evaluate_table(&bound).expect("evaluates");
+    assert_eq!(table.column(table.column_index("Rows").expect("Rows column")), vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)]);
+}

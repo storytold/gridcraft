@@ -213,11 +213,16 @@ fn generate_series_decimal_stops_at_the_end() {
     let short = table("GENERATESERIES ( 0, 0.9999999999995, 1 )");
     assert_eq!(short.rows, vec![vec![Scalar::Decimal(0.0)]]);
 
-    // A step that lands on `End` through binary rounding still reaches it.
+    // A step whose accumulated value passes `End` is not emitted: 3 * 0.1 is 0.30000000000000004,
+    // above 0.3, so the series stops at 0.2.
     let tenths = table("GENERATESERIES ( 0, 0.3, 0.1 )");
-    assert_eq!(tenths.rows.len(), 4);
-    let last = tenths.rows[3][0].to_number().unwrap_or(f64::NAN);
-    assert!((last - 0.3).abs() < 1e-12, "{last}");
+    assert_eq!(tenths.rows.len(), 3);
+    let last = tenths.rows[2][0].to_number().unwrap_or(f64::NAN);
+    assert!((last - 0.2).abs() < 1e-12, "{last}");
+
+    // One ulp below the first step stays out of the series.
+    let nearly = table("GENERATESERIES ( 0, 0.9999999999999999, 1 )");
+    assert_eq!(nearly.rows, vec![vec![Scalar::Decimal(0.0)]]);
 }
 
 #[test]
