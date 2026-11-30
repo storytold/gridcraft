@@ -139,6 +139,7 @@ fn workbook() -> Workbook {
         values_on_rows: false,
         values_position: None,
         names_from_values: true,
+        older_names: vec![],
     };
     // Pivot 2: table source, date grouping on two levels, show-values-as, multi-select page
     // filter and a hidden-items filter on a column field.
@@ -203,6 +204,7 @@ fn workbook() -> Workbook {
         show_headers: true,
         last_range: Some(rr("K2:Z30")),
         names_from_values: true,
+        older_names: vec![],
         ..PivotTable::default()
     };
     // Pivot 3: defaults, defined-name source, compact.

@@ -269,7 +269,8 @@ fn readings(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Readin
 /// Each field then takes the current name of its column, and so does each field a calculated
 /// formula, a sort by value's scope or GETPIVOTDATA's saved index names. A calculated field whose name is now also a header
 /// is renamed (`Margin2`), with the values that show it, as Excel doesn't allow the two to share a
-/// name. Worksheet formulas are not rewritten: GETPIVOTDATA knows a field by its current name only.
+/// name. Worksheet formulas are not rewritten: each changed name is kept in
+/// `older_names`, where GETPIVOTDATA finds a field a formula still spells the older way.
 fn migrated(pt: &PivotTable, read: &Readings) -> PivotTable {
     let current = &read.current;
     let calc_name = |n: &str| pt.calculated_fields.iter().any(|c| c.name.trim().eq_ignore_ascii_case(n.trim()));
@@ -362,8 +363,25 @@ fn migrated(pt: &PivotTable, read: &Readings) -> PivotTable {
         new.data_index = PivotLookup::default();
         new.data_index.set_cells(cells);
     }
+    new.older_names = older_names(pt, &new);
     new.names_from_values = true;
     new
+}
+
+/// Each name `before` used that `after` changed, with the name it took, once per old name and
+/// kind of field (a calculated field's old name can also be an axis column's).
+fn older_names(before: &PivotTable, after: &PivotTable) -> Vec<(String, String)> {
+    let axes = |p: &PivotTable| -> Vec<String> {
+        p.rows.iter().chain(&p.columns).map(|f| f.source_col.clone()).chain(p.filters.iter().map(|f| f.source_col.clone())).collect()
+    };
+    let values = |p: &PivotTable| -> Vec<String> { p.values.iter().map(|v| v.source_col.clone()).collect() };
+    let mut out: Vec<(String, String)> = before.older_names.clone();
+    for (old, new) in axes(before).into_iter().zip(axes(after)).chain(values(before).into_iter().zip(values(after))) {
+        if !old.trim().eq_ignore_ascii_case(new.trim()) && !out.iter().any(|(o, n)| *o == old && *n == new) {
+            out.push((old, new));
+        }
+    }
+    out
 }
 
 /// Recomputes a pivot and writes its report. With `replace` false, refuses when the target area

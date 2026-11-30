@@ -2896,13 +2896,21 @@ fn raw_value_names_resolve_as_the_engine_reads_them_through_xlsx() {
     assert_eq!(filters, [("2026.0", Some(vec!["East".to_string()]))]);
 }
 
-/// GETPIVOTDATA knows a field by its current name only: a formula that spells the name an older
-/// GridCraft showed is not rewritten, and reads as an unknown field once the PivotTable is renamed.
+/// A GETPIVOTDATA formula that spells the name an older GridCraft showed (`="Region"`) keeps its
+/// value through the rename, a recalculation, and a save and reopen.
 #[test]
-fn getpivotdata_does_not_know_an_older_pivottables_old_names() {
-    let s = older_with_getpivotdata("=\"Region\"", "");
+fn getpivotdata_still_reads_an_older_pivottables_old_names() {
+    let mut s = older_with_getpivotdata("=\"Region\"", "");
     assert!(pt(&s).names_from_values);
-    assert_eq!(k2(&s), Value::Error(CellError::Ref));
+    assert_eq!(pt(&s).rows[0].source_col, "Region");
+    assert_eq!(k2(&s), Value::Number(415.0), "as opened");
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(k2(&s), Value::Number(415.0), "recalculated");
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "book.json").unwrap();
+    let (back, _) = crate::io::open_bytes("book.json", &bytes).unwrap();
+    s.add_document(crate::DocState::new(back, None, "Again".into(), crate::Trust::FromFile));
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(k2(&s), Value::Number(415.0), "saved and reopened");
 }
 
 /// A waiting PivotTable is renamed by the headers it first finds readable: a mistyped header costs
