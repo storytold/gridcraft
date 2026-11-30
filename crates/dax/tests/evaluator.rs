@@ -890,3 +890,22 @@ fn treatas_refuses_more_than_one_column() {
     let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
     assert!(evaluator.evaluate(&bound).is_err());
 }
+
+#[test]
+fn a_pivot_cell_with_no_source_rows_is_blank_without_evaluating_the_measure() {
+    let mut model = model();
+    // A constant measure would answer 1 in a cell that no source row backs; the pivot must not ask
+    // it for such a cell at all.
+    model.measures.push(Measure { name: "One".into(), formula: "1".into(), table: Some("Sales".into()), format: None, expr: None });
+    model.parse_formulas().expect("model parses");
+    let rows = gridcraft_dax::pivot_fields(&model, &["Sales[Region]".into()]).expect("rows");
+    let columns = gridcraft_dax::pivot_fields(&model, &["Sales[Flag]".into()]).expect("columns");
+    let table = gridcraft_dax::pivot_cross(&model, "One", &rows, &columns).expect("pivot");
+    let row_of = |region: &str| table.rows.iter().position(|row| row[0] == Scalar::String(region.into())).expect(region);
+    let (east, west) = (row_of("East"), row_of("West"));
+    // East has TRUE rows only, West FALSE rows only: the other two cells are absent combinations.
+    assert_eq!(table.rows[east][1], Scalar::Blank);
+    assert_eq!(table.rows[east][2], Scalar::Integer(1));
+    assert_eq!(table.rows[west][1], Scalar::Integer(1));
+    assert_eq!(table.rows[west][2], Scalar::Blank);
+}
