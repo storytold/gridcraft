@@ -432,3 +432,40 @@ fn construction_and_lookup_failures_are_bounded() {
     duplicate.tables.push(first);
     assert_eq!(ModelStorage::from_model(&duplicate), Err(StorageError::DuplicateTable { table: "Sales".into() }));
 }
+
+#[test]
+fn malformed_column_buffers_are_rejected() {
+    // A nonblank row whose dictionary code has no label cannot decode.
+    let empty_dictionary = ColumnStorage::new("Key", ColumnData::String { dictionary: Vec::new(), codes: vec![0], nulls: Bitmap::new(1) });
+    match TableStorage::new("Bad", 1, vec![empty_dictionary]) {
+        Err(StorageError::MalformedColumn { table, column, .. }) => {
+            assert_eq!(table, "Bad");
+            assert_eq!(column, "Key");
+        }
+        other => panic!("expected a malformed-column error, got {other:?}"),
+    }
+    // A null bitmap that does not cover the declared rows.
+    let short_bitmap = ColumnStorage::new("Key", ColumnData::String { dictionary: vec!["a".into()], codes: vec![0, 0], nulls: Bitmap::new(1) });
+    assert!(matches!(TableStorage::new("Bad", 2, vec![short_bitmap]), Err(StorageError::MalformedColumn { .. })));
+    // RLE boundaries must start at 0 and pair one-to-one with runs.
+    let bad_rle = ColumnStorage::new("Key", ColumnData::RleInteger { values: vec![1], offsets: vec![1, 1], nulls: Bitmap::new(1) });
+    assert!(matches!(TableStorage::new("Bad", 1, vec![bad_rle]), Err(StorageError::MalformedColumn { .. })));
+    // A blank row may keep a placeholder code.
+    let mut nulls = Bitmap::new(1);
+    assert!(nulls.set(0));
+    let placeholder = ColumnStorage::new("Key", ColumnData::String { dictionary: Vec::new(), codes: vec![7], nulls });
+    assert!(TableStorage::new("Ok", 1, vec![placeholder]).is_ok());
+}
+
+#[test]
+fn extrema_compare_large_integers_exactly() {
+    // Adjacent integers beyond f64's exact range must not tie through the scalar comparison.
+    let table = TableStorage::from_rows(
+        "Big",
+        vec!["Key".to_string()],
+        vec![vec![Scalar::Integer(9_007_199_254_740_992)], vec![Scalar::Integer(9_007_199_254_740_993)]],
+    )
+    .expect("storage");
+    assert_eq!(table.max(0, &[0, 1]), Ok(Scalar::Integer(9_007_199_254_740_993)));
+    assert_eq!(table.min(0, &[1, 0]), Ok(Scalar::Integer(9_007_199_254_740_992)));
+}

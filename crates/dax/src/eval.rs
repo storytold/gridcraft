@@ -509,9 +509,21 @@ impl<'a> Evaluator<'a> {
     }
 
     pub fn evaluate_measure(&self, name: &str, filters: FilterContext) -> Result<Scalar, EvalError> {
+        self.evaluate_measure_in_scope(name, filters, None)
+    }
+
+    /// Evaluates a measure with an explicit grouping scope. A caller that renders a shaped table (a
+    /// pivot's active row and column levels) passes them so `ISINSCOPE` reports the right level;
+    /// `None` leaves the measure outside any grouping.
+    pub(crate) fn evaluate_measure_in_scope(
+        &self,
+        name: &str,
+        filters: FilterContext,
+        grouping_scope: Option<Vec<(usize, usize)>>,
+    ) -> Result<Scalar, EvalError> {
         visual::reset_budget();
         let index = self.model.measure_index(name).ok_or_else(|| EvalError::new(format!("unknown measure `{name}`")))?;
-        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
+        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope };
         self.eval_measure(index, &mut ctx)
     }
 
@@ -718,16 +730,29 @@ impl<'a> Evaluator<'a> {
                 .filter_map(|row| storage.value(other, other_column, *row))
                 .map(|value| folded_key(&ScalarKey::from(&value)))
                 .collect();
+            // The related BLANK member is also the virtual member of the unmatched fact rows: when
+            // it is selected, a row whose key is BLANK or has no row on the related side is kept.
+            // Every key the related table holds tells an orphan from a filtered-out member.
+            let blank_member = keys.contains(&ScalarKey::Blank);
+            let related_keys: BTreeSet<ScalarKey> = if blank_member {
+                (0..storage.table(other).map_or(0, TableStorage::row_count))
+                    .filter_map(|row| storage.value(other, other_column, row))
+                    .map(|value| folded_key(&ScalarKey::from(&value)))
+                    .collect()
+            } else {
+                BTreeSet::new()
+            };
             let mut retained = Vec::with_capacity(rows.len());
             for row in rows {
                 let Some(value) = storage.value(table, self_column, row) else { continue };
                 let key = folded_key(&ScalarKey::from(&value));
-                // A BLANK foreign key never joins a one-side row, whatever the related table
-                // holds: it is an orphan, exactly as `column_field_value` reads it.
-                if key == ScalarKey::Blank {
-                    continue;
-                }
-                if keys.contains(&key) {
+                let kept = if blank_member {
+                    key == ScalarKey::Blank || !related_keys.contains(&key) || keys.contains(&key)
+                } else {
+                    // Without the BLANK member, a BLANK foreign key has no one-side row to join.
+                    key != ScalarKey::Blank && keys.contains(&key)
+                };
+                if kept {
                     retained.push(row);
                 }
             }
@@ -830,11 +855,27 @@ impl<'a> Evaluator<'a> {
                 .filter_map(|row| row.get(other_col))
                 .map(|value| folded_key(&ScalarKey::from(value)))
                 .collect();
+            // Selecting the related BLANK member also keeps the unmatched fact rows (BLANK key or
+            // no row on the related side), like the columnar scan path.
+            let blank_member = keys.contains(&ScalarKey::Blank);
+            let related_keys: BTreeSet<ScalarKey> = if blank_member {
+                self.model
+                    .tables
+                    .get(other)
+                    .map(|table| table.rows.iter().filter_map(|row| row.get(other_col)).map(|value| folded_key(&ScalarKey::from(value))).collect())
+                    .unwrap_or_default()
+            } else {
+                BTreeSet::new()
+            };
             rows.retain(|row| {
                 let Some(value) = row.get(self_col) else { return false };
                 let key = folded_key(&ScalarKey::from(value));
-                // A BLANK foreign key never joins, so it is never in the related key set.
-                key != ScalarKey::Blank && keys.contains(&key)
+                if blank_member {
+                    key == ScalarKey::Blank || !related_keys.contains(&key) || keys.contains(&key)
+                } else {
+                    // A BLANK foreign key never joins, so it is never in the related key set.
+                    key != ScalarKey::Blank && keys.contains(&key)
+                }
             });
         }
 

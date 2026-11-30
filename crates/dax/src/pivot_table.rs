@@ -46,12 +46,10 @@
 //!   rejected ([`PivotTableError::ForeignField`]).
 //! * A cell of a related field's group is evaluated with the group value as a filter on the
 //!   *related table*, so the evaluator's own relationship propagation (through the same indexes,
-//!   over any number of hops) restricts the source table. A group value the relationship cannot
-//!   resolve — an orphan key, shown as `(Blank)` — therefore selects no source rows and the
-//!   measure returns its empty-set value (BLANK for `SUM`), the model's inner-join semantics.
-//!   A BLANK foreign key is an orphan for the same reason and never joins a one-side row, even one
-//!   whose key is BLANK: the cell filter and the relationship join both drop it, which is the
-//!   VertiPaq rule the related-pivot suites pin.
+//!   over any number of hops) restricts the source table. Selecting the related BLANK member
+//!   (shown as `(Blank)`) keeps the unmatched fact rows with it: a BLANK foreign key or a key with
+//!   no row on the related side belongs to that virtual member in a regular many-to-one
+//!   relationship (the inner-join rule applies to limited relationships).
 //!   A related field whose one side repeats a key resolves to its lowest row id for the *label*,
 //!   while the cell's filter passes every related key, so a source row can be counted in more than
 //!   one leaf cell in such a model; `integrity` reports that duplicate one-side key.
@@ -461,8 +459,9 @@ impl<'a> Plan<'a> {
             }
             for group in &columns {
                 let context = self.filter_context(&row_group.key, &group.key);
+                let scope = self.grouping_scope(row_group, group);
                 for measure in &self.measures {
-                    let value = self.evaluator.evaluate_measure(measure, context.clone()).map_err(PivotError::from)?;
+                    let value = self.evaluator.evaluate_measure_in_scope(measure, context.clone(), scope.clone()).map_err(PivotError::from)?;
                     out.push(value);
                 }
             }
@@ -566,6 +565,15 @@ impl<'a> Plan<'a> {
             narrow_to_key(&mut context, field.field.table, field.field.column, key);
         }
         context
+    }
+
+    /// The group-by levels a cell keeps: the row fields up to the row's depth plus the column
+    /// fields up to the column group's depth. `ISINSCOPE` reports these as in scope.
+    fn grouping_scope(&self, row: &RowGroup, column: &ColumnGroup) -> Option<Vec<(usize, usize)>> {
+        let mut scope: Vec<(usize, usize)> =
+            self.row_fields.iter().take(row.key.len()).map(|field| (field.field.table, field.field.column)).collect();
+        scope.extend(self.column_fields.iter().take(column.key.len()).map(|field| (field.field.table, field.field.column)));
+        Some(scope)
     }
 
     /// Every rendered column group: leaf groups plus subtotal and grand-total groups.

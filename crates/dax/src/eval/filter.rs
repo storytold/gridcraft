@@ -15,7 +15,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use crate::ast::Literal;
-use crate::value::folded_key;
+use crate::value::{folded_key, relationship_key};
 
 use super::support::{eval_table as support_eval_table, frame_for, total_order};
 use super::*;
@@ -149,7 +149,12 @@ fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     let mut emitted = BTreeSet::new();
     let mut rows = Vec::new();
     for found in positions {
-        let Some(range) = ranges.iter().find(|range| found >= range.start && found < range.end) else { continue };
+        // The ranges are ordered and disjoint, so the anchor's range is a binary search away.
+        let after = ranges.partition_point(|range| range.start <= found);
+        let Some(range) = after.checked_sub(1).and_then(|index| ranges.get(index)) else { continue };
+        if found >= range.end {
+            continue;
+        }
         let length = (range.end - range.start) as i64;
         let index = (found - range.start) as i64;
         let index = index.saturating_add(delta);
@@ -610,7 +615,7 @@ fn entry_matches(entries: &[RowEntry], identity: &[(usize, Scalar)]) -> Result<O
         .iter()
         .enumerate()
         .filter(|(_, entry)| {
-            identity.iter().all(|(position, value)| entry.row.get(*position).is_some_and(|candidate| values_equal(candidate, value)))
+            identity.iter().all(|(position, value)| entry.row.get(*position).is_some_and(|candidate| identity_key(candidate) == identity_key(value)))
         })
         .map(|(index, _)| index);
     match (matching.next(), matching.next()) {
@@ -620,13 +625,11 @@ fn entry_matches(entries: &[RowEntry], identity: &[(usize, Scalar)]) -> Result<O
     }
 }
 
-/// The key an identity comparison uses: text folds to the model collation, and every other value
-/// compares by value (`BLANK` included), matching [`values_equal`].
+/// The key every identity comparison shares: text folds to the model collation, numbers compare by
+/// value across variants (`Integer(2)` / `Decimal(2.0)`) without rounding integers beyond `f64`'s
+/// exact range, and `BLANK` stays distinct from zero.
 fn identity_key(value: &Scalar) -> ScalarKey {
-    match value {
-        Scalar::String(text) => ScalarKey::String(text.to_lowercase()),
-        other => other.to_number().map_or_else(|| ScalarKey::from(other), |number| ScalarKey::from(&Scalar::Decimal(number))),
-    }
+    relationship_key(value)
 }
 
 /// The relation entries keyed by the identity columns at `positions`, built once so enumerating
@@ -664,7 +667,8 @@ fn indexed_match(index: &BTreeMap<Vec<ScalarKey>, Option<usize>>, identity: &[(u
 /// `ORDERBY` gets the least additional relation columns appended when its columns (together with
 /// `PARTITIONBY`) do not uniquely identify every relation row. The documented OFFSET rule is to
 /// sort each partition by that extended set and to use it to identify the current row; an already
-/// unique ordering, a `MATCHBY` clause and an expression key are left unchanged.
+/// unique ordering, a `MATCHBY` clause and an expression key are left unchanged, and an ordering
+/// no schema column can make unique is an error.
 fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: WindowClause) -> Result<WindowClause, EvalError> {
     if !clause.match_by.is_empty() {
         return Ok(clause);
@@ -678,15 +682,6 @@ fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: Windo
             _ => return Ok(clause),
         }
     }
-    for (table, column) in &clause.partitions {
-        if !columns.contains(&(*table, *column)) {
-            columns.push((*table, *column));
-        }
-    }
-    let mut positions = Vec::with_capacity(columns.len());
-    for (table, column) in &columns {
-        positions.push(relation_position(ev, relation, *table, *column)?);
-    }
     let unique = |positions: &[usize]| {
         let mut seen = BTreeSet::new();
         relation.rows.iter().all(|row| {
@@ -695,23 +690,75 @@ fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: Windo
             seen.insert(key)
         })
     };
+    // The order columns alone decide this first: an order that already identifies every row needs
+    // no partition lookup (a related-table `PARTITIONBY` column stays out of this path).
+    let order_positions: Vec<usize> =
+        columns.iter().map(|(table, column)| relation_position(ev, relation, *table, *column)).collect::<Result<_, _>>()?;
+    if unique(&order_positions) {
+        return Ok(clause);
+    }
+    let mut positions = order_positions;
+    for (table, column) in &clause.partitions {
+        if columns.contains(&(*table, *column)) {
+            continue;
+        }
+        // A partition column of a related table has no physical column in `relation`; the relation
+        // navigation resolves those per row, so the extension search leaves the clause alone.
+        let Ok(position) = relation_position(ev, relation, *table, *column) else { return Ok(clause) };
+        columns.push((*table, *column));
+        positions.push(position);
+    }
     if unique(&positions) {
         return Ok(clause);
     }
-    let mut extended = clause;
+    // The candidates that can still be appended, in schema order.
+    let mut candidates: Vec<(usize, usize)> = Vec::new();
     for column in &relation.columns {
-        let Some(model_column) = ev.model().column_index(lineage, &column.name) else { continue };
-        if columns.contains(&(lineage, model_column)) {
+        let Some(model_column) = ev.model().column_index(lineage, &column.name) else {
             continue;
-        }
-        positions.push(relation_position(ev, relation, lineage, model_column)?);
-        columns.push((lineage, model_column));
-        extended.order.push(OrderKey { expr: BoundExpr::Column { table: lineage, column: model_column }, desc: false });
-        if unique(&positions) {
-            break;
+        };
+        if !columns.contains(&(lineage, model_column)) {
+            candidates.push((lineage, model_column));
         }
     }
-    Ok(extended)
+    let candidate_positions: Vec<usize> =
+        candidates.iter().map(|(table, column)| relation_position(ev, relation, *table, *column)).collect::<Result<_, _>>()?;
+    // A single distinguishing column beats a longer prefix: try each one before combining.
+    for (index, position) in candidate_positions.iter().enumerate() {
+        let mut probe = positions.clone();
+        probe.push(*position);
+        if unique(&probe) {
+            return Ok(extended_clause(clause, std::slice::from_ref(&candidates[index])));
+        }
+    }
+    // No single column suffices: start from every candidate and drop each column the ordering does
+    // not need, so the extension is irredundant.
+    let mut chosen: Vec<((usize, usize), usize)> = candidates.iter().copied().zip(candidate_positions.iter().copied()).collect();
+    let mut probe = positions.clone();
+    probe.extend(chosen.iter().map(|(_, position)| *position));
+    if !unique(&probe) {
+        return Err(EvalError::new("OFFSET cannot identify every relation row from its ORDERBY and PARTITIONBY columns; add a MATCHBY clause"));
+    }
+    let mut index = 0usize;
+    while index < chosen.len() {
+        let mut without = positions.clone();
+        without.extend(chosen.iter().enumerate().filter(|(other, _)| *other != index).map(|(_, (_, position))| *position));
+        if unique(&without) {
+            chosen.remove(index);
+        } else {
+            index += 1;
+        }
+    }
+    let columns: Vec<(usize, usize)> = chosen.iter().map(|(column, _)| *column).collect();
+    Ok(extended_clause(clause, &columns))
+}
+
+/// The clause with the chosen relation columns appended as ascending `ORDERBY` keys.
+fn extended_clause(mut clause: WindowClause, columns: &[(usize, usize)]) -> WindowClause {
+    for (table, column) in columns {
+        clause.order.push(OrderKey { expr: BoundExpr::Column { table: *table, column: *column }, desc: false });
+    }
+    clause
 }
 
 /// The current row of a window function evaluated without a row frame, identified from the outer
@@ -795,9 +842,9 @@ fn offset_positions(
         // The parent table is read under the outer filters, so a pinned column of another table is
         // already enforced through relationship propagation; a pinned column of this table is
         // re-checked here.
-        let keeps_pinned = pinned
-            .iter()
-            .all(|((table, column), value, _)| *table != lineage || row.get(*column).is_some_and(|candidate| values_equal(candidate, value)));
+        let keeps_pinned = pinned.iter().all(|((table, column), value, _)| {
+            *table != lineage || row.get(*column).is_some_and(|candidate| identity_key(candidate) == identity_key(value))
+        });
         if !keeps_pinned {
             continue;
         }
@@ -867,22 +914,24 @@ fn current_entry(
             };
             needle.push(value);
         }
-    } else {
-        for (table, column) in &clause.match_by {
-            needle.push(ev.eval(&BoundExpr::Column { table: *table, column: *column }, ctx)?);
+        return Ok(entries.iter().position(|entry| entry.row.iter().zip(&needle).all(|(value, needle)| identity_key(value) == identity_key(needle))));
+    }
+    // The row identified by `MATCHBY` also lives in its partition: two partitions can hold the same
+    // `MATCHBY` value, so the frame's partition values take part in the lookup.
+    let mut columns = clause.match_by.clone();
+    for (table, column) in &clause.partitions {
+        if !columns.contains(&(*table, *column)) {
+            columns.push((*table, *column));
         }
     }
-
-    if clause.match_by.is_empty() {
-        return Ok(entries.iter().position(|entry| entry.row.iter().zip(&needle).all(|(value, needle)| values_equal(value, needle))));
+    for (table, column) in &columns {
+        needle.push(ev.eval(&BoundExpr::Column { table: *table, column: *column }, ctx)?);
     }
-    let positions: Vec<usize> =
-        clause.match_by.iter().map(|(table, column)| relation_position(ev, relation, *table, *column)).collect::<Result<_, _>>()?;
+    let positions: Vec<usize> = columns.iter().map(|(table, column)| relation_position(ev, relation, *table, *column)).collect::<Result<_, _>>()?;
     Ok(entries.iter().position(|entry| {
-        needle
-            .iter()
-            .enumerate()
-            .all(|(needle_index, value)| entry.row.get(positions[needle_index]).is_some_and(|candidate| candidate.strict_eq(value)))
+        needle.iter().enumerate().all(|(needle_index, value)| {
+            entry.row.get(positions[needle_index]).is_some_and(|candidate| identity_key(candidate) == identity_key(value))
+        })
     }))
 }
 
@@ -1301,10 +1350,6 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     if separator + 1 >= args.len() {
         return Err(EvalError::new("FILTERCLUSTER needs at least one table scan after the separator"));
     }
-    let group_table = split.groups[0].0;
-    if split.groups.iter().any(|(table, _)| *table != group_table) {
-        return Err(EvalError::new("FILTERCLUSTER group-by columns must belong to one table"));
-    }
     let mut filter_tables = Vec::with_capacity(split.filters.len());
     for expr in &split.filters {
         filter_tables.push(support_eval_table(ev, expr, ctx)?);
@@ -1318,16 +1363,50 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     let group_columns: Vec<TableColumn> = split
         .groups
         .iter()
-        .map(|(_, column)| {
+        .map(|(table, column)| {
             model
                 .tables
-                .get(group_table)
+                .get(*table)
                 .and_then(|table| table.columns.get(*column))
                 .map(|column| TableColumn { name: column.name.clone() })
                 .ok_or_else(|| EvalError::new("group-by column is out of range"))
         })
         .collect::<Result<_, _>>()?;
-    let groups = distinct_group_values(ev, group_table, &split.groups)?;
+    // Group columns from different tables are documented: build each table's own domain (with
+    // same-table auto-exist) and cross-join the per-table domains. The values are placed at the
+    // group positions of their table, so the row layout still follows `split.groups`.
+    let mut tables: Vec<usize> = Vec::new();
+    for (table, _) in &split.groups {
+        if !tables.contains(table) {
+            tables.push(*table);
+        }
+    }
+    let positions: Vec<Vec<usize>> = tables
+        .iter()
+        .map(|table| split.groups.iter().enumerate().filter(|(_, (candidate, _))| candidate == table).map(|(index, _)| index).collect())
+        .collect();
+    let mut domains: Vec<Vec<Vec<Scalar>>> = Vec::with_capacity(tables.len());
+    for (table, positions) in tables.iter().zip(&positions) {
+        let columns: Vec<(usize, usize)> = positions.iter().map(|&index| split.groups[index]).collect();
+        domains.push(distinct_group_values(ev, *table, &columns)?);
+    }
+    let mut groups: Vec<Vec<Scalar>> = vec![vec![Scalar::Blank; split.groups.len()]];
+    for (domain, positions) in domains.iter().zip(&positions) {
+        let mut next = Vec::with_capacity(groups.len().saturating_mul(domain.len()));
+        for prefix in &groups {
+            for values in domain {
+                let mut combined = prefix.clone();
+                for (position, value) in positions.iter().zip(values) {
+                    combined[*position] = value.clone();
+                }
+                next.push(combined);
+            }
+        }
+        if next.len() > MAX_APPLY_ROWS {
+            return Err(EvalError::new("FILTERCLUSTER result is too large"));
+        }
+        groups = next;
+    }
 
     let mut columns = group_columns;
     let mut scan_columns: Vec<Vec<TableColumn>> = Vec::new();

@@ -596,6 +596,22 @@ fn filtercluster_correlates_scans_with_groups() {
 }
 
 #[test]
+fn filtercluster_cross_joins_group_columns_from_different_tables() {
+    // `Products[Category]` and `Sales[Region]` come from different tables: each table's domain is
+    // built with same-table auto-exist, then the domains are cross-joined.
+    let table = eval_table("FILTERCLUSTER(Products[Category], Sales[Region], \"\", VALUES(Sales[ProductKey]))").expect("cross-table cluster");
+    assert_eq!(table.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["Category", "Region", "ProductKey"]);
+    // (A, East) keeps ProductKeys 1 and 2, (A, West) keeps 1, (B, East) keeps none, (B, West)
+    // keeps 3: four rows over the four crossed groups.
+    assert_eq!(table.rows.len(), 4);
+    assert_eq!(
+        column(&table, "Category"),
+        vec![Scalar::String("A".into()), Scalar::String("A".into()), Scalar::String("A".into()), Scalar::String("B".into()),],
+        "the first table's domain is crossed with the second's"
+    );
+}
+
+#[test]
 fn apply_functions_reject_cross_joins_above_the_row_limit() {
     // Three 101-row scans cross-join to 1,030,301 rows, above the 1,000,000-row ceiling every
     // row-generating table function enforces, so the scan is rejected instead of allocated.
@@ -1084,6 +1100,66 @@ fn offset_indexes_the_relation_identity_once() {
         evaluator.evaluate(&bound).map_err(|error| error.message)
     };
     assert_eq!(run("COUNTROWS(OFFSET(0, Big, ORDERBY(Big[Id]), MATCHBY(Big[Id])))").expect("indexed identity"), Scalar::Integer(1_000));
+}
+
+#[test]
+fn offset_resolves_matchby_inside_the_frame_partition() {
+    // Two partitions share Id=7: the row-frame lookup must include the frame's partition, or both
+    // rows resolve to partition 1's row.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Rows".into(),
+            columns: vec![
+                ModelColumn { name: "P".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "V".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::Integer(1), Scalar::Integer(7), Scalar::Integer(100)],
+                vec![Scalar::Integer(2), Scalar::Integer(7), Scalar::Integer(200)],
+            ],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let expr = parse_expression("ADDCOLUMNS(Rows, \"R\", MAXX(OFFSET(0, Rows, PARTITIONBY(Rows[P]), MATCHBY(Rows[Id])), Rows[V]))").expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    let table = evaluator.evaluate_table(&bound).expect("evaluates");
+    assert_eq!(column(&table, "R"), vec![Scalar::Integer(100), Scalar::Integer(200)]);
+}
+
+#[test]
+fn offset_identity_keeps_large_integers_exact() {
+    // 9007199254740992 and 9007199254740993 share an f64; the identity must keep them apart.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Big".into(),
+            columns: vec![
+                ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "V".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::Integer(9_007_199_254_740_992), Scalar::Integer(10)],
+                vec![Scalar::Integer(9_007_199_254_740_993), Scalar::Integer(20)],
+            ],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate(&bound).map_err(|error| error.message)
+    };
+    assert_eq!(run("COUNTROWS(OFFSET(0, Big, ORDERBY(Big[Id]), MATCHBY(Big[Id])))").expect("indexed identity"), Scalar::Integer(2));
+    let expr = parse_expression("ADDCOLUMNS(Big, \"R\", MAXX(OFFSET(0, Big, ORDERBY(Big[Id]), MATCHBY(Big[Id])), Big[V]))").expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    let table = evaluator.evaluate_table(&bound).expect("evaluates");
+    assert_eq!(column(&table, "R"), vec![Scalar::Integer(10), Scalar::Integer(20)]);
 }
 
 #[test]

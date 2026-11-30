@@ -152,6 +152,26 @@ fn first_and_last_ignore_a_numeric_reset_argument() {
 }
 
 #[test]
+fn first_and_last_do_not_need_a_unique_current_row() {
+    // Duplicate axis values only make the *position* ambiguous: FIRST/LAST need the ordered axis
+    // alone, so an iterator over such a table still evaluates them.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Axis".into(),
+            columns: vec![ModelColumn { name: "V".into(), data_type: Some("Int64".into()) }],
+            rows: vec![vec![Scalar::Integer(5)], vec![Scalar::Integer(5)], vec![Scalar::Integer(9)]],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("SUMX(Axis, FIRST(Axis[V], ROWS))").expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    assert_eq!(evaluator.evaluate(&bound).expect("FIRST over a duplicate axis"), Scalar::Decimal(15.0));
+}
+
+#[test]
 fn previous_and_next_navigate_one_row() {
     // Row 0 has no previous row and row 2 has no next row, so they are BLANK.
     assert_eq!(visual_column("PREVIOUS(Sales[Amount])"), vec![None, Some(10.0), Some(20.0)]);

@@ -279,6 +279,16 @@ pub(crate) fn relationship_key(value: &Scalar) -> ScalarKey {
     }
 }
 
+/// The key a relationship *identity* uses for validation indexes: numbers compare by value across
+/// `Integer`/`Currency`/`Decimal` exactly up to `f64`'s range, larger integers keep their identity,
+/// and text keeps its exact spelling (`strict_eq` is case-sensitive).
+pub(crate) fn strict_relationship_key(value: &Scalar) -> ScalarKey {
+    match exact_number(value) {
+        Some(number) => ScalarKey::Decimal(order_bits(if number == 0.0 { 0.0 } else { number })),
+        None => ScalarKey::from(value),
+    }
+}
+
 /// The numeric value of a variant that an `f64` holds exactly.
 ///
 /// `Integer` and `Currency` are compared through their exact representation only up to 2^53:

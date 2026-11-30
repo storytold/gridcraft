@@ -583,27 +583,25 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
         // nearest counts on both sides, then the doubling chain that reaches a large
         // MinResolution, and keep the first count that satisfies both bounds. `MaxIterations`
         // bounds how many counts are tried.
-        let mut candidates: Vec<usize> = vec![start];
-        for step in 1..=max_iterations {
-            let up = start.saturating_add(step);
-            if up <= row_total {
-                candidates.push(up);
-            }
-            let down = start.saturating_sub(step);
-            if down >= 1 {
-                candidates.push(down);
-            }
-            let doubled = start.saturating_mul(1 << step.min(20)).min(row_total);
-            candidates.push(doubled);
-        }
-        for candidate in candidates {
-            if candidate == start {
-                continue;
-            }
-            let attempt = sample_bins(&groups, candidate, min_axis, max_axis);
-            if feasible(&attempt) {
-                selected = attempt;
-                break;
+        // Count the actual sampling calls against `MaxIterations` and never retry a bin count
+        // (a clamped `row_total` candidate would otherwise be sampled thousands of times).
+        let mut attempted: BTreeSet<usize> = BTreeSet::from([start]);
+        let mut samples = 0usize;
+        'search: for step in 1..=max_iterations {
+            let candidates = [start.saturating_add(step), start.saturating_sub(step), start.saturating_mul(1 << step.min(20)).min(row_total)];
+            for candidate in candidates {
+                if candidate == 0 || candidate > row_total || !attempted.insert(candidate) {
+                    continue;
+                }
+                if samples >= max_iterations {
+                    break 'search;
+                }
+                samples += 1;
+                let attempt = sample_bins(&groups, candidate, min_axis, max_axis);
+                if feasible(&attempt) {
+                    selected = attempt;
+                    break 'search;
+                }
             }
         }
     }

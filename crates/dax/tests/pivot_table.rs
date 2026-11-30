@@ -427,3 +427,29 @@ fn a_dense_relationship_graph_reports_ambiguity_instead_of_searching_forever() {
         "{error:?}"
     );
 }
+
+#[test]
+fn pivot_cross_returns_blank_for_absent_combinations() {
+    // Source tuples (East, A) and (West, B): the crossed (East, B) and (West, A) cells do not exist.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "RowKey".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "ColumnKey".into(), data_type: Some("String".into()) },
+            ],
+            rows: vec![vec![text("East"), text("A")], vec![text("West"), text("B")]],
+        }],
+        relationships: Vec::new(),
+        measures: vec![Measure { name: "One".into(), formula: "1".into(), table: Some("Sales".into()), format: None, expr: None }],
+    };
+    model.parse_formulas().expect("model parses");
+    let rows = pivot_fields(&model, &["Sales[RowKey]".into()]).expect("row fields");
+    let columns = pivot_fields(&model, &["Sales[ColumnKey]".into()]).expect("column fields");
+    let table = pivot_cross(&model, "One", &rows, &columns).expect("pivot");
+    assert_eq!(
+        table.rows,
+        vec![vec![text("East"), Scalar::Integer(1), Scalar::Blank], vec![text("West"), Scalar::Blank, Scalar::Integer(1)]],
+        "a crossed cell the source never held stays BLANK"
+    );
+}

@@ -8,13 +8,13 @@
 //! axis rows.
 //!
 //! `FIRST` and `LAST` honour the `ORDERBY` clause (each key's direction) and the `blanks`
-//! placement. Without `ORDERBY` they use the documented fallback: ascending order on the axis
-//! grouping columns, which for this flat axis are the model-table columns ("If `orderBy` is not
-//! provided, the data is sorted by the grouping columns on the default axis in ascending order by
-//! default", <https://learn.microsoft.com/dax/range-function-dax>) — not the value the call
-//! returns. The other navigation and aggregate functions accept `orderBy`/`blanks` and keep model
-//! order. `reset` is accepted and ignored everywhere: the flat axis has no column hierarchy to
-//! reset by.
+//! placement. Without `ORDERBY` they sort by ascending model-table columns, which is this flat
+//! axis's approximation of the documented "sorted by the grouping columns on the default axis"
+//! (<https://learn.microsoft.com/dax/first-function-dax>,
+//! <https://learn.microsoft.com/dax/last-function-dax>): a real visual's grouping columns can
+//! order differently and select another row. The other navigation and aggregate functions accept
+//! `orderBy`/`blanks` and keep model order. `reset` is accepted and ignored everywhere: the flat
+//! axis has no column hierarchy to reset by.
 
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -90,17 +90,12 @@ fn frame_table(ctx: &Context) -> Result<usize, EvalError> {
     frame.lineage.ok_or_else(|| EvalError::new(NO_FRAME))
 }
 
-/// Builds the axis from the current filter context and locates the current frame on it.
-fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str) -> Result<Axis, EvalError> {
+/// Builds the axis from the current filter context. With `locate`, it also locates the current
+/// frame on the axis; `FIRST`/`LAST` only need the ordered axis and never read the position, so
+/// they build it without matching (an axis with duplicate keys is fine for them).
+fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<Axis, EvalError> {
     let Some(frame) = ctx.rows.last() else { return Err(EvalError::new(NO_FRAME)) };
     let Some(table) = frame.lineage else { return Err(EvalError::new(NO_FRAME)) };
-    // Only model columns identify a row: computed columns added by ADDCOLUMNS/SELECTCOLUMNS are
-    // skipped, exactly like context transition does.
-    let key: Vec<(usize, Scalar)> =
-        frame.model_columns.iter().zip(frame.values.iter()).filter_map(|(column, value)| (*column).map(|column| (column, value.clone()))).collect();
-    if key.is_empty() {
-        return Err(EvalError::new("visual calculation cannot locate the current row: the row carries no model columns"));
-    }
     // An exhausted budget must fail before the axis is materialized, or an `IFERROR` inside an
     // iterator would materialize a fresh axis for every later row.
     charge(name, 0)?;
@@ -108,6 +103,16 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str) -> Result<Axis, EvalError
     // Charge the axis rows before copying them into the axis, so a rejected charge leaves no
     // materialization behind.
     charge(name, value.rows.len())?;
+    if !locate {
+        return Ok(Axis { table, columns: value.columns, rows: value.rows, current: 0 });
+    }
+    // Only model columns identify a row: computed columns added by ADDCOLUMNS/SELECTCOLUMNS are
+    // skipped, exactly like context transition does.
+    let key: Vec<(usize, Scalar)> =
+        frame.model_columns.iter().zip(frame.values.iter()).filter_map(|(column, value)| (*column).map(|column| (column, value.clone()))).collect();
+    if key.is_empty() {
+        return Err(EvalError::new("visual calculation cannot locate the current row: the row carries no model columns"));
+    }
     let matches = |row: &Vec<Scalar>| key.iter().all(|(column, key)| row.get(*column).is_some_and(|value| same_value(key, value)));
     // A frame's position identifies an axis row only when the iterator walked a table with as
     // many rows as the axis: a derived table's index (after `FILTER` dropped rows) means nothing.
@@ -213,7 +218,7 @@ fn boolean_arg(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, index:
 /// `FIRST`/`LAST`: the expression at the first or last row of the axis, in the order the
 /// `ORDERBY`-style arguments name when they are supplied (model order otherwise).
 fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
-    let axis = axis(ev, ctx, name)?;
+    let axis = axis(ev, ctx, name, false)?;
     let expr = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a column")))?;
     charge(name, 1)?;
     let mut keys: Vec<(&BoundExpr, bool)> = Vec::new();
@@ -358,7 +363,7 @@ fn axis_order(left: &Scalar, right: &Scalar, descending: bool, blanks: BlanksOrd
 /// `PREVIOUS`/`NEXT`: the expression `steps` rows before/after the current row. Rows outside the
 /// axis return BLANK, matching the documented visual-calculation navigation behavior.
 fn previous_next(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
-    let axis = axis(ev, ctx, name)?;
+    let axis = axis(ev, ctx, name, true)?;
     let expr = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a column")))?;
     charge(name, 1)?;
     let steps = positive_count(ev, args, ctx, 1, "Steps")?;
@@ -371,7 +376,7 @@ fn previous_next(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut C
 
 /// `RUNNINGSUM`: the cumulative sum from the first axis row through the current row.
 fn running_sum(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
-    let axis = axis(ev, ctx, "RUNNINGSUM")?;
+    let axis = axis(ev, ctx, "RUNNINGSUM", true)?;
     let expr = args.first().ok_or_else(|| EvalError::new("RUNNINGSUM needs a column"))?;
     // The window is the axis prefix through the current row.
     charge("RUNNINGSUM", axis.current.saturating_add(1))?;
@@ -393,7 +398,7 @@ fn moving_average(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     // materializing or scanning the axis at all. The axis materialization is charged after it is
     // known.
     charge("MOVINGAVERAGE", window_size)?;
-    let axis = axis(ev, ctx, "MOVINGAVERAGE")?;
+    let axis = axis(ev, ctx, "MOVINGAVERAGE", true)?;
     let end = if include_current {
         axis.current
     } else {
@@ -421,7 +426,7 @@ fn layout(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context)
 /// defaults to TRUE, so `RANGE(-5, ...)` is the current row plus the previous five. See
 /// <https://learn.microsoft.com/dax/range-function-dax>.
 fn range_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
-    let axis = axis(ev, ctx, "RANGE")?;
+    let axis = axis(ev, ctx, "RANGE", true)?;
     let step_expr = args.first().ok_or_else(|| EvalError::new("RANGE needs a step"))?;
     let step_value = ev.eval(step_expr, ctx)?;
     let number = step_value.to_number().ok_or_else(|| EvalError::new("RANGE step must be a number"))?;

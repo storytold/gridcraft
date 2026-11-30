@@ -154,9 +154,13 @@ fn earlier_requires_an_outer_row_context() {
 }
 
 #[test]
-fn external_measure_and_is_at_level_are_inert() {
-    assert_eq!(scalar("EXTERNALMEASURE(\"Remote Sales\", \"DOUBLE\", \"RemoteModel\")"), Scalar::Blank);
-    assert_eq!(scalar("EXTERNALMEASURE(\"Remote Sales\")"), Scalar::Blank);
+fn external_measure_reports_the_missing_remote_model() {
+    // Without a remote model connection the value cannot be produced; a BLANK would present
+    // missing remote data as a genuine result.
+    for source in ["EXTERNALMEASURE(\"Remote Sales\", \"DOUBLE\", \"RemoteModel\")", "EXTERNALMEASURE(\"Remote Sales\")"] {
+        let error = eval(source).expect_err("no remote model connection");
+        assert!(error.contains("remote model"), "{source}: {error}");
+    }
     // No hierarchy/visual-level model exists, so a column is never at the current level.
     assert_eq!(scalar("ISATLEVEL(Sales[Amount])"), Scalar::Boolean(false));
     assert_eq!(scalar("ISATLEVEL([Region])"), Scalar::Boolean(false));

@@ -55,6 +55,14 @@ fn eval(src: &str) -> Scalar {
     evaluator.evaluate(&bound).expect("evaluate")
 }
 
+#[test]
+fn parenthesized_not_applies_before_a_following_binary_operator() {
+    // `NOT(x)` is the function form, so its result is the left operand of `IN`.
+    assert_eq!(eval("NOT(FALSE()) IN {TRUE(), FALSE()}"), Scalar::Boolean(true));
+    // The prefix form keeps its documented low precedence: the `IN` is inside the negation.
+    assert_eq!(eval("NOT FALSE() IN {TRUE(), FALSE()}"), Scalar::Boolean(false));
+}
+
 fn eval_table(src: &str) -> TableValue {
     let model = model();
     let evaluator = Evaluator::new(&model).expect("evaluator");

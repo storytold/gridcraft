@@ -57,6 +57,18 @@ struct ColumnRef {
     table: usize,
     column: usize,
     name: String,
+    /// The column's position in the evaluated input table when it is a derived column with no
+    /// model column behind it; `None` for model columns.
+    derived: Option<usize>,
+}
+
+/// Whether two resolved group columns name the same grouping: model columns by identity, derived
+/// columns by name (they have no model identity, and one shadowing the other is a duplicate).
+fn same_group_column(left: &ColumnRef, right: &ColumnRef) -> bool {
+    match (left.derived, right.derived) {
+        (None, None) => left.table == right.table && left.column == right.column,
+        _ => left.name.eq_ignore_ascii_case(&right.name),
+    }
 }
 
 /// One group-by argument, before it is expanded into output columns.
@@ -186,7 +198,7 @@ fn resolve_column(ev: &Evaluator<'_>, expr: &BoundExpr) -> Result<ColumnRef, Eva
                 .and_then(|table| table.columns.get(*column))
                 .map(|column| column.name.clone())
                 .ok_or_else(|| EvalError::new("column reference is out of range"))?;
-            Ok(ColumnRef { table: *table, column: *column, name })
+            Ok(ColumnRef { table: *table, column: *column, name, derived: None })
         }
         BoundExpr::UnqualifiedColumn { name } => {
             let tables = ev.model().tables_with_column(name);
@@ -195,7 +207,7 @@ fn resolve_column(ev: &Evaluator<'_>, expr: &BoundExpr) -> Result<ColumnRef, Eva
             }
             let table = tables[0];
             let column = ev.model().column_index(table, name).ok_or_else(|| EvalError::new(format!("column [{name}] is unknown")))?;
-            Ok(ColumnRef { table, column, name: name.clone() })
+            Ok(ColumnRef { table, column, name: name.clone(), derived: None })
         }
         _ => Err(EvalError::new("a group-by argument must be a column reference")),
     }
@@ -261,15 +273,17 @@ struct ColumnAccess {
 /// Resolves how to read `column` for every row of `table`: the direct model index, the active
 /// relationships that reach a related table, and the same-named fallback.
 fn column_access(ev: &Evaluator<'_>, table: &TableValue, column: &ColumnRef) -> ColumnAccess {
-    // Only a table with the full model layout can be read at the model index; a projection
-    // (`VALUES(Sales[Region])`, `ALL(Sales[Region])`) is read by column name instead.
-    let direct = (table.lineage == Some(column.table) && table.column_index(&column.name) == Some(column.column)).then_some(column.column);
-    ColumnAccess {
-        name: column.name.clone(),
-        direct,
-        related: related_links(ev, table, column.table, column.column),
-        by_name: table.column_index(&column.name),
+    if let Some(position) = column.derived {
+        // A derived column of the input table has no model column and no relationships.
+        return ColumnAccess { name: column.name.clone(), direct: None, related: Vec::new(), by_name: Some(position) };
     }
+    // Only a table with the full model layout can be read at the model index; a projection
+    // (`VALUES(Sales[Region])`, `ALL(Sales[Region])`) is read by column name instead. A qualified
+    // column of an unrelated table must not borrow a same-named column of this table: only a
+    // projection of the column's own table resolves by name.
+    let direct = (table.lineage == Some(column.table) && table.column_index(&column.name) == Some(column.column)).then_some(column.column);
+    let by_name = if table.lineage == Some(column.table) { table.column_index(&column.name) } else { None };
+    ColumnAccess { name: column.name.clone(), direct, related: related_links(ev, table, column.table, column.column), by_name }
 }
 
 /// The active relationships that can supply `target_column` of `target` from a row of `table`.
@@ -360,7 +374,12 @@ fn related_value(ev: &Evaluator<'_>, row: &[Scalar], links: &[RelatedLink], cach
     None
 }
 
-fn parse_summarize_args<'a>(ev: &Evaluator<'_>, args: &'a [BoundExpr], function: &str) -> Result<SummarizeArgs<'a>, EvalError> {
+fn parse_summarize_args<'a>(
+    ev: &Evaluator<'_>,
+    args: &'a [BoundExpr],
+    function: &str,
+    input: Option<&TableValue>,
+) -> Result<SummarizeArgs<'a>, EvalError> {
     if args.is_empty() {
         return Err(EvalError::new(format!("{function} needs a table")));
     }
@@ -379,13 +398,32 @@ fn parse_summarize_args<'a>(ev: &Evaluator<'_>, args: &'a [BoundExpr], function:
         if !expressions.is_empty() {
             return Err(EvalError::new(format!("{function} group-by columns must come before the name/expression pairs")));
         }
-        group.push(parse_group_arg(ev, &args[index], function)?);
+        group.push(parse_group_arg(ev, &args[index], function, input)?);
         index += 1;
     }
     Ok(SummarizeArgs { group, expressions })
 }
 
-fn parse_group_arg(ev: &Evaluator<'_>, expr: &BoundExpr, function: &str) -> Result<GroupArg, EvalError> {
+/// Resolves a group-by column. An unqualified name checks the evaluated input table first, so a
+/// derived column can be grouped and a model column of the same name cannot silently shadow it;
+/// the model scope applies only when the input table does not provide the name.
+fn resolve_group_column(ev: &Evaluator<'_>, expr: &BoundExpr, input: Option<&TableValue>) -> Result<ColumnRef, EvalError> {
+    if let (BoundExpr::UnqualifiedColumn { name }, Some(input)) = (expr, input)
+        && let Some(position) = input.column_index(name)
+    {
+        // A model-layout input (or a projection of it) keeps the model column, so filters and the
+        // grouping scope still name it; only a genuinely derived column reads its input position.
+        if let Some(lineage) = input.lineage
+            && let Some(model_column) = ev.model().column_index(lineage, name)
+        {
+            return Ok(ColumnRef { table: lineage, column: model_column, name: name.clone(), derived: None });
+        }
+        return Ok(ColumnRef { table: usize::MAX, column: position, name: name.clone(), derived: Some(position) });
+    }
+    resolve_column(ev, expr)
+}
+
+fn parse_group_arg(ev: &Evaluator<'_>, expr: &BoundExpr, function: &str, input: Option<&TableValue>) -> Result<GroupArg, EvalError> {
     if let BoundExpr::Call { spec, args } = expr {
         match spec.name {
             "ROLLUP" => {
@@ -397,29 +435,29 @@ fn parse_group_arg(ev: &Evaluator<'_>, expr: &BoundExpr, function: &str) -> Resu
                 }
                 let mut levels = Vec::with_capacity(args.len());
                 for arg in args {
-                    levels.push(rollup_level(ev, arg)?);
+                    levels.push(rollup_level(ev, arg, input)?);
                 }
                 return Ok(GroupArg::Rollup(levels));
             }
-            "ROLLUPGROUP" => return Ok(GroupArg::Group(rollup_level(ev, expr)?)),
+            "ROLLUPGROUP" => return Ok(GroupArg::Group(rollup_level(ev, expr, input)?)),
             "ROLLUPADDISSUBTOTAL" | "ROLLUPISSUBTOTAL" => return Err(EvalError::new(companion_error(spec.name))),
             _ => {}
         }
     }
-    Ok(GroupArg::Column(resolve_column(ev, expr)?))
+    Ok(GroupArg::Column(resolve_group_column(ev, expr, input)?))
 }
 
 /// The columns of one rollup level: a single column, or every column of a `ROLLUPGROUP`.
-fn rollup_level(ev: &Evaluator<'_>, expr: &BoundExpr) -> Result<Vec<ColumnRef>, EvalError> {
+fn rollup_level(ev: &Evaluator<'_>, expr: &BoundExpr, input: Option<&TableValue>) -> Result<Vec<ColumnRef>, EvalError> {
     if let BoundExpr::Call { spec, args } = expr
         && spec.name == "ROLLUPGROUP"
     {
         if args.is_empty() {
             return Err(EvalError::new("ROLLUPGROUP needs at least one column"));
         }
-        return args.iter().map(|arg| resolve_column(ev, arg)).collect();
+        return args.iter().map(|arg| resolve_group_column(ev, arg, input)).collect();
     }
-    Ok(vec![resolve_column(ev, expr)?])
+    Ok(vec![resolve_group_column(ev, expr, input)?])
 }
 
 fn group_layout(group: &[GroupArg]) -> Result<GroupLayout, EvalError> {
@@ -442,7 +480,7 @@ fn group_layout(group: &[GroupArg]) -> Result<GroupLayout, EvalError> {
         }
     }
     for (index, column) in columns.iter().enumerate() {
-        if columns[..index].iter().any(|other| other.table == column.table && other.column == column.column) {
+        if columns[..index].iter().any(|other| same_group_column(other, column)) {
             return Err(EvalError::new(format!("column [{}] is specified more than once", column.name)));
         }
     }
@@ -702,7 +740,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         return Err(EvalError::new("SUMMARIZE needs a table"));
     };
     let table = ev.eval_table(first, ctx)?;
-    let parsed = parse_summarize_args(ev, args, "SUMMARIZE")?;
+    let parsed = parse_summarize_args(ev, args, "SUMMARIZE", None)?;
     let layout = group_layout(&parsed.group)?;
     if layout.columns.is_empty() {
         return Ok(table.distinct_rows());
@@ -750,7 +788,7 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         return Err(EvalError::new("GROUPBY needs a table"));
     };
     let table = ev.eval_table(first, ctx)?;
-    let parsed = parse_summarize_args(ev, args, "GROUPBY")?;
+    let parsed = parse_summarize_args(ev, args, "GROUPBY", Some(&table))?;
     let mut columns = Vec::new();
     for arg in &parsed.group {
         match arg {
@@ -763,7 +801,7 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         return Ok(table.distinct_rows());
     }
     for (index, column) in columns.iter().enumerate() {
-        if columns[..index].iter().any(|other| other.table == column.table && other.column == column.column) {
+        if columns[..index].iter().any(|other| same_group_column(other, column)) {
             return Err(EvalError::new(format!("column [{}] is specified more than once", column.name)));
         }
     }
@@ -782,7 +820,8 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
             // iterate `CURRENTGROUP()`, so the outer filter context is what they see. Only the
             // grouping scope travels with the row.
             if !parsed.expressions.is_empty() {
-                let grouping_scope: Vec<(usize, usize)> = columns.iter().map(|column| (column.table, column.column)).collect();
+                let grouping_scope: Vec<(usize, usize)> =
+                    columns.iter().filter(|column| column.derived.is_none()).map(|column| (column.table, column.column)).collect();
                 let group_filters = ctx.filters.clone();
                 for (_, expression) in &parsed.expressions {
                     row.push(eval_in_group(ev, ctx, expression, &group_filters, &grouping_scope)?);
@@ -1182,8 +1221,8 @@ fn rolled_columns(dimensions: &[RollupDimension], selection: &[usize]) -> BTreeS
 #[allow(clippy::cognitive_complexity)]
 fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
     let parsed = parse_summarize_columns(ev, args)?;
-    if parsed.columns.is_empty() {
-        return Err(EvalError::new("SUMMARIZECOLUMNS needs at least one group-by column"));
+    if parsed.columns.is_empty() && parsed.expressions.is_empty() {
+        return Err(EvalError::new("SUMMARIZECOLUMNS needs at least one group-by column or expression"));
     }
     let mut group_filters = ev.transitioned_filters(ctx);
     let mut measure_filters = group_filters.clone();
@@ -1823,7 +1862,10 @@ mod tests {
         };
         let evaluator = Evaluator::new(&model).expect("evaluator");
         let ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
-        let columns = vec![ColumnRef { table: 0, column: 0, name: "Region".into() }, ColumnRef { table: 0, column: 1, name: "Product".into() }];
+        let columns = vec![
+            ColumnRef { table: 0, column: 0, name: "Region".into(), derived: None },
+            ColumnRef { table: 0, column: 1, name: "Product".into(), derived: None },
+        ];
         let values = vec![Scalar::String("East".into()), Scalar::String("Widget".into())];
         // A ROLLUP row keeps Region and rolls Product up.
         let active = vec![true, false];

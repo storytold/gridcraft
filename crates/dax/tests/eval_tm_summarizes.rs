@@ -385,6 +385,44 @@ fn summarize_columns_rollup_multiple_levels_and_dimensions() {
 }
 
 #[test]
+fn summarize_columns_allows_an_aggregate_only_call() {
+    // No group-by column: one candidate row, kept when the aggregate is nonblank.
+    let table = eval_table("SUMMARIZECOLUMNS(\"Total\", SUM(Sales[Amount]))").expect("aggregate-only");
+    assert_columns(&table, &["Total"]);
+    assert_eq!(table.rows, vec![vec![money(122.0)]]);
+
+    let blank = eval_table("SUMMARIZECOLUMNS(\"Total\", CALCULATE(SUM(Sales[Amount]), Sales[Region] = \"Nowhere\"))").expect("blank aggregate");
+    assert!(blank.rows.is_empty(), "a blank aggregate returns no row");
+}
+
+#[test]
+fn groupby_groups_a_derived_input_column() {
+    // The input table adds a column the model does not have; the unqualified group reference
+    // resolves against the input table, not the model scope.
+    let table = eval_table(
+        "GROUPBY(SUMMARIZECOLUMNS(Sales[Region], \"Widget\", CALCULATE(SUM(Sales[Amount]), Sales[Product] = \"Widget\")), \
+         [Widget], \"Rows\", COUNTROWS(CURRENTGROUP()))",
+    )
+    .expect("groupby a derived column");
+    assert_columns(&table, &["Widget", "Rows"]);
+    assert_eq!(table.rows, vec![vec![money(15.0), Scalar::Integer(1)], vec![money(20.0), Scalar::Integer(1)]]);
+}
+
+#[test]
+fn summarize_rejects_a_qualified_column_of_an_unrelated_table() {
+    // `Other[Region]` shares its name with `Sales[Region]` but has no relationship to the
+    // summarized table, so it must not borrow the Sales column.
+    let mut model = model();
+    model.tables.push(ModelTable { name: "Other".into(), columns: vec![column("Region", "String")], rows: vec![vec![text("Elsewhere")]] });
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("SUMMARIZE(Sales, Other[Region])").expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    let error = evaluator.evaluate_table(&bound).expect_err("unrelated qualified column");
+    assert!(error.message.contains("not available"), "{error}");
+}
+
+#[test]
 fn summarize_columns_rollupgroup_contributes_its_columns() {
     let table = eval_table("SUMMARIZECOLUMNS(ROLLUPGROUP(Sales[Region], Sales[Product]), \"Amount\", SUM(Sales[Amount]))").expect("rollupgroup");
     assert_columns(&table, &["Region", "Product", "Amount"]);

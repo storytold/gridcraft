@@ -202,7 +202,9 @@ fn column_reference(expr: &BoundExpr) -> Option<(usize, usize)> {
 /// A remote measure cannot be resolved by the in-memory evaluator; the documented behavior for
 /// an unresolved external reference is BLANK.
 fn external_measure(_exprs: &[BoundExpr]) -> Result<Scalar, EvalError> {
-    Ok(Scalar::Blank)
+    // Without a remote model connection the measure's value is unavailable; a BLANK would present
+    // missing remote data as a genuine result (`COALESCE(EXTERNALMEASURE(...), 0)` would read 0).
+    Err(EvalError::new("EXTERNALMEASURE needs a remote model connection, which this evaluator does not have"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -712,14 +714,11 @@ fn current_row_index(
         .map_or(Ok(None), |index| Ok(Some(index)))
 }
 
-/// Identity of a `MATCHBY`/`PARTITIONBY` value: BLANK is its own value, never equal to zero, text
-/// matches case-insensitively under the model collation, and every other value compares exactly —
-/// two integers beyond `f64`'s exact range must not collapse into one identity through `compare`.
+/// Identity of a `MATCHBY`/`PARTITIONBY` value: the same exact folded key `compare_partition`
+/// sorts by, so BLANK is its own value, text matches case-insensitively, and two integers beyond
+/// `f64`'s exact range stay distinct (a current-row lookup cannot land in another partition).
 fn identity_match(left: &Scalar, right: &Scalar) -> bool {
-    match (left, right) {
-        (Scalar::String(left), Scalar::String(right)) => left.to_lowercase() == right.to_lowercase(),
-        _ => left.strict_eq(right),
-    }
+    folded_key(&ScalarKey::from(left)) == folded_key(&ScalarKey::from(right))
 }
 
 fn compare_values(left: &Scalar, right: &Scalar, descending: bool, blanks: BlanksOrder) -> Ordering {

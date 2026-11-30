@@ -715,6 +715,77 @@ impl ColumnStorage {
         &self.name
     }
 
+    /// Checks that the buffers can decode every declared row. A blank row may keep a placeholder
+    /// dictionary code or run value; a nonblank row must decode within its buffers.
+    fn validate(&self) -> Result<(), String> {
+        let data = &self.data;
+        let len = data.len();
+        let check_bitmap = |nulls: &Bitmap| -> Result<(), String> {
+            if nulls.len() != len {
+                return Err(format!("null bitmap covers {} rows, expected {len}", nulls.len()));
+            }
+            if nulls.words.len() != len.div_ceil(64) {
+                return Err("null bitmap word count does not match its length".to_string());
+            }
+            Ok(())
+        };
+        let check_rle = |value_count: usize, offsets: &[usize]| -> Result<(), String> {
+            if offsets.first() != Some(&0) {
+                return Err("RLE offsets must start at 0".to_string());
+            }
+            if offsets.len() != value_count + 1 {
+                return Err(format!("RLE has {value_count} runs but {} offset boundaries", offsets.len()));
+            }
+            if offsets.windows(2).any(|pair| pair[0] > pair[1]) {
+                return Err("RLE offsets must be non-decreasing".to_string());
+            }
+            Ok(())
+        };
+        match data {
+            ColumnData::Integer { nulls, .. }
+            | ColumnData::Currency { nulls, .. }
+            | ColumnData::Decimal { nulls, .. }
+            | ColumnData::DateTime { nulls, .. }
+            | ColumnData::Boolean { nulls, .. }
+            | ColumnData::String { nulls, .. }
+            | ColumnData::RleInteger { nulls, .. }
+            | ColumnData::RleCurrency { nulls, .. }
+            | ColumnData::RleBoolean { nulls, .. }
+            | ColumnData::PackedString { nulls, .. } => check_bitmap(nulls)?,
+            ColumnData::Blank { .. } => {}
+        }
+        match data {
+            ColumnData::String { dictionary, codes, nulls } => {
+                for (row, code) in codes.iter().enumerate() {
+                    if !nulls.get(row) && (*code as usize) >= dictionary.len() {
+                        return Err(format!("row {row} uses dictionary code {code}, but the dictionary has {} labels", dictionary.len()));
+                    }
+                }
+            }
+            ColumnData::PackedString { dictionary, packed, nulls } => {
+                for row in 0..len {
+                    if nulls.get(row) {
+                        continue;
+                    }
+                    match packed.get(row) {
+                        Some(code) if (code as usize) < dictionary.len() => {}
+                        _ => return Err(format!("row {row} cannot decode a packed dictionary code")),
+                    }
+                }
+            }
+            ColumnData::RleInteger { values, offsets, .. } => check_rle(values.len(), offsets)?,
+            ColumnData::RleCurrency { values, offsets, .. } => check_rle(values.len(), offsets)?,
+            ColumnData::RleBoolean { values, offsets, .. } => check_rle(values.len(), offsets)?,
+            ColumnData::Integer { .. }
+            | ColumnData::Currency { .. }
+            | ColumnData::Decimal { .. }
+            | ColumnData::DateTime { .. }
+            | ColumnData::Boolean { .. }
+            | ColumnData::Blank { .. } => {}
+        }
+        Ok(())
+    }
+
     /// The compressed values.
     pub fn data(&self) -> &ColumnData {
         &self.data
@@ -776,6 +847,9 @@ impl TableStorage {
                     column_len: column.len(),
                     row_count,
                 });
+            }
+            if let Err(reason) = column.validate() {
+                return Err(StorageError::MalformedColumn { table: name, column: column.name().to_string(), reason });
             }
         }
         Ok(TableStorage { name, row_count, columns })
@@ -1150,7 +1224,16 @@ impl TableStorage {
             }
             let replace = match &best {
                 None => true,
-                Some(current) => value.compare(current).is_some_and(|ordering| ordering == want),
+                Some(current) => {
+                    // Integer and currency extrema compare their exact `i64` values: adjacent
+                    // integers beyond `f64`'s exact range must not tie through `compare`.
+                    let ordering = match (&value, current) {
+                        (Scalar::Integer(left), Scalar::Integer(right)) => Some(left.cmp(right)),
+                        (Scalar::Currency(left), Scalar::Currency(right)) => Some(left.cmp(right)),
+                        _ => value.compare(current),
+                    };
+                    ordering.is_some_and(|ordering| ordering == want)
+                }
             };
             if replace {
                 best = Some(value);
@@ -1599,6 +1682,8 @@ pub enum StorageError {
     DuplicateTable { table: String },
     #[error("column `{column}` of table `{table}` has {column_len} values but the table has {row_count} rows")]
     ColumnLengthMismatch { table: String, column: String, column_len: usize, row_count: usize },
+    #[error("column `{column}` of table `{table}` is malformed: {reason}")]
+    MalformedColumn { table: String, column: String, reason: String },
     #[error("table `{table}` does not exist")]
     UnknownTable { table: String },
     #[error("table `{table}` has no column named `{column}`")]
