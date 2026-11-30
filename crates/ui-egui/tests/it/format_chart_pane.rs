@@ -130,6 +130,57 @@ fn chart_area_pane_has_excel_title_tabs_tiles_and_sections() {
     assert_sections_in_order(&h, &["Fill", "Border", "Alt Text"]);
 }
 
+/// The Size & Properties page shows Height and Width in inches, like the ribbon: a 200 × 300
+/// point chart reads 2.78" by 4.17".
+#[test]
+fn size_page_shows_height_and_width_in_inches() {
+    let (mut h, id) = open_pane();
+    h.state_mut().session.execute("chart.set", json!({"chart": id, "width": 300.0, "height": 200.0})).unwrap();
+    h.run_steps(2);
+    click_pane_button(&mut h, "Size & Properties");
+    assert_eq!(
+        h.get_by_role_and_label(Role::SpinButton, "Height").value().as_deref(),
+        Some("2.78\""),
+        "200 points is 2.78 inches"
+    );
+    assert_eq!(
+        h.get_by_role_and_label(Role::SpinButton, "Width").value().as_deref(),
+        Some("4.17\""),
+        "300 points is 4.17 inches"
+    );
+}
+
+/// Typing the displayed hundredths keeps the chart's exact stored points; a new inch value
+/// converts at 72 points per inch, as in the ribbon.
+#[test]
+fn size_fields_read_and_write_inches() {
+    use egui::{Event, Key};
+
+    let (mut h, id) = open_pane();
+    h.state_mut().session.execute("chart.set", json!({"chart": id, "width": 300.0, "height": 200.0})).unwrap();
+    h.run_steps(2);
+    click_pane_button(&mut h, "Size & Properties");
+
+    h.state_mut().session.journal.clear();
+    h.get_by_role_and_label(Role::SpinButton, "Width").click();
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("4.17".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(chart_set_count(&h), 0, "re-entering the shown 4.17 inches keeps the exact 300 point width");
+
+    h.get_by_role_and_label(Role::SpinButton, "Width").click();
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("5.91".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    let chart = h.state().session.active().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap().clone();
+    assert!((chart.anchor.width - 5.91 * 72.0).abs() < 1e-3, "5.91 inches converts at 72 points per inch: {}", chart.anchor.width);
+    assert_eq!(chart.anchor.height, 200.0, "the untouched Height stays at its points");
+}
+
 #[test]
 fn the_text_options_tab_shows_text_fill_and_disabled_text_outline() {
     let (mut h, _) = open_pane();

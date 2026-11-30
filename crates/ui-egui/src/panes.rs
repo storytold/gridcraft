@@ -511,6 +511,38 @@ fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
     chart_format_controls(app, ui, &chart);
 }
 
+/// Points per inch, the unit Excel shows a chart's Height and Width in.
+const POINTS_PER_INCH: f64 = 72.0;
+/// The spinner step Excel uses for both fields: one hundredth of an inch.
+const STEP_POINTS: f32 = 0.72;
+
+/// One Size spinner: the model value in points, shown and edited as inches. Re-entering the
+/// displayed hundredths keeps the exact stored points, so focusing the field cannot drift it;
+/// any other value converts at 72 points per inch. The ribbon's fields use the same contract.
+fn chart_size_field(ui: &mut Ui, label: &str, value: &mut f32, current: f32, range: std::ops::RangeInclusive<f32>) -> egui::Response {
+    let formatter = |points: f64, _: std::ops::RangeInclusive<usize>| format!("{:.2}\"", points / POINTS_PER_INCH);
+    let parser = move |text: &str| {
+        let text = text.trim();
+        let text = text.strip_suffix('"').unwrap_or(text).trim();
+        let points = text.parse::<f64>().ok()? * POINTS_PER_INCH;
+        Some(if (points - f64::from(current)).abs() < 0.005 * POINTS_PER_INCH { f64::from(current) } else { points })
+    };
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(90.0, 20.0), egui::Label::new(crate::widgets::tr(ui, label)));
+        let response = ui.add(
+            egui::DragValue::new(value)
+                .speed(f64::from(STEP_POINTS))
+                .range(range)
+                .fixed_decimals(2)
+                .custom_formatter(formatter)
+                .custom_parser(parser),
+        );
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
+        response
+    })
+    .inner
+}
+
 /// Keeps shared title, legend, data-table and size controls available on Size & Properties.
 fn chart_general_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engine::model::Chart) {
     let id = chart.id;
@@ -523,18 +555,8 @@ fn chart_general_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_eng
         // A file can make a chart larger than the 4,000 points a field otherwise reaches. The
         // range keeps such a size, so the field shows it instead of clamping it to 4,000.
         let range = |v: f32| 40.0..=v.max(4000.0);
-        let a = ui
-            .horizontal(|ui| {
-                ui.add_sized(vec2(90.0, 20.0), egui::Label::new(crate::widgets::tr(ui, "Width")));
-                ui.add(egui::DragValue::new(&mut w).speed(1.0).range(range(current.0)).suffix(" px"))
-            })
-            .inner;
-        let b = ui
-            .horizontal(|ui| {
-                ui.add_sized(vec2(90.0, 20.0), egui::Label::new(crate::widgets::tr(ui, "Height")));
-                ui.add(egui::DragValue::new(&mut h).speed(1.0).range(range(current.1)).suffix(" px"))
-            })
-            .inner;
+        let a = chart_size_field(ui, "Width", &mut w, current.0, range(current.0));
+        let b = chart_size_field(ui, "Height", &mut h, current.1, range(current.1));
         if a.drag_stopped() || a.lost_focus() || b.drag_stopped() || b.lost_focus() {
             ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
             if !crate::framework::escape_pressed(ui.ctx()) {
