@@ -1457,7 +1457,7 @@ fn shared_images_are_written_once() -> Result<(), Box<dyn Error>> {
         p.image_shared(Rect::new(60.0, 10.0, 40.0, 40.0), foreign); // another document's: ignored
     }
     let _ = unused;
-    let pdf = d.finish();
+    let pdf = d.finish()?;
     check_xref(&pdf)?;
     let text = String::from_utf8_lossy(&pdf);
     assert_eq!(text.matches("/Subtype /Image").count(), 1, "the logo once, the unused image not at all");

@@ -627,14 +627,18 @@ impl ImageData {
             *next += 1;
             id
         });
-        let mut dict = format!("/Type /XObject /Subtype /Image /Width {} /Height {} /BitsPerComponent 8 /ColorSpace /DeviceRGB", self.width, self.height);
+        let mut dict =
+            format!("/Type /XObject /Subtype /Image /Width {} /Height {} /BitsPerComponent 8 /ColorSpace /DeviceRGB", self.width, self.height);
         if let Some(id) = smask_id {
             let _ = write!(dict, " /SMask {id} 0 R");
         }
         dict.push_str(" /Filter /RunLengthDecode");
         out.stream(img_id, &dict, &run_length(&self.rgb))?;
         if let (Some(id), Some(a)) = (smask_id, &self.alpha) {
-            let dict = format!("/Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /RunLengthDecode", self.width, self.height);
+            let dict = format!(
+                "/Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /RunLengthDecode",
+                self.width, self.height
+            );
             out.stream(id, &dict, &run_length(a))?;
         }
         Ok(img_id)
@@ -1379,6 +1383,16 @@ impl PdfDoc {
         self.pages.iter().any(|page| page.missing_arabic_font)
     }
 
+    /// Writes the shared images some page draws, once each, as objects from `*next` on; returns
+    /// their object numbers by index (0 for an image no page draws).
+    fn write_shared_images(&self, out: &mut craft_pdf::classic::Writer, next: &mut u32) -> Result<Vec<u32>, Error> {
+        let mut ids = Vec::with_capacity(self.images.len());
+        for (k, img) in self.images.iter().enumerate() {
+            ids.push(if self.pages.iter().any(|p| p.shared.contains(&k)) { img.write(out, next)? } else { 0 });
+        }
+        Ok(ids)
+    }
+
     /// Serializes the document. A document without pages gets one blank Letter page.
     ///
     /// Every object is written straight into the output buffer (nothing is staged in an
@@ -1460,11 +1474,7 @@ impl PdfDoc {
                 out.object(*id, &format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name}{enc} >>"))?;
             }
         }
-        // Shared images some page draws, once each; object numbers by index (0: no page draws it).
-        let mut shared_ids = Vec::with_capacity(self.images.len());
-        for (k, img) in self.images.iter().enumerate() {
-            shared_ids.push(if self.pages.iter().any(|p| p.shared.contains(&k)) { img.write(&mut out, &mut next)? } else { 0 });
-        }
+        let shared_ids = self.write_shared_images(&mut out, &mut next)?;
         // Images already written, by content hash: (page, image, object id). A hash match is
         // confirmed by comparing the pixels before an object is shared.
         let mut written: HashMap<u64, Vec<(usize, usize, u32)>> = HashMap::new();
