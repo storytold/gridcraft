@@ -13,40 +13,30 @@ fn repeats(span: u32, len: u32) -> Option<u32> {
     (span.checked_rem(len)? == 0).then(|| span.checked_div(len)).flatten()
 }
 
-/// Refuses a tiled paste that would change more than [`MAX_TILED_PASTE_CELLS`] cells: the block
-/// written at every tile, plus the `cleared` cells the destination already holds, which a blank
-/// source cell clears or reformats. A paste that takes the block once is the copy's own size and
-/// is not limited here.
-fn check_tiled_size(tiles_r: u32, tiles_c: u32, h: u32, w: u32, cleared: u64) -> Result<()> {
+/// Refuses a tiled paste that would change more than [`MAX_TILED_PASTE_CELLS`] cells: the
+/// `per_tile` cells each tile changes (every cell it writes and every cell its merged areas cover,
+/// a cell that is both counted once), plus the `cleared` cells the destination already holds,
+/// which a blank source cell clears or reformats. One bound for all of them, so written and merged
+/// cells can't each take the whole bound. A paste that takes the block once is the copy's own size
+/// and is not limited here.
+fn check_tiled_size(tiles_r: u32, tiles_c: u32, per_tile: u64, cleared: u64) -> Result<()> {
     if u64::from(tiles_r).saturating_mul(u64::from(tiles_c)) <= 1 {
         return Ok(());
     }
-    let written = u64::from(tiles_r)
-        .checked_mul(u64::from(tiles_c))
-        .and_then(|n| n.checked_mul(u64::from(h)))
-        .and_then(|n| n.checked_mul(u64::from(w)))
-        .and_then(|n| n.checked_add(cleared));
-    match written {
+    let changed = u64::from(tiles_r).checked_mul(u64::from(tiles_c)).and_then(|n| n.checked_mul(per_tile)).and_then(|n| n.checked_add(cleared));
+    match changed {
         Some(n) if n <= MAX_TILED_PASTE_CELLS => Ok(()),
         _ => Err(EngineError::Other(format!(
-            "The paste is too large: repeating the copied cells over this selection would write more than {MAX_TILED_PASTE_CELLS} cells, so nothing was pasted. Select a smaller area."
+            "The paste is too large: repeating the copied cells over this selection would change more than {MAX_TILED_PASTE_CELLS} cells, so nothing was pasted. Select a smaller area."
         ))),
     }
 }
 
-/// Refuses a tiled paste whose merged areas would cover more than [`MAX_TILED_PASTE_CELLS`]
-/// cells across its tiles: every tile gets every merged area in the copied block, and a merged
-/// area changes every cell it covers. Without `skipBlanks` the block's own count in
-/// [`check_tiled_size`] already covers them, but with it only the non-blank source cells count,
-/// so one value beside many merged rows would otherwise build millions of merges.
-fn check_tiled_merges(tiles_r: u32, tiles_c: u32, merged_cells: u64) -> Result<()> {
-    let covered = u64::from(tiles_r).checked_mul(u64::from(tiles_c)).and_then(|n| n.checked_mul(merged_cells));
-    match covered {
-        Some(n) if n <= MAX_TILED_PASTE_CELLS => Ok(()),
-        _ => Err(EngineError::Other(format!(
-            "The paste is too large: repeating the copied merged cells over this selection would merge more than {MAX_TILED_PASTE_CELLS} cells, so nothing was pasted. Select a smaller area."
-        ))),
-    }
+#[cfg(test)]
+thread_local! {
+    /// Destination cells the tile loop of [`paste_special`] visited on this thread: tests count
+    /// the work a tiled paste does instead of timing it.
+    pub(super) static VISITED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Ranges sorted by start row, then start column, answering "does any range
@@ -187,7 +177,7 @@ fn copy_merges_tiled(
     }
     // A table can't hold merged cells (Excel removes the table on open), so a merge a
     // tile would land inside one is not copied; the cells are pasted there unmerged.
-    let tables: Vec<RangeRef> = cx.wb.sheet(dest_sheet).map(|sh| sh.tables.iter().map(|t| t.range).collect()).unwrap_or_default();
+    let tables = RangeIndex::new(cx.wb.sheet(dest_sheet).map(|sh| sh.tables.iter().map(|t| t.range).collect()).unwrap_or_default());
     let mut moved: Vec<RangeRef> = Vec::new();
     for tr in 0..tiles_r {
         for tc in 0..tiles_c {
@@ -202,7 +192,7 @@ fn copy_merges_tiled(
             for merge in &src_merges {
                 if let (Some(start), Some(end)) = (merge.start.offset(row_offset, col_offset), merge.end.offset(row_offset, col_offset)) {
                     let placed = RangeRef::new(start, end);
-                    if !tables.iter().any(|t| t.intersects(&placed)) {
+                    if !tables.any_intersects(&placed) {
                         moved.push(placed);
                     }
                 }
@@ -218,6 +208,19 @@ fn copy_merges_tiled(
     // worth of merges stays near-linear instead of existing × moved, on tall and
     // wide pastes alike.
     let moved_index = RangeIndex::new(moved.clone());
+    // The rows a filter hides are left as they are, so a destination merge that reaches into one
+    // can't be displaced: unmerging it would change the hidden row. Refused inside the edit, so
+    // nothing the paste wrote so far is kept.
+    if !skip_rows.is_empty()
+        && cx
+            .wb
+            .sheet(dest_sheet)
+            .is_some_and(|sh| sh.merges.iter().any(|m| skip_rows.range(m.start.row..=m.end.row).next().is_some() && moved_index.any_intersects(m)))
+    {
+        return Err(EngineError::Other(
+            "The paste would unmerge cells in rows the filter hides, so nothing was pasted. Unmerge them or clear the filter first.".into(),
+        ));
+    }
     let sheet = cx.sheet_mut(dest_sheet)?;
     let mut removed: Vec<RangeRef> = Vec::new();
     sheet.merges.retain(|existing| {
@@ -366,55 +369,55 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             }
             _ => 0,
         };
+        // The copy's merged areas travel to every tile (as `copy_merges_tiled` copies them), and a
+        // merged cell changes whether or not anything is written to it.
+        let src_sh = clip.wb.sheet(clip.sheet);
+        let src_merges: Vec<RangeRef> = match src_sh {
+            Some(ssh) if matches!(what, What::All | What::Formats) && !transpose => {
+                ssh.merges.iter().filter(|m| src.contains_range(m)).copied().collect()
+            }
+            _ => Vec::new(),
+        };
+        let merged_cells = src_merges.iter().fold(0u64, |n, m| n.saturating_add(m.count()));
         // With `skipBlanks`, blank source cells inside the copy's used range write nothing
         // either, so the bounding used range overcounts in the same way: count the copy's
-        // non-blank cells (the same blank rule as the write loop) and let each tile write
-        // that many, plus the destination-only writes counted above.
-        let (used_h, used_w) = if skip_blanks && !link {
-            let non_blank = match clip.wb.sheet(clip.sheet) {
-                Some(ssh) => {
-                    let held = ssh
-                        .cells
-                        .iter_range(clip.range)
-                        .filter(|(c, cell)| {
-                            ssh.cell_pictures.contains_key(c) || !ssh.value(*c).is_empty() || cell.formula.is_some() || cell.py.is_some()
-                        })
-                        .count();
-                    let pics = ssh.cell_pictures.keys().filter(|c| clip.range.contains(**c) && ssh.cell(**c).is_none()).count();
-                    // Spilled results hold no cell of their own, so the scan above misses
-                    // them, but the write loop visits them (its offsets include the spill
-                    // keys) and writes them, since `value` reads the spill. Count the ones
-                    // inside the copy whose value is not blank, the write loop's own rule;
-                    // a spill key with a stored cell was already counted above.
-                    let spills = ssh.spill.iter().filter(|(c, v)| clip.range.contains(**c) && ssh.cell(**c).is_none() && !v.is_empty()).count();
-                    held + pics + spills
-                }
-                None => 0,
-            };
-            if non_blank == 0 {
-                // Nothing would be written at any tile, but the tile loops still walk
-                // every tile, so the traversal itself is the work: bound it by the
-                // copied area at every tile, as the check did before the non-blank
-                // count, instead of letting an empty paste walk a whole-sheet
-                // selection. Pastes the area bound accepts keep their selection,
-                // merge, and validation effects.
-                (used_h, used_w)
-            } else {
-                (u32::try_from(non_blank).unwrap_or(u32::MAX), 1)
+        // non-blank cells (the same blank rule as the write loop), and among them the ones a
+        // merged area covers, which the merged count already holds.
+        let (non_blank, non_blank_merged) = match src_sh {
+            Some(ssh) if skip_blanks && !link => {
+                let merges_index = RangeIndex::new(src_merges.clone());
+                let held = ssh
+                    .cells
+                    .iter_range(clip.range)
+                    .filter(|(c, cell)| ssh.cell_pictures.contains_key(c) || !ssh.value(*c).is_empty() || cell.formula.is_some() || cell.py.is_some())
+                    .map(|(c, _)| c);
+                let pics = ssh.cell_pictures.keys().copied().filter(|c| clip.range.contains(*c) && ssh.cell(*c).is_none());
+                // Spilled results hold no cell of their own, so the scan above misses
+                // them, but the write loop visits them (its offsets include the spill
+                // keys) and writes them, since `value` reads the spill. Count the ones
+                // inside the copy whose value is not blank, the write loop's own rule;
+                // a spill key with a stored cell was already counted above.
+                let spills = ssh.spill.iter().filter(|(c, v)| clip.range.contains(**c) && ssh.cell(**c).is_none() && !v.is_empty()).map(|(c, _)| *c);
+                held.chain(pics).chain(spills).fold((0u64, 0u64), |(n, in_merge), c| {
+                    (n.saturating_add(1), in_merge.saturating_add(u64::from(merges_index.any_intersects(&RangeRef::new(c, c)))))
+                })
             }
+            _ => (0, 0),
+        };
+        let per_tile = if non_blank > 0 {
+            non_blank.saturating_add(merged_cells.saturating_sub(non_blank_merged))
         } else {
-            (used_h, used_w)
+            // Without `skipBlanks` every tile writes the copy's used part. With it and nothing
+            // to write, the tile loops still walk every tile, so the traversal itself is the
+            // work: bound it by the copied area at every tile, as the check did before the
+            // non-blank count, instead of letting an empty paste walk a whole-sheet
+            // selection. A merged area inside the used part is already in its count.
+            let used = clip.range;
+            let outside_used =
+                src_merges.iter().fold(0u64, |n, m| n.saturating_add(m.count().saturating_sub(m.intersection(&used).map_or(0, |x| x.count()))));
+            u64::from(used_h).saturating_mul(u64::from(used_w)).saturating_add(outside_used)
         };
-        check_tiled_size(tiles_r, tiles_c, used_h, used_w, cleared)?;
-        // The copy's merged areas travel to every tile (as `copy_merges_tiled` copies them),
-        // whatever `skipBlanks` leaves out of the cell count above.
-        let merged_cells = match clip.wb.sheet(clip.sheet) {
-            Some(ssh) if matches!(what, What::All | What::Formats) && !transpose => {
-                ssh.merges.iter().filter(|m| src.contains_range(m)).fold(0u64, |n, m| n.saturating_add(m.count()))
-            }
-            _ => 0,
-        };
-        check_tiled_merges(tiles_r, tiles_c, merged_cells)?;
+        check_tiled_size(tiles_r, tiles_c, per_tile, cleared)?;
     }
     let tiled = u64::from(tiles_r).saturating_mul(u64::from(tiles_c)) > 1;
     // A single cell or row repeated down a filtered selection skips the rows the filter hides; a
@@ -537,9 +540,11 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         };
         let skip_cells = matches!(what, What::Validation | What::ColumnWidths);
         // A blank source cell clears (or reformats) a destination cell that holds something, so
-        // those cells join the visit. One scan of the whole pasted area sorts them by tile.
+        // those cells join the visit. One scan of the whole pasted area sorts them by tile. Under
+        // Skip Blanks a blank source cell writes nothing, so they stay out: the size check doesn't
+        // count them, and scanning them would cost what the destination holds.
         let mut dest_held: std::collections::BTreeMap<(u32, u32), Vec<(u32, u32)>> = Default::default();
-        if !link && !skip_cells {
+        if !link && !skip_cells && !skip_blanks {
             let pasted = RangeRef::new(at, at.offset_clamped(i64::from(tiles_r * h) - 1, i64::from(tiles_c * w) - 1));
             let held =
                 cx.wb.sheet(dest_sheet).into_iter().flat_map(|sh| {
@@ -564,6 +569,8 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     None => &source_offsets,
                 };
                 for &(r, c) in offsets {
+                    #[cfg(test)]
+                    VISITED.with(|n| n.set(n.get() + 1));
                     let sc = CellRef::new(src.start.row + r, src.start.col + c);
                     let (dr, dc) = if transpose { (c, r) } else { (r, c) };
                     let Some(dest) = at.offset((tr * h + dr) as i64, (tc * w + dc) as i64) else { continue };

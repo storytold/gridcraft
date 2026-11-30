@@ -1111,6 +1111,35 @@ fn tiled_paste_over_filtered_rows_leaves_their_merges_alone() {
 }
 
 #[test]
+fn tiled_paste_over_filtered_rows_refuses_to_unmerge_a_hidden_row() {
+    // #4425 review (CodeRabbit, 2026-11-30): the paste leaves the rows a filter hides alone, but
+    // the merge A3:A4 reaches into hidden row 3, and the tile on row 4 displaced it, unmerging
+    // the hidden row. The paste is refused before anything changes.
+    let mut s = Session::new();
+    s.new_workbook();
+    let mut rows = vec![json!(["Val", "Tag"])];
+    for i in 2..=11 {
+        rows.push(json!([format!("v{i}"), if [3, 5, 7, 9].contains(&i) { "hide" } else { "keep" }]));
+    }
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("range.setValues", json!({"range": "E1", "values": [["X", "W"]]})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "E1:F1"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "A3:A4"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:B1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    assert_eq!(s.execute("data.filterBy", json!({"column": "B", "values": ["keep"]})).unwrap()["hiddenRows"], 4);
+    let merged = |s: &Session, r: &str| s.doc().unwrap().wb.sheet(0).unwrap().merges.contains(&RangeRef::parse(r).unwrap());
+    assert!(merged(&s, "A3:A4"));
+    let undo = s.doc().unwrap().undo.len();
+    let err = paste_over(&mut s, "E1:F1", "A2:B11").unwrap_err();
+    assert!(err.to_string().contains("filter hides"), "{err}");
+    assert_eq!(s.doc().unwrap().undo.len(), undo, "the refused paste left no undo step");
+    assert!(merged(&s, "A3:A4"), "the merge across the hidden row stays");
+    assert!(!merged(&s, "A2:B2"), "nothing was merged");
+    assert_eq!(value_at(&s, "A2"), Value::Text("v2".into()), "nothing was written");
+}
+
+#[test]
 fn tiled_paste_drops_only_the_destination_merges_it_displaces() {
     // #3370 review: a later tile displaces an existing merge just as the first does.
     let mut s = Session::new();
@@ -1303,12 +1332,22 @@ fn a_tiled_whole_column_paste_with_skip_blanks_does_not_count_the_cells_it_leave
     s.execute("cell.set", json!({"cell": "A1", "input": "7"})).unwrap();
     paste_over(&mut s, "A1", "B1:F1000000").unwrap();
     s.execute("cell.set", json!({"cell": "B1000001", "input": "7"})).unwrap();
+    // A new value in the copied cell, so the cells it lands on show that the paste happened.
+    s.execute("cell.set", json!({"cell": "A1", "input": "8"})).unwrap();
     s.execute("edit.copy", json!({"range": "A:A"})).unwrap();
     s.execute("selection.set", json!({"range": "B:F"})).unwrap();
+    super::paste_special::VISITED.with(|n| n.set(0));
     s.execute("edit.pasteSpecial", json!({"what": "all", "skipBlanks": true})).unwrap();
-    for a in ["B1", "F1", "B2", "F1000000", "B1000001"] {
+    for a in ["B1", "F1"] {
+        assert_eq!(value_at(&s, a), Value::Number(8.0), "{a} gets the new value");
+    }
+    for a in ["B2", "F1000000", "B1000001"] {
         assert_eq!(value_at(&s, a), Value::Number(7.0), "{a} keeps its value");
     }
+    // #4425 review (CodeRabbit, 2026-11-30): under skipBlanks a destination cell whose source is
+    // blank is left alone, so the paste visits only the five cells it writes, not the 5,000,001
+    // the destination holds.
+    assert_eq!(super::paste_special::VISITED.with(|n| n.get()), 5, "only the written cells are visited");
 }
 
 #[test]
@@ -1340,7 +1379,6 @@ fn a_tiled_skip_blanks_paste_of_a_blank_copy_over_a_huge_selection_is_refused() 
 }
 
 #[test]
-#[allow(clippy::disallowed_methods)] // a native-only timing test: the clock is read off wasm
 fn a_tiled_skip_blanks_paste_walks_only_the_cells_it_writes() {
     // #4425 round 4: the skipBlanks bound counts only the non-blank source cells, but every
     // tile still walked every cell the copy holds, blanks included. One value above 999
@@ -1352,14 +1390,47 @@ fn a_tiled_skip_blanks_paste_walks_only_the_cells_it_writes() {
     s.execute("home.bold", json!({"range": "A2:A1000"})).unwrap();
     s.execute("edit.copy", json!({"range": "A1:A1000"})).unwrap();
     s.execute("selection.set", json!({"range": "B1:CW1000000"})).unwrap();
-    let start = std::time::Instant::now();
+    super::paste_special::VISITED.with(|n| n.set(0));
     s.execute("edit.pasteSpecial", json!({"what": "all", "skipBlanks": true})).unwrap();
-    let took = start.elapsed();
     for a in ["B1", "B1001", "CW1", "CW999001"] {
         assert_eq!(value_at(&s, a), Value::Number(7.0), "{a} gets the value");
     }
     assert_eq!(value_at(&s, "B2"), Value::Empty, "a blank source cell writes nothing");
-    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    // One visit per tile (the value), not 1,000: the visits are counted rather than timed, so a
+    // slow machine can't fail the test and a fast one can't hide the walk (#4425 review,
+    // CodeRabbit, 2026-11-30).
+    assert_eq!(super::paste_special::VISITED.with(|n| n.get()), 100_000, "every tile visits only its one value");
+}
+
+#[test]
+fn a_tiled_skip_blanks_paste_bounds_its_written_and_merged_cells_together() {
+    // #4425 review (CodeRabbit, 2026-11-30): the written cells and the merged cells were each
+    // held to the bound on their own, so a paste could change nearly twice the bound. Each tile
+    // here writes six values and merges 45 cells; A2 is both, so a tile changes 50 cells.
+    let copied = || {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [[1, 2, 3, 4, 5]]})).unwrap();
+        s.execute("cell.set", json!({"cell": "A2", "input": "6"})).unwrap();
+        s.execute("home.mergeCells", json!({"range": "A2:E10"})).unwrap();
+        s.execute("edit.copy", json!({"range": "A1:E10"})).unwrap();
+        s
+    };
+    let merge_count = |s: &Session| s.doc().unwrap().wb.sheet(0).unwrap().merges.len();
+    // 100,001 tiles change 5,000,050 cells: one tile past the bound.
+    let mut s = copied();
+    s.execute("selection.set", json!({"range": "G1:K1000010"})).unwrap();
+    let err = s.execute("edit.pasteSpecial", json!({"what": "all", "skipBlanks": true})).unwrap_err();
+    assert!(err.to_string().contains("too large"), "{err}");
+    assert_eq!(value_at(&s, "G1"), Value::Empty, "nothing was written");
+    assert_eq!(merge_count(&s), 1, "nothing was merged");
+    // 100,000 tiles change exactly 5,000,000 cells, which the bound allows.
+    let mut s = copied();
+    s.execute("selection.set", json!({"range": "G1:K1000000"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "skipBlanks": true})).unwrap();
+    assert_eq!(value_at(&s, "K999991"), Value::Number(5.0));
+    assert_eq!(value_at(&s, "G999992"), Value::Number(6.0));
+    assert_eq!(merge_count(&s), 100_001);
 }
 
 #[test]
