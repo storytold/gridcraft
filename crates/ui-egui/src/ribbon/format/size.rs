@@ -15,6 +15,10 @@ use crate::widgets::tr;
 
 use super::super::controls::act;
 
+/// Points per inch, the unit Excel shows the chart's Height and Width in.
+const POINTS_PER_INCH: f64 = 72.0;
+/// The spinner step Excel uses for both fields: one hundredth of an inch.
+const STEP_POINTS: f32 = 0.72;
 /// What one spinner did this frame: whether it held a draft edit, and whether that edit ended.
 #[derive(Default)]
 struct Edit {
@@ -71,16 +75,32 @@ fn field(
         let split = rect.right() - 21.0;
         let text_rect = Rect::from_min_max(rect.min + vec2(5.0, 0.0), pos2(split - 4.0, rect.bottom()));
         let mut field_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(Layout::left_to_right(Align::Center)));
+        // The model stays in points; the field reads and writes inches. Re-entering the displayed
+        // hundredths keeps the exact points, so merely focusing the field cannot drift it.
+        let current = f64::from(*value);
+        let formatter = |points: f64, _: std::ops::RangeInclusive<usize>| format!("{:.2}\"", points / POINTS_PER_INCH);
+        let parser = move |text: &str| {
+            let text = text.trim();
+            let text = text.strip_suffix('"').unwrap_or(text).trim();
+            let points = text.parse::<f64>().ok()? * POINTS_PER_INCH;
+            Some(if (points - current).abs() < 0.005 * POINTS_PER_INCH { current } else { points })
+        };
         let resp = field_ui.add(
-            egui::DragValue::new(value).speed(1.0).range(range).fixed_decimals(1).min_size(text_rect.size()),
+            egui::DragValue::new(value)
+                .speed(f64::from(STEP_POINTS))
+                .range(range)
+                .fixed_decimals(2)
+                .custom_formatter(formatter)
+                .custom_parser(parser)
+                .min_size(text_rect.size()),
         );
         ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(label));
 
         let inc_rect = Rect::from_min_max(pos2(split, rect.top()), pos2(rect.right(), rect.center().y));
         let dec_rect = Rect::from_min_max(pos2(split, rect.center().y), rect.right_bottom());
         for (id, r, icon, name, delta) in [
-            (("inc", tag), inc_rect, Icon::ChevronUp, format!("Increase {label}"), 1.0),
-            (("dec", tag), dec_rect, Icon::Chevron, format!("Decrease {label}"), -1.0),
+            (("inc", tag), inc_rect, Icon::ChevronUp, format!("Increase {label}"), STEP_POINTS),
+            (("dec", tag), dec_rect, Icon::Chevron, format!("Decrease {label}"), -STEP_POINTS),
         ] {
             let button = ui.interact(r, ui.scope_id().with(id), Sense::click());
             if button.is_pointer_button_down_on() {

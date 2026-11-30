@@ -399,8 +399,8 @@ fn size_group_shows_both_fields_and_commits_one_width_edit() {
 
     let height = h.get_by_role_and_label(Role::SpinButton, "Height");
     let width = h.get_by_role_and_label(Role::SpinButton, "Width");
-    assert!(height.value().as_deref().is_some_and(|v| v.contains("200")), "the Height field shows the anchor height: {:?}", height.value());
-    assert!(width.value().as_deref().is_some_and(|v| v.contains("300")), "the Width field shows the anchor width: {:?}", width.value());
+    assert!(height.value().as_deref().is_some_and(|v| v.contains("2.78")), "the Height field shows the anchor height in inches: {:?}", height.value());
+    assert!(width.value().as_deref().is_some_and(|v| v.contains("4.17")), "the Width field shows the anchor width in inches: {:?}", width.value());
     assert!(h.query_by_label("Increase Width").is_some(), "Width has an up stepper");
     assert!(h.query_by_label("Decrease Width").is_some(), "Width has a down stepper");
     assert!(h.query_by_label("Increase Height").is_some(), "Height has an up stepper");
@@ -412,8 +412,46 @@ fn size_group_shows_both_fields_and_commits_one_width_edit() {
     h.run_steps(3);
     let edits: Vec<_> = h.state().session.journal.iter().filter(|(cmd, _)| cmd == "chart.set").collect();
     assert_eq!(edits.len(), 1, "a stepper edit is one undoable chart.set");
-    assert_eq!(edits[0].1["width"], json!(301.0), "the up stepper advances Width by one point");
+    let width = edits[0].1["width"].as_f64().expect("Width is a number");
+    assert!((width - 300.72).abs() < 1e-3, "the up stepper advances Width by 0.01 inches: {width}");
     assert_eq!(edits[0].1["height"], json!(200.0), "the untouched Height travels with it");
+}
+
+/// Typing the displayed hundredths of an inch keeps the chart's exact point width; a new inch
+/// value converts back at 72 points per inch.
+#[test]
+fn size_fields_read_and_write_inches() {
+    use egui::{Event, Key};
+
+    let (session, id) = session_with_chart();
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(egui::vec2(1980.0, 800.0)), crate::common::app(session), 4);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+
+    h.state_mut().session.journal.clear();
+    h.get_by_role_and_label(Role::SpinButton, "Width").click();
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("4.17".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    let edits: Vec<_> = h.state().session.journal.iter().filter(|(cmd, _)| cmd == "chart.set").collect();
+    let edit = edits.last().expect("typing the Width sends chart.set");
+    assert_eq!(edit.1["width"], json!(300.0), "4.17\" round-trips to the exact 300 point width");
+
+    h.state_mut().session.journal.clear();
+    h.get_by_role_and_label(Role::SpinButton, "Width").click();
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("5.91".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    let edits: Vec<_> = h.state().session.journal.iter().filter(|(cmd, _)| cmd == "chart.set").collect();
+    let edit = edits.last().expect("typing the Width sends chart.set");
+    let width = edit.1["width"].as_f64().expect("Width is a number");
+    assert!((width - 5.91 * 72.0).abs() < 1e-3, "5.91 inches converts to points at 72 per inch: {width}");
+    assert_eq!(edit.1["height"], json!(200.0), "the untouched Height travels with it");
 }
 
 #[test]
