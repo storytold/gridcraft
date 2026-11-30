@@ -854,6 +854,88 @@ impl ChartGradient {
     }
 }
 
+/// The DrawingML `a:pattFill@prst` preset names, in schema order.
+pub const PATTERN_PRESETS: [&str; 54] = [
+    "pct5",
+    "pct10",
+    "pct20",
+    "pct25",
+    "pct30",
+    "pct40",
+    "pct50",
+    "pct60",
+    "pct70",
+    "pct75",
+    "pct80",
+    "pct90",
+    "horz",
+    "vert",
+    "ltHorz",
+    "ltVert",
+    "dkHorz",
+    "dkVert",
+    "narHorz",
+    "narVert",
+    "dashHorz",
+    "dashVert",
+    "cross",
+    "dnDiag",
+    "upDiag",
+    "ltDnDiag",
+    "ltUpDiag",
+    "dkDnDiag",
+    "dkUpDiag",
+    "wdDnDiag",
+    "wdUpDiag",
+    "dashDnDiag",
+    "dashUpDiag",
+    "diagCross",
+    "smCheck",
+    "lgCheck",
+    "smGrid",
+    "lgGrid",
+    "dotGrid",
+    "smConfetti",
+    "lgConfetti",
+    "horzBrick",
+    "diagBrick",
+    "solidDmnd",
+    "openDmnd",
+    "dotDmnd",
+    "plaid",
+    "sphere",
+    "weave",
+    "divot",
+    "shingle",
+    "wave",
+    "trellis",
+    "zigZag",
+];
+
+/// A preset pattern fill (`a:pattFill`): a [`PATTERN_PRESETS`] name drawn in `foreground` over
+/// `background`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartPattern {
+    /// The `a:pattFill@prst` token; [`Self::sanitized`] keeps only the known presets.
+    pub preset: String,
+    pub foreground: [u8; 4],
+    pub background: [u8; 4],
+}
+
+impl Default for ChartPattern {
+    fn default() -> Self {
+        Self { preset: String::new(), foreground: [0, 0, 0, 255], background: [255, 255, 255, 255] }
+    }
+}
+
+impl ChartPattern {
+    /// The pattern when its preset is a known one, else `None`; the colours are kept as they are.
+    pub fn sanitized(self) -> Option<Self> {
+        PATTERN_PRESETS.contains(&self.preset.as_str()).then_some(self)
+    }
+}
+
 /// Text overrides for one chart role, such as `title`, `x_axis`, or `legend`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -864,6 +946,9 @@ pub struct ChartTextFormat {
     /// Gradient fill; when present the solid `color` is ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gradient: Option<ChartGradient>,
+    /// Pattern fill; when present the solid `color` and `gradient` are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<ChartPattern>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     /// Drawn in capitals (`cap="all"` in a file's text properties).
@@ -881,6 +966,9 @@ pub struct ChartSurface {
     /// Gradient fill; when present the solid `fill` is ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gradient: Option<ChartGradient>,
+    /// Pattern fill; when present the solid `fill` and `gradient` are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<ChartPattern>,
     pub border: Option<[u8; 4]>,
     pub border_width: Option<f32>,
     /// Effects written into the surface's `a:effectLst`.
@@ -895,9 +983,9 @@ impl ChartSurface {
         *self == Self::default()
     }
 
-    /// The solid fill that applies: a gradient, when present, replaces it.
+    /// The solid fill that applies: a gradient or pattern, when present, replaces it.
     pub fn solid_fill(&self) -> Option<[u8; 4]> {
-        if self.gradient.is_some() { None } else { self.fill }
+        if self.gradient.is_some() || self.pattern.is_some() { None } else { self.fill }
     }
 }
 
@@ -929,6 +1017,9 @@ pub struct ChartSeriesFormat {
     /// Gradient fill; when present the solid `fill_color` is ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gradient: Option<ChartGradient>,
+    /// Pattern fill; when present the solid `fill_color` and `gradient` are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<ChartPattern>,
     pub line_color: Option<[u8; 4]>,
     pub marker_fill: Option<[u8; 4]>,
     pub marker_no_fill: bool,
@@ -949,9 +1040,9 @@ impl ChartSeriesFormat {
         self.points.get(&index)
     }
 
-    /// The solid fill that applies: a gradient, when present, replaces it.
+    /// The solid fill that applies: a gradient or pattern, when present, replaces it.
     pub fn solid_fill(&self) -> Option<[u8; 4]> {
-        if self.gradient.is_some() { None } else { self.fill_color }
+        if self.gradient.is_some() || self.pattern.is_some() { None } else { self.fill_color }
     }
 }
 
@@ -1079,6 +1170,7 @@ impl ChartFormat {
             size: local.size.or(base.size),
             color: local.color.or(base.color),
             gradient: local.gradient.or(base.gradient),
+            pattern: local.pattern.or(base.pattern),
             bold: local.bold.or(base.bold),
             italic: local.italic.or(base.italic),
             caps: local.caps || base.caps,
@@ -2502,6 +2594,95 @@ mod tests {
         assert_eq!(series.solid_fill(), Some([1, 2, 3, 255]));
         series.gradient = Some(ChartGradient::two_stop([4, 5, 6, 255], [7, 8, 9, 255]));
         assert_eq!(series.solid_fill(), None);
+    }
+
+    #[test]
+    fn the_preset_list_holds_each_schema_name_once() {
+        assert_eq!(PATTERN_PRESETS.len(), 54);
+        let mut seen = std::collections::HashSet::new();
+        for preset in PATTERN_PRESETS {
+            assert!(seen.insert(preset), "{preset} is listed twice");
+        }
+        assert!(PATTERN_PRESETS.contains(&"pct5") && PATTERN_PRESETS.contains(&"zigZag"));
+    }
+
+    fn diag_cross_pattern() -> ChartPattern {
+        ChartPattern { preset: "diagCross".into(), foreground: [10, 20, 30, 255], background: [200, 210, 220, 128] }
+    }
+
+    #[test]
+    fn a_pattern_roundtrips_on_a_surface_a_series_and_a_text_format() {
+        let pattern = diag_cross_pattern();
+        let surface = ChartSurface { pattern: Some(pattern.clone()), ..Default::default() };
+        let back: ChartSurface = serde_json::from_str(&serde_json::to_string(&surface).expect("serialize")).expect("deserialize");
+        assert_eq!(back, surface);
+        let json = serde_json::to_value(&surface).expect("serialize");
+        assert_eq!(json["pattern"]["preset"], "diagCross");
+        assert_eq!(json["pattern"]["foreground"], serde_json::json!([10, 20, 30, 255]));
+        assert_eq!(json["pattern"]["background"], serde_json::json!([200, 210, 220, 128]));
+
+        let series = ChartSeriesFormat { pattern: Some(pattern.clone()), ..Default::default() };
+        let back: ChartSeriesFormat = serde_json::from_str(&serde_json::to_string(&series).expect("serialize")).expect("deserialize");
+        assert_eq!(back, series);
+
+        let text = ChartTextFormat { pattern: Some(pattern.clone()), ..Default::default() };
+        let back: ChartTextFormat = serde_json::from_str(&serde_json::to_string(&text).expect("serialize")).expect("deserialize");
+        assert_eq!(back, text);
+
+        let format = ChartFormat {
+            chart_area: ChartSurface { pattern: Some(pattern.clone()), ..Default::default() },
+            plot_area: ChartSurface { pattern: Some(pattern), ..Default::default() },
+            ..Default::default()
+        };
+        let back: ChartFormat = serde_json::from_str(&serde_json::to_string(&format).expect("serialize")).expect("deserialize");
+        assert_eq!(back, format);
+    }
+
+    #[test]
+    fn only_a_known_pattern_preset_survives_sanitizing() {
+        let valid = diag_cross_pattern();
+        assert_eq!(valid.clone().sanitized(), Some(valid), "a schema preset keeps its colours unchanged");
+        for preset in ["", "DiagCross", "solid", "pct15", "noFill"] {
+            let pattern = ChartPattern { preset: preset.into(), ..Default::default() };
+            assert_eq!(pattern.sanitized(), None, "{preset:?} is not a pattern preset");
+        }
+        assert_eq!(ChartPattern::default().sanitized(), None, "the default carries no preset");
+    }
+
+    #[test]
+    fn a_pattern_replaces_the_solid_fill() {
+        let mut surface = ChartSurface { fill: Some([1, 2, 3, 255]), ..Default::default() };
+        assert_eq!(surface.solid_fill(), Some([1, 2, 3, 255]));
+        surface.pattern = Some(diag_cross_pattern());
+        assert_eq!(surface.solid_fill(), None, "the pattern wins over the solid fill");
+        surface.gradient = Some(ChartGradient::two_stop([4, 5, 6, 255], [7, 8, 9, 255]));
+        assert_eq!(surface.solid_fill(), None, "a pattern beside a gradient still suppresses the fill");
+
+        let mut series = ChartSeriesFormat { fill_color: Some([1, 2, 3, 255]), ..Default::default() };
+        assert_eq!(series.solid_fill(), Some([1, 2, 3, 255]));
+        series.pattern = Some(diag_cross_pattern());
+        assert_eq!(series.solid_fill(), None);
+    }
+
+    #[test]
+    fn default_patterns_are_omitted_and_do_not_change_defaults() {
+        assert!(ChartSurface::default().is_default());
+        let json = serde_json::to_value(ChartSurface::default()).expect("serialize");
+        assert!(json.get("pattern").is_none());
+        let json = serde_json::to_value(ChartTextFormat::default()).expect("serialize");
+        assert!(json.get("pattern").is_none());
+        let json = serde_json::to_value(ChartSeriesFormat::default()).expect("serialize");
+        assert!(json.get("pattern").is_none());
+
+        let format = ChartFormat {
+            chart_area: ChartSurface { pattern: None, ..Default::default() },
+            plot_area: ChartSurface { pattern: None, ..Default::default() },
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&format).expect("serialize");
+        assert!(json["chart_area"].get("pattern").is_none());
+        assert!(json["plot_area"].get("pattern").is_none());
+        assert!(format.is_default(), "an absent pattern keeps the format default");
     }
 }
 
