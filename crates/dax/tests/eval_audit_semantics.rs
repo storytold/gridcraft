@@ -383,3 +383,14 @@ fn keepfilters_keeps_the_inherited_pair_whatever_the_argument_order() {
     assert_eq!(eval_in_paired_sales(first), Scalar::Integer(1));
     assert_eq!(eval_in_paired_sales(reversed), Scalar::Integer(1));
 }
+
+#[test]
+fn keepfilters_restoration_does_not_revive_a_sibling_replacement() {
+    // The outer TREATAS pairs (East, 1) and (West, 2). The inner Region = East predicate replaces
+    // the Region coordinate, so only the Amount part of the pairing remains and both East rows
+    // count; KEEPFILTERS(Amount > 0) must not push the full pair back in either order.
+    let region_first = "CALCULATE(CALCULATE(COUNTROWS(Sales), Sales[Region] = \"East\", KEEPFILTERS(Sales[Amount] > 0)), TREATAS({ (\"East\", 1.0), (\"West\", 2.0) }, Sales[Region], Sales[Amount]))";
+    let keepfilters_first = "CALCULATE(CALCULATE(COUNTROWS(Sales), KEEPFILTERS(Sales[Amount] > 0), Sales[Region] = \"East\"), TREATAS({ (\"East\", 1.0), (\"West\", 2.0) }, Sales[Region], Sales[Amount]))";
+    assert_eq!(eval_in_paired_sales(region_first), Scalar::Integer(2));
+    assert_eq!(eval_in_paired_sales(keepfilters_first), Scalar::Integer(2));
+}

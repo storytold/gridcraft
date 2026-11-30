@@ -1840,20 +1840,7 @@ impl<'a> Evaluator<'a> {
                         }
                     }
                 }
-                // A predicate that ran first replaced its column and dropped that coordinate from
-                // the inherited constraint; KEEPFILTERS must keep the inherited restriction on the
-                // columns it constrains, so restore any inherited constraint that names one.
-                for (table, constraints) in inherited_rows {
-                    for constraint in constraints {
-                        if !constraint.columns.iter().any(|column| inner_narrowed.contains(&(*table, *column))) {
-                            continue;
-                        }
-                        let existing = filters.row_filters.entry(*table).or_default();
-                        if !existing.contains(constraint) {
-                            existing.push(constraint.clone());
-                        }
-                    }
-                }
+                restore_inherited_rows(filters, inherited_rows, &inner_narrowed, narrowed_columns);
                 // A later sibling predicate on a column KEEPFILTERS constrained must intersect
                 // with its result instead of replacing it.
                 narrowed_columns.extend(inner_narrowed);
@@ -2202,6 +2189,51 @@ fn apply_column_filter(filters: &mut FilterContext, narrowed: &mut BTreeSet<(usi
 }
 
 /// Whether a `CALCULATE`/`CALCULATETABLE` argument is a removal modifier.
+/// Restores the inherited row constraints that KEEPFILTERS keeps.
+///
+/// A predicate that ran first replaced its column and dropped that coordinate from the inherited
+/// constraint, so any inherited constraint naming a column KEEPFILTERS constrains is put back. A
+/// coordinate a *sibling* predicate replaced stays replaced: restoring it would make the result
+/// depend on the argument order again.
+fn restore_inherited_rows(
+    filters: &mut FilterContext,
+    inherited_rows: &BTreeMap<usize, Vec<RowConstraint>>,
+    inner_narrowed: &BTreeSet<(usize, usize)>,
+    narrowed_columns: &BTreeSet<(usize, usize)>,
+) {
+    let replaced: BTreeSet<(usize, usize)> = narrowed_columns.difference(inner_narrowed).copied().collect();
+    for (table, constraints) in inherited_rows {
+        for constraint in constraints {
+            if !constraint.columns.iter().any(|column| inner_narrowed.contains(&(*table, *column))) {
+                continue;
+            }
+            let positions: Vec<usize> = constraint
+                .columns
+                .iter()
+                .enumerate()
+                .filter(|(_, column)| !replaced.contains(&(*table, **column)))
+                .map(|(position, _)| position)
+                .collect();
+            if positions.is_empty() {
+                continue;
+            }
+            let restored = if positions.len() == constraint.columns.len() {
+                constraint.clone()
+            } else {
+                RowConstraint {
+                    table: *table,
+                    columns: positions.iter().map(|position| constraint.columns[*position]).collect(),
+                    tuples: constraint.tuples.iter().map(|tuple| positions.iter().map(|position| tuple[*position].clone()).collect()).collect(),
+                }
+            };
+            let existing = filters.row_filters.entry(*table).or_default();
+            if !existing.contains(&restored) {
+                existing.push(restored);
+            }
+        }
+    }
+}
+
 /// Drops `column` from the inherited row constraints of `table`, keeping their other coordinates.
 ///
 /// A predicate that replaces a column's filter must not leave a whole-row constraint naming that
