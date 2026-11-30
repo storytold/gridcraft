@@ -60,7 +60,7 @@ pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
                 size: format.size.unwrap_or(AXIS_TITLE_SIZE),
                 color: format.color.unwrap_or(TEXT),
                 bold: format.bold.unwrap_or(false),
-                format,
+                format: Box::new(format),
                 x: area.x,
                 y: area.cy(),
                 text: t,

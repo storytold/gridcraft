@@ -139,7 +139,7 @@ impl Ctx<'_> {
             valign,
             rotation: 0.0,
             role: role.into(),
-            format,
+            format: Box::new(format),
         });
     }
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, fill: Rgba, stroke: Option<(Rgba, f32)>) {

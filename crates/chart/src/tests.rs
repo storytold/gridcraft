@@ -480,7 +480,7 @@ fn chart_noncartesian_categories_and_axes_keep_distinct_text_roles() {
                     assert_eq!(role, "x_axis", "{kind:?}");
                     assert_eq!(*size, 7.0);
                     assert_eq!(*color, [10, 20, 30, 255]);
-                    assert_eq!(*format, c.format.text_style("x_axis"));
+                    assert_eq!(**format, c.format.text_style("x_axis"));
                 }
             }
             let values: Vec<_> = prims.iter().filter(|p| matches!(p, Prim::Text { role, .. } if role == "data_labels")).collect();
@@ -490,7 +490,7 @@ fn chart_noncartesian_categories_and_axes_keep_distinct_text_roles() {
                 let ticks: Vec<_> = prims.iter().filter(|p| matches!(p, Prim::Text { role, .. } if role == "y_axis")).collect();
                 assert!(!ticks.is_empty());
                 assert!(ticks.iter().all(|p| matches!(p, Prim::Text { size, color, format, .. }
-                    if *size == 13.0 && *color == [30, 20, 10, 255] && *format == c.format.text_style("y_axis"))));
+                    if *size == 13.0 && *color == [30, 20, 10, 255] && **format == c.format.text_style("y_axis"))));
             }
         }
     }
@@ -2544,7 +2544,7 @@ fn multilevel_categories_follow_axis_reversal_and_inherit_axis_fonts() {
                     .find_map(|p| match p {
                         Prim::Text { x, y, text, role: actual, format, size, color, .. } if text == label => {
                             assert_eq!(actual, role);
-                            assert_eq!(format, &style);
+                            assert_eq!(**format, style);
                             assert_eq!(*size, 12.0);
                             assert_eq!(*color, [128, 32, 64, 255]);
                             Some(if role == "x_axis" { *x } else { *y })

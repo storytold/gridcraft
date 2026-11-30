@@ -96,7 +96,7 @@ pub enum Prim {
         role: String,
         /// Effective text style after inheriting the whole-chart defaults.
         #[serde(default)]
-        format: gridcraft_model::ChartTextFormat,
+        format: Box<gridcraft_model::ChartTextFormat>,
         x: f32,
         y: f32,
         text: String,
