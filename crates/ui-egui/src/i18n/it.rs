@@ -1184,6 +1184,44 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Percentile" => "Percentile",
         "Formula" => "Formula",
         "More Rules…" => "Altre regole…",
+        "+ Add Level" => "+ Aggiungi livello",
+        "A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft." => {
+            "Un foglio di calcolo clean-room, open source e nativo in Rust. Fa parte di ArtCraft."
+        }
+        "Add or Remove Selection" => "Aggiungi o rimuovi dalla selezione",
+        "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => {
+            "Automazione in questa cartella di lavoro. GridCraft esegue i propri script; il progetto VBA di un file viene conservato ma non eseguito."
+        }
+        "Extend Selection" => "Estendi selezione",
+        "Formula Builder" => "Generatore di formule",
+        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => {
+            "GRG non lineare: un ottimo locale di un modello regolare, a partire dai valori correnti."
+        }
+        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => {
+            "GridCraft può essere controllato interamente dagli agenti. Ogni voce di menu, pulsante e gesto è un comando:"
+        }
+        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => {
+            "Bloccare le celle o nascondere le formule non ha effetto finché non proteggi il foglio di lavoro (Revisione › Proteggi foglio)."
+        }
+        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => {
+            "Torna al foglio di lavoro originale per inserire questa immagine, oppure annulla e scegli un'altra cella."
+        }
+        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => {
+            "Simplex LP: per modelli lineari; vincoli interi e binari con branch and bound."
+        }
+        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => {
+            "Sono disponibili {count} comandi del motore. Vedi docs/mcp.md e docs/control-protocol.md."
+        }
+        "By Column" => "Per colonna",
+        "By Row" => "Per riga",
+        "Click to copy" => "Fai clic per copiare",
+        "Constraint Operator" => "Operatore del vincolo",
+        "No functions match." => "Nessuna funzione corrispondente.",
+        "Paste List" => "Incolla elenco",
+        "Paste name" => "Incolla nome",
+        "Quick Analysis (Ctrl+Q)" => "Analisi rapida (Ctrl+Q)",
+        "Reading direction" => "Direzione di lettura",
+        "Split tabs" => "Divisore delle schede",
         _ => return None,
     })
 }
