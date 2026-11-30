@@ -109,15 +109,7 @@ fn plot_surface(ctx: &mut Ctx, plot: Bx, chart: &Chart) {
     ctx.plot = Some(plot);
     let style = &chart.format.plot_area;
     let width = style.border_width.unwrap_or(if style.border.is_some() { 1.0 } else { 0.0 });
-    ctx.out.push(Prim::Rect {
-        x: plot.x,
-        y: plot.y,
-        w: plot.w,
-        h: plot.h,
-        fill: style.fill,
-        stroke: (width > 0.0).then_some((style.border.unwrap_or(GRID), width)),
-        radius: 0.0,
-    });
+    ctx.fill_rect(plot, style.gradient.as_ref(), style.fill, (width > 0.0).then_some((style.border.unwrap_or(GRID), width)));
 }
 
 fn tick(ctx: &mut Ctx, x: f32, y: f32, horizontal_axis: bool, kind: Option<&str>, style: &gridcraft_model::ChartStroke) {

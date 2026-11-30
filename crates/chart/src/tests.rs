@@ -2979,3 +2979,129 @@ fn narrow_style_9_bars_retain_visible_fill() {
         assert!(narrow_bars.iter().all(Option::is_none), "Narrow style 9 bars must omit the 1 px white outline: {narrow_bars:?}");
     }
 }
+
+// ---------------------------------------------------------------- gradient fills
+
+/// Interpolated pure red→blue band colour (no green, red+blue ≈ 255).
+fn is_red_blue_band(color: Rgba) -> bool {
+    color[1] == 0 && color[3] == 255 && (i32::from(color[0]) + i32::from(color[2]) - 255).abs() <= 2
+}
+
+fn red_blue(angle: f32) -> gridcraft_model::ChartGradient {
+    let mut gradient = gridcraft_model::ChartGradient::two_stop([255, 0, 0, 255], [0, 0, 255, 255]);
+    gradient.angle = Some(angle);
+    gradient
+}
+
+fn gradient_bands(prims: &[Prim]) -> Vec<Rgba> {
+    prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Rect { fill: Some(fill), .. } if is_red_blue_band(*fill) => Some(*fill),
+            Prim::Polygon { fill, .. } if is_red_blue_band(*fill) => Some(*fill),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn plot_area_gradient_draws_interpolated_bands_over_the_solid_fill() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let solid = [9, 9, 9, 255];
+    c.format.plot_area.fill = Some(solid);
+    c.format.plot_area.gradient = Some(red_blue(90.0));
+    let prims = render(&c, &sample(c.kind), 480.0, 320.0, &ApproxMeasure);
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == solid)), "the solid fill is replaced");
+    let bands = gradient_bands(&prims);
+    assert!(bands.len() >= 24, "{} bands", bands.len());
+    let distinct: std::collections::BTreeSet<Rgba> = bands.iter().copied().collect();
+    assert!(distinct.len() > 10, "{} distinct colours", distinct.len());
+}
+
+#[test]
+fn series_bar_gradient_paints_every_bar() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let series_color = [20, 96, 130, 255];
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(red_blue(0.0)), ..Default::default() });
+    let data = ChartData {
+        categories: ["A", "B", "C", "D"].map(String::from).to_vec(),
+        series: vec![series("S", &[10.0, 20.0, 30.0, 40.0], series_color, c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == series_color)), "bars use bands");
+    let bands = gradient_bands(&prims);
+    assert!(bands.len() >= 24 * 4, "{} band primitives for four bars", bands.len());
+    assert!(bands.iter().any(|f| f[0] > 240) && bands.iter().any(|f| f[2] > 240));
+}
+
+#[test]
+fn area_gradient_clips_bands_to_the_strip() {
+    let mut c = chart(ChartKind::Area);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let series_color = [20, 96, 130, 255];
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(red_blue(90.0)), ..Default::default() });
+    let data = ChartData {
+        categories: ["A", "B", "C", "D"].map(String::from).to_vec(),
+        series: vec![series("S", &[10.0, 20.0, 30.0, 40.0], series_color, c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Polygon { fill, .. } if *fill == series_color)), "the area uses bands");
+    let bands = gradient_bands(&prims);
+    assert!(bands.len() >= 24, "{} band fragments", bands.len());
+    assert!(prims.iter().all(|p| match p {
+        Prim::Polygon { pts, .. } => pts.iter().all(|q| q[0].is_finite() && q[1].is_finite()),
+        _ => true,
+    }));
+}
+
+#[test]
+fn unrenderable_gradients_leave_the_drawing_identical() {
+    let mut base = chart(ChartKind::ColumnClustered);
+    base.title = None;
+    base.legend = LegendPos::None;
+    base.x_title = None;
+    base.y_title = None;
+    base.data_labels = false;
+    let data = sample(base.kind);
+    let baseline = render(&base, &data, 400.0, 300.0, &ApproxMeasure);
+
+    // An empty gradient (no stops) is not renderable and keeps the solid fill.
+    let mut empty = base.clone();
+    empty.format.plot_area.gradient = Some(gridcraft_model::ChartGradient::default());
+    empty.format.chart_area.gradient = Some(gridcraft_model::ChartGradient::default());
+    empty
+        .format
+        .series
+        .insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(gridcraft_model::ChartGradient::default()), ..Default::default() });
+    assert_eq!(baseline, render(&empty, &data, 400.0, 300.0, &ApproxMeasure));
+
+    // A radial path has no linear angle; it falls back to the same solid drawing.
+    let mut radial = base.clone();
+    let mut circle = red_blue(0.0);
+    circle.angle = None;
+    circle.path = Some(gridcraft_model::ChartGradientPath::Circle);
+    radial.format.plot_area.gradient = Some(circle.clone());
+    radial.format.series.insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(circle), ..Default::default() });
+    assert_eq!(baseline, render(&radial, &data, 400.0, 300.0, &ApproxMeasure));
+
+    // Text keeps its single-colour primitive: a text gradient changes nothing.
+    let mut text = base.clone();
+    text.format.text.insert("title".into(), gridcraft_model::ChartTextFormat { gradient: Some(red_blue(90.0)), ..Default::default() });
+    assert_eq!(baseline, render(&text, &data, 400.0, 300.0, &ApproxMeasure));
+}

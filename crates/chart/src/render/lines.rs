@@ -1,8 +1,10 @@
+use super::fill;
 use super::frame::Bx;
 use super::points;
 use super::trend::clip_unit;
 use super::{Ctx, DARK_TEXT, MAX_LINE_PTS, MAX_MARKERS, PI, Prim, Rgba, WHITE};
 use crate::Chart;
+use gridcraft_model::ChartGradient;
 use std::collections::HashSet;
 
 // ---------------------------------------------------------------- helpers
@@ -391,13 +393,20 @@ pub(super) fn style_series(ctx: &mut Ctx, start: usize, spec: Option<&gridcraft_
     }
 }
 
-pub(super) fn draw_area_run(ctx: &mut Ctx, mut top: Vec<[f32; 2]>, mut base: Vec<[f32; 2]>, cw: f32, color: Rgba) {
+pub(super) fn draw_area_run(ctx: &mut Ctx, mut top: Vec<[f32; 2]>, mut base: Vec<[f32; 2]>, cw: f32, color: Rgba, gradient: Option<&ChartGradient>) {
     if top.len() == 1 {
         // A single point: give it some width.
         if let (Some(t), Some(b)) = (top.first().copied(), base.first().copied()) {
             top = vec![[t[0] - cw * 0.3, t[1]], [t[0] + cw * 0.3, t[1]]];
             base = vec![[b[0] - cw * 0.3, b[1]], [b[0] + cw * 0.3, b[1]]];
         }
+    }
+    // A gradient paints the strip as clipped band polygons (sampled to a bounded segment count).
+    if let Some(g) = gradient
+        && let Some(bands) = fill::area_bands(&top, &base, g)
+    {
+        ctx.out.extend(bands);
+        return;
     }
     let poly = decimate_area(top, base, MAX_LINE_PTS * 2);
     if poly.len() >= 3 {

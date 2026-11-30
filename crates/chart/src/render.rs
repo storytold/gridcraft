@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
 
-use gridcraft_model::{Chart, ChartKind, LegendPos, LineDash, QuartileMethod, Theme, TrendlineKind};
+use gridcraft_model::{Chart, ChartGradient, ChartKind, LegendPos, LineDash, QuartileMethod, Theme, TrendlineKind};
 
 use crate::axis::{Fmt, Scale, clean, configured_scale, fixed_scale, nice_scale};
 use crate::resolve::{MAX_POINTS, MAX_SERIES, MAX_TRENDLINES, points_per_series, series_color};
@@ -11,6 +11,7 @@ use crate::trend::{auto_name, fit_trendline, moving_average};
 use crate::{ChartData, HAlign, Measure, Prim, Rgba, SeriesData, VAlign};
 
 mod cartesian;
+mod fill;
 mod frame;
 mod kinds;
 mod legend;
@@ -143,6 +144,17 @@ impl Ctx<'_> {
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, fill: Rgba, stroke: Option<(Rgba, f32)>) {
         self.out.push(Prim::Rect { x, y, w, h, fill: Some(fill), stroke, radius: 0.0 });
     }
+    /// A filled rectangle: the gradient's bands when it can be tessellated, else the solid fill
+    /// (which may be transparent). The border is drawn over the bands.
+    fn fill_rect(&mut self, rect: Bx, gradient: Option<&ChartGradient>, fill: Option<Rgba>, stroke: Option<(Rgba, f32)>) {
+        if let Some(g) = gradient.filter(|g| fill::renderable(g)) {
+            let outline =
+                stroke.map(|stroke| Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some(stroke), radius: 0.0 });
+            self.out.extend(fill::fill_prims(rect, g, outline.into_iter().collect()));
+        } else {
+            self.out.push(Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill, stroke, radius: 0.0 });
+        }
+    }
     fn line(&mut self, pts: Vec<[f32; 2]>, color: Rgba, width: f32) {
         if pts.len() >= 2 && width > 0.0 {
             self.out.push(Prim::Line { pts, color, width, dash: false });
@@ -252,15 +264,12 @@ pub fn render(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure) 
     let mut ctx = Ctx { out: Vec::new(), m, format: &chart.format, size: [w, h], plot: None };
     let area_style = &chart.format.chart_area;
     let border = area_style.border_width.or(chart.format.border_width).unwrap_or(1.0);
-    ctx.out.push(Prim::Rect {
-        x: 0.0,
-        y: 0.0,
-        w,
-        h,
-        fill: Some(area_style.fill.unwrap_or(WHITE)),
-        stroke: (border > 0.0).then_some((area_style.border.unwrap_or(GRID), border)),
-        radius: 0.0,
-    });
+    ctx.fill_rect(
+        Bx { x: 0.0, y: 0.0, w, h },
+        area_style.gradient.as_ref(),
+        Some(area_style.fill.unwrap_or(WHITE)),
+        (border > 0.0).then_some((area_style.border.unwrap_or(GRID), border)),
+    );
     let pad = (w.min(h) * 0.04).clamp(2.0, 10.0);
     let mut area = Bx { x: pad, y: pad, w: w - 2.0 * pad, h: h - 2.0 * pad };
     if let Some(t) = chart_title(chart, &data) {

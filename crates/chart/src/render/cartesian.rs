@@ -1,3 +1,4 @@
+use super::fill;
 use super::frame::{Bx, CatAxis, ValAxis, frame, on, value_range};
 use super::legend::cat_label;
 use super::lines::{draw_area_run, draw_base_markers, draw_clipped_runs, draw_point_markers, draw_point_segments, inside_plot, style_series};
@@ -9,6 +10,10 @@ use super::{
 };
 
 // ---------------------------------------------------------------- cartesian (column/bar/line/area/combo)
+
+/// Bands one bar series may spend on gradients; past this its remaining bars use the solid
+/// midpoint colour, keeping the primitive list bounded for charts with many wide bars.
+const MAX_GRADIENT_BAR_BANDS: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fam {
@@ -409,6 +414,7 @@ fn draw_area_series(
     sc: &Scale,
     g: &SeriesGeom,
     area_labels: &mut Vec<(f32, f32, String)>,
+    gradient: Option<&gridcraft_model::ChartGradient>,
 ) {
     let fmt = Fmt::new(&s.number_format);
     let mut top = Vec::with_capacity(row.len() * 2);
@@ -416,7 +422,7 @@ fn draw_area_series(
     for (j, sp) in row.iter().enumerate() {
         let (b, t) = sp.unwrap_or((0.0, 0.0));
         if sc.logarithmic && !(t.is_finite() && t > 0.0) {
-            draw_area_run(ctx, std::mem::take(&mut top), std::mem::take(&mut base), g.cw, s.color);
+            draw_area_run(ctx, std::mem::take(&mut top), std::mem::take(&mut base), g.cw, s.color, gradient);
             continue;
         }
         let c = cat_center(g, j);
@@ -432,7 +438,7 @@ fn draw_area_series(
             area_labels.push((c, ty - 5.0, fmt.format(v, None)));
         }
     }
-    draw_area_run(ctx, top, base, g.cw, s.color);
+    draw_area_run(ctx, top, base, g.cw, s.color, gradient);
 }
 
 /// Per-point overrides a bar series takes from its format.
@@ -453,10 +459,15 @@ fn draw_bar_series(ctx: &mut Ctx, chart: &Chart, s: &SeriesData, row: &[Option<(
     // Hairline bars are merged per pixel column (their envelope is what shows).
     let cull = merge_hairlines(g.bw, g.labels_on) && !per_point;
     let (series_fill, series_stroke) = points::fill(chart, opts.series, None, s.color, base_stroke);
-    let mut sink = BarSink::new(g.bw, g.horizontal, series_fill, series_stroke, g.nslots, opts.slot);
+    let series_gradient = chart.format.series.get(&opts.series).and_then(|f| f.gradient.as_ref()).filter(|g| fill::renderable(g));
+    // Merged hairline runs cannot show a ramp, so they keep the gradient's midpoint colour.
+    let solid = series_gradient.map_or(series_fill, fill::mid_color);
+    let mut sink = BarSink::new(g.bw, g.horizontal, solid, series_stroke, g.nslots, opts.slot);
+    let mut band_budget = MAX_GRADIENT_BAR_BANDS;
     for (j, sp) in row.iter().enumerate() {
         let Some((b, t)) = sp else { continue };
         let (fill, stroke) = if per_point { points::fill(chart, opts.series, Some(j), s.color, base_stroke) } else { (series_fill, series_stroke) };
+        let point_fill = per_point && points::point(chart, opts.series, j).is_some_and(|p| p.fill_color.is_some());
         let baseline = if sc.logarithmic && *b <= 0.0 { sc.min } else { *b };
         let (pb, pt) = (val_pos(baseline, sc, g), val_pos(*t, sc, g));
         let c = cat_center(g, j);
@@ -464,12 +475,22 @@ fn draw_bar_series(ctx: &mut Ctx, chart: &Chart, s: &SeriesData, row: &[Option<(
         let len = (pb - pt).abs();
         if cull {
             sink.bar(ctx, true, c, lo, len);
-        } else if g.horizontal {
-            let y = c + g.group_width / 2.0 - g.bw - opts.slot * g.separation * g.bw;
-            ctx.rect(lo, y, len, g.bw, fill, edge(stroke, g.bw, len));
         } else {
-            let x = c - g.group_width / 2.0 + opts.slot * g.separation * g.bw;
-            ctx.rect(x, lo, g.bw, len, fill, edge(stroke, g.bw, len));
+            // A point's own fill overrides the series gradient; the band budget degrades the
+            // remaining bars to the gradient's midpoint colour.
+            let gradient = series_gradient.filter(|_| !point_fill && band_budget >= fill::BANDS);
+            if gradient.is_some() {
+                band_budget -= fill::BANDS;
+            }
+            let fill = if series_gradient.is_some() && !point_fill { solid } else { fill };
+            let rect = if g.horizontal {
+                let y = c + g.group_width / 2.0 - g.bw - opts.slot * g.separation * g.bw;
+                Bx { x: lo, y, w: len, h: g.bw }
+            } else {
+                let x = c - g.group_width / 2.0 + opts.slot * g.separation * g.bw;
+                Bx { x, y: lo, w: g.bw, h: len }
+            };
+            ctx.fill_rect(rect, gradient, Some(fill), edge(stroke, rect.w, rect.h));
         }
         if !g.labels_on {
             continue;
@@ -636,7 +657,7 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
             let sc = scale_of(i);
             let style_start = ctx.out.len();
             match pass {
-                0 => draw_area_series(ctx, s, row, &sc, &geom, &mut area_labels),
+                0 => draw_area_series(ctx, s, row, &sc, &geom, &mut area_labels, chart.format.series.get(&i).and_then(|f| f.gradient.as_ref())),
                 1 => draw_bar_series(
                     ctx,
                     chart,
