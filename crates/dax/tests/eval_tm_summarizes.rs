@@ -901,6 +901,20 @@ fn summarize_columns_rollup_applies_each_group_level_filter_at_its_level() {
 }
 
 #[test]
+fn summarize_columns_keepfilters_merges_only_new_tuple_groups() {
+    // The outer table filter installs one tuple group on Sales. Every KEEPFILTERS argument narrows
+    // by its own filter instead of re-appending the inherited group, which doubles the group list
+    // per argument without narrowing anything; sixteen arguments must still give the intersection.
+    let arguments = vec!["KEEPFILTERS(Sales[Product] = \"Widget\")"; 16].join(", ");
+    let table = eval_table(&format!(
+        "CALCULATETABLE(SUMMARIZECOLUMNS(Sales[Region], {arguments}, \"Rows\", COUNTROWS(Sales)), \
+         FILTER(Sales, Sales[Product] = \"Widget\"))"
+    ))
+    .expect("summarizecolumns with keepfilters");
+    assert_eq!(table.rows, vec![vec![text("East"), Scalar::Integer(2)], vec![text("West"), Scalar::Integer(1)]]);
+}
+
+#[test]
 fn summarize_columns_rollup_applies_a_leading_grandtotal_filter_only_to_the_grand_total() {
     // A leading `grandtotalFilter` restricts the grand total and leaves the detail rows alone:
     // East 10 and West 20, so the details keep both rows and the grand total is East's 10.
