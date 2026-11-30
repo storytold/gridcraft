@@ -1,11 +1,11 @@
 use super::effects;
 use super::fill;
-use super::frame::{Bx, CatAxis, ValAxis, frame, on, value_range};
+use super::frame::{AxisUnit, Bx, CatAxis, ValAxis, frame, on, value_range};
 use super::legend::{cat_label, point_color};
 use super::points;
 use super::{
     AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_LABELS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES, Prim,
-    QuartileMethod, Rgba, STOCK, SeriesData, TAU, TEXT, UP, VAlign, WHITE, clean, nice_scale,
+    QuartileMethod, Rgba, STOCK, SeriesData, TAU, TEXT, UP, VAlign, WHITE, clean, data_label_text, label_number_format, nice_scale,
 };
 
 // ---------------------------------------------------------------- histogram
@@ -32,6 +32,7 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         }
     }
     let f = Fmt::new(&s.number_format);
+    let label_fmt = Fmt::new(label_number_format(chart, &s.number_format));
     let labels: Vec<String> = (0..bins)
         .map(|b| {
             let a = lo + b as f64 * width;
@@ -43,7 +44,7 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
     let maxc = counts.iter().copied().max().unwrap_or(0) as f64;
     let ys = nice_scale(0.0, maxc, true);
     let fc = Fmt::new("General");
-    let plot = frame(ctx, area, CatAxis::Labels(&labels, &[]), &ValAxis { scale: ys, fmt: &fc }, None, false, chart);
+    let plot = frame(ctx, area, CatAxis::Labels(&labels, &[]), &ValAxis { scale: ys, fmt: &fc, unit: AxisUnit::of(&chart.format.y_axis) }, None, false, chart);
     if !plot.ok() {
         return;
     }
@@ -53,7 +54,11 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         let x = plot.x + b as f32 * cw;
         ctx.rect(x, top, cw, plot.bottom() - top, s.color, Some((WHITE, 0.75)));
         if chart.data_labels {
-            ctx.text(x + cw / 2.0, top - 2.0, &c.to_string(), LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
+            let text = match chart.format.data_label_options.as_ref() {
+                Some(_) => data_label_text(chart, *c as f64, &label_fmt, &s.name, labels.get(b).map(String::as_str), None),
+                None => c.to_string(),
+            };
+            ctx.data_label(x + cw / 2.0, top - 2.0, &text, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom);
         }
     }
 }
@@ -95,7 +100,7 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
     let (lo, hi) = value_range(bars.iter().flat_map(|(b, t, _)| [*b, *t])).unwrap_or((0.0, 0.0));
     let ys = nice_scale(lo, hi, true);
     let f = Fmt::new(&s.number_format);
-    let plot = frame(ctx, area, CatAxis::Labels(&labels, &[]), &ValAxis { scale: ys, fmt: &f }, None, false, chart);
+    let plot = frame(ctx, area, CatAxis::Labels(&labels, &[]), &ValAxis { scale: ys, fmt: &f, unit: AxisUnit::of(&chart.format.y_axis) }, None, false, chart);
     if !plot.ok() {
         return;
     }
@@ -116,7 +121,9 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         }
         if chart.data_labels && ncat <= MAX_LABELS {
             let v = if *kind == 0 { *t } else { t - b };
-            ctx.text(x + bw / 2.0, yb.min(yt) - 2.0, &f.format(v, None), LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
+            let fmt = Fmt::new(label_number_format(chart, &s.number_format));
+            let text = data_label_text(chart, v, &fmt, &s.name, labels.get(j).map(String::as_str), None);
+            ctx.data_label(x + bw / 2.0, yb.min(yt) - 2.0, &text, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom);
         }
     }
 }
@@ -142,7 +149,6 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     }
     let slot = plot.h / n as f32;
     let bh = slot * 0.85;
-    let f = Fmt::new(&s.number_format);
     let show = slot >= LABEL_SIZE * 0.9;
     for (j, v) in vals.iter().enumerate() {
         let bw = (*v / max) as f32 * plot.w;
@@ -154,9 +160,11 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         if show {
             let yc = y + bh / 2.0;
             if chart.data_labels {
-                let t = f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None);
+                let value = s.values.get(j).copied().flatten().unwrap_or(0.0);
+                let fmt = Fmt::new(label_number_format(chart, &s.number_format));
+                let t = data_label_text(chart, value, &fmt, &s.name, labels.get(j).map(String::as_str), None);
                 let color = if ctx.tw(&t, LABEL_SIZE) + 4.0 <= bw { on(s.color) } else { TEXT };
-                ctx.text(plot.cx(), yc, &t, LABEL_SIZE, color, (HAlign::Center, VAlign::Middle));
+                ctx.data_label(plot.cx(), yc, &t, LABEL_SIZE, color, HAlign::Center, VAlign::Middle);
             }
             let l = ctx.fit(labels.get(j).map(String::as_str).unwrap_or(""), ctx.font_size("x_axis", LABEL_SIZE), lw - 8.0);
             ctx.text_role("x_axis", plot.x - 6.0, yc, &l, LABEL_SIZE, TEXT, HAlign::Right, VAlign::Middle);
@@ -299,8 +307,8 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
         return;
     }
     let ri = r * inner;
-    let f = Fmt::new(&s.number_format);
-    let role = if names { "x_axis" } else { "data_labels" };
+    let f = Fmt::new(label_number_format(chart, &s.number_format));
+    let position = chart.format.data_label_options.as_ref().and_then(|o| o.position.as_deref());
     let mut a = (chart.first_slice_angle % 360) as f32 * TAU / 360.0;
     let fx = chart.format.series.get(&0).map(|f| &f.effects);
     let mut band_budget = MAX_GRADIENT_WEDGE_BANDS;
@@ -314,19 +322,38 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
             let label_fill = gradient.map_or(fill, fill::mid_color);
             wedge(ctx, &Ring { cx, cy, outer: r, inner: ri, stroke }, a, sweep, fill, gradient, fx);
             if (chart.data_labels || names) && vals.len() <= MAX_LABELS {
-                let t = if names { cat_label(data, j) } else { f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None) };
+                let t = if names {
+                    cat_label(data, j)
+                } else {
+                    let value = s.values.get(j).copied().flatten().unwrap_or(0.0);
+                    data_label_text(chart, value, &f, &s.name, Some(&cat_label(data, j)), Some(*v / total))
+                };
                 let mid = a + sweep / 2.0;
-                let rr = if ri > 0.0 { (r + ri) / 2.0 } else { r * 0.65 };
-                let room = sweep * rr;
-                if ctx.tw(&t, LABEL_SIZE) <= room.max(r - ri) && room >= LABEL_SIZE {
-                    labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, on(label_fill)));
+                let base = if ri > 0.0 { (r + ri) / 2.0 } else { r * 0.65 };
+                let (rr, color) = if names {
+                    (base, on(label_fill))
+                } else {
+                    match position {
+                        Some("outsideEnd") => (r + 6.0, TEXT),
+                        Some("insideEnd") => (r - (r - ri) * 0.15, on(label_fill)),
+                        _ => (base, on(label_fill)),
+                    }
+                };
+                let room = sweep * base;
+                let outside = !names && position == Some("outsideEnd");
+                if outside || (ctx.tw(&t, LABEL_SIZE) <= room.max(r - ri) && room >= LABEL_SIZE) {
+                    labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, color, !names));
                 }
             }
         }
         a += sweep;
     }
-    for (x, y, t, c) in labels {
-        ctx.text_role(role, x, y, &t, LABEL_SIZE, c, HAlign::Center, VAlign::Middle);
+    for (x, y, t, c, is_data) in labels {
+        if is_data {
+            ctx.data_label(x, y, &t, LABEL_SIZE, c, HAlign::Center, VAlign::Middle);
+        } else {
+            ctx.text_role("x_axis", x, y, &t, LABEL_SIZE, c, HAlign::Center, VAlign::Middle);
+        }
     }
 }
 
@@ -384,7 +411,8 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
         let n = slices.len();
         budget = budget.saturating_sub(n);
         let fx = chart.format.series.get(si).map(|f| &f.effects);
-        let f = Fmt::new(&s.number_format);
+        let f = Fmt::new(label_number_format(chart, &s.number_format));
+        let position = chart.format.data_label_options.as_ref().and_then(|o| o.position.as_deref());
         let mut a = start;
         for (j, v) in slices {
             let sweep = (v / total) as f32 * TAU;
@@ -395,11 +423,19 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                 let label_fill = gradient.map_or(fill, fill::mid_color);
                 wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill, gradient, fx);
                 if chart.data_labels && n <= MAX_LABELS {
-                    let t = f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None);
+                    let value = s.values.get(j).copied().flatten().unwrap_or(0.0);
+                    let t = data_label_text(chart, value, &f, &s.name, Some(&cat_label(data, j)), Some(v / total));
                     let mid = a + sweep / 2.0;
-                    let rr = (outer + inner) / 2.0;
-                    if ctx.tw(&t, LABEL_SIZE) <= (sweep * rr).max(outer - inner) && sweep * rr >= LABEL_SIZE {
-                        labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, on(label_fill)));
+                    let base = (outer + inner) / 2.0;
+                    let (rr, color) = match position {
+                        Some("outsideEnd") => (*outer + 6.0, TEXT),
+                        Some("insideEnd") => (*outer - (*outer - *inner) * 0.15, on(label_fill)),
+                        _ => (base, on(label_fill)),
+                    };
+                    let room = sweep * base;
+                    let outside = position == Some("outsideEnd");
+                    if outside || (ctx.tw(&t, LABEL_SIZE) <= room.max(outer - inner) && room >= LABEL_SIZE) {
+                        labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, color));
                     }
                 }
             }
@@ -407,7 +443,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
         }
     }
     for (x, y, t, c) in labels {
-        ctx.text(x, y, &t, LABEL_SIZE, c, (HAlign::Center, VAlign::Middle));
+        ctx.data_label(x, y, &t, LABEL_SIZE, c, HAlign::Center, VAlign::Middle);
     }
 }
 
@@ -491,7 +527,6 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
     let mut items: Vec<(usize, f64)> =
         s.values.iter().take(MAX_MARKERS).enumerate().filter_map(|(j, v)| v.filter(|v| *v > 0.0).map(|v| (j, v))).collect();
     items.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let f = Fmt::new(&s.number_format);
     for (j, v, b) in squarify(&items, area) {
         let fill = point_color(data, j);
         ctx.rect(b.x, b.y, b.w, b.h, fill, Some((WHITE, 1.5)));
@@ -499,8 +534,10 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             let name = ctx.fit(&cat_label(data, j), ctx.font_size("x_axis", LABEL_SIZE), b.w - 8.0);
             ctx.text_role("x_axis", b.x + 4.0, b.y + 4.0, &name, LABEL_SIZE, on(fill), HAlign::Left, VAlign::Top);
             if chart.data_labels && b.h > LABEL_SIZE * 3.2 {
-                let t = ctx.fit(&f.format(v, None), LABEL_SIZE, b.w - 8.0);
-                ctx.text(b.x + 4.0, b.y + 4.0 + LABEL_SIZE * 1.4, &t, LABEL_SIZE, on(fill), (HAlign::Left, VAlign::Top));
+                let fmt = Fmt::new(label_number_format(chart, &s.number_format));
+                let text = data_label_text(chart, v, &fmt, &s.name, Some(&cat_label(data, j)), None);
+                let t = ctx.fit(&text, LABEL_SIZE, b.w - 8.0);
+                ctx.data_label(b.x + 4.0, b.y + 4.0 + LABEL_SIZE * 1.4, &t, LABEL_SIZE, on(fill), HAlign::Left, VAlign::Top);
             }
         }
     }
@@ -613,7 +650,7 @@ pub(super) fn box_whisker(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: 
     let Some((lo, hi)) = value_range(data.series.iter().flat_map(|s| s.values.iter().flatten().copied())) else { return };
     let ys = nice_scale(lo, hi, false);
     let f = Fmt::new(data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"));
-    let plot = frame(ctx, area, CatAxis::Labels(&labels, &[]), &ValAxis { scale: ys, fmt: &f }, None, false, chart);
+    let plot = frame(ctx, area, CatAxis::Labels(&labels, &[]), &ValAxis { scale: ys, fmt: &f, unit: AxisUnit::of(&chart.format.y_axis) }, None, false, chart);
     if !plot.ok() {
         return;
     }
@@ -662,7 +699,7 @@ pub(super) fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let Some((lo, hi)) = value_range(data.series.iter().flat_map(|s| s.values.iter().flatten().copied())) else { return };
     let ys = nice_scale(lo, hi, false);
     let f = Fmt::new(data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"));
-    let plot = frame(ctx, area, CatAxis::Labels(&labels, &[]), &ValAxis { scale: ys, fmt: &f }, None, false, chart);
+    let plot = frame(ctx, area, CatAxis::Labels(&labels, &[]), &ValAxis { scale: ys, fmt: &f, unit: AxisUnit::of(&chart.format.y_axis) }, None, false, chart);
     if !plot.ok() {
         return;
     }

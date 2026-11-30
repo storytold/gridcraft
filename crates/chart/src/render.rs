@@ -55,6 +55,77 @@ const MIN_BAR_PX: f32 = 0.25;
 /// ring shares this budget, so the innermost ring keeps its largest slices and the outer rings are
 /// capped instead of the chart dropping rings wholesale.
 pub(crate) const MAX_WEDGES: usize = 2_048;
+/// Largest divisor a display unit may use, keeping the scaled labels finite.
+const MAX_DISPLAY_UNIT: f64 = 1e300;
+
+/// Excel's name for a built-in display unit divisor, shown as the axis' unit label.
+pub(crate) fn display_unit_name(divisor: f64) -> Option<&'static str> {
+    if !divisor.is_finite() || divisor <= 0.0 || divisor > MAX_DISPLAY_UNIT {
+        return None;
+    }
+    let close = |expected: f64| (divisor / expected - 1.0).abs() < 1e-9;
+    if close(100.0) {
+        Some("Hundreds")
+    } else if close(1_000.0) {
+        Some("Thousands")
+    } else if close(10_000.0) {
+        Some("Ten Thousands")
+    } else if close(100_000.0) {
+        Some("Hundred Thousands")
+    } else if close(1_000_000.0) {
+        Some("Millions")
+    } else if close(10_000_000.0) {
+        Some("Ten Millions")
+    } else if close(100_000_000.0) {
+        Some("Hundred Millions")
+    } else if close(1_000_000_000.0) {
+        Some("Billions")
+    } else if close(1_000_000_000_000.0) {
+        Some("Trillions")
+    } else {
+        None
+    }
+}
+
+/// The number format a series' data labels use: the label options' override, else the series'.
+pub(crate) fn label_number_format<'a>(chart: &'a Chart, series: &'a str) -> &'a str {
+    chart.format.data_label_options.as_ref().and_then(|o| o.number_format.as_deref()).unwrap_or(series)
+}
+
+/// Joins the data-label parts the options enable with the configured separator. Without options
+/// the label is the value alone, exactly as charts have always drawn it.
+pub(crate) fn data_label_text(
+    chart: &Chart,
+    value: f64,
+    fmt: &Fmt,
+    series: &str,
+    category: Option<&str>,
+    percentage: Option<f64>,
+) -> String {
+    let Some(options) = chart.format.data_label_options.as_ref() else {
+        return fmt.format(value, None);
+    };
+    let separator = options.separator.as_deref().unwrap_or(", ");
+    let mut parts: Vec<String> = Vec::new();
+    if options.show_value {
+        parts.push(fmt.format(value, None));
+    }
+    if options.show_series_name && !series.is_empty() {
+        parts.push(series.to_string());
+    }
+    if options.show_category_name
+        && let Some(category) = category.filter(|c| !c.is_empty())
+    {
+        parts.push(category.to_string());
+    }
+    if options.show_percentage
+        && let Some(percentage) = percentage.filter(|p| p.is_finite())
+    {
+        let code = options.number_format.as_deref().filter(|code| code.contains('%')).unwrap_or("0.0%");
+        parts.push(Fmt::new(code).format(percentage, None));
+    }
+    parts.join(separator)
+}
 
 struct Ctx<'a> {
     out: Vec<Prim>,
@@ -140,6 +211,67 @@ impl Ctx<'_> {
             rotation: 0.0,
             role: role.into(),
             format: Box::new(format),
+        });
+    }
+    /// Draws a data label: the fill behind it from the label options, then its text in the merged
+    /// label style. Without options this is exactly the previous value-only text primitive.
+    #[allow(clippy::too_many_arguments)]
+    fn data_label(&mut self, x: f32, y: f32, s: &str, size: f32, color: Rgba, align: HAlign, valign: VAlign) {
+        if s.is_empty() {
+            return;
+        }
+        let mut style = self.format.text_style("data_labels");
+        if let Some(options) = self.format.data_label_options.as_ref() {
+            let text = &options.text;
+            style.size = text.size.or(style.size);
+            style.color = text.color.or(style.color);
+            style.gradient = text.gradient.clone().or(style.gradient);
+            style.bold = text.bold.or(style.bold);
+            style.italic = text.italic.or(style.italic);
+            style.caps = text.caps || style.caps;
+            if !text.effects.is_default() {
+                style.effects = text.effects.clone();
+            }
+        }
+        let text = if style.caps { s.to_uppercase() } else { s.to_string() };
+        let size = style.size.unwrap_or(size);
+        let color = style.color.unwrap_or(color);
+        if let Some(surface) = self.format.data_label_options.as_ref().map(|o| &o.fill).filter(|surface| !surface.is_default()) {
+            let w = self.tw(&text, size) + 4.0;
+            let h = size * 1.3 + 2.0;
+            let x0 = x
+                - match align {
+                    HAlign::Left => 0.0,
+                    HAlign::Center => w / 2.0,
+                    HAlign::Right => w,
+                };
+            let y0 = y
+                - match valign {
+                    VAlign::Top => 0.0,
+                    VAlign::Middle => h / 2.0,
+                    VAlign::Bottom => h,
+                };
+            let rect = Bx { x: x0, y: y0, w, h };
+            let fill = surface.fill;
+            let shape = effects::Shape::Rect { x: x0, y: y0, w, h };
+            let backdrop = surface.solid_fill().or_else(|| surface.gradient.as_ref().map(fill::mid_color)).unwrap_or([0, 0, 0, 0]);
+            self.out.extend(effects::backdrop(&shape, backdrop, &surface.effects));
+            let stroke = surface.border.map(|c| (c, surface.border_width.unwrap_or(1.0))).filter(|(_, w)| *w > 0.0);
+            self.fill_rect(rect, surface.gradient.as_ref(), fill, stroke);
+            self.out.extend(effects::overlay(&shape, backdrop, &surface.effects));
+        }
+        self.out.push(Prim::Text {
+            x,
+            y,
+            text,
+            size,
+            color,
+            bold: style.bold.unwrap_or(false),
+            align,
+            valign,
+            rotation: 0.0,
+            role: "data_labels".into(),
+            format: Box::new(style),
         });
     }
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, fill: Rgba, stroke: Option<(Rgba, f32)>) {

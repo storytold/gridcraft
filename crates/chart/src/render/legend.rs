@@ -2,8 +2,8 @@ use super::frame::Bx;
 use super::lines::style_series;
 use super::trend::supports_trendline;
 use super::{
-    Chart, ChartData, ChartKind, Ctx, DOWN, HAlign, LABEL_SIZE, MAX_CATS, MAX_SERIES, MAX_TRENDLINES, Prim, Rgba, TEXT, Theme, UP, VAlign, auto_name,
-    series_color,
+    Chart, ChartData, ChartKind, Ctx, DOWN, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_SERIES, MAX_TRENDLINES, Prim, Rgba, TEXT, Theme, UP, VAlign,
+    auto_name, effects, fill, series_color,
 };
 use gridcraft_model::LegendPos;
 
@@ -106,6 +106,24 @@ pub(super) fn draw_swatch(ctx: &mut Ctx, sw: Swatch, x: f32, yc: f32, s: f32, co
     }
 }
 
+
+/// Paints the legend's own fill, gradient, border and effects behind its entries. A default
+/// surface draws nothing, keeping the unformatted legend byte-identical.
+fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
+    let surface = &chart.format.legend;
+    if surface.is_default() {
+        return;
+    }
+    let width = surface.border_width.unwrap_or(if surface.border.is_some() { 1.0 } else { 0.0 });
+    let fill_color = surface.solid_fill().or_else(|| surface.gradient.as_ref().map(fill::mid_color));
+    let shape = effects::Shape::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
+    let backdrop = fill_color.unwrap_or([0, 0, 0, 0]);
+    ctx.out.extend(effects::backdrop(&shape, backdrop, &surface.effects));
+    let stroke = (width > 0.0).then_some((surface.border.unwrap_or(GRID), width));
+    ctx.fill_rect(rect, surface.gradient.as_ref(), surface.fill, stroke);
+    ctx.out.extend(effects::overlay(&shape, backdrop, &surface.effects));
+}
+
 pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos: LegendPos, area: Bx, chart: &Chart, series_count: usize) -> Bx {
     let size = ctx.font_size("legend", LABEL_SIZE);
     // Category entries do not correspond to series indices.
@@ -142,6 +160,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
             }
             let lh = rows.len() as f32 * row_h;
             let y0 = if pos == LegendPos::Bottom { area.bottom() - lh } else { area.y };
+            legend_surface(ctx, Bx { x: area.x, y: y0, w: area.w, h: lh }, chart);
             for (ri, row) in rows.iter().enumerate() {
                 let total: f32 = row.iter().map(|(_, w)| w).sum::<f32>() + spacing * row.len().saturating_sub(1) as f32;
                 let mut x = area.x + (area.w - total).max(0.0) / 2.0;
@@ -179,6 +198,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
             let lh = n as f32 * row_h;
             let y0 = area.y + (area.h - lh).max(0.0) / 2.0;
             let x0 = if pos == LegendPos::Right { area.right() - colw } else { area.x };
+            legend_surface(ctx, Bx { x: x0 - 4.0, y: y0 - 2.0, w: colw + 8.0, h: lh + 4.0 }, chart);
             for (i, e) in entries.iter().take(n).enumerate() {
                 let yc = y0 + i as f32 * row_h + row_h / 2.0;
                 let start = ctx.out.len();

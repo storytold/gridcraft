@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, Value};
-use gridcraft_model::{Anchor, Chart, ChartKind, Color, LegendPos, Series, SparklineKind, Style, Workbook};
+use gridcraft_model::{Anchor, Chart, ChartDataLabels, ChartKind, ChartSurface, Color, LegendPos, Series, SparklineKind, Style, Workbook};
 
 use crate::*;
 
@@ -3224,3 +3224,174 @@ fn unrenderable_point_gradients_leave_the_bars_identical() {
     assert_eq!(baseline, render(&radial, &data, 400.0, 300.0, &ApproxMeasure));
 }
 
+// ---------------------------------------------------------------- legend surface, display units, data labels
+
+#[test]
+fn axis_display_units_scale_tick_labels_and_name_the_unit() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    let data = ChartData {
+        categories: ["A", "B", "C"].map(String::from).to_vec(),
+        series: vec![series("North", &[12000.0, 23000.0, 31000.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    let plain = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert!(texts(&plain).contains(&"$5,000"), "unscaled labels stay: {:?}", texts(&plain));
+
+    c.format.y_axis.display_unit = Some(1000.0);
+    c.format.y_axis.display_unit_label = true;
+    let scaled = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let labels: Vec<_> = scaled
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, role, .. } if role == "y_axis" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.iter().all(|t| !t.contains("5,000")), "tick labels are divided: {labels:?}");
+    assert!(labels.contains(&"Thousands"), "unit label is drawn: {labels:?}");
+    assert!(labels.contains(&"$5"), "5000 is shown as 5: {labels:?}");
+}
+
+#[test]
+fn horizontal_value_axis_shows_its_display_unit() {
+    let mut c = chart(ChartKind::BarClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.format.x_axis.display_unit = Some(1_000_000.0);
+    c.format.x_axis.display_unit_label = true;
+    let data = ChartData {
+        categories: ["A", "B"].map(String::from).to_vec(),
+        series: vec![series("North", &[2_000_000.0, 3_000_000.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let labels: Vec<_> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, role, .. } if role == "x_axis" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.contains(&"Millions"), "{labels:?}");
+    assert!(labels.iter().any(|t| t.starts_with('$') && t.ends_with('2')), "{labels:?}");
+}
+
+#[test]
+fn data_label_options_compose_content_and_number_format() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(ChartDataLabels {
+        show_value: true,
+        show_series_name: true,
+        show_category_name: true,
+        separator: Some(" | ".into()),
+        number_format: Some("0.0".into()),
+        ..Default::default()
+    });
+    let data = ChartData {
+        categories: ["Q1", "Q2"].map(String::from).to_vec(),
+        series: vec![series("North", &[12000.0, 23000.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let labels: Vec<_> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, role, .. } if role == "data_labels" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.contains(&"12000.0 | North | Q1"), "{labels:?}");
+    assert!(labels.contains(&"23000.0 | North | Q2"), "{labels:?}");
+}
+
+#[test]
+fn data_label_text_and_fill_style_are_applied() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(ChartDataLabels {
+        fill: ChartSurface { fill: Some([9, 8, 7, 255]), border: Some([4, 5, 6, 255]), border_width: Some(1.0), ..Default::default() },
+        text: gridcraft_model::ChartTextFormat { size: Some(7.0), color: Some([1, 2, 3, 255]), bold: Some(true), ..Default::default() },
+        ..Default::default()
+    });
+    let data = ChartData {
+        categories: ["Q1"].map(String::from).to_vec(),
+        series: vec![series("North", &[12000.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some([9, 8, 7, 255]), stroke: Some(([4, 5, 6, 255], 1.0)), .. })),
+        "label fill box"
+    );
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Text { role, size, color, bold, .. } if role == "data_labels" && *size == 7.0 && *color == [1, 2, 3, 255] && *bold)),
+        "label text style"
+    );
+}
+
+#[test]
+fn pie_percentage_and_position_options_move_the_label() {
+    let mut c = chart(ChartKind::Pie);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options =
+        Some(ChartDataLabels { show_percentage: true, position: Some("outsideEnd".into()), ..Default::default() });
+    let data = ChartData {
+        categories: ["A", "B"].map(String::from).to_vec(),
+        series: vec![series("Share", &[50.0, 50.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 400.0, 400.0, &ApproxMeasure);
+    let labels: Vec<_> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, role, .. } if role == "data_labels" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.iter().any(|t| t.contains("50.0%")), "{labels:?}");
+}
+
+#[test]
+fn legend_surface_fill_is_painted_behind_the_entries() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.legend = LegendPos::Bottom;
+    let data = sample(ChartKind::ColumnClustered);
+    let plain = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert!(!plain.iter().any(|p| matches!(p, Prim::Rect { fill: Some([9, 8, 7, 255]), .. })));
+
+    c.format.legend = ChartSurface { fill: Some([9, 8, 7, 255]), border: Some([4, 5, 6, 255]), border_width: Some(1.0), ..Default::default() };
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let fill_at = prims
+        .iter()
+        .position(|p| matches!(p, Prim::Rect { fill: Some([9, 8, 7, 255]), stroke: Some(([4, 5, 6, 255], 1.0)), .. }))
+        .expect("legend fill rectangle");
+    let first_legend_text = prims
+        .iter()
+        .position(|p| matches!(p, Prim::Text { role, .. } if role == "legend"))
+        .expect("legend text");
+    assert!(fill_at < first_legend_text, "the fill sits behind the entries");
+}
+
+#[test]
+fn explicit_default_label_options_keep_the_previous_output() {
+    let c = chart(ChartKind::ColumnClustered);
+    let data = sample(ChartKind::ColumnClustered);
+    let baseline = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+
+    let mut explicit = c.clone();
+    explicit.format.data_label_options = Some(ChartDataLabels::default());
+    assert_eq!(baseline, render(&explicit, &data, 640.0, 400.0, &ApproxMeasure));
+
+    let mut units = c.clone();
+    units.format.y_axis.display_unit = None;
+    units.format.y_axis.display_unit_label = false;
+    assert_eq!(baseline, render(&units, &data, 640.0, 400.0, &ApproxMeasure));
+}

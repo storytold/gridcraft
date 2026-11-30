@@ -1,6 +1,6 @@
 use super::{
     AXIS, AXIS_TITLE_SIZE, Chart, ChartData, ChartKind, Ctx, DARK_TEXT, Fmt, GRID, HAlign, LABEL_SIZE, PI, Prim, Rgba, Scale, TEXT, VAlign, WHITE,
-    effects, fill,
+    display_unit_name, effects, fill,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -34,6 +34,42 @@ pub(super) fn on(fill: Rgba) -> Rgba {
     let l = 0.299 * fill[0] as f32 + 0.587 * fill[1] as f32 + 0.114 * fill[2] as f32;
     if l < 150.0 { WHITE } else { DARK_TEXT }
 }
+
+/// Format Axis ▸ Display units: the divisor applied to the visible tick labels, and whether the
+/// axis draws the unit's name ("Thousands") next to them.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct AxisUnit {
+    divisor: Option<f64>,
+    label: bool,
+}
+
+impl AxisUnit {
+    pub(super) const NONE: Self = Self { divisor: None, label: false };
+
+    /// The unit configured on `axis`; invalid divisors are ignored like an absent one.
+    pub(super) fn of(axis: &gridcraft_model::ChartAxis) -> Self {
+        let divisor = axis.display_unit.filter(|d| d.is_finite() && *d > 0.0).map(|d| d.min(super::MAX_DISPLAY_UNIT));
+        Self { divisor, label: axis.display_unit_label }
+    }
+
+    fn scale(self, value: f64) -> f64 {
+        self.divisor.map_or(value, |d| value / d)
+    }
+
+    /// The unit's name when the axis asks for its label and the divisor is a built-in one.
+    pub(super) fn name(self) -> Option<&'static str> {
+        if self.label { self.divisor.and_then(display_unit_name) } else { None }
+    }
+}
+
+/// A tick label, divided by the axis' display unit and formatted with the scaled step.
+fn tick_text(fmt: &Fmt, scale: &Scale, unit: AxisUnit, value: f64) -> String {
+    match unit.divisor {
+        Some(_) => fmt.format(unit.scale(value), scale.label_step().map(|step| unit.scale(step))),
+        None => fmt.format(value, scale.label_step()),
+    }
+}
+
 
 pub(super) fn chart_title(chart: &Chart, data: &ChartData) -> Option<String> {
     match &chart.title {
@@ -83,7 +119,7 @@ pub(super) enum CatAxis<'a> {
     Labels(&'a [String], &'a [Vec<String>]),
     /// A data table supplies the labels below a vertical chart. Its stub must clear the plot.
     Table(&'a [String], f32),
-    Numeric(Scale, &'a Fmt),
+    Numeric(Scale, &'a Fmt, AxisUnit),
 }
 
 /// Groups of an outer category level: `(first, end)` index pairs, a group starting at every
@@ -97,11 +133,15 @@ pub(super) fn level_groups(level: &[String], n: usize) -> Vec<(usize, usize)> {
 pub(super) struct ValAxis<'a> {
     pub(super) scale: Scale,
     pub(super) fmt: &'a Fmt,
+    pub(super) unit: AxisUnit,
 }
 
 impl ValAxis<'_> {
+    fn label(&self, value: f64) -> String {
+        tick_text(self.fmt, &self.scale, self.unit, value)
+    }
     fn labels(&self) -> Vec<(f64, String)> {
-        self.scale.ticks().into_iter().map(|v| (v, self.fmt.format(v, self.scale.label_step()))).collect()
+        self.scale.ticks().into_iter().map(|v| (v, self.label(v))).collect()
     }
 }
 
@@ -319,7 +359,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         let y2labels = y2.map(ValAxis::labels);
         let right = match (&y2labels, &cat) {
             (Some(l), _) => (maxw(ctx, l) + 6.0).min(area.w * 0.3),
-            (None, CatAxis::Numeric(s, f)) => (ctx.tw(&f.format(s.max, s.label_step()), ls) / 2.0).min(area.w * 0.2),
+            (None, CatAxis::Numeric(s, f, u)) => (ctx.tw(&tick_text(f, s, *u, s.max), ls) / 2.0).min(area.w * 0.2),
             _ => 4.0,
         };
         let levels = match &cat {
@@ -349,13 +389,19 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
                 ctx.text_role("y_axis", plot.right() + 4.0, yy, t, lsy, TEXT, HAlign::Left, VAlign::Middle);
             }
         }
+        if let Some(name) = y.unit.name() {
+            ctx.text_role("y_axis", plot.x - 4.0, plot.y - 2.0, name, lsy, TEXT, HAlign::Right, VAlign::Bottom);
+        }
+        if let Some(name) = y2.and_then(|a| a.unit.name()) {
+            ctx.text_role("y_axis", plot.right() + 4.0, plot.y - 2.0, name, lsy, TEXT, HAlign::Left, VAlign::Bottom);
+        }
         let zero = if y.scale.min <= 0.0 && y.scale.max >= 0.0 { 0.0 } else { y.scale.min };
         let y0 = plot.bottom() - y.scale.frac(zero) * plot.h;
         ctx.hline(plot.x, plot.right(), y0, ax, awx);
         match cat {
             CatAxis::Table(..) => {}
             CatAxis::Labels(l, outer) => category_labels(ctx, chart, plot, (l, outer), reverse_categories),
-            CatAxis::Numeric(s, f) => {
+            CatAxis::Numeric(s, f, u) => {
                 minor_ticks(ctx, s, &chart.format.x_axis, plot, true);
                 let ticks = s.ticks();
                 if chart.format.vertical_gridlines {
@@ -363,7 +409,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
                         ctx.vline(plot.x + s.frac(*v) * plot.w, plot.y, plot.bottom(), gx, gwx);
                     }
                 }
-                let labels: Vec<String> = ticks.iter().map(|v| f.format(*v, s.label_step())).collect();
+                let labels: Vec<String> = ticks.iter().map(|v| tick_text(f, &s, u, *v)).collect();
                 let lw = labels.iter().map(|t| ctx.tw(t, ls)).fold(0.0f32, f32::max);
                 let slot = plot.w / ticks.len().max(1) as f32;
                 let k = (((lw + 6.0) / slot.max(1e-3)).ceil() as usize).max(1);
@@ -371,6 +417,9 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
                     let xx = plot.x + s.frac(*v) * plot.w;
                     tick(ctx, xx, plot.bottom(), true, chart.format.x_axis.major_tick.as_deref(), &chart.format.x_axis.tick_line);
                     ctx.text_role("x_axis", xx, plot.bottom() + 3.0, t, lsx, TEXT, HAlign::Center, VAlign::Top);
+                }
+                if let Some(name) = u.name() {
+                    ctx.text_role("x_axis", plot.right() + 2.0, plot.bottom() + 3.0, name, lsx, TEXT, HAlign::Left, VAlign::Top);
                 }
                 if s.min <= 0.0 && s.max >= 0.0 {
                     let xx = plot.x + s.frac(0.0) * plot.w;
@@ -410,6 +459,9 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
             if i % k == 0 {
                 ctx.text_role("x_axis", xx, plot.bottom() + 3.0, t, lsx, TEXT, HAlign::Center, VAlign::Top);
             }
+        }
+        if let Some(name) = y.unit.name() {
+            ctx.text_role("x_axis", plot.right() + 2.0, plot.bottom() + 3.0, name, lsx, TEXT, HAlign::Left, VAlign::Top);
         }
         let zero = if y.scale.min <= 0.0 && y.scale.max >= 0.0 { 0.0 } else { y.scale.min };
         let x0 = plot.x + y.scale.frac(zero) * plot.w;
