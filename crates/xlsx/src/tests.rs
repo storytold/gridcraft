@@ -6,6 +6,7 @@ mod chart_alt_text;
 mod chart_book_names;
 mod chart_bool_default;
 mod chart_combo_kinds;
+mod chart_data_label_overrides;
 mod chart_data_table;
 mod chart_effects;
 mod chart_gradient;

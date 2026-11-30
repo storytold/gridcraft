@@ -1170,6 +1170,27 @@ impl ChartSeriesFormat {
     }
 }
 
+/// Overrides for one point's data label (Add Chart Element ▸ Data Labels, applied to a single
+/// point). `delete` hides that point's label; the content flags are optional so an absent one
+/// keeps the chart-group setting rather than turning it off.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartPointLabels {
+    /// Hides this point's label without touching the chart-group settings.
+    pub delete: bool,
+    pub show_value: Option<bool>,
+    pub show_series_name: Option<bool>,
+    pub show_category_name: Option<bool>,
+    pub show_percentage: Option<bool>,
+    pub show_legend_key: Option<bool>,
+    /// DrawingML label position; `None` keeps the chart-group default.
+    pub position: Option<String>,
+    /// Number format for this point's value; `None` keeps the chart-group format.
+    pub number_format: Option<String>,
+    pub fill: ChartSurface,
+    pub text: ChartTextFormat,
+}
+
 /// The content and look of a chart's data labels (Add Chart Element ▸ Data Labels ▸ More
 /// Options). [`Chart::data_labels`](crate::Chart) remains the master switch; these options apply
 /// when it is on.
@@ -1194,6 +1215,9 @@ pub struct ChartDataLabels {
     pub number_format: Option<String>,
     pub fill: ChartSurface,
     pub text: ChartTextFormat,
+    /// Per-point label overrides (`c:dLbl`), keyed by the point's index in the series data.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub points: std::collections::BTreeMap<u16, ChartPointLabels>,
 }
 
 impl Default for ChartDataLabels {
@@ -1209,6 +1233,7 @@ impl Default for ChartDataLabels {
             number_format: None,
             fill: ChartSurface::default(),
             text: ChartTextFormat::default(),
+            points: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -2558,6 +2583,7 @@ mod tests {
             number_format: Some("#,##0.0".into()),
             fill: ChartSurface { fill: Some([9, 8, 7, 255]), ..Default::default() },
             text: ChartTextFormat { size: Some(9.0), bold: Some(true), ..Default::default() },
+            points: Default::default(),
         };
         assert!(!labels.is_default());
         let json = serde_json::to_string(&labels).expect("serialize");
@@ -2588,6 +2614,26 @@ mod tests {
         assert_eq!(empty, labels, "a missing value switch still shows the value");
         let json = serde_json::to_value(&labels).expect("serialize");
         assert_eq!(json["show_value"], true);
+    }
+
+    #[test]
+    fn point_data_labels_roundtrip_by_index_and_are_omitted_when_empty() {
+        let mut labels = ChartDataLabels::default();
+        labels.points.insert(1, ChartPointLabels { show_value: Some(false), ..Default::default() });
+        labels.points.insert(3, ChartPointLabels { delete: true, number_format: Some("0.0".into()), ..Default::default() });
+        assert!(!labels.is_default(), "point overrides are a real change");
+        let json = serde_json::to_string(&labels).expect("serialize");
+        let back: ChartDataLabels = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, labels);
+        assert_eq!(back.points.len(), 2);
+        assert_eq!(back.points[&1].show_value, Some(false));
+        assert!(back.points[&3].delete);
+        assert_eq!(back.points[&3].number_format.as_deref(), Some("0.0"));
+
+        let empty: ChartDataLabels = serde_json::from_str("{}").expect("deserialize");
+        assert!(empty.points.is_empty());
+        let value = serde_json::to_value(&empty).expect("serialize");
+        assert!(value.get("points").is_none(), "an empty point map is not written");
     }
 
     #[test]

@@ -1,9 +1,7 @@
 //! Legend boxes, axis display units and chart-group data-label options carried natively in
 //! DrawingML, plus their XLSX round trips.
 
-use gridcraft_model::{
-    Anchor, Chart, ChartDataLabels, ChartFormat, ChartKind, ChartSurface, ChartTextFormat, LegendPos, Series, Workbook,
-};
+use gridcraft_model::{Anchor, Chart, ChartDataLabels, ChartFormat, ChartKind, ChartSurface, ChartTextFormat, LegendPos, Series, Workbook};
 
 fn chart() -> Chart {
     Chart {
@@ -48,12 +46,8 @@ fn legend_xml(xml: &str) -> crate::xml::El {
 #[test]
 fn legend_fill_and_border_round_trip_through_native_sp_pr() {
     let mut ch = chart();
-    ch.format.legend = ChartSurface {
-        fill: Some([0x12, 0x34, 0x56, 0xFF]),
-        border: Some([0x65, 0x43, 0x21, 0xFF]),
-        border_width: Some(1.5),
-        ..Default::default()
-    };
+    ch.format.legend =
+        ChartSurface { fill: Some([0x12, 0x34, 0x56, 0xFF]), border: Some([0x65, 0x43, 0x21, 0xFF]), border_width: Some(1.5), ..Default::default() };
     let xml = written(&ch);
     let legend = legend_xml(&xml);
     let sp = legend.child("spPr").expect("legend spPr");
@@ -122,10 +116,7 @@ fn custom_display_units_are_written_as_custom_units() {
 #[test]
 fn native_display_units_without_a_label_round_trip() {
     let ch = chart();
-    let xml = written(&ch).replace(
-        "<c:valAx>",
-        "<c:valAx><c:dispUnits><c:builtInUnit val=\"thousands\"/></c:dispUnits>",
-    );
+    let xml = written(&ch).replace("<c:valAx>", "<c:valAx><c:dispUnits><c:builtInUnit val=\"thousands\"/></c:dispUnits>");
     let back = read(&xml);
     assert_eq!(back.format.y_axis.display_unit, Some(1_000.0));
     assert!(!back.format.y_axis.display_unit_label);
@@ -151,6 +142,7 @@ fn every_data_label_flag_separator_position_format_fill_and_text_round_trip() {
             ..Default::default()
         },
         text: ChartTextFormat { size: Some(9.0), bold: Some(true), color: Some([0x70, 0x80, 0x90, 0xFF]), ..Default::default() },
+        points: Default::default(),
     });
     let xml = written(&ch);
     for needle in [
@@ -251,4 +243,3 @@ fn default_charts_write_no_new_elements() {
         assert_eq!(back.data_labels, labels);
     }
 }
-

@@ -1064,45 +1064,91 @@ fn native_data_labels(plot: &El) -> bool {
         .any(d_lbls_shows)
 }
 
+/// Reads the `c:dLbl` overrides of one `c:dLbls` block into the format's point map. A series'
+/// own block overlays the chart group's, being the more specific statement for that point.
+fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_model::ChartPointLabels>, dl: &El, pictures: PictureLookup<'_>) {
+    for d in dl.children.iter().filter(|e| e.name == "dLbl") {
+        let Some(index) = d.child_val("idx").and_then(|v| v.parse::<u16>().ok()) else { continue };
+        let flag = |name: &str| d.child(name).map(|e| e.flag("val", true));
+        let mut label = gridcraft_model::ChartPointLabels {
+            delete: d.child("delete").is_some_and(|e| e.flag("val", true)),
+            show_value: flag("showVal"),
+            show_series_name: flag("showSerName"),
+            show_category_name: flag("showCatName"),
+            show_percentage: flag("showPercent"),
+            show_legend_key: flag("showLegendKey"),
+            position: d.child_val("dLblPos").and_then(label_position_to_model).map(str::to_string),
+            number_format: None,
+            fill: Default::default(),
+            text: Default::default(),
+        };
+        if let Some(num_fmt) = d.child("numFmt")
+            && num_fmt.attr("sourceLinked").is_none_or(|linked| linked == "0")
+            && let Some(code) = num_fmt.attr("formatCode").filter(|code| !code.is_empty())
+        {
+            label.number_format = Some(code.to_string());
+        }
+        merge_native_surface_with(&mut label.fill, d.child("spPr"), pictures);
+        label.text = text_props_from_part_with(d, pictures);
+        points.insert(index, label);
+    }
+}
+
 /// Reads chart-group data-label options into the format. Only a `dLbls` that shows labels
-/// speaks; a disabled one leaves the extension's stored options untouched.
+/// speaks for the group options; per-point overrides are read from the chart group and from
+/// each series. A disabled group leaves the extension's stored options untouched.
 fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El, pictures: PictureLookup<'_>) {
-    let Some(dl) = plot.children.iter().filter(|g| group_kind(g).is_some()).find_map(|g| g.child("dLbls")) else { return };
-    if !d_lbls_shows(dl) {
+    let groups: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).collect();
+    let group = groups.iter().find_map(|g| g.child("dLbls"));
+    let mut points = std::collections::BTreeMap::new();
+    if let Some(dl) = group {
+        read_point_labels(&mut points, dl, pictures);
+    }
+    for series in groups.iter().flat_map(|g| g.children.iter()).filter(|e| e.name == "ser") {
+        if let Some(dl) = series.child("dLbls") {
+            read_point_labels(&mut points, dl, pictures);
+        }
+    }
+    let shows = group.is_some_and(d_lbls_shows);
+    if !shows && points.is_empty() {
         return;
     }
     let mut options = format.data_label_options.take().unwrap_or_default();
-    let flag = |name: &str| dl.child(name).map(|e| e.flag("val", true));
-    if let Some(value) = flag("showVal") {
-        options.show_value = value;
+    if let Some(dl) = group.filter(|dl| d_lbls_shows(dl)) {
+        let flag = |name: &str| dl.child(name).map(|e| e.flag("val", true));
+        if let Some(value) = flag("showVal") {
+            options.show_value = value;
+        }
+        if let Some(value) = flag("showSerName") {
+            options.show_series_name = value;
+        }
+        if let Some(value) = flag("showCatName") {
+            options.show_category_name = value;
+        }
+        if let Some(value) = flag("showPercent") {
+            options.show_percentage = value;
+        }
+        if let Some(value) = flag("showLegendKey") {
+            options.show_legend_key = value;
+        }
+        if let Some(separator) = dl.child("separator") {
+            options.separator = Some(separator.text.clone());
+        }
+        if let Some(position) = dl.child_val("dLblPos").and_then(label_position_to_model) {
+            options.position = Some(position.to_string());
+        }
+        if let Some(num_fmt) = dl.child("numFmt")
+            && num_fmt.attr("sourceLinked").is_none_or(|linked| linked == "0")
+            && let Some(code) = num_fmt.attr("formatCode").filter(|code| !code.is_empty())
+        {
+            options.number_format = Some(code.to_string());
+        }
+        merge_native_surface_with(&mut options.fill, dl.child("spPr"), pictures);
+        let native_text = text_props_from_part_with(dl, pictures);
+        merge_text_props(&mut options.text, &native_text);
     }
-    if let Some(value) = flag("showSerName") {
-        options.show_series_name = value;
-    }
-    if let Some(value) = flag("showCatName") {
-        options.show_category_name = value;
-    }
-    if let Some(value) = flag("showPercent") {
-        options.show_percentage = value;
-    }
-    if let Some(value) = flag("showLegendKey") {
-        options.show_legend_key = value;
-    }
-    if let Some(separator) = dl.child("separator") {
-        options.separator = Some(separator.text.clone());
-    }
-    if let Some(position) = dl.child_val("dLblPos").and_then(label_position_to_model) {
-        options.position = Some(position.to_string());
-    }
-    if let Some(num_fmt) = dl.child("numFmt")
-        && num_fmt.attr("sourceLinked").is_none_or(|linked| linked == "0")
-        && let Some(code) = num_fmt.attr("formatCode").filter(|code| !code.is_empty())
-    {
-        options.number_format = Some(code.to_string());
-    }
-    merge_native_surface_with(&mut options.fill, dl.child("spPr"), pictures);
-    let native_text = text_props_from_part_with(dl, pictures);
-    merge_text_props(&mut options.text, &native_text);
+    // A native point entry replaces the stored extension entry with the same index.
+    options.points.extend(points);
     format.data_label_options = (!options.is_default()).then_some(options);
 }
 
@@ -3194,6 +3240,40 @@ pub(crate) fn text_has_props(style: &gridcraft_model::ChartTextFormat) -> bool {
         || !style.effects.is_default()
 }
 
+/// One point's `c:dLbl`: its index, then either the delete switch or the explicit content and
+/// look that differ from the chart group. Absent flags are left out so they inherit.
+fn point_labels_xml(index: u16, label: &gridcraft_model::ChartPointLabels, sink: &mut dyn PictureSink) -> String {
+    let mut s = format!("<c:dLbl><c:idx val=\"{index}\"/>");
+    if label.delete {
+        s.push_str("<c:delete val=\"1\"/></c:dLbl>");
+        return s;
+    }
+    if let Some(number_format) = label.number_format.as_deref().filter(|format| !format.is_empty()) {
+        let _ = write!(s, "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
+    }
+    s.push_str(&surface_xml_with(&label.fill, "c", sink));
+    if text_has_props(&label.text) {
+        s.push_str(&text_txpr_with(Some(&label.text), "c", sink));
+    }
+    if let Some(position) = label.position.as_deref().and_then(label_position_to_xml) {
+        let _ = write!(s, "<c:dLblPos val=\"{position}\"/>");
+    }
+    let flags = [
+        ("showLegendKey", label.show_legend_key),
+        ("showVal", label.show_value),
+        ("showCatName", label.show_category_name),
+        ("showSerName", label.show_series_name),
+        ("showPercent", label.show_percentage),
+    ];
+    for (name, value) in flags {
+        if let Some(value) = value {
+            let _ = write!(s, "<c:{name} val=\"{}\"/>", u8::from(value));
+        }
+    }
+    s.push_str("</c:dLbl>");
+    s
+}
+
 fn dlbls(ch: &Chart, sink: &mut dyn PictureSink) -> String {
     let show = ch.data_labels;
     let options = ch.format.data_label_options.as_ref().filter(|_| show);
@@ -3201,6 +3281,12 @@ fn dlbls(ch: &Chart, sink: &mut dyn PictureSink) -> String {
     let mut s = String::from("<c:dLbls>");
     match options {
         Some(options) => {
+            // Per-point entries precede the chart-group formatting in CT_DLbls.
+            for (index, label) in &options.points {
+                if *label != gridcraft_model::ChartPointLabels::default() {
+                    s.push_str(&point_labels_xml(*index, label, sink));
+                }
+            }
             if let Some(number_format) = options.number_format.as_deref().filter(|format| !format.is_empty()) {
                 let _ = write!(s, "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
             }
