@@ -1183,8 +1183,6 @@ pub(super) const DIALOGS: &[(&str, &str)] = &[
     ("Collapse dialog", "ダイアログを折りたたむ"),
     ("Expand dialog", "ダイアログを展開する"),
     ("Numerical Count", "数値の個数"),
-    ("Minimum", "最小値"),
-    ("Maximum", "最大値"),
     ("Circular References: {cell}", "循環参照: {cell}"),
     ("Width: {chars} ({pixels} pixels)", "幅: {chars} ({pixels} ピクセル)"),
     ("Height: {points} ({pixels} pixels)", "高さ: {points} ({pixels} ピクセル)"),
