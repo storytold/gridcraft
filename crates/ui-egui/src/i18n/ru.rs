@@ -1425,6 +1425,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Paste formulas that refer to the copied cells" => "Вставить формулы, ссылающиеся на скопированные ячейки",
         "Page Break Preview" => "Предварительный просмотр разрывов страниц",
         "More Functions…" => "Другие функции…",
+        "(Select All)" => "(Выделить всё)",
+        "(Select All Search Results)" => "(Выделить все результаты поиска)",
         "New colour" => "Новый цвет",
         _ => return None,
     })
