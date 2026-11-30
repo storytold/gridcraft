@@ -338,3 +338,37 @@ fn treatas_keeps_multi_column_pairs_together() {
         Scalar::Integer(2)
     );
 }
+
+#[test]
+fn keepfilters_leaves_sibling_columns_alone() {
+    // KEEPFILTERS constrains Amount; the sibling Region = "West" predicate must survive the
+    // inherited Region = "East" filter, in either inner order.
+    assert_eq!(
+        eval_in_sales("CALCULATE(CALCULATE(COUNTROWS(Sales), Sales[Region] = \"West\", KEEPFILTERS(Sales[Amount] > 0)), Sales[Region] = \"East\")"),
+        Scalar::Integer(1)
+    );
+    assert_eq!(
+        eval_in_sales("CALCULATE(CALCULATE(COUNTROWS(Sales), KEEPFILTERS(Sales[Amount] > 0), Sales[Region] = \"West\"), Sales[Region] = \"East\")"),
+        Scalar::Integer(1)
+    );
+}
+
+#[test]
+fn keepfilters_carries_a_wrapped_table_filter_row_constraint() {
+    assert_eq!(
+        eval_in_paired_sales(
+            "CALCULATE(COUNTROWS(Sales), KEEPFILTERS(FILTER(Sales, (Sales[Region] = \"East\" && Sales[Amount] = 1) || (Sales[Region] = \"West\" && Sales[Amount] = 2))))"
+        ),
+        Scalar::Integer(2)
+    );
+}
+
+#[test]
+fn an_ordinary_predicate_drops_the_inherited_row_constraint_on_its_column() {
+    // The outer TREATAS leaves a Region = East row constraint; the inner predicate replaces the
+    // Region filter with West, so the constraint must not keep the East restriction alive.
+    assert_eq!(
+        eval_in_sales("CALCULATE(CALCULATE(COUNTROWS(Sales), Sales[Region] = \"West\"), TREATAS({\"East\"}, Sales[Region]))"),
+        Scalar::Integer(1)
+    );
+}

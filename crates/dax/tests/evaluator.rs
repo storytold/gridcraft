@@ -883,3 +883,53 @@ fn unicode_identifiers_are_case_insensitive() {
     assert_eq!(model.table_index("données"), Some(0));
     assert_eq!(model.column_index(0, "état"), Some(0));
 }
+
+#[test]
+fn a_row_only_restriction_counts_as_a_filter_for_relationship_propagation() {
+    // A public `FilterContext` can restrict a table through `row_filters` alone; the related
+    // table must still be filtered through the relationship.
+    let model = dimension_model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let products = model.table_index("Products").expect("products");
+    let mut context = FilterContext::default();
+    context.row_filters.insert(
+        products,
+        vec![gridcraft_dax::eval::RowConstraint {
+            table: products,
+            columns: vec![0],
+            tuples: std::collections::BTreeSet::from([vec![gridcraft_dax::value::ScalarKey::String("p1".into())]]),
+        }],
+    );
+    assert_eq!(evaluator.evaluate_measure("Revenue", context).expect("evaluate"), Scalar::Decimal(20.0));
+}
+
+#[test]
+fn datatable_rejects_a_row_whose_width_differs_from_the_schema() {
+    let error = eval_error("COUNTROWS(DATATABLE(\"A\", INTEGER, { { 1, 2 } }))");
+    assert!(error.contains("width"), "{error}");
+    // A matching width stays valid.
+    assert_eq!(eval("COUNTROWS(DATATABLE(\"A\", INTEGER, { { 1 } }))"), Scalar::Integer(1));
+}
+
+#[test]
+fn treatas_targets_in_different_tables_constrain_each_table() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "A".into(),
+                columns: vec![ModelColumn { name: "X".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "B".into(),
+                columns: vec![ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            },
+        ],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    // Each table gets its own part of the mapping: A is restricted to X = 1.
+    assert_eq!(eval_model(&model, "CALCULATE(COUNTROWS(A), TREATAS({ (1, 2) }, A[X], B[Y]))").expect("evaluate"), Scalar::Integer(1));
+}

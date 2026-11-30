@@ -181,8 +181,8 @@ pub struct FilterContext {
 
 /// A whole-row filter over `columns` of `table`: the row's projection must be one of `tuples`.
 ///
-/// `tuples` and the projected row use the same folded [`ScalarKey`], so text matching follows the
-/// model collation.
+/// `tuples` hold folded [`ScalarKey`]s (text lowercased, the model collation) and the projected
+/// row is folded the same way before it is compared.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowConstraint {
     pub table: usize,
@@ -792,7 +792,9 @@ impl<'a> Evaluator<'a> {
         if !visited.insert(table) {
             return false;
         }
-        if filters.filters.keys().any(|(filtered, _)| *filtered == table) {
+        if filters.filters.keys().any(|(filtered, _)| *filtered == table)
+            || filters.row_filters.get(&table).is_some_and(|constraints| !constraints.is_empty())
+        {
             return true;
         }
         for (index, relationship) in self.model.relationships.iter().enumerate() {
@@ -1402,6 +1404,9 @@ impl<'a> Evaluator<'a> {
                     // The documented brace form `{ { "Small", 1 }, … }` parses each row as a
                     // table constructor; the parenthesized form is a tuple.
                     let (BoundExpr::Tuple(values) | BoundExpr::TableConstructor(values)) = row else { continue };
+                    if values.len() != columns.len() {
+                        return Err(EvalError::new("DATATABLE row width does not match the column count"));
+                    }
                     out.push(values.iter().map(|value| self.eval(value, ctx)).collect::<Result<Vec<_>, _>>()?);
                 }
                 Ok(TableValue::new(columns, out))
@@ -1737,21 +1742,22 @@ impl<'a> Evaluator<'a> {
                 }
                 // The source rows are tuples: mapping two columns with independent key sets would
                 // admit combinations the source table does not contain.
-                if let Some((target_table, _)) = resolved.first() {
+                // Targets may name different tables. A row constraint reads one table's columns,
+                // so each table's part of the mapping becomes its own constraint; pairing across
+                // tables cannot be expressed as a single table's row restriction.
+                let mut by_table: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+                for (position, (target_table, _)) in resolved.iter().enumerate() {
+                    by_table.entry(*target_table).or_default().push(position);
+                }
+                for (target_table, positions) in by_table {
                     let mut tuples: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
                     for row in &table.rows {
-                        let tuple = resolved
-                            .iter()
-                            .enumerate()
-                            .map(|(position, _)| folded_key(&ScalarKey::from(row.get(position).unwrap_or(&Scalar::Blank))))
-                            .collect();
-                        tuples.insert(tuple);
+                        tuples.insert(
+                            positions.iter().map(|position| folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank)))).collect(),
+                        );
                     }
-                    filters.row_filters.entry(*target_table).or_default().push(RowConstraint {
-                        table: *target_table,
-                        columns: resolved.iter().map(|(_, column)| *column).collect(),
-                        tuples,
-                    });
+                    let columns = resolved.iter().filter(|(table, _)| *table == target_table).map(|(_, column)| *column).collect();
+                    filters.row_filters.entry(target_table).or_default().push(RowConstraint { table: target_table, columns, tuples });
                 }
                 Ok(())
             }
@@ -1802,10 +1808,11 @@ impl<'a> Evaluator<'a> {
                         Some(existing) => existing.intersection(&keys).cloned().collect(),
                         None => keys,
                     };
-                    // The inherited filter still applies: an ordinary predicate that ran first
-                    // replaced it in `filters`, and dropping it would make the result depend on
-                    // the argument order.
-                    let merged = match inherited.get(&key) {
+                    // The inherited filter still applies to the columns KEEPFILTERS constrains: an
+                    // ordinary predicate that ran first replaced it in `filters`, and dropping it
+                    // would make the result depend on the argument order. A sibling column that
+                    // KEEPFILTERS does not constrain keeps its own predicate.
+                    let merged = match inherited.get(&key).filter(|_| inner_narrowed.contains(&key)) {
                         Some(inherited) => merged.intersection(inherited).cloned().collect(),
                         None => merged,
                     };
@@ -1813,6 +1820,16 @@ impl<'a> Evaluator<'a> {
                 }
                 for (key, state) in narrowed.relationships {
                     filters.relationships.insert(key, state);
+                }
+                // A wrapped table filter keeps its row combinations; the inherited constraints
+                // stay in place because KEEPFILTERS adds to the current context.
+                for (table, constraints) in narrowed.row_filters {
+                    let existing = filters.row_filters.entry(table).or_default();
+                    for constraint in constraints {
+                        if !existing.contains(&constraint) {
+                            existing.push(constraint);
+                        }
+                    }
                 }
                 // A later sibling predicate on a column KEEPFILTERS constrained must intersect
                 // with its result instead of replacing it.
@@ -2143,7 +2160,13 @@ fn compare_order_keys(left: &[Scalar], right: &[Scalar], descending: &[bool]) ->
 /// same column *in the same call* instead of letting the later one replace it.
 fn apply_column_filter(filters: &mut FilterContext, narrowed: &mut BTreeSet<(usize, usize)>, table: usize, column: usize, keys: BTreeSet<ScalarKey>) {
     let keys: BTreeSet<ScalarKey> = keys.into_iter().map(|key| folded_key(&key)).collect();
-    let merged = if narrowed.insert((table, column)) {
+    let replacing = narrowed.insert((table, column));
+    if replacing {
+        // An ordinary predicate replaces the inherited filter on its column; a whole-row
+        // constraint that still names that column would keep the inherited value in force.
+        forget_row_column(filters, table, column);
+    }
+    let merged = if replacing {
         // The first predicate replaces whatever filter the call inherited.
         keys
     } else {
@@ -2156,6 +2179,39 @@ fn apply_column_filter(filters: &mut FilterContext, narrowed: &mut BTreeSet<(usi
 }
 
 /// Whether a `CALCULATE`/`CALCULATETABLE` argument is a removal modifier.
+/// Drops `column` from the inherited row constraints of `table`, keeping their other coordinates.
+///
+/// A predicate that replaces a column's filter must not leave a whole-row constraint naming that
+/// column: the old value would keep restricting the rows the predicate selected.
+fn forget_row_column(filters: &mut FilterContext, table: usize, column: usize) {
+    let Some(constraints) = filters.row_filters.remove(&table) else { return };
+    let mut kept = Vec::with_capacity(constraints.len());
+    for constraint in constraints {
+        let Some(position) = constraint.columns.iter().position(|candidate| *candidate == column) else {
+            kept.push(constraint);
+            continue;
+        };
+        if constraint.columns.len() == 1 {
+            continue;
+        }
+        let mut columns = constraint.columns.clone();
+        columns.remove(position);
+        let tuples = constraint
+            .tuples
+            .iter()
+            .map(|tuple| {
+                let mut tuple = tuple.clone();
+                tuple.remove(position);
+                tuple
+            })
+            .collect();
+        kept.push(RowConstraint { table, columns, tuples });
+    }
+    if !kept.is_empty() {
+        filters.row_filters.insert(table, kept);
+    }
+}
+
 fn is_removal_modifier(expr: &BoundExpr) -> bool {
     matches!(expr, BoundExpr::Call { spec, .. }
         if spec.name.eq_ignore_ascii_case("ALL")
