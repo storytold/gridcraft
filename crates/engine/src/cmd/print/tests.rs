@@ -1386,7 +1386,13 @@ fn keep_hf_pictures(s: &mut Session, shapes: &[(&str, &str, Vec<u8>)]) {
         parts.push(PreservedPart { name, content_type: "image/png".into(), data: data.as_slice().into(), rels: vec![], ..PreservedPart::default() });
     }
     vml.push_str("</xml>");
-    parts.push(PreservedPart { name: "xl/drawings/hf.vml".into(), content_type: String::new(), data: vml.as_bytes().into(), rels: vml_rels, ..PreservedPart::default() });
+    parts.push(PreservedPart {
+        name: "xl/drawings/hf.vml".into(),
+        content_type: String::new(),
+        data: vml.as_bytes().into(),
+        rels: vml_rels,
+        ..PreservedPart::default()
+    });
     let kept = Preserved {
         rels: vec![rel("rId9".into(), "xl/drawings/hf.vml".into())],
         elements: vec![PreservedXml { slot: "legacyDrawingHF".into(), xml: "<legacyDrawingHF r:id=\"rId9\"/>".into() }],
@@ -1470,7 +1476,13 @@ fn keep_one_hf_image(s: &mut Session, ids: &[&str], style: &str, data: Vec<u8>) 
         rels: vec![rel("rId9", "xl/drawings/hf.vml")],
         elements: vec![PreservedXml { slot: "legacyDrawingHF".into(), xml: "<legacyDrawingHF r:id=\"rId9\"/>".into() }],
         parts: vec![
-            PreservedPart { name: "xl/media/logo.png".into(), content_type: "image/png".into(), data: data.as_slice().into(), rels: vec![], ..PreservedPart::default() },
+            PreservedPart {
+                name: "xl/media/logo.png".into(),
+                content_type: "image/png".into(),
+                data: data.as_slice().into(),
+                rels: vec![],
+                ..PreservedPart::default()
+            },
             PreservedPart {
                 name: "xl/drawings/hf.vml".into(),
                 content_type: String::new(),
