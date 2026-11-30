@@ -61,20 +61,15 @@ pub(crate) fn reset_budget() {
 fn charge(name: &str, steps: usize) -> Result<(), EvalError> {
     let spent = VISUAL_STEPS.with(|budget| {
         let spent = budget.get().saturating_add(steps);
-        if spent <= MAX_VISUAL_STEPS {
-            budget.set(spent);
-        }
+        // Record a rejected charge too: an iterator that catches the error with `IFERROR` must
+        // not be able to spend the same budget again on the next row.
+        budget.set(spent);
         spent
     });
     if spent > MAX_VISUAL_STEPS {
         return Err(EvalError::new(format!("{name} would exceed the {MAX_VISUAL_STEPS}-step visual calculation budget")));
     }
     Ok(())
-}
-
-/// Charges the axis materialization plus `positions` evaluated axis rows.
-fn charge_axis(name: &str, axis: &Axis, positions: usize) -> Result<(), EvalError> {
-    charge(name, axis.rows.len().saturating_add(positions))
 }
 
 /// The ordered axis a visual calculation navigates, plus the position of the current row.
@@ -92,7 +87,7 @@ fn frame_table(ctx: &Context) -> Result<usize, EvalError> {
 }
 
 /// Builds the axis from the current filter context and locates the current frame on it.
-fn axis(ev: &Evaluator<'_>, ctx: &Context) -> Result<Axis, EvalError> {
+fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str) -> Result<Axis, EvalError> {
     let Some(frame) = ctx.rows.last() else { return Err(EvalError::new(NO_FRAME)) };
     let Some(table) = frame.lineage else { return Err(EvalError::new(NO_FRAME)) };
     // Only model columns identify a row: computed columns added by ADDCOLUMNS/SELECTCOLUMNS are
@@ -103,11 +98,17 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context) -> Result<Axis, EvalError> {
         return Err(EvalError::new("visual calculation cannot locate the current row: the row carries no model columns"));
     }
     let value = ev.table(table, &ctx.filters);
-    let current = value
-        .rows
-        .iter()
-        .position(|row| key.iter().all(|(column, key)| row.get(*column).is_some_and(|value| same_value(key, value))))
-        .ok_or_else(|| EvalError::new("the current row is not part of the visual axis"))?;
+    // Charge the axis rows before copying them into the axis, so a rejected charge leaves no
+    // materialization behind.
+    charge(name, value.rows.len())?;
+    let matches = |row: &Vec<Scalar>| key.iter().all(|(column, key)| row.get(*column).is_some_and(|value| same_value(key, value)));
+    // Duplicate axis values are told apart by the frame's position in the table it came from; the
+    // values are checked as well, so a frame from a derived table falls back to the first match.
+    let positioned = frame.position.filter(|position| value.rows.get(*position).is_some_and(matches));
+    let current = match positioned {
+        Some(position) => position,
+        None => value.rows.iter().position(matches).ok_or_else(|| EvalError::new("the current row is not part of the visual axis"))?,
+    };
     Ok(Axis { table, columns: value.columns, rows: value.rows, current })
 }
 
@@ -172,9 +173,9 @@ fn boolean_arg(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, index:
 
 /// `FIRST`/`LAST`: the expression at the first or last row of the axis.
 fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
-    let axis = axis(ev, ctx)?;
+    let axis = axis(ev, ctx, name)?;
     let expr = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a column")))?;
-    charge_axis(name, &axis, 1)?;
+    charge(name, 1)?;
     let position = if name.eq_ignore_ascii_case("FIRST") { Some(0) } else { axis.rows.len().checked_sub(1) };
     match position {
         Some(position) => eval_at(ev, expr, ctx, &axis, position),
@@ -185,9 +186,9 @@ fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Cont
 /// `PREVIOUS`/`NEXT`: the expression `steps` rows before/after the current row. Rows outside the
 /// axis return BLANK, matching the documented visual-calculation navigation behavior.
 fn previous_next(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
-    let axis = axis(ev, ctx)?;
+    let axis = axis(ev, ctx, name)?;
     let expr = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a column")))?;
-    charge_axis(name, &axis, 1)?;
+    charge(name, 1)?;
     let steps = positive_count(ev, args, ctx, 1, "Steps")?;
     let position = if name.eq_ignore_ascii_case("PREVIOUS") { axis.current.checked_sub(steps) } else { axis.current.checked_add(steps) };
     match position {
@@ -198,10 +199,10 @@ fn previous_next(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut C
 
 /// `RUNNINGSUM`: the cumulative sum from the first axis row through the current row.
 fn running_sum(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
-    let axis = axis(ev, ctx)?;
+    let axis = axis(ev, ctx, "RUNNINGSUM")?;
     let expr = args.first().ok_or_else(|| EvalError::new("RUNNINGSUM needs a column"))?;
     // The window is the axis prefix through the current row.
-    charge_axis("RUNNINGSUM", &axis, axis.current.saturating_add(1))?;
+    charge("RUNNINGSUM", axis.current.saturating_add(1))?;
     let values = window(ev, expr, ctx, &axis, 0, axis.current)?;
     if values.is_empty() { Ok(Scalar::Blank) } else { Ok(Scalar::Decimal(values.iter().sum())) }
 }
@@ -220,8 +221,7 @@ fn moving_average(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     // materializing or scanning the axis at all. The axis materialization is charged after it is
     // known.
     charge("MOVINGAVERAGE", window_size)?;
-    let axis = axis(ev, ctx)?;
-    charge("MOVINGAVERAGE", axis.rows.len())?;
+    let axis = axis(ev, ctx, "MOVINGAVERAGE")?;
     let end = if include_current {
         axis.current
     } else {
@@ -249,9 +249,7 @@ fn layout(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context)
 /// defaults to TRUE, so `RANGE(-5, ...)` is the current row plus the previous five. See
 /// <https://learn.microsoft.com/dax/range-function-dax>.
 fn range_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
-    let axis = axis(ev, ctx)?;
-    // RANGE evaluates no expression, so the axis materialization and slice copy are the cost.
-    charge_axis("RANGE", &axis, 0)?;
+    let axis = axis(ev, ctx, "RANGE")?;
     let step_expr = args.first().ok_or_else(|| EvalError::new("RANGE needs a step"))?;
     let step_value = ev.eval(step_expr, ctx)?;
     let number = step_value.to_number().ok_or_else(|| EvalError::new("RANGE step must be a number"))?;

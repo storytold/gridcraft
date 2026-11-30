@@ -311,6 +311,10 @@ fn rank_x() {
     assert_integer(eval("RANKX(Ties, Ties[Value], 15, 0)").expect("RANKX descending skip"), 4);
     // BLANK expression results are ranked as zero.
     assert_integer(eval("RANKX(Sparse, Sparse[Value], 0)").expect("RANKX blank as zero"), 3);
+    // Text expressions rank as text with the model's case-insensitive comparison: "Zed" sorts
+    // above "abc" descending.
+    assert_integer(eval("RANKX(Mixed, Mixed[Value], \"abc\")").expect("RANKX text"), 2);
+    assert_integer(eval("RANKX(Mixed, Mixed[Value], \"abc\", 1)").expect("RANKX text ascending"), 1);
     assert!(eval("RANKX(Ties, Ties[Value], 10, 0, \"Middle\")").is_err());
     assert!(eval("RANKX(Ties, Ties[Value], 10, 2)").is_err());
 }

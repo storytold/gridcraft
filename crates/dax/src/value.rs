@@ -269,6 +269,16 @@ pub(crate) fn distinct_key(value: &Scalar) -> ScalarKey {
     }
 }
 
+/// The key a relationship match uses: numbers compare by value, so an `Integer(2)` key and a
+/// `Decimal(2.0)` key share one bucket, while integers beyond `f64`'s exact range keep their
+/// identity. Text folds to the model collation, exactly as [`distinct_key`] does.
+pub(crate) fn relationship_key(value: &Scalar) -> ScalarKey {
+    match exact_number(value) {
+        Some(number) => ScalarKey::Decimal(order_bits(if number == 0.0 { 0.0 } else { number })),
+        None => distinct_key(value),
+    }
+}
+
 /// The numeric value of a variant that an `f64` holds exactly.
 ///
 /// `Integer` and `Currency` are compared through their exact representation only up to 2^53:

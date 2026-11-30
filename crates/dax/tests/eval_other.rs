@@ -132,18 +132,15 @@ fn earlier_reads_the_outer_row_context() {
 
 #[test]
 fn earlier_levels_count_table_scans() {
-    // Three nested scans of Sales. Level 2 returns the outermost quantity, so each of the 5 outer
-    // rows contributes the sums for every quantity greater than its own:
-    // 5 * (8 + 17 + 0 + 19 + 13) = 285.
-    assert_eq!(
-        scalar("SUMX(Sales, SUMX(Sales, SUMX(FILTER(Sales, Sales[Quantity] > EARLIER(Sales[Quantity], 2)), Sales[Quantity])))"),
-        Scalar::Decimal(285.0)
-    );
-    // Level 1 reads the middle scan instead; with the same values the total is identical.
-    assert_eq!(
-        scalar("SUMX(Sales, SUMX(Sales, SUMX(FILTER(Sales, Sales[Quantity] > EARLIER(Sales[Quantity], 1)), Sales[Quantity])))"),
-        Scalar::Decimal(285.0)
-    );
+    // The two scans hold different rows, so the level decides the value: level 2 reads the outer
+    // East row's quantity (5 or 8) and level 1 the middle West row's (2). With the same rows in
+    // both scans an implementation that always reads level 1 would still pass.
+    // Three scans: East (quantities 5, 8), West (2) and the whole table (5 rows). Level 2 reads
+    // the East row, level 1 the West row, so the totals are 10 * (5 + 8) and 10 * 2.
+    let east = "FILTER(Sales, Sales[Region] = \"East\")";
+    let west = "FILTER(Sales, Sales[Region] = \"West\")";
+    assert_eq!(scalar(&format!("SUMX({east}, SUMX({west}, SUMX(Sales, EARLIER(Sales[Quantity], 2))))")), Scalar::Decimal(65.0));
+    assert_eq!(scalar(&format!("SUMX({east}, SUMX({west}, SUMX(Sales, EARLIER(Sales[Quantity], 1))))")), Scalar::Decimal(20.0));
 }
 
 #[test]

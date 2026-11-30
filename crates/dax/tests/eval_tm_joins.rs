@@ -436,6 +436,16 @@ fn sample_axis_preserves_local_min_max_per_bin() {
 }
 
 #[test]
+fn sample_axis_tries_bin_counts_between_the_doubling_steps() {
+    // Axis 0, 3, 5, 8 with measures 0, 1, 1, 2: one bin selects 2 rows, two bins 4, three bins 3
+    // (the tied measures in the middle bin collapse to one row) and four bins 4. Only three bins
+    // meets MinResolution = MaxResolution = 3, and three is not a power of two from Size = 1.
+    let points = "UNION ( ROW ( \"X\", 0, \"Y\", 0 ), ROW ( \"X\", 3, \"Y\", 1 ), ROW ( \"X\", 5, \"Y\", 1 ), ROW ( \"X\", 8, \"Y\", 2 ) )";
+    let result = table(&format!("SAMPLEAXISWITHLOCALMINMAX ( 1, {points}, [X], [Y], 3, \"NONE\", TRUE, 3 )"));
+    assert_eq!(result.rows.len(), 3);
+}
+
+#[test]
 fn sample_axis_with_a_large_size_keeps_every_row() {
     let result = table(&format!("SAMPLEAXISWITHLOCALMINMAX ( 100, {POINTS}, [X], [Y], 1 )"));
     assert_eq!(result.rows.len(), 8);

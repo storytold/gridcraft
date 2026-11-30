@@ -682,3 +682,54 @@ fn topn_applies_each_order_pair_and_keeps_ties() {
     let tie = eval_table("TOPN(1, Sales, Sales[Region], ASC)").expect("TOPN tie");
     assert_eq!(column(&tie, "Amount"), vec![Scalar::Integer(100), Scalar::Integer(300)]);
 }
+
+#[test]
+fn allcrossfiltered_removes_filters_from_cross_filtering_tables() {
+    // Products[Category] = "A" restricts Sales to ProductKey 1, 1 and 2: three rows.
+    let model = model();
+    let evaluator = evaluator(&model);
+    let products = model.table_index("Products").expect("Products");
+    let category = model.column_index(products, "Category").expect("Category");
+    let mut filters = FilterContext::default();
+    filters.set(products, category, [ScalarKey::from(&Scalar::String("A".into()))]);
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate_with(&bound, filters.clone()).map_err(|error| error.message)
+    };
+    assert_eq!(run("COUNTROWS(Sales)").expect("filtered"), Scalar::Integer(3));
+    // ALLCROSSFILTERED is a modifier: it drops the Products filter that cross-filters Sales.
+    assert_eq!(run("CALCULATE(COUNTROWS(Sales), ALLCROSSFILTERED(Sales))").expect("all cross filtered"), Scalar::Integer(4));
+}
+
+#[test]
+fn apply_table_filters_keep_their_row_combinations() {
+    // T holds (1,1), (1,2), (2,1) and (2,2). The filter keeps the rows where A = B, so the
+    // projected per-column sets {1,2} x {1,2} must not re-admit (1,2) and (2,1).
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Grid".into(),
+            columns: vec![
+                ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::Integer(1), Scalar::Integer(1)],
+                vec![Scalar::Integer(1), Scalar::Integer(2)],
+                vec![Scalar::Integer(2), Scalar::Integer(1)],
+                vec![Scalar::Integer(2), Scalar::Integer(2)],
+            ],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate(&bound).map_err(|error| error.message)
+    };
+    assert_eq!(run("COUNTROWS(Grid)").expect("unfiltered"), Scalar::Integer(4));
+    assert_eq!(run("COUNTROWS(CALCULATETABLE(Grid, FILTER(Grid, Grid[A] = Grid[B])))").expect("tuple filter"), Scalar::Integer(2));
+}

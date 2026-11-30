@@ -195,3 +195,87 @@ fn path_rejects_broken_hierarchies() {
     ];
     assert!(path_of(duplicate, Scalar::Integer(5)).expect_err("two parents is an error").contains("more than one parent"));
 }
+
+/// Evaluates `PATH` for every row of a fresh hierarchy and returns the row paths.
+fn build_paths(rows: Vec<Vec<Scalar>>, id_type: &str, parent_type: &str) -> Vec<Scalar> {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Node".into(),
+            columns: vec![
+                ModelColumn { name: "Id".into(), data_type: Some(id_type.into()) },
+                ModelColumn { name: "Parent".into(), data_type: Some(parent_type.into()) },
+            ],
+            rows,
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("ADDCOLUMNS(Node, \"P\", PATH(Node[Id], Node[Parent]))").expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    let table = evaluator.evaluate_table(&bound).expect("evaluates");
+    table.rows.iter().map(|row| row[2].clone()).collect()
+}
+
+#[test]
+fn path_rejects_ids_and_parents_that_are_not_text_or_integers() {
+    let table = |rows: Vec<Vec<Scalar>>, id_type: &str, parent_type: &str| {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Node".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some(id_type.into()) },
+                    ModelColumn { name: "Parent".into(), data_type: Some(parent_type.into()) },
+                ],
+                rows,
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("MAXX(Node, PATH(Node[Id], Node[Parent]))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate(&bound).map_err(|error| error.message)
+    };
+
+    // A decimal ID is not a hierarchy key.
+    let error = table(vec![vec![Scalar::Decimal(1.5), Scalar::Blank]], "Double", "Double").expect_err("decimal ID");
+    assert!(error.contains("text or an integer"), "{error}");
+    // A parent of a different type than its ID is rejected as well.
+    let error = table(vec![vec![Scalar::Integer(1), Scalar::String("root".into())]], "Int64", "String").expect_err("mixed types");
+    assert!(error.contains("like the ID"), "{error}");
+    // Text hierarchies stay valid.
+    let paths = build_paths(
+        vec![vec![Scalar::String("child".into()), Scalar::String("root".into())], vec![Scalar::String("root".into()), Scalar::Blank]],
+        "String",
+        "String",
+    );
+    assert_eq!(paths, vec![Scalar::String("root|child".into()), Scalar::String("root".into())]);
+}
+
+#[test]
+fn path_reports_a_failed_hierarchy_once_per_row() {
+    // A hierarchy with an unknown parent fails the same way for every row: `IFERROR` catches each
+    // row's error and the cached validation must not turn into a different failure.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Node".into(),
+            columns: vec![
+                ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Parent".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![vec![Scalar::Integer(1), Scalar::Integer(9)], vec![Scalar::Integer(2), Scalar::Blank]],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("ADDCOLUMNS(Node, \"P\", IFERROR(LEN(PATH(Node[Id], Node[Parent])), 0))").expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    let table = evaluator.evaluate_table(&bound).expect("evaluates");
+    let values: Vec<Scalar> = table.rows.iter().map(|row| row[2].clone()).collect();
+    assert_eq!(values, vec![Scalar::Integer(0), Scalar::Integer(0)]);
+}

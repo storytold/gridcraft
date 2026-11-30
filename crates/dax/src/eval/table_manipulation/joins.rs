@@ -558,23 +558,44 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     };
 
     let row_total: usize = groups.iter().map(Vec::len).sum();
-    let mut bin_count = size.min(row_total.max(1)).max(1);
-    let mut selected = sample_bins(&groups, bin_count, min_axis, max_axis);
-    for _ in 0..max_iterations {
+    let start = size.min(row_total.max(1)).max(1);
+    let mut selected = sample_bins(&groups, start, min_axis, max_axis);
+    let feasible = |selected: &[Vec<usize>]| {
         let counts: Vec<usize> = selected.iter().map(Vec::len).collect();
         let smallest = counts.iter().copied().min().unwrap_or(0);
         let largest = counts.iter().copied().max().unwrap_or(0);
-        if smallest < min_resolution && bin_count < row_total {
-            bin_count = bin_count.saturating_mul(2).min(row_total);
-            selected = sample_bins(&groups, bin_count, min_axis, max_axis);
-            continue;
+        smallest >= min_resolution && max_resolution.is_none_or(|limit| largest <= limit)
+    };
+    if !feasible(&selected) {
+        // The selected row count is not monotone in the bin count: two tied measures in one bin
+        // select a single row, so doubling and halving from `Size` can alternate between two
+        // counts and never try the one in between (2, 4, 3, 4 rows for 1..4 bins). Try the
+        // nearest counts on both sides, then the doubling chain that reaches a large
+        // MinResolution, and keep the first count that satisfies both bounds. `MaxIterations`
+        // bounds how many counts are tried.
+        let mut candidates: Vec<usize> = vec![start];
+        for step in 1..=max_iterations {
+            let up = start.saturating_add(step);
+            if up <= row_total {
+                candidates.push(up);
+            }
+            let down = start.saturating_sub(step);
+            if down >= 1 {
+                candidates.push(down);
+            }
+            let doubled = start.saturating_mul(1 << step.min(20)).min(row_total);
+            candidates.push(doubled);
         }
-        if max_resolution.is_some_and(|limit| largest > limit) && bin_count > 1 {
-            bin_count /= 2;
-            selected = sample_bins(&groups, bin_count, min_axis, max_axis);
-            continue;
+        for candidate in candidates {
+            if candidate == start {
+                continue;
+            }
+            let attempt = sample_bins(&groups, candidate, min_axis, max_axis);
+            if feasible(&attempt) {
+                selected = attempt;
+                break;
+            }
         }
-        break;
     }
 
     let mut rows: Vec<usize> = selected.into_iter().flatten().collect();

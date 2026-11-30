@@ -63,11 +63,12 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
         guard.get(&columns).cloned()
     };
     let parents: Arc<BTreeMap<ScalarKey, ScalarKey>> = match existing {
-        Some(map) => map,
+        Some(Ok(map)) => map,
+        Some(Err(error)) => return Err(error),
         None => {
-            let built = Arc::new(build_parent_map(name, table, id_column, parent_column)?);
-            cache.lock().unwrap_or_else(|poison| poison.into_inner()).insert(columns, Arc::clone(&built));
-            built
+            let cached = build_parent_map(name, table, id_column, parent_column).map(Arc::new);
+            cache.lock().unwrap_or_else(|poison| poison.into_inner()).insert(columns, cached.clone());
+            cached?
         }
     };
 
@@ -93,7 +94,9 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
 
 /// The parent map of one hierarchy, validated once per evaluation: one parent per ID, no ID with
 /// two different parents, and every parent itself an ID of the hierarchy.
-type ParentCache = Arc<Mutex<BTreeMap<(usize, usize, usize), Arc<BTreeMap<ScalarKey, ScalarKey>>>>>;
+/// The cache keeps the validation outcome, not only successful maps: a hierarchy with a bad
+/// parent fails once and every later row returns the same error instead of rebuilding the map.
+type ParentCache = Arc<Mutex<BTreeMap<(usize, usize, usize), Result<Arc<BTreeMap<ScalarKey, ScalarKey>>, EvalError>>>>;
 
 fn build_parent_map(
     name: &str,
@@ -112,7 +115,23 @@ fn build_parent_map(
         if key.to_text().contains(SEPARATOR) {
             return Err(EvalError::new(format!("{name} ID `{}` contains the hierarchy separator", key.to_text())));
         }
-        let parent = ScalarKey::from(row.get(parent_column).unwrap_or(&Scalar::Blank));
+        // The documented contract: IDs and parents are text or integers, and a parent has the
+        // same type as its ID (BLANK is the root sentinel).
+        let integer_id = matches!(key, Scalar::Integer(_));
+        if !integer_id && !matches!(key, Scalar::String(_)) {
+            return Err(EvalError::new(format!("{name} ID `{}` must be text or an integer", key.to_text())));
+        }
+        let parent_value = row.get(parent_column).unwrap_or(&Scalar::Blank);
+        if !parent_value.is_blank()
+            && (matches!(parent_value, Scalar::Integer(_)) != integer_id || !(integer_id || matches!(parent_value, Scalar::String(_))))
+        {
+            return Err(EvalError::new(format!(
+                "{name} parent `{}` must be a {} like the ID",
+                parent_value.to_text(),
+                if integer_id { "integer" } else { "text" }
+            )));
+        }
+        let parent = ScalarKey::from(parent_value);
         let key = ScalarKey::from(key);
         match parents.get(&key) {
             Some(existing) if *existing != parent => {

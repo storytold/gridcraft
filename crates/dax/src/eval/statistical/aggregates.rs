@@ -543,11 +543,12 @@ fn rank_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
         ctx.rows.pop();
         values.push(value?);
     }
-    // A BLANK value or expression result counts as 0 for numeric ranks.
+    // A BLANK value or expression result counts as 0 for numeric ranks and as empty text for
+    // text ranks.
     let value = match args.get(2) {
-        Some(expr) => ev.eval(expr, ctx)?.to_number().unwrap_or(0.0),
+        Some(expr) => ev.eval(expr, ctx)?,
         // Without an explicit value, RANKX ranks the expression at the current row.
-        None => ev.eval(expression, ctx)?.to_number().unwrap_or(0.0),
+        None => ev.eval(expression, ctx)?,
     };
     let order = match args.get(3) {
         Some(expr) => SortOrder::from_scalar(Some(&ev.eval(expr, ctx)?), name)?,
@@ -560,11 +561,40 @@ fn rank_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
         }
         None => false,
     };
+    // A text expression ranks as text with the model's case-insensitive comparison; everything
+    // else ranks numerically.
+    let text_ranking = match &value {
+        Scalar::String(_) => true,
+        Scalar::Blank => values.iter().any(|candidate| matches!(candidate, Scalar::String(_))),
+        _ => false,
+    };
+    if text_ranking {
+        let key = |candidate: &Scalar| match candidate {
+            Scalar::String(text) => text.to_lowercase(),
+            _ => String::new(),
+        };
+        let needle = key(&value);
+        // Only text and BLANK results take part in a text ranking; a numeric result has no text
+        // order to compare against.
+        let candidates: Vec<String> = values.iter().filter(|candidate| matches!(candidate, Scalar::String(_) | Scalar::Blank)).map(key).collect();
+        let better = |candidate: &String| match order {
+            SortOrder::Ascending => candidate < &needle,
+            SortOrder::Descending => candidate > &needle,
+        };
+        let rank = if dense {
+            let distinct: std::collections::BTreeSet<&str> = candidates.iter().filter(|candidate| better(candidate)).map(String::as_str).collect();
+            1 + distinct.len() as i64
+        } else {
+            1 + candidates.iter().filter(|candidate| better(candidate)).count() as i64
+        };
+        return Ok(Scalar::Integer(rank));
+    }
+    let number = value.to_number().unwrap_or(0.0);
     let numbers: Vec<f64> = values.iter().filter_map(|value| StatValue::from_scalar(value).map(StatValue::number)).collect();
-    if !value.is_finite() {
+    if !number.is_finite() {
         return Err(EvalError::new("RANKX value must be numeric"));
     }
-    Ok(Scalar::Integer(rank_of(value, &numbers, order, dense)))
+    Ok(Scalar::Integer(rank_of(number, &numbers, order, dense)))
 }
 
 fn dense_ties(value: &Scalar) -> Result<bool, EvalError> {

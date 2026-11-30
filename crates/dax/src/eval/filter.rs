@@ -1152,12 +1152,23 @@ fn apply_table_filter(ev: &Evaluator<'_>, table: &TableValue, filters: &mut Filt
     let Some(lineage) = table.lineage else {
         return;
     };
+    let mut positions = Vec::new();
+    let mut columns = Vec::new();
     for (position, column) in table.columns.iter().enumerate() {
         // Map by name: a table expression can expose a subset or a reordering of the model
         // columns (VALUES, DATESMTD, SELECTCOLUMNS).
         let Some(model_column) = ev.model().column_index(lineage, &column.name) else { continue };
-        let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-        filters.set(lineage, model_column, keys);
+        positions.push(position);
+        columns.push(model_column);
+    }
+    if columns.len() > 1 {
+        // A multi-column filter table is a set of rows: projecting it into independent column sets
+        // would admit combinations the table never held.
+        let rows = table.rows.iter().map(|row| positions.iter().filter_map(|position| row.get(*position)).map(distinct_key).collect());
+        filters.set_tuples(lineage, columns, rows);
+    } else if let Some((position, model_column)) = positions.first().zip(columns.first()) {
+        let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
+        filters.set(lineage, *model_column, keys);
     }
 }
 

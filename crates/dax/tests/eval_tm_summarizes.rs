@@ -637,12 +637,10 @@ fn summarize_rejects_cross_column_table_filters_that_leak_rows() {
     let expression =
         parse_expression("SUMMARIZE(FILTER(Sales, Sales[Amount] > Sales[Cost]), Sales[Region], \"T\", SUM(Sales[Amount]))").expect("parse");
     let bound = Binder::new(&model).bind_expression(&expression).expect("bind");
-    let message = match evaluator.evaluate_table(&bound) {
-        Ok(table) => panic!("cross-column filter should fail, returned {table:?}"),
-        Err(error) => error.to_string(),
-    };
-    assert!(message.contains("SUMMARIZE"), "error names the operation: {message}");
-    assert!(message.contains("table argument"), "error names the table argument: {message}");
+    let table = evaluator.evaluate_table(&bound).expect("cross-column filter evaluates");
+    // The filter's rows stay together as tuples, so East keeps only (5, 3) and (9, 8): 14, not the
+    // 19 the independent column sets {5, 9} x {3, 8} would leak.
+    assert_eq!(table.rows, vec![vec![Scalar::String("East".into()), Scalar::Decimal(14.0)]]);
 }
 
 #[test]
@@ -712,11 +710,13 @@ fn summarize_keeps_the_leak_check_when_a_group_set_overrides_an_outer_filter() {
     )
     .expect("parse");
     let bound = Binder::new(&model).bind_expression(&expression).expect("bind");
-    let message = match evaluator.evaluate_table(&bound) {
-        Ok(table) => panic!("a group that overrides the outer filter must still reject the leak, returned {table:?}"),
-        Err(error) => error.to_string(),
-    };
-    assert!(message.contains("outside the group"), "error names the leak: {message}");
+    let table = evaluator.evaluate_table(&bound).expect("overriding the outer filter evaluates");
+    // West is outside the outer East filter and still keeps only the rows its predicate admits:
+    // East 5 + 9 = 14, West 2 + 7 = 9 (the (2, 5) row stays out).
+    assert_eq!(
+        table.rows,
+        vec![vec![Scalar::String("East".into()), Scalar::Decimal(14.0)], vec![Scalar::String("West".into()), Scalar::Decimal(9.0)]]
+    );
 }
 
 #[test]
@@ -837,4 +837,52 @@ fn issue_subtotal_outside_summarize_reports_the_missing_context() {
         let error = evaluator.evaluate(&bound).expect_err("no SUMMARIZE context");
         assert!(error.message.contains("SUMMARIZE"), "{source}: {}", error.message);
     }
+}
+
+#[test]
+fn addmissingitems_defaults_to_all_columns_when_the_list_is_omitted() {
+    // "If not specified, all columns are returned": Region drives the restore even without an
+    // explicit show-all list, so North and the blank member come back with a blank amount.
+    let table = eval_table(
+        "ADDMISSINGITEMS(SUMMARIZECOLUMNS(Sales[Region], \"Amount\", \
+         CALCULATE(SUM(Sales[Amount]), Sales[Product] = \"Widget\")), Sales[Region])",
+    )
+    .expect("addmissingitems default");
+    assert_columns(&table, &["Region", "Amount"]);
+    assert_eq!(
+        table.rows,
+        vec![
+            vec![text("East"), money(15.0)],
+            vec![text("West"), money(20.0)],
+            vec![text("North"), Scalar::Blank],
+            vec![Scalar::Blank, Scalar::Blank],
+        ]
+    );
+}
+
+#[test]
+fn summarize_columns_rollup_filter_restricts_only_its_level() {
+    // The filter written after the Region level restricts the grand total to East (45) and leaves
+    // every detail row alone; applying it to the whole grouping would have dropped North and West.
+    let table = eval_table(
+        "SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Sales[Region], \"RegionTotal\", TREATAS({\"East\"}, Sales[Region])), \
+         \"Amount\", SUM(Sales[Amount]))",
+    )
+    .expect("rollup filter");
+    let total = table.rows.iter().find(|row| row[1] == Scalar::Boolean(true)).expect("grand total row");
+    assert_eq!(total[2], money(45.0), "the grand total is restricted to East");
+    let details: Vec<(Scalar, Scalar)> =
+        table.rows.iter().filter(|row| row[1] == Scalar::Boolean(false)).map(|row| (row[0].clone(), row[2].clone())).collect();
+    assert!(details.contains(&(text("West"), money(20.0))), "West keeps its detail row: {details:?}");
+    assert!(details.contains(&(text("North"), money(50.0))), "North keeps its detail row: {details:?}");
+}
+
+#[test]
+fn summarize_columns_auto_exist_uses_the_group_filters() {
+    // The outer East filter and NONVISUAL's West replace it for the grouping, so West exists as a
+    // group; the projection that decides visibility has to read the same filters or West vanishes.
+    let table =
+        eval_table("CALCULATETABLE(SUMMARIZECOLUMNS(Sales[Region], NONVISUAL(TREATAS({\"West\"}, Sales[Region]))), Sales[Region] = \"East\")")
+            .expect("auto-exist with nonvisual");
+    assert_eq!(table.rows, vec![vec![text("West")]]);
 }

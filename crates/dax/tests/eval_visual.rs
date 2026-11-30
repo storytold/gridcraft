@@ -282,3 +282,37 @@ fn aggregate_windows_skip_blank_values() {
     // Row 0: [10] -> 10. Row 1: [10, BLANK] -> 10. Row 2: [BLANK, 30] -> 30.
     assert_eq!(values, vec![Some(10.0), Some(10.0), Some(30.0)]);
 }
+
+#[test]
+fn next_tells_duplicate_axis_rows_apart_by_identity() {
+    // Every model column is the amount, so the first two rows are identical: the axis position
+    // has to come from the row identity, not from the first matching values.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) }],
+            rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(10)], vec![Scalar::Integer(30)]],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("ADDCOLUMNS(Sales, \"Result\", NEXT(Sales[Amount]))").expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    let table = evaluator.evaluate_table(&bound).expect("evaluates");
+    let index = table.column_index("Result").expect("Result column");
+    let values: Vec<Option<f64>> =
+        table.rows.iter().map(|row| row.get(index).and_then(|value| if value.is_blank() { None } else { value.to_number() })).collect();
+    assert_eq!(values, vec![Some(10.0), Some(30.0), None]);
+}
+
+#[test]
+fn a_rejected_visual_charge_stays_on_the_budget() {
+    // The third row's MOVINGAVERAGE window crosses the 10M-step budget. IFERROR swallows that
+    // rejection, but the charge stays recorded, so the following RUNNINGSUM cannot rescan the
+    // axis with a fresh budget.
+    let error = eval_table("ADDCOLUMNS(Sales, \"A\", IFERROR(MOVINGAVERAGE(Sales[Amount], 4000000), -1), \"B\", RUNNINGSUM(Sales[Amount]))")
+        .expect_err("the rejected charge stays on the budget");
+    assert!(error.contains("budget"), "{error}");
+}

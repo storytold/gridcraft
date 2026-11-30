@@ -165,11 +165,19 @@ impl RelationshipFlow {
     }
 }
 
+/// A set of column-value filters on one table, kept as whole rows: each entry lists the model
+/// columns and the values a row must have on them.
+pub type RowTuples = BTreeSet<(Vec<usize>, Vec<ScalarKey>)>;
+
 /// A set of column-value filters. A column with several keys is an OR; different columns are
 /// ANDed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FilterContext {
     pub filters: BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
+    /// Multi-column filters: a row of `table` must match one listed `(columns, values)` tuple. A
+    /// filter table with several columns is a set of *rows*, not independent per-column sets, so
+    /// `(A=1,B=1)` and `(A=2,B=2)` must not admit `(A=1,B=2)`.
+    pub tuples: BTreeMap<usize, RowTuples>,
     /// Relationship behaviour set by `USERELATIONSHIP`/`CROSSFILTER` inside CALCULATE:
     /// relationship index -> [`RelationshipFlow`].
     pub relationships: BTreeMap<usize, RelationshipFlow>,
@@ -178,6 +186,7 @@ pub struct FilterContext {
 impl FilterContext {
     pub fn clear(&mut self) {
         self.filters.clear();
+        self.tuples.clear();
     }
 
     pub fn set(&mut self, table: usize, column: usize, values: impl IntoIterator<Item = ScalarKey>) {
@@ -186,6 +195,22 @@ impl FilterContext {
 
     pub fn remove_table(&mut self, table: usize) {
         self.filters.retain(|(t, _), _| *t != table);
+        self.tuples.remove(&table);
+    }
+
+    /// Replaces `table`'s multi-column filter with the rows of a filter table, keeping each row's
+    /// values together.
+    pub(crate) fn set_tuples(&mut self, table: usize, columns: Vec<usize>, rows: impl Iterator<Item = Vec<ScalarKey>>) {
+        self.tuples.insert(table, rows.map(|values| (columns.clone(), values)).collect());
+    }
+
+    /// Whether `row` matches every multi-column filter of its table. A table without tuple
+    /// filters admits every row the per-column filters already keep.
+    fn matches_tuples(&self, table: usize, row: &[Scalar]) -> bool {
+        let Some(tuples) = self.tuples.get(&table) else { return true };
+        tuples.iter().any(|(columns, values)| {
+            columns.iter().zip(values).all(|(column, key)| row.get(*column).is_some_and(|value| *key == distinct_key(value)))
+        })
     }
 
     fn matches(&self, table: usize, column: usize, value: &Scalar) -> bool {
@@ -212,6 +237,9 @@ pub(crate) struct RowFrame {
     pub(crate) names: Vec<String>,
     pub(crate) values: Vec<Scalar>,
     pub(crate) model_columns: Vec<Option<usize>>,
+    /// The row's index in the table the iterator walked, when it knows: visual calculations use
+    /// it to tell duplicate axis rows apart by identity instead of by value.
+    pub(crate) position: Option<usize>,
 }
 
 impl RowFrame {
@@ -582,6 +610,10 @@ impl<'a> Evaluator<'a> {
         filters: &FilterContext,
         visited: &mut BTreeSet<usize>,
     ) -> Option<Vec<usize>> {
+        // Tuple filters are not expressible as per-column scans, so the row path applies them.
+        if filters.tuples.contains_key(&table) {
+            return None;
+        }
         let column_count = self.model.tables.get(table).map_or(0, |model_table| model_table.columns.len());
         let mut rows: Option<Vec<usize>> = None;
         for ((filter_table, column), keys) in &filters.filters {
@@ -696,6 +728,7 @@ impl<'a> Evaluator<'a> {
             })
             .filter(|row| {
                 model_table.columns.iter().enumerate().all(|(column, _)| row.get(column).is_none_or(|value| filters.matches(table, column, value)))
+                    && filters.matches_tuples(table, row)
             })
             .collect();
 
@@ -1178,8 +1211,8 @@ impl<'a> Evaluator<'a> {
                     expressions.push(expr);
                 }
                 let mut rows = Vec::new();
-                for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
+                for (position, row) in table.rows.iter().enumerate() {
+                    ctx.rows.push(frame_for_at(self, &table, row, position));
                     let mut out = if select { Vec::new() } else { row.clone() };
                     for expr in &expressions {
                         out.push(self.eval(expr, ctx)?);
@@ -1634,6 +1667,39 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(())
             }
+            BoundExpr::Call { spec, args } if spec.name == "ALLCROSSFILTERED" => {
+                // `ALLCROSSFILTERED` removes the filters on its table and on every table that
+                // cross-filters it. The active relationships are the propagation paths, so every
+                // table reachable from it in either direction stops restricting it.
+                let Some(BoundExpr::Table(table)) = args.first() else {
+                    return Err(EvalError::new("ALLCROSSFILTERED needs a table reference"));
+                };
+                let mut reachable = BTreeSet::from([*table]);
+                loop {
+                    let mut grew = false;
+                    for relationship in &self.model.relationships {
+                        if relationship.inactive {
+                            continue;
+                        }
+                        let (Some(from), Some(to)) =
+                            (self.model.table_index(&relationship.from_table), self.model.table_index(&relationship.to_table))
+                        else {
+                            continue;
+                        };
+                        if reachable.contains(&from) || reachable.contains(&to) {
+                            grew |= reachable.insert(from);
+                            grew |= reachable.insert(to);
+                        }
+                    }
+                    if !grew {
+                        break;
+                    }
+                }
+                for table in reachable {
+                    filters.remove_table(table);
+                }
+                Ok(())
+            }
             _ => {
                 // A table expression filter replaces the existing filters on its table (that is
                 // what makes `CALCULATE(expr, PREVIOUSMONTH(Date[Date]))` override a Month
@@ -1643,12 +1709,23 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("CALCULATE table filter has no source table"));
                 };
                 filters.remove_table(table_index);
+                let mut positions = Vec::new();
+                let mut columns = Vec::new();
                 for (position, column) in table.columns.iter().enumerate() {
                     // A table expression may expose a subset/reordering of the model columns
                     // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.
                     let Some(model_column) = self.model.column_index(table_index, &column.name) else { continue };
-                    let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-                    filters.set(table_index, model_column, keys);
+                    positions.push(position);
+                    columns.push(model_column);
+                }
+                if columns.len() > 1 {
+                    // A multi-column filter table is a set of rows, so its columns stay together:
+                    // `(A=1, B=1)` and `(A=2, B=2)` must not admit `(A=1, B=2)`.
+                    let rows = table.rows.iter().map(|row| positions.iter().filter_map(|position| row.get(*position)).map(distinct_key).collect());
+                    filters.set_tuples(table_index, columns, rows);
+                } else if let Some((position, model_column)) = positions.first().zip(columns.first()) {
+                    let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
+                    filters.set(table_index, *model_column, keys);
                 }
                 Ok(())
             }
