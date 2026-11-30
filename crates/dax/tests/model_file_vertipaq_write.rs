@@ -164,3 +164,22 @@ fn opt_in_export_for_the_excel_oracle() {
         std::fs::write(dump, serde_json::to_vec_pretty(&model).expect("serialize")).expect("write dump");
     }
 }
+
+#[test]
+fn relationship_and_table_metadata_edits_are_rejected() {
+    let Some(base) = fixture() else { return };
+    // The writer rewrites column payloads only: an activity, multiplicity or visibility change
+    // would be written with the container's metadata, silently dropping the caller's intent.
+    let mut model = read_model(&base).expect("read");
+    if let Some(relationship) = model.relationships.first_mut() {
+        relationship.active = !relationship.active;
+        let error = write_model(&base, &model).expect_err("an activity edit must be rejected");
+        assert!(matches!(error, gridcraft_dax::model_file::ModelFileError::Unsupported(_)), "{error:?}");
+    }
+    let mut model = read_model(&base).expect("read");
+    if let Some(table) = model.tables.first_mut() {
+        table.visible = !table.visible;
+        let error = write_model(&base, &model).expect_err("a visibility edit must be rejected");
+        assert!(matches!(error, gridcraft_dax::model_file::ModelFileError::Unsupported(_)), "{error:?}");
+    }
+}

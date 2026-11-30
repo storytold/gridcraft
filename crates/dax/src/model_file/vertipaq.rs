@@ -109,7 +109,7 @@ fn i32_at(payload: &[u8], index: usize) -> Result<i32> {
 const MAX_SEGMENT_RECORDS: usize = 64 * 1024 * 1024;
 /// Column-wide bound on decoded ids: one column may span several segments, and `output` grows for
 /// all of them before the caller compares the length with its row count.
-const MAX_COLUMN_RECORDS: usize = 128 * 1024 * 1024;
+pub(crate) const MAX_COLUMN_RECORDS: usize = 128 * 1024 * 1024;
 
 /// Decodes one column-data `.idf` into exactly `segments[i].records` ids per segment.
 ///

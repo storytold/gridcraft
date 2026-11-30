@@ -546,6 +546,31 @@ fn parse_vdir(bytes: &[u8]) -> Result<Vec<VdirEntry>> {
     Ok(entries)
 }
 
+/// Checks that every stored file lies inside the data section and no two partially overlap.
+///
+/// Files live between the data section's start and the virtual directory; running past either end
+/// would let an entry alias the directory or the header. Two entries may share a range (the writer
+/// deduplicates identical files), but a partial overlap means one file's bytes start inside
+/// another's.
+fn validate_entry_ranges(entries: &[VdirEntry], data_offset: usize, vdir_offset: usize) -> Result<()> {
+    for entry in entries {
+        let end = entry.offset.checked_add(entry.size).ok_or_else(|| ModelFileError::Corrupt("file offset overflow".into()))?;
+        if end > vdir_offset || entry.offset < data_offset {
+            return Err(ModelFileError::Corrupt(format!("file {} lies outside the data section", entry.path)));
+        }
+    }
+    let mut ranges: Vec<(usize, usize, &str)> =
+        entries.iter().filter(|entry| entry.size > 0).map(|entry| (entry.offset, entry.offset + entry.size, entry.path.as_str())).collect();
+    ranges.sort_unstable();
+    for pair in ranges.windows(2) {
+        let ((start, end, path), (next_start, next_end, next_path)) = (pair[0], pair[1]);
+        if end > next_start && (start, end) != (next_start, next_end) {
+            return Err(ModelFileError::Corrupt(format!("files {path} and {next_path} overlap")));
+        }
+    }
+    Ok(())
+}
+
 struct Container<'a> {
     header: Header,
     entries: Vec<VdirEntry>,
@@ -571,12 +596,7 @@ impl<'a> Container<'a> {
         if entries.len() != header.files {
             return Err(ModelFileError::Corrupt(format!("virtual directory lists {} files but the header declares {}", entries.len(), header.files)));
         }
-        for entry in &entries {
-            let end = entry.offset.checked_add(entry.size).ok_or_else(|| ModelFileError::Corrupt("file offset overflow".into()))?;
-            if end > data.len() || entry.offset < header.data_offset {
-                return Err(ModelFileError::Corrupt(format!("file {} lies outside the data section", entry.path)));
-            }
-        }
+        validate_entry_ranges(&entries, header.data_offset, header.vdir_offset)?;
         let container = Self { header, entries, data };
         if container.header.error_code {
             // Validate every CRC once, including files this reader never decodes: a corrupt
@@ -747,17 +767,6 @@ fn normalize_reference(reference: &str) -> String {
     value.replace("]]", "]").trim().to_string()
 }
 
-fn find_ci(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    if needle.is_empty() || from >= haystack.len() {
-        return None;
-    }
-    let rest = haystack.get(from..)?;
-    if needle.len() > rest.len() {
-        return None;
-    }
-    rest.windows(needle.len()).position(|window| window.eq_ignore_ascii_case(needle)).map(|index| index + from)
-}
-
 fn skip_ws(bytes: &[u8], mut index: usize) -> usize {
     while bytes.get(index).is_some_and(|byte| byte.is_ascii_whitespace()) {
         index += 1;
@@ -795,7 +804,20 @@ fn parse_measure_statements(text: &str) -> Result<Vec<ModelMeasure>> {
     let mut measures = Vec::new();
     let mut cursor = 0usize;
     const KEYWORD: &[u8] = b"CREATE MEASURE";
-    while let Some(position) = find_ci(bytes, KEYWORD, cursor) {
+    while cursor < bytes.len() {
+        // A declaration only counts at the start of a statement: a `CREATE MEASURE` inside a
+        // comment is a comment, and a statement such as `CALCULATE` after one stays untouched.
+        let start = skip_trivia(bytes, cursor);
+        if start >= bytes.len() {
+            break;
+        }
+        let end = find_statement_end(bytes, start);
+        let statement = bytes.get(start..end).unwrap_or_default();
+        if !(statement.len() >= KEYWORD.len() && statement_slice_ci(statement, 0, KEYWORD)) {
+            cursor = if end < bytes.len() { end + 1 } else { bytes.len() };
+            continue;
+        }
+        let position = start;
         let mut index = position + KEYWORD.len();
         index = skip_ws(bytes, index);
         let (table, after_table) = parse_quoted_table(bytes, index).ok_or_else(|| {
@@ -823,6 +845,38 @@ fn parse_measure_statements(text: &str) -> Result<Vec<ModelMeasure>> {
         cursor = if end < bytes.len() { end + 1 } else { bytes.len() };
     }
     Ok(measures)
+}
+
+/// The first index at or after `from` that is not whitespace or inside a comment.
+///
+/// Comments are the two line forms and the block form [`find_statement_end`] understands, so a
+/// `CREATE MEASURE` inside one is never mistaken for a declaration.
+fn skip_trivia(bytes: &[u8], from: usize) -> usize {
+    let mut index = from;
+    while index < bytes.len() {
+        match (bytes[index], bytes.get(index + 1).copied()) {
+            (b' ' | b'\t' | b'\r' | b'\n', _) => index += 1,
+            (b'/', Some(b'/')) | (b'-', Some(b'-')) => {
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+            }
+            (b'/', Some(b'*')) => {
+                index += 2;
+                while index < bytes.len() && !(bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/')) {
+                    index += 1;
+                }
+                index = index.saturating_add(2).min(bytes.len());
+            }
+            _ => return index,
+        }
+    }
+    index
+}
+
+/// Whether `bytes[at..]` starts with `prefix`, ASCII case-insensitively.
+fn statement_slice_ci(bytes: &[u8], at: usize, prefix: &[u8]) -> bool {
+    bytes.get(at..at.saturating_add(prefix.len())).is_some_and(|slice| slice.eq_ignore_ascii_case(prefix))
 }
 
 /// Finds the `;` terminating a measure formula, skipping quoted strings, bracketed identifiers
@@ -1312,43 +1366,89 @@ fn rebuild(header: &Header, entries: &[VdirEntry], blobs: &[Vec<u8>]) -> Result<
     Ok(output)
 }
 
-fn update_log_content(content: &[u8], storage_path: &str, new_size: usize) -> Option<Vec<u8>> {
-    let text = decode_utf16(content.strip_prefix(&[0xFF, 0xFE]).unwrap_or(content), true).ok()?;
+fn update_log_content(content: &[u8], storage_path: &str, new_size: usize) -> Result<Option<Vec<u8>>> {
+    let Ok(text) = decode_utf16(content.strip_prefix(&[0xFF, 0xFE]).unwrap_or(content), true) else {
+        return Ok(None);
+    };
     let mut changed = false;
     let mut output = String::with_capacity(text.len());
     let mut cursor = 0usize;
-    while let Some(start_relative) = text.get(cursor..).and_then(|rest| rest.find("<BackupFile>")) {
-        let start = cursor + start_relative;
-        let Some(end_relative) = text.get(start..).and_then(|rest| rest.find("</BackupFile>")) else {
-            break;
-        };
-        let end = start + end_relative + "</BackupFile>".len();
-        let block = text.get(start..end)?;
-        // `script_from_log` selects through the parsed-XML `StoragePath` text, which the reader
-        // XML-decodes (`&#83;CRIPT` reads as `SCRIPT`). Decode the same way here or a
-        // size-changing rewrite returns a container with a stale log Size.
-        let is_target = block
-            .find("<StoragePath>")
-            .and_then(|index| block.get(index + "<StoragePath>".len()..))
-            .and_then(|rest| rest.find("</StoragePath>").map(|close| (rest, close)))
-            .is_some_and(|(rest, close)| rest.get(..close).is_some_and(|raw| decode_storage_path(raw) == storage_path.trim()));
-        if is_target && let Ok(updated) = replace_tag_text(block, "Size", &new_size.to_string()) {
-            output.push_str(text.get(cursor..start)?);
+    // `script_from_log` parses the log as XML and matches by local element name, so a namespace
+    // prefix cannot hide an entry; match the same way here.
+    while let Some((start, _, _, end)) = find_element_span(&text, cursor, "BackupFile") {
+        let block = text.get(start..end).ok_or_else(|| ModelFileError::Corrupt("LOG entry bounds".into()))?;
+        // The reader XML-decodes the `StoragePath` text (`&#83;CRIPT` reads as `SCRIPT`); do the
+        // same or a size-changing rewrite returns a container with a stale log Size.
+        let is_target = find_element_span(block, 0, "StoragePath")
+            .and_then(|(_, open_end, close_start, _)| block.get(open_end..close_start))
+            .is_some_and(|raw| decode_storage_path(raw) == storage_path.trim());
+        if is_target {
+            let Some(updated) = replace_element_text(block, "Size", &new_size.to_string()) else {
+                return Err(ModelFileError::Corrupt(format!("the LOG entry for {storage_path} has no Size element")));
+            };
+            output.push_str(text.get(cursor..start).ok_or_else(|| ModelFileError::Corrupt("LOG bounds".into()))?);
             output.push_str(&updated);
             cursor = end;
             changed = true;
             continue;
         }
-        output.push_str(text.get(cursor..end)?);
+        output.push_str(text.get(cursor..end).ok_or_else(|| ModelFileError::Corrupt("LOG bounds".into()))?);
         cursor = end;
     }
-    output.push_str(text.get(cursor..)?);
+    output.push_str(text.get(cursor..).ok_or_else(|| ModelFileError::Corrupt("LOG bounds".into()))?);
     if !changed {
-        return None;
+        return Ok(None);
     }
     let mut bytes = vec![0xFF, 0xFE];
     bytes.extend_from_slice(&encode_utf16(&output));
-    Some(bytes)
+    Ok(Some(bytes))
+}
+
+/// The next `<[prefix:]name …>…</[prefix:]name>` element: `(start, inner_start, inner_end, end)`.
+fn find_element_span(text: &str, from: usize, name: &str) -> Option<(usize, usize, usize, usize)> {
+    let mut cursor = from;
+    while let Some((open_start, open_end)) = find_tag(text, cursor, name, false) {
+        if let Some((close_start, close_end)) = find_tag(text, open_end, name, true) {
+            return Some((open_start, open_end, close_start, close_end));
+        }
+        cursor = open_end;
+    }
+    None
+}
+
+/// The next `<[prefix:]name …>` (or `</…>`) tag whose local name is `name`: `(start, after '>')`.
+fn find_tag(text: &str, from: usize, name: &str, closing: bool) -> Option<(usize, usize)> {
+    let mut search = from;
+    while let Some(at) = text.get(search..)?.find('<') {
+        let start = search + at;
+        let body = text.get(start..)?;
+        let after = if closing { body.strip_prefix("</") } else { body.strip_prefix('<') };
+        if let Some(after) = after
+            && !after.starts_with('!')
+            && !after.starts_with('?')
+        {
+            let name_len = after.find(|c: char| c.is_whitespace() || c == '>' || c == '/').unwrap_or(after.len());
+            let tag = after.get(..name_len)?;
+            let local = tag.rsplit(':').next().unwrap_or(tag);
+            if local.eq_ignore_ascii_case(name)
+                && let Some(offset) = after.find('>')
+            {
+                return Some((start, start + (body.len() - after.len()) + offset + 1));
+            }
+        }
+        search = start + 1;
+    }
+    None
+}
+
+/// `element` with the text of its `<[prefix:]name>` child replaced; `None` when it has none.
+fn replace_element_text(element: &str, name: &str, value: &str) -> Option<String> {
+    let (_, inner_start, inner_end, _) = find_element_span(element, 0, name)?;
+    let mut out = String::with_capacity(element.len() + value.len());
+    out.push_str(element.get(..inner_start)?);
+    out.push_str(value);
+    out.push_str(element.get(inner_end..)?);
+    Some(out)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1423,7 +1523,7 @@ pub fn write_measures(data: &[u8], measures: &[ModelMeasure]) -> Result<Vec<u8>>
     // Keep the backup log's per-file Size in sync with the rewritten script.
     if let Some(log_index) = container.entries.iter().position(|entry| entry.path.eq_ignore_ascii_case("LOG"))
         && let Ok(log_content) = container.decode_entry(&container.entries[log_index])
-        && let Some(updated) = update_log_content(&log_content, &script_entry.path, new_xml.len())
+        && let Some(updated) = update_log_content(&log_content, &script_entry.path, new_xml.len())?
     {
         let blob = encode_file(&updated, false, container.header.error_code)?;
         if let Some(slot) = blobs.get_mut(log_index) {
@@ -1670,11 +1770,71 @@ mod tests {
             .into_iter()
             .chain(encode_utf16("<BackupLog><BackupFile><Path>x</Path><StoragePath>&#83;CRIPT</StoragePath><Size>7</Size></BackupFile></BackupLog>"))
             .collect::<Vec<u8>>();
-        let updated = update_log_content(&content, "SCRIPT", 42).ok_or_else(|| ModelFileError::Corrupt("the encoded path must match".into()))?;
+        let updated = update_log_content(&content, "SCRIPT", 42)?.ok_or_else(|| ModelFileError::Corrupt("the encoded path must match".into()))?;
         let text = decode_utf16(&updated[2..], true)?;
         assert!(text.contains("<StoragePath>&#83;CRIPT</StoragePath>"), "the stored bytes keep their encoding: {text}");
         assert!(text.contains("<Size>42</Size>"), "the size is updated for the decoded match: {text}");
         assert!(!text.contains("<Size>7</Size>"), "no stale size remains: {text}");
         Ok(())
+    }
+
+    #[test]
+    fn a_prefixed_log_entry_is_updated_like_the_reader_matches_it() -> Result<()> {
+        // `script_from_log` parses the log as XML and matches local names, so a prefixed entry is
+        // the same entry; the text scan matched only the literal unprefixed spelling before.
+        let content = [0xFF, 0xFE]
+            .into_iter()
+            .chain(encode_utf16(
+                "<x:BackupLog xmlns:x=\"urn:x\"><x:BackupFile><x:Path>x</x:Path><x:StoragePath>SCRIPT</x:StoragePath><x:Size>7</x:Size></x:BackupFile></x:BackupLog>",
+            ))
+            .collect::<Vec<u8>>();
+        let updated = update_log_content(&content, "SCRIPT", 42)?.ok_or_else(|| ModelFileError::Corrupt("the prefixed entry must match".into()))?;
+        let text = decode_utf16(&updated[2..], true)?;
+        assert!(text.contains("<x:Size>42</x:Size>"), "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_log_entry_without_a_size_is_an_error() {
+        // Rebuilding with a stale size would corrupt the manifest, so the missing element is
+        // reported instead of silently leaving the old size in place.
+        let content = [0xFF, 0xFE]
+            .into_iter()
+            .chain(encode_utf16("<BackupLog><BackupFile><Path>x</Path><StoragePath>SCRIPT</StoragePath></BackupFile></BackupLog>"))
+            .collect::<Vec<u8>>();
+        assert!(matches!(update_log_content(&content, "SCRIPT", 42), Err(ModelFileError::Corrupt(_))));
+    }
+
+    #[test]
+    fn a_measure_declaration_behind_a_comment_is_not_a_measure() -> Result<()> {
+        // The script is scanned statement by statement: the comment mentions the keyword, and the
+        // `CALCULATE` command after it must survive untouched.
+        let script = "<Load xmlns=\"http://schemas.microsoft.com/analysisservices/2003/engine\"><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands><Command><Text>-- CREATE MEASURE 'Sales'[Ghost]=1;\nCREATE MEASURE 'Sales'[Real]=SUM(Sales[Amount]);\nCALCULATE;\n/* CREATE MEASURE 'X'[Y]=2; */</Text></Command></Commands><CalculationProperties/></MdxScript></ObjectDefinition></Load>";
+        let container = synthetic_container(script)?;
+        let measures = read_measures(&container)?;
+        assert_eq!(measures.len(), 1, "{measures:?}");
+        assert_eq!(measures[0].name, "Real");
+        Ok(())
+    }
+
+    #[test]
+    fn entry_ranges_must_stay_in_the_data_section_and_not_partially_overlap() {
+        let entry = |path: &str, size: usize, offset: usize| VdirEntry {
+            path: path.to_string(),
+            size,
+            offset,
+            delete: "false".into(),
+            created: "0".into(),
+            access: "0".into(),
+            last_write: "0".into(),
+        };
+        // Inside the section: a shared range is fine (the writer deduplicates identical files).
+        assert!(validate_entry_ranges(&[entry("A", 16, 4096), entry("B", 16, 4096), entry("C", 16, 4112)], 4096, 8192).is_ok());
+        // A file reaching into the virtual directory, starting at it, or before the data section.
+        assert!(validate_entry_ranges(&[entry("A", 32, 8176)], 4096, 8192).is_err());
+        assert!(validate_entry_ranges(&[entry("A", 32, 8192)], 4096, 8192).is_err());
+        assert!(validate_entry_ranges(&[entry("A", 16, 0)], 4096, 8192).is_err());
+        // A partial overlap hides one file's bytes inside another's.
+        assert!(validate_entry_ranges(&[entry("A", 32, 4096), entry("B", 32, 4112)], 4096, 8192).is_err());
     }
 }

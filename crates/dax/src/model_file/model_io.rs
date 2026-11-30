@@ -614,6 +614,20 @@ fn row_count_of(columns: &[ColumnMeta]) -> usize {
     columns.iter().map(|column| column.stats.row_count).max().unwrap_or(0)
 }
 
+/// Refuses a row count the reader would materialize without bound.
+///
+/// `RowCount` comes from the file's metadata, so a hostile container could declare billions of
+/// rows and make a one-blank-per-row allocation succeed or abort the process.
+fn check_row_count(row_count: usize, table: &str) -> Result<()> {
+    if row_count > crate::model_file::vertipaq::MAX_COLUMN_RECORDS {
+        return Err(ModelFileError::Corrupt(format!(
+            "table {table} declares {row_count} rows, over the limit of {}",
+            crate::model_file::vertipaq::MAX_COLUMN_RECORDS
+        )));
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------------
 // Reading
 // ---------------------------------------------------------------------------------------------
@@ -706,18 +720,11 @@ fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) ->
             }
             ColumnEncoding::HashNumeric { real, .. } => {
                 let index = usize::try_from(*id - 3).map_err(|_| ModelFileError::Corrupt("numeric id".into()))?;
-                let raw = numbers
+                let entry = numbers
                     .as_ref()
                     .and_then(|(_, values)| values.get(index).copied())
                     .ok_or_else(|| ModelFileError::Corrupt(format!("numeric id {id} is outside the dictionary")))?;
-                let raw = if *real { f64::from_bits(raw as u64) } else { raw as f64 };
-                match kind {
-                    ColumnKind::Currency => Scalar::Currency(round_currency(raw / 100.0)),
-                    ColumnKind::Date => Scalar::DateTime(raw),
-                    ColumnKind::Boolean => Scalar::Boolean(raw != 0.0),
-                    ColumnKind::Real => Scalar::Decimal(raw),
-                    _ => Scalar::Integer(raw as i64),
-                }
+                numeric_dictionary_value(kind, *real, entry)
             }
             ColumnEncoding::None => Scalar::Blank,
         };
@@ -725,6 +732,27 @@ fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) ->
     }
     let encoded_bytes = idf.len();
     Ok((values, ids, encoded_bytes, dictionary_size))
+}
+
+/// One numeric dictionary entry as a model value.
+///
+/// An integer dictionary holds exact i64s, so it is copied as it is: going through `f64` would
+/// round values above 2^53 and make the column depend on its opposite neighbour.
+fn numeric_dictionary_value(kind: ColumnKind, real: bool, entry: i64) -> Scalar {
+    if !real && !matches!(kind, ColumnKind::Currency | ColumnKind::Date | ColumnKind::Real) {
+        return match kind {
+            ColumnKind::Boolean => Scalar::Boolean(entry != 0),
+            _ => Scalar::Integer(entry),
+        };
+    }
+    let raw = if real { f64::from_bits(entry as u64) } else { entry as f64 };
+    match kind {
+        ColumnKind::Currency => Scalar::Currency(round_currency(raw / 100.0)),
+        ColumnKind::Date => Scalar::DateTime(raw),
+        ColumnKind::Boolean => Scalar::Boolean(raw != 0.0),
+        ColumnKind::Real => Scalar::Decimal(raw),
+        _ => Scalar::Integer(raw as i64),
+    }
 }
 
 fn round_currency(value: f64) -> i64 {
@@ -791,6 +819,7 @@ pub fn read_model(data: &[u8]) -> Result<ModelData> {
             .map(|info| info.attributes.iter().map(|(id, (name, _))| (id.clone(), name.clone())).collect())
             .unwrap_or_default();
         let row_count = row_count_of(&table.columns);
+        check_row_count(row_count, &dimension.name)?;
         let mut columns = Vec::new();
         for column in &table.columns {
             if column.row_number {
@@ -821,6 +850,7 @@ pub fn column_metrics(data: &[u8]) -> Result<Vec<ModelColumnMetrics>> {
     for dimension in &order {
         let Some(table) = layout.table(&dimension.id) else { continue };
         let row_count = row_count_of(&table.columns);
+        check_row_count(row_count, &dimension.name)?;
         for column in &table.columns {
             if column.row_number {
                 continue;
@@ -997,6 +1027,7 @@ fn check_type(column: &ColumnMeta, model_column: &ModelColumnData) -> Result<()>
 fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, previous: &ModelData) -> Result<WritePlan> {
     let order = layout.dimensions_in_order()?;
     let mut tables: Vec<TableWrite> = Vec::new();
+    let mut matched_tables: BTreeSet<String> = BTreeSet::new();
     for dimension in &order {
         let Some(table) = layout.table(&dimension.id) else {
             return Err(ModelFileError::Corrupt(format!("cube dimension {} has no table metadata", dimension.id)));
@@ -1004,6 +1035,16 @@ fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pr
         let Some(table_model) = model_table(model, &dimension.name) else {
             return Err(ModelFileError::InvalidModel(format!("table {} is missing from the model", dimension.name)));
         };
+        // The write path rewrites column payloads only; a table whose visibility (or existence)
+        // differs would be written with the container's metadata and the caller's intent silently
+        // dropped, so it is refused instead.
+        if table_model.visible != dimension.visible {
+            return Err(ModelFileError::Unsupported(format!(
+                "table {} changes its visibility; the writer only rewrites column data",
+                dimension.name
+            )));
+        }
+        matched_tables.insert(table_model.name.clone());
         let names: BTreeMap<String, String> = layout
             .dimension(&dimension.id)
             .map(|info| info.attributes.iter().map(|(id, (name, _))| (id.clone(), name.clone())).collect())
@@ -1109,6 +1150,13 @@ fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pr
         tables.push(TableWrite { id: dimension.id.clone(), name: dimension.name.clone(), unchanged, rows, columns });
     }
 
+    // A model table with no base dimension cannot be written: the container's cube lists the
+    // dimensions, and the writer only updates the column payloads of the ones it knows.
+    for table in &model.tables {
+        if !matched_tables.iter().any(|name| name.eq_ignore_ascii_case(&table.name)) {
+            return Err(ModelFileError::InvalidModel(format!("table {} has no base dimension in the container", table.name)));
+        }
+    }
     let expected: BTreeSet<(String, String, String, String)> = model
         .relationships
         .iter()
@@ -1145,6 +1193,21 @@ fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pr
                 .and_then(|info| info.attributes.get(&relationship.to_attribute))
                 .map(|(name, _)| name.clone())
                 .unwrap_or_else(|| relationship.to_attribute.clone());
+            let container_multiplicity = relationship_multiplicity(&relationship.from_multiplicity, &relationship.to_multiplicity);
+            let requested = model.relationships.iter().find(|candidate| {
+                candidate.foreign_table.eq_ignore_ascii_case(&from_name)
+                    && candidate.foreign_column.eq_ignore_ascii_case(&from_display)
+                    && candidate.primary_table.eq_ignore_ascii_case(&to_name)
+                    && candidate.primary_column.eq_ignore_ascii_case(&to_display)
+            });
+            if let Some(requested) = requested
+                && (requested.active != relationship.active || requested.multiplicity != container_multiplicity)
+            {
+                return Err(ModelFileError::Unsupported(format!(
+                    "relationship {} changes its activity or multiplicity; the writer only rewrites column data",
+                    relationship.id
+                )));
+            }
             actual.insert((
                 from_name.to_ascii_lowercase(),
                 from_display.to_ascii_lowercase(),
@@ -1191,6 +1254,16 @@ fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pr
         return Err(ModelFileError::InvalidModel("the model's relationships do not match the base container".into()));
     }
     Ok(WritePlan { tables, relationships, measures: model.measures.clone() })
+}
+
+/// The multiplicity a container's `from`/`to` cardinalities describe.
+fn relationship_multiplicity(from: &str, to: &str) -> RelationshipMultiplicity {
+    match (from, to) {
+        ("Many", "One") => RelationshipMultiplicity::ManyToOne,
+        ("One", "Many") => RelationshipMultiplicity::OneToMany,
+        ("One", "One") => RelationshipMultiplicity::OneToOne,
+        _ => RelationshipMultiplicity::Unknown,
+    }
 }
 
 /// Plans a text column's dictionary under the model collation: ids start at 3, blanks are id 2.
@@ -1421,27 +1494,9 @@ fn build_hierarchy_write(layout: &ModelLayout, name: &str, positions: &[u32]) ->
     let Some((_, _, xml)) = layout.hierarchies.iter().find(|(_, hierarchy, _)| hierarchy == name) else {
         return Ok(None);
     };
-    // Excel reserves three trailing positions after the distinct data ids (plus the null id when
-    // present) and sizes each segment by the number of distinct ids including null.
-    let non_null_distinct = positions.len();
-    let has_nulls = positions.first() == Some(&2);
-    let non_null_distinct = non_null_distinct.saturating_sub(usize::from(has_nulls));
-    let total = non_null_distinct.saturating_add(3);
+    let (ids, inverse, total) = hierarchy_mapping(positions)?;
     let records_per_segment = positions.len().max(1);
     let segments = total.div_ceil(records_per_segment);
-    let mut ids: Vec<i64> = positions.iter().map(|id| i64::from(*id)).collect();
-    // The mapping lists the actual data ids in value order (ids are assigned in value order by
-    // both the hash and the value encodings), not a synthetic 3..n range: value-encoded columns
-    // legitimately have gaps between ids. The reserved tail is zero-filled.
-    ids.resize(total, 0);
-    let mut inverse = vec![0i64; total];
-    for (position, id) in ids.iter().enumerate() {
-        if let Ok(index) = usize::try_from(*id)
-            && let Some(slot) = inverse.get_mut(index)
-        {
-            *slot = i64::try_from(position).map_err(|_| ModelFileError::TooLarge)?;
-        }
-    }
     // Excel splits the arrays into `segments` records of `records_per_segment` values each (the
     // last one shorter). Reproduce that shape; each record is an independent bit-packed array.
     let encode_segments = |values: &[i64]| -> Result<Vec<u8>> {
@@ -1472,6 +1527,30 @@ fn build_hierarchy_write(layout: &ModelLayout, name: &str, positions: &[u32]) ->
     Ok(Some(HierarchyWrite { name: name.to_string(), total, records_per_segment, segments, files }))
 }
 
+/// The `POS_TO_ID` and `ID_TO_POS` arrays of a hierarchy, and their length.
+///
+/// Excel reserves three trailing positions after the distinct data ids (plus the null id when
+/// present). The ids are the actual data ids in value order (both encodings assign them in value
+/// order), and a value-encoded column can leave gaps between them: the arrays reach the largest id
+/// so no id is left unmapped, and the gap slots stay zero-filled.
+fn hierarchy_mapping(positions: &[u32]) -> Result<(Vec<i64>, Vec<i64>, usize)> {
+    let has_nulls = positions.first() == Some(&2);
+    let non_null_distinct = positions.len().saturating_sub(usize::from(has_nulls));
+    let highest_id = positions.iter().copied().max().map_or(0usize, |id| id as usize);
+    let total = non_null_distinct.saturating_add(3).max(highest_id.saturating_add(1));
+    let mut ids: Vec<i64> = positions.iter().map(|id| i64::from(*id)).collect();
+    ids.resize(total, 0);
+    let mut inverse = vec![0i64; total];
+    for (position, id) in ids.iter().enumerate() {
+        if let Ok(index) = usize::try_from(*id)
+            && let Some(slot) = inverse.get_mut(index)
+        {
+            *slot = i64::try_from(position).map_err(|_| ModelFileError::TooLarge)?;
+        }
+    }
+    Ok((ids, inverse, total))
+}
+
 fn build_relationship_index(from: &ColumnWrite, to: &ColumnWrite, idf_name: String) -> Result<RelationshipWrite> {
     // The same collation the dictionaries use: a foreign `"east"` joins a primary `"East"` when the
     // model folds case.
@@ -1482,7 +1561,12 @@ fn build_relationship_index(from: &ColumnWrite, to: &ColumnWrite, idf_name: Stri
         }
     }
     let maximum_id = from.ids.iter().copied().max().unwrap_or(2);
-    let records = usize::try_from(maximum_id).unwrap_or(0).saturating_add(1).max(3);
+    let records = usize::try_from(maximum_id).map_err(|_| ModelFileError::TooLarge)?.saturating_add(1).max(3);
+    // The index is one entry per data id: a hostile or corrupt id range must not allocate without
+    // bound.
+    if records > crate::model_file::vertipaq::MAX_COLUMN_RECORDS {
+        return Err(ModelFileError::TooLarge);
+    }
     let mut index = vec![-1i64; records];
     let mut seen = BTreeSet::new();
     for (row, id) in from.ids.iter().enumerate() {
@@ -2184,6 +2268,63 @@ mod tests {
         // A non-text value is still refused.
         assert!(string_dictionary(&[Scalar::Integer(1)], "Region").is_err());
         Ok(())
+    }
+
+    #[test]
+    fn a_long_dictionary_integer_entry_stays_exact() {
+        // 2^53 + 1 has no f64 neighbour: the integer path must return the stored i64.
+        let boundary = 9_007_199_254_740_993i64;
+        assert_eq!(numeric_dictionary_value(ColumnKind::Integer, false, boundary), Scalar::Integer(boundary));
+        assert_eq!(numeric_dictionary_value(ColumnKind::Boolean, false, 1), Scalar::Boolean(true));
+        // A real dictionary and the fixed-point kinds keep their unit conversions: the long
+        // dictionary stores currency in hundredths of a currency unit.
+        assert_eq!(numeric_dictionary_value(ColumnKind::Currency, false, 12_345), Scalar::Currency(1_234_500));
+        assert_eq!(numeric_dictionary_value(ColumnKind::Date, false, 45_000), Scalar::DateTime(45_000.0));
+    }
+
+    #[test]
+    fn a_model_table_without_a_base_dimension_is_rejected() {
+        // The container's cube lists the dimensions the writer may touch; a table it has never
+        // heard of cannot be written, and pretending otherwise would return success unedited.
+        let data = empty_container();
+        let mut model = ModelData::default();
+        model.tables.push(ModelTableData { name: "Sales".into(), visible: true, columns: Vec::new() });
+        match write_model(&data, &model) {
+            Err(ModelFileError::InvalidModel(message)) => assert!(message.contains("no base dimension"), "{message}"),
+            other => panic!("expected InvalidModel, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unbounded_row_count_is_refused_before_allocating() {
+        assert!(check_row_count(1000, "Sales").is_ok());
+        match check_row_count(crate::model_file::vertipaq::MAX_COLUMN_RECORDS + 1, "Sales") {
+            Err(ModelFileError::Corrupt(message)) => assert!(message.contains("over the limit"), "{message}"),
+            other => panic!("expected Corrupt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unbounded_relationship_index_is_refused() {
+        // The index is one slot per data id: an id near u32::MAX would allocate gigabytes.
+        let from = index_column(vec![Scalar::Blank], vec![u32::MAX]);
+        let to = index_column(vec![Scalar::Blank], vec![2]);
+        assert!(matches!(build_relationship_index(&from, &to, "R$INDEX".into()), Err(ModelFileError::TooLarge)));
+    }
+
+    #[test]
+    fn a_sparse_hierarchy_id_is_still_mapped() {
+        // Id 100 has a gap before it; both arrays must reach it or Excel cannot map the value.
+        let (ids, inverse, total) = hierarchy_mapping(&[2, 3, 100]).expect("mapping");
+        assert_eq!(total, 101);
+        assert_eq!(ids[0], 2);
+        assert_eq!(ids[1], 3);
+        assert_eq!(ids[2], 100);
+        assert_eq!(inverse[2], 0);
+        assert_eq!(inverse[3], 1);
+        assert_eq!(inverse[100], 2);
+        // The reserved tail is zero-filled and keeps the mapping sized for the ids above it.
+        assert_eq!(ids[3], 0);
     }
 
     #[test]
