@@ -838,6 +838,24 @@ fn rich_sheet_renders() {
 }
 
 #[test]
+fn a_chart_picture_fill_prints_as_one_image() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Qty", "Sold"], ["Apples", 3]]})).unwrap();
+    s.execute("insert.chart", json!({"range": "A1:B2", "type": "column"})).unwrap();
+    let (plain, _) = pdf_of(&mut s, json!({}));
+    assert!(!contains(&plain, "/Subtype /Image"), "a chart without a picture fill embeds no picture");
+
+    // A 1×1 opaque-red PNG, at half opacity.
+    let red = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg==";
+    s.execute("chart.set", json!({"format": {"series": {"0": {"picture": {"data": red, "mime": "image/png", "alpha": 50}}}}})).unwrap();
+    let (with, _) = pdf_of(&mut s, json!({}));
+    let text = String::from_utf8_lossy(&with);
+    // The picture and the soft mask that carries its alpha are both image objects.
+    assert_eq!(text.matches("/Subtype /Image").count(), 2, "{text}");
+    assert!(text.contains("/SMask"), "half opacity becomes a soft mask: {text}");
+}
+
+#[test]
 fn charts_and_images_are_drawn() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Fruit", "Qty"], ["Apples", 3], ["Pears", 5]]})).unwrap();
