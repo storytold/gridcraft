@@ -527,9 +527,11 @@ fn starts_with_name(prefix: &str, name: &str) -> bool {
     pc.len() <= nc.len() && pc.iter().zip(nc).all(|(a, b)| letter_matches(*a, b))
 }
 
-/// One alias letter against one typed letter: `Е` also answers to `Ё`.
+/// One alias letter against one typed letter: `Е` and `Ё` answer to each other, the way
+/// `eq_ignore_russian` folds them in the parser, so a typed `СЧЕТ` completes `СЧЁТ` and the
+/// other way round.
 fn letter_matches(a: char, b: char) -> bool {
-    a == b || (a == 'Е' && b == 'Ё')
+    a == b || ((a == 'Е' || a == 'Ё') && (b == 'Е' || b == 'Ё'))
 }
 
 /// References in formula text with their byte spans and colour index (same reference text ⇒
@@ -707,6 +709,31 @@ mod tests {
         assert_eq!(e.text, "=SUM(");
         let e = EditState::new(1, 0, CellRef::new(0, 0), "=IF(A1>0,SUM(B1,".into(), true, false);
         assert_eq!(e.current_function(), Some(("SUM".into(), 1)));
+    }
+
+    #[test]
+    fn autocomplete_folds_yo_both_ways() {
+        // The parser accepts СЧЁТ and СЧЕТ alike (input.rs folds Ё to Е), so completion must
+        // match in both directions: typed Е completes a name with Ё, and typed Ё completes Е.
+        let names: Vec<String> = ["СЧЁТ", "СЧЁТЕСЛИ"].iter().map(|s| s.to_string()).collect();
+        let mut e = EditState::new(1, 0, CellRef::new(0, 0), "=СЧЕТ".into(), true, false);
+        e.update_autocomplete(&names);
+        assert_eq!(e.autocomplete, vec![names[0].clone(), names[1].clone()], "typed е completes both ё names");
+        // Typed exactly, the unique full name is accepted rather than listed (the `len() == 1` rule).
+        let names2: Vec<String> = vec!["СЧЁТ".to_string()];
+        let mut e = EditState::new(1, 0, CellRef::new(0, 0), "=СЧЕ".into(), true, false);
+        e.update_autocomplete(&names2);
+        assert_eq!(e.autocomplete, names2, "a shorter typed prefix lists the ё name");
+        let mut e = EditState::new(1, 0, CellRef::new(0, 0), "=СЧЕТ".into(), true, false);
+        e.update_autocomplete(&names2);
+        assert_eq!(e.autocomplete, Vec::<String>::new(), "the fold makes the unique name a full match: accepted, not listed");
+        // Tab with no pending list falls through to the completion of the word the fold matched:
+        // re-listing with one candidate and accepting it inserts the catalogue's own spelling.
+        e.text = "=СЧЕ".into();
+        e.caret = 4;
+        e.update_autocomplete(&names2);
+        assert!(e.accept_autocomplete());
+        assert_eq!(e.text, "=СЧЁТ(", "inserted with the catalogue's own spelling");
     }
 
     #[test]
