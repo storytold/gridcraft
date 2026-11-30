@@ -247,11 +247,11 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Fixed-declining-balance depreciation for a period.", "Амортизация за период методом фиксированного уменьшаемого остатка."),
     (
         "Flattens an array into a single column, optionally skipping blanks or errors.",
-        "Разворачивает массив в один столбец, пропуская пустые ячейки и ошибки.",
+        "Разворачивает массив в один столбец, при необходимости пропуская пустые ячейки или ошибки.",
     ),
     (
         "Flattens an array into a single row, optionally skipping blanks or errors.",
-        "Разворачивает массив в одну строку, пропуская пустые ячейки и ошибки.",
+        "Разворачивает массив в одну строку, при необходимости пропуская пустые ячейки или ошибки.",
     ),
     ("Forecasts a value by additive (AAA) exponential smoothing.", "Прогнозирует значение аддитивным (AAA) экспоненциальным сглаживанием."),
     ("Formats a number as currency text, like DOLLAR.", "Форматирует число как текст в валюте, как DOLLAR."),
@@ -321,7 +321,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ),
     (
         "Joins text from values and ranges with a delimiter, optionally skipping empty items.",
-        "Объединяет текст из значений и диапазонов через разделитель, пропуская пустые элементы.",
+        "Объединяет текст из значений и диапазонов через разделитель, при необходимости пропуская пустые элементы.",
     ),
     ("Keeps rows or columns from the start (or end) of an array.", "Сохраняет строки или столбцы с начала (или конца) массива."),
     ("Keeps the rows or columns of an array whose include flag is TRUE.", "Оставляет строки или столбцы массива с флагом включения ИСТИНА."),
@@ -534,7 +534,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Right-tailed chi-squared probability.", "Правосторонняя хи-квадрат вероятность."),
     (
         "Rounds a number and formats it as text with fixed decimals and optional thousands separators.",
-        "Округляет число и форматирует его как текст с фиксированным числом знаков и разделителем разрядов.",
+        "Округляет число и форматирует его как текст с фиксированным числом знаков и необязательными разделителями разрядов.",
     ),
     ("Rounds a number away from zero to a given number of digits.", "Округляет число в сторону от нуля до заданного числа цифр."),
     ("Rounds a number down to a multiple of significance.", "Округляет число вниз до кратного значимости."),
