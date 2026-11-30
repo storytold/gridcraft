@@ -709,3 +709,104 @@ fn the_blank_member_keeps_orphan_fact_rows() {
     filters.set(1, 0, [gridcraft_dax::ScalarKey::String("A".into())]);
     assert_eq!(evaluator.evaluate_with(&bound, filters).expect("matched member"), Scalar::Decimal(10.0));
 }
+
+#[test]
+fn in_filters_compare_like_equality_operators() {
+    // `IN` is `=` membership: text ignores case, so a lower-case member keeps the East rows.
+    assert_eq!(eval("CALCULATE([Total Sales], Sales[Region] IN {\"east\"})"), Scalar::Decimal(40.0));
+    assert_eq!(eval("CALCULATE([Total Sales], Sales[Region] IN {\"EAST\", \"nowhere\"})"), Scalar::Decimal(40.0));
+}
+
+#[test]
+fn removefilters_without_arguments_clears_every_filter() {
+    let model = model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("CALCULATE([Total Sales], REMOVEFILTERS())").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let mut filters = FilterContext::default();
+    filters.set(0, 0, [gridcraft_dax::ScalarKey::String("West".into())]);
+    assert_eq!(evaluator.evaluate_with(&bound, filters).expect("evaluate"), Scalar::Decimal(60.0));
+}
+
+#[test]
+fn whole_number_arithmetic_is_exact_and_saturating_free() {
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "Numbers".into(),
+        columns: vec![ModelColumn { name: "N".into(), data_type: Some("Int64".into()) }],
+        rows: vec![vec![Scalar::Integer(9_007_199_254_740_993)], vec![Scalar::Integer(i64::MIN)]],
+    });
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let evaluate = |src: &str| {
+        let expr = parse_expression(src).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        evaluator.evaluate(&bound)
+    };
+    // 2^53 + 1 survives: an f64 intermediate would round it to 2^53 and then to 2^53 again.
+    assert!(evaluate("FILTER(Numbers, Numbers[N] > 0)").is_ok());
+    assert_eq!(evaluate("MAXX(FILTER(Numbers, Numbers[N] > 0), Numbers[N]) + 1"), Ok(Scalar::Integer(9_007_199_254_740_994)));
+    // The columnar MAX reads the same exact value the row path would.
+    assert_eq!(evaluate("CALCULATE(MAX(Numbers[N]), Numbers[N] > 0)"), Ok(Scalar::Integer(9_007_199_254_740_993)));
+    // Negating i64::MIN has no representable result: an error, not an overflow panic.
+    assert!(evaluate("-CALCULATE(MIN(Numbers[N]), Numbers[N] < 0)").is_err());
+}
+
+#[test]
+fn a_table_constructor_holds_tuple_rows() {
+    let table = eval_table("{ (1, 2), (3, 4) }");
+    assert_eq!(table.columns.len(), 2);
+    assert_eq!(table.rows, vec![vec![Scalar::Integer(1), Scalar::Integer(2)], vec![Scalar::Integer(3), Scalar::Integer(4)]]);
+    // Rows of different widths are refused instead of being read as one column.
+    let model = model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("{ (1, 2), 3 }").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    assert!(evaluator.evaluate_table(&bound).is_err());
+}
+
+#[test]
+fn values_of_a_table_keeps_duplicate_rows() {
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "Dup".into(),
+        columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+        rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+    });
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let evaluate = |src: &str| {
+        let expr = parse_expression(src).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        evaluator.evaluate(&bound).expect("evaluate")
+    };
+    // VALUES(table) is the table (duplicates included); DISTINCT is the one that removes them.
+    assert_eq!(evaluate("COUNTROWS(VALUES(Dup))"), Scalar::Integer(3));
+    assert_eq!(evaluate("COUNTROWS(DISTINCT(Dup))"), Scalar::Integer(2));
+}
+
+#[test]
+fn a_failed_iterator_row_does_not_leak_its_frame() {
+    // IFERROR swallows the failure. A leaked row frame would then turn the measure into a context
+    // transition on one row (its amount) instead of the whole table.
+    assert_eq!(eval("IFERROR(SUMX(Sales, ADDCOLUMNS(Sales, \"x\", ERROR(\"boom\"))), 0) + [Total Sales]"), Scalar::Decimal(60.0));
+    assert_eq!(eval("IFERROR(SUMX(Sales, TOPN(1, Sales, ERROR(\"boom\"))), 0) + [Total Sales]"), Scalar::Decimal(60.0));
+}
+
+#[test]
+fn add_columns_refuses_a_column_name_the_table_already_has() {
+    let model = model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let evaluate = |src: &str| {
+        let expr = parse_expression(src).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        evaluator.evaluate_table(&bound)
+    };
+    // A shadowing name would make the row frame resolve the model column to the computed value.
+    assert!(evaluate("ADDCOLUMNS(Sales, \"Amount\", 1)").is_err());
+    assert!(evaluate("ADDCOLUMNS(Sales, \"Twice\", Sales[Amount] * 2)").is_ok());
+    // SELECTCOLUMNS projects new columns and loses the lineage, so a model column's name is fine
+    // there; the projected names still have to be unique.
+    assert!(evaluate("SELECTCOLUMNS(Sales, \"Amount\", 1)").is_ok());
+    assert!(evaluate("SELECTCOLUMNS(Sales, \"A\", 1, \"a\", 2)").is_err());
+}

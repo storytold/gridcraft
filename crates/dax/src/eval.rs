@@ -445,11 +445,15 @@ impl<'a> Evaluator<'a> {
             BoundExpr::Keyword(name) => Ok(Scalar::String(name.clone())),
             BoundExpr::VarReturn { vars, body } => {
                 let saved = ctx.vars.len();
-                for var in vars {
-                    let value = self.eval(&var.expr, ctx)?;
-                    ctx.vars.push(value);
-                }
-                let result = self.eval(body, ctx);
+                let result = (|| {
+                    for var in vars {
+                        let value = self.eval(&var.expr, ctx)?;
+                        ctx.vars.push(value);
+                    }
+                    self.eval(body, ctx)
+                })();
+                // An initializer that failed must not leave its variables (or earlier ones) on the
+                // stack for later evaluation in the same context.
                 ctx.vars.truncate(saved);
                 result
             }
@@ -810,8 +814,26 @@ impl<'a> Evaluator<'a> {
             BoundExpr::Table(table) => Ok(self.table(*table, &ctx.filters)),
             BoundExpr::Call { spec, args } => self.call_table(spec.name, args, ctx),
             BoundExpr::TableConstructor(items) => {
-                let rows = items.iter().map(|item| Ok(vec![self.eval(item, ctx)?])).collect::<Result<Vec<_>, EvalError>>()?;
-                Ok(TableValue::new(vec![TableColumn { name: "Value".into() }], rows))
+                // `{ 1, 2 }` is a one-column table; `{ (1, 2), (3, 4) }` has one row per tuple, so
+                // every row must have the same width.
+                let mut rows: Vec<Vec<Scalar>> = Vec::with_capacity(items.len());
+                for item in items {
+                    let row = match item {
+                        BoundExpr::Tuple(cells) => cells.iter().map(|cell| self.eval(cell, ctx)).collect::<Result<Vec<_>, _>>()?,
+                        _ => vec![self.eval(item, ctx)?],
+                    };
+                    if let Some(width) = rows.first().map(Vec::len)
+                        && row.len() != width
+                    {
+                        return Err(EvalError::new("a table constructor's rows must all have the same number of columns"));
+                    }
+                    rows.push(row);
+                }
+                let width = rows.first().map_or(1, Vec::len);
+                let columns = (0..width)
+                    .map(|index| TableColumn { name: if width == 1 { "Value".to_string() } else { format!("Value{}", index + 1) } })
+                    .collect();
+                Ok(TableValue::new(columns, rows))
             }
             BoundExpr::Tuple(_) => Err(EvalError::new("a row constructor is not a table")),
             _ => Err(EvalError::new("expected a table expression")),
@@ -1164,7 +1186,9 @@ impl<'a> Evaluator<'a> {
                     return Ok(distinct.with_lineage(*table));
                 }
                 let table = self.eval_table(arg, ctx)?;
-                Ok(table.distinct_rows())
+                // `VALUES ( <table> )` returns the table's rows as they are — DISTINCT is the one
+                // that removes duplicates; a column argument above is already made distinct.
+                Ok(if name.eq_ignore_ascii_case("DISTINCT") { table.distinct_rows() } else { table })
             }
             "ROW" => {
                 let mut columns = Vec::new();
@@ -1193,6 +1217,11 @@ impl<'a> Evaluator<'a> {
                         _ => return Err(EvalError::new("column name must be a string literal")),
                     };
                     let expr = pair.get(1).ok_or_else(|| EvalError::new("column needs an expression"))?;
+                    // DAX refuses a name the table already has: an appended column with a model
+                    // column's name would shadow the source column in the row frame.
+                    if columns.iter().any(|column| column.name.eq_ignore_ascii_case(&name)) {
+                        return Err(EvalError::new(format!("{name} is already a column of the table")));
+                    }
                     columns.push(TableColumn { name });
                     expressions.push(expr);
                 }
@@ -1200,10 +1229,11 @@ impl<'a> Evaluator<'a> {
                 for row in &table.rows {
                     ctx.rows.push(frame_for(self, &table, row));
                     let mut out = if select { Vec::new() } else { row.clone() };
-                    for expr in &expressions {
-                        out.push(self.eval(expr, ctx)?);
-                    }
+                    // Collect first so the row frame is popped even when an expression fails: a
+                    // leaked frame would be visible to the caller's later evaluation.
+                    let values = expressions.iter().map(|expr| self.eval(expr, ctx)).collect::<Result<Vec<_>, _>>();
                     ctx.rows.pop();
+                    out.extend(values?);
                     rows.push(out);
                 }
                 // A projected table's columns are new names, so it loses the source lineage; the
@@ -1281,12 +1311,9 @@ impl<'a> Evaluator<'a> {
                 let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::with_capacity(table.rows.len());
                 for row in &table.rows {
                     ctx.rows.push(frame_for(self, &table, row));
-                    let mut keys = Vec::with_capacity(pairs.len());
-                    for (expr, _) in &pairs {
-                        keys.push(self.eval(expr, ctx)?);
-                    }
+                    let keys = pairs.iter().map(|(expr, _)| self.eval(expr, ctx)).collect::<Result<Vec<_>, _>>();
                     ctx.rows.pop();
-                    scored.push((keys, row.clone()));
+                    scored.push((keys?, row.clone()));
                 }
                 scored.sort_by(|(left, _), (right, _)| compare_order_keys(left, right, &descending));
                 // DAX keeps every row tied with the Nth row, not exactly N rows.
@@ -1572,7 +1599,9 @@ impl<'a> Evaluator<'a> {
                     .table(*table, &FilterContext::default())
                     .column(*column)
                     .into_iter()
-                    .filter(|candidate| members.rows.iter().any(|row| row.first().is_some_and(|member| member.strict_eq(candidate))))
+                    // `IN` is DAX equality, like `eval_in`: `2 IN {2.0}` and `"a" IN {"A"}`
+                    // are TRUE, which representation equality would miss.
+                    .filter(|candidate| members.rows.iter().any(|row| row.first().is_some_and(|member| in_equals(member, candidate))))
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
                 filters.set(*table, *column, keys);
@@ -1604,7 +1633,10 @@ impl<'a> Evaluator<'a> {
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "ALL" || spec.name == "REMOVEFILTERS" => {
-                if args.first().is_some_and(|arg| matches!(arg, BoundExpr::Column { .. })) {
+                if args.is_empty() {
+                    // `REMOVEFILTERS ()` removes every filter, not only a table's or a column's.
+                    filters.clear();
+                } else if args.first().is_some_and(|arg| matches!(arg, BoundExpr::Column { .. })) {
                     // ALL(column)/REMOVEFILTERS(column) clears only the named columns' filters.
                     for arg in args {
                         if let BoundExpr::Column { table, column } = arg {
@@ -1952,8 +1984,10 @@ fn unary(op: UnaryOp, value: Scalar) -> Result<Scalar, EvalError> {
         UnaryOp::Plus => Ok(value),
         UnaryOp::Neg => match value {
             Scalar::Blank => Ok(Scalar::Blank),
-            Scalar::Integer(value) => Ok(Scalar::Integer(-value)),
-            Scalar::Currency(value) => Ok(Scalar::Currency(-value)),
+            // Both are i64-backed: the minimum value has no positive counterpart, and negating it
+            // must be an error rather than an overflow panic.
+            Scalar::Integer(value) => value.checked_neg().map(Scalar::Integer).ok_or_else(|| EvalError::new("unary minus overflows an integer")),
+            Scalar::Currency(value) => value.checked_neg().map(Scalar::Currency).ok_or_else(|| EvalError::new("unary minus overflows a currency")),
             other => other.to_number().map(|value| Scalar::Decimal(-value)).ok_or_else(|| EvalError::new("unary minus needs a number")),
         },
     }
@@ -1979,6 +2013,22 @@ fn binary(op: BinaryOp, left: Scalar, right: Scalar) -> Result<Scalar, EvalError
             }
             if matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Div) && left.is_blank() && right.is_blank() {
                 return Ok(Scalar::Blank);
+            }
+            // Whole-number arithmetic stays on i64: an f64 intermediate rounds above 2^53 and
+            // saturates on overflow. An operation that overflows falls through to the decimal path,
+            // which is what it produced before.
+            if let (Scalar::Integer(a), Scalar::Integer(b)) = (&left, &right)
+                && !matches!(op, BinaryOp::Div | BinaryOp::Pow)
+            {
+                let exact = match op {
+                    BinaryOp::Add => a.checked_add(*b),
+                    BinaryOp::Sub => a.checked_sub(*b),
+                    BinaryOp::Mul => a.checked_mul(*b),
+                    _ => None,
+                };
+                if let Some(value) = exact {
+                    return Ok(Scalar::Integer(value));
+                }
             }
             let a = left.to_number().ok_or_else(|| EvalError::new("arithmetic needs numbers"))?;
             let b = right.to_number().ok_or_else(|| EvalError::new("arithmetic needs numbers"))?;

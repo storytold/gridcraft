@@ -1051,21 +1051,46 @@ fn model_connection_id(xml: &str) -> Option<u32> {
     value.trim().parse::<u32>().ok()
 }
 
+/// `wanted` when no other connection in `text` declares it, else the lowest free connection id.
+fn free_connection_id(text: &str, wanted: u32) -> u32 {
+    let used: std::collections::BTreeSet<u32> = text
+        .split("<connection ")
+        .skip(1)
+        .filter_map(|rest| rest.split('>').next())
+        .filter_map(|head| head.split("id=\"").nth(1))
+        .filter_map(|value| value.split('"').next())
+        .filter_map(|value| value.parse().ok())
+        .collect();
+    if !used.contains(&wanted) {
+        return wanted;
+    }
+    let mut id = 1u32;
+    while used.contains(&id) {
+        id = id.saturating_add(1);
+    }
+    id
+}
+
 /// Makes sure `xl/connections.xml` declares the model connection; returns the `id` it has there
 /// (the cache must point at it).
-fn ensure_connections(p: &mut Preserved, connection_id: u32) -> u32 {
+fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Result<u32, IoError> {
     let wanted = connection_id.max(1);
     if let Some(part) = p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) {
         let text = String::from_utf8_lossy(&part.data).into_owned();
         if let Some(id) = model_connection_id(&text) {
-            return id;
+            return Ok(id);
         }
+        // The requested id may already name another connection: the cache must point at an id the
+        // part really declares, so the next free one is used instead.
+        let id = free_connection_id(&text, wanted);
         let mut patched = text;
-        if append_xml_before(&mut patched, "</connections>", &model_connection_xml(wanted)) {
-            part.data = Arc::from(patched.into_bytes());
-            return wanted;
+        if !append_xml_before(&mut patched, "</connections>", &model_connection_xml(id)) {
+            // Returning an id the part does not declare would point the cache at a connection that
+            // does not exist; the staged apply is refused instead.
+            return Err(IoError::Xml("the workbook's kept xl/connections.xml is not a <connections> element".into()));
         }
-        return wanted;
+        part.data = Arc::from(patched.into_bytes());
+        return Ok(id);
     }
     let xml = format!("{XML_DECL}<connections xmlns=\"{NS_MAIN}\">{}</connections>", model_connection_xml(wanted));
     p.parts.push(PreservedPart {
@@ -1074,7 +1099,7 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> u32 {
         data: Arc::from(xml.into_bytes()),
         ..Default::default()
     });
-    wanted
+    Ok(wanted)
 }
 
 /// Fills the tables without a connection name from the workbook's kept `xl/connections.xml`: Excel
@@ -1176,7 +1201,11 @@ fn set_data_model_ext(p: &mut Preserved, spec: &ModelPivotSpec) {
     // No table names a connection: leave whatever the file already declares alone and write none
     // of our own (an extension with empty connection attributes is refused by Excel).
     let Some(xml) = data_model_ext(spec) else { return };
-    match p.elements.iter_mut().find(|e| e.slot == "ext" && e.xml.contains("x15:dataModel")) {
+    // The declaration may use any prefix bound to the x15 namespace, so the element is found by
+    // the name of its child rather than by the `x15:` spelling; replacing it keeps its position.
+    let existing =
+        p.elements.iter_mut().find(|e| e.slot == "ext" && crate::xml::parse(e.xml.as_bytes()).is_ok_and(|x| x.child("dataModel").is_some()));
+    match existing {
         Some(element) => element.xml = xml,
         None => p.elements.push(PreservedXml { slot: "ext".to_string(), xml }),
     }
@@ -1384,7 +1413,7 @@ pub fn attach_model_pivot(
     let table_xml = build_table_xml(built, location, rows.max(1), cols.max(1));
 
     let p = &mut staged;
-    let connection_id = ensure_connections(p, built.connection_id);
+    let connection_id = ensure_connections(p, built.connection_id)?;
     let cache_xml = build_cache_xml(built, connection_id)?;
     let (cache_part, table_part) = match reused {
         Some((table_part, cache_part, _)) => (cache_part, table_part),
@@ -1490,7 +1519,7 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
             }
         }
     }
-    let (model_tables, relationships, model_declared) = read_model_extension(&mut pkg, &wb_xml, &wb_rels);
+    let (model_tables, relationships, model_declared) = read_model_extension(&wb_xml);
     let mut out = Vec::new();
     for sheet in wb_xml.child("sheets").map(|s| s.kids("sheet").collect::<Vec<_>>()).unwrap_or_default() {
         let name = sheet.attr("name").unwrap_or("").to_string();
@@ -1546,10 +1575,18 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
             }
         }
     }
+    // The reader keeps a PivotTable with its sheet, and GridCraft's writer keeps its definition at
+    // the workbook's level; both are searched here (and a part kept in both only once).
+    let sheet_parts = wb.sheets.iter().filter_map(|sheet| sheet.preserved.as_deref()).flat_map(|q| q.parts.iter());
+    let (model_tables, relationships) = kept_model_extension(preserved);
+    let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for part in &preserved.parts {
+    for part in preserved.parts.iter().chain(sheet_parts) {
         let lower = part.name.to_ascii_lowercase();
         if !lower.starts_with("xl/pivottables/") || !lower.ends_with(".xml") {
+            continue;
+        }
+        if !seen.insert(lower.clone()) {
             continue;
         }
         let Some(sheet) = owners.get(&lower).cloned() else {
@@ -1570,16 +1607,40 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
             report.warn(format!("PivotTable {} has no cache; skipped", part.name));
             continue;
         };
-        let Some(cache_bytes) = preserved.parts.iter().find(|kept| kept.name.eq_ignore_ascii_case(&cache_part)) else {
+        let cache_found = preserved
+            .parts
+            .iter()
+            .chain(wb.sheets.iter().filter_map(|sheet| sheet.preserved.as_deref()).flat_map(|q| q.parts.iter()))
+            .find(|kept| kept.name.eq_ignore_ascii_case(&cache_part));
+        let Some(cache_bytes) = cache_found else {
             report.warn(format!("missing part {cache_part}"));
             continue;
         };
         let cache_xml = crate::xml::parse(&cache_bytes.data)?;
         let Some(cache) = read_cache_xml(&cache_xml, &cache_part, &mut report) else { continue };
-        let Some(info) = read_table(&table_xml, &cache, &[], &[], &mut report) else { continue };
+        let Some(info) = read_table(&table_xml, &cache, &model_tables, &relationships, &mut report) else { continue };
         out.push(ModelPivotPartInfo { sheet, location: info.0, spec: info.1 });
     }
     Ok((out, report))
+}
+
+/// The model's tables and relationships from the kept `x15:dataModel` extension.
+///
+/// [`read_model_pivots`] reads them from the package's workbook part; the kept content holds the
+/// same extension as an `ext` element, so a reopen-and-save keeps the declaration usable here.
+fn kept_model_extension(preserved: &Preserved) -> (Vec<ModelPivotTable>, Vec<ModelPivotRelationship>) {
+    let mut xml = String::from("<workbook><extLst>");
+    for element in preserved.elements.iter().filter(|e| e.slot == "ext") {
+        xml.push_str(&element.xml);
+    }
+    xml.push_str("</extLst></workbook>");
+    match crate::xml::parse(xml.as_bytes()) {
+        Ok(root) => {
+            let (tables, relationships, _) = read_model_extension(&root);
+            (tables, relationships)
+        }
+        Err(_) => (Vec::new(), Vec::new()),
+    }
 }
 
 struct CacheRead {
@@ -1703,12 +1764,7 @@ fn member_from_name(name: &str) -> Option<String> {
     rest.get(..end).map(str::to_string)
 }
 
-fn read_model_extension(
-    pkg: &mut Package<'_>,
-    wb_xml: &El,
-    wb_rels: &[crate::package::Rel],
-) -> (Vec<ModelPivotTable>, Vec<ModelPivotRelationship>, bool) {
-    let _ = pkg;
+fn read_model_extension(wb_xml: &El) -> (Vec<ModelPivotTable>, Vec<ModelPivotRelationship>, bool) {
     let mut tables: BTreeMap<String, ModelPivotTable> = BTreeMap::new();
     let mut relationships = Vec::new();
     let mut saw_model = false;
@@ -1740,7 +1796,6 @@ fn read_model_extension(
             }
         }
     }
-    let _ = wb_rels;
     (tables.into_values().collect(), relationships, saw_model)
 }
 

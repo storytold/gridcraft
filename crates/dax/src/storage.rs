@@ -1713,7 +1713,12 @@ fn infer_kind(rows: &[Vec<Scalar>], index: usize) -> ColumnKind {
 }
 
 fn numeric_i64(value: &Scalar) -> i64 {
-    value.to_number().map_or(0, |number| number as i64)
+    // An Integer is copied as it is: going through f64 would round above 2^53 and make the
+    // columnar path disagree with a row scan.
+    match value {
+        Scalar::Integer(value) => *value,
+        other => other.to_number().map_or(0, |number| number as i64),
+    }
 }
 
 fn numeric_f64(value: &Scalar) -> f64 {

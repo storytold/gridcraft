@@ -11,8 +11,8 @@ use gridcraft_model::{Cell, PivotField, PivotFunc, PivotTable, PivotValue, Sheet
 use super::minimal;
 use crate::{
     IoError, ModelPivotColumn, ModelPivotDataType, ModelPivotFieldRef, ModelPivotFilter, ModelPivotLayout, ModelPivotMeasure, ModelPivotRelationship,
-    ModelPivotScalar, ModelPivotSpec, ModelPivotTable, ModelPivotValue, attach_model_pivot, read_model_pivots, read_xlsx, write_model_pivot,
-    write_xlsx,
+    ModelPivotScalar, ModelPivotSpec, ModelPivotTable, ModelPivotValue, attach_model_pivot, read_kept_model_pivots, read_model_pivots, read_xlsx,
+    write_model_pivot, write_xlsx,
 };
 use gridcraft_model::preserved::{Preserved, PreservedPart, PreservedXml};
 
@@ -1310,4 +1310,62 @@ fn kept_parts_without_a_sheet_owner_or_cache_are_skipped() {
     let (parts, report) = read_kept_model_pivots(&wb).unwrap();
     assert!(parts.is_empty());
     assert!(report.warnings.iter().any(|warning| warning.contains("not related from a sheet")), "{:?}", report.warnings);
+}
+
+#[test]
+fn kept_parts_read_a_reopened_package_pivots() {
+    // The reader keeps a data-model PivotTable with its sheet and the cache with the workbook;
+    // read_kept_model_pivots must find both, with the kept x15:dataModel declaration's tables.
+    let bytes = written();
+    let (wb, _) = read_xlsx(&bytes).expect("the package reads back");
+    let (pivots, report) = read_kept_model_pivots(&wb).unwrap();
+    assert_eq!(pivots.len(), 1, "warnings: {:?}", report.warnings);
+    assert_eq!(pivots[0].spec.name, "ModelPivot");
+    assert_eq!(pivots[0].sheet, "Pivot");
+    assert!(pivots[0].spec.tables.iter().all(|table| !table.connection.is_empty()), "{:?}", pivots[0].spec.tables);
+    assert_eq!(pivots[0].spec.relationships.len(), 2);
+}
+
+#[test]
+fn a_requested_connection_id_taken_by_another_connection_is_replaced() {
+    let mut wb = workbook();
+    let kept = "<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><connection id=\"1\" name=\"Query - Sales\" type=\"1\"/></connections>";
+    wb.preserved = Some(Arc::new(gridcraft_model::Preserved {
+        parts: vec![gridcraft_model::PreservedPart {
+            name: "xl/connections.xml".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml".into(),
+            data: Arc::from(kept.as_bytes().to_vec()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    // `spec()` asks for connection id 1, which the kept query connection already owns.
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let parts = entries(&write_xlsx(&wb).unwrap());
+    let connections = text(&parts, "xl/connections.xml");
+    assert!(connections.contains("id=\"1\" name=\"Query - Sales\""), "{connections}");
+    assert!(connections.contains("id=\"2\" keepAlive=\"1\" name=\"ThisWorkbookDataModel\""), "{connections}");
+    // The cache names the id the part really declares.
+    assert!(text(&parts, "xl/pivotCache/pivotCacheDefinition1.xml").contains("connectionId=\"2\""));
+}
+
+#[test]
+fn a_connections_part_that_cannot_be_extended_refuses_the_apply() {
+    let mut wb = workbook();
+    // A connections part with no closing element can't take the model connection: the refused
+    // apply must leave the workbook unchanged rather than point the cache at an unwritten id.
+    let kept = "<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>";
+    wb.preserved = Some(Arc::new(gridcraft_model::Preserved {
+        parts: vec![gridcraft_model::PreservedPart {
+            name: "xl/connections.xml".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml".into(),
+            data: Arc::from(kept.as_bytes().to_vec()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let before = wb.preserved.clone();
+    let error = attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).expect_err("an unextendable connections part is refused");
+    assert!(format!("{error}").contains("connections.xml"), "{error}");
+    assert_eq!(wb.preserved, before, "the refused apply changed the kept parts");
 }
