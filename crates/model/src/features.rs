@@ -770,6 +770,78 @@ pub struct ChartReflection {
     pub rotate_with_shape: Option<bool>,
 }
 
+/// One stop of a chart gradient. `pos` is in permille (0 is the start, 1000 the end) and `alpha`
+/// is 0–100 percent opacity when set.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartGradientStop {
+    pub pos: u16,
+    pub color: [u8; 4],
+    pub alpha: Option<u8>,
+}
+
+impl Default for ChartGradientStop {
+    fn default() -> Self {
+        Self { pos: 0, color: [0, 0, 0, 255], alpha: None }
+    }
+}
+
+/// The predefined shapes a gradient path can take.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChartGradientPath {
+    #[default]
+    Linear,
+    Circle,
+    Rect,
+    Shape,
+}
+
+/// A gradient fill: at least two stops, optionally a linear angle or a non-linear path.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartGradient {
+    pub stops: Vec<ChartGradientStop>,
+    /// Linear gradient angle in degrees clockwise; normalized to 0–360 by [`Self::sanitized`].
+    pub angle: Option<f32>,
+    /// Gradient shape; forced to [`ChartGradientPath::Linear`] when `angle` is set.
+    pub path: Option<ChartGradientPath>,
+}
+
+impl ChartGradient {
+    /// A two-stop gradient from `from` to `to`, suitable as a preset base.
+    pub fn two_stop(from: [u8; 4], to: [u8; 4]) -> Self {
+        Self {
+            stops: vec![ChartGradientStop { pos: 0, color: from, alpha: None }, ChartGradientStop { pos: 1000, color: to, alpha: None }],
+            angle: None,
+            path: None,
+        }
+    }
+
+    /// The gradient clamped to what can be rendered, or `None` when fewer than two stops remain.
+    ///
+    /// Stops are clamped to 0–1000 permille, stably sorted by position, deduplicated (the last
+    /// stop at a position wins), and capped at ten. A finite angle is normalized to 0–360 and
+    /// forces the linear path; a non-finite angle is dropped.
+    pub fn sanitized(&self) -> Option<Self> {
+        let mut stops: Vec<ChartGradientStop> =
+            self.stops.iter().map(|stop| ChartGradientStop { pos: stop.pos.min(1000), color: stop.color, alpha: stop.alpha }).collect();
+        stops.sort_by_key(|stop| stop.pos);
+        stops.dedup_by(|next, kept| {
+            let same = next.pos == kept.pos;
+            if same {
+                *kept = next.clone();
+            }
+            same
+        });
+        if stops.len() < 2 {
+            return None;
+        }
+        stops.truncate(10);
+        let angle = self.angle.filter(|angle| angle.is_finite()).map(|angle| angle.rem_euclid(360.0));
+        Some(Self { stops, angle, path: if angle.is_some() { Some(ChartGradientPath::Linear) } else { self.path } })
+    }
+}
+
 /// Text overrides for one chart role, such as `title`, `x_axis`, or `legend`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -777,6 +849,9 @@ pub struct ChartTextFormat {
     pub name: Option<String>,
     pub size: Option<f32>,
     pub color: Option<[u8; 4]>,
+    /// Gradient fill; when present the solid `color` is ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<ChartGradient>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     /// Drawn in capitals (`cap="all"` in a file's text properties).
@@ -791,11 +866,21 @@ pub struct ChartTextFormat {
 #[serde(default)]
 pub struct ChartSurface {
     pub fill: Option<[u8; 4]>,
+    /// Gradient fill; when present the solid `fill` is ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<ChartGradient>,
     pub border: Option<[u8; 4]>,
     pub border_width: Option<f32>,
     /// Effects written into the surface's `a:effectLst`.
     #[serde(default, skip_serializing_if = "ChartEffects::is_default")]
     pub effects: ChartEffects,
+}
+
+impl ChartSurface {
+    /// The solid fill that applies: a gradient, when present, replaces it.
+    pub fn solid_fill(&self) -> Option<[u8; 4]> {
+        if self.gradient.is_some() { None } else { self.fill }
+    }
 }
 
 /// Visual overrides for one point of a series; absent properties retain the series' own values.
@@ -820,6 +905,9 @@ pub struct ChartSeriesFormat {
     pub marker_size: Option<f32>,
     pub border_width: Option<f32>,
     pub fill_color: Option<[u8; 4]>,
+    /// Gradient fill; when present the solid `fill_color` is ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<ChartGradient>,
     pub line_color: Option<[u8; 4]>,
     pub marker_fill: Option<[u8; 4]>,
     pub marker_no_fill: bool,
@@ -838,6 +926,11 @@ impl ChartSeriesFormat {
     /// The override for the point at `index`, if any.
     pub fn point(&self, index: u16) -> Option<&ChartPointFormat> {
         self.points.get(&index)
+    }
+
+    /// The solid fill that applies: a gradient, when present, replaces it.
+    pub fn solid_fill(&self) -> Option<[u8; 4]> {
+        if self.gradient.is_some() { None } else { self.fill_color }
     }
 }
 
@@ -908,6 +1001,7 @@ impl ChartFormat {
             name: local.name.or(base.name),
             size: local.size.or(base.size),
             color: local.color.or(base.color),
+            gradient: local.gradient.or(base.gradient),
             bold: local.bold.or(base.bold),
             italic: local.italic.or(base.italic),
             caps: local.caps || base.caps,
@@ -2040,6 +2134,145 @@ mod tests {
         assert!(ChartSoftEdge::default().radius.is_finite());
         assert!(ChartShadow::default().blur.is_none() && ChartGlow::default().radius.is_none());
         assert!(ChartReflection::default().start_alpha.is_none());
+    }
+
+    fn three_stop_gradient() -> ChartGradient {
+        ChartGradient {
+            stops: vec![
+                ChartGradientStop { pos: 0, color: [10, 20, 30, 255], alpha: Some(20) },
+                ChartGradientStop { pos: 500, color: [40, 50, 60, 255], alpha: None },
+                ChartGradientStop { pos: 1000, color: [70, 80, 90, 255], alpha: Some(100) },
+            ],
+            angle: Some(45.0),
+            path: Some(ChartGradientPath::Linear),
+        }
+    }
+
+    #[test]
+    fn a_gradient_roundtrips_on_a_surface_a_series_and_a_text_format() {
+        let gradient = three_stop_gradient();
+        let surface = ChartSurface { gradient: Some(gradient.clone()), ..Default::default() };
+        let back: ChartSurface = serde_json::from_str(&serde_json::to_string(&surface).expect("serialize")).expect("deserialize");
+        assert_eq!(back, surface);
+
+        let series = ChartSeriesFormat { gradient: Some(gradient.clone()), ..Default::default() };
+        let back: ChartSeriesFormat = serde_json::from_str(&serde_json::to_string(&series).expect("serialize")).expect("deserialize");
+        assert_eq!(back, series);
+
+        let text = ChartTextFormat { gradient: Some(gradient.clone()), ..Default::default() };
+        let back: ChartTextFormat = serde_json::from_str(&serde_json::to_string(&text).expect("serialize")).expect("deserialize");
+        assert_eq!(back, text);
+
+        let format = ChartFormat {
+            chart_area: ChartSurface { gradient: Some(gradient.clone()), ..Default::default() },
+            plot_area: ChartSurface { gradient: Some(gradient.clone()), ..Default::default() },
+            ..Default::default()
+        };
+        let back: ChartFormat = serde_json::from_str(&serde_json::to_string(&format).expect("serialize")).expect("deserialize");
+        assert_eq!(back, format);
+        assert_eq!(back.chart_area.gradient.as_ref().map(|g| g.stops.len()), Some(3));
+    }
+
+    #[test]
+    fn a_gradient_needs_two_stops_after_sanitizing() {
+        assert_eq!(ChartGradient::default().sanitized(), None, "no stops cannot render");
+        let one = ChartGradient { stops: vec![ChartGradientStop { pos: 400, color: [1, 2, 3, 255], alpha: None }], ..Default::default() };
+        assert_eq!(one.sanitized(), None, "one stop is not a gradient");
+        assert!(ChartGradient::two_stop([0, 0, 0, 255], [255, 255, 255, 255]).sanitized().is_some());
+    }
+
+    #[test]
+    fn too_many_stops_are_clamped_to_ten() {
+        let stops = (0..12).map(|i| ChartGradientStop { pos: i * 90, color: [i as u8; 4], alpha: None }).collect();
+        let sanitized = ChartGradient { stops, ..Default::default() }.sanitized().expect("twelve stops sanitize");
+        assert_eq!(sanitized.stops.len(), 10);
+    }
+
+    #[test]
+    fn stops_are_sorted_deduplicated_and_clamped() {
+        let later = ChartGradientStop { pos: 800, color: [2, 2, 2, 255], alpha: None };
+        let gradient = ChartGradient {
+            stops: vec![
+                ChartGradientStop { pos: 800, color: [1, 1, 1, 255], alpha: None },
+                ChartGradientStop { pos: 200, color: [9, 9, 9, 255], alpha: None },
+                later.clone(),
+                ChartGradientStop { pos: 5000, color: [4, 4, 4, 255], alpha: None },
+                ChartGradientStop { pos: 1000, color: [5, 5, 5, 255], alpha: None },
+            ],
+            ..Default::default()
+        };
+        let sanitized = gradient.sanitized().expect("two or more distinct positions");
+        assert_eq!(sanitized.stops.iter().map(|stop| stop.pos).collect::<Vec<_>>(), vec![200, 800, 1000]);
+        assert_eq!(sanitized.stops[1], later, "the last stop at a position wins");
+        assert_eq!(sanitized.stops[2].color, [5, 5, 5, 255], "positions above 1000 clamp and dedupe");
+    }
+
+    #[test]
+    fn the_angle_is_normalized_and_forces_the_linear_path() {
+        let mut gradient = three_stop_gradient();
+        gradient.path = Some(ChartGradientPath::Rect);
+        gradient.angle = Some(450.0);
+        let sanitized = gradient.sanitized().expect("three stops");
+        assert_eq!(sanitized.angle, Some(90.0));
+        assert_eq!(sanitized.path, Some(ChartGradientPath::Linear));
+
+        gradient.angle = Some(-90.0);
+        assert_eq!(gradient.sanitized().expect("three stops").angle, Some(270.0));
+
+        gradient.angle = Some(360.0);
+        assert_eq!(gradient.sanitized().expect("three stops").angle, Some(0.0));
+
+        gradient.angle = Some(f32::INFINITY);
+        let sanitized = gradient.sanitized().expect("three stops");
+        assert_eq!(sanitized.angle, None, "a non-finite angle is dropped");
+        assert_eq!(sanitized.path, Some(ChartGradientPath::Rect), "a dropped angle leaves the path alone");
+    }
+
+    #[test]
+    fn two_stop_builds_a_preset_gradient() {
+        let gradient = ChartGradient::two_stop([1, 2, 3, 255], [4, 5, 6, 255]);
+        assert_eq!(gradient.stops.len(), 2);
+        assert_eq!((gradient.stops[0].pos, gradient.stops[1].pos), (0, 1000));
+        assert_eq!((gradient.stops[0].color, gradient.stops[1].color), ([1, 2, 3, 255], [4, 5, 6, 255]));
+        assert!(gradient.angle.is_none() && gradient.path.is_none());
+    }
+
+    #[test]
+    fn default_gradients_are_omitted_and_do_not_change_defaults() {
+        let surface = ChartSurface { gradient: None, ..Default::default() };
+        let json = serde_json::to_value(&surface).expect("serialize");
+        assert!(json.get("gradient").is_none());
+
+        let text = ChartTextFormat::default();
+        let json = serde_json::to_value(&text).expect("serialize");
+        assert!(json.get("gradient").is_none());
+
+        let series = ChartSeriesFormat::default();
+        let json = serde_json::to_value(&series).expect("serialize");
+        assert!(json.get("gradient").is_none());
+
+        let format = ChartFormat {
+            chart_area: ChartSurface { gradient: None, ..Default::default() },
+            plot_area: ChartSurface { gradient: None, ..Default::default() },
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&format).expect("serialize");
+        assert!(json["chart_area"].get("gradient").is_none());
+        assert!(json["plot_area"].get("gradient").is_none());
+        assert!(format.is_default(), "an absent gradient keeps the format default");
+    }
+
+    #[test]
+    fn a_gradient_replaces_the_solid_fill() {
+        let mut surface = ChartSurface { fill: Some([1, 2, 3, 255]), ..Default::default() };
+        assert_eq!(surface.solid_fill(), Some([1, 2, 3, 255]));
+        surface.gradient = Some(ChartGradient::two_stop([4, 5, 6, 255], [7, 8, 9, 255]));
+        assert_eq!(surface.solid_fill(), None, "the gradient wins over the solid fill");
+
+        let mut series = ChartSeriesFormat { fill_color: Some([1, 2, 3, 255]), ..Default::default() };
+        assert_eq!(series.solid_fill(), Some([1, 2, 3, 255]));
+        series.gradient = Some(ChartGradient::two_stop([4, 5, 6, 255], [7, 8, 9, 255]));
+        assert_eq!(series.solid_fill(), None);
     }
 }
 
