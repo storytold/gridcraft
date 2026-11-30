@@ -4,8 +4,8 @@ use egui::{Color32, ComboBox, Ui, vec2};
 use serde_json::{Value as Json, json};
 
 use gridcraft_engine::model::{
-    ChartBlur, ChartEffects, ChartGlow, ChartGradient, ChartGradientPath, ChartGradientStop, ChartPattern, ChartReflection, ChartShadow,
-    ChartSoftEdge, PATTERN_PRESETS, ObjKind, ObjRef,
+    ChartBlur, ChartEffects, ChartGlow, ChartGradient, ChartGradientPath, ChartGradientStop, ChartPattern, ChartPictureFill, ChartReflection,
+    ChartShadow, ChartSoftEdge, ChartTile, PATTERN_PRESETS, ObjKind, ObjRef,
 };
 
 use crate::SheetApp;
@@ -129,7 +129,7 @@ fn chart_series_controls(
     if page == 0 && point == 0 && !lines && chart.kind != ChartKind::Bubble {
         let spec = format.series.entry(i).or_default();
         chart_section(ui, "Chart Fill|Fill", |ui| {
-            changed |= chart_fill_gradient(ui, &mut spec.fill_color, &mut spec.gradient, &mut spec.pattern);
+            changed |= chart_fill_gradient(app, ui, &mut spec.fill_color, &mut spec.gradient, &mut spec.pattern, &mut spec.picture);
         });
         chart_section(ui, "Chart|Border", |ui| {
             changed |= chart_number_f32(ui, "Border Width (pt)", &mut spec.border_width);
@@ -1033,10 +1033,12 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                             let mut color = text.color;
                             let mut gradient = text.gradient.clone();
                             let mut pattern = text.pattern.clone();
-                            if chart_fill_gradient(ui, &mut color, &mut gradient, &mut pattern) {
+                            let mut picture = text.picture.clone();
+                            if chart_fill_gradient(app, ui, &mut color, &mut gradient, &mut pattern, &mut picture) {
                                 text.color = color;
                                 text.gradient = gradient;
                                 text.pattern = pattern;
+                                text.picture = picture;
                                 changed = true;
                             }
                         }
@@ -1195,10 +1197,10 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 changed |= chart_series_controls(app, ui, chart, i, page, &mut format);
             }
             ChartElement::ChartArea if page == 0 => {
-                changed |= chart_surface(ui, &mut format.chart_area);
+                changed |= chart_surface(app, ui, &mut format.chart_area);
             }
             ChartElement::PlotArea if supported && page == 0 => {
-                changed |= chart_surface(ui, &mut format.plot_area);
+                changed |= chart_surface(app, ui, &mut format.plot_area);
             }
             ChartElement::Title if page == 1 => {
                 chart_section(ui, "Title Options", |ui| {
@@ -1210,11 +1212,11 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 });
             }
             ChartElement::Legend if page == 0 => {
-                changed |= chart_surface(ui, &mut format.legend);
+                changed |= chart_surface(app, ui, &mut format.legend);
             }
             ChartElement::DataLabels if page == 0 => {
                 let options = format.data_label_options.get_or_insert_default();
-                changed |= chart_surface(ui, &mut options.fill);
+                changed |= chart_surface(app, ui, &mut options.fill);
             }
             ChartElement::Legend if page == 1 => {
                 chart_section(ui, "Legend Options", |ui| {
@@ -1462,10 +1464,10 @@ fn chart_section(ui: &mut Ui, label: &str, body: impl FnOnce(&mut Ui)) {
     chart_section_with(ui, label, true, body);
 }
 
-fn chart_surface(ui: &mut Ui, surface: &mut gridcraft_engine::model::ChartSurface) -> bool {
+fn chart_surface(app: &mut SheetApp, ui: &mut Ui, surface: &mut gridcraft_engine::model::ChartSurface) -> bool {
     let mut changed = false;
     chart_section_closed(ui, "Chart Fill|Fill", |ui| {
-        changed |= chart_fill_gradient(ui, &mut surface.fill, &mut surface.gradient, &mut surface.pattern);
+        changed |= chart_fill_gradient(app, ui, &mut surface.fill, &mut surface.gradient, &mut surface.pattern, &mut surface.picture);
     });
     chart_section_closed(ui, "Chart|Border", |ui| {
         changed |= chart_color(ui, "Border Color", &mut surface.border);
@@ -1787,11 +1789,26 @@ fn chart_default_pattern() -> ChartPattern {
     ChartPattern { preset: PATTERN_PRESETS[0].to_string(), ..Default::default() }
 }
 
-/// Solid/No Fill/Automatic/Gradient/Pattern choice plus the matching editor. Choosing Gradient
-/// leaves the solid colour stored but unused; choosing Pattern clears the solid colour and
-/// gradient; choosing anything else clears the pattern.
-fn chart_fill_gradient(ui: &mut Ui, solid: &mut Option<[u8; 4]>, gradient: &mut Option<ChartGradient>, pattern: &mut Option<ChartPattern>) -> bool {
-    let mut kind = if pattern.is_some() {
+/// Solid/No Fill/Automatic/Gradient/Pattern/Picture choice plus the matching editor. Choosing
+/// Gradient leaves the solid colour stored but unused; choosing Pattern or Picture clears the
+/// solid colour and gradient; choosing anything else clears the pattern and picture. Choosing
+/// Picture with no file yet is pending and changes nothing until the picker returns one.
+fn chart_fill_gradient(
+    app: &mut SheetApp,
+    ui: &mut Ui,
+    solid: &mut Option<[u8; 4]>,
+    gradient: &mut Option<ChartGradient>,
+    pattern: &mut Option<ChartPattern>,
+    picture: &mut Option<ChartPictureFill>,
+) -> bool {
+    let pending_id = ui.scope_id().with("chart_fill_picture_pending");
+    let mut pending = ui.ctx().data_mut(|d| d.get_temp::<bool>(pending_id)).unwrap_or(false);
+    if picture.is_some() {
+        pending = false;
+    }
+    let mut kind = if picture.is_some() || pending {
+        5
+    } else if pattern.is_some() {
         4
     } else if gradient.is_some() {
         3
@@ -1803,45 +1820,30 @@ fn chart_fill_gradient(ui: &mut Ui, solid: &mut Option<[u8; 4]>, gradient: &mut 
         }
     };
     let old = kind;
-    for (value, label) in [(0, "Automatic"), (1, "No Fill"), (2, "Solid Fill"), (3, "Gradient Fill"), (4, "Pattern Fill")] {
+    for (value, label) in [
+        (0, "Automatic"),
+        (1, "No Fill"),
+        (2, "Solid Fill"),
+        (3, "Gradient Fill"),
+        (4, "Pattern Fill"),
+        (5, "Picture Fill"),
+    ] {
         ui.radio_value(&mut kind, value, crate::widgets::tr(ui, label));
     }
+    let mut changed = false;
     if kind != old {
-        match kind {
-            0 => {
-                *solid = None;
-                *gradient = None;
-                *pattern = None;
-            }
-            1 => {
-                *solid = Some([0, 0, 0, 0]);
-                *gradient = None;
-                *pattern = None;
-            }
-            2 => {
-                *gradient = None;
-                *pattern = None;
-                if solid.is_none() {
-                    *solid = Some([128, 128, 128, 255]);
-                }
-            }
-            3 => {
-                *pattern = None;
-                if gradient.is_none() {
-                    *gradient = Some(chart_default_gradient());
-                }
-            }
-            _ => {
-                *solid = None;
-                *gradient = None;
-                if pattern.is_none() {
-                    *pattern = Some(chart_default_pattern());
-                }
-            }
+        if kind == 5 && picture.is_none() {
+            // No file yet: keep the previous fill until one is chosen.
+            pending = true;
+        } else {
+            chart_apply_fill_kind(kind, solid, gradient, pattern, picture);
+            pending = false;
+            changed = true;
         }
     }
-    let mut changed = kind != old;
-    if kind == 2 {
+    if kind == 5 {
+        chart_section(ui, "Picture", |ui| changed |= chart_picture_controls(app, ui, picture, &mut pending));
+    } else if kind == 2 {
         changed |= chart_color(ui, "Color", solid);
     } else if kind == 3
         && let Some(gradient) = gradient.as_mut()
@@ -1852,6 +1854,221 @@ fn chart_fill_gradient(ui: &mut Ui, solid: &mut Option<[u8; 4]>, gradient: &mut 
     {
         changed |= chart_pattern_controls(ui, pattern);
     }
+    if picture.is_some() {
+        pending = false;
+    }
+    ui.ctx().data_mut(|d| {
+        if pending {
+            d.insert_temp(pending_id, true);
+        } else {
+            d.remove::<bool>(pending_id);
+        }
+    });
+    changed
+}
+
+/// Stores the fill the radio choice `kind` means: Automatic, No Fill, Solid, Gradient, Pattern or
+/// Picture. Every other kind is cleared, except that a picture keeps its own data when reselected.
+fn chart_apply_fill_kind(
+    kind: u8,
+    solid: &mut Option<[u8; 4]>,
+    gradient: &mut Option<ChartGradient>,
+    pattern: &mut Option<ChartPattern>,
+    picture: &mut Option<ChartPictureFill>,
+) {
+    match kind {
+        0 => {
+            *solid = None;
+            *gradient = None;
+            *pattern = None;
+            *picture = None;
+        }
+        1 => {
+            *solid = Some([0, 0, 0, 0]);
+            *gradient = None;
+            *pattern = None;
+            *picture = None;
+        }
+        2 => {
+            *gradient = None;
+            *pattern = None;
+            *picture = None;
+            if solid.is_none() {
+                *solid = Some([128, 128, 128, 255]);
+            }
+        }
+        3 => {
+            *pattern = None;
+            *picture = None;
+            if gradient.is_none() {
+                *gradient = Some(chart_default_gradient());
+            }
+        }
+        4 => {
+            *solid = None;
+            *gradient = None;
+            *picture = None;
+            if pattern.is_none() {
+                *pattern = Some(chart_default_pattern());
+            }
+        }
+        _ => {
+            *solid = None;
+            *gradient = None;
+            *pattern = None;
+        }
+    }
+}
+
+/// The image's MIME type from its signature, limited to what a picture fill can render.
+fn chart_picture_mime(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if data.starts_with(b"BM") {
+        Some("image/bmp")
+    } else if data.starts_with(b"II*\0") || data.starts_with(b"MM\0*") {
+        Some("image/tiff")
+    } else if data.len() >= 44 && data.starts_with(&[1, 0, 0, 0]) && &data[40..44] == b" EMF" {
+        Some("image/x-emf")
+    } else if data.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A]) {
+        Some("image/x-wmf")
+    } else {
+        None
+    }
+}
+
+/// Reads `path` into a picture fill and the file name shown beside it.
+fn chart_picture_from_path(path: &str) -> Result<(ChartPictureFill, String), String> {
+    let bytes = std::fs::read(path).map_err(|error| format!("The picture could not be read: {error}"))?;
+    let mime = chart_picture_mime(&bytes).ok_or_else(|| "Choose a PNG, JPEG, GIF, BMP, TIFF, EMF, or WMF picture.".to_string())?;
+    let name = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or("Picture").to_string();
+    Ok((ChartPictureFill { data: std::sync::Arc::new(bytes), mime: mime.to_string(), ..Default::default() }, name))
+}
+
+/// A file size as Excel's picture panel shows it.
+fn chart_picture_size(bytes: usize) -> String {
+    const KIB: f64 = 1024.0;
+    let bytes_f = bytes as f64;
+    if bytes_f >= KIB * KIB {
+        format!("{:.1} MB", bytes_f / (KIB * KIB))
+    } else if bytes_f >= KIB {
+        format!("{:.1} KB", bytes_f / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// The chosen file's name, type and size, the picker, then transparency, crop and tiling.
+fn chart_picture_controls(app: &mut SheetApp, ui: &mut Ui, picture: &mut Option<ChartPictureFill>, pending: &mut bool) -> bool {
+    let mut changed = false;
+    let file_id = ui.scope_id().with("chart_picture_file");
+    let info = picture.as_ref().map(|fill| {
+        let name = ui.ctx().data_mut(|d| d.get_temp::<String>(file_id)).unwrap_or_else(|| crate::widgets::tr(ui, "Picture").to_string());
+        (name, fill.mime.clone(), fill.data.len())
+    });
+    if let Some((name, mime, size)) = info {
+        ui.label(format!("{name} · {mime} · {}", chart_picture_size(size)));
+    }
+    if ui.button(crate::widgets::tr(ui, "Choose Image…")).clicked() {
+        let picked = app.services.pick_picture.as_ref().and_then(|pick| pick());
+        let available = app.services.pick_picture.is_some();
+        match picked {
+            Some(path) => match chart_picture_from_path(&path) {
+                Ok((fill, name)) => {
+                    *picture = Some(fill);
+                    *pending = false;
+                    ui.ctx().data_mut(|d| d.insert_temp(file_id, name));
+                    changed = true;
+                }
+                Err(error) => app.alert(error),
+            },
+            None if !available => app.alert(crate::widgets::tr(ui, "Choosing a picture is not available in this host.").to_string()),
+            None => {}
+        }
+    }
+    if let Some(fill) = picture.as_mut() {
+        let transparency = fill.alpha.map_or(0.0, |alpha| f64::from(100 - alpha.min(100)));
+        let mut value = Some(transparency);
+        if chart_number(ui, "Transparency (%)", &mut value) {
+            let alpha = value.map(|value| (100.0 - value).round().clamp(0.0, 100.0) as u8);
+            if fill.alpha != alpha {
+                fill.alpha = alpha;
+                changed = true;
+            }
+        }
+        chart_section(ui, "Crop", |ui| changed |= chart_picture_crop(ui, &mut fill.source_rect));
+        changed |= chart_picture_tile(ui, &mut fill.tile);
+    }
+    changed
+}
+
+/// Left, top, right and bottom crop insets in percent; all zero means no crop.
+fn chart_picture_crop(ui: &mut Ui, rect: &mut Option<[f32; 4]>) -> bool {
+    let mut crop = rect.map(|rect| rect.map(|value| value.clamp(0.0, 100.0))).unwrap_or([0.0; 4]);
+    let mut changed = false;
+    for (index, label) in ["Left", "Top", "Right", "Bottom"].into_iter().enumerate() {
+        let mut value = Some(crop[index]);
+        if chart_number_f32(ui, &format!("Crop {label} (%)"), &mut value) {
+            crop[index] = value.unwrap_or(0.0).clamp(0.0, 100.0);
+            changed = true;
+        }
+    }
+    if changed {
+        *rect = (crop != [0.0; 4]).then_some(crop);
+    }
+    changed
+}
+
+/// The `Tile Picture` toggle and, while tiled, its offsets, scales, alignment and mirroring.
+fn chart_picture_tile(ui: &mut Ui, tile: &mut Option<ChartTile>) -> bool {
+    let mut enabled = tile.is_some();
+    let mut changed = ui.checkbox(&mut enabled, crate::widgets::tr(ui, "Tile Picture")).changed();
+    if changed {
+        *tile = enabled.then(|| ChartTile { scale_x: Some(100.0), scale_y: Some(100.0), align: Some("tl".into()), ..Default::default() });
+        return changed;
+    }
+    let scope = ui.scope_id();
+    let Some(tile) = tile.as_mut() else { return changed };
+    for (label, value) in [
+        ("Offset X (%)", &mut tile.offset_x),
+        ("Offset Y (%)", &mut tile.offset_y),
+        ("Scale X (%)", &mut tile.scale_x),
+        ("Scale Y (%)", &mut tile.scale_y),
+    ] {
+        let (min, max) = if label.starts_with("Scale") { (0.0, 100.0) } else { (-100.0, 100.0) };
+        if chart_number_f32(ui, label, value) {
+            *value = value.map(|value| value.clamp(min, max));
+            changed = true;
+        }
+    }
+    ui.horizontal(|ui| {
+        ui.label(crate::widgets::tr(ui, "Alignment"));
+        let align = tile.align.clone().unwrap_or_else(|| "tl".to_string());
+        ComboBox::from_id_salt(("chart_picture_align", scope)).selected_text(align).show_ui(ui, |ui| {
+            for token in ["tl", "t", "tr", "l", "ctr", "r", "bl", "b", "br"] {
+                if ui.selectable_label(tile.align.as_deref() == Some(token), token).clicked() {
+                    tile.align = Some(token.to_string());
+                    changed = true;
+                }
+            }
+        });
+    });
+    ui.horizontal(|ui| {
+        ui.label(crate::widgets::tr(ui, "Mirror"));
+        let mirror = tile.mirror.clone().unwrap_or_else(|| "none".to_string());
+        ComboBox::from_id_salt(("chart_picture_mirror", scope)).selected_text(mirror).show_ui(ui, |ui| {
+            for token in ["none", "x", "y", "xy"] {
+                if ui.selectable_label(tile.mirror.as_deref() == Some(token), token).clicked() {
+                    tile.mirror = Some(token.to_string());
+                    changed = true;
+                }
+            }
+        });
+    });
     changed
 }
 

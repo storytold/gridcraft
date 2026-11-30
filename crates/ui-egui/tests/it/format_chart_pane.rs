@@ -5,7 +5,7 @@ use egui::{Event, Key, Modifiers, accesskit::Role};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gridcraft_engine::Session;
 use gridcraft_engine::model::{ChartEffects, ChartGradientPath};
-use gridcraft_ui_egui::SheetApp;
+use gridcraft_ui_egui::{Services, SheetApp};
 use serde_json::json;
 
 type Harness = egui_kittest::Harness<'static, SheetApp>;
@@ -17,6 +17,29 @@ fn open_pane() -> (Harness, u32) {
 
 /// A two-series chart of `kind` with the Format pane open on it.
 fn open_pane_with(kind: &str) -> (Harness, u32) {
+    let (session, id) = chart_session(kind);
+    let mut h = crate::support::harness(session, 4);
+    open_pane_on(&mut h, id);
+    (h, id)
+}
+
+/// A chart like `open_pane_with`'s, using the caller's host services.
+fn open_pane_with_services(services: Services, kind: &str) -> (Harness, u32) {
+    let (session, id) = chart_session(kind);
+    let mut h = crate::support::app_harness(crate::common::prepare(SheetApp::new(session, services)), 4);
+    open_pane_on(&mut h, id);
+    (h, id)
+}
+
+/// Opens the Format pane on chart `id`.
+fn open_pane_on(h: &mut Harness, id: u32) {
+    h.state_mut().select_object_id(Some(id));
+    h.state_mut().grid.pane = Some("formatChart".into());
+    h.run_steps(2);
+}
+
+/// The two-series chart every pane harness starts from.
+fn chart_session(kind: &str) -> (Session, u32) {
     let mut session = Session::new();
     session.new_workbook();
     session
@@ -31,12 +54,7 @@ fn open_pane_with(kind: &str) -> (Harness, u32) {
         params["subtype"] = json!("markers");
     }
     let chart = session.execute("insert.chart", params).unwrap();
-    let id = chart["chart"].as_u64().unwrap() as u32;
-    let mut h = crate::support::harness(session, 4);
-    h.state_mut().select_object_id(Some(id));
-    h.state_mut().grid.pane = Some("formatChart".into());
-    h.run_steps(2);
-    (h, id)
+    (session, chart["chart"].as_u64().unwrap() as u32)
 }
 
 /// Picks `label` in the pane's chart-element dropdown, whose current value is `current`. Popup
@@ -580,6 +598,119 @@ fn switching_back_to_solid_clears_the_pattern() {
     assert!(format.chart_area.pattern.is_none(), "the pattern is gone");
     assert_eq!(format.chart_area.fill, Some([128, 128, 128, 255]), "a solid colour replaces it");
     assert_eq!(chart_set_count(&h), sets + 1, "the change is one chart.set");
+}
+
+/// A two-pixel PNG on disk and a pane harness whose picture picker returns it.
+fn picture_harness(tag: &str, kind: &str) -> (Harness, u32, std::path::PathBuf, Vec<u8>) {
+    let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([0x11, 0x22, 0x33, 0xFF]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let bytes = png.into_inner();
+    let path = std::env::temp_dir().join(format!("gridcraft-chart-picture-{}-{tag}.png", std::process::id()));
+    std::fs::write(&path, &bytes).unwrap();
+    let chosen = path.to_string_lossy().to_string();
+    let services = Services { pick_picture: Some(Box::new(move || Some(chosen.clone()))), ..Default::default() };
+    let (h, id) = open_pane_with_services(services, kind);
+    (h, id, path, bytes)
+}
+
+/// Chooses Picture Fill and picks the harness's PNG.
+fn pick_picture_fill(h: &mut Harness) {
+    click_fill_radio(h, "Picture Fill");
+    click_pane_button(h, "Choose Image…");
+}
+
+#[test]
+fn choosing_a_picture_fill_writes_its_bytes_and_mime_in_one_chart_set() {
+    let (mut h, id, path, bytes) = picture_harness("bytes", "line");
+    open_fill_section(&mut h);
+    let sets = chart_set_count(&h);
+    click_fill_radio(&mut h, "Picture Fill");
+    assert_eq!(chart_set_count(&h), sets, "Picture Fill waits for a file before writing");
+    click_pane_button(&mut h, "Choose Image…");
+    let format = chart_format(&h, id);
+    let picture = format.chart_area.picture.expect("the chart area takes a picture");
+    assert_eq!(picture.data.as_slice(), bytes.as_slice(), "the file's bytes are stored");
+    assert_eq!(picture.mime, "image/png", "the MIME type comes from the file");
+    assert!(format.chart_area.fill.is_none(), "the solid colour is cleared");
+    assert!(format.chart_area.gradient.is_none(), "no gradient remains");
+    assert!(format.chart_area.pattern.is_none(), "no pattern remains");
+    assert_eq!(chart_set_count(&h), sets + 1, "the file choice is one chart.set");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn picture_transparency_writes_the_alpha_in_one_chart_set() {
+    let (mut h, id, path, _) = picture_harness("alpha", "line");
+    open_fill_section(&mut h);
+    pick_picture_fill(&mut h);
+    let sets = chart_set_count(&h);
+    retype_focused(&mut h, "Transparency (%)", "40");
+    let picture = chart_format(&h, id).chart_area.picture.expect("the picture stays");
+    assert_eq!(picture.alpha, Some(60), "40% transparency is 60% opacity");
+    assert_eq!(chart_set_count(&h), sets + 1, "the transparency is one chart.set");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn picture_tiling_toggles_the_tile_in_one_chart_set() {
+    let (mut h, id, path, _) = picture_harness("tile", "line");
+    open_fill_section(&mut h);
+    pick_picture_fill(&mut h);
+    let sets = chart_set_count(&h);
+    h.get_by_label("Tile Picture").click_accesskit();
+    h.run_steps(2);
+    let picture = chart_format(&h, id).chart_area.picture.expect("the picture stays");
+    let tile = picture.tile.expect("Tile Picture stores a tile");
+    assert_eq!(tile.scale_x, Some(100.0), "tiling starts at full scale");
+    assert_eq!(tile.align.as_deref(), Some("tl"), "tiling starts at the top-left alignment");
+    assert_eq!(chart_set_count(&h), sets + 1, "the toggle is one chart.set");
+    h.get_by_label("Tile Picture").click_accesskit();
+    h.run_steps(2);
+    assert!(
+        chart_format(&h, id).chart_area.picture.expect("the picture stays").tile.is_none(),
+        "clearing the toggle drops the tiling"
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn switching_to_solid_clears_the_picture_fill() {
+    let (mut h, id, path, _) = picture_harness("solid", "line");
+    open_fill_section(&mut h);
+    pick_picture_fill(&mut h);
+    let sets = chart_set_count(&h);
+    click_fill_radio(&mut h, "Solid Fill");
+    let format = chart_format(&h, id);
+    assert!(format.chart_area.picture.is_none(), "the picture is gone");
+    assert_eq!(format.chart_area.fill, Some([128, 128, 128, 255]), "a solid colour replaces it");
+    assert_eq!(chart_set_count(&h), sets + 1, "the change is one chart.set");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn the_picture_fill_binds_the_selected_series() {
+    let (mut h, id, path, bytes) = picture_harness("series", "column");
+    select_element(&mut h, "Chart Area", "Series 1 — North");
+    pick_picture_fill(&mut h);
+    let format = chart_format(&h, id);
+    let picture = format.series.get(&0).and_then(|series| series.picture.clone()).expect("the series takes a picture");
+    assert_eq!(picture.data.as_slice(), bytes.as_slice());
+    assert!(format.chart_area.picture.is_none(), "the chart area keeps its own fill");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn the_picture_fill_binds_the_text_role() {
+    let (mut h, id, path, _) = picture_harness("text", "line");
+    h.get_all_by_role_and_label(Role::Button, "Text Options").find(|node| node.rect().left() > 800.0).unwrap().click();
+    h.run_steps(2);
+    pick_picture_fill(&mut h);
+    assert!(
+        chart_format(&h, id).text.get("chart").and_then(|text| text.picture.clone()).is_some(),
+        "the text role takes a picture"
+    );
+    std::fs::remove_file(path).unwrap();
 }
 
 /// Clicks a text field, replaces its text and presses Enter.
