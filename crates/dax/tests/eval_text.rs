@@ -78,6 +78,12 @@ fn model() -> DataModel {
                 // 2024-01-05 23:59:59.914: the day fraction rounds up to the next midnight.
                 rows: vec![vec![Scalar::DateTime(45296.999999)]],
             },
+            ModelTable {
+                name: "Money".into(),
+                columns: vec![ModelColumn { name: "Amount".into(), data_type: Some("Currency".into()) }],
+                // Two scaled currency amounts whose `f64` majors collide at 2^53.
+                rows: vec![vec![Scalar::Currency(9_007_199_254_740_992)], vec![Scalar::Currency(9_007_199_254_740_993)]],
+            },
         ],
         relationships: vec![],
         measures: vec![
@@ -444,4 +450,48 @@ fn format_rejects_locales_it_cannot_honour() {
     // Only `Scalar::Blank` means "no locale": an empty or whitespace-only name is unsupported.
     assert!(eval_error(r##"FORMAT(1, "0.00", "")"##).contains("not supported"));
     assert!(eval_error(r##"FORMAT(1, "0.00", "   ")"##).contains("not supported"));
+}
+
+#[test]
+fn search_understands_wildcards_and_escapes() {
+    // `?` is one character and `*` is any run; both keep the original character positions.
+    assert_eq!(eval("SEARCH(\"a?c\", \"abc\")"), Scalar::Integer(1));
+    assert_eq!(eval("SEARCH(\"a*c\", \"xxabc\")"), Scalar::Integer(3));
+    assert_eq!(eval("SEARCH(\"A?C\", \"xxabc\")"), Scalar::Integer(3));
+    // `~` escapes the wildcard that follows it.
+    assert_eq!(eval("SEARCH(\"a~?c\", \"xa?c\")"), Scalar::Integer(2));
+    assert_eq!(eval("SEARCH(\"a~~c\", \"xa~c\")"), Scalar::Integer(2));
+    // `FIND` stays literal: a `?` is a question mark, not a wildcard.
+    assert!(eval_error("FIND(\"a?c\", \"abc\")").contains("did not find"));
+}
+
+#[test]
+fn substitute_replaces_only_the_requested_instance() {
+    assert_eq!(text(r##"SUBSTITUTE("aba", "a", "X", 2)"##), "abX");
+    assert_eq!(text(r##"SUBSTITUTE("aba", "a", "X", 1)"##), "Xba");
+    // Omitted means every occurrence; an instance past the last match leaves the text alone.
+    assert_eq!(text(r##"SUBSTITUTE("aba", "a", "X")"##), "XbX");
+    assert_eq!(text(r##"SUBSTITUTE("aba", "a", "X", 3)"##), "aba");
+    assert!(eval_error(r##"SUBSTITUTE("aba", "a", "X", 0)"##).contains("InstanceNumber"));
+}
+
+#[test]
+fn text_serialization_bounds_its_buffers() {
+    // A delimiter-dominated wide table fails on the size budget while the fields are written,
+    // instead of building a line larger than the limit first.
+    let error = eval_error(r##"TOCSV(CROSSJOIN(Items, Items), 16, REPT("x", 32767), TRUE)"##);
+    assert!(error.contains("maximum supported length"), "{error}");
+    // The same budget applies to the concatenation before its values are retained.
+    let error = eval_error(r##"CONCATENATEX(CROSSJOIN(CROSSJOIN(Items, Items), Items), REPT("x", 32767), ",")"##);
+    assert!(error.contains("maximum supported length"), "{error}");
+}
+
+#[test]
+fn serialization_keeps_currency_digits_exact() {
+    let csv = text("TOCSV(Money, 2, \",\", FALSE)");
+    assert!(csv.contains("900719925474.0992"), "{csv}");
+    assert!(csv.contains("900719925474.0993"), "{csv}");
+    let json = text("TOJSON(Money)");
+    assert!(json.contains("900719925474.0992"), "{json}");
+    assert!(json.contains("900719925474.0993"), "{json}");
 }

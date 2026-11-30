@@ -139,6 +139,9 @@ fn concatenate_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> R
         index += 2;
     }
     let mut items: Vec<(Vec<Scalar>, String)> = Vec::with_capacity(table.rows.len());
+    // The output is the delimited concatenation of every value, so its size is known before the
+    // sort and must be bounded before the values are retained.
+    let mut bytes = 0usize;
     for row in &table.rows {
         ctx.rows.push(frame_for(ev, &table, row));
         let value = ev.eval(expression, ctx);
@@ -149,7 +152,15 @@ fn concatenate_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> R
         ctx.rows.pop();
         let value = value?;
         let keys = keys?;
-        items.push((keys, value.to_dax_text()));
+        let text = value.to_dax_text();
+        bytes = bytes.saturating_add(text.len());
+        if !items.is_empty() {
+            bytes = bytes.saturating_add(delimiter.len());
+        }
+        if bytes > MAX_TEXT_LEN {
+            return Err(EvalError::new("CONCATENATEX result exceeds the maximum supported length"));
+        }
+        items.push((keys, text));
     }
     if !orders.is_empty() {
         items.sort_by(|left, right| compare_keys(&left.0, &right.0, &orders));
@@ -1174,6 +1185,22 @@ fn iso_datetime(serial: f64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}")
 }
 
+/// A currency amount as a plain decimal number, formatted from the scaled integer.
+///
+/// `scaled as f64 / 10_000.0` collapses `9007199254740992` and `9007199254740993` into one value,
+/// so the sign, whole part and fraction are split exactly instead.
+fn currency_number_text(scaled: i64) -> String {
+    let sign = if scaled < 0 { "-" } else { "" };
+    let magnitude = scaled.unsigned_abs();
+    let whole = magnitude / 10_000;
+    let fraction = magnitude % 10_000;
+    if fraction == 0 {
+        return format!("{sign}{whole}");
+    }
+    let fraction = format!("{fraction:04}");
+    format!("{sign}{whole}.{}", fraction.trim_end_matches('0'))
+}
+
 fn csv_value(value: &Scalar) -> String {
     match value {
         Scalar::Blank => String::new(),
@@ -1181,10 +1208,24 @@ fn csv_value(value: &Scalar) -> String {
         Scalar::Boolean(true) => "true".to_string(),
         Scalar::Boolean(false) => "false".to_string(),
         Scalar::Integer(number) => number.to_string(),
-        Scalar::Currency(scaled) => number_text(*scaled as f64 / 10_000.0),
+        Scalar::Currency(scaled) => currency_number_text(*scaled),
         Scalar::Decimal(number) => number_text(*number),
         Scalar::DateTime(serial) => iso_datetime(*serial),
     }
+}
+
+/// Appends `text` as one CSV field, quoted when needed and measured before it is built.
+///
+/// A wide table with a long delimiter must not build an oversized line first and check it
+/// afterwards: every separator and field is appended through [`push_checked`], and the field's
+/// escaped size is reserved from the same budget.
+fn push_csv_field(out: &mut String, text: &str, delimiter: &str) -> Result<(), EvalError> {
+    let needs_quotes = text.contains('"') || text.contains('\n') || text.contains('\r') || text.contains(delimiter);
+    let reserved = if needs_quotes { text.len().saturating_mul(2).saturating_add(2) } else { text.len() };
+    if out.len().saturating_add(reserved) > MAX_TEXT_LEN {
+        return Err(EvalError::new("TOCSV result exceeds the maximum supported length"));
+    }
+    push_checked(out, &csv_field(text, delimiter))
 }
 
 fn csv_field(text: &str, delimiter: &str) -> String {
@@ -1224,35 +1265,25 @@ fn to_csv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
     let mut out = String::new();
     let mut first_line = true;
     if include_headers {
-        let mut line = String::new();
         for (index, column) in table.columns.iter().enumerate() {
             if index > 0 {
-                line.push_str(&delimiter);
+                push_checked(&mut out, &delimiter)?;
             }
-            line.push_str(&csv_field(&column.name, &delimiter));
+            push_csv_field(&mut out, &column.name, &delimiter)?;
         }
-        if line.len() > MAX_TEXT_LEN {
-            return Err(EvalError::new("TOCSV result exceeds the maximum supported length"));
-        }
-        push_checked(&mut out, &line)?;
         first_line = false;
     }
     for row in table.rows.iter().take(limit) {
-        let mut line = String::new();
-        for index in 0..table.columns.len() {
-            if index > 0 {
-                line.push_str(&delimiter);
-            }
-            let text = row.get(index).map(csv_value).unwrap_or_default();
-            line.push_str(&csv_field(&text, &delimiter));
-        }
-        if line.len() > MAX_TEXT_LEN {
-            return Err(EvalError::new("TOCSV result exceeds the maximum supported length"));
-        }
         if !first_line {
             push_checked(&mut out, "\r\n")?;
         }
-        push_checked(&mut out, &line)?;
+        for index in 0..table.columns.len() {
+            if index > 0 {
+                push_checked(&mut out, &delimiter)?;
+            }
+            let text = row.get(index).map(csv_value).unwrap_or_default();
+            push_csv_field(&mut out, &text, &delimiter)?;
+        }
         first_line = false;
     }
     Ok(Scalar::String(out))
@@ -1285,7 +1316,7 @@ fn json_value(value: &Scalar) -> String {
         Scalar::Boolean(true) => "true".to_string(),
         Scalar::Boolean(false) => "false".to_string(),
         Scalar::Integer(number) => number.to_string(),
-        Scalar::Currency(scaled) => json_number(*scaled as f64 / 10_000.0),
+        Scalar::Currency(scaled) => currency_number_text(*scaled),
         Scalar::Decimal(number) => json_number(*number),
         Scalar::DateTime(serial) => json_string(&iso_datetime(*serial)),
     }
