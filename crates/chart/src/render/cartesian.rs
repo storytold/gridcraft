@@ -8,7 +8,7 @@ use super::pattern;
 use super::trend::{draw_trend_labels, draw_trendlines, max_backward, max_forward, max_forward_slots, supports_trendline};
 use super::{
     Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, MAX_CATS, MAX_LABELS, MAX_MARKERS, MIN_BAR_PX, Prim, Rgba, Scale, SeriesData, TEXT,
-    VAlign, WHITE, clean, configured_scale, data_label_text, fixed_scale, label_number_format, nice_scale,
+    PointLabel, VAlign, WHITE, clean, configured_scale, fixed_scale, nice_scale, point_label,
 };
 
 // ---------------------------------------------------------------- cartesian (column/bar/line/area/combo)
@@ -480,23 +480,21 @@ fn draw_area_run_pattern(
 
 /// Draws one area series, breaking the fill where a logarithmic axis has no positive stack total.
 #[allow(clippy::too_many_arguments)]
-fn draw_area_series(
+fn draw_area_series<'a>(
     ctx: &mut Ctx,
-    chart: &Chart,
+    chart: &'a Chart,
     data: &ChartData,
     s: &SeriesData,
     row: &[Option<(f64, f64)>],
     sc: &Scale,
     g: &SeriesGeom,
-    area_labels: &mut Vec<(f32, f32, String, VAlign)>,
+    area_labels: &mut Vec<(f32, f32, PointLabel<'a>, VAlign, Rgba)>,
     style: Option<&gridcraft_model::ChartSeriesFormat>,
 ) {
     let picture = style.and_then(|f| f.picture.as_ref());
     let gradient = style.and_then(|f| f.gradient.as_ref());
     let pattern = style.and_then(|f| f.pattern.as_ref()).filter(|p| pattern::renderable(p));
     let fx = style.map(|f| &f.effects);
-    let fmt = Fmt::new(label_number_format(chart, &s.number_format));
-    let position = chart.format.data_label_options.as_ref().and_then(|o| o.position.as_deref());
     let mut top = Vec::with_capacity(row.len() * 2);
     let mut base = Vec::with_capacity(row.len());
     for (j, sp) in row.iter().enumerate() {
@@ -515,16 +513,16 @@ fn draw_area_series(
         if g.labels_on
             && sp.is_some()
             && let Some(v) = s.values.get(j).copied().flatten()
+            && let Some(label) = point_label(chart, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None)
         {
-            let text = data_label_text(chart, v, &fmt, &s.name, Some(&cat_label(data, j)), None);
-            let (y, valign) = match position {
+            let (y, valign) = match label.position {
                 Some("center") => ((ty + by) / 2.0, VAlign::Middle),
                 Some("insideEnd") => (ty + (by - ty) * 0.15, VAlign::Middle),
                 Some("insideBase") => (by + (ty - by) * 0.15, VAlign::Middle),
                 Some("below") => (by + 5.0, VAlign::Top),
                 _ => (ty - 5.0, VAlign::Bottom),
             };
-            area_labels.push((c, y, text, valign));
+            area_labels.push((c, y, label, valign, s.color));
         }
     }
     draw_area_run_pattern(ctx, top, base, g.cw, s.color, picture, pattern, gradient, fx);
@@ -552,8 +550,6 @@ fn draw_bar_series(
     g: &SeriesGeom,
     opts: BarOpts,
 ) {
-    let fmt = Fmt::new(label_number_format(chart, &s.number_format));
-    let position = chart.format.data_label_options.as_ref().and_then(|o| o.position.as_deref());
     let base_stroke = (g.style == 9).then_some((WHITE, 1.0));
     let per_point = points::has_overrides(chart, opts.series);
     // Hairline bars are merged per pixel column (their envelope is what shows).
@@ -630,43 +626,38 @@ fn draw_bar_series(
             continue;
         }
         let Some(v) = s.values.get(j).copied().flatten() else { continue };
-        let text = data_label_text(chart, v, &fmt, &s.name, Some(&cat_label(data, j)), None);
+        let Some(label) = point_label(chart, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None) else { continue };
         let mid = (pb + pt) / 2.0;
         let inside = (HAlign::Center, VAlign::Middle);
         if g.horizontal {
             let y = c + g.group_width / 2.0 - g.bw / 2.0 - opts.slot * g.separation * g.bw;
-            match position {
-                Some("center") => ctx.data_label(mid, y, &text, LABEL_SIZE, on(fill), inside.0, inside.1),
-                Some("insideEnd") if !opts.stacked => {
-                    ctx.data_label(pt + (pb - pt) * 0.15, y, &text, LABEL_SIZE, on(fill), inside.0, inside.1)
-                }
-                Some("insideBase") if !opts.stacked => {
-                    ctx.data_label(pb + (pt - pb) * 0.15, y, &text, LABEL_SIZE, on(fill), inside.0, inside.1)
-                }
-                _ if opts.stacked => ctx.data_label(mid, y, &text, LABEL_SIZE, on(fill), inside.0, inside.1),
-                _ if v >= 0.0 => ctx.data_label(pb.max(pt) + 3.0, y, &text, LABEL_SIZE, TEXT, HAlign::Left, VAlign::Middle),
-                _ => ctx.data_label(lo - 3.0, y, &text, LABEL_SIZE, TEXT, HAlign::Right, VAlign::Middle),
-            }
+            let (x, color, align, valign) = match label.position {
+                Some("center") => (mid, on(fill), inside.0, inside.1),
+                Some("insideEnd") if !opts.stacked => (pt + (pb - pt) * 0.15, on(fill), inside.0, inside.1),
+                Some("insideBase") if !opts.stacked => (pb + (pt - pb) * 0.15, on(fill), inside.0, inside.1),
+                _ if opts.stacked => (mid, on(fill), inside.0, inside.1),
+                _ if v >= 0.0 => (pb.max(pt) + 3.0, TEXT, HAlign::Left, VAlign::Middle),
+                _ => (lo - 3.0, TEXT, HAlign::Right, VAlign::Middle),
+            };
+            ctx.data_label_point(x, y, &label, LABEL_SIZE, color, align, valign, fill);
         } else {
             let x = c - g.group_width / 2.0 + g.bw / 2.0 + opts.slot * g.separation * g.bw;
-            match position {
-                Some("center") => ctx.data_label(x, mid, &text, LABEL_SIZE, on(fill), inside.0, inside.1),
-                Some("insideEnd") if !opts.stacked => {
-                    ctx.data_label(x, pt + (pb - pt) * 0.15, &text, LABEL_SIZE, on(fill), inside.0, inside.1)
-                }
-                Some("insideBase") if !opts.stacked => {
-                    ctx.data_label(x, pb + (pt - pb) * 0.15, &text, LABEL_SIZE, on(fill), inside.0, inside.1)
-                }
-                Some("left") => {
-                    ctx.data_label(x - g.bw / 2.0 - 2.0, mid, &text, LABEL_SIZE, TEXT, HAlign::Right, VAlign::Middle)
-                }
-                Some("right") => {
-                    ctx.data_label(x + g.bw / 2.0 + 2.0, mid, &text, LABEL_SIZE, TEXT, HAlign::Left, VAlign::Middle)
-                }
-                _ if opts.stacked => ctx.data_label(x, mid, &text, LABEL_SIZE, on(fill), inside.0, inside.1),
-                _ if v >= 0.0 => ctx.data_label(x, lo - 2.0, &text, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom),
-                _ => ctx.data_label(x, lo + len + 2.0, &text, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Top),
-            }
+            let (y, color, align, valign) = match label.position {
+                Some("center") => (mid, on(fill), inside.0, inside.1),
+                Some("insideEnd") if !opts.stacked => (pt + (pb - pt) * 0.15, on(fill), inside.0, inside.1),
+                Some("insideBase") if !opts.stacked => (pb + (pt - pb) * 0.15, on(fill), inside.0, inside.1),
+                Some("left") => (mid, TEXT, HAlign::Right, VAlign::Middle),
+                Some("right") => (mid, TEXT, HAlign::Left, VAlign::Middle),
+                _ if opts.stacked => (mid, on(fill), inside.0, inside.1),
+                _ if v >= 0.0 => (lo - 2.0, TEXT, HAlign::Center, VAlign::Bottom),
+                _ => (lo + len + 2.0, TEXT, HAlign::Center, VAlign::Top),
+            };
+            let x = match label.position {
+                Some("left") => x - g.bw / 2.0 - 2.0,
+                Some("right") => x + g.bw / 2.0 + 2.0,
+                _ => x,
+            };
+            ctx.data_label_point(x, y, &label, LABEL_SIZE, color, align, valign, fill);
         }
     }
     sink.finish(ctx);
@@ -695,8 +686,6 @@ fn draw_line_series(
     g: &SeriesGeom,
     opts: LineOpts,
 ) {
-    let fmt = Fmt::new(label_number_format(chart, &s.number_format));
-    let position = chart.format.data_label_options.as_ref().and_then(|o| o.position.as_deref());
     let pts: Vec<Option<[f32; 2]>> = row
         .iter()
         .enumerate()
@@ -734,16 +723,17 @@ fn draw_line_series(
         for (j, p) in pts.iter().enumerate() {
             if let (Some(p), Some(v)) = (p, s.values.get(j).copied().flatten())
                 && inside_plot(*p, g.plot)
+                && let Some(label) = point_label(chart, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None)
             {
-                let text = data_label_text(chart, v, &fmt, &s.name, Some(&cat_label(data, j)), None);
-                let (x, y, align, valign) = match position {
+                let (x, y, align, valign) = match label.position {
                     Some("center") => (p[0], p[1], HAlign::Center, VAlign::Middle),
                     Some("below") => (p[0], p[1] + 5.0, HAlign::Center, VAlign::Top),
                     Some("left") => (p[0] - 5.0, p[1], HAlign::Right, VAlign::Middle),
                     Some("right") => (p[0] + 5.0, p[1], HAlign::Left, VAlign::Middle),
                     _ => (p[0], p[1] - 5.0, HAlign::Center, VAlign::Bottom),
                 };
-                ctx.data_label(x, y, &text, LABEL_SIZE, TEXT, align, valign);
+                let key = points::line_color(chart, opts.series, j).unwrap_or(s.color);
+                ctx.data_label_point(x, y, &label, LABEL_SIZE, TEXT, align, valign, key);
             }
         }
     }
@@ -859,8 +849,8 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                 style_series(ctx, style_start, chart.format.series.get(&i), s.color);
             }
         }
-        for (x, y, t, valign) in area_labels.drain(..) {
-            ctx.data_label(x, y, &t, LABEL_SIZE, TEXT, HAlign::Center, valign);
+        for (x, y, label, valign, key) in area_labels.drain(..) {
+            ctx.data_label_point(x, y, &label, LABEL_SIZE, TEXT, HAlign::Center, valign, key);
         }
     }
     // Trendlines on top: x is the category number 1..n.
@@ -988,23 +978,21 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             draw_point_markers(ctx, chart, i, &px, 3.5, s.color, Some(plot));
         }
         if chart.data_labels && pts.len() <= MAX_LABELS {
-            let label_format = Fmt::new(label_number_format(chart, &s.number_format));
-            let position = chart.format.data_label_options.as_ref().and_then(|o| o.position.as_deref());
             let x_format = Fmt::new("General");
-            for (p, raw) in px.iter().zip(pts) {
+            for (j, (p, raw)) in px.iter().zip(pts).enumerate() {
                 if let (Some(p), Some((x, y))) = (p, raw)
                     && inside_plot(*p, plot)
+                    && let Some(label) =
+                        point_label(chart, j, *y, &s.number_format, &s.name, Some(&x_format.format(*x, None)), None)
                 {
-                    let category = x_format.format(*x, None);
-                    let text = data_label_text(chart, *y, &label_format, &s.name, Some(&category), None);
-                    let (dx, dy, align, valign) = match position {
+                    let (dx, dy, align, valign) = match label.position {
                         Some("center") => (p[0], p[1], HAlign::Center, VAlign::Middle),
                         Some("below") => (p[0], p[1] + 6.0, HAlign::Center, VAlign::Top),
                         Some("left") => (p[0] - 6.0, p[1], HAlign::Right, VAlign::Middle),
                         Some("right") => (p[0] + 6.0, p[1], HAlign::Left, VAlign::Middle),
                         _ => (p[0], p[1] - 6.0, HAlign::Center, VAlign::Bottom),
                     };
-                    ctx.data_label(dx, dy, &text, LABEL_SIZE, TEXT, align, valign);
+                    ctx.data_label_point(dx, dy, &label, LABEL_SIZE, TEXT, align, valign, s.color);
                 }
             }
         }

@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, Value};
-use gridcraft_model::{Anchor, Chart, ChartDataLabels, ChartKind, ChartSurface, Color, LegendPos, Series, SparklineKind, Style, Workbook};
+use gridcraft_model::{
+    Anchor, Chart, ChartDataLabels, ChartKind, ChartPointLabels, ChartSurface, Color, LegendPos, Series, SparklineKind, Style, Workbook,
+};
 
 use crate::*;
 
@@ -3571,4 +3573,128 @@ fn explicit_default_label_options_keep_the_previous_output() {
     units.format.y_axis.display_unit = None;
     units.format.y_axis.display_unit_label = false;
     assert_eq!(baseline, render(&units, &data, 640.0, 400.0, &ApproxMeasure));
+}
+
+/// The data-label texts drawn for a chart, in drawing order.
+fn data_labels(prims: &[Prim]) -> Vec<&str> {
+    prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, role, .. } if role == "data_labels" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn points(map: impl IntoIterator<Item = (u16, ChartPointLabels)>) -> ChartDataLabels {
+    ChartDataLabels { number_format: Some("0".into()), points: map.into_iter().collect(), ..Default::default() }
+}
+
+fn column_data() -> ChartData {
+    ChartData {
+        categories: ["A", "B", "C"].map(String::from).to_vec(),
+        series: vec![series("North", &[10.0, 20.0, 30.0], [20, 96, 130, 255], ChartKind::ColumnClustered)],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn deleted_point_label_is_not_drawn() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(points([(1, ChartPointLabels { delete: true, ..Default::default() })]));
+    let prims = render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure);
+    assert_eq!(data_labels(&prims), ["10", "30"]);
+}
+
+#[test]
+fn point_flags_replace_the_chart_wide_parts() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(points([(
+        1,
+        ChartPointLabels { show_value: Some(false), show_series_name: Some(true), show_category_name: Some(true), ..Default::default() },
+    )]));
+    let prims = render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure);
+    assert_eq!(data_labels(&prims), ["10", "North, B", "30"]);
+}
+
+#[test]
+fn point_number_format_position_and_fill_override_the_chart() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(points([(
+        0,
+        ChartPointLabels {
+            number_format: Some("0.00".into()),
+            position: Some("center".into()),
+            fill: ChartSurface { fill: Some([9, 8, 7, 255]), ..Default::default() },
+            ..Default::default()
+        },
+    )]));
+    let prims = render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure);
+    assert_eq!(data_labels(&prims), ["10.00", "20", "30"]);
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some([9, 8, 7, 255]), .. })),
+        "per-point label backdrop"
+    );
+    let y = prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Text { text, role, y, .. } if role == "data_labels" && text == "10.00" => Some(*y),
+            _ => None,
+        })
+        .expect("point label");
+    let mut plain = c.clone();
+    plain.format.data_label_options = Some(points([(0, ChartPointLabels { number_format: Some("0.00".into()), ..Default::default() })]));
+    let plain_y = render(&plain, &column_data(), 640.0, 400.0, &ApproxMeasure)
+        .iter()
+        .find_map(|p| match p {
+            Prim::Text { text, role, y, .. } if role == "data_labels" && text == "10.00" => Some(*y),
+            _ => None,
+        })
+        .expect("plain point label");
+    assert_ne!(y, plain_y, "the point position moves its label");
+}
+
+#[test]
+fn legend_key_swatch_is_drawn_before_the_label_text() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(ChartDataLabels { show_legend_key: true, ..points([]) });
+    let swatch = |prims: &[Prim]| {
+        prims
+            .iter()
+            .filter(|p| matches!(p, Prim::Rect { w, h, fill: Some([20, 96, 130, 255]), .. } if (w - h).abs() < 0.01 && *w < 10.0))
+            .count()
+    };
+    let prims = render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure);
+    assert_eq!(swatch(&prims), 3, "one swatch per label");
+    let text_at = prims.iter().position(|p| matches!(p, Prim::Text { text, role, .. } if role == "data_labels" && text == "10")).unwrap();
+    let swatch_at = prims
+        .iter()
+        .position(|p| matches!(p, Prim::Rect { w, h, fill: Some([20, 96, 130, 255]), .. } if (w - h).abs() < 0.01 && *w < 10.0))
+        .unwrap();
+    assert!(swatch_at < text_at, "the swatch precedes its text");
+
+    // A point can turn the swatch off while the chart-wide flag stays on.
+    c.format.data_label_options = Some(ChartDataLabels {
+        show_legend_key: true,
+        ..points([(2, ChartPointLabels { show_legend_key: Some(false), ..Default::default() })])
+    });
+    assert_eq!(swatch(&render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure)), 2);
+}
+
+#[test]
+fn empty_point_map_keeps_the_previous_output() {
+    let c = chart(ChartKind::ColumnClustered);
+    let data = sample(ChartKind::ColumnClustered);
+    let baseline = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let mut explicit = c.clone();
+    explicit.format.data_label_options = Some(ChartDataLabels::default());
+    assert_eq!(baseline, render(&explicit, &data, 640.0, 400.0, &ApproxMeasure));
 }

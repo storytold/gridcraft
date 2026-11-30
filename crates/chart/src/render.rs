@@ -3,7 +3,10 @@
 use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
 
-use gridcraft_model::{Chart, ChartGradient, ChartKind, ChartPattern, ChartPictureFill, LegendPos, LineDash, QuartileMethod, Theme, TrendlineKind};
+use gridcraft_model::{
+    Chart, ChartGradient, ChartKind, ChartPattern, ChartPictureFill, ChartSurface, ChartTextFormat, LegendPos, LineDash, QuartileMethod, Theme,
+    TrendlineKind,
+};
 
 use crate::axis::{Fmt, Scale, clean, configured_scale, fixed_scale, nice_scale};
 use crate::resolve::{MAX_POINTS, MAX_SERIES, MAX_TRENDLINES, points_per_series, series_color};
@@ -88,44 +91,102 @@ pub(crate) fn display_unit_name(divisor: f64) -> Option<&'static str> {
     }
 }
 
-/// The number format a series' data labels use: the label options' override, else the series'.
-pub(crate) fn label_number_format<'a>(chart: &'a Chart, series: &'a str) -> &'a str {
-    chart.format.data_label_options.as_ref().and_then(|o| o.number_format.as_deref()).unwrap_or(series)
+/// A data label resolved for one point: the chart-wide [`ChartDataLabels`](gridcraft_model::ChartDataLabels)
+/// with that point's overrides applied. Absent point flags keep the chart-wide setting, so a map
+/// without an entry for the point reproduces the previous text, position and styling exactly.
+pub(crate) struct PointLabel<'a> {
+    pub text: String,
+    /// Effective DrawingML position, point override else chart-wide.
+    pub position: Option<&'a str>,
+    /// The point's own label backdrop, when it sets one.
+    pub fill: Option<&'a ChartSurface>,
+    /// The point's own label text formatting, when it sets any.
+    pub text_format: Option<&'a ChartTextFormat>,
+    /// Whether a legend-key swatch precedes the text.
+    pub legend_key: bool,
 }
 
-/// Joins the data-label parts the options enable with the configured separator. Without options
-/// the label is the value alone, exactly as charts have always drawn it.
-pub(crate) fn data_label_text(
-    chart: &Chart,
+/// Joins the data-label parts the effective (chart-wide plus point) options enable. `None` means
+/// the point deletes its label or every shown part is empty, so nothing is drawn.
+pub(crate) fn point_label<'a>(
+    chart: &'a Chart,
+    index: usize,
     value: f64,
-    fmt: &Fmt,
+    series_number_format: &str,
     series: &str,
     category: Option<&str>,
     percentage: Option<f64>,
-) -> String {
-    let Some(options) = chart.format.data_label_options.as_ref() else {
-        return fmt.format(value, None);
+) -> Option<PointLabel<'a>> {
+    let options = chart.format.data_label_options.as_ref();
+    let point = options.and_then(|o| u16::try_from(index).ok().and_then(|i| o.points.get(&i)));
+    if point.is_some_and(|p| p.delete) {
+        return None;
+    }
+    let (show_value, show_series_name, show_category_name, show_percentage, show_legend_key) = match (options, point) {
+        (Some(o), Some(p)) => (
+            p.show_value.unwrap_or(o.show_value),
+            p.show_series_name.unwrap_or(o.show_series_name),
+            p.show_category_name.unwrap_or(o.show_category_name),
+            p.show_percentage.unwrap_or(o.show_percentage),
+            p.show_legend_key.unwrap_or(o.show_legend_key),
+        ),
+        (Some(o), None) => (o.show_value, o.show_series_name, o.show_category_name, o.show_percentage, o.show_legend_key),
+        (None, _) => (true, false, false, false, false),
     };
-    let separator = options.separator.as_deref().unwrap_or(", ");
+    let number_format =
+        point.and_then(|p| p.number_format.as_deref()).or_else(|| options.and_then(|o| o.number_format.as_deref()));
+    let fmt = Fmt::new(number_format.unwrap_or(series_number_format));
+    let separator = options.and_then(|o| o.separator.as_deref()).unwrap_or(", ");
     let mut parts: Vec<String> = Vec::new();
-    if options.show_value {
+    if show_value {
         parts.push(fmt.format(value, None));
     }
-    if options.show_series_name && !series.is_empty() {
+    if show_series_name && !series.is_empty() {
         parts.push(series.to_string());
     }
-    if options.show_category_name
+    if show_category_name
         && let Some(category) = category.filter(|c| !c.is_empty())
     {
         parts.push(category.to_string());
     }
-    if options.show_percentage
+    if show_percentage
         && let Some(percentage) = percentage.filter(|p| p.is_finite())
     {
-        let code = options.number_format.as_deref().filter(|code| code.contains('%')).unwrap_or("0.0%");
+        let code = number_format.filter(|code| code.contains('%')).unwrap_or("0.0%");
         parts.push(Fmt::new(code).format(percentage, None));
     }
-    parts.join(separator)
+    let text = parts.join(separator);
+    if text.is_empty() {
+        return None;
+    }
+    Some(PointLabel {
+        text,
+        position: point.and_then(|p| p.position.as_deref()).or_else(|| options.and_then(|o| o.position.as_deref())),
+        fill: point.map(|p| &p.fill).filter(|surface| !surface.is_default()),
+        text_format: point.map(|p| &p.text).filter(|text| **text != ChartTextFormat::default()),
+        legend_key: show_legend_key,
+    })
+}
+
+/// Applies a label text format's set properties over `style`, leaving the rest untouched.
+fn merge_label_text(style: &mut ChartTextFormat, text: &ChartTextFormat) {
+    style.size = text.size.or(style.size);
+    style.color = text.color.or(style.color);
+    if text.gradient.is_some() {
+        style.gradient = text.gradient.clone();
+    }
+    if text.pattern.is_some() {
+        style.pattern = text.pattern.clone();
+    }
+    if text.picture.is_some() {
+        style.picture = text.picture.clone();
+    }
+    style.bold = text.bold.or(style.bold);
+    style.italic = text.italic.or(style.italic);
+    style.caps = text.caps || style.caps;
+    if !text.effects.is_default() {
+        style.effects = text.effects.clone();
+    }
 }
 
 struct Ctx<'a> {
@@ -226,28 +287,73 @@ impl Ctx<'_> {
     /// label style. Without options this is exactly the previous value-only text primitive.
     #[allow(clippy::too_many_arguments)]
     fn data_label(&mut self, x: f32, y: f32, s: &str, size: f32, color: Rgba, align: HAlign, valign: VAlign) {
+        self.data_label_over(x, y, s, size, color, align, valign, None);
+    }
+
+    /// Draws a resolved point label: first the legend-key swatch when enabled (moving the text
+    /// aside to make room), then the label with its per-point backdrop and text style.
+    #[allow(clippy::too_many_arguments)]
+    fn data_label_point(&mut self, x: f32, y: f32, label: &PointLabel, size: f32, color: Rgba, align: HAlign, valign: VAlign, key: Rgba) {
+        let style = self.label_style(Some(label));
+        let size = style.size.unwrap_or(size);
+        let (x, align) = if label.legend_key {
+            let text = if style.caps { label.text.to_uppercase() } else { label.text.clone() };
+            let side = (size * 0.85).max(1.0);
+            let gap = 2.0;
+            let start = match align {
+                HAlign::Left => x,
+                HAlign::Center => x - (side + gap + self.tw(&text, size)) / 2.0,
+                HAlign::Right => x - side - gap - self.tw(&text, size),
+            };
+            let cy = match valign {
+                VAlign::Top => y + size / 2.0,
+                VAlign::Middle => y,
+                VAlign::Bottom => y - size / 2.0,
+            };
+            self.rect(start, cy - side / 2.0, side, side, key, None);
+            (start + side + gap, HAlign::Left)
+        } else {
+            (x, align)
+        };
+        self.data_label_over(x, y, &label.text, size, color, align, valign, Some(label));
+    }
+
+    /// The merged text style for data labels: the `data_labels` role, then the chart-wide label
+    /// text, then the point's own formatting.
+    fn label_style(&self, point: Option<&PointLabel>) -> ChartTextFormat {
+        let mut style = self.format.text_style("data_labels");
+        if let Some(options) = self.format.data_label_options.as_ref() {
+            merge_label_text(&mut style, &options.text);
+        }
+        if let Some(text) = point.and_then(|label| label.text_format) {
+            merge_label_text(&mut style, text);
+        }
+        style
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn data_label_over(
+        &mut self,
+        x: f32,
+        y: f32,
+        s: &str,
+        size: f32,
+        color: Rgba,
+        align: HAlign,
+        valign: VAlign,
+        point: Option<&PointLabel>,
+    ) {
         if s.is_empty() {
             return;
         }
-        let mut style = self.format.text_style("data_labels");
-        if let Some(options) = self.format.data_label_options.as_ref() {
-            let text = &options.text;
-            style.size = text.size.or(style.size);
-            style.color = text.color.or(style.color);
-            style.gradient = text.gradient.clone().or(style.gradient);
-            style.pattern = text.pattern.clone().or(style.pattern);
-            style.picture = text.picture.clone().or(style.picture);
-            style.bold = text.bold.or(style.bold);
-            style.italic = text.italic.or(style.italic);
-            style.caps = text.caps || style.caps;
-            if !text.effects.is_default() {
-                style.effects = text.effects.clone();
-            }
-        }
+        let style = self.label_style(point);
         let text = if style.caps { s.to_uppercase() } else { s.to_string() };
         let size = style.size.unwrap_or(size);
         let color = style.color.unwrap_or(color);
-        if let Some(surface) = self.format.data_label_options.as_ref().map(|o| &o.fill).filter(|surface| !surface.is_default()) {
+        let surface = point
+            .and_then(|label| label.fill)
+            .or_else(|| self.format.data_label_options.as_ref().map(|o| &o.fill).filter(|surface| !surface.is_default()));
+        if let Some(surface) = surface {
             let w = self.tw(&text, size) + 4.0;
             let h = size * 1.3 + 2.0;
             let x0 = x
