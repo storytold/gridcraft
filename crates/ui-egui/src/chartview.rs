@@ -636,10 +636,21 @@ fn paint_shape_geometry(p: &Painter, r: Rect, sp: &Shape, wb: &Workbook, z: f32,
             let stroke = PathStroke::new(1.0, line);
             if path.closed {
                 // Closed presets can be concave: egui fan-fills a `convex_polygon`, so fill the
-                // ear-clipped triangles and stroke the full outline on top.
-                for tri in gridcraft_shapes::triangulate::triangles(&path.points) {
-                    let tri: Vec<Pos2> = tri.iter().map(|q| pos2(r.left() + q[0], r.top() + q[1])).collect();
-                    p.add(PathShape::convex_polygon(tri, fill, PathStroke::NONE));
+                // ear-clipped triangles. One mesh with shared vertices (not one AA polygon per
+                // triangle) keeps seams and feathering outside the outline out of the picture.
+                if fill != Color32::TRANSPARENT {
+                    let indices = gridcraft_shapes::triangulate::triangle_indices(&path.points);
+                    if !indices.is_empty() {
+                        let mut mesh = egui::Mesh::default();
+                        mesh.vertices.reserve(pts.len());
+                        for &point in &pts {
+                            mesh.colored_vertex(point, fill);
+                        }
+                        for [a, b, c] in indices {
+                            mesh.add_triangle(a, b, c);
+                        }
+                        p.add(egui::Shape::mesh(mesh));
+                    }
                 }
                 p.add(PathShape::closed_line(pts, stroke));
             } else {
@@ -1424,23 +1435,20 @@ mod shape_preset_paint_tests {
         let painted = paint(Some(ShapePreset::Star5), ShapeKind::Rectangle, fill, line, false);
         let geometry = gridcraft_shapes::geometry(ShapePreset::Star5, 100.0, 60.0);
         let outline = &geometry[0].points;
-        let tris = gridcraft_shapes::triangulate::triangles(outline);
-        assert_eq!(painted.len(), tris.len() + 1, "a star is ear-clipped triangles plus its outline");
+        assert_eq!(painted.len(), 2, "a star is one fill mesh plus its outline");
 
-        // Every fill primitive is one ear-clipped triangle with no stroke of its own.
-        for shape in &painted[..tris.len()] {
-            let egui::Shape::Path(path) = shape else { panic!("expected a triangle, got {shape:?}") };
-            assert_eq!(path.points.len(), 3);
-            assert!(path.closed);
-            assert_eq!(path.fill, Color32::from_rgb(200, 30, 40));
-            assert_eq!(path.stroke.color, egui::epaint::ColorMode::TRANSPARENT);
-            // Translated into the anchor rect, not painted at the origin.
-            assert!(path.points.iter().all(|p| p.x >= 10.0 && p.y >= 20.0));
-            assert!(path.points.iter().all(|p| p.x <= 110.0 && p.y <= 80.0));
-        }
+        // The fill is a single mesh: shared vertices mean no AA seams between the ears and no
+        // feathering hairlines outside the outline.
+        let egui::Shape::Mesh(mesh) = &painted[0] else { panic!("expected a fill mesh, got {:?}", painted[0]) };
+        assert_eq!(mesh.vertices.len(), outline.len());
+        assert_eq!(mesh.indices.len(), 3 * (outline.len() - 2));
+        assert!(mesh.vertices.iter().all(|v| v.color == Color32::from_rgb(200, 30, 40)));
+        // Translated into the anchor rect, not painted at the origin.
+        assert!(mesh.vertices.iter().all(|v| v.pos.x >= 10.0 && v.pos.y >= 20.0));
+        assert!(mesh.vertices.iter().all(|v| v.pos.x <= 110.0 && v.pos.y <= 80.0));
 
         // The full outline is stroked on top, unfilled.
-        let egui::Shape::Path(stroked) = &painted[tris.len()] else { panic!("expected the outline path") };
+        let egui::Shape::Path(stroked) = &painted[1] else { panic!("expected the outline path") };
         assert_eq!(stroked.points.len(), outline.len());
         assert!(stroked.closed);
         assert_eq!(stroked.fill, Color32::TRANSPARENT);
@@ -1449,6 +1457,29 @@ mod shape_preset_paint_tests {
             stroked.points,
             outline.iter().map(|q| pos2(10.0 + q[0], 20.0 + q[1])).collect::<Vec<_>>(),
         );
+    }
+
+    #[test]
+    fn every_closed_preset_path_paints_exactly_one_fill_mesh() {
+        for preset in [ShapePreset::Heart, ShapePreset::Star5, ShapePreset::Ellipse, ShapePreset::RoundRect] {
+            let painted = paint(Some(preset), ShapeKind::Rectangle, Color::rgb(200, 30, 40), Color::rgb(10, 20, 30), false);
+            let paths = gridcraft_shapes::geometry(preset, 100.0, 60.0);
+            let closed: Vec<_> = paths.iter().filter(|p| p.closed).collect();
+            let meshes: Vec<_> = painted
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Mesh(mesh) => Some(mesh),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(meshes.len(), closed.len(), "{preset:?}: one fill mesh per closed path");
+            for (mesh, path) in meshes.iter().zip(&closed) {
+                let n = path.points.len();
+                assert_eq!(mesh.vertices.len(), n, "{preset:?}");
+                assert_eq!(mesh.indices.len(), 3 * (n - 2), "{preset:?}");
+            }
+            assert_eq!(painted.len(), 2 * closed.len(), "{preset:?}: a mesh and an outline per closed path");
+        }
     }
 
     #[test]
@@ -1466,9 +1497,11 @@ mod shape_preset_paint_tests {
     #[test]
     fn preset_honours_no_line() {
         let painted = paint(Some(ShapePreset::Star5), ShapeKind::Rectangle, Color::rgb(200, 30, 40), Color::rgb(10, 20, 30), true);
-        let egui::Shape::Path(path) = &painted[0] else { panic!("expected a path") };
+        let egui::Shape::Mesh(mesh) = &painted[0] else { panic!("expected a fill mesh") };
+        assert!(mesh.vertices.iter().all(|v| v.color == Color32::from_rgb(200, 30, 40)));
+        let egui::Shape::Path(path) = &painted[1] else { panic!("expected the outline path") };
         assert_eq!(path.stroke.color, egui::epaint::ColorMode::TRANSPARENT);
-        assert_eq!(path.fill, Color32::from_rgb(200, 30, 40));
+        assert_eq!(path.fill, Color32::TRANSPARENT);
     }
 
     #[test]
