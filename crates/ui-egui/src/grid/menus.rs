@@ -225,6 +225,7 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
         || crate::framework::escape_pressed(ui.ctx())
         || (!opened_now
             && ui.input(|i| i.pointer.any_pressed())
+            && !egui::Popup::is_any_open(ui.ctx())
             && !resp.response.contains_pointer()
             && !resp.response.hovered()
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !resp.response.rect.contains(p)))
@@ -424,7 +425,8 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             }
             items.push(("Delete", "object.delete"));
             if kind == "chart" {
-                items.extend([("-", ""), ("Select Data…", "ui:selectData"), ("Format Chart Area…", "ui:formatChart")]);
+                close |= crate::chart_tools::context_menu(app, ui, id);
+                return;
             }
             let lang = crate::i18n::current(ui.ctx());
             for (label, action) in items {
@@ -452,6 +454,7 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
     if close
         || crate::framework::escape_pressed(ui.ctx())
         || (ui.input(|i| i.pointer.any_pressed())
+            && !egui::Popup::is_any_open(ui.ctx())
             && !resp.response.contains_pointer()
             && !resp.response.hovered()
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !resp.response.rect.contains(p)))
