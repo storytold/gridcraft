@@ -440,9 +440,13 @@ impl<'a> Plan<'a> {
             column_groups.insert(Vec::new(), Vec::new());
         }
 
+        // Count the rendered groups before the layouts allocate their keys and values: with
+        // subtotals every prefix is cloned, so a rejected pivot must be rejected first.
+        let row_count = self.row_group_count(&row_groups);
+        let column_count = self.column_group_count(&column_groups);
+        self.check_budget(row_count, column_count)?;
         let columns = self.column_layout(&column_groups);
         let rows = self.row_layout(&row_groups);
-        self.check_budget(rows.len(), columns.len())?;
 
         let mut header = self.label_columns();
         for group in &columns {
@@ -617,6 +621,32 @@ impl<'a> Plan<'a> {
         out
     }
 
+    /// The number of rendered row groups, counted without allocating their key/value vectors.
+    fn row_group_count(&self, groups: &BTreeMap<Vec<ScalarKey>, Vec<Scalar>>) -> usize {
+        let levels = self.row_fields.len();
+        let mut count = groups.len();
+        if self.pivot.row_subtotals && levels >= 2 {
+            count = count.saturating_add(subtotal_group_count(groups, levels));
+        }
+        if self.pivot.grand_totals && levels > 0 && !groups.is_empty() {
+            count = count.saturating_add(1);
+        }
+        count
+    }
+
+    /// The number of rendered column groups, counted without allocating their key/value vectors.
+    fn column_group_count(&self, groups: &BTreeMap<Vec<ScalarKey>, Vec<Scalar>>) -> usize {
+        let levels = self.column_fields.len();
+        let mut count = groups.len();
+        if self.pivot.column_subtotals {
+            count = count.saturating_add(subtotal_group_count(groups, levels));
+        }
+        if self.pivot.grand_totals && levels > 0 && !groups.is_empty() {
+            count = count.saturating_add(1);
+        }
+        count
+    }
+
     /// The row-label columns of the layout.
     fn label_columns(&self) -> Vec<TableColumn> {
         match self.pivot.layout {
@@ -753,6 +783,24 @@ enum RowKind {
 }
 
 /// Whether the `level`-long field prefix of `key` differs from `next`'s.
+/// Counts the subtotal groups the row/column layouts add for closed prefixes.
+///
+/// The layouts clone each prefix; this walks the same sorted keys and applies the same
+/// [`prefix_closed`] rule, so the budget can be checked before anything is allocated.
+fn subtotal_group_count(groups: &BTreeMap<Vec<ScalarKey>, Vec<Scalar>>, levels: usize) -> usize {
+    let mut count = 0usize;
+    let mut keys = groups.keys().peekable();
+    while let Some(key) = keys.next() {
+        let next = keys.peek().map(|next| next.as_slice());
+        for level in (1..levels).rev() {
+            if prefix_closed(key, next, level) {
+                count = count.saturating_add(1);
+            }
+        }
+    }
+    count
+}
+
 fn prefix_closed(key: &[ScalarKey], next: Option<&[ScalarKey]>, level: usize) -> bool {
     if level > key.len() {
         return false;

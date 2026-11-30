@@ -27,6 +27,7 @@
 //! | [`IntegrityCheck::BlankKey`] | warning | a key cell is BLANK on either side |
 //! | [`IntegrityCheck::UnknownEndpoint`] | error | a relationship names a missing table or column |
 //! | [`IntegrityCheck::DuplicateTable`] | error | a table name is defined more than once |
+//! | [`IntegrityCheck::IncompleteCycleScan`] | warning | cycle detection hit its cap, so cycles may be missing |
 //!
 //! Blank keys are reported as warnings and left out of the cardinality and duplicate-key
 //! analysis, because DAX does not propagate a BLANK through a relationship.
@@ -104,6 +105,8 @@ pub enum IntegrityCheck {
     UnknownEndpoint,
     /// A table name is defined more than once, so name-based resolution is ambiguous.
     DuplicateTable,
+    /// Cycle detection hit its step or cycle cap, so the report is incomplete rather than clean.
+    IncompleteCycleScan,
 }
 
 impl IntegrityCheck {
@@ -117,6 +120,7 @@ impl IntegrityCheck {
             IntegrityCheck::BlankKey => "blankKey",
             IntegrityCheck::UnknownEndpoint => "unknownEndpoint",
             IntegrityCheck::DuplicateTable => "duplicateTable",
+            IntegrityCheck::IncompleteCycleScan => "incompleteCycleScan",
         }
     }
 }
@@ -775,7 +779,8 @@ fn cycle_findings<'a>(
 ) -> Vec<IntegrityFinding> {
     let names: Vec<&str> = names.collect();
     let mut findings = Vec::new();
-    for cycle in detect_cycles(adjacency, table_count) {
+    let (cycles, complete) = detect_cycles(adjacency, table_count);
+    for cycle in cycles {
         let chain: Vec<String> = cycle.iter().map(|table| names.get(*table).copied().unwrap_or_default().to_string()).collect();
         findings.push(IntegrityFinding {
             check: IntegrityCheck::CircularRelationship,
@@ -792,6 +797,27 @@ fn cycle_findings<'a>(
             message: format!("circular relationship chain: {}", chain.join(" -> ")),
         });
     }
+    if !complete {
+        // A partial walk must not read as a clean model: the cap was reached before every
+        // component was searched, so an unreported cycle may exist.
+        findings.push(IntegrityFinding {
+            check: IntegrityCheck::IncompleteCycleScan,
+            severity: Severity::Warning,
+            relationship: None,
+            table: String::new(),
+            column: String::new(),
+            related_table: None,
+            related_column: None,
+            key: None,
+            rows: Vec::new(),
+            total: 0,
+            cycle: Vec::new(),
+            message: format!(
+                "circular relationship detection stopped at its {} edge-visit / {} cycle cap; the model may contain unreported cycles",
+                MAX_CYCLE_STEPS, MAX_REPORTED_CYCLES
+            ),
+        });
+    }
     findings
 }
 
@@ -804,21 +830,25 @@ fn cycle_findings<'a>(
 /// skips the edge it arrived on so a single bidirectional link never counts as the second half of
 /// a cycle, and it never marks a table as finished, because a table reached by a second path can
 /// still close a cycle that the first path could not.
-fn detect_cycles(adjacency: &BTreeMap<usize, Vec<(usize, usize)>>, table_count: usize) -> Vec<Vec<usize>> {
+fn detect_cycles(adjacency: &BTreeMap<usize, Vec<(usize, usize)>>, table_count: usize) -> (Vec<Vec<usize>>, bool) {
     let mut cycles: BTreeSet<Vec<usize>> = BTreeSet::new();
     let mut steps: usize = 0;
+    let mut complete = true;
     for component in strongly_connected_components(adjacency, table_count) {
         if cycles.len() >= MAX_REPORTED_CYCLES {
+            // More cycles may exist beyond the reported cap.
+            complete = false;
             break;
         }
         if !component_closes_a_chain(adjacency, &component) {
             continue;
         }
         if !walk_component(adjacency, &component, &mut cycles, &mut steps) {
+            complete = false;
             break;
         }
     }
-    cycles.into_iter().collect()
+    (cycles.into_iter().collect(), complete)
 }
 
 /// The most edge visits one [`detect_cycles`] call spends, so a dense circular component cannot

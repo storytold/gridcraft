@@ -427,3 +427,22 @@ fn a_dense_relationship_graph_reports_ambiguity_instead_of_searching_forever() {
         "{error:?}"
     );
 }
+
+#[test]
+fn the_cell_budget_is_checked_before_subtotal_layouts_allocate() {
+    // One row with many row fields and subtotals: the layout would clone every prefix before the
+    // budget rejected it, so the budget has to be decided from the group counts first.
+    const FIELDS: usize = 2_000;
+    let columns: Vec<ModelColumn> = (0..FIELDS).map(|index| ModelColumn { name: format!("F{index}"), data_type: Some("Int64".into()) }).collect();
+    let row: Vec<Scalar> = (0..FIELDS).map(|index| Scalar::Integer(index as i64)).collect();
+    let mut model = DataModel {
+        tables: vec![ModelTable { name: "Wide".into(), columns, rows: vec![row] }],
+        relationships: Vec::new(),
+        measures: vec![Measure { name: "One".into(), formula: "1".into(), table: Some("Wide".into()), format: None, expr: None }],
+    };
+    model.parse_formulas().expect("model parses");
+    let fields: Vec<String> = (0..FIELDS).map(|index| format!("Wide[F{index}]")).collect();
+    let pivot = PivotTable::new("Wide totals", "One").with_row_fields(fields).with_row_subtotals(true).with_max_cells(1);
+    let error = pivot.render(&model).expect_err("over budget");
+    assert!(matches!(&error, PivotTableError::TooManyCells { .. }), "{error:?}");
+}
