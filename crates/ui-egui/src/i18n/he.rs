@@ -299,7 +299,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "מבנה הגיליונות נעול: לא ניתן להוסיף, להעביר, לשנות שם או למחוק גיליונות."
         }
         "Lock the sheet structure so sheets can't be added, moved, renamed or deleted." => {
-            "נעל את מבנה הגיליונות כך שלא ניתן יהיה להוסיף, להעביר, לשנות שם או למחוק גיליונות."
+            "נעילת מבנה הגיליונות כך שלא ניתן יהיה להוסיף, להעביר, לשנות שם או למחוק גיליונות."
         }
         "Properties" => "מאפיינים",
         "Title" => "כותרת",
@@ -608,7 +608,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Text to Columns|Comma" => "פסיק",
         "Space" => "רווח",
         "Other:" => "אחר:",
-        "Treat consecutive delimiters as one" => "התייחס למפרידים רצופים כאל אחד",
+        "Treat consecutive delimiters as one" => "התייחסות למפרידים רצופים כאל אחד",
         "Destination:" => "יעד:",
         "My data has headers" => "לנתונים שלי יש כותרות",
         "Columns (blank = all, e.g. A,C):" => "עמודות (ריק = הכול, למשל A,C):",
@@ -1028,10 +1028,10 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Two-sided: long edge" => "דו-צדדי: צד ארוך",
         "Two-sided: short edge" => "דו-צדדי: צד קצר",
         "Grayscale" => "גווני אפור",
-        "Finding printers…" => "מחפש מדפסות…",
-        "No printers found. Configure a system printer or export a PDF." => "לא נמצאו מדפסות. הגדר מדפסת מערכת או ייצא קובץ PDF.",
+        "Finding printers…" => "איתור מדפסות…",
+        "No printers found. Configure a system printer or export a PDF." => "לא נמצאו מדפסות. יש להגדיר מדפסת מערכת או לייצא קובץ PDF.",
         "Printer discovery failed." => "איתור המדפסות נכשל.",
-        "Submitting print job…" => "שולח עבודת הדפסה…",
+        "Submitting print job…" => "שליחת עבודת הדפסה…",
         "Print job submitted." => "עבודת ההדפסה נשלחה.",
         "Print job submitted: {receipt}" => "עבודת ההדפסה נשלחה: {receipt}",
         "Print failed: {error}" => "ההדפסה נכשלה: {error}",
@@ -1204,8 +1204,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Double superscript" => "כתב עילי כפול",
         "Doughnut hole size" => "גודל החור בטבעת",
         "Down, then over" => "למטה ואז הצידה",
-        "Draw a button that runs a macro or a command" => "צייר לחצן שמפעיל מאקרו או פקודה",
-        "Draw a slider that sets a whole number in a linked cell" => "צייר מחוון שמגדיר מספר שלם בתא מקושר",
+        "Draw a button that runs a macro or a command" => "ציור לחצן שמפעיל מאקרו או פקודה",
+        "Draw a slider that sets a whole number in a linked cell" => "ציור מחוון שמגדיר מספר שלם בתא מקושר",
         "Edit Hyperlink" => "עריכת היפר-קישור",
         "Edit Hyperlink…" => "עריכת היפר-קישור…",
         "Edit Text" => "עריכת טקסט",
@@ -1332,7 +1332,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "משוואה יכולה להכיל לכל היותר 2500 תאי מטריצה (מספר השורות כפול השורה הרחבה ביותר)."
         }
         "Close the Sort dialog before switching or changing worksheets." => "יש לסגור את תיבת הדו-שיח מיון לפני מעבר בין גיליונות או שינויים.",
-        "Draw a spin button that steps a whole number in a linked cell" => "צייר לחצן ספירה שמעלה או מוריד מספר שלם בתא מקושר",
+        "Draw a spin button that steps a whole number in a linked cell" => "ציור לחצן ספירה שמעלה או מוריד מספר שלם בתא מקושר",
         "Too many expansions: infinite loop or need to increase maxExpand setting" => {
             "יותר מדי הרחבות: לולאה אינסופית או צורך להגדיל את ההגדרה maxExpand"
         }
@@ -1379,6 +1379,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Percentile" => "אחוזון",
         "Formula" => "נוסחה",
         "More Rules…" => "כללים נוספים…",
+        "From Text/CSV…" => "מקובץ טקסט/CSV…",
+        "From Clipboard…" => "מהלוח…",
+        "Paste Data…" => "הדבקת נתונים…",
+        "Paste Data" => "הדבקת נתונים",
+        "Import from Clipboard" => "ייבוא מהלוח",
+        "The columns replace what is there." => "העמודות יחליפו את התוכן הקיים.",
+        "Paste at:" => "הדבקה ב:",
+        "Separator" => "מפריד",
+        "Other separator:" => "מפריד אחר:",
+        "Other" => "אחר",
         _ => return None,
     })
 }
