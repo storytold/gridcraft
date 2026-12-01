@@ -81,12 +81,34 @@ fn base64(bytes: &[u8]) -> String {
 /// A page: the web view once created, and what it should show.
 struct View {
     url: String,
+    /// The origin the pane may stay on. A navigation elsewhere is sent to the browser, so another
+    /// site never inherits the add-in's Office.js and its permissions.
+    origin: Rc<RefCell<String>>,
     webview: Option<WebView>,
     rect: egui::Rect,
     visible: bool,
     /// Calls into the page's library waiting for the next flush (answers, function calls, events).
     scripts: Vec<String>,
     closed: bool,
+}
+
+/// The origin of an `https://` URL (`https://host[:port]`), if it has one.
+fn https_origin(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    if authority.is_empty() || authority.contains(char::is_whitespace) {
+        return None;
+    }
+    // `https://host:443` and `https://host` are the same origin.
+    let authority = authority.strip_suffix(":443").unwrap_or(authority);
+    Some(format!("https://{authority}"))
+}
+
+/// Whether the pane may navigate to `url` in place: its own origin (the manifest's page) or
+/// `about:blank`. Links to anywhere else open in the browser instead.
+fn allowed_navigation(origin: &str, url: &str) -> bool {
+    url == "about:blank" || https_origin(url).is_some_and(|candidate| candidate == origin)
 }
 
 #[derive(Default)]
@@ -134,6 +156,7 @@ impl Host {
             if view.webview.is_none() {
                 let k = key.clone();
                 let inbox = inbox.clone();
+                let origin = view.origin.clone();
                 let mut builder = WebViewBuilder::new()
                     .with_url(view.url.clone())
                     .with_bounds(bounds)
@@ -143,8 +166,16 @@ impl Host {
                         crate::open_with_system(&url);
                         wry::NewWindowResponse::Deny
                     })
-                    // Add-in pages are https pages (as the manifest schema requires).
-                    .with_navigation_handler(|url| url.starts_with("https://") || url == "about:blank")
+                    // The pane stays on the add-in's own origin. A cross-origin navigation is
+                    // opened in the browser, so another site never gets the injected Office.js
+                    // (and with it the add-in's permissions).
+                    .with_navigation_handler(move |url: String| {
+                        let allowed = allowed_navigation(&origin.borrow(), &url);
+                        if !allowed && url.starts_with("https://") {
+                            crate::open_with_system(&url);
+                        }
+                        allowed
+                    })
                     .with_ipc_handler(move |req: wry::http::Request<String>| {
                         let mut q = match inbox.lock() {
                             Ok(g) => g,
@@ -199,12 +230,16 @@ impl OfficeHost for Host {
         let mut inner = self.0.borrow_mut();
         let view = inner.views.entry(key.to_string()).or_insert_with(|| View {
             url: url.to_string(),
+            origin: Rc::new(RefCell::new(https_origin(url).unwrap_or_default())),
             webview: None,
             rect,
             visible: true,
             scripts: Vec::new(),
             closed: false,
         });
+        if view.url != url {
+            *view.origin.borrow_mut() = https_origin(url).unwrap_or_default();
+        }
         if view.url != url
             && let Some(w) = &view.webview
         {
@@ -307,6 +342,27 @@ pub fn flush(window: &impl HasWindowHandle) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pane_stays_on_its_own_origin() {
+        let origin = super::https_origin("https://addin.example/taskpane.html?x=1#y").unwrap();
+        assert_eq!(origin, "https://addin.example");
+        assert!(super::allowed_navigation(&origin, "https://addin.example/other.html"));
+        assert!(super::allowed_navigation(&origin, "https://addin.example:443/a"));
+        assert!(super::allowed_navigation(&origin, "about:blank"));
+        assert!(!super::allowed_navigation(&origin, "https://elsewhere.example/steal.html"));
+        assert!(!super::allowed_navigation(&origin, "https://addin.example.evil.test/"));
+        assert!(!super::allowed_navigation(&origin, "http://addin.example/"));
+        assert!(!super::allowed_navigation(&origin, "file:///etc/passwd"));
+    }
+
+    #[test]
+    fn only_https_urls_have_a_pane_origin() {
+        assert_eq!(super::https_origin("https://a.example:8443/x"), Some("https://a.example:8443".into()));
+        assert_eq!(super::https_origin("http://a.example/x"), None);
+        assert_eq!(super::https_origin("https:///x"), None);
+        assert_eq!(super::https_origin("about:blank"), None);
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn office_js_hosts_resolve_to_nothing_on_windows() {
