@@ -214,8 +214,13 @@ fn services() -> Services {
             let path = std::path::Path::new(suggested);
             let stem = path.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
             // The suggested name's type (an export asks for .pdf, .csv or .html) comes first.
-            const TYPES: [(&str, &str); 4] =
-                [("Excel Workbook (.xlsx)", "xlsx"), ("CSV UTF-8 (.csv)", "csv"), ("Web Page (.html)", "html"), ("PDF (.pdf)", "pdf")];
+            const TYPES: [(&str, &str); 5] = [
+                ("Excel Workbook (.xlsx)", "xlsx"),
+                ("CSV UTF-8 (.csv)", "csv"),
+                ("Web Page (.html)", "html"),
+                ("PDF (.pdf)", "pdf"),
+                ("GridCraft Workbook (.json)", "json"),
+            ];
             let ext = path.extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase).filter(|e| TYPES.iter().any(|(_, x)| x == e));
             let ext = ext.unwrap_or_else(|| "xlsx".to_string());
             let mut dialog = rfd::FileDialog::new().set_file_name(format!("{stem}.{ext}"));
@@ -304,46 +309,47 @@ fn report_launch_profile_error(error: &str) {
 fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let nightly_build = build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1;
-    // Plain `--version`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
-    // --version`: answered before root validation, process identity, IPC or any window (a dialog
-    // here would hang a headless runner and fail a Linux build).
-    if nightly_build && (build_flavor::version_query(&argv) || launch_profile::version_query(&argv)) {
+    // Plain `--version` / `-V` on a nightly build is answered before any profile resolution,
+    // process identity, IPC, or window (a dialog here would hang a headless runner and fail a
+    // Linux build, and `--version` must still work when HOME / LOCALAPPDATA is unset).
+    if nightly_build && build_flavor::version_query(&argv) {
         use std::io::Write as _;
         let version = build_flavor::version(build_flavor::COMPILED, env!("GRIDCRAFT_BUILT_VERSION"));
         let _ = writeln!(std::io::stdout(), "{} {version}", gridcraft_ui_egui::channel::name_for(gridcraft_ui_egui::channel::Channel::Stable));
         return None;
     }
-    let early = launch_profile::parse(argv)
-        .and_then(|launch| {
-            build_flavor::require_profile(build_flavor::COMPILED, &launch.profile)?;
-            initialize_nightly_process_identity().map_err(|error| error.to_string())?;
-            Ok(launch)
-        })
-        .and_then(|launch| {
-            launch_profile::prepare(launch, |root| {
-                launch_profile::validate_root(root, |key| std::env::var_os(key), std::env::current_exe().ok().as_deref())
-            })
-        })
+    let spec = profile_root::app_spec();
+    let launch = craft_nightly::prepare_launch(build_flavor::COMPILED, &spec, argv.iter().cloned(), &craft_nightly::StartupOptions::default())
         .unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
+            report_launch_profile_error(&error.to_string());
             std::process::exit(2)
         });
+    // Launcher's `--launch-profile nightly-v1 --profile-root <dir> [--] --version`:
+    // `craft_nightly::prepare_launch` performs no filesystem preparation and installs no profile.
+    if nightly_build && launch.is_version_query() {
+        use std::io::Write as _;
+        let version = build_flavor::version(build_flavor::COMPILED, env!("GRIDCRAFT_BUILT_VERSION"));
+        let _ = writeln!(std::io::stdout(), "{} {version}", gridcraft_ui_egui::channel::name_for(gridcraft_ui_egui::channel::Channel::Stable));
+        return None;
+    }
+    if let Err(error) = initialize_nightly_process_identity() {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2);
+    }
     let channel =
-        if early.profile.is_nightly() { gridcraft_ui_egui::channel::Channel::NightlyV1 } else { gridcraft_ui_egui::channel::Channel::Stable };
-    if let Err(error) =
-        launch_profile::install(early.profile).and_then(|()| gridcraft_ui_egui::channel::select(channel, env!("GRIDCRAFT_BUILT_VERSION")))
-    {
+        if launch.profile.is_nightly() { gridcraft_ui_egui::channel::Channel::NightlyV1 } else { gridcraft_ui_egui::channel::Channel::Stable };
+    if let Err(error) = gridcraft_ui_egui::channel::select(channel, env!("GRIDCRAFT_BUILT_VERSION")) {
         report_launch_profile_error(&error);
         std::process::exit(2);
     }
-    Some(early.args)
+    Some(launch_profile::restore_launcher_separator(&argv, launch.passthrough_args))
 }
 
 /// The app's own command line, once the launch profile's tokens are gone: `--control`,
 /// `--control-token`, `--sample` and the files to open. `--` ends the options, and everything after
 /// it is a file, even a name that reads like one — that is how the Launcher hands a nightly its
-/// documents (`launch_profile::parse` puts the separator first), so the separator itself is never
-/// opened as a file.
+/// documents (`launch_profile::restore_launcher_separator` preserves the separator first), so the
+/// separator itself is never opened as a file.
 #[derive(Debug, Default, PartialEq)]
 struct DesktopArgs {
     control_port: Option<u16>,
@@ -661,8 +667,9 @@ mod launch_separator_tests {
     use crate::build_flavor::BuildFlavor;
 
     /// The profile root a Launcher run is started with: absolute for the platform the test runs on.
-    /// `launch_profile::parse` refuses a root that is relative there, and a POSIX path has no drive
-    /// or UNC prefix, so it is not absolute on Windows - where CI runs these tests too.
+    /// `craft_nightly::validate_and_prepare_root` refuses a root that is relative there, and a
+    /// POSIX path has no drive or UNC prefix, so it is not absolute on Windows - where CI runs
+    /// these tests too.
     fn launcher_root() -> &'static str {
         if cfg!(windows) { r"C:\NightlyData\profiles\gridcraft" } else { "/nightly-data/profiles/gridcraft" }
     }
@@ -672,15 +679,24 @@ mod launch_separator_tests {
         let mut argv: Vec<std::ffi::OsString> =
             ["--launch-profile", "nightly-v1", "--profile-root", launcher_root(), "--"].iter().map(std::ffi::OsString::from).collect();
         argv.extend(tail.iter().map(std::ffi::OsString::from));
-        launch_profile::parse(argv).unwrap().args.iter().map(|a| a.to_string_lossy().into_owned()).collect()
+        let launch = craft_nightly::parse_startup(
+            BuildFlavor::NightlyV1,
+            &profile_root::app_spec(),
+            argv.iter().cloned(),
+            &craft_nightly::StartupOptions::default(),
+        )
+        .unwrap();
+        launch_profile::restore_launcher_separator(&argv, launch.passthrough_args).iter().map(|a| a.to_string_lossy().into_owned()).collect()
     }
 
     #[test]
     fn the_other_platforms_root_spelling_is_refused_as_relative() {
         let foreign = if cfg!(windows) { "/nightly-data/profiles/gridcraft" } else { r"C:\NightlyData\profiles\gridcraft" };
-        let argv: Vec<std::ffi::OsString> =
-            ["--launch-profile", "nightly-v1", "--profile-root", foreign, "--"].iter().map(std::ffi::OsString::from).collect();
-        assert!(launch_profile::parse(argv).is_err(), "a root that is not absolute on this platform must be refused");
+        let result = craft_nightly::validate_and_prepare_root(std::path::Path::new(foreign), &profile_root::app_spec());
+        assert!(
+            matches!(result, Err(craft_nightly::ProfileError::RelativeProfileRoot(_))),
+            "a root that is not absolute on this platform must be refused"
+        );
     }
 
     #[test]
