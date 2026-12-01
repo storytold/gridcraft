@@ -266,6 +266,11 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                 #[cfg(not(target_arch = "wasm32"))]
                 ("options.showWingmanPane", "Show Wingman pane", "{on?: bool} (feature preference for all windows) → {on}"),
                 ("app.checkForUpdates", "Check for Updates…", ""),
+                (
+                    "data.fromClipboard",
+                    "From Clipboard",
+                    "{delimiter?, at?} → as data.fromTextCsv {text, delimiter?, at?} with the text on the system clipboard: into a new sheet, or at the cell `at`",
+                ),
                 ("view.collapseRibbon", "Collapse Ribbon", ""),
                 (
                     "view.expandFormulaBar",
