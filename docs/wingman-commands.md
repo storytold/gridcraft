@@ -15,25 +15,25 @@ A few controls share an engine command but have different routes:
 
 ## Coverage by section
 
-1915 entries in 25 sections. A command can appear in more than one menu.
+1917 entries in 25 sections. A command can appear in more than one menu.
 
 | Section | Direct | Equivalent | Inspect | Guide |
 |---|---:|---:|---:|---:|
 | Automate | 1 | 3 | 5 | 77 |
 | Chart Design | 20 | 5 | 7 | 9 |
-| Data | 20 | 10 | 2 | 55 |
-| Desktop | 0 | 0 | 0 | 25 |
+| Data | 20 | 10 | 2 | 56 |
+| Desktop | 0 | 0 | 0 | 26 |
 | Developer | 0 | 0 | 0 | 7 |
-| Dialogs | 0 | 2 | 2 | 129 |
+| Dialogs | 0 | 2 | 2 | 131 |
 | Draw | 2 | 5 | 2 | 2 |
 | Edit | 0 | 0 | 0 | 3 |
 | File | 0 | 0 | 0 | 43 |
 | Format | 2 | 0 | 2 | 0 |
 | Formulas | 1 | 2 | 32 | 36 |
-| Grid context | 9 | 13 | 0 | 32 |
+| Grid context | 9 | 13 | 0 | 33 |
 | Home | 129 | 230 | 12 | 146 |
 | Insert | 49 | 5 | 3 | 105 |
-| Keyboard | 0 | 1 | 0 | 64 |
+| Keyboard | 0 | 1 | 0 | 65 |
 | Page Layout | 1 | 37 | 0 | 61 |
 | PivotTable Analyze | 0 | 0 | 0 | 15 |
 | PivotTable Design | 1 | 2 | 0 | 2 |
@@ -42,7 +42,7 @@ A few controls share an engine command but have different routes:
 | Table Design | 75 | 3 | 2 | 8 |
 | View | 5 | 6 | 1 | 51 |
 | Window | 0 | 1 | 2 | 24 |
-| Wingman | 0 | 0 | 0 | 27 |
+| Wingman | 0 | 0 | 0 | 23 |
 | Workbook | 40 | 0 | 4 | 173 |
 
 ## Automate
@@ -200,8 +200,9 @@ A few controls share an engine command but have different routes:
 | Data | Filter | `data.filter` | direct | `enable_filter` |
 | Data | Flash Fill | `edit.flashFill` | guide | — |
 | Data | Forecast Sheet | `dialog:forecastSheet` | guide | — |
-| Data | Get Data (Text/CSV) | `data.getData` | guide | — |
-| Data | Get Data (Text/CSV) | `dialog:open` | guide | — |
+| Data | From Clipboard… | `dialog:fromClipboard` | guide | — |
+| Data | From Text/CSV… | `data.getData` | guide | — |
+| Data | Get Data (Text/CSV) | — | guide | — |
 | Data | Goal Seek… | `dialog:goalSeek` | inspect | `preview_goal_seek` |
 | Data | Group | `data.group` | direct | `group_outline` |
 | Data | Hide Detail | `data.hideDetail` | guide | — |
@@ -288,6 +289,7 @@ A few controls share an engine command but have different routes:
 | Control channel | Expand Formula Bar | `view.expandFormulaBar` | guide | — |
 | Control channel | Extend or Add to Selection | `ui.selectionMode` | guide | — |
 | Control channel | File (Backstage view) | `ui.backstage` | guide | — |
+| Control channel | From Clipboard | `data.fromClipboard` | guide | — |
 | Control channel | Highlight the active cell's row | `options.highlightActiveRow` | guide | — |
 | Control channel | Interface Language | `app.language.set` | guide | — |
 | Control channel | Interface Language: English | `app.language.english` | guide | — |
@@ -425,6 +427,8 @@ A few controls share an engine command but have different routes:
 | Show | Don't Save | — | guide | — |
 | Show | Open… | `dialog:open` | guide | — |
 | Show | Save | — | guide | — |
+| Show | Save Anyway | — | guide | — |
+| Show | Save as GridCraft Workbook… | — | guide | — |
 | Solver | &lt;= | — | guide | — |
 | Solver | = | — | guide | — |
 | Solver | &gt;= | — | guide | — |
@@ -629,6 +633,7 @@ A few controls share an engine command but have different routes:
 | Context Menu | New Note | `ui:newNote` | guide | — |
 | Context Menu | Open Hyperlink | `ui:openLink` | guide | — |
 | Context Menu | Paste | `edit.paste` | guide | — |
+| Context Menu | Paste Data… | `ui:pasteData` | guide | — |
 | Context Menu | Paste Special… | `ui:pasteSpecial` | guide | — |
 | Context Menu | Pick From Drop-down List… | `ui:pickList` | guide | — |
 | Context Menu | Remove Hyperlink | `edit.clearHyperlinks` | guide | — |
@@ -1363,6 +1368,7 @@ A few controls share an engine command but have different routes:
 
 | Group / menu | Control | Command | Access | Wingman tool |
 |---|---|---|---|---|
+| Keytips | (none) | `fromClipboard` | guide | — |
 | Keytips | Advanced Filter | `advancedFilter` | guide | — |
 | Keytips | Check Accessibility | `accessibility` | guide | — |
 | Keytips | Classic Paste Special dialog (legacy Edit route); A/F/T/V are dialog mnemonics | `pasteSpecial` | guide | — |
@@ -1858,10 +1864,6 @@ A few controls share an engine command but have different routes:
 | Thread Menu | Threads | — | guide | — |
 | Transcript Controls | Thinking blocks | — | guide | — |
 | Transcript Controls | Tool details | — | guide | — |
-| Ui | Connect | — | guide | — |
-| Ui | Disconnect | — | guide | — |
-| Ui | Tools | — | guide | — |
-| Ui / Tools | Refresh tools | — | guide | — |
 
 ## Workbook
 
