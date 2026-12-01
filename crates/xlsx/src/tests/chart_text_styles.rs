@@ -17,7 +17,7 @@ fn chart(title: &str, legend: &str, labels: &str, cat: &str, val: &str) -> gridc
         </c:ser><c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart><c:catAx><c:axId val=\"1\"/>{cat}</c:catAx><c:valAx><c:axId val=\"2\"/>{val}</c:valAx>\
         </c:plotArea>{legend}</c:chart></c:chartSpace>"
     );
-    read_chart(&parse(xml.as_bytes()).unwrap()).unwrap()
+    read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn text_colours_are_read_and_the_charts_default_is_inherited() {
         "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart><c:plotArea><c:barChart><c:barDir val=\"col\"/><c:grouping val=\"clustered\"/><c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:val><c:numLit><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart><c:catAx><c:axId val=\"1\"/></c:catAx><c:valAx><c:axId val=\"2\"/></c:valAx></c:plotArea></c:chart>{}</c:chartSpace>",
         fill(r#"<a:srgbClr val="0000FF"/>"#)
     );
-    let c = read_chart(&parse(xml.as_bytes()).unwrap()).unwrap();
+    let c = read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0;
     assert_eq!((c.text.value_axis.size, c.text.value_axis.color), (Some(9.0), Some(Color::Rgb(0x0000FF))));
 }
 
