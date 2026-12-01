@@ -35,6 +35,20 @@ pub(crate) fn canonical(
     }
     if body.starts_with('=') {
         let known = |name: &str| wb.name(name, sheet).is_some() || wb.table(name).is_some();
+        // A file can store a name spelled as this locale's boolean (ИСТИНА in Russian);
+        // `parse` keeps the word as a name and `display` shows that spelling, so editing
+        // the cell re-submits a word Russian input reads back as the literal, silently
+        // turning the reference into a boolean. `parse_input` folds an unbound alias before
+        // its result is in hand and a LET/LAMBDA parameter binds the spelling on purpose,
+        // so the folded expression is checked: an alias name it still carries is a word
+        // the stored display showed as a name and the commit must not turn into a literal.
+        if locale != FormulaLocale::En && formula::folds_unbound_boolean_alias(body, locale, known) {
+            return Err(formula::ParseError {
+                msg: "a name spelled as this locale's boolean is not bound; define the name or spell it differently".into(),
+                pos: 1,
+            });
+        }
+
         // Match the engine's existing convenience for missing closing parentheses.
         let expr = formula::parse_closing_parens(body, |text| formula::parse_input(text, locale, known));
         return Ok(format!("={}", formula::print(&expr?)));
@@ -180,6 +194,31 @@ mod tests {
         assert!(sumifs.ends_with("(sum_range; criteria_range1; criteria1; ...)"), "{sumifs}");
         assert_eq!(description("SUMIFS", Es, Language::Es).as_deref(), Some("Adds the cells that meet every condition."));
         assert_eq!(sig("IF", En, Language::En), "IF(logical_test, [value_if_true], [value_if_false])");
+    }
+
+    /// A stored unbound alias spelled as the locale’s boolean refuses the commit; a bound
+    /// name, a `LET` parameter and a freshly typed boolean all still commit.
+    #[test]
+    fn editing_refuses_to_turn_an_unbound_boolean_spelling_into_a_literal() {
+        use gridcraft_engine::model::{Cell, DefinedName, Formula, Sheet};
+        let at = CellRef::parse("A1").unwrap();
+        let mut wb = Workbook::new();
+        wb.sheets.push(std::sync::Arc::new(Sheet::new("Sheet1")));
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.set_cell(at, Cell::formula(Formula::new("=ИСТИНА+1")));
+        wb.sheets[0] = std::sync::Arc::new(sheet);
+        // Editing the displayed `=ИСТИНА+1 must not commit =TRUE+2.
+        let edited = canonical("=ИСТИНА+2", FormulaLocale::Ru, &wb, 0, at);
+        assert!(edited.is_err(), "{edited:?}");
+        assert!(edited.unwrap_err().msg.contains("not bound"));
+        // The workbook defining the name keeps the spelling a safe reference.
+        wb.names.push(DefinedName { name: "ИСТИНА".into(), scope: None, formula: "1".into(), comment: String::new(), hidden: false });
+        assert_eq!(canonical("=ИСТИНА+2", FormulaLocale::Ru, &wb, 0, at).ok().as_deref(), Some("=ИСТИНА+2"));
+        wb.names.clear();
+        // A LET parameter bound to the spelling is the language at work, not a conflict.
+        assert_eq!(canonical("=LET(ИСТИНА;1;ИСТИНА+2)", FormulaLocale::Ru, &wb, 0, at).ok().as_deref(), Some("=LET(ИСТИНА,1,ИСТИНА+2)"));
+        // A call spelled as the alias lexes as a function, not a name, and commits.
+        assert!(canonical("=ИСТИНА(2)", FormulaLocale::Ru, &wb, 0, at).is_ok());
     }
 
     #[test]

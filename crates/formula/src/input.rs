@@ -635,8 +635,78 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
     Ok(localized)
 }
 
-/// The fallback display: canonical function names written with the locale's input characters,
-/// so the text the UI commits parses back through `parse_input` in the very locale it showed.
+/// Whether `text` holds a plain name the locale reads as its boolean literal: the conflict
+/// between a file-stored name and the locale spelling. An unbound alias word folds to the
+/// literal in input, and the display of a literal translates it back to the alias; a name the
+/// workbook defines (or a table) keeps its spelling on both sides. File and API syntax can
+/// store an unbound alias as a name (`parse` resolves nothing) and the display shows that
+/// spelling, so editing the cell re-submits a word the locale reads as the literal, silently
+/// turning the reference into a boolean. The UI commit path refuses that fold; it is the same
+/// conflict the display fallback reports.
+///
+/// A string literal or a quoted sheet name never folds: the lexer hands those to the parser
+/// as their own tokens, never as a plain word. A `LET`/`LAMBDA` parameter bound to the
+/// spelling is the language at work — every alias word inside such a call is treated as bound
+/// — and a LET declaration whose value is the alias (`LET(x,ИСТИНА)`) stays the boolean its
+/// text spells, so the declaration is not bound.
+pub fn folds_unbound_boolean_alias(text: &str, locale: FormulaLocale, known_name: impl Fn(&str) -> bool) -> bool {
+    let (t, f) = locale.boolean_aliases();
+    if (t, f) == ("TRUE", "FALSE") {
+        return false;
+    }
+    let is_alias = |word: &str| eq_ignore_russian(word, t) || eq_ignore_russian(word, f);
+    let Ok(tokens) = crate::lexer::tokenize_locale(text.strip_prefix("=").unwrap_or(text), locale) else { return false };
+    if !tokens.iter().any(|tk| matches!(&tk.tok, crate::lexer::Tok::Word(w) if is_alias(w))) {
+        return false;
+    }
+    let mut bound: Vec<String> = Vec::new();
+    bind_language_names(&tokens, t, f, &mut bound);
+    tokens.iter().any(|tk| {
+        matches!(&tk.tok, crate::lexer::Tok::Word(w)
+            if is_alias(w) && !known_name(w) && !bound.iter().any(|b| eq_ignore_russian(b, w)))
+    })
+}
+
+fn bind_language_names(tokens: &[crate::lexer::Token], t: &str, f: &str, bound: &mut Vec<String>) {
+    use crate::lexer::Tok;
+    let alias_word =
+        |tk: Option<&crate::lexer::Token>| matches!(tk.map(|tk| &tk.tok), Some(Tok::Word(w)) if eq_ignore_russian(w, t) || eq_ignore_russian(w, f));
+    let mut i = 0usize;
+    while i < tokens.len() {
+        if let Tok::Func(name) = &tokens[i].tok
+            && (name.eq_ignore_ascii_case("LET") || name.eq_ignore_ascii_case("LAMBDA"))
+        {
+            let is_let = name.eq_ignore_ascii_case("LET");
+            // Every alias word inside the call's parentheses binds, except a LET declaration
+            // whose value (the word two tokens on, after a comma) is the alias itself.
+            let mut j = i + 1;
+            let mut depth = 1usize;
+            while j < tokens.len() {
+                match &tokens[j].tok {
+                    Tok::LParen => depth += 1,
+                    Tok::RParen => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    Tok::Word(word) => {
+                        let comma_then_alias =
+                            is_let && matches!(&tokens.get(j + 1), Some(tk) if matches!(tk.tok, Tok::Comma)) && alias_word(tokens.get(j + 2));
+                        if !comma_then_alias {
+                            bound.push(word.clone());
+                        }
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+            i = j;
+        }
+        i += 1;
+    }
+}
+
 /// A localized boolean would flip on that reparse (`ИСТИНА` is a plain name in Russian input,
 /// not the literal), so a boolean the display translated is rewritten back to its canonical
 /// spelling, which every locale lexes as the same literal.
@@ -843,6 +913,8 @@ fn eq_ignore_russian(a: &str, b: &str) -> bool {
     fold(a) == fold(b)
 }
 
+/// Whether `name` spells the locale's `TRUE`/`FALSE` literal (Russian compares like Excel:
+/// caseless, `ё` as `е`).
 pub(crate) fn boolean_alias(name: &str, locale: FormulaLocale) -> Option<bool> {
     // The parser only routes non-English locales here; English spellings are lexed as Tok::Bool.
     let (t, f) = locale.boolean_aliases();
@@ -1248,6 +1320,34 @@ mod limit_tests {
         // The printed reference keeps the alias spelling, not the canonical literal.
         assert!(shown.contains("ИСТИНА") && !shown.contains("TRUE"), "{shown}");
         assert_eq!(crate::print(&parse_input(&shown, FormulaLocale::Ru, known).unwrap()), formula);
+    }
+
+    #[test]
+    fn the_commit_guard_finds_only_plain_names_of_the_alias() {
+        // The guard is the input side of the same conflict: a plain name the locale reads
+        // as the boolean, while a fold the expression language makes of the same word is
+        // what the user typed. A string literal or a quoted sheet name is text, and a
+        // LET/LAMBDA name is bound by the entry.
+        let ru = |text: &str| folds_unbound_boolean_alias(text, FormulaLocale::Ru, |_| false);
+        // A plain reference is the conflict; the engine itself reads it as #NAME?.
+        assert!(ru("=ИСТИНА+1"));
+        assert!(ru("ЕСЛИ(ИСТИНА;1;2)"));
+        // A defined name or a table is safe on both sides.
+        assert!(!folds_unbound_boolean_alias("=ИСТИНА+1", FormulaLocale::Ru, |n| n == "ИСТИНА"));
+        // A LET parameter bound to the spelling is the language at work, and a LET
+        // declaration whose value is the alias declares the boolean it spells.
+        assert!(!ru("=LET(ИСТИНА;1;ИСТИНА+2)"));
+        assert!(!ru("=LET(x;ИСТИНА;x+1)"));
+        assert!(!ru("=LAMBDA(ИСТИНА;1;ИСТИНА+2)"));
+        // A call whose name is the alias lexes as a function, not a name.
+        assert!(!ru("=ИСТИНА(2)"));
+        // Text holds the same letters without being the literal.
+        assert!(!ru("=\"ИСТИНА\""));
+        // A sheet-qualified alias names the sheet, and a reference to a name no sheet
+        // defines is unbound: the guard reads it the same way as a plain name.
+        assert!(ru("=ИСТИНА!ИСТИНА"));
+        // English has no alias to fold.
+        assert!(!folds_unbound_boolean_alias("=TRUE+1", FormulaLocale::En, |_| false));
     }
 
     #[test]
