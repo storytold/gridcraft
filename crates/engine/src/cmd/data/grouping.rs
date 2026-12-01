@@ -252,6 +252,9 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
             start = row;
         }
     }
+    // A group whose every row a filter hides gets no subtotal, as in Excel (#4265); rows hidden
+    // by hand still get one.
+    groups.retain(|&(g0, g1, _)| !(g0..=g1).all(|row| sh.is_row_filtered(row)));
     // The totals go below each group, so the outline puts summary rows below their detail (the
     // Subtotal dialog's "Summary below data"), in the same undo step.
     if !sh.summary_below {
