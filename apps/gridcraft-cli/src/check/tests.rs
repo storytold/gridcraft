@@ -384,6 +384,19 @@ fn package_reports_relationship_kinds_the_output_lost() {
     assert!(check_bytes("t.xlsx", &plain(), &Options::default()).round_trip.is_clean());
 }
 
+#[test]
+fn macro_enabled_round_trip_keeps_vba_relationship() {
+    // .xlsm keeps the VBA blob on save; checking one must round-trip as .xlsm or it reports a
+    // false "lost relationship vbaProject" after writing .xlsx.
+    let mut wb = book(&[("A1", "1", n(1.0))]);
+    wb.vba_project = Some(Arc::new(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 fake OLE2 vbaProject".to_vec()));
+    let source = gridcraft_engine::io::save_bytes(&wb, "t.xlsm").unwrap();
+    let r = check_bytes("t.xlsm", &source, &Options::default());
+    assert!(r.round_trip.is_clean(), "{:?}", r.round_trip.differing());
+    let package = r.round_trip.categories.iter().find(|c| c.name == "package").unwrap();
+    assert!(package.examples.iter().all(|e| !e.contains("vbaProject")), "{:?}", package.examples);
+}
+
 // In the three tests below the made-up kind stays lost, so the comparison is known to run.
 
 #[test]
