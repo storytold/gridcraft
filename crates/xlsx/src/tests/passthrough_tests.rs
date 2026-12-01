@@ -651,8 +651,12 @@ fn worksheet_xml(value: &str) -> String {
 /// Sheets in file order: Data, Chart1 (a chart sheet on Data), More, Spare, Last (a hidden chart
 /// sheet on More, last in the list). "More" has a print area; the active tab is "More".
 fn chartsheet_package() -> Vec<u8> {
+    chartsheet_package_with_active(2)
+}
+
+fn chartsheet_package_with_active(active: usize) -> Vec<u8> {
     let workbook = format!(
-        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><bookViews><workbookView activeTab="2"/></bookViews><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Chart1" sheetId="2" r:id="rId2"/><sheet name="More" sheetId="3" r:id="rId3"/><sheet name="Spare" sheetId="4" r:id="rId4"/><sheet name="Last" sheetId="9" state="hidden" r:id="rId5"/></sheets><definedNames><definedName name="_xlnm.Print_Area" localSheetId="2">More!$A$1:$B$2</definedName></definedNames></workbook>"#
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><bookViews><workbookView activeTab="{active}"/></bookViews><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Chart1" sheetId="2" r:id="rId2"/><sheet name="More" sheetId="3" r:id="rId3"/><sheet name="Spare" sheetId="4" r:id="rId4"/><sheet name="Last" sheetId="9" state="hidden" r:id="rId5"/></sheets><definedNames><definedName name="_xlnm.Print_Area" localSheetId="2">More!$A$1:$B$2</definedName></definedNames></workbook>"#
     );
     let content_types = format!(
         r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="bin" ContentType="{CT_PREFIX}.spreadsheetml.printerSettings"/><Override PartName="/xl/workbook.xml" ContentType="{CT_PREFIX}.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="{CT_PREFIX}.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="{CT_PREFIX}.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet3.xml" ContentType="{CT_PREFIX}.spreadsheetml.worksheet+xml"/><Override PartName="/xl/chartsheets/sheet1.xml" ContentType="{CT_PREFIX}.spreadsheetml.chartsheet+xml"/><Override PartName="/xl/chartsheets/sheet2.xml" ContentType="{CT_PREFIX}.spreadsheetml.chartsheet+xml"/><Override PartName="/xl/drawings/drawing1.xml" ContentType="{CT_PREFIX}.drawing+xml"/><Override PartName="/xl/drawings/drawing2.xml" ContentType="{CT_PREFIX}.drawing+xml"/><Override PartName="/xl/charts/chart1.xml" ContentType="{CT_PREFIX}.drawingml.chart+xml"/><Override PartName="/xl/charts/chart2.xml" ContentType="{CT_PREFIX}.drawingml.chart+xml"/></Types>"#
@@ -785,6 +789,67 @@ fn chart_sheets_survive_a_round_trip_in_place() {
     let again = Unpacked::new(&write_xlsx(&wb2).unwrap());
     again.assert_valid();
     assert_eq!(written_sheets(&again), written_sheets(&u));
+}
+
+/// The native codec used by both .json and .scjson must retain chart-sheet graphs.
+/// Original generated package/inputs; inspection follows the written package relationships.
+#[test]
+fn chart_sheets_survive_the_native_json_and_scjson_workbook_format() {
+    use gridcraft_core::{CellRef, Value};
+    use gridcraft_model::Workbook;
+
+    for active in [2, 1] {
+        let (mut wb, _) = read_xlsx(&chartsheet_package_with_active(active)).unwrap();
+        // Both charts' series refer to actual numeric cells, independently of the opaque parts.
+        for (row, number) in [1.0, 2.0, 3.0].into_iter().enumerate() {
+            wb.sheet_mut(0).unwrap().set_value(CellRef::new(row as u32, 0), Value::Number(number));
+        }
+        wb.sheet_mut(1).unwrap().set_value(CellRef::new(0, 0), Value::Number(9.0));
+        wb.source_dir = Some("/original-folder".into());
+        wb.source_path = Some("/original-folder/book.xlsx".into());
+
+        let direct_bytes = write_xlsx(&wb).unwrap();
+        let direct = Unpacked::new(&direct_bytes);
+        direct.assert_valid();
+        let (direct_book, _) = read_xlsx(&direct_bytes).unwrap();
+        let native = craft_gridcraft_format::write(&wb).unwrap();
+        let native_text = std::str::from_utf8(&native).unwrap();
+        assert!(!native_text.contains("original-folder"), "runtime source paths stay out of the native file");
+        let back: Workbook = craft_gridcraft_format::read(&native).unwrap();
+        let bytes = write_xlsx(&back).unwrap();
+        let output = Unpacked::new(&bytes);
+        output.assert_valid();
+        assert_eq!(written_sheets(&output), written_sheets(&direct), "source activeTab {active}");
+        let saved_active = attr_of(&output.text("xl/workbook.xml"), "workbookView", "activeTab");
+        let direct_active = attr_of(&direct.text("xl/workbook.xml"), "workbookView", "activeTab");
+        assert_eq!(saved_active, direct_active);
+        assert_eq!(back.active_sheet(), direct_book.active_sheet());
+        // More stays active for an ordinary active tab; a chart-active source keeps the direct
+        // XLSX path's existing worksheet-zero fallback, without losing either chart sheet.
+        assert_eq!(back.active_sheet(), if active == 2 { 1 } else { 0 });
+        for name in ["Chart1", "Last"] {
+            let original = chart_sheet_chain(&direct, name);
+            let saved = chart_sheet_chain(&output, name);
+            for (a, b) in [(&original.0, &saved.0), (&original.1, &saved.1), (&original.2, &saved.2)] {
+                assert_eq!(output.parts.get(b), direct.parts.get(a), "{name}");
+            }
+        }
+        let (reopened, _) = read_xlsx(&bytes).unwrap();
+        for (si, cell) in [(0, "A1"), (0, "A2"), (0, "A3"), (1, "A1")] {
+            let cell = CellRef::parse(cell).unwrap();
+            assert_eq!(reopened.sheet(si).unwrap().value(cell), direct_book.sheet(si).unwrap().value(cell));
+        }
+        let (part, _, _) = chart_sheet_chain(&output, "Chart1");
+        let printer = output.target(&part, &attr_of(&output.text(&part), "pageSetup", "r:id"));
+        assert_eq!(output.parts.get(&printer.1).unwrap(), PRINTER);
+        // Older native JSON has no chart-sheet field and remains readable as worksheets only.
+        let mut older = serde_json::to_value(&wb).unwrap();
+        older.as_object_mut().unwrap().remove("chart_sheets");
+        let old: Workbook = craft_gridcraft_format::read(&serde_json::to_vec(&older).unwrap()).unwrap();
+        assert!(old.preserved.is_none());
+        let output = Unpacked::new(&write_xlsx(&old).unwrap());
+        assert_eq!(written_sheets(&output).iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["Data", "More", "Spare"]);
+    }
 }
 
 #[test]

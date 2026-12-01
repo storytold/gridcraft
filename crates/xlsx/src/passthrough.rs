@@ -70,11 +70,11 @@ pub use write::{
 };
 
 /// Most bytes kept for one workbook.
-pub const MAX_KEPT_TOTAL: usize = 256 * 1024 * 1024;
+pub const MAX_KEPT_TOTAL: usize = gridcraft_model::preserved::MAX_PRESERVED_BYTES;
 /// Largest single kept part.
-pub const MAX_KEPT_PART: u64 = 64 * 1024 * 1024;
+pub const MAX_KEPT_PART: u64 = gridcraft_model::preserved::MAX_PRESERVED_PART_BYTES as u64;
 /// Most parts kept for one workbook.
-const MAX_KEPT_PARTS: usize = 4096;
+const MAX_KEPT_PARTS: usize = gridcraft_model::preserved::MAX_PRESERVED_PARTS;
 /// Most relationships read from one rels part.
 const MAX_RELS: usize = 10_000;
 /// Largest relationships, content-types or VML part read here.
@@ -128,52 +128,11 @@ const DATA_MODEL_GRAPH: &[&str] = &["powerPivotData"];
 
 /// Relationship kinds GridCraft reads and rewrites, or that depend on content it rewrites:
 /// kept content whose graph reaches one of them is dropped.
-const REWRITTEN: &[&str] = &[
-    "officedocument",
-    "core-properties",
-    "extended-properties",
-    "worksheet",
-    "chartsheet",
-    "dialogsheet",
-    "xlmacrosheet",
-    "drawing",
-    "chart",
-    "chartex",
-    "chartstyle",
-    "chartcolorstyle",
-    "chartusershapes",
-    "table",
-    "pivottable",
-    "pivotcachedefinition",
-    "pivotcacherecords",
-    "comments",
-    "vmldrawing",
-    "threadedcomment",
-    "person",
-    "sharedstrings",
-    "styles",
-    "theme",
-    "sheetmetadata",
-    "calcchain",
-    "vbaproject",
-    "rdrichvalue",
-    "rdrichvaluestructure",
-    "rdrichvaluetypes",
-    "rdrichvaluewebimage",
-    "rdarray",
-    "rdsupportingpropertybag",
-    "rdsupportingpropertybagstructure",
-    "richvaluerel",
-    "slicer",
-    "slicercache",
-    "timeline",
-    "timelinecache",
-    "powerpivotdata",
-];
+const REWRITTEN: &[&str] = gridcraft_model::preserved::REWRITTEN_RELATIONSHIPS;
 
 /// Relationship kinds a chart sheet reaches that are otherwise rewritten: its drawing, chart and
 /// their style, colour and shape parts are kept byte for byte (the chart sheet is not modelled).
-const CHART_SHEET_GRAPH: &[&str] = &["chartsheet", "drawing", "chart", "chartex", "chartstyle", "chartcolorstyle", "chartusershapes"];
+const CHART_SHEET_GRAPH: &[&str] = gridcraft_model::preserved::CHART_SHEET_RELATIONSHIPS;
 
 /// Relationship kinds an embedded chart part reaches that are otherwise rewritten: its style,
 /// colour and user-shape parts are kept with it. A drawing or worksheet is never reached.
