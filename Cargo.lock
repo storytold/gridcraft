@@ -2964,6 +2964,7 @@ name = "gridcraft-functions"
 version = "0.20.0"
 dependencies = [
  "gridcraft-core",
+ "libm",
  "regex",
 ]
 
