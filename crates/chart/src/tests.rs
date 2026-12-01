@@ -1967,7 +1967,6 @@ fn a_plot_rectangle_with_a_negative_origin_is_ignored() {
     }
 }
 
-
 /// Volatile functions in series values or names mark the chart as volatile.
 #[test]
 fn volatile_series_formulas_are_detected() {
