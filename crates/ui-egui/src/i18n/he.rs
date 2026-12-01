@@ -629,7 +629,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Min" => "מינימום",
         "Sum" => "סכום",
         "Product" => "מכפלה",
-        "Include forecast statistics" => "כלול סטטיסטיקת תחזית",
+        "Include forecast statistics" => "הכללת סטטיסטיקת תחזית",
         "Chart" => "תרשים",
         "Line chart" => "תרשים קווי",
         "Column chart" => "תרשים טורים",
@@ -1339,7 +1339,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "prooftree has a \\LeftLabel or \\RightLabel without a following inference command" => {
             "ל-prooftree יש \\LeftLabel או \\RightLabel ללא פקודת היסק עוקבת"
         }
-        "{command} needs {count} premise(s), but only {available} available" => "{command} דורשת {count} הנחה/ות, אך זמינות רק {available}",
+        "{command} needs {count} premise(s), but only {available} available" => "{command} דורשת {count} הנחות, אך זמינות רק {available}",
         "{command} valid only as a supported bussproofs command within prooftree" => "{command} תקפה רק כפקודת bussproofs נתמכת בתוך prooftree",
         "Copy Cells" => "העתקת תאים",
         "Fill Series" => "סדרת מילוי",
