@@ -252,6 +252,32 @@ fn save_and_open_roundtrip() {
     let _ = std::fs::remove_file(path);
 }
 
+#[test]
+#[allow(clippy::disallowed_methods)] // a native test: the clock is there
+fn save_workbook_reports_what_a_confirmation_accepts() {
+    let mut s = server();
+    // A name unique to this run, removed even when an assertion below fails.
+    struct Remove(std::path::PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let path = tmp(&format!("confirm-{nanos}.tsv"));
+    let _cleanup = Remove(path.clone());
+    std::fs::write(&path, "original").unwrap();
+    ok(&mut s, "open_workbook", json!({"path": path}));
+    ok(&mut s, "set_cell", json!({"cell": "A1", "input": "=2+3"}));
+    let pending = ok(&mut s, "save_workbook", json!({}));
+    assert_eq!(pending["saved"], false);
+    assert!(!pending["losses"].as_array().unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+    let saved = ok(&mut s, "save_workbook", json!({"confirm": true}));
+    assert_eq!(saved["losses"], pending["losses"]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "5");
+}
+
 /// #2255: `parse: false` on `write_range` stores strings as the text they are, so a dd.mm.yyyy
 /// date or a thousands separator survives, and the result names the strings the default read.
 #[test]

@@ -479,11 +479,24 @@ fn run(args: &[String]) -> Result<(), String> {
             let r = exec(&mut s, &id, p).map_err(|e| format!("step {step} ({origin}, {id}): {e}"))?;
             if !quiet && !r.is_null() {
                 outln!("{}", serde_json::to_string(&json!({"command": id, "result": r})).unwrap_or_default());
+            } else if matches!(id.as_str(), "file.save" | "file.saveAs")
+                && let Some(losses) = r.get("losses")
+            {
+                // --quiet leaves stdout for --print, but a partial or declined save still says so.
+                eprintln!("{id}: saved={}, losses={losses}", r["saved"]);
             }
         }
     }
     if let Some(out) = a.opt("out") {
         let r = exec(&mut s, "file.save", json!({"path": out}))?;
+        if let Some(losses) = r.get("losses") {
+            if r["saved"] == false {
+                return Err(format!(
+                    "{out} was not written. Losses: {losses}. To accept them, use --cmd with file.save, path and confirm:true instead of --out."
+                ));
+            }
+            eprintln!("Losses: {losses}");
+        }
         eprintln!("wrote {out} ({} bytes)", r["bytes"]);
     }
     for (name, range) in &a.opts {

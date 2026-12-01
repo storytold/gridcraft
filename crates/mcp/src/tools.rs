@@ -366,8 +366,9 @@ fn base_tool_definitions() -> Vec<Value> {
             "save_workbook",
             "Save workbook",
             "Save the active workbook. The format follows the extension (.xlsx default; .csv/.tsv save the active sheet; .json; .html). \
-             Without `path` saves to the workbook's current file.",
-            obj(json!({"path": string("Destination path")}), &[]),
+             Without `path` saves to the workbook's current file. Unconfirmed CSV, TSV or HTML losses return {saved:false, losses} without writing. \
+             Retry with confirm:true; the result still lists the losses. Consent is remembered for the same file, sheet and losses in this session.",
+            obj(json!({"path": string("Destination path"), "confirm": boolean("Accept the reported format losses")}), &[]),
             false,
         ),
         tool(
@@ -614,7 +615,7 @@ fn save_workbook(b: &mut dyn Backend, a: &Args) -> Result<Value, String> {
             return Err("this workbook has never been saved: pass `path` (e.g. \"/tmp/book.xlsx\")".into());
         }
     }
-    exec(b, "file.save", pick(a, &["path"]))
+    exec(b, "file.save", pick(a, &["path", "confirm"]))
 }
 
 fn screenshot(b: &mut dyn Backend, a: &Args) -> Result<Value, String> {

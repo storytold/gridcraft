@@ -9,8 +9,8 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "file.new", "New Workbook", ["File"], Some("Cmd+N"), "{sample?: \"budget\"|\"sales\"|\"grades\"}", always, new_workbook),
         cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook, {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
-        cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension)", has_doc, save),
-        cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet)", has_doc, save_as),
+        cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?, confirm?: bool} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension). Unconfirmed CSV, TSV or HTML losses return {saved:false, losses} without writing. Retry with confirm:true; the result still lists the losses. Consent is remembered for the same file, sheet and losses in this session.", has_doc, save),
+        cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path, confirm?: bool} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet). As for file.save, retry with confirm:true after {saved:false, losses}.", has_doc, save_as),
         cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64}", has_doc, save_bytes),
         cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{force?: bool, document?: bool} (closes the active window, or with `document` the workbook and all its windows; the workbook closes with its last window)", has_doc, close),
         cmd!(noundo "file.exportCsv", "Export as CSV", ["File", "Export"], None, "{path, sheet?, values?: bool} → {path, bytes}: writes the cells as displayed, like Excel's Save As CSV; `values: true` writes raw values instead (full-precision numbers, ISO 8601 dates and times, TRUE/FALSE)", has_doc, |s, p| export(s, p, "csv")),
@@ -130,6 +130,18 @@ fn same_file(a: &str, b: &str) -> bool {
     }
 }
 
+/// The disclosure doubles as the scope of the user's answer. A different destination, sheet or
+/// set of losses needs a new answer, even when a second window is showing the same workbook.
+fn save_loss_prompt(d: &DocState, path: &str, kind: Option<crate::io::FileKind>) -> Result<Option<Json>> {
+    let Some(kind) = kind else { return Ok(None) };
+    let losses = crate::io::save_losses(&d.wb, kind);
+    if losses.is_empty() {
+        return Ok(None);
+    }
+    let sheet = d.wb.active().ok_or_else(|| bad("file.save", "Choose a worksheet to save."))?;
+    Ok(Some(json!({"path": path, "format": kind, "doc": d.uid, "sheetId": sheet.uid.get(), "sheet": sheet.name, "losses": losses})))
+}
+
 fn save(s: &mut Session, p: &Json) -> Result<Json> {
     let path = match str_param(p, "path").map(str::to_string).or_else(|| s.active().and_then(|d| d.path.clone())) {
         Some(p) => p,
@@ -141,15 +153,30 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     if s.active().and_then(|d| d.read_only_source.as_deref()).is_some_and(|src| same_file(src, &path)) {
         return Err(bad("file.save", "is reserved by its author and open read-only. Save As to another file."));
     }
+    let d = s.doc_mut()?;
+    // The document's own file keeps the format its content had when opened; any other path
+    // goes by its extension. Relative paths to linked workbooks are rewritten for the new folder.
+    let kind = crate::io::FileKind::from_path(&path).or(d.content_kind.filter(|_| d.path.as_deref() == Some(path.as_str())));
+    let prompt = save_loss_prompt(d, &path, kind)?;
+    // The GUI sends back the question it showed. Another command may have changed the sheet or
+    // introduced new losses while the question was open.
+    if let Some(reviewed) = p.get("reviewed")
+        && Some(reviewed) != prompt.as_ref()
+    {
+        return Err(bad("file.save", "The workbook or active sheet changed. Cancel and save again to review what will be written."));
+    }
+    if let Some(warning) = &prompt
+        && bool_param(p, "confirm") != Some(true)
+        && d.confirmed_save_loss.as_ref() != Some(warning)
+    {
+        s.ui_requests.push(crate::UiRequest::Dialog("saveFormatLoss".into(), warning.clone()));
+        return Ok(json!({"saved": false, "losses": warning["losses"]}));
+    }
     // A PDF is a print of the sheet (Page Setup applies), not a copy of the workbook: the
     // document keeps its file and its unsaved changes.
     if std::path::Path::new(&path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         return super::print::export_pdf(s, &json!({"path": path}));
     }
-    let d = s.doc_mut()?;
-    // The document's own file keeps the format its content had when opened; any other path
-    // goes by its extension. Relative paths to linked workbooks are rewritten for the new folder.
-    let kind = crate::io::FileKind::from_path(&path).or(d.content_kind.filter(|_| d.path.as_deref() == Some(path.as_str())));
     let rebased = crate::io::source_dir(&path).and_then(|f| gridcraft_xlsx::rebase_links(&d.wb, &f));
     let wb = rebased.as_ref().unwrap_or(&d.wb);
     let bytes = match kind {
@@ -176,10 +203,16 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         d.saved = d.wb.clone();
         d.path = Some(path.clone());
     }
+    let mut result = json!({"path": path, "bytes": bytes.len()});
+    if let Some(warning) = &prompt {
+        result["saved"] = json!(true);
+        result["losses"] = warning["losses"].clone();
+    }
+    d.confirmed_save_loss = prompt;
     if distinct_notice {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }
-    Ok(json!({"path": path, "bytes": bytes.len()}))
+    Ok(result)
 }
 
 /// Shown when a workbook with a Distinct Count PivotTable value field is saved as .xlsx for the first time (#3336): the

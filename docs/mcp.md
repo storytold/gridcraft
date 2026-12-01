@@ -53,7 +53,7 @@ with a file open.
 | `create_table` | `range`, `style?`, `header?`, `name?` | `insert.table`. |
 | `sort_range` | `keys`, `range?`, `header?` | `data.sort`; keys are `"B"`, `"B desc"` or `{column, order}`. |
 | `filter` | `column`, `range?`, `values?`, `custom?`, `top?`, `blanks?`, `clear?` | `data.filterBy` (turns AutoFilter on when needed). |
-| `open_workbook` / `save_workbook` / `new_workbook` | `path` / `path?` / `sample?` | Files (`.xlsx`, `.csv`, `.tsv`, `.json`, `.html`). |
+| `open_workbook` / `save_workbook` / `new_workbook` | `path` / `path?, confirm?` / `sample?` | Files (`.xlsx`, `.csv`, `.tsv`, `.json`, `.html`). A lossy single-sheet save returns `{saved:false, losses}` before writing. Retry with `confirm:true` to write and receive the same list of losses. |
 | `undo` / `redo` | `steps?` | History. |
 | `screenshot` | `path` | PNG of the window (Remote only). |
 | `list_functions` | `search?`, `category?` | Worksheet functions with signatures. |

@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use gridcraft_core::{CellRef, RangeRef};
-use gridcraft_model::{LineIndex, Sheet, Workbook};
+use gridcraft_model::{LineIndex, Sheet, StyleId, Workbook};
 
 use crate::{EngineError, Result};
 
@@ -17,7 +17,8 @@ pub const XLSX_FUNCTIONS: gridcraft_xlsx::FunctionInfo = gridcraft_xlsx::Functio
 };
 
 /// File formats GridCraft reads or writes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum FileKind {
     Xlsx,
     /// Excel 97-2003 workbook (import only).
@@ -508,6 +509,66 @@ pub fn save_bytes(wb: &Workbook, path: &str) -> Result<Vec<u8>> {
         return Err(EngineError::Other(format!("{name}: unknown file format. Save as .xlsx, .csv, .tsv, .json or .html.")));
     };
     save_bytes_as(wb, path, kind)
+}
+
+/// English message template shared with the save dialog. Sheet names are document text.
+pub const OMITTED_SHEET: &str = "Other sheet: {sheet}";
+
+/// What a Save to a single-sheet format would leave out. Inspect only stored cells and sheet
+/// features, never every coordinate of a used range. Blank extra sheets alone need no warning.
+pub(crate) fn save_losses(wb: &Workbook, kind: FileKind) -> Vec<String> {
+    if !matches!(kind, FileKind::Csv | FileKind::Tsv | FileKind::Html) {
+        return Vec::new();
+    }
+    let mut losses = Vec::new();
+    let mut features = std::collections::BTreeSet::new();
+    let active = wb.active_sheet();
+    for (index, sh) in wb.sheets.iter().enumerate() {
+        // HTML keeps merge spans and floating pictures on the exported sheet. Its chart images
+        // and formatted text aren't editable workbook charts, styles or number formats.
+        let html_sheet = kind == FileKind::Html && index == active;
+        let mut formulas = false;
+        let mut python = false;
+        let lines = || sh.rows.values().chain(sh.cols.values());
+        let mut styled = lines().any(|line| line.style.is_some_and(|s| s != StyleId::DEFAULT));
+        for (_, cell) in sh.cells.iter() {
+            formulas |= cell.formula.is_some();
+            python |= cell.py.is_some();
+            styled |= cell.style != StyleId::DEFAULT;
+        }
+        let sheet_features = [
+            ("Formulas", formulas),
+            ("Python cell code", python),
+            ("Cell styles and number formats", styled),
+            ("Row and column settings", lines().any(|line| line.custom || line.hidden || line.outline != 0)),
+            ("Merged cells", !html_sheet && !sh.merges.is_empty()),
+            ("Editable charts", !sh.charts.is_empty()),
+            ("Pivot tables", !sh.pivots.is_empty()),
+            ("Comments", !sh.comments.is_empty()),
+            ("Conditional formatting", !sh.cond_formats.is_empty()),
+            ("Data validation", !sh.validations.is_empty()),
+            ("Tables and filters", !sh.tables.is_empty() || sh.autofilter.is_some()),
+            ("Hyperlinks", !sh.hyperlinks.is_empty()),
+            ("Pictures", !sh.cell_pictures.is_empty() || (!html_sheet && !sh.images.is_empty())),
+            ("Shapes and controls", !sh.shapes.is_empty() || !sh.controls.is_empty() || !sh.slicers.is_empty()),
+            ("Sparklines", !sh.sparklines.is_empty()),
+        ];
+        if index != active && (!sh.cells.is_empty() || sheet_features.iter().any(|(_, present)| *present)) {
+            losses.push(OMITTED_SHEET.replace("{sheet}", &sh.name));
+        }
+        features.extend(sheet_features.into_iter().filter_map(|(label, present)| present.then_some(label)));
+    }
+    if wb.vba_project.is_some() || !wb.macros.is_empty() || !wb.macros_unread.is_empty() {
+        features.insert("Macros");
+    }
+    if !wb.names.is_empty() {
+        features.insert("Defined names");
+    }
+    if !wb.cell_styles.is_empty() || wb.styles.get(StyleId::DEFAULT) != &gridcraft_model::Style::default() {
+        features.insert("Cell styles and number formats");
+    }
+    losses.extend(features.into_iter().map(str::to_owned));
+    losses
 }
 
 /// Encodes a workbook as `kind`, whatever `path`'s extension says.

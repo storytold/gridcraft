@@ -171,9 +171,9 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   [ui-parity.md](ui-parity.md#accessibility)
 
 ### 19. XLSB/ODS beyond values; minor formats (FF)
-- XLSB and ODS import values only, no write; no `.prn`, `.dif`, XML Spreadsheet 2003 (`.slk` imports values, formulas, number formats and widths); CSV
-  writes raw instead of displayed values; templates saved with the workbook content type.
+- XLSB and ODS import values only, no write; no `.prn`, `.dif`, XML Spreadsheet 2003 (`.slk` imports values, formulas, number formats and widths); templates saved with the workbook content type.
   **Estimate:** 15–23 h.
+- CSV and TSV save the active sheet's displayed values. Save now asks before writing when a CSV, TSV or web page would omit sheets or workbook features; the command reports the losses to automation, too.
 
 ### 20. Multiple windows; pen pressure (H)
 - Desktop windows done: a native window per workbook window, New Window on the same workbook,

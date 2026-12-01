@@ -3383,6 +3383,69 @@ fn saving_to_an_unknown_extension_is_refused() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn saving_a_text_workbook_discloses_losses_before_overwriting_its_file() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-save-loss-{}-{}", std::process::id(), unique_nonce()));
+    std::fs::create_dir(&dir).unwrap();
+    for ext in ["csv", "tsv"] {
+        let path = dir.join(format!("Source.{ext}"));
+        std::fs::write(&path, "original").unwrap();
+        let mut s = s();
+        s.execute("file.open", json!({"path": path})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "plain"})).unwrap();
+        let plain = s.execute("file.save", json!({})).unwrap();
+        assert!(plain.get("losses").is_none());
+        assert!(s.take_ui_requests().is_empty());
+        let original = std::fs::read(&path).unwrap();
+        assert_eq!(std::str::from_utf8(&original).unwrap().trim(), "plain");
+
+        s.execute("home.insertSheet", json!({"name": "Totals"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "=6*7"})).unwrap();
+        let question = s.execute("file.save", json!({})).unwrap();
+        assert_eq!(question["saved"], false);
+        let losses = question["losses"].as_array().unwrap();
+        assert!(losses.iter().any(|v| v.as_str().unwrap().contains("Source")));
+        assert!(losses.iter().any(|v| v.as_str().unwrap().to_lowercase().contains("formula")));
+        assert!(
+            matches!(s.take_ui_requests().as_slice(), [crate::UiRequest::Dialog(name, p)] if name == "saveFormatLoss" && p["losses"] == question["losses"])
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+
+        let saved = s.execute_headless("file.save", json!({"confirm": true})).unwrap();
+        assert_eq!(saved["losses"], question["losses"]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "42");
+        assert!(s.doc().unwrap().is_dirty());
+        s.execute("cell.set", json!({"cell": "A1", "input": "=7*7"})).unwrap();
+        assert_eq!(s.execute("file.save", json!({})).unwrap()["saved"], true);
+        assert!(s.take_ui_requests().is_empty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "49");
+
+        // A different destination or a newly added feature was never approved.
+        let copy = dir.join(format!("Copy.{ext}"));
+        assert_eq!(s.execute_headless("file.saveAs", json!({"path": copy})).unwrap()["saved"], false);
+        assert!(!copy.exists());
+        let export = dir.join("explicit.csv");
+        s.execute("file.exportCsv", json!({"path": export})).unwrap();
+        assert_eq!(std::fs::read_to_string(export).unwrap().trim(), "49");
+        assert!(s.take_ui_requests().is_empty());
+        s.execute("home.bold", json!({"range": "A1"})).unwrap();
+        let changed = s.execute_headless("file.save", json!({})).unwrap();
+        assert_eq!(changed["saved"], false);
+        assert_ne!(changed["losses"], question["losses"]);
+
+        for full in ["book.xlsx", "book.json"] {
+            let dest = dir.join(full);
+            let saved = s.execute("file.saveAs", json!({"path": dest})).unwrap();
+            assert!(saved.get("losses").is_none() && s.take_ui_requests().is_empty());
+            let (wb, _) = crate::io::open_bytes(full, &std::fs::read(dest).unwrap()).unwrap();
+            assert!(wb.sheet_index("Source").is_some());
+            assert!(wb.active().unwrap().cell(CellRef::new(0, 0)).unwrap().formula.is_some());
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An XLSX opened by its content under an unknown extension (`budget.dat`) saves back to its own
 /// file as XLSX; a Save As to another unknown extension is still refused.
 #[test]

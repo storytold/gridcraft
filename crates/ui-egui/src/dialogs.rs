@@ -1144,6 +1144,13 @@ impl Dialog {
             "formatControl" => return crate::control_ui::open_format(app, &params),
             "controlQuestion" => return crate::control_ui::open_question(&params),
             "saveCopy" => Dialog::custom("saveCopy", "Save a Copy", json!({"format": p("format")})),
+            "saveFormatLoss" => {
+                params.get("path")?.as_str()?;
+                let mut d = Dialog::form(name, "Save only the active sheet?", "file.save", vec![], json!({}));
+                // Keep the question and its destination together, outside the editable form values.
+                d.result = Some(params);
+                d
+            }
             "saveChanges" => Dialog::custom("saveChanges", "Save Changes?", json!({"title": p("title"), "quit": p("quit")})),
             "start" => Dialog::custom("start", "GridCraft", json!({})),
             "comments" => {
