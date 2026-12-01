@@ -408,16 +408,36 @@ mod office {
     fn foreign_or_broken_office_manifests_are_refused() {
         assert!(parse_manifest(MANIFEST, "wordcraft").unwrap_err().contains("not this app"));
         for bad in [
-            "<OfficeApp/>",
-            "not xml <<<",
-            "<Other/>",
-            &MANIFEST.replace("0d5c7a1e-1111-4bcd-9eaf-0123456789ab", "../../etc"),
-            &MANIFEST.replace("https://acme.example/", "http://acme.example/"),
+            "<OfficeApp/>".to_string(),
+            "not xml <<<".to_string(),
+            "<Other/>".to_string(),
+            MANIFEST.replace("0d5c7a1e-1111-4bcd-9eaf-0123456789ab", "../../etc"),
+            MANIFEST.replace("0d5c7a1e-1111-4bcd-9eaf-0123456789ab", "--------0000-4000-8000-000000000001"),
+            MANIFEST.replace("https://acme.example/", "http://acme.example/"),
+            MANIFEST.replace("<Permissions>ReadWriteDocument</Permissions>", "<Permissions>Everything</Permissions>"),
+            MANIFEST.replace("<Permissions>ReadWriteDocument</Permissions>", ""),
+            MANIFEST.replace("<Hosts><Host Name=\"Workbook\"/></Hosts>", ""),
+            MANIFEST.replace("<Version>1.0.0.0</Version>", "<Version>one</Version>"),
+            MANIFEST.replace("<AppDomain>https://login.acme.example</AppDomain>", "<AppDomain>http://login.acme.example</AppDomain>"),
+            MANIFEST.replace("<SourceLocation resid=\"Taskpane.Url\"/>", "<SourceLocation resid=\"Taskpane.Nowhere\"/>"),
+            MANIFEST.replace("<FunctionFile resid=\"Commands.Url\"/>", ""),
+            MANIFEST.replace("xsi:type=\"VersionOverridesV1_0\"", "xsi:type=\"VersionOverridesV9_9\""),
         ] {
-            assert!(parse_manifest(bad, "gridcraft").is_err(), "{bad:.40}");
+            assert!(parse_manifest(&bad, "gridcraft").is_err(), "{bad:.60}");
         }
         let deep = format!("<OfficeApp>{}{}</OfficeApp>", "<a>".repeat(100), "</a>".repeat(100));
         assert!(parse_manifest(&deep, "gridcraft").unwrap_err().contains("deeply"));
+    }
+
+    #[test]
+    fn a_missing_or_unknown_permission_never_loads_as_a_silent_downgrade() {
+        // A `ReadWriteDocument` add-in whose permission is misspelt must not load as `Restricted`
+        // (or as write-capable): it is refused, so the pane never starts with different rights.
+        for text in ["", "ReadDocument, WriteDocument", "readwriteDocument"] {
+            let xml = MANIFEST.replace("<Permissions>ReadWriteDocument</Permissions>", &format!("<Permissions>{text}</Permissions>"));
+            let error = parse_manifest(&xml, "gridcraft").unwrap_err();
+            assert!(error.contains("<Permissions>"), "{error}");
+        }
     }
 
     #[test]

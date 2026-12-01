@@ -72,13 +72,16 @@ pub enum Permission {
 }
 
 impl Permission {
-    fn parse(s: &str) -> Permission {
+    /// The manifest's `<Permissions>` value; `None` for anything the schema doesn't define, so a
+    /// typo is refused rather than silently loading with fewer rights.
+    fn parse(s: &str) -> Option<Permission> {
         match s.trim() {
-            "ReadDocument" => Permission::ReadDocument,
-            "ReadAllDocument" => Permission::ReadAllDocument,
-            "WriteDocument" => Permission::WriteDocument,
-            "ReadWriteDocument" => Permission::ReadWriteDocument,
-            _ => Permission::Restricted,
+            "Restricted" => Some(Permission::Restricted),
+            "ReadDocument" => Some(Permission::ReadDocument),
+            "ReadAllDocument" => Some(Permission::ReadAllDocument),
+            "WriteDocument" => Some(Permission::WriteDocument),
+            "ReadWriteDocument" => Some(Permission::ReadWriteDocument),
+            _ => None,
         }
     }
     /// May read cell values, formulas and formats.
@@ -280,6 +283,22 @@ fn https_url(s: &str) -> Option<String> {
     (s.starts_with("https://") && s.len() <= MAX_URL && !s.contains(char::is_whitespace)).then(|| s.to_string())
 }
 
+/// The manifest schema's `<Id>`: a GUID in 8-4-4-4-12 form (case-insensitive).
+fn guid(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => *b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+/// The manifest schema's `<Version>`: two to four dot-separated numbers.
+fn version(s: &str) -> bool {
+    let parts: Vec<&str> = s.trim().split('.').collect();
+    (2..=4).contains(&parts.len()) && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// A command id made from a control id: letters, digits, `.`, `-`, `_`.
 fn command_id(control: &str, taken: &BTreeMap<String, OfficeCommand>) -> String {
     let mut id: String = control.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).take(100).collect();
@@ -322,32 +341,58 @@ impl Resources {
     fn get(&self, node: Option<&Node>) -> String {
         node.and_then(|n| n.attr("resid")).and_then(|id| self.0.get(id)).cloned().unwrap_or_default()
     }
+    fn has(&self, id: &str) -> bool {
+        self.0.contains_key(id)
+    }
 }
 
 /// Reads an Office add-in manifest (XML) into a plugin manifest for `host` (`gridcraft`).
 pub fn parse_manifest(text: &str, host: &str) -> Result<Manifest, String> {
     let app = parse_xml(text)?;
     let office_id = app.child_value("Id");
-    let valid_guid = !office_id.is_empty() && office_id.len() <= 64 && office_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
-    if !valid_guid {
-        return Err(format!("{MANIFEST_FILE}: <Id> must be a GUID"));
+    if !guid(&office_id) {
+        return Err(format!("{MANIFEST_FILE}: <Id> must be a GUID in 8-4-4-4-12 form"));
+    }
+    let version_text = app.child_value("Version");
+    if !version(&version_text) {
+        return Err(format!("{MANIFEST_FILE}: <Version> must be two to four dot-separated numbers"));
     }
     let name = label(&app.child_value("DisplayName"));
     let hosts: Vec<String> =
         app.child("Hosts").map(|h| h.children("Host").filter_map(|n| n.attr("Name")).map(str::to_string).collect()).unwrap_or_default();
+    if hosts.is_empty() {
+        return Err(format!("{MANIFEST_FILE}: {name} names no <Host> (an add-in is for Workbook or Document)"));
+    }
     let apps: Vec<String> = hosts.iter().filter_map(|h| app_of_host(h)).map(str::to_string).collect();
-    if !hosts.is_empty() && !apps.iter().any(|a| a == host) {
+    if !apps.iter().any(|a| a == host) {
         return Err(format!("{MANIFEST_FILE}: {name} is an add-in for {}, not this app", hosts.join(", ")));
     }
-    let source_location = app.child("DefaultSettings").map(|d| d.child_value("SourceLocation")).and_then(|u| https_url(&u)).unwrap_or_default();
+    let permissions_text = app.child_value("Permissions");
+    let Some(permissions) = Permission::parse(&permissions_text) else {
+        return Err(format!("{MANIFEST_FILE}: <Permissions> must be Restricted, ReadDocument, ReadAllDocument, WriteDocument or ReadWriteDocument"));
+    };
+    let raw_source = app.child("DefaultSettings").map(|d| d.child_value("SourceLocation")).unwrap_or_default();
+    let source_location = if raw_source.trim().is_empty() {
+        String::new()
+    } else {
+        https_url(&raw_source).ok_or_else(|| format!("{MANIFEST_FILE}: <SourceLocation> must be an https:// URL"))?
+    };
+    let mut app_domains = Vec::new();
+    if let Some(domains) = app.child("AppDomains") {
+        for node in domains.children("AppDomain").take(100) {
+            let value = node.value();
+            if value.trim().is_empty() {
+                return Err(format!("{MANIFEST_FILE}: <AppDomain> must be an https:// URL"));
+            }
+            let url = https_url(&value).ok_or_else(|| format!("{MANIFEST_FILE}: <AppDomain> {value:?} must be an https:// URL"))?;
+            app_domains.push(url);
+        }
+    }
     let mut office = OfficeInfo {
         office_id: office_id.to_ascii_lowercase(),
-        permissions: Permission::parse(&app.child_value("Permissions")),
+        permissions,
         source_location: source_location.clone(),
-        app_domains: app
-            .child("AppDomains")
-            .map(|d| d.children("AppDomain").map(Node::value).filter(|v| !v.is_empty()).take(100).collect())
-            .unwrap_or_default(),
+        app_domains,
         requirements: app
             .child("Requirements")
             .and_then(|r| r.child("Sets"))
@@ -388,6 +433,9 @@ pub fn parse_manifest(text: &str, host: &str) -> Result<Manifest, String> {
     let mut ui = UiDecl::default();
     // Add-in commands: <VersionOverrides><Hosts><Host xsi:type="Workbook"><DesktopFormFactor>.
     if let Some(vo) = app.child("VersionOverrides") {
+        if !matches!(vo.xsi_type(), "VersionOverridesV1_0" | "VersionOverridesV1_1") {
+            return Err(format!("{MANIFEST_FILE}: <VersionOverrides> must be xsi:type=\"VersionOverridesV1_0\" or \"VersionOverridesV1_1\""));
+        }
         let res = Resources::read(vo);
         let form = vo
             .child("Hosts")
@@ -406,7 +454,7 @@ pub fn parse_manifest(text: &str, host: &str) -> Result<Manifest, String> {
                     };
                     for group in container.children("Group") {
                         let group_label = label(&res.get(group.child("Label")));
-                        let buttons = controls(group, &res, &function_file, &mut office.commands, &mut commands);
+                        let buttons = controls(group, &res, &function_file, &mut office.commands, &mut commands)?;
                         if !buttons.is_empty() && kind == "PrimaryCommandSurface" {
                             ui.ribbon.push(RibbonGroupDecl { tab: tab.clone(), group: group_label, buttons });
                         }
@@ -416,7 +464,7 @@ pub fn parse_manifest(text: &str, host: &str) -> Result<Manifest, String> {
                             Some("ContextMenuCell") => Some(MenuKind::Cell),
                             _ => None,
                         };
-                        for b in controls(container, &res, &function_file, &mut office.commands, &mut commands) {
+                        for b in controls(container, &res, &function_file, &mut office.commands, &mut commands)? {
                             if let Some(menu) = menu {
                                 ui.menus.push(MenuItemDecl { menu, command: b.command, label: b.label, params: Json::Null });
                             }
@@ -454,7 +502,7 @@ fn controls(
     function_file: &str,
     office: &mut BTreeMap<String, OfficeCommand>,
     commands: &mut Vec<CommandDecl>,
-) -> Vec<ButtonDecl> {
+) -> Result<Vec<ButtonDecl>, String> {
     let mut out = Vec::new();
     let mut items: Vec<&Node> = Vec::new();
     for c in parent.children("Control") {
@@ -467,14 +515,31 @@ fn controls(
     for c in items.into_iter().take(200) {
         let Some(action) = c.child("Action") else { continue };
         let what = match action.xsi_type() {
-            "ShowTaskpane" => match https_url(&res.get(action.child("SourceLocation"))) {
-                Some(url) => OfficeCommand::ShowTaskpane { url, taskpane_id: action.child("TaskpaneId").map(Node::value).filter(|v| !v.is_empty()) },
-                None => continue,
-            },
-            "ExecuteFunction" if !function_file.is_empty() => {
+            "ShowTaskpane" => {
+                let location = action.child("SourceLocation");
+                let resid = location.and_then(|n| n.attr("resid")).unwrap_or("");
+                if resid.is_empty() {
+                    return Err(format!("{MANIFEST_FILE}: a ShowTaskpane action needs <SourceLocation resid>"));
+                }
+                if !res.has(resid) {
+                    return Err(format!("{MANIFEST_FILE}: SourceLocation resid {resid:?} is not defined in <Resources>"));
+                }
+                match https_url(&res.get(location)) {
+                    Some(url) => {
+                        OfficeCommand::ShowTaskpane { url, taskpane_id: action.child("TaskpaneId").map(Node::value).filter(|v| !v.is_empty()) }
+                    }
+                    // A page that isn't https can't be loaded by the pane; the control is dropped
+                    // (the manifest is otherwise usable).
+                    None => continue,
+                }
+            }
+            "ExecuteFunction" => {
+                if function_file.is_empty() {
+                    return Err(format!("{MANIFEST_FILE}: an ExecuteFunction action needs a <FunctionFile resid> with an https:// URL"));
+                }
                 let function = action.child_value("FunctionName");
                 if function.is_empty() {
-                    continue;
+                    return Err(format!("{MANIFEST_FILE}: an ExecuteFunction action needs <FunctionName>"));
                 }
                 let control = c.attr("id").unwrap_or_default().chars().take(200).collect();
                 OfficeCommand::ExecuteFunction { function, url: function_file.to_string(), control }
@@ -495,7 +560,7 @@ fn controls(
             params: Json::Null,
         });
     }
-    out
+    Ok(out)
 }
 
 // ---------------------------------------------------------------- the bridge's messages
