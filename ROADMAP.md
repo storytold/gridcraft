@@ -115,7 +115,7 @@ Localized German formulas and numbers are in PR #163. Detail: [localization-pari
 | Korean | ko | menus only | ~12% |
 | Vietnamese | vi | none | 0% |
 
-Other shipped languages: 3 (Russian and German, menus only, ~12%; Dutch, menus, File view and dialog titles, ~24%).
+Other shipped languages: 3 (Russian and German, menus only, ~12%; Dutch, every interface string, ~100%).
 
 ## Upcoming
 
@@ -137,6 +137,7 @@ Ranked; estimates in Opus 5.5 agent-hours. Detail and the full beta-gate list in
 | Date | What landed |
 |---|---|
 | 2026-12-02 | Agents in the open window: while the ArtCraft Launcher's AI agents switch names GridCraft, plain `gridcraft-cli mcp` reaches the open window by itself (no port or token in the client's configuration; the window proves it holds the token first), confined to the agent folders; File › Options › Agents shows the link and the folders, the `agent_folders` tool names them, and `--headless` / `--when-closed` choose a session without a window; `--connect` is deprecated (#5012) |
+| 2026-11-30 | Dutch interface catalog covers every interface string: the 634 keys `cargo xtask i18n-report` still listed (Options page, dialogs, charts, printing, analysis tools, PivotTable, cell styles and borders) are translated, so the report lists none missing. The Save Changes question and its three answers are catalog keys (`Language::tr` and `tr_fill`), so the dialog and its title follow the interface language |
 | 2026-11-16 | A selected chart outlines its data as Excel does (series names red, category labels purple, values one blue block), and dragging a corner of the values outline changes the cells the chart plots: series keep their formatting, a wider block adds series, aligned names and labels follow, one undo step, Esc cancels; `chart.setValuesRange` does the same for scripts, the CLI and MCP (#4389, #4390) |
 | 2026-11-06 | A sheet keeps its own scroll position when sheets are inserted, deleted or moved before it: a new PivotTable or inserted sheet opens at the top instead of where its neighbour was scrolled; a closed window's positions are let go (#3485) |
 | 2026-11-02 | Form controls: Insert › Controls places buttons, sliders (scroll bars) and spin buttons on the sheet. A slider or spin button holds a whole number from 0 to 30000 in a linked cell (a drag or a held arrow is one undo step, and editing the cell moves the control); a button runs a macro or one command through the macro policy, asking first in a workbook opened from a file; Assign Action and Format Control edit them, and XLSX files read and write them (control properties, `<controls>` and VML), alongside the form controls GridCraft keeps unchanged |
