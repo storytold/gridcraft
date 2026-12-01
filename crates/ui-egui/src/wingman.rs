@@ -175,6 +175,15 @@ struct Target {
 }
 
 impl Target {
+    fn same_destination(&self, next: &Self) -> bool {
+        self.window == next.window
+            && self.doc == next.doc
+            && self.sheet == next.sheet
+            && self.selection == next.selection
+            && self.object == next.object
+            && self.editor == next.editor
+    }
+
     fn matches(&self, app: &SheetApp) -> bool {
         self.editor == script_editor::owner(app)
             && app.session.active_window() == Some(self.window)
@@ -300,6 +309,9 @@ impl PanelState {
         self.note.clear();
         let external = t.external.map(|mut p| {
             let outcome = p.poll();
+            if !matches!(outcome, Some(Ok(_))) {
+                self.approval = Approval::Ask;
+            }
             interrupted_external(&p.id, outcome)
         });
         if let Some(wire) = interrupted_history(t.wire, external, t.queue, reason) {
@@ -385,6 +397,21 @@ fn interrupted_external(id: &str, outcome: Option<Result<Value, String>>) -> Val
 mod tests {
     use super::*;
     use crate::{Services, UiState};
+
+    #[test]
+    fn a_new_revision_keeps_the_offer_destination_but_a_new_selection_does_not() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Services::default());
+        let before = Target::capture(&app).unwrap();
+        app.session.execute("cell.set", json!({"cell":"A1","input":"1"})).unwrap();
+        let edited = Target::capture(&app).unwrap();
+        assert_ne!(before.revision, edited.revision);
+        assert!(before.same_destination(&edited));
+        let sheet = app.session.active().unwrap().wb.active().unwrap().name.clone();
+        workbook::execute(&mut app, "select_range", &json!({"sheet":sheet,"range":"B3:C4"}), true).unwrap();
+        assert!(!edited.same_destination(&Target::capture(&app).unwrap()));
+    }
 
     #[test]
     fn stopping_a_mixed_batch_preserves_receipts_without_retrying() {

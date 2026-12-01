@@ -280,10 +280,15 @@ impl PanelState {
             let Some(result) = pending.poll() else {
                 return Ok(true);
             };
-            let data = result.unwrap_or_else(|e| json!({"error":e}));
+            let unknown = result.is_err();
+            let data = result.unwrap_or_else(|e| json!({"error":e,"outcome":"unknown"}));
             self.thread.tool("External tool", &pending.label, data.to_string());
             turn.wire.push(json!({"role":"tool","tool_call_id":pending.id,"content":data.to_string()}));
             turn.external = None;
+            if unknown {
+                self.approval = Approval::Ask;
+                return Err("No confirmed external receipt. Check the result before running more tools; approval has been reset.".into());
+            }
             if !turn.target.matches(app) {
                 return Err("Workbook target changed during the external call; no follow-up edits were applied.".into());
             }
@@ -497,7 +502,15 @@ impl PanelState {
         }
         turn.wire.push(json!({"role":"tool","tool_call_id":call.id,"content":data.to_string()}));
         turn.queue.pop_front();
-        turn.target = Target::capture(app).ok_or("Workbook closed.")?;
+        let next = Target::capture(app).ok_or("Workbook closed.")?;
+        if !turn.target.same_destination(&next) && !turn.queue.is_empty() {
+            let reason = "Not applied: the preceding call changed the workbook target. Request fresh tools for the new target.";
+            for skipped in turn.queue.drain(..) {
+                turn.wire.push(json!({"role":"tool","tool_call_id":skipped.id,"content":reason}));
+                self.thread.tool("Not applied", skipped.name, reason.into());
+            }
+        }
+        turn.target = next;
         Ok(())
     }
 
