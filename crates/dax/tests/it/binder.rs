@@ -285,13 +285,23 @@ fn an_interval_keyword_is_not_shadowed_by_a_variable() {
     }
     // The other direction: a word that is not a documented enumeration stays a name, so the
     // variable binds — `PARALLELPERIOD` has no `DAY` interval, and neither do the
-    // undocumented words in RANKX's Ties slot.
-    let bound = bind(&model, "VAR DAY = 1 RETURN PARALLELPERIOD ( Date[Date], 1, DAY )");
-    assert!(format!("{bound:?}").contains("Variable"), "{bound:?}");
-    let bound = bind(&model, "VAR Tertial = 1 RETURN DATEADD ( Date[Date], 1, Tertial )");
-    assert!(format!("{bound:?}").contains("Variable"), "{bound:?}");
-    let bound = bind(&model, "VAR DENSE = 1 RETURN RANKX ( Sales, Sales[Amount], 42, DENSE )");
-    assert!(format!("{bound:?}").contains("Variable"), "{bound:?}");
+    // undocumented words in RANKX's Ties slot. The assertion destructures the call: a Debug
+    // string always contains `BoundVariable` for the declaration, so it would pass even if the
+    // argument wrongly bound as a keyword.
+    for (call, position) in [
+        ("VAR DAY = 1 RETURN PARALLELPERIOD ( Date[Date], 1, DAY )", 2),
+        ("VAR Tertial = 1 RETURN DATEADD ( Date[Date], 1, Tertial )", 2),
+        ("VAR DENSE = 1 RETURN RANKX ( Sales, Sales[Amount], 42, DENSE )", 3),
+    ] {
+        let bound = bind(&model, call);
+        let BoundExpr::VarReturn { body, .. } = bound else {
+            panic!("{call}: expected a variable block, got {bound:?}");
+        };
+        let BoundExpr::Call { args, .. } = *body else {
+            panic!("{call}: expected a call, got {body:?}");
+        };
+        assert!(matches!(&args[position], BoundExpr::Variable { .. }), "{call}: argument {position} must stay a variable, got {:?}", args[position]);
+    }
     // RANKX's Ties slot takes `SKIP`/`DENSE` only: the documented words bind as keywords at
     // index 4, and an undocumented word there is an unknown name, not a silent keyword.
     for ties in ["SKIP", "DENSE", "skip", "dense"] {
@@ -381,6 +391,21 @@ fn documented_order_keywords_bind_at_their_argument_positions() {
     // An unknown word in a keyword slot is still unknown.
     let expr = parse_expression("SAMPLE ( 10, Sales, Sales[Amount], SIDEWAYS )").expect("parse");
     assert!(Binder::new(&model).bind_expression(&expr).is_err());
+}
+
+#[test]
+fn range_axis_binds_with_or_without_the_include_current_argument() {
+    let model = sample_model();
+    // `RANGE ( <step>[, <includeCurrent>][, <axis>] ... )`: the short documented form omits
+    // `<includeCurrent>`, so `ROWS` at the second argument is the axis, not an unknown name.
+    for (src, position) in [("RANGE ( -5, ROWS )", 1usize), ("RANGE ( -5, TRUE, ROWS )", 2usize)] {
+        match bind(&model, src) {
+            BoundExpr::Call { args, .. } => {
+                assert!(matches!(&args[position], BoundExpr::Keyword(word) if word == "ROWS"), "{src}: {:?}", args[position]);
+            }
+            other => panic!("{src}: expected a call, got {other:?}"),
+        }
+    }
 }
 
 #[test]

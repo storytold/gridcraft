@@ -255,19 +255,21 @@ fn shift_month(serial: f64, months: i64) -> Option<(i64, i64)> {
     Some((year, i64::try_from(total.rem_euclid(12)).ok()? + 1))
 }
 
-pub(crate) fn eomonth(serial: f64, months: i64) -> f64 {
+pub(crate) fn eomonth(serial: f64, months: i64) -> Result<f64, &'static str> {
     match shift_month(serial, months) {
-        Some((year, month)) => date_serial(year, month, days_in_month(year, month), 0, 0, 0),
-        // A shift Excel cannot represent leaves the date where it was instead of wrapping.
-        None => serial,
+        Some((year, month)) => Ok(date_serial(year, month, days_in_month(year, month), 0, 0, 0)),
+        // Excel reports a shift past its calendar instead of wrapping (and instead of silently
+        // answering the input date, which would hide the out-of-range argument).
+        None => Err("EOMONTH result is outside the dates Excel can represent"),
     }
 }
 
-pub(crate) fn edate(serial: f64, months: i64) -> f64 {
+pub(crate) fn edate(serial: f64, months: i64) -> Result<f64, &'static str> {
     let (_, _, day) = date_parts(serial);
     match shift_month(serial, months) {
-        Some((year, month)) => date_serial(year, month, day.min(days_in_month(year, month)), 0, 0, 0),
-        None => serial,
+        Some((year, month)) => Ok(date_serial(year, month, day.min(days_in_month(year, month)), 0, 0, 0)),
+        // The sibling of EOMONTH: a shift past Excel's calendar is an error, not the input date.
+        None => Err("EDATE result is outside the dates Excel can represent"),
     }
 }
 
@@ -291,8 +293,11 @@ pub(crate) fn today_serial() -> f64 {
 #[cfg(target_arch = "wasm32")]
 fn wasm_now_serial(local: bool) -> f64 {
     const MILLISECONDS_PER_DAY: f64 = 86_400_000.0;
-    let offset_minutes = if local { -js_sys::Date::new_0().get_timezone_offset() } else { 0.0 };
-    25569.0 + js_sys::Date::now() / MILLISECONDS_PER_DAY + offset_minutes / 1_440.0
+    // One `Date` reads both the offset and the instant: two reads could straddle a daylight-saving
+    // transition and apply the pre-transition offset to the post-transition time.
+    let now = js_sys::Date::new_0();
+    let offset_minutes = if local { -now.get_timezone_offset() } else { 0.0 };
+    25569.0 + now.get_time() / MILLISECONDS_PER_DAY + offset_minutes / 1_440.0
 }
 
 /// The local date and time as an Excel serial (NOW).

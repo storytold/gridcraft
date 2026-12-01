@@ -382,7 +382,9 @@ fn is_visual_keyword(function: &str, index: usize, word: &str) -> bool {
         "PREVIOUS" | "NEXT" => axis(&[2]) || order_by(&[3]) || blanks(&[4]) || reset(&[5]),
         "MOVINGAVERAGE" => axis(&[3]) || order_by(&[4]) || blanks(&[5]) || reset(&[6]),
         "RUNNINGSUM" => axis(&[1]) || order_by(&[2]) || blanks(&[3]) || reset(&[4]),
-        "RANGE" => axis(&[2]) || order_by(&[3]) || blanks(&[4]) || reset(&[5]),
+        // `RANGE ( <step>[, <includeCurrent>][, <axis>] ... )`: the short form omits
+        // `<includeCurrent>`, so `RANGE ( -5, ROWS )` names the axis at index 1.
+        "RANGE" => axis(&[1, 2]) || order_by(&[3]) || blanks(&[4]) || reset(&[5]),
         _ => false,
     }
 }

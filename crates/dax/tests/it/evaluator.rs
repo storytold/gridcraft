@@ -55,6 +55,14 @@ fn eval(src: &str) -> Scalar {
     evaluator.evaluate(&bound).expect("evaluate")
 }
 
+fn eval_error(src: &str) -> String {
+    let model = model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression(src).expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    evaluator.evaluate(&bound).expect_err("the expression must fail").to_string()
+}
+
 fn eval_table(src: &str) -> TableValue {
     let model = model();
     let evaluator = Evaluator::new(&model).expect("evaluator");
@@ -88,14 +96,16 @@ fn logical_and_scalar_functions() {
 }
 
 #[test]
-fn month_shifts_leave_the_date_when_the_offset_exceeds_excel_years() {
+fn month_shifts_outside_excel_years_error_instead_of_wrapping() {
     // `Months` reaches the shift as an `i64` cut from an `f64`, so it saturates at `i64::MAX`.
     // The month total must stay in a wider integer: wrapping it would land back inside Excel's
-    // year range and silently return a different date instead of leaving the input alone.
-    let start = eval("DATE(2024, 1, 15)");
+    // year range and silently return a different date. A shift that leaves the calendar is an
+    // error, not the input date echoed back.
     for extreme in ["9223372036854775807", "-9223372036854775807"] {
-        assert_eq!(eval(&format!("EOMONTH(DATE(2024, 1, 15), {extreme})")), start, "EOMONTH with {extreme}");
-        assert_eq!(eval(&format!("EDATE(DATE(2024, 1, 15), {extreme})")), start, "EDATE with {extreme}");
+        for function in ["EOMONTH", "EDATE"] {
+            let error = eval_error(&format!("{function}(DATE(2024, 1, 15), {extreme})"));
+            assert!(error.contains("outside the dates Excel can represent"), "{function} with {extreme}: {error}");
+        }
     }
     // A shift that does fit still moves the date, so the guard is not swallowing ordinary work.
     assert_eq!(eval("EOMONTH(DATE(2024, 1, 15), 1)"), eval("DATE(2024, 2, 29)"));
@@ -474,6 +484,12 @@ fn userelationship_selects_the_matching_relationship_by_column() {
     let bound = Binder::new(&model).bind_expression(&crossfilter).expect("bind");
     let error = evaluator.evaluate(&bound).expect_err("CROSSFILTER must not activate an inactive relationship");
     assert!(error.message.contains("USERELATIONSHIP"), "{error}");
+    // Once an outer modifier has activated the relationship, an inner CROSSFILTER may redirect
+    // its flow: the check reads the current flow, not the model's `inactive` flag.
+    assert_eq!(
+        evaluate("CALCULATE([Total], USERELATIONSHIP(Sales[ShipDate], Date[Date]), CROSSFILTER(Sales[ShipDate], Date[Date], BOTH))"),
+        Scalar::Decimal(30.0)
+    );
     // CROSSFILTER accepts both documented spellings and leaves the active relationship in place.
     assert_eq!(evaluate("CALCULATE([Total], CROSSFILTER(Sales[OrderDate], Date[Date], OneWay))"), Scalar::Decimal(30.0));
     assert_eq!(evaluate("CALCULATE([Total], CROSSFILTER(Sales[OrderDate], Date[Date], BOTH))"), Scalar::Decimal(30.0));
@@ -1015,4 +1031,118 @@ fn a_singleton_column_value_comes_from_the_visible_column() {
     let mut filters = FilterContext::default();
     filters.set(0, 0, [gridcraft_dax::ScalarKey::String("East".into()), gridcraft_dax::ScalarKey::String("east".into())]);
     assert_eq!(evaluate("SELECTEDVALUE(Sales[Region])", filters).expect("selected"), Scalar::String("East".into()));
+}
+
+/// A model whose only relationship joins `Sales[Product]` to `Products[Product]`, with a blank
+/// key on both sides: the blank row the model adds to a dimension must not join a blank fact key.
+fn blank_key_model() -> DataModel {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "Product".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![vec![Scalar::Blank, Scalar::Integer(10)], vec![Scalar::String("Widget".into()), Scalar::Integer(20)]],
+            },
+            ModelTable {
+                name: "Products".into(),
+                columns: vec![ModelColumn { name: "Product".into(), data_type: Some("String".into()) }],
+                rows: vec![vec![Scalar::Blank], vec![Scalar::String("Widget".into())]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Sales".into(),
+            from_column: "Product".into(),
+            to_table: "Products".into(),
+            to_column: "Product".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    model
+}
+
+#[test]
+fn blank_keys_are_orphans_in_related_and_relatedtable() {
+    let model = blank_key_model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let evaluate = |src: &str| {
+        let bound = Binder::new(&model).bind_expression(&parse_expression(src).expect("parse")).expect("bind");
+        evaluator.evaluate(&bound)
+    };
+    // The Products blank row sees only the Widget sale; the blank sale joins nothing.
+    assert_eq!(evaluate("SUMX(Products, COUNTROWS(RELATEDTABLE(Sales)))").expect("sumx"), Scalar::Decimal(1.0));
+    assert_eq!(evaluate("SUMX(Products, SUMX(RELATEDTABLE(Sales), Sales[Amount]))").expect("sum"), Scalar::Decimal(20.0));
+    // RELATED from the blank fact row has no related row, so it answers BLANK instead of joining
+    // the dimension's blank row.
+    assert_eq!(evaluate("SUMX(Sales, IF(ISBLANK(RELATED(Products[Product])), 1, 0))").expect("related"), Scalar::Decimal(1.0));
+    // A non-blank key still resolves, so the guard only rejects the orphan key.
+    assert_eq!(evaluate("COUNTROWS(FILTER(Sales, RELATED(Products[Product]) = \"Widget\"))").expect("related"), Scalar::Integer(1));
+}
+
+#[test]
+fn all_projects_every_named_column() {
+    let model = model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let table = |src: &str| {
+        let bound = Binder::new(&model).bind_expression(&parse_expression(src).expect("parse")).expect("bind");
+        evaluator.evaluate_table(&bound).expect("table")
+    };
+    // One column removes that column's filter and projects its distinct values.
+    assert_eq!(table("ALL(Sales[Region])").rows.len(), 2);
+    // Two columns project the distinct combinations: East has two amounts, so the pair is not the
+    // first column's two values.
+    let pairs = table("ALL(Sales[Region], Sales[Amount])");
+    assert_eq!(pairs.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), ["Region", "Amount"]);
+    assert_eq!(
+        pairs.rows,
+        vec![
+            vec![Scalar::String("East".into()), Scalar::Integer(10)],
+            vec![Scalar::String("West".into()), Scalar::Integer(20)],
+            vec![Scalar::String("East".into()), Scalar::Integer(30)],
+        ]
+    );
+    // ALLNOBLANKROW drops the all-blank tuple, which for one column is the blank row.
+    assert_eq!(table("ALLNOBLANKROW(Sales[Region])").rows.len(), 2);
+}
+
+#[test]
+fn var_blocks_can_bind_tables() {
+    assert_eq!(eval("COUNTROWS(VAR t = {1, 2} RETURN t)"), Scalar::Integer(2));
+    assert_eq!(eval("VAR t = VALUES(Sales[Region]) RETURN COUNTROWS(t)"), Scalar::Integer(2));
+    // The table-returning block body is a table expression, and the scalar form still works.
+    assert_eq!(eval("COUNTROWS(VAR x = 1 RETURN {x})"), Scalar::Integer(1));
+    assert_eq!(eval("VAR x = 1 RETURN COUNTROWS({x})"), Scalar::Integer(1));
+    // A table binding used where a scalar is required is an error, not a silent conversion.
+    let error = eval_error("VAR t = {1, 2} RETURN t + 1");
+    assert!(error.contains("table variable"), "{error}");
+}
+
+#[test]
+fn a_long_measure_chain_errors_instead_of_overflowing_the_stack() {
+    const CHAIN: usize = 600;
+    let mut model = model();
+    for index in 0..CHAIN {
+        let formula = if index + 1 == CHAIN { "1".to_string() } else { format!("[M{}]", index + 1) };
+        model.measures.push(Measure { name: format!("M{index}"), formula, table: None, format: None, expr: None });
+    }
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let evaluate = |src: &str| {
+        let bound = Binder::new(&model).bind_expression(&parse_expression(src).expect("parse")).expect("bind");
+        evaluator.evaluate(&bound)
+    };
+    let error = evaluate("[M0]").expect_err("the chain must stop at the depth bound");
+    assert!(error.message.contains("nested more than"), "{error}");
+    // A chain inside the bound still evaluates, so the guard does not reject ordinary measures.
+    assert_eq!(evaluate(&format!("[M{}]", CHAIN - 2)).expect("short chain"), Scalar::Integer(1));
+}
+
+#[test]
+fn customdata_is_empty_in_a_workbook() {
+    assert_eq!(eval("CUSTOMDATA()"), Scalar::String(String::new()));
 }

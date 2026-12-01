@@ -137,13 +137,14 @@ pub enum PivotLayout {
 /// An empty `allowed` list keeps nothing (the pivot renders no rows), unless [`PivotFilter::all`]
 /// is set: that is the page field's `(All)` — a filter that names its field but keeps every value.
 /// Values are matched with the model collation: text compares case-insensitively, like `=`, and
-/// everything else exactly.
+/// numbers compare by value across variants (`Integer(2)` matches `Decimal(2.0)`); every other
+/// type compares exactly.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PivotFilter {
     /// A field reference in `Table[Column]` form, resolved with [`crate::pivot::pivot_fields`].
     pub field: String,
     /// The allowed values, matched with the model collation: text compares case-insensitively,
-    /// everything else exactly.
+    /// numbers compare by value across variants, everything else exactly.
     #[serde(default)]
     pub allowed: Vec<Scalar>,
     /// Keep every value (`(All)` in Excel): the filter is shown but restricts nothing. `allowed`

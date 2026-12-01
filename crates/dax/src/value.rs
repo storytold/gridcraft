@@ -338,7 +338,10 @@ fn numeric_compare(left: &Scalar, right: &Scalar) -> Option<Ordering> {
     fn exact(value: &Scalar) -> Option<i128> {
         match value {
             Scalar::Integer(number) => Some(i128::from(*number)),
-            Scalar::Decimal(number) | Scalar::DateTime(number) if number.fract() == 0.0 && number.abs() < 9.2e18 => Some(*number as i128),
+            // An integral `f64` converts to `i128` exactly up to 2^127 (and saturates beyond,
+            // which still orders correctly against an `i64`); the 9.2e18 cutoff only dropped
+            // integral decimals in the top half of the i64 range.
+            Scalar::Decimal(number) | Scalar::DateTime(number) if number.is_finite() && number.fract() == 0.0 => Some(*number as i128),
             _ => None,
         }
     }
@@ -358,7 +361,10 @@ pub(crate) fn relationship_key_of_value(value: &Scalar) -> ScalarKey {
 /// [`relationship_key`] for a key that is already normalized-except-for-variant.
 pub(crate) fn relationship_key_of(key: &ScalarKey) -> ScalarKey {
     match key {
-        ScalarKey::Integer(number) if number.unsigned_abs() <= (1 << 53) => ScalarKey::Decimal(order_bits(*number as f64)),
+        // The integer folds onto a `Decimal` only when the `f64` holds it exactly: 2^53 + 2
+        // round-trips, 2^53 + 1 does not (it shares an `f64` with 2^53), so a lossy conversion
+        // keeps its `Integer` variant instead of joining a neighbour.
+        ScalarKey::Integer(number) if *number as f64 as i64 == *number => ScalarKey::Decimal(order_bits(*number as f64)),
         ScalarKey::Currency(number) if number.unsigned_abs() <= (1 << 53) => {
             let major = *number as f64 / 10_000.0;
             // The division must land back on the stored amount. Past roughly 2^49 hundredths it
@@ -418,10 +424,11 @@ pub(crate) fn distinct_key(value: &Scalar) -> ScalarKey {
 /// beyond it `9007199254740992` and `9007199254740993` share an `f64`, and a relationship must not
 /// treat two distinct keys as the same one.
 fn exact_number(value: &Scalar) -> Option<f64> {
-    const LIMIT: i64 = 1 << 53;
     match value {
-        Scalar::Integer(number) if number.unsigned_abs() <= LIMIT as u64 => Some(*number as f64),
-        Scalar::Currency(number) if number.unsigned_abs() <= LIMIT as u64 => {
+        // Same round-trip rule as `relationship_key_of`: a value only folds onto an `f64` when
+        // that `f64` converts back to the identical integer.
+        Scalar::Integer(number) if *number as f64 as i64 == *number => Some(*number as f64),
+        Scalar::Currency(number) if *number as f64 as i64 == *number => {
             let major = *number as f64 / 10_000.0;
             // The same round-trip rule the relationship key uses, so `strict_eq` and the join
             // indexes cannot disagree about an amount that does not survive the division.
@@ -588,6 +595,26 @@ mod tests {
         assert_ne!(distinct_key(&Scalar::Integer(2)), distinct_key(&Scalar::Integer(3)));
         // A non-finite serial prints as itself, not as a fabricated calendar date.
         assert_eq!(Scalar::DateTime(f64::NAN).to_dax_text(), "NaN");
+    }
+
+    #[test]
+    fn large_integers_compare_exactly_with_their_decimal_variant() {
+        // 2^53 + 2 is representable as an f64 (spacing is 2 there), so the two spellings of one
+        // value must agree in every comparison path: ordering, `strict_eq` and the relationship key.
+        let representable = Scalar::Integer((1i64 << 53) + 2);
+        assert!(representable.strict_eq(&Scalar::Decimal((1u64 << 53) as f64 + 2.0)));
+        assert_eq!(relationship_key_of_value(&representable), relationship_key_of_value(&Scalar::Decimal((1u64 << 53) as f64 + 2.0)));
+        // 2^53 + 1 is not (it shares an f64 with 2^53), so it must stay distinct from that value
+        // and from its rounded neighbour instead of joining them.
+        let lossy = Scalar::Integer((1i64 << 53) + 1);
+        assert!(!lossy.strict_eq(&Scalar::Decimal((1u64 << 53) as f64)));
+        assert_ne!(relationship_key_of_value(&lossy), relationship_key_of_value(&Scalar::Decimal((1u64 << 53) as f64)));
+        // An integral decimal in the top half of the i64 range compares exactly: the old cutoff
+        // (9.2e18) fell back to f64 and rounded 9.2e18 + 1 onto the integer beside it.
+        let above = Scalar::Integer(9_200_000_000_000_000_001);
+        let below = Scalar::Decimal(9.2e18);
+        assert_eq!(numeric_compare(&above, &below), Some(Ordering::Greater));
+        assert_eq!(numeric_compare(&below, &above), Some(Ordering::Less));
     }
 
     #[test]

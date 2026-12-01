@@ -59,7 +59,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::ast::{BinaryOp, Literal, UnaryOp};
-use crate::binder::{BindError, Binder, BoundExpr};
+use crate::binder::{BindError, Binder, BoundExpr, BoundVariable};
+use crate::functions::ReturnType;
 use crate::model::DataModel;
 use crate::storage::{ColumnKind, ModelStorage, StorageError, TableStorage};
 use crate::value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue, distinct_key, fold_intersect, folded_key, relationship_key_of};
@@ -106,6 +107,11 @@ pub const ALL_FAMILIES: &[&str] = &[
 /// from one that genuinely lacks an evaluator path: the "every catalogued function evaluates"
 /// assertion only holds for a build that links all of [`ALL_FAMILIES`]. Each family replaces its
 /// own marker line below with its `Family` entry.
+/// How many measure evaluations may be open at once. Rust's stack holds the `eval` frames of the
+/// chain, so a long acyclic chain (`M0 = [M1]`, `M1 = [M2]`, ...) would abort the process instead
+/// of reporting an `EvalError` without a bound.
+const MAX_MEASURE_DEPTH: usize = 256;
+
 const FAMILIES: &[Family] = &[
     // aggregation
     // date_time
@@ -445,18 +451,18 @@ impl<'a> Evaluator<'a> {
     }
 
     pub fn evaluate_with(&self, expr: &BoundExpr, filters: FilterContext) -> Result<Scalar, EvalError> {
-        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
+        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None, measure_depth: 0 };
         self.eval(expr, &mut ctx)
     }
 
     pub fn evaluate_table(&self, expr: &BoundExpr) -> Result<TableValue, EvalError> {
-        let mut ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
+        let mut ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None, measure_depth: 0 };
         self.eval_table(expr, &mut ctx)
     }
 
     pub fn evaluate_measure(&self, name: &str, filters: FilterContext) -> Result<Scalar, EvalError> {
         let index = self.model.measure_index(name).ok_or_else(|| EvalError::new(format!("unknown measure `{name}`")))?;
-        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
+        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None, measure_depth: 0 };
         self.eval_measure(index, &mut ctx)
     }
 
@@ -482,25 +488,35 @@ impl<'a> Evaluator<'a> {
             }
             BoundExpr::TableConstructor(_) => Err(EvalError::new("a table constructor cannot be used as a scalar")),
             BoundExpr::Tuple(_) => Err(EvalError::new("a row constructor cannot be used as a scalar")),
-            BoundExpr::Variable { index, .. } => {
-                ctx.vars.get(*index).cloned().ok_or_else(|| EvalError::new(format!("variable index {index} is out of scope")))
-            }
+            BoundExpr::Variable { index, .. } => match ctx.vars.get(*index) {
+                Some(VarValue::Scalar(value)) => Ok(value.clone()),
+                Some(VarValue::Table(_)) => Err(EvalError::new("a table variable cannot be used as a scalar")),
+                None => Err(EvalError::new(format!("variable index {index} is out of scope"))),
+            },
             BoundExpr::Keyword(name) => Ok(Scalar::String(name.clone())),
             BoundExpr::VarReturn { vars, body } => {
                 let saved = ctx.vars.len();
-                let result = (|| {
-                    for var in vars {
-                        let value = self.eval(&var.expr, ctx)?;
-                        ctx.vars.push(value);
-                    }
-                    self.eval(body, ctx)
-                })();
+                let result = self.push_vars(vars, ctx).and_then(|()| self.eval(body, ctx));
                 // An initializer that failed must not leave its variables (or earlier ones) on the
                 // stack for later evaluation in the same context.
                 ctx.vars.truncate(saved);
                 result
             }
         }
+    }
+
+    /// Evaluates a block's declarations in order, so a later initializer can read an earlier
+    /// variable, and pushes each result with the variant its initializer produces.
+    fn push_vars(&self, vars: &[BoundVariable], ctx: &mut Context) -> Result<(), EvalError> {
+        for var in vars {
+            let value = if is_table_valued(&var.expr) {
+                VarValue::Table(self.eval_table(&var.expr, ctx)?)
+            } else {
+                VarValue::Scalar(self.eval(&var.expr, ctx)?)
+            };
+            ctx.vars.push(value);
+        }
+        Ok(())
     }
 
     /// DAX context transition: the current row context becomes an equivalent filter context.
@@ -526,9 +542,16 @@ impl<'a> Evaluator<'a> {
 
     pub(crate) fn eval_measure(&self, index: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
         let expr = self.measures.get(index).ok_or_else(|| EvalError::new(format!("measure index {index} is out of range")))?;
+        let depth = ctx.measure_depth + 1;
+        if depth > MAX_MEASURE_DEPTH {
+            let name = self.model.measures.get(index).map_or("?", |measure| measure.name.as_str());
+            return Err(EvalError::new(format!(
+                "measure `{name}` is nested more than {MAX_MEASURE_DEPTH} calls deep; check the measure chain for a cycle"
+            )));
+        }
         let filters = self.transitioned_filters(ctx);
         // A measure keeps the grouping scope it is called from.
-        let mut inner = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: ctx.grouping_scope.clone() };
+        let mut inner = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: ctx.grouping_scope.clone(), measure_depth: depth };
         self.eval(expr, &mut inner)
     }
 
@@ -871,6 +894,19 @@ impl<'a> Evaluator<'a> {
                     .collect();
                 Ok(TableValue::new(columns, rows))
             }
+            BoundExpr::Variable { index, .. } => match ctx.vars.get(*index) {
+                Some(VarValue::Table(table)) => Ok(table.clone()),
+                Some(VarValue::Scalar(_)) => Err(EvalError::new("a scalar variable cannot be used as a table")),
+                None => Err(EvalError::new(format!("variable index {index} is out of scope"))),
+            },
+            // `COUNTROWS(VAR x = 1 RETURN {x})`: the block's body is a table expression, so the
+            // declarations are evaluated in scope and the body goes through the table path.
+            BoundExpr::VarReturn { vars, body } => {
+                let saved = ctx.vars.len();
+                let result = self.push_vars(vars, ctx).and_then(|()| self.eval_table(body, ctx));
+                ctx.vars.truncate(saved);
+                result
+            }
             BoundExpr::Tuple(_) => Err(EvalError::new("a row constructor is not a table")),
             _ => Err(EvalError::new("expected a table expression")),
         }
@@ -895,6 +931,8 @@ impl<'a> Evaluator<'a> {
             "TRUE" => return Ok(Scalar::Boolean(true)),
             "FALSE" => return Ok(Scalar::Boolean(false)),
             "BLANK" => return Ok(Scalar::Blank),
+            // A workbook has no client connection string, so the property Excel exposes is empty.
+            "CUSTOMDATA" => return Ok(Scalar::String(String::new())),
             "IF" => {
                 let condition = self.eval(args.first().ok_or_else(|| EvalError::new("IF needs a condition"))?, ctx)?;
                 // Excel's DAX engine rejects a condition it cannot read as a logical value instead
@@ -973,7 +1011,13 @@ impl<'a> Evaluator<'a> {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
-                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
+                let mut inner = Context {
+                    filters,
+                    rows: Vec::new(),
+                    vars: ctx.vars.clone(),
+                    grouping_scope: ctx.grouping_scope.clone(),
+                    measure_depth: ctx.measure_depth,
+                };
                 return self.eval(&args[0], &mut inner);
             }
             "CALCULATETABLE" => return Err(EvalError::new("CALCULATETABLE returns a table and cannot be used as a scalar")),
@@ -1010,7 +1054,9 @@ impl<'a> Evaluator<'a> {
                 let values: Vec<Scalar> = match self.storage_distinct_values(table, column, &ctx.filters) {
                     Some(values) => values,
                     None => {
-                        self.table(table, &ctx.filters).column(column).into_iter().filter(|value| distinct.insert(ScalarKey::from(value))).collect()
+                        // The scan folds like the dictionary does, so a storage-less model still
+                        // counts `"East"` and `"east"` as one value and keeps the first spelling.
+                        self.table(table, &ctx.filters).column(column).into_iter().filter(|value| distinct.insert(distinct_key(value))).collect()
                     }
                 };
                 let mut values = values.into_iter();
@@ -1114,7 +1160,13 @@ impl<'a> Evaluator<'a> {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
-                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
+                let mut inner = Context {
+                    filters,
+                    rows: Vec::new(),
+                    vars: ctx.vars.clone(),
+                    grouping_scope: ctx.grouping_scope.clone(),
+                    measure_depth: ctx.measure_depth,
+                };
                 self.eval_table(&args[0], &mut inner)
             }
             "RELATEDTABLE" => {
@@ -1162,6 +1214,11 @@ impl<'a> Evaluator<'a> {
                     let key_col = self.model.column_index(frame_table, key_column).ok_or_else(|| EvalError::new("bad relationship"))?;
                     let row_col = self.model.column_index(lineage, row_column).ok_or_else(|| EvalError::new("bad relationship"))?;
                     let key = frame.get(key_col).cloned().ok_or_else(|| EvalError::new("row is out of range"))?;
+                    if key.is_blank() {
+                        // BLANK keys are orphans: no row on the other side joins them, so the
+                        // related table is empty rather than the dimension's blank row.
+                        return Ok(TableValue::new(table.columns, Vec::new()).with_lineage(lineage));
+                    }
                     let rows = table.rows.iter().filter(|row| row.get(row_col).is_some_and(|value| value.strict_eq(&key))).cloned().collect();
                     return Ok(TableValue::new(table.columns, rows).with_lineage(lineage));
                 }
@@ -1175,13 +1232,39 @@ impl<'a> Evaluator<'a> {
                 let drop_blanks = name.eq_ignore_ascii_case("ALLNOBLANKROW");
                 let mut filters = ctx.filters.clone();
                 match arg {
-                    BoundExpr::Column { table, column } => {
-                        filters.filters.remove(&(*table, *column));
-                        let source = self.table(*table, &filters);
-                        let column_name = source.columns.get(*column).map(|column| column.name.clone()).unwrap_or_default();
-                        let rows =
-                            source.column(*column).into_iter().map(|value| vec![value]).filter(|row| !drop_blanks || !row[0].is_blank()).collect();
-                        Ok(TableValue::new(vec![TableColumn { name: column_name }], rows).distinct_rows().with_lineage(*table))
+                    BoundExpr::Column { .. } => {
+                        // `ALL(Sales[Region], Sales[Country])` removes both columns' filters and
+                        // projects the distinct combinations, not just the first column.
+                        let mut columns: Vec<(usize, usize)> = Vec::with_capacity(args.len());
+                        for arg in args {
+                            match arg {
+                                BoundExpr::Column { table, column } => columns.push((*table, *column)),
+                                _ => return Err(EvalError::new(format!("{name} needs a table or column reference"))),
+                            }
+                        }
+                        let table = columns[0].0;
+                        if columns.iter().any(|(column_table, _)| *column_table != table) {
+                            return Err(EvalError::new(format!("{name} columns must all belong to one table")));
+                        }
+                        for (_, column) in &columns {
+                            filters.filters.remove(&(table, *column));
+                        }
+                        let source = self.table(table, &filters);
+                        let names: Vec<TableColumn> = columns
+                            .iter()
+                            .map(|(_, column)| TableColumn {
+                                name: source.columns.get(*column).map(|column| column.name.clone()).unwrap_or_default(),
+                            })
+                            .collect();
+                        let rows: Vec<Vec<Scalar>> = source
+                            .rows
+                            .iter()
+                            .map(|row| columns.iter().map(|(_, column)| row.get(*column).cloned().unwrap_or(Scalar::Blank)).collect::<Vec<_>>())
+                            // ALLNOBLANKROW drops the all-blank tuple (the single-column blank row
+                            // included), which is what the relationship's blank row contributes.
+                            .filter(|row| !drop_blanks || row.iter().any(|value| !value.is_blank()))
+                            .collect();
+                        Ok(TableValue::new(names, rows).distinct_rows().with_lineage(table))
                     }
                     BoundExpr::Table(table) => {
                         filters.remove_table(*table);
@@ -1829,9 +1912,11 @@ impl<'a> Evaluator<'a> {
                 ));
             }
         };
-        if relationship.inactive && flow != RelationshipFlow::NONE {
+        let activated = filters.relationships.get(&index).is_some_and(|flow| *flow != RelationshipFlow::NONE);
+        if relationship.inactive && !activated && flow != RelationshipFlow::NONE {
             // `CROSSFILTER` only redirects filtering between tables that already filter; turning an
-            // inactive relationship on is `USERELATIONSHIP`'s job.
+            // inactive relationship on is `USERELATIONSHIP`'s job. An outer modifier may have
+            // activated it already, so the check reads the flow, not the model flag.
             return Err(EvalError::new(format!("{name} needs an active relationship; use USERELATIONSHIP to activate it")));
         }
         filters.relationships.insert(index, flow);
@@ -1861,6 +1946,12 @@ impl<'a> Evaluator<'a> {
                 let from_col = self.model.column_index(frame_table, &relationship.from_column).ok_or_else(|| EvalError::new("bad relationship"))?;
                 let to_col = self.model.column_index(*table, &relationship.to_column).ok_or_else(|| EvalError::new("bad relationship"))?;
                 let key = frame.get(from_col).cloned().ok_or_else(|| EvalError::new("row is out of range"))?;
+                // A BLANK key is an orphan: the model does not join it to a BLANK row on the one
+                // side, so the scan cannot either. It has no related row, which `RELATED` reports
+                // as BLANK.
+                if key.is_blank() {
+                    return Ok(Scalar::Blank);
+                }
                 let related = self.table(*table, &ctx.filters);
                 for row in &related.rows {
                     if row.get(to_col).is_some_and(|value| value.strict_eq(&key)) {
@@ -1892,7 +1983,7 @@ impl<'a> Evaluator<'a> {
             let key = frame.get(relationship.from_column)?;
             // ScalarKey folds NaN keys together while `strict_eq` does not; keep the row path for
             // that edge so the match rule stays strict.
-            if is_nan_key(key) {
+            if is_nan_key(key) || key.is_blank() {
                 return None;
             }
             let key = ScalarKey::from(key);
@@ -1931,7 +2022,7 @@ impl<'a> Evaluator<'a> {
             }
             let key_column = if forward { relationship.from_column } else { relationship.to_column };
             let key = frame.get(key_column)?;
-            if is_nan_key(key) {
+            if is_nan_key(key) || key.is_blank() {
                 return None;
             }
             let key = ScalarKey::from(key);
@@ -1964,15 +2055,36 @@ impl<'a> Evaluator<'a> {
     }
 }
 
+/// A `VAR` binding: a scalar or a table, decided by the initializer's type.
+#[derive(Clone, Debug)]
+pub(crate) enum VarValue {
+    Scalar(Scalar),
+    Table(TableValue),
+}
+
 pub(crate) struct Context {
     pub(crate) filters: FilterContext,
     pub(crate) rows: Vec<RowFrame>,
-    pub(crate) vars: Vec<Scalar>,
+    pub(crate) vars: Vec<VarValue>,
     /// The `(table, column)` pairs of the group-by columns still active in this row, or `None`
     /// outside any grouping: `SUMMARIZE`/`SUMMARIZECOLUMNS` set it per group, context transition
     /// and measure calls carry it along, and a fresh entry point starts with `None`. `ISINSCOPE`
     /// and the time-intelligence totals read it.
     pub(crate) grouping_scope: Option<Vec<(usize, usize)>>,
+    /// How many measure evaluations are open on the stack. The binder's cycle check only rejects
+    /// direct recursion, so an acyclic chain of measure references needs this bound to fail with an
+    /// error instead of exhausting the thread stack.
+    pub(crate) measure_depth: usize,
+}
+
+/// Whether an initializer produces a table: the table forms by construction, and a call whose
+/// catalog entry returns a table.
+fn is_table_valued(expr: &BoundExpr) -> bool {
+    match expr {
+        BoundExpr::Table(_) | BoundExpr::TableConstructor(_) => true,
+        BoundExpr::Call { spec, .. } => matches!(spec.return_type, ReturnType::Table),
+        _ => false,
+    }
 }
 
 fn literal_value(literal: &Literal) -> Scalar {
@@ -2342,8 +2454,8 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
         "HOUR" => Ok(Scalar::Integer((number(0)?.fract() * 24.0).floor() as i64)),
         "MINUTE" => Ok(Scalar::Integer(((number(0)?.fract() * 24.0).fract() * 60.0).floor() as i64)),
         "SECOND" => Ok(Scalar::Integer((((number(0)?.fract() * 24.0).fract() * 60.0).fract() * 60.0).round() as i64)),
-        "EOMONTH" => Ok(Scalar::DateTime(eomonth(number(0)?, number(1)? as i64))),
-        "EDATE" => Ok(Scalar::DateTime(edate(number(0)?, number(1)? as i64))),
+        "EOMONTH" => Ok(Scalar::DateTime(eomonth(number(0)?, number(1)? as i64).map_err(EvalError::new)?)),
+        "EDATE" => Ok(Scalar::DateTime(edate(number(0)?, number(1)? as i64).map_err(EvalError::new)?)),
         "PATHLENGTH" => Ok(Scalar::Integer(text(0)?.split('|').count() as i64)),
         "PATHCONTAINS" => {
             let path = text(0)?;
