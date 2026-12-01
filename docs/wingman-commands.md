@@ -15,7 +15,7 @@ A few controls share an engine command but have different routes:
 
 ## Coverage by section
 
-1917 entries in 25 sections. A command can appear in more than one menu.
+1924 entries in 25 sections. A command can appear in more than one menu.
 
 | Section | Direct | Equivalent | Inspect | Guide |
 |---|---:|---:|---:|---:|
@@ -24,15 +24,15 @@ A few controls share an engine command but have different routes:
 | Data | 20 | 10 | 2 | 56 |
 | Desktop | 0 | 0 | 0 | 26 |
 | Developer | 0 | 0 | 0 | 7 |
-| Dialogs | 0 | 2 | 2 | 131 |
+| Dialogs | 0 | 3 | 2 | 134 |
 | Draw | 2 | 5 | 2 | 2 |
 | Edit | 0 | 0 | 0 | 3 |
 | File | 0 | 0 | 0 | 43 |
 | Format | 2 | 0 | 2 | 0 |
 | Formulas | 1 | 2 | 32 | 36 |
 | Grid context | 9 | 13 | 0 | 33 |
-| Home | 129 | 230 | 12 | 146 |
-| Insert | 49 | 5 | 3 | 105 |
+| Home | 127 | 230 | 12 | 148 |
+| Insert | 48 | 5 | 3 | 106 |
 | Keyboard | 0 | 1 | 0 | 65 |
 | Page Layout | 1 | 37 | 0 | 61 |
 | PivotTable Analyze | 0 | 0 | 0 | 15 |
@@ -40,10 +40,10 @@ A few controls share an engine command but have different routes:
 | Review | 3 | 2 | 8 | 31 |
 | Sheet tabs | 2 | 0 | 0 | 19 |
 | Table Design | 75 | 3 | 2 | 8 |
-| View | 5 | 6 | 1 | 51 |
+| View | 5 | 6 | 1 | 52 |
 | Window | 0 | 1 | 2 | 24 |
-| Wingman | 0 | 0 | 0 | 23 |
-| Workbook | 40 | 0 | 4 | 173 |
+| Wingman | 0 | 0 | 0 | 24 |
+| Workbook | 40 | 0 | 4 | 174 |
 
 ## Automate
 
@@ -414,6 +414,7 @@ A few controls share an engine command but have different routes:
 | New Formatting Rule | Format only values that are above or below average | — | guide | — |
 | New Formatting Rule | Use a formula to determine which cells to format | — | guide | — |
 | Paste Name | Paste List | `formulas.pasteName` | guide | — |
+| Paste Special | Keep formula references unchanged | — | equivalent | `transfer_range` |
 | Paste Special | Paste Link | — | guide | — |
 | Paste Special | Skip blanks | — | guide | — |
 | Paste Special | Transpose (E) | — | guide | — |
@@ -449,6 +450,9 @@ A few controls share an engine command but have different routes:
 | Solver Options | Cancel | — | guide | — |
 | Solver Options | OK | — | guide | — |
 | Solver Options | Require Bounds on Variables | — | guide | — |
+| Solver Results | Answer | — | guide | — |
+| Solver Results | Limits | — | guide | — |
+| Solver Results | Sensitivity | — | guide | — |
 | Sort | Move Down | — | guide | — |
 | Sort | Move Up | — | guide | — |
 | Sort | My list has headers | — | guide | — |
@@ -1076,8 +1080,8 @@ A few controls share an engine command but have different routes:
 | Keytips | Clear Formats | `edit.clearFormats` | guide | — |
 | Keytips | Clear Hyperlinks | `edit.clearHyperlinks` | guide | — |
 | Keytips | Clear Rules From Cells | `home.clearRules` | direct | `clear_format_rules` |
-| Keytips | Clear Rules From Sheet | `home.clearRules` | direct | `clear_format_rules` |
-| Keytips | Clear Rules From Table | `home.clearRules` | direct | `clear_format_rules` |
+| Keytips | Clear Rules From Sheet | `home.clearRules` | guide | — |
+| Keytips | Clear Rules From Table | `home.clearRules` | guide | — |
 | Keytips | Comma Style | `home.comma` | equivalent | `number_format` |
 | Keytips | Copy | `edit.copy` | equivalent | `transfer_range` |
 | Keytips | Count Numbers | `formulas.autoSum` | equivalent | `set_cell` |
@@ -1330,7 +1334,7 @@ A few controls share an engine command but have different routes:
 | Keytips | Header & Footer | `pageLayout.headerFooter` | guide | — |
 | Keytips | Icons | `insert.icons` | guide | — |
 | Keytips | Insert &gt; Symbol | `insert.symbol` | guide | — |
-| Keytips | Map Chart | `insert.chart` | direct | `create_chart` |
+| Keytips | Map Chart | `insert.chart` | guide | — |
 | Keytips | New Comment | `review.newComment` | direct | `set_comment` |
 | Keytips | Picture From File | `insert.picture` | guide | — |
 | Keytips | Picture from Clipboard (source TBD) | `insert.picture` | guide | — |
@@ -1783,6 +1787,7 @@ A few controls share an engine command but have different routes:
 | View | Normal | `view.normal` | guide | — |
 | View | Page Break Preview | `view.pageBreakPreview` | guide | — |
 | View | Page Layout | `view.pageLayout` | guide | — |
+| View | Ruler | — | guide | — |
 | View | System | `view.theme` | guide | — |
 | View | Unfreeze Panes | `view.unfreezePanes` | direct | `unfreeze_panes` |
 | View | Zoom | `dialog:zoom` | guide | — |
@@ -1847,6 +1852,7 @@ A few controls share an engine command but have different routes:
 | Controls | Undo draft edit | — | guide | — |
 | Controls | Wingman | `view.wingman` | guide | — |
 | Draw | Copy | — | guide | — |
+| Draw | Copy source | — | guide | — |
 | Draw | Use as draft | — | guide | — |
 | Header | Close | — | guide | — |
 | Header | New | — | guide | — |
@@ -2020,6 +2026,7 @@ A few controls share an engine command but have different routes:
 | Format Chart | Radar | `chart.set` | direct | `update_chart` |
 | Format Chart | Right | `chart.set` | direct | `update_chart` |
 | Format Chart | Scatter | `chart.set` | direct | `update_chart` |
+| Format Chart | Show Data Table | `chart.set` | guide | — |
 | Format Chart | Show Legend Keys | `chart.set` | guide | — |
 | Format Chart | Stacked Area | `chart.set` | direct | `update_chart` |
 | Format Chart | Stacked Bar | `chart.set` | direct | `update_chart` |

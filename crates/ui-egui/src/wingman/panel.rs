@@ -480,15 +480,17 @@ impl PanelState {
                 *approval = choice;
             }
         };
+        let mut approval = self.approval;
         if ui.available_width() >= 275.0 {
             ui.columns(2, |cols| {
                 rounds(&mut cols[0], &mut self.tool_rounds);
-                approvals(&mut cols[1], &mut self.approval);
+                approvals(&mut cols[1], &mut approval);
             });
         } else {
             rounds(ui, &mut self.tool_rounds);
-            approvals(ui, &mut self.approval);
+            approvals(ui, &mut approval);
         }
+        self.set_approval(approval);
         if self.approval == Approval::AlwaysAllow && self.mode == Mode::Mcp {
             ui.weak(l.tr("Connected tools can act without another prompt. GridCraft cannot undo external actions."));
         }

@@ -105,6 +105,7 @@ fn widget_label(e: &Expr, vars: &Vars, depth: u8) -> Option<String> {
                 "big_button" | "big_split_button" | "small_button" | "small_split_button" | "split_button" => 2,
                 "toggle_button" | "icon_button" => 3,
                 "new" if matches!(&*c.func,Expr::Path(p) if p.path.segments.iter().any(|s|s.ident=="Button")) => 0,
+                "new" if matches!(&*c.func,Expr::Path(p) if p.path.segments.iter().any(|s|s.ident=="Checkbox")) => 1,
                 _ => return None,
             };
             let label = resolve(c.args.get(i)?, vars, 0).unwrap_or_default();
@@ -417,6 +418,7 @@ impl<'a> Visit<'a> for Surface<'_> {
             "big_button" | "big_split_button" | "small_button" | "small_split_button" | "split_button" => Some(2),
             "icon_button" | "toggle_button" => Some(3),
             "new" if matches!(c.func.as_ref(),Expr::Path(p) if p.path.segments.iter().any(|s|s.ident=="Button")) => Some(0),
+            "new" if matches!(c.func.as_ref(),Expr::Path(p) if p.path.segments.iter().any(|s|s.ident=="Checkbox")) => Some(1),
             _ => None,
         };
         if let Some(i) = i

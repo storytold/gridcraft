@@ -85,6 +85,16 @@ enum Approval {
 }
 
 impl Approval {
+    fn choose(&mut self, next: Self, pending: Option<&mut Self>) {
+        *self = next;
+        // An in-flight turn can lose standing consent, never acquire or regain it.
+        if next == Self::Ask
+            && let Some(turn) = pending
+        {
+            *turn = Self::Ask;
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Ask => "Ask every time",
@@ -346,7 +356,7 @@ impl PanelState {
     }
 
     fn reload(&mut self) {
-        self.approval = Approval::Ask;
+        self.set_approval(Approval::Ask);
         self.mcp.reload();
         self.discovery = None;
         self.loaded = true;
@@ -370,6 +380,10 @@ impl PanelState {
             self.mcp.disconnect();
             self.mode = mode;
         }
+    }
+
+    fn set_approval(&mut self, approval: Approval) {
+        self.approval.choose(approval, self.turn.as_mut().map(|turn| &mut turn.approval));
     }
 }
 
@@ -453,6 +467,15 @@ mod tests {
         let finite = ToolRounds(Some(4));
         assert!(!finite.final_request(2));
         assert!(finite.final_request(3), "the fourth request must be able to answer from the receipts");
+    }
+
+    #[test]
+    fn revoking_and_reenabling_consent_does_not_reauthorize_in_flight_edits() {
+        let mut preference = Approval::AlwaysAllow;
+        let mut current_turn = preference;
+        preference.choose(Approval::Ask, Some(&mut current_turn));
+        preference.choose(Approval::AlwaysAllow, Some(&mut current_turn));
+        assert!(current_turn == Approval::Ask && preference == Approval::AlwaysAllow);
     }
 
     #[test]

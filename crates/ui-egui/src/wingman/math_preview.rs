@@ -149,20 +149,40 @@ fn draw(ui: &mut Ui, src: &str, display: bool) -> Result<(), &'static str> {
     let ink_size = size * scale;
     let width = if display { available } else { (ink_size.x + 2.0 * pad).min(available) };
     let height = (ink_size.y + 2.0 * pad).max(ui.text_style_height(&TextStyle::Body));
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(Role::Math, true, src));
-    response.on_hover_text(src);
+    let l = crate::i18n::current(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{}: {src}", l.tr("Source"))));
+    let response = response.on_hover_text(src);
     if ui.is_rect_visible(rect) {
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 0.0, bg);
         match ui.memory_mut(|m| m.caches.cache::<Layouts>().for_paint(src, bg, fresh)) {
             Ok(list) => equation::paint_at(&painter, rect.center() - ink_size / 2.0, &list, ui.visuals().text_color(), scale),
             Err(PAINT_FULL) => {
-                painter.text(rect.left_center(), egui::Align2::LEFT_CENTER, src, TextStyle::Body.resolve(ui.style()), ui.visuals().text_color());
+                let font = TextStyle::Body.resolve(ui.style());
+                let source = l.tr("Source");
+                let w = ui.fonts_mut(|f| f.layout_no_wrap(source.to_owned(), font.clone(), ui.visuals().hyperlink_color).size().x);
+                let label = if w <= rect.width() { source } else { "…" };
+                painter.text(rect.center(), egui::Align2::CENTER_CENTER, label, font, ui.visuals().hyperlink_color);
             }
             Err(e) => return Err(e),
         }
     }
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, 0.0, ui.visuals().selection.stroke, egui::StrokeKind::Inside);
+    }
+    egui::Popup::menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.set_max_width(400.0_f32.min(ui.ctx().content_rect().width()));
+        let mut text = src;
+        let label = ui.label(l.tr("Equation source"));
+        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+            ui.add(egui::TextEdit::multiline(&mut text).font(TextStyle::Monospace).desired_width(f32::INFINITY).desired_rows(1))
+                .labelled_by(label.id);
+        });
+        if ui.button(l.tr("Copy source")).clicked() {
+            ui.ctx().copy_text(src.to_owned());
+        }
+    });
     Ok(())
 }
 
