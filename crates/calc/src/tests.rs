@@ -1544,6 +1544,25 @@ fn subtotal_and_aggregate_cap_cells_visited() {
     assert_eq!((t.num("E5"), t.num("E6"), t.num("E7")), (3.0, 3.0, 2.0));
 }
 
+/// #4274: an array of function numbers gives one SUBTOTAL or AGGREGATE result per element, in the
+/// array's shape, instead of only the first.
+#[test]
+fn subtotal_and_aggregate_spill_one_result_per_function_number() {
+    let mut t = T::new();
+    for (i, v) in [10, 20, 30, 40].iter().enumerate() {
+        t.set(&format!("A{}", i + 1), &v.to_string());
+    }
+    t.set("D1", "=SUBTOTAL({9;1},A1:A4)");
+    assert_eq!((t.num("D1"), t.num("D2")), (100.0, 25.0));
+    t.set("F1", "=AGGREGATE({9,1},4,A1:A4)");
+    assert_eq!((t.num("F1"), t.num("G1")), (100.0, 25.0));
+    t.set("I1", "=AGGREGATE({14;15},6,A1:A4,1)");
+    assert_eq!((t.num("I1"), t.num("I2")), (40.0, 10.0));
+    // An invalid number is an error in its own place only.
+    t.set("K1", "=SUBTOTAL({9;99},A1:A4)");
+    assert_eq!((t.num("K1"), t.get("K2")), (100.0, Value::Error(CellError::Value)));
+}
+
 /// SUBTOTAL leaves out rows a filter hides for every function number, while 1-11 keep rows
 /// hidden by hand (as in ConditionalFormattingSamples.xlsx, where `SUBTOTAL(9,Table69[Sales])`
 /// under a filtered table adds only the visible rows).

@@ -334,7 +334,29 @@ impl<'h> Evaluator<'h> {
         if args.len() < min_args {
             return err(CellError::Value);
         }
-        let code = match self.arg_num(args, 0, 0.0) {
+        let code = match &args[0] {
+            Expr::Missing => Value::Number(0.0),
+            e => self.value(e),
+        };
+        // An array of function numbers gives one result per element, in its shape (#4274).
+        if let Value::Array(codes) = &code {
+            let data = codes
+                .data
+                .iter()
+                .map(|c| match self.subtotal_with(name, c.to_number(), args) {
+                    Ev::V(Value::Array(a)) => a.data.first().cloned().unwrap_or(Value::Error(CellError::Value)),
+                    Ev::V(v) => v,
+                    _ => Value::Error(CellError::Value),
+                })
+                .collect();
+            return Ev::V(Array::new(codes.rows, codes.cols, data).map(Value::from).unwrap_or(Value::Error(CellError::Value)));
+        }
+        self.subtotal_with(name, code.scalar().to_number(), args)
+    }
+
+    /// SUBTOTAL or AGGREGATE for one function number (`args[0]` is already read as `code`).
+    fn subtotal_with(&mut self, name: &str, code: Result<f64, CellError>, args: &[Expr]) -> Ev {
+        let code = match code {
             Ok(n) => n.trunc() as u32,
             Err(e) => return err(e),
         };
