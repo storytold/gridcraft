@@ -30,6 +30,8 @@ winresource = "0.1"
 winit = { version = "0.30", default-features = false, features = ["x11", "wayland-csd-adwaita-notitle"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Nightly self-isolation, launch protocol, and security fence (storytold/craft-libs).
+craft-nightly = { workspace = true }
 # Same craft-libs revision as the workspace's craft-update and craft-window (see the root
 # Cargo.toml).
 craft-print = { workspace = true }
