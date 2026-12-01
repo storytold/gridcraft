@@ -697,17 +697,25 @@ fn untranslate_booleans(expr: &mut Expr, locale: FormulaLocale, known_name: &imp
             }
             Expr::Call(name, args) if name == "LAMBDA" => {
                 let saved = bindings.len();
-                for param in args.iter() {
-                    if let Expr::Name(n) = param {
-                        bindings.push(n.clone());
+                // Only the last expression is the body; the parameters before it are names to
+                // bind and are never visited, or a parameter would report its own conflict.
+                if let Some((body, params)) = args.split_last_mut() {
+                    for p in params.iter_mut() {
+                        if let Expr::Name(n) = p {
+                            bindings.push(n.clone());
+                        }
                     }
-                }
-                if let Some(body) = args.last_mut() {
                     walk(body, t, f, bindings, known_name)?;
                 }
                 bindings.truncate(saved);
             }
-            Expr::Call(_, args) | Expr::Invoke(_, args) => {
+            Expr::Invoke(callee, args) => {
+                walk(callee, t, f, bindings, known_name)?;
+                for a in args.iter_mut() {
+                    walk(a, t, f, bindings, known_name)?;
+                }
+            }
+            Expr::Call(_, args) => {
                 for a in args.iter_mut() {
                     walk(a, t, f, bindings, known_name)?;
                 }
@@ -1256,5 +1264,18 @@ mod limit_tests {
         // and ё/е like the parser), so printing it as a name is safe.
         let defined = print_input(&crate::parse(&long_body).unwrap(), FormulaLocale::Ru, |n| n.to_lowercase() == "истина");
         assert!(defined.is_ok(), "{defined:?}");
+        // A LAMBDA binds its parameters and its body is the last expression: an alias the
+        // parameters cover stays a name, and an unbound alias in the body is the same
+        // conflict the call paths report.
+        let bound = format!("LAMBDA({ist},1,{ist})", ist = "ИСТИНА");
+        assert!(print_input(&crate::parse(&bound).unwrap(), FormulaLocale::Ru, |_| false).is_ok());
+        let unbound = format!("LAMBDA(x,1,{ist}{tail})", ist = "ИСТИНА", tail = "+SUM(1)".repeat(1_100));
+        let err = print_input(&crate::parse(&unbound).unwrap(), FormulaLocale::Ru, |_| false).unwrap_err();
+        assert!(err.msg.contains("TRUE"), "{err}");
+        // The callee of an invocation is an expression too: `(ИСТИНА)(…)` parses to
+        // `Invoke(Name("ИСТИНА"), …)`, and an unbound alias there is the same conflict.
+        let invoked = format!("({ist})(1){tail}", ist = "ИСТИНА", tail = "+SUM(1)".repeat(1_168));
+        let err = print_input(&crate::parse(&invoked).unwrap(), FormulaLocale::Ru, |_| false).unwrap_err();
+        assert!(err.msg.contains("TRUE"), "{err}");
     }
 }
