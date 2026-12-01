@@ -211,6 +211,48 @@ pub struct PivotTable {
     /// Position of Σ Values among the row fields (`None` = after the last). Only used with
     /// `values_on_rows`: in Columns Σ Values always comes after the last column field.
     pub values_position: Option<usize>,
+    /// The fields name their columns by header value (`Region`, also while Show Formulas is on).
+    /// A PivotTable saved by an older GridCraft has no such entry: it named a column by its header
+    /// as the cell showed it then (`="Region"`). The engine renames those fields once, as the
+    /// workbook opens or as soon as its source can be read, and sets this. Written only when set, so older versions still read the file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub names_from_values: bool,
+    /// The names that renaming gave new names (`="Region"` → `Region`), each with its new name, so
+    /// a GETPIVOTDATA formula written against an older name still finds its field. Written only
+    /// when there are any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub older_names: Vec<(String, String)>,
+}
+
+impl PivotTable {
+    /// The row or column field on source column `name`: a page field on the same column is
+    /// shown by it (not above the report) and takes its date grouping.
+    pub fn axis_field(&self, name: &str) -> Option<&PivotField> {
+        self.rows.iter().chain(&self.columns).find(|f| f.source_col.eq_ignore_ascii_case(name))
+    }
+
+    /// The row, column or filter field GETPIVOTDATA reads `name` as: a field of that name, else
+    /// the field an older name became (see [`PivotTable::older_names`]).
+    pub fn lookup_field<'a>(&'a self, name: &'a str) -> &'a str {
+        let fields: Vec<&str> =
+            self.rows.iter().chain(&self.columns).map(|f| f.source_col.as_str()).chain(self.filters.iter().map(|f| f.source_col.as_str())).collect();
+        self.lookup(name, &fields)
+    }
+
+    /// The value field GETPIVOTDATA reads `name` as: a value of that name or source, else the
+    /// value an older name became.
+    pub fn lookup_value<'a>(&'a self, name: &'a str) -> &'a str {
+        let values: Vec<&str> = self.values.iter().flat_map(|v| [v.name.as_str(), v.source_col.as_str()]).collect();
+        self.lookup(name, &values)
+    }
+
+    fn lookup<'a>(&'a self, name: &'a str, current: &[&str]) -> &'a str {
+        let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+        if current.iter().any(|c| same(c, name)) {
+            return name;
+        }
+        self.older_names.iter().find(|(old, new)| same(old, name) && current.iter().any(|c| same(c, new))).map_or(name, |(_, new)| new.as_str())
+    }
 }
 
 /// A calculated field: a formula over other fields (`=Sales*0.1`, `='Unit Price'*Units`). As in
@@ -391,6 +433,8 @@ impl Default for PivotTable {
             data_index: PivotLookup::default(),
             values_on_rows: false,
             values_position: None,
+            names_from_values: true,
+            older_names: vec![],
         }
     }
 }

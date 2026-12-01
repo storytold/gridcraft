@@ -92,6 +92,11 @@ const NS_X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/m
 /// written as `subtotal="count"` as a Distinct Count (see the module documentation).
 const EXT_GC_DATA_FIELD: &str = "{80B1AD42-0C9F-45FF-B109-D57FB0F4F0B4}";
 const NS_GC: &str = "https://github.com/storytold/gridcraft/ns/pivot/2026";
+/// GridCraft's `pivotTableDefinition` extension: `<gc:olderNames>` lists the names an older
+/// GridCraft gave fields, each `<gc:name old="…" new="…"/>` with the name it took, so a
+/// GETPIVOTDATA formula that still spells an older name finds its field
+/// (`PivotTable::older_names`). Other readers ignore the unknown extension.
+const EXT_GC_TABLE: &str = "{D197F657-D439-4F3A-B9A8-AB03E51EF1A2}";
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
