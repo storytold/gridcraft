@@ -2,7 +2,7 @@
 use super::clock::monotonic_ms;
 use super::clock::now_ms;
 use super::services::{Chrome, Services};
-use super::state::{NoticeKind, OpenWindow, SaveAnswer, SheetView};
+use super::state::{AfterSave, NoticeKind, OpenWindow, PendingSave, SaveAnswer, SaveLossAnswer, SaveRequest, SheetView};
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
 use super::{
@@ -75,6 +75,9 @@ impl SheetApp {
             chart_cache: Default::default(),
             clipboard_text_at_copy: None,
             cut_text: None,
+            accepted_losses: Default::default(),
+            held_losses: Default::default(),
+            after_save: None,
             tab_run: None,
             macros: macro_ui::MacroUi::default(),
             started: now_ms(),
@@ -249,10 +252,18 @@ impl SheetApp {
                 self.perf.grid_ms = now_ms() - g0;
             });
         }
+        // An existing message owns Enter/Escape before the underlying dialog.
+        // A newly created message is still shown in the same frame (#2189).
+        let had_message = self.message.is_some();
+        if had_message {
+            widgets::message_box(self, &ctx);
+        }
         dialogs::show(self, &ctx);
         macro_ui::forget_closed_editor(self);
         macro_ui::question_box(self, &ctx);
-        widgets::message_box(self, &ctx);
+        if !had_message {
+            widgets::message_box(self, &ctx);
+        }
         widgets::toast(self, &ctx);
         // Last, so its resize cursors win over the widgets under the window edges.
         ribbon::window_frame(self, &ctx);
