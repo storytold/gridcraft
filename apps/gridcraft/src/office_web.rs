@@ -264,12 +264,16 @@ impl OfficeHost for Host {
         let mut inner = self.0.borrow_mut();
         let view = inner.views.entry(key.to_string()).or_insert_with(|| View {
             url: url.to_string(),
+            origin: Rc::new(RefCell::new(https_origin(url).unwrap_or_default())),
             webview: None,
             rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0)),
             visible: false,
             scripts: Vec::new(),
             closed: false,
         });
+        if view.url != url {
+            *view.origin.borrow_mut() = https_origin(url).unwrap_or_default();
+        }
         if view.url != url
             && let Some(w) = &view.webview
         {
