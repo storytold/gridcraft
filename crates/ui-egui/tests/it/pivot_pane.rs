@@ -77,17 +77,14 @@ fn the_field_list_scrollbar_sits_at_the_pane_edge() {
     session.execute("range.setValues", json!({"range": "A1", "values": [names.clone(), (1..=14).collect::<Vec<i32>>()]})).unwrap();
     session.execute("insert.pivotTable", json!({"source": "Sheet1!A1:N2", "destination": "Sheet1!A5", "rows": ["F1"], "values": ["F2"]})).unwrap();
     session.execute("selection.set", json!({"cell": "A5"})).unwrap();
-    let mut h = egui_kittest::Harness::builder()
-        .with_context_setup(gridcraft_ui_egui::framework::install_headless)
-        .with_size(vec2(1200.0, 800.0))
-        .build_ui_state(
-            |ui, app: &mut SheetApp| {
-                let ctx = ui.ctx().clone();
-                app.logic(&ctx);
-                app.ui(ui);
-            },
-            SheetApp::new(session, Default::default()),
-        );
+    let mut h = crate::common::builder().with_size(vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        crate::common::prepare(SheetApp::new(session, Default::default())),
+    );
     h.run_steps(4);
     let first = h.get_by_label("F1").rect();
     // A floating scrollbar is drawn while the pointer is over its area.
