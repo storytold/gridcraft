@@ -376,7 +376,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 }
                 "saveChanges" => {
                     let lang = crate::i18n::current(ui.ctx());
-                    let title = d.values.get("title").and_then(Json::as_str).unwrap_or("this workbook");
+                    let title = d.values.get("title").and_then(Json::as_str).unwrap_or_else(|| lang.tr("this workbook"));
                     ui.label(lang.tr_fill("Do you want to save the changes you made to {title}?", &[("title", title)]));
                     let quitting = d.values.get("quit").and_then(Json::as_bool) == Some(true);
                     ui.horizontal(|ui| {

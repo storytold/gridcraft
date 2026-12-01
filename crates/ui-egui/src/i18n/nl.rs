@@ -942,7 +942,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Divide" => "Delen",
         "dotted" => "stippellijn",
         "Double" => "Dubbel",
-        "Double Accounting" => "Dubbele boekhouding",
+        "Double Accounting" => "Dubbel boekhoudkundig",
         "Doughnut" => "Ring",
         "Down, then over" => "Omlaag en dan naar rechts",
         "Drag to fill cells. Drag from inside a cell to select a range." => {
@@ -1163,7 +1163,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Orange" => "Oranje",
         "Orientation (degrees)" => "Richting (graden)",
         "Other:" => "Overig:",
-        "Outline" => "Overzicht",
+        "Outline" => "Buitenrand",
         "Output" => "Uitvoer",
         "Output options" => "Uitvoeropties",
         "Output Range:" => "Uitvoerbereik:",
@@ -1287,7 +1287,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "Simplex LP: voor lineaire modellen; gehele en binaire beperkingen via branch-and-bound."
         }
         "Single" => "Enkel",
-        "Single Accounting" => "Enkele boekhouding",
+        "Single Accounting" => "Enkel boekhoudkundig",
         "Skip blanks" => "Lege cellen overslaan",
         "Solve" => "Oplossen",
         "Solver Parameters" => "Solver-parameters",
