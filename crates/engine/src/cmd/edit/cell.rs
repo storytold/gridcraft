@@ -56,16 +56,16 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
                 || f.starts_with("EOMONTH(")
                 || f.starts_with("WORKDAY(")
             {
-                Some("m/d/yyyy")
+                Some("m/d/yyyy".to_string())
             } else if f.starts_with("NOW(") {
-                Some("m/d/yyyy h:mm")
+                Some("m/d/yyyy h:mm".to_string())
             } else if f.starts_with("TIME(") {
-                Some("h:mm AM/PM")
+                Some("h:mm AM/PM".to_string())
             } else {
-                None
+                cell.formula.as_ref().and_then(|f| f.expr.as_deref()).and_then(|e| referenced_date_format(wb, sheet, e))
             };
             if let Some(code) = auto {
-                cell.style = wb.styles.derive(style, |s| s.num_fmt = gridcraft_model::NumFmt::new(code));
+                cell.style = wb.styles.derive(style, |s| s.num_fmt = gridcraft_model::NumFmt::new(&code));
             }
         }
         return Ok(Some(cell));
@@ -95,6 +95,26 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
         style = wb.styles.derive(style, |s| s.align.wrap = true);
     }
     Ok(Some(Cell { value: parsed.value, formula: None, style, py: None }))
+}
+
+/// The date or time format of the cell a formula starts from: `=A1`, `=(A1)`, `=A1+7` or `=A1-B1`
+/// on the formula's own sheet, as Excel gives such a formula the format of that cell (#4430).
+/// `None` for anything else, or when that cell's format isn't a date or time.
+fn referenced_date_format(wb: &gridcraft_model::Workbook, sheet: usize, expr: &gridcraft_formula::Expr) -> Option<String> {
+    use gridcraft_formula::{BinOp, Expr, RefKind, SheetSel};
+    let mut e = expr;
+    loop {
+        match e {
+            Expr::Paren(inner) | Expr::Binary(BinOp::Add | BinOp::Sub, inner, _) => e = inner,
+            Expr::Ref(r) if matches!(r.sheet, SheetSel::Current) => {
+                let RefKind::Cell(a) = &r.kind else { return None };
+                let sh = wb.sheet(sheet)?;
+                let code = wb.styles.get(sh.style_id(a.cell())).num_fmt.as_str();
+                return crate::display::parsed(code).is_date().then(|| code.to_string());
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// Parses a formula as it is typed (without the `=`). Excel closes missing parentheses for you,
