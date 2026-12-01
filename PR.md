@@ -126,7 +126,7 @@ cargo check -p gridcraft-office-js --target wasm32-unknown-unknown
 # the proxy additions compile
 
 cargo test -p gridcraft --bin gridcraft office_web
-# 5 passed on Windows (origin rules + the existing base64/script/windows-host helpers)
+# 4 passed on Windows (origin rules + the existing base64/windows-host helpers; `office_web` filter)
 ```
 
 The wasm test suite (`crates/office-js/src/js/tests.rs`) needs `wasm-bindgen-test-runner`, which is
