@@ -393,16 +393,26 @@ fn part_too_large_message(name: &str, part: &str, size: u64) -> String {
 /// How much of a text file is read to tell whether it is a web page.
 const HTML_SNIFF_BYTES: usize = 64 << 10;
 
-/// Whether the bytes are an Excel 2003 XML Spreadsheet: an XML document (or a bare `<Workbook>`)
-/// that declares the Office spreadsheet namespace or Excel's `mso-application` processing
-/// instruction near its start. A CSV whose cells mention the namespace isn't one: it must be XML.
+/// The Office spreadsheet namespace an Excel 2003 XML workbook declares.
+const SPREADSHEET_ML_NS: &str = "urn:schemas-microsoft-com:office:spreadsheet";
+
+/// Whether the bytes are an Excel 2003 XML Spreadsheet. The file must start as XML (an XML
+/// declaration, or a bare `<Workbook>` element), and near its start carry either Excel's
+/// `<?mso-application progid="Excel.Sheet"?>` instruction or a `Workbook` element that declares
+/// the Office spreadsheet namespace (either quote style). A CSV that starts with `<?xml,` or an XML
+/// file that only mentions the namespace in its text isn't one.
 fn is_spreadsheet_ml(bytes: &[u8]) -> bool {
     let start = gridcraft_xlsx::decode_text(bytes.get(..HTML_SNIFF_BYTES).unwrap_or(bytes));
     let rest = start.trim_start_matches('\u{feff}').trim_start();
-    if !(rest.starts_with("<?xml") || rest.starts_with("<Workbook") || rest.starts_with("<ss:Workbook")) {
+    let followed_by_space = |prefix: &str| rest.strip_prefix(prefix).and_then(|r| r.chars().next()).is_some_and(char::is_whitespace);
+    if !(followed_by_space("<?xml") || followed_by_space("<Workbook") || followed_by_space("<ss:Workbook")) {
         return false;
     }
-    rest.contains("urn:schemas-microsoft-com:office:spreadsheet") || rest.contains("progid=\"Excel.Sheet\"")
+    // The text of each tag that starts with `open`, up to its end (`>`).
+    let tags = |open: &'static str| rest.match_indices(open).map(move |(at, _)| rest[at..].split('>').next().unwrap_or_default());
+    let quoted = |tag: &str, value: &str| tag.contains(&format!("\"{value}\"")) || tag.contains(&format!("'{value}'"));
+    tags("<?mso-application").any(|pi| quoted(pi, "Excel.Sheet"))
+        || tags("<Workbook").chain(tags("<ss:Workbook")).any(|tag| tag.contains("xmlns") && quoted(tag, SPREADSHEET_ML_NS))
 }
 
 /// A web page that holds a table, whatever its extension: a web app's "Export to Excel" is often

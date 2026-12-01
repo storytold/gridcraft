@@ -1137,6 +1137,15 @@ fn spreadsheet_ml_is_named_instead_of_read_as_text() {
         let err = open_bytes(name, xml.as_bytes()).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(err.contains("Excel 2003 XML"), "{name}: {err}");
     }
-    let csv = "note,ns\r\nhello,urn:schemas-microsoft-com:office:spreadsheet\r\n";
-    assert!(open_bytes("notes.csv", csv.as_bytes()).is_ok());
+    // Only Excel's instruction, quoted with apostrophes, is enough.
+    let pi_only = "<?xml version='1.0'?>\n<?mso-application progid='Excel.Sheet'?>\n<Book/>\n";
+    assert!(open_bytes("pi.xls", pi_only.as_bytes()).is_err());
+    // Not workbooks: a CSV whose first cell is `<?xml`, and XML that only mentions the namespace.
+    for (name, text) in [
+        ("notes.csv", "note,ns\r\nhello,urn:schemas-microsoft-com:office:spreadsheet\r\n"),
+        ("odd.csv", "<?xml,urn:schemas-microsoft-com:office:spreadsheet\r\n1,2\r\n"),
+        ("log.xml", "<?xml version=\"1.0\"?>\n<log><msg>saw urn:schemas-microsoft-com:office:spreadsheet</msg></log>\n"),
+    ] {
+        assert!(open_bytes(name, text.as_bytes()).is_ok(), "{name}");
+    }
 }
