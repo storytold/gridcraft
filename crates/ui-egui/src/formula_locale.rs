@@ -245,6 +245,16 @@ mod tests {
         bound.set_cell(at, Cell::formula(Formula::new("=LAMBDA(ИСТИНА,1,ИСТИНА+1)")));
         wb.sheets[0] = std::sync::Arc::new(bound);
         assert_eq!(canonical("=LAMBDA(ИСТИНА;1;ИСТИНА+2)", FormulaLocale::Ru, &wb, 0, at).ok().as_deref(), Some("=LAMBDA(ИСТИНА,1,ИСТИНА+2)"));
+        // CR: a bare alias in a stored LET value is an unbound name reference, so an edit that
+        // re-submits it in Russian separators refuses rather than committing =LET(x,TRUE,x+2).
+        let mut letreflect = Sheet::new("Sheet1");
+        letreflect.set_cell(at, Cell::formula(Formula::new("=LET(x,ИСТИНА,x+1)")));
+        wb.sheets[0] = std::sync::Arc::new(letreflect);
+        let edlet = canonical("=LET(x;ИСТИНА;x+2)", FormulaLocale::Ru, &wb, 0, at);
+        assert!(edlet.is_err(), "{edlet:?}");
+        // The workbook defining the name keeps it a safe reference in a LET value too.
+        wb.names.push(DefinedName { name: "ИСТИНА".into(), scope: None, formula: "1".into(), comment: String::new(), hidden: false });
+        assert_eq!(canonical("=LET(x;ИСТИНА;x+2)", FormulaLocale::Ru, &wb, 0, at).ok().as_deref(), Some("=LET(x,ИСТИНА,x+2)"));
     }
 
     #[test]

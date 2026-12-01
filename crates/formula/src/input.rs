@@ -647,8 +647,7 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
 /// The entry is parsed in the locale's syntax (which keeps an unbound word the literal would
 /// read as a name) and walked with `LET`/`LAMBDA` scope. A string literal or a quoted sheet
 /// name is text, never a name; a `LET`/`LAMBDA` parameter bound to the spelling is the language
-/// at work, a `LAMBDA` body holds an unbound alias just like a bare name, and a LET
-/// declaration whose value is the alias (`LET(x,ИСТИНА)`) declares the boolean it spells.
+/// at work, and a `LAMBDA` body or a `LET` value holds an unbound alias just like a bare name.
 pub fn folds_unbound_boolean_alias(text: &str, locale: FormulaLocale, known_name: impl Fn(&str) -> bool) -> bool {
     let (t, f) = locale.boolean_aliases();
     if (t, f) == ("TRUE", "FALSE") {
@@ -685,11 +684,12 @@ fn entry_holds_unbound_boolean_alias(expr: &Expr, t: &str, f: &str, bindings: &m
             if let Some((body, pairs)) = args.split_last() {
                 for pair in pairs.chunks(2) {
                     if let [declaration, value] = pair {
-                        // A declaration whose value is the bare alias declares the boolean it
-                        // spells, so the value is a literal, not the reference under test.
-                        if !matches!(value, Expr::Name(n) if eq_ignore_russian(n, t) || eq_ignore_russian(n, f)) {
-                            holds |= entry_holds_unbound_boolean_alias(value, t, f, bindings, known_name);
-                        }
+                        // The value is walked like any other expression. In a stored canonical
+                        // formula a bare alias here is an unbound name reference, not the TRUE
+                        // literal (canonical booleans are TRUE/FALSE), so it is the conflict;
+                        // fresh localized input stays safe because the commit guard never looks
+                        // at the body without a stored formula already holding the reference.
+                        holds |= entry_holds_unbound_boolean_alias(value, t, f, bindings, known_name);
                         if let Expr::Name(n) = declaration {
                             bindings.push(n.clone());
                         }
@@ -1389,9 +1389,10 @@ mod limit_tests {
         // A LET/LAMBDA parameter bound to the spelling is the language at work.
         assert!(!ru("=LAMBDA(ИСТИНА;ИСТИНА+2)"));
         // A LET parameter bound to the spelling is the language at work, and a LET
-        // declaration whose value is the alias declares the boolean it spells.
+        // declaration is bound; a bare alias in a LET value is the same unbound reference as
+        // a bare name (in a stored canonical formula it was never the TRUE literal).
         assert!(!ru("=LET(ИСТИНА;1;ИСТИНА+2)"));
-        assert!(!ru("=LET(x;ИСТИНА;x+1)"));
+        assert!(ru("=LET(x;ИСТИНА;x+1)"));
         assert!(!ru("=LAMBDA(ИСТИНА;1;ИСТИНА+2)"));
         // A call whose name is the alias lexes as a function, not a name.
         assert!(!ru("=ИСТИНА(2)"));
@@ -1409,6 +1410,9 @@ mod limit_tests {
         assert!(expr_holds_unbound_boolean_alias(&crate::parse("LAMBDA(x,ИСТИНА+1)").unwrap(), FormulaLocale::Ru, |_| false));
         assert!(expr_holds_unbound_boolean_alias(&crate::parse("ИСТИНА+1").unwrap(), FormulaLocale::Ru, |_| false));
         assert!(!expr_holds_unbound_boolean_alias(&crate::parse("ИСТИНА+1").unwrap(), FormulaLocale::Ru, |n| n == "ИСТИНА"));
+        // A bare alias in a stored LET value is an unbound name reference, not the literal.
+        assert!(expr_holds_unbound_boolean_alias(&crate::parse("LET(x,ИСТИНА,x+1)").unwrap(), FormulaLocale::Ru, |_| false));
+        assert!(!expr_holds_unbound_boolean_alias(&crate::parse("LET(x,ИСТИНА,x+1)").unwrap(), FormulaLocale::Ru, |n| n == "ИСТИНА"));
     }
 
     #[test]
