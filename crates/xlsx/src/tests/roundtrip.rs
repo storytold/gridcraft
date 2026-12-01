@@ -317,6 +317,7 @@ fn sample() -> Workbook {
         hf_scale_with_doc: false,
         hf_align_with_margins: true,
         page_order: PageOrder::OverThenDown,
+        excluded: false,
         first_page_number: Some(7),
 
         hf_pictures: vec![],
