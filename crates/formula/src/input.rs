@@ -547,20 +547,31 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
     if locale == FormulaLocale::En {
         return Ok(crate::print(expr));
     }
-    // Localized display can be longer than the canonical text (СУММ is 4 characters, SUM is 3),
-    // and the UI commits what it shows: display text past MAX_FORMULA_LEN would parse back as
-    // "too long", so committing the displayed formula unchanged would fail. Measure the display
-    // before building it — the names grow by `alias - name` characters each — and keep the
-    // canonical spellings (separators unchanged) exactly when the localized display would not
-    // fit; the canonical text itself never grows, so shorter formulas stay fully localized.
+    // Localized display can be longer than the canonical text (СУММ is 4 characters, SUM is 3,
+    // ИСТИНА is 6, TRUE is 4), and the UI commits what it shows: display text past
+    // MAX_FORMULA_LEN would parse back as "too long", so committing the displayed formula
+    // unchanged would fail. Build the localized display and measure the real text — an estimate
+    // cannot know which names `normalize` actually translates (a `LET`-bound `COUNT` keeps its
+    // name) or how booleans grow. When it would not fit, print the plain canonical text:
+    // canonical spellings and separators are input for any locale, and they never grow past the
+    // limit — `parse_input` rejects expressions whose canonical text is too long, so a formula
+    // that got here prints canonical text inside it.
     let plain = crate::print(expr);
-    if localized_len(&plain, locale) > parser::MAX_FORMULA_LEN {
-        return Ok(plain);
-    }
     let mut expr = expr.clone();
     normalize(&mut expr, locale, &known_name, &mut Bindings::default(), 0, true)?;
-    let canonical = crate::print(&expr);
-    let tokens = crate::lexer::tokenize(&canonical).map_err(|e| ParseError { msg: e.msg, pos: e.pos })?;
+    let localized = print_after_normalize(&expr, locale);
+    if localized.chars().count() > parser::MAX_FORMULA_LEN {
+        return Ok(plain);
+    }
+    Ok(localized)
+}
+
+/// Renders an expression that `normalize` already localized, at its current length: canonical
+/// printing with the separators swapped to the locale's characters (`normalize` in display mode
+/// already localized the names).
+fn print_after_normalize(expr: &Expr, locale: FormulaLocale) -> String {
+    let canonical = crate::print(expr);
+    let Ok(tokens) = crate::lexer::tokenize(&canonical) else { return canonical };
     let mut out = String::new();
     let mut array_depth = 0usize;
     for token in tokens {
@@ -580,27 +591,7 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
             _ => out.push_str(text),
         }
     }
-    Ok(out)
-}
-
-/// The length in characters the display text reaches once `print_input` rewrites `canonical`:
-/// every call name swaps to the locale spelling (`SUM(` -> `СУММ(`) and every top-level
-/// argument separator to the locale's list character (`,` -> `;` for Russian). Inside array
-/// constants `,` becomes the column separator, so only commas outside braces grow; strings hold
-/// text and keep their bytes.
-fn localized_len(canonical: &str, locale: FormulaLocale) -> usize {
-    let mut len = canonical.chars().count();
-    let Ok(tokens) = crate::lexer::tokenize(canonical) else { return len };
-    for token in tokens {
-        // The Func token spans `NAME(`; the alias replaces only the name, the `(` stays.
-        if let crate::lexer::Tok::Func(name) = &token.tok {
-            // The separator swap is one character for one, so only the names change the count;
-            // strings hold text and keep their bytes.
-            let alias = locale.function_name(name);
-            len = len - name.chars().count() + alias.chars().count();
-        }
-    }
-    len
+    out
 }
 
 /// Caseless compare for Cyrillic aliases (ASCII-only `eq_ignore_ascii_case` would miss it).
@@ -704,6 +695,9 @@ fn normalize(
                 *expr = Expr::Bool(value);
             }
         }
+        // `LET` and `LAMBDA` are language constructs, not functions the user calls: files, APIs
+        // and other locales always spell them canonically, so display keeps the wrapper as it is,
+        // exactly like a defined name keeps a localized call site canonical.
         Expr::Call(name, args) if name == "LET" && args.len() >= 3 && !args.len().is_multiple_of(2) => {
             let saved = bindings.len();
             if let Some((body, pairs)) = args.split_last_mut() {
@@ -781,27 +775,91 @@ mod limit_tests {
         // СУММ is four characters and SUM is three, so the localized display of a formula of
         // short Russian-named calls grows past MAX_FORMULA_LEN (1,100 `SUM(1)+` calls: 7,699
         // canonical characters, 8,799 displayed). The UI commits what it shows, so the display
-        // falls back to canonical function spellings — locale separators kept — which reparse.
+        // falls back to the plain canonical text — which every locale parser reads.
         let canonical = format!("SUM(1){}", "+SUM(1)".repeat(1_100 - 1));
         let expr = crate::parse(&canonical).unwrap();
-        assert!(localized_len(&canonical, FormulaLocale::Ru) > parser::MAX_FORMULA_LEN);
-        assert_eq!(print_input(&expr, FormulaLocale::Ru, |_| false).unwrap(), canonical);
-        assert!(parse_input(&canonical, FormulaLocale::Ru, |_| false).is_ok());
+        let shown = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap();
+        assert_eq!(shown, canonical);
+        // The canonical form itself parses in every locale, so the UI can commit the display.
+        assert!(parse_input(&shown, FormulaLocale::En, |_| false).is_ok());
         // A shorter formula stays fully localized: the fallback is only for what the localized
         // spelling would push past the limit.
         let shorter = format!("SUM(1){}", "+SUM(1)".repeat(1_000 - 1));
         let shown = print_input(&crate::parse(&shorter).unwrap(), FormulaLocale::Ru, |_| false).unwrap();
         assert!(shown.starts_with("СУММ(1)+СУММ"));
-        assert!(localized_len(&shorter, FormulaLocale::Ru) <= parser::MAX_FORMULA_LEN);
+        assert!(shown.chars().count() <= parser::MAX_FORMULA_LEN);
+    }
+
+    #[test]
+    fn display_falls_back_for_long_argument_lists_and_reparses() {
+        // `SUM(1,2)` chains that fit canonically (7,999 characters) grow past the limit when
+        // localized (8,999 displayed as `СУММ(1;2)`). The fallback prints the plain canonical
+        // text — canonical names and separators — which every locale parser reads.
+        let canonical = format!("SUM(1,2){}", "+SUM(1,2)".repeat(888 - 1));
+        let expr = crate::parse(&canonical).unwrap();
+        let shown = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap();
+        assert_eq!(shown, canonical);
+        assert!(parse_input(&shown, FormulaLocale::En, |_| false).is_ok());
+    }
+
+    #[test]
+    fn display_of_long_arrays_keeps_locale_separators() {
+        // Arrays print with the locale separators (`\` between columns, `;` between rows),
+        // one character for one, so a formula of short localized calls and big arrays stays
+        // inside the limit fully localized; the displayed text parses back as the same arrays.
+        let canonical = format!("SUM(1){}", "+{1,2;3,4}".repeat(819 - 1));
+        let expr = crate::parse(&canonical).unwrap();
+        let shown = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap();
+        assert!(shown.starts_with(r"СУММ(1)+{1\2;3\4}"), "{}", &shown[..shown.len().min(48)]);
+        assert!(shown.chars().count() <= parser::MAX_FORMULA_LEN);
+        assert!(parse_input(&shown, FormulaLocale::Ru, |_| false).is_ok());
+    }
+
+    #[test]
+    fn display_of_long_boolean_chains_falls_back_and_reparses() {
+        // `ИСТИНА` is six characters and `TRUE` is four, so a chain of booleans printed with
+        // canonical spellings grows past the limit when localized; the display falls back so
+        // the committed text parses back to the same expression.
+        let canonical = format!("TRUE{}", "+TRUE".repeat(1_400 - 1));
+        let expr = crate::parse(&canonical).unwrap();
+        let shown = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap();
+        assert_eq!(shown, canonical);
+        // Committed as-is, the canonical chain parses back to the same booleans.
+        let reparsed = parse_input(&shown, FormulaLocale::En, |_| false).unwrap();
+        assert_eq!(crate::print(&reparsed), canonical);
+        // A shorter chain stays localized.
+        let shorter = format!("TRUE{}", "+TRUE".repeat(1_000 - 1));
+        let shown = print_input(&crate::parse(&shorter).unwrap(), FormulaLocale::Ru, |_| false).unwrap();
+        assert!(shown.starts_with("ИСТИНА+ИСТИНА"));
+    }
+
+    #[test]
+    fn display_keeps_localization_for_let_bound_names() {
+        // A `LET`-bound name is not a function call: `normalize` keeps the binding `COUNT` and
+        // the `LAMBDA` parameter `x` canonical, and every reference to them stays canonical too.
+        // A growth estimate that counted every canonical name (each COUNT would grow to `СЧЁТ`)
+        // would fall back here at 8,129 characters and cost the localization for nothing, because
+        // the display that is really printed stays inside the limit (7,232 characters).
+        let body = format!("SUM(1){}", "+COUNT(1)".repeat(900));
+        let canonical = format!("LET(COUNT,LAMBDA(x,x),{body})");
+        let expr = crate::parse(&canonical).unwrap();
+        let shown = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap();
+        // The unbound SUM calls are translated (СУММ); the LET/LAMBDA wrappers, the
+        // binding, the parameter and the references to `COUNT` all stay canonical.
+        assert!(shown.starts_with("LET(COUNT;LAMBDA(x;x);СУММ(1)+COUNT(1)"), "{}", &shown[..shown.len().min(64)]);
+        assert!(shown.chars().count() <= parser::MAX_FORMULA_LEN);
+        assert!(parse_input(&shown, FormulaLocale::Ru, |_| false).is_ok());
     }
 
     #[test]
     fn input_canonicalizing_past_the_limit_is_rejected() {
         // Short Russian names pass the typed-length gate but canonicalize past MAX_FORMULA_LEN
-        // (1,170 `СЧЁТ(1)+` calls: 9,359 typed characters, 10,529 canonical). The engine bounds
-        // the canonical text, so entry fails with the limit error instead of storing a formula
-        // the evaluator would later refuse with a name error.
-        let localized = format!("СЧЁТ(1){}", "+СЧЁТ(1)".repeat(1_170 - 1));
+        // (1,000 `СЧЁТ(1)+` calls: 7,999 typed characters, 8,999 canonical — the parser itself
+        // still accepts the typed text). The engine bounds the canonical text, so entry fails
+        // with the limit error instead of storing a formula the evaluator would later refuse
+        // with a name error.
+        let localized = format!("СЧЁТ(1){}", "+СЧЁТ(1)".repeat(1_000 - 1));
+        assert!(localized.chars().count() < parser::MAX_FORMULA_LEN);
         let err = parse_input(&localized, FormulaLocale::Ru, |_| false).unwrap_err();
         assert!(err.msg.contains("longer than"), "{err}");
         // The same entry below the canonical limit (900 calls) still parses.
