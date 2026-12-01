@@ -1561,6 +1561,11 @@ fn subtotal_and_aggregate_spill_one_result_per_function_number() {
     // An invalid number is an error in its own place only.
     t.set("K1", "=SUBTOTAL({9;99},A1:A4)");
     assert_eq!((t.num("K1"), t.get("K2")), (100.0, Value::Error(CellError::Value)));
+    // The elements share one cell budget: 9 million cells fit once but not twice.
+    t.set("I1000000", "1");
+    t.set("M1", "=SUBTOTAL({9;9},A1:I1000000)");
+    assert!(t.get("M1").as_f64().is_some(), "the first element fits: {:?}", t.get("M1"));
+    assert_eq!(t.get("M2"), Value::Error(CellError::Num), "the second would read the same cells again");
 }
 
 /// SUBTOTAL leaves out rows a filter hides for every function number, while 1-11 keep rows
