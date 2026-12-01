@@ -1862,7 +1862,6 @@ fn point_formats_are_left_empty_when_every_cell_agrees() {
     assert_eq!(formats("A:A"), Vec::<String>::new(), "only as many formats as values");
 }
 
-
 /// Volatile functions in series values or names mark the chart as volatile.
 #[test]
 fn volatile_series_formulas_are_detected() {
