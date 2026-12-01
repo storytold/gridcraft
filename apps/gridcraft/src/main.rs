@@ -499,7 +499,6 @@ fn main() -> eframe::Result<()> {
     // commit: `ShareDialog::show` already runs every frame (see `SheetApp::ui`), so sharing works
     // as soon as a backend is connected here, and stays unavailable (`ShareDialog::available`)
     // until then.
-    let control_port = control_port;
     load_prefs(&mut app);
     // Stamp the startup workbook's author from the persisted user name.
     if app.session.documents().is_empty() {
