@@ -154,6 +154,13 @@ fn replacing_a_pasted_address_drops_its_link_but_keeps_descriptive_links() {
     assert_eq!(v(&s, "A1"), Value::text("Label"));
     assert!(link(&s, at).is_none());
 
+    s.execute("edit.paste", json!({"at": "A1", "text": address})).unwrap();
+    s.execute("edit.paste", json!({"at": "A1", "text": format!("Batch label\t{address}")})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("Batch label"));
+    assert!(link(&s, at).is_none());
+    assert_eq!(v(&s, "B1"), Value::text(address));
+    assert!(link(&s, CellRef::parse("B1").unwrap()).is_none());
+
     s.execute("insert.link", json!({"cell": "A1", "target": address})).unwrap();
     s.execute("edit.paste", json!({"at": "A1", "text": "Updated label"})).unwrap();
     assert_eq!(v(&s, "A1"), Value::text("Updated label"));
