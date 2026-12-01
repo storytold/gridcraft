@@ -641,12 +641,35 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
 /// not the literal), so a boolean the display translated is rewritten back to its canonical
 /// spelling, which every locale lexes as the same literal.
 fn print_canonical(expr: &Expr, locale: FormulaLocale) -> String {
-    let canonical = crate::print(expr);
-    let text = match locale.boolean_aliases() {
-        ("TRUE", "FALSE") => canonical,
-        (t, f) => canonical.replace(t, "TRUE").replace(f, "FALSE"),
-    };
-    swap_to_locale(&text, locale)
+    let mut expr = expr.clone();
+    untranslate_booleans(&mut expr, locale);
+    swap_to_locale(&crate::print(&expr), locale)
+}
+
+/// Rewrites a boolean the locale spells as an alias (`ИСТИНА` in Russian input) back to the
+/// canonical literal, which every locale lexes as the same literal. A scan over the printed
+/// text would hit the same spelling inside a string (`"ИСТИНА"`) or a sheet name, where it is
+/// text, not the literal.
+fn untranslate_booleans(expr: &mut Expr, locale: FormulaLocale) {
+    let (t, f) = locale.boolean_aliases();
+    if (t, f) == ("TRUE", "FALSE") {
+        return;
+    }
+    fn walk(e: &mut Expr, t: &str, f: &str) {
+        match e {
+            Expr::Name(name) if eq_ignore_russian(name, t) => *name = "TRUE".to_string(),
+            Expr::Name(name) if eq_ignore_russian(name, f) => *name = "FALSE".to_string(),
+            Expr::Unary(_, child) | Expr::Paren(child) => walk(child, t, f),
+            Expr::Binary(_, left, right) => {
+                walk(left, t, f);
+                walk(right, t, f);
+            }
+            Expr::Call(_, args) | Expr::Invoke(_, args) => args.iter_mut().for_each(|a| walk(a, t, f)),
+            Expr::Array(rows) => rows.iter_mut().flatten().for_each(|a| walk(a, t, f)),
+            _ => {}
+        }
+    }
+    walk(expr, t, f);
 }
 
 /// Rewrites canonical formula text to the locale's input characters, one character for one:
@@ -669,38 +692,25 @@ fn swap_to_locale(canonical: &str, locale: FormulaLocale) -> String {
     while i < chars.len() {
         let c = chars[i];
         match c {
-            '"' => {
-                // Copy the string literal verbatim; a doubled quote stays inside it.
+            '"' | '\'' => {
+                // A string literal or a quoted sheet name: copy it verbatim, a doubled quote
+                // staying inside it.
+                let closer = c;
                 out.push(c);
                 i += 1;
-                while i < chars.len() {
-                    out.push(chars[i]);
-                    if chars[i] != '"' {
-                        i += 1;
-                        break;
+                loop {
+                    if i >= chars.len() {
+                        break; // unterminated (the printer never emits this): copy to the end
                     }
-                    i += 1;
-                    if i < chars.len() && chars[i] == '"' {
+                    if chars[i] != closer {
                         out.push(chars[i]);
                         i += 1;
-                    } else {
-                        break;
+                        continue;
                     }
-                }
-            }
-            '\'' => {
-                // A quoted sheet or table name: copy verbatim (a doubled '' is one quote).
-                out.push(c);
-                i += 1;
-                while i < chars.len() {
-                    out.push(chars[i]);
-                    if chars[i] != '\'' {
-                        i += 1;
-                        break;
-                    }
+                    out.push(closer);
                     i += 1;
-                    if i < chars.len() && chars[i] == '\'' {
-                        out.push(chars[i]);
+                    if i < chars.len() && chars[i] == closer {
+                        out.push(closer);
                         i += 1;
                     } else {
                         break;
@@ -1108,5 +1118,47 @@ mod limit_tests {
         let not_a_name = format!("{}МЕТР1", ru("SUM"));
         assert!(ru_text_can_grow(&not_a_name));
         assert!(parse_input(&not_a_name, FormulaLocale::Ru, |_| false).is_ok());
+    }
+
+    #[test]
+    fn fallback_display_keeps_quoted_text_as_typed() {
+        // The fallback prints canonical text through a character scan, and quoted text is
+        // what the scan must not touch: `a,b` inside a string is content, not an argument
+        // list, and `ИСТИНА` inside a string is text, not the boolean. Forced past the limit,
+        // the strings and the quoted sheet name print as they were typed and the whole text
+        // reparses in Russian to the same expression.
+        let chain = "+SUM(1)".repeat(1_100 - 1);
+        let canonical = format!("SUM(1){chain}+CONCAT(\"a,b\",1)");
+        let expr = crate::parse(&canonical).unwrap();
+        let shown = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap();
+        assert!(shown.contains("a,b"), "{shown}");
+        assert_eq!(crate::print(&parse_input(&shown, FormulaLocale::Ru, |_| false).unwrap()), canonical);
+        // A string that spells a boolean stays text: rewriting it would flip a value into a
+        // literal on the next edit.
+        let chain = "+TRUE".repeat(1_400 - 1);
+        let bool_text = format!("TRUE{chain}+CONCAT(\"ИСТИНА\",1)");
+        let shown = print_input(&crate::parse(&bool_text).unwrap(), FormulaLocale::Ru, |_| false).unwrap();
+        assert!(shown.contains("\"ИСТИНА\""), "{shown}");
+        assert_eq!(crate::print(&parse_input(&shown, FormulaLocale::Ru, |_| false).unwrap()), bool_text);
+        // A sheet name holding the canonical separators keeps its quotes and its characters.
+        let canonical = format!("SUM(1){chain2}+'Лист,1'!A1", chain2 = "+SUM(1)".repeat(1_100 - 1));
+        let shown = print_input(&crate::parse(&canonical).unwrap(), FormulaLocale::Ru, |_| false).unwrap();
+        assert!(shown.contains("'Лист,1'!A1"), "{shown}");
+        assert_eq!(crate::print(&parse_input(&shown, FormulaLocale::Ru, |_| false).unwrap()), canonical);
+    }
+
+    #[test]
+    fn fallback_display_canonicalizes_a_bare_boolean_alias() {
+        // `TRUE` prints as the six-character alias `ИСТИНА`, so a boolean chain grows past
+        // the limit on the way to the display; the fallback must keep the canonical literal,
+        // because a Russian entry reads a shown `ИСТИНА` back as a plain (undefined) name —
+        // committing it would silently turn the value into a #NAME error.
+        let canonical = format!("TRUE{}", "+TRUE".repeat(1_400 - 1));
+        let expr = crate::parse(&canonical).unwrap();
+        let shown = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap();
+        assert!(!shown.contains("ИСТИНА"), "{shown}");
+        assert_eq!(shown, canonical);
+        let reparsed = parse_input(&shown, FormulaLocale::Ru, |_| false).unwrap();
+        assert_eq!(crate::print(&reparsed), canonical);
     }
 }
