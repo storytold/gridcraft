@@ -603,6 +603,14 @@ fn collect_sheet_filters(sh: &Sheet) -> Vec<(RangeRef, Vec<(u32, FilterCriterion
     out
 }
 
+/// The rows among `rows` that an active filter on `sh` (the sheet AutoFilter or a table's) rejects,
+/// judged from its criteria alone: a row hidden by hand that the filter would show isn't one.
+pub(super) fn rows_rejected_by_filters(wb: &Workbook, sh: &Sheet, rows: std::ops::RangeInclusive<u32>) -> HashSet<u32> {
+    let specs = collect_sheet_filters(sh);
+    let prepared: Vec<_> = specs.iter().map(|(range, criteria)| PreparedFilter::new(sh, *range, criteria)).collect();
+    rows.filter(|&row| prepared.iter().any(|f| row > f.range.start.row && row <= f.range.end.row && !f.row_passes(wb, sh, row, false))).collect()
+}
+
 /// Migrates legacy saved value criteria that listed whitespace-only strings into `blanks: true`
 /// on load, revealing only rows that were excluded by the legacy blank rule and are not excluded
 /// by any other filter on the sheet (preserving manually hidden rows).

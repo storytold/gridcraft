@@ -18,17 +18,25 @@ fn filter_blanks_include_empty_text_and_formula_results() {
 #[test]
 fn subtotal_skips_a_group_the_filter_hides_entirely() {
     // #4265: with only "A" shown, Subtotal also inserted a "B Total" row for the hidden B group.
-    let mut s = Session::new();
-    s.new_workbook();
-    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Amount"], ["A", 10], ["A", 20], ["B", 30]]})).unwrap();
-    s.execute("data.filter", json!({"range": "A1:B4"})).unwrap();
-    s.execute("data.filterBy", json!({"column": "A", "values": ["A"]})).unwrap();
-    let r = s.execute("data.subtotal", json!({"range": "A1:B4", "groupBy": "A", "function": "sum", "columns": ["B"]})).unwrap();
-    assert_eq!(r["groups"], json!(1), "only the visible group gets a subtotal");
-    let labels: Vec<_> =
-        (1..=8).map(|row| s.execute("cell.get", json!({"cell": format!("A{row}")})).unwrap()["text"].as_str().unwrap_or("").to_string()).collect();
-    assert!(labels.iter().any(|t| t == "A Total"), "{labels:?}");
-    assert!(!labels.iter().any(|t| t == "B Total"), "{labels:?}");
+    // `hide_a_by_hand`: the A rows are also hidden by hand; the filter still accepts them, so A
+    // keeps its subtotal.
+    for hide_a_by_hand in [false, true] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Amount"], ["A", 10], ["A", 20], ["B", 30]]})).unwrap();
+        s.execute("data.filter", json!({"range": "A1:B4"})).unwrap();
+        s.execute("data.filterBy", json!({"column": "A", "values": ["A"]})).unwrap();
+        if hide_a_by_hand {
+            s.execute("home.hideRows", json!({"rows": "2:3"})).unwrap();
+        }
+        let r = s.execute("data.subtotal", json!({"range": "A1:B4", "groupBy": "A", "function": "sum", "columns": ["B"]})).unwrap();
+        assert_eq!(r["groups"], json!(1), "only the group the filter accepts gets a subtotal (hidden by hand: {hide_a_by_hand})");
+        let labels: Vec<_> = (1..=8)
+            .map(|row| s.execute("cell.get", json!({"cell": format!("A{row}")})).unwrap()["text"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert!(labels.iter().any(|t| t == "A Total"), "{labels:?}");
+        assert!(!labels.iter().any(|t| t == "B Total"), "{labels:?}");
+    }
 }
 
 #[test]
