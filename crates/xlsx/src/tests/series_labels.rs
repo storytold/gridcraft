@@ -15,7 +15,7 @@ fn chart(ser_labels: &str, group_labels: &str) -> gridcraft_model::Chart {
         ser(0),
         ser(1)
     );
-    read_chart(&parse(xml.as_bytes()).unwrap()).unwrap()
+    read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0
 }
 
 const GROUP_VALUES: &str =

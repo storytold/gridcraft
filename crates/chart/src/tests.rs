@@ -1899,7 +1899,6 @@ fn a_pie_follows_its_series_labels() {
     assert!(texts.iter().any(|t| d.categories.contains(t)), "{texts:?}");
 }
 
-
 /// Volatile functions in series values or names mark the chart as volatile.
 #[test]
 fn volatile_series_formulas_are_detected() {
