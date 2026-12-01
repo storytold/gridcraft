@@ -59,6 +59,8 @@ impl OfficeError {
 /// Loads waiting for a sync's answer: the action's index, the object's path.
 pub struct Pending {
     loads: Vec<(usize, Path)>,
+    /// How many actions the batch carried; the host answers one result per action.
+    actions: usize,
 }
 
 #[derive(Default)]
@@ -133,13 +135,18 @@ impl Ctx {
 
     /// The queued actions, taken for one sync, and the loads waiting for its answer.
     pub fn take(&mut self) -> (Vec<Json>, Pending) {
-        (std::mem::take(&mut self.queue), Pending { loads: std::mem::take(&mut self.loads) })
+        let actions = self.queue.len();
+        (std::mem::take(&mut self.queue), Pending { loads: std::mem::take(&mut self.loads), actions })
     }
 
     /// Reads a sync's answer: `{"results": [...]}` fills the loaded objects; `{"error": …}` is the
-    /// error the sync rejects with.
+    /// error the sync rejects with. An answer that doesn't carry one result per action is refused
+    /// rather than leaving loaded properties unset.
     pub fn apply(&mut self, pending: Pending, reply: &Json) -> Result<Json, OfficeError> {
         let results = results(reply)?;
+        if results.len() != pending.actions {
+            return Err(OfficeError::new("GeneralException", format!("the host answered {} results for {} actions", results.len(), pending.actions)));
+        }
         for (i, path) in pending.loads {
             let Some(Json::Object(props)) = results.get(i) else { continue };
             // A collection's items become objects of their own: `worksheets.items[0].name`.
@@ -277,6 +284,19 @@ mod tests {
         assert_eq!(actions[1]["method"], "clear");
         let e = c.apply(pending, &json!({"error": {"code": "ItemNotFound", "message": "no sheet", "action": 1}})).unwrap_err();
         assert_eq!((e.code.as_str(), e.action), ("ItemNotFound", Some(1)));
+    }
+
+    #[test]
+    fn a_truncated_answer_is_an_error_not_a_half_filled_batch() {
+        let mut c = Ctx::new();
+        let r = range();
+        c.set(&r, "values", json!([[1]]));
+        c.load(&r, &["values".into()]);
+        let (actions, pending) = c.take();
+        assert_eq!(actions.len(), 2);
+        let error = c.apply(pending, &json!({"results": [null]})).unwrap_err();
+        assert_eq!(error.code, "GeneralException");
+        assert!(error.message.contains("1 results for 2 actions"), "{}", error.message);
     }
 
     #[test]

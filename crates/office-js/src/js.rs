@@ -226,6 +226,11 @@ impl Workbook {
     pub fn worksheets(&self) -> WorksheetCollection {
         WorksheetCollection { p: self.p.to(prop("worksheets")) }
     }
+    /// `workbook.names`: the workbook's defined names (ExcelApi 1.4).
+    #[wasm_bindgen(getter)]
+    pub fn names(&self) -> NamedItemCollection {
+        NamedItemCollection { p: self.p.to(prop("names")) }
+    }
     #[wasm_bindgen(js_name = getSelectedRange)]
     pub fn get_selected_range(&self) -> Range {
         Range { p: self.p.to(method("getSelectedRange", vec![])) }
@@ -334,6 +339,11 @@ impl Worksheet {
     pub fn get_used_range(&self) -> Range {
         Range { p: self.p.to(method("getUsedRange", vec![])) }
     }
+    /// `worksheet.tables`: the worksheet's tables (ExcelApi 1.3).
+    #[wasm_bindgen(getter)]
+    pub fn tables(&self) -> TableCollection {
+        TableCollection { p: self.p.to(prop("tables")) }
+    }
     pub fn activate(&self) {
         self.p.call("activate", vec![]);
     }
@@ -348,6 +358,232 @@ impl Worksheet {
     pub fn set(&self, props: JsValue) -> Result<(), JsValue> {
         set_all(&props, &["name"], &self.p, |_, _| None)
     }
+}
+
+#[wasm_bindgen]
+pub struct NamedItemCollection {
+    p: P,
+}
+
+#[wasm_bindgen]
+impl NamedItemCollection {
+    #[wasm_bindgen(js_name = getItem)]
+    pub fn get_item(&self, name: String) -> NamedItem {
+        NamedItem { p: self.p.to(method("getItem", vec![json!(name)])) }
+    }
+    /// `names.add(name, formula, comment?)`: defines a workbook-scoped name and returns its proxy.
+    pub fn add(&self, name: String, formula: String, comment: Option<String>) -> NamedItem {
+        let mut args = vec![json!(name), json!(formula)];
+        if let Some(comment) = comment {
+            args.push(json!(comment));
+        }
+        self.p.call("add", args);
+        self.get_item(name)
+    }
+    /// The names, once `load("items")` and a sync have run.
+    #[wasm_bindgen(getter)]
+    pub fn items(&self) -> Result<Array, JsValue> {
+        let items = self.p.ctx.borrow().get(&self.p.path, "items").cloned().ok_or_else(|| js_error(&OfficeError::not_loaded("items")))?;
+        let out = Array::new();
+        for item in items.as_array().into_iter().flatten() {
+            if let Some(name) = item.get("name").and_then(Json::as_str) {
+                out.push(&JsValue::from(self.get_item(name.to_string())));
+            }
+        }
+        Ok(out)
+    }
+    pub fn load(&self, props: JsValue) -> NamedItemCollection {
+        let props = if props.is_undefined() { JsValue::from_str("items") } else { props };
+        self.p.load(&props);
+        NamedItemCollection { p: self.p.clone() }
+    }
+}
+
+#[wasm_bindgen]
+pub struct NamedItem {
+    p: P,
+}
+
+#[wasm_bindgen]
+impl NamedItem {
+    #[wasm_bindgen(getter)]
+    pub fn name(&self) -> Result<JsValue, JsValue> {
+        self.p.get("name")
+    }
+    #[wasm_bindgen(getter)]
+    pub fn formula(&self) -> Result<JsValue, JsValue> {
+        self.p.get("formula")
+    }
+    #[wasm_bindgen(setter)]
+    pub fn set_formula(&self, v: JsValue) {
+        self.p.set("formula", &v);
+    }
+    #[wasm_bindgen(getter)]
+    pub fn scope(&self) -> Result<JsValue, JsValue> {
+        self.p.get("scope")
+    }
+    #[wasm_bindgen(getter)]
+    pub fn visible(&self) -> Result<JsValue, JsValue> {
+        self.p.get("visible")
+    }
+    #[wasm_bindgen(getter)]
+    pub fn comment(&self) -> Result<JsValue, JsValue> {
+        self.p.get("comment")
+    }
+    pub fn delete(&self) {
+        self.p.call("delete", vec![]);
+    }
+    pub fn load(&self, props: JsValue) -> NamedItem {
+        self.p.load(&props);
+        NamedItem { p: self.p.clone() }
+    }
+}
+
+#[wasm_bindgen]
+pub struct TableCollection {
+    p: P,
+}
+
+#[wasm_bindgen]
+impl TableCollection {
+    /// `tables.getItem(name)` or `tables.getItem(index)`.
+    #[wasm_bindgen(js_name = getItem)]
+    pub fn get_item(&self, key: JsValue) -> Table {
+        let arg = match (key.as_string(), key.as_f64()) {
+            (Some(name), _) => json!(name),
+            (_, Some(index)) => num(index),
+            _ => Json::Null,
+        };
+        Table { p: self.p.to(method("getItem", vec![arg])) }
+    }
+    #[wasm_bindgen(js_name = getItemAt)]
+    pub fn get_item_at(&self, index: f64) -> Table {
+        Table { p: self.p.to(method("getItemAt", vec![num(index)])) }
+    }
+    /// The tables, once `load("items")` and a sync have run.
+    #[wasm_bindgen(getter)]
+    pub fn items(&self) -> Result<Array, JsValue> {
+        let items = self.p.ctx.borrow().get(&self.p.path, "items").cloned().ok_or_else(|| js_error(&OfficeError::not_loaded("items")))?;
+        let out = Array::new();
+        for item in items.as_array().into_iter().flatten() {
+            if let Some(name) = item.get("name").and_then(Json::as_str) {
+                out.push(&JsValue::from(self.get_item(JsValue::from_str(name))));
+            }
+        }
+        Ok(out)
+    }
+    pub fn load(&self, props: JsValue) -> TableCollection {
+        let props = if props.is_undefined() { JsValue::from_str("items") } else { props };
+        self.p.load(&props);
+        TableCollection { p: self.p.clone() }
+    }
+}
+
+#[wasm_bindgen]
+pub struct Table {
+    p: P,
+}
+
+#[wasm_bindgen]
+impl Table {
+    #[wasm_bindgen(getter)]
+    pub fn name(&self) -> Result<JsValue, JsValue> {
+        self.p.get("name")
+    }
+    #[wasm_bindgen(setter)]
+    pub fn set_name(&self, v: JsValue) {
+        self.p.set("name", &v);
+    }
+    #[wasm_bindgen(getter = rangeAddress)]
+    pub fn range_address(&self) -> Result<JsValue, JsValue> {
+        self.p.get("rangeAddress")
+    }
+    #[wasm_bindgen(getter = showHeaders)]
+    pub fn show_headers(&self) -> Result<JsValue, JsValue> {
+        self.p.get("showHeaders")
+    }
+    #[wasm_bindgen(getter = showTotals)]
+    pub fn show_totals(&self) -> Result<JsValue, JsValue> {
+        self.p.get("showTotals")
+    }
+    /// The table's columns, once the table's `columns` is loaded.
+    #[wasm_bindgen(getter)]
+    pub fn columns(&self) -> TableColumnCollection {
+        TableColumnCollection { table: self.p.clone() }
+    }
+    #[wasm_bindgen(js_name = getRange)]
+    pub fn get_range(&self) -> Range {
+        Range { p: self.p.to(method("getRange", vec![])) }
+    }
+    #[wasm_bindgen(js_name = getHeaderRowRange)]
+    pub fn get_header_row_range(&self) -> Range {
+        Range { p: self.p.to(method("getHeaderRowRange", vec![])) }
+    }
+    #[wasm_bindgen(js_name = getDataBodyRange)]
+    pub fn get_data_body_range(&self) -> Range {
+        Range { p: self.p.to(method("getDataBodyRange", vec![])) }
+    }
+    #[wasm_bindgen(js_name = getTotalRowRange)]
+    pub fn get_total_row_range(&self) -> Range {
+        Range { p: self.p.to(method("getTotalRowRange", vec![])) }
+    }
+    pub fn load(&self, props: JsValue) -> Table {
+        self.p.load(&props);
+        Table { p: self.p.clone() }
+    }
+}
+
+/// `table.columns`: the column names the table's `columns` load returned.
+#[wasm_bindgen]
+pub struct TableColumnCollection {
+    /// The table's path (`columns` is a property of it).
+    table: P,
+}
+
+#[wasm_bindgen]
+impl TableColumnCollection {
+    #[wasm_bindgen(getter)]
+    pub fn items(&self) -> Result<Array, JsValue> {
+        let columns = self.columns()?;
+        Ok(column_objects(&columns))
+    }
+    #[wasm_bindgen(js_name = getItem)]
+    pub fn get_item(&self, name: String) -> Result<JsValue, JsValue> {
+        let columns = self.columns()?;
+        let Some(item) = columns.iter().find(|c| c.get("name").and_then(Json::as_str).is_some_and(|n| n.eq_ignore_ascii_case(&name))) else {
+            return Err(js_error(&OfficeError::new("ItemNotFound", format!("no table column `{name}`"))));
+        };
+        let out = column_objects(std::slice::from_ref(item));
+        Ok(out.get(0))
+    }
+    pub fn load(&self, _props: JsValue) -> TableColumnCollection {
+        self.table.load(&JsValue::from_str("columns"));
+        TableColumnCollection { table: self.table.clone() }
+    }
+}
+
+impl TableColumnCollection {
+    fn columns(&self) -> Result<Vec<Json>, JsValue> {
+        self.table
+            .ctx
+            .borrow()
+            .get(&self.table.path, "columns")
+            .and_then(|v| v.as_array().cloned())
+            .ok_or_else(|| js_error(&OfficeError::not_loaded("columns")))
+    }
+}
+
+/// The plain `{name, index}` objects a column collection exposes (Office's TableColumn proxies
+/// here have no behaviour of their own that needs the host).
+fn column_objects(columns: &[Json]) -> Array {
+    let out = Array::new();
+    for column in columns {
+        let o = Object::new();
+        let _ = Reflect::set(&o, &"name".into(), &to_js(column.get("name").unwrap_or(&Json::Null)));
+        let _ = Reflect::set(&o, &"index".into(), &to_js(column.get("index").unwrap_or(&Json::Null)));
+        out.push(&o.into());
+    }
+    out
 }
 
 #[wasm_bindgen]
@@ -483,6 +719,30 @@ impl RangeFormat {
     #[wasm_bindgen(getter)]
     pub fn fill(&self) -> RangeFill {
         RangeFill { p: self.p.to(prop("fill")) }
+    }
+    #[wasm_bindgen(getter = horizontalAlignment)]
+    pub fn horizontal_alignment(&self) -> Result<JsValue, JsValue> {
+        self.p.get("horizontalAlignment")
+    }
+    #[wasm_bindgen(setter = horizontalAlignment)]
+    pub fn set_horizontal_alignment(&self, v: JsValue) {
+        self.p.set("horizontalAlignment", &v);
+    }
+    #[wasm_bindgen(getter = verticalAlignment)]
+    pub fn vertical_alignment(&self) -> Result<JsValue, JsValue> {
+        self.p.get("verticalAlignment")
+    }
+    #[wasm_bindgen(setter = verticalAlignment)]
+    pub fn set_vertical_alignment(&self, v: JsValue) {
+        self.p.set("verticalAlignment", &v);
+    }
+    #[wasm_bindgen(getter = wrapText)]
+    pub fn wrap_text(&self) -> Result<JsValue, JsValue> {
+        self.p.get("wrapText")
+    }
+    #[wasm_bindgen(setter = wrapText)]
+    pub fn set_wrap_text(&self, v: JsValue) {
+        self.p.set("wrapText", &v);
     }
     pub fn load(&self, props: JsValue) -> RangeFormat {
         self.p.load(&props);

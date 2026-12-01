@@ -141,6 +141,55 @@ async fn excel_run_writes_and_reads_back_after_sync() {
 }
 
 #[wasm_bindgen_test]
+async fn names_tables_and_alignment_are_office_objects() {
+    setup();
+    engine("range.setValues", json!({"range": "A1:C2", "values": [["Name", "Value", "Note"], ["Widget", 2, "ok"]]}));
+    engine("insert.table", json!({"range": "Sheet1!A1:C2", "name": "Sales", "header": true}));
+    let out = excel_run(|ctx| async move {
+        let book = g(&ctx, "workbook");
+        let names = g(&book, "names");
+        let rate = call(&names, "add", &[s("Rate"), s("=Sheet1!$B$2")]);
+        call(&rate, "load", &[s("name,formula,scope")]);
+        let sheet = call(&g(&book, "worksheets"), "getItem", &[s("Sheet1")]);
+        let tables = g(&sheet, "tables");
+        let table = call(&tables, "getItem", &[s("Sales")]);
+        call(&table, "load", &[s("name,rangeAddress,columns")]);
+        let header = call(&table, "getHeaderRowRange", &[]);
+        call(&header, "load", &[s("values")]);
+        let format = g(&call(&sheet, "getRange", &[s("A1")]), "format");
+        set(&format, "horizontalAlignment", json!("Center"));
+        set(&format, "wrapText", json!(true));
+        call(&format, "load", &[s("horizontalAlignment,wrapText")]);
+        sync(&ctx).await?;
+        let columns = g(&g(&table, "columns"), "items").dyn_into::<Array>()?;
+        let columns: Vec<String> = columns.iter().map(|c| g(&c, "name").as_string().unwrap_or_default()).collect();
+        Ok(to_js(&json!({
+            "name": from_js(&g(&rate, "name")),
+            "formula": from_js(&g(&rate, "formula")),
+            "scope": from_js(&g(&rate, "scope")),
+            "table": from_js(&g(&table, "name")),
+            "range": from_js(&g(&table, "rangeAddress")),
+            "columns": columns,
+            "header": from_js(&g(&header, "values")),
+            "alignment": from_js(&g(&format, "horizontalAlignment")),
+            "wrap": from_js(&g(&format, "wrapText")),
+        })))
+    })
+    .await
+    .unwrap();
+    let out = from_js(&out);
+    assert_eq!(out["name"], "Rate");
+    assert_eq!(out["formula"], "=Sheet1!$B$2");
+    assert_eq!(out["scope"], "Workbook");
+    assert_eq!(out["table"], "Sales");
+    assert_eq!(out["range"], "Sheet1!A1:C2");
+    assert_eq!(out["columns"], json!(["Name", "Value", "Note"]));
+    assert_eq!(out["header"], json!([["Name", "Value", "Note"]]));
+    assert_eq!(out["alignment"], "Center");
+    assert_eq!(out["wrap"], true);
+}
+
+#[wasm_bindgen_test]
 async fn a_failing_sync_rejects_with_the_code() {
     setup();
     let e = excel_run(|ctx| async move {
