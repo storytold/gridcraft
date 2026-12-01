@@ -431,6 +431,11 @@ impl<'h> Evaluator<'h> {
             }
         }
         if let Some(k) = k {
+            // An array of ranks or percentiles gives one result per element, in its shape (#4273).
+            if let Value::Array(ks) = &k {
+                let data = ks.data.iter().map(|k| gridcraft_functions::aggregate_values_k(func, &values, k)).collect();
+                return Ev::V(Array::new(ks.rows, ks.cols, data).map(Value::from).unwrap_or(Value::Error(CellError::Value)));
+            }
             return Ev::V(gridcraft_functions::aggregate_values_k(func, &values, &k));
         }
         Ev::V(gridcraft_functions::aggregate_values(func, &values))
