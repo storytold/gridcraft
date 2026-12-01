@@ -1,5 +1,6 @@
 use super::{
-    Align2, Backstage, Icon, Json, Outcome, Rect, Sense, SheetApp, Stroke, StrokeKind, Tokens, Ui, dim, json, pos2, square_button, theme, vec2,
+    Align2, Backstage, Icon, Json, Outcome, PrintScope, Rect, Sense, SheetApp, Stroke, StrokeKind, Tokens, Ui, dim, json, pos2, square_button, theme,
+    vec2,
 };
 
 /// Builds the print scope and scaling parameters, caches `file.printPreview` per document revision, active sheet and options, and draws page thumbnails with navigation plus the print settings and Print action.
@@ -10,8 +11,15 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
         dim(ui, lang.tr("No workbook is open."));
         return;
     };
-    let params = bs.print_params();
-    let key = super::PrintPreviewKey { document: uid, revision, active_sheet, all_sheets: bs.print_all, scaling: bs.scaling };
+    let params = bs.print_params(app);
+    let key = super::PrintPreviewKey {
+        document: uid,
+        revision,
+        active_sheet,
+        scope: bs.print_scope,
+        selection: params["range"].as_str().unwrap_or_default().to_owned(),
+        scaling: bs.scaling,
+    };
     if bs.preview.as_ref().is_none_or(|(k, _)| *k != key) {
         let preview = app.session.run("file.printPreview", params.clone()).unwrap_or(Json::Null);
         bs.preview = Some((key, preview));
@@ -19,7 +27,7 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
     let pages: Vec<Json> = bs.preview.as_ref().and_then(|(_, p)| p.get("pageList")).and_then(Json::as_array).cloned().unwrap_or_default();
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
-            ui.set_width(250.0);
+            ui.set_width(340.0);
             if let Some(discover) = &app.services.printers {
                 crate::printing::show(&mut app.printing, ui, discover, |label| lang.tr(label).to_owned());
             }
@@ -31,14 +39,13 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
                 out.close = app.services.print_native.is_none();
             }
             ui.add_space(16.0);
-            let scope = if bs.print_all { "Print Entire Workbook" } else { "Print Active Sheets" };
-            craft_ui::ComboBox::from_id_salt("backstage_print_scope")
+            egui::ComboBox::from_id_salt("backstage_print_scope")
                 .width(230.0)
-                .selected_text(lang.tr(scope))
+                .selected_text(lang.tr(bs.print_scope.label()))
                 .show_ui(ui, |ui| {
-                    for (all, label) in [(false, "Print Active Sheets"), (true, "Print Entire Workbook")] {
-                        if ui.selectable_label(bs.print_all == all, lang.tr(label)).clicked() {
-                            bs.print_all = all;
+                    for scope in PrintScope::ALL {
+                        if ui.selectable_label(bs.print_scope == scope, lang.tr(scope.label())).clicked() {
+                            bs.print_scope = scope;
                             bs.preview_page = 0;
                         }
                     }
@@ -98,7 +105,7 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
 /// Familiar scaling choices, with an explicit way to preserve the saved page setup.
 fn scaling_picker(ui: &mut Ui, lang: super::Language, bs: &mut Backstage) {
     use gridcraft_engine::cmd::print::PrintScaling;
-    craft_ui::ComboBox::from_id_salt("backstage_print_scaling")
+    egui::ComboBox::from_id_salt("backstage_print_scaling")
         .width(230.0)
         .selected_text(lang.tr(scaling_label(bs.scaling)))
         .show_ui(ui, |ui| {

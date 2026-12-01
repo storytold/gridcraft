@@ -56,9 +56,17 @@ impl SheetApp {
             && bs.page == crate::backstage::Page::Print
             && let Some(map) = params.as_object_mut()
         {
-            map.entry("sheets").or_insert_with(|| json!(if bs.print_all { "all" } else { "active" }));
+            let defaults = bs.print_params(self);
+            if !map.contains_key("sheets") {
+                map.insert("sheets".into(), defaults["sheets"].clone());
+                if !map.contains_key("range")
+                    && let Some(range) = defaults.get("range")
+                {
+                    map.insert("range".into(), range.clone());
+                }
+            }
             if !map.contains_key("scaling") && !map.contains_key("fitToPage") {
-                map.insert("scaling".into(), json!(bs.scaling.id()));
+                map.insert("scaling".into(), defaults["scaling"].clone());
             }
         }
         if self.services.print_native.is_some() && !self.printing.ready() {

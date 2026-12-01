@@ -1,7 +1,7 @@
 //! Scaling is selected through the Print UI and shared by preview and native submission.
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::{Session, cmd::print::PrintScaling};
-use gridcraft_ui_egui::{Services, SheetApp, i18n::Language, printing::Printer};
+use gridcraft_ui_egui::{Services, SheetApp, backstage::PrintScope, i18n::Language, printing::Printer};
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 
@@ -17,7 +17,7 @@ fn app(jobs: Rc<RefCell<Vec<Vec<u8>>>>) -> SheetApp {
     let services = Services {
         printers: Some(Box::new(|| {
             let (sender, receiver) = std::sync::mpsc::channel();
-            sender.send(vec![Printer { name: "Queue".into(), label: String::new(), default: true }]).unwrap();
+            sender.send(vec![Printer::new("Queue").is_default(true)]).unwrap();
             receiver
         })),
         print_native: Some(Box::new(move |bytes, _settings| {
@@ -30,7 +30,7 @@ fn app(jobs: Rc<RefCell<Vec<Vec<u8>>>>) -> SheetApp {
     };
     let mut app = crate::common::prepare(SheetApp::new(s, services));
     app.ui.language = Language::En;
-    app.printing.printers.push(Printer { name: "Queue".into(), label: String::new(), default: true });
+    app.printing.printers.push(Printer::new("Queue").is_default(true));
     app.run("ui.printSettings", json!({"printer":"Queue"})).unwrap();
     app.run("ui.backstage", json!({"page":"print"})).unwrap();
     app
@@ -46,7 +46,7 @@ fn select(h: &mut crate::common::Harness, label: &str) {
 
 /// Compare painted cached pagination with the selected job's engine preview.
 fn preview(h: &mut crate::common::Harness) -> Value {
-    let params = h.state().backstage.as_ref().unwrap().print_params();
+    let params = h.state().backstage.as_ref().unwrap().print_params(h.state());
     let result = h.state_mut().run("file.printPreview", params).unwrap();
     let text = format!("Page 1 of {}", result["pages"]);
     assert!(
@@ -119,19 +119,23 @@ fn null_print_submission_inherits_selected_scaling_and_scope() {
     let revision = app.session.doc().unwrap().revision;
     let dirty = app.session.doc().unwrap().is_dirty();
     let ctx = egui::Context::default();
-    for all in [false, true] {
+    app.run("selection.set", json!({"range":"A1:B2"})).unwrap();
+    for scope in [PrintScope::ActiveSheets, PrintScope::EntireWorkbook, PrintScope::Selection] {
         for mode in [PrintScaling::Sheet, PrintScaling::NoScaling, PrintScaling::Columns, PrintScaling::Rows, PrintScaling::PageSetup] {
             let bs = app.backstage.as_mut().unwrap();
-            bs.print_all = all;
+            bs.print_scope = scope;
             bs.scaling = mode;
-            let params = bs.print_params();
+            let params = app.backstage.as_ref().unwrap().print_params(&app);
+            if scope == PrintScope::Selection {
+                assert_eq!(params["range"], "A1:B2");
+            }
             let preview = app.run("file.printPreview", params).unwrap();
             let empty = app.run("ui.printSubmit", json!({})).unwrap();
             assert_eq!(empty["pages"], preview["pages"]);
             app.poll_printing(&ctx);
             let count = jobs.borrow().len();
             let null = app.run("ui.printSubmit", Value::Null).unwrap();
-            assert_eq!(null["pages"], empty["pages"], "null must retain scope all={all} and scaling {mode:?}");
+            assert_eq!(null["pages"], empty["pages"], "null must retain scope {scope:?} and scaling {mode:?}");
             let submitted = jobs.borrow();
             assert_eq!(submitted.len(), count + 1);
             let pdf = submitted.last().unwrap();

@@ -99,6 +99,27 @@ impl Page {
     }
 }
 
+/// What File › Print › Settings prints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrintScope {
+    ActiveSheets,
+    EntireWorkbook,
+    /// The selected cells of the active sheet.
+    Selection,
+}
+
+impl PrintScope {
+    const ALL: [PrintScope; 3] = [PrintScope::ActiveSheets, PrintScope::EntireWorkbook, PrintScope::Selection];
+
+    fn label(self) -> &'static str {
+        match self {
+            PrintScope::ActiveSheets => "Print Active Sheets",
+            PrintScope::EntireWorkbook => "Print Entire Workbook",
+            PrintScope::Selection => "Print Selection",
+        }
+    }
+}
+
 /// Document properties shown on the Info page: (`file.properties` key, label).
 const PROPERTIES: [(&str, &str); 6] = [
     ("title", "Title"),
@@ -110,12 +131,13 @@ const PROPERTIES: [(&str, &str); 6] = [
 ];
 
 /// Inputs that determine cached pagination, including a view-only active-sheet change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct PrintPreviewKey {
     document: u64,
     revision: u64,
     active_sheet: usize,
-    all_sheets: bool,
+    scope: PrintScope,
+    selection: String,
     scaling: PrintScaling,
 }
 
@@ -127,13 +149,13 @@ pub struct Backstage {
     props: [String; 6],
     /// Focus at the end of the previous frame, before egui clears it on Esc.
     text_edit_focused: bool,
-    /// Print: the whole workbook rather than the active sheet.
-    pub print_all: bool,
+    /// Print: what to print (the Settings menu's first choice).
+    pub print_scope: PrintScope,
     /// Print: a job override, or each sheet's own Page Setup.
     pub scaling: PrintScaling,
     /// Print: the previewed page (0-based).
     preview_page: usize,
-    /// Print: the preview for (document, revision, active sheet, whole workbook, scaling override).
+    /// Print: the preview for (document, revision, active sheet, scope, selection and scaling override).
     preview: Option<(PrintPreviewKey, Json)>,
     /// Save As: the chosen file type (an extension from [`SAVE_TYPES`]).
     pub save_format: &'static str,
@@ -148,8 +170,17 @@ pub const SAVE_TYPES: [(&str, &str); 4] =
 
 impl Backstage {
     /// The same job options drive the preview, Print button and parameterless UI submission.
-    pub fn print_params(&self) -> Json {
-        json!({"sheets": if self.print_all { "all" } else { "active" }, "scaling": self.scaling.id()})
+    pub fn print_params(&self, app: &SheetApp) -> Json {
+        let mut params = json!({
+            "sheets": if self.print_scope == PrintScope::EntireWorkbook { "all" } else { "active" },
+            "scaling": self.scaling.id(),
+        });
+        if self.print_scope == PrintScope::Selection
+            && let Some(document) = app.session.active()
+        {
+            params["range"] = json!(document.selection.a1());
+        }
+        params
     }
 
     /// Open a fresh Backstage view with the workbook's own printing defaults.
@@ -158,7 +189,7 @@ impl Backstage {
             page,
             props: Default::default(),
             text_edit_focused: false,
-            print_all: false,
+            print_scope: PrintScope::ActiveSheets,
             scaling: PrintScaling::PageSetup,
             preview_page: 0,
             preview: None,
@@ -250,12 +281,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         });
     });
     bs.text_edit_focused = ctx.text_edit_focused();
-    if !typing
-        && app.dialog.is_none()
-        && app.message.is_none()
-        && !egui::Popup::is_any_open(&ctx)
-        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
-    {
+    if !typing && app.dialog.is_none() && app.message.is_none() && !egui::Popup::is_any_open(&ctx) && crate::framework::consume_escape(&ctx) {
         out.close = true;
     }
     if let Some(page) = out.page {
@@ -698,7 +724,7 @@ fn save_as(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcom
     let current = SAVE_TYPES.iter().find(|(ext, _)| *ext == fmt).map_or("Excel Workbook (*.xlsx)", |(_, label)| *label);
     ui.horizontal(|ui| {
         let label = ui.label(lang.tr("Save as type"));
-        craft_ui::ComboBox::from_id_salt("backstage_save_type")
+        egui::ComboBox::from_id_salt("backstage_save_type")
             .width(280.0)
             .selected_text(lang.tr(current))
             .show_ui(ui, |ui| {
@@ -815,11 +841,11 @@ fn account(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let lang = app.ui.language;
     section(ui, lang, "Product Information");
-    ui.label(RichText::new("GridCraft").font(theme::ui_bold(16.0)).color(t.text));
+    ui.label(RichText::new(crate::channel::name()).font(theme::ui_bold(16.0)).color(t.text));
     ui.add_space(8.0);
     egui::Grid::new("backstage_account").num_columns(2).spacing(vec2(18.0, 8.0)).show(ui, |ui| {
         for (label, value) in
-            [("Version", env!("CARGO_PKG_VERSION").to_string()), ("Platform", platform()), ("Licence", env!("CARGO_PKG_LICENSE").to_string())]
+            [("Version", crate::channel::version().to_string()), ("Platform", platform()), ("Licence", env!("CARGO_PKG_LICENSE").to_string())]
         {
             ui.label(RichText::new(lang.tr(label)).color(t.text_dim));
             ui.label(value);

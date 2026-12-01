@@ -72,6 +72,9 @@ fn print_scaling_axes_match_pdf_and_print_without_changing_page_setup() {
     assert_eq!(legacy["pages"], 2, "the existing fitToPage API remains compatible");
     let ranged = s.execute("file.printPreview", json!({"range":"A1:B100","scaling":"columns"})).unwrap();
     assert_eq!(bands(&ranged, "Tall", "columns"), BTreeSet::from(["A:B".into()]));
+    let disjoint = s.execute("file.printPreview", json!({"range":"D4:E5,A1:B2","scaling":"sheet"})).unwrap();
+    let ranges: Vec<_> = disjoint["pageList"].as_array().unwrap().iter().map(|page| page["range"].as_str().unwrap()).collect();
+    assert_eq!(ranges, ["D4:E5", "A1:B2"], "each selected area retains its own fitted page");
 }
 
 /// Invalid or conflicting scaling requests fail before changing any workbook state.
