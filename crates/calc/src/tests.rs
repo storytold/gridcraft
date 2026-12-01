@@ -3297,3 +3297,25 @@ fn computed_criterion_that_reenters_itself_is_not_met() {
     t.set("B60", "=DCOUNT($F$2:$G$7,\"age\",N46:N47)");
     assert_eq!(t.num("B60"), 0.0);
 }
+
+#[test]
+fn russian_textjoin_round_trips_and_evaluates() {
+    // The Russian-alias review asked for the whole loop over the function whose display name
+    // once collided with CONCATENATE's: Russian-style entry parses to the real TEXTJOIN, the
+    // localized display keeps TEXTJOIN's own spelling (not СЦЕПИТЬ), the shown text reparses to
+    // the same expression, and the evaluator computes the join.
+    let localized = "TEXTJOIN(\"-\";ИСТИНА;\"a\";\"б\";\"c\")";
+    let expr = gridcraft_formula::parse_input(localized, gridcraft_formula::FormulaLocale::Ru, |_| false).unwrap();
+    assert!(matches!(&expr, gridcraft_formula::Expr::Call(name, _) if name == "TEXTJOIN"));
+    let canonical = gridcraft_formula::print(&expr);
+    let shown = gridcraft_formula::print_input(&expr, gridcraft_formula::FormulaLocale::Ru, |_| false).unwrap();
+    assert_eq!(shown, localized);
+    assert_eq!(
+        gridcraft_formula::print(&gridcraft_formula::parse_input(&shown, gridcraft_formula::FormulaLocale::Ru, |_| false).unwrap()),
+        canonical
+    );
+    let mut wb = Workbook::new();
+    let at = c("A1");
+    wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new(&canonical)));
+    assert_eq!(crate::evaluate(&wb, 0, at, &canonical), Value::Text("a-б-c".into()));
+}

@@ -36,7 +36,7 @@ const SPANISH: &[(&str, &str)] = &[
 // lookups below then resolve to themselves).
 // Visible to the regression tests in tests/it: they check the whole table for alias
 // collisions, which a hand-picked list of names cannot.
-pub const RUSSIAN: &[(&str, &str)] = &[
+pub(crate) const RUSSIAN: &[(&str, &str)] = &[
     ("ACCRINT", "НАКОПДОХОД"),
     ("ACCRINTM", "НАКОПДОХОДПОГАШ"),
     ("ADDRESS", "АДРЕС"),
