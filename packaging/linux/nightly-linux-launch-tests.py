@@ -297,7 +297,9 @@ class StagedFormats(unittest.TestCase):
         desktop = (stage / "usr/share/applications/ai.storyteller.gridcraft.desktop").read_text()
         self.assertIn("Exec=gridcraft %F\n", desktop)
         self.assertIn("MimeType=", desktop)
-        with tarfile.open(self.dist / "gridcraft-0.19.1-linux-x86_64.tar.gz") as tar:
+        import tomllib
+        cargo_version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+        with tarfile.open(self.dist / f"gridcraft-{cargo_version}-linux-x86_64.tar.gz") as tar:
             names = {member.name.split("/", 1)[-1] for member in tar.getmembers()}
         self.assertIn("bin/gridcraft", names)
         self.assertNotIn("bin/gridcraft-nightly", names)
