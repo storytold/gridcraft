@@ -501,7 +501,14 @@ impl FormulaLocale {
 /// Parses UI input using the selected function table and separators. Existing names and
 /// LET/LAMBDA bindings take precedence over aliases. File and API syntax uses [`crate::parse`].
 pub fn parse_input(src: &str, locale: FormulaLocale, known_name: impl Fn(&str) -> bool) -> Result<Expr, ParseError> {
+    // A Russian formula shorter than the limit can still canonicalize past it (СЧЁТ is shorter
+    // than COUNT), and the parser bounds bytes while Cyrillic text holds three bytes per letter:
+    // its own check can pass while the canonical ASCII text outgrows the same bound. When the
+    // text holds an alias that grows, the canonical length is measured after the pass; the
+    // canonical text of an entry that holds none never outgrows what the parser accepted.
+    let may_grow = locale == FormulaLocale::Ru && ru_text_can_grow(src);
     let mut expr = parser::parse_syntax(src, locale)?;
+    let typed_at_limit = src.strip_prefix('=').unwrap_or(src).chars().count() >= parser::MAX_FORMULA_LEN;
     if matches!(locale, FormulaLocale::Es | FormulaLocale::Ru) {
         normalize(&mut expr, locale, &known_name, &mut Bindings::default(), 0, false)?;
         // The alias pass rewrites localized names to canonical ones, which changes the text
@@ -511,11 +518,71 @@ pub fn parse_input(src: &str, locale: FormulaLocale, known_name: impl Fn(&str) -
         // still canonicalize past it; Excel reports such an entry as too long rather than
         // storing a formula the evaluator would reject as a name error.
         let canonical = crate::print(&expr);
-        if canonical.len() > parser::MAX_FORMULA_LEN && canonical.chars().count() > parser::MAX_FORMULA_LEN {
+        // The evaluator stores bytes (as does every length check in the crate), so bytes are
+        // the bound; an alias that grows can pass the parser's bound on multibyte input and
+        // canonicalize to ASCII past the same bound, which `may_grow` above catches. A typed
+        // entry at the very limit re-measures too: `print` can rewrite a number to text longer
+        // than it was typed, and only the printed text shows the real size.
+        if canonical.len() > parser::MAX_FORMULA_LEN && (canonical.chars().count() > parser::MAX_FORMULA_LEN || may_grow || typed_at_limit) {
             return Err(ParseError { msg: format!("formula is longer than {} characters", parser::MAX_FORMULA_LEN), pos: 0 });
         }
     }
     Ok(expr)
+}
+
+/// Whether the canonical text of `text` can exceed the parser's own bound on `text`: a Russian
+/// alias that grows when canonicalized (the Russian spelling is shorter — СЧЁТ→COUNT takes
+/// 8,184 typed characters to 8,999 canonical ones inside the parser's byte bound), or a trailing
+/// digit — `print` renders numbers in their own spelling, which can take more characters than
+/// was typed: a positive exponent gains its sign (`1E307` prints as `1E+307`), and the plain
+/// decimal of a very large or very small value spells out digits scientific form keeps compact.
+/// A false positive only makes the caller re-check a length that fits; a false negative would
+/// store a formula the evaluator rejects. `СУММЕТР` is not a name and prints back as typed, so
+/// the scan matches the alias spellings only; quoted identifiers (`'СУММ'!A1`) and structured
+/// columns (`T[ИСТИНА]`) hold text, not aliases, and are skipped.
+pub(crate) fn ru_text_can_grow(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    if matches!(chars.last(), Some(c) if c.is_ascii_digit()) {
+        return true;
+    }
+    const SHORT: &[&str] = &["ЧИСЛ", "ИСТИНА", "ЛОЖЬ", "СЕГОДНЯ", "ПИ"];
+    let aliases: Vec<Vec<char>> = SHORT.iter().map(|alias| alias.chars().collect()).collect();
+    let starts: Vec<char> = aliases.iter().map(|alias| alias[0]).collect();
+    for (start, first) in chars.iter().enumerate() {
+        if !starts.contains(first) {
+            continue;
+        }
+        for alias in &aliases {
+            if chars.get(start..start + alias.len()) != Some(&alias[..]) {
+                continue;
+            }
+            if start > 0 {
+                let prev = chars[start - 1];
+                // A sheet-qualified name (`СУММ!A1`) holds the name, not the alias, and a
+                // structured reference (`Table1[ИСТИНА]`) holds a column, not the literal.
+                if prev == '!' || prev == '[' {
+                    continue;
+                }
+                // Inside a quoted identifier or string (`'СУММ'!A1`, `"…ИСТИНА…"`), text wins.
+                let mut quoted = false;
+                for k in (0..start).rev() {
+                    match chars[k] {
+                        '\'' | '"' => {
+                            quoted = true;
+                            break;
+                        }
+                        '!' | ']' => break,
+                        _ => {}
+                    }
+                }
+                if quoted {
+                    continue;
+                }
+            }
+            return true;
+        }
+    }
+    false
 }
 
 /// Prints canonical expressions for editing. Name collisions retain the canonical spelling
@@ -552,11 +619,13 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
     // MAX_FORMULA_LEN would parse back as "too long", so committing the displayed formula
     // unchanged would fail. Build the localized display and measure the real text — an estimate
     // cannot know which names `normalize` actually translates (a `LET`-bound `COUNT` keeps its
-    // name) or how booleans grow. When it would not fit, print the plain canonical text:
-    // canonical spellings and separators are input for any locale, and they never grow past the
-    // limit — `parse_input` rejects expressions whose canonical text is too long, so a formula
-    // that got here prints canonical text inside it.
-    let plain = crate::print(expr);
+    // name) or how booleans grow. When it would not fit, print the canonical spellings with
+    // the locale's separators: the UI parses what it displays back through `parse_input` in
+    // this same locale, and a canonical `,` is not an argument separator a Russian entry
+    // reads. Swapping separators and decimal points is one character for one, so the fallback
+    // is exactly as long as the canonical text — which never exceeds the limit, because
+    // `parse_input` rejects expressions whose canonical text is too long.
+    let plain = print_canonical(expr, locale);
     let mut expr = expr.clone();
     normalize(&mut expr, locale, &known_name, &mut Bindings::default(), 0, true)?;
     let localized = print_after_normalize(&expr, locale);
@@ -564,6 +633,106 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
         return Ok(plain);
     }
     Ok(localized)
+}
+
+/// The fallback display: canonical function names written with the locale's input characters,
+/// so the text the UI commits parses back through `parse_input` in the very locale it showed.
+/// A localized boolean would flip on that reparse (`ИСТИНА` is a plain name in Russian input,
+/// not the literal), so a boolean the display translated is rewritten back to its canonical
+/// spelling, which every locale lexes as the same literal.
+fn print_canonical(expr: &Expr, locale: FormulaLocale) -> String {
+    let canonical = crate::print(expr);
+    let text = match locale.boolean_aliases() {
+        ("TRUE", "FALSE") => canonical,
+        (t, f) => canonical.replace(t, "TRUE").replace(f, "FALSE"),
+    };
+    swap_to_locale(&text, locale)
+}
+
+/// Rewrites canonical formula text to the locale's input characters, one character for one:
+/// the list separator between arguments, the column separator inside array constants, and the
+/// decimal point between digits. Quoted text keeps its bytes. A plain scan rather than the
+/// tokenizer because canonical text holds spellings a locale lexer reads as other things: a
+/// canonical `1.5` lexes as a reference trim (`A1.5!B2`) in Russian input, and a bare `,` as
+/// an error.
+fn swap_to_locale(canonical: &str, locale: FormulaLocale) -> String {
+    let list = locale.list_separator();
+    let decimal = locale.decimal_separator();
+    if list == ',' && decimal == '.' {
+        return canonical.to_string();
+    }
+    let column = locale.array_column_separator();
+    let chars: Vec<char> = canonical.chars().collect();
+    let mut out = String::with_capacity(canonical.len());
+    let mut i = 0usize;
+    let mut array = false;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '"' => {
+                // Copy the string literal verbatim; a doubled quote stays inside it.
+                out.push(c);
+                i += 1;
+                while i < chars.len() {
+                    out.push(chars[i]);
+                    if chars[i] != '"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                    if i < chars.len() && chars[i] == '"' {
+                        out.push(chars[i]);
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            '\'' => {
+                // A quoted sheet or table name: copy verbatim (a doubled '' is one quote).
+                out.push(c);
+                i += 1;
+                while i < chars.len() {
+                    out.push(chars[i]);
+                    if chars[i] != '\'' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                    if i < chars.len() && chars[i] == '\'' {
+                        out.push(chars[i]);
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            '{' => {
+                array = true;
+                out.push(c);
+                i += 1;
+            }
+            '}' => {
+                array = false;
+                out.push(c);
+                i += 1;
+            }
+            ',' => {
+                out.push(if array { column } else { list });
+                i += 1;
+            }
+            '.' => {
+                let between = i > 0 && i + 1 < chars.len() && chars[i - 1].is_ascii_digit() && chars[i + 1].is_ascii_digit();
+                out.push(if between { decimal } else { c });
+                i += 1;
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// Renders an expression that `normalize` already localized, at its current length: canonical
@@ -770,18 +939,24 @@ fn normalize(
 mod limit_tests {
     use super::*;
 
+    // The locale catalog is private to this module, so the tests look the aliases up in it
+    // instead of repeating the table — a renamed alias breaks the test that checks it.
+    fn ru(canonical: &str) -> &'static str {
+        RUSSIAN.iter().find(|(en, _)| *en == canonical).map(|(_, ru)| *ru).unwrap()
+    }
+
     #[test]
     fn display_falls_back_to_canonical_names_past_the_limit() {
         // СУММ is four characters and SUM is three, so the localized display of a formula of
         // short Russian-named calls grows past MAX_FORMULA_LEN (1,100 `SUM(1)+` calls: 7,699
-        // canonical characters, 8,799 displayed). The UI commits what it shows, so the display
-        // falls back to the plain canonical text — which every locale parser reads.
+        // canonical characters, 8,799 displayed). The UI commits what it shows and parses it
+        // back in this locale, so the display falls back to canonical names with the locale's
+        // separators (this formula has no argument lists, so the text is the canonical one).
         let canonical = format!("SUM(1){}", "+SUM(1)".repeat(1_100 - 1));
         let expr = crate::parse(&canonical).unwrap();
         let shown = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap();
         assert_eq!(shown, canonical);
-        // The canonical form itself parses in every locale, so the UI can commit the display.
-        assert!(parse_input(&shown, FormulaLocale::En, |_| false).is_ok());
+        assert_eq!(crate::print(&parse_input(&shown, FormulaLocale::Ru, |_| false).unwrap()), canonical);
         // A shorter formula stays fully localized: the fallback is only for what the localized
         // spelling would push past the limit.
         let shorter = format!("SUM(1){}", "+SUM(1)".repeat(1_000 - 1));
@@ -793,13 +968,37 @@ mod limit_tests {
     #[test]
     fn display_falls_back_for_long_argument_lists_and_reparses() {
         // `SUM(1,2)` chains that fit canonically (7,999 characters) grow past the limit when
-        // localized (8,999 displayed as `СУММ(1;2)`). The fallback prints the plain canonical
-        // text — canonical names and separators — which every locale parser reads.
+        // localized (8,999 displayed as `СУММ(1;2)`). The fallback keeps the canonical names
+        // but prints the locale's separators — a canonical `,` is not an argument separator a
+        // Russian entry reads — and the shown text reparses in Russian to the same expression.
         let canonical = format!("SUM(1,2){}", "+SUM(1,2)".repeat(888 - 1));
         let expr = crate::parse(&canonical).unwrap();
         let shown = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap();
-        assert_eq!(shown, canonical);
-        assert!(parse_input(&shown, FormulaLocale::En, |_| false).is_ok());
+        assert_eq!(shown, canonical.replace(",", ";"));
+        assert!(shown.chars().count() <= parser::MAX_FORMULA_LEN);
+        assert_eq!(crate::print(&parse_input(&shown, FormulaLocale::Ru, |_| false).unwrap()), canonical);
+        // The swap rewrites only the separators: decimal points between digits and text inside
+        // quotes stay as they are, and the locale's array characters replace the canonical ones
+        // inside array constants (display_of_long_arrays_keeps_locale_separators shows them on
+        // the localized path; the fallback path reaches the same characters). A formula short
+        // enough to stay localized keeps decimals and strings untouched too.
+        let expr = crate::parse("SUM(1.5,2.25)+CONCAT(\"a,b;c\",\"x\")").unwrap();
+        let shown = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap();
+        assert_eq!(shown, "СУММ(1.5;2.25)+СЦЕП(\"a,b;c\";\"x\")");
+        assert_eq!(crate::print(&parse_input(&shown, FormulaLocale::Ru, |_| false).unwrap()), crate::print(&expr));
+        // Forced past the limit of the localized display (899 two-argument `СУММ` calls show
+        // as 8,989 characters of 8,090 canonical ones), a formula prints canonical with the
+        // locale characters: the canonical argument comma becomes the locale's semicolon — a
+        // ru entry does not read `,` as an argument separator — while the number keeps its
+        // decimal point, which the ru lexer reads as the same number it typed. The shown text
+        // reparses in Russian to the same expression.
+        let canonical = format!("SUM(1,2){}", "+SUM(1,2)".repeat(898));
+        let expr = crate::parse(&canonical).unwrap();
+        let localized_len = format!("СУММ(1;2){}", "+СУММ(1;2)".repeat(898)).chars().count();
+        assert!(localized_len > parser::MAX_FORMULA_LEN, "{localized_len}");
+        let shown = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap();
+        assert!(shown.starts_with("SUM(1;2)+"), "{shown}");
+        assert_eq!(crate::print(&parse_input(&shown, FormulaLocale::Ru, |_| false).unwrap()), canonical);
     }
 
     #[test]
@@ -817,15 +1016,15 @@ mod limit_tests {
 
     #[test]
     fn display_of_long_boolean_chains_falls_back_and_reparses() {
-        // `ИСТИНА` is six characters and `TRUE` is four, so a chain of booleans printed with
-        // canonical spellings grows past the limit when localized; the display falls back so
-        // the committed text parses back to the same expression.
+        // `ИСТИНА` is six characters and `TRUE` is four, so a boolean chain grows past the
+        // limit when localized. The fallback keeps the canonical literal — a displayed `ИСТИНА`
+        // would commit as a plain name and flip the value — and reparses in Russian as the
+        // same booleans.
         let canonical = format!("TRUE{}", "+TRUE".repeat(1_400 - 1));
         let expr = crate::parse(&canonical).unwrap();
         let shown = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap();
         assert_eq!(shown, canonical);
-        // Committed as-is, the canonical chain parses back to the same booleans.
-        let reparsed = parse_input(&shown, FormulaLocale::En, |_| false).unwrap();
+        let reparsed = parse_input(&shown, FormulaLocale::Ru, |_| false).unwrap();
         assert_eq!(crate::print(&reparsed), canonical);
         // A shorter chain stays localized.
         let shorter = format!("TRUE{}", "+TRUE".repeat(1_000 - 1));
@@ -865,5 +1064,49 @@ mod limit_tests {
         // The same entry below the canonical limit (900 calls) still parses.
         let ok = format!("СЧЁТ(1){}", "+СЧЁТ(1)".repeat(900 - 1));
         assert!(parse_input(&ok, FormulaLocale::Ru, |_| false).is_ok());
+    }
+
+    #[test]
+    fn multibyte_input_under_the_byte_bound_is_checked_after_canonicalizing() {
+        // The parser accepts a formula on its character count, and every bound on the
+        // stored text is in bytes. A chain of 1,023 `СЧЁТ(1)+` calls is 8,183
+        // characters — inside the limit the parser checks — but 12,275 typed bytes, and
+        // it canonicalizes to 9,206 ASCII bytes past the same limit. The alias pass
+        // re-measures the canonical text, so this entry is rejected with the limit error
+        // instead of storing text the evaluator would refuse later.
+        let localized = format!("СЧЁТ(1){}", "+СЧЁТ(1)".repeat(1_023 - 1));
+        assert_eq!(localized.chars().count(), 8_183);
+        assert_eq!(localized.len(), 12_275);
+        let err = parse_input(&localized, FormulaLocale::Ru, |_| false).unwrap_err();
+        assert!(err.msg.contains("longer than"), "{err}");
+    }
+
+    #[test]
+    fn number_rewriting_never_canonicalizes_past_the_limit() {
+        // `print` renders a number that does not round-trip as a plain decimal in scientific
+        // form, and the exponent carries a sign the typed text does not: each of the two
+        // tails below is `1E+307` printed from the five typed characters `1E307`. The base is
+        // a chain of `1+` additions that prints back exactly as typed, so the canonical text
+        // is two characters longer than the typed text — under the bound the parser checks on
+        // its input, past the bound on what the engine stores. Only the re-measure of the
+        // printed text — which the trailing digit triggers — sees the difference; a gate on
+        // the typed length would let the entry through with a formula the engine would not
+        // hold.
+        let typed = "1+".repeat((parser::MAX_FORMULA_LEN - 11) / 2) + "1E307+1E307";
+        assert!(typed.chars().count() <= parser::MAX_FORMULA_LEN);
+        let printed = crate::print(&crate::parse(&typed).unwrap());
+        assert!(printed.ends_with("+1E+307+1E+307"), "{printed}");
+        assert!(printed.chars().count() > parser::MAX_FORMULA_LEN);
+        let err = parse_input(&typed, FormulaLocale::Ru, |_| false).unwrap_err();
+        assert!(err.msg.contains("longer than"), "{err}");
+        // The same chain with a tail that prints back as typed parses.
+        let inside = "1+".repeat((parser::MAX_FORMULA_LEN - 5) / 2) + "1+1";
+        assert!(parse_input(&inside, FormulaLocale::Ru, |_| false).is_ok());
+        // A name the table does not hold prints back as typed: the scan flags it because a
+        // trailing digit always makes it worth the re-measure, and the entry inside the
+        // limit still parses. `СУМММЕТР` holds the alias `СУММ` as a prefix.
+        let not_a_name = format!("{}МЕТР1", ru("SUM"));
+        assert!(ru_text_can_grow(&not_a_name));
+        assert!(parse_input(&not_a_name, FormulaLocale::Ru, |_| false).is_ok());
     }
 }
