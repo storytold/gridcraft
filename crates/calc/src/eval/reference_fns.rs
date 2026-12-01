@@ -433,6 +433,12 @@ impl<'h> Evaluator<'h> {
         if let Some(k) = k {
             // An array of ranks or percentiles gives one result per element, in its shape (#4273).
             if let Value::Array(ks) = &k {
+                // Each element reads every value again: that work comes out of the call's budget, so
+                // a long array of ranks over a large range is #NUM! instead of stalling recalculation.
+                let work = u64::try_from(ks.data.len()).unwrap_or(u64::MAX).saturating_mul(u64::try_from(values.len().max(1)).unwrap_or(u64::MAX));
+                if budget.checked_sub(work).is_none() {
+                    return err(CellError::Num);
+                }
                 let data = ks.data.iter().map(|k| gridcraft_functions::aggregate_values_k(func, &values, k)).collect();
                 return Ev::V(Array::new(ks.rows, ks.cols, data).map(Value::from).unwrap_or(Value::Error(CellError::Value)));
             }

@@ -1559,6 +1559,9 @@ fn aggregate_array_k_spills_one_result_per_element() {
     // A bad element is an error in its own place only.
     t.set("I1", "=AGGREGATE(14,6,A1:A4,{5;1})");
     assert_eq!((t.get("I1"), t.num("I2")), (Value::Error(CellError::Num), 40.0));
+    // Every element reads all the values again, so ranks × values past the cell budget is #NUM!.
+    t.set("K1", "=AGGREGATE(14,6,SEQUENCE(5000),SEQUENCE(4000))");
+    assert_eq!(t.get("K1"), Value::Error(CellError::Num));
 }
 
 /// SUBTOTAL leaves out rows a filter hides for every function number, while 1-11 keep rows
