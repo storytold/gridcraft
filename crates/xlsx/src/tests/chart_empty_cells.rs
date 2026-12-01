@@ -10,7 +10,7 @@ fn chart(blanks: &str) -> gridcraft_model::Chart {
         <c:val><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val=\"2\"/><c:pt idx=\"0\"><c:v>1</c:v></c:pt></c:numLit></c:val>\
         </c:ser><c:axId val=\"1\"/><c:axId val=\"2\"/></c:lineChart><c:catAx/><c:valAx/></c:plotArea>{blanks}</c:chart></c:chartSpace>"
     );
-    read_chart(&parse(xml.as_bytes()).unwrap()).unwrap()
+    read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0
 }
 
 #[test]

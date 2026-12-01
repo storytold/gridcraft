@@ -1864,7 +1864,6 @@ fn empty_cells_show_as_the_chart_says() {
     assert_eq!(lines(&draw(ChartKind::ScatterLines, ChartEmptyCells::Span)), vec![3]);
 }
 
-
 /// Volatile functions in series values or names mark the chart as volatile.
 #[test]
 fn volatile_series_formulas_are_detected() {
