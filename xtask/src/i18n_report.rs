@@ -110,7 +110,9 @@ fn argument_help(catalogs: &BTreeMap<String, BTreeSet<String>>) -> String {
     for (language, have) in catalogs {
         let _ = writeln!(out, "    {language}: {} missing", keys.iter().filter(|key| !have.contains(key.as_str())).count());
     }
-    list(&mut out, keys.iter().map(String::as_str), keys.len());
+    for key in &keys {
+        let _ = writeln!(out, "      {key:?}");
+    }
     out
 }
 
@@ -236,6 +238,12 @@ mod tests {
         assert!(report.contains(&format!("de: {n} missing")));
         assert!(report.contains(&format!("es: {} missing", n - 1)));
         assert!(report.contains(&format!("{sum:?}")));
+        let keys: Vec<String> = argument_help_keys().into_iter().collect();
+        assert!(keys.len() > LIST_CAP);
+        let last = keys.last().unwrap();
+        assert!(report.contains(&format!("{last:?}")));
+        assert!(keys.iter().all(|key| report.contains(&format!("{key:?}"))));
+        assert!(!report.contains("more"));
     }
 
     #[test]
