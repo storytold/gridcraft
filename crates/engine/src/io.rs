@@ -409,8 +409,19 @@ fn read_html_table(name: &str, kind: Option<FileKind>, bytes: &[u8], csv_as_text
     if !["<!doctype html", "<html", "<table", "<head", "<body", "<meta"].iter().any(|t| head.starts_with(t)) {
         return None;
     }
-    // Decoded as a CSV is (BOM, UTF-8, else Windows-1252/1256), so a legacy page keeps its letters.
-    let text = gridcraft_xlsx::decode_text(bytes);
+    // A BOM wins over a declaration. Keep the existing plain-text fallback for unlabelled
+    // pages and unknown charsets.
+    let encoding = if encoding_rs::Encoding::for_bom(bytes).is_none() {
+        craft_html::declared_charset(bytes).and_then(|label| encoding_rs::Encoding::for_label_no_replacement(label.as_bytes()))
+    } else {
+        None
+    };
+    let text = match encoding {
+        // The HTML prescan treats a UTF-16 declaration without a BOM as UTF-8.
+        Some(encoding) if encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE => String::from_utf8_lossy(bytes).into_owned(),
+        Some(encoding) => encoding.decode_without_bom_handling(bytes).0.into_owned(),
+        None => gridcraft_xlsx::decode_text(bytes),
+    };
     let rows = crate::clip_html::table_cells(&text, gridcraft_core::MAX_ROWS as usize, gridcraft_core::MAX_COLS as usize);
     if rows.iter().all(Vec::is_empty) {
         return None;
