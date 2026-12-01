@@ -6394,6 +6394,8 @@ fn a_multi_level_pivot_chart_draws_one_label_per_point_after_saves() {
         sh.set_value(CellRef::new(r, 2), Value::Number(i as f64 + 1.0));
     }
     sh.charts.push(Chart {
+        gridline_color: Default::default(),
+        gridline_width: Default::default(),
         id: 1,
         kind: ChartKind::ColumnClustered,
         anchor: Anchor { cell: CellRef::new(0, 5), width: 480.0, height: 300.0, ..Anchor::default() },
