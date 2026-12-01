@@ -338,14 +338,27 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
                     }
                 }
                 let sh = cx.sheet_mut(sheet)?;
+                if let Some(hyperlink) = hyperlink {
+                    sh.hyperlinks.insert(c, hyperlink);
+                } else if let Some(link) = sh.hyperlinks.get(&c)
+                    && link.external
+                    && link.tooltip.is_none()
+                    && let Some(old) = sh.cell(c)
+                    && old.formula.is_none()
+                    && old.py.is_none()
+                    && matches!(&old.value, Value::Text(label) if label.as_ref() == link.target.as_str())
+                    && !cell.as_ref().is_some_and(|next| next.formula.is_none() && next.value == old.value)
+                    && crate::links::is_pasted_web_address(&link.target)
+                {
+                    // A bare URL link belongs to the pasted address. Keep descriptive
+                    // links and the destination's existing formatting.
+                    sh.hyperlinks.remove(&c);
+                }
                 match cell {
                     Some(cell) => sh.set_cell(c, cell),
                     None => {
                         sh.remove_cell(c);
                     }
-                }
-                if let Some(hyperlink) = hyperlink {
-                    sh.hyperlinks.insert(c, hyperlink);
                 }
                 cx.touch(sheet, c);
             }
