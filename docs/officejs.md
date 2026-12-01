@@ -1,6 +1,6 @@
 # Office add-ins (Office.js)
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-10-16 · **Change:** minor (testing with Microsoft's samples in the real app: `cargo xtask office-samples`, the control channel's `office.*` methods, `__craftOfficeInfo`; previously minor: what Microsoft's samples need: their `office.js` never runs, colour names, function commands, events and the common API's enums; previously minor: an add-in whose `<Requirements>` this Office.js doesn't meet is blocked, with the reason; previously major: first version: Office add-in manifests as plugins, the `office.sync` bridge, task panes, GridCraft's own Office.js) · **Target:** Microsoft Excel (Microsoft 365)
+> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-12-01 · **Change:** minor (defined names and tables through the bridge, range alignment through `RangeFormat`, stricter manifest validation, task panes stay on their manifest origin, a truncated sync answer fails; previously minor: testing with Microsoft's samples in the real app: `cargo xtask office-samples`, the control channel's `office.*` methods, `__craftOfficeInfo`; previously minor: what Microsoft's samples need: their `office.js` never runs, colour names, function commands, events and the common API's enums; previously minor: an add-in whose `<Requirements>` this Office.js doesn't meet is blocked, with the reason; previously major: first version: Office add-in manifests as plugins, the `office.sync` bridge, task panes, GridCraft's own Office.js) · **Target:** Microsoft Excel (Microsoft 365)
 
 GridCraft runs **Office add-ins**, the web add-ins built with the Office JavaScript API
 (`Office.js`), on top of its own add-ins ([plugins.md](plugins.md)). An Office add-in is
@@ -33,6 +33,12 @@ page becomes one `office.sync` command against the workbook.
 - Put the add-in's `manifest.xml` in a folder of the plugins folder (`<settings>/plugins/<name>/`),
   or load it with **Load from folder** / `plugins.load {"path": ".../manifest.xml"}`.
 - The manifest must be for Excel (`<Host Name="Workbook"/>`), and its pages `https://`.
+- The manifest is validated before the add-in is listed: `<Id>` must be a GUID in 8-4-4-4-12
+  form, `<Version>` two to four dot-separated numbers, `<Hosts>` must name a host and
+  `<Permissions>` must be one of the five schema values (a misspelling is refused, never loaded
+  with different rights); `<SourceLocation>` and `<AppDomain>` must be `https://`; a command's
+  `resid` must resolve; `<VersionOverrides>` must be `VersionOverridesV1_0` or `V1_1`. A broken
+  manifest shows the reason and does not load.
 - It becomes the plugin `office.<its Id>`. Its default task pane (`<DefaultSettings><SourceLocation>`)
   is the command `taskpane`; each add-in command (`<VersionOverrides>`: buttons on Office tabs or
   custom tabs, menus, the cell's right-click menu) is a command of its own.
@@ -67,7 +73,7 @@ Requirement sets reported as supported (`isSetSupported`, and the manifest check
 
 | Set | Version | How much of it |
 |---|---|---|
-| ExcelApi | 1.4 | **A subset**: the objects in the table below. It is reported so that add-ins written for ExcelApi 1.1–1.4 load; what's missing (tables, charts, named items, bindings, events on worksheets…) throws `NotImplemented` when used |
+| ExcelApi | 1.4 | **A subset**: the objects in the table below. It is reported so that add-ins written for ExcelApi 1.1–1.4 load; what's missing (charts, bindings, object events on worksheets, pivot tables…) throws `NotImplemented` when used |
 | AddinCommands | 1.1 | All: ShowTaskpane and ExecuteFunction commands |
 | DocumentEvents | 1.1 | All: `addHandlerAsync`/`removeHandlerAsync` with `DocumentSelectionChanged` |
 | Settings, Selection, TextCoercion, MatrixCoercion | 1.1 | All |
@@ -83,11 +89,17 @@ and a test keeps the library's copy equal to it.
 |---|---|
 | `Office` | `onReady` (waits for the library and for the page's HTML to be parsed, `DOMContentLoaded`, as Office does: pages whose scripts run in `<head>` look up their buttons in the callback), `initialize` (called once the library is ready, also when assigned later), `actions.associate`, `context.host`, `context.diagnostics`, `context.requirements.isSetSupported`, `context.document.getSelectedDataAsync` / `setSelectedDataAsync` (text, matrix), `context.document.addHandlerAsync` / `removeHandlerAsync` (`DocumentSelectionChanged`), `context.document.settings` (`get`, `set`, `remove`, `saveAsync`); the enumerations `AsyncResultStatus`, `CoercionType`, `EventType`, `HostType`, `PlatformType`, `Index`, `GoToType`, `BindingType`, `StartupBehavior`, `VisibilityMode`, `InitializationReason`, `ValueFormat`, `FilterType`, `SelectionMode`, `DocumentMode`, `ActiveView`, `FileType`, `Table` |
 | `Excel.run`, `new Excel.RequestContext()` | `workbook`, `sync()` (one undo step; a failure takes the whole batch back), `trackedObjects` |
-| `Workbook` | `worksheets`, `getSelectedRange()`, `getActiveCell()`, `name` |
+| `Workbook` | `worksheets`, `names`, `getSelectedRange()`, `getActiveCell()`, `name` |
+| `NamedItemCollection` | `getItem(name)`, `add(name, formula, comment?)`, `items` (load `items`) |
+| `NamedItem` | `name`, `formula` (read, write), `scope` (`Workbook`/`Worksheet`), `visible`, `comment`, `delete()` |
 | `WorksheetCollection` | `getActiveWorksheet()`, `getItem(name)`, `add(name?)` (at the end, the active worksheet stays; without a name the next "SheetN"), `items` |
-| `Worksheet` | `name` (read, rename), `position`, `getRange(address?)`, `getCell(r, c)`, `getUsedRange()`, `activate()`, `delete()`, `set({name})` |
+| `Worksheet` | `name` (read, rename), `position`, `getRange(address?)`, `getCell(r, c)`, `getUsedRange()`, `tables`, `activate()`, `delete()`, `set({name})` |
+| `TableCollection` | `getItem(nameOrIndex)`, `getItemAt(index)`, `items` (load `items`) |
+| `Table` | `name` (read, rename), `rangeAddress`, `showHeaders`, `showTotals`, `columns`, `getRange()`, `getHeaderRowRange()`, `getDataBodyRange()`, `getTotalRowRange()` |
+| `Table.columns` | `items` (`{name, index}`), `getItem(name)` (load the table's `columns`) |
 | `Range` | `values`, `formulas`, `numberFormat`, `text`, `address`, `rowCount`, `columnCount`, `rowIndex`, `columnIndex`, `cellCount`; `getCell`, `getOffsetRange`, `getResizedRange`, `getRow`, `getColumn`, `getEntireRow`, `getEntireColumn`, `getUsedRange`, `clear(applyTo)`, `select()`, `set({...})` (nested: `format.font`, `format.fill`) |
 | `Range.format.font` | `bold`, `italic`, `underline`, `strikethrough`, `color`, `size`, `name`, `set({...})` |
+| `Range.format` | `horizontalAlignment` (`General`, `Left`, `Center`, `Right`, `Fill`, `Justify`, `CenterAcrossSelection`, `Distributed`), `verticalAlignment` (`Top`, `Center`, `Bottom`, `Justify`, `Distributed`), `wrapText` (read, write) |
 | `Range.format.fill` | `color`, `clear()`, `set({color})` |
 
 **Colours** are `#RRGGBB` (also `#RGB`) or an HTML colour name, in any case: the 148 CSS named
@@ -160,15 +172,24 @@ names an object by its **path** from the workbook (`{"p": property}`, `{"m": met
 {"op": "set",  "path": [{"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": ["Data"]}, {"m": "getRange", "a": ["A1:B2"]}], "prop": "values", "value": [[1, 2], [3, 4]]}
 {"op": "load", "path": [{"p": "workbook"}, {"m": "getSelectedRange"}], "props": ["values", "address"]}
 {"op": "call", "path": [{"p": "workbook"}, {"m": "getSelectedRange"}], "method": "clear", "args": ["Formats"]}
+{"op": "call", "path": [{"p": "workbook"}, {"p": "names"}], "method": "add", "args": ["Rate", "=Sheet1!$B$2"]}
+{"op": "load", "path": [{"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": ["Data"]}, {"p": "tables"}, {"m": "getItem", "a": ["Sales"]}], "props": ["name", "rangeAddress", "columns"]}
+{"op": "set",  "path": [{"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": ["Data"]}, {"m": "getRange", "a": ["A1:B2"]}, {"p": "format"}], "prop": "horizontalAlignment", "value": "Center"}
 ```
 
 Paths start at `workbook`, `document` (the common API's selection) or `settings`. Paths are
 resolved again for every action, so a range is its address (as Excel's ranges are). Methods
-with an effect (`worksheets.add`) are `call`s, never steps of a path; a worksheet added without
-a name is found by the token its `add` call carried (`{"m": "getAdded", "a": [token]}`), which
-follows renames made through the bridge. Writes go through
-GridCraft's commands (`range.setValues`, `home.bold`, `sheet.rename`…), reads through `sheet.read`
-and `cell.get`. Agents can send the same batches with the `office.sync` command.
+with an effect (`worksheets.add`, `names.add`, `namedItem.delete`) are `call`s, never steps of a
+path; a worksheet added without a name is found by the token its `add` call carried
+(`{"m": "getAdded", "a": [token]}`), which follows renames made through the bridge. Writes go
+through GridCraft's commands (`range.setValues`, `home.bold`, `home.formatCells`, `table.rename`,
+`formulas.defineName`…), reads through `sheet.read` and `cell.get`. A defined name or a table is
+found by name (tables also by index); both are read from the workbook and reported with the
+object's own properties. Agents can send the same batches with the `office.sync` command.
+
+The host answers exactly one result per action. An answer with any other count is refused as
+`GeneralException` (with both counts in the message) rather than leaving some loaded properties
+unset, so a truncated IPC reply fails the sync instead of making an add-in read stale state.
 
 Settings are kept per workbook and add-in while GridCraft runs; saving them in the file (the
 web-extension parts of the XLSX package, [MS-OWEXML]) comes next.
@@ -177,6 +198,10 @@ web-extension parts of the XLSX package, [MS-OWEXML]) comes next.
 
 - The add-in's page runs in the web view's sandbox, on its own `https://` origin; its access to
   the workbook is the bridge's, bounded by the manifest's permissions.
+- A pane stays on its manifest page's **origin**: a link to another site opens in the browser
+  instead of navigating the web view, so an unrelated page never inherits the injected Office.js
+  and the add-in's permissions. `about:blank` is allowed (function files use it); OAuth flows that
+  need another origin use the browser, not the pane, until `displayDialogAsync` exists.
 - The web view only navigates to `https://` pages; links that open a window go to the browser.
 - GridCraft itself never contacts Microsoft: the add-in's page is loaded from its vendor, and the
   API is GridCraft's. A page that references Microsoft's `office.js` may still make the web view
@@ -259,8 +284,9 @@ the runner has no GPU).
 - Not yet: Excel's object events (`onChanged`, `onSelectionChanged` on worksheets and tables;
   the document's `DocumentSelectionChanged` works), the dialog API, the shared runtime and
   `Office.addin`, keyboard shortcuts (`ExtendedOverrides`), `Office.ribbon`, custom functions (they need
-  asynchronous calculation; see [gaps.md](gaps.md) #21 and the live-data decision), tables,
-  charts, named items, conditional formats, the unified JSON manifest, AppSource, single sign-on
+  asynchronous calculation; see [gaps.md](gaps.md) #21 and the live-data decision), creating or
+  deleting tables (`worksheet.tables.add`/`Table.delete`; reading, renaming and their ranges work),
+  charts, conditional formats, the unified JSON manifest, AppSource, single sign-on
   with Microsoft accounts (`getAccessToken`), manifest icons.
 - Installing an Office add-in from a manifest URL in Options › Add-ins.
 
@@ -268,6 +294,7 @@ the runner has no GPU).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-01 | minor | Defined names (`workbook.names`: read, `add`, `getItem`, `formula`, `delete`) and tables (`worksheet.tables`: read, `getItem`, `name`, columns, table/header/body/total ranges, rename) through the bridge and Office.js; `RangeFormat.horizontalAlignment`/`verticalAlignment`/`wrapText`; manifest validation refuses a malformed `<Id>`, `<Version>`, missing `<Hosts>` or `<Permissions>`, a non-https `<SourceLocation>`/`<AppDomain>`, a dangling command resid and an unknown `VersionOverrides` type; a ReadDocument manifest's writes are refused before the path is resolved or the workbook touched; a task pane stays on its manifest origin; a sync answer with the wrong number of results fails instead of being half applied |
 | 2026-10-16 | minor | `Office.onReady` and `Office.initialize` wait for `DOMContentLoaded` (on macOS the library could start before a `<head>` script's page had its buttons); the bootstrap records what went wrong in the page for the samples driver's diagnostics |
 | 2026-10-16 | minor | Testing with Microsoft's samples: `cargo xtask office-samples` drives the hosted samples in the real app's task pane (scenario table with must-pass and expected-unsupported checks, results.json and a summary table); the control channel's `office.panes`, `office.open`, `office.close`, `office.eval`; the bootstrap's read-only `__craftOfficeInfo` |
 | 2026-10-15 | minor | Microsoft's samples: their `office.js` gets an empty script and can't replace the globals; colour names; function commands (ExecuteFunction) end to end; `context.host`, `new Excel.RequestContext()`, the common API's enumerations, `set({...})`, `worksheets.add()` without a name, `Office.initialize` assigned late, `DocumentSelectionChanged`, unsupported `*Async` methods answer `NotSupported`; AddinCommands 1.1 and DocumentEvents 1.1 reported; ExcelApi 1.4 described as the subset it is |
