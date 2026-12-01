@@ -10,15 +10,9 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
         dim(ui, lang.tr("No workbook is open."));
         return;
     };
-    let mut params = json!({"sheets": if bs.print_scope == PrintScope::EntireWorkbook { "all" } else { "active" }});
+    let mut params = bs.print_scope.params(app);
     // The selection is not part of the document revision, so it goes in the preview's key.
-    let mut selection = String::new();
-    if bs.print_scope == PrintScope::Selection
-        && let Some(d) = app.session.active()
-    {
-        selection = d.selection.a1();
-        params["range"] = json!(selection);
-    }
+    let selection = params.get("range").and_then(Json::as_str).unwrap_or_default().to_string();
     if bs.fit_to_page {
         params["fitToPage"] = json!(true);
     }

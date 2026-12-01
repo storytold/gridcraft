@@ -121,6 +121,28 @@ impl PrintScope {
             PrintScope::Selection => "Print Selection",
         }
     }
+
+    /// Its name under File › Export › Create PDF › Publish What.
+    fn publish_label(self) -> &'static str {
+        match self {
+            PrintScope::ActiveSheets => "Active Sheet",
+            PrintScope::EntireWorkbook => "Entire Workbook",
+            PrintScope::Selection => "Selection",
+        }
+    }
+
+    /// The `file.printPreview` / `file.print` / `file.exportPdf` parameters that lay out this
+    /// scope's pages: the active sheet or every visible one, and the selected range for
+    /// [`PrintScope::Selection`] (the active sheet's selected areas, as A1 text).
+    fn params(self, app: &SheetApp) -> Json {
+        let mut params = json!({"sheets": if self == PrintScope::EntireWorkbook { "all" } else { "active" }});
+        if self == PrintScope::Selection
+            && let Some(d) = app.session.active()
+        {
+            params["range"] = json!(d.selection.a1());
+        }
+        params
+    }
 }
 
 /// Document properties shown on the Info page: (`file.properties` key, label).
@@ -149,8 +171,8 @@ pub struct Backstage {
     preview_page: usize,
     /// Print: the preview for (document, revision, scope, the selection when it is the scope, fit to page).
     preview: Option<(PreviewKey, Json)>,
-    /// Export › Create PDF: what it publishes.
-    pub publish: PublishWhat,
+    /// Export › Create PDF: what it publishes ("Publish What"), chosen apart from Print's.
+    pub publish: PrintScope,
     /// Export › Create PDF: the previewed page (0-based).
     export_page: usize,
     /// Export › Create PDF: the pages it would export, or why they couldn't be laid out.
@@ -159,30 +181,6 @@ pub struct Backstage {
     pub save_format: &'static str,
     /// Home and Open: when the recent workbooks were last changed.
     recent: RecentFiles,
-}
-
-/// What File › Export › Create PDF publishes ("Publish What").
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PublishWhat {
-    /// The active sheet: GridCraft can't group sheets, so there is one.
-    #[default]
-    ActiveSheet,
-    /// Every visible sheet, one after the other.
-    EntireWorkbook,
-    /// The selected cells of the active sheet.
-    Selection,
-}
-
-impl PublishWhat {
-    const ALL: [PublishWhat; 3] = [PublishWhat::ActiveSheet, PublishWhat::EntireWorkbook, PublishWhat::Selection];
-
-    fn label(self) -> &'static str {
-        match self {
-            PublishWhat::ActiveSheet => "Active Sheet",
-            PublishWhat::EntireWorkbook => "Entire Workbook",
-            PublishWhat::Selection => "Selection",
-        }
-    }
 }
 
 /// What the Create PDF preview was laid out for: (document, revision, active sheet, the
@@ -205,7 +203,7 @@ impl Backstage {
             fit_to_page: false,
             preview_page: 0,
             preview: None,
-            publish: PublishWhat::ActiveSheet,
+            publish: PrintScope::ActiveSheets,
             export_page: 0,
             export_preview: None,
             save_format: "xlsx",
@@ -781,7 +779,7 @@ fn save_as(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcom
 fn export(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome) {
     let t = Tokens::get(ui.ctx());
     let lang = app.ui.language;
-    let params = pdf_params(app, bs.publish);
+    let params = bs.publish.params(app);
     refresh_export_preview(app, bs, params.clone());
     // Create PDF is offered only when the preview has pages: with nothing to export, a layout
     // error or no workbook open it would write nothing.
@@ -799,8 +797,8 @@ fn export(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome
             ui.set_width(180.0);
             ui.label(RichText::new(lang.tr("Publish What")).font(theme::ui_bold(12.5)).color(t.text));
             ui.add_space(4.0);
-            for what in PublishWhat::ALL {
-                if ui.radio(bs.publish == what, lang.tr(what.label())).clicked() && bs.publish != what {
+            for what in PrintScope::ALL {
+                if ui.radio(bs.publish == what, lang.tr(what.publish_label())).clicked() && bs.publish != what {
                     bs.publish = what;
                     bs.export_page = 0;
                 }
@@ -828,18 +826,6 @@ fn export(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome
             out.close = true;
         }
     }
-}
-
-/// The `file.exportPdf` parameters of Create PDF for `publish`, which its preview lays out with
-/// too. Selection is the active sheet's selected areas, as A1 text.
-fn pdf_params(app: &SheetApp, publish: PublishWhat) -> Json {
-    let mut params = json!({"sheets": if publish == PublishWhat::EntireWorkbook { "all" } else { "active" }});
-    if publish == PublishWhat::Selection
-        && let Some(d) = app.session.active()
-    {
-        params["range"] = json!(d.selection.a1());
-    }
-    params
 }
 
 /// Lays out Create PDF's pages for `params` again only when the document, its revision, its
