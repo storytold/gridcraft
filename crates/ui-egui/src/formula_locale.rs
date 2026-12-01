@@ -35,14 +35,17 @@ pub(crate) fn canonical(
     }
     if body.starts_with('=') {
         let known = |name: &str| wb.name(name, sheet).is_some() || wb.table(name).is_some();
-        // A file can store a name spelled as this locale's boolean (ИСТИНА in Russian);
+        // A file can store a name spelled as this locale's boolean (ИСТИНА in Russian):
         // `parse` keeps the word as a name and `display` shows that spelling, so editing
-        // the cell re-submits a word Russian input reads back as the literal, silently
-        // turning the reference into a boolean. `parse_input` folds an unbound alias before
-        // its result is in hand and a LET/LAMBDA parameter binds the spelling on purpose,
-        // so the folded expression is checked: an alias name it still carries is a word
-        // the stored display showed as a name and the commit must not turn into a literal.
-        if locale != FormulaLocale::En && formula::folds_unbound_boolean_alias(body, locale, known) {
+        // the cell re-submits a word `parse_input` reads as the literal, silently turning
+        // the reference into a boolean.
+        // Only an edit of a stored alias-spelled name reference is the conflict: a boolean
+        // freshly typed into an empty cell is honest local input, and a name the workbook
+        // defines (or a LET/LAMBDA parameter binds) keeps its spelling through `parse_input`.
+        let stored_conflict = wb.sheet(sheet).and_then(|sh| sh.cell(cell)).is_some_and(|c| {
+            locale != FormulaLocale::En && c.formula.as_ref().is_some_and(|f| formula::folds_unbound_boolean_alias(&f.text, locale, known))
+        });
+        if stored_conflict && formula::folds_unbound_boolean_alias(body, locale, known) {
             return Err(formula::ParseError {
                 msg: "a name spelled as this locale's boolean is not bound; define the name or spell it differently".into(),
                 pos: 1,
@@ -219,6 +222,11 @@ mod tests {
         assert_eq!(canonical("=LET(ИСТИНА;1;ИСТИНА+2)", FormulaLocale::Ru, &wb, 0, at).ok().as_deref(), Some("=LET(ИСТИНА,1,ИСТИНА+2)"));
         // A call spelled as the alias lexes as a function, not a name, and commits.
         assert!(canonical("=ИСТИНА(2)", FormulaLocale::Ru, &wb, 0, at).is_ok());
+        // A boolean freshly typed into an empty cell is honest local input, not a stored
+        // reference, so it commits: without the stored alias the conflict never arises.
+        let mut empty = Workbook::new();
+        empty.sheets.push(std::sync::Arc::new(Sheet::new("Sheet1")));
+        assert_eq!(canonical("=ИСТИНА+1", FormulaLocale::Ru, &empty, 0, at).ok().as_deref(), Some("=TRUE+1"));
     }
 
     #[test]
