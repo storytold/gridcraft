@@ -3,7 +3,7 @@ use egui::{Color32, vec2};
 use super::{Dialog, Json, Map, SheetApp, json};
 use crate::theme;
 
-const IMPORT_DELIMITERS: [(&str, &str); 4] = [("auto", "Detect automatically"), (",", "Comma"), (";", "Semicolon"), ("\\t", "Tab")];
+const IMPORT_DELIMITERS: [(&str, &str); 4] = [("auto", "Detect automatically"), (",", "Text to Columns|Comma"), (";", "Semicolon"), ("\\t", "Tab")];
 const IMPORT_DECIMALS: [(&str, &str); 3] = [("auto", "Detect automatically"), ("dot", "Dot (1.5)"), ("comma", "Comma (1,5)")];
 const IMPORT_DETECT: [(&str, &str); 3] =
     [("rows200", "Based on first 200 rows"), ("all", "Based on entire dataset"), ("none", "Do not detect data types")];
@@ -96,7 +96,7 @@ fn combo(
 ) -> bool {
     let lang = crate::i18n::current(ui.ctx());
     let mut changed = false;
-    craft_ui::ComboBox::from_id_salt(id).width(width).selected_text(shown).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).width(width).selected_text(shown).show_ui(ui, |ui| {
         for (v, t) in options {
             if ui.selectable_label(value == v, lang.tr(t)).clicked() && value != v {
                 *value = (*v).to_string();

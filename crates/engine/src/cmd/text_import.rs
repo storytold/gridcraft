@@ -98,13 +98,16 @@ fn source_bytes(cmd: &str, p: &Json) -> Result<Option<Vec<u8>>> {
     }
 }
 
-fn delimiter_param(p: &Json) -> Option<u8> {
-    match str_param(p, "delimiter")? {
-        "" | "auto" => None,
-        "tab" | "\\t" => Some(b'\t'),
-        "semicolon" => Some(b';'),
-        "comma" => Some(b','),
-        d => d.chars().next().and_then(|c| u8::try_from(c).ok()),
+/// The `delimiter` parameter: `auto` (or none) lets the reader pick, `tab`, `semicolon` and `comma`
+/// name one, and any other value must be one character the reader can split at (see
+/// `data.fromTextCsv`'s paste path, which shares the rule).
+fn delimiter_param(p: &Json) -> Result<Option<u8>> {
+    match str_param(p, "delimiter") {
+        None | Some("auto") => Ok(None),
+        Some("tab" | "\\t") => Ok(Some(b'\t')),
+        Some("semicolon") => Ok(Some(b';')),
+        Some("comma") => Ok(Some(b',')),
+        Some(_) => super::extra::text_delimiter(p),
     }
 }
 
@@ -163,7 +166,7 @@ fn read_records(bytes: &[u8], p: &Json) -> Result<Records> {
         (',', out)
     } else {
         let opts = gridcraft_xlsx::CsvOptions {
-            delimiter: delimiter_param(p).unwrap_or(0),
+            delimiter: delimiter_param(p)?.unwrap_or(0),
             parse_values: false,
             max_used_cells: Some(MAX_IMPORT_CELLS),
             ..Default::default()
@@ -411,6 +414,14 @@ fn cell_value(field: &str, kind: Kind, decimal_comma: bool, sys: DateSystem) -> 
 }
 
 pub(crate) fn from_text(s: &mut Session, p: &Json) -> Result<Json> {
+    // The column mapping is for the Import Text/CSV dialog and callers that pass its settings. Text
+    // pasted at a cell (`at`) and plain `{path | text, delimiter?, sheet?}` calls (Paste Data from
+    // the clipboard, scripts, macros) keep reading each field on its own, as before.
+    const MAPPING: [&str; 6] = ["columns", "pivot", "header", "decimal", "detect", "base64"];
+    let mapped = MAPPING.iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()));
+    if p.get("at").is_some_and(|at| !at.is_null()) || (!mapped && (p.get("text").is_some() || p.get("path").is_some())) {
+        return super::extra::paste_text(s, p);
+    }
     let Some(bytes) = source_bytes("data.fromTextCsv", p)? else {
         s.ui_requests.push(crate::UiRequest::Dialog("importText".into(), json!({})));
         return ok();
@@ -521,7 +532,7 @@ mod tests {
     #[test]
     fn dates_become_serials_with_a_date_format() {
         let mut s = session();
-        s.execute("data.fromTextCsv", json!({"text": SALES, "sheet": "Dane"})).unwrap();
+        s.execute("data.fromTextCsv", json!({"text": SALES, "sheet": "Dane", "detect": "rows200"})).unwrap();
         let d = s.doc().unwrap();
         let sh = d.wb.sheet(d.wb.sheet_index("Dane").unwrap()).unwrap();
         let at = CellRef::parse("D2").unwrap();

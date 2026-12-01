@@ -24,6 +24,8 @@ pub(crate) use cells::is_checkbox_cell;
 use cells::{background, checkbox, draw_border, new_cell_style, recently_used, theme_colors, theme_fonts, toggle_checkbox, use_in_formula};
 use chart::{add_element, change_colors, format_series, move_chart, quick_layout, select_data, set_values_range};
 use data::{from_table_range, queries, table_resize};
+// Text pasted at a cell (Paste Data, `at`) and the separator rule, for `text_import`.
+pub(crate) use data::{delimiter_param as text_delimiter, from_csv as paste_text};
 use objects::{align, arrange, rotate, selection_pane, shape_fill, shape_outline};
 pub(crate) use scripts::has_scripts;
 use scripts::{all_scripts, delete_script, new_script, record, run_script, stop_action, trust_scripts};
