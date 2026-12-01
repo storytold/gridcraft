@@ -140,21 +140,15 @@ fn iterator_and_sugar_metadata() {
         assert_eq!(spec.is_iterator(), spec.flags.iterator, "{} is_iterator", spec.name);
     }
 
-    for (name, target) in [
-        ("AVERAGE", "AVERAGEX"),
-        ("COUNT", "COUNTX"),
-        ("COUNTA", "COUNTAX"),
-        ("MAX", "MAXX"),
-        ("MIN", "MINX"),
-        ("PRODUCT", "PRODUCTX"),
-        ("SUM", "SUMX"),
-        ("DISTINCTCOUNTNOBLANK", "DISTINCTCOUNT"),
-    ] {
+    for (name, target) in [("AVERAGE", "AVERAGEX"), ("COUNT", "COUNTX"), ("COUNTA", "COUNTAX"), ("PRODUCT", "PRODUCTX"), ("SUM", "SUMX")] {
         assert_eq!(spec(name).sugar_of, Some(target), "{name} sugar");
     }
 
     for name in [
         "APPROXIMATEDISTINCTCOUNT",
+        "DISTINCTCOUNTNOBLANK",
+        "MAX",
+        "MIN",
         "AVERAGEA",
         "AVERAGEX",
         "COUNTAX",
@@ -236,7 +230,8 @@ fn return_type_metadata() {
 #[test]
 fn compatibility_flags_are_honest() {
     assert!(!spec("APPROXIMATEDISTINCTCOUNT").flags.excel_compatible);
-    assert!(!spec("DISTINCTCOUNTNOBLANK").flags.excel_compatible);
+    // Excel Microsoft 365 (engine 16.0.9.17+) supports it; older embedded engines do not.
+    assert!(spec("DISTINCTCOUNTNOBLANK").flags.excel_compatible);
     assert!(spec("COUNTROWS").flags.excel_compatible);
     for spec in aggregation_catalog() {
         if spec.name != "APPROXIMATEDISTINCTCOUNT" && spec.name != "DISTINCTCOUNTNOBLANK" {

@@ -62,7 +62,7 @@ use crate::ast::{BinaryOp, Literal, UnaryOp};
 use crate::binder::{BindError, Binder, BoundExpr};
 use crate::model::DataModel;
 use crate::storage::{ColumnKind, ModelStorage, StorageError, TableStorage};
-use crate::value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue, distinct_key};
+use crate::value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue, distinct_key, fold_intersect, folded_key, relationship_key_of};
 
 use support::*;
 
@@ -193,6 +193,9 @@ impl FilterContext {
         self.filters.clear();
     }
 
+    /// Sets a column filter. The keys keep their own variant so `column_value` can rebuild the
+    /// original scalar (`SELECTEDVALUE` must answer a date for a date filter); matching folds both
+    /// sides through [`folded_key`] instead.
     pub fn set(&mut self, table: usize, column: usize, values: impl IntoIterator<Item = ScalarKey>) {
         self.filters.insert((table, column), values.into_iter().collect());
     }
@@ -203,7 +206,16 @@ impl FilterContext {
 
     fn matches(&self, table: usize, column: usize, value: &Scalar) -> bool {
         match self.filters.get(&(table, column)) {
-            Some(values) => values.contains(&ScalarKey::from(value)),
+            // Both sides fold through the same rule, so text ignores case and a numeric key
+            // matches its other variants (a caller may insert keys into the public map directly).
+            Some(values) => {
+                // Fast path: the exact key is usually in the set; only a miss folds.
+                let exact = ScalarKey::from(value);
+                values.contains(&exact) || {
+                    let wanted = folded_key(&exact);
+                    values.iter().any(|allowed| folded_key(allowed) == wanted)
+                }
+            }
             None => true,
         }
     }
@@ -322,6 +334,11 @@ pub struct Evaluator<'a> {
     /// is the behaviour this evaluator had before storage existed.
     storage_error: Option<StorageError>,
     counters: StorageCounters,
+    /// One memo slot a family may fill with an expensive per-evaluation value (a BM25 corpus, an
+    /// index). It lives on the `Evaluator`, so it is built once per evaluation and cannot leak
+    /// across models — a thread-local would survive a second evaluation on the same stack.
+    #[allow(dead_code)] // the family that fills it (a corpus statistic) ships in its own slice
+    memo: std::sync::Mutex<Option<(&'static str, Box<dyn std::any::Any + Send>)>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -344,7 +361,33 @@ impl<'a> Evaluator<'a> {
             Ok(storage) => (Some(storage), None),
             Err(error) => (None, Some(error)),
         };
-        Ok(Evaluator { model, measures, storage, storage_error, counters: StorageCounters::default() })
+        Ok(Evaluator { model, measures, storage, storage_error, counters: StorageCounters::default(), memo: std::sync::Mutex::new(None) })
+    }
+
+    /// Runs `with` against the value memoized under `tag`, building it with `build` on first use.
+    ///
+    /// A family that needs an expensive statistic once per evaluation (a corpus, an index) stores
+    /// it here. `T` is cloned out of the slot, so `with` cannot deadlock on the lock; a slot
+    /// written for another tag is replaced.
+    #[allow(dead_code)]
+    pub(crate) fn memoized<T: 'static + Send + Clone, R>(&self, tag: &'static str, build: impl FnOnce() -> T, with: impl FnOnce(&T) -> R) -> R {
+        let cached = {
+            let slot = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
+            match slot.as_ref() {
+                Some((existing, value)) if *existing == tag => value.downcast_ref::<T>().cloned(),
+                _ => None,
+            }
+        };
+        let value = match cached {
+            Some(value) => value,
+            None => {
+                let built = build();
+                let mut slot = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
+                *slot = Some((tag, Box::new(built.clone())));
+                built
+            }
+        };
+        with(&value)
     }
 
     /// The columnar substrate, when the model could be materialized.
@@ -402,18 +445,18 @@ impl<'a> Evaluator<'a> {
     }
 
     pub fn evaluate_with(&self, expr: &BoundExpr, filters: FilterContext) -> Result<Scalar, EvalError> {
-        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new() };
+        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
         self.eval(expr, &mut ctx)
     }
 
     pub fn evaluate_table(&self, expr: &BoundExpr) -> Result<TableValue, EvalError> {
-        let mut ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new() };
+        let mut ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
         self.eval_table(expr, &mut ctx)
     }
 
     pub fn evaluate_measure(&self, name: &str, filters: FilterContext) -> Result<Scalar, EvalError> {
         let index = self.model.measure_index(name).ok_or_else(|| EvalError::new(format!("unknown measure `{name}`")))?;
-        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new() };
+        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
         self.eval_measure(index, &mut ctx)
     }
 
@@ -484,7 +527,8 @@ impl<'a> Evaluator<'a> {
     pub(crate) fn eval_measure(&self, index: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
         let expr = self.measures.get(index).ok_or_else(|| EvalError::new(format!("measure index {index} is out of range")))?;
         let filters = self.transitioned_filters(ctx);
-        let mut inner = Context { filters, rows: Vec::new(), vars: Vec::new() };
+        // A measure keeps the grouping scope it is called from.
+        let mut inner = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: ctx.grouping_scope.clone() };
         self.eval(expr, &mut inner)
     }
 
@@ -492,12 +536,22 @@ impl<'a> Evaluator<'a> {
         if let Some(frame) = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(table)) {
             return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
         }
-        if let Some(values) = ctx.filters.filters.get(&(table, column))
-            && values.len() == 1
-        {
-            return values.iter().next().map(scalar_from_key).ok_or_else(|| EvalError::new("empty filter"));
+        // Without a row frame the answer must be a genuine singleton of the *visible* column, with
+        // the `VALUES` collation: a filter of `{"missing"}` that matches no row, or one that matches
+        // both `"A"` and `"a"` (one value), must not answer as if the column held one value. The
+        // storage path answers from the column's dictionary/keys; the row scan is the fallback.
+        let visible = match self.storage_distinct_values(table, column, &ctx.filters) {
+            Some(values) => values,
+            None => self.table(table, &ctx.filters).column(column),
+        };
+        let mut distinct: BTreeMap<ScalarKey, Scalar> = BTreeMap::new();
+        for value in visible {
+            distinct.entry(distinct_key(&value)).or_insert(value);
         }
-        Err(EvalError::new("a column reference needs a row or a single-value filter context"))
+        match distinct.len() {
+            1 => distinct.into_values().next().ok_or_else(|| EvalError::new("empty filter")),
+            _ => Err(EvalError::new("a column reference needs a row or a single-value filter context")),
+        }
     }
 
     pub(crate) fn unqualified_column(&self, name: &str, ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -593,16 +647,16 @@ impl<'a> Evaluator<'a> {
                 .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
             // `other` is the side whose filters reach `table`: the one side when filters flow
             // one-to-many (this table is the many side), the many side for the reverse direction.
-            let (other, self_column, other_column, one_to_many) = if relationship.from_table == table {
+            let (other, self_column, other_column) = if relationship.from_table == table {
                 if !flow.one_to_many {
                     continue;
                 }
-                (relationship.to_table, relationship.from_column, relationship.to_column, true)
+                (relationship.to_table, relationship.from_column, relationship.to_column)
             } else if relationship.to_table == table {
                 if !flow.many_to_one {
                     continue;
                 }
-                (relationship.from_table, relationship.to_column, relationship.from_column, false)
+                (relationship.from_table, relationship.to_column, relationship.from_column)
             } else {
                 continue;
             };
@@ -612,21 +666,24 @@ impl<'a> Evaluator<'a> {
             }
             let other_rows = self.filtered_row_ids_inner(other, filters, visited)?;
             self.bump(|counters| &counters.relationship_lookups);
-            let keys: BTreeSet<ScalarKey> =
-                other_rows.iter().filter_map(|row| storage.value(other, other_column, *row)).map(|value| ScalarKey::from(&value)).collect();
-            // A one-side filter that selects BLANK also selects the rows that do not join it at
-            // all: DAX's BLANK member carries the orphan keys, so the BLANK cell of a pivot counts
-            // its fact rows instead of hiding them.
-            let blank_member = one_to_many && self.selects_blank_member(other, filters, &mut visited.clone());
-            let index_of = |key: &ScalarKey| relationship.rows_to(key);
+            // Both sides use the relationship key rule, so an `Integer` key on one side joins a
+            // `Decimal` or `Currency` key on the other.
+            let keys: BTreeSet<ScalarKey> = other_rows
+                .iter()
+                .filter_map(|row| storage.value(other, other_column, *row))
+                .map(|value| relationship_key_of(&ScalarKey::from(&value)))
+                .filter(|key| !crate::value::is_nan_key(key))
+                .collect();
             let mut retained = Vec::with_capacity(rows.len());
             for row in rows {
                 let Some(value) = storage.value(table, self_column, row) else { continue };
                 let key = ScalarKey::from(&value);
-                // A BLANK foreign key never joins a dimension row, even one whose key is blank: it
-                // belongs to the synthetic BLANK member, which is what `blank_member` decides.
-                let orphan = key == ScalarKey::Blank || index_of(&key).is_empty();
-                if (!orphan && keys.contains(&key)) || (blank_member && orphan) {
+                // A BLANK foreign key never joins a one-side row, whatever the related table
+                // holds: it is an orphan, exactly as `column_field_value` reads it.
+                if key == ScalarKey::Blank || crate::value::is_nan_key(&key) {
+                    continue;
+                }
+                if keys.contains(&relationship_key_of(&key)) {
                     retained.push(row);
                 }
             }
@@ -694,16 +751,16 @@ impl<'a> Evaluator<'a> {
                 .get(&index)
                 .copied()
                 .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
-            let (other, self_column, other_column, one_to_many) = if from == table {
+            let (other, self_column, other_column) = if from == table {
                 if !flow.one_to_many {
                     continue;
                 }
-                (to, &relationship.from_column, &relationship.to_column, true)
+                (to, &relationship.from_column, &relationship.to_column)
             } else if to == table {
                 if !flow.many_to_one {
                     continue;
                 }
-                (from, &relationship.to_column, &relationship.from_column, false)
+                (from, &relationship.to_column, &relationship.from_column)
             } else {
                 continue;
             };
@@ -719,27 +776,19 @@ impl<'a> Evaluator<'a> {
             else {
                 continue;
             };
-            let keys: BTreeSet<ScalarKey> =
-                self.table_inner(other, filters, visited).rows.iter().filter_map(|row| row.get(other_col)).map(ScalarKey::from).collect();
-            // As on the storage path, a one-side filter that selects BLANK also selects the rows
-            // whose key has no related row: DAX's BLANK member carries the orphan keys.
-            let blank_member = one_to_many && self.selects_blank_member(other, filters, &mut visited.clone());
-            let known: BTreeSet<ScalarKey> = if blank_member {
-                self.model
-                    .tables
-                    .get(other)
-                    .map(|table| table.rows.iter().filter_map(|row| row.get(other_col)).map(ScalarKey::from).collect())
-                    .unwrap_or_default()
-            } else {
-                BTreeSet::new()
-            };
+            let keys: BTreeSet<ScalarKey> = self
+                .table_inner(other, filters, visited)
+                .rows
+                .iter()
+                .filter_map(|row| row.get(other_col))
+                .map(|value| relationship_key_of(&ScalarKey::from(value)))
+                .filter(|key| !crate::value::is_nan_key(key))
+                .collect();
             rows.retain(|row| {
                 let Some(value) = row.get(self_col) else { return false };
                 let key = ScalarKey::from(value);
-                // A BLANK foreign key belongs to the synthetic BLANK member only, never to a
-                // physical dimension row whose key happens to be blank.
-                let orphan = key == ScalarKey::Blank || !known.contains(&key);
-                (!orphan && keys.contains(&key)) || (blank_member && orphan)
+                // A BLANK foreign key never joins, so it is never in the related key set.
+                key != ScalarKey::Blank && !crate::value::is_nan_key(&key) && keys.contains(&relationship_key_of(&key))
             });
         }
 
@@ -776,42 +825,6 @@ impl<'a> Evaluator<'a> {
                 && next != table
                 && self.table_has_filter(next, filters, visited)
             {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Whether the current filters select the BLANK member of `table`.
-    ///
-    /// A filter that names BLANK on any of the table's columns selects it, and so does a filter
-    /// that reaches `table` from a further dimension over an active one-to-many relationship: DAX
-    /// represents the rows that do not join a dimension by the dimension's BLANK member, so the
-    /// whole chain is in the BLANK member. That member is what makes an orphan key belong to the
-    /// BLANK group of a pivot instead of falling out of the filter.
-    fn selects_blank_member(&self, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>) -> bool {
-        if !visited.insert(table) {
-            return false;
-        }
-        // The synthetic BLANK member has BLANK in every column, so it is selected only by filters
-        // that all admit it: one filter on another column can exclude it.
-        let direct: Vec<&BTreeSet<ScalarKey>> =
-            filters.filters.iter().filter(|((filtered, _), _)| *filtered == table).map(|(_, keys)| keys).collect();
-        if !direct.is_empty() && direct.iter().all(|keys| keys.contains(&ScalarKey::Blank)) {
-            return true;
-        }
-        for (index, relationship) in self.model.relationships.iter().enumerate() {
-            let flow = filters
-                .relationships
-                .get(&index)
-                .copied()
-                .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
-            let (Some(from), Some(to)) = (self.model.table_index(&relationship.from_table), self.model.table_index(&relationship.to_table)) else {
-                continue;
-            };
-            // `table` is the many side of this relationship, so `to` is the dimension whose
-            // filters reach it.
-            if from == table && flow.one_to_many && to != table && self.selects_blank_member(to, filters, visited) {
                 return true;
             }
         }
@@ -960,7 +973,7 @@ impl<'a> Evaluator<'a> {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
-                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone() };
+                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
                 return self.eval(&args[0], &mut inner);
             }
             "CALCULATETABLE" => return Err(EvalError::new("CALCULATETABLE returns a table and cannot be used as a scalar")),
@@ -1101,7 +1114,7 @@ impl<'a> Evaluator<'a> {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
-                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone() };
+                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
                 self.eval_table(&args[0], &mut inner)
             }
             "RELATEDTABLE" => {
@@ -1454,11 +1467,10 @@ impl<'a> Evaluator<'a> {
         let aggregate = name.to_ascii_uppercase();
         let scalar = match aggregate.as_str() {
             "MIN" | "MAX" => {
-                // The winning value keeps its own type, so a DateTime column answers a DateTime
-                // and an integer column an Integer. Only numbers compete: text and logicals are
-                // not observations, and a promoted column keeps the row path where that rule
-                // lives.
-                if !matches!(kind, ColumnKind::Integer | ColumnKind::Currency | ColumnKind::Decimal | ColumnKind::DateTime) {
+                // The winning value keeps its own type, so a DateTime column answers a DateTime, an
+                // integer column an Integer and a text column its alphabetical extremum (the same
+                // rule as the row path). Logical columns keep the row path.
+                if !matches!(kind, ColumnKind::Integer | ColumnKind::Currency | ColumnKind::Decimal | ColumnKind::DateTime | ColumnKind::String) {
                     return None;
                 }
                 if aggregate == "MIN" { table_storage.min(column, &rows).ok()? } else { table_storage.max(column, &rows).ok()? }
@@ -1623,7 +1635,8 @@ impl<'a> Evaluator<'a> {
             BoundExpr::Binary { op: BinaryOp::In, left, right } => {
                 // `CALCULATE ( expr, Table[Column] IN { ... } )`: the list (or table expression)
                 // is the membership set, and the filter keeps the rows whose column value is a
-                // member — the same per-row truth the other comparison operators apply.
+                // member — the same per-row truth `IN` and the other comparison operators apply,
+                // so a number matches across variants and text ignores case.
                 let BoundExpr::Column { table, column } = &**left else {
                     return Err(EvalError::new("CALCULATE filter must compare a column"));
                 };
@@ -1715,7 +1728,7 @@ impl<'a> Evaluator<'a> {
                 self.apply_filter(inner, &mut narrowed, ctx)?;
                 for (key, keys) in narrowed.filters {
                     let merged = match filters.filters.get(&key) {
-                        Some(existing) => existing.intersection(&keys).cloned().collect(),
+                        Some(existing) => fold_intersect(existing, &keys),
                         None => keys,
                     };
                     filters.set(key.0, key.1, merged);
@@ -1816,6 +1829,11 @@ impl<'a> Evaluator<'a> {
                 ));
             }
         };
+        if relationship.inactive && flow != RelationshipFlow::NONE {
+            // `CROSSFILTER` only redirects filtering between tables that already filter; turning an
+            // inactive relationship on is `USERELATIONSHIP`'s job.
+            return Err(EvalError::new(format!("{name} needs an active relationship; use USERELATIONSHIP to activate it")));
+        }
         filters.relationships.insert(index, flow);
         Ok(())
     }
@@ -1950,6 +1968,11 @@ pub(crate) struct Context {
     pub(crate) filters: FilterContext,
     pub(crate) rows: Vec<RowFrame>,
     pub(crate) vars: Vec<Scalar>,
+    /// The `(table, column)` pairs of the group-by columns still active in this row, or `None`
+    /// outside any grouping: `SUMMARIZE`/`SUMMARIZECOLUMNS` set it per group, context transition
+    /// and measure calls carry it along, and a fresh entry point starts with `None`. `ISINSCOPE`
+    /// and the time-intelligence totals read it.
+    pub(crate) grouping_scope: Option<Vec<(usize, usize)>>,
 }
 
 fn literal_value(literal: &Literal) -> Scalar {
@@ -1967,10 +1990,6 @@ fn literal_value(literal: &Literal) -> Scalar {
         Literal::String(value) => Scalar::String(value.clone()),
         Literal::Boolean(value) => Scalar::Boolean(*value),
     }
-}
-
-fn scalar_from_key(key: &ScalarKey) -> Scalar {
-    key.to_scalar()
 }
 
 /// The rows of `rows` that also appear in `keep`. Both are ascending row-id lists.
@@ -2116,7 +2135,12 @@ fn binary(op: BinaryOp, left: Scalar, right: Scalar) -> Result<Scalar, EvalError
             } else {
                 left.compare(&right)
             };
-            let Some(ordering) = ordering else { return Ok(Scalar::Boolean(false)) };
+            let Some(ordering) = ordering else {
+                // An incomparable pair (`"3"` against `3`) is not equal, so `<>` answers TRUE
+                // while `=`, `==` and the ordering operators answer FALSE. Reporting FALSE for
+                // both would make two contradictory comparisons agree.
+                return Ok(Scalar::Boolean(op == BinaryOp::Ne));
+            };
             let result = match op {
                 BinaryOp::Eq | BinaryOp::StrictEq => ordering == Ordering::Equal,
                 BinaryOp::Ne => ordering != Ordering::Equal,

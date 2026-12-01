@@ -88,6 +88,21 @@ fn logical_and_scalar_functions() {
 }
 
 #[test]
+fn month_shifts_leave_the_date_when_the_offset_exceeds_excel_years() {
+    // `Months` reaches the shift as an `i64` cut from an `f64`, so it saturates at `i64::MAX`.
+    // The month total must stay in a wider integer: wrapping it would land back inside Excel's
+    // year range and silently return a different date instead of leaving the input alone.
+    let start = eval("DATE(2024, 1, 15)");
+    for extreme in ["9223372036854775807", "-9223372036854775807"] {
+        assert_eq!(eval(&format!("EOMONTH(DATE(2024, 1, 15), {extreme})")), start, "EOMONTH with {extreme}");
+        assert_eq!(eval(&format!("EDATE(DATE(2024, 1, 15), {extreme})")), start, "EDATE with {extreme}");
+    }
+    // A shift that does fit still moves the date, so the guard is not swallowing ordinary work.
+    assert_eq!(eval("EOMONTH(DATE(2024, 1, 15), 1)"), eval("DATE(2024, 2, 29)"));
+    assert_eq!(eval("EDATE(DATE(2024, 1, 31), 1)"), eval("DATE(2024, 2, 29)"));
+}
+
+#[test]
 fn tables_filters_and_values() {
     let filtered = eval_table("FILTER(Sales, Sales[Amount] > 10)");
     assert_eq!(filtered.rows.len(), 2);
@@ -454,6 +469,11 @@ fn userelationship_selects_the_matching_relationship_by_column() {
     // USERELATIONSHIP picks ShipDate even though OrderDate is the first relationship in the model.
     assert_eq!(evaluate("CALCULATE([Total], USERELATIONSHIP(Sales[ShipDate], Date[Date]), Date[Date] = DATE(2024,1,2))"), Scalar::Decimal(10.0));
     assert_eq!(evaluate("CALCULATE([Total], USERELATIONSHIP(Sales[ShipDate], Date[Date]), Date[Date] = DATE(2024,1,1))"), Scalar::Decimal(20.0));
+    // CROSSFILTER cannot activate ShipDate: only USERELATIONSHIP may do that.
+    let crossfilter = parse_expression("CALCULATE([Total], CROSSFILTER(Sales[ShipDate], Date[Date], BOTH))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&crossfilter).expect("bind");
+    let error = evaluator.evaluate(&bound).expect_err("CROSSFILTER must not activate an inactive relationship");
+    assert!(error.message.contains("USERELATIONSHIP"), "{error}");
     // CROSSFILTER accepts both documented spellings and leaves the active relationship in place.
     assert_eq!(evaluate("CALCULATE([Total], CROSSFILTER(Sales[OrderDate], Date[Date], OneWay))"), Scalar::Decimal(30.0));
     assert_eq!(evaluate("CALCULATE([Total], CROSSFILTER(Sales[OrderDate], Date[Date], BOTH))"), Scalar::Decimal(30.0));
@@ -627,9 +647,41 @@ fn pivot_cross_puts_column_groups_in_columns() {
 }
 
 #[test]
+fn pivot_validates_fields_even_for_an_empty_measure_table() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable { name: "Empty".into(), columns: vec![ModelColumn { name: "Key".into(), data_type: Some("String".into()) }], rows: vec![] },
+            ModelTable { name: "Sales".into(), columns: vec![ModelColumn { name: "Region".into(), data_type: Some("String".into()) }], rows: vec![] },
+        ],
+        relationships: vec![],
+        measures: vec![Measure {
+            name: "Empty Rows".into(),
+            formula: "COUNTROWS(Empty)".into(),
+            table: Some("Empty".into()),
+            format: None,
+            expr: None,
+        }],
+    };
+    model.parse_formulas().expect("model parses");
+
+    let foreign = gridcraft_dax::pivot_fields(&model, &["Sales[Region]".into()]).expect("field");
+    let error = gridcraft_dax::pivot(&model, "Empty Rows", &foreign).expect_err("a field from another table is rejected");
+    assert!(error.to_string().contains("must belong to the measure table"), "{error}");
+
+    let own = gridcraft_dax::pivot_fields(&model, &["Empty[Key]".into()]).expect("field");
+    let table = gridcraft_dax::pivot(&model, "Empty Rows", &own).expect("an empty grouping still renders");
+    assert!(table.rows.is_empty());
+    assert_eq!(table.columns.len(), 2, "the row field and the measure header");
+}
+
+#[test]
 fn text_is_not_compared_with_numbers() {
     // DAX refuses to compare text with a number, so `=` answers FALSE instead of coercing "3".
     assert_eq!(eval("\"3\" = 3"), Scalar::Boolean(false));
+    // The negation of an incomparable pair is TRUE: two contradictory comparisons cannot both be
+    // FALSE, and the evaluator maps "no ordering" to inequality.
+    assert_eq!(eval("\"3\" <> 3"), Scalar::Boolean(true));
+    assert_eq!(eval("\"3\" < 3"), Scalar::Boolean(false));
     assert_eq!(eval("\"3\" = \"3\""), Scalar::Boolean(true));
     // `IN` is DAX equality rather than representation equality: numbers compare by value across
     // variants and text ignores case, while BLANK still matches only BLANK.
@@ -637,6 +689,18 @@ fn text_is_not_compared_with_numbers() {
     assert_eq!(eval("\"a\" IN {\"A\"}"), Scalar::Boolean(true));
     assert_eq!(eval("BLANK() IN {BLANK()}"), Scalar::Boolean(true));
     assert_eq!(eval("1 IN {2.0, 3.0}"), Scalar::Boolean(false));
+    // A Boolean never compares with a number: `TRUE() = 1` is FALSE, `<>` is TRUE, and
+    // ordering answers FALSE — the same incomparable-pair rule text-with-number follows.
+    assert_eq!(eval("TRUE() = 1"), Scalar::Boolean(false));
+    assert_eq!(eval("1 = TRUE()"), Scalar::Boolean(false));
+    assert_eq!(eval("TRUE() <> 1"), Scalar::Boolean(true));
+    assert_eq!(eval("TRUE() < 1"), Scalar::Boolean(false));
+    assert_eq!(eval("TRUE() IN { 1 }"), Scalar::Boolean(false));
+    assert_eq!(eval("BLANK() = FALSE()"), Scalar::Boolean(true));
+    // `MAX`/`MIN` report the incomparable pair instead of coercing: TRUE is not 1.
+    let bound = Binder::new(&model()).bind_expression(&parse_expression("MAX(TRUE(), 5)").expect("parse")).expect("bind");
+    let error = Evaluator::new(&model()).expect("evaluator").evaluate(&bound).expect_err("MAX cannot compare a Boolean with a number");
+    assert!(error.message.contains("cannot compare"), "{error:?}");
 }
 
 #[test]
@@ -657,6 +721,11 @@ fn distinct_count_folds_text_case() {
     };
     // The model collation is case-insensitive: A/a are one value, and BLANK counts as one more.
     assert_eq!(evaluate("DISTINCTCOUNT(Labels[Name])"), Scalar::Integer(3));
+    // A filter set from that key matches every spelling, so COUNTROWS agrees with the count.
+    let mut filters = FilterContext::default();
+    filters.set(0, 0, [gridcraft_dax::ScalarKey::String("A".into())]);
+    let bound = Binder::new(&model).bind_expression(&parse_expression("COUNTROWS(Labels)").expect("parse")).expect("bind");
+    assert_eq!(evaluator.evaluate_with(&bound, filters).expect("filtered count"), Scalar::Integer(2));
     // VALUES reports the same distinct set, keeping the first spelling it saw.
     let bound = Binder::new(&model).bind_expression(&parse_expression("VALUES(Labels[Name])").expect("parse")).expect("bind");
     let table = evaluator.evaluate_table(&bound).expect("values");
@@ -664,7 +733,7 @@ fn distinct_count_folds_text_case() {
 }
 
 #[test]
-fn the_blank_member_keeps_orphan_fact_rows() {
+fn a_blank_dimension_member_drops_orphan_fact_rows() {
     let mut model = DataModel {
         tables: vec![
             ModelTable {
@@ -699,10 +768,11 @@ fn the_blank_member_keeps_orphan_fact_rows() {
     let evaluator = Evaluator::new(&model).expect("evaluator");
     let bound = Binder::new(&model).bind_expression(&parse_expression("[Total]").expect("parse")).expect("bind");
 
-    // The BLANK member of Products carries the rows that do not join, so the total is 20, not 0.
+    // A filter on Products' BLANK member keeps no orphan fact rows: an orphan key does not join,
+    // so `SUM` over the empty set is BLANK (the model's inner-join semantics).
     let mut filters = FilterContext::default();
     filters.set(1, 0, [gridcraft_dax::ScalarKey::Blank]);
-    assert_eq!(evaluator.evaluate_with(&bound, filters).expect("blank member"), Scalar::Decimal(20.0));
+    assert_eq!(evaluator.evaluate_with(&bound, filters).expect("blank member"), Scalar::Blank);
 
     // A concrete member still sees only its own rows: the orphan stays out of `"A"`.
     let mut filters = FilterContext::default();
@@ -838,47 +908,6 @@ fn selectedvalue_uses_the_visible_distinct_values() {
 }
 
 #[test]
-fn a_blank_foreign_key_belongs_to_the_blank_member_only() {
-    let mut model = model();
-    model.tables.push(ModelTable {
-        name: "Day".into(),
-        columns: vec![
-            ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) },
-            ModelColumn { name: "Flag".into(), data_type: Some("String".into()) },
-        ],
-        rows: vec![vec![Scalar::Blank, Scalar::String("a".into())], vec![Scalar::DateTime(45292.0), Scalar::String("x".into())]],
-    });
-    model.relationships.push(Relationship {
-        from_table: "Sales".into(),
-        from_column: "Region".into(),
-        to_table: "Day".into(),
-        to_column: "Date".into(),
-        bidirectional: false,
-        inactive: false,
-    });
-    // Sales[Region] is the foreign key: one row has no region (BLANK), one names the Day row.
-    model.tables[0].rows.push(vec![Scalar::Blank, Scalar::Integer(5), Scalar::Integer(1), Scalar::Boolean(false)]);
-    model.parse_formulas().expect("model parses");
-    let evaluator = Evaluator::new(&model).expect("evaluator");
-    let run = |filters: FilterContext| {
-        let expr = parse_expression("COUNTROWS(Sales)").expect("parse");
-        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
-        evaluator.evaluate_with(&bound, filters).expect("evaluate")
-    };
-    let mut only_date = FilterContext::default();
-    only_date.set(2, 0, [gridcraft_dax::ScalarKey::from(&Scalar::Blank)]);
-    // Every filter on the dimension admits BLANK, so its synthetic member carries the rows whose
-    // key has no dimension row: all four, none of them being a Day date.
-    assert_eq!(run(only_date), Scalar::Integer(4));
-    // A filter on another dimension column rejects BLANK: the synthetic member is out, and the
-    // fact row whose key is BLANK is not matched by the physical BLANK key either.
-    let mut both = FilterContext::default();
-    both.set(2, 0, [gridcraft_dax::ScalarKey::from(&Scalar::Blank)]);
-    both.set(2, 1, [gridcraft_dax::ScalarKey::String("x".into())]);
-    assert_eq!(run(both), Scalar::Blank);
-}
-
-#[test]
 fn treatas_refuses_more_than_one_column() {
     // Per-column key sets would accept every cross-column combination, which is not the filter
     // TREATAS means; it is refused rather than returning a broader result.
@@ -942,4 +971,48 @@ fn in_filters_keep_exact_integer_identity() {
     // 2^53 and 2^53 + 1 are distinct i64s; an f64 comparison would select both.
     assert_eq!(run("CALCULATE(COUNTROWS(Numbers), Numbers[N] IN {9007199254740992})"), Scalar::Integer(1));
     assert_eq!(run("CALCULATE(COUNTROWS(Numbers), Numbers[N] IN {9007199254740993})"), Scalar::Integer(1));
+}
+
+#[test]
+fn min_and_max_answer_the_text_extremum_of_a_text_column() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Products".into(),
+            columns: vec![ModelColumn { name: "Color".into(), data_type: Some("String".into()) }],
+            rows: vec![
+                vec![Scalar::String("Red".into())],
+                vec![Scalar::String("blue".into())],
+                vec![Scalar::String("Green".into())],
+                vec![Scalar::Blank],
+            ],
+        }],
+        ..DataModel::default()
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let evaluate = |src: &str| {
+        let bound = Binder::new(&model).bind_expression(&parse_expression(src).expect("parse")).expect("bind");
+        evaluator.evaluate(&bound).expect("evaluate")
+    };
+    // Text compares alphabetically and case-insensitively; BLANK is not an observation.
+    assert_eq!(evaluate("MIN(Products[Color])"), Scalar::String("blue".into()));
+    assert_eq!(evaluate("MAX(Products[Color])"), Scalar::String("Red".into()));
+}
+
+#[test]
+fn a_singleton_column_value_comes_from_the_visible_column() {
+    let model = model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let evaluate = |src: &str, filters: FilterContext| {
+        let bound = Binder::new(&model).bind_expression(&parse_expression(src).expect("parse")).expect("bind");
+        evaluator.evaluate_with(&bound, filters)
+    };
+    // A filter that names a value the column does not hold must not become the column's value.
+    let mut filters = FilterContext::default();
+    filters.set(1, 0, [gridcraft_dax::ScalarKey::String("missing".into())]);
+    assert_eq!(evaluate("SELECTEDVALUE(Date[Date])", filters).expect("selected"), Scalar::Blank);
+    // Two spellings of one value are one value under the `VALUES` collation, so it is a singleton.
+    let mut filters = FilterContext::default();
+    filters.set(0, 0, [gridcraft_dax::ScalarKey::String("East".into()), gridcraft_dax::ScalarKey::String("east".into())]);
+    assert_eq!(evaluate("SELECTEDVALUE(Sales[Region])", filters).expect("selected"), Scalar::String("East".into()));
 }

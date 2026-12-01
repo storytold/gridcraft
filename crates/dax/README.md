@@ -7,16 +7,18 @@ evaluator, a columnar model store and a model-backed PivotTable renderer. It has
 the GridCraft engine.
 
 ```rust
-use gridcraft_dax::{parse_expression, print_expression};
+use gridcraft_dax::{ParseError, parse_expression, print_expression};
 
-let expr = parse_expression("1 + 2 * 3")?;
-assert_eq!(print_expression(&expr), "1 + 2 * 3");
+fn main() -> Result<(), ParseError> {
+    let expr = parse_expression("1 + 2 * 3")?;
+    assert_eq!(print_expression(&expr), "1 + 2 * 3");
 
-let query = gridcraft_dax::parse_query(
-    "DEFINE MEASURE Sales[Margin] = [Sales Amount] - [Total Cost] EVALUATE Sales ORDER BY [Margin] DESC",
-)?;
-assert!(gridcraft_dax::print_query(&query).starts_with("DEFINE\n    MEASURE Sales[Margin] ="));
-# Ok::<(), gridcraft_dax::ParseError>(())
+    let query = gridcraft_dax::parse_query(
+        "DEFINE MEASURE Sales[Margin] = [Sales Amount] - [Total Cost] EVALUATE Sales ORDER BY [Margin] DESC",
+    )?;
+    assert!(gridcraft_dax::print_query(&query).starts_with("DEFINE\n    MEASURE Sales[Margin] ="));
+    Ok(())
+}
 ```
 
 ## Public API
@@ -194,29 +196,31 @@ table below rather than a fixed grammar cascade.
 
 ## Operators
 
-Precedence from the DAX Guide operator table (tighter first); equal precedence evaluates left to
-right, except `^`:
+Precedence from the operator table (tighter first); operators of equal precedence evaluate left to
+right, including `^`:
 
 | Level | Operators | Associativity |
 | --- | --- | --- |
-| 1 | grouping `()`, function calls, `IN` | — (`IN` is an infix operator) |
-| 2 | `^` | right |
+| 1 | grouping `()`, function calls | — |
+| 2 | `^` | left |
 | 3 | unary `+`, `-` | prefix |
 | 4 | `*`, `/` | left |
 | 5 | binary `+`, `-` | left |
 | 6 | `&` | left |
-| 7 | `=`, `==`, `<>`, `<`, `>`, `<=`, `>=` | left |
+| 7 | `=`, `==`, `<>`, `<`, `>`, `<=`, `>=`, `IN` | left |
 | 8 | `NOT` | prefix |
 | 9 | `&&` | left |
 | 10 | `\|\|` | left |
 
 `=` coerces types at evaluation time; `==` is strict equality. This crate only records which
-operator was written. `IN` takes a list (`expr IN { v1, v2 }`) or a table expression
+operator was written. `IN` is a comparison at the same level as `=`, so `1 + 2 IN { 3 }` parses as
+`(1 + 2) IN { 3 }`, and it takes a list (`expr IN { v1, v2 }`) or a table expression
 (`expr IN VALUES(T[Col])`).
 
-Excel evaluates `2^3^2` as `512` (`2^(3^2)`), so `^` is right-associative even though the generic
-DAX Guide note says operators of equal precedence go left to right. Unary minus binds looser than
-`^`: `-2^2` parses as `-(2^2)`.
+Microsoft's operator reference states that operators of equal precedence are ordered from left to
+right, and `^` shares no tier with another operator, so a chain groups left: `2^3^2` is `(2^3)^2` =
+64, the value Excel and Power Pivot produce as well. Unary minus binds looser than `^`: `-2^2` parses
+as `-(2^2)`.
 
 ## Data types and static inference
 
@@ -259,8 +263,11 @@ and `dt` literal engine support) instead of hiding them behind one total order.
 ## Limits, errors and printing
 
 Expressions are capped at 8192 bytes, queries at 1 MiB, and expression nesting at 256 levels; each
-limit produces an error, never a stack overflow. The printer and `Expr::walk` use explicit stacks, and the parser's binary loop is
-iterative for left-associated chains.
+limit produces an error, never a stack overflow. The printer and `Expr::walk` use explicit stacks, and
+the parser's binary loop is iterative, so a left-associated chain does not recurse — but the chain
+still grows the tree one level per operator, and the depth check applies to it: a flat
+`1 + 1 + ... + 1` with more than about 256 terms is rejected as too deeply nested (asserted for a
+1,000-term chain in `src/tests.rs`). Long generated `&&`, `||` or `&` chains hit the same limit.
 
 Numeric literal overflow (an integer outside `i64`, or a decimal outside finite `f64`) and invalid
 date/time literals are lexer errors with the literal's span. Errors carry `message` and a byte
@@ -323,7 +330,7 @@ returns, what its arguments mean and which edge case it handles, in the project'
 | `COUNTROWS` | 0–1 | no | — | BLANK | yes\* | \*The zero-argument form is rejected by Excel's embedded engine; pass a table there. |
 | `COUNTX` | 2 | yes | — | BLANK | yes | Row context; booleans are not counted. |
 | `DISTINCTCOUNT` | 1 | no | — | BLANK | yes | BLANK is one distinct value; totals are non-additive. |
-| `DISTINCTCOUNTNOBLANK` | 1 | no | `DISTINCTCOUNT` | unspecified | no | Excludes BLANK; rejected by Excel's embedded engine. |
+| `DISTINCTCOUNTNOBLANK` | 1 | no | — | unspecified | yes\* | \*Supported from Excel Microsoft 365 engine 16.0.9.17; older embedded engines reject the name. Excludes BLANK, so it is not sugar for `DISTINCTCOUNT` (which counts it). |
 | `MAX` | 1–2 | no | `MAXX`\* | unspecified | yes | \*Only the one-argument column overload is sugar. Two scalars treat BLANK as significant per dax.guide, as 0 per Microsoft Learn. |
 | `MAXA` | 1 | no | — | unspecified | yes | TRUE/FALSE become 1/0; empty result conflicts across sources. |
 | `MAXX` | 2–3 | yes | — | unspecified | yes | Optional third `Variant` compares mixed types per `ORDER BY DESC`. |
@@ -383,12 +390,13 @@ Variadic overloads repeat their last parameter kind for every additional argumen
 }
 ```
 
-`DataModel::parse_formulas` parses each measure and validates table/column/relationship names.
+`DataModel::parse_formulas` parses each measure and validates table, column, measure home-table and
+relationship names.
 `Binder::bind_expression` resolves `Table[Column]`, measures, variables and function calls;
 `Binder::bind_measure` and `Binder::dependency_graph` expose direct measure dependencies and reject
 cycles. `Evaluator::new` pre-binds the measures and evaluates scalar or table expressions with a
-`FilterContext`; `pivot::pivot` groups a measure by row fields. `dax eval`, `dax bind` and
-`dax pivot` expose the same surfaces through the CLI.
+`FilterContext`; `pivot::pivot` groups a measure by row fields on its home table and rejects fields
+that belong to another table, even when the home table has no rows.
 
 The evaluator's core switch implements the scalar spine — literals, operators, `VAR`/`RETURN`,
 context transition, `CALCULATE`/`FILTER`/`ALL`/`VALUES`/`DISTINCT`/`SELECTEDVALUE`, the

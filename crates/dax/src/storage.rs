@@ -59,9 +59,11 @@
 //!   [`TableStorage::numeric_values`] and [`TableStorage::distinct_values`] for the aggregate fast
 //!   paths, `VALUES`/`DISTINCT` and the statistical aggregates. The typed exact aggregates
 //!   ([`TableStorage::sum`], [`TableStorage::min`], [`TableStorage::max`],
-//!   [`TableStorage::aggregate`]) stay the API for typed consumers; the evaluator derives the six
-//!   numeric DAX aggregates from [`TableStorage::numeric_values`] because DAX's `SUM`/`MIN`/`MAX`
-//!   are defined over `f64` observations in this evaluator, not over an exact integer total.
+//!   [`TableStorage::aggregate`]) stay the API for typed consumers. The evaluator reads
+//!   `SUM`/`AVERAGE`/`PRODUCT` from [`TableStorage::numeric_values`] (DAX defines them over `f64`
+//!   observations) and `MIN`/`MAX` from [`TableStorage::min`]/[`TableStorage::max`], which return
+//!   the winning value with its own type — an Int64 column answers an Integer, a date column a
+//!   DateTime.
 //!
 //! What still scans model rows: `FILTER`, `ADDCOLUMNS`, `TOPN` and every other function that
 //! evaluates an expression per row, because those need a row context; plus any model that is not
@@ -92,7 +94,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::DataModel;
-use crate::value::{Scalar, ScalarKey, distinct_key};
+use crate::value::{Scalar, ScalarKey, distinct_key, folded_key};
 
 /// A bitset used for column blank/null bitmaps.
 ///
@@ -851,18 +853,15 @@ impl TableStorage {
         let storage = self.column_checked(column)?;
         let wanted: BTreeSet<ScalarKey> = values.iter().cloned().collect();
         let mut rows = Vec::new();
+        // Filter keys fold text to lower case (the model collation), and so do the labels and the
+        // values they are compared with, so a filter set from `VALUES` matches every spelling.
+        let wanted_folded: BTreeSet<ScalarKey> = wanted.iter().map(folded_key).collect();
         if let Some((dictionary, nulls)) = storage.data().string_parts() {
-            let wanted_text: BTreeSet<&str> = wanted
-                .iter()
-                .filter_map(|key| match key {
-                    ScalarKey::String(text) => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect();
             let blank_wanted = wanted.contains(&ScalarKey::Blank);
             let mut allowed = vec![false; dictionary.len()];
             for (code, text) in dictionary.iter().enumerate() {
-                if wanted_text.contains(text.as_str())
+                let folded = ScalarKey::String(text.to_lowercase());
+                if wanted_folded.contains(&folded)
                     && let Some(slot) = allowed.get_mut(code)
                 {
                     *slot = true;
@@ -889,7 +888,7 @@ impl TableStorage {
         let data = storage.data();
         for row in 0..self.row_count {
             if let Some(value) = data.value(row)
-                && wanted.contains(&ScalarKey::from(&value))
+                && wanted_folded.contains(&distinct_key(&value))
             {
                 rows.push(row);
             }
@@ -1151,6 +1150,13 @@ impl TableStorage {
             if value.is_blank() {
                 continue;
             }
+            // NaN takes part in no ordering: `compare` answers `None` against every value, so a
+            // NaN that arrives first would stick as the extremum and hide the real one. Skip it,
+            // as the row-based MIN/MAX path does when it builds its candidate list. Infinities
+            // still order normally and remain candidates.
+            if matches!(&value, Scalar::Decimal(number) | Scalar::DateTime(number) if number.is_nan()) {
+                continue;
+            }
             let replace = match &best {
                 None => true,
                 Some(current) => value.compare(current).is_some_and(|ordering| ordering == want),
@@ -1393,12 +1399,29 @@ pub struct RelationshipIndex {
     pub from_rows: BTreeMap<ScalarKey, Vec<usize>>,
     /// Key value to row ids in the `to` table.
     pub to_rows: BTreeMap<ScalarKey, Vec<usize>>,
+    /// `from_rows` under the numeric key rule (`value::relationship_key_of`), so a probe with the
+    /// other variant still joins. Kept beside the exact map because integrity reporting needs the
+    /// model's own variant.
+    from_rows_normalized: BTreeMap<ScalarKey, Vec<usize>>,
+    /// `to_rows` under the same rule.
+    to_rows_normalized: BTreeMap<ScalarKey, Vec<usize>>,
 }
 
 impl RelationshipIndex {
     /// Row ids in the `from` table whose key equals `key`; empty when there is no match.
+    ///
+    /// Keys are normalized the same way the index is built (`value::relationship_key_of`), so a
+    /// caller can probe with the plain `ScalarKey` of a value and still join an `Integer` key to a
+    /// `Decimal` or `Currency` one.
     pub fn rows_from(&self, key: &ScalarKey) -> &[usize] {
-        match self.from_rows.get(key) {
+        if crate::value::is_nan_key(key) {
+            return &[];
+        }
+        if let Some(rows) = self.from_rows.get(key) {
+            return rows;
+        }
+        // A numeric key still joins its other variants: `Integer (2)` finds a `Decimal (2.0)` row.
+        match self.from_rows_normalized.get(&crate::value::relationship_key_of(key)) {
             Some(rows) => rows.as_slice(),
             None => &[],
         }
@@ -1406,7 +1429,13 @@ impl RelationshipIndex {
 
     /// Row ids in the `to` table whose key equals `key`; empty when there is no match.
     pub fn rows_to(&self, key: &ScalarKey) -> &[usize] {
-        match self.to_rows.get(key) {
+        if crate::value::is_nan_key(key) {
+            return &[];
+        }
+        if let Some(rows) = self.to_rows.get(key) {
+            return rows;
+        }
+        match self.to_rows_normalized.get(&crate::value::relationship_key_of(key)) {
             Some(rows) => rows.as_slice(),
             None => &[],
         }
@@ -1482,8 +1511,10 @@ impl ModelStorage {
                 to_column,
                 bidirectional: relationship.bidirectional,
                 inactive: relationship.inactive,
-                from_rows: build_key_index(from_storage, from_column),
-                to_rows: build_key_index(to_storage, to_column),
+                from_rows: build_key_index(from_storage, from_column, |value| ScalarKey::from(value)),
+                to_rows: build_key_index(to_storage, to_column, |value| ScalarKey::from(value)),
+                from_rows_normalized: build_key_index(from_storage, from_column, crate::value::relationship_key_of_value),
+                to_rows_normalized: build_key_index(to_storage, to_column, crate::value::relationship_key_of_value),
             });
         }
 
@@ -1627,11 +1658,11 @@ fn storage_round_trips(storage: &TableStorage, table: &crate::model::ModelTable)
     })
 }
 
-fn build_key_index(table: &TableStorage, column: usize) -> BTreeMap<ScalarKey, Vec<usize>> {
+fn build_key_index(table: &TableStorage, column: usize, key: fn(&crate::value::Scalar) -> ScalarKey) -> BTreeMap<ScalarKey, Vec<usize>> {
     let mut index: BTreeMap<ScalarKey, Vec<usize>> = BTreeMap::new();
     for row in 0..table.row_count() {
         if let Some(value) = table.value(column, row) {
-            index.entry(ScalarKey::from(&value)).or_default().push(row);
+            index.entry(key(&value)).or_default().push(row);
         }
     }
     index
@@ -1713,10 +1744,12 @@ fn infer_kind(rows: &[Vec<Scalar>], index: usize) -> ColumnKind {
 }
 
 fn numeric_i64(value: &Scalar) -> i64 {
-    // An Integer is copied as it is: going through f64 would round above 2^53 and make the
-    // columnar path disagree with a row scan.
+    // The stored variant is read directly: `to_number` would route an `i64` above 2^53 through
+    // `f64` and collapse distinct keys into one, which a model with large integer keys does not
+    // survive.
     match value {
-        Scalar::Integer(value) => *value,
+        Scalar::Integer(number) | Scalar::Currency(number) => *number,
+        Scalar::Decimal(number) | Scalar::DateTime(number) => *number as i64,
         other => other.to_number().map_or(0, |number| number as i64),
     }
 }

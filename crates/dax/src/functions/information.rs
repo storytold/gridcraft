@@ -8,9 +8,13 @@
 //! the descriptive signature keeps both positions optional. The `INFO.VIEW.*` functions take no
 //! arguments at all.
 
-use super::{FunctionCategory, FunctionFlags, FunctionSpec, ParamKind, ReturnType, optional, overload, required, spec, variadic};
+use super::{FunctionCategory, FunctionFlags, FunctionSpec, ParamKind, ReturnType, optional, overload, pairs, required, spec, variadic};
 
 /// An `INFO.*` table function with the shared optional restriction-pair syntax.
+///
+/// The restrictions are name/value pairs, so only an even argument count is offered: an INFO
+/// evaluator has no way to apply a dangling name, which is why the catalog carries no
+/// one-`Text` overload for it.
 macro_rules! info {
     ($name:literal, $description:literal) => {
         spec(
@@ -19,7 +23,7 @@ macro_rules! info {
             0,
             usize::MAX,
             &[optional("RestrictionName", ParamKind::Text), optional("RestrictionValue", ParamKind::Any)],
-            &[overload(&[]), overload(&[ParamKind::Text]), variadic(&[ParamKind::Text, ParamKind::Any])],
+            &[overload(&[]), pairs(&[ParamKind::Text, ParamKind::Any])],
             ReturnType::Table,
             FunctionFlags::new(false, false, false, false, false),
             $description,
@@ -69,7 +73,9 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         "Returns TRUE when the table has a row whose values equal every supplied value, in \
          column order. The IN operator executes this function; comparisons are strict, so \
          BLANK does not match 0.",
-        &["CONTAINSROW ( { \"Red\", \"Blue\" }, Product[Color] )", "CONTAINSROW ( Sales, Sales[ProductKey], 1 )"],
+        // The first argument is the row to test against, so both examples pair a one-column table
+        // (a constructor, or a table expression) with exactly one scalar value.
+        &["CONTAINSROW ( { \"Red\", \"Blue\" }, \"Red\" )", "CONTAINSROW ( VALUES ( Sales[ProductKey] ), 1 )"],
     ),
     spec(
         "CONTAINSSTRING",
@@ -106,9 +112,10 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         &[overload(&[])],
         ReturnType::String,
         FunctionFlags::new(false, true, false, true, false),
-        "Returns the CustomData connection-string property supplied by the client, or BLANK when \
-         the connection did not define it. It does not inspect the data model or the filter \
-         context.",
+        "Returns the CustomData connection-string property supplied by the client, or an empty \
+         string when the connection did not define it. It does not inspect the data model or the \
+         filter context. GridCraft has no client connection string in a workbook, so the \
+         evaluator always answers the empty string.",
         &["CUSTOMDATA ()"],
     ),
     spec(
@@ -850,7 +857,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             overload(&[ParamKind::Reference, ParamKind::Text, ParamKind::Text]),
         ],
         ReturnType::String,
-        FunctionFlags::new(false, true, false, false, true),
+        FunctionFlags::new(false, false, false, false, true),
         "Text name of a table, column, measure or calendar. Component selects TABLE, COLUMN, \
          MEASURE, CALENDAR, FULL, SELF or PARENT; Escaped selects ESCAPED, UNESCAPED or \
          MINIMALLYESCAPED. Variables and dynamic expressions are not accepted.",

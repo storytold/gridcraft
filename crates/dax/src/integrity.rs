@@ -536,7 +536,7 @@ fn key_occurrences(table: &ModelTable, column: usize) -> BTreeMap<ScalarKey, Occ
     let mut keys: BTreeMap<ScalarKey, Occurrence> = BTreeMap::new();
     for (row, cells) in table.rows.iter().enumerate() {
         let value = cells.get(column).unwrap_or(&blank);
-        keys.entry(ScalarKey::from(value)).or_default().push(row);
+        keys.entry(crate::value::relationship_key_of_value(value)).or_default().push(row);
     }
     keys
 }
@@ -555,8 +555,10 @@ fn storage_facts(storage: &ModelStorage, relationship: &RelationshipIndex, index
         inactive: relationship.inactive,
         from_rows: storage.table(relationship.from_table).map_or(0, TableStorage::row_count),
         to_rows: storage.table(relationship.to_table).map_or(0, TableStorage::row_count),
-        from_keys: relationship.from_rows.iter().map(|(key, rows)| (key.clone(), Occurrence::from_rows(rows))).collect(),
-        to_keys: relationship.to_rows.iter().map(|(key, rows)| (key.clone(), Occurrence::from_rows(rows))).collect(),
+        // A numeric key is compared under the relationship rule, so `Integer (2)` and
+        // `Decimal (2.0)` are one key rather than an orphan plus a duplicate.
+        from_keys: relationship.from_rows.iter().map(|(key, rows)| (crate::value::relationship_key_of(key), Occurrence::from_rows(rows))).collect(),
+        to_keys: relationship.to_rows.iter().map(|(key, rows)| (crate::value::relationship_key_of(key), Occurrence::from_rows(rows))).collect(),
     }
 }
 
@@ -571,8 +573,10 @@ fn column_name_of(storage: &ModelStorage, table: usize, column: usize) -> String
 /// Runs every per-relationship check and returns its summary plus its findings.
 fn check_relationship(facts: &RelationshipFacts) -> (RelationshipCheck, Vec<IntegrityFinding>) {
     let mut findings: Vec<IntegrityFinding> = Vec::new();
-    let from_unique = facts.from_keys.iter().filter(|(key, _)| !is_blank(key)).all(|(_, occurrence)| occurrence.total <= 1);
-    let to_unique = facts.to_keys.iter().filter(|(key, _)| !is_blank(key)).all(|(_, occurrence)| occurrence.total <= 1);
+    let from_unique =
+        facts.from_keys.iter().filter(|(key, _)| !is_blank(key) && !crate::value::is_nan_key(key)).all(|(_, occurrence)| occurrence.total <= 1);
+    let to_unique =
+        facts.to_keys.iter().filter(|(key, _)| !is_blank(key) && !crate::value::is_nan_key(key)).all(|(_, occurrence)| occurrence.total <= 1);
     let actual = match (from_unique, to_unique) {
         (true, true) => Cardinality::OneToOne,
         (false, true) => Cardinality::OneToMany,
@@ -580,14 +584,21 @@ fn check_relationship(facts: &RelationshipFacts) -> (RelationshipCheck, Vec<Inte
         (false, false) => Cardinality::ManyToMany,
     };
 
+    // A NaN foreign key is a distinct non-blank key (it is reported as an orphan), so it counts
+    // here even though it never matches.
     let from_keys = facts.from_keys.iter().filter(|(key, _)| !is_blank(key)).count();
+    // A NaN on the one side is a distinct non-blank key too (it is just never a match and never
+    // a duplicate), so the count includes it.
     let to_keys = facts.to_keys.iter().filter(|(key, _)| !is_blank(key)).count();
 
     let mut orphan_keys = 0usize;
     let mut orphan_rows = 0usize;
     let mut reported = 0usize;
     for (key, occurrence) in &facts.from_keys {
-        if is_blank(key) || facts.to_keys.contains_key(key) {
+        // A NaN key can never join, so it is reported as an orphan rather than silently skipped;
+        // a NaN on the one side is not a key at all, so it is never a match.
+        let matched = !crate::value::is_nan_key(key) && facts.to_keys.contains_key(key);
+        if is_blank(key) || matched {
             continue;
         }
         orphan_keys += 1;
@@ -622,7 +633,7 @@ fn check_relationship(facts: &RelationshipFacts) -> (RelationshipCheck, Vec<Inte
     let mut duplicate_to_keys = 0usize;
     let mut reported = 0usize;
     for (key, occurrence) in &facts.to_keys {
-        if is_blank(key) || occurrence.total <= 1 {
+        if is_blank(key) || crate::value::is_nan_key(key) || occurrence.total <= 1 {
             continue;
         }
         duplicate_to_keys += 1;
@@ -749,6 +760,9 @@ fn display_key(key: &ScalarKey) -> String {
     match key.to_scalar() {
         Scalar::Blank => "BLANK".to_string(),
         Scalar::String(text) => format!("`{text}`"),
+        // A numeric key is normalized to `Decimal` for comparison, so an integral one prints
+        // without the fraction: `key 7`, not `key 7.0`.
+        Scalar::Decimal(value) if value.fract() == 0.0 => format!("{value:.0}"),
         other => other.to_text(),
     }
 }

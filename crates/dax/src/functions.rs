@@ -231,6 +231,10 @@ pub struct Overload {
     pub params: &'static [ParamKind],
     /// When true, the last parameter kind repeats for every additional argument.
     pub variadic: bool,
+    /// When true with [`Overload::variadic`], the parameter prefix repeats in whole cycles
+    /// instead of repeating only the last kind: `INFO.*` restriction pairs accept
+    /// `Text, Any, Text, Any, ...` but never a dangling name.
+    pub pairs: bool,
 }
 
 impl Overload {
@@ -240,21 +244,35 @@ impl Overload {
 
     /// Whether this overload accepts exactly `arity` arguments.
     pub const fn matches(self, arity: usize) -> bool {
+        if self.variadic && self.pairs {
+            return arity >= self.params.len() && (arity - self.params.len()).is_multiple_of(self.params.len());
+        }
         if self.variadic { arity >= self.params.len() } else { arity == self.params.len() }
     }
 
-    /// The parameter kind at `index`; a variadic overload repeats its last kind.
+    /// The parameter kind at `index`; a variadic overload repeats its last kind, while a
+    /// pair-variadic one repeats the whole prefix so kinds alternate.
     pub fn kind_at(self, index: usize) -> Option<ParamKind> {
+        if self.variadic && self.pairs {
+            return self.params.get(index % self.params.len()).copied();
+        }
         self.params.get(index).copied().or_else(|| if self.variadic { self.params.last().copied() } else { None })
     }
 }
 
 pub const fn overload(params: &'static [ParamKind]) -> Overload {
-    Overload { params, variadic: false }
+    Overload { params, variadic: false, pairs: false }
 }
 
 pub const fn variadic(params: &'static [ParamKind]) -> Overload {
-    Overload { params, variadic: true }
+    Overload { params, variadic: true, pairs: false }
+}
+
+/// A variadic overload whose parameters repeat as whole name/value pairs: `INFO.*`
+/// restrictions accept `Text, Any` cycles, so odd arities are rejected while every even
+/// arity validates.
+pub const fn pairs(params: &'static [ParamKind]) -> Overload {
+    Overload { params, variadic: true, pairs: true }
 }
 
 /// A complete catalog record.
@@ -507,11 +525,13 @@ pub static AGGREGATION: [FunctionSpec; 22] = [
         params: &[required("ColumnName", ParamKind::Column)],
         overloads: &[overload(&[ParamKind::Column])],
         return_type: ReturnType::Integer,
-        flags: FunctionFlags::new(false, false, false, false, true),
-        sugar_of: Some("DISTINCTCOUNT"),
+        // dax.guide marks it Excel-compatible from Microsoft 365 engine 16.0.9.17.
+        flags: FunctionFlags::new(false, false, false, true, true),
+        sugar_of: None,
         blank_policy: BlankPolicy::Unspecified,
-        description: "Counts distinct values in a column, excluding BLANK. Syntax sugar for \
-                      DISTINCTCOUNT with an ISBLANK filter. Not available to Excel's embedded engine.",
+        description: "Counts distinct values in a column, excluding BLANK — DISTINCTCOUNT counts \
+                      BLANK, so this is not pure sugar for it. Newer Excel engines (Microsoft 365 \
+                      from 16.0.9.17) support it; older embedded versions reject the name.",
         examples: &["DISTINCTCOUNTNOBLANK ( Store[Area Manager] )"],
     },
     FunctionSpec {
@@ -523,10 +543,10 @@ pub static AGGREGATION: [FunctionSpec; 22] = [
         overloads: &[overload(&[ParamKind::Column]), overload(&[ParamKind::Scalar, ParamKind::Scalar])],
         return_type: ReturnType::Any,
         flags: standard(false),
-        sugar_of: Some("MAXX"),
+        sugar_of: None,
         blank_policy: BlankPolicy::Unspecified,
-        description: "With one argument, the largest non-blank value of a column (internally \
-                      MAXX); text compares alphabetically and logical values are unsupported. With \
+        description: "With one argument, the largest non-blank value of a column (the same result \
+                      MAXX gives over the column); text compares alphabetically and logical values are unsupported. With \
                       two arguments, the larger scalar, where BLANK is significant per dax.guide \
                       but treated as zero by Microsoft Learn.",
         examples: &["MAX ( Sales[Net Price] )", "MAX ( 10000, [Sales Amount] )", "MAX ( 3, 5 )"],
@@ -572,10 +592,10 @@ pub static AGGREGATION: [FunctionSpec; 22] = [
         overloads: &[overload(&[ParamKind::Column]), overload(&[ParamKind::Scalar, ParamKind::Scalar])],
         return_type: ReturnType::Any,
         flags: standard(false),
-        sugar_of: Some("MINX"),
+        sugar_of: None,
         blank_policy: BlankPolicy::Unspecified,
-        description: "With one argument, the smallest non-blank value of a column (internally \
-                      MINX); text compares alphabetically and logical values are unsupported. With \
+        description: "With one argument, the smallest non-blank value of a column (the same result \
+                      MINX gives over the column); text compares alphabetically and logical values are unsupported. With \
                       two arguments, the smaller scalar, where BLANK is significant per dax.guide \
                       but treated as zero by Microsoft Learn.",
         examples: &["MIN ( Sales[Net Price] )", "MIN ( 5000000, [Sales Amount] )", "MIN ( 3, 5 )"],

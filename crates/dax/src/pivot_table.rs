@@ -14,7 +14,8 @@
 //!   value is a column read, so the model rows are neither walked nor cloned
 //!   ([`PivotTable::render_with_stats`] reports the counters).
 //! * Filters are applied first: a row must match every filter. A filter's `allowed` list is a set
-//!   of exact scalar values (case-sensitive for strings); an empty `allowed` list keeps no rows.
+//!   of scalar values matched with the model collation (text ignores case, like `=`); an empty
+//!   `allowed` list keeps no rows.
 //! * Row- and column-field values are grouped ascending in [`ScalarKey`] order, so BLANK sorts
 //!   first and is a group of its own (`(Blank)` in labels).
 //! * Cells are evaluated through the normal evaluator with a [`FilterContext`] holding the filters
@@ -32,8 +33,9 @@
 //! * A source row's related value is the related row's column, found through the storage's
 //!   [`RelationshipIndex`](crate::storage::RelationshipIndex) key indexes (or through the model
 //!   rows when the model is not faithfully materialized). A key with no related row groups as
-//!   BLANK. A key duplicated on the one side resolves to the **lowest row id**, so a source row
-//!   still reaches exactly one related row and its measure value is counted once.
+//!   BLANK. A key duplicated on the one side resolves to the **lowest row id** for the group
+//!   label; the cell filter still passes every related key, so the measure follows the key set
+//!   (see the duplicate-key note below).
 //! * The path must be unique. Two active relationships between the same pair of tables, or a
 //!   second chain to the same table (what a cycle in the relationship graph offers), are rejected
 //!   ([`PivotTableError::AmbiguousFieldPath`]) because a pivot field names a table and a column,
@@ -45,10 +47,15 @@
 //!   rejected ([`PivotTableError::ForeignField`]).
 //! * A cell of a related field's group is evaluated with the group value as a filter on the
 //!   *related table*, so the evaluator's own relationship propagation (through the same indexes,
-//!   over any number of hops) restricts the source table. A source row whose key has no related
-//!   row — an orphan key, shown as `(Blank)` — belongs to the related table's BLANK member, so the
-//!   `(Blank)` cell counts it and the leaf rows still add up to the grand total. A BLANK foreign
-//!   key is an orphan as well: a relationship never joins one.
+//!   over any number of hops) restricts the source table. A group value the relationship cannot
+//!   resolve — an orphan key, shown as `(Blank)` — therefore selects no source rows and the
+//!   measure returns its empty-set value (BLANK for `SUM`), the model's inner-join semantics.
+//!   A BLANK foreign key is an orphan for the same reason and never joins a one-side row, even one
+//!   whose key is BLANK: the cell filter and the relationship join both drop it, which is the
+//!   VertiPaq rule the related-pivot suites pin.
+//!   A related field whose one side repeats a key resolves to its lowest row id for the *label*,
+//!   while the cell's filter passes every related key, so a source row can be counted in more than
+//!   one leaf cell in such a model; `integrity` reports that duplicate one-side key.
 //!   A label column of a related field is named `Table[Column]`, so two dimensions with a column
 //!   of the same name stay distinguishable; source-table fields keep the bare column name.
 //!
@@ -129,12 +136,14 @@ pub enum PivotLayout {
 ///
 /// An empty `allowed` list keeps nothing (the pivot renders no rows), unless [`PivotFilter::all`]
 /// is set: that is the page field's `(All)` — a filter that names its field but keeps every value.
-/// Values compare exactly; string values are case-sensitive.
+/// Values are matched with the model collation: text compares case-insensitively, like `=`, and
+/// everything else exactly.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PivotFilter {
     /// A field reference in `Table[Column]` form, resolved with [`crate::pivot::pivot_fields`].
     pub field: String,
-    /// The allowed values. Membership is exact scalar equality.
+    /// The allowed values, matched with the model collation: text compares case-insensitively,
+    /// everything else exactly.
     #[serde(default)]
     pub allowed: Vec<Scalar>,
     /// Keep every value (`(All)` in Excel): the filter is shown but restricts nothing. `allowed`
@@ -408,20 +417,23 @@ impl<'a> Plan<'a> {
             SourceRows::Columns { storage, rows } => {
                 for row in rows {
                     let values = self.column_group_values(storage, row, &self.row_fields);
-                    row_groups.entry(values.iter().map(ScalarKey::from).collect()).or_insert(values);
+                    // The group key folds text exactly like the cell filter, so `East` and
+                    // `east` are one leaf; the first spelling seen is the one displayed.
+                    row_groups.entry(values.iter().map(crate::value::distinct_key).collect()).or_insert(values);
                     if !self.column_fields.is_empty() {
                         let values = self.column_group_values(storage, row, &self.column_fields);
-                        column_groups.entry(values.iter().map(ScalarKey::from).collect()).or_insert(values);
+                        column_groups.entry(values.iter().map(crate::value::distinct_key).collect()).or_insert(values);
                     }
                 }
             }
             SourceRows::Rows(rows) => {
+                let lookups = hop_key_lookups(self.model, self.row_fields.iter().chain(&self.column_fields));
                 for row in rows.iter() {
-                    let values = self.model_group_values(row, &self.row_fields);
-                    row_groups.entry(values.iter().map(ScalarKey::from).collect()).or_insert(values);
+                    let values = self.model_group_values(&lookups, row, &self.row_fields);
+                    row_groups.entry(values.iter().map(crate::value::distinct_key).collect()).or_insert(values);
                     if !self.column_fields.is_empty() {
-                        let values = self.model_group_values(row, &self.column_fields);
-                        column_groups.entry(values.iter().map(ScalarKey::from).collect()).or_insert(values);
+                        let values = self.model_group_values(&lookups, row, &self.column_fields);
+                        column_groups.entry(values.iter().map(crate::value::distinct_key).collect()).or_insert(values);
                     }
                 }
             }
@@ -449,7 +461,7 @@ impl<'a> Plan<'a> {
                 previous_leaf = Some(row_group.values.clone());
             }
             for group in &columns {
-                let context = self.filter_context(&row_group.key, &group.key);
+                let context = self.filter_context(&row_group.values, &group.values);
                 for measure in &self.measures {
                     let value = self.evaluator.evaluate_measure(measure, context.clone()).map_err(PivotError::from)?;
                     out.push(value);
@@ -513,7 +525,7 @@ impl<'a> Plan<'a> {
     fn passes(&self, row: &[Scalar]) -> bool {
         self.filters.iter().all(|(field, allowed)| {
             let value = row.get(field.field.column).cloned().unwrap_or(Scalar::Blank);
-            allowed.contains(&ScalarKey::from(&value))
+            allowed.iter().any(|allowed| crate::value::folded_key(allowed) == crate::value::distinct_key(&value))
         })
     }
 
@@ -522,16 +534,16 @@ impl<'a> Plan<'a> {
         fields.iter().map(|field| column_field_value(storage, self.table, row, field)).collect()
     }
 
-    /// The values of `fields` for one source model row.
-    fn model_group_values(&self, row: &[Scalar], fields: &[BoundField]) -> Vec<Scalar> {
-        fields.iter().map(|field| model_field_value(self.model, row, field)).collect()
+    /// The values of `fields` for one source model row, through the prebuilt hop indexes.
+    fn model_group_values(&self, lookups: &HopKeyLookups, row: &[Scalar], fields: &[BoundField]) -> Vec<Scalar> {
+        fields.iter().map(|field| model_field_value(self.model, lookups, row, field)).collect()
     }
 
     /// The filter context of one cell: the filters plus the row and column group values.
     ///
     /// A related field's group value is set on the related table, so the evaluator's relationship
     /// propagation restricts the source table exactly as a slicer on that dimension would.
-    fn filter_context(&self, row_key: &[ScalarKey], column_key: &[ScalarKey]) -> FilterContext {
+    fn filter_context(&self, row_values: &[Scalar], column_values: &[Scalar]) -> FilterContext {
         let mut context = FilterContext::default();
         // Several filters on one column intersect, the same way `passes` ANDs them for the groups:
         // the last one must not silently win in the cells while the groups use all of them.
@@ -539,7 +551,7 @@ impl<'a> Plan<'a> {
         for (field, allowed) in &self.filters {
             let key = (field.field.table, field.field.column);
             match merged.get_mut(&key) {
-                Some(existing) => *existing = existing.intersection(allowed).cloned().collect(),
+                Some(existing) => *existing = crate::value::fold_intersect(existing, allowed),
                 None => {
                     merged.insert(key, allowed.clone());
                 }
@@ -548,11 +560,13 @@ impl<'a> Plan<'a> {
         for ((table, column), allowed) in merged {
             context.set(table, column, allowed);
         }
-        for (field, key) in self.row_fields.iter().zip(row_key) {
-            narrow_to_key(&mut context, field.field.table, field.field.column, key);
+        // The group values keep their own variant and case, so a date group stays a date for
+        // `SELECTEDVALUE`; matching folds both sides inside `narrow_to_key`.
+        for (field, value) in self.row_fields.iter().zip(row_values) {
+            narrow_to_key(&mut context, field.field.table, field.field.column, &ScalarKey::from(value));
         }
-        for (field, key) in self.column_fields.iter().zip(column_key) {
-            narrow_to_key(&mut context, field.field.table, field.field.column, key);
+        for (field, value) in self.column_fields.iter().zip(column_values) {
+            narrow_to_key(&mut context, field.field.table, field.field.column, &ScalarKey::from(value));
         }
         context
     }
@@ -565,19 +579,19 @@ impl<'a> Plan<'a> {
         for (index, entry) in leaves.iter().enumerate() {
             let key: &[ScalarKey] = entry.0.as_slice();
             let values: &[Scalar] = entry.1.as_slice();
-            out.push(ColumnGroup { key: key.to_vec(), values: values.to_vec(), is_total: false });
+            out.push(ColumnGroup { values: values.to_vec(), is_total: false });
             if !self.pivot.column_subtotals {
                 continue;
             }
             let next = leaves.get(index + 1).map(|entry| entry.0.as_slice());
             for level in (1..levels).rev() {
                 if prefix_closed(key, next, level) {
-                    out.push(ColumnGroup { key: key[..level].to_vec(), values: values[..level].to_vec(), is_total: true });
+                    out.push(ColumnGroup { values: values[..level].to_vec(), is_total: true });
                 }
             }
         }
         if self.pivot.grand_totals && levels > 0 && !groups.is_empty() {
-            out.push(ColumnGroup { key: Vec::new(), values: Vec::new(), is_total: true });
+            out.push(ColumnGroup { values: Vec::new(), is_total: true });
         }
         out
     }
@@ -590,19 +604,19 @@ impl<'a> Plan<'a> {
         for (index, entry) in leaves.iter().enumerate() {
             let key: &[ScalarKey] = entry.0.as_slice();
             let values: &[Scalar] = entry.1.as_slice();
-            out.push(RowGroup { key: key.to_vec(), values: values.to_vec(), kind: RowKind::Leaf });
+            out.push(RowGroup { values: values.to_vec(), kind: RowKind::Leaf });
             if !self.pivot.row_subtotals || levels < 2 {
                 continue;
             }
             let next = leaves.get(index + 1).map(|entry| entry.0.as_slice());
             for level in (1..levels).rev() {
                 if prefix_closed(key, next, level) {
-                    out.push(RowGroup { key: key[..level].to_vec(), values: values[..level].to_vec(), kind: RowKind::Subtotal(level) });
+                    out.push(RowGroup { values: values[..level].to_vec(), kind: RowKind::Subtotal(level) });
                 }
             }
         }
         if self.pivot.grand_totals && levels > 0 && !groups.is_empty() {
-            out.push(RowGroup { key: Vec::new(), values: Vec::new(), kind: RowKind::GrandTotal });
+            out.push(RowGroup { values: Vec::new(), kind: RowKind::GrandTotal });
         }
         out
     }
@@ -647,9 +661,17 @@ impl<'a> Plan<'a> {
                         let deepest = row.values.len().saturating_sub(1);
                         // Blank a label only while every level up to it repeats the previous leaf:
                         // a new ancestor starts a new group, so its inner labels show again.
+                        // The predecessor check uses the folded key: `East` and `east` are one
+                        // ancestor, so the repeated label blanks while the value shown keeps its
+                        // own spelling.
                         let mut same_prefix = previous_leaf.is_some();
                         for (level, (cell, value)) in cells.iter_mut().zip(&row.values).enumerate() {
-                            same_prefix = same_prefix && previous_leaf.is_some_and(|previous| previous.get(level) == Some(value));
+                            same_prefix = same_prefix
+                                && previous_leaf.is_some_and(|previous| {
+                                    previous.get(level).is_some_and(|earlier| {
+                                        crate::value::folded_key(&ScalarKey::from(earlier)) == crate::value::folded_key(&ScalarKey::from(value))
+                                    })
+                                });
                             let repeats = level < deepest && same_prefix;
                             *cell = if repeats { Scalar::Blank } else { value.clone() };
                         }
@@ -702,10 +724,9 @@ impl<'a> Plan<'a> {
 
 /// One rendered column group: a leaf column-field combination, or a subtotal/grand-total column.
 struct ColumnGroup {
-    /// The column-field values constrained by this group; a prefix for subtotals, empty for the
-    /// grand total.
-    key: Vec<ScalarKey>,
-    /// The group's column-field values, parallel to `key`.
+    /// The group's column-field values, crossing the row/column layout; a prefix for a subtotal,
+    /// empty for the grand total. They keep their own variant and case so the cell's filter can
+    /// rebuild the scalar.
     values: Vec<Scalar>,
     /// `true` for a subtotal or grand-total group.
     is_total: bool,
@@ -723,10 +744,8 @@ impl ColumnGroup {
 
 /// One rendered row.
 struct RowGroup {
-    /// The row-field values constrained by this row; a prefix for subtotals, empty for the grand
-    /// total.
-    key: Vec<ScalarKey>,
-    /// The row's field values, parallel to `key`.
+    /// The row's field values; a prefix for a subtotal, empty for the grand total. They keep their
+    /// own variant and case so the cell's filter can rebuild the scalar.
     values: Vec<Scalar>,
     kind: RowKind,
 }
@@ -991,8 +1010,9 @@ fn storage_mirrors_model(storage: &ModelStorage, model: &DataModel) -> bool {
 /// relationship hops through the substrate's key indexes.
 ///
 /// A hop whose key has no related row (an orphan key) yields BLANK, like `RELATED`. A key
-/// duplicated on the one side resolves to the lowest row id, so a source row reaches at most one
-/// related row and its measure value is never counted twice.
+/// duplicated on the one side resolves to the lowest row id for the label only: the cell's filter
+/// passes every related key, so a duplicated one-side key can put a source row in more than one
+/// leaf cell (`integrity` reports it as a duplicate key).
 fn column_field_value(storage: &ModelStorage, table: usize, row: usize, field: &BoundField) -> Scalar {
     let mut current_table = table;
     let mut current_row = row;
@@ -1018,7 +1038,7 @@ fn column_field_value(storage: &ModelStorage, table: usize, row: usize, field: &
 /// The row-scan counterpart of [`column_field_value`]: the same hops, matched by key equality over
 /// the related table's rows and resolving a duplicate key to the lowest row, so both paths group
 /// identically.
-fn model_field_value(model: &DataModel, row: &[Scalar], field: &BoundField) -> Scalar {
+fn model_field_value(model: &DataModel, lookups: &HopKeyLookups, row: &[Scalar], field: &BoundField) -> Scalar {
     let mut current = row;
     for hop in &field.hops {
         let key = ScalarKey::from(&current.get(hop.from_column).cloned().unwrap_or(Scalar::Blank));
@@ -1027,14 +1047,51 @@ fn model_field_value(model: &DataModel, row: &[Scalar], field: &BoundField) -> S
         if key == ScalarKey::Blank {
             return Scalar::Blank;
         }
-        let matched = model
-            .tables
-            .get(hop.to_table)
-            .and_then(|table| table.rows.iter().find(|row| row.get(hop.to_column).is_some_and(|value| ScalarKey::from(value) == key)));
+        if crate::value::is_nan_key(&key) {
+            return Scalar::Blank;
+        }
+        let matched = lookups
+            .get(&(hop.to_table, hop.to_column))
+            .and_then(|index| index.get(&crate::value::relationship_key_of(&key)).copied())
+            .and_then(|row_id| model.tables.get(hop.to_table).and_then(|table| table.rows.get(row_id)));
         let Some(next) = matched else { return Scalar::Blank };
         current = next;
     }
     current.get(field.field.column).cloned().unwrap_or(Scalar::Blank)
+}
+
+/// Key indexes for the model-row grouping path, one per distinct hop: `(to_table, to_column)` to
+/// the lowest row id carrying each key.
+type HopKeyLookups = BTreeMap<(usize, usize), BTreeMap<ScalarKey, usize>>;
+
+/// Builds a [`HopKeyLookups`] entry for every hop of `fields`.
+///
+/// A duplicated key keeps the lowest row id, matching the `find` the lookup replaces, so a source
+/// row still reaches at most one related row. A row too short to hold the key column has no key,
+/// exactly as that `find` never matched it.
+fn hop_key_lookups<'a>(model: &DataModel, fields: impl IntoIterator<Item = &'a BoundField>) -> HopKeyLookups {
+    let mut lookups = HopKeyLookups::new();
+    for field in fields {
+        for hop in &field.hops {
+            if lookups.contains_key(&(hop.to_table, hop.to_column)) {
+                continue;
+            }
+            let mut index = BTreeMap::new();
+            if let Some(table) = model.tables.get(hop.to_table) {
+                for (row_id, row) in table.rows.iter().enumerate() {
+                    if let Some(value) = row.get(hop.to_column) {
+                        let key = crate::value::relationship_key_of_value(value);
+                        // A NaN never joins, so it is not in the lookup.
+                        if !crate::value::is_nan_key(&key) {
+                            index.entry(key).or_insert(row_id);
+                        }
+                    }
+                }
+            }
+            lookups.insert((hop.to_table, hop.to_column), index);
+        }
+    }
+    lookups
 }
 
 /// Narrows `context` to the single group value `key` on `(table, column)`, intersecting with any
@@ -1045,9 +1102,11 @@ fn model_field_value(model: &DataModel, row: &[Scalar], field: &BoundField) -> S
 /// off-diagonal combination leaves the column's filter empty, and an empty filter matches no row,
 /// so the cell is BLANK rather than the other axis's total.
 pub(crate) fn narrow_to_key(context: &mut FilterContext, table: usize, column: usize, key: &ScalarKey) {
+    // The stored keys keep their variants; the comparison folds both sides.
+    let folded = crate::value::folded_key(key);
     match context.filters.get(&(table, column)) {
         // The intersection with `{key}` is empty: no row can satisfy both axes.
-        Some(allowed) if !allowed.contains(key) => context.set(table, column, std::iter::empty()),
+        Some(allowed) if !allowed.iter().any(|allowed| crate::value::folded_key(allowed) == folded) => context.set(table, column, std::iter::empty()),
         _ => context.set(table, column, [key.clone()]),
     }
 }
@@ -1156,9 +1215,10 @@ mod tests {
             hops: vec![Hop { relationship: 0, from_column: 0, to_table: 1, to_column: 0 }],
             label: "Product[Name]".into(),
         };
+        let lookups = hop_key_lookups(&model, [&field]);
         let blank_key_row = model.tables[0].rows.first().cloned().unwrap_or_default();
-        assert_eq!(model_field_value(&model, &blank_key_row, &field), Scalar::Blank);
+        assert_eq!(model_field_value(&model, &lookups, &blank_key_row, &field), Scalar::Blank);
         let matched_row = model.tables[0].rows.get(1).cloned().unwrap_or_default();
-        assert_eq!(model_field_value(&model, &matched_row, &field), Scalar::String("Widget".into()));
+        assert_eq!(model_field_value(&model, &lookups, &matched_row, &field), Scalar::String("Widget".into()));
     }
 }
