@@ -264,10 +264,30 @@ fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Cont
                     }
                 }
             },
-            BoundExpr::Literal(Literal::Integer(_)) | BoundExpr::Literal(Literal::Decimal(_)) => {
-                // A numeric literal after the axis is the documented `reset` argument (`0` means
-                // no reset), not a constant sort key.
+            BoundExpr::Literal(Literal::Integer(value)) => {
+                // A numeric literal after the axis is the documented `reset` argument. Zero is the
+                // documented no-op; any other reset needs the column hierarchy this flat axis does
+                // not model, so it is rejected instead of silently returning a boundary row.
+                if *value != 0 {
+                    return Err(EvalError::new(format!("{name} cannot apply reset {value}: the flat axis has no column hierarchy")));
+                }
             }
+            BoundExpr::Literal(Literal::Decimal(value)) => {
+                if *value != 0.0 {
+                    return Err(EvalError::new(format!("{name} cannot apply reset {value}: the flat axis has no column hierarchy")));
+                }
+            }
+            BoundExpr::Unary { op: UnaryOp::Neg, expr } => match &**expr {
+                // A negated numeric literal (`-1`) is a nonzero reset too; it must not become a
+                // constant sort key.
+                BoundExpr::Literal(Literal::Integer(value)) if *value != 0 => {
+                    return Err(EvalError::new(format!("{name} cannot apply reset -{value}: the flat axis has no column hierarchy")));
+                }
+                BoundExpr::Literal(Literal::Decimal(value)) if *value != 0.0 => {
+                    return Err(EvalError::new(format!("{name} cannot apply reset -{value}: the flat axis has no column hierarchy")));
+                }
+                _ => keys.push((arg, false)),
+            },
             other => keys.push((other, false)),
         }
     }

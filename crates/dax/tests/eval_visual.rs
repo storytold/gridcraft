@@ -122,7 +122,7 @@ fn first_and_last_default_to_the_axis_grouping_order() {
 }
 
 #[test]
-fn first_and_last_ignore_a_numeric_reset_argument() {
+fn first_and_last_accept_reset_zero_and_reject_nonzero() {
     // The rows are stored out of Id order. A trailing numeric literal is the documented `reset`
     // slot (`0` means no reset), not a constant sort key: with a constant key every row ties and
     // the stable sort would return the first stored row (90) instead of the first axis row (10).
@@ -149,6 +149,15 @@ fn first_and_last_ignore_a_numeric_reset_argument() {
     };
     assert_eq!(run("ADDCOLUMNS(Axis, \"R\", FIRST(Axis[Amount], ROWS))"), Scalar::Integer(10));
     assert_eq!(run("ADDCOLUMNS(Axis, \"R\", FIRST(Axis[Amount], ROWS, 0))"), Scalar::Integer(10), "reset 0 does not change the ordering");
+    // A nonzero reset has no flat-axis meaning; rejecting it is deterministic instead of silently
+    // taking the full-axis boundary.
+    for reset in ["1", "-1", "0.5"] {
+        let source = format!("ADDCOLUMNS(Axis, \"R\", FIRST(Axis[Amount], ROWS, {reset}))");
+        let expr = parse_expression(&source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator.evaluate_table(&bound).expect_err("nonzero reset is unsupported");
+        assert!(error.message.contains("reset"), "{reset}: {error}");
+    }
 }
 
 #[test]
@@ -491,4 +500,24 @@ fn first_and_last_apply_the_blanks_policy_without_an_order_clause() {
     };
     assert_eq!(run("ADDCOLUMNS(Sales, \"R\", FIRST(Sales[V], ROWS, \"LAST\"))"), Scalar::Integer(5));
     assert_eq!(run("ADDCOLUMNS(Sales, \"R\", FIRST(Sales[V], ROWS, \"FIRST\"))"), Scalar::Blank);
+}
+
+#[test]
+fn debug_bound_first_reset() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Axis".into(),
+            columns: vec![
+                ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![vec![Scalar::Integer(2), Scalar::Integer(90)]],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let expr = parse_expression("ADDCOLUMNS(Axis, \"R\", FIRST(Axis[Amount], ROWS, 1))").expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    eprintln!("BOUND: {bound:?}");
 }

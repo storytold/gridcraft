@@ -428,6 +428,20 @@ fn groupby_groups_a_summarized_result_by_its_source_column() {
     )
     .expect_err("unrelated qualified column");
     assert!(error.contains("not available"), "{error}");
+
+    // Same-name control: an unrelated column spelled exactly like the summarized source column must
+    // still be rejected, so a return to the name-only lookup would fail this.
+    let mut model = model();
+    model.tables.push(ModelTable { name: "Other".into(), columns: vec![column("Region", "String")], rows: vec![vec![text("Elsewhere")]] });
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression(
+        "GROUPBY(SUMMARIZECOLUMNS(Sales[Region], \"Amount\", SUM(Sales[Amount])), Other[Region], \"Rows\", COUNTROWS(CURRENTGROUP()))",
+    )
+    .expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    let error = evaluator.evaluate_table(&bound).expect_err("a same-named unrelated column is not the summarized source");
+    assert!(error.message.contains("not available"), "{error}");
 }
 
 #[test]
