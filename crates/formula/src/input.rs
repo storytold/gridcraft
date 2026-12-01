@@ -625,7 +625,7 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
     // reads. Swapping separators and decimal points is one character for one, so the fallback
     // is exactly as long as the canonical text — which never exceeds the limit, because
     // `parse_input` rejects expressions whose canonical text is too long.
-    let plain = print_canonical(expr, locale);
+    let plain = print_canonical(expr, locale, &known_name);
     let mut expr = expr.clone();
     normalize(&mut expr, locale, &known_name, &mut Bindings::default(), 0, true)?;
     let localized = print_after_normalize(&expr, locale);
@@ -640,36 +640,66 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
 /// A localized boolean would flip on that reparse (`ИСТИНА` is a plain name in Russian input,
 /// not the literal), so a boolean the display translated is rewritten back to its canonical
 /// spelling, which every locale lexes as the same literal.
-fn print_canonical(expr: &Expr, locale: FormulaLocale) -> String {
+fn print_canonical(expr: &Expr, locale: FormulaLocale, known_name: &impl Fn(&str) -> bool) -> String {
     let mut expr = expr.clone();
-    untranslate_booleans(&mut expr, locale);
+    untranslate_booleans(&mut expr, locale, known_name);
     swap_to_locale(&crate::print(&expr), locale)
 }
 
 /// Rewrites a boolean the locale spells as an alias (`ИСТИНА` in Russian input) back to the
 /// canonical literal, which every locale lexes as the same literal. A scan over the printed
 /// text would hit the same spelling inside a string (`"ИСТИНА"`) or a sheet name, where it is
-/// text, not the literal.
-fn untranslate_booleans(expr: &mut Expr, locale: FormulaLocale) {
+/// text, not the literal. A name the workbook defines (or a `LET`/`LAMBDA` parameter binds)
+/// keeps its spelling: it is the reference, not the literal, and `normalize` in display mode
+/// spared it for the same reason.
+fn untranslate_booleans(expr: &mut Expr, locale: FormulaLocale, known_name: &impl Fn(&str) -> bool) {
     let (t, f) = locale.boolean_aliases();
     if (t, f) == ("TRUE", "FALSE") {
         return;
     }
-    fn walk(e: &mut Expr, t: &str, f: &str) {
+    fn walk(e: &mut Expr, t: &str, f: &str, bindings: &mut Vec<String>, known_name: &impl Fn(&str) -> bool) {
+        let bound = |name: &str| bindings.iter().any(|b| eq_ignore_russian(b, name)) || known_name(name);
         match e {
-            Expr::Name(name) if eq_ignore_russian(name, t) => *name = "TRUE".to_string(),
-            Expr::Name(name) if eq_ignore_russian(name, f) => *name = "FALSE".to_string(),
-            Expr::Unary(_, child) | Expr::Paren(child) => walk(child, t, f),
+            Expr::Name(name) if !bound(name) && eq_ignore_russian(name, t) => *name = "TRUE".to_string(),
+            Expr::Name(name) if !bound(name) && eq_ignore_russian(name, f) => *name = "FALSE".to_string(),
+            Expr::Unary(_, child) | Expr::Paren(child) => walk(child, t, f, bindings, known_name),
             Expr::Binary(_, left, right) => {
-                walk(left, t, f);
-                walk(right, t, f);
+                walk(left, t, f, bindings, known_name);
+                walk(right, t, f, bindings, known_name);
             }
-            Expr::Call(_, args) | Expr::Invoke(_, args) => args.iter_mut().for_each(|a| walk(a, t, f)),
-            Expr::Array(rows) => rows.iter_mut().flatten().for_each(|a| walk(a, t, f)),
+            Expr::Call(name, args) if name == "LET" && args.len() >= 3 && !args.len().is_multiple_of(2) => {
+                let saved = bindings.len();
+                if let Some((body, pairs)) = args.split_last_mut() {
+                    for pair in pairs.chunks_mut(2) {
+                        if let [declaration, value] = pair {
+                            walk(value, t, f, bindings, known_name);
+                            if let Expr::Name(n) = declaration {
+                                bindings.push(n.clone());
+                            }
+                        }
+                    }
+                    walk(body, t, f, bindings, known_name);
+                }
+                bindings.truncate(saved);
+            }
+            Expr::Call(name, args) if name == "LAMBDA" => {
+                let saved = bindings.len();
+                for param in args.iter() {
+                    if let Expr::Name(n) = param {
+                        bindings.push(n.clone());
+                    }
+                }
+                if let Some(body) = args.last_mut() {
+                    walk(body, t, f, bindings, known_name);
+                }
+                bindings.truncate(saved);
+            }
+            Expr::Call(_, args) | Expr::Invoke(_, args) => args.iter_mut().for_each(|a| walk(a, t, f, bindings, known_name)),
+            Expr::Array(rows) => rows.iter_mut().flatten().for_each(|a| walk(a, t, f, bindings, known_name)),
             _ => {}
         }
     }
-    walk(expr, t, f);
+    walk(expr, t, f, &mut Vec::new(), known_name);
 }
 
 /// Rewrites canonical formula text to the locale's input characters, one character for one:
@@ -1160,5 +1190,28 @@ mod limit_tests {
         assert_eq!(shown, canonical);
         let reparsed = parse_input(&shown, FormulaLocale::Ru, |_| false).unwrap();
         assert_eq!(crate::print(&reparsed), canonical);
+    }
+    #[test]
+    fn fallback_display_keeps_a_defined_name_spelled_as_a_boolean() {
+        // A workbook can define a name `ИСТИНА`; that reference is not the literal, and the
+        // parser keeps it a name (as does display: normalize only shows the alias where no
+        // name is bound). The fallback must print it back as the name — rewriting it to TRUE
+        // would commit a boolean where the workbook held a reference.
+        fn defined(name: &str) -> bool {
+            name == "ИСТИНА"
+        }
+        let known = defined;
+        let canonical = format!("ИСТИНА{}", "+SUM(1)".repeat(1_100));
+        let expr = crate::parse(&canonical).unwrap();
+        let shown = print_input(&expr, FormulaLocale::Ru, known).unwrap();
+        let reparsed = parse_input(&shown, FormulaLocale::Ru, known).unwrap();
+        assert_eq!(crate::print(&reparsed), canonical);
+        // A LET-bound parameter spelled as the alias keeps its name in the fallback too.
+        let known = |_: &str| false;
+        let canonical = format!("SUM(1){}", "+SUM(1)".repeat(1_100));
+        let formula = format!("LET({ist},1,{canonical})", ist = "ИСТИНА");
+        let shown = print_input(&crate::parse(&formula).unwrap(), FormulaLocale::Ru, known).unwrap();
+        assert!(shown.contains("ИСТИНА"), "{shown}");
+        assert_eq!(crate::print(&parse_input(&shown, FormulaLocale::Ru, known).unwrap()), formula);
     }
 }
