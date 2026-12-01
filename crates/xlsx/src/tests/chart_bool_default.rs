@@ -13,7 +13,7 @@ fn flags(ser: &str, group: &str) -> (bool, bool) {
          </c:plotArea></c:chart></c:chartSpace>"
     );
     let root = parse(xml.as_bytes()).unwrap();
-    let ch = read_chart(&root).unwrap();
+    let (ch, _) = read_chart(&root).unwrap();
     // Value labels on the chart's group, or on the series itself (kept on the series).
     (ch.series[0].smooth, ch.data_labels || ch.series[0].labels.is_some_and(|l| l.value))
 }
