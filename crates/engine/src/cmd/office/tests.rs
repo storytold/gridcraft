@@ -246,3 +246,153 @@ fn worksheets_add_without_a_name_is_the_next_sheet_at_the_end() {
     assert_eq!(gone["error"]["code"], "ItemNotFound");
     assert!(gridcraft_plugin::unload(&id));
 }
+
+#[test]
+fn a_read_only_add_in_is_refused_before_any_part_of_the_batch_touches_the_workbook() {
+    let _g = serial();
+    let reader = add_addin("aaaaaaaa-0000-4000-8000-000000000009", "ReadDocument");
+    let mut s = session();
+    s.execute("cell.set", json!({"cell": "A1", "input": "keep"})).unwrap();
+    let undo = s.active().unwrap().undo.len();
+    let out = sync(
+        &mut s,
+        &reader,
+        json!([
+            // Allowed: a read of the cell the batch will try to change.
+            {"op": "load", "path": range("Sheet1", "A1"), "props": ["values"]},
+            // Denied before the path is even resolved (`Nowhere` does not exist): a write is
+            // not an `ItemNotFound` for an add-in that may not write.
+            {"op": "set", "path": range("Nowhere", "A1"), "prop": "values", "value": [[9]]},
+            {"op": "set", "path": range("Sheet1", "A1"), "prop": "values", "value": [[9]]},
+        ]),
+    );
+    assert_eq!(out["error"]["code"], "AccessDenied", "{out}");
+    assert_eq!(out["error"]["action"], 1);
+    assert_eq!(s.active().unwrap().undo.len(), undo, "a refused write adds no undo step");
+    let a1 = sync(&mut s, &reader, json!([{"op": "load", "path": range("Sheet1", "A1"), "props": ["values"]}]));
+    assert_eq!(a1["results"][0]["values"], json!([["keep"]]), "the workbook is unchanged");
+    // A write-shaped call is refused the same way; reads of the selection stay available.
+    let call = sync(
+        &mut s,
+        &reader,
+        json!([{"op": "call", "path": [{"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": ["Sheet1"]}], "method": "activate"}]),
+    );
+    assert_eq!(call["error"]["code"], "AccessDenied");
+    assert!(
+        sync(&mut s, &reader, json!([{"op": "call", "path": [{"p": "document"}], "method": "getSelectedData", "args": ["text"]}]))["results"]
+            .is_array()
+    );
+    assert!(gridcraft_plugin::unload(&reader));
+}
+
+#[test]
+fn defined_names_and_tables_are_read_and_changed_through_the_bridge() {
+    let _g = serial();
+    let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000a", "ReadWriteDocument");
+    let mut s = session();
+    s.execute("range.setValues", json!({"range": "A1:C2", "values": [["Name", "Value", "Note"], ["Widget", 2, "ok"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "Sheet1!A1:C2", "name": "Sales", "header": true})).unwrap();
+    let names = json!([{"p": "workbook"}, {"p": "names"}]);
+    let name = json!([{"p": "workbook"}, {"p": "names"}, {"m": "getItem", "a": ["Rate"]}]);
+    let tables = json!([{"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": ["Sheet1"]}, {"p": "tables"}]);
+    let table = json!([{"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": ["Sheet1"]}, {"p": "tables"}, {"m": "getItem", "a": ["Sales"]}]);
+    let out = sync(
+        &mut s,
+        &id,
+        json!([
+            {"op": "call", "path": names, "method": "add", "args": ["Rate", "=Sheet1!$B$2"]},
+            {"op": "load", "path": names, "props": ["items"]},
+            {"op": "load", "path": name, "props": ["name", "formula", "scope", "visible"]},
+            {"op": "load", "path": tables, "props": ["items"]},
+            {"op": "load", "path": table, "props": ["name", "rangeAddress", "columns", "showHeaders", "showTotals"]},
+            {"op": "load", "path": [{"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": ["Sheet1"]}, {"p": "tables"}, {"m": "getItem", "a": ["Sales"]}, {"m": "getRange"}], "props": ["address", "values"]},
+            {"op": "load", "path": [{"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": ["Sheet1"]}, {"p": "tables"}, {"m": "getItem", "a": ["Sales"]}, {"m": "getHeaderRowRange"}], "props": ["address", "values"]},
+            {"op": "load", "path": [{"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": ["Sheet1"]}, {"p": "tables"}, {"m": "getItem", "a": ["Sales"]}, {"m": "getDataBodyRange"}], "props": ["address", "values"]},
+        ]),
+    );
+    let r = &out["results"];
+    assert_eq!(r[0]["name"], "Rate", "{out}");
+    assert!(r[1]["items"].as_array().is_some_and(|items| items.iter().any(|n| n["name"] == "Rate")), "{out}");
+    assert_eq!(r[2], json!({"name": "Rate", "formula": "=Sheet1!$B$2", "scope": "Workbook", "visible": true}));
+    assert_eq!(r[3]["items"][0]["name"], "Sales");
+    assert_eq!(r[4]["rangeAddress"], "Sheet1!A1:C2");
+    assert_eq!(r[4]["columns"], json!([{"name": "Name", "index": 0}, {"name": "Value", "index": 1}, {"name": "Note", "index": 2}]));
+    assert_eq!(r[5]["address"], "Sheet1!A1:C2");
+    assert_eq!(r[5]["values"][1][0], "Widget");
+    assert_eq!(r[6]["address"], "Sheet1!A1:C1");
+    assert_eq!(r[6]["values"], json!([["Name", "Value", "Note"]]));
+    assert_eq!(r[7]["address"], "Sheet1!A2:C2");
+    assert_eq!(r[7]["values"], json!([["Widget", 2.0, "ok"]]));
+
+    // A name's formula and a table's name are writable; the collection sees the new values.
+    let out = sync(
+        &mut s,
+        &id,
+        json!([
+            {"op": "set", "path": name, "prop": "formula", "value": "=Sheet1!$A$1"},
+            {"op": "set", "path": table, "prop": "name", "value": "Sales2"},
+            {"op": "load", "path": name, "props": ["formula"]},
+            {"op": "load", "path": tables, "props": ["items"]},
+            {"op": "load", "path": [{"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": ["Sheet1"]}, {"p": "tables"}, {"m": "getItem", "a": ["Sales2"]}], "props": ["name"]},
+            {"op": "call", "path": name, "method": "delete"},
+            {"op": "load", "path": names, "props": ["items"]},
+        ]),
+    );
+    let r = &out["results"];
+    assert_eq!(r[2]["formula"], "=Sheet1!$A$1", "{out}");
+    assert_eq!(r[3]["items"][0]["name"], "Sales2");
+    assert_eq!(r[4]["name"], "Sales2");
+    assert!(r[6]["items"].as_array().is_some_and(|items| items.iter().all(|n| n["name"] != "Rate")), "the deleted name is gone");
+    assert!(gridcraft_plugin::unload(&id));
+}
+
+#[test]
+fn a_read_only_add_in_may_read_names_and_tables_but_not_change_them() {
+    let _g = serial();
+    let reader = add_addin("aaaaaaaa-0000-4000-8000-00000000000b", "ReadDocument");
+    let mut s = session();
+    s.execute("range.setValues", json!({"range": "A1:C2", "values": [["Name", "Value", "Note"], ["Widget", 2, "ok"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "Sheet1!A1:C2", "name": "Sales", "header": true})).unwrap();
+    let names = json!([{"p": "workbook"}, {"p": "names"}]);
+    let table = json!([{"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": ["Sheet1"]}, {"p": "tables"}, {"m": "getItem", "a": ["Sales"]}]);
+    let read = sync(
+        &mut s,
+        &reader,
+        json!([
+            {"op": "load", "path": names, "props": ["items"]},
+            {"op": "load", "path": table, "props": ["name", "columns"]},
+        ]),
+    );
+    assert_eq!(read["results"][1]["name"], "Sales", "{read}");
+    let add = sync(&mut s, &reader, json!([{"op": "call", "path": names, "method": "add", "args": ["Rate", "=1"]}]));
+    assert_eq!(add["error"]["code"], "AccessDenied");
+    let rename = sync(&mut s, &reader, json!([{"op": "set", "path": table, "prop": "name", "value": "Sales2"}]));
+    assert_eq!(rename["error"]["code"], "AccessDenied");
+    let after = sync(&mut s, &reader, json!([{"op": "load", "path": names, "props": ["items"]}, {"op": "load", "path": table, "props": ["name"]}]));
+    assert!(after["results"][0]["items"].as_array().is_some_and(|items| items.iter().all(|n| n["name"] != "Rate")));
+    assert_eq!(after["results"][1]["name"], "Sales");
+    assert!(gridcraft_plugin::unload(&reader));
+}
+
+#[test]
+fn range_alignment_and_wrap_are_read_and_written() {
+    let _g = serial();
+    let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000c", "ReadWriteDocument");
+    let mut s = session();
+    let format =
+        json!([{"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": ["Sheet1"]}, {"m": "getRange", "a": ["A1:B1"]}, {"p": "format"}]);
+    let out = sync(
+        &mut s,
+        &id,
+        json!([
+            {"op": "set", "path": format, "prop": "horizontalAlignment", "value": "Center"},
+            {"op": "set", "path": format, "prop": "verticalAlignment", "value": "Top"},
+            {"op": "set", "path": format, "prop": "wrapText", "value": true},
+            {"op": "load", "path": format, "props": ["horizontalAlignment", "verticalAlignment", "wrapText"]},
+        ]),
+    );
+    assert_eq!(out["results"][3], json!({"horizontalAlignment": "Center", "verticalAlignment": "Top", "wrapText": true}), "{out}");
+    let bad = sync(&mut s, &id, json!([{"op": "set", "path": format, "prop": "horizontalAlignment", "value": "Sideways"}]));
+    assert_eq!(bad["error"]["code"], "InvalidArgument");
+    assert!(gridcraft_plugin::unload(&id));
+}

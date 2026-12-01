@@ -47,6 +47,14 @@ enum Obj {
     Format(usize, RangeRef),
     Font(usize, RangeRef),
     Fill(usize, RangeRef),
+    /// `workbook.names`: the workbook's defined names.
+    Names,
+    /// One defined name, by index in `workbook.names`.
+    Name(usize),
+    /// `worksheet.tables`: the worksheet's tables.
+    Tables(usize),
+    /// One table: worksheet index, table index in the worksheet.
+    Table(usize, usize),
     /// The common API's `Office.context.document` (selection as text or a matrix).
     Document,
     /// `Office.context.document.settings`.
@@ -179,27 +187,37 @@ fn need_write(perm: Permission) -> R<()> {
     if perm.writes() { Ok(()) } else { Err(OfficeError("AccessDenied", "the add-in's manifest doesn't let it change the workbook".into())) }
 }
 
+fn path_root(path: &[Step]) -> Option<&str> {
+    match path.first() {
+        Some(Step::Prop { p }) => Some(p.as_str()),
+        _ => None,
+    }
+}
+
 fn run_action(s: &mut Session, addin: &str, perm: Permission, a: &Action) -> R<Json> {
     match a {
         Action::Load { path, props } => {
-            let obj = resolve(s, path)?;
-            if !matches!(obj, Obj::Settings) {
+            // Settings are the add-in's own; everything else is the workbook's content.
+            if path_root(path) != Some("settings") {
                 need_read(perm)?;
             }
+            let obj = resolve(s, path)?;
             load(s, addin, &obj, props)
         }
         Action::Set { path, prop, value } => {
-            let obj = resolve(s, path)?;
+            // Refuse before resolving: a read-only add-in gets AccessDenied whatever the path
+            // names, and no part of the workbook is consulted or touched.
             need_write(perm)?;
+            let obj = resolve(s, path)?;
             set(s, &obj, prop, value).map(|_| Json::Null)
         }
         Action::Call { path, method, args } => {
-            let obj = resolve(s, path)?;
-            match (&obj, method.as_str()) {
-                (Obj::Settings, _) => {}
-                (Obj::Document, "getSelectedData") => need_read(perm)?,
+            match (path_root(path), method.as_str()) {
+                (Some("settings"), _) => {}
+                (Some("document"), "getSelectedData") => need_read(perm)?,
                 _ => need_write(perm)?,
             }
+            let obj = resolve(s, path)?;
             call(s, addin, &obj, method, args)
         }
     }
@@ -241,6 +259,24 @@ fn shifted(r: RangeRef, dr: i64, dc: i64, height: i64, width: i64) -> R<RangeRef
     Ok(RangeRef::new(start, end))
 }
 
+/// A table's whole range, and whether it has header and totals rows.
+fn table_range(s: &Session, sheet: usize, table: usize) -> R<(RangeRef, bool, bool)> {
+    let t = s
+        .active()
+        .and_then(|d| d.wb.sheets.get(sheet))
+        .and_then(|sh| sh.tables.get(table))
+        .ok_or_else(|| OfficeError("ItemNotFound", "the table is gone".into()))?;
+    Ok((t.range, t.header_row, t.totals_row))
+}
+
+/// The rows `first..=last` of `r`, keeping its columns; a single cell when the rows are empty.
+fn rows_of(r: RangeRef, first: u32, last: u32) -> RangeRef {
+    if first > last {
+        return RangeRef::cell(r.start);
+    }
+    RangeRef::new(CellRef::new(first, r.start.col), CellRef::new(last, r.end.col))
+}
+
 fn resolve(s: &Session, path: &[Step]) -> R<Obj> {
     let mut obj = Obj::Root;
     for step in path {
@@ -249,6 +285,15 @@ fn resolve(s: &Session, path: &[Step]) -> R<Obj> {
             (Obj::Root, Step::Prop { p }) if p == "document" => Obj::Document,
             (Obj::Root, Step::Prop { p }) if p == "settings" => Obj::Settings,
             (Obj::Workbook, Step::Prop { p }) if p == "worksheets" => Obj::Worksheets,
+            (Obj::Workbook, Step::Prop { p }) if p == "names" => Obj::Names,
+            (Obj::Names, Step::Method { m, a }) if m == "getItem" || m == "getItemOrNullObject" => {
+                let name = arg_str(a, 0).ok_or_else(|| invalid("getItem needs a name"))?;
+                let i = s
+                    .active()
+                    .and_then(|d| d.wb.names.iter().position(|n| n.name.eq_ignore_ascii_case(name)))
+                    .ok_or_else(|| OfficeError("ItemNotFound", format!("no defined name `{name}`")))?;
+                Obj::Name(i)
+            }
             (Obj::Workbook, Step::Method { m, .. }) if m == "getSelectedRange" || m == "getActiveCell" => {
                 let d = s.active().ok_or_else(|| OfficeError("GeneralException", "no workbook is open".into()))?;
                 let r = if m == "getActiveCell" {
@@ -274,6 +319,34 @@ fn resolve(s: &Session, path: &[Step]) -> R<Obj> {
                     .ok_or_else(|| OfficeError("ItemNotFound", format!("no worksheet `{name}`")))?;
                 Obj::Worksheet(i)
             }
+            (Obj::Worksheet(i), Step::Prop { p }) if p == "tables" => Obj::Tables(*i),
+            (Obj::Tables(i), Step::Method { m, a }) if m == "getItem" || m == "getItemAt" => {
+                let key = a.first().cloned().unwrap_or(Json::Null);
+                let sheet =
+                    s.active().and_then(|d| d.wb.sheets.get(*i)).ok_or_else(|| OfficeError("ItemNotFound", "the worksheet is gone".into()))?;
+                let index = match &key {
+                    Json::String(name) => sheet.tables.iter().position(|t| t.name.eq_ignore_ascii_case(name)),
+                    v => v.as_i64().and_then(|n| usize::try_from(n).ok()).filter(|n| *n < sheet.tables.len()),
+                }
+                .ok_or_else(|| OfficeError("ItemNotFound", format!("no table `{key}`")))?;
+                Obj::Table(*i, index)
+            }
+            (Obj::Table(i, t), Step::Method { m, .. }) if m == "getRange" => Obj::Range(*i, table_range(s, *i, *t)?.0),
+            (Obj::Table(i, t), Step::Method { m, .. }) if m == "getHeaderRowRange" => {
+                let (r, _, _) = table_range(s, *i, *t)?;
+                Obj::Range(*i, rows_of(r, r.start.row, r.start.row))
+            }
+            (Obj::Table(i, t), Step::Method { m, .. }) if m == "getDataBodyRange" => {
+                let (r, header, totals) = table_range(s, *i, *t)?;
+                let first = r.start.row + if header { 1 } else { 0 };
+                let last = r.end.row.saturating_sub(if totals { 1 } else { 0 });
+                Obj::Range(*i, rows_of(r, first, last))
+            }
+            (Obj::Table(i, t), Step::Method { m, .. }) if m == "getTotalRowRange" => {
+                let (r, _, _) = table_range(s, *i, *t)?;
+                Obj::Range(*i, rows_of(r, r.end.row, r.end.row))
+            }
+            (Obj::Table(i, _), Step::Prop { p }) if p == "worksheet" => Obj::Worksheet(*i),
             (Obj::Worksheet(i), Step::Method { m, a }) if m == "getRange" => {
                 let r = match arg_str(a, 0) {
                     Some(addr) if !addr.trim().is_empty() => parse_range(addr)?,
@@ -316,10 +389,19 @@ fn resolve(s: &Session, path: &[Step]) -> R<Obj> {
             (o, step) => return Err(OfficeError("NotImplemented", format!("{o:?} has no {}", step_name(step)))),
         };
     }
-    if let Obj::Worksheet(i) | Obj::Range(i, _) | Obj::Format(i, _) | Obj::Font(i, _) | Obj::Fill(i, _) = obj
-        && i >= sheet_names(s).len()
-    {
-        return Err(OfficeError("ItemNotFound", "the worksheet is gone".into()));
+    match obj {
+        Obj::Worksheet(i) | Obj::Range(i, _) | Obj::Format(i, _) | Obj::Font(i, _) | Obj::Fill(i, _) | Obj::Tables(i) | Obj::Table(i, _)
+            if i >= sheet_names(s).len() =>
+        {
+            return Err(OfficeError("ItemNotFound", "the worksheet is gone".into()));
+        }
+        Obj::Table(i, t) if s.active().and_then(|d| d.wb.sheets.get(i)).is_none_or(|sh| sh.tables.get(t).is_none()) => {
+            return Err(OfficeError("ItemNotFound", "the table is gone".into()));
+        }
+        Obj::Name(i) if s.active().is_none_or(|d| d.wb.names.get(i).is_none()) => {
+            return Err(OfficeError("ItemNotFound", "the defined name is gone".into()));
+        }
+        _ => {}
     }
     Ok(obj)
 }
@@ -372,6 +454,56 @@ fn color(v: &Json, auto: &str) -> Json {
         Some(c) if c.len() == 6 && c.chars().all(|x| x.is_ascii_hexdigit()) => json!(format!("#{}", c.to_ascii_uppercase())),
         Some(c) if c.starts_with('#') => json!(c.to_ascii_uppercase()),
         _ => json!(auto),
+    }
+}
+
+/// GridCraft's horizontal alignment as Excel's `RangeFormat.horizontalAlignment` names it.
+fn office_horizontal(h: &str) -> &'static str {
+    match h {
+        "Left" => "Left",
+        "Center" => "Center",
+        "Right" => "Right",
+        "Fill" => "Fill",
+        "Justify" => "Justify",
+        "CenterAcross" => "CenterAcrossSelection",
+        "Distributed" => "Distributed",
+        _ => "General",
+    }
+}
+
+/// Excel's name as the model's enum value (for a style patch).
+fn model_horizontal(h: &str) -> Option<&'static str> {
+    match h {
+        "General" => Some("General"),
+        "Left" => Some("Left"),
+        "Center" => Some("Center"),
+        "Right" => Some("Right"),
+        "Fill" => Some("Fill"),
+        "Justify" => Some("Justify"),
+        "CenterAcrossSelection" => Some("CenterAcross"),
+        "Distributed" => Some("Distributed"),
+        _ => None,
+    }
+}
+
+fn office_vertical(v: &str) -> &'static str {
+    match v {
+        "Top" => "Top",
+        "Center" => "Center",
+        "Justify" => "Justify",
+        "Distributed" => "Distributed",
+        _ => "Bottom",
+    }
+}
+
+fn model_vertical(v: &str) -> Option<&'static str> {
+    match v {
+        "Top" => Some("Top"),
+        "Center" => Some("Center"),
+        "Bottom" => Some("Bottom"),
+        "Justify" => Some("Justify"),
+        "Distributed" => Some("Distributed"),
+        _ => None,
     }
 }
 
@@ -438,6 +570,83 @@ fn load(s: &mut Session, addin: &str, obj: &Obj, props: &[String]) -> R<Json> {
                 out.insert(p, v);
             }
         }
+        Obj::Format(i, r) => {
+            let st = style(s, *i, *r)?;
+            let align = st.get("align").cloned().unwrap_or(Json::Null);
+            for p in wanted(&["horizontalAlignment", "verticalAlignment", "wrapText", "indentLevel"]) {
+                let v = match p.as_str() {
+                    "horizontalAlignment" => json!(office_horizontal(align.get("h").and_then(Json::as_str).unwrap_or("General"))),
+                    "verticalAlignment" => json!(office_vertical(align.get("v").and_then(Json::as_str).unwrap_or("Bottom"))),
+                    "wrapText" => align.get("wrap").cloned().unwrap_or(json!(false)),
+                    "indentLevel" => align.get("indent").cloned().unwrap_or(json!(0)),
+                    other => return Err(OfficeError("NotImplemented", format!("RangeFormat.{other} isn't supported yet"))),
+                };
+                out.insert(p, v);
+            }
+        }
+        Obj::Names => {
+            let items: Vec<Json> = s
+                .active()
+                .map(|d| {
+                    d.wb.names
+                        .iter()
+                        .map(|n| {
+                            json!({
+                                "name": n.name,
+                                "formula": format!("={}", n.formula),
+                                "scope": if n.scope.is_some() { "Worksheet" } else { "Workbook" },
+                                "scopeSheet": n.scope.and_then(|i| d.wb.sheets.get(i)).map(|sh| sh.name.clone()),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.insert("items".into(), Json::Array(items));
+        }
+        Obj::Name(i) => {
+            let d = s.active().ok_or_else(|| OfficeError("GeneralException", "no workbook is open".into()))?;
+            let n = d.wb.names.get(*i).cloned().ok_or_else(|| OfficeError("ItemNotFound", "the defined name is gone".into()))?;
+            for p in wanted(&["name", "formula", "refersTo", "scope", "scopeSheet", "visible", "comment"]) {
+                let v = match p.as_str() {
+                    "name" => json!(n.name),
+                    "formula" | "refersTo" => json!(format!("={}", n.formula)),
+                    "scope" => json!(if n.scope.is_some() { "Worksheet" } else { "Workbook" }),
+                    "scopeSheet" => json!(n.scope.and_then(|i| d.wb.sheets.get(i)).map(|sh| sh.name.clone())),
+                    "visible" => json!(!n.hidden),
+                    "comment" => json!(n.comment),
+                    other => return Err(OfficeError("NotImplemented", format!("NamedItem.{other} isn't supported yet"))),
+                };
+                out.insert(p, v);
+            }
+        }
+        Obj::Tables(i) => {
+            let items: Vec<Json> = s
+                .active()
+                .and_then(|d| d.wb.sheets.get(*i))
+                .map(|sh| sh.tables.iter().enumerate().map(|(n, t)| json!({"name": t.name, "index": n})).collect())
+                .unwrap_or_default();
+            out.insert("items".into(), Json::Array(items));
+        }
+        Obj::Table(i, t) => {
+            let table = s
+                .active()
+                .and_then(|d| d.wb.sheets.get(*i))
+                .and_then(|sh| sh.tables.get(*t))
+                .cloned()
+                .ok_or_else(|| OfficeError("ItemNotFound", "the table is gone".into()))?;
+            for p in wanted(&["name", "rangeAddress", "columns", "showHeaders", "showTotals", "style"]) {
+                let v = match p.as_str() {
+                    "name" => json!(table.name),
+                    "rangeAddress" => json!(address(s, *i, table.range)),
+                    "columns" => Json::Array(table.columns.iter().enumerate().map(|(n, c)| json!({"name": c.name, "index": n})).collect::<Vec<_>>()),
+                    "showHeaders" => json!(table.header_row),
+                    "showTotals" => json!(table.totals_row),
+                    "style" => json!(table.style),
+                    other => return Err(OfficeError("NotImplemented", format!("Table.{other} isn't supported yet"))),
+                };
+                out.insert(p, v);
+            }
+        }
         Obj::Worksheet(i) => {
             for p in wanted(&["name", "position", "id"]) {
                 let v = match p.as_str() {
@@ -457,7 +666,7 @@ fn load(s: &mut Session, addin: &str, obj: &Obj, props: &[String]) -> R<Json> {
             out.insert("name".into(), json!(name));
         }
         Obj::Settings => return Ok(settings_of(s, addin)),
-        Obj::Root | Obj::Format(..) | Obj::Document => return Err(invalid("nothing to load here")),
+        Obj::Root | Obj::Document => return Err(invalid("nothing to load here")),
     }
     Ok(Json::Object(out))
 }
@@ -570,6 +779,46 @@ fn set(s: &mut Session, obj: &Obj, prop: &str, value: &Json) -> R<()> {
             run(s, "sheet.rename", json!({"sheet": i, "name": name}))?;
             renamed(s, &old, name);
         }
+        (Obj::Name(i), "formula" | "refersTo") => {
+            let d = s.active().ok_or_else(|| OfficeError("GeneralException", "no workbook is open".into()))?;
+            let n = d.wb.names.get(*i).cloned().ok_or_else(|| OfficeError("ItemNotFound", "the defined name is gone".into()))?;
+            let formula = value.as_str().ok_or_else(|| invalid("a defined name's formula is text"))?;
+            let mut params = json!({"name": n.name, "refersTo": formula});
+            if let Some(scope) = n.scope {
+                let sheet = d.wb.sheets.get(scope).map(|sh| sh.name.clone()).ok_or_else(|| invalid("the name's worksheet is gone"))?;
+                params["scope"] = json!(sheet);
+            }
+            run(s, "formulas.defineName", params)?;
+        }
+        (Obj::Table(i, t), "name") => {
+            let old = s
+                .active()
+                .and_then(|d| d.wb.sheets.get(*i))
+                .and_then(|sh| sh.tables.get(*t))
+                .map(|t| t.name.clone())
+                .ok_or_else(|| OfficeError("ItemNotFound", "the table is gone".into()))?;
+            let name = value.as_str().ok_or_else(|| invalid("a table's name is text"))?;
+            run(s, "table.rename", json!({"table": old, "name": name}))?;
+        }
+        (Obj::Format(i, r), p @ ("horizontalAlignment" | "verticalAlignment" | "wrapText")) => {
+            let style = match p {
+                "horizontalAlignment" => {
+                    let v = value.as_str().ok_or_else(|| invalid("horizontalAlignment is text"))?;
+                    let h = model_horizontal(v).ok_or_else(|| invalid(format!("`{v}` isn't a horizontal alignment")))?;
+                    json!({"align": {"h": h}})
+                }
+                "verticalAlignment" => {
+                    let v = value.as_str().ok_or_else(|| invalid("verticalAlignment is text"))?;
+                    let v = model_vertical(v).ok_or_else(|| invalid(format!("`{v}` isn't a vertical alignment")))?;
+                    json!({"align": {"v": v}})
+                }
+                _ => {
+                    let on = value.as_bool().ok_or_else(|| invalid("wrapText is true or false"))?;
+                    json!({"align": {"wrap": on}})
+                }
+            };
+            run(s, "home.formatCells", json!({"range": address(s, *i, *r), "style": style}))?;
+        }
         (o, p) => return Err(OfficeError("NotImplemented", format!("{o:?}.{p} can't be set yet"))),
     }
     Ok(())
@@ -657,6 +906,27 @@ fn call(s: &mut Session, addin: &str, obj: &Obj, method: &str, args: &[Json]) ->
                 v => json!([[v]]),
             };
             run(s, "range.setValues", json!({"range": at.a1(), "values": values}))?;
+            Ok(Json::Null)
+        }
+        (Obj::Names, "add") => {
+            let name = arg_str(args, 0).map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| invalid("names.add needs a name"))?;
+            let formula = arg_str(args, 1).ok_or_else(|| invalid("names.add needs a formula"))?;
+            let mut params = json!({"name": name, "refersTo": formula});
+            if let Some(comment) = arg_str(args, 2).filter(|c| !c.is_empty()) {
+                params["comment"] = json!(comment);
+            }
+            run(s, "formulas.defineName", params)?;
+            Ok(json!({"name": name}))
+        }
+        (Obj::Name(i), "delete") => {
+            let d = s.active().ok_or_else(|| OfficeError("GeneralException", "no workbook is open".into()))?;
+            let n = d.wb.names.get(*i).cloned().ok_or_else(|| OfficeError("ItemNotFound", "the defined name is gone".into()))?;
+            let mut params = json!({"name": n.name});
+            if let Some(scope) = n.scope {
+                let sheet = d.wb.sheets.get(scope).map(|sh| sh.name.clone()).ok_or_else(|| invalid("the name's worksheet is gone"))?;
+                params["scope"] = json!(sheet);
+            }
+            run(s, "formulas.deleteName", params)?;
             Ok(Json::Null)
         }
         (Obj::Settings, "save") => {
