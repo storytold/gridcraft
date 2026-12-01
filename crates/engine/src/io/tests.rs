@@ -1122,3 +1122,21 @@ fn json_without_sheets_keeps_its_text_defaults() -> std::result::Result<(), Box<
     assert_eq!(wb.macros, saved.macros);
     Ok(())
 }
+
+/// #4586: an Excel 2003 XML Spreadsheet saved as `.xls` (or `.xml`) is refused with a message that
+/// names the format, instead of opening as one line of XML per cell. A CSV that only mentions the
+/// namespace in a cell still opens as a CSV.
+#[test]
+fn spreadsheet_ml_is_named_instead_of_read_as_text() {
+    let xml = "\u{feff}<?xml version=\"1.0\"?>\r\n<?mso-application progid=\"Excel.Sheet\"?>\r\n\
+               <Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\" \
+               xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\">\r\n\
+               <Worksheet ss:Name=\"Sheet1\"><Table><Row><Cell><Data ss:Type=\"Number\">1</Data></Cell></Row></Table></Worksheet>\r\n\
+               </Workbook>\r\n";
+    for name in ["report.xls", "report.xml"] {
+        let err = open_bytes(name, xml.as_bytes()).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(err.contains("Excel 2003 XML"), "{name}: {err}");
+    }
+    let csv = "note,ns\r\nhello,urn:schemas-microsoft-com:office:spreadsheet\r\n";
+    assert!(open_bytes("notes.csv", csv.as_bytes()).is_ok());
+}

@@ -319,6 +319,14 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
     if let Some(read) = read_html_table(name, kind, bytes, csv_as_text) {
         return read;
     }
+    // Read as text, an Excel 2003 XML workbook becomes one line of XML per cell (#4586): say what
+    // it is instead.
+    if kind != Some(FileKind::Json) && is_spreadsheet_ml(bytes) {
+        return Err(EngineError::Other(format!(
+            "We can't open '{name}': it is an Excel 2003 XML Spreadsheet (SpreadsheetML), which GridCraft can't read yet. \
+             Save it as an Excel Workbook (.xlsx) in the program that made it, then open that."
+        )));
+    }
     match kind {
         Some(FileKind::Json) => {
             let mut wb: Workbook = craft_gridcraft_format::read(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
@@ -384,6 +392,18 @@ fn part_too_large_message(name: &str, part: &str, size: u64) -> String {
 
 /// How much of a text file is read to tell whether it is a web page.
 const HTML_SNIFF_BYTES: usize = 64 << 10;
+
+/// Whether the bytes are an Excel 2003 XML Spreadsheet: an XML document (or a bare `<Workbook>`)
+/// that declares the Office spreadsheet namespace or Excel's `mso-application` processing
+/// instruction near its start. A CSV whose cells mention the namespace isn't one: it must be XML.
+fn is_spreadsheet_ml(bytes: &[u8]) -> bool {
+    let start = gridcraft_xlsx::decode_text(bytes.get(..HTML_SNIFF_BYTES).unwrap_or(bytes));
+    let rest = start.trim_start_matches('\u{feff}').trim_start();
+    if !(rest.starts_with("<?xml") || rest.starts_with("<Workbook") || rest.starts_with("<ss:Workbook")) {
+        return false;
+    }
+    rest.contains("urn:schemas-microsoft-com:office:spreadsheet") || rest.contains("progid=\"Excel.Sheet\"")
+}
 
 /// A web page that holds a table, whatever its extension: a web app's "Export to Excel" is often
 /// HTML saved as `.xls` (#3166). Excel opens its table as a sheet (after warning that the format
