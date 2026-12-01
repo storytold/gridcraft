@@ -1,4 +1,4 @@
-use super::{Json, Notice, NoticeKind, OpenWindow, SheetApp, clean_error, json};
+use super::{Json, Notice, NoticeKind, OpenWindow, SaveRequest, SheetApp, clean_error, json};
 
 impl SheetApp {
     pub fn open_path(&mut self, path: &str) {
@@ -118,11 +118,26 @@ impl SheetApp {
         let due = self.session.active().is_some_and(|d| {
             d.is_dirty() && (d.path.as_deref().is_some_and(|p| p.ends_with(".xlsx")) || (d.path.is_none() && crate::cloud::has_target(self)))
         });
+        if !(self.ui.autosave && due) {
+            self.end_autosave_hold();
+        }
         let now = crate::monotonic_ms();
         let autosave_due =
             self.ui.autosave && self.editor.is_none() && self.text_box_editor.is_none() && now - self.grid.last_autosave > 2000.0 && due;
         if autosave_due {
             self.grid.last_autosave = now;
+            // AutoSave never drops something on its own: it waits for a Save, which asks.
+            let losses = self.save_losses_to_ask(&SaveRequest::Command { id: "file.save".into(), params: json!({}) });
+            if !losses.is_empty() {
+                let uid = self.session.active().map(|d| d.uid).unwrap_or_default();
+                if self.held_losses.get(&uid) != Some(&losses) {
+                    let text = format!("AutoSave is on hold for this workbook. {}", losses.messages().join(" "));
+                    self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("Save…".into(), "saveLoss".into())) });
+                    self.held_losses.insert(uid, losses);
+                }
+                return;
+            }
+            self.end_autosave_hold();
             self.store_view_state();
             // Through the UI layer, not `self.session.run`, so a cloud-origin document's save
             // redirects to `cloud::save` the same way an interactive Ctrl+S does.
@@ -130,6 +145,18 @@ impl SheetApp {
         } else if self.ui.autosave && due {
             // Keep checking even when no input arrives while the window is hidden.
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        }
+    }
+
+    /// AutoSave's hold on the active workbook lasts while AutoSave is on and the workbook has
+    /// changes whose loss wasn't agreed to. When it ends, so does its notice (another notice stays),
+    /// and a later hold is said again.
+    fn end_autosave_hold(&mut self) {
+        let Some(uid) = self.session.active().map(|d| d.uid) else { return };
+        if self.held_losses.remove(&uid).is_some()
+            && self.notice.as_ref().is_some_and(|n| n.action.as_ref().is_some_and(|(_, dialog)| dialog == "saveLoss"))
+        {
+            self.notice = None;
         }
     }
 
