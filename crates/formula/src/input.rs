@@ -644,67 +644,115 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
 /// turning the reference into a boolean. The UI commit path refuses that fold; it is the same
 /// conflict the display fallback reports.
 ///
-/// A string literal or a quoted sheet name never folds: the lexer hands those to the parser
-/// as their own tokens, never as a plain word. A `LET`/`LAMBDA` parameter bound to the
-/// spelling is the language at work — every alias word inside such a call is treated as bound
-/// — and a LET declaration whose value is the alias (`LET(x,ИСТИНА)`) stays the boolean its
-/// text spells, so the declaration is not bound.
+/// The entry is parsed in the locale's syntax (which keeps an unbound word the literal would
+/// read as a name) and walked with `LET`/`LAMBDA` scope. A string literal or a quoted sheet
+/// name is text, never a name; a `LET`/`LAMBDA` parameter bound to the spelling is the language
+/// at work, a `LAMBDA` body holds an unbound alias just like a bare name, and a LET
+/// declaration whose value is the alias (`LET(x,ИСТИНА)`) declares the boolean it spells.
 pub fn folds_unbound_boolean_alias(text: &str, locale: FormulaLocale, known_name: impl Fn(&str) -> bool) -> bool {
     let (t, f) = locale.boolean_aliases();
     if (t, f) == ("TRUE", "FALSE") {
         return false;
     }
-    let is_alias = |word: &str| eq_ignore_russian(word, t) || eq_ignore_russian(word, f);
-    let Ok(tokens) = crate::lexer::tokenize_locale(text.strip_prefix("=").unwrap_or(text), locale) else { return false };
-    if !tokens.iter().any(|tk| matches!(&tk.tok, crate::lexer::Tok::Word(w) if is_alias(w))) {
-        return false;
-    }
-    let mut bound: Vec<String> = Vec::new();
-    bind_language_names(&tokens, t, f, &mut bound);
-    tokens.iter().any(|tk| {
-        matches!(&tk.tok, crate::lexer::Tok::Word(w)
-            if is_alias(w) && !known_name(w) && !bound.iter().any(|b| eq_ignore_russian(b, w)))
-    })
+    // Parse the entry in the locale's syntax and walk the expression with `LET`/`LAMBDA` scope:
+    // a parameter or a defined name binds, a declaration whose value is the bare alias declares
+    // the boolean it spells, and a `LAMBDA` body holds an unbound alias just like a bare name.
+    let Ok(expr) = parser::parse_syntax(text.strip_prefix("=").unwrap_or(text), locale) else { return false };
+    entry_holds_unbound_boolean_alias(&expr, t, f, &mut Vec::new(), &known_name)
 }
 
-fn bind_language_names(tokens: &[crate::lexer::Token], t: &str, f: &str, bound: &mut Vec<String>) {
-    use crate::lexer::Tok;
-    let alias_word =
-        |tk: Option<&crate::lexer::Token>| matches!(tk.map(|tk| &tk.tok), Some(Tok::Word(w)) if eq_ignore_russian(w, t) || eq_ignore_russian(w, f));
-    let mut i = 0usize;
-    while i < tokens.len() {
-        if let Tok::Func(name) = &tokens[i].tok
-            && (name.eq_ignore_ascii_case("LET") || name.eq_ignore_ascii_case("LAMBDA"))
-        {
-            let is_let = name.eq_ignore_ascii_case("LET");
-            // Every alias word inside the call's parentheses binds, except a LET declaration
-            // whose value (the word two tokens on, after a comma) is the alias itself.
-            let mut j = i + 1;
-            let mut depth = 1usize;
-            while j < tokens.len() {
-                match &tokens[j].tok {
-                    Tok::LParen => depth += 1,
-                    Tok::RParen => {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    Tok::Word(word) => {
-                        let comma_then_alias =
-                            is_let && matches!(&tokens.get(j + 1), Some(tk) if matches!(tk.tok, Tok::Comma)) && alias_word(tokens.get(j + 2));
-                        if !comma_then_alias {
-                            bound.push(word.clone());
-                        }
-                    }
-                    _ => {}
-                }
-                j += 1;
-            }
-            i = j;
+/// Whether `expr` (already parsed in the locale's syntax) has an unbound name spelled as the
+/// locale's boolean, tracking `LET`/`LAMBDA` bindings by scope. Shared by [`folds_unbound_boolean_alias`]
+/// and the stored-formula side of the commit guard (via [`expr_holds_unbound_boolean_alias`]
+/// over a canonical [`crate::parse`]).
+fn entry_holds_unbound_boolean_alias(expr: &Expr, t: &str, f: &str, bindings: &mut Vec<String>, known_name: &impl Fn(&str) -> bool) -> bool {
+    let bound = |name: &str| bindings.iter().any(|b| eq_ignore_russian(b, name)) || known_name(name);
+    let is_alias_ref = |n: &str| {
+        // A sheet-qualified `Sheet!ИСТИНА` names the reference after the last `!`.
+        let name = n.rsplit_once('!').map_or(n, |(_, r)| r);
+        (eq_ignore_russian(name, t) || eq_ignore_russian(name, f)) && !bound(name)
+    };
+    match expr {
+        Expr::Name(n) => is_alias_ref(n),
+        Expr::Unary(_, child) | Expr::Paren(child) => entry_holds_unbound_boolean_alias(child, t, f, bindings, known_name),
+        Expr::Binary(_, left, right) => {
+            entry_holds_unbound_boolean_alias(left, t, f, bindings, known_name)
+                || entry_holds_unbound_boolean_alias(right, t, f, bindings, known_name)
         }
-        i += 1;
+        Expr::Call(name, args) if name == "LET" && args.len() >= 3 && !args.len().is_multiple_of(2) => {
+            let saved = bindings.len();
+            let mut holds = false;
+            if let Some((body, pairs)) = args.split_last() {
+                for pair in pairs.chunks(2) {
+                    if let [declaration, value] = pair {
+                        // A declaration whose value is the bare alias declares the boolean it
+                        // spells, so the value is a literal, not the reference under test.
+                        if !matches!(value, Expr::Name(n) if eq_ignore_russian(n, t) || eq_ignore_russian(n, f)) {
+                            holds |= entry_holds_unbound_boolean_alias(value, t, f, bindings, known_name);
+                        }
+                        if let Expr::Name(n) = declaration {
+                            bindings.push(n.clone());
+                        }
+                    }
+                }
+                holds |= entry_holds_unbound_boolean_alias(body, t, f, bindings, known_name);
+            }
+            bindings.truncate(saved);
+            holds
+        }
+        Expr::Call(name, args) if name == "LAMBDA" => {
+            let saved = bindings.len();
+            let mut holds = false;
+            if let Some((body, params)) = args.split_last() {
+                // Only the parameters bind; the body is the same trusted walk as a bare name.
+                for p in params {
+                    if let Expr::Name(n) = p {
+                        bindings.push(n.clone());
+                    }
+                }
+                holds = entry_holds_unbound_boolean_alias(body, t, f, bindings, known_name);
+            }
+            bindings.truncate(saved);
+            holds
+        }
+        Expr::Invoke(callee, args) => {
+            let mut holds = entry_holds_unbound_boolean_alias(callee, t, f, bindings, known_name);
+            for a in args {
+                holds |= entry_holds_unbound_boolean_alias(a, t, f, bindings, known_name);
+            }
+            holds
+        }
+        Expr::Call(_, args) => {
+            let mut holds = false;
+            for a in args {
+                holds |= entry_holds_unbound_boolean_alias(a, t, f, bindings, known_name);
+            }
+            holds
+        }
+        Expr::Array(rows) => {
+            let mut holds = false;
+            for row in rows {
+                for a in row {
+                    holds |= entry_holds_unbound_boolean_alias(a, t, f, bindings, known_name);
+                }
+            }
+            holds
+        }
+        _ => false,
     }
+}
+
+/// Whether a canonical expression references an unbound name spelled as the locale's boolean:
+/// the stored/reference side of the alias conflict. Parsing the stored formula canonically
+/// (rather than lexing it in the locale) reads the argument commas a stored formula holds in
+/// any locale, so an edit that re-submits the alias in the locale's separators is still caught.
+/// A name the workbook defines, or a LET/LAMBDA parameter binds, is not the conflict.
+pub fn expr_holds_unbound_boolean_alias(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str) -> bool) -> bool {
+    let (t, f) = locale.boolean_aliases();
+    if (t, f) == ("TRUE", "FALSE") {
+        return false;
+    }
+    entry_holds_unbound_boolean_alias(expr, t, f, &mut Vec::new(), &known_name)
 }
 
 /// A localized boolean would flip on that reparse (`ИСТИНА` is a plain name in Russian input,
@@ -1332,8 +1380,14 @@ mod limit_tests {
         // A plain reference is the conflict; the engine itself reads it as #NAME?.
         assert!(ru("=ИСТИНА+1"));
         assert!(ru("ЕСЛИ(ИСТИНА;1;2)"));
+        // CR: an unbound alias in a LAMBDA body is the conflict — the parameters bind, the
+        // body (the last argument) is walked the same as a bare name.
+        assert!(ru("=LAMBDA(x;ИСТИНА+2)"));
+        assert!(ru("=LAMBDA(x;ИСТИНА)"));
         // A defined name or a table is safe on both sides.
         assert!(!folds_unbound_boolean_alias("=ИСТИНА+1", FormulaLocale::Ru, |n| n == "ИСТИНА"));
+        // A LET/LAMBDA parameter bound to the spelling is the language at work.
+        assert!(!ru("=LAMBDA(ИСТИНА;ИСТИНА+2)"));
         // A LET parameter bound to the spelling is the language at work, and a LET
         // declaration whose value is the alias declares the boolean it spells.
         assert!(!ru("=LET(ИСТИНА;1;ИСТИНА+2)"));
@@ -1348,6 +1402,13 @@ mod limit_tests {
         assert!(ru("=ИСТИНА!ИСТИНА"));
         // English has no alias to fold.
         assert!(!folds_unbound_boolean_alias("=TRUE+1", FormulaLocale::En, |_| false));
+        // The canonical side of the guard (stored-formula check) keeps the same scope over a
+        // canonical expression: its arguments hold canonical commas, and a LAMBDA body carries
+        // the conflict while a LET/LAMBDA-bound spelling is safe.
+        assert!(!expr_holds_unbound_boolean_alias(&crate::parse("LET(ИСТИНА,1,ИСТИНА+1)").unwrap(), FormulaLocale::Ru, |_| false));
+        assert!(expr_holds_unbound_boolean_alias(&crate::parse("LAMBDA(x,ИСТИНА+1)").unwrap(), FormulaLocale::Ru, |_| false));
+        assert!(expr_holds_unbound_boolean_alias(&crate::parse("ИСТИНА+1").unwrap(), FormulaLocale::Ru, |_| false));
+        assert!(!expr_holds_unbound_boolean_alias(&crate::parse("ИСТИНА+1").unwrap(), FormulaLocale::Ru, |n| n == "ИСТИНА"));
     }
 
     #[test]

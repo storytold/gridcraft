@@ -42,8 +42,12 @@ pub(crate) fn canonical(
         // Only an edit of a stored alias-spelled name reference is the conflict: a boolean
         // freshly typed into an empty cell is honest local input, and a name the workbook
         // defines (or a LET/LAMBDA parameter binds) keeps its spelling through `parse_input`.
-        let stored_conflict = wb.sheet(sheet).and_then(|sh| sh.cell(cell)).is_some_and(|c| {
-            locale != FormulaLocale::En && c.formula.as_ref().is_some_and(|f| formula::folds_unbound_boolean_alias(&f.text, locale, known))
+        // The stored formula is canonical — its argument commas hold in every locale — so it is
+        // parsed here rather than read through the locale lexer, and the renamed entry is the
+        // word `parse_input` would fold.
+        let stored_conflict = wb.sheet(sheet).and_then(|sh| sh.cell(cell)).and_then(|c| c.formula.as_ref()).is_some_and(|f| {
+            locale != FormulaLocale::En
+                && formula::parse(&f.text).ok().is_some_and(|expr| formula::expr_holds_unbound_boolean_alias(&expr, locale, known))
         });
         if stored_conflict && formula::folds_unbound_boolean_alias(body, locale, known) {
             return Err(formula::ParseError {
@@ -227,6 +231,20 @@ mod tests {
         let mut empty = Workbook::new();
         empty.sheets.push(std::sync::Arc::new(Sheet::new("Sheet1")));
         assert_eq!(canonical("=ИСТИНА+1", FormulaLocale::Ru, &empty, 0, at).ok().as_deref(), Some("=TRUE+1"));
+        // CR: a stored formula keeps canonical commas in every locale, so a LAMBDA stored with
+        // `,` separators and an unbound alias body must still refuse an edit that re-submits
+        // the alias in Russian `;` separators.
+        let mut lambda = Sheet::new("Sheet1");
+        lambda.set_cell(at, Cell::formula(Formula::new("=LAMBDA(x,ИСТИНА+1)")));
+        wb.sheets[0] = std::sync::Arc::new(lambda);
+        let edited = canonical("=LAMBDA(x;ИСТИНА+2)", FormulaLocale::Ru, &wb, 0, at);
+        assert!(edited.is_err(), "{edited:?}");
+        // A LAMBDA parameter bound to the spelling is the language at work, so the same edit
+        // commits when the stored formula binds it rather than referencing it unbound.
+        let mut bound = Sheet::new("Sheet1");
+        bound.set_cell(at, Cell::formula(Formula::new("=LAMBDA(ИСТИНА,1,ИСТИНА+1)")));
+        wb.sheets[0] = std::sync::Arc::new(bound);
+        assert_eq!(canonical("=LAMBDA(ИСТИНА;1;ИСТИНА+2)", FormulaLocale::Ru, &wb, 0, at).ok().as_deref(), Some("=LAMBDA(ИСТИНА,1,ИСТИНА+2)"));
     }
 
     #[test]
