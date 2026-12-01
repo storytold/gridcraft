@@ -1,3 +1,5 @@
+use gridcraft_model::Hyperlink;
+
 use super::cell::input_to_cell;
 use super::paste_special::paste_special;
 use super::{
@@ -322,8 +324,18 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
             for (ci, v) in row.iter().enumerate() {
                 let Some(c) = at.offset(ri as i64, ci as i64) else { continue };
                 let mut cell = input_to_cell(v, sheet, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(v.as_str()))));
+                let mut hyperlink = None;
                 if let Some(cl) = cell.as_mut() {
                     numeric_from_html(cl, v, html.get(ri).and_then(|r| r.get(ci)), &mut cx.wb);
+                    if h == 1
+                        && w == 1
+                        && text.trim_end_matches(['\r', '\n']) == v.as_str()
+                        && matches!(&cl.value, Value::Text(value) if value.as_ref() == v.as_str())
+                        && crate::links::is_pasted_web_address(v)
+                    {
+                        cl.style = crate::links::hyperlink_style(&mut cx.wb, cl.style);
+                        hyperlink = Some(Hyperlink { target: v.clone(), tooltip: None, external: true });
+                    }
                 }
                 let sh = cx.sheet_mut(sheet)?;
                 match cell {
@@ -331,6 +343,9 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
                     None => {
                         sh.remove_cell(c);
                     }
+                }
+                if let Some(hyperlink) = hyperlink {
+                    sh.hyperlinks.insert(c, hyperlink);
                 }
                 cx.touch(sheet, c);
             }

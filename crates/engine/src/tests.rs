@@ -96,6 +96,45 @@ fn entering_empty_cells_preserves_whole_sheet_formatting() {
 }
 
 #[test]
+fn pasting_a_web_address_creates_a_styled_link_in_the_same_undo_step() {
+    let mut s = s();
+    let url = "https://example.com/report?section=1";
+    let at = CellRef::parse("C3").unwrap();
+    let pasted = format!("{url}\n");
+    s.take_ui_requests();
+    s.execute("edit.paste", json!({"at": "C3", "text": pasted})).unwrap();
+    assert!(s.take_ui_requests().is_empty());
+    assert_eq!(v(&s, "C3"), Value::text(url));
+
+    let wb = &s.doc().unwrap().wb;
+    let sheet = wb.active().unwrap();
+    let link = crate::links::cell_link(wb, 0, at).unwrap();
+    assert_eq!(link.target, url);
+    assert!(link.external);
+    let style = wb.styles.get(sheet.style_id(at));
+    assert_eq!(style.font.color, gridcraft_model::Color::Theme(10, 0));
+    assert_eq!(style.font.underline, gridcraft_model::Underline::Single);
+    let error = s.execute("link.open", json!({"cell": "C3"})).unwrap_err();
+    assert!(error.to_string().contains(crate::links::NEEDS_CONFIRMATION));
+    assert!(s.take_ui_requests().is_empty());
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(v(&s, "C3").is_empty());
+    assert!(crate::links::cell_link(&s.doc().unwrap().wb, 0, at).is_none());
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(crate::links::cell_link(&s.doc().unwrap().wb, 0, at).unwrap().target, url);
+
+    for text in ["See https://example.com/report", "https://", "mailto:someone@example.com", "'https://example.com/report"] {
+        s.execute("edit.paste", json!({"at": "A1", "text": text})).unwrap();
+        assert!(crate::links::cell_link(&s.doc().unwrap().wb, 0, CellRef::parse("A1").unwrap()).is_none(), "{text}");
+    }
+    s.execute("edit.paste", json!({"at": "A1", "text": format!("{url}\tLabel")})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text(url));
+    assert_eq!(v(&s, "B1"), Value::text("Label"));
+    assert!(crate::links::cell_link(&s.doc().unwrap().wb, 0, CellRef::parse("A1").unwrap()).is_none());
+}
+
+#[test]
 fn pasted_currency_text_keeps_the_number_from_the_clipboard_html() {
     // #257: "Rp10,000.00" copied from Excel for the web / LibreOffice Calc pasted as text. Their
     // clipboard HTML records the number (x:num, sdval); paste keeps it and shows the same text.

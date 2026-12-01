@@ -11,7 +11,7 @@
 
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_formula::Expr;
-use gridcraft_model::{Hyperlink, Workbook};
+use gridcraft_model::{Color, Hyperlink, StyleId, Underline, Workbook};
 use serde_json::{Value as Json, json};
 
 use crate::{EngineError, Result, Session, UiRequest};
@@ -86,6 +86,23 @@ pub fn classify(target: &str) -> LinkKind {
     } else {
         LinkKind::Refused(format!("Links of type \"{lower}:\" aren't opened. Only http, https and mailto links are allowed."))
     }
+}
+
+/// Detect a whole, explicitly qualified web address in pasted text.
+pub(crate) fn is_pasted_web_address(text: &str) -> bool {
+    let Some((scheme, address)) = text.split_once("://") else { return false };
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && !address.starts_with('/')
+        && !text.contains('\\')
+        && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+        && url::Url::parse(text).is_ok_and(|address| address.has_host())
+}
+
+pub(crate) fn hyperlink_style(wb: &mut Workbook, base: StyleId) -> StyleId {
+    wb.styles.derive(base, |style| {
+        style.font.color = Color::Theme(10, 0);
+        style.font.underline = Underline::Single;
+    })
 }
 
 /// The link of a cell: the one stored with it, or, for a cell whose formula is `HYPERLINK(target, …)`,

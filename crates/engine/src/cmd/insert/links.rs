@@ -1,6 +1,6 @@
 use super::{
-    Cell, Color, Comment, EngineError, Hyperlink, Json, RangeRef, Result, Session, Underline, Workbook, bool_param, cell_param_on, edit, json, ok,
-    split_sheet, str_param, target_ranges, target_sheet,
+    Cell, Comment, EngineError, Hyperlink, Json, RangeRef, Result, Session, Workbook, bool_param, cell_param_on, edit, json, ok, split_sheet,
+    str_param, target_ranges, target_sheet,
 };
 
 #[cfg(test)]
@@ -27,10 +27,8 @@ pub(super) fn insert_link(s: &mut Session, p: &Json) -> Result<Json> {
     let tooltip = str_param(p, "tooltip").map(str::to_string);
     let external = links_outside(&s.doc()?.wb, sheet, &target);
     edit(s, |cx| {
-        let link_style = cx.wb.styles.derive(cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default(), |st| {
-            st.font.color = Color::Theme(10, 0);
-            st.font.underline = Underline::Single;
-        });
+        let base = cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
+        let link_style = crate::links::hyperlink_style(&mut cx.wb, base);
         let sh = cx.sheet_mut(sheet)?;
         if let Some(t) = text.clone().or_else(|| {
             (sh.spill_anchor(at).is_none() && sh.value(at).is_empty() && sh.cell(at).is_none_or(|cell| !cell.has_content())).then(|| target.clone())
