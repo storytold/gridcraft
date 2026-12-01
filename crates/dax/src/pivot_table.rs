@@ -418,10 +418,18 @@ impl<'a> Plan<'a> {
                     let values = self.column_group_values(storage, row, &self.row_fields);
                     // The group key folds text exactly like the cell filter, so `East` and
                     // `east` are one leaf; the first spelling seen is the one displayed.
-                    row_groups.entry(values.iter().map(crate::value::distinct_key).collect()).or_insert(values);
+                    let key: Vec<ScalarKey> = values.iter().map(crate::value::distinct_key).collect();
+                    if !row_groups.contains_key(&key) {
+                        self.check_leaf_budget(row_groups.len().saturating_add(1), self.row_fields.len())?;
+                    }
+                    row_groups.entry(key).or_insert(values);
                     if !self.column_fields.is_empty() {
                         let values = self.column_group_values(storage, row, &self.column_fields);
-                        column_groups.entry(values.iter().map(crate::value::distinct_key).collect()).or_insert(values);
+                        let key: Vec<ScalarKey> = values.iter().map(crate::value::distinct_key).collect();
+                        if !column_groups.contains_key(&key) {
+                            self.check_leaf_budget(column_groups.len().saturating_add(1), self.column_fields.len())?;
+                        }
+                        column_groups.entry(key).or_insert(values);
                     }
                 }
             }
@@ -429,10 +437,18 @@ impl<'a> Plan<'a> {
                 let lookups = hop_key_lookups(self.model, self.row_fields.iter().chain(&self.column_fields));
                 for row in rows.iter() {
                     let values = self.model_group_values(&lookups, row, &self.row_fields);
-                    row_groups.entry(values.iter().map(crate::value::distinct_key).collect()).or_insert(values);
+                    let key: Vec<ScalarKey> = values.iter().map(crate::value::distinct_key).collect();
+                    if !row_groups.contains_key(&key) {
+                        self.check_leaf_budget(row_groups.len().saturating_add(1), self.row_fields.len())?;
+                    }
+                    row_groups.entry(key).or_insert(values);
                     if !self.column_fields.is_empty() {
                         let values = self.model_group_values(&lookups, row, &self.column_fields);
-                        column_groups.entry(values.iter().map(crate::value::distinct_key).collect()).or_insert(values);
+                        let key: Vec<ScalarKey> = values.iter().map(crate::value::distinct_key).collect();
+                        if !column_groups.contains_key(&key) {
+                            self.check_leaf_budget(column_groups.len().saturating_add(1), self.column_fields.len())?;
+                        }
+                        column_groups.entry(key).or_insert(values);
                     }
                 }
             }
@@ -496,6 +512,16 @@ impl<'a> Plan<'a> {
 
     /// The source rows the pivot groups: row ids from the substrate when it can answer, the model
     /// rows otherwise.
+    /// Rejects a group map as soon as one more leaf would exceed the label-cell budget, before
+    /// the keys and label values are retained.
+    fn check_leaf_budget(&self, groups: usize, fields: usize) -> Result<(), PivotTableError> {
+        let labels = groups.saturating_mul(fields);
+        if labels > MAX_LABEL_CELLS {
+            return Err(PivotTableError::TooManyLabels { pivot: self.pivot.display_name(), labels, limit: MAX_LABEL_CELLS });
+        }
+        Ok(())
+    }
+
     fn source_rows(&self) -> SourceRows<'_> {
         if let Some(storage) = self.usable_storage()
             && let Some(rows) = self.column_rows()

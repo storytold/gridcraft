@@ -567,3 +567,35 @@ fn addcolumns_does_not_turn_a_computed_name_into_model_lineage() {
     let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
     assert_eq!(evaluator.evaluate(&bound).expect("evaluate"), Scalar::Decimal(2.0));
 }
+
+#[test]
+fn mixed_all_table_and_columns_is_rejected_in_both_uses() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "Country".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::String("East".into()), Scalar::String("US".into()), Scalar::Decimal(10.0)],
+                vec![Scalar::String("East".into()), Scalar::String("US".into()), Scalar::Decimal(20.0)],
+            ],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    for source in ["COUNTROWS(ALL(Sales, Sales[Region]))", "CALCULATE(COUNTROWS(Sales), ALL(Sales, Sales[Region]))"] {
+        let expr = parse_expression(source).expect("parse");
+        let error = Binder::new(&model).bind_expression(&expr).expect_err("mixed ALL must be rejected");
+        assert!(error.message.contains("ALL") && error.message.contains("argument"), "{source}: {}", error.message);
+    }
+}
+
+#[test]
+fn keepfilters_uses_a_table_variables_explicit_column_mapping() {
+    let outer = "CALCULATE(VAR T = ADDCOLUMNS(VALUES(Sales[Region]), \"Amount\", 99) RETURN CALCULATE(COUNTROWS(Sales), Sales[Amount] = 2, KEEPFILTERS(T)), Sales[Amount] = 1)";
+    assert_eq!(eval_in_paired_sales(outer), Scalar::Integer(1));
+}

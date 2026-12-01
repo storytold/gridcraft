@@ -47,10 +47,10 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         &[overload(&[ParamKind::Number, ParamKind::Number, ParamKind::Number])],
         ReturnType::DateTime,
         standard(false),
-        "DATE ( <Year>, <Month>, <Day> ) builds a DateTime from numeric parts. Years 0-99 add \
-         1900 (DATE ( 98, 1, 2 ) is 1998-01-02) while years below -1800 or above 9999 raise an \
-         error; month and day overflow roll into neighbouring months and days (DATE ( 2024, 13, \
-         1 ) is 2025-01-01).",
+        "DATE ( <Year>, <Month>, <Day> ) builds a DateTime from numeric parts. Years 0-49 add \
+         2000 (DATE ( 8, 1, 2 ) is 2008-01-02), years 50-99 add 1900 (DATE ( 98, 1, 2 ) is \
+         1998-01-02), and negative years or years above 9999 raise an error. Month and day \
+         overflow roll into neighbouring months and days (DATE ( 2024, 13, 1 ) is 2025-01-01).",
         &["DATE ( 2024, 1, 1 )", "DATE ( 2024, 13, 1 )", "DATE ( YEAR ( Sales[Order Date] ), 1, 1 )"],
     ),
     spec(

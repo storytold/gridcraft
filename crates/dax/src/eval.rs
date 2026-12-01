@@ -1277,15 +1277,19 @@ impl<'a> Evaluator<'a> {
                 // stay, as DAX defines. ALLSELECTED is different by design: it keeps them.
                 let drop_blanks = name.eq_ignore_ascii_case("ALLNOBLANKROW");
                 let mut filters = ctx.filters.clone();
-                // `ALL` also accepts several columns of one table; their distinct combinations are
-                // projected together.
+                // `ALL` takes either one table or several columns of one table, never a mix;
+                // their distinct combinations are projected together.
                 let mut columns: Vec<(usize, usize)> = Vec::new();
                 for arg in args {
                     match arg {
                         BoundExpr::Column { table, column } => columns.push((*table, *column)),
-                        BoundExpr::Table(_) => {}
+                        BoundExpr::Table(_) if args.len() == 1 => {}
+                        BoundExpr::Table(_) => return Err(mixed_all_error(name)),
                         _ => return Err(EvalError::new(format!("{name} needs a table or column reference"))),
                     }
+                }
+                if !columns.is_empty() && columns.iter().any(|(table, _)| *table != columns[0].0) {
+                    return Err(mixed_all_error(name));
                 }
                 if !columns.is_empty() && columns.iter().all(|(table, _)| *table == columns[0].0) {
                     let table = columns[0].0;
@@ -1994,10 +1998,10 @@ impl<'a> Evaluator<'a> {
                     && let Some(lineage) = table.lineage
                     && !table.columns.is_empty()
                 {
-                    for column in &table.columns {
-                        if let Some(model_column) = self.model.column_index(lineage, &column.name) {
-                            keep.insert((lineage, model_column));
-                        }
+                    // Use the explicit per-column mapping: a computed column named like a model
+                    // column must not protect that model column.
+                    for model_column in self.table_model_columns(table, lineage).into_iter().flatten() {
+                        keep.insert((lineage, model_column));
                     }
                 }
             }
@@ -2190,6 +2194,23 @@ impl<'a> Evaluator<'a> {
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "ALL" || spec.name == "REMOVEFILTERS" => {
+                if let Some(first) = args.first() {
+                    match first {
+                        BoundExpr::Table(_) if args.len() > 1 => return Err(mixed_all_error(spec.name)),
+                        BoundExpr::Column { .. } => {
+                            let mut table = None;
+                            for arg in args {
+                                let Some((arg_table, _)) = self.resolve_column(arg) else { return Err(mixed_all_error(spec.name)) };
+                                if table.is_some_and(|table| table != arg_table) {
+                                    return Err(mixed_all_error(spec.name));
+                                }
+                                table = Some(arg_table);
+                            }
+                        }
+                        BoundExpr::Table(_) => {}
+                        _ => return Err(EvalError::new(format!("{} needs a table or column reference", spec.name))),
+                    }
+                }
                 if (spec.name == "REMOVEFILTERS" || spec.name == "ALL") && args.is_empty() {
                     // `REMOVEFILTERS ()` removes every filter in context, including the whole-row
                     // constraints a TREATAS or table filter installed.
@@ -2784,6 +2805,10 @@ fn apply_column_filter(
     call.narrowed.insert((table, column));
 }
 
+fn mixed_all_error(name: &str) -> EvalError {
+    EvalError::new(format!("{name} accepts one table or columns from one table, not a mix of a table and columns"))
+}
+
 /// Whether a `CALCULATE`/`CALCULATETABLE` argument is a removal modifier.
 /// Projects a protected inherited constraint onto the coordinates a sibling did not replace.
 ///
@@ -3346,7 +3371,23 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
         "ISODD" => Ok(Scalar::Boolean(number(0)? as i64 % 2 != 0)),
         "ISINTEGER" => Ok(Scalar::Boolean(matches!(arg(0)?, Scalar::Integer(_)))),
         "ISCURRENCY" => Ok(Scalar::Boolean(matches!(arg(0)?, Scalar::Currency(_)))),
-        "DATE" => Ok(Scalar::DateTime(date_serial(number(0)? as i64, number(1)? as i64, number(2)? as i64, 0, 0, 0))),
+        "DATE" => {
+            let year = number(0)?;
+            if !year.is_finite() {
+                return Err(EvalError::new("DATE year must be finite"));
+            }
+            let year = year.trunc() as i64;
+            // DAX documents two-digit shortcuts: 0-49 add 2000, 50-99 add 1900.
+            let year = match year {
+                0..=49 => year + 2000,
+                50..=99 => year + 1900,
+                _ => year,
+            };
+            if !(0..=9999).contains(&year) {
+                return Err(EvalError::new("DATE year must be between 0 and 9999"));
+            }
+            Ok(Scalar::DateTime(date_serial(year, number(1)? as i64, number(2)? as i64, 0, 0, 0)))
+        }
         "YEAR" => Ok(Scalar::Integer(date_parts(number(0)?).0)),
         "MONTH" => Ok(Scalar::Integer(date_parts(number(0)?).1)),
         "DAY" => Ok(Scalar::Integer(date_parts(number(0)?).2)),

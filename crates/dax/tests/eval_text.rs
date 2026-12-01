@@ -650,3 +650,12 @@ fn datatable_type_names_are_keywords_even_when_a_table_has_that_name() {
     let error = eval_with(&model, r#"MAXX(DATATABLE("Q", INTEGER, { { "not a number" } }), [Q])"#).expect_err("type must be enforced");
     assert!(error.contains("not an Integer"), "{error}");
 }
+
+#[test]
+fn date_uses_the_documented_two_digit_year_rules() {
+    assert_eq!(eval("YEAR(DATE(8,1,2))"), Scalar::Integer(2008));
+    assert_eq!(eval("MONTH(DATE(8,1,2))"), Scalar::Integer(1));
+    assert_eq!(eval("YEAR(DATE(50,1,1))"), Scalar::Integer(1950));
+    assert!(eval_error("DATE(-1,1,1)").contains("between 0 and 9999"));
+    assert!(eval_error("DATE(10000,1,1)").contains("between 0 and 9999"));
+}

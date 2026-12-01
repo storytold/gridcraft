@@ -233,8 +233,8 @@ fn every_catalog_example_parses_and_validates() {
 fn parameter_kinds_track_the_dax_guide_signatures() {
     assert_eq!(overload_kinds(spec("FILTER"), 2), Some(vec![ParamKind::Table, ParamKind::Logical]));
     assert_eq!(overload_kinds(spec("ALL"), 0), Some(Vec::new()));
-    assert_eq!(overload_kinds(spec("ALL"), 1), Some(vec![ParamKind::Reference]));
-    assert_eq!(overload_kinds(spec("ALL"), 2), Some(vec![ParamKind::Reference, ParamKind::Column]));
+    assert_eq!(overload_kinds(spec("ALL"), 1), Some(vec![ParamKind::Table]));
+    assert_eq!(overload_kinds(spec("ALL"), 2), Some(vec![ParamKind::Column]));
     // Variadic overloads report their declared prefix; the last kind repeats.
     assert_eq!(overload_kinds(spec("ALLEXCEPT"), 3), Some(vec![ParamKind::Table, ParamKind::Column]));
     assert_eq!(spec("ALLEXCEPT").overload_for(3).and_then(|overload| overload.kind_at(2)), Some(ParamKind::Column));
