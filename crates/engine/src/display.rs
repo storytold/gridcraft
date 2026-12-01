@@ -38,9 +38,19 @@ pub fn number_format(code: &str) -> NumberFormat {
     parsed(code)
 }
 
+/// Built-in formats 14 and 22 are the system short date (and time): they follow the workbook's
+/// region, as Excel follows the system locale (`m/d/yyyy` is shown `dd.mm.yyyy` in tr-TR).
+fn localized<'a>(wb: &Workbook, code: &'a str) -> &'a str {
+    match code {
+        "m/d/yyyy" => wb.region.short_date,
+        "m/d/yyyy h:mm" => wb.region.datetime,
+        _ => code,
+    }
+}
+
 /// Formats a value with a format code.
 pub fn format(v: &Value, code: &str, wb: &Workbook) -> Formatted {
-    format_value(v, &parsed(code), wb.date_system)
+    format_value(v, &parsed(localized(wb, code)), wb.date_system)
 }
 
 /// Whether typing `t` back into a General cell would not give the text `t` again (it would parse
@@ -140,7 +150,7 @@ pub fn cell_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
 /// integer below 1e16 exactly). Excel writes the cell display.
 pub fn value_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     let style = wb.styles.get(sheet.style_id(c));
-    with_fill_space(format_value_full(&sheet.value(c), &parsed(style.num_fmt.as_str()), wb.date_system))
+    with_fill_space(format_value_full(&sheet.value(c), &parsed(localized(wb, style.num_fmt.as_str())), wb.date_system))
 }
 
 /// A cell's value through its number format, General at the 11-character cell width.
@@ -153,6 +163,7 @@ fn shown_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
 /// 11-character cell width). Print takes the code from the cell's effective look, which a
 /// conditional format can override.
 pub fn value_text_as(wb: &Workbook, v: &Value, code: &str) -> String {
+    // `format` applies the region's short date to built-in format 14.
     with_fill_space(format(v, code, wb))
 }
 
@@ -284,5 +295,21 @@ mod tests {
         assert!(f.is_general());
         assert_eq!(f.code(), code);
         assert_ne!(f, number_format("General"));
+    }
+}
+
+#[cfg(test)]
+mod region_date_tests {
+    use super::*;
+
+    #[test]
+    fn builtin_short_date_follows_the_region() {
+        let mut wb = Workbook::new();
+        let v = Value::Number(46_356.0); // 30 Nov 2026
+        assert_eq!(value_text_as(&wb, &v, "m/d/yyyy"), "11/30/2026");
+        wb.region = gridcraft_core::region::lookup("tr_TR.UTF-8");
+        assert_eq!(value_text_as(&wb, &v, "m/d/yyyy"), "30.11.2026");
+        // A custom code is the author's choice and is left alone.
+        assert_eq!(value_text_as(&wb, &v, "yyyy-mm-dd"), "2026-11-30");
     }
 }

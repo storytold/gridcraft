@@ -627,9 +627,35 @@ static ZH_TW: Region = Region {
     currency_format_int: "\"NT$\"#,##0",
 };
 
-static ALL: [&Region; 20] = [
+static TR_TR: Region = Region {
+    tag: "tr-TR",
+    name: "Türkçe (Türkiye)",
+    lcid: 0x041F,
+    decimal: ',',
+    group: '.',
+    grouping: Grouping::Thousands,
+    date_order: DateOrder::Dmy,
+    date_sep: '.',
+    time_sep: ':',
+    short_date: "dd.mm.yyyy",
+    long_date: "d mmmm yyyy dddd",
+    short_time: "hh:mm",
+    long_time: "hh:mm:ss",
+    datetime: "dd.mm.yyyy hh:mm",
+    months: ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"],
+    months_abbr: ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"],
+    months_genitive: None,
+    weekdays: ["Pazar", "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi"],
+    weekdays_abbr: ["Paz", "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt"],
+    am_pm: ["ÖÖ", "ÖS"],
+    currency: "₺",
+    currency_format: "#,##0.00 \"₺\"",
+    currency_format_int: "#,##0 \"₺\"",
+};
+
+static ALL: [&Region; 21] = [
     &EN_US, &EN_GB, &EN_IN, &EN_CH, &ES_ES, &DE_DE, &DE_CH, &FR_FR, &FR_CH, &IT_IT, &IT_CH, &NL_NL, &PT_BR, &PT_PT, &RU_RU, &CS_CZ, &JA_JP, &KO_KR,
-    &ZH_CN, &ZH_TW,
+    &ZH_CN, &ZH_TW, &TR_TR,
 ];
 
 /// Every region, English (United States) first.
@@ -637,9 +663,22 @@ pub fn all() -> &'static [&'static Region] {
     &ALL
 }
 
-/// The default region, English (United States).
+static DEFAULT: std::sync::OnceLock<&'static Region> = std::sync::OnceLock::new();
+
+/// The default region: the one the application set with [`set_default_region`] at start-up,
+/// otherwise English (United States).
 pub fn default_region() -> &'static Region {
-    &EN_US
+    DEFAULT.get().copied().unwrap_or(&EN_US)
+}
+
+/// Sets the region new workbooks use, once, at application start-up (later calls are ignored).
+pub fn set_default_region(r: &'static Region) {
+    let _ = DEFAULT.set(r);
+}
+
+/// The region of the operating system's locale (`LC_ALL`, `LC_TIME`, `LANG`), if one is set.
+pub fn system_region() -> Option<&'static Region> {
+    ["LC_ALL", "LC_TIME", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty() && v != "C" && v != "POSIX").map(|v| lookup(&v))
 }
 
 /// The region with exactly this tag (`pt-BR`; case and `_` don't matter).
@@ -712,6 +751,7 @@ pub fn lookup(tag: &str) -> &'static Region {
         "cs" => "cs-CZ",
         "ja" => "ja-JP",
         "ko" => "ko-KR",
+        "tr" => "tr-TR",
         _ => "en-US",
     };
     find(tag).unwrap_or(&EN_US)

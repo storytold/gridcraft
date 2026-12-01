@@ -154,8 +154,76 @@ fn paint_page(p: &egui::Painter, rect: Rect, paper_w: f32, page: &Json, wb: &gri
                 break;
             }
             let cell = gridcraft_engine::core::CellRef::new(row, col);
-            let text = gridcraft_engine::display::cell_text(wb, sh, cell);
-            if !text.is_empty() {
+            let style = wb.styles.get(sh.style_id(cell));
+            let merge = sh.merges.iter().find(|m| m.contains(cell)).copied();
+            // The first visible column of a merge (its start column may be hidden).
+            let first_col = |m: gridcraft_engine::core::RangeRef| (m.start.col..=m.end.col).find(|c| sh.col_width(*c) > 0.0).unwrap_or(m.start.col);
+            // Cell borders, as the printed page draws them (hairline for thin, heavier otherwise).
+            {
+                use gridcraft_engine::model::BorderStyle as B;
+                let pen = |b: &gridcraft_engine::model::BorderLine| match b.style {
+                    B::None => None,
+                    B::Medium | B::MediumDashed | B::MediumDashDot | B::MediumDashDotDot | B::SlantDashDot => Some(1.2),
+                    B::Thick | B::Double => Some(1.8),
+                    _ => Some(0.6),
+                };
+                let bd = &style.borders;
+                let (x1, y1) = (x + w, y + h);
+                let clipped = p.with_clip_rect(body);
+                // Inside a merged block only its outline is drawn.
+                let edge = |top: bool, bottom: bool, left: bool, right: bool| match merge {
+                    None => [top, bottom, left, right],
+                    Some(m) => [top && row == m.start.row, bottom && row == m.end.row, left && col == first_col(m), right && col == m.end.col],
+                };
+                let show = edge(true, true, true, true);
+                for (i, (line, a, b2)) in [
+                    (&bd.top, pos2(x, y), pos2(x1, y)),
+                    (&bd.bottom, pos2(x, y1), pos2(x1, y1)),
+                    (&bd.left, pos2(x, y), pos2(x, y1)),
+                    (&bd.right, pos2(x1, y), pos2(x1, y1)),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if !show.get(i).copied().unwrap_or(true) {
+                        continue;
+                    }
+                    if let Some(width) = pen(line) {
+                        clipped.line_segment([a, b2], Stroke::new(width, t.cell_text));
+                    }
+                }
+            }
+            // A merged block shows its start cell's text once, from its first visible cell.
+            if merge.is_some_and(|m| row != m.start.row || col != first_col(m)) {
+                x += w;
+                continue;
+            }
+            let (mw, mh) = merge.map_or((w, h), |m| {
+                let mw: f32 = (m.start.col..=m.end.col).map(|c| sh.col_width(c) * per_px).sum();
+                let mh: f32 = (m.start.row..=m.end.row).map(|r| sh.row_height(r) * per_px).sum();
+                (mw, mh)
+            });
+            let src = merge.map_or(cell, |m| m.start);
+            let style = wb.styles.get(sh.style_id(src));
+            let text = gridcraft_engine::display::cell_text(wb, sh, src);
+            if !text.is_empty() && (merge.is_some() || !matches!(style.align.h, gridcraft_engine::model::HAlign::General | gridcraft_engine::model::HAlign::Left)) {
+                use gridcraft_engine::model::HAlign;
+                let clip = Rect::from_min_size(pos2(x, y), vec2(mw, mh)).intersect(body);
+                let mid = y + mh / 2.0;
+                let numeric = sh.value(src).as_f64().is_some();
+                let (halign, ax) = match style.align.h {
+                    HAlign::Center | HAlign::CenterAcross => (egui::Align::Center, x + mw / 2.0),
+                    HAlign::Right => (egui::Align::Max, x + mw - 1.0),
+                    HAlign::General if numeric => (egui::Align::Max, x + mw - 1.0),
+                    _ => (egui::Align::Min, x + 1.0),
+                };
+                // Wrapped text breaks at the block width, as on paper.
+                let mut job = egui::text::LayoutJob::simple(text, font.clone(), t.cell_text, if style.align.wrap { mw.max(1.0) } else { f32::INFINITY });
+                job.halign = halign;
+                let galley = p.layout_job(job);
+                let at = pos2(ax, mid - galley.size().y / 2.0);
+                p.with_clip_rect(clip).galley(at, galley, t.cell_text);
+            } else if !text.is_empty() {
                 let numeric = sh.value(cell).as_f64().is_some();
                 // Text runs on over empty neighbours, as on the sheet; numbers stay in their cell.
                 let mut span = w;
