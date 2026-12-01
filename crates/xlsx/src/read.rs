@@ -562,7 +562,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Err(e) => cx.warn(format!("macros (VBA project) could not be read and were dropped: {e}")),
         }
     }
-    wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model);
+    let (preserved, custom_properties) = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model);
+    wb.preserved = preserved;
+    crate::document_properties::promote(&mut wb, custom_properties);
     if let Some(w) = cx.python.warning() {
         cx.warn(w);
     }
