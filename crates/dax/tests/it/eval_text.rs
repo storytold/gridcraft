@@ -425,18 +425,13 @@ fn text_limits_apply_to_a_cell_over_one_mebibyte() {
     model.parse_formulas().expect("model formulas parse");
 
     // The cell is read in a row context, so the text functions see the cell value itself.
-    let error = eval_with(&model, r#"CONCATENATEX(Big, FORMAT(Big[Note], ""))"#)
-        .expect_err("FORMAT rejects an oversized cell");
+    let error = eval_with(&model, r#"CONCATENATEX(Big, FORMAT(Big[Note], ""))"#).expect_err("FORMAT rejects an oversized cell");
     assert!(error.contains("FORMAT result exceeds the maximum supported length"), "{error}");
-    let error = eval_with(&model, "CONCATENATEX(Big, TRIM(Big[Note]))")
-        .expect_err("TRIM rejects an oversized result");
+    let error = eval_with(&model, "CONCATENATEX(Big, TRIM(Big[Note]))").expect_err("TRIM rejects an oversized result");
     assert!(error.contains("TRIM result exceeds the maximum supported length"), "{error}");
     // A long run of spaces still trims to a short result: the limit applies to the output, not
     // to the input length.
-    assert_eq!(
-        eval_with(&model, "CONCATENATEX(Spaced, TRIM(Spaced[Note]))").expect("a long space run trims"),
-        Scalar::String("x".into())
-    );
+    assert_eq!(eval_with(&model, "CONCATENATEX(Spaced, TRIM(Spaced[Note]))").expect("a long space run trims"), Scalar::String("x".into()));
 }
 
 #[test]

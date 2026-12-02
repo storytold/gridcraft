@@ -1962,8 +1962,7 @@ fn datatable_cell_is_constant(expr: &BoundExpr) -> bool {
         // `TRUE`, `FALSE` and a model name that shadows a keyword bind as a keyword.
         BoundExpr::Keyword(_) => true,
         BoundExpr::Call { spec, args } => {
-            matches!(spec.name, "BLANK" | "DATE" | "TIME" | "DATEVALUE" | "TIMEVALUE")
-                && args.iter().all(datatable_cell_is_constant)
+            matches!(spec.name, "BLANK" | "DATE" | "TIME" | "DATEVALUE" | "TIMEVALUE") && args.iter().all(datatable_cell_is_constant)
         }
         BoundExpr::Unary { expr, .. } => datatable_cell_is_constant(expr),
         BoundExpr::Binary { left, right, .. } => datatable_cell_is_constant(left) && datatable_cell_is_constant(right),
