@@ -1445,7 +1445,7 @@ mod tests {
     }
 
     fn part(name: &str, data: &str, rels: Vec<PreservedRel>) -> PreservedPart {
-        PreservedPart { name: name.to_string(), content_type: String::new(), data: Arc::from(data.as_bytes()), rels }
+        PreservedPart { name: name.to_string(), content_type: String::new(), data: Arc::from(data.as_bytes()), rels, ..Default::default() }
     }
 
     /// A workbook with one model PivotTable: its sheet relates to the definition, which relates

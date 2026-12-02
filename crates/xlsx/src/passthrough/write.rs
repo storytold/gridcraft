@@ -28,6 +28,11 @@ impl KeptOut {
         self.used.insert(name.to_ascii_lowercase())
     }
 
+    /// True when a kept part or an earlier GridCraft part already owns this name.
+    pub fn is_reserved(&self, name: &str) -> bool {
+        self.used.contains(&name.to_ascii_lowercase())
+    }
+
     /// Reserves the VML shape blocks the kept header and footer drawings of `wb` use, so that the
     /// notes drawings GridCraft writes don't reuse their shape ids.
     pub fn reserve_vml_blocks(&mut self, wb: &Workbook) {
