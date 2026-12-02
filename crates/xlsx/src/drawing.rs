@@ -182,9 +182,15 @@ fn chart_pictures(cx: &mut Ctx<'_>, part: &str) -> std::collections::HashMap<Str
         if mime == "application/octet-stream" {
             continue;
         }
-        if let Ok(Some(data)) = cx.pkg.read(&rel.target) {
-            pictures.insert(rel.id, gridcraft_model::ChartPictureFill { data: data.into(), mime: mime.to_string(), ..Default::default() });
-        }
+        let data = if let Some(shared) = cx.chart_media.get(&rel.target) {
+            std::sync::Arc::clone(shared)
+        } else {
+            let Ok(Some(bytes)) = cx.pkg.read(&rel.target) else { continue };
+            let data = std::sync::Arc::new(bytes);
+            cx.chart_media.insert(rel.target.clone(), std::sync::Arc::clone(&data));
+            data
+        };
+        pictures.insert(rel.id, gridcraft_model::ChartPictureFill { data, mime: mime.to_string(), ..Default::default() });
     }
     pictures
 }

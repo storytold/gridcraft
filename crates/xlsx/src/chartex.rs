@@ -91,7 +91,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         .and_then(|r| r.path(&["chart", "plotArea", "plotAreaRegion"]))
         .map(|region| region.kids("series").filter(|s| s.attr("layoutId") != Some("paretoLine")).collect())
         .unwrap_or_default();
-    let series: Vec<Series> = dc
+    let mut series: Vec<Series> = dc
         .series
         .into_iter()
         .enumerate()
@@ -200,8 +200,26 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                     continue;
                 }
                 let native_color = sp.child("solidFill").and_then(dml_color);
+                let stored = format.series.get(&i);
+                let base_color = stored.and_then(|style| style.base_fill_color);
+                if let Some(base) = base_color {
+                    // The native fill carries the override, not the series' own colour. Restore
+                    // the recorded base so clearing the override can reach it again.
+                    let restored = (base != gridcraft_model::Color::Auto).then_some(base);
+                    if let Some(series) = series.get_mut(i) {
+                        series.color = restored;
+                    }
+                }
                 let fill = surface.fill;
-                let same_as_series = native_color.as_ref() == series.get(i).and_then(|series| series.color.as_ref())
+                let same_as_series = base_color.is_none()
+                    && native_color.as_ref() == series.get(i).and_then(|series| series.color.as_ref())
+                    && fill.is_none_or(|fill| fill[3] == 255)
+                    && surface.gradient.is_none()
+                    && surface.pattern.is_none();
+                let native_is_stored_override = base_color.is_some()
+                    && native_color.is_some_and(|color| {
+                        stored.and_then(|style| style.fill_color).is_some_and(|rgb| color == gridcraft_model::Color::rgb(rgb[0], rgb[1], rgb[2]))
+                    })
                     && fill.is_none_or(|fill| fill[3] == 255)
                     && surface.gradient.is_none()
                     && surface.pattern.is_none();
@@ -215,7 +233,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                     if remove {
                         format.series.remove(&i);
                     }
-                } else {
+                } else if !native_is_stored_override {
                     let style = format.series.entry(i).or_default();
                     style.fill_color = fill;
                     style.gradient = surface.gradient;
@@ -564,7 +582,15 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         }
         s.push_str(&crate::chart::surface_xml(&chart_area, "cx"));
     }
-    s.push_str(&crate::chart::format_extension(&ch.format, "cx"));
+    let mut stored_format = ch.format.clone();
+    for (i, ser) in ch.series.iter().enumerate() {
+        if let Some(style) = stored_format.series.get_mut(&i) {
+            if style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some() {
+                style.base_fill_color = Some(ser.color.unwrap_or_default());
+            }
+        }
+    }
+    s.push_str(&crate::chart::format_extension(&stored_format, "cx"));
     s.push_str("</cx:chartSpace>");
     s
 }
@@ -676,5 +702,42 @@ mod quartile_tests {
             let chart = read_chartex(&root).unwrap();
             assert_eq!(chart.series[0].quartiles, expected);
         }
+    }
+    /// An opaque override on an automatic series must not become the series' own colour: clearing
+    /// the override has to restore the automatic fill, not write the old override natively again.
+    #[test]
+    fn chartex_fill_override_keeps_the_automatic_base() {
+        let wb = Workbook::default();
+        let mut chart = Chart {
+            id: 0,
+            kind: ChartKind::BoxWhisker,
+            anchor: Default::default(),
+            title: None,
+            series: vec![Series { values: String::new(), ..Default::default() }],
+            legend: LegendPos::None,
+            data_labels: false,
+            data_table: None,
+            gridlines: false,
+            style: 2,
+            hole_size: 75,
+            first_slice_angle: 0,
+            x_title: None,
+            y_title: None,
+            source: None,
+            by_rows: false,
+            pivot: None,
+            format: Default::default(),
+        };
+        chart.format.series.insert(0, gridcraft_model::ChartSeriesFormat { fill_color: Some([255, 0, 0, 255]), ..Default::default() });
+        let xml = write_chartex(&wb, 0, &chart, &mut Vec::new());
+        assert!(xml.contains("FF0000"), "the override is still written natively: {xml}");
+
+        let mut reopened = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+        assert_eq!(reopened.series[0].color, None, "the base stays automatic");
+        assert_eq!(reopened.format.series[&0].fill_color, Some([255, 0, 0, 255]), "the override survives");
+
+        reopened.format.series.get_mut(&0).unwrap().fill_color = None;
+        let cleared = write_chartex(&wb, 0, &reopened, &mut Vec::new());
+        assert!(!cleared.contains("FF0000"), "clearing the override drops the red fill: {cleared}");
     }
 }

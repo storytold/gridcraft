@@ -504,6 +504,38 @@ fn titles_come_from_shown_axes_of_the_primary_pair() {
     );
     assert_eq!(titles_of(&plot), some("X", "Y"));
 }
+/// Native formatting on a right-side value axis listed before the primary pair must not be
+/// read as the primary axis' limits or text; gridline strokes keep their positional role.
+#[test]
+fn combo_formatting_comes_from_the_primary_axes() {
+    let text = |color: &str| {
+        format!("<c:txPr><a:p><a:pPr><a:defRPr><a:solidFill><a:srgbClr val=\"{color}\"/></a:solidFill></a:defRPr></a:pPr></a:p></c:txPr>")
+    };
+    let grid = |color: &str| {
+        format!("<c:majorGridlines><c:spPr><a:ln><a:solidFill><a:srgbClr val=\"{color}\"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>")
+    };
+    let secondary = format!("<c:valAx><c:axId val=\"4\"/><c:axPos val=\"r\"/><c:scaling><c:max val=\"99\"/></c:scaling>{}</c:valAx>", text("00FF00"));
+    let primary = format!(
+        "<c:valAx><c:axId val=\"2\"/><c:axPos val=\"l\"/><c:scaling><c:max val=\"42\"/></c:scaling>{}{}</c:valAx>",
+        text("FF0000"),
+        grid("00FF00")
+    );
+    let plot = format!(
+        "<c:lineChart><c:grouping val=\"standard\"/>{}<c:axId val=\"3\"/><c:axId val=\"4\"/></c:lineChart>\
+             <c:barChart><c:barDir val=\"col\"/><c:grouping val=\"clustered\"/>{}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart>\
+             <c:catAx><c:axId val=\"1\"/><c:axPos val=\"b\"/></c:catAx>{secondary}{primary}",
+        ser(0),
+        ser(1),
+    );
+    let xml = format!(
+        "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" \
+             xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><c:chart><c:plotArea>{plot}</c:plotArea></c:chart></c:chartSpace>"
+    );
+    let ch = read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!(ch.format.y_axis.maximum, Some(42.0), "the left value axis is primary");
+    assert_eq!(ch.format.text["y_axis"].color, Some([255, 0, 0, 255]), "and so is its text");
+    assert_eq!(ch.format.horizontal_gridline.color, Some([0, 255, 0, 255]), "the left axis gridline is horizontal by position");
+}
 
 #[test]
 fn chart_combo_horizontal_bars_keep_titles_on_category_and_value_axes_after_save() {

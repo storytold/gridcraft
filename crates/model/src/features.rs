@@ -1144,6 +1144,10 @@ pub struct ChartSeriesFormat {
     /// Picture fill; when present the solid `fill_color`, `gradient`, and `pattern` are ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<ChartPictureFill>,
+    /// The series' fill before an override was applied. Chartex keeps it so clearing the
+    /// override restores the original automatic or explicit series colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_fill_color: Option<Color>,
     pub line_color: Option<[u8; 4]>,
     pub marker_fill: Option<[u8; 4]>,
     pub marker_no_fill: bool,

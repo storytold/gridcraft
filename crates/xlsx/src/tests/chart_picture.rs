@@ -206,3 +206,85 @@ fn two_charts_sharing_bytes_write_distinct_media_parts() {
     assert_eq!(pictures[0].data.to_vec(), png());
     assert_eq!(pictures[1].data.to_vec(), png());
 }
+#[test]
+fn picture_on_a_hidden_legend_survives_a_reopen() {
+    let mut ch = chart();
+    ch.legend = LegendPos::None;
+    ch.format.legend.picture = Some(picture());
+    let bytes = write_xlsx(&workbook(vec![ch.clone()])).unwrap();
+    let xml = text(&bytes, "xl/charts/chart1.xml");
+    assert!(!xml.contains("<c:legend"), "a hidden legend has no native fill: {xml}");
+    assert!(xml.contains("\"picture\""), "its picture stays in the extension: {xml}");
+
+    let back = read_xlsx(&bytes).unwrap().0;
+    let stored = back.sheets[0].charts[0].format.legend.picture.clone().expect("legend picture read back");
+    assert_eq!(stored.data.to_vec(), png());
+
+    // Once the legend is shown, the native relationship owns the bytes again.
+    let mut shown = back.sheets[0].charts[0].clone();
+    shown.legend = LegendPos::Bottom;
+    let shown_bytes = write_xlsx(&workbook(vec![shown])).unwrap();
+    let shown_xml = text(&shown_bytes, "xl/charts/chart1.xml");
+    assert!(shown_xml.contains("<c:legend"), "the legend is written: {shown_xml}");
+    assert!(!shown_xml.contains("\"picture\""), "the picture is not duplicated: {shown_xml}");
+}
+#[test]
+fn stock_picture_keeps_the_stock_line_and_marker_defaults() {
+    let mut ch = chart();
+    ch.kind = ChartKind::Stock;
+    ch.series = (0..3).map(|i| Series { name: Some(format!("S{i}")), values: "{1,2,3}".into(), ..Default::default() }).collect();
+    ch.format.series.insert(0, ChartSeriesFormat { picture: Some(picture()), ..Default::default() });
+
+    let (bytes, xml, _) = saved_chart(&ch);
+    assert!(xml.contains("<a:blipFill>"), "the picture is written natively: {xml}");
+    assert!(xml.contains("<a:ln w=\"19050\"><a:noFill/></a:ln>"), "the stock no-line default survives: {xml}");
+    assert!(!xml.contains("<a:ln w=\"28575\""), "no generic solid line is introduced: {xml}");
+    let series: Vec<&str> = xml.split("<c:ser>").skip(1).map(|part| part.split("</c:ser>").next().unwrap()).collect();
+    assert!(series[0].contains("<c:symbol val=\"none\"/>"), "the pictured non-close series has no marker: {}", series[0]);
+    assert!(series[2].contains("<c:symbol val=\"dash\"/>"), "the close series keeps its dash: {}", series[2]);
+    let back = read_xlsx(&bytes).unwrap().0;
+    assert!(back.sheets[0].charts[0].format.series[&0].picture.is_some(), "the picture round-trips");
+}
+#[test]
+fn charts_pointing_at_one_media_part_share_the_payload() {
+    use std::io::Write as _;
+
+    let fill = picture();
+    let mut first = chart();
+    first.format.chart_area.picture = Some(fill.clone());
+    let mut second = chart();
+    second.id = 2;
+    second.format.chart_area.picture = Some(fill);
+    let bytes = write_xlsx(&workbook(vec![first, second])).unwrap();
+    let image_target = |n: u32| {
+        let rels = text(&bytes, &format!("xl/charts/_rels/chart{n}.xml.rels"));
+        rels.split("<Relationship ")
+            .find(|part| part.contains("relationships/image\""))
+            .and_then(|part| part.split("Target=\"").nth(1))
+            .map(|part| part.split('"').next().unwrap().to_string())
+            .expect("an image relationship")
+    };
+    let (target1, target2) = (image_target(1), image_target(2));
+    assert_ne!(target1, target2, "the writer gives each chart its own part");
+
+    // Point the second chart at the first chart's media part, as a foreign workbook can.
+    let mut source = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..source.len() {
+        let mut entry = source.by_index(i).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        if name == "xl/charts/_rels/chart2.xml.rels" {
+            data = String::from_utf8(data).unwrap().replace(&target2, &target1).into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        out.write_all(&data).unwrap();
+    }
+    let shared = out.finish().unwrap().into_inner();
+
+    let back = read_xlsx(&shared).unwrap().0;
+    let fills: Vec<_> = back.sheets[0].charts.iter().map(|ch| ch.format.chart_area.picture.clone().unwrap()).collect();
+    assert!(std::sync::Arc::ptr_eq(&fills[0].data, &fills[1].data), "one payload is shared by both charts");
+    assert_eq!(fills[1].data.to_vec(), png());
+}
