@@ -1312,7 +1312,9 @@ impl<'a> Evaluator<'a> {
                 }
                 let mut out = Vec::new();
                 for row in rows {
-                    let BoundExpr::Tuple(values) = row else { continue };
+                    // The documented brace form parses each row as a table constructor; the
+                    // parenthesized form is a tuple.
+                    let (BoundExpr::Tuple(values) | BoundExpr::TableConstructor(values)) = row else { continue };
                     out.push(values.iter().map(|value| self.eval(value, ctx)).collect::<Result<Vec<_>, _>>()?);
                 }
                 Ok(TableValue::new(columns, out))

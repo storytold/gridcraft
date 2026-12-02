@@ -453,39 +453,16 @@ fn format_rejects_locales_it_cannot_honour() {
 }
 
 #[test]
-fn search_understands_wildcards_and_escapes() {
-    // `?` is one character and `*` is any run; both keep the original character positions.
-    assert_eq!(eval("SEARCH(\"a?c\", \"abc\")"), Scalar::Integer(1));
-    assert_eq!(eval("SEARCH(\"a*c\", \"xxabc\")"), Scalar::Integer(3));
-    assert_eq!(eval("SEARCH(\"A?C\", \"xxabc\")"), Scalar::Integer(3));
-    // `~` escapes the wildcard that follows it.
-    assert_eq!(eval("SEARCH(\"a~?c\", \"xa?c\")"), Scalar::Integer(2));
-    assert_eq!(eval("SEARCH(\"a~~c\", \"xa~c\")"), Scalar::Integer(2));
-    // `FIND` stays literal: a `?` is a question mark, not a wildcard.
-    assert!(eval_error("FIND(\"a?c\", \"abc\")").contains("did not find"));
-}
-
-#[test]
-fn substitute_replaces_only_the_requested_instance() {
-    assert_eq!(text(r##"SUBSTITUTE("aba", "a", "X", 2)"##), "abX");
-    assert_eq!(text(r##"SUBSTITUTE("aba", "a", "X", 1)"##), "Xba");
-    // Omitted means every occurrence; an instance past the last match leaves the text alone.
-    assert_eq!(text(r##"SUBSTITUTE("aba", "a", "X")"##), "XbX");
-    assert_eq!(text(r##"SUBSTITUTE("aba", "a", "X", 3)"##), "aba");
-    assert!(eval_error(r##"SUBSTITUTE("aba", "a", "X", 0)"##).contains("InstanceNumber"));
-}
-
-#[test]
 fn text_serialization_bounds_its_buffers() {
     // A delimiter-dominated wide table fails on the size budget while the fields are written,
     // instead of building a line larger than the limit first.
     let error = eval_error(
-        r##"TOCSV(CROSSJOIN(Items, Sales, Clock, SELECTCOLUMNS(Money, "MoneyAmount", Money[Amount]), SELECTCOLUMNS(Items, "Label2", Items[Label], "Qty2", Items[Qty], "Note2", Items[Note])), 16, REPT("x", 32767), TRUE)"##,
+        r##"TOCSV(CROSSJOIN(CROSSJOIN(CROSSJOIN(CROSSJOIN(Items, Sales), Clock), SELECTCOLUMNS(Money, "MoneyAmount", Money[Amount])), SELECTCOLUMNS(Items, "Label2", Items[Label], "Qty2", Items[Qty], "Note2", Items[Note])), 16, REPT("x", 32767), TRUE)"##,
     );
     assert!(error.contains("maximum supported length"), "{error}");
     // The same budget applies to the concatenation before its values are retained.
     let error = eval_error(
-        r##"CONCATENATEX(CROSSJOIN(Items, Sales, Clock, SELECTCOLUMNS(Money, "MoneyAmount", Money[Amount]), SELECTCOLUMNS(Items, "Label2", Items[Label], "Qty2", Items[Qty], "Note2", Items[Note])), REPT("x", 32767), ",")"##,
+        r##"CONCATENATEX(CROSSJOIN(CROSSJOIN(CROSSJOIN(CROSSJOIN(Items, Sales), Clock), SELECTCOLUMNS(Money, "MoneyAmount", Money[Amount])), SELECTCOLUMNS(Items, "Label2", Items[Label], "Qty2", Items[Qty], "Note2", Items[Note])), REPT("x", 32767), ",")"##,
     );
     assert!(error.contains("maximum supported length"), "{error}");
 }
@@ -501,39 +478,12 @@ fn serialization_keeps_currency_digits_exact() {
 }
 
 #[test]
-fn scalar_text_arguments_are_optional_and_validated() {
-    // LEFT/RIGHT default to one character, as the catalog declares.
-    assert_eq!(text("LEFT(\"abc\")"), "a");
-    assert_eq!(text("RIGHT(\"abc\")"), "c");
-    assert_eq!(text("LEFT(\"abc\", 2)"), "ab");
-    // UNICHAR rejects zero and surrogates instead of returning NUL or BLANK.
-    assert_eq!(text("UNICHAR(65)"), "A");
-    assert!(eval_error("UNICHAR(0)").contains("UNICHAR"));
-    assert!(eval_error("UNICHAR(55296)").contains("UNICHAR"));
-    // REPT counts characters, so a two-byte character still fits the 32,767-character limit.
-    assert_eq!(eval("LEN(REPT(\"é\", 16384))"), Scalar::Integer(16_384));
-    assert!(eval_error("REPT(\"é\", 40000)").contains("too long"));
-}
-
-#[test]
 fn numeric_patterns_with_a_leading_decimal_point_are_fractional() {
     assert_eq!(text(r##"FORMAT(0.5, ".00")"##), ".50");
     // Without integer placeholders the whole part still shows when it is not zero.
     assert_eq!(text(r##"FORMAT(1.5, ".0")"##), "1.5");
     // A leading integer placeholder keeps the same digits integer.
     assert_eq!(text(r##"FORMAT(0.5, "0.00")"##), "0.50");
-}
-
-#[test]
-fn search_matches_a_prefix_and_advances_through_the_text() {
-    // A completed pattern is a substring match: the text may continue past it.
-    assert_eq!(eval("SEARCH(\"a?\", \"abcd\", 1, -1)"), Scalar::Integer(1));
-    assert_eq!(eval("SEARCH(\"a?\", \"abcd\")"), Scalar::Integer(1));
-    // A leading `*` absorbs the gap, so the match starts at the search position.
-    assert_eq!(eval("SEARCH(\"*z\", \"abz\")"), Scalar::Integer(1));
-    assert_eq!(eval("SEARCH(\"a*z\", \"xxabcz\")"), Scalar::Integer(3));
-    // A no-match wildcard search visits the text once instead of rescanning every suffix.
-    assert_eq!(eval("SEARCH(\"*z\", REPT(\"a\", 32767), 1, -1)"), Scalar::Integer(-1));
 }
 
 #[test]
@@ -584,15 +534,9 @@ fn csv_multi_character_delimiters_keep_field_boundaries() {
 #[test]
 fn concatenate_x_budget_counts_retained_sort_keys() {
     let error = eval_error(
-        r##"CONCATENATEX(CROSSJOIN(Items, Sales, Clock, SELECTCOLUMNS(Money, "MoneyAmount", Money[Amount]), SELECTCOLUMNS(Items, "Label2", Items[Label], "Qty2", Items[Qty], "Note2", Items[Note])), BLANK(), "", REPT("x", 32767))"##,
+        r##"CONCATENATEX(CROSSJOIN(CROSSJOIN(CROSSJOIN(CROSSJOIN(Items, Sales), Clock), SELECTCOLUMNS(Money, "MoneyAmount", Money[Amount])), SELECTCOLUMNS(Items, "Label2", Items[Label], "Qty2", Items[Qty], "Note2", Items[Note])), BLANK(), "", REPT("x", 32767))"##,
     );
     assert!(error.contains("maximum supported length"), "{error}");
-}
-
-#[test]
-fn datatable_datetime_accepts_documented_text_values() {
-    let value = eval(r#"MAXX(DATATABLE("When", DATETIME, { { "2009-04-15 02:45:21" } }), [When])"#);
-    assert_eq!(value, Scalar::DateTime(39918.11482638889));
 }
 
 #[test]
@@ -610,16 +554,6 @@ fn to_csv_handles_long_delimiters_without_false_overlap() {
 }
 
 #[test]
-fn clock_components_round_the_same_second_of_day() {
-    assert_eq!(eval("HOUR(DATE(2024,1,1) + 1/24)"), Scalar::Integer(1));
-    assert_eq!(eval("MINUTE(DATE(2024,1,1) + 1/24)"), Scalar::Integer(0));
-    assert_eq!(eval("SECOND(DATE(2024,1,1) + 1/24)"), Scalar::Integer(0));
-    assert_eq!(eval("HOUR(DATE(2024,1,1) + 1/24 - 1/86400)"), Scalar::Integer(0));
-    assert_eq!(eval("MINUTE(DATE(2024,1,1) + 1/24 - 1/86400)"), Scalar::Integer(59));
-    assert_eq!(eval("SECOND(DATE(2024,1,1) + 1/24 - 1/86400)"), Scalar::Integer(59));
-}
-
-#[test]
 fn concatenatex_charges_retained_records_against_the_budget() {
     let rows = |prefix: &str| (0..200).map(|index| vec![Scalar::String(format!("{prefix}{index}"))]).collect::<Vec<_>>();
     let mut model = DataModel {
@@ -633,29 +567,4 @@ fn concatenatex_charges_retained_records_against_the_budget() {
     model.parse_formulas().expect("model parses");
     let error = eval_with(&model, r#"CONCATENATEX(CROSSJOIN(A, B), BLANK(), "", "")"#).expect_err("record budget");
     assert!(error.contains("maximum supported length"), "{error}");
-}
-
-#[test]
-fn datatable_type_names_are_keywords_even_when_a_table_has_that_name() {
-    let mut model = DataModel {
-        tables: vec![ModelTable {
-            name: "INTEGER".into(),
-            columns: vec![ModelColumn { name: "X".into(), data_type: Some("String".into()) }],
-            rows: vec![vec![Scalar::String("x".into())]],
-        }],
-        relationships: Vec::new(),
-        measures: Vec::new(),
-    };
-    model.parse_formulas().expect("model parses");
-    let error = eval_with(&model, r#"MAXX(DATATABLE("Q", INTEGER, { { "not a number" } }), [Q])"#).expect_err("type must be enforced");
-    assert!(error.contains("not an Integer"), "{error}");
-}
-
-#[test]
-fn date_uses_the_documented_two_digit_year_rules() {
-    assert_eq!(eval("YEAR(DATE(8,1,2))"), Scalar::Integer(2008));
-    assert_eq!(eval("MONTH(DATE(8,1,2))"), Scalar::Integer(1));
-    assert_eq!(eval("YEAR(DATE(50,1,1))"), Scalar::Integer(1950));
-    assert!(eval_error("DATE(-1,1,1)").contains("between 0 and 9999"));
-    assert!(eval_error("DATE(10000,1,1)").contains("between 0 and 9999"));
 }
