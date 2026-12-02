@@ -2682,6 +2682,88 @@ fn table_filter_off_with_a_totals_row_removes_the_filter() {
 }
 
 #[test]
+fn table_filter_off_keeps_a_manually_hidden_row_another_table_would_show() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"], ["b"], ["c"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [["G"], ["a"], ["a"], ["c"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A4", "header": true, "name": "T"})).unwrap();
+    s.execute("insert.table", json!({"range": "D1:D4", "header": true, "name": "U"})).unwrap();
+    // U is filtered the way a loaded file keeps it: its criteria live on the table itself.
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.tables[1].filter = vec![(0, gridcraft_model::FilterCriterion::Values { values: vec!["a".into()], blanks: false, identities: vec![] })];
+    }
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["a"]})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(2), "T hid b and c");
+    s.execute("home.hideRows", json!({"rows": "2:2"})).unwrap();
+
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    assert!(!sh.is_row_hidden(2), "the row only T's filter hid comes back");
+    assert!(sh.is_row_hidden(1), "the manually hidden row stays hidden");
+    assert!(sh.is_row_hidden(3), "U still excludes c");
+}
+
+#[test]
+fn table_filter_off_leaves_another_tables_totals_row_alone() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"], ["b"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [["G"], ["a"], ["a"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A3", "header": true, "name": "T"})).unwrap();
+    s.execute("insert.table", json!({"range": "D1:D3", "header": true, "name": "U"})).unwrap();
+    s.execute("table.totalRow", json!({"table": "U", "on": true})).unwrap();
+    // U is filtered the way a loaded file keeps it: the criteria sit on the table and the totals
+    // row sits below the span they cover.
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.tables[1].filter = vec![(0, gridcraft_model::FilterCriterion::Values { values: vec!["a".into()], blanks: false, identities: vec![] })];
+    }
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["a"]})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(2), "T hid b");
+
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    assert!(!sh.is_row_hidden(2), "b of U comes back");
+    assert!(!sh.is_row_hidden(3), "the totals row is not evaluated against U's criteria");
+}
+
+#[test]
+fn table_filter_off_keeps_rows_the_sheet_autofilter_excludes() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"], ["b"], ["c"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "C1", "values": [["S"], ["x"], ["x"], ["y"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A4", "header": true, "name": "T"})).unwrap();
+    // A file can hold a table filter and a sheet AutoFilter over another column of the same rows.
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.tables[0].filter = vec![(0, gridcraft_model::FilterCriterion::Values { values: vec!["a".into()], blanks: false, identities: vec![] })];
+        sh.autofilter = Some(gridcraft_model::AutoFilter {
+            range: gridcraft_core::RangeRef::new(CellRef::new(0, 2), CellRef::new(3, 2)),
+            criteria: vec![(0, gridcraft_model::FilterCriterion::Values { values: vec!["x".into()], blanks: false, identities: vec![] })],
+        });
+        for row in 2..=3 {
+            sh.rows.entry(row).or_default().hidden = true;
+        }
+    }
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    assert!(sh.autofilter.as_ref().is_some_and(|a| a.criteria.len() == 1), "the sheet AutoFilter stays");
+    assert!(!sh.is_row_hidden(2), "the row only T's filter hid comes back");
+    assert!(sh.is_row_hidden(3), "the sheet AutoFilter still excludes it");
+}
+
+#[test]
 fn headerless_table_saves_without_a_header_and_keeps_its_names() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"], ["b"]]})).unwrap();

@@ -45,7 +45,7 @@ pub(super) fn from_craft_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table) -> Table
     let xml_table = t.table_type.as_deref() == Some("xml");
     let si = t.style.as_ref();
     let range = super::to_range_ref(t.range);
-    let af_el = t.auto_filter.as_ref().map(|af| super::from_craft_el(af));
+    let af_el = t.auto_filter.as_ref().map(super::from_craft_el);
     // A table whose Filter Button is off still carries its AutoFilter (the criteria stay), with
     // every column's button hidden.
     let filter_button = af_el.as_ref().is_some_and(|e| !autofilter_buttons_hidden(e, range.width()));

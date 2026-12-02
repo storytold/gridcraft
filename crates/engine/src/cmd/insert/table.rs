@@ -333,8 +333,8 @@ pub(crate) fn set_table_filter_button(cx: &mut Ctx, si: usize, ti: usize, want: 
 
 /// Clears a table's filter (its own `Table::filter` and a sheet AutoFilter covering it) and
 /// reveals the rows those criteria hid. Evaluation is shared with `apply_filter`, so manually
-/// hidden rows that pass the criteria are left hidden; rows another table's criteria hide stay
-/// hidden.
+/// hidden rows that pass the criteria are left hidden; rows the filters that stay in place (the
+/// sheet AutoFilter or another table's criteria) exclude stay hidden too.
 pub(crate) fn clear_table_filter(cx: &mut Ctx, si: usize, ti: usize) {
     let Some((full, table_filter, filter_range)) =
         cx.wb.sheet(si).and_then(|sh| sh.tables.get(ti)).map(|t| (t.range, t.filter.clone(), t.filter_range()))
@@ -363,44 +363,41 @@ pub(crate) fn clear_table_filter(cx: &mut Ctx, si: usize, ti: usize) {
         }
     }
     let saved_af = if hosted { None } else { af };
-    {
-        let Some(sh) = cx.wb.sheet_mut(si) else { return };
-        sh.autofilter = saved_af.clone();
-        if let Some(t) = sh.tables.get_mut(ti) {
-            t.filter.clear();
-        }
-        for row in hide {
-            if let Some(info) = sh.rows.get_mut(&row) {
-                info.hidden = false;
-            }
-        }
-    }
-    // Rows another table's criteria hide stay hidden: evaluate each such table's saved criteria
-    // through the live filter, then hide the union once (a later table would unhide what an
-    // earlier one excluded) and put the sheet filter back as it was.
-    let others: Vec<(RangeRef, Vec<(u32, gridcraft_model::FilterCriterion)>)> = cx
-        .wb
-        .sheet(si)
-        .map(|sh| sh.tables.iter().filter(|t| !t.filter.is_empty()).map(|t| (t.range, t.filter.clone())).collect())
-        .unwrap_or_default();
-    if others.is_empty() {
-        return;
-    }
+    // Rows the filters that stay in place exclude must stay hidden: the retained sheet AutoFilter
+    // and every other table's saved criteria (over its filter span, so a totals row is not
+    // evaluated). Evaluate them without touching row state, so a manually hidden row that passes
+    // them keeps its own state.
     let mut excluded: std::collections::HashSet<u32> = std::collections::HashSet::new();
-    for (range, criteria) in others {
-        if let Some(sh) = cx.wb.sheet_mut(si) {
-            sh.autofilter = Some(gridcraft_model::AutoFilter { range, criteria });
+    if let Some(sh) = cx.wb.sheet(si) {
+        if let Some(a) = &saved_af
+            && !a.criteria.is_empty()
+        {
+            excluded.extend(crate::cmd::data::criteria_hide_rows(&cx.wb, sh, a.range, &a.criteria));
         }
-        crate::cmd::data::apply_filter(&mut cx.wb, si);
-        if let Some(sh) = cx.wb.sheet(si) {
-            excluded.extend((range.start.row.saturating_add(1)..=range.end.row).filter(|r| sh.is_row_hidden(*r)));
+        let others = sh
+            .tables
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| *i != ti && !t.filter.is_empty())
+            .filter_map(|(_, t)| t.filter_range().map(|r| (r, t.filter.clone())));
+        for (range, criteria) in others {
+            excluded.extend(crate::cmd::data::criteria_hide_rows(&cx.wb, sh, range, &criteria));
         }
     }
-    if let Some(sh) = cx.wb.sheet_mut(si) {
-        sh.autofilter = saved_af;
-        for row in excluded {
-            sh.rows.entry(row).or_default().hidden = true;
+    let Some(sh) = cx.wb.sheet_mut(si) else { return };
+    sh.autofilter = saved_af;
+    if let Some(t) = sh.tables.get_mut(ti) {
+        t.filter.clear();
+    }
+    for row in hide {
+        if !excluded.contains(&row)
+            && let Some(info) = sh.rows.get_mut(&row)
+        {
+            info.hidden = false;
         }
+    }
+    for row in excluded {
+        sh.rows.entry(row).or_default().hidden = true;
     }
 }
 
