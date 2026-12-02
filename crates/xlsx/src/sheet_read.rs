@@ -555,7 +555,13 @@ fn apply_craft_view(v: &craft_xlsx::SheetView, sheet: &mut Sheet) {
         }
         active_pane = p.active_pane.as_deref();
     }
-    let sel = v.selections.iter().find(|s| s.pane.as_deref() == active_pane).or_else(|| v.selections.last());
+    let sel = if let Some(split) = &sheet.split_pane {
+        // Both pane@activePane and selection@pane default to topLeft in SpreadsheetML.
+        let active = split.active_pane.as_deref().unwrap_or("topLeft");
+        v.selections.iter().find(|s| s.pane.as_deref().unwrap_or("topLeft") == active)
+    } else {
+        v.selections.iter().find(|s| s.pane.as_deref() == active_pane).or_else(|| v.selections.last())
+    };
     if let Some(c) = sel.and_then(|s| s.active_cell.as_deref()).and_then(CellRef::parse) {
         sheet.view_active = c;
     }

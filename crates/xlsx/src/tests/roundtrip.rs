@@ -1570,6 +1570,35 @@ fn unfrozen_split_panes_survive_xlsx_save() {
     }
 }
 
+#[test]
+fn split_pane_uses_the_top_left_selection_when_pane_names_are_omitted() {
+    let named_pane = r#" activePane="topLeft""#;
+    let named_selection = r#"<selection pane="topLeft" activeCell="A2" sqref="A2"/>"#;
+    let unnamed_selection = r#"<selection activeCell="A2" sqref="A2"/>"#;
+    for (active_pane, top_left_selection, expected_cell) in
+        [("", named_selection, "A2"), (named_pane, unnamed_selection, "A2"), ("", "", "A1")]
+    {
+        let input = super::minimal(
+            &format!(
+                r#"<sheetViews><sheetView workbookViewId="0"><pane xSplit="2400" ySplit="1800"{active_pane}/>{top_left_selection}<selection pane="bottomRight" activeCell="E8" sqref="E8"/></sheetView></sheetViews><sheetData/>"#
+            ),
+            &[],
+            "",
+            "",
+        );
+        let (wb, _) = read_xlsx(&input).unwrap();
+        assert_eq!(wb.sheet(0).unwrap().view_active, at(expected_cell));
+
+        let output = write_xlsx(&wb).unwrap();
+        let mut package = Package::open(&output).unwrap();
+        let root = package.read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
+        let view = root.child("sheetViews").unwrap().child("sheetView").unwrap();
+        let selection = view.child("selection").unwrap();
+        assert_eq!(selection.attr("pane").unwrap_or("topLeft"), "topLeft");
+        assert_eq!(selection.attr("activeCell"), Some(expected_cell));
+    }
+}
+
 /// Excel stores LET/LAMBDA parameters as `_xlpm.name`; the model shows bare names.
 #[test]
 fn let_lambda_parameters_drop_xlpm_on_read() {
