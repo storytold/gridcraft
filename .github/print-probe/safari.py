@@ -142,13 +142,23 @@ def native_sheet(action):
 def wait_sheet(name, visible):
     deadline = time.monotonic() + 35
     confirmed = False
+    last_confirmation = None
     while time.monotonic() < deadline:
         state = native_sheet("inspect")
         if (state == "print-sheet") == visible:
             print(f"{name}: {state}", flush=True)
             return
         if visible and not confirmed and name in COLORS:
-            confirmed = native_sheet("confirm-webpage") == "confirmed-webpage"
+            confirmation = native_sheet("confirm-webpage")
+            if confirmation != "confirmed-webpage" and os.environ.get("SAFARI_CONFIRM"):
+                path = RESULTS / f"{name}-webpage-confirmation.png"
+                if snapshot(path):
+                    result = subprocess.run([os.environ["SAFARI_CONFIRM"], path], capture_output=True, text=True, timeout=10, check=True)
+                    confirmation = result.stdout.strip()
+                    if confirmation != last_confirmation:
+                        print(f"{name}: {confirmation}", flush=True)
+                        last_confirmation = confirmation
+            confirmed = confirmation == "confirmed-webpage"
             if confirmed:
                 print(f"{name}: accepted Safari's per-print webpage confirmation", flush=True)
         time.sleep(0.35)
