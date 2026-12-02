@@ -8,8 +8,9 @@ import shutil
 import subprocess
 import threading
 import time
+import sys
 
-from PIL import Image
+from PIL import Image, ImageGrab
 from reportlab.pdfgen import canvas
 from selenium import webdriver
 from selenium.webdriver.chrome.service import Service
@@ -60,6 +61,51 @@ def inspect_pdf(path, colors):
         print(f"{path.name} page {index}: {actual}", flush=True)
 
 
+def wait_preview(name, color, visible):
+    """Observe the actual X11 surface. The host page contains no colour marks."""
+    deadline = time.monotonic() + 40
+    while True:
+        image = ImageGrab.grab().convert("RGB")
+        # A half-page solid rectangle survives Chrome's print-preview scaling.
+        pixels = image.resize((320, 240)).getdata()
+        count = sum(max(abs(a - b) for a, b in zip(pixel, color)) < 18 for pixel in pixels)
+        if (count > 300) == visible:
+            image.save(RESULTS / f"{name}.png")
+            print(f"{name}: {count} matching preview pixels", flush=True)
+            return
+        if time.monotonic() >= deadline:
+            image.save(RESULTS / f"{name}-timeout.png")
+            raise TimeoutError(f"{name}: matching preview pixels = {count}")
+        time.sleep(0.35)
+
+
+def cancel_then_save(driver):
+    before = set(RESULTS.glob("*.pdf"))
+    WebDriverWait(driver, 30).until(EC.element_to_be_clickable((By.ID, "first"))).click()
+    wait_preview("before-cancel", COLORS["first"][0], True)
+    subprocess.run(["xdotool", "key", "Escape"], check=True)
+    wait_preview("after-cancel", COLORS["first"][0], False)
+    assert set(RESULTS.glob("*.pdf")) == before, "cancel created a PDF"
+    WebDriverWait(driver, 30).until(EC.element_to_be_clickable((By.ID, "second"))).click()
+    wait_preview("next-document", COLORS["second"][0], True)
+    subprocess.run(["xdotool", "key", "Return"], check=True)
+    # Chrome's Save as PDF destination opens the native Save File dialog.
+    deadline = time.monotonic() + 25
+    while time.monotonic() < deadline:
+        if set(RESULTS.glob("*.pdf")) != before:
+            break
+        title = subprocess.run(["xdotool", "getwindowfocus", "getwindowname"], capture_output=True, text=True)
+        if "save" in title.stdout.lower():
+            subprocess.run(["xdotool", "key", "ctrl+l"], check=True)
+            subprocess.run(["xdotool", "type", "--clearmodifiers", str(RESULTS / "retry.pdf")], check=True)
+            subprocess.run(["xdotool", "key", "Return"], check=True)
+            break
+        time.sleep(0.25)
+    pdf = wait_for_pdf(before, "after-cancel")
+    inspect_pdf(pdf, COLORS["second"])
+    assert set(RESULTS.glob("*.pdf")) == before | {pdf}
+
+
 def main():
     RESULTS.mkdir()
     for name, colors in COLORS.items():
@@ -68,7 +114,9 @@ def main():
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         options = webdriver.ChromeOptions()
-        options.add_argument("--kiosk-printing")
+        cancellation = "--cancel" in sys.argv
+        if not cancellation:
+            options.add_argument("--kiosk-printing")
         options.add_argument("--no-first-run")
         options.add_experimental_option("prefs", {
             "download.default_directory": str(RESULTS),
@@ -85,6 +133,9 @@ def main():
             print("Chrome", driver.capabilities["browserVersion"], flush=True)
             driver.get(f"http://127.0.0.1:{server.server_port}/")
             try:
+                if cancellation:
+                    cancel_then_save(driver)
+                    return
                 for name in ("control", "first", "second"):
                     before = set(RESULTS.glob("*.pdf"))
                     WebDriverWait(driver, 30).until(EC.element_to_be_clickable((By.ID, name))).click()
