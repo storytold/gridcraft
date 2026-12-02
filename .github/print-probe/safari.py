@@ -27,12 +27,15 @@ on run argv
             if not (exists window 1) then return "no-window"
             if actionName begins with "page:" then
                 set buttonName to text 6 thru -1 of actionName
-                repeat with browserWindow in windows
+                repeat with windowIndex from 1 to count of windows
+                    set browserWindow to window windowIndex
                     if name of browserWindow is "Parent page control" then
-                        repeat with controlItem in entire contents of browserWindow
-                            if role of controlItem is "AXButton" then
-                                if name of controlItem is buttonName and enabled of controlItem then
-                                    click controlItem
+                        set pageControls to entire contents of browserWindow
+                        repeat with controlItem in pageControls
+                            set targetControl to contents of controlItem
+                            if role of targetControl is "AXButton" then
+                                if name of targetControl is buttonName and enabled of targetControl then
+                                    click targetControl
                                     return "clicked " & buttonName
                                 end if
                             end if
@@ -42,7 +45,8 @@ on run argv
                 return "page-control-unavailable"
             end if
             set panel to missing value
-            repeat with browserWindow in windows
+            repeat with windowIndex from 1 to count of windows
+                set browserWindow to window windowIndex
                 if exists sheet 1 of browserWindow then
                     set panel to sheet 1 of browserWindow
                     exit repeat
@@ -57,16 +61,18 @@ on run argv
             if actionName is "Print" then
                 set selectedPrinter to false
                 repeat with controlItem in controls
-                    if role of controlItem is "AXPopUpButton" then
-                        if value of controlItem is queueName then set selectedPrinter to true
+                    set targetControl to contents of controlItem
+                    if role of targetControl is "AXPopUpButton" then
+                        if value of targetControl is queueName then set selectedPrinter to true
                     end if
                 end repeat
                 if not selectedPrinter then error "The Safari sheet did not select the isolated IPP printer"
             end if
             repeat with controlItem in controls
-                if role of controlItem is "AXButton" then
-                    if name of controlItem is actionName then
-                        click controlItem
+                set targetControl to contents of controlItem
+                if role of targetControl is "AXButton" then
+                    if name of targetControl is actionName then
+                        click targetControl
                         return "clicked " & actionName
                     end if
                 end if
