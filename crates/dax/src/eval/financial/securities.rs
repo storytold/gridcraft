@@ -704,7 +704,8 @@ fn tbill_args(a: &support::Args<'_>, value_index: usize) -> Result<(f64, f64, f6
     if settle >= maturity {
         return Err(num_error(a.name, "settlement must be before maturity"));
     }
-    if maturity - settle > 365.0 {
+    // The limit is one calendar year, so a leap-year 366-day interval is valid.
+    if maturity > add_months(settle, 12) {
         return Err(num_error(a.name, "maturity cannot be more than one year after settlement"));
     }
     Ok((settle, maturity, value))

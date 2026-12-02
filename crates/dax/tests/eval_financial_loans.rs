@@ -334,3 +334,42 @@ fn xnpv_requires_both_signs() {
 fn rate_rejects_an_advance_guess_at_the_domain_edge() {
     assert!(eval("RATE(1, 1, 0, 0, 1, -1 + 1e-15)").is_err());
 }
+
+#[test]
+fn xirr_scales_original_payments_before_consolidating() {
+    let source = r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -1e308, 44927.0 }, { 1e308, 45292.0 }, { 1e308, 45292.0 } }), [Amount], [Date], 0.1, 42)"#;
+    assert_close(number(source), 1.0, "scaled consolidation");
+}
+
+#[test]
+fn xirr_ignores_a_zero_payment_with_an_overflowing_discount_factor() {
+    let source =
+        r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 200, 45292.0 }, { 0, 446427.0 } }), [Amount], [Date], 0.1, 42)"#;
+    assert_close(number(source), 1.0, "zero far-future payment");
+}
+
+#[test]
+fn xnpv_ignores_zero_and_overflowing_discount_terms() {
+    assert_close(
+        number(
+            r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 200, 45292.0 }, { 0, 446427.0 } }), [Amount], [Date], 10)"#,
+        ),
+        -100.0 + 200.0 / 11.0,
+        "zero far-future XNPV",
+    );
+    assert_close(
+        number(r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 200, 446427.0 } }), [Amount], [Date], 1)"#),
+        -100.0,
+        "overflowing nonzero term",
+    );
+}
+
+#[test]
+fn rate_rejects_one_period_zero_pv_with_a_constant_residual() {
+    assert!(eval("RATE(1, 1, 0, -0.999999999999999, 0, 0.1)").is_err());
+}
+
+#[test]
+fn rate_brackets_after_newton_leaves_the_domain_with_an_explicit_guess() {
+    assert_close(number("RATE(0.5, 0, 1, -0.1, 0, 0)"), -0.99, "bracketed RATE");
+}

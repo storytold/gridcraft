@@ -255,7 +255,7 @@ fn decimal_parts(magnitude: f64) -> (String, String) {
         return ("0".to_string(), "0".repeat(15));
     }
     let exponent = magnitude.log10().floor() as i32;
-    let places = (14 - exponent).clamp(0, 20) as usize;
+    let places = (14 - exponent).clamp(0, 40) as usize;
     let text = format!("{magnitude:.places$}");
     match text.split_once('.') {
         Some((integer, fraction)) => (integer.to_string(), fraction.to_string()),
@@ -510,6 +510,19 @@ fn date_format_like(format: &str) -> bool {
     !has_placeholder && has_token
 }
 
+/// The General Date pattern for a serial: date only for a whole day, time only for a time-only
+/// serial, and both when the value has date and clock components.
+fn general_date_pattern(serial: f64) -> &'static str {
+    let whole_day = serial.trunc();
+    if serial.fract() == 0.0 {
+        "m/d/yyyy"
+    } else if whole_day == 0.0 {
+        "h:nn:ss AM/PM"
+    } else {
+        "m/d/yyyy h:nn:ss AM/PM"
+    }
+}
+
 fn format_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let values = eval_all(ev, args, ctx)?;
     let a = super::support::args("FORMAT", &values);
@@ -541,6 +554,9 @@ fn format_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         if sections.len() >= 4 && !sections[3].is_empty() {
             return Ok(Scalar::String(apply_text_section(&sections[3], text)?));
         }
+        if text.len() > MAX_TEXT_LEN {
+            return Err(EvalError::new("FORMAT result exceeds the maximum supported length"));
+        }
         return Ok(Scalar::String(text.clone()));
     }
 
@@ -548,17 +564,20 @@ fn format_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     let named = predefined_format(trimmed);
     if trimmed.is_empty() {
         return Ok(Scalar::String(match value {
-            Scalar::DateTime(serial) => format_date(*serial, "m/d/yyyy h:nn:ss AM/PM")?,
+            Scalar::DateTime(serial) => format_date(*serial, general_date_pattern(*serial))?,
             Scalar::Boolean(flag) => if *flag { "TRUE" } else { "FALSE" }.to_string(),
             other => general_number(other.to_number().unwrap_or(0.0)),
         }));
     }
     let pattern = match named {
         Some(PredefinedFormat::Pattern(pattern)) => pattern.to_string(),
-        Some(PredefinedFormat::GeneralDate) => "m/d/yyyy h:nn:ss AM/PM".to_string(),
+        Some(PredefinedFormat::GeneralDate) => {
+            let serial = value.to_number().unwrap_or(0.0);
+            general_date_pattern(serial).to_string()
+        }
         Some(PredefinedFormat::General) => {
             return Ok(Scalar::String(match value {
-                Scalar::DateTime(serial) => format_date(*serial, "m/d/yyyy h:nn:ss AM/PM")?,
+                Scalar::DateTime(serial) => format_date(*serial, general_date_pattern(*serial))?,
                 Scalar::Boolean(flag) => if *flag { "TRUE" } else { "FALSE" }.to_string(),
                 other => general_number(other.to_number().unwrap_or(0.0)),
             }));
@@ -1149,7 +1168,7 @@ fn trim(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Sca
     let values = eval_all(ev, args, ctx)?;
     let a = super::support::args("TRIM", &values);
     let text = a.text(0)?;
-    let mut out = String::with_capacity(text.len());
+    let mut out = String::with_capacity(text.len().min(MAX_TEXT_LEN));
     let mut pending_space = false;
     for character in text.chars() {
         if character == ' ' {
@@ -1157,9 +1176,16 @@ fn trim(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Sca
             continue;
         }
         if pending_space && !out.is_empty() {
+            if out.len() + 1 > MAX_TEXT_LEN {
+                return Err(EvalError::new("TRIM result exceeds the maximum supported length"));
+            }
             out.push(' ');
         }
         pending_space = false;
+        let width = character.len_utf8();
+        if out.len() + width > MAX_TEXT_LEN {
+            return Err(EvalError::new("TRIM result exceeds the maximum supported length"));
+        }
         out.push(character);
     }
     Ok(Scalar::String(out))
@@ -1389,9 +1415,9 @@ fn to_csv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
         None => true,
     };
     let limit = row_limit(max_rows, table.rows.len());
-    // A separator touches a field between columns or between emitted rows; only a 1x1 result has
-    // none, and then a long delimiter never appears and needs no overlap tables.
-    let adjacent = table.columns.len() > 1 || limit > 1;
+    // Rows are separated by CRLF; the delimiter only appears between columns. A one-column table
+    // therefore never emits it, so its length and overlap tables do not matter.
+    let adjacent = table.columns.len() > 1;
     if adjacent && delimiter.len() > MAX_TEXT_LEN {
         return Err(EvalError::new("TOCSV delimiter exceeds the maximum supported length"));
     }

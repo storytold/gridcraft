@@ -350,6 +350,11 @@ fn rate(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
             }
         }
     }
+    // The documented solver also brackets when Newton leaves the domain, whether or not the
+    // caller supplied an explicit guess.
+    if let Some(found) = rate_bracket(nper, pmt, pv, fv, advance) {
+        return decimal(name, found);
+    }
     Err(invalid(name, "did not converge"))
 }
 
@@ -361,6 +366,11 @@ fn rate_iteration(nper: f64, pmt: f64, mut pv: f64, mut fv: f64, advance: bool, 
     if advance {
         fv -= pmt_value;
         pv += pmt_value;
+    }
+    // With one period, zero PV and an arrear payment the equation is `fv + pmt` at every rate:
+    // a nonzero value has no root.
+    if nper == 1.0 && pv_original == 0.0 && !advance && fv_original + pmt_value != 0.0 {
+        return None;
     }
     let mut value = guess;
     if !value.is_finite() {
@@ -410,6 +420,64 @@ fn rate_iteration(nper: f64, pmt: f64, mut pv: f64, mut fv: f64, advance: bool, 
         value = next;
     }
     if value > -1.0 && value.is_finite() && rate_is_solution(nper, pmt_value, pv_original, fv_original, advance, value) { Some(value) } else { None }
+}
+
+/// The annuity residual at `rate`, or `None` when it is not finite there.
+fn rate_residual(nper: f64, pmt: f64, pv: f64, fv: f64, advance: bool, rate: f64) -> Option<f64> {
+    let factor = growth(rate, nper);
+    let series = if rate == 0.0 { nper } else { growth_minus_one(rate, nper) / rate };
+    let pmt_term = if advance { pmt * (series + factor - 1.0) } else { pmt * series };
+    let residual = fv + pv * factor + pmt_term;
+    residual.is_finite().then_some(residual)
+}
+
+/// Bounded bracketing fallback for a Newton step that left the domain. A root is only returned
+/// when it also passes `rate_is_solution`.
+fn rate_bracket(nper: f64, pmt: f64, pv: f64, fv: f64, advance: bool) -> Option<f64> {
+    if nper == 1.0 && pv == 0.0 && !advance && fv + pmt != 0.0 {
+        return None;
+    }
+    let mut rates = vec![-1.0 + 1e-9, -0.999, -0.99, -0.9, -0.5, -0.1, 0.0];
+    let mut step = 0.1;
+    for _ in 0..14 {
+        rates.push(step);
+        rates.push(-step);
+        step *= 10.0;
+    }
+    let mut previous: Option<(f64, f64)> = None;
+    for rate in rates {
+        if rate <= -1.0 {
+            continue;
+        }
+        let Some(value) = rate_residual(nper, pmt, pv, fv, advance, rate) else { continue };
+        if rate_is_solution(nper, pmt, pv, fv, advance, rate) {
+            return Some(rate);
+        }
+        if let Some((previous_rate, previous_value)) = previous
+            && previous_value.signum() != value.signum()
+        {
+            let (mut low, mut high) = (previous_rate, rate);
+            let mut low_value = previous_value;
+            for _ in 0..200 {
+                let middle = 0.5 * (low + high);
+                if middle == low || middle == high {
+                    break;
+                }
+                let Some(middle_value) = rate_residual(nper, pmt, pv, fv, advance, middle) else { break };
+                if rate_is_solution(nper, pmt, pv, fv, advance, middle) {
+                    return Some(middle);
+                }
+                if middle_value.signum() == low_value.signum() {
+                    low = middle;
+                    low_value = middle_value;
+                } else {
+                    high = middle;
+                }
+            }
+        }
+        previous = Some((rate, value));
+    }
+    None
 }
 
 /// Whether `rate` actually solves the annuity equation, at the scale of its evaluated terms.
@@ -936,7 +1004,10 @@ fn collect_cash_flows(
     }
     // Payments on the same date have the same discount factor, so sum them before solving: a
     // schedule whose same-date payments cancel must not look like a root at an arbitrary guess.
-    // Neumaier summation keeps a small payment when large same-date payments cancel.
+    // Scale first so opposing 1e308 payments cannot overflow while being added; Neumaier
+    // summation keeps a small payment when large same-date payments cancel.
+    let magnitude = flows.iter().map(|flow| flow.value.abs()).fold(0.0, f64::max);
+    let scale = if magnitude > 0.0 && magnitude.is_finite() { magnitude } else { 1.0 };
     struct Sum {
         total: f64,
         compensation: f64,
@@ -953,15 +1024,24 @@ fn collect_cash_flows(
     }
     let mut consolidated: Vec<(f64, Sum)> = Vec::with_capacity(flows.len());
     for flow in flows {
+        let value = flow.value / scale;
         if let Some((_, sum)) = consolidated.iter_mut().find(|(date, _)| *date == flow.date) {
-            sum.add(flow.value);
+            sum.add(value);
         } else {
             let mut sum = Sum { total: 0.0, compensation: 0.0 };
-            sum.add(flow.value);
+            sum.add(value);
             consolidated.push((flow.date, sum));
         }
     }
-    Ok(consolidated.into_iter().map(|(date, sum)| CashFlow { value: sum.value(), date, offset: (date - anchor) / 365.0 }).collect())
+    // A zero net payment does not change the equation; removing it keeps a far-future zero from
+    // making an otherwise solvable schedule's discount factors overflow.
+    Ok(consolidated
+        .into_iter()
+        .filter_map(|(date, sum)| {
+            let value = sum.value();
+            (value != 0.0).then_some(CashFlow { value, date, offset: (date - anchor) / 365.0 })
+        })
+        .collect())
 }
 
 fn xnpv(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -980,7 +1060,14 @@ fn xnpv(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     }
     let mut total = 0.0;
     for flow in &flows {
+        if flow.value == 0.0 {
+            continue;
+        }
         let factor = growth(rate, flow.offset);
+        if factor.is_infinite() {
+            // A nonzero payment discounted by an overflowing denominator rounds to zero.
+            continue;
+        }
         if factor == 0.0 || !factor.is_finite() {
             return Err(invalid(name, "rate produces an invalid discount factor"));
         }
@@ -997,15 +1084,7 @@ fn xirr(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
         }
         None => 0.1,
     };
-    let mut flows = collect_cash_flows(ev, name, args, ctx, true)?;
-    // Normalize before solving: an absolute residual tolerance would otherwise depend on the cash
-    // flow units, letting a tiny schedule accept the default guess.
-    let magnitude = flows.iter().map(|flow| flow.value.abs()).fold(0.0, f64::max);
-    if magnitude > 0.0 && magnitude.is_finite() {
-        for flow in &mut flows {
-            flow.value /= magnitude;
-        }
-    }
+    let flows = collect_cash_flows(ev, name, args, ctx, true)?;
     let has_positive = flows.iter().any(|flow| flow.value > 0.0);
     let has_negative = flows.iter().any(|flow| flow.value < 0.0);
     let solved = if has_positive && has_negative && guess > -1.0 && guess.is_finite() { solve_xirr(&flows, guess) } else { None };

@@ -351,3 +351,9 @@ fn basis_three_accrual_does_not_fall_at_the_coupon_date() {
 fn yield_uses_a_relative_price_residual() {
     close(value("YIELD(DATE(2024,1,1), DATE(2074,1,1), 0, 100/POWER(3,50), 100, 1, 0)"), 2.0, 1e-6);
 }
+
+#[test]
+fn tbill_accepts_a_calendar_year_anniversary_in_a_leap_year() {
+    close(value("TBILLPRICE(DATE(2023,3,1), DATE(2024,3,1), 0.09)"), 100.0 * (1.0 - 0.09 * 366.0 / 360.0), 1e-12);
+    fails("TBILLPRICE(DATE(2023,3,1), DATE(2024,3,2), 0.09)");
+}

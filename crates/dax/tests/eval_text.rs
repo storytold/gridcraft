@@ -430,7 +430,7 @@ fn format_dates_and_times() {
     // A date value with a numeric pattern is formatted as its serial number.
     assert_eq!(text(r##"FORMAT(DATE(2019, 3, 28), "0.00")"##), "43552.00");
     // No format (or a BLANK format) uses the general date form for dates.
-    assert_eq!(text(r##"FORMAT(DATE(2019, 3, 28), BLANK())"##), "3/28/2019 12:00:00 AM");
+    assert_eq!(text(r##"FORMAT(DATE(2019, 3, 28), BLANK())"##), "3/28/2019");
 }
 
 #[test]
@@ -525,8 +525,8 @@ fn json_escaping_is_bounded_and_correct() {
 
 #[test]
 fn csv_multi_character_delimiters_keep_field_boundaries() {
-    let first = text(r##"TOCSV(DATATABLE("C", STRING, { { "x|" }, { "y" } }), 2, "||", FALSE)"##);
-    let second = text(r##"TOCSV(DATATABLE("C", STRING, { { "x" }, { "|y" } }), 2, "||", FALSE)"##);
+    let first = text(r##"TOCSV(DATATABLE("C", STRING, "D", STRING, { { "x|", "y" } }), 2, "||", FALSE)"##);
+    let second = text(r##"TOCSV(DATATABLE("C", STRING, "D", STRING, { { "x", "|y" } }), 2, "||", FALSE)"##);
     assert_ne!(first, second, "{first} vs {second}");
     assert!(first.contains("\"x|\""), "{first}");
 }
@@ -567,4 +567,21 @@ fn concatenatex_charges_retained_records_against_the_budget() {
     model.parse_formulas().expect("model parses");
     let error = eval_with(&model, r#"CONCATENATEX(CROSSJOIN(A, B), BLANK(), "", "")"#).expect_err("record budget");
     assert!(error.contains("maximum supported length"), "{error}");
+}
+
+#[test]
+fn to_csv_does_not_apply_a_delimiter_between_rows() {
+    let output = text(r##"TOCSV(DATATABLE("C", STRING, { { "x|" }, { "y" } }), 2, "||", FALSE)"##);
+    assert!(!output.contains('"'), "{output:?}");
+}
+
+#[test]
+fn fixed_keeps_significant_digits_past_twenty_decimals() {
+    assert_eq!(text("FIXED(1e-22, 22, TRUE)"), "0.0000000000000000000001");
+}
+
+#[test]
+fn general_date_uses_only_the_components_present() {
+    assert_eq!(text(r#"FORMAT(DATE(2019,3,28), "General Date")"#), "3/28/2019");
+    assert_eq!(text(r#"FORMAT(0.5, "General Date")"#), "12:00:00 PM");
 }
