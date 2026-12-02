@@ -44,7 +44,6 @@ impl SheetApp {
             printing: Default::default(),
             print_feedback_seen: None,
             synthetic: Default::default(),
-            held_keys: Vec::new(),
             synthetic_pending: false,
             synthetic_injected_at_pass: None,
             control_rx: None,
@@ -110,16 +109,16 @@ impl SheetApp {
     fn pace_keys(&mut self, ctx: &egui::Context) {
         let in_code_editor = self.editor.as_ref().is_some_and(|e| e.python);
         ctx.input_mut(|i| {
-            let mut events = std::mem::take(&mut self.held_keys);
+            let mut events = std::mem::take(&mut self.grid.held_keys);
             events.append(&mut i.events);
             if let Some(end) = grid::frame_end(&events).filter(|_| !in_code_editor) {
                 let (now, later): (Vec<_>, Vec<_>) = events.drain(end..).partition(|e| !grid::is_keyboard_event(e));
                 events.extend(now);
-                self.held_keys = later;
+                self.grid.held_keys = later;
             }
             i.events = events;
         });
-        if !self.held_keys.is_empty() {
+        if !self.grid.held_keys.is_empty() {
             ctx.request_repaint();
         }
     }
@@ -132,7 +131,6 @@ impl SheetApp {
 
     /// Per-frame logic (control channel, screenshots). Call before `ui`.
     pub fn logic(&mut self, ctx: &egui::Context) {
-        self.pace_keys(ctx);
         self.ensure_text_width(ctx);
         // A keytip control request lives one frame: the ribbon consumes it during `ui`, and
         // anything that never reached a control (collapsed ribbon, tab switch) is dropped. One
@@ -225,6 +223,10 @@ impl SheetApp {
         let t0 = now_ms();
         // A script may have switched windows since the last frame.
         self.follow_active_window();
+        // A discarded layout may run ui again with no new input in the same frame.
+        if ctx.current_pass_index() == 0 {
+            self.pace_keys(&ctx);
+        }
         // This window's key tip request that waited for this frame (its tab or ribbon was just
         // shown); any other window's request was dropped before it.
         self.ui.keytip_invoke = self.ui.keytip_invoke_next.take();

@@ -262,6 +262,8 @@ pub struct GridState {
     /// The conditional formatting statistics (minimum, maximum, percentiles, duplicates) of the
     /// active sheet's rules, kept the same way: they are read from that sheet's cells alone.
     pub(crate) cf: Option<(std::sync::Weak<Sheet>, CfCache)>,
+    /// Keyboard events waiting for this window's next UI frame.
+    pub(crate) held_keys: Vec<egui::Event>,
     pub drag: Drag,
     /// A header-boundary resize drag: the workbook as it was when the drag began. The drag's own
     /// undo entries are the ones from the first entry that snapshots it; earlier edits with the

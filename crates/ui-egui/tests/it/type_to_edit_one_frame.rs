@@ -2,10 +2,7 @@
 //! in the order they were typed, as on a slow machine where a quick typist's keys pile up
 //! between frames.
 
-#[path = "common/mod.rs"]
-mod common;
-
-use common::Harness;
+use crate::common::{self, Harness};
 use egui::{Event, Key, Modifiers};
 use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, Value};
@@ -15,7 +12,8 @@ fn harness() -> Harness {
     let mut session = Session::new();
     session.new_workbook();
     session.execute("selection.set", json!({"cell": "B2"})).unwrap();
-    common::os_harness(session, egui::os::OperatingSystem::Nix)
+    let builder = common::builder().with_os(egui::os::OperatingSystem::Nix).with_size(egui::vec2(1200.0, 800.0)).with_max_steps(16);
+    common::harness_with(builder, common::app(session), 4)
 }
 
 /// One key as a keyboard sends it: press, the character it types (if any), release.
@@ -42,7 +40,7 @@ fn typed(events: &mut Vec<Event>, s: &str) {
 /// `events` in one frame, then enough frames for every held key.
 fn send(h: &mut Harness, events: Vec<Event>) {
     h.input_mut().events.extend(events);
-    h.run_steps(8);
+    h.run();
 }
 
 fn cell(h: &Harness, a1: &str) -> Value {
@@ -56,6 +54,29 @@ fn active(h: &Harness) -> String {
 
 fn text(s: &str) -> Value {
     Value::Text(s.into())
+}
+
+#[test]
+fn deferred_typing_waits_for_the_next_painted_frame() {
+    let mut h = harness();
+    h.ctx.on_begin_pass(
+        "repeat the layout with queued typing",
+        std::sync::Arc::new(|ui| {
+            if ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Text(_)))) {
+                ui.ctx().request_discard("exercise repeated layout");
+            }
+        }),
+    );
+    let events = &mut h.input_mut().events;
+    typed(events, "abc");
+    key(events, Key::Enter, None);
+    h.step();
+    assert_eq!(h.state().editor.as_ref().map(|ed| ed.text.as_str()), Some("abc"));
+    let ctx = h.ctx.clone();
+    let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| h.state_mut().logic(ctx));
+    h.run();
+    assert_eq!(cell(&h, "B2"), text("abc"));
+    assert_eq!(active(&h), "B3");
 }
 
 #[test]
@@ -155,7 +176,9 @@ fn escape_cancels_what_was_typed_before_it_and_nothing_after() {
     let mut events = Vec::new();
     typed(&mut events, "12");
     key(&mut events, Key::Escape, None);
+    key(&mut events, Key::ArrowDown, None);
     send(&mut h, events);
+    assert_eq!(active(&h), "B3");
     assert_eq!(cell(&h, "B2"), Value::Empty);
     assert!(h.state().editor.is_none());
 
@@ -216,5 +239,6 @@ fn a_shortcut_that_types_a_space_does_not_start_an_edit() {
         Event::Key { key: Key::Space, physical_key: Some(Key::Space), pressed: false, repeat: false, modifiers: shift },
     ];
     send(&mut h, events);
-    assert!(h.state().editor.is_none(), "Shift+Space selects the row");
+    assert!(h.state().editor.is_none());
+    assert_eq!(h.state().session.active().unwrap().selection.current().a1(), "2:2");
 }
