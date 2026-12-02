@@ -243,7 +243,7 @@ fn calls_volatile(f: &str) -> bool {
 }
 
 fn is_ident_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '.' || c == '\\'
+    c.is_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?')
 }
 
 /// End of the identifier starting at byte `from` of `f`.

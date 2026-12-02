@@ -422,10 +422,8 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
-/// References to a renamed name follow it: every one the workbook holds
-/// ([`gridcraft_model::Workbook::rewrite_references`]) and Python cells' `xl()` references, on
-/// the sheets where `old` resolves to the renamed name (its own sheet for a sheet-scoped name;
-/// every sheet without a same-named sheet-level name for a workbook-level one).
+/// Rewrite references that resolve to the edited name, including chart references visited by
+/// [`gridcraft_model::Workbook::rewrite_references`] and Python cells' `xl()` references.
 fn rename_name_in_formulas(
     wb: &mut gridcraft_model::Workbook,
     old: &str,
@@ -447,10 +445,15 @@ fn rename_name_in_formulas(
     // Set when an occurrence would be captured by a LET or LAMBDA local of the new name.
     let captured = std::cell::Cell::new(false);
     let rename = |sheet: Option<usize>, e: gridcraft_formula::Expr| {
+        // A workbook name's bare references can resolve differently on each calling sheet.
+        let applies_to_bare = match sheet {
+            Some(sheet) => applies(sheet),
+            None => new_qualifier.is_none() || (old_scope.is_none() && shadowed.is_empty()),
+        };
         let names = NameRename {
             old,
             new,
-            bare: !old.eq_ignore_ascii_case(new) && sheet.is_none_or(applies),
+            bare: applies_to_bare && (new_qualifier.is_some() || !old.eq_ignore_ascii_case(new)),
             old_qualifier: &old_qualifier,
             new_qualifier: new_qualifier.as_deref(),
         };
@@ -501,6 +504,9 @@ fn rename_free_name(
                     return Expr::Name(format!("{qualifier}!{}", names.new));
                 }
             } else if names.bare && n.eq_ignore_ascii_case(names.old) && !is_bound(bound, &n) {
+                if let Some(qualifier) = names.new_qualifier {
+                    return Expr::Name(format!("{qualifier}!{}", names.new));
+                }
                 if is_bound(bound, names.new) {
                     captured.set(true);
                 }

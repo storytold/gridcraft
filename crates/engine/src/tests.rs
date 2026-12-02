@@ -196,6 +196,40 @@ fn renaming_a_name_onto_a_let_local_is_refused() {
     assert_eq!(s.doc().unwrap().wb.sheets[0].validations[0].f1.trim_start_matches('='), "LET(Total, 1, Rate*Total)>0");
 }
 
+#[test]
+fn moving_a_defined_name_keeps_references_on_the_same_definition() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Rate Data"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Notes"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "refersTo": "=9"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "scope": "Notes", "refersTo": "=2"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "NextRate", "scope": "Sheet1", "refersTo": "=17"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=Rate"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    let cases = [
+        ("A1", "=Rate", 9.0),
+        ("A2", "=[0]!Rate", 9.0),
+        ("A3", "=LET(Rate,3,Rate)", 3.0),
+        ("A4", "=LET(NextRate,5,Rate+NextRate)", 14.0),
+        ("A5", "=NextRate", 17.0),
+    ];
+    for (cell, formula, _) in cases {
+        s.execute("cell.set", json!({"cell": cell, "input": formula})).unwrap();
+    }
+
+    s.execute("formulas.defineName", json!({"name": "Rate", "oldName": "Rate", "scope": "Rate Data", "refersTo": "=9"})).unwrap();
+    for (cell, _, value) in cases {
+        assert_eq!(v(&s, cell), Value::number(value), "{cell} after the workbook-to-sheet move");
+    }
+
+    s.execute("formulas.defineName", json!({"name": "NextRate", "oldName": "Rate", "oldScope": "Rate Data", "refersTo": "=9"})).unwrap();
+    for (cell, _, value) in cases {
+        assert_eq!(v(&s, cell), Value::number(value), "{cell} after the sheet-to-workbook move and rename");
+    }
+    s.execute("sheet.activate", json!({"sheet": "Notes"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::number(2.0));
+}
+
 /// A sheet-level name's unqualified references are read on its sheet, so they move with edits
 /// there, and stay put for edits on other sheets.
 #[test]

@@ -1994,6 +1994,11 @@ fn volatile_defined_names_are_followed() {
     wb.names.push(name("FreshClock", Some(1), "42"));
     assert!(!has_volatile_series(&wb, 1, &with("=FreshClock")));
     assert!(has_volatile_series(&wb, 1, &with("=[0]!FreshClock")));
+    wb.names.push(name("Tick", None, "42"));
+    wb.names.push(name("Tick?", None, "NOW()"));
+    wb.names.push(name("Tick?", Some(1), "42"));
+    assert!(!has_volatile_series(&wb, 1, &with("=Tick?")));
+    assert!(has_volatile_series(&wb, 1, &with("=[0]!Tick?")));
 }
 
 /// Explicit Excel chart styles should affect default series colours,
