@@ -260,6 +260,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     });
                 }
                 "macros" => crate::macro_ui::macros_dialog(app, ui, &mut d, &mut open),
+                "collabShare" => crate::collab_ui::share_dialog(app, ui, &mut d, &mut confirm, &mut open),
                 "addIns" => {
                     let plugins = d.result.as_ref().and_then(Json::as_array).cloned().unwrap_or_default();
                     if plugins.is_empty() {
