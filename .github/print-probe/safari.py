@@ -51,25 +51,33 @@ on run argv
                         set pageControls to entire contents of browserWindow
                         set confirmedPrompt to false
                         repeat with controlItem in pageControls
-                            set targetControl to contents of controlItem
-                            if role of targetControl is "AXStaticText" then
-                                try
-                                    if (value of targetControl as text) begins with "This webpage is trying to print." then set confirmedPrompt to true
-                                end try
-                                try
-                                    if (name of targetControl as text) begins with "This webpage is trying to print." then set confirmedPrompt to true
-                                end try
-                            end if
+                            try
+                                set targetControl to contents of controlItem
+                                if role of targetControl is "AXStaticText" then
+                                    try
+                                        if (value of targetControl as text) begins with "This webpage is trying to print." then set confirmedPrompt to true
+                                    end try
+                                    try
+                                        if (name of targetControl as text) begins with "This webpage is trying to print." then set confirmedPrompt to true
+                                    end try
+                                end if
+                            on error accessMessage number accessNumber
+                                if accessNumber is not -1719 and accessNumber is not -1728 then error accessMessage number accessNumber
+                            end try
                         end repeat
                         if confirmedPrompt then
                             repeat with controlItem in pageControls
-                                set targetControl to contents of controlItem
-                                if role of targetControl is "AXButton" then
-                                    if name of targetControl is "Print" and enabled of targetControl then
-                                        click targetControl
-                                        return "confirmed-webpage"
+                                try
+                                    set targetControl to contents of controlItem
+                                    if role of targetControl is "AXButton" then
+                                        if name of targetControl is "Print" and enabled of targetControl then
+                                            click targetControl
+                                            return "confirmed-webpage"
+                                        end if
                                     end if
-                                end if
+                                on error accessMessage number accessNumber
+                                    if accessNumber is not -1719 and accessNumber is not -1728 then error accessMessage number accessNumber
+                                end try
                             end repeat
                         end if
                     end if
@@ -123,7 +131,9 @@ def native_sheet(action):
     )
     if result.returncode:
         # A newly opened Safari window can change title as System Events resolves it.
-        if (action.startswith("page:") or action in {"inspect", "confirm-webpage"}) and "(-1728)" in result.stderr:
+        if (action.startswith("page:") or action in {"inspect", "confirm-webpage"}) and any(
+            code in result.stderr for code in ("(-1728)", "(-1719)")
+        ):
             return "window-changing"
         raise RuntimeError(f"macOS denied or failed Safari native UI access ({action}): {result.stderr.strip()}")
     return result.stdout.strip()
