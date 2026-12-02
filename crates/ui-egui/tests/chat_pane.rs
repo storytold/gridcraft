@@ -85,10 +85,10 @@ fn unread_count_pane_and_sending_with_enter() {
     h.run_steps(1);
     h.get_by_label("Chat message").type_text("one sec");
     h.run_steps(1);
-    assert_eq!(h.state().chat.draft, "Checking now\none sec");
+    assert_eq!(h.state().chat_composer.draft, "Checking now\none sec");
     h.key_press(Key::Enter);
     h.run_steps(2);
-    assert!(h.state().chat.draft.is_empty(), "sent");
+    assert!(h.state().chat_composer.draft.is_empty(), "sent");
     exchange(&mut h, &mut bob);
     assert_eq!(texts(&bob).last().map(String::as_str), Some("Checking now\none sec"), "Bob got it");
     assert!(h.state().session.active().unwrap().undo.is_empty(), "no undo step");

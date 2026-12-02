@@ -115,6 +115,10 @@ struct OpenGroup {
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
+    /// The collaboration log's length when the group began: a rollback removes the structural
+    /// ops the group's edits logged, or the replica would apply inserts for lines the workbook
+    /// no longer has.
+    struct_ops: usize,
 }
 
 /// Where the last [`Session::group_end`] or [`Session::group_rollback`] left its document: the
@@ -1109,6 +1113,7 @@ impl Session {
             selection: d.selection.clone(),
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
+            struct_ops: d.struct_log.len(),
         };
         let token = GroupToken { id: g.id, doc: g.doc };
         self.next_group = self.next_group.saturating_add(1);
@@ -1204,6 +1209,9 @@ impl Session {
         d.selection = g.selection;
         d.undo.truncate(g.start);
         d.redo = g.redo;
+        // The structural ops the group's edits logged go with the edits: a kept op would make
+        // the replica insert a line the workbook no longer has.
+        d.struct_log.truncate(g.struct_ops);
         d.revision += 1;
         // The steps recorded while the group was open go with their edits (all of them when the
         // recording started inside the group).

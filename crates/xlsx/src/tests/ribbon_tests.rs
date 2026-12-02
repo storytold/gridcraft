@@ -127,3 +127,13 @@ fn a_ribbon_is_written_for_a_new_workbook_and_not_when_empty() {
     assert!(parse_exact(b"<notUI/>").is_none());
     assert!(parse_buttons(b"<<<").tabs.is_empty(), "hostile input finds nothing");
 }
+
+/// The 2010 flavour is told by the root's namespace: a 2007 part that carries a button whose
+/// `tag` merely contains the 2009 URI must not be taken for it (its buttons would be lost).
+#[test]
+fn a_2007_part_with_the_2010_uri_in_a_tag_is_not_the_2010_part() {
+    assert!(crate::custom_ui::is_v14(br#"<customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui"/>"#));
+    assert!(!crate::custom_ui::is_v14(
+        br#"<customUI xmlns="http://schemas.microsoft.com/office/2006/customui"><ribbon><tabs><tab id="t"><group id="g"><button id="b" tag="2009/07/customui" onAction="M.Run"/></group></tab></tabs></ribbon></customUI>"#
+    ));
+}

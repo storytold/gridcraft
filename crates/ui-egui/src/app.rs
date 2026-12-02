@@ -54,6 +54,7 @@ impl SheetApp {
             collab_flash: None,
             collab_moved: HashMap::new(),
             chat: Default::default(),
+            chat_composer: Default::default(),
             host_session: None,
             print_feedback_seen: None,
             synthetic: Default::default(),

@@ -302,6 +302,9 @@ pub struct SheetApp {
     pub collab_moved: HashMap<u64, collab_ui::Moved>,
     /// The document chat's pane and title-bar button (draft, unread counts, the mention flash).
     pub chat: chat_ui::ChatState,
+    /// The chat's composer (draft, reply target, the message being edited): per window, so a
+    /// draft doesn't carry over when another workbook becomes active.
+    pub chat_composer: chat_ui::ChatComposer,
     /// The hosting page's live session, when it runs one (craft-live).
     pub host_session: Option<HostSession>,
     print_feedback_seen: Option<printing::Feedback>,

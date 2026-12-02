@@ -28,15 +28,22 @@ pub const OFFICE_NOTE: &str = "Kept in the file; Office drops it when it saves";
 /// What Clear chat… asks.
 pub const CLEAR_QUESTION: &str = "Remove the whole chat from the document for everyone?";
 
-/// The interface's chat state (per window).
-#[derive(Debug, Default)]
-pub struct ChatState {
+/// The message being written, its reply target and the message being edited: these belong to
+/// the workbook (and window) the pane serves, not the app, so a draft doesn't carry over when
+/// another workbook becomes active.
+#[derive(Default)]
+pub struct ChatComposer {
     /// The message being written.
     pub draft: String,
     /// Replying to this message.
     pub reply_to: Option<String>,
     /// Editing this message of yours (the box holds its text).
     pub editing: Option<String>,
+}
+
+/// The interface's chat state (per window).
+#[derive(Debug, Default)]
+pub struct ChatState {
     /// Messages seen per workbook (its uid): those after them are unread.
     pub seen: HashMap<u64, usize>,
     /// Messages known per workbook at the last frame (to notice new ones that mention you).
@@ -368,15 +375,15 @@ fn message(ui: &mut Ui, c: &Chat, m: &ChatMessage, me: &str, names: &[String], n
 
 /// Sends (or saves the edit of) what the box holds.
 pub fn submit(app: &mut SheetApp) {
-    let text = app.chat.draft.trim_end_matches(['\n', '\r']).to_string();
+    let text = app.chat_composer.draft.trim_end_matches(['\n', '\r']).to_string();
     if text.trim().is_empty() {
         return;
     }
-    let r = match app.chat.editing.clone() {
+    let r = match app.chat_composer.editing.clone() {
         Some(id) => app.run("chat.edit", json!({"id": id, "text": text})),
         None => {
             let mut p = json!({"text": text});
-            if let Some(r) = &app.chat.reply_to {
+            if let Some(r) = &app.chat_composer.reply_to {
                 p["replyTo"] = json!(r);
             }
             app.run("chat.send", p)
@@ -384,9 +391,9 @@ pub fn submit(app: &mut SheetApp) {
     };
     match r {
         Ok(_) => {
-            app.chat.draft.clear();
-            app.chat.reply_to = None;
-            app.chat.editing = None;
+            app.chat_composer.draft.clear();
+            app.chat_composer.reply_to = None;
+            app.chat_composer.editing = None;
             app.chat.typing_sent = false;
         }
         Err(e) => app.status_message = Some((e, crate::now_ms())),
@@ -419,7 +426,7 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let send_w = 54.0;
-            let edit = egui::TextEdit::multiline(&mut app.chat.draft)
+            let edit = egui::TextEdit::multiline(&mut app.chat_composer.draft)
                 .id(input_id)
                 .desired_rows(2)
                 .desired_width(ui.available_width() - send_w - 8.0)
@@ -428,15 +435,15 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
             let resp = ui.add(edit);
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Chat message"));
             resp.on_hover_text("Enter sends; Shift+Enter starts a new line");
-            let label = if app.chat.editing.is_some() { "Save" } else { "Send" };
-            let can = !app.chat.draft.trim().is_empty();
+            let label = if app.chat_composer.editing.is_some() { "Save" } else { "Send" };
+            let can = !app.chat_composer.draft.trim().is_empty();
             if ui.add_enabled(can, egui::Button::new(label).min_size(vec2(send_w, 26.0))).clicked() || enter {
                 submit(app);
                 ui.memory_mut(|m| m.request_focus(input_id));
             }
         });
         // Replying or editing.
-        let banner = match (&app.chat.editing, &app.chat.reply_to) {
+        let banner = match (&app.chat_composer.editing, &app.chat_composer.reply_to) {
             (Some(_), _) => Some("Editing your message".to_string()),
             (None, Some(r)) => Some(format!("Replying to {}", c.get(r).map(|m| m.author.name.as_str()).unwrap_or("a message"))),
             _ => None,
@@ -445,10 +452,10 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(b).font(theme::ui_font(11.5)).color(t.text_dim));
                 if crate::widgets::icon_button(ui, Icon::Close, t.text_dim, "Cancel", vec2(16.0, 16.0)).clicked() {
-                    if app.chat.editing.take().is_some() {
-                        app.chat.draft.clear();
+                    if app.chat_composer.editing.take().is_some() {
+                        app.chat_composer.draft.clear();
                     }
-                    app.chat.reply_to = None;
+                    app.chat_composer.reply_to = None;
                 }
             });
         }
@@ -483,21 +490,21 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
     for a in actions {
         match a {
             Action::Reply(id) => {
-                app.chat.editing = None;
-                app.chat.reply_to = Some(id);
+                app.chat_composer.editing = None;
+                app.chat_composer.reply_to = Some(id);
                 ui.memory_mut(|m| m.request_focus(input_id));
             }
             Action::Edit(id, text) => {
-                app.chat.reply_to = None;
-                app.chat.editing = Some(id);
-                app.chat.draft = text;
+                app.chat_composer.reply_to = None;
+                app.chat_composer.editing = Some(id);
+                app.chat_composer.draft = text;
                 ui.memory_mut(|m| m.request_focus(input_id));
             }
             Action::Delete(id) => app.run_or_alert("chat.delete", json!({"id": id})),
         }
     }
     // Typing: told to the session when it starts and stops.
-    let typing_now = app.session.active_room().is_some() && !app.chat.draft.trim().is_empty() && ui.memory(|m| m.has_focus(input_id));
+    let typing_now = app.session.active_room().is_some() && !app.chat_composer.draft.trim().is_empty() && ui.memory(|m| m.has_focus(input_id));
     if typing_now != app.chat.typing_sent && app.session.active_room().is_some() {
         app.chat.typing_sent = typing_now;
         let _ = app.run("chat.typing", json!({"typing": typing_now}));

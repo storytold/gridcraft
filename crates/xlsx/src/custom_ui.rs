@@ -18,7 +18,10 @@ pub const PART_CUSTOM_UI14: &str = "customUI/customUI14.xml";
 
 /// Whether the part is the Office 2010 flavour (preferred when a file holds both).
 pub fn is_v14(bytes: &[u8]) -> bool {
-    bytes.windows(b"2009/07/customui".len()).any(|w| w == b"2009/07/customui")
+    // The root's namespace declaration, not any occurrence of the URI: a 2007 part may hold a
+    // `tag="2009/07/customui"` button, and that text alone would pick the wrong part.
+    let decl: &[u8] = b"xmlns=\"http://schemas.microsoft.com/office/2009/07/customui\"";
+    bytes.windows(decl.len()).any(|w| w == decl)
 }
 
 fn only(e: &El, allowed: &[&str]) -> bool {

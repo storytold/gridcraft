@@ -862,7 +862,9 @@ impl LiveClient {
                     self.actions.push(shell("craft-live:saved", json!({"success": false})));
                 }
                 if self.phase == Phase::Closing {
-                    self.finish_close(s);
+                    // The pre-close save failed: the close is cancelled, so the page (and the
+                    // edits it holds) is not dropped by a close the file couldn't honor.
+                    self.cancel_close();
                 }
             }
             "notice" => {
@@ -1063,6 +1065,18 @@ impl LiveClient {
         }
     }
 
+    /// A close whose pre-close save failed (or never finished) is cancelled: the workbook stays
+    /// editable, and the shell is not told to close, so no one's changes are dropped.
+    fn cancel_close(&mut self) {
+        if self.phase != Phase::Closing {
+            return;
+        }
+        self.phase = Phase::Live;
+        self.close_deadline = None;
+        self.close_tells_shell = false;
+        self.notice("warning", "Closing was cancelled because the save didn't finish. Your changes are kept; close again once saving works.");
+    }
+
     fn finish_close(&mut self, s: &mut Session) {
         if self.phase == Phase::Closed {
             return;
@@ -1123,7 +1137,9 @@ impl LiveClient {
                 }
             }
             Phase::Closing if self.close_deadline.is_some_and(|t| now >= t) => {
-                self.finish_close(s);
+                // The save that was to close the file never answered: without a result the
+                // edits' fate is unknown, so the close is cancelled instead of dropping them.
+                self.cancel_close();
                 changed = true;
             }
             _ => {}

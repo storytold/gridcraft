@@ -773,7 +773,9 @@ fn closing_saves_first_then_tells_the_shell() {
     assert_eq!(w.c(ada).live.phase(), Phase::Closing);
     w.now += 10_000;
     w.settle();
-    assert_eq!(w.c(ada).live.phase(), Phase::Closed);
+    // A save with no answer leaves the edits' fate unknown: the close is cancelled (the shell
+    // is not told to close), and the workbook stays editable instead of read-only.
+    assert_eq!(w.c(ada).live.phase(), Phase::Live);
     assert!(!shell_types(w.c(ada)).contains(&"craft-live:close".to_string()));
 }
 
