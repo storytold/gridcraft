@@ -1424,10 +1424,7 @@ fn keytip_nv_() {
 fn keytip_nw_() {
     let mut h = harness(blank());
     sequence(&mut h, "NW", false);
-    assert!(h.state().dialog.is_none(), "NW must not open a dialog");
-    assert!(h.state().message.is_none(), "NW must not open a message box");
-    assert!(h.state().toast.is_none(), "NW must not raise a toast");
-    assert!(h.state().session.journal.is_empty(), "NW must not journal");
+    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.wordArt"), "NW must journal insert.wordArt");
 }
 
 #[test]
@@ -2101,6 +2098,16 @@ fn keytip_apn_() {
     let mut h = harness(blank());
     sequence(&mut h, "APN", false);
     assert_eq!(h.state().keytips.prefix(), Some("APN"), "APN must stay armed waiting for more input");
+}
+
+#[test]
+fn keytip_apnc_() {
+    let mut h = harness(blank());
+    sequence(&mut h, "APNC", false);
+    assert!(
+        h.state().message.as_ref().is_some_and(|(_, m)| m.contains("clipboard")),
+        "APNC must open From Clipboard, which says there is no clipboard here"
+    );
 }
 
 #[test]
