@@ -75,20 +75,20 @@ fn map_style_ids(data: &[u8], dxfs: &HashMap<u32, u32>, fmts: &HashMap<u32, u32>
     let mut writer = Writer::new(Vec::with_capacity(data.len()));
     let mut buf = vec![];
     let map = |e: &BytesStart<'_>| -> Option<BytesStart<'static>> {
-        let name = String::from_utf8(e.name().as_ref().to_vec()).ok()?;
+        let name = e.name().as_ref().to_owned();
         let mut out = BytesStart::new(name);
         for a in e.attributes().with_checks(false) {
             let a = a.ok()?;
             let k = a.key.local_name();
             let table = match k.as_ref() {
-                b"dxfId" => Some(dxfs),
-                b"numFmtId" => Some(fmts),
+                "dxfId" => Some(dxfs),
+                "numFmtId" => Some(fmts),
                 _ => None,
             };
-            let new = table.and_then(|t| std::str::from_utf8(&a.value).ok()?.trim().parse::<u32>().ok().and_then(|id| t.get(&id)));
+            let new = table.and_then(|t| a.value.trim().parse::<u32>().ok().and_then(|id| t.get(&id)));
             match new {
-                Some(n) => out.push_attribute(Attribute { key: a.key, value: Cow::Owned(n.to_string().into_bytes()) }),
-                None => out.push_attribute(Attribute { key: a.key, value: Cow::Owned(a.value.to_vec()) }),
+                Some(n) => out.push_attribute(Attribute { key: a.key, value: Cow::Owned(n.to_string()) }),
+                None => out.push_attribute(Attribute { key: a.key, value: Cow::Owned(a.value.to_string()) }),
             }
         }
         Some(out)
