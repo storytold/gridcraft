@@ -128,7 +128,7 @@ pub const CATALOG: &[(&str, &str, &str, &str)] = &[
     ("insert.picture", "Insert", "Illustrations", "Pictures"),
     ("insert.shape", "Insert", "Illustrations", "Shapes"),
     ("insert.icons", "Insert", "Illustrations", "Icons"),
-    ("insert.smartArt", "Insert", "Illustrations", "SmartArt"),
+    ("insert.smartArt", "Insert", "Illustrations", "Diagram"),
     ("insert.screenshot", "Insert", "Illustrations", "Screenshot"),
     ("insert.recommendedCharts", "Insert", "Charts", "Recommended Charts"),
     ("insert.chart", "Insert", "Charts", "Charts"),
@@ -141,7 +141,7 @@ pub const CATALOG: &[(&str, &str, &str, &str)] = &[
     ("review.newComment", "Insert", "Comments", "Comment"),
     ("insert.textBox", "Insert", "Text", "Text Box"),
     ("pageLayout.headerFooter", "Insert", "Text", "Header & Footer"),
-    ("insert.wordArt", "Insert", "Text", "WordArt"),
+    ("insert.wordArt", "Insert", "Text", "Decorative Text"),
     ("insert.signatureLine", "Insert", "Text", "Signature Line"),
     ("insert.object", "Insert", "Text", "Object"),
     ("insert.equation", "Insert", "Symbols", "Equation"),
@@ -469,6 +469,18 @@ mod tests {
             assert!(CATALOG.iter().any(|e| e.0 == *id), "{id} has no catalog row");
             assert!(!implemented(id), "{id} is reserved and must not count as implemented");
             assert!(ids().contains(id), "{id} is not a distinct catalog id");
+        }
+    }
+}
+
+#[cfg(test)]
+mod feature_name_tests {
+    #[test]
+    fn own_feature_labels_keep_command_ids() {
+        for (id, expected) in [("insert.smartArt", "Diagram"), ("insert.wordArt", "Decorative Text")] {
+            let entries: Vec<_> = super::CATALOG.iter().filter(|entry| entry.0 == id).collect();
+            assert_eq!(entries.len(), 1, "{id} appears once");
+            assert_eq!(entries[0].3, expected);
         }
     }
 }
