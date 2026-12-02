@@ -4,7 +4,7 @@ type PickSave = Box<dyn Fn(&str) -> Option<String>>;
 type OpenUrl = Box<dyn Fn(&str)>;
 type CopyHtml = Box<dyn FnMut(&str, &str) -> Result<(), String>>;
 type Download = Box<dyn Fn(&str, &[u8])>;
-type PrintPdf = Box<dyn Fn(&[u8])>;
+type PrintPdf = Box<dyn Fn(&[u8]) -> Result<(), String>>;
 
 /// Host services the platform shell provides (file pickers, opening URLs).
 #[derive(Default)]

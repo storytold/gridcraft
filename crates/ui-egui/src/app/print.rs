@@ -58,7 +58,7 @@ impl SheetApp {
             self.printing.begin(submit(bytes, self.printing.settings.clone())).map_err(|_| "A print job is already being submitted.".to_owned())?;
             self.print_feedback_seen = None;
         } else if let Some(print) = &self.services.print {
-            print(&bytes);
+            print(&bytes)?;
         } else {
             return Err("Printing is unavailable here; export a PDF instead.".into());
         }
