@@ -209,6 +209,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-07 | minor | Developer ribbon tab (#2960): Excel's observed Code, Add-ins, Controls and XML groups; Macros opens the Macros dialog and the remaining entries are disabled stubs naming the issue, with keytip Alt+L. §21 distinguishes recorded macros from Office Scripts and qualifies VBA preservation. See [developer-tab.md](developer-tab.md) |
 | 2026-11-02 | minor | §17: equations (Insert › Equation, LaTeX source, gallery, editor) |
 | 2026-11-02 | minor | §13: Solver Sensitivity report: shadow prices, reduced costs and allowable ranges for Simplex LP; Lagrange multipliers and reduced gradients for GRG Nonlinear |
 | 2026-11-02 | minor | §4: charts, like every floating object, move and resize from eight handles (#190), so resizing is no longer listed as missing; the evidence is one paragraph again, without the stale "PRs #158, #161 open" |
