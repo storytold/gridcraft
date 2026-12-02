@@ -160,16 +160,21 @@ def main():
         options.set_capability("goog:loggingPrefs", {"browser": "ALL"})
         with webdriver.Chrome(options=options, service=Service(shutil.which("chromedriver"))) as driver:
             print("Chrome", driver.capabilities["browserVersion"], flush=True)
-            driver.get(url)
+            matrix = "--matrix" in sys.argv
+            driver.get(url + ("?matrix" if matrix else ""))
             try:
                 if cancellation:
                     cancel_then_save(driver)
                     return
-                for name in ("control", "first", "second"):
+                for name in (("range", "large", "plotter") if matrix else ("control", "first", "second")):
                     before = set(RESULTS.glob("*.pdf"))
                     WebDriverWait(driver, 30).until(EC.element_to_be_clickable((By.ID, name))).click()
                     pdf = wait_for_pdf(before, name)
-                    if name == "control":
+                    if matrix:
+                        verifier = Path("acceptance/crates/print/examples/print_acceptance/verify.py")
+                        args = {"range": ["2", "4"], "large": list(map(str, range(1, 105))), "plotter": ["--plotter", "1"]}
+                        subprocess.run([sys.executable, verifier, pdf, *args[name]], check=True)
+                    elif name == "control":
                         text = subprocess.check_output(["pdftotext", pdf, "-"], text=True)
                         assert "Parent page control only" in text, text
                     else:

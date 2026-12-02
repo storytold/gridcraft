@@ -13,7 +13,15 @@
 <script type="module">
   import init, { print_document } from "./pkg/browser_print_probe.js";
   await init();
-  for (const id of ["first", "second"]) {
+  const matrix = new URLSearchParams(location.search).has("matrix");
+  for (const id of matrix ? ["range", "large", "plotter"] : ["first", "second"]) {
+    if (matrix) {
+      const button = document.createElement("button");
+      button.id = id;
+      button.disabled = true;
+      button.textContent = "Print " + id;
+      document.body.append(button);
+    }
     const pdf = new Uint8Array(await (await fetch("./" + id + ".pdf")).arrayBuffer());
     const button = document.getElementById(id);
     button.addEventListener("click", () => print_document(pdf));

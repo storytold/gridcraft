@@ -1,7 +1,7 @@
 name: Verify browser print output
 on:
   push:
-    branches: [verify/gridcraft-browser-output-4859]
+    branches: [verify/gridcraft-browser-print-matrix-4859]
 permissions:
   contents: read
 jobs:
@@ -15,6 +15,12 @@ jobs:
           repository: storytold/craft-libs
           ref: e0646e91ad432c43358137d0d894877216fa91ed
           path: shared
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: cd03603db5426352c127148014a3d8fa635ae76c
+          path: acceptance
+          sparse-checkout: crates/print/examples/print_acceptance
       - uses: storytold/craft-common-actions/actions/install-apt-packages@main
         with:
           packages: xvfb xauth xdotool tesseract-ocr poppler-utils python3-selenium python3-reportlab python3-pil
@@ -32,16 +38,18 @@ jobs:
           echo "82d12bb940e2d4e72e0d5605387fc1b8ca179044e012b620f0ce4e7440e8320e  $archive" | sha256sum --check
           tar -xf "$archive" -C "$RUNNER_TEMP" wasm-bindgen-0.2.129-x86_64-unknown-linux-musl/wasm-bindgen
           "$RUNNER_TEMP/wasm-bindgen-0.2.129-x86_64-unknown-linux-musl/wasm-bindgen" --target web --out-dir pkg target/wasm32-unknown-unknown/debug/browser_print_probe.wasm
-      - name: Verify the Firefox print dialog and inspect its output
+      - name: Generate the shared numbered and large-image fixtures
+        working-directory: .github/print-probe
         run: |
-          firefox --version
-          geckodriver --version
-          xvfb-run -a /usr/bin/python3 .github/print-probe/capture.py --firefox
+          CARGO_MANIFEST_DIR="$PWD" rustc --edition 2024 numbered.rs -o "$RUNNER_TEMP/numbered"
+          "$RUNNER_TEMP/numbered"
+      - name: Print selected pages, 104 pages, and a 24 by 36 inch image in Chrome
+        run: xvfb-run -a /usr/bin/python3 .github/print-probe/capture.py --matrix
       - name: Preserve output and diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: firefox-print-output
+          name: chromium-print-matrix
           path: browser-capture
           if-no-files-found: warn
           retention-days: 7
