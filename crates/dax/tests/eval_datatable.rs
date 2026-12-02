@@ -1,0 +1,60 @@
+//! Evaluator tests for `DATATABLE`'s data cells.
+//!
+//! DAX documents the data values as constants: they "cannot refer to columns, tables,
+//! relationships, or anything else". A cell that names model data would read the active row,
+//! so the table would depend on where it is evaluated.
+
+use gridcraft_dax::model::{DataModel, ModelColumn, ModelTable};
+use gridcraft_dax::value::{Scalar, TableValue};
+use gridcraft_dax::{Binder, Evaluator, parse_expression};
+
+fn model() -> DataModel {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![vec![Scalar::String("East".into()), Scalar::Decimal(10.0)], vec![Scalar::String("West".into()), Scalar::Decimal(20.0)]],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    model
+}
+
+fn eval_table(src: &str) -> Result<TableValue, String> {
+    let model = model();
+    let evaluator = Evaluator::new(&model).map_err(|error| error.to_string())?;
+    let expr = parse_expression(src).map_err(|error| error.to_string())?;
+    let bound = Binder::new(&model).bind_expression(&expr).map_err(|error| error.to_string())?;
+    evaluator.evaluate_table(&bound).map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_cell_that_names_model_data_is_rejected() {
+    // A column reference in a cell would read the active row, so the result would depend on
+    // the row context.
+    let error = eval_table(r#"DATATABLE("Q", INTEGER, {{Sales[Amount]}})"#).expect_err("a column cell is rejected");
+    assert!(error.contains("constant"), "{error}");
+    // The same holds for a table, an unqualified column and a measure.
+    for source in [r#"DATATABLE("Q", INTEGER, {{Sales}})"#, r#"DATATABLE("Q", INTEGER, {{[Amount]}})"#] {
+        let error = eval_table(source).expect_err("a model reference is rejected");
+        assert!(error.contains("constant"), "{source}: {error}");
+    }
+}
+
+#[test]
+fn constant_cells_are_accepted() {
+    // Literals and constant expressions are the documented data values.
+    let table = eval_table(r#"DATATABLE("Name", STRING, "Ordinal", INTEGER, {{"Small", 1}, {"Medium", 2}})"#).expect("literal cells");
+    assert_eq!(table.rows.len(), 2);
+    assert_eq!(table.rows[0][0], Scalar::String("Small".into()));
+    assert_eq!(table.rows[0][1], Scalar::Integer(1));
+    // A constant expression such as DATE(...) is a constant too.
+    let table = eval_table(r#"DATATABLE("Day", DATETIME, {{DATE(2024, 1, 2)}}) "#).expect("a DATE cell");
+    assert_eq!(table.rows.len(), 1);
+    assert_eq!(table.rows[0][0], Scalar::DateTime(45293.0));
+}

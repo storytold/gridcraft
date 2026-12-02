@@ -1315,6 +1315,16 @@ impl<'a> Evaluator<'a> {
                     // The documented brace form parses each row as a table constructor; the
                     // parenthesized form is a tuple.
                     let (BoundExpr::Tuple(values) | BoundExpr::TableConstructor(values)) = row else { continue };
+                    // DAX documents the data values as constants: they "cannot refer to columns,
+                    // tables, relationships, or anything else". A cell that names model data
+                    // would read the active row, so the result would depend on the row context.
+                    for value in values {
+                        if datatable_cell_uses_model(value) {
+                            return Err(EvalError::new(
+                                "DATATABLE data cells must be constants; a cell cannot refer to a column, table, measure or variable",
+                            ));
+                        }
+                    }
                     out.push(values.iter().map(|value| self.eval(value, ctx)).collect::<Result<Vec<_>, _>>()?);
                 }
                 Ok(TableValue::new(columns, out))
@@ -1936,6 +1946,30 @@ fn is_removal_modifier(expr: &BoundExpr) -> bool {
         if spec.name.eq_ignore_ascii_case("ALL")
             || spec.name.eq_ignore_ascii_case("REMOVEFILTERS")
             || spec.name.eq_ignore_ascii_case("ALLEXCEPT"))
+}
+
+/// Whether a `DATATABLE` data cell refers to model data.
+///
+/// DAX documents the data values as constants: they "cannot refer to columns, tables,
+/// relationships, or anything else". A cell naming a column, table, measure or variable reads
+/// the model or the row context, so the table would depend on where it is evaluated.
+fn datatable_cell_uses_model(expr: &BoundExpr) -> bool {
+    match expr {
+        BoundExpr::Column { .. }
+        | BoundExpr::UnqualifiedColumn { .. }
+        | BoundExpr::Table(_)
+        | BoundExpr::Measure(_)
+        | BoundExpr::Variable { .. }
+        | BoundExpr::VarReturn { .. } => true,
+        // `RELATED` and the window functions read the row context without naming a column.
+        BoundExpr::Call { spec, args } => {
+            matches!(spec.name, "RELATED" | "RELATEDTABLE" | "EARLIER" | "EARLIEST") || args.iter().any(datatable_cell_uses_model)
+        }
+        BoundExpr::Unary { expr, .. } => datatable_cell_uses_model(expr),
+        BoundExpr::Binary { left, right, .. } => datatable_cell_uses_model(left) || datatable_cell_uses_model(right),
+        BoundExpr::TableConstructor(items) | BoundExpr::Tuple(items) => items.iter().any(datatable_cell_uses_model),
+        BoundExpr::Literal(_) | BoundExpr::Keyword(_) => false,
+    }
 }
 
 /// Whether a scalar is a NaN number. [`ScalarKey`] folds NaNs into one key while `strict_eq`
