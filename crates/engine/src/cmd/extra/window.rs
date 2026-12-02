@@ -96,7 +96,10 @@ pub(super) fn custom_views(s: &mut Session, p: &Json) -> Result<Json> {
             };
             edit(s, |cx| {
                 let si = cx.sheet_index();
-                cx.sheet_mut(si)?.freeze = freeze;
+                let sheet = cx.sheet_mut(si)?;
+                if sheet.freeze != freeze {
+                    sheet.set_frozen_panes(freeze);
+                }
                 Ok(())
             })?;
         }

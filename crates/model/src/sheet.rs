@@ -23,6 +23,16 @@ pub enum Visibility {
     VeryHidden,
 }
 
+/// The position and active corner of an unfrozen split read from XLSX.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SplitPane {
+    /// Horizontal and vertical positions in twentieths of a point.
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub top_left: Option<CellRef>,
+    pub active_pane: Option<String>,
+}
+
 /// How a sheet is displayed (View › Workbook Views; `<sheetView view="…">` in XLSX).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,6 +123,9 @@ pub struct Sheet {
     pub merges: Vec<RangeRef>,
     /// Frozen rows and columns (top/left).
     pub freeze: Option<(u32, u32)>,
+    /// XLSX split panes are kept for save. The grid only displays frozen panes.
+    #[serde(skip)]
+    pub split_pane: Option<SplitPane>,
     pub tab_color: Option<Color>,
     pub visibility: Visibility,
     pub show_gridlines: bool,
@@ -201,6 +214,7 @@ impl Sheet {
             default_row_height: DEFAULT_ROW_HEIGHT,
             merges: vec![],
             freeze: None,
+            split_pane: None,
             tab_color: None,
             visibility: Visibility::Visible,
             show_gridlines: true,
@@ -237,6 +251,12 @@ impl Sheet {
 
     pub fn cell(&self, c: CellRef) -> Option<&Cell> {
         self.cells.get(c)
+    }
+
+    /// Replaces the pane layout after a Freeze Panes or Unfreeze Panes command.
+    pub fn set_frozen_panes(&mut self, freeze: Option<(u32, u32)>) {
+        self.freeze = freeze;
+        self.split_pane = None;
     }
     /// The source of a non-anchor dynamic-array spill cell, from the current calc state.
     /// Anchors, ordinary cells and cells outside successfully generated spills return `None`.

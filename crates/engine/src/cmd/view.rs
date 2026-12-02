@@ -187,7 +187,7 @@ fn freeze_panes(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn set_freeze(s: &mut Session, si: usize, f: Option<(u32, u32)>) -> Result<Json> {
     edit(s, |cx| {
-        cx.sheet_mut(si)?.freeze = f;
+        cx.sheet_mut(si)?.set_frozen_panes(f);
         Ok(json!({"freeze": f}))
     })
 }

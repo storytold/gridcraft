@@ -1527,6 +1527,49 @@ fn scroll_position_round_trips_with_and_without_frozen_panes() {
     assert!(xml.contains(r#"topLeftCell="A2""#), "{xml}");
 }
 
+#[test]
+fn unfrozen_split_panes_survive_xlsx_save() {
+    for state in [r#" state="split""#, ""] {
+        let input = super::minimal(
+            &format!(
+                r#"<sheetViews><sheetView workbookViewId="0"><pane xSplit="2400" ySplit="1800" topLeftCell="D7" activePane="bottomRight"{state}/><selection pane="bottomRight" activeCell="E8" sqref="E8"/></sheetView></sheetViews><sheetData/>"#
+            ),
+            &[],
+            "",
+            "",
+        );
+        let (mut wb, _) = read_xlsx(&input).unwrap();
+        let sheet = wb.sheet_mut(0).unwrap();
+        assert_eq!(sheet.freeze, None);
+        assert_eq!(sheet.view_active, at("E8"));
+        sheet.set_value(at("A1"), Value::Number(42.0));
+
+        let output = write_xlsx(&wb).unwrap();
+        let mut package = Package::open(&output).unwrap();
+        let root = package.read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
+        let view = root.child("sheetViews").unwrap().child("sheetView").unwrap();
+        let pane = view.child("pane").expect("the imported split pane must survive save");
+        assert_eq!(pane.attr("state"), Some("split"));
+        assert_eq!(pane.attr_f64("xSplit"), Some(2400.0));
+        assert_eq!(pane.attr_f64("ySplit"), Some(1800.0));
+        assert_eq!(pane.attr("topLeftCell"), Some("D7"));
+        assert_eq!(pane.attr("activePane"), Some("bottomRight"));
+        let selection = view.child("selection").unwrap();
+        assert_eq!(selection.attr("pane"), Some("bottomRight"));
+        assert_eq!(selection.attr("activeCell"), Some("E8"));
+
+        let (mut reopened, _) = read_xlsx(&output).unwrap();
+        let sheet = reopened.sheet_mut(0).unwrap();
+        assert_eq!(sheet.cell(at("A1")).unwrap().value, Value::Number(42.0));
+        sheet.set_frozen_panes(Some((1, 0)));
+        let (frozen, _) = sheet1_xml(&write_xlsx(&reopened).unwrap());
+        assert!(frozen.contains(r#"state="frozen""#), "{frozen}");
+        reopened.sheet_mut(0).unwrap().set_frozen_panes(None);
+        let (unfrozen, _) = sheet1_xml(&write_xlsx(&reopened).unwrap());
+        assert!(!unfrozen.contains("<pane "), "{unfrozen}");
+    }
+}
+
 /// Excel stores LET/LAMBDA parameters as `_xlpm.name`; the model shows bare names.
 #[test]
 fn let_lambda_parameters_drop_xlpm_on_read() {
