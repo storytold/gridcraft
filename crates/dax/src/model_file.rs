@@ -286,10 +286,6 @@ fn local_name(name: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
 }
 
-fn utf8(bytes: &[u8]) -> Result<String> {
-    std::str::from_utf8(bytes).map(|value| value.to_string()).map_err(|_| ModelFileError::Corrupt("non-UTF-8 XML name".into()))
-}
-
 fn xml_error(error: impl std::fmt::Display) -> ModelFileError {
     ModelFileError::Corrupt(format!("XML parse error: {error}"))
 }
@@ -306,10 +302,10 @@ fn parse_xml(xml: &str) -> Result<XmlNode> {
                 if stack.len() >= MAX_XML_DEPTH {
                     return Err(ModelFileError::Corrupt("XML nesting is too deep".into()));
                 }
-                stack.push(start_node(&event, &reader)?);
+                stack.push(start_node(&event)?);
             }
             Ok(Event::Empty(event)) => {
-                let node = start_node(&event, &reader)?;
+                let node = start_node(&event)?;
                 attach_node(&mut stack, &mut root, node)?;
             }
             Ok(Event::End(_)) => {
@@ -317,14 +313,14 @@ fn parse_xml(xml: &str) -> Result<XmlNode> {
                 attach_node(&mut stack, &mut root, node)?;
             }
             Ok(Event::Text(event)) => {
-                let decoded = event.decode().map_err(xml_error)?;
+                let decoded = event.xml_content(XmlVersion::Implicit1_0);
                 let text = unescape(&decoded).map_err(xml_error)?;
                 if let Some(node) = stack.last_mut() {
                     node.text.push_str(text.as_ref());
                 }
             }
             Ok(Event::CData(event)) => {
-                let text = event.decode().map_err(xml_error)?;
+                let text = event.xml_content(XmlVersion::Implicit1_0);
                 if let Some(node) = stack.last_mut() {
                     node.text.push_str(text.as_ref());
                 }
@@ -334,7 +330,7 @@ fn parse_xml(xml: &str) -> Result<XmlNode> {
                 match event.resolve_char_ref() {
                     Ok(Some(character)) => node.text.push(character),
                     Ok(None) => {
-                        let name = event.decode().map_err(xml_error)?;
+                        let name = event.into_inner();
                         if let Some(value) =
                             quick_xml::escape::resolve_predefined_entity(&name).or_else(|| quick_xml::escape::resolve_xml_entity(&name))
                         {
@@ -360,13 +356,13 @@ fn parse_xml(xml: &str) -> Result<XmlNode> {
     root.ok_or_else(|| ModelFileError::Corrupt("empty XML document".into()))
 }
 
-fn start_node(event: &BytesStart<'_>, reader: &Reader<&[u8]>) -> Result<XmlNode> {
-    let name = utf8(event.name().as_ref())?;
+fn start_node(event: &BytesStart<'_>) -> Result<XmlNode> {
+    let name = event.name().to_string();
     let mut attrs = Vec::new();
     for attribute in event.attributes().with_checks(false) {
         let attribute = attribute.map_err(xml_error)?;
-        let key = utf8(attribute.key.as_ref())?;
-        let value = attribute.decoded_and_normalized_value(XmlVersion::Implicit1_0, reader.decoder()).map_err(xml_error)?.into_owned();
+        let key = attribute.key.as_ref().to_string();
+        let value = attribute.normalized_value(XmlVersion::Implicit1_0).map_err(xml_error)?.into_owned();
         attrs.push((key, value));
     }
     Ok(XmlNode { name, attrs, text: String::new(), children: Vec::new() })

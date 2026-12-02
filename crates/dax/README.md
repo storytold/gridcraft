@@ -3,20 +3,22 @@
 The DAX language for GridCraft: a tokenizer, a Pratt parser, a syntax tree, a canonical printer,
 the function catalog for every dax.guide category with static call validation, the static type surface (types,
 literals, inference and operator result tables), the full DAX statement/query grammar, a model
-evaluator, a columnar model store, a model-backed PivotTable renderer and a reader/writer for
-Power Pivot measures in `xl/model/item.data`. It has no dependency on the GridCraft engine.
+evaluator, a columnar model store and a model-backed PivotTable renderer. It has no dependency on
+the GridCraft engine.
 
 ```rust
-use gridcraft_dax::{parse_expression, print_expression};
+use gridcraft_dax::{ParseError, parse_expression, print_expression};
 
-let expr = parse_expression("1 + 2 * 3")?;
-assert_eq!(print_expression(&expr), "1 + 2 * 3");
+fn main() -> Result<(), ParseError> {
+    let expr = parse_expression("1 + 2 * 3")?;
+    assert_eq!(print_expression(&expr), "1 + 2 * 3");
 
-let query = gridcraft_dax::parse_query(
-    "DEFINE MEASURE Sales[Margin] = [Sales Amount] - [Total Cost] EVALUATE Sales ORDER BY [Margin] DESC",
-)?;
-assert!(gridcraft_dax::print_query(&query).starts_with("DEFINE\n    MEASURE Sales[Margin] ="));
-# Ok::<(), gridcraft_dax::ParseError>(())
+    let query = gridcraft_dax::parse_query(
+        "DEFINE MEASURE Sales[Margin] = [Sales Amount] - [Total Cost] EVALUATE Sales ORDER BY [Margin] DESC",
+    )?;
+    assert!(gridcraft_dax::print_query(&query).starts_with("DEFINE\n    MEASURE Sales[Margin] ="));
+    Ok(())
+}
 ```
 
 ## Public API
@@ -42,11 +44,10 @@ assert!(gridcraft_dax::print_query(&query).starts_with("DEFINE\n    MEASURE Sale
 | `types::{literal_type, infer_type, unary_type, binary_type, arithmetic_type, comparison_coercion, comparison_compatible, comparison_type}` | Literal classification, static inference and the documented operator/coercion tables. |
 | `model::{DataModel, ModelTable, ModelColumn, Measure, Relationship, parse_measure}` | Metadata + inline-row model, formula parsing and name validation. |
 | `binder::{Binder, BoundExpr, BoundMeasure, bind_formula}` | Name/measure/column resolution, dependency graph and cycle rejection. |
-| `eval::{Evaluator, FilterContext}` | Expression/measure evaluator over `DataModel` (every catalogued function). |
+| `eval::{Evaluator, FilterContext}` | Expression/measure evaluator over `DataModel`; a catalogued function whose family is not linked reports "not implemented". |
 | `pivot::{pivot, pivot_cross, pivot_fields}` | Row/column grouping helpers. |
 | `pivot_table::PivotTable` | Power Pivot-style row/column/filter/value layout with subtotals and grand totals. |
 | `storage::{ModelStorage, TableStorage, ColumnStorage, ColumnData}` | Columnar, dictionary-encoded model store with filter/aggregate/relationship indexes. |
-| `model_file::{read_measures, write_measures, ModelMeasure}` | Read/write Power Pivot measures in `xl/model/item.data` (ABF container). |
 | `MAX_INPUT_LEN` (8192 bytes, expressions) / `MAX_QUERY_LEN` (1 MiB, queries) / `MAX_DEPTH` (256) | Limits enforced with errors. |
 
 ### Syntax tree
@@ -195,29 +196,31 @@ table below rather than a fixed grammar cascade.
 
 ## Operators
 
-Precedence from the DAX Guide operator table (tighter first); equal precedence evaluates left to
-right, except `^`:
+Precedence from the operator table (tighter first); operators of equal precedence evaluate left to
+right, including `^`:
 
 | Level | Operators | Associativity |
 | --- | --- | --- |
-| 1 | grouping `()`, function calls, `IN` | — (`IN` is an infix operator) |
-| 2 | `^` | right |
+| 1 | grouping `()`, function calls | — |
+| 2 | `^` | left |
 | 3 | unary `+`, `-` | prefix |
 | 4 | `*`, `/` | left |
 | 5 | binary `+`, `-` | left |
 | 6 | `&` | left |
-| 7 | `=`, `==`, `<>`, `<`, `>`, `<=`, `>=` | left |
+| 7 | `=`, `==`, `<>`, `<`, `>`, `<=`, `>=`, `IN` | left |
 | 8 | `NOT` | prefix |
 | 9 | `&&` | left |
 | 10 | `\|\|` | left |
 
 `=` coerces types at evaluation time; `==` is strict equality. This crate only records which
-operator was written. `IN` takes a list (`expr IN { v1, v2 }`) or a table expression
+operator was written. `IN` is a comparison at the same level as `=`, so `1 + 2 IN { 3 }` parses as
+`(1 + 2) IN { 3 }`, and it takes a list (`expr IN { v1, v2 }`) or a table expression
 (`expr IN VALUES(T[Col])`).
 
-Excel evaluates `2^3^2` as `512` (`2^(3^2)`), so `^` is right-associative even though the generic
-DAX Guide note says operators of equal precedence go left to right. Unary minus binds looser than
-`^`: `-2^2` parses as `-(2^2)`.
+Microsoft's operator reference states that operators of equal precedence are ordered from left to
+right, and `^` shares no tier with another operator, so a chain groups left: `2^3^2` is `(2^3)^2` =
+64, the value Excel and Power Pivot produce as well. Unary minus binds looser than `^`: `-2^2` parses
+as `-(2^2)`.
 
 ## Data types and static inference
 
@@ -260,8 +263,11 @@ and `dt` literal engine support) instead of hiding them behind one total order.
 ## Limits, errors and printing
 
 Expressions are capped at 8192 bytes, queries at 1 MiB, and expression nesting at 256 levels; each
-limit produces an error, never a stack overflow. The printer and `Expr::walk` use explicit stacks, and the parser's binary loop is
-iterative for left-associated chains.
+limit produces an error, never a stack overflow. The printer and `Expr::walk` use explicit stacks, and
+the parser's binary loop is iterative, so a left-associated chain does not recurse — but the chain
+still grows the tree one level per operator, and the depth check applies to it: a flat
+`1 + 1 + ... + 1` with more than about 256 terms is rejected as too deeply nested (asserted for a
+1,000-term chain in `src/tests.rs`). Long generated `&&`, `||` or `&` chains hit the same limit.
 
 Numeric literal overflow (an integer outside `i64`, or a decimal outside finite `f64`) and invalid
 date/time literals are lexer errors with the literal's span. Errors carry `message` and a byte
@@ -360,9 +366,10 @@ catalogued function. Spans point at the offending argument for kind errors and a
 for arity errors; unknown functions are ignored but their arguments are still visited.
 
 A `ParamKind::Column` argument must be a bracketed `NameRef` (`Sales[Amount]` or `[Amount]`), so
-`SUM ( 1 )` and `AVERAGE ( 1 + 1 )` are rejected. A `ParamKind::Table` argument is rejected only
-when it is certainly scalar — a literal or an operator expression — so `COUNTROWS ( 1 )` fails
-while `COUNTROWS ( DISTINCT ( Sales[Region] ) )`, table variables and `{ 1, 2 }` are accepted.
+`SUM ( 1 )` and `AVERAGE ( 1 + 1 )` are rejected. A `ParamKind::Table` argument is rejected when
+it is certainly not a table — a literal, an operator expression or a bracketed column reference —
+so `COUNTROWS ( 1 )` and `COUNTROWS ( Sales[Amount] )` fail while
+`COUNTROWS ( DISTINCT ( Sales[Region] ) )`, table variables and `{ 1, 2 }` are accepted.
 `COUNTROWS ()` is valid in the catalog (the Excel limitation is recorded on the function, not
 enforced here). `Date`, `Text`, `Number`, `Boolean`, `Function`, `Reference`, `Json`, `Variant`,
 `Expression`, `Scalar`, `Logical` and `Any` are not statically decidable: DAX's implicit
@@ -387,8 +394,7 @@ Variadic overloads repeat their last parameter kind for every additional argumen
 `Binder::bind_expression` resolves `Table[Column]`, measures, variables and function calls;
 `Binder::bind_measure` and `Binder::dependency_graph` expose direct measure dependencies and reject
 cycles. `Evaluator::new` pre-binds the measures and evaluates scalar or table expressions with a
-`FilterContext`; `pivot::pivot` groups a measure by row fields. `dax eval`, `dax bind` and
-`dax pivot` expose the same surfaces through the CLI.
+`FilterContext`; `pivot::pivot` groups a measure by row fields.
 
 The evaluator's core switch implements the scalar spine — literals, operators, `VAR`/`RETURN`,
 context transition, `CALCULATE`/`FILTER`/`ALL`/`VALUES`/`DISTINCT`/`SELECTEDVALUE`, the

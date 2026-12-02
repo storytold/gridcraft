@@ -549,7 +549,7 @@ fn eval_in_group(ev: &Evaluator<'_>, ctx: &Context, expression: &BoundExpr, grou
             }
         }
     }
-    let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone() };
+    let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
     ev.eval(expression, &mut inner)
 }
 
@@ -1012,7 +1012,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                     filters.set(column.table, column.column, [ScalarKey::from(value)]);
                 }
             }
-            let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone() };
+            let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
             let mut expression_values = Vec::with_capacity(parsed.expressions.len());
             for (_, expression, _) in &parsed.expressions {
                 expression_values.push(ev.eval(expression, &mut inner)?);

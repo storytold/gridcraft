@@ -22,6 +22,8 @@ pub(crate) fn call(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut
     }
 }
 
+/// Aggregations are scalar-only; none of these names is a table function, so table dispatch
+/// never handles one and always returns `None`.
 pub(crate) fn call_table(_ev: &Evaluator<'_>, _name: &str, _args: &[BoundExpr], _ctx: &mut Context) -> Option<Result<TableValue, EvalError>> {
     None
 }

@@ -117,7 +117,8 @@ fn max_and_min_with_two_scalars_return_the_larger_or_smaller_value() {
     // Text compares case-insensitively, like every DAX comparison.
     assert_eq!(value("MAX(\"a\", \"B\")"), Scalar::String("B".into()));
     assert_eq!(value("MIN(\"a\", \"B\")"), Scalar::String("a".into()));
-    // One argument still aggregates the column, not the first cell.
-    assert_eq!(value("MAX(Sales[Amount])"), Scalar::Decimal(40.0));
-    assert_eq!(value("MIN(Sales[Amount])"), Scalar::Decimal(10.0));
+    // One argument still aggregates the column, not the first cell. The winner keeps its own
+    // Scalar type, so an integer column answers an Integer (`aggregate_values` in the core).
+    assert_eq!(value("MAX(Sales[Amount])"), Scalar::Integer(40));
+    assert_eq!(value("MIN(Sales[Amount])"), Scalar::Integer(10));
 }

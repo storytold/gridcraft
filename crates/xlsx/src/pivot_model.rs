@@ -31,11 +31,11 @@
 //! When the existing part's cache is gone or its relationships no longer point at one, the old
 //! part is removed (with every relationship that named it) and a fresh pivot is created instead.
 //!
-//! Seams with other work on the same files: the `<pivotCaches>` element is kept under the
-//! `pivotCaches` slot ([`SLOT_PIVOT_CACHES`]) — PR #2499's per-cache `pivotCache` slot supersedes
-//! that representation and only [`add_pivot_cache`] has to change; the `x15:dataModel` extension
-//! uses the generic `ext` slot that PR #2492 also writes, so both are concatenated into the same
-//! `<extLst>` rather than either owning it.
+//! Seams with other work on the same files: each cache is kept under the per-cache `pivotCache`
+//! slot ([`SLOT_PIVOT_CACHE`]), which the pass-through writer turns into the workbook's
+//! `<pivotCaches>` element ([`add_pivot_cache`] is the single writer and reader of that slot); the
+//! `x15:dataModel` extension uses the generic `ext` slot that PR #2492 also writes, so both are
+//! concatenated into the same `<extLst>` rather than either owning it.
 //!
 //! [`write_model_pivot`] attaches and then returns the saved package, for a caller that just wants
 //! the bytes.
@@ -78,13 +78,12 @@ const REL_PIVOT_TABLE: &str = "pivotTable";
 const REL_PIVOT_CACHE: &str = "pivotCacheDefinition";
 const REL_CONNECTIONS: &str = "connections";
 const REL_MODEL: &str = "powerPivotData";
-/// The workbook `PreservedXml` slot holding `<pivotCaches>`.
+/// The workbook `PreservedXml` slot holding one `<pivotCache>` entry of the workbook's
+/// `<pivotCaches>` element, one element per cache of this workbook's data-model PivotTables.
 ///
-/// One whole element per workbook, holding every cache of this workbook's data-model PivotTables.
-/// PR #2499 replaces this with one `PreservedXml { slot: "pivotCache" }` entry per cache and a
-/// `kept_entries` merge in `PivotWriter::workbook_xml`; when that lands, `add_pivot_cache` is the
-/// only function to change — it is the single writer and reader of this slot.
-const SLOT_PIVOT_CACHES: &str = "pivotCaches";
+/// The pass-through writer collects these into the workbook's `<pivotCaches>` element, so a cache
+/// this module attaches and one the range-PivotTable writer generates share one list.
+const SLOT_PIVOT_CACHE: &str = "pivotCache";
 const EXT_DATA_MODEL: &str = "{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}";
 const NS_X15: &str = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main";
 /// The model connection every data-model PivotTable's cache points at.
@@ -1138,21 +1137,17 @@ fn fnv1a(s: &str) -> u64 {
     hash
 }
 
-/// Adds `cacheId`/`r:id` to the workbook's `<pivotCaches>`, creating the element when absent.
+/// Keeps one `<pivotCache cacheId r:id>` entry for the workbook's `<pivotCaches>` element,
+/// replacing the entry of the same `cacheId` when the cache is updated in place.
 fn add_pivot_cache(p: &mut Preserved, cache_id: u32, rid: &str) -> Result<(), IoError> {
     // `cacheId="0"` is not a valid pivot cache id: the first cache is 1.
     let cache_id = cache_id.max(1);
-    let child = format!("<pivotCache cacheId=\"{cache_id}\" r:id=\"{}\"/>", esc_attr(rid));
-    if let Some(element) = p.elements.iter_mut().find(|e| e.slot == SLOT_PIVOT_CACHES) {
-        if element.xml.contains(&format!("cacheId=\"{cache_id}\"")) {
-            return Ok(());
-        }
-        if !append_xml_before(&mut element.xml, "</pivotCaches>", &child) {
-            return Err(IoError::Xml("the workbook's kept <pivotCaches> element is not closed".into()));
-        }
-        return Ok(());
+    let xml = format!("<pivotCache xmlns:r=\"{NS_REL}\" cacheId=\"{cache_id}\" r:id=\"{}\"/>", esc_attr(rid));
+    let same_id = format!("cacheId=\"{cache_id}\"");
+    match p.elements.iter_mut().find(|e| e.slot == SLOT_PIVOT_CACHE && e.xml.contains(&same_id)) {
+        Some(element) => element.xml = xml,
+        None => p.elements.push(PreservedXml { slot: SLOT_PIVOT_CACHE.to_string(), xml }),
     }
-    p.elements.push(PreservedXml { slot: SLOT_PIVOT_CACHES.to_string(), xml: format!("<pivotCaches xmlns:r=\"{NS_REL}\">{child}</pivotCaches>") });
     Ok(())
 }
 
@@ -1263,31 +1258,13 @@ fn drop_stale_pivot(wb: &mut Workbook, table_part: &str) {
     }
 }
 
-/// Removes the `<pivotCache>` entries of the kept `<pivotCaches>` element whose `r:id` is in `ids`;
-/// the element itself goes when no entry is left (adding a cache recreates it).
+/// Removes the kept `<pivotCache>` entries whose relationship id is in `ids`.
 fn drop_pivot_cache_entries(p: &mut Preserved, ids: &[String]) {
     if ids.is_empty() {
         return;
     }
-    let Some(element) = p.elements.iter_mut().find(|e| e.slot == SLOT_PIVOT_CACHES) else { return };
     let wanted: Vec<String> = ids.iter().map(|id| format!("r:id=\"{}\"", esc_attr(id))).collect();
-    let mut out = String::with_capacity(element.xml.len());
-    let mut rest = element.xml.as_str();
-    while let Some(at) = rest.find("<pivotCache ") {
-        out.push_str(rest.get(..at).unwrap_or_default());
-        let tail = rest.get(at..).unwrap_or_default();
-        let end = tail.find("/>").map(|i| i.saturating_add(2)).unwrap_or(tail.len());
-        let tag = tail.get(..end).unwrap_or_default();
-        if !wanted.iter().any(|id| tag.contains(id.as_str())) {
-            out.push_str(tag);
-        }
-        rest = tail.get(end..).unwrap_or_default();
-    }
-    out.push_str(rest);
-    element.xml = out;
-    if !element.xml.contains("<pivotCache ") {
-        p.elements.retain(|e| e.slot != SLOT_PIVOT_CACHES);
-    }
+    p.elements.retain(|e| e.slot != SLOT_PIVOT_CACHE || !wanted.iter().any(|id| e.xml.contains(id.as_str())));
 }
 
 /// Drops the `pivotTable` relationship of every sheet other than `keep` that points at
@@ -1411,6 +1388,7 @@ pub fn attach_model_pivot(
             content_type: CT_PIVOT_TABLE.to_string(),
             data: Arc::from(table_xml.into_bytes()),
             rels: vec![cache_rel],
+            ..Default::default()
         }),
     }
     if let Some(data) = model_data {

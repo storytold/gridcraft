@@ -36,6 +36,15 @@ fn bitwise_and_or_xor() {
 }
 
 #[test]
+fn bitwise_keeps_integers_above_the_f64_precision_limit() {
+    // 2^53 + 1 is not representable as an `f64`; routing a native Integer through one rounds it
+    // to 2^53 and drops the low bit. DAX truncates non-integers, so a whole number must stay exact.
+    assert_eq!(eval("BITAND(9007199254740993, 1)"), Scalar::Integer(1));
+    assert_eq!(eval("BITOR(9007199254740992, 1)"), Scalar::Integer(9007199254740993));
+    assert_eq!(eval("BITXOR(9007199254740993, 1)"), Scalar::Integer(9007199254740992));
+}
+
+#[test]
 fn bitwise_rejects_out_of_range_values() {
     assert!(eval_result("BITAND(1e30, 1)").is_err());
     assert!(eval_result("BITOR(-1e30, 1)").is_err());
