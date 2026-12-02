@@ -54,7 +54,7 @@ use crate::ast::{BinaryOp, Literal, UnaryOp};
 use crate::binder::{BindError, Binder, BoundExpr};
 use crate::model::DataModel;
 use crate::storage::{ColumnKind, ModelStorage, StorageError, TableStorage};
-use crate::value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue};
+use crate::value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue, distinct_key, fold_intersect, folded_key, relationship_key_of};
 
 use support::*;
 
@@ -115,14 +115,50 @@ pub fn linked_families() -> impl Iterator<Item = &'static str> {
     FAMILIES.iter().map(|family| family.name)
 }
 
+/// How filters pass across one relationship under the current filter context.
+///
+/// DAX's default is the one-to-many direction: a filter on the one side (`to_table`, the lookup
+/// table) restricts the many side (`from_table`, the fact table). `CROSSFILTER` can add the
+/// reverse direction (`BOTH`/`TWOWAY`), turn propagation off (`NONE`), or name a single direction
+/// (`ONEWAY_LEFTFILTERSRIGHT`/`ONEWAY_RIGHTFILTERSLEFT`), which is why both directions are flags.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RelationshipFlow {
+    /// Filters pass from the one side to the many side (the default direction).
+    pub one_to_many: bool,
+    /// Filters pass from the many side back to the one side.
+    pub many_to_one: bool,
+}
+
+impl RelationshipFlow {
+    /// No propagation: `CROSSFILTER ( ..., NONE )` or an inactive relationship.
+    pub const NONE: Self = Self { one_to_many: false, many_to_one: false };
+    /// The default direction: one side filters the many side.
+    pub const ONE_TO_MANY: Self = Self { one_to_many: true, many_to_one: false };
+    /// The reverse direction only: many side filters the one side.
+    pub const MANY_TO_ONE: Self = Self { one_to_many: false, many_to_one: true };
+    /// Both directions: `CROSSFILTER ( ..., BOTH )` or a bidirectional relationship.
+    pub const BOTH: Self = Self { one_to_many: true, many_to_one: true };
+
+    /// The flow of a relationship without a `USERELATIONSHIP`/`CROSSFILTER` modifier.
+    fn from_flags(inactive: bool, bidirectional: bool) -> Self {
+        if inactive {
+            Self::NONE
+        } else if bidirectional {
+            Self::BOTH
+        } else {
+            Self::ONE_TO_MANY
+        }
+    }
+}
+
 /// A set of column-value filters. A column with several keys is an OR; different columns are
 /// ANDed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FilterContext {
     pub filters: BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
     /// Relationship behaviour set by `USERELATIONSHIP`/`CROSSFILTER` inside CALCULATE:
-    /// relationship index -> `(active, bidirectional)`.
-    pub relationships: BTreeMap<usize, (bool, bool)>,
+    /// relationship index -> [`RelationshipFlow`].
+    pub relationships: BTreeMap<usize, RelationshipFlow>,
 }
 
 impl FilterContext {
@@ -130,6 +166,9 @@ impl FilterContext {
         self.filters.clear();
     }
 
+    /// Sets a column filter. The keys keep their own variant so `column_value` can rebuild the
+    /// original scalar (`SELECTEDVALUE` must answer a date for a date filter); matching folds both
+    /// sides through [`folded_key`] instead.
     pub fn set(&mut self, table: usize, column: usize, values: impl IntoIterator<Item = ScalarKey>) {
         self.filters.insert((table, column), values.into_iter().collect());
     }
@@ -140,7 +179,16 @@ impl FilterContext {
 
     fn matches(&self, table: usize, column: usize, value: &Scalar) -> bool {
         match self.filters.get(&(table, column)) {
-            Some(values) => values.contains(&ScalarKey::from(value)),
+            // Both sides fold through the same rule, so text ignores case and a numeric key
+            // matches its other variants (a caller may insert keys into the public map directly).
+            Some(values) => {
+                // Fast path: the exact key is usually in the set; only a miss folds.
+                let exact = ScalarKey::from(value);
+                values.contains(&exact) || {
+                    let wanted = folded_key(&exact);
+                    values.iter().any(|allowed| folded_key(allowed) == wanted)
+                }
+            }
             None => true,
         }
     }
@@ -368,18 +416,18 @@ impl<'a> Evaluator<'a> {
     }
 
     pub fn evaluate_with(&self, expr: &BoundExpr, filters: FilterContext) -> Result<Scalar, EvalError> {
-        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new() };
+        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
         self.eval(expr, &mut ctx)
     }
 
     pub fn evaluate_table(&self, expr: &BoundExpr) -> Result<TableValue, EvalError> {
-        let mut ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new() };
+        let mut ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
         self.eval_table(expr, &mut ctx)
     }
 
     pub fn evaluate_measure(&self, name: &str, filters: FilterContext) -> Result<Scalar, EvalError> {
         let index = self.model.measure_index(name).ok_or_else(|| EvalError::new(format!("unknown measure `{name}`")))?;
-        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new() };
+        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
         self.eval_measure(index, &mut ctx)
     }
 
@@ -446,7 +494,8 @@ impl<'a> Evaluator<'a> {
     pub(crate) fn eval_measure(&self, index: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
         let expr = self.measures.get(index).ok_or_else(|| EvalError::new(format!("measure index {index} is out of range")))?;
         let filters = self.transitioned_filters(ctx);
-        let mut inner = Context { filters, rows: Vec::new(), vars: Vec::new() };
+        // A measure keeps the grouping scope it is called from.
+        let mut inner = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: ctx.grouping_scope.clone() };
         self.eval(expr, &mut inner)
     }
 
@@ -548,13 +597,22 @@ impl<'a> Evaluator<'a> {
         let mut rows = rows.unwrap_or_else(|| (0..table_storage.row_count()).collect());
 
         for (index, relationship) in storage.relationships().iter().enumerate() {
-            let (active, bidirectional) = filters.relationships.get(&index).copied().unwrap_or((!relationship.inactive, relationship.bidirectional));
-            if !active {
-                continue;
-            }
+            let flow = filters
+                .relationships
+                .get(&index)
+                .copied()
+                .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+            // `other` is the side whose filters reach `table`: the one side when filters flow
+            // one-to-many (this table is the many side), the many side for the reverse direction.
             let (other, self_column, other_column) = if relationship.from_table == table {
+                if !flow.one_to_many {
+                    continue;
+                }
                 (relationship.to_table, relationship.from_column, relationship.to_column)
-            } else if bidirectional && relationship.to_table == table {
+            } else if relationship.to_table == table {
+                if !flow.many_to_one {
+                    continue;
+                }
                 (relationship.from_table, relationship.to_column, relationship.from_column)
             } else {
                 continue;
@@ -565,13 +623,24 @@ impl<'a> Evaluator<'a> {
             }
             let other_rows = self.filtered_row_ids_inner(other, filters, visited)?;
             self.bump(|counters| &counters.relationship_lookups);
-            let keys: BTreeSet<ScalarKey> =
-                other_rows.iter().filter_map(|row| storage.value(other, other_column, *row)).map(|value| ScalarKey::from(&value)).collect();
+            // Both sides use the relationship key rule, so an `Integer` key on one side joins a
+            // `Decimal` or `Currency` key on the other.
+            let keys: BTreeSet<ScalarKey> = other_rows
+                .iter()
+                .filter_map(|row| storage.value(other, other_column, *row))
+                .map(|value| relationship_key_of(&ScalarKey::from(&value)))
+                .filter(|key| !crate::value::is_nan_key(key))
+                .collect();
             let mut retained = Vec::with_capacity(rows.len());
             for row in rows {
-                if let Some(value) = storage.value(table, self_column, row)
-                    && keys.contains(&ScalarKey::from(&value))
-                {
+                let Some(value) = storage.value(table, self_column, row) else { continue };
+                let key = ScalarKey::from(&value);
+                // A BLANK foreign key never joins a one-side row, whatever the related table
+                // holds: it is an orphan, exactly as `column_field_value` reads it.
+                if key == ScalarKey::Blank || crate::value::is_nan_key(&key) {
+                    continue;
+                }
+                if keys.contains(&relationship_key_of(&key)) {
                     retained.push(row);
                 }
             }
@@ -611,10 +680,19 @@ impl<'a> Evaluator<'a> {
         let mut rows: Vec<Vec<Scalar>> = model_table
             .rows
             .iter()
+            // A caller-built row can be shorter than the declared columns. Pad it first, so the
+            // filter and every later column read see the missing cells as BLANK — the storage
+            // path and the integrity check already treat them that way.
+            .map(|row| {
+                let mut padded = row.clone();
+                if padded.len() < model_table.columns.len() {
+                    padded.resize(model_table.columns.len(), Scalar::Blank);
+                }
+                padded
+            })
             .filter(|row| {
                 model_table.columns.iter().enumerate().all(|(column, _)| row.get(column).is_none_or(|value| filters.matches(table, column, value)))
             })
-            .cloned()
             .collect();
 
         // Propagate filters across active relationships: a filtered related table restricts this
@@ -625,13 +703,20 @@ impl<'a> Evaluator<'a> {
             let (Some(from), Some(to)) = (self.model.table_index(&relationship.from_table), self.model.table_index(&relationship.to_table)) else {
                 continue;
             };
-            let (active, bidirectional) = filters.relationships.get(&index).copied().unwrap_or((!relationship.inactive, relationship.bidirectional));
-            if !active {
-                continue;
-            }
+            let flow = filters
+                .relationships
+                .get(&index)
+                .copied()
+                .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
             let (other, self_column, other_column) = if from == table {
+                if !flow.one_to_many {
+                    continue;
+                }
                 (to, &relationship.from_column, &relationship.to_column)
-            } else if bidirectional && to == table {
+            } else if to == table {
+                if !flow.many_to_one {
+                    continue;
+                }
                 (from, &relationship.to_column, &relationship.from_column)
             } else {
                 continue;
@@ -648,9 +733,20 @@ impl<'a> Evaluator<'a> {
             else {
                 continue;
             };
-            let keys: BTreeSet<ScalarKey> =
-                self.table_inner(other, filters, visited).rows.iter().filter_map(|row| row.get(other_col)).map(ScalarKey::from).collect();
-            rows.retain(|row| row.get(self_col).is_some_and(|value| keys.contains(&ScalarKey::from(value))));
+            let keys: BTreeSet<ScalarKey> = self
+                .table_inner(other, filters, visited)
+                .rows
+                .iter()
+                .filter_map(|row| row.get(other_col))
+                .map(|value| relationship_key_of(&ScalarKey::from(value)))
+                .filter(|key| !crate::value::is_nan_key(key))
+                .collect();
+            rows.retain(|row| {
+                let Some(value) = row.get(self_col) else { return false };
+                let key = ScalarKey::from(value);
+                // A BLANK foreign key never joins, so it is never in the related key set.
+                key != ScalarKey::Blank && !crate::value::is_nan_key(&key) && keys.contains(&relationship_key_of(&key))
+            });
         }
 
         visited.remove(&table);
@@ -667,17 +763,18 @@ impl<'a> Evaluator<'a> {
             return true;
         }
         for (index, relationship) in self.model.relationships.iter().enumerate() {
-            let (active, bidirectional) = filters.relationships.get(&index).copied().unwrap_or((!relationship.inactive, relationship.bidirectional));
-            if !active {
-                continue;
-            }
+            let flow = filters
+                .relationships
+                .get(&index)
+                .copied()
+                .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
             let (Some(from), Some(to)) = (self.model.table_index(&relationship.from_table), self.model.table_index(&relationship.to_table)) else {
                 continue;
             };
             let next = if from == table {
-                Some(to)
-            } else if bidirectional && to == table {
-                Some(from)
+                flow.one_to_many.then_some(to)
+            } else if to == table {
+                flow.many_to_one.then_some(from)
             } else {
                 None
             };
@@ -710,7 +807,9 @@ impl<'a> Evaluator<'a> {
             _ => vec![self.eval(left, ctx)?],
         };
         let table = self.eval_table(right, ctx)?;
-        let found = table.rows.iter().any(|row| row.len() == left.len() && row.iter().zip(&left).all(|(a, b)| a.strict_eq(b)));
+        // `IN` is DAX equality, not representation equality: `2 IN {2.0}` and `"a" IN {"A"}` are
+        // TRUE, which `strict_eq`'s variant comparison would miss. BLANK still matches only BLANK.
+        let found = table.rows.iter().any(|row| row.len() == left.len() && row.iter().zip(&left).all(|(a, b)| in_equals(a, b)));
         Ok(Scalar::Boolean(found))
     }
 
@@ -799,7 +898,7 @@ impl<'a> Evaluator<'a> {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
-                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone() };
+                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
                 return self.eval(&args[0], &mut inner);
             }
             "CALCULATETABLE" => return Err(EvalError::new("CALCULATETABLE returns a table and cannot be used as a scalar")),
@@ -927,7 +1026,7 @@ impl<'a> Evaluator<'a> {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
-                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone() };
+                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
                 self.eval_table(&args[0], &mut inner)
             }
             "RELATEDTABLE" => {
@@ -1274,7 +1373,17 @@ impl<'a> Evaluator<'a> {
         let rows = self.filtered_row_ids(table, filters)?;
         let aggregate = name.to_ascii_uppercase();
         let scalar = match aggregate.as_str() {
-            "SUM" | "AVERAGE" | "PRODUCT" | "MIN" | "MAX" => {
+            "MIN" | "MAX" => {
+                // The winning value keeps its own type, so a DateTime column answers a DateTime
+                // and an integer column an Integer. Only numbers compete: text and logicals are
+                // not observations, and a promoted column keeps the row path where that rule
+                // lives.
+                if !matches!(kind, ColumnKind::Integer | ColumnKind::Currency | ColumnKind::Decimal | ColumnKind::DateTime) {
+                    return None;
+                }
+                if aggregate == "MIN" { table_storage.min(column, &rows).ok()? } else { table_storage.max(column, &rows).ok()? }
+            }
+            "SUM" | "AVERAGE" | "PRODUCT" => {
                 // These read numbers only: booleans and text contribute nothing, so a logical or
                 // promoted-to-text column keeps the row path where that rule lives.
                 if !matches!(kind, ColumnKind::Integer | ColumnKind::Currency | ColumnKind::Decimal | ColumnKind::DateTime) {
@@ -1282,8 +1391,6 @@ impl<'a> Evaluator<'a> {
                 }
                 let numbers = table_storage.numeric_values(column, &rows).ok()?;
                 match aggregate.as_str() {
-                    "MIN" => numbers.iter().copied().reduce(f64::min).map(Scalar::Decimal).unwrap_or(Scalar::Blank),
-                    "MAX" => numbers.iter().copied().reduce(f64::max).map(Scalar::Decimal).unwrap_or(Scalar::Blank),
                     "SUM" if numbers.is_empty() => Scalar::Blank,
                     "SUM" => Scalar::Decimal(numbers.iter().sum()),
                     "PRODUCT" if numbers.is_empty() => Scalar::Blank,
@@ -1436,7 +1543,8 @@ impl<'a> Evaluator<'a> {
             BoundExpr::Binary { op: BinaryOp::In, left, right } => {
                 // `CALCULATE ( expr, Table[Column] IN { ... } )`: the list (or table expression)
                 // is the membership set, and the filter keeps the rows whose column value is a
-                // member — the same per-row truth the other comparison operators apply.
+                // member — the same per-row truth `IN` and the other comparison operators apply,
+                // so a number matches across variants and text ignores case.
                 let BoundExpr::Column { table, column } = &**left else {
                     return Err(EvalError::new("CALCULATE filter must compare a column"));
                 };
@@ -1448,7 +1556,7 @@ impl<'a> Evaluator<'a> {
                     .table(*table, &FilterContext::default())
                     .column(*column)
                     .into_iter()
-                    .filter(|candidate| members.rows.iter().any(|row| row.first().is_some_and(|member| member.strict_eq(candidate))))
+                    .filter(|candidate| members.rows.iter().any(|row| row.first().is_some_and(|member| in_equals(member, candidate))))
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
                 filters.set(*table, *column, keys);
@@ -1518,7 +1626,7 @@ impl<'a> Evaluator<'a> {
                 self.apply_filter(inner, &mut narrowed, ctx)?;
                 for (key, keys) in narrowed.filters {
                     let merged = match filters.filters.get(&key) {
-                        Some(existing) => existing.intersection(&keys).cloned().collect(),
+                        Some(existing) => fold_intersect(existing, &keys),
                         None => keys,
                     };
                     filters.set(key.0, key.1, merged);
@@ -1590,7 +1698,10 @@ impl<'a> Evaluator<'a> {
                 let same_pair = (same(&other.from_table, &relationship.from_table) && same(&other.to_table, &relationship.to_table))
                     || (same(&other.from_table, &relationship.to_table) && same(&other.to_table, &relationship.from_table));
                 if same_pair {
-                    filters.relationships.insert(other_index, (other_index == index, other.bidirectional));
+                    // Activating this one enables it whatever the model marked it as; the other
+                    // links between the same pair stop filtering.
+                    let flow = if other_index == index { RelationshipFlow::from_flags(false, other.bidirectional) } else { RelationshipFlow::NONE };
+                    filters.relationships.insert(other_index, flow);
                 }
             }
             return Ok(());
@@ -1599,13 +1710,29 @@ impl<'a> Evaluator<'a> {
             Some(BoundExpr::Keyword(word)) | Some(BoundExpr::Literal(Literal::String(word))) => word.to_ascii_uppercase(),
             _ => return Err(EvalError::new("CROSSFILTER needs ONE, BOTH or NONE")),
         };
-        let state = match direction.as_str() {
-            "ONE" | "ONEWAY" => (true, false),
-            "BOTH" | "TWOWAY" => (true, true),
-            "NONE" => (false, false),
-            _ => return Err(EvalError::new("CROSSFILTER direction must be ONE, ONEWAY, BOTH, TWOWAY or NONE")),
+        let flow = match direction.as_str() {
+            "ONE" | "ONEWAY" => RelationshipFlow::ONE_TO_MANY,
+            "BOTH" | "TWOWAY" => RelationshipFlow::BOTH,
+            "NONE" => RelationshipFlow::NONE,
+            "ONEWAY_LEFTFILTERSRIGHT" | "ONEWAY_RIGHTFILTERSLEFT" => {
+                // LEFT and RIGHT name the first and second column argument, so which way this is
+                // depends on whether the first argument named the many or the one side.
+                let first_is_one_side = same(&relationship.to_table, &table_a_name) && same(&relationship.to_column, &name_a);
+                let left_filters_right = direction == "ONEWAY_LEFTFILTERSRIGHT";
+                if left_filters_right == first_is_one_side { RelationshipFlow::ONE_TO_MANY } else { RelationshipFlow::MANY_TO_ONE }
+            }
+            _ => {
+                return Err(EvalError::new(
+                    "CROSSFILTER direction must be NONE, ONEWAY, BOTH, TWOWAY, ONEWAY_LEFTFILTERSRIGHT or ONEWAY_RIGHTFILTERSLEFT",
+                ));
+            }
         };
-        filters.relationships.insert(index, state);
+        if relationship.inactive && flow != RelationshipFlow::NONE {
+            // `CROSSFILTER` only redirects filtering between tables that already filter; turning an
+            // inactive relationship on is `USERELATIONSHIP`'s job.
+            return Err(EvalError::new(format!("{name} needs an active relationship; use USERELATIONSHIP to activate it")));
+        }
+        filters.relationships.insert(index, flow);
         Ok(())
     }
 
@@ -1738,6 +1865,11 @@ pub(crate) struct Context {
     pub(crate) filters: FilterContext,
     pub(crate) rows: Vec<RowFrame>,
     pub(crate) vars: Vec<Scalar>,
+    /// The `(table, column)` pairs of the group-by columns still active in this row, or `None`
+    /// outside any grouping: `SUMMARIZE`/`SUMMARIZECOLUMNS` set it per group, context transition
+    /// and measure calls carry it along, and a fresh entry point starts with `None`. `ISINSCOPE`
+    /// and the time-intelligence totals read it.
+    pub(crate) grouping_scope: Option<Vec<(usize, usize)>>,
 }
 
 fn literal_value(literal: &Literal) -> Scalar {
@@ -1820,6 +1952,16 @@ fn unary(op: UnaryOp, value: Scalar) -> Result<Scalar, EvalError> {
     }
 }
 
+/// Equality for `IN`: BLANK equals only BLANK, and every other pair follows [`Scalar::compare`],
+/// so numbers compare by value across variants and text ignores case.
+fn in_equals(left: &Scalar, right: &Scalar) -> bool {
+    match (left.is_blank(), right.is_blank()) {
+        (true, true) => true,
+        (true, false) | (false, true) => false,
+        (false, false) => left.compare(right) == Some(Ordering::Equal),
+    }
+}
+
 fn binary(op: BinaryOp, left: Scalar, right: Scalar) -> Result<Scalar, EvalError> {
     match op {
         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Pow => {
@@ -1870,7 +2012,12 @@ fn binary(op: BinaryOp, left: Scalar, right: Scalar) -> Result<Scalar, EvalError
             } else {
                 left.compare(&right)
             };
-            let Some(ordering) = ordering else { return Ok(Scalar::Boolean(false)) };
+            let Some(ordering) = ordering else {
+                // An incomparable pair (`"3"` against `3`) is not equal, so `<>` answers TRUE
+                // while `=`, `==` and the ordering operators answer FALSE. Reporting FALSE for
+                // both would make two contradictory comparisons agree.
+                return Ok(Scalar::Boolean(op == BinaryOp::Ne));
+            };
             let result = match op {
                 BinaryOp::Eq | BinaryOp::StrictEq => ordering == Ordering::Equal,
                 BinaryOp::Ne => ordering != Ordering::Equal,
@@ -2003,8 +2150,13 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
             }
         }
         "UNICHAR" => Ok(char::from_u32(number(0)?.max(0.0) as u32).map(|c| Scalar::String(c.to_string())).unwrap_or(Scalar::Blank)),
-        "GCD" => Ok(Scalar::Integer(gcd(number(0)? as i64, number(1)? as i64))),
-        "LCM" => Ok(Scalar::Integer(lcm(number(0)? as i64, number(1)? as i64))),
+        "GCD" => {
+            let value = gcd(number(0)? as i64, number(1)? as i64);
+            // Excel answers `#NUM!` when the divisor does not fit the integer type.
+            let value = i64::try_from(value).map_err(|_| EvalError::new("GCD result is out of range"))?;
+            Ok(Scalar::Integer(value))
+        }
+        "LCM" => lcm(number(0)? as i64, number(1)? as i64).map(Scalar::Integer).ok_or_else(|| EvalError::new("LCM result is out of range")),
         "PI" => Ok(Scalar::Decimal(std::f64::consts::PI)),
         "DEGREES" => Ok(Scalar::Decimal(number(0)?.to_degrees())),
         "RADIANS" => Ok(Scalar::Decimal(number(0)?.to_radians())),

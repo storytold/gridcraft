@@ -368,7 +368,7 @@ fn replace_zip_entry(bytes: &[u8], name: &str, content: &[u8]) -> Result<Vec<u8>
     let mut total = 0u64;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|e| format!("can't read zip entry: {e}"))?;
-        let entry_name = entry.name().to_string();
+        let entry_name = entry.name().map_err(|e| format!("can't read zip entry name: {e}"))?.to_string();
         if entry_name == name {
             charge_package(&mut total, content.len() as u64, name)?;
             writer.start_file(name, options).map_err(|e| format!("can't write {name}: {e}"))?;

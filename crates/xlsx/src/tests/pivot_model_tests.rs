@@ -136,7 +136,7 @@ fn written() -> Vec<u8> {
 /// Every part name in the package, in written order and duplicates included.
 fn part_names(bytes: &[u8]) -> Vec<String> {
     let z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    z.file_names().map(str::to_string).collect()
+    z.file_names().filter_map(|name| name.ok().map(|name| name.to_string())).collect()
 }
 
 fn entries(bytes: &[u8]) -> HashMap<String, Vec<u8>> {
@@ -146,7 +146,9 @@ fn entries(bytes: &[u8]) -> HashMap<String, Vec<u8>> {
         let mut f = z.by_index(i).unwrap();
         let mut b = Vec::new();
         f.read_to_end(&mut b).unwrap();
-        m.insert(f.name().to_string(), b);
+        if let Ok(name) = f.name() {
+            m.insert(name.to_string(), b);
+        }
     }
     m
 }
@@ -410,6 +412,7 @@ fn an_existing_connections_part_is_reused_and_patched() {
             content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml".into(),
             data: Arc::from(kept.as_bytes().to_vec()),
             rels: vec![],
+            ..Default::default()
         }],
         ..Default::default()
     }));
@@ -438,6 +441,7 @@ fn an_existing_model_connection_id_wins() {
             content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml".into(),
             data: Arc::from(kept.as_bytes().to_vec()),
             rels: vec![],
+            ..Default::default()
         }],
         ..Default::default()
     }));
