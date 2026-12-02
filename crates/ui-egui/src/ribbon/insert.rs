@@ -97,6 +97,8 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
                         ("Line", "line", ""),
                         ("Line with Markers", "line", "markers"),
                         ("Stacked Line", "line", "stacked"),
+                        ("100% Stacked Line", "line", "stacked100"),
+                        ("100% Stacked Line with Markers", "line", "stacked100Markers"),
                         ("Area", "area", ""),
                         ("Stacked Area", "area", "stacked"),
                         ("100% Stacked Area", "area", "stacked100"),
@@ -220,6 +222,13 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
     if text_body.clicked() {
         act(app, "insert.textBox", json!({}));
     }
+    // Decorative Text opens the WordArt style gallery; the command itself never opens a dialog.
+    // Two lines like its neighbours, so the Insert tab stays as wide as before; the translated
+    // label is split, the catalog key is one line.
+    let label = app.ui.language.tr("Decorative Text").replacen(' ', "\n", 1);
+    let wa = big_button(ui, Icon::WordArt, &label, "Decorative Text", true);
+    anchor_keytip(app, ui, &wa, &["insert.wordArt"]);
+    egui::Popup::menu(&wa).show(|ui| crate::wordart::gallery(app, ui));
     // NH1 is a control keytip: it starts editing the page header rather than opening the Page
     // Setup dialog (which stays available from the Page Layout tab).
     if invoke(app, "pageLayout.headerFooter") {
