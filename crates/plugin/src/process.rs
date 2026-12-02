@@ -44,14 +44,19 @@ impl RequestError {
 /// Sends lines to a running plugin without waiting for anything (protocol 2: notifications and
 /// answers to the plugin's own requests, interleaved with the app's requests).
 #[derive(Clone)]
-pub struct Notifier(std::sync::mpsc::Sender<Vec<u8>>);
+pub struct Notifier(std::sync::mpsc::SyncSender<Vec<u8>>);
 
 impl Notifier {
-    /// Sends one JSON-RPC message.
+    /// Sends one JSON-RPC message. Never blocks: a plugin that stopped reading gets an explicit
+    /// error instead of the app waiting on it.
     pub fn send(&self, msg: &Json) -> Result<(), String> {
         let mut bytes = serde_json::to_vec(msg).map_err(|e| format!("encoding a message: {e}"))?;
         bytes.push(b'\n');
-        self.0.send(bytes).map_err(|_| "the plugin stopped reading".to_string())
+        match self.0.try_send(bytes) {
+            Ok(()) => Ok(()),
+            Err(std::sync::mpsc::TrySendError::Full(_)) => Err("the plugin isn't reading: its input queue is full".to_string()),
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => Err("the plugin stopped reading".to_string()),
+        }
     }
 }
 
@@ -69,7 +74,7 @@ mod web {
     pub struct Connection;
 
     impl Connection {
-        pub fn start(_m: &Manifest, _dir: &Path) -> Result<Connection, String> {
+        pub fn start(_m: &Manifest, _dir: &Path, _generation: u64) -> Result<Connection, String> {
             Err("plugins need the desktop app or the CLI".into())
         }
         pub fn request(&mut self, _method: &str, _params: Json, _timeout: Duration) -> Result<Json, RequestError> {
@@ -94,7 +99,7 @@ mod native {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::process::{Child, Command, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, channel, sync_channel};
     use std::time::Instant;
 
     use crate::push::{self, FloodMeter, Incoming};
@@ -107,12 +112,19 @@ mod native {
     const MAX_LINE: u64 = 64 << 20;
     const MAX_STDERR_LINE: u64 = 64 << 10;
 
+    /// Messages a plugin may have queued unread before a send reports it: 64 KiB covers the
+    /// largest host answer; past it, the writer would block while `notify` keeps succeeding.
+    const WRITE_QUEUE: usize = 64;
+
     pub struct Connection {
         id: String,
+        /// Which connection this is (each start of the plugin counts up), so a stale exit event
+        /// from a process a replacement replaced can be told apart.
+        generation: u64,
         /// The plugin's last lines of standard error, for the message when it exits.
         stderr_tail: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         child: Child,
-        to_plugin: Sender<Vec<u8>>,
+        to_plugin: SyncSender<Vec<u8>>,
         from_plugin: Receiver<Result<Json, String>>,
         next_id: u64,
         /// A request of the app's is waiting for its answer: the plugin's own requests go to it
@@ -121,7 +133,12 @@ mod native {
     }
 
     impl Connection {
-        pub fn start(m: &Manifest, dir: &Path) -> Result<Connection, String> {
+        /// Which connection this is, for a stale exit event to be told apart.
+        pub fn generation(&self) -> u64 {
+            self.generation
+        }
+
+        pub fn start(m: &Manifest, dir: &Path, generation: u64) -> Result<Connection, String> {
             let program =
                 if m.run.command.contains('/') || m.run.command.contains('\\') { dir.join(&m.run.command) } else { m.run.command.clone().into() };
             let mut child = Command::new(&program)
@@ -143,7 +160,7 @@ mod native {
             };
             let id = m.id.clone();
 
-            let (to_plugin, outbox) = channel::<Vec<u8>>();
+            let (to_plugin, outbox) = sync_channel::<Vec<u8>>(WRITE_QUEUE);
             let writer = std::thread::Builder::new().name(format!("plugin-{id}-in")).spawn(move || {
                 let mut stdin = stdin;
                 while let Ok(bytes) = outbox.recv() {
@@ -167,12 +184,12 @@ mod native {
                     line.clear();
                     match out.by_ref().take(MAX_LINE).read_until(b'\n', &mut line) {
                         Ok(0) => {
-                            push::push(&rid, Incoming::Exited("the plugin exited".into()));
+                            push::push(&rid, Incoming::Exited { why: "the plugin exited".into(), generation });
                             let _ = inbox.send(Err("the plugin exited".into()));
                             break;
                         }
                         Ok(_) if !line.ends_with(b"\n") && line.len() as u64 >= MAX_LINE => {
-                            push::push(&rid, Incoming::Exited("the plugin sent a message larger than 64 MiB".into()));
+                            push::push(&rid, Incoming::Exited { why: "the plugin sent a message larger than 64 MiB".into(), generation });
                             let _ = inbox.send(Err("the plugin sent a message larger than 64 MiB".into()));
                             break;
                         }
@@ -212,7 +229,7 @@ mod native {
                             }
                         },
                         Err(e) => {
-                            push::push(&rid, Incoming::Exited(format!("reading from the plugin: {e}")));
+                            push::push(&rid, Incoming::Exited { why: format!("reading from the plugin: {e}"), generation });
                             let _ = inbox.send(Err(format!("reading from the plugin: {e}")));
                             break;
                         }
@@ -253,7 +270,7 @@ mod native {
                 let _ = child.wait();
                 return Err("can't start the plugin's I/O threads".into());
             }
-            Ok(Connection { id, stderr_tail, child, to_plugin, from_plugin, next_id: 1, in_request })
+            Ok(Connection { id, generation, stderr_tail, child, to_plugin, from_plugin, next_id: 1, in_request })
         }
 
         pub fn request(&mut self, method: &str, params: Json, timeout: Duration) -> Result<Json, RequestError> {
@@ -275,6 +292,18 @@ mod native {
             Notifier(self.to_plugin.clone()).send(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
         }
 
+        /// One line to the plugin, without waiting for it to read: a full queue is an explicit
+        /// error, not a blocked app thread.
+        fn send_to_plugin(&self, bytes: Vec<u8>) -> Result<(), RequestError> {
+            match self.to_plugin.try_send(bytes) {
+                Ok(()) => Ok(()),
+                Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                    Err(RequestError::fatal("the plugin isn't reading: its input queue is full"))
+                }
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => Err(RequestError::fatal("the plugin stopped reading")),
+            }
+        }
+
         /// A handle that sends to this plugin from anywhere, without the connection.
         pub fn sender(&self) -> Option<Notifier> {
             Some(Notifier(self.to_plugin.clone()))
@@ -286,15 +315,20 @@ mod native {
             let mut bytes = serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
                 .map_err(|e| RequestError::fatal(format!("encoding the request: {e}")))?;
             bytes.push(b'\n');
-            self.to_plugin.send(bytes).map_err(|_| RequestError::fatal("the plugin stopped reading"))?;
-            let mut deadline = Instant::now() + timeout;
+            self.send_to_plugin(bytes)?;
+            // Two clocks: the request's own overall deadline (host calls don't extend it — a
+            // plugin that keeps asking but never answers is hung), and an inactivity window the
+            // productive host calls keep open. Both bounded.
+            let overall = Instant::now() + timeout;
+            let mut idle = overall;
             loop {
-                let left = deadline.saturating_duration_since(Instant::now());
+                let left = overall.min(idle).saturating_duration_since(Instant::now());
                 let msg = match self.from_plugin.recv_timeout(left) {
                     Ok(Ok(msg)) => msg,
                     Ok(Err(e)) => return Err(RequestError::fatal(self.with_stderr(e))),
                     Err(RecvTimeoutError::Timeout) => {
-                        return Err(RequestError::fatal(format!("{method} took longer than {} ms", timeout.as_millis())));
+                        let what = if Instant::now() >= overall { "took longer than" } else { "went silent for" };
+                        return Err(RequestError::fatal(format!("{method} {what} {} ms", timeout.as_millis())));
                     }
                     Err(RecvTimeoutError::Disconnected) => return Err(RequestError::fatal("the plugin exited")),
                 };
@@ -308,9 +342,9 @@ mod native {
                         };
                         let mut bytes = serde_json::to_vec(&reply).map_err(|e| RequestError::fatal(format!("encoding an answer: {e}")))?;
                         bytes.push(b'\n');
-                        self.to_plugin.send(bytes).map_err(|_| RequestError::fatal("the plugin stopped reading"))?;
+                        self.send_to_plugin(bytes)?;
                     }
-                    deadline = Instant::now() + timeout;
+                    idle = Instant::now() + timeout;
                     continue;
                 }
                 if msg.get("id").and_then(Json::as_u64) != Some(id) {
@@ -338,7 +372,7 @@ mod native {
 
         /// Asks the plugin to exit, then makes sure it has.
         pub fn shutdown(mut self) {
-            let _ = self.to_plugin.send(b"{\"jsonrpc\":\"2.0\",\"method\":\"shutdown\"}\n".to_vec());
+            let _ = self.to_plugin.try_send(b"{\"jsonrpc\":\"2.0\",\"method\":\"shutdown\"}\n".to_vec());
             let deadline = Instant::now() + Duration::from_millis(500);
             while Instant::now() < deadline {
                 if matches!(self.child.try_wait(), Ok(Some(_))) {

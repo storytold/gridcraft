@@ -21,6 +21,9 @@ struct Web {
     closed: Vec<String>,
     inbox: Vec<(String, String)>,
     evals: Vec<(String, String, EvalReply)>,
+    /// The `cancel_eval` calls: a timed-out request must free its router slot.
+    cancels: Vec<(String, u64)>,
+    next_eval: u64,
 }
 
 struct FakeHost(Rc<RefCell<Web>>);
@@ -39,8 +42,15 @@ impl OfficeHost for FakeHost {
     }
     fn reply(&mut self, _key: &str, _json: &str) {}
     fn call(&mut self, _key: &str, _entry: &str, _json: &str) {}
-    fn eval(&mut self, key: &str, script: &str, reply: EvalReply) {
-        self.0.borrow_mut().evals.push((key.into(), script.into(), reply));
+    fn eval(&mut self, key: &str, script: &str, reply: EvalReply) -> Option<u64> {
+        let mut web = self.0.borrow_mut();
+        web.next_eval += 1;
+        let id = web.next_eval;
+        web.evals.push((key.into(), script.into(), reply));
+        Some(id)
+    }
+    fn cancel_eval(&mut self, key: &str, id: u64) {
+        self.0.borrow_mut().cancels.push((key.into(), id));
     }
 }
 
@@ -197,6 +207,8 @@ fn an_eval_the_page_never_answers_times_out() {
     assert_eq!(r["ok"], false);
     assert!(r["error"].as_str().unwrap().contains("timeout"), "{r}");
     assert!(!app.office.evals.waiting());
+    // The host's router entry went with it (a page that never settles holds no slot).
+    assert_eq!(web.borrow().cancels.len(), 1, "{:?}", web.borrow().cancels);
     // The page answering late changes nothing.
     let (_, _, answer) = web.borrow_mut().evals.pop().unwrap();
     answer(Ok("1".into()));
@@ -239,8 +251,8 @@ fn the_router_matches_answers_to_their_page_and_call() {
         Box::new(move |r| a.lock().unwrap().push((n, r)))
     };
     let mut router = EvalRouter::default();
-    let s1 = router.start("p#1", "1 + 1", to(1)).unwrap();
-    let s2 = router.start("p#2", "document.title", to(2)).unwrap();
+    let (id1, s1) = router.start("p#1", "1 + 1", to(1)).unwrap();
+    let (_id2, s2) = router.start("p#2", "document.title", to(2)).unwrap();
     assert!(s1.contains("craftEval:1") && s1.contains("\"1 + 1\""), "{s1}");
     assert!(s2.contains("craftEval:2"));
     assert!(s1.contains("__craftOffice") && s1.contains("window.ipc.postMessage"), "answers through the page's channel");
@@ -257,6 +269,12 @@ fn the_router_matches_answers_to_their_page_and_call() {
     router.fail("p#2", "closed");
     assert_eq!(answers.lock().unwrap().last(), Some(&(2, Err("closed".to_string()))));
     assert!(router.is_empty());
+    // A cancelled call is gone: a later answer matches nothing.
+    let (_, s3) = router.start("p#1", "3", to(3)).unwrap();
+    assert!(s3.contains("craftEval:3"));
+    router.cancel(id1);
+    router.route(vec![("p#1".into(), json!({"craftEval": id1, "ok": true, "json": "1"}).to_string())]);
+    assert_eq!(answers.lock().unwrap().len(), 2, "the cancelled call's answer is ignored");
     // Errors and oversized values.
     assert_eq!(
         office_pane::eval_answer(&json!({"craftEval": 5, "ok": false, "error": "TypeError: x"}).to_string()),

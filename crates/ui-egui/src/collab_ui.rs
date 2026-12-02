@@ -709,7 +709,7 @@ pub fn share_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut crate::dialogs::Dia
                 let resp = if i == 0 { primary(ui, text) } else { ui.button(text) };
                 if resp.clicked() {
                     *open = false;
-                    app.run_or_alert("plugins.run", json!({"plugin": plugin, "command": which}));
+                    crate::plugin_ui::run_command(app, json!({"plugin": plugin, "command": which}));
                 }
             }
         });

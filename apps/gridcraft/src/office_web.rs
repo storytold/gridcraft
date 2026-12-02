@@ -293,18 +293,22 @@ impl OfficeHost for Host {
         // `office.eval` answers go to their callers; the rest to the pane.
         self.0.borrow_mut().evals.route(messages)
     }
-    fn eval(&mut self, key: &str, script: &str, reply: EvalReply) {
+    fn eval(&mut self, key: &str, script: &str, reply: EvalReply) -> Option<u64> {
         let mut inner = self.0.borrow_mut();
         if !inner.views.get(key).is_some_and(|v| !v.closed) {
             reply(Err(format!("no add-in page {key}")));
-            return;
+            return None;
         }
-        let Some(wrapped) = inner.evals.start(key, script, reply) else { return };
+        let Some((id, wrapped)) = inner.evals.start(key, script, reply) else { return None };
         if let Some(v) = inner.views.get_mut(key)
             && v.scripts.len() < 10_000
         {
             v.scripts.push(wrapped);
         }
+        Some(id)
+    }
+    fn cancel_eval(&mut self, _key: &str, id: u64) {
+        self.0.borrow_mut().evals.cancel(id);
     }
     fn reply(&mut self, key: &str, json: &str) {
         self.call(key, "__craftOfficeReply", json);

@@ -205,12 +205,6 @@ impl SheetApp {
     /// UI-only commands (dialogs, view toggles that aren't saved in the file).
     fn run_ui_command(&mut self, id: &str, p: &Json) -> Option<Result<Json, String>> {
         let r = match id {
-            // A plugin command run from a button, a menu item or a plugin dialog: the interface opens
-            // the file and shows the dialog its result asks for (programmatic callers get them back).
-            "plugins.run" => {
-                plugin_ui::run_command(self, p.clone());
-                return Some(Ok(Json::Null));
-            }
             "view.chat" => {
                 if self.session.active().is_none() {
                     return Some(Err("no workbook open".into()));

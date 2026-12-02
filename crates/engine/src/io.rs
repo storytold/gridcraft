@@ -603,7 +603,26 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
 /// format is written as `.xlsx` and reported so, and `name` gets the written format's extension.
 pub fn live_file_bytes(wb: &Workbook, name: &str, format: &str) -> Result<(String, String, Vec<u8>)> {
     let asked = format.trim().trim_start_matches('.').to_ascii_lowercase();
-    let written = if matches!(asked.as_str(), "xlsx" | "xlsm" | "xltx" | "xltm") { asked } else { "xlsx".to_string() };
+    // A workbook with a VBA project loses the project in a plain `.xlsx` (the writer round-trip
+    // omits it), so a macro-enabled kind is used wherever the destination accepts one, and a
+    // destination that doesn't fails the save before anything is uploaded. An explicit
+    // `.xlsm`/`.xltm` save is written as asked.
+    let written = if wb.vba_project.is_some() {
+        match asked.as_str() {
+            "xlsx" => "xlsm".to_string(),
+            "xltx" => "xltm".to_string(),
+            "xlsm" | "xltm" => asked.clone(),
+            _ => {
+                return Err(EngineError::Other(format!(
+                    "The workbook has macros, which a .{asked} file can't hold (the VBA project would be lost). Save it as .xlsm."
+                )));
+            }
+        }
+    } else if matches!(asked.as_str(), "xlsx" | "xlsm" | "xltx" | "xltm") {
+        asked
+    } else {
+        "xlsx".to_string()
+    };
     let p = std::path::Path::new(name);
     let stem = p.file_stem().and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty()).unwrap_or("Book");
     let name = match p.extension().and_then(|e| e.to_str()) {
@@ -611,7 +630,7 @@ pub fn live_file_bytes(wb: &Workbook, name: &str, format: &str) -> Result<(Strin
         Some(ext) if ext.eq_ignore_ascii_case(&written) => p.file_name().and_then(|n| n.to_str()).unwrap_or(stem).to_string(),
         _ => format!("{stem}.{written}"),
     };
-    let bytes = save_bytes_as(wb, &name, FileKind::Xlsx)?;
+    let bytes = save_bytes_as(wb, &name, FileKind::from_path(&name).unwrap_or(FileKind::Xlsx))?;
     Ok((name, written, bytes))
 }
 

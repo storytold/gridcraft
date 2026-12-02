@@ -989,26 +989,37 @@ fn send_awareness(s: &mut Session, force: bool) {
     }
 }
 
-/// Handles one pushed message. Returns whether the interface should repaint.
+/// A plugin's process exited: its rooms go offline, and the plugin is idle again on next use.
+fn process_exited(s: &mut Session, plugin: &str, why: &str) -> bool {
+    let mut any = false;
+    let now = s.collab.now;
+    for r in s.collab.rooms.iter_mut().filter(|r| r.plugin == plugin) {
+        r.state = RoomState::Offline;
+        r.message = Some(format!("Offline: {why}"));
+        r.exited_at = Some(now);
+        any = true;
+    }
+    if let Some(p) = gridcraft_plugin::get(plugin) {
+        p.exited();
+        if any {
+            p.count_failure(why);
+        }
+    }
+    any
+}
+
 fn handle(s: &mut Session, p: Pushed) -> bool {
     let msg = match p.incoming {
         Incoming::Message(m) => m,
-        Incoming::Exited(why) => {
-            let mut any = false;
-            let now = s.collab.now;
-            for r in s.collab.rooms.iter_mut().filter(|r| r.plugin == p.plugin) {
-                r.state = RoomState::Offline;
-                r.message = Some(format!("Offline: {why}"));
-                r.exited_at = Some(now);
-                any = true;
+        Incoming::Exited { why, generation } => {
+            // An exit from a connection a replacement already replaced says nothing about the
+            // running one: ignore it.
+            if let Some(plugin) = gridcraft_plugin::get(&p.plugin)
+                && plugin.running_generation().is_some_and(|g| g != generation)
+            {
+                return false;
             }
-            if let Some(plugin) = gridcraft_plugin::get(&p.plugin) {
-                plugin.exited();
-                if any {
-                    plugin.count_failure(&why);
-                }
-            }
-            return any;
+            return process_exited(s, &p.plugin, &why);
         }
         Incoming::Overlong => {
             if let Some(plugin) = gridcraft_plugin::get(&p.plugin) {

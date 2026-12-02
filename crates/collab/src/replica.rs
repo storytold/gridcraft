@@ -1085,35 +1085,19 @@ impl Replica {
         crate::chat::read(&self.doc.transact())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn diff_sheet(
+    /// Rows and columns inserted and deleted: the ids move with the lines.
+    fn apply_line_ops(
         &mut self,
         txn: &mut TransactionMut,
-        bwb: &Workbook,
-        cwb: &Workbook,
-        before: &Sheet,
-        after: &Sheet,
         ids: &mut SheetIds,
         ops: &[&StructOp],
+        rows_arr: &ArrayRef,
+        cols_arr: &ArrayRef,
     ) {
-        let root = txn.get_or_insert_map(root_name(&ids.id).as_str());
-        if before.name != after.name {
-            root.insert(txn, "name", after.name.as_str());
-        }
-        let rows_arr = ensure_array(&root, txn, "rows");
-        let cols_arr = ensure_array(&root, txn, "cols");
-        let cells = ensure_map(&root, txn, "cells");
-        let props = ensure_map(&root, txn, "props");
-        write_sheet_fields(txn, &root, &props, Some(before), after);
-
-        // Rows and columns inserted and deleted: the ids move with the lines.
-        let old_ids = ids.clone();
-        let mut deleted_rows: HashSet<Arc<str>> = HashSet::new();
-        let mut deleted_cols: HashSet<Arc<str>> = HashSet::new();
         for op in ops {
-            let (line, arr, deleted, limit) = match op.axis {
-                Axis::Rows => (&mut ids.rows, &rows_arr, &mut deleted_rows, MAX_ROWS),
-                Axis::Cols => (&mut ids.cols, &cols_arr, &mut deleted_cols, MAX_COLS),
+            let (line, arr, limit) = match op.axis {
+                Axis::Rows => (&mut ids.rows, rows_arr, MAX_ROWS),
+                Axis::Cols => (&mut ids.cols, cols_arr, MAX_COLS),
             };
             if op.insert {
                 if op.at < line.len() && op.count > 0 {
@@ -1139,11 +1123,36 @@ impl Replica {
                 if op.at < end {
                     let gone: HashSet<Arc<str>> = line.ids.drain(op.at as usize..end as usize).collect();
                     remove_ids(arr, txn, &gone);
-                    deleted.extend(gone);
                     line.reindex();
                 }
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn diff_sheet(
+        &mut self,
+        txn: &mut TransactionMut,
+        bwb: &Workbook,
+        cwb: &Workbook,
+        before: &Sheet,
+        after: &Sheet,
+        ids: &mut SheetIds,
+        ops: &[&StructOp],
+    ) {
+        let root = txn.get_or_insert_map(root_name(&ids.id).as_str());
+        if before.name != after.name {
+            root.insert(txn, "name", after.name.as_str());
+        }
+        let rows_arr = ensure_array(&root, txn, "rows");
+        let cols_arr = ensure_array(&root, txn, "cols");
+        let cells = ensure_map(&root, txn, "cells");
+        let props = ensure_map(&root, txn, "props");
+        write_sheet_fields(txn, &root, &props, Some(before), after);
+
+        // Rows and columns inserted and deleted: the ids move with the lines.
+        let old_ids = ids.clone();
+        Self::apply_line_ops(self, txn, ids, ops, &rows_arr, &cols_arr);
         let structural = !ops.is_empty();
         let map_row = |p: u32| ops.iter().filter(|o| o.axis == Axis::Rows).try_fold(p, |p, o| o.map(p));
         let map_col = |p: u32| ops.iter().filter(|o| o.axis == Axis::Cols).try_fold(p, |p, o| o.map(p));
@@ -1198,22 +1207,43 @@ impl Replica {
             }
         }
         // Row and column properties.
+        self.diff_line_props(txn, &root, bwb, cwb, before, after, structural, ops, &mut w);
+        // Merges: compared with the room's own entries.
+        self.diff_merges(txn, &root, before, after, structural, &rows_arr, &cols_arr, &mut w);
+        *ids = w.ids;
+    }
+
+    /// Row and column properties, compared through the structural moves.
+    #[allow(clippy::too_many_arguments)]
+    fn diff_line_props(
+        &mut self,
+        txn: &mut TransactionMut,
+        root: &MapRef,
+        bwb: &Workbook,
+        cwb: &Workbook,
+        before: &Sheet,
+        after: &Sheet,
+        structural: bool,
+        ops: &[&StructOp],
+        w: &mut SheetW,
+    ) {
+        let map_row = |p: u32| ops.iter().filter(|o| o.axis == Axis::Rows).try_fold(p, |p, o| o.map(p));
+        let map_col = |p: u32| ops.iter().filter(|o| o.axis == Axis::Cols).try_fold(p, |p, o| o.map(p));
+        let rows_arr = &w.rows_arr;
+        let cols_arr = &w.cols_arr;
         for rows in [true, false] {
             let (bm, am) = if rows { (&before.rows, &after.rows) } else { (&before.cols, &after.cols) };
             if !structural && bm == am && bwb.styles.get(StyleId::DEFAULT) == cwb.styles.get(StyleId::DEFAULT) {
                 continue;
             }
-            let target = ensure_map(&root, txn, if rows { "rowProps" } else { "colProps" });
+            let target = ensure_map(root, txn, if rows { "rowProps" } else { "colProps" });
             let mut moved: HashMap<u32, (LineInfo, Option<&Style>)> = HashMap::new();
             for (p, info) in bm {
                 let np = if rows { map_row(*p) } else { map_col(*p) };
                 if let Some(np) = np {
                     moved.insert(np, line_cmp(bwb, info));
-                } else {
-                    let line = if rows { &old_ids.rows } else { &old_ids.cols };
-                    if let Some(id) = line.id(*p) {
-                        target.remove(txn, id);
-                    }
+                } else if let Some(id) = (if rows { &w.ids.rows } else { &w.ids.cols }).id(*p) {
+                    target.remove(txn, id);
                 }
             }
             for (p, info) in am {
@@ -1222,9 +1252,9 @@ impl Replica {
                 }
                 let lp = self.line_props(txn, cwb, info);
                 let ok = if rows {
-                    self.ensure_line(txn, &root, &rows_arr, &mut w.ids.rows, *p, MAX_ROWS)
+                    self.ensure_line(txn, root, rows_arr, &mut w.ids.rows, *p, MAX_ROWS)
                 } else {
-                    self.ensure_line(txn, &root, &cols_arr, &mut w.ids.cols, *p, MAX_COLS)
+                    self.ensure_line(txn, root, cols_arr, &mut w.ids.cols, *p, MAX_COLS)
                 };
                 let line = if rows { &w.ids.rows } else { &w.ids.cols };
                 if let (true, Some(id)) = (ok, line.id(*p)) {
@@ -1238,34 +1268,48 @@ impl Replica {
                 }
             }
         }
-        // Merges: compared with the room's own entries.
-        if structural || before.merges != after.merges {
-            let merges = ensure_map(&root, txn, "merges");
-            let mut want: HashMap<String, String> = HashMap::new();
-            for m in &after.merges {
-                let ok = self.ensure_line(txn, &root, &rows_arr, &mut w.ids.rows, m.end.row, MAX_ROWS)
-                    && self.ensure_line(txn, &root, &cols_arr, &mut w.ids.cols, m.end.col, MAX_COLS);
-                if ok && let Some((k, v)) = merge_entry(&w.ids, m) {
-                    want.insert(k, v);
-                }
-            }
-            let have: Vec<(String, Option<Arc<str>>)> = merges.iter(txn).map(|(k, v)| (k.to_string(), out_str(Some(v)))).collect();
-            for (k, v) in &have {
-                match want.remove(k) {
-                    Some(w) if v.as_deref() == Some(w.as_str()) => {}
-                    Some(w) => {
-                        merges.insert(txn, k.as_str(), w);
-                    }
-                    None => {
-                        merges.remove(txn, k);
-                    }
-                }
-            }
-            for (k, v) in want {
-                merges.insert(txn, k.as_str(), v);
+    }
+
+    /// Merges: the room's own entries are kept in step with the workbook's.
+    #[allow(clippy::too_many_arguments)]
+    fn diff_merges(
+        &mut self,
+        txn: &mut TransactionMut,
+        root: &MapRef,
+        before: &Sheet,
+        after: &Sheet,
+        structural: bool,
+        rows_arr: &ArrayRef,
+        cols_arr: &ArrayRef,
+        w: &mut SheetW,
+    ) {
+        if !(structural || before.merges != after.merges) {
+            return;
+        }
+        let merges = ensure_map(root, txn, "merges");
+        let mut want: HashMap<String, String> = HashMap::new();
+        for m in &after.merges {
+            let ok = self.ensure_line(txn, root, rows_arr, &mut w.ids.rows, m.end.row, MAX_ROWS)
+                && self.ensure_line(txn, root, cols_arr, &mut w.ids.cols, m.end.col, MAX_COLS);
+            if ok && let Some((k, v)) = merge_entry(&w.ids, m) {
+                want.insert(k, v);
             }
         }
-        *ids = w.ids;
+        let have: Vec<(String, Option<Arc<str>>)> = merges.iter(txn).map(|(k, v)| (k.to_string(), out_str(Some(v)))).collect();
+        for (k, v) in &have {
+            match want.remove(k) {
+                Some(w) if v.as_deref() == Some(w.as_str()) => {}
+                Some(w) => {
+                    merges.insert(txn, k.as_str(), w);
+                }
+                None => {
+                    merges.remove(txn, k);
+                }
+            }
+        }
+        for (k, v) in want {
+            merges.insert(txn, k.as_str(), v);
+        }
     }
 
     /// Writes (or removes, `cell` `None` or blank) the cell at `pos`.

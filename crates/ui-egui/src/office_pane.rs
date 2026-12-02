@@ -45,10 +45,16 @@ pub trait OfficeHost {
     fn call(&mut self, key: &str, entry: &str, json: &str);
     /// Runs `script` in the page for `key` (wrapped by [`eval_script`]; [`EvalRouter`] does the
     /// bookkeeping) and calls `reply` once, with the JSON text of its value or an error. A host
-    /// that can't run scripts answers an error.
-    fn eval(&mut self, key: &str, script: &str, reply: EvalReply) {
+    /// that can't run scripts answers an error. The router's id comes back, so the caller can
+    /// cancel a timed-out request and free its slot.
+    fn eval(&mut self, key: &str, script: &str, reply: EvalReply) -> Option<u64> {
         let _ = (key, script);
         reply(Err("this host can't run scripts in add-in pages".into()));
+        None
+    }
+    /// The caller of [`Self::eval`] gave up: the request's router entry goes.
+    fn cancel_eval(&mut self, key: &str, id: u64) {
+        let _ = (key, id);
     }
 }
 
@@ -106,16 +112,25 @@ pub struct EvalRouter {
 }
 
 impl EvalRouter {
-    /// Registers a call to the page for `key`: the script to run there, or `None` (and `reply`
-    /// has its error) when too many are waiting.
-    pub fn start(&mut self, key: &str, script: &str, reply: EvalReply) -> Option<String> {
+    /// Registers a call to the page for `key`: the router's id for it and the script to run
+    /// there, or `None` (and `reply` has its error) when too many are waiting.
+    pub fn start(&mut self, key: &str, script: &str, reply: EvalReply) -> Option<(u64, String)> {
         if self.waiting.len() >= MAX_EVALS {
             reply(Err("too many scripts are waiting for add-in pages".into()));
             return None;
         }
         self.next = self.next.wrapping_add(1);
-        self.waiting.push((self.next, key.to_string(), reply));
-        Some(eval_script(self.next, script))
+        let id = self.next;
+        self.waiting.push((id, key.to_string(), reply));
+        Some((id, eval_script(id, script)))
+    }
+    /// The caller gave up (the `office.eval` timeout): its entry goes, so a later answer
+    /// matches nothing and the slot is free for the next script.
+    pub fn cancel(&mut self, id: u64) {
+        if let Some(i) = self.waiting.iter().position(|(n, _, _)| *n == id) {
+            let (_, _, reply) = self.waiting.remove(i);
+            reply(Err("the caller stopped waiting before the answer".into()));
+        }
     }
     /// Answers the calls whose answers are among `messages` (from the page they were sent to),
     /// and returns the other messages.
@@ -156,6 +171,8 @@ struct PendingEval {
     token: u64,
     reply: std::sync::mpsc::Sender<crate::control::ControlResponse>,
     deadline_ms: f64,
+    /// The host's router entry for it (`pane key`, id), so a timeout frees the slot.
+    host: Option<(String, u64)>,
 }
 
 /// The control channel's `office.eval` calls: their answers arrive from the host, maybe from
@@ -378,9 +395,8 @@ pub fn eval(app: &mut SheetApp, key: &str, script: &str, timeout_ms: f64, reply:
     }
     app.office.evals.token = app.office.evals.token.wrapping_add(1);
     let token = app.office.evals.token;
-    app.office.evals.pending.push(PendingEval { token, reply, deadline_ms: crate::now_ms() + timeout_ms });
     let done = app.office.evals.done.clone();
-    host.eval(
+    let host_id = host.eval(
         key,
         script,
         Box::new(move |answer| {
@@ -388,6 +404,10 @@ pub fn eval(app: &mut SheetApp, key: &str, script: &str, timeout_ms: f64, reply:
             q.push((token, answer));
         }),
     );
+    app.office
+        .evals
+        .pending
+        .push(PendingEval { token, reply, deadline_ms: crate::now_ms() + timeout_ms, host: host_id.map(|id| (key.to_string(), id)) });
 }
 
 /// Passes on the `office.eval` answers that arrived, and fails the calls past their deadline.
@@ -412,6 +432,10 @@ pub fn finish_evals(app: &mut SheetApp, now_ms: f64) {
         };
         let _ = p.reply.send(reply);
     }
+    // The timed-out requests' router entries go: a page that never settles must not hold a
+    // slot (the router refuses new evals past 256), and a late reply matches nothing.
+    let timed_out: Vec<(String, u64)> =
+        evals.pending.iter().filter(|p| now_ms >= p.deadline_ms).filter_map(|p| p.host.clone()).collect();
     evals.pending.retain(|p| {
         if now_ms < p.deadline_ms {
             return true;
@@ -421,6 +445,11 @@ pub fn finish_evals(app: &mut SheetApp, now_ms: f64) {
         );
         false
     });
+    for (key, id) in timed_out {
+        if let Some(host) = app.services.office.as_mut() {
+            host.cancel_eval(&key, id);
+        }
+    }
 }
 
 /// Closes the pane `key` (`office.close`): false if no pane has that key.

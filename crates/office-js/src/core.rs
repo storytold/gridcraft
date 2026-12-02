@@ -8,6 +8,15 @@ use serde_json::{Map, Value as Json, json};
 
 /// A path from a root (`workbook`, `document`, `settings`) to an object: the steps of
 /// `gridcraft_plugin::office::Step` as JSON (`{"p": "worksheets"}`, `{"m": "getItem", "a": ["S"]}`).
+/// A table name a proxy was found under, when it is one: `…tables.getItem("Sales")` → `Sales`.
+fn renamed_table(path: &[Json]) -> Option<String> {
+    let last = path.last()?;
+    let parent = path.len().checked_sub(2).and_then(|i| path.get(i))?;
+    if last.get("m").and_then(Json::as_str) != Some("getItem") || parent.get("p").and_then(Json::as_str) != Some("tables") {
+        return None;
+    }
+    last.get("a")?.get(0)?.as_str().map(str::to_string)
+}
 pub type Path = Vec<Json>;
 
 /// A property step.
@@ -56,9 +65,12 @@ impl OfficeError {
     }
 }
 
-/// Loads waiting for a sync's answer: the action's index, the object's path.
+/// Loads waiting for a sync's answer: the action's index, the object's path — and the
+/// assignments the batch queued (with their action index), for what a later load may
+/// overwrite and what a rejection takes back.
 pub struct Pending {
     loads: Vec<(usize, Path)>,
+    sets: Vec<(usize, Path, String)>,
     /// How many actions the batch carried; the host answers one result per action.
     actions: usize,
 }
@@ -67,6 +79,10 @@ pub struct Pending {
 pub struct Ctx {
     queue: Vec<Json>,
     loads: Vec<(usize, Path)>,
+    sets: Vec<(usize, Path, String)>,
+    /// Table names renamed through the library (`from` → `to`), so a proxy obtained under an
+    /// old name keeps working: its later actions use the current name.
+    renames: Vec<(String, String)>,
     cache: HashMap<String, Map<String, Json>>,
 }
 
@@ -119,8 +135,58 @@ impl Ctx {
 
     /// Queues setting a property; the new value is known at once.
     pub fn set(&mut self, path: &[Json], prop: &str, value: Json) {
+        let at = self.queue.len();
+        if prop == "name"
+            && let Some(old) = renamed_table(path)
+            && let Some(new) = value.as_str().filter(|n| !n.is_empty())
+        {
+            self.note_rename(&old, new);
+        }
         self.queue.push(json!({"op": "set", "path": path, "prop": prop, "value": value.clone()}));
+        self.sets.push((at, path.to_vec(), prop.to_string()));
         self.cache.entry(key(path)).or_default().insert(prop.to_string(), value);
+    }
+
+    /// Records `old` → `new`, chaining a rename of a name already renamed.
+    fn note_rename(&mut self, old: &str, new: &str) {
+        if let Some(entry) = self.renames.iter_mut().rev().find(|(_, to)| to == old) {
+            entry.1 = new.to_string();
+            return;
+        }
+        if self.renames.len() >= 1_000 {
+            self.renames.remove(0);
+        }
+        self.renames.push((old.to_string(), new.to_string()));
+    }
+
+    /// `path` with table names that were renamed made current, so a proxy obtained before a
+    /// rename keeps finding its table.
+    pub fn with_current_names(&self, path: &[Json]) -> Path {
+        if self.renames.is_empty() {
+            return path.to_vec();
+        }
+        let mut p = path.to_vec();
+        for i in 0..p.len() {
+            if i == 0 || p[i - 1].get("p").and_then(Json::as_str) != Some("tables") {
+                continue;
+            }
+            if p[i].get("m").and_then(Json::as_str) != Some("getItem") {
+                continue;
+            }
+            let Some(name) = p[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).map(str::to_string) else { continue };
+            let mut current = name.clone();
+            for (from, to) in &self.renames {
+                if from == &current {
+                    current = to.clone();
+                }
+            }
+            if current != name
+                && let Some(args) = p[i].get_mut("a").and_then(|a| a.as_array_mut())
+            {
+                args[0] = json!(current);
+            }
+        }
+        p
     }
 
     /// Queues a method called for its effect.
@@ -136,19 +202,41 @@ impl Ctx {
     /// The queued actions, taken for one sync, and the loads waiting for its answer.
     pub fn take(&mut self) -> (Vec<Json>, Pending) {
         let actions = self.queue.len();
-        (std::mem::take(&mut self.queue), Pending { loads: std::mem::take(&mut self.loads), actions })
+        (std::mem::take(&mut self.queue), Pending { loads: std::mem::take(&mut self.loads), sets: std::mem::take(&mut self.sets), actions })
     }
 
     /// Reads a sync's answer: `{"results": [...]}` fills the loaded objects; `{"error": …}` is the
     /// error the sync rejects with. An answer that doesn't carry one result per action is refused
     /// rather than leaving loaded properties unset.
     pub fn apply(&mut self, pending: Pending, reply: &Json) -> Result<Json, OfficeError> {
-        let results = results(reply)?;
-        if results.len() != pending.actions {
-            return Err(OfficeError::new("GeneralException", format!("the host answered {} results for {} actions", results.len(), pending.actions)));
+        enum Answer<'a> {
+            Results(&'a [Json]),
+            Failed(OfficeError),
         }
+        let answer = match results(reply) {
+            Ok(r) if r.len() == pending.actions => Answer::Results(r),
+            Ok(r) => Answer::Failed(OfficeError::new("GeneralException", format!("the host answered {} results for {} actions", r.len(), pending.actions))),
+            Err(e) => Answer::Failed(e),
+        };
+        let results = match answer {
+            Answer::Results(r) => r,
+            Answer::Failed(e) => {
+                // The host rolled the batch back: what the assignments queued speculatively (and
+                // what earlier loads had confirmed) is no longer what the workbook holds. Newer
+                // queued writes are not affected; they apply (or roll back) with their own sync.
+                for (_, path, _) in &pending.sets {
+                    self.cache.remove(&key(path));
+                }
+                return Err(e);
+            }
+        };
         for (i, path) in pending.loads {
             let Some(Json::Object(props)) = results.get(i) else { continue };
+            // A load result queued before an assignment of the same property must not overwrite
+            // it: the assignment is newer. One queued after the assignment does.
+            let overridden = |p: &str| pending.sets.iter().any(|(j, sp, spr)| spr == p && sp == &path && *j > i);
+            let mut props = props.clone();
+            props.retain(|p, _| !overridden(p));
             // A collection's items become objects of their own: `worksheets.items[0].name`.
             if let Some(Json::Array(items)) = props.get("items") {
                 for item in items {
@@ -160,7 +248,7 @@ impl Ctx {
                     }
                 }
             }
-            self.cache.entry(key(&path)).or_default().extend(props.clone());
+            self.cache.entry(key(&path)).or_default().extend(props);
         }
         Ok(Json::Array(results.to_vec()))
     }

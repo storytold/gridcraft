@@ -76,21 +76,28 @@ fn engine(e: EngineError) -> OfficeError {
 
 /// Add-in settings, per open workbook and add-in, until they're saved in the file.
 fn settings_store() -> &'static std::sync::Mutex<HashMap<(u64, String), Json>> {
-    static S: std::sync::OnceLock<std::sync::Mutex<HashMap<(u64, String), Json>>> = std::sync::OnceLock::new();
-    S.get_or_init(Default::default)
+    static S: std::sync::LazyLock<std::sync::Mutex<HashMap<(u64, String), Json>>> = std::sync::LazyLock::new(Default::default);
+    &S
 }
 
 /// Worksheets added without a name, per open workbook: the library's token → the name given.
 fn added_store() -> &'static std::sync::Mutex<HashMap<(u64, String), String>> {
-    static S: std::sync::OnceLock<std::sync::Mutex<HashMap<(u64, String), String>>> = std::sync::OnceLock::new();
-    S.get_or_init(Default::default)
+    static S: std::sync::LazyLock<std::sync::Mutex<HashMap<(u64, String), String>>> = std::sync::LazyLock::new(Default::default);
+    &S
 }
 
 /// Most tokens kept (they are only needed while the add-in's proxy lives).
 const MAX_ADDED: usize = 10_000;
 
+thread_local! {
+    /// The tokens the batch in progress added; [`run_actions`] drops them when the batch is
+    /// rolled back, so the store keeps what the workbook actually shows.
+    static ADDED_IN_BATCH: std::cell::RefCell<Vec<(u64, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn remember_added(s: &Session, token: &str, name: &str) {
     let uid = s.active().map(|d| d.uid).unwrap_or(0);
+    let key = token.chars().take(64).collect::<String>();
     let mut store = match added_store().lock() {
         Ok(g) => g,
         Err(p) => p.into_inner(),
@@ -98,7 +105,23 @@ fn remember_added(s: &Session, token: &str, name: &str) {
     if store.len() >= MAX_ADDED {
         store.clear();
     }
-    store.insert((uid, token.chars().take(64).collect()), name.to_string());
+    store.insert((uid, key.clone()), name.to_string());
+    ADDED_IN_BATCH.with(|b| b.borrow_mut().push((uid, key)));
+}
+
+/// Removes what the failed batch added, so the store matches the rolled-back workbook.
+fn drop_added_in_batch() {
+    let added: Vec<(u64, String)> = ADDED_IN_BATCH.with(|b| std::mem::take(&mut *b.borrow_mut()));
+    if added.is_empty() {
+        return;
+    }
+    let mut store = match added_store().lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    for key in added {
+        store.remove(&key);
+    }
 }
 
 fn added_name(s: &Session, token: &str) -> Option<String> {
@@ -169,11 +192,16 @@ fn sync(s: &mut Session, p: &Json) -> Result<Json> {
 /// Runs `actions` in order for the add-in or plugin `addin`: their results, or the first failure
 /// as `{code, message, action}`. The caller makes them one step (and takes them back on failure).
 pub(crate) fn run_actions(s: &mut Session, addin: &str, perm: Permission, actions: &[Action]) -> std::result::Result<Vec<Json>, Json> {
+    ADDED_IN_BATCH.with(|b| b.borrow_mut().clear());
     let mut results = Vec::with_capacity(actions.len());
     for (i, a) in actions.iter().enumerate() {
         match run_action(s, addin, perm, a) {
             Ok(v) => results.push(v),
-            Err(OfficeError(code, message)) => return Err(json!({"code": code, "message": message, "action": i})),
+            Err(OfficeError(code, message)) => {
+                // The caller takes the workbook back; the token store follows it.
+                drop_added_in_batch();
+                return Err(json!({"code": code, "message": message, "action": i}));
+            }
         }
     }
     Ok(results)
@@ -340,12 +368,20 @@ fn resolve(s: &Session, path: &[Step]) -> R<Obj> {
             }
             (Obj::Table(i, t), Step::Method { m, .. }) if m == "getDataBodyRange" => {
                 let (r, header, totals) = table_range(s, *i, *t)?;
-                let first = r.start.row + if header { 1 } else { 0 };
-                let last = r.end.row.saturating_sub(if totals { 1 } else { 0 });
-                Obj::Range(*i, rows_of(r, first, last))
+                let first = r.start.row + u32::from(header);
+                let last = r.end.row.saturating_sub(u32::from(totals));
+                // A header-only table has no data body: an empty answer, not the header cell
+                // (a read would show the column names as data, a write would overwrite them).
+                if first > last {
+                    return Err(OfficeError("ItemNotFound", "the table has no data rows yet".into()));
+                }
+                Obj::Range(*i, RangeRef::new(CellRef::new(first, r.start.col), CellRef::new(last, r.end.col)))
             }
             (Obj::Table(i, t), Step::Method { m, .. }) if m == "getTotalRowRange" => {
-                let (r, _, _) = table_range(s, *i, *t)?;
+                let (r, _, totals) = table_range(s, *i, *t)?;
+                if !totals {
+                    return Err(OfficeError("ItemNotFound", "the table has no totals row".into()));
+                }
                 Obj::Range(*i, rows_of(r, r.end.row, r.end.row))
             }
             (Obj::Table(i, _), Step::Prop { p }) if p == "worksheet" => Obj::Worksheet(*i),
@@ -839,10 +875,15 @@ fn set(s: &mut Session, obj: &Obj, prop: &str, value: &Json) -> R<()> {
 fn call(s: &mut Session, addin: &str, obj: &Obj, method: &str, args: &[Json]) -> R<Json> {
     match (obj, method) {
         (Obj::Range(i, r), "clear") => {
+            // As in Office.js, a specific mode clears only that; only "All" (or no argument)
+            // clears everything. An unknown mode is an error, not a clear-everything.
             let id = match arg_str(args, 0).unwrap_or("All") {
+                "All" => "edit.clearAll",
                 "Formats" => "edit.clearFormats",
                 "Contents" => "edit.clearContents",
-                _ => "edit.clearAll",
+                "Hyperlinks" => "edit.clearHyperlinks",
+                "Comments" => "edit.clearComments",
+                other => return Err(invalid(format!("`{other}` isn't a clear mode (All, Formats, Contents, Hyperlinks, Comments)"))),
             };
             run(s, id, json!({"range": address(s, *i, *r)}))?;
             Ok(Json::Null)

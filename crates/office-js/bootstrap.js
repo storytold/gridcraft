@@ -128,11 +128,19 @@
   var waiting = [];
   var startError = null;
   var associations = [];
+  function failQueued(why) {
+    var queued = waiting.splice(0);
+    queued.forEach(function (call) { call(why); });
+  }
   function later(get) {
     return function () {
       var args = arguments;
+      // A stand-in call after startup already failed rejects at once; before it, the call is
+      // held for the library (or rejected with the failure, whichever comes first).
       return new Promise(function (resolve, reject) {
-        waiting.push(function () {
+        if (startError) { reject(new Error(startError)); return; }
+        waiting.push(function (why) {
+          if (why) { reject(new Error(why)); return; }
           try { resolve(get().apply(null, args)); } catch (e) { reject(e); }
         });
       });
@@ -206,6 +214,7 @@
       waiting.splice(0).forEach(function (call) { call(); });
     }).catch(function (e) {
       startError = describe(e);
+      failQueued(startError);
       console.error("GridCraft Office.js failed to start", e);
     });
   });

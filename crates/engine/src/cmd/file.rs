@@ -167,6 +167,13 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
             std::path::Path::new(&asked).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase(),
             name(&path)
         )));
+        // The redirected target may be an unrelated file the user never named: never replace it
+        // silently.
+        let own = s.active().and_then(|d| d.path.clone());
+        if std::path::Path::new(&path).exists() && !own.as_deref().is_some_and(|own| same_file(own, &path)) {
+            let name = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or(&path).to_string();
+            return Err(bad("file.save", format!("{name} already exists. Save As to another file, or delete it first.")));
+        }
     }
     let d = s.doc_mut()?;
     // Relative paths to linked workbooks are rewritten for the new folder.

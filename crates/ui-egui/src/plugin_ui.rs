@@ -97,16 +97,22 @@ pub fn run(app: &mut SheetApp, item: &Item, extra: Json) {
             p.entry(k).or_insert(v);
         }
     }
-    app.run_or_alert("plugins.run", json!({"plugin": item.plugin, "command": item.command, "params": params}));
+    run_command(app, json!({"plugin": item.plugin, "command": item.command, "params": params}));
 }
 
-/// `plugins.run` from the interface (a button, a menu item, a plugin dialog): runs the command,
-/// shows its error, and performs what its result asks for after the step: opens `open`, joins
-/// `collab.join` and shows `dialog`.
+/// `plugins.run` from the interface (a button, a menu item, a plugin dialog): runs the command in
+/// the engine, shows its error, and performs what its result asks for after the step: opens
+/// `open`, joins `collab.join` and shows `dialog`. A programmatic caller of `Session::run` gets
+/// the result (with `open` and `dialog` in it) instead.
 pub fn run_command(app: &mut SheetApp, params: Json) {
     let plugin = params.get("plugin").and_then(Json::as_str).unwrap_or("").to_string();
-    match app.run("plugins.run", params) {
-        Ok(r) => follow(app, &plugin, &r),
+    match app.session.run("plugins.run", params) {
+        Ok(r) => {
+            // The engine's own requests (a message, say) are picked up first, so a message that
+            // comes with a dialog can move to the status bar.
+            app.after_engine();
+            follow(app, &plugin, &r);
+        }
         Err(e) => app.alert(e),
     }
 }
@@ -572,6 +578,9 @@ pub struct Install {
     pub url: String,
     /// The repository waiting for the user's go-ahead (`owner/name`).
     pub confirming: Option<String>,
+    /// The address the confirmation was asked for: the Install button installs it, not
+    /// whatever the (still editable) field says by then.
+    pub confirmed_url: Option<String>,
     pending: Option<std::sync::mpsc::Receiver<Result<Done, String>>>,
     /// The last install's outcome: `Ok(message)` or `Err(error)`.
     pub outcome: Option<Result<String, String>>,
@@ -642,6 +651,7 @@ fn spawn(app: &mut SheetApp, job: impl FnOnce() -> Result<Done, String> + Send +
 pub fn start_install(app: &mut SheetApp, url: &str) {
     let url = url.trim().to_string();
     app.plugin_install.confirming = None;
+    app.plugin_install.confirmed_url = None;
     let Some(root) = plugin::install::install_dir() else {
         app.plugin_install.outcome = Some(Err("There's no plugins folder to install into (preferences are turned off).".into()));
         return;
@@ -794,7 +804,10 @@ pub fn install_row(app: &mut SheetApp, ui: &mut Ui) {
             || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !app.plugin_install.url.trim().is_empty());
         if go {
             match plugin::install::parse_github_url(&app.plugin_install.url) {
-                Ok(r) => app.plugin_install.confirming = Some(format!("{}/{}", r.owner, r.name)),
+                Ok(r) => {
+                    app.plugin_install.confirming = Some(format!("{}/{}", r.owner, r.name));
+                    app.plugin_install.confirmed_url = Some(app.plugin_install.url.clone());
+                }
                 Err(e) => app.plugin_install.outcome = Some(Err(e)),
             }
         }
@@ -811,11 +824,14 @@ pub fn install_row(app: &mut SheetApp, ui: &mut Ui) {
             ));
             ui.horizontal(|ui| {
                 if ui.button(lang.tr("Install")).clicked() {
-                    let url = app.plugin_install.url.clone();
+                    // The confirmed repository, not the (still editable) field: the warning
+                    // names one repository and the app must install that one.
+                    let url = app.plugin_install.confirmed_url.clone().unwrap_or_else(|| app.plugin_install.url.clone());
                     start_install(app, &url);
                 }
                 if ui.button(lang.tr("Cancel")).clicked() {
                     app.plugin_install.confirming = None;
+                    app.plugin_install.confirmed_url = None;
                 }
             });
         });

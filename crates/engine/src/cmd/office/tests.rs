@@ -375,6 +375,58 @@ fn a_read_only_add_in_may_read_names_and_tables_but_not_change_them() {
 }
 
 #[test]
+fn a_specific_clear_clears_only_its_mode_and_an_unknown_one_is_refused() {
+    let _g = serial();
+    let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000d", "ReadWriteDocument");
+    let mut s = session();
+    s.execute("cell.set", json!({"cell": "A1", "input": "keep"})).unwrap();
+    s.execute("insert.link", json!({"cell": "A1", "target": "https://gridcraft.example"})).unwrap();
+    let a1 = range("Sheet1", "A1");
+    let out = sync(&mut s, &id, json!([{"op": "call", "path": a1, "method": "clear", "args": ["Hyperlinks"]}]));
+    assert!(out.get("error").is_none(), "{out}");
+    let read = sync(&mut s, &id, json!([{"op": "load", "path": a1, "props": ["values"]}]));
+    assert_eq!(read["results"][0]["values"], json!([["keep"]]), "Hyperlinks keeps the content: {read}");
+    assert!(
+        !s.active().unwrap().wb.active().unwrap().hyperlinks.contains_key(&gridcraft_core::CellRef::new(0, 0)),
+        "the link is gone"
+    );
+    let bad = sync(&mut s, &id, json!([{"op": "call", "path": a1, "method": "clear", "args": ["Sideways"]}]));
+    assert_eq!(bad["error"]["code"], "InvalidArgument", "{bad}");
+    assert!(gridcraft_plugin::unload(&id));
+}
+
+#[test]
+fn an_empty_table_has_no_data_body_and_no_totals() {
+    let _g = serial();
+    let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000f", "ReadWriteDocument");
+    let mut s = session();
+    // A header row and nothing under it: the body is empty, not the header itself.
+    s.execute("insert.table", json!({"range": "Sheet1!A1:C1", "name": "Tiny", "header": true})).unwrap();
+    let table = |m: &str| {
+        json!([
+            {"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": ["Sheet1"]}, {"p": "tables"}, {"m": "getItem", "a": ["Tiny"]}, {"m": m},
+        ])
+    };
+    let out = sync(&mut s, &id, json!([{"op": "load", "path": table("getDataBodyRange"), "props": ["address"]}]));
+    assert_eq!(out["error"]["code"], "ItemNotFound", "{out}");
+    assert!(out["error"]["message"].as_str().is_some_and(|m| m.contains("no data rows")), "{out}");
+    let out = sync(&mut s, &id, json!([{"op": "load", "path": table("getTotalRowRange"), "props": []}]));
+    assert_eq!(out["error"]["code"], "ItemNotFound", "{out}");
+    assert!(out["error"]["message"].as_str().is_some_and(|m| m.contains("no totals row")), "{out}");
+
+    // With a data row the body answers, and totals are still absent.
+    s.execute("range.setValues", json!({"range": "A2:C2", "values": [["Widget", 2, "ok"]]})).unwrap();
+    let body = sync(&mut s, &id, json!([{"op": "load", "path": table("getDataBodyRange"), "props": ["address", "values"]}]));
+    assert_eq!(body["results"][0]["address"], "Sheet1!A2:C2", "{body}");
+    assert_eq!(body["results"][0]["values"], json!([["Widget", 2.0, "ok"]]));
+    // And a totals row is returned only when the table has one.
+    s.execute("table.totalRow", json!({"table": "Tiny", "on": true})).unwrap();
+    let total = sync(&mut s, &id, json!([{"op": "load", "path": table("getTotalRowRange"), "props": ["address"]}]));
+    assert_eq!(total["results"][0]["address"], "Sheet1!A3:C3", "{total}");
+    assert!(gridcraft_plugin::unload(&id));
+}
+
+#[test]
 fn range_alignment_and_wrap_are_read_and_written() {
     let _g = serial();
     let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000c", "ReadWriteDocument");

@@ -20,6 +20,9 @@ thread_local! {
     static WAITING: RefCell<HashMap<u64, Function>> = RefCell::new(HashMap::new());
     static NEXT_ID: Cell<u64> = const { Cell::new(1) };
     static SETTINGS: RefCell<Map<String, Json>> = RefCell::new(Map::new());
+    /// The workbook the settings were loaded from: a save for another workbook would replace
+    /// that one's map, so the pane reloads first when the two disagree.
+    static SETTINGS_BOOK: RefCell<String> = RefCell::new(String::new());
     static INSTALLED: Cell<bool> = const { Cell::new(false) };
     static READY: RefCell<Option<Promise>> = const { RefCell::new(None) };
     /// Whether the library is ready (`Office.initialize` assigned later is called at once).
@@ -73,6 +76,11 @@ fn not_implemented(what: &str) -> JsValue {
 
 // ---------------------------------------------------------------- the transport
 
+/// How long a request may go unanswered: the desktop inbox drops messages at capacity, so a
+/// lost request must settle (as an error) instead of leaving its promise pending forever.
+/// A write is never retried: a missing reply doesn't show the host didn't apply it.
+const REQUEST_TIMEOUT_MS: i32 = 120_000;
+
 /// Sends one batch of actions and waits for the host's answer (`{"results"}` or `{"error"}`).
 async fn send(actions: Vec<Json>) -> Result<Json, OfficeError> {
     let id = NEXT_ID.with(|n| {
@@ -90,8 +98,24 @@ async fn send(actions: Vec<Json>) -> Result<Json, OfficeError> {
     let Some(post) = post else { return Err(OfficeError::new("GeneralException", "this page isn't running in GridCraft")) };
     let answer = Promise::new(&mut |resolve, _reject| {
         WAITING.with(|w| w.borrow_mut().insert(id, resolve));
+        let lost = Closure::<dyn FnMut()>::new(move || {
+            if let Some(resolve) = WAITING.with(|w| w.borrow_mut().remove(&id)) {
+                let timeout = json!({"error": {"code": "GeneralException", "message": "GridCraft didn't answer the request in time; the page can retry the read, but it must not repeat a write."}});
+                let _ = resolve.call1(&JsValue::UNDEFINED, &timeout.to_string().into());
+            }
+        });
+        let _ = Reflect::get(&js_sys::global(), &"setTimeout".into())
+            .ok()
+            .and_then(|f| f.dyn_into::<Function>().ok())
+            .and_then(|f| f.call2(&JsValue::UNDEFINED, &lost.as_ref().unchecked_ref(), &JsValue::from_f64(f64::from(REQUEST_TIMEOUT_MS))).ok());
+        lost.forget();
     });
-    post.call1(&host, &request.into()).map_err(|_| OfficeError::new("GeneralException", "GridCraft didn't take the request"))?;
+    post.call1(&host, &request.into()).map_err(|_| {
+        // The request never reached the host: take the resolver back, so neither a retry of
+        // this call nor a late answer can keep the promise waiting.
+        WAITING.with(|w| w.borrow_mut().remove(&id));
+        OfficeError::new("GeneralException", "GridCraft didn't take the request")
+    })?;
     let reply = JsFuture::from(answer).await.map_err(|_| OfficeError::new("GeneralException", "the request was dropped"))?;
     let text = reply.as_string().unwrap_or_default();
     serde_json::from_str(&text).map_err(|e| OfficeError::new("GeneralException", format!("the host's answer isn't JSON: {e}")))
@@ -121,16 +145,20 @@ impl P {
         P { ctx: self.ctx.clone(), path: child(&self.path, step) }
     }
     fn get(&self, name: &str) -> Result<JsValue, JsValue> {
-        self.ctx.borrow().get(&self.path, name).map(to_js).ok_or_else(|| js_error(&OfficeError::not_loaded(name)))
+        let path = self.ctx.borrow().with_current_names(&self.path);
+        self.ctx.borrow().get(&path, name).map(to_js).ok_or_else(|| js_error(&OfficeError::not_loaded(name)))
     }
     fn set(&self, name: &str, v: &JsValue) {
-        self.ctx.borrow_mut().set(&self.path, name, from_js(v));
+        let path = self.ctx.borrow().with_current_names(&self.path);
+        self.ctx.borrow_mut().set(&path, name, from_js(v));
     }
     fn load(&self, arg: &JsValue) {
-        self.ctx.borrow_mut().load(&self.path, &load_props(&from_js(arg)));
+        let path = self.ctx.borrow().with_current_names(&self.path);
+        self.ctx.borrow_mut().load(&path, &load_props(&from_js(arg)));
     }
     fn call(&self, name: &str, args: Vec<Json>) {
-        self.ctx.borrow_mut().call(&self.path, name, args);
+        let path = self.ctx.borrow().with_current_names(&self.path);
+        self.ctx.borrow_mut().call(&path, name, args);
     }
 }
 
@@ -1076,8 +1104,15 @@ fn settings() -> Object {
     });
     let save = Closure::<dyn Fn(JsValue, JsValue)>::new(|a: JsValue, b: JsValue| {
         let (options, cb) = options_and_callback(a, b);
-        let all = SETTINGS.with(|s| Json::Object(s.borrow().clone()));
         spawn_local(async move {
+            // The settings in memory belong to the workbook they were loaded from: on a switch
+            // without closing the pane, reload the new workbook's map first, so its save can't
+            // replace the other workbook's settings with them.
+            let now = read_workbook_name().await;
+            if now != SETTINGS_BOOK.with(|b| b.borrow().clone()) {
+                load_settings().await;
+            }
+            let all = SETTINGS.with(|s| Json::Object(s.borrow().clone()));
             let r = match send(vec![json!({"op": "call", "path": [prop("settings")], "method": "save", "args": [all]})]).await {
                 Ok(answer) => crate::core::results(&answer).map(|_| JsValue::UNDEFINED),
                 Err(e) => Err(e),
@@ -1088,12 +1123,34 @@ fn settings() -> Object {
     obj(&[("get", get.into_js_value()), ("set", set.into_js_value()), ("remove", remove.into_js_value()), ("saveAsync", save.into_js_value())])
 }
 
-/// Reads the add-in's saved settings from the host (at start).
+/// Reads the add-in's saved settings from the host (at start), with the workbook they belong to.
 async fn load_settings() {
-    if let Ok(answer) = send(vec![json!({"op": "load", "path": [prop("settings")], "props": []})]).await
-        && let Some(Json::Object(saved)) = answer.get("results").and_then(|r| r.get(0)).cloned()
-    {
-        SETTINGS.with(|s| *s.borrow_mut() = saved);
+    let r = send(vec![
+        json!({"op": "load", "path": [prop("workbook")], "props": ["name"]}),
+        json!({"op": "load", "path": [prop("settings")], "props": []}),
+    ])
+    .await;
+    if let Ok(answer) = r {
+        if let Some(name) = answer.get("results").and_then(|r| r.get(0)).and_then(|w| w.get("name")).and_then(Json::as_str) {
+            SETTINGS_BOOK.with(|b| *b.borrow_mut() = name.to_string());
+        }
+        if let Some(Json::Object(saved)) = answer.get("results").and_then(|r| r.get(1)).cloned() {
+            SETTINGS.with(|s| *s.borrow_mut() = saved);
+        }
+    }
+}
+
+/// The workbook the pane serves now (settings belong to one).
+async fn read_workbook_name() -> String {
+    match send(vec![json!({"op": "load", "path": [prop("workbook")], "props": ["name"]})]).await {
+        Ok(answer) => answer
+            .get("results")
+            .and_then(|r| r.get(0))
+            .and_then(|w| w.get("name"))
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        Err(_) => String::new(),
     }
 }
 
@@ -1508,6 +1565,7 @@ fn install_globals() {
         define_entry("__craftOfficeState", Closure::<dyn Fn() -> String>::new(state).into_js_value());
     }
     SETTINGS.with(|s| s.borrow_mut().clear());
+    SETTINGS_BOOK.with(|b| *b.borrow_mut() = String::new());
     IS_READY.with(|r| r.set(false));
     let ready = future_to_promise(async {
         load_settings().await;

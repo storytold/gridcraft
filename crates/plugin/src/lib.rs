@@ -24,6 +24,7 @@ pub mod requires;
 pub mod values;
 pub mod version;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -448,6 +449,9 @@ pub struct Plugin {
     registered: Mutex<Option<Vec<String>>>,
     /// Stopped after failing too often (mirrors `State::Failed`, readable without the state lock).
     failed: std::sync::atomic::AtomicBool,
+    /// Counts the processes started for this plugin, so a stale exit event from one a
+    /// replacement replaced can be told apart (the replacement has a higher number).
+    generation: std::sync::atomic::AtomicU64,
 }
 
 thread_local! {
@@ -475,6 +479,7 @@ impl Plugin {
             blocked: Mutex::new(Vec::new()),
             registered: Mutex::new(None),
             failed: std::sync::atomic::AtomicBool::new(false),
+            generation: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -614,7 +619,8 @@ impl Plugin {
 
     /// Starts the process and sends `initialize`. A failure counts.
     fn start(&self, failures: &mut u32) -> Result<Connection, String> {
-        let mut conn = Connection::start(&self.manifest, &self.dir)?;
+        let generation = self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let mut conn = Connection::start(&self.manifest, &self.dir, generation)?;
         let mut host_info =
             json!({"id": HOST_ID, "name": "GridCraft", "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL, "features": FEATURES});
         let language = host_language();
@@ -724,6 +730,15 @@ impl Plugin {
                 *state = State::Failed(format!("stopped after {failures} failures: {why}"));
             }
             *lock(&self.notifier) = None;
+        }
+    }
+
+    /// The generation of the process that is running, if one is: a stale exit event (from a
+    /// connection a replacement replaced) is told apart by it.
+    pub fn running_generation(&self) -> Option<u64> {
+        match &lock(&self.state).0 {
+            State::Running(c) => Some(c.generation()),
+            _ => None,
         }
     }
 
@@ -1143,12 +1158,20 @@ pub fn missing(id: &str) -> Vec<requires::Missing> {
 /// installed). Bounded by [`requires::MAX_DEPTH`] and cycles.
 pub fn requirements(id: &str) -> Result<Json, String> {
     let p = get(id).ok_or_else(|| format!("no plugin `{id}` is loaded"))?;
-    fn tree(p: &Plugin, seen: &mut Vec<String>, depth: usize) -> Vec<Json> {
+    // A wide graph (eight add-ins per layer, eight layers) has millions of leaves even though
+    // depth and cycles are bounded, so the reply keeps a shared node budget; a branch cut off by
+    // it is marked `truncated`.
+    const MAX_NODES: usize = 4_000;
+    fn tree(p: &Plugin, seen: &mut Vec<String>, depth: usize, budget: &Cell<usize>) -> Vec<Json> {
         p.manifest
             .requires
             .addins
             .iter()
             .map(|r| {
+                if budget.get() == 0 {
+                    return json!({"id": r.id, "truncated": true, "children": []});
+                }
+                budget.set(budget.get() - 1);
                 let dep = get(&r.id);
                 let mut node = json!({
                     "id": r.id, "name": dep.as_ref().map(|d| d.manifest.name.clone()).unwrap_or_else(|| r.label()),
@@ -1159,21 +1182,23 @@ pub fn requirements(id: &str) -> Result<Json, String> {
                 if let Some(d) = dep
                     && depth < requires::MAX_DEPTH
                     && !seen.contains(&r.id)
+                    && budget.get() > 0
                 {
                     seen.push(r.id.clone());
-                    node["children"] = Json::Array(tree(&d, seen, depth + 1));
+                    node["children"] = Json::Array(tree(&d, seen, depth + 1, budget));
                     seen.pop();
                 }
                 node
             })
             .collect()
     }
+    let budget = Cell::new(MAX_NODES);
     let mut seen = vec![id.to_string()];
     Ok(json!({
         "id": id,
         "satisfied": !p.is_blocked(),
         "blockedBy": p.blocked_by(),
-        "tree": tree(&p, &mut seen, 0),
+        "tree": tree(&p, &mut seen, 0, &budget),
     }))
 }
 
