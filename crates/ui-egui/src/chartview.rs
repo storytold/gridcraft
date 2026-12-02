@@ -340,6 +340,9 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("chart_element_bounds", chart.id)), (element, bounds)));
             element
         };
+        // Whether the point landed on this primitive: the arms below test that before yielding a
+        // colour, and ownership must not claim a primitive the click missed.
+        let mut hit = false;
         let color = match prim {
             Prim::Text { x, y, text, size, bold, format, align, valign, rotation, role, .. } => {
                 let font = text_font(format, *size, *bold);
@@ -373,7 +376,10 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                 };
                 return remember(element);
             }
-            Prim::Circle { cx, cy, r, fill, stroke } if (p - vec2(*cx, *cy)).length() <= r + 4.0 => fill.or_else(|| stroke.map(|(c, _)| c)),
+            Prim::Circle { cx, cy, r, fill, stroke } if (p - vec2(*cx, *cy)).length() <= r + 4.0 => {
+                hit = true;
+                fill.or_else(|| stroke.map(|(c, _)| c))
+            }
             Prim::Rect { x, y, w, h, fill, .. }
                 if *fill == chart.format.plot_area.fill
                     && *w < chart.anchor.width
@@ -386,14 +392,12 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
             Prim::Rect { x, y, w, h, fill, .. }
                 if *w < chart.anchor.width * 0.95 && Rect::from_min_size(pos2(*x, *y), vec2(*w, *h)).contains(p.to_pos2()) =>
             {
+                hit = true;
                 *fill
             }
             Prim::Polygon { pts, fill, stroke } if near(pts) || polygon_contains(pts) => {
-                if fill[3] == 0 {
-                    stroke.map(|(c, _)| c)
-                } else {
-                    Some(*fill)
-                }
+                hit = true;
+                if fill[3] == 0 { stroke.map(|(c, _)| c) } else { Some(*fill) }
             }
             // A picture-filled bar is an image rather than a coloured rect: it selects through the
             // series that drew it. A background picture has no owner, so it stays the chart area's.
@@ -404,6 +408,7 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                 None
             }
             Prim::Line { pts, color, .. } if near(pts) => {
+                hit = true;
                 if *color == [0xD9, 0xD9, 0xD9, 0xFF]
                     || [chart.format.horizontal_gridline.color, chart.format.vertical_gridline.color].contains(&Some(*color))
                 {
@@ -430,7 +435,10 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
         };
         // Ownership first: two series drawn in the same colour still select apart. The colour match
         // below only serves primitives the renderer left unbracketed (a legend swatch, a trendline).
-        if matches!(prim, Prim::Rect { .. } | Prim::Circle { .. } | Prim::Polygon { .. } | Prim::Line { .. })
+        // A primitive the click missed claims nothing: without the hit test, the first owned shape
+        // in reverse draw order would win over the title text the pointer is actually on.
+        if hit
+            && matches!(prim, Prim::Rect { .. } | Prim::Circle { .. } | Prim::Polygon { .. } | Prim::Line { .. })
             && let Some(i) = drawing.owner(index)
         {
             return remember(ChartElement::Series(i));
