@@ -248,13 +248,21 @@ const UNDO_BYTES_LIMIT: usize = 128 * 1024 * 1024;
 /// Comment and hyperlink text of a sheet: a changed sheet's snapshot keeps its own copy of these
 /// strings (an edit deep-copies them), so they count against the history budget with the cells.
 fn sheet_text_bytes(sheet: &gridcraft_model::Sheet) -> usize {
-    let comments = sheet.comments.values().fold(0usize, |sum, c| {
+    let comment_text_bytes = |author: &str, text: &str, replies: &Vec<(String, String)>, dates: &Vec<String>| {
         // The vectors' own storage counts too: an empty reply still takes an element.
-        let replies = c.replies.iter().fold(0usize, |n, (a, t)| n.saturating_add(a.len()).saturating_add(t.len()));
-        let replies = replies.saturating_add(c.replies.capacity().saturating_mul(std::mem::size_of::<(String, String)>()));
-        let dates = c.dates.iter().fold(0usize, |n, d| n.saturating_add(d.len()));
-        let dates = dates.saturating_add(c.dates.capacity().saturating_mul(std::mem::size_of::<String>()));
-        sum.saturating_add(std::mem::size_of::<gridcraft_model::Comment>() + c.author.len() + c.text.len() + replies + dates)
+        let replies = replies.iter().fold(replies.capacity().saturating_mul(std::mem::size_of::<(String, String)>()), |n, (a, t)| {
+            n.saturating_add(a.len()).saturating_add(t.len())
+        });
+        let dates = dates.iter().fold(dates.capacity().saturating_mul(std::mem::size_of::<String>()), |n, d| n.saturating_add(d.len()));
+        author.len().saturating_add(text.len()).saturating_add(replies).saturating_add(dates)
+    };
+    let comments = sheet.comments.values().fold(0usize, |sum, c| {
+        let primary = comment_text_bytes(&c.author, &c.text, &c.replies, &c.dates);
+        let other_storage = c.other_threads.capacity().saturating_mul(std::mem::size_of::<gridcraft_model::CommentThread>());
+        let others = c.other_threads.iter().fold(other_storage, |n, thread| {
+            n.saturating_add(comment_text_bytes(&thread.author, &thread.text, &thread.replies, &thread.dates))
+        });
+        sum.saturating_add(std::mem::size_of::<gridcraft_model::Comment>()).saturating_add(primary).saturating_add(others)
     });
     sheet.hyperlinks.values().fold(comments, |sum, h| {
         sum.saturating_add(std::mem::size_of::<gridcraft_model::Hyperlink>() + h.target.len() + h.tooltip.as_ref().map_or(0, String::len))

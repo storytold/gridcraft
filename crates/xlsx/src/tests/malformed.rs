@@ -148,6 +148,7 @@ fn hostile_threaded_comments_persons_and_note_vml() {
         author: "A".into(),
         text: "t".into(),
         replies: vec![],
+        other_threads: vec![],
         threaded,
         resolved: false,
         visible: false,

@@ -69,20 +69,27 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
             .stroke(egui::Stroke::new(1.0, t.separator))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    if ui.link(egui::RichText::new(&cell).strong()).clicked() {
-                        let _ = app.run("selection.set", json!({"cell": cell}));
-                        app.grid.ensure_visible = true;
+                let mut show_thread = |ui: &mut Ui, author: &str, text: &str, replies: &[(String, String)], resolved: bool| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.link(egui::RichText::new(&cell).strong()).clicked() {
+                            let _ = app.run("selection.set", json!({"cell": cell}));
+                            app.grid.ensure_visible = true;
+                        }
+                        ui.label(egui::RichText::new(author).color(t.text_dim));
+                        if resolved {
+                            ui.label(egui::RichText::new("Resolved").small().color(t.accent));
+                        }
+                    });
+                    ui.label(text);
+                    for (a, txt) in replies {
+                        ui.label(egui::RichText::new(format!("↳ {a}: {txt}")).color(t.text));
                     }
-                    ui.label(egui::RichText::new(&c.author).color(t.text_dim));
-                    if c.resolved {
-                        ui.label(egui::RichText::new("Resolved").small().color(t.accent));
-                    }
-                });
-                ui.label(&c.text);
-                for (a, txt) in &c.replies {
-                    ui.label(egui::RichText::new(format!("↳ {a}: {txt}")).color(t.text));
+                };
+                for thread in &c.other_threads {
+                    show_thread(ui, &thread.author, &thread.text, &thread.replies, thread.resolved);
+                    ui.separator();
                 }
+                show_thread(ui, &c.author, &c.text, &c.replies, c.resolved);
                 let key = egui::Id::unique(("reply", &cell));
                 let mut draft: String = ui.ctx().data_mut(|m| m.get_temp(key)).unwrap_or_default();
                 // Buttons first, right to left, so the reply field gets exactly the width they leave:

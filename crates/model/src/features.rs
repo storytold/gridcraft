@@ -411,6 +411,10 @@ pub struct Comment {
     pub text: String,
     /// Replies of a threaded comment (author, text).
     pub replies: Vec<(String, String)>,
+    /// Earlier top-level threads imported for this cell. Cell editing continues to target
+    /// the primary thread above, and XLSX export preserves each earlier thread separately.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_threads: Vec<CommentThread>,
     pub threaded: bool,
     pub resolved: bool,
     pub visible: bool,
@@ -422,6 +426,18 @@ pub struct Comment {
     /// here, or a file without the shape) writes the default box next to the cell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_box: Option<NoteBox>,
+}
+
+/// One other independent thread attached to a cell with a threaded comment.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CommentThread {
+    pub author: String,
+    pub text: String,
+    pub replies: Vec<(String, String)>,
+    pub resolved: bool,
+    /// The root date followed by reply dates, with empty entries for unknown dates.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dates: Vec<String>,
 }
 
 /// A note box's place and size, from the note's VML shape: Excel's `<x:Anchor>` with its corners

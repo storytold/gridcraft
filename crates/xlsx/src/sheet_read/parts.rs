@@ -1,3 +1,7 @@
+use std::collections::BTreeMap;
+
+use gridcraft_model::CommentThread;
+
 use super::{
     AutoFilter, CellRef, Comment, Ctx, El, FilterCriterion, HashMap, MAX_COLS, MAX_ROWS, NoteBox, NoteCorner, RangeRef, Sheet, Table, TableColumn,
     TotalsFn, XmlColumnPr, from_file, xml,
@@ -74,9 +78,13 @@ pub(super) fn apply_craft_comments(comments: &craft_xlsx::Comments, sheet: &mut 
         {
             text = rest.strip_prefix('\n').unwrap_or(rest).to_string();
         }
-        sheet
-            .comments
-            .insert(cell, Comment { author, text, replies: vec![], threaded: false, resolved: false, visible: false, dates: vec![], note_box: None });
+        sheet.comments.insert(
+            cell,
+            Comment {
+                author, text, replies: vec![], other_threads: vec![], threaded: false, resolved: false, visible: false,
+                dates: vec![], note_box: None,
+            },
+        );
     }
 }
 
@@ -177,41 +185,66 @@ pub fn read_autofilter(cx: &mut Ctx<'_>, e: &El) -> Option<AutoFilter> {
 }
 
 pub(super) fn read_threaded(cx: &Ctx<'_>, x: &El, sheet: &mut Sheet) {
-    let mut by_id: HashMap<String, CellRef> = HashMap::new();
-    let mut replies: Vec<(String, String, String, String)> = vec![];
+    let mut by_id = HashMap::new();
+    let mut threads: BTreeMap<CellRef, Vec<CommentThread>> = BTreeMap::new();
+    let mut replies = Vec::new();
     for t in x.kids("threadedComment") {
-        let Some(cell) = t.attr("ref").and_then(CellRef::parse) else { continue };
+        let cell = match t.attr("ref") {
+            Some(reference) => match CellRef::parse(reference) {
+                Some(cell) => Some(cell),
+                None => continue,
+            },
+            None => None,
+        };
         let author = t.attr("personId").and_then(|p| cx.persons.get(p)).cloned().unwrap_or_default();
         let text = t.child("text").map(|e| e.text.clone()).unwrap_or_default();
         let date = t.attr("dT").unwrap_or("").to_string();
         match t.attr("parentId") {
-            Some(p) => replies.push((p.to_string(), author, text, date)),
+            Some(parent) => replies.push((parent, cell, author, text, date)),
             None => {
-                if let Some(id) = t.attr("id") {
-                    by_id.insert(id.to_string(), cell);
+                let Some(cell) = cell else { continue };
+                let roots = threads.entry(cell).or_default();
+                if let Some(id) = t.attr("id").filter(|id| !id.is_empty()) {
+                    by_id.entry(id).and_modify(|root| *root = None).or_insert(Some((cell, roots.len())));
                 }
                 let dates = if date.is_empty() { vec![] } else { vec![date] };
-                sheet.comments.insert(
-                    cell,
-                    Comment { author, text, replies: vec![], threaded: true, resolved: t.flag("done", false), visible: false, dates, note_box: None },
-                );
+                roots.push(CommentThread { author, text, replies: vec![], resolved: t.flag("done", false), dates });
             }
         }
     }
-    // Replies in file order; ones whose thread is missing are dropped.
-    for (parent, author, text, date) in replies {
-        if let Some(c) = by_id.get(&parent)
-            && let Some(cm) = sheet.comments.get_mut(c)
+    // Replies can precede their root. An omitted reference inherits the parent's cell.
+    for (parent, cell, author, text, date) in replies {
+        if let Some(Some((root_cell, index))) = by_id.get(parent)
+            && cell.is_none_or(|cell| cell == *root_cell)
+            && let Some(thread) = threads.get_mut(root_cell).and_then(|roots| roots.get_mut(*index))
         {
             if !date.is_empty() {
                 // `dates[0]` is the thread, `dates[i + 1]` reply i; unknown dates stay empty.
-                let at = cm.replies.len() + 1;
-                if cm.dates.len() < at {
-                    cm.dates.resize(at, String::new());
+                let at = thread.replies.len() + 1;
+                if thread.dates.len() < at {
+                    thread.dates.resize(at, String::new());
                 }
-                cm.dates.push(date);
+                thread.dates.push(date);
             }
-            cm.replies.push((author, text));
+            thread.replies.push((author, text));
         }
+    }
+    for (cell, mut other_threads) in threads {
+        let Some(primary) = other_threads.pop() else { continue };
+        if let Some(previous) = sheet.comments.remove(&cell).filter(|comment| comment.threaded) {
+            let mut earlier = previous.other_threads;
+            earlier.push(CommentThread {
+                author: previous.author, text: previous.text, replies: previous.replies, resolved: previous.resolved, dates: previous.dates,
+            });
+            earlier.append(&mut other_threads);
+            other_threads = earlier;
+        }
+        sheet.comments.insert(
+            cell,
+            Comment {
+                author: primary.author, text: primary.text, replies: primary.replies, other_threads, threaded: true,
+                resolved: primary.resolved, visible: false, dates: primary.dates, note_box: None,
+            },
+        );
     }
 }

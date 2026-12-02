@@ -6421,6 +6421,7 @@ fn filtered_copy_with_many_runs_moves_notes_and_merges_with_their_rows() {
             author: "a".into(),
             text: format!("note {r}"),
             replies: vec![],
+            other_threads: vec![],
             threaded: false,
             resolved: false,
             visible: false,

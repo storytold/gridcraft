@@ -116,6 +116,7 @@ pub(super) fn comment(s: &mut Session, p: &Json, threaded: bool) -> Result<Json>
                 author: author.clone(),
                 text: text.clone(),
                 replies: vec![],
+                other_threads: vec![],
                 threaded,
                 resolved: false,
                 visible: false,
