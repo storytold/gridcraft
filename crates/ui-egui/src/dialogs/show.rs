@@ -611,12 +611,40 @@ fn performance_row_height(ui: &egui::Ui) -> f32 {
     (ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y)
 }
 
+/// The width `text` needs in `style`, laid out unwrapped, so a row can reserve room for what has
+/// to stay on it (a button) and share the rest between the labels that may have to truncate.
+fn text_width(ui: &egui::Ui, text: impl Into<egui::WidgetText>, style: egui::TextStyle) -> f32 {
+    text.into().into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style).size().x
+}
+
+/// Whether the pane's report lists sheet names the workbook no longer has. Every row sends the
+/// name it was drawn for, so after a rename — or two sheets trading names — that name resolves to
+/// another sheet and Optimize would clear the wrong one. A rename changes the set of names, a
+/// reorder does not, so the pane keeps its rows when sheets move and rebuilds the report when they
+/// are renamed or added or removed.
+fn performance_report_is_stale(app: &SheetApp, d: &Dialog) -> bool {
+    let Some(reported) = d.result.as_ref().and_then(|r| r.get("sheets")).and_then(Json::as_array) else { return false };
+    // The dialog is parked with the window it was opened in, and that window's workbook is the
+    // active one while the pane is drawn.
+    let Some(doc) = app.session.active() else { return false };
+    let mut current: Vec<&str> = doc.wb.sheets.iter().map(|sheet| sheet.name.as_str()).collect();
+    current.sort_unstable();
+    let mut reported: Vec<&str> = reported.iter().filter_map(|row| row.get("name").and_then(Json::as_str)).collect();
+    reported.sort_unstable();
+    current != reported
+}
+
 /// Review › Check Performance: Excel's Workbook Performance pane. It reports cells used and how
 /// many blank formatted cells can be optimized, per sheet, with Optimize all / Optimize sheet and
 /// a bounded list of the optimizable cells. Calculation auditing is a separate, opt-in command
 /// and deliberately absent here.
 fn check_performance(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open: &mut bool) {
     let lang = crate::i18n::current(ui.ctx());
+    // One scan per rename, the same work opening the pane does, so no row ever sends a name that
+    // now belongs to a different sheet.
+    if performance_report_is_stale(app, d) {
+        d.result = Some(app.run("review.checkPerformance", json!({})).unwrap_or_else(|e| json!({"error": crate::clean_error(&e)})));
+    }
     let report = d.result.clone().unwrap_or(Json::Null);
     if let Some(error) = report.get("error").and_then(Json::as_str) {
         ui.label(error);
@@ -651,31 +679,38 @@ fn check_performance(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open
     }
     ui.separator();
     // A workbook can hold many sheets: the rows scroll so every Optimize sheet button stays
-    // reachable in a window that is neither resizable nor height-limited.
-    egui::ScrollArea::vertical().max_height(240.0).auto_shrink([false, true]).show(ui, |ui| {
-        for sheet in &sheets {
-            let name = sheet.get("name").and_then(Json::as_str).unwrap_or("");
-            let sheet_used = sheet.get("usedCells").and_then(Json::as_u64).unwrap_or(0);
-            let sheet_optimizable = sheet.get("optimizableCells").and_then(Json::as_u64).unwrap_or(0);
-            let protected = sheet.get("protected").and_then(Json::as_bool).unwrap_or(false);
-            // Wrapped: a long sheet name and its counts move the button to a second line rather
-            // than pushing it past the pane's right edge, where the vertical scroll cannot reach.
-            ui.horizontal_wrapped(|ui| {
-                let label = if protected { format!("{name} {}", lang.tr("(protected)")) } else { name.to_string() };
-                ui.label(egui::RichText::new(label).strong());
-                ui.label(
-                    lang.tr("{used} used · {optimizable} optimizable")
-                        .replace("{used}", &sheet_used.to_string())
-                        .replace("{optimizable}", &sheet_optimizable.to_string()),
-                );
-                if sheet_optimizable > 0 && !protected && ui.button(lang.tr("Optimize sheet")).clicked() {
-                    // The name identifies the sheet the row was drawn for, so reordering sheets
-                    // while the pane is open cannot retarget the button to another sheet.
-                    optimize_sheet = Some(json!(name));
-                }
-            });
-        }
-    });
+    // reachable in a window that is neither resizable nor height-limited. The two lists get their
+    // own scroll state and a translated name for their scrollbar, so scrolling one cannot move the
+    // other and a screen reader can tell them apart.
+    egui::ScrollArea::vertical()
+        .max_height(240.0)
+        .auto_shrink([false, true])
+        .id_salt("performance_sheets")
+        .vertical_scroll_bar_label(lang.tr("Sheets"))
+        .show(ui, |ui| {
+            for sheet in &sheets {
+                let name = sheet.get("name").and_then(Json::as_str).unwrap_or("");
+                let sheet_used = sheet.get("usedCells").and_then(Json::as_u64).unwrap_or(0);
+                let sheet_optimizable = sheet.get("optimizableCells").and_then(Json::as_u64).unwrap_or(0);
+                let protected = sheet.get("protected").and_then(Json::as_bool).unwrap_or(false);
+                // Wrapped: a long sheet name and its counts move the button to a second line rather
+                // than pushing it past the pane's right edge, where the vertical scroll cannot reach.
+                ui.horizontal_wrapped(|ui| {
+                    let label = if protected { format!("{name} {}", lang.tr("(protected)")) } else { name.to_string() };
+                    ui.label(egui::RichText::new(label).strong());
+                    ui.label(
+                        lang.tr("{used} used · {optimizable} optimizable")
+                            .replace("{used}", &sheet_used.to_string())
+                            .replace("{optimizable}", &sheet_optimizable.to_string()),
+                    );
+                    if sheet_optimizable > 0 && !protected && ui.button(lang.tr("Optimize sheet")).clicked() {
+                        // The name identifies the sheet the row was drawn for, so reordering sheets
+                        // while the pane is open cannot retarget the button to another sheet.
+                        optimize_sheet = Some(json!(name));
+                    }
+                });
+            }
+        });
     if optimizable == 0 {
         ui.add_space(6.0);
         ui.label(egui::RichText::new(lang.tr("No performance issues found.")).strong());
@@ -685,23 +720,51 @@ fn check_performance(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open
         // A workbook can list thousands of optimizable cells: only the rows in view are laid out.
         let cells: &[Json] = report.get("cells").and_then(Json::as_array).map_or(&[], Vec::as_slice);
         let row_height = performance_row_height(ui);
-        egui::ScrollArea::vertical().max_height(340.0).auto_shrink([false, true]).show_rows(ui, row_height, cells.len(), |ui, rows| {
-            for cell in cells.get(rows).unwrap_or_default() {
-                ui.horizontal(|ui| {
-                    let sheet = cell.get("sheet").and_then(Json::as_str).unwrap_or("");
-                    let at = cell.get("cell").and_then(Json::as_str).unwrap_or("");
-                    // A sheet name may contain a newline; keep every row one line tall so the
-                    // fixed row height `show_rows` uses cannot clip or jump.
-                    ui.label(format!("{}!{at}", sheet.replace(['\n', '\r'], " ")));
-                    if let Some(reason) = cell.get("reason").and_then(Json::as_str) {
-                        ui.label(egui::RichText::new(reason).small());
-                    }
-                    if ui.button(lang.tr("Go To")).clicked() {
-                        go_to = cell.get("goto").and_then(Json::as_str).map(str::to_string);
-                    }
-                });
-            }
-        });
+        egui::ScrollArea::vertical()
+            .max_height(340.0)
+            .auto_shrink([false, true])
+            .id_salt("performance_cells")
+            .vertical_scroll_bar_label(lang.tr("Cells to optimize"))
+            .show_rows(ui, row_height, cells.len(), |ui, rows| {
+                for cell in cells.get(rows).unwrap_or_default() {
+                    ui.horizontal(|ui| {
+                        let sheet = cell.get("sheet").and_then(Json::as_str).unwrap_or("");
+                        let at = cell.get("cell").and_then(Json::as_str).unwrap_or("");
+                        // A sheet name may contain a newline; keep every row one line tall so the
+                        // fixed row height `show_rows` uses cannot clip or jump.
+                        let sheet_label = format!("{}!{at}", sheet.replace(['\n', '\r'], " "));
+                        let reason = cell.get("reason").and_then(Json::as_str);
+                        // This row does not wrap and its scroll area scrolls only vertically, so a
+                        // long sheet name or reason must not push Go To past the pane's right edge,
+                        // where it can no longer be clicked. Go To keeps its full width and the two
+                        // labels share what is left, each truncating to its share of it.
+                        let go_to_width = text_width(ui, lang.tr("Go To"), egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.x;
+                        // Two item spacings: one between each pair of the row's three widgets.
+                        let room = (ui.available_width() - go_to_width - 2.0 * ui.spacing().item_spacing.x).max(0.0);
+                        let name_width = text_width(ui, &sheet_label, egui::TextStyle::Body);
+                        let reason_width = reason.map_or(0.0, |text| text_width(ui, text, egui::TextStyle::Small));
+                        let (name_width, reason_width) = match name_width + reason_width {
+                            natural if natural <= room => (name_width, reason_width),
+                            natural => (room * name_width / natural, room * reason_width / natural),
+                        };
+                        ui.allocate_ui_with_layout(egui::vec2(name_width, row_height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(&sheet_label).truncate());
+                        });
+                        if let Some(reason) = reason {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(reason_width, row_height),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.add(egui::Label::new(egui::RichText::new(reason).small()).truncate());
+                                },
+                            );
+                        }
+                        if ui.button(lang.tr("Go To")).clicked() {
+                            go_to = cell.get("goto").and_then(Json::as_str).map(str::to_string);
+                        }
+                    });
+                }
+            });
         if report.get("truncated").and_then(Json::as_bool) == Some(true) {
             let shown = report.get("shown").and_then(Json::as_u64).unwrap_or(0);
             ui.label(
