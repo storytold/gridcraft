@@ -1905,10 +1905,9 @@ fn power_pivot_formula(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t:
         ui,
         |ui| {
             ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("pp_name_box")
-                    .width(180.0)
-                    .selected_text(egui::RichText::new(display.clone()).color(t.text))
-                    .show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("pp_name_box").width(180.0).selected_text(egui::RichText::new(display.clone()).color(t.text)).show_ui(
+                    ui,
+                    |ui| {
                         if columns.is_empty() {
                             ui.label(egui::RichText::new("No columns").italics().color(t.text_dim));
                         }
@@ -1918,7 +1917,8 @@ fn power_pivot_formula(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t:
                                 chosen_column = Some(index);
                             }
                         }
-                    });
+                    },
+                );
                 if crate::widgets::icon_button(ui, Icon::Close, t.text_dim, "Cancel (X): clear the formula", vec2(22.0, 20.0)).clicked() {
                     clear = true;
                 }
