@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{DataModel, ModelTable, Relationship};
 use crate::storage::{ModelStorage, RelationshipIndex, TableStorage};
-use crate::value::{Scalar, ScalarKey, strict_relationship_key};
+use crate::value::{Scalar, ScalarKey};
 
 /// The most row ids one finding lists. The uncapped count is kept in [`IntegrityFinding::total`].
 pub const MAX_REPORTED_ROWS: usize = 20;
@@ -363,8 +363,8 @@ struct RelationshipFacts {
 /// How often one key appears, with only the first [`MAX_REPORTED_ROWS`] row ids retained.
 #[derive(Clone, Debug)]
 struct Occurrence {
-    /// The first original key this bucket held, so a report shows `7` rather than the normalized
-    /// `7.0` while the lookup itself compares relationship identity.
+    /// The bucket's relationship key, so a report shows `7` rather than the stored `Integer(7)` or
+    /// `Decimal(7.0)` spelling.
     key: ScalarKey,
     total: usize,
     rows: Vec<usize>,
@@ -538,9 +538,8 @@ fn key_occurrences(table: &ModelTable, column: usize) -> BTreeMap<ScalarKey, Occ
     let mut keys: BTreeMap<ScalarKey, Occurrence> = BTreeMap::new();
     for (row, cells) in table.rows.iter().enumerate() {
         let value = cells.get(column).unwrap_or(&blank);
-        // Relationship identity: an `Integer(2)` fact key must find a `Decimal(2.0)` dimension key.
-        let key = ScalarKey::from(value);
-        keys.entry(strict_relationship_key(value)).or_insert_with(|| Occurrence { key, total: 0, rows: Vec::new() }).push(row);
+        let key = crate::value::relationship_key_of_value(value);
+        keys.entry(key.clone()).or_insert_with(|| Occurrence { key, total: 0, rows: Vec::new() }).push(row);
     }
     keys
 }
@@ -559,23 +558,27 @@ fn storage_facts(storage: &ModelStorage, relationship: &RelationshipIndex, index
         inactive: relationship.inactive,
         from_rows: storage.table(relationship.from_table).map_or(0, TableStorage::row_count),
         to_rows: storage.table(relationship.to_table).map_or(0, TableStorage::row_count),
-        // Validation builds its own strict view: the evaluator's index folds text and numeric
-        // variants for filtering, while `strict_eq` keeps text case-sensitive.
-        from_keys: column_occurrences(storage, relationship.from_table, relationship.from_column),
-        to_keys: column_occurrences(storage, relationship.to_table, relationship.to_column),
+        // A numeric key is compared under the relationship rule, so `Integer (2)` and
+        // `Decimal (2.0)` are one key rather than an orphan plus a duplicate.
+        from_keys: relationship
+            .from_rows
+            .iter()
+            .map(|(key, rows)| {
+                let key = crate::value::relationship_key_of(key);
+                let occurrence = Occurrence { key: key.clone(), total: rows.len(), rows: rows.iter().copied().take(MAX_REPORTED_ROWS).collect() };
+                (key, occurrence)
+            })
+            .collect(),
+        to_keys: relationship
+            .to_rows
+            .iter()
+            .map(|(key, rows)| {
+                let key = crate::value::relationship_key_of(key);
+                let occurrence = Occurrence { key: key.clone(), total: rows.len(), rows: rows.iter().copied().take(MAX_REPORTED_ROWS).collect() };
+                (key, occurrence)
+            })
+            .collect(),
     }
-}
-
-/// One validation bucket per row of `column`, keyed by the strict relationship identity (numbers
-/// by value, text by exact spelling), with the original key kept for the finding.
-fn column_occurrences(storage: &ModelStorage, table: usize, column: usize) -> BTreeMap<ScalarKey, Occurrence> {
-    let mut keys: BTreeMap<ScalarKey, Occurrence> = BTreeMap::new();
-    for row in 0..storage.table(table).map_or(0, TableStorage::row_count) {
-        let value = storage.value(table, column, row).unwrap_or(Scalar::Blank);
-        let key = ScalarKey::from(&value);
-        keys.entry(strict_relationship_key(&value)).or_insert_with(|| Occurrence { key, total: 0, rows: Vec::new() }).push(row);
-    }
-    keys
 }
 
 fn table_name(storage: &ModelStorage, table: usize) -> String {
@@ -589,8 +592,10 @@ fn column_name_of(storage: &ModelStorage, table: usize, column: usize) -> String
 /// Runs every per-relationship check and returns its summary plus its findings.
 fn check_relationship(facts: &RelationshipFacts) -> (RelationshipCheck, Vec<IntegrityFinding>) {
     let mut findings: Vec<IntegrityFinding> = Vec::new();
-    let from_unique = facts.from_keys.iter().filter(|(key, _)| !is_blank(key)).all(|(_, occurrence)| occurrence.total <= 1);
-    let to_unique = facts.to_keys.iter().filter(|(key, _)| !is_blank(key)).all(|(_, occurrence)| occurrence.total <= 1);
+    let from_unique =
+        facts.from_keys.iter().filter(|(key, _)| !is_blank(key) && !crate::value::is_nan_key(key)).all(|(_, occurrence)| occurrence.total <= 1);
+    let to_unique =
+        facts.to_keys.iter().filter(|(key, _)| !is_blank(key) && !crate::value::is_nan_key(key)).all(|(_, occurrence)| occurrence.total <= 1);
     let actual = match (from_unique, to_unique) {
         (true, true) => Cardinality::OneToOne,
         (false, true) => Cardinality::OneToMany,
@@ -598,14 +603,21 @@ fn check_relationship(facts: &RelationshipFacts) -> (RelationshipCheck, Vec<Inte
         (false, false) => Cardinality::ManyToMany,
     };
 
+    // A NaN foreign key is a distinct non-blank key (it is reported as an orphan), so it counts
+    // here even though it never matches.
     let from_keys = facts.from_keys.iter().filter(|(key, _)| !is_blank(key)).count();
+    // A NaN on the one side is a distinct non-blank key too (it is just never a match and never
+    // a duplicate), so the count includes it.
     let to_keys = facts.to_keys.iter().filter(|(key, _)| !is_blank(key)).count();
 
     let mut orphan_keys = 0usize;
     let mut orphan_rows = 0usize;
     let mut reported = 0usize;
     for (key, occurrence) in &facts.from_keys {
-        if is_blank(key) || facts.to_keys.contains_key(key) {
+        // A NaN key can never join, so it is reported as an orphan rather than silently skipped;
+        // a NaN on the one side is not a key at all, so it is never a match.
+        let matched = !crate::value::is_nan_key(key) && facts.to_keys.contains_key(key);
+        if is_blank(key) || matched {
             continue;
         }
         orphan_keys += 1;
@@ -640,7 +652,7 @@ fn check_relationship(facts: &RelationshipFacts) -> (RelationshipCheck, Vec<Inte
     let mut duplicate_to_keys = 0usize;
     let mut reported = 0usize;
     for (key, occurrence) in &facts.to_keys {
-        if is_blank(key) || occurrence.total <= 1 {
+        if is_blank(key) || crate::value::is_nan_key(key) || occurrence.total <= 1 {
             continue;
         }
         duplicate_to_keys += 1;
@@ -767,6 +779,9 @@ fn display_key(key: &ScalarKey) -> String {
     match key.to_scalar() {
         Scalar::Blank => "BLANK".to_string(),
         Scalar::String(text) => format!("`{text}`"),
+        // A numeric key is normalized to `Decimal` for comparison, so an integral one prints
+        // without the fraction: `key 7`, not `key 7.0`.
+        Scalar::Decimal(value) if value.fract() == 0.0 => format!("{value:.0}"),
         other => other.to_text(),
     }
 }

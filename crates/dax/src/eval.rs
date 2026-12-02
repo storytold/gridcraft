@@ -38,14 +38,14 @@ mod support;
 // The evaluator families link themselves in here and in `FAMILIES` below. Each family owns one
 // marker line in both lists, in `ALL_FAMILIES` order, so a family branch replaces exactly its own
 // line instead of inserting at a shared anchor and conflicting with its siblings.
-// aggregation
+mod aggregation;
 // date_time
 mod filter;
 // financial
-// information
-// logical
+mod information;
+mod logical;
 // math_trig
-// model_info
+mod model_info;
 mod other;
 mod parent_child;
 mod statistical;
@@ -62,7 +62,7 @@ use crate::ast::{BinaryOp, Literal, UnaryOp};
 use crate::binder::{BindError, Binder, BoundExpr};
 use crate::model::DataModel;
 use crate::storage::{ColumnKind, ModelStorage, StorageError, TableStorage};
-use crate::value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue, distinct_key, folded_key, relationship_key};
+use crate::value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue, distinct_key, fold_intersect, folded_key, relationship_key};
 
 use support::*;
 
@@ -107,14 +107,14 @@ pub const ALL_FAMILIES: &[&str] = &[
 /// assertion only holds for a build that links all of [`ALL_FAMILIES`]. Each family replaces its
 /// own marker line below with its `Family` entry.
 const FAMILIES: &[Family] = &[
-    // aggregation
+    Family { name: "aggregation", scalar: aggregation::call, table: aggregation::call_table },
     // date_time
     Family { name: "filter", scalar: filter::call, table: filter::call_table },
     // financial
-    // information
-    // logical
+    Family { name: "information", scalar: information::call, table: information::call_table },
+    Family { name: "logical", scalar: logical::call, table: logical::call_table },
     // math_trig
-    // model_info
+    Family { name: "model_info", scalar: model_info::call, table: model_info::call_table },
     Family { name: "other", scalar: other::call, table: other::call_table },
     Family { name: "parent_child", scalar: parent_child::call, table: parent_child::call_table },
     Family { name: "statistical", scalar: statistical::call, table: statistical::call_table },
@@ -189,8 +189,11 @@ impl FilterContext {
         self.tuples.clear();
     }
 
+    /// Sets a column filter. The keys keep their own variant so `column_value` can rebuild the
+    /// original scalar (`SELECTEDVALUE` must answer a date for a date filter); matching folds both
+    /// sides through [`folded_key`] instead.
     pub fn set(&mut self, table: usize, column: usize, values: impl IntoIterator<Item = ScalarKey>) {
-        self.filters.insert((table, column), values.into_iter().map(|key| folded_key(&key)).collect());
+        self.filters.insert((table, column), values.into_iter().collect());
     }
 
     pub fn remove_table(&mut self, table: usize) {
@@ -258,9 +261,16 @@ impl FilterContext {
 
     fn matches(&self, table: usize, column: usize, value: &Scalar) -> bool {
         match self.filters.get(&(table, column)) {
-            // Filter keys and values fold text the same way, so `VALUES`/`DISTINCTCOUNT` and the
-            // filters they feed agree on `"A"` and `"a"`.
-            Some(values) => values.contains(&distinct_key(value)),
+            // Both sides fold through the same rule, so text ignores case and a numeric key
+            // matches its other variants (a caller may insert keys into the public map directly).
+            Some(values) => {
+                // Fast path: the exact key is usually in the set; only a miss folds.
+                let exact = ScalarKey::from(value);
+                values.contains(&exact) || {
+                    let wanted = folded_key(&exact);
+                    values.iter().any(|allowed| folded_key(allowed) == wanted)
+                }
+            }
             None => true,
         }
     }
@@ -726,8 +736,12 @@ impl<'a> Evaluator<'a> {
             // Relationship identity: numbers compare by value across variants and text folds, the
             // same key the join itself uses, so an `Integer(2)` fact key finds a `Decimal(2.0)`
             // member and an exact large integer stays distinct.
-            let keys: BTreeSet<ScalarKey> =
-                other_rows.iter().filter_map(|row| storage.value(other, other_column, *row)).map(|value| relationship_key(&value)).collect();
+            let keys: BTreeSet<ScalarKey> = other_rows
+                .iter()
+                .filter_map(|row| storage.value(other, other_column, *row))
+                .map(|value| relationship_key(&value))
+                .filter(|key| !crate::value::is_nan_key(key))
+                .collect();
             // The BLANK member is the virtual member of the unmatched fact rows, but only while the
             // filter flows from the one side to the many side; reverse propagation keeps members by
             // selected membership.
@@ -738,6 +752,7 @@ impl<'a> Evaluator<'a> {
                 (0..storage.table(other).map_or(0, TableStorage::row_count))
                     .filter_map(|row| storage.value(other, other_column, row))
                     .map(|value| relationship_key(&value))
+                    .filter(|key| !crate::value::is_nan_key(key))
                     .collect()
             } else {
                 BTreeSet::new()
@@ -746,6 +761,10 @@ impl<'a> Evaluator<'a> {
             for row in rows {
                 let Some(value) = storage.value(table, self_column, row) else { continue };
                 let key = relationship_key(&value);
+                // A NaN serial has no ordering and never joins, so it is never a matching key.
+                if crate::value::is_nan_key(&key) {
+                    continue;
+                }
                 let kept = if many_side {
                     if blank_member {
                         key == ScalarKey::Blank || !related_keys.contains(&key) || keys.contains(&key)
@@ -851,8 +870,14 @@ impl<'a> Evaluator<'a> {
                 continue;
             };
             // Relationship identity, the same key the join itself uses.
-            let keys: BTreeSet<ScalarKey> =
-                self.table_inner(other, filters, visited).rows.iter().filter_map(|row| row.get(other_col)).map(relationship_key).collect();
+            let keys: BTreeSet<ScalarKey> = self
+                .table_inner(other, filters, visited)
+                .rows
+                .iter()
+                .filter_map(|row| row.get(other_col))
+                .map(relationship_key)
+                .filter(|key| !crate::value::is_nan_key(key))
+                .collect();
             // The related BLANK member is the virtual member of the unmatched fact rows only while
             // the filter flows from the one side to the many side; reverse propagation keeps the
             // members the filter selected.
@@ -862,7 +887,15 @@ impl<'a> Evaluator<'a> {
                 self.model
                     .tables
                     .get(other)
-                    .map(|table| table.rows.iter().filter_map(|row| row.get(other_col)).map(relationship_key).collect())
+                    .map(|table| {
+                        table
+                            .rows
+                            .iter()
+                            .filter_map(|row| row.get(other_col))
+                            .map(relationship_key)
+                            .filter(|key| !crate::value::is_nan_key(key))
+                            .collect()
+                    })
                     .unwrap_or_default()
             } else {
                 BTreeSet::new()
@@ -870,6 +903,10 @@ impl<'a> Evaluator<'a> {
             rows.retain(|row| {
                 let Some(value) = row.get(self_col) else { return false };
                 let key = relationship_key(value);
+                // A NaN serial has no ordering and never joins, so it is never a matching key.
+                if crate::value::is_nan_key(&key) {
+                    return false;
+                }
                 if many_side {
                     if blank_member {
                         key == ScalarKey::Blank || !related_keys.contains(&key) || keys.contains(&key)
@@ -1769,7 +1806,7 @@ impl<'a> Evaluator<'a> {
                 self.apply_filter(inner, &mut narrowed, inherited, ctx)?;
                 for (key, keys) in narrowed.filters {
                     let merged = match filters.filters.get(&key) {
-                        Some(existing) => existing.intersection(&keys).cloned().collect(),
+                        Some(existing) => fold_intersect(existing, &keys),
                         None => keys,
                     };
                     filters.set(key.0, key.1, merged);

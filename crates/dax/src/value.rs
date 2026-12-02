@@ -24,6 +24,10 @@ pub enum Scalar {
     /// Currency is an integer scaled by 10,000.
     #[serde(with = "currency_serde")]
     Currency(i64),
+    /// A decimal. A finite value is a JSON number; `NaN`/`Infinity` become `{"$decimal": "NaN"}`
+    /// so they survive a round trip (`serde_json` writes a non-finite float as `null`, which would
+    /// read back as BLANK).
+    #[serde(with = "decimal_serde")]
     Decimal(f64),
     /// DateTime is an OLE Automation serial: whole days since 1899-12-30 plus a time fraction.
     #[serde(with = "datetime_serde")]
@@ -49,21 +53,92 @@ mod currency_serde {
     }
 }
 
+mod decimals {
+    /// The JSON text of a non-finite value, or `None` when it is finite.
+    pub fn to_text(value: f64) -> Option<&'static str> {
+        if value.is_nan() {
+            Some("NaN")
+        } else if value == f64::INFINITY {
+            Some("Infinity")
+        } else if value == f64::NEG_INFINITY {
+            Some("-Infinity")
+        } else {
+            None
+        }
+    }
+
+    /// The value of a JSON text produced by [`to_text`].
+    pub fn from_text(text: &str) -> Option<f64> {
+        match text {
+            "NaN" => Some(f64::NAN),
+            "Infinity" => Some(f64::INFINITY),
+            "-Infinity" => Some(f64::NEG_INFINITY),
+            _ => None,
+        }
+    }
+}
+
+mod decimal_serde {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::decimals;
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Json {
+        Number(f64),
+        Tagged {
+            #[serde(rename = "$decimal")]
+            text: String,
+        },
+    }
+
+    pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+        match decimals::to_text(*value) {
+            Some(text) => Json::Tagged { text: text.to_string() }.serialize(serializer),
+            None => Json::Number(*value).serialize(serializer),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+        match Json::deserialize(deserializer)? {
+            Json::Number(value) => Ok(value),
+            Json::Tagged { text } => decimals::from_text(&text).ok_or_else(|| serde::de::Error::custom("unknown non-finite decimal")),
+        }
+    }
+}
+
 mod datetime_serde {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::decimals;
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Number {
+        Finite(f64),
+        Text(String),
+    }
 
     #[derive(Serialize, Deserialize)]
     struct Tagged {
         #[serde(rename = "$dateTime")]
-        value: f64,
+        value: Number,
     }
 
     pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
-        Tagged { value: *value }.serialize(serializer)
+        let value = match decimals::to_text(*value) {
+            Some(text) => Number::Text(text.to_string()),
+            None => Number::Finite(*value),
+        };
+        Tagged { value }.serialize(serializer)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
-        Ok(Tagged::deserialize(deserializer)?.value)
+        match Tagged::deserialize(deserializer)?.value {
+            Number::Finite(value) => Ok(value),
+            Number::Text(text) => decimals::from_text(&text).ok_or_else(|| serde::de::Error::custom("unknown non-finite serial")),
+        }
     }
 }
 
@@ -191,7 +266,11 @@ impl Scalar {
             (Scalar::String(a), Scalar::String(b)) => Some(a.to_lowercase().cmp(&b.to_lowercase())),
             (Scalar::String(_), _) | (_, Scalar::String(_)) => None,
             (Scalar::Boolean(a), Scalar::Boolean(b)) => Some(a.cmp(b)),
-            _ => self.to_number()?.partial_cmp(&other.to_number()?),
+            // Two keys of the same integer variant compare exactly: above 2^53 the `f64` route
+            // would report distinct values as equal, and `IN`/`=` must not.
+            (Scalar::Integer(a), Scalar::Integer(b)) => Some(a.cmp(b)),
+            (Scalar::Currency(a), Scalar::Currency(b)) => Some(a.cmp(b)),
+            _ => numeric_compare(self, other),
         }
     }
 
@@ -248,12 +327,74 @@ impl From<&Scalar> for ScalarKey {
     }
 }
 
+/// Compares two numeric scalars.
+///
+/// An `Integer` against a `Decimal`/`DateTime` is compared through `i128` when the decimal is
+/// integral, so a value above 2^53 is not rounded into its neighbour; every other pair uses the
+/// `f64` coercion DAX applies.
+fn numeric_compare(left: &Scalar, right: &Scalar) -> Option<Ordering> {
+    fn exact(value: &Scalar) -> Option<i128> {
+        match value {
+            Scalar::Integer(number) => Some(i128::from(*number)),
+            Scalar::Decimal(number) | Scalar::DateTime(number) if number.fract() == 0.0 && number.abs() < 9.2e18 => Some(*number as i128),
+            _ => None,
+        }
+    }
+    let integer_involved = matches!(left, Scalar::Integer(_) | Scalar::Currency(_)) || matches!(right, Scalar::Integer(_) | Scalar::Currency(_));
+    if integer_involved && let (Some(a), Some(b)) = (exact(left), exact(right)) {
+        return Some(a.cmp(&b));
+    }
+    left.to_number()?.partial_cmp(&right.to_number()?)
+}
+
+/// [`relationship_key_of`] for a value: the key a relationship index stores for it under the
+/// numeric rule.
+pub(crate) fn relationship_key_of_value(value: &Scalar) -> ScalarKey {
+    relationship_key_of(&ScalarKey::from(value))
+}
+
+/// [`relationship_key`] for a key that is already normalized-except-for-variant.
+pub(crate) fn relationship_key_of(key: &ScalarKey) -> ScalarKey {
+    match key {
+        ScalarKey::Integer(number) if number.unsigned_abs() <= (1 << 53) => ScalarKey::Decimal(order_bits(*number as f64)),
+        ScalarKey::Currency(number) if number.unsigned_abs() <= (1 << 53) => {
+            let major = *number as f64 / 10_000.0;
+            // The division must land back on the stored amount. Past roughly 2^49 hundredths it
+            // rounds, and two distinct currencies would then share one key.
+            if (major * 10_000.0).round() as i64 == *number { ScalarKey::Decimal(order_bits(major)) } else { key.clone() }
+        }
+        // A NaN serial has no ordering and never joins, so it keeps its own variant instead of
+        // folding onto a `Decimal` NaN with the same bits.
+        ScalarKey::DateTime(serial) if !bits_order(*serial).is_nan() => ScalarKey::Decimal(*serial),
+        other => other.clone(),
+    }
+}
+
+/// Intersects two key sets under [`folded_key`], keeping the left-hand representatives.
+///
+/// Two filters that allow `"East"` and `"east"` accept the same rows, so their intersection must
+/// not be empty; the same holds for `Integer(2)` and `Decimal(2.0)`.
+pub(crate) fn fold_intersect(left: &BTreeSet<ScalarKey>, right: &BTreeSet<ScalarKey>) -> BTreeSet<ScalarKey> {
+    let right: BTreeSet<ScalarKey> = right.iter().map(folded_key).collect();
+    left.iter().filter(|key| right.contains(&folded_key(key))).cloned().collect()
+}
+
+/// Whether a key holds a NaN value, which never joins and is never a relationship key.
+pub(crate) fn is_nan_key(key: &ScalarKey) -> bool {
+    match key {
+        ScalarKey::Decimal(bits) | ScalarKey::DateTime(bits) => bits_order(*bits).is_nan(),
+        _ => false,
+    }
+}
+
 /// The same key with text folded to lower case: the rule filter keys and the values they are
 /// compared with share, so a filter set from `VALUES` matches every spelling of the value.
 pub(crate) fn folded_key(key: &ScalarKey) -> ScalarKey {
     match key {
         ScalarKey::String(text) => ScalarKey::String(text.to_lowercase()),
-        other => other.clone(),
+        // Numbers fold to one variant too, so a filter key built from `Integer(3)` matches a
+        // column cell stored as `Decimal(3.0)` (a promoted column) and vice versa.
+        other => relationship_key_of(other),
     }
 }
 
@@ -263,10 +404,10 @@ pub(crate) fn folded_key(key: &ScalarKey) -> ScalarKey {
 /// `DISTINCTCOUNT`, `DISTINCTCOUNTNOBLANK`, `VALUES`/`DISTINCT` and the storage dictionary all use
 /// this, so a faithful model and a row-scanned one count the same values.
 pub(crate) fn distinct_key(value: &Scalar) -> ScalarKey {
-    match value {
-        Scalar::String(text) => ScalarKey::String(text.to_lowercase()),
-        other => ScalarKey::from(other),
-    }
+    // Text folds by case and numbers fold by value: a promoted column can hold `Integer(2)` and
+    // `Decimal(2.0)` in the same cell family, and DAX counts that as one value. The relationship
+    // rule keeps the conversions exact (and NaN distinct).
+    folded_key(&ScalarKey::from(value))
 }
 
 /// The key a relationship match uses: numbers compare by value, so an `Integer(2)` key and a
@@ -279,16 +420,6 @@ pub(crate) fn relationship_key(value: &Scalar) -> ScalarKey {
     }
 }
 
-/// The key a relationship *identity* uses for validation indexes: numbers compare by value across
-/// `Integer`/`Currency`/`Decimal` exactly up to `f64`'s range, larger integers keep their identity,
-/// and text keeps its exact spelling (`strict_eq` is case-sensitive).
-pub(crate) fn strict_relationship_key(value: &Scalar) -> ScalarKey {
-    match exact_number(value) {
-        Some(number) => ScalarKey::Decimal(order_bits(if number == 0.0 { 0.0 } else { number })),
-        None => ScalarKey::from(value),
-    }
-}
-
 /// The numeric value of a variant that an `f64` holds exactly.
 ///
 /// `Integer` and `Currency` are compared through their exact representation only up to 2^53:
@@ -298,7 +429,12 @@ fn exact_number(value: &Scalar) -> Option<f64> {
     const LIMIT: i64 = 1 << 53;
     match value {
         Scalar::Integer(number) if number.unsigned_abs() <= LIMIT as u64 => Some(*number as f64),
-        Scalar::Currency(number) if number.unsigned_abs() <= LIMIT as u64 => Some(*number as f64 / 10_000.0),
+        Scalar::Currency(number) if number.unsigned_abs() <= LIMIT as u64 => {
+            let major = *number as f64 / 10_000.0;
+            // The same round-trip rule the relationship key uses, so `strict_eq` and the join
+            // indexes cannot disagree about an amount that does not survive the division.
+            if (major * 10_000.0).round() as i64 == *number { Some(major) } else { None }
+        }
         Scalar::Decimal(number) | Scalar::DateTime(number) => Some(*number),
         _ => None,
     }
@@ -336,6 +472,12 @@ impl ScalarKey {
 /// A `DateTime` serial as DAX prints it: `M/D/YYYY H:MM:SS AM/PM`.
 fn datetime_text(serial: f64) -> String {
     use chrono::Datelike;
+
+    // A non-finite serial is not a date: print the value itself instead of a fabricated one
+    // (`NaN.floor() as i64` is 0, which would render as 1899-12-30 noon).
+    if !serial.is_finite() {
+        return serial.to_string();
+    }
     let epoch = chrono::NaiveDate::from_ymd_opt(1899, 12, 30);
     let Some(epoch) = epoch else { return serial.to_string() };
     let mut seconds = ((serial - serial.floor()) * 86_400.0).round() as i64;
@@ -441,5 +583,54 @@ impl EvalError {
 
     pub fn not_implemented(name: &str) -> Self {
         EvalError::new(format!("DAX function `{name}` is not implemented by this evaluator"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinct_keys_treat_one_number_as_one_value() {
+        assert_eq!(distinct_key(&Scalar::Integer(2)), distinct_key(&Scalar::Decimal(2.0)));
+        assert_eq!(distinct_key(&Scalar::Currency(20_000)), distinct_key(&Scalar::Decimal(2.0)));
+        assert_eq!(distinct_key(&Scalar::String("A".into())), distinct_key(&Scalar::String("a".into())));
+        assert_ne!(distinct_key(&Scalar::Integer(2)), distinct_key(&Scalar::Integer(3)));
+        // A non-finite serial prints as itself, not as a fabricated calendar date.
+        assert_eq!(Scalar::DateTime(f64::NAN).to_dax_text(), "NaN");
+    }
+
+    #[test]
+    fn non_finite_values_survive_a_json_round_trip() {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for scalar in [Scalar::Decimal(value), Scalar::DateTime(value)] {
+                let json = serde_json::to_value(&scalar).expect("serialize");
+                let back: Scalar = serde_json::from_value(json.clone()).expect("deserialize");
+                assert_eq!(format!("{back:?}"), format!("{scalar:?}"), "round trip through {json}");
+            }
+        }
+        // A finite decimal keeps its natural JSON number, and text is still text.
+        assert_eq!(serde_json::to_value(Scalar::Decimal(1.5)).expect("serialize"), serde_json::json!(1.5));
+        let text: Scalar = serde_json::from_value(serde_json::json!("NaN")).expect("deserialize");
+        assert_eq!(text, Scalar::String("NaN".into()));
+    }
+
+    #[test]
+    fn relationship_keys_normalize_only_what_is_exact() {
+        // Integer and currency amounts fold onto the decimal key a decimal column uses.
+        assert_eq!(relationship_key_of(&ScalarKey::Integer(2)), relationship_key_of(&ScalarKey::Decimal(order_bits(2.0))));
+        assert_eq!(relationship_key_of(&ScalarKey::Currency(20_000)), relationship_key_of(&ScalarKey::Decimal(order_bits(2.0))));
+        // A currency amount whose major-unit division cannot round-trip keeps its own key.
+        let huge = 5_500_000_000_000_001_i64;
+        assert_ne!(
+            relationship_key_of(&ScalarKey::Currency(huge)),
+            relationship_key_of(&ScalarKey::Currency(huge + 1)),
+            "two distinct currency keys must not collapse"
+        );
+        // A NaN serial never joins, so it keeps its variant instead of matching a decimal NaN.
+        assert_ne!(
+            relationship_key_of(&ScalarKey::from(&Scalar::DateTime(f64::NAN))),
+            relationship_key_of(&ScalarKey::from(&Scalar::Decimal(f64::NAN))),
+        );
     }
 }

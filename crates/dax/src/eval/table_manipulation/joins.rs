@@ -328,6 +328,15 @@ fn related_key_column(ev: &Evaluator<'_>, left: usize, right: usize, column: &st
     })
 }
 
+/// The key a natural join compares: text folds to the model collation, every other type keeps its
+/// exact scalar key. A join does not coerce, so `Integer(2)` and `Decimal(2.0)` do not match.
+fn join_key(value: &Scalar) -> ScalarKey {
+    match ScalarKey::from(value) {
+        ScalarKey::String(text) => ScalarKey::String(text.to_lowercase()),
+        key => key,
+    }
+}
+
 /// `NATURALINNERJOIN`/`NATURALLEFTOUTERJOIN`. The result keeps every left column and appends the
 /// right columns that did not take part in the join.
 fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer: bool) -> Result<TableValue, EvalError> {
@@ -342,19 +351,14 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
 
     let mut matches: BTreeMap<Vec<ScalarKey>, Vec<usize>> = BTreeMap::new();
     for (index, row) in right.rows.iter().enumerate() {
-        let key: Vec<ScalarKey> = common
-            .iter()
-            .map(|(_, right_column)| row.get(*right_column).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
-            .collect();
+        let key: Vec<ScalarKey> = common.iter().map(|(_, right_column)| row.get(*right_column).map(join_key).unwrap_or(ScalarKey::Blank)).collect();
         matches.entry(key).or_default().push(index);
     }
 
     let mut rows = Vec::new();
     for left_row in &left.rows {
-        let key: Vec<ScalarKey> = common
-            .iter()
-            .map(|(left_column, _)| left_row.get(*left_column).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
-            .collect();
+        let key: Vec<ScalarKey> =
+            common.iter().map(|(left_column, _)| left_row.get(*left_column).map(join_key).unwrap_or(ScalarKey::Blank)).collect();
         match matches.get(&key) {
             Some(indices) => {
                 if rows.len() + indices.len() > MAX_GENERATED_ROWS {
@@ -676,10 +680,7 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
     let mut positions: BTreeMap<Vec<ScalarKey>, usize> = BTreeMap::new();
     for (position, row_index) in order.iter().enumerate() {
         let Some(row) = index_table.rows.get(*row_index) else { continue };
-        let key: Vec<ScalarKey> = common
-            .iter()
-            .map(|(_, right_column)| row.get(*right_column).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
-            .collect();
+        let key: Vec<ScalarKey> = common.iter().map(|(_, right_column)| row.get(*right_column).map(join_key).unwrap_or(ScalarKey::Blank)).collect();
         positions.entry(key).or_insert(position);
     }
 
@@ -690,10 +691,7 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
 
     let mut rows = Vec::new();
     for row in &table.rows {
-        let key: Vec<ScalarKey> = common
-            .iter()
-            .map(|(left_column, _)| row.get(*left_column).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
-            .collect();
+        let key: Vec<ScalarKey> = common.iter().map(|(left_column, _)| row.get(*left_column).map(join_key).unwrap_or(ScalarKey::Blank)).collect();
         let Some(position) = positions.get(&key) else { continue };
         let mut output: Vec<Scalar> = table
             .columns
