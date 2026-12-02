@@ -30,7 +30,7 @@ pub(crate) fn dispatch(command: Command, io: &mut Io) -> Result<i32, CliError> {
 
 fn exec(io: &mut Io, s: &mut Session, id: &str, params: Value) -> Result<Value, CliError> {
     let r = s.execute_headless(id, params).map_err(CliError::engine);
-    if id == "file.open"
+    if matches!(id, "file.open" | "file.save" | "file.saveAs" | "file.saveBytes")
         && let Ok(value) = &r
         && let Some(warnings) = value.get("warnings").and_then(Value::as_array)
     {
@@ -178,6 +178,9 @@ fn convert(a: &ConvertArgs, io: &mut Io) -> Result<(), CliError> {
         let result = exec(io, &mut s, "file.exportPdf", json!({"path": out}))?;
         errln!(io, "wrote {out} ({} bytes, {} pages)", result["bytes"], result["pages"]);
         return Ok(());
+    }
+    for warning in gridcraft_engine::cmd::file::save_losses(&s, "file.save", &json!({"path": out})).messages() {
+        errln!(io, "Warning: {warning}");
     }
     let d = s.doc().map_err(CliError::engine)?;
     let bytes = gridcraft_engine::io::save_file_bytes(&d.wb, out).map_err(CliError::engine)?;
