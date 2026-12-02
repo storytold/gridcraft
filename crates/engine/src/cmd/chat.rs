@@ -11,7 +11,7 @@ use std::sync::Arc;
 use gridcraft_model::chat::{self, Chat, ChatAuthor, ChatMessage};
 use serde_json::{Value as Json, json};
 
-use super::*;
+use super::{CommandSpec, EngineError, Result, Session, bad, bool_param, cmd, has_doc, str_param};
 use crate::collab;
 
 pub fn specs() -> Vec<CommandSpec> {

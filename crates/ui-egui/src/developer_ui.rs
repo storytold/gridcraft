@@ -19,6 +19,13 @@ use crate::SheetApp;
 use crate::icons::Icon;
 use crate::widgets::{big_button, small_button};
 
+/// A workbook ribbon's tabs: each tab's name and its groups.
+type RibbonTabs = std::rc::Rc<Vec<(String, Vec<RibbonGroup>)>>;
+/// A workbook ribbon as read: its tabs and whether they're editable.
+type RibbonRead = (RibbonTabs, bool);
+/// The remembered ribbon: (workbook uid, workbook pointer, tabs, editable).
+type BookRibbon = (u64, usize, RibbonTabs, bool);
+
 /// The Developer tab's windows.
 #[derive(Default)]
 pub struct DevState {
@@ -26,8 +33,8 @@ pub struct DevState {
     pub editor: Option<Editor>,
     pub security: bool,
     pub buttons: Option<ButtonsWindow>,
-    /// The workbook's ribbon as last read: (workbook uid, workbook pointer, tabs, editable).
-    book: Option<(u64, usize, std::rc::Rc<Vec<(String, Vec<RibbonGroup>)>>, bool)>,
+    /// The workbook's ribbon as last read.
+    book: Option<BookRibbon>,
     /// Workbooks whose "macros disabled" bar was shown (once per workbook).
     notice_seen: std::collections::HashSet<u64>,
 }
@@ -75,7 +82,7 @@ fn language() -> String {
 
 /// Names a painted button for screen readers (and tests).
 fn named(resp: egui::Response, label: &str) -> egui::Response {
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     resp
 }
 
@@ -118,7 +125,7 @@ pub fn ribbon(app: &mut SheetApp, ui: &mut Ui) {
 }
 
 /// The workbook's ribbon tabs (GridCraft tab name, groups), read again when the workbook changed.
-fn book(app: &mut SheetApp) -> (std::rc::Rc<Vec<(String, Vec<RibbonGroup>)>>, bool) {
+fn book(app: &mut SheetApp) -> RibbonRead {
     let Some(d) = app.session.active() else { return Default::default() };
     let key = (d.uid, std::sync::Arc::as_ptr(&d.wb) as usize);
     if let Some((uid, ptr, tabs, editable)) = &app.dev.book
@@ -237,7 +244,7 @@ fn buttons_window(app: &mut SheetApp, ctx: &egui::Context) {
     let (tabs, editable) = book(app);
     let mut remove = None;
     egui::Window::new(app.ui.language.tr("Ribbon Buttons"))
-        .id(egui::Id::new("dev_buttons"))
+        .id(egui::Id::unique("dev_buttons"))
         .collapsible(false)
         .resizable(false)
         .default_width(480.0)
@@ -413,7 +420,7 @@ fn macros_window(app: &mut SheetApp, ctx: &egui::Context) {
     let mut to_ribbon: Option<String> = None;
     let enabled = gridcraft_engine::cmd::developer::macros_allowed(&app.session);
     egui::Window::new(app.ui.language.tr("Macros"))
-        .id(egui::Id::new("dev_macros"))
+        .id(egui::Id::unique("dev_macros"))
         .collapsible(false)
         .resizable(false)
         .default_width(460.0)
@@ -519,7 +526,7 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
     let mut open = true;
     let title = format!("{} — {}", app.ui.language.tr("Visual Basic"), app.session.active().map(|d| d.display_title()).unwrap_or_default());
     egui::Window::new(title)
-        .id(egui::Id::new("dev_editor"))
+        .id(egui::Id::unique("dev_editor"))
         .collapsible(false)
         .resizable(true)
         .default_size(vec2(820.0, 520.0))
@@ -640,7 +647,7 @@ fn security_window(app: &mut SheetApp, ctx: &egui::Context) {
     let mut open = true;
     let level = app.session.prefs.macro_security.clone();
     egui::Window::new(app.ui.language.tr("Macro Security"))
-        .id(egui::Id::new("dev_security"))
+        .id(egui::Id::unique("dev_security"))
         .collapsible(false)
         .resizable(false)
         .open(&mut open)

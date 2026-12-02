@@ -286,7 +286,7 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
     let mut action = DialogAction::Keep;
     // A form with a multi-line field (code, say) gets room for its lines.
     let wide = matches!(&st.dialog.content, plugin::dialog::Content::Form { fields } if fields.iter().any(|f| f.multiline));
-    egui::Modal::new(egui::Id::new("plugin_dialog")).show(ctx, |ui| {
+    egui::Modal::new(egui::Id::unique("plugin_dialog")).show(ctx, |ui| {
         ui.set_width(if wide { 640.0 } else { 460.0 });
         if !st.dialog.title.is_empty() {
             ui.label(egui::RichText::new(&st.dialog.title).strong().size(15.0).color(t.text));
@@ -506,7 +506,7 @@ pub fn ribbon_groups(app: &mut SheetApp, ui: &mut Ui, tab: &str, separate_first:
 
 /// Names the button for screen readers (and tests).
 fn labelled(resp: egui::Response, label: &str) -> egui::Response {
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     resp
 }
 
@@ -607,6 +607,9 @@ pub struct ConfirmOff {
     pub dependents: Vec<String>,
 }
 
+/// A required add-in's name and what came of it: its folder and release, or why it failed.
+type RequirementResult = (String, Result<(std::path::PathBuf, Option<String>), String>);
+
 /// What a download thread hands back.
 enum Done {
     /// Downloaded; the add-ins that need it don't accept its version (the messages).
@@ -614,7 +617,7 @@ enum Done {
     /// Unpacked into this folder (from this release).
     Unpacked(std::path::PathBuf),
     /// Required add-ins: per add-in, its folder and release, or why it failed.
-    Requirements(Vec<(String, Result<(std::path::PathBuf, Option<String>), String>)>),
+    Requirements(Vec<RequirementResult>),
 }
 
 impl Install {

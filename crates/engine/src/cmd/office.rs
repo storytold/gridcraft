@@ -305,6 +305,7 @@ fn rows_of(r: RangeRef, first: u32, last: u32) -> RangeRef {
     RangeRef::new(CellRef::new(first, r.start.col), CellRef::new(last, r.end.col))
 }
 
+#[allow(clippy::cognitive_complexity)] // One match table routes every property and method step; splitting it would scatter the path grammar.
 fn resolve(s: &Session, path: &[Step]) -> R<Obj> {
     let mut obj = Obj::Root;
     for step in path {

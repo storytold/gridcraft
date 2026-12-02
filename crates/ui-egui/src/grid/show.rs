@@ -42,6 +42,7 @@ fn kept_cf(app: &mut SheetApp, wb: &Workbook, si: usize) -> CfCache {
     }
 }
 
+#[allow(clippy::cognitive_complexity)] // The frame's layers (scrollbars, cells, overlays) are painted in one pass.
 pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     let available = ui.available_rect_before_wrap();

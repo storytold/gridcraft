@@ -16,6 +16,9 @@ use serde_json::{Value as Json, json};
 const PLUGIN: &str = "org.gridcraft.test-protocol";
 const QUIET: &str = "org.gridcraft.test-quiet";
 
+/// A named test in the run list: the label it prints and the function it calls.
+type Case = (&'static str, fn(&std::path::Path));
+
 fn main() {
     if std::env::args().any(|a| a == "--serve-plugin") {
         serve();
@@ -23,7 +26,7 @@ fn main() {
     }
     gridcraft_engine::plugin::set_host_language("it");
     let dir = setup();
-    let tests: [(&str, fn(&std::path::Path)); 6] = [
+    let tests: [Case; 6] = [
         ("initialize_announces_features_and_language", initialize_announces_features_and_language),
         ("commands_see_the_document", commands_see_the_document),
         ("open_results_are_checked_and_returned", open_results_are_checked_and_returned),

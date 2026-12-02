@@ -16,13 +16,16 @@ use serde_json::{Value as Json, json};
 
 const PLUGIN: &str = "org.gridcraft.test-protocol-21";
 
+/// A named test in the run list: the label it prints and the function it calls.
+type Case = (&'static str, fn(&std::path::Path));
+
 fn main() {
     if std::env::args().any(|a| a == "--serve-plugin") {
         serve();
         return;
     }
     let dir = setup();
-    let tests: [(&str, fn(&std::path::Path)); 7] = [
+    let tests: [Case; 7] = [
         ("initialize_announces_protocol_2_2", initialize_announces_protocol_2_2),
         ("functions_know_their_workbook", functions_know_their_workbook),
         ("document_opened_comes_before_the_first_calculation", document_opened_comes_before_the_first_calculation),

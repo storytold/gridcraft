@@ -489,6 +489,7 @@ fn the_fragment_is_read_as_craft_live_writes_it() {
 // ---------------------------------------------------------------- seeding, joining, saving
 
 #[test]
+#[allow(clippy::cognitive_complexity)] // One scenario walks a room from seed to save, keeping the phases in order.
 fn seed_join_converge_and_save() {
     let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
     let ada = w.add(config("ada", "edit", true));

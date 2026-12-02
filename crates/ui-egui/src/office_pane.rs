@@ -175,13 +175,16 @@ struct PendingEval {
     host: Option<(String, u64)>,
 }
 
+/// The answers to `office.eval` calls that arrived: each call's number and its value or error.
+type EvalAnswers = std::sync::Arc<std::sync::Mutex<Vec<(u64, Result<String, String>)>>>;
+
 /// The control channel's `office.eval` calls: their answers arrive from the host, maybe from
 /// another thread, into `done`; [`finish_evals`] passes them on, or gives up at the deadline.
 #[derive(Default)]
 pub struct Evals {
     token: u64,
     pending: Vec<PendingEval>,
-    done: std::sync::Arc<std::sync::Mutex<Vec<(u64, Result<String, String>)>>>,
+    done: EvalAnswers,
 }
 
 impl Evals {

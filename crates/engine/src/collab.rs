@@ -1008,6 +1008,7 @@ fn process_exited(s: &mut Session, plugin: &str, why: &str) -> bool {
     any
 }
 
+#[allow(clippy::cognitive_complexity)] // One router fans the plugin's incoming messages out; each arm stays a few lines.
 fn handle(s: &mut Session, p: Pushed) -> bool {
     let msg = match p.incoming {
         Incoming::Message(m) => m,

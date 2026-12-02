@@ -164,7 +164,7 @@ pub fn title_button(app: &mut SheetApp, ui: &mut Ui, h: f32) {
         ui.painter().galley(badge.center() - galley.size() / 2.0, galley, Color32::WHITE);
     }
     let label = if count > 0 { format!("Chat, {count} unread") } else { "Chat".to_string() };
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     if resp.on_hover_text(if count > 0 { label.clone() } else { "Chat with the people working on this workbook".into() }).clicked() {
         toggle(app, None);
     }
@@ -176,7 +176,7 @@ pub fn title_button(app: &mut SheetApp, ui: &mut Ui, h: f32) {
 pub fn menu(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let more = crate::widgets::icon_button(ui, Icon::More, t.text_dim, "Chat options", vec2(22.0, 22.0));
-    more.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Chat options"));
+    more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Chat options"));
     egui::Popup::menu(&more).width(250.0).show(|ui| {
         if ui.button("Export as Text").clicked() {
             export(app, ui, "text");
@@ -299,6 +299,7 @@ enum Action {
     Delete(String),
 }
 
+#[allow(clippy::too_many_arguments)] // The message's context and theme travel together; one call site.
 fn message(ui: &mut Ui, c: &Chat, m: &ChatMessage, me: &str, names: &[String], now: f64, offset: i32, t: &Tokens) -> Option<Action> {
     let mut action = None;
     let inner = ui.horizontal_top(|ui| {
@@ -410,7 +411,7 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
     let names = names(app);
     let typing = app.session.active_room().map(|r| r.typing_names()).unwrap_or_default();
     let offset = app.chat.utc_offset_min;
-    let input_id = egui::Id::new("chat_input");
+    let input_id = egui::Id::unique("chat_input");
     let mut actions = Vec::new();
     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
         // The box (at the bottom).
@@ -517,7 +518,7 @@ fn confirm_clear(app: &mut SheetApp, ui: &mut Ui) {
     if !app.chat.confirm_clear {
         return;
     }
-    let modal = egui::Modal::new(egui::Id::new("chat_clear")).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("chat_clear")).show(ui.ctx(), |ui| {
         ui.set_width(320.0);
         ui.label(egui::RichText::new("Clear the chat").font(theme::ui_bold(15.0)));
         ui.add_space(6.0);

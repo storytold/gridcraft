@@ -559,7 +559,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     let ctx = context(s);
     let reply = gridcraft_plugin::run_command_with(plugin, command, params, ctx, &mut |m, p| super::developer::host_call(s, plugin, m, p));
     // A batch that fails later must also undo the workbook writes the plugin made while it ran.
-    let host_writes = if reply.as_ref().map_or(false, |r| !r.commands.is_empty()) { before_host.clone() } else { None };
+    let host_writes = if reply.as_ref().is_ok_and(|r| !r.commands.is_empty()) { before_host.clone() } else { None };
     s.journal.truncate(journal_at);
     if let Some((uid, wb, sel, undo_len)) = before_host
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
@@ -574,18 +574,18 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     let reply = reply.map_err(|e| bad(ID, e))?;
     // A file the plugin asks to open must be one GridCraft can open; otherwise the command fails
     // before anything changed — including the writes the plugin made while it ran.
-    if let Some(o) = &reply.open {
-        if let Err(e) = check_open(o) {
-            if let Some((uid, wb, sel, undo_len)) = host_writes
-                && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
-            {
-                d.undo.truncate(undo_len);
-                d.wb = wb;
-                d.selection = sel;
-                d.calc.rebuild(&d.wb);
-            }
-            return Err(bad(ID, format!("{plugin} › {command}: {e}")));
+    if let Some(o) = &reply.open
+        && let Err(e) = check_open(o)
+    {
+        if let Some((uid, wb, sel, undo_len)) = host_writes
+            && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
+        {
+            d.undo.truncate(undo_len);
+            d.wb = wb;
+            d.selection = sel;
+            d.calc.rebuild(&d.wb);
         }
+        return Err(bad(ID, format!("{plugin} › {command}: {e}")));
     }
     // An Office add-in's command opens its task pane or calls its function: nothing runs here.
     if let Some(office) = reply.office {

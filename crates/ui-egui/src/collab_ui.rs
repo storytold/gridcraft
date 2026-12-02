@@ -260,10 +260,10 @@ pub fn people_circles(app: &mut SheetApp, ui: &mut Ui, slots: usize) {
     for p in others.iter().take(others_shown) {
         let center = pos2(x, y);
         person_circle(ui, center, p.color, &initials(&p.name), t.window);
-        let id = ui.id().with(("person", p.client));
+        let id = ui.scope_id().with(("person", p.client));
         let resp = ui.interact(Rect::from_center_size(center, vec2(CIRCLE, CIRCLE)), id, egui::Sense::click());
         let name = p.name.clone();
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
         if resp.on_hover_text(&p.name).clicked() {
             clicked = Some((*p).clone());
         }
@@ -275,23 +275,23 @@ pub fn people_circles(app: &mut SheetApp, ui: &mut Ui, slots: usize) {
         person_circle(ui, center, t.hover, "", t.window);
         ui.painter().circle_stroke(center, CIRCLE / 2.0, Stroke::new(1.0, t.separator));
         ui.painter().text(center, Align2::CENTER_CENTER, &label, theme::ui_bold(CIRCLE * 0.38), t.text);
-        let resp = ui.interact(Rect::from_center_size(center, vec2(CIRCLE, CIRCLE)), ui.id().with("people_more"), egui::Sense::hover());
+        let resp = ui.interact(Rect::from_center_size(center, vec2(CIRCLE, CIRCLE)), ui.scope_id().with("people_more"), egui::Sense::hover());
         let mut hidden: Vec<String> = others.iter().skip(others_shown).map(|p| p.name.clone()).collect();
         if shown == 0
             && let Some(p) = everyone.iter().find(|p| p.you)
         {
             hidden.push(format!("{} (you)", p.name));
         }
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
         resp.on_hover_text(hidden.join("\n"));
         x += CIRCLE_STEP;
     }
     if let Some(p) = you {
         let center = pos2(x, y);
         person_circle(ui, center, p.color, &initials(&p.name), t.window);
-        let resp = ui.interact(Rect::from_center_size(center, vec2(CIRCLE, CIRCLE)), ui.id().with("person_you"), egui::Sense::click());
+        let resp = ui.interact(Rect::from_center_size(center, vec2(CIRCLE, CIRCLE)), ui.scope_id().with("person_you"), egui::Sense::click());
         let name = format!("{} (you)", p.name);
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
         if resp.on_hover_text(&name).clicked() {
             clicked = Some(p.clone());
         }
@@ -378,7 +378,7 @@ pub fn share_button(app: &mut SheetApp, ui: &mut Ui, h: f32) {
         }
     }
     ui.painter().text(pos2(rect.left() + 27.0, rect.center().y), Align2::LEFT_CENTER, &label, font, t.text);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, state.label()));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, state.label()));
     let resp = resp.on_hover_text(state.says());
     if state == ShareState::Off {
         if resp.clicked() {
@@ -386,7 +386,7 @@ pub fn share_button(app: &mut SheetApp, ui: &mut Ui, h: f32) {
         }
         return;
     }
-    egui::Popup::menu(&resp).id(egui::Id::new("live_session_popover")).width(260.0).show(|ui| session_popover(app, ui, state));
+    egui::Popup::menu(&resp).id(egui::Id::unique("live_session_popover")).width(260.0).show(|ui| session_popover(app, ui, state));
 }
 
 /// The session's popover: the room, who's here, Copy invitation and Leave.
@@ -453,7 +453,7 @@ fn session_popover(app: &mut SheetApp, ui: &mut Ui, state: ShareState) {
             ui.painter().text(center, Align2::CENTER_CENTER, initials(&p.name), theme::ui_bold(small * 0.38), text_on(p.color));
             let name = if p.you { format!("{} (you)", p.name) } else { p.name.clone() };
             ui.painter().text(pos2(center.x + small / 2.0 + 8.0, r.center().y), Align2::LEFT_CENTER, &name, theme::ui_font(12.5), t.text);
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name));
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
             if resp.on_hover_text("Show their selection").clicked() {
                 clicked = Some(p.clone());
             }
@@ -539,12 +539,15 @@ pub fn tag_alpha(since_move_ms: f64, hovered: bool) -> f32 {
     (1.0 - (since_move_ms - TAG_MS) / TAG_FADE_MS).clamp(0.0, 1.0) as f32
 }
 
+/// A pane as painted: its rows, its columns, and its clip rectangle.
+type PaneQuads = [((u32, u32), (u32, u32), Rect)];
+
 /// Others' name tags, painted after the headers: above the top edge of their selection (the
 /// range holding their active cell), in the column headers when it's at the top of the view, so
 /// they don't cover the cells. A tag fades out a few seconds after its person stops moving and
 /// comes back while the pointer is over their outline. `quads` are the panes (rows, columns,
 /// clip) as painted.
-pub fn paint_remote_tags(p: &Painter, geo: &Geo, sh: &Sheet, app: &SheetApp, quads: &[((u32, u32), (u32, u32), Rect)]) {
+pub fn paint_remote_tags(p: &Painter, geo: &Geo, sh: &Sheet, app: &SheetApp, quads: &PaneQuads) {
     let Some(d) = app.session.active() else { return };
     let si = d.wb.active_sheet.get();
     let Some(room) = app.session.active_room() else { return };
