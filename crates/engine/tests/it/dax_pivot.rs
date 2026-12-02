@@ -166,7 +166,7 @@ fn the_package_carries_the_pivot_table_and_cache_definitions() {
     // connection, and the workbook declares the cache.
     let names: Vec<String> = {
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(package.clone())).expect("zip");
-        (0..archive.len()).map(|i| archive.by_index(i).expect("entry").name().to_string()).collect()
+        (0..archive.len()).map(|i| archive.by_index(i).expect("entry").name().expect("entry name").to_string()).collect()
     };
     assert!(names.iter().any(|name| name.starts_with("xl/pivotTables/pivotTable")), "{names:?}");
     assert!(names.iter().any(|name| name.starts_with("xl/pivotCache/pivotCacheDefinition")), "{names:?}");
