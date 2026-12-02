@@ -122,6 +122,9 @@ def native_sheet(action):
         capture_output=True, timeout=15,
     )
     if result.returncode:
+        # A newly opened Safari window can change title as System Events resolves it.
+        if (action.startswith("page:") or action in {"inspect", "confirm-webpage"}) and "(-1728)" in result.stderr:
+            return "window-changing"
         raise RuntimeError(f"macOS denied or failed Safari native UI access ({action}): {result.stderr.strip()}")
     return result.stdout.strip()
 
