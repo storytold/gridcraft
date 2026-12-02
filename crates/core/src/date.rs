@@ -13,7 +13,7 @@ pub enum DateSystem {
     D1904,
 }
 
-/// The order of calendar components (MDY, DMY, YMD).
+/// The order of calendar components (MDY, DMY, YMD, YDM).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum DateOrder {
     #[default]

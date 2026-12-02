@@ -66,7 +66,7 @@ pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
             && cell.formula.is_none()
             && code != "@"
         {
-            let order = gridcraft_numfmt::NumberFormat::parse(code).date_order().unwrap_or(gridcraft_core::DateOrder::Mdy);
+            let order = parsed(code).date_order().unwrap_or(gridcraft_core::DateOrder::Mdy);
             if text_needs_quote_prefix(t, wb.date_system, order) {
                 return format!("'{raw}");
             }

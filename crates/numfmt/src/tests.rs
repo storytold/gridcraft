@@ -282,10 +282,30 @@ fn dates_and_times() {
     assert_eq!(f("YYYY-MM-DD", 46302.0), "2026-10-07");
     for (code, order) in [
         ("dd/mm/yyyy", Some(gridcraft_core::DateOrder::Dmy)),
+        ("d/m/yyyy", Some(gridcraft_core::DateOrder::Dmy)),
+        ("dd.mm.yyyy", Some(gridcraft_core::DateOrder::Dmy)),
+        ("dd-mm-yyyy", Some(gridcraft_core::DateOrder::Dmy)),
+        ("d-mmm-yy", Some(gridcraft_core::DateOrder::Dmy)),
+        ("[$-409]dd/mm/yyyy;@", Some(gridcraft_core::DateOrder::Dmy)),
+        (r"d\/m\/yyyy", Some(gridcraft_core::DateOrder::Dmy)),
         ("m/d/yyyy", Some(gridcraft_core::DateOrder::Mdy)),
+        ("mm/dd/yyyy", Some(gridcraft_core::DateOrder::Mdy)),
+        ("h:mm m/d/yyyy", Some(gridcraft_core::DateOrder::Mdy)),
+        ("dddd, mmmm d, yyyy", Some(gridcraft_core::DateOrder::Mdy)),
         ("yyyy-mm-dd", Some(gridcraft_core::DateOrder::Ymd)),
-        ("mmm", None),
+        ("yyyy/mm/dd", Some(gridcraft_core::DateOrder::Ymd)),
+        ("yyyy/mm/dd;mm/dd/yyyy", Some(gridcraft_core::DateOrder::Ymd)),
+        ("yyyy-dd-mm", Some(gridcraft_core::DateOrder::Ydm)),
+        ("yyyy/dd/mm", Some(gridcraft_core::DateOrder::Ydm)),
+        ("hh:mm yyyy-dd-mm", Some(gridcraft_core::DateOrder::Ydm)),
+        ("General", None),
+        ("0.00", None),
         ("h:mm:ss AM/PM", None),
+        ("mmm", None),
+        ("hh:mm", None),
+        ("[h]:mm", None),
+        ("\"d/m/yyyy\" 0", None),
+        ("dddd", None),
     ] {
         assert_eq!(NumberFormat::parse(code).date_order(), order, "{code}");
     }

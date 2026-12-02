@@ -20,7 +20,11 @@ pub fn parse_input(s: &str, sys: DateSystem) -> Parsed {
     parse_input_with_order(s, sys, DateOrder::Mdy)
 }
 
-/// Interprets typed cell input, using the given calendar date order (`Dmy`, `Mdy`, `Ymd`).
+/// Interprets typed cell input, using the given calendar date order (`Mdy`, `Dmy`, `Ymd`, `Ydm`).
+///
+/// When `order` is `Mdy`, unambiguous day-first dates (such as `25/09/2026`) still parse as dates
+/// so General cells accept them. When `order` is `Ymd` or `Ydm` and the primary order fails,
+/// month-first (`Mdy`) parsing is tried as a fallback (such as `4/5/2026` in a `yyyy-mm-dd` cell).
 pub fn parse_input_with_order(s: &str, sys: DateSystem, order: DateOrder) -> Parsed {
     if s.is_empty() {
         return Parsed { value: Value::Empty, format: None };
@@ -50,6 +54,12 @@ pub fn parse_input_with_order(s: &str, sys: DateSystem, order: DateOrder) -> Par
     {
         return Parsed { value: Value::number(n), format: f };
     }
+    // Year-first cell formats still accept typed month-first dates such as `4/5/2026`.
+    if matches!(order, DateOrder::Ymd | DateOrder::Ydm)
+        && let Some((n, f)) = parse_numeric(t, sys, DateOrder::Mdy)
+    {
+        return Parsed { value: Value::number(n), format: f };
+    }
     Parsed { value: Value::text(s), format: None }
 }
 
@@ -64,6 +74,9 @@ pub fn parse_number_text_in(s: &str, sys: DateSystem) -> Option<f64> {
 }
 
 /// Like [`parse_number_text_in`], with the given calendar date order.
+///
+/// Unlike [`parse_input_with_order`], this parses strictly using `order` with no cross-order
+/// fallbacks, preserving formula numeric-coercion semantics.
 pub fn parse_number_text_with_order(s: &str, sys: DateSystem, order: DateOrder) -> Option<f64> {
     parse_numeric(s.trim(), sys, order).map(|(n, _)| n)
 }
@@ -285,153 +298,6 @@ fn parse_time(t: &str) -> Option<(f64, bool, bool)> {
     Some((time_fraction(h, m, s), parts.len() == 3, ampm.is_some()))
 }
 
-/// Returns the number of bytes in an escaped format literal at the cursor.
-fn format_literal_token_len(tail: &[u8]) -> Option<usize> {
-    if tail.starts_with(b"am/pm") || tail.starts_with(b"a/p") {
-        return Some(if tail.get(2).is_some_and(|b| b.eq_ignore_ascii_case(&b'/')) && tail.len() >= 5 { 5 } else { 3 });
-    }
-    tail.starts_with(b"general").then_some(7)
-}
-
-fn calendar_format_part(c: char, after_h: bool) -> Option<char> {
-    match c {
-        'y' => Some('y'),
-        'd' => Some('d'),
-        'm' if !after_h => Some('m'),
-        _ => None,
-    }
-}
-
-/// Determines the calendar date order (`Dmy`, `Mdy`, `Ymd`, `Ydm`) from a number format code.
-/// Returns `None` if the format does not specify a calendar date order.
-#[allow(clippy::cognitive_complexity)]
-pub fn date_order_from_format(code: &str) -> Option<DateOrder> {
-    let code = code.split(';').next().unwrap_or(code).trim();
-    if code.eq_ignore_ascii_case("general") {
-        return None;
-    }
-    let bytes = code.as_bytes();
-    let mut first = None;
-    let mut second = None;
-    let mut has_day_or_year = false;
-    let mut after_h = false;
-    let mut quoted = false;
-    let mut bracketed = false;
-    let mut escaped = false;
-    let mut i = 0usize;
-    while let Some(&b) = bytes.get(i) {
-        if !b.is_ascii() {
-            i += 1;
-            continue;
-        }
-        let c = b as char;
-        if escaped {
-            escaped = false;
-            i += 1;
-            continue;
-        }
-        if c == '\\' {
-            escaped = true;
-            i += 1;
-            continue;
-        }
-        if c == '"' {
-            quoted = !quoted;
-            i += 1;
-            continue;
-        }
-        if quoted {
-            i += 1;
-            continue;
-        }
-        if c == '[' {
-            bracketed = true;
-            i += 1;
-            continue;
-        }
-        if c == ']' {
-            bracketed = false;
-            i += 1;
-            continue;
-        }
-        if bracketed {
-            i += 1;
-            continue;
-        }
-        if c == ';' {
-            break;
-        }
-        if let Some(token_len) = format_literal_token_len(bytes.get(i..).unwrap_or_default()) {
-            i += token_len;
-            continue;
-        }
-        let lc = c.to_ascii_lowercase();
-        if lc == 'h' {
-            after_h = true;
-        } else if matches!(lc, 'd' | 'y') {
-            after_h = false;
-        }
-        let part = calendar_format_part(lc, after_h);
-        has_day_or_year |= matches!(part, Some('d' | 'y'));
-        if let Some(part) = part {
-            let mut run_end = i + 1;
-            while bytes.get(run_end).is_some_and(|next| (*next as char).eq_ignore_ascii_case(&lc)) {
-                run_end += 1;
-            }
-            if part == 'y' {
-                let mut j = run_end;
-                while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
-                    j += 1;
-                }
-                if bytes.get(j).is_some_and(|b| matches!(*b, b'-' | b'/' | b'.')) {
-                    j += 1;
-                    while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
-                        j += 1;
-                    }
-                    while bytes.get(j).is_some_and(u8::is_ascii_alphabetic) {
-                        let letter = bytes.get(j).copied().unwrap_or_default().to_ascii_lowercase();
-                        if letter == b'd' {
-                            second = Some('d');
-                        }
-                        if letter == b'm' && second == Some('d') {
-                            break;
-                        }
-                        j += 1;
-                    }
-                    if second == Some('d') && bytes.get(j).is_some_and(|b| matches!(*b, b'-' | b'/' | b'.')) {
-                        j += 1;
-                        while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
-                            j += 1;
-                        }
-                        if bytes.get(j).is_some_and(|b| b.eq_ignore_ascii_case(&b'm')) {
-                            return Some(DateOrder::Ydm);
-                        }
-                    }
-                }
-            }
-            while bytes.get(i + 1).is_some_and(|next| (*next as char).eq_ignore_ascii_case(&lc)) {
-                i += 1;
-            }
-            if first.is_none() {
-                first = Some(part);
-            } else if second.is_none() && first != Some(part) {
-                second = Some(part);
-            }
-        }
-        i += 1;
-    }
-    if !has_day_or_year {
-        return None;
-    }
-    match (first, second) {
-        (Some('d'), _) => Some(DateOrder::Dmy),
-        (Some('m'), _) => Some(DateOrder::Mdy),
-        (Some('y'), Some('d')) => Some(DateOrder::Dmy),
-        (Some('y'), _) => Some(DateOrder::Ymd),
-        _ => None,
-    }
-}
-
 fn parse_date(t: &str, sys: DateSystem, order: DateOrder) -> Option<(f64, &'static str)> {
     let t = t.trim().trim_end_matches(',');
     let num = |s: &str| {
@@ -457,15 +323,6 @@ fn parse_date(t: &str, sys: DateSystem, order: DateOrder) -> Option<(f64, &'stat
             }
             return valid_ymd(sys, y, m, d).map(|s| (s, "yyyy-mm-dd"));
         }
-        if matches!(order, DateOrder::Ymd | DateOrder::Ydm)
-            && a.len() <= 2
-            && let (Some(y), Some(m), Some(d)) = (num(a), num(b), num(c))
-        {
-            let y = expand_year(a, y);
-            if (1..=12).contains(&m) && (1..=31).contains(&d) {
-                return valid_ymd(sys, y, m, d).map(|s| (s, "yyyy-mm-dd"));
-            }
-        }
         // 4-Mar-2026
         if let (Some(d), Some(m), Some(y)) = (num(a), month_from_name(b), num(c)) {
             let y = expand_year(c, y);
@@ -476,42 +333,30 @@ fn parse_date(t: &str, sys: DateSystem, order: DateOrder) -> Option<(f64, &'stat
             let y = expand_year(c, y);
             return valid_ymd(sys, y, m as i64, d).map(|s| (s, "d-mmm-yy"));
         }
-        if let (Some(x), Some(y_val), Some(y)) = (num(a), num(b), num(c)) {
-            let y = expand_year(c, y);
-            if order == DateOrder::Ydm {
-                let year = if a.len() <= 2 { expand_year(a, x) } else { x };
-                return valid_ymd(sys, year, y_val, y).map(|serial| (serial, "yyyy-dd-mm"));
-            }
-            if order == DateOrder::Dmy {
-                let separator = t.as_bytes().get(a.len()).copied();
-                let fmt = match separator {
-                    Some(b'.') => "dd.mm.yyyy",
-                    Some(b'-') => "dd-mm-yyyy",
-                    _ => "dd/mm/yyyy",
-                };
-                return valid_ymd(sys, y, y_val, x).map(|serial| (serial, fmt));
-            }
-            if order == DateOrder::Ymd {
-                let year = if a.len() <= 2 { expand_year(a, x) } else { x };
-                return valid_ymd(sys, year, y_val, y).map(|serial| (serial, "yyyy-mm-dd"));
-            }
-            let has_dot = t.contains('.');
-            let has_dash = t.contains('-');
-            let dmy_fmt: &'static str = if has_dot {
-                "dd.mm.yyyy"
-            } else if has_dash {
-                "dd-mm-yyyy"
-            } else {
-                "dd/mm/yyyy"
-            };
-            let mdy_fmt: &'static str = "m/d/yyyy";
-
-            if order == DateOrder::Dmy {
-                // An explicit DMY cell format makes the interpretation unambiguous.
-                return valid_ymd(sys, y, y_val, x).map(|serial| (serial, dmy_fmt));
-            } else {
-                // Numeric coercion preserves its established month-first interpretation.
-                return valid_ymd(sys, y, x, y_val).map(|serial| (serial, mdy_fmt));
+        if let (Some(p0), Some(p1), Some(p2)) = (num(a), num(b), num(c)) {
+            match order {
+                DateOrder::Ymd => {
+                    let year = expand_year(a, p0);
+                    return valid_ymd(sys, year, p1, p2).map(|serial| (serial, "yyyy-mm-dd"));
+                }
+                DateOrder::Ydm => {
+                    let year = expand_year(a, p0);
+                    return valid_ymd(sys, year, p2, p1).map(|serial| (serial, "yyyy-dd-mm"));
+                }
+                DateOrder::Dmy => {
+                    let year = expand_year(c, p2);
+                    let separator = parts.first().and_then(|p| t.as_bytes().get(p.len())).copied();
+                    let fmt = match separator {
+                        Some(b'.') => "dd.mm.yyyy",
+                        Some(b'-') => "dd-mm-yyyy",
+                        _ => "dd/mm/yyyy",
+                    };
+                    return valid_ymd(sys, year, p1, p0).map(|serial| (serial, fmt));
+                }
+                DateOrder::Mdy => {
+                    let year = expand_year(c, p2);
+                    return valid_ymd(sys, year, p0, p1).map(|serial| (serial, "m/d/yyyy"));
+                }
             }
         }
     }
@@ -932,6 +777,26 @@ mod tests {
         assert_eq!(ydm.value, Value::Number(sep25));
         assert_eq!(ydm.format, Some("yyyy-dd-mm"));
 
+        // Short-year YDM inputs: 26/05/09 -> 5 September 2026, 26/25/09 -> 25 September 2026.
+        let ydm_short = parse_input_with_order("26/05/09", DateSystem::D1900, DateOrder::Ydm);
+        let sep5 = serial_from_ymd(DateSystem::D1900, 2026, 9, 5).unwrap_or(0.0);
+        assert_eq!(ydm_short.value, Value::Number(sep5));
+        assert_eq!(ydm_short.format, Some("yyyy-dd-mm"));
+
+        let ydm_short_25 = parse_input_with_order("26/25/09", DateSystem::D1900, DateOrder::Ydm);
+        assert_eq!(ydm_short_25.value, Value::Number(sep25));
+        assert_eq!(ydm_short_25.format, Some("yyyy-dd-mm"));
+
+        // Year-first cells still accept typed month-first dates such as `4/5/2026` (5 April 2026).
+        let apr5 = serial_from_ymd(DateSystem::D1900, 2026, 4, 5).unwrap_or(0.0);
+        let ymd_fallback = parse_input_with_order("4/5/2026", DateSystem::D1900, DateOrder::Ymd);
+        assert_eq!(ymd_fallback.value, Value::Number(apr5));
+        assert_eq!(ymd_fallback.format, Some("m/d/yyyy"));
+        let ydm_fallback = parse_input_with_order("4/5/2026", DateSystem::D1900, DateOrder::Ydm);
+        assert_eq!(ydm_fallback.value, Value::Number(apr5));
+        assert_eq!(ydm_fallback.format, Some("m/d/yyyy"));
+        assert_eq!(parse_number_text_with_order("4/5/2026", DateSystem::D1900, DateOrder::Ymd), None);
+
         // Dashed and dotted forms
         assert_eq!(parse_input_with_order("25-09-2026", DateSystem::D1900, DateOrder::Dmy).value, Value::Number(46290.0));
         assert_eq!(parse_input_with_order("25-09-2026", DateSystem::D1900, DateOrder::Dmy).format, Some("dd-mm-yyyy"));
@@ -947,38 +812,5 @@ mod tests {
         assert_eq!(parse_input_with_order("05/04", DateSystem::D1900, DateOrder::Mdy).value, Value::Number(s_may4));
         assert_eq!(parse_input_with_order("25/09", DateSystem::D1900, DateOrder::Dmy).value, Value::Number(s25_9));
         assert_eq!(parse_input_with_order("25/09", DateSystem::D1900, DateOrder::Mdy).value, Value::Number(s25_9));
-    }
-
-    #[test]
-    fn date_order_detection_from_format_code() {
-        let cases = [
-            ("dd/mm/yyyy", Some(DateOrder::Dmy)),
-            ("d/m/yyyy", Some(DateOrder::Dmy)),
-            ("dd.mm.yyyy", Some(DateOrder::Dmy)),
-            ("dd-mm-yyyy", Some(DateOrder::Dmy)),
-            ("d-mmm-yy", Some(DateOrder::Dmy)),
-            ("[$-409]dd/mm/yyyy;@", Some(DateOrder::Dmy)),
-            ("m/d/yyyy", Some(DateOrder::Mdy)),
-            ("mm/dd/yyyy", Some(DateOrder::Mdy)),
-            ("yyyy-mm-dd", Some(DateOrder::Ymd)),
-            ("yyyy-dd-mm", Some(DateOrder::Ydm)),
-            ("yyyy/dd/mm", Some(DateOrder::Ydm)),
-            ("yyyy/mm/dd", Some(DateOrder::Ymd)),
-            ("yyyy/mm/dd;mm/dd/yyyy", Some(DateOrder::Ymd)),
-            ("hh:mm yyyy-dd-mm", Some(DateOrder::Ydm)),
-            ("General", None),
-            ("0.00", None),
-            ("h:mm:ss AM/PM", None),
-            ("mmm", None),
-            ("hh:mm", None),
-            ("[h]:mm", None),
-            ("\"d/m/yyyy\" 0", None),
-            (r"d\/m\/yyyy", Some(DateOrder::Dmy)),
-            ("yyyy/mm/dd;mm/dd/yyyy", Some(DateOrder::Ymd)),
-        ];
-        for (code, expected) in cases {
-            let parsed_order = date_order_from_format(code);
-            assert_eq!(parsed_order, expected, "{code}");
-        }
     }
 }

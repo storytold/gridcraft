@@ -193,21 +193,18 @@ impl NumberFormat {
         self.num_sections().iter().any(|s| s.kind == SecKind::Date)
     }
 
-    /// Calendar date order (MDY, DMY, YMD) if this format contains calendar date tokens.
+    /// Calendar date order (MDY, DMY, YMD, YDM) if this format contains calendar date tokens.
     pub fn date_order(&self) -> Option<gridcraft_core::DateOrder> {
         let s = self.inner.sections.first().filter(|s| s.kind == SecKind::Date)?;
-        if !s.toks.iter().any(|t| matches!(t, Tok::Date(DatePart::Day(_) | DatePart::Year(_)))) {
+        if !s.toks.iter().any(|t| matches!(t, Tok::Date(DatePart::Day(1 | 2) | DatePart::Year(_)))) {
             return None;
         }
         let mut first = None;
         let mut second = None;
-        let mut third = None;
         for t in &s.toks {
-            if let Tok::Date(d) = t
-                && d.is_calendar()
-            {
+            if let Tok::Date(d) = t {
                 let part = match d {
-                    DatePart::Day(_) => 'd',
+                    DatePart::Day(1 | 2) => 'd',
                     DatePart::Month(_) => 'm',
                     DatePart::Year(_) => 'y',
                     _ => continue,
@@ -216,22 +213,17 @@ impl NumberFormat {
                     first = Some(part);
                 } else if second.is_none() && first != Some(part) {
                     second = Some(part);
-                } else if third.is_none() && second != Some(part) {
-                    third = Some(part);
+                    break;
                 }
             }
         }
-        let mut result = match (first, second) {
+        match (first, second) {
             (Some('d'), _) => Some(gridcraft_core::DateOrder::Dmy),
             (Some('m'), _) => Some(gridcraft_core::DateOrder::Mdy),
-            (Some('y'), Some('d')) => Some(gridcraft_core::DateOrder::Dmy),
+            (Some('y'), Some('d')) => Some(gridcraft_core::DateOrder::Ydm),
             (Some('y'), _) => Some(gridcraft_core::DateOrder::Ymd),
             _ => None,
-        };
-        if first == Some('y') && second == Some('d') && third == Some('m') {
-            result = Some(gridcraft_core::DateOrder::Ydm);
         }
-        result
     }
 
     /// For a date or time format, whether the section that formats `value` shows calendar parts (year, month,
