@@ -561,9 +561,11 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         let seen = std::mem::take(&mut app.agent_seen);
         mark_agent_changes(app, &seen, &roots);
     }
-    // The agent's queued input has been applied: the frames that follow are the person's again.
+    // The agent's queued input has been applied: the frames that follow are the person's again,
+    // and the workbook snapshots kept to compare against are let go.
     if app.synthetic.is_empty() && !app.synthetic_pending {
         app.agent_input = None;
+        app.agent_seen.clear();
     }
     while let Some((req, roots)) = app.agents.as_mut().and_then(crate::agents::Agents::next_request) {
         if req.method == crate::agents::FOLDERS_METHOD {

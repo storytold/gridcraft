@@ -1365,6 +1365,11 @@ mod agents {
         assert!(answered["write_folder"].as_str().is_some_and(|f| std::path::Path::new(f).ends_with("agents")), "{answered}");
         // The text it typed is applied in later passes: those run with the agent folders too.
         assert!(app.agent_input.is_some(), "queued agent input must keep the agent folders");
+        // Once that input is gone, the frames are the person's again and nothing is kept for it.
+        app.synthetic.clear();
+        app.synthetic_pending = false;
+        poll_agents(&mut app, &ctx);
+        assert!(app.agent_input.is_none() && app.agent_seen.is_empty());
         // The person at the keyboard isn't confined: the same open runs from the window.
         assert!(app.run("file.open", json!({"path": outside})).is_ok());
     }
