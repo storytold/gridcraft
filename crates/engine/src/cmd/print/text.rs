@@ -178,7 +178,7 @@ pub(super) fn text_align(align: HAlign, value: &Value, direction: TextDirection,
 }
 
 /// Is a cell free for text to overflow into?
-fn empty_for_overflow(sh: &Sheet, c: CellRef, merges: &[RangeRef]) -> bool {
+pub(super) fn empty_for_overflow(sh: &Sheet, c: CellRef, merges: &[RangeRef]) -> bool {
     sh.value_ref(c).is_none_or(|v| v.is_empty()) && !merges.iter().any(|m| m.contains(c))
 }
 
