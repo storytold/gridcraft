@@ -115,7 +115,8 @@ fn clear_chat_asks_first() {
     h.get_by_label("Clear chat…").click();
     h.run_steps(2);
     assert!(h.query_by_label("Remove the whole chat from the document for everyone?").is_some());
-    h.get_by_label("Cancel").click();
+    // The question's Cancel: the composer's banner also labels a close control "Cancel".
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
     h.run_steps(2);
     assert_eq!(texts(&h.state().session), ["one"], "Cancel keeps it");
     h.state_mut().chat.confirm_clear = true;
