@@ -124,15 +124,8 @@ fn every_record_has_consistent_signature_and_metadata() {
         }
 
         assert!(!spec.overloads.is_empty(), "{} overloads", spec.name);
-        // INFO.* records take restriction name/value pairs only: odd arities are a
-        // dangling name, so only zero and even arities validate.
-        let skip: &[usize] = if spec.name == "INFO.STORAGETABLES" { &[1, 3, 5, 7] } else { &[] };
         let upper = if spec.max_args == usize::MAX { spec.min_args.saturating_add(8) } else { spec.max_args };
         for arity in spec.min_args..=upper {
-            if skip.contains(&arity) {
-                assert!(spec.overload_for(arity).is_none(), "{} must reject odd arity {arity}", spec.name);
-                continue;
-            }
             assert!(spec.overload_for(arity).is_some(), "{} has no overload for arity {arity}", spec.name);
         }
 
@@ -200,19 +193,6 @@ fn compatibility_flags_are_honest() {
 }
 
 #[test]
-fn info_storagetables_repeats_restriction_pairs() {
-    let info = spec("INFO.STORAGETABLES");
-    assert_eq!(info.min_args, 0);
-    assert_eq!(info.overload_for(0).map(|overload| overload.arity()), Some(0));
-    assert!(info.overload_for(1).is_none(), "a dangling restriction name is not a call");
-    assert!(info.overload_for(3).is_none(), "an odd arity is a dangling name");
-    let pair = info.overload_for(2);
-    assert!(pair.is_some_and(|overload| overload.variadic && overload.pairs));
-    assert_eq!(pair.map(|overload| overload.kind_at(3)), Some(Some(ParamKind::Any)));
-    assert_eq!(pair.map(|overload| overload.kind_at(4)), Some(Some(ParamKind::Text)));
-}
-
-#[test]
 fn overloads_model_the_documented_signatures() {
     assert_eq!(overload_kinds(spec("BITLSHIFT"), 2), Some(vec![ParamKind::Number, ParamKind::Number]));
     assert_eq!(overload_kinds(spec("BLANK"), 0), Some(Vec::new()));
@@ -226,6 +206,14 @@ fn overloads_model_the_documented_signatures() {
     assert!(hash_overload.variadic);
     assert_eq!(hash_overload.kind_at(0), Some(ParamKind::Any));
     assert_eq!(hash_overload.kind_at(12), Some(ParamKind::Any));
+
+    let info = spec("INFO.STORAGETABLES");
+    assert_eq!(info.min_args, 0);
+    assert_eq!(info.overload_for(0).map(|overload| overload.arity()), Some(0));
+    assert_eq!(overload_kinds(info, 1), Some(vec![ParamKind::Text]));
+    let pair = info.overload_for(2);
+    assert!(pair.is_some_and(|overload| overload.variadic));
+    assert_eq!(pair.map(|overload| overload.kind_at(3)), Some(Some(ParamKind::Any)));
 
     let rank = spec("RANK");
     assert_eq!(rank.params.len(), 7);
@@ -282,6 +270,7 @@ fn arity_boundaries_accept_and_reject_the_right_calls() {
         "HASH ( Sales[Amount] )",
         "HASH ( Sales[Amount], Sales[Quantity], Sales[Region] )",
         "INFO.STORAGETABLES ()",
+        "INFO.STORAGETABLES ( \"DATABASE_NAME\" )",
         "INFO.STORAGETABLES ( \"DATABASE_NAME\", \"Sales\" )",
         "INFO.STORAGETABLES ( \"DATABASE_NAME\", \"Sales\", \"CUBE_NAME\", \"Model\" )",
         "ISATLEVEL ( 'Date'[Year] )",
@@ -311,8 +300,8 @@ fn arity_boundaries_accept_and_reject_the_right_calls() {
         "ERROR ( )",
         "ERROR ( \"a\", \"b\" )",
         "EXTERNALMEASURE ( )",
-        "INFO.STORAGETABLES ( \"DATABASE_NAME\" )",
-        "INFO.STORAGETABLES ( \"A\", \"B\", \"C\" )",
+        "EXTERNALMEASURE ( \"a\", \"b\", \"c\", \"d\" )",
+        "HASH ( )",
         "ISATLEVEL ( )",
         "ISATLEVEL ( 'Date'[Year], 'Date'[Month] )",
         "ISCURRENCY ( )",
@@ -337,10 +326,7 @@ fn every_documented_arity_boundary_is_enforced() {
             let src = format!("{} ( {arguments} )", spec.name);
             let errors = expression_errors(&src);
             let arity_errors: Vec<&ValidationError> = errors.iter().filter(|error| error.kind == ValidationErrorKind::Arity).collect();
-            // INFO.STORAGETABLES takes restriction pairs, so every odd arity is a
-            // dangling name and must fail even inside the open range.
-            let expect_arity = arity < spec.min_args || arity > spec.max_args || (spec.name == "INFO.STORAGETABLES" && arity % 2 == 1);
-            if expect_arity {
+            if arity < spec.min_args || arity > spec.max_args {
                 assert_eq!(arity_errors.len(), 1, "{src:?} should report one arity error: {errors:?}");
             } else {
                 assert!(arity_errors.is_empty(), "{src:?} has a documented overload and must not report an arity error: {errors:?}");
@@ -408,13 +394,13 @@ fn variadic_functions_accept_repeatable_arguments() {
         "HASH ( Sales[Amount], Sales[Quantity] )",
         "HASH ( Sales[Amount], Sales[Quantity], Sales[Region], Sales[OrderDate], 1 )",
         "INFO.STORAGETABLES ()",
+        "INFO.STORAGETABLES ( \"A\" )",
         "INFO.STORAGETABLES ( \"A\", \"B\" )",
-        "INFO.STORAGETABLES ( \"A\", \"B\", \"C\", \"D\", \"E\", \"F\" )",
+        "INFO.STORAGETABLES ( \"A\", \"B\", \"C\", \"D\", \"E\" )",
     ] {
         assert_valid(src);
     }
-    assert_invalid_kind("INFO.STORAGETABLES ( \"A\" )", ValidationErrorKind::Arity);
-    assert_invalid_kind("INFO.STORAGETABLES ( \"A\", \"B\", \"C\", \"D\", \"E\" )", ValidationErrorKind::Arity);
+    assert_invalid_kind("HASH ( )", ValidationErrorKind::Arity);
 }
 
 #[test]

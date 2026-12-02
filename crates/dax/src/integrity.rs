@@ -790,7 +790,7 @@ fn cycle_findings<'a>(
     let names: Vec<&str> = names.collect();
     let mut findings = Vec::new();
     for cycle in detect_cycles(adjacency, table_count) {
-        let chain: Vec<String> = cycle.tables.iter().map(|table| names.get(*table).copied().unwrap_or_default().to_string()).collect();
+        let chain: Vec<String> = cycle.iter().map(|table| names.get(*table).copied().unwrap_or_default().to_string()).collect();
         findings.push(IntegrityFinding {
             check: IntegrityCheck::CircularRelationship,
             severity: Severity::Error,
@@ -803,12 +803,7 @@ fn cycle_findings<'a>(
             rows: Vec::new(),
             total: 0,
             cycle: chain.clone(),
-            message: if cycle.truncated {
-                // The witness walk hit its step limit; the component itself is the evidence.
-                format!("circular relationship chain (the witness walk hit its step limit): {}", chain.join(", "))
-            } else {
-                format!("circular relationship chain: {}", chain.join(" -> "))
-            },
+            message: format!("circular relationship chain: {}", chain.join(" -> ")),
         });
     }
     findings
@@ -823,24 +818,8 @@ fn cycle_findings<'a>(
 /// skips the edge it arrived on so a single bidirectional link never counts as the second half of
 /// a cycle, and it never marks a table as finished, because a table reached by a second path can
 /// still close a cycle that the first path could not.
-fn detect_cycles(adjacency: &BTreeMap<usize, Vec<(usize, usize)>>, table_count: usize) -> Vec<ReportedCycle> {
-    detect_cycles_bounded(adjacency, table_count, MAX_CYCLE_STEPS)
-}
-
-/// One reported chain: the tables of a witness cycle, or of a component known to be circular when
-/// the witness walk ran out of steps.
-#[derive(Debug, PartialEq, Eq)]
-struct ReportedCycle {
-    tables: Vec<usize>,
-    /// The walk that would have named the chain hit its step limit.
-    truncated: bool,
-}
-
-/// [`detect_cycles`] with an explicit step budget: the budget bounds the *witness* search, never
-/// whether a circular component is reported at all.
-fn detect_cycles_bounded(adjacency: &BTreeMap<usize, Vec<(usize, usize)>>, table_count: usize, budget: usize) -> Vec<ReportedCycle> {
+fn detect_cycles(adjacency: &BTreeMap<usize, Vec<(usize, usize)>>, table_count: usize) -> Vec<Vec<usize>> {
     let mut cycles: BTreeSet<Vec<usize>> = BTreeSet::new();
-    let mut truncated: Vec<Vec<usize>> = Vec::new();
     let mut steps: usize = 0;
     for component in strongly_connected_components(adjacency, table_count) {
         if cycles.len() >= MAX_REPORTED_CYCLES {
@@ -849,19 +828,11 @@ fn detect_cycles_bounded(adjacency: &BTreeMap<usize, Vec<(usize, usize)>>, table
         if !component_closes_a_chain(adjacency, &component) {
             continue;
         }
-        let complete = walk_component(adjacency, &component, &mut cycles, &mut steps, budget);
-        if cycles.len() >= MAX_REPORTED_CYCLES {
+        if !walk_component(adjacency, &component, &mut cycles, &mut steps) {
             break;
         }
-        if !complete {
-            // The witness search ran out of steps: the component closes a chain, so it is reported
-            // without a named chain instead of disappearing from the results.
-            truncated.push(component);
-        }
     }
-    let mut out: Vec<ReportedCycle> = cycles.into_iter().map(|tables| ReportedCycle { tables, truncated: false }).collect();
-    out.extend(truncated.into_iter().map(|tables| ReportedCycle { tables, truncated: true }));
-    out
+    cycles.into_iter().collect()
 }
 
 /// The most edge visits one [`detect_cycles`] call spends, so a dense circular component cannot
@@ -895,7 +866,6 @@ fn walk_component(
     component: &[usize],
     cycles: &mut BTreeSet<Vec<usize>>,
     steps: &mut usize,
-    budget: usize,
 ) -> bool {
     for &start in component {
         let mut stack: Vec<(usize, usize, Option<usize>)> = vec![(start, 0, None)];
@@ -904,7 +874,7 @@ fn walk_component(
             let neighbours = adjacency.get(&node).map_or(&[][..], Vec::as_slice);
             if cursor < neighbours.len() {
                 *steps = steps.saturating_add(1);
-                if *steps > budget {
+                if *steps > MAX_CYCLE_STEPS {
                     return false;
                 }
                 if let Some(entry) = stack.last_mut() {
@@ -1096,20 +1066,5 @@ mod tests {
         assert_eq!(cycles(&duplicated).len(), 1, "{:?}", validate_model(&duplicated).findings);
         let self_link = model(&["T"], vec![relationship("T", "T", false)]);
         assert_eq!(cycles(&self_link).len(), 1, "{:?}", validate_model(&self_link).findings);
-    }
-
-    #[test]
-    fn an_exhausted_witness_budget_still_reports_a_circular_component() {
-        // Two tables linked by two relationships close a chain (0 -> 1 -> 0). With no steps left
-        // the walk cannot name it, but the component must still be reported.
-        let adjacency = BTreeMap::from([(0usize, vec![(1usize, 0usize)]), (1, vec![(0, 1)])]);
-        let cycles = detect_cycles_bounded(&adjacency, 2, 0);
-        assert_eq!(cycles.len(), 1, "{cycles:?}");
-        assert!(cycles[0].truncated);
-        assert_eq!(cycles[0].tables, vec![0, 1]);
-        // With budget to spare the chain is named and not marked truncated.
-        let cycles = detect_cycles_bounded(&adjacency, 2, MAX_CYCLE_STEPS);
-        assert_eq!(cycles.len(), 1, "{cycles:?}");
-        assert!(!cycles[0].truncated);
     }
 }

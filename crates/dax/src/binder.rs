@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{BinaryOp, Literal, NameRef, UnaryOp};
 use crate::model::DataModel;
-use crate::{Call, Expr, ExprKind, FunctionSpec, lookup, parse_expression, validate_call};
+use crate::{Call, Expr, ExprKind, FunctionSpec, ParamKind, lookup, parse_expression, validate_call};
 
 /// A name-resolution error with the source span.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -264,46 +264,22 @@ impl<'a> Binder<'a> {
         let mut args = Vec::with_capacity(call.args.len());
         for (index, arg) in call.args.iter().enumerate() {
             // Documented enum parameters (intervals, ties, blanks, text type names) are written
-            // as bare names. The parser cannot tell them from table/measure names, so each
-            // documented slot is matched by function and position below; anything else goes
-            // through normal name resolution.
+            // as bare names. The parser cannot tell them from table/measure names, but the
+            // catalog's parameter kind can: a Text position only accepts a literal or a keyword.
+            let expected = spec.overload_for(call.args.len()).and_then(|overload| overload.params.get(index)).copied();
             let keyword = match spec.name {
-                // DATATABLE's type words (`DATATABLE ( "Id", INTEGER, ... )`) and CONVERT's data
-                // type (`CONVERT ( "123", INTEGER )`) are documented enumerations the catalog
-                // types as `Text`/`Any`: only the documented words bind as keywords, so a typo
-                // stays an unknown name instead of reaching the evaluator as a string.
-                "DATATABLE" if index % 2 == 1 => clause_keyword(arg, DATA_TYPE_KEYWORDS),
-                "CONVERT" if index == 1 => clause_keyword(arg, DATA_TYPE_KEYWORDS),
-                // The interval and calendar-flag slots are documented enumerations the catalog
-                // types as `Text`: `DATEADD` takes an interval plus optional extension and
-                // truncation flags, `DATESINPERIOD` an interval plus an end behaviour,
-                // `PARALLELPERIOD` an interval.
-                "DATEADD" if index == 2 => clause_keyword(arg, &["DAY", "MONTH", "QUARTER", "YEAR"]),
-                "DATEADD" if index == 3 || index == 4 => clause_keyword(arg, &["EXTENDING", "ANCHORED", "PRECISE"]),
-                "DATESINPERIOD" if index == 3 => clause_keyword(arg, &["DAY", "WEEK", "MONTH", "QUARTER", "YEAR"]),
-                "DATESINPERIOD" if index == 4 => clause_keyword(arg, &["PRECISE", "ENDALIGNED"]),
-                "PARALLELPERIOD" if index == 2 => clause_keyword(arg, &["MONTH", "QUARTER", "YEAR"]),
-                // RANKX's Ties argument is documented as `Dense`/`Skip` but catalogued as a
-                // Scalar; only the documented words bind as keywords so a typo stays an
-                // unknown name instead of reaching the evaluator as a keyword.
-                "RANKX" if index == 4 => clause_keyword(arg, &["SKIP", "DENSE"]),
+                "DATATABLE" if index % 2 == 1 => keyword_name(arg),
+                "CONVERT" if index == 1 => keyword_name(arg),
+                // RANKX's Ties argument is documented as `Dense` but catalogued as a Scalar.
+                "RANKX" if index == 4 => keyword_name(arg),
                 // RANKX's Order argument is catalogued as a Scalar too, but it is `ASC`/`DESC`.
                 "RANKX" if index == 3 => clause_keyword(arg, &["ASC", "DESC"]),
-                // DATEDIFF's interval is a documented enumeration the catalog types as `Any`.
-                "DATEDIFF" if index == 2 => clause_keyword(arg, &["SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR"]),
+                "DATEDIFF" if index == 2 => keyword_name(arg),
                 // TOPN's `(expression, Order)` pairs: ASC/DESC sit at every odd index from 3.
                 "TOPN" if index >= 3 && index % 2 == 1 => clause_keyword(arg, &["ASC", "DESC"]),
                 "CROSSFILTER" if index == 2 => {
                     clause_keyword(arg, &["NONE", "ONE", "ONEWAY", "BOTH", "TWOWAY", "ONEWAY_LEFTFILTERSRIGHT", "ONEWAY_RIGHTFILTERSLEFT"])
                 }
-                // RANK/ROWNUMBER's Reset argument is `NONE`, `LOWESTPARENT` or `HIGHESTPARENT`,
-                // catalogued as `Any` so that a relation expression still binds there.
-                // RANK's Ties and Blanks arguments are documented enumerations the catalog types
-                // as `Text`: `RANK ( DENSE, ... )`, `RANK ( ..., DEFAULT, ... )`.
-                "RANK" if index == 0 => clause_keyword(arg, &["DENSE", "SKIP"]),
-                "RANK" if index == 3 => clause_keyword(arg, &["DEFAULT", "FIRST", "LAST"]),
-                // ROWNUMBER's Blanks argument takes the same three ordering words.
-                "ROWNUMBER" if index == 2 => clause_keyword(arg, &["DEFAULT", "FIRST", "LAST"]),
                 // RANK/ROWNUMBER's Reset argument is `NONE`, `LOWESTPARENT` or `HIGHESTPARENT`,
                 // catalogued as `Any` so that a relation expression still binds there.
                 "RANK" if index == 6 => clause_keyword(arg, &["NONE", "LOWESTPARENT", "HIGHESTPARENT"]),
@@ -333,12 +309,26 @@ impl<'a> Binder<'a> {
                 // PATHITEM's optional Type is documented as `TEXT`/`INTEGER` but catalogued as
                 // `Any` so that the numeric `0`/`1` spellings still bind.
                 "PATHITEM" | "PATHITEMREVERSE" if index == 2 => clause_keyword(arg, &["TEXT", "INTEGER"]),
-                // Every other Text position (LEFT's text, FORMAT's pattern, INFO restriction
-                // names) takes a value, not an enumeration: a bare word there resolves as a
-                // name, so an undefined word reports "unknown name" instead of silently
-                // becoming text. Table, measure and variable names still bind normally.
+                _ if matches!(expected, Some(ParamKind::Text)) => keyword_name(arg),
                 _ => visual_keyword_name(spec.name, index, arg),
-            };
+            }
+            // A name only wins where the position genuinely accepts one — a documented `Text`
+            // argument such as `RANKX(..., Dense)` or a visual calculation's axis. A fixed enum
+            // slot (`DATEDIFF`'s interval, `CONVERT`'s type, the order words) is not a name
+            // position: a table called `Month` must not turn `DATEDIFF(a, b, MONTH)` into a table
+            // reference, and a variable called `YEAR` must not either.
+            .filter(|keyword| {
+                // `DATATABLE`'s type words are types even though the catalog marks them `Text`,
+                // so a table named `INTEGER` must not capture them either.
+                let fixed_slot =
+                    spec.name == "DATATABLE" || (!matches!(expected, Some(ParamKind::Text)) && !is_visual_keyword(spec.name, index, keyword));
+                if fixed_slot {
+                    return true;
+                }
+                let named = self.model.table_index(keyword).is_some() || self.model.measure_index(keyword).is_some();
+                let variable = vars.iter().any(|var| var.eq_ignore_ascii_case(keyword));
+                !named && !variable
+            });
             if let Some(keyword) = keyword {
                 args.push(BoundExpr::Keyword(keyword));
             } else {
@@ -382,9 +372,7 @@ fn is_visual_keyword(function: &str, index: usize, word: &str) -> bool {
         "PREVIOUS" | "NEXT" => axis(&[2]) || order_by(&[3]) || blanks(&[4]) || reset(&[5]),
         "MOVINGAVERAGE" => axis(&[3]) || order_by(&[4]) || blanks(&[5]) || reset(&[6]),
         "RUNNINGSUM" => axis(&[1]) || order_by(&[2]) || blanks(&[3]) || reset(&[4]),
-        // `RANGE ( <step>[, <includeCurrent>][, <axis>] ... )`: the short form omits
-        // `<includeCurrent>`, so `RANGE ( -5, ROWS )` names the axis at index 1.
-        "RANGE" => axis(&[1, 2]) || order_by(&[3]) || blanks(&[4]) || reset(&[5]),
+        "RANGE" => axis(&[2]) || order_by(&[3]) || blanks(&[4]) || reset(&[5]),
         _ => false,
     }
 }
@@ -392,11 +380,6 @@ fn is_visual_keyword(function: &str, index: usize, word: &str) -> bool {
 /// The enum words accepted by the window/relation clauses. Matching is case-insensitive, and an
 /// identifier outside this set is left to normal name binding so typos still report an error.
 const WINDOW_KEYWORDS: &[&str] = &["ASC", "DESC", "ABS", "REL", "DEFAULT", "FIRST", "LAST", "KEEP", "NONE", "LOWESTPARENT", "HIGHESTPARENT"];
-
-/// The data-type words `CONVERT` and `DATATABLE` accept. Matching is case-insensitive, a
-/// documented word still wins over a table name, and anything else falls through to normal
-/// name resolution so a typo reports an unknown name.
-const DATA_TYPE_KEYWORDS: &[&str] = &["BOOLEAN", "LOGICAL", "CURRENCY", "DECIMAL", "DATETIME", "DOUBLE", "INTEGER", "INT64", "STRING", "TEXT"];
 
 fn clause_keyword(expr: &Expr, allowed: &[&str]) -> Option<String> {
     let word = keyword_name(expr)?;

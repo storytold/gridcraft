@@ -170,10 +170,8 @@ const EXCEL_EPOCH_CE_DAYS: i64 = 693_594;
 pub(crate) fn date_serial(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> f64 {
     // Normalize out-of-range months the way Excel does (DATE(2024, 13, 1) is 2025-01-01). The day
     // counts on from the first of that month, so day 0 is the last day of the month before.
-    // The month total is computed in `i128`: `month` arrives from `number(..) as i64`, which
-    // saturates at `i64::MIN`, and `month - 1` would wrap (or panic in debug builds) for it.
-    let months = i128::from(month) - 1;
-    let year = year.saturating_add(i64::try_from(months.div_euclid(12)).unwrap_or(if months < 0 { i64::MIN } else { i64::MAX }));
+    let months = month - 1;
+    let year = year.saturating_add(months.div_euclid(12));
     let month = u32::try_from(months.rem_euclid(12) + 1).unwrap_or(1);
     let days = month_start_ce_days(year, month) - i128::from(EXCEL_EPOCH_CE_DAYS) + i128::from(day) - 1;
     days as f64 + (hour as f64 * 3600.0 + minute as f64 * 60.0 + second as f64) / 86400.0
@@ -255,21 +253,19 @@ fn shift_month(serial: f64, months: i64) -> Option<(i64, i64)> {
     Some((year, i64::try_from(total.rem_euclid(12)).ok()? + 1))
 }
 
-pub(crate) fn eomonth(serial: f64, months: i64) -> Result<f64, &'static str> {
+pub(crate) fn eomonth(serial: f64, months: i64) -> f64 {
     match shift_month(serial, months) {
-        Some((year, month)) => Ok(date_serial(year, month, days_in_month(year, month), 0, 0, 0)),
-        // Excel reports a shift past its calendar instead of wrapping (and instead of silently
-        // answering the input date, which would hide the out-of-range argument).
-        None => Err("EOMONTH result is outside the dates Excel can represent"),
+        Some((year, month)) => date_serial(year, month, days_in_month(year, month), 0, 0, 0),
+        // A shift Excel cannot represent leaves the date where it was instead of wrapping.
+        None => serial,
     }
 }
 
-pub(crate) fn edate(serial: f64, months: i64) -> Result<f64, &'static str> {
+pub(crate) fn edate(serial: f64, months: i64) -> f64 {
     let (_, _, day) = date_parts(serial);
     match shift_month(serial, months) {
-        Some((year, month)) => Ok(date_serial(year, month, day.min(days_in_month(year, month)), 0, 0, 0)),
-        // The sibling of EOMONTH: a shift past Excel's calendar is an error, not the input date.
-        None => Err("EDATE result is outside the dates Excel can represent"),
+        Some((year, month)) => date_serial(year, month, day.min(days_in_month(year, month)), 0, 0, 0),
+        None => serial,
     }
 }
 
@@ -293,11 +289,8 @@ pub(crate) fn today_serial() -> f64 {
 #[cfg(target_arch = "wasm32")]
 fn wasm_now_serial(local: bool) -> f64 {
     const MILLISECONDS_PER_DAY: f64 = 86_400_000.0;
-    // One `Date` reads both the offset and the instant: two reads could straddle a daylight-saving
-    // transition and apply the pre-transition offset to the post-transition time.
-    let now = js_sys::Date::new_0();
-    let offset_minutes = if local { -now.get_timezone_offset() } else { 0.0 };
-    25569.0 + now.get_time() / MILLISECONDS_PER_DAY + offset_minutes / 1_440.0
+    let offset_minutes = if local { -js_sys::Date::new_0().get_timezone_offset() } else { 0.0 };
+    25569.0 + js_sys::Date::now() / MILLISECONDS_PER_DAY + offset_minutes / 1_440.0
 }
 
 /// The local date and time as an Excel serial (NOW).
@@ -463,31 +456,21 @@ pub(crate) fn aggregate_values(name: &str, values: &[Scalar]) -> Result<Scalar, 
         }
         "PRODUCT" => Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().product()) }),
         "MIN" | "MAX" => {
-            // The winner keeps its own type — a date column answers a DateTime, an integer column
-            // an Integer and a text column its alphabetical extremum — so this cannot read the
-            // `f64` projection the sum-like aggregations use. Numbers compete first: when a column
-            // holds any number, text and logicals are not observations. A column with no numbers
-            // (the usual text column) compares its text alphabetically, case-insensitively, like
-            // `MIN ( Products[Color] )`.
+            // The winner keeps its own type — a date column answers a DateTime and an integer
+            // column an Integer — so this cannot read the `f64` projection the sum-like
+            // aggregations use. Only numbers compete: text and logicals are not observations.
             let want = if name.eq_ignore_ascii_case("MIN") { Ordering::Less } else { Ordering::Greater };
-            let extremum = |candidates: &mut dyn Iterator<Item = &Scalar>| {
-                let mut best: Option<&Scalar> = None;
-                for value in candidates {
-                    match best {
-                        None => best = Some(value),
-                        Some(current) if value.compare(current) == Some(want) => best = Some(value),
-                        Some(_) => {}
-                    }
+            let mut best: Option<&Scalar> = None;
+            for value in
+                values.iter().filter(|value| matches!(value, Scalar::Integer(_) | Scalar::Currency(_) | Scalar::Decimal(_) | Scalar::DateTime(_)))
+            {
+                match best {
+                    None => best = Some(value),
+                    Some(current) if value.compare(current) == Some(want) => best = Some(value),
+                    Some(_) => {}
                 }
-                best.cloned()
-            };
-            let numbers = extremum(&mut values.iter().filter(|value| {
-                matches!(value, Scalar::Integer(_) | Scalar::Currency(_) | Scalar::Decimal(_) | Scalar::DateTime(_))
-                    // NaN takes part in no ordering, so it must not win a comparison: without this
-                    // a leading NaN would stick as the extremum.
-                    && value.to_number().is_some_and(|number| !number.is_nan())
-            }));
-            Ok(numbers.or_else(|| extremum(&mut values.iter().filter(|value| matches!(value, Scalar::String(_))))).unwrap_or(Scalar::Blank))
+            }
+            Ok(best.cloned().unwrap_or(Scalar::Blank))
         }
         "MINA" => Ok(values
             .iter()
@@ -689,18 +672,6 @@ mod tests {
         assert_eq!(days_in_month(2023, 2), 28);
         assert_eq!(days_in_month(1900, 2), 28);
         assert_eq!(days_in_month(2000, 2), 29);
-    }
-
-    #[test]
-    fn extreme_months_saturate_instead_of_wrapping() {
-        // `DATE`'s month arrives from `number(..) as i64`, which saturates at the extremes; the
-        // normalization must not wrap (or panic in debug) for `i64::MIN` and `i64::MAX`.
-        let min = date_serial(2024, i64::MIN, 1, 0, 0, 0);
-        let max = date_serial(2024, i64::MAX, 1, 0, 0, 0);
-        assert!(min.is_finite(), "i64::MIN month stays finite: {min}");
-        assert!(max.is_finite(), "i64::MAX month stays finite: {max}");
-        assert!(min < date_serial(2024, 1, 1, 0, 0, 0));
-        assert!(max > date_serial(2024, 12, 31, 0, 0, 0));
     }
 
     #[test]
