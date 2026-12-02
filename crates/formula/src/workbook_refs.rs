@@ -8,12 +8,30 @@ use std::ops::Range;
 pub fn workbook_reference_ordinals(text: &str) -> impl Iterator<Item = (Range<usize>, usize)> + '_ {
     let bytes = text.as_bytes();
     let mut i = 0;
+    let mut sheet_checked_until = 0;
     std::iter::from_fn(move || {
         while let Some(&byte) = bytes.get(i) {
             let start = i;
             i += 1;
             match byte {
-                b'"' => i = after_quote(bytes, i, byte),
+                b'"' => {
+                    // An interior quote in an unquoted sheet name belongs to the prefix.
+                    // A quote after an operator or an argument opener starts a string.
+                    let previous = start.checked_sub(1).and_then(|index| bytes.get(index));
+                    if start >= sheet_checked_until
+                        && previous.is_some_and(|&b| unquoted_sheet_byte(b) && !matches!(b, b'(' | b'{' | b'}' | b';'))
+                    {
+                        match unquoted_sheet_prefix_end(bytes, start) {
+                            Ok(end) => {
+                                i = end;
+                                continue;
+                            }
+                            // A later quote in the same failed span cannot start a sheet prefix.
+                            Err(end) => sheet_checked_until = end,
+                        }
+                    }
+                    i = after_quote(bytes, i, byte);
+                }
                 b'\'' => {
                     let open = i;
                     i = after_quote(bytes, i, byte);
@@ -23,9 +41,9 @@ pub fn workbook_reference_ordinals(text: &str) -> impl Iterator<Item = (Range<us
                 }
                 b'[' => {
                     if let Some((end, ordinal)) = ordinal_at(text, start)
-                        && unquoted_workbook_prefix(bytes, start, end)
+                        && let Some(prefix_end) = unquoted_workbook_prefix_end(bytes, start, end)
                     {
-                        i = end;
+                        i = prefix_end;
                         return Some((start..end, ordinal));
                     }
                     i = after_structured_reference(bytes, i);
@@ -82,33 +100,48 @@ fn after_structured_reference(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
-/// Recognizes a name prefix, a single sheet, or a sheet range ending in `!`.
-fn unquoted_workbook_prefix(bytes: &[u8], open: usize, end: usize) -> bool {
+/// Returns the end of a workbook prefix qualifying a name, a sheet or a sheet range.
+fn unquoted_workbook_prefix_end(bytes: &[u8], open: usize, end: usize) -> Option<usize> {
     if open.checked_sub(1).and_then(|k| bytes.get(k)).is_some_and(|&b| {
         b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'\\' | b']' | b'[') || b >= 0x80
     }) {
-        return false;
+        return None;
     }
     if bytes.get(end) == Some(&b'!') {
-        return true;
+        return Some(end + 1);
     }
-    let first_end = unquoted_sheet_end(bytes, end);
-    if first_end == end {
-        return false;
+    unquoted_sheet_prefix_end(bytes, end).ok()
+}
+
+fn unquoted_sheet_prefix_end(bytes: &[u8], start: usize) -> Result<usize, usize> {
+    let first_end = unquoted_sheet_end(bytes, start);
+    if first_end == start {
+        return Err(first_end);
     }
-    if bytes.get(first_end) != Some(&b':') {
-        return bytes.get(first_end) == Some(&b'!');
+    match bytes.get(first_end) {
+        Some(b'!') => Ok(first_end + 1),
+        Some(b':') => {
+            let second = first_end + 1;
+            let second_end = unquoted_sheet_end(bytes, second);
+            if second_end > second && bytes.get(second_end) == Some(&b'!') {
+                Ok(second_end + 1)
+            } else {
+                Err(second_end)
+            }
+        }
+        _ => Err(first_end),
     }
-    let second = first_end + 1;
-    let second_end = unquoted_sheet_end(bytes, second);
-    second_end > second && bytes.get(second_end) == Some(&b'!')
 }
 
 fn unquoted_sheet_end(bytes: &[u8], start: usize) -> usize {
+    start + bytes[start..].iter().take_while(|&&byte| unquoted_sheet_byte(byte)).count()
+}
+
+fn unquoted_sheet_byte(byte: u8) -> bool {
     // MS-XLSX sheet-name-character excludes formula operators, apostrophes, brackets, backslash
     // and question marks. A bang ends the prefix.
     const DELIMITERS: &[u8] = br#" !,:^*/+-&=<>%'[]\?"#;
-    start + bytes[start..].iter().take_while(|&&b| !b.is_ascii_control() && !DELIMITERS.contains(&b)).count()
+    !byte.is_ascii_control() && !DELIMITERS.contains(&byte)
 }
 
 #[cfg(test)]
@@ -127,6 +160,19 @@ mod tests {
         let text = r#"='A"B''s'!A1&"[1]Other!A1"&'[2]A"B''s'!B1&"a""[3]X!A1""b""#;
         let actual: Vec<_> = workbook_reference_ordinals(text).map(|(span, ordinal)| (&text[span], ordinal)).collect();
         assert_eq!(actual, [("[2]", 2)]);
+    }
+
+    #[test]
+    fn unquoted_sheet_names_keep_following_strings_out_of_workbook_ordinals() {
+        assert!(workbook_reference_ordinals(r#"=A"B!A1&"[2]Fake!A1""#).next().is_none());
+
+        let text = r#"=[1]A"B:Last!A1&"[2]Fake!A1"&[3]Real!B1"#;
+        let actual: Vec<_> = workbook_reference_ordinals(text).map(|(span, ordinal)| (&text[span], ordinal)).collect();
+        assert_eq!(actual, [("[1]", 1), ("[3]", 3)]);
+
+        let text = r#"=LEN("X!A1")&"[2]Fake!A1"&[3]Real!B1"#;
+        let actual: Vec<_> = workbook_reference_ordinals(text).map(|(span, ordinal)| (&text[span], ordinal)).collect();
+        assert_eq!(actual, [("[3]", 3)]);
     }
 
     #[test]
