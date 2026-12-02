@@ -14,6 +14,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod agents;
 mod backend;
 pub mod control_auth;
 mod headless;
@@ -38,3 +39,6 @@ mod tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod folder_confinement_tests;
+
+#[cfg(test)]
+mod agents_tests;

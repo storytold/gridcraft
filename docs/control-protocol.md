@@ -29,6 +29,25 @@ The control port is reachable by every program on the machine, and by a web page
   `GRIDCRAFT_CONTROL_TOKEN` if set, else the token file of that port (so they work for the same
   user on the same machine without setup). Your own client reads the file or the variable.
 
+## The agents channel
+
+While the ArtCraft Launcher's AI agents switch names GridCraft, the window runs a second channel
+for agents ([`mcp.md`](mcp.md#agents-in-the-open-window)): the framework's control server
+(`craft_automation::agents::AgentLink`), on the port in `agent-connection.json` in the settings
+folder, with the token in `agent-control.token` beside it. It takes the same requests and methods
+as below, with three differences:
+
+- Authentication: `{"method":"auth.challenge","params":{"clientNonce":"<64 hex>"}}` is answered with
+  `{"serverNonce","serverProof"}`; the client checks the proof (HMAC-SHA256 keyed by the token), then
+  sends `{"method":"auth","params":{"proof":"…"}}`. The one-line `auth {token}` is accepted too.
+  `gridcraft-cli mcp` always uses the challenge, so it never reveals anything derived from the token
+  to a program that is not the window.
+- File commands and a screenshot's `path` are confined to the agent folders; agents can't change
+  the agent settings (`options.agents`).
+- A request line is at most 1 MiB and a reply at most 8 MiB.
+
+`--control` does not start this channel, and this channel does not change `--control`.
+
 ## Requests
 
 Then send newline-delimited JSON to `127.0.0.1:7979` (after the `auth` line). Every request line gets one reply line:

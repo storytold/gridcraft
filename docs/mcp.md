@@ -4,22 +4,53 @@
 newline-delimited JSON-RPC 2.0 on stdin/stdout (protocol `2025-06-18`; `2025-03-26` and `2024-11-05` clients are
 answered in their own version). Logs go to stderr.
 
-Two backends:
+Where tool calls go:
 
 | Mode | Command | What it drives |
 |---|---|---|
-| Headless (default) | `gridcraft-cli mcp [--in book.xlsx \| --sample budget]` | An in-process engine session — no window. |
-| Remote | `gridcraft-cli mcp --connect 7979` | A running app started with `gridcraft --control 7979` (TCP JSON lines on `127.0.0.1`, authenticated with the app's token: it is read from the app's token file or `GRIDCRAFT_CONTROL_TOKEN`, see [`control-protocol.md`](control-protocol.md)). |
+| Live (default) | `gridcraft-cli mcp` | The open GridCraft window while AI agents may use it (below), otherwise a session without a window. |
+| Headless | `gridcraft-cli mcp --headless [--in book.xlsx \| --sample budget]` | An in-process engine session, no window. `--in` and `--sample` always run headless. |
+| Remote (deprecated) | `gridcraft-cli mcp --connect 7979` | A running app started with `gridcraft --control 7979` (see [`control-protocol.md`](control-protocol.md)). Prints a deprecation line on stderr; it will be removed in a later release. |
 
-## Claude Code
+## Agents in the open window
 
-```sh
-claude mcp add gridcraft -- gridcraft-cli mcp
-# or drive the desktop app you are looking at:
-claude mcp add gridcraft-app -- gridcraft-cli mcp --connect 7979
-```
+One switch serves every Craft app: **ArtCraft Launcher › Settings › AI agents › Let AI agents use
+Craft apps** (with the suite's `AI-MCP` flag on). The launcher adds one `ArtCraft` entry to the MCP
+clients it knows; GridCraft itself writes no client configuration.
 
-JSON config (`.mcp.json`, Claude Desktop, other clients):
+While the switch names GridCraft, the open window serves its control channel on loopback and
+publishes `agent-connection.json` in its settings folder (`%APPDATA%\GridCraft`,
+`~/Library/Application Support/GridCraft`, `~/.config/gridcraft`): the port, the process id and the
+token file (`agent-control.token`, readable by its owner only). Plain `gridcraft-cli mcp` reads that file
+before every tool call, so the client's configuration holds no port and no token, and the app may
+start, quit or move to another port while the client stays connected. The client authenticates the
+window first (`auth.challenge`): the window proves it holds the token before the client sends its
+own proof, and the token never crosses the wire. When the switch turns off, the window stops
+listening and removes the file at once, without a restart; a file a crashed run left is removed
+at the next start.
+
+**File › Options › Agents** shows where the link stands, the control port (0 picks a free one),
+the folders agents may open from and save to, and what `gridcraft-cli mcp` does while GridCraft is
+closed: start it and wait (the default), use a session without a window with the agent folders, or
+report that GridCraft isn't running. `--when-closed launch|headless|error` overrides that choice for
+one MCP session. A session that went headless stays headless, so workbooks don't move under the
+agent. The settings are kept in `agents.json` in the settings folder; agents can't change them
+(`options.agents` refuses an agent request).
+
+Agent requests are confined to the agent folders, in the window as in a headless session: the
+folders set on the Agents page, or `Documents/ArtCraft/Agents/GridCraft` (created when used) for an
+empty one. Opening or saving outside them, and a screenshot outside the write folder, is refused
+with the reason. What the person does in the window is not confined. The `agent_folders` tool tells
+the agent which folders those are. With the switch off, `gridcraft-cli mcp` serves a session
+without a window with only the folders given to the command (see below), as it always did.
+
+`--control PORT` keeps its own channel for the whole run (scripts, tests); the Agents page then
+says the launch options manage the connection.
+
+## MCP clients
+
+With the ArtCraft Launcher, turn on its AI agents switch: it registers the suite once. Without it,
+add `gridcraft-cli mcp` as a stdio server in the client's MCP settings:
 
 ```json
 {
@@ -32,8 +63,8 @@ JSON config (`.mcp.json`, Claude Desktop, other clients):
 }
 ```
 
-Use `"args": ["mcp", "--connect", "7979"]` for the desktop app, or `["mcp", "--in", "/path/book.xlsx"]` to start
-with a file open.
+Use `["mcp", "--headless", "--in", "/path/book.xlsx"]` to start a session without a window with a
+file open.
 
 ## Tools
 
@@ -55,11 +86,12 @@ with a file open.
 | `filter` | `column`, `range?`, `values?`, `custom?`, `top?`, `blanks?`, `clear?` | `data.filterBy` (turns AutoFilter on when needed). |
 | `open_workbook` / `save_workbook` / `new_workbook` | `path` / `path?` / `sample?` | Files (`.xlsx`, `.csv`, `.tsv`, `.json`, `.html`). |
 | `undo` / `redo` | `steps?` | History. |
-| `screenshot` | `path` | PNG of the window (Remote only). |
+| `screenshot` | `path` | PNG of the window (the open window only; inside the write folder for agents). |
 | `list_functions` | `search?`, `category?` | Worksheet functions with signatures. |
+| `agent_folders` | | `read_folder` and `write_folder`: where this session's file commands may open and save (`null`: none; `unrestricted: true` for a session started without folders). |
 
 Every tool that acts on a workbook (all but `list_commands`, `list_functions`, `list_windows`, `open_workbook`,
-`new_workbook` and `screenshot`) also takes `window` or `doc`, an id from `list_windows`, and acts in that window
+`new_workbook`, `screenshot` and `agent_folders`) also takes `window` or `doc`, an id from `list_windows`, and acts in that window
 (for `doc`, the workbook's most recent window) without bringing it forward. Without them it acts in the active window.
 
 Results are one text block holding pretty JSON; failures set `isError: true` with a readable message. Unknown tools,
@@ -123,7 +155,7 @@ components rejects traversal outside the root and similarly named sibling
 folders. Canonical components are compared exactly; Unicode case folding never
 widens a root. Dangling links are refused.
 
-Root flags cannot be combined with `--connect`: the desktop control channel does
+Root flags cannot be combined with `--connect`: the `--control` channel does
 not enforce these roots, so the CLI refuses that configuration rather than
 advertising a restriction it cannot provide. This is a file policy for the
 headless MCP server, not an OS sandbox. Native roots capture open directory handles

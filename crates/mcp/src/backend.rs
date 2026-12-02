@@ -119,6 +119,12 @@ impl Remote {
 
 impl Backend for Remote {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        if method == crate::agents::FOLDERS_METHOD {
+            return Err(format!(
+                "the app at {} was started with --control, so agent folders don't apply: it opens and saves wherever the app can",
+                self.addr
+            ));
+        }
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         let line = json!({"id": id, "method": method, "params": params}).to_string();

@@ -1255,3 +1255,99 @@ fn python_mode_does_not_start_on_a_draft_typed_inside_a_spill() {
     let a2 = app.session.active().and_then(|d| d.wb.sheet(0)).and_then(|sh| sh.cell(gridcraft_engine::core::CellRef::new(1, 0)).cloned());
     assert_eq!(a2.map(|c| (c.input_text(), c.py.is_some())), Some(("5".to_string(), false)));
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod agents {
+    use super::*;
+    use craft_control::agents::{AgentSettings, AgentSwitch, read_connection};
+
+    fn temp(label: &str) -> std::path::PathBuf {
+        #[allow(clippy::disallowed_methods)] // native-only fixture
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("gridcraft-ui-agents-{label}-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn agents(dir: &std::path::Path, launcher: bool, folder: &std::path::Path) -> crate::agents::Agents {
+        let mut settings = AgentSettings::default();
+        settings.read_root = folder.display().to_string();
+        settings.write_root = folder.display().to_string();
+        crate::agents::Agents::new(
+            Some(dir.to_path_buf()),
+            "GridCraft test".into(),
+            AgentSwitch::fixed(true, launcher),
+            settings,
+            Box::new(|_| Ok(())),
+        )
+        .with_default_folder(None)
+    }
+
+    /// Runs `calls` from another thread over the window's agent connection while this thread runs
+    /// the app's frames, as the app's loop would.
+    fn agent_calls(app: &mut SheetApp, ctx: &egui::Context, dir: &std::path::Path, calls: Vec<(&'static str, Json)>) -> Vec<Result<Json, String>> {
+        let connection = read_connection(dir).unwrap().expect("the window publishes its connection while agents may use it");
+        let token = std::fs::read_to_string(&connection.token_file).unwrap().trim().to_owned();
+        let addr: std::net::SocketAddr = connection.addr().parse().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut c = craft_automation::client::ControlClient::connect(addr, &token).unwrap();
+            calls.into_iter().map(|(m, p)| c.call(m, p)).collect::<Vec<_>>()
+        });
+        while !client.is_finished() {
+            poll_agents(app, ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        client.join().unwrap()
+    }
+
+    #[test]
+    fn agents_link_follows_the_switch() {
+        let dir = temp("switch");
+        let mut app = test_app();
+        app.agents = Some(agents(&dir, false, &dir));
+        let ctx = egui::Context::default();
+        poll_agents(&mut app, &ctx);
+        assert!(read_connection(&dir).unwrap().is_none(), "the switch is off: nothing may be published");
+        assert!(app.agents.as_ref().unwrap().status().port.is_none());
+
+        app.agents = Some(agents(&dir, true, &dir));
+        poll_agents(&mut app, &ctx);
+        let port = app.agents.as_ref().unwrap().status().port.expect("the switch is on: agents can connect");
+        assert_eq!(read_connection(&dir).unwrap().map(|c| c.port), Some(port));
+        app.agents = None;
+        assert!(read_connection(&dir).unwrap().is_none(), "closing the link removes its connection file");
+    }
+
+    #[test]
+    fn agent_requests_stay_in_the_agent_folders() {
+        let dir = temp("folders");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("in.csv"), "inside,7\n").unwrap();
+        std::fs::write(dir.join("private.csv"), "outside,91\n").unwrap();
+        let mut app = test_app();
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        poll_agents(&mut app, &ctx);
+        let outside = dir.join("private.csv").display().to_string();
+        let replies = agent_calls(
+            &mut app,
+            &ctx,
+            &dir,
+            vec![
+                ("app.open", json!({"path": outside})),
+                ("app.open", json!({"path": folder.join("in.csv")})),
+                ("ui.screenshot", json!({"path": dir.join("shot.png")})),
+                ("engine.execute", json!({"command": "options.agents", "params": {"readRoot": dir}})),
+            ],
+        );
+        let refused = replies[0].as_ref().unwrap_err();
+        assert!(refused.contains("outside the read root"), "{refused}");
+        assert!(replies[1].is_ok(), "{:?}", replies[1]);
+        assert!(replies[2].as_ref().unwrap_err().contains("outside the write root"), "{:?}", replies[2]);
+        assert!(replies[3].as_ref().unwrap_err().contains("can't change"), "{:?}", replies[3]);
+        assert_eq!(app.agents.as_ref().unwrap().settings().read_root, folder.display().to_string());
+        // The person at the keyboard isn't confined: the same open runs from the window.
+        assert!(app.run("file.open", json!({"path": outside})).is_ok());
+    }
+}

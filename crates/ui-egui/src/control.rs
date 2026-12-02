@@ -279,6 +279,11 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                 ("view.animations", "Animations", "{on?: bool} (toggles without it) → {on}"),
                 ("options.autoComplete", "Enable AutoComplete for cell values", "{on?: bool} (toggles without it) → {on}"),
                 ("options.highlightActiveRow", "Highlight the active cell's row", "{on?: bool} (toggles without it) → {on}"),
+                (
+                    "options.agents",
+                    "Agents",
+                    "{controlPort?: int, readRoot?: string, writeRoot?: string, whenAppClosed?: launch|headless|error} saves those settings → {settings, status, allowed, mcpFlag}",
+                ),
                 ("view.interfaceScale", "Interface Size", "{percent: 75–200 | \"auto\"} (100 = auto; clamped)"),
                 ("ui.window.minimize", "Minimize Window", ""),
                 ("ui.window.maximize", "Maximize Window", "{on: bool}"),
@@ -538,6 +543,32 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
         }
     }
     app.control_rx = Some(rx);
+    if !app.synthetic.is_empty() {
+        ctx.request_repaint();
+    }
+}
+
+/// Runs the requests agents sent through the ArtCraft Launcher's switch (`crate::agents`): the same
+/// methods as the `--control` channel, with file commands confined to the agent folders. A
+/// screenshot is written only inside the write folder.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
+    use gridcraft_engine::file_access;
+    let Some(agents) = app.agents.as_mut() else { return };
+    agents.sync(&craft_ui::runtime::windows::WindowHost::of(ctx));
+    while let Some((req, roots)) = app.agents.as_mut().and_then(crate::agents::Agents::next_request) {
+        match file_access::confine(Some(&roots), || handle(app, ctx, &req.method, &req.params)) {
+            Outcome::Done(v) => {
+                let _ = req.reply.send(v);
+            }
+            Outcome::Screenshot { path } => match path.as_deref().map(|p| roots.check(p, file_access::Access::Write)) {
+                Some(Err(e)) => {
+                    let _ = req.reply.send(json!({"ok": false, "error": e}));
+                }
+                _ => admit(app, ctx, path, req.reply),
+            },
+        }
+    }
     if !app.synthetic.is_empty() {
         ctx.request_repaint();
     }

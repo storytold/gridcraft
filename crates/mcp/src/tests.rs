@@ -159,7 +159,7 @@ fn malformed_input_never_panics() {
     fails(&mut s, "sort_range", json!({"keys": []}));
     fails(&mut s, "open_workbook", json!({"path": "/definitely/not/here.xlsx"}));
     fails(&mut s, "save_workbook", json!({}));
-    assert!(fails(&mut s, "screenshot", json!({"path": "/tmp/x.png"})).contains("no UI in headless mode"));
+    assert!(fails(&mut s, "screenshot", json!({"path": "/tmp/x.png"})).contains("no window in this session"));
 }
 
 #[test]

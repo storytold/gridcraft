@@ -114,6 +114,30 @@ fn config_dir() -> Option<std::path::PathBuf> {
     app_dirs::config_dir()
 }
 
+/// Agents in the open window (`gridcraft_ui_egui::agents`): while the ArtCraft Launcher's switch
+/// names GridCraft, the window serves agents on loopback and publishes the connection in its
+/// settings folder, where `gridcraft-cli mcp` finds it. A connection file a crashed run left is
+/// removed first. With `--control` that channel serves the whole run and the link stays off.
+fn agents_link(ctx: &egui::Context, control_port: Option<u16>) -> Option<gridcraft_ui_egui::agents::Agents> {
+    use gridcraft_mcp::agents::{LAUNCHER_APP_ID, read_settings, write_settings};
+    let dir = config_dir()?;
+    craft_control::agents::remove_stale_connection(&dir);
+    let switch = craft_control::agents::AgentSwitch::watch(LAUNCHER_APP_ID, {
+        let ctx = ctx.clone();
+        move || ctx.request_repaint()
+    });
+    let save_dir = dir.clone();
+    let save: gridcraft_ui_egui::agents::SaveFn = Box::new(move |settings| {
+        write_settings(&save_dir, settings).map_err(|e| format!("couldn't save the agent settings in {}: {e}", save_dir.display()))
+    });
+    let version = format!("GridCraft {}", env!("GRIDCRAFT_BUILT_VERSION"));
+    let agents = gridcraft_ui_egui::agents::Agents::new(Some(dir.clone()), version, switch, read_settings(&dir), save);
+    Some(match control_port {
+        Some(port) => agents.launched_with_control(port),
+        None => agents,
+    })
+}
+
 /// Runs without preferences (`GRIDCRAFT_NO_PREFS`, agents' test runs) neither read nor write
 /// them, and keep no log file.
 fn prefs_enabled() -> bool {
@@ -593,6 +617,9 @@ fn main() -> eframe::Result<()> {
                         Ok(rx) => app.control_rx = Some(rx),
                         Err(e) => log::error!("control channel on port {port}: {e}"),
                     }
+                }
+                if !nightly && prefs_enabled() {
+                    app.agents = agents_link(&cc.egui_ctx, control_port);
                 }
                 let windows = DocWindows::new(&mut app, window_builder.clone(), DocWindows::platform_quits_with_last_window());
                 Ok(Box::new(App {
