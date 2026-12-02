@@ -556,8 +556,24 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
     use gridcraft_engine::file_access;
     let Some(agents) = app.agents.as_mut() else { return };
     agents.sync(&craft_ui::runtime::windows::WindowHost::of(ctx));
+    // The agent's queued input has been applied: the frames that follow are the person's again.
+    if app.synthetic.is_empty() && !app.synthetic_pending {
+        app.agent_input = None;
+    }
     while let Some((req, roots)) = app.agents.as_mut().and_then(crate::agents::Agents::next_request) {
-        match file_access::confine(Some(&roots), || handle(app, ctx, &req.method, &req.params)) {
+        if req.method == crate::agents::FOLDERS_METHOD {
+            let _ = req.reply.send(json!({"ok": true, "result": crate::agents::folders_answer(&roots)}));
+            continue;
+        }
+        let queued = app.synthetic.len();
+        let outcome = file_access::confine(Some(&roots), || handle(app, ctx, &req.method, &req.params));
+        // Input an agent queued is applied in later passes, outside this call: those passes run
+        // with the agent folders too (`SheetApp::agent_input`), so a key or click the agent sends
+        // can't save outside them or change the agent settings.
+        if app.synthetic.len() > queued {
+            app.agent_input = Some(roots.clone());
+        }
+        match outcome {
             Outcome::Done(v) => {
                 let _ = req.reply.send(v);
             }

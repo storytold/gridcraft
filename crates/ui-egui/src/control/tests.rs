@@ -1339,6 +1339,8 @@ mod agents {
                 ("app.open", json!({"path": folder.join("in.csv")})),
                 ("ui.screenshot", json!({"path": dir.join("shot.png")})),
                 ("engine.execute", json!({"command": "options.agents", "params": {"readRoot": dir}})),
+                ("agent.folders", json!({})),
+                ("ui.text", json!({"text": "x"})),
             ],
         );
         let refused = replies[0].as_ref().unwrap_err();
@@ -1347,6 +1349,10 @@ mod agents {
         assert!(replies[2].as_ref().unwrap_err().contains("outside the write root"), "{:?}", replies[2]);
         assert!(replies[3].as_ref().unwrap_err().contains("can't change"), "{:?}", replies[3]);
         assert_eq!(app.agents.as_ref().unwrap().settings().read_root, folder.display().to_string());
+        let answered = replies[4].as_ref().unwrap();
+        assert!(answered["write_folder"].as_str().is_some_and(|f| std::path::Path::new(f).ends_with("agents")), "{answered}");
+        // The text it typed is applied in later passes: those run with the agent folders too.
+        assert!(app.agent_input.is_some(), "queued agent input must keep the agent folders");
         // The person at the keyboard isn't confined: the same open runs from the window.
         assert!(app.run("file.open", json!({"path": outside})).is_ok());
     }

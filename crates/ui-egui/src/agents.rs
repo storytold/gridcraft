@@ -15,6 +15,18 @@ use craft_automation::control::{ControlChannel, ControlRequest};
 use craft_ui::runtime::windows::WindowHost;
 use gridcraft_engine::file_access::AutomationRoots;
 
+/// The control method `gridcraft-cli mcp`'s `agent_folders` tool calls.
+pub const FOLDERS_METHOD: &str = "agent.folders";
+
+/// The `agent_folders` answer for the folders agent requests may use now: `null` for a direction
+/// they may not use (the folder couldn't be opened, or the link doesn't run).
+pub fn folders_answer(roots: &AutomationRoots) -> serde_json::Value {
+    let mut folders = craft_control::agents::AgentFolders::default();
+    folders.read = roots.read_root().map(std::path::Path::to_path_buf);
+    folders.write = roots.write_root().map(std::path::Path::to_path_buf);
+    craft_control::agents::folders_answer(&folders)
+}
+
 /// Saves the agent settings where `gridcraft-cli mcp` reads them; `Err` says why it couldn't.
 pub type SaveFn = Box<dyn Fn(&AgentSettings) -> Result<(), String>>;
 

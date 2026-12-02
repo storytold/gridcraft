@@ -2,8 +2,9 @@
 //!
 //! Adapted from Isaac Levine's PR #480 (20bc9432a773689698190e0b32067a7863e0cf22).
 //!
-//! `gridcraft-cli mcp --automation-read-root <dir> --automation-write-root <dir>` confines the
-//! files an agent's commands reach. [`AutomationRoots`] holds the two folders. While they are in
+//! `gridcraft-cli mcp --headless --automation-read-root <dir> --automation-write-root <dir>`
+//! confines the files an agent's commands reach (in the open window, the agent folders of its
+//! Agents page apply instead). [`AutomationRoots`] holds the two folders. While they are in
 //! force, every document open and save applies their read or write policy. The checks sit behind
 //! [`crate::io::read_file`] and [`crate::io::write_file`], the
 //! only functions the engine opens user-named files with (`file.open`, `file.saveAs`,

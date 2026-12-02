@@ -626,6 +626,10 @@ fn mcp(args: &[String]) -> Result<(), String> {
             cfg.launch = std::env::current_exe().ok().and_then(|cli| craft_control::agents::launcher(&cli, gridcraft_mcp::agents::APP_EXE));
             Box::new(LiveBackend::new(cfg))
         }
+        (None, None) if !headless_only && a.opt("when-closed").is_some() => {
+            return Err("no settings folder (APPDATA or HOME is not set), so the open GridCraft window can't be found;                         use --headless for a session without a window"
+                .into());
+        }
         (None, _) => {
             // Apply before --in, and to worker threads as well as calls arriving over MCP.
             if let Some(roots) = &roots

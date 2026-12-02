@@ -50,6 +50,8 @@ impl SheetApp {
             control_rx: None,
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_input: None,
             grid: grid::GridState {
                 last_border: "bottom".into(),
                 last_fill: "#FFFF00".into(),

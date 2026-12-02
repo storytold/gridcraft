@@ -282,8 +282,6 @@ impl LiveConfig {
 /// the shared `craft_control::agents::Live`; a session that went headless stays headless.
 pub struct LiveBackend {
     live: shared::Live<SharedWindow, SharedHeadless>,
-    config_dir: PathBuf,
-    default_folder: Option<PathBuf>,
 }
 
 impl LiveBackend {
@@ -295,9 +293,14 @@ impl LiveBackend {
             window.connect()?;
             Ok(Arc::new(Mutex::new(window)))
         };
+        let settings_dir = config_dir.clone();
         let headless = move |folders: &HeadlessFolders| -> Result<SharedHeadless, String> {
             let roots = if folders.read.is_empty() && folders.write.is_none() {
-                None
+                // No folder at all. With agents let in, that is an agent folder that couldn't be
+                // made: nothing may be opened or saved. Only with agents not let in does the
+                // session keep `mcp`'s old unconfined behaviour without automation roots.
+                let let_in = allowed() && read_settings(&settings_dir).allow_agent_control;
+                let_in.then(AutomationRoots::none)
             } else {
                 let mut wanted = AgentFolders::default();
                 wanted.read = folders.read.first().cloned();
@@ -316,21 +319,14 @@ impl LiveBackend {
         shared_cfg.write_root = write_root;
         shared_cfg.launch = launch;
         shared_cfg.launch_timeout = launch_timeout;
-        shared_cfg.default_folder = default_folder.clone();
-        Self { live: shared::Live::new(shared_cfg), config_dir, default_folder }
-    }
-
-    /// The folders the open window lets agents use, as the window opens them.
-    fn window_folders(&self) -> Value {
-        let folders = read_settings(&self.config_dir).folders_with(self.default_folder.as_deref());
-        shared::folders_answer(&folders)
+        shared_cfg.default_folder = default_folder;
+        Self { live: shared::Live::new(shared_cfg) }
     }
 }
 
 impl Backend for LiveBackend {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         match self.live.resolve()? {
-            Route::Window(_) if method == FOLDERS_METHOD => Ok(self.window_folders()),
             Route::Window(w) => w.lock().unwrap_or_else(PoisonError::into_inner).call(method, params),
             Route::Headless(h) => h.lock().unwrap_or_else(PoisonError::into_inner).call(method, params),
         }

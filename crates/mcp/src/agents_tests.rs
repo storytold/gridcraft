@@ -114,6 +114,24 @@ fn a_closed_app_follows_the_closed_app_choice() {
 }
 
 #[test]
+fn agents_let_in_without_any_folder_may_open_and_save_nothing() {
+    // Agents are let in, the app is closed, the choice is headless, and neither a folder setting nor
+    // a default agent folder exists: the session gets no file access, never unconfined access.
+    let dir = temp("nofolder");
+    std::fs::write(
+        dir.join("any.csv"),
+        "secret,1
+",
+    )
+    .unwrap();
+    let mut live = LiveBackend::new(config(&dir, yes, WhenAppClosed::Headless));
+    let folders = live.call(crate::agents::FOLDERS_METHOD, json!({})).unwrap();
+    assert_eq!((folders["read_folder"].clone(), folders["unrestricted"].clone()), (Value::Null, Value::Null), "{folders}");
+    let refused = live.call("engine.execute", json!({"command": "file.open", "params": {"path": dir.join("any.csv")}})).unwrap_err();
+    assert!(refused.contains("not granted"), "{refused}");
+}
+
+#[test]
 fn the_window_must_prove_it_holds_the_token_before_anything_is_sent() {
     let dir = temp("token");
     let (server, requests) = window(&dir);

@@ -40,8 +40,12 @@ agent. The settings are kept in `agents.json` in the settings folder; agents can
 Agent requests are confined to the agent folders, in the window as in a headless session: the
 folders set on the Agents page, or `Documents/ArtCraft/Agents/GridCraft` (created when used) for an
 empty one. Opening or saving outside them, and a screenshot outside the write folder, is refused
-with the reason. What the person does in the window is not confined. The `agent_folders` tool tells
-the agent which folders those are. With the switch off, `gridcraft-cli mcp` serves a session
+with the reason. Input an agent sends (`ui.key`, `ui.click`, `ui.text`, …) is applied in later
+frames; until it has all been applied, those frames run with the agent folders too, so a Ctrl+S or
+an edit on the Agents page sent by an agent can't save outside them or widen them. What the person
+does in the window is otherwise not confined. With agents let in but no usable folder (the default
+agent folder can't be made), nothing may be opened or saved. The `agent_folders` tool tells the
+agent which folders those are, as the window really opened them. With the switch off, `gridcraft-cli mcp` serves a session
 without a window with only the folders given to the command (see below), as it always did.
 
 `--control PORT` keeps its own channel for the whole run (scripts, tests); the Agents page then
@@ -129,8 +133,11 @@ Use the in-process server with read and write folders chosen by the operator. Fo
 example, keep inputs readable and allow outputs only in a nested directory:
 
 ```sh
-gridcraft-cli mcp --automation-read-root /path/to/project --automation-write-root /path/to/project/_artcraft
+gridcraft-cli mcp --headless --automation-read-root /path/to/project --automation-write-root /path/to/project/_artcraft
 ```
+
+These folders apply to sessions without a window. Without `--headless`, while agents may use an
+open GridCraft window, calls go to that window, which uses the folders of its Agents page instead.
 
 Both folders must already exist. Give the same folder to both options if read and
 write access should have the same boundary; sibling folders also work. The CLI
@@ -187,7 +194,7 @@ Example MCP client configuration:
   "mcpServers": {
     "gridcraft": {
       "command": "/path/to/gridcraft-cli",
-      "args": ["mcp", "--automation-read-root", "/path/to/project", "--automation-write-root", "/path/to/project/_artcraft"]
+      "args": ["mcp", "--headless", "--automation-read-root", "/path/to/project", "--automation-write-root", "/path/to/project/_artcraft"]
     }
   }
 }

@@ -281,6 +281,11 @@ pub struct SheetApp {
     /// folder, in a nightly and in tests.
     #[cfg(not(target_arch = "wasm32"))]
     pub agents: Option<agents::Agents>,
+    /// The agent folders while input an agent queued (`ui.key`, `ui.click`, …) is still being
+    /// applied: the app's passes run confined to them until that input is gone
+    /// (`control::poll_agents`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agent_input: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
     pub grid: grid::GridState,
     pub perf: Perf,
     pub fonts_ready: bool,
