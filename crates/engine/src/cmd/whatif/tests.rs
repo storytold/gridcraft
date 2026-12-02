@@ -269,6 +269,31 @@ fn criteria_semantics() {
     assert!(m(&t("x"), "x", &t("<>y")));
 }
 
+/// #3941: as in Excel, the equality criteria `9` and `=9` also match 9 stored as text (`9`, `09`,
+/// `9.0`), while `<>9` still keeps those text records.
+#[test]
+fn advanced_filter_equality_matches_numbers_stored_as_text() {
+    // (criteria input, the IDs Excel copies).
+    for (crit, want) in [
+        ("9", vec![101.0, 102.0, 103.0, 104.0]),
+        ("'=9", vec![101.0, 102.0, 103.0, 104.0]),
+        ("'<>9", vec![102.0, 103.0, 104.0, 105.0, 106.0]),
+        ("'=Other", vec![105.0]),
+    ] {
+        let mut s = s();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Amount", "ID"]]})).unwrap();
+        for (r, (amount, id)) in [("9", 101), ("'9", 102), ("'09", 103), ("'9.0", 104), ("Other", 105), ("10", 106)].iter().enumerate() {
+            s.execute("cell.set", json!({"cell": format!("A{}", r + 2), "input": amount})).unwrap();
+            s.execute("cell.set", json!({"cell": format!("B{}", r + 2), "input": id.to_string()})).unwrap();
+        }
+        s.execute("cell.set", json!({"cell": "D1", "input": "Amount"})).unwrap();
+        s.execute("cell.set", json!({"cell": "D2", "input": crit})).unwrap();
+        s.execute("data.advancedFilter", json!({"range": "A1:B7", "criteria": "D1:D2", "copyTo": "F1"})).unwrap();
+        let got: Vec<f64> = (2..=8).map(|r| n(&s, &format!("G{r}"))).filter(|x| !x.is_nan()).collect();
+        assert_eq!(got, want, "{crit}");
+    }
+}
+
 #[test]
 fn consolidate_by_position_and_label() {
     let mut s = s();

@@ -20,11 +20,23 @@ fn split_op(t: &str) -> (&str, &str) {
     ("begins", t)
 }
 
+/// A number stored as plain decimal text, digits with at most one decimal point (`9`, `09`,
+/// `9.0`), which Excel's equality criteria match as that number (#3941). Other text, with a
+/// sign, exponent, separator, symbol or space, stays text.
+fn text_number(v: &Value) -> Option<f64> {
+    let t = v.as_text()?;
+    let plain = t.bytes().any(|b| b.is_ascii_digit()) && t.bytes().all(|b| b.is_ascii_digit() || b == b'.') && t.matches('.').count() <= 1;
+    if !plain {
+        return None;
+    }
+    t.parse::<f64>().ok().filter(|n| n.is_finite())
+}
+
 /// Does a list value match one criteria cell's value (Excel's advanced-filter semantics)?
 pub(crate) fn criterion_matches(v: &Value, text: &str, crit: &Value) -> bool {
     let crit_text = match crit {
         Value::Empty => return true,
-        Value::Number(n) => return v.as_f64().is_some_and(|x| (x - n).abs() <= 1e-12 * n.abs().max(1.0)),
+        Value::Number(n) => return v.as_f64().or_else(|| text_number(v)).is_some_and(|x| (x - n).abs() <= 1e-12 * n.abs().max(1.0)),
         Value::Bool(b) => return matches!(v, Value::Bool(x) if x == b),
         Value::Error(e) => return v.as_error() == Some(*e),
         Value::Text(t) => t.to_string(),
@@ -57,7 +69,8 @@ pub(crate) fn criterion_matches(v: &Value, text: &str, crit: &Value) -> bool {
             } else if num.is_none() {
                 lower_text == lower_op
             } else {
-                cmp == Some(Ordering::Equal)
+                // A number stored as text matches too, as in Excel; `<>` still keeps it (#3941).
+                cmp == Some(Ordering::Equal) || text_number(v).is_some_and(|a| Some(a) == num)
             }
         }
         "<>" => {
