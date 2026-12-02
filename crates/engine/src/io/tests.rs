@@ -1135,9 +1135,9 @@ fn csv_save_in_a_comma_decimal_region_uses_semicolons() {
         sh.set_value(CellRef::new(0, 1), gridcraft_core::Value::Number(1234.5));
         sh.set_value(CellRef::new(0, 2), gridcraft_core::Value::Number(-0.25));
     }
-    assert_eq!(String::from_utf8(save_bytes(&wb, "novo.csv").unwrap()).unwrap(), "a;1234,5;-0,25\r\n");
+    assert_eq!(String::from_utf8(save_bytes_in(&wb, "novo.csv", pt_br).unwrap()).unwrap(), "a;1234,5;-0,25\r\n");
     let (read, _) = open_bytes_with("valores.csv", b"a;1234,5\r\n", None, false, pt_br).unwrap();
     assert_eq!(read.sheet(0).unwrap().value(CellRef::new(0, 1)), gridcraft_core::Value::Number(1234.5));
     assert_eq!(read.region.tag, "pt-BR");
-    assert_eq!(String::from_utf8(save_bytes(&read, "valores.csv").unwrap()).unwrap(), "a;1234,5\r\n");
+    assert_eq!(String::from_utf8(save_bytes_in(&read, "valores.csv", pt_br).unwrap()).unwrap(), "a;1234,5\r\n");
 }

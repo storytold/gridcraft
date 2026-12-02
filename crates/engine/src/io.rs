@@ -541,19 +541,30 @@ fn set_first_sheet_name(wb: &mut Workbook, stem: &str) {
     }
 }
 
-/// Encodes a workbook in the format chosen by `path`'s extension.
+/// Encodes a workbook in the format chosen by `path`'s extension. CSV and TSV text is written in
+/// canonical en-US; [`save_bytes_in`] writes it in another region.
 pub fn save_bytes(wb: &Workbook, path: &str) -> Result<Vec<u8>> {
+    save_bytes_in(wb, path, gridcraft_core::region::default_region())
+}
+
+/// [`save_bytes`] with CSV and TSV text written in `region` (`;` and `1234,56` in `pt-BR`).
+pub fn save_bytes_in(wb: &Workbook, path: &str, region: &gridcraft_core::Region) -> Result<Vec<u8>> {
     // An unknown or missing extension is refused rather than written as an XLSX under that name:
     // a typo like `.cvs` would otherwise produce a file no other app recognises.
     let Some(kind) = FileKind::from_path(path) else {
         let name = std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(path);
         return Err(EngineError::Other(format!("{name}: unknown file format. Save as .xlsx, .csv, .tsv, .json or .html.")));
     };
-    save_bytes_as(wb, path, kind)
+    save_bytes_as_in(wb, path, kind, region)
 }
 
-/// Encodes a workbook as `kind`, whatever `path`'s extension says.
+/// Encodes a workbook as `kind`, whatever `path`'s extension says, CSV and TSV in en-US.
 pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8>> {
+    save_bytes_as_in(wb, path, kind, gridcraft_core::region::default_region())
+}
+
+/// [`save_bytes_as`] with CSV and TSV text written in `region`.
+pub fn save_bytes_as_in(wb: &Workbook, path: &str, kind: FileKind, region: &gridcraft_core::Region) -> Result<Vec<u8>> {
     let sheet = wb.active_sheet();
     match kind {
         // The extension picks the package kind; only the macro-enabled kinds (.xlsm, .xltm) carry
@@ -577,19 +588,19 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
         FileKind::Sylk => {
             Err(EngineError::Other("SYLK (.slk) is supported for import only. Save as .xlsx or another supported export format.".into()))
         }
-        FileKind::Csv => wb.sheet(sheet).map(|sh| csv(wb, sh, Some(csv_delimiter(wb)))).transpose().map(Option::unwrap_or_default),
-        FileKind::Tsv => wb.sheet(sheet).map(|sh| csv(wb, sh, None)).transpose().map(Option::unwrap_or_default),
+        FileKind::Csv => wb.sheet(sheet).map(|sh| csv(wb, sh, Some(csv_delimiter(wb, region)), region)).transpose().map(Option::unwrap_or_default),
+        FileKind::Tsv => wb.sheet(sheet).map(|sh| csv(wb, sh, None, region)).transpose().map(Option::unwrap_or_default),
         FileKind::Json => crate::macros::json_bytes(wb),
         FileKind::Html => to_html(wb, sheet).map(String::into_bytes),
     }
 }
 
 /// [`save_bytes`] for the file at `path`: relative paths to linked workbooks are rewritten for
-/// its folder, so they still name the same files.
-pub fn save_file_bytes(wb: &Workbook, path: &str) -> Result<Vec<u8>> {
+/// its folder, so they still name the same files. CSV and TSV text is written in `region`.
+pub fn save_file_bytes(wb: &Workbook, path: &str, region: &gridcraft_core::Region) -> Result<Vec<u8>> {
     match source_dir(path).and_then(|f| gridcraft_xlsx::rebase_links(wb, &f)) {
-        Some(rebased) => save_bytes(&rebased, path),
-        None => save_bytes(wb, path),
+        Some(rebased) => save_bytes_in(&rebased, path, region),
+        None => save_bytes_in(wb, path, region),
     }
 }
 
@@ -612,12 +623,12 @@ pub fn source_path(path: &str) -> Option<std::path::PathBuf> {
 /// `&` converts it (15 significant digits); from 1E+15 as the shortest digits that read back as
 /// the same value (every integer below 1e16 exactly, so long identifiers survive); small numbers
 /// that `&` writes in scientific notation as their 15 digits in full. Numbers are written with the
-/// separators of the workbook region (`1234,56` in `pt-BR`).
+/// separators of `region` (`1234,56` in `pt-BR`).
 /// `delimiter` `None` writes a tab-separated file (`.tsv`, `.txt`).
-fn csv(wb: &Workbook, sh: &Sheet, delimiter: Option<u8>) -> Result<Vec<u8>> {
-    let text = |c| crate::display::value_text_in(wb, sh, c, wb.region);
+fn csv(wb: &Workbook, sh: &Sheet, delimiter: Option<u8>, region: &gridcraft_core::Region) -> Result<Vec<u8>> {
+    let text = |c| crate::display::value_text_in(wb, sh, c, region);
     match delimiter {
-        Some(d) => gridcraft_xlsx::write_csv_in(sh, d, wb.region, text),
+        Some(d) => gridcraft_xlsx::write_csv_in(sh, d, region, text),
         None => gridcraft_xlsx::write_tsv(sh, text),
     }
     .map_err(|e| EngineError::Other(e.to_string()))
@@ -625,8 +636,8 @@ fn csv(wb: &Workbook, sh: &Sheet, delimiter: Option<u8>) -> Result<Vec<u8>> {
 
 /// The separator Save As CSV uses: the one a workbook read from CSV was read with (a `;` file
 /// stays `;`), else `;` in a region whose decimal is a comma (`pt-BR`), as Excel does, else `,`.
-fn csv_delimiter(wb: &Workbook) -> u8 {
-    wb.csv_delimiter.unwrap_or(if wb.region.decimal == ',' { b';' } else { b',' })
+fn csv_delimiter(wb: &Workbook, region: &gridcraft_core::Region) -> u8 {
+    wb.csv_delimiter.unwrap_or(if region.decimal == ',' { b';' } else { b',' })
 }
 
 /// The active sheet as CSV of raw cell values, for automation: numbers at full precision, dates and
