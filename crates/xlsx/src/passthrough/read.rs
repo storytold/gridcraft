@@ -440,7 +440,13 @@ impl KeptReader {
     /// The kept parts the table part `part` owns relationships to: the `queryTable` part it
     /// defines, which belongs to the table rather than the sheet, so unlinking the table can drop
     /// it and saving keeps it with the table part. `None` when it has no such relationship.
-    pub fn table(&mut self, cx: &mut Ctx<'_>, part: &str) -> Option<Arc<Preserved>> {
+    ///
+    /// `columns` is the `id` of every column of that table part, in the file's order. GridCraft
+    /// writes a table's columns with ids 1..n, so the query fields' `tableColumnId` values are
+    /// rewritten to those ids here: a file whose column ids are not 1..n (Excel leaves gaps after a
+    /// column is deleted in it) would otherwise leave the fields naming the wrong columns. Later
+    /// column edits shift the references the way they shift the columns themselves.
+    pub fn table(&mut self, cx: &mut Ctx<'_>, part: &str, columns: &[u32]) -> Option<Arc<Preserved>> {
         if !self.on {
             return None;
         }
@@ -454,6 +460,13 @@ impl KeptReader {
         for r in &roots {
             if let Err(why) = self.keep(cx, &mut p, std::slice::from_ref(r), &mut seen) {
                 cx.warn(format!("{part}: a query table was dropped: {why}"));
+            }
+        }
+        for q in &mut p.parts {
+            if q.content_type.eq_ignore_ascii_case(CT_QUERY_TABLE)
+                && let Some(x) = renumber_table_column_ids(&q.data, columns)
+            {
+                q.data = Arc::from(x);
             }
         }
         (!p.is_empty()).then(|| Arc::new(p))
@@ -587,6 +600,46 @@ impl KeptReader {
         };
         Ok((vml, q.parts))
     }
+}
+
+/// Rewrites every `tableColumnId` attribute (any prefix) to the 1-based position of that column in
+/// `columns`; a value `columns` does not name is left as it was. `None` when the XML is damaged,
+/// which leaves the part unchanged.
+fn renumber_table_column_ids(data: &[u8], columns: &[u32]) -> Option<Vec<u8>> {
+    if columns.is_empty() {
+        return None;
+    }
+    let mut reader = Reader::from_reader(data);
+    let mut writer = Writer::new(Vec::with_capacity(data.len()));
+    let mut buf = vec![];
+    let fix = |e: &BytesStart<'_>| -> Option<BytesStart<'static>> {
+        let name = e.name().as_ref().to_owned();
+        let mut out = BytesStart::new(name);
+        for a in e.attributes().with_checks(false) {
+            let a = a.ok()?;
+            let k = a.key.local_name();
+            let new = if k.as_ref().as_bytes() == b"tableColumnId" {
+                a.value.trim().parse::<u32>().ok().and_then(|id| columns.iter().position(|&c| c != 0 && c == id))
+            } else {
+                None
+            };
+            match new {
+                Some(pos) => out.push_attribute(Attribute { key: a.key, value: Cow::Owned((pos + 1).to_string()) }),
+                None => out.push_attribute(Attribute { key: a.key, value: Cow::Owned(a.value.to_string()) }),
+            }
+        }
+        Some(out)
+    };
+    loop {
+        match reader.read_event_into(&mut buf).ok()? {
+            Event::Eof => break,
+            Event::Start(e) => writer.write_event(Event::Start(fix(&e)?)).ok()?,
+            Event::Empty(e) => writer.write_event(Event::Empty(fix(&e)?)).ok()?,
+            ev => writer.write_event(ev).ok()?,
+        }
+        buf.clear();
+    }
+    Some(writer.into_inner())
 }
 
 /// Attribute values of `local` (any prefix) in an XML part, in document order. `None` when the

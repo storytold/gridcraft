@@ -207,7 +207,7 @@ fn map_craft_error(e: craft_xlsx::CellError) -> CellError {
 
 /// Reads the sheet part `part`, with the VML shape numbers of the form controls read into the
 /// model (pass-through keeps the other controls).
-pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, crate::controls::ReadControls, Vec<String>), IoError> {
+pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, crate::controls::ReadControls, Vec<(String, Vec<u32>)>), IoError> {
     if !cx.pkg.has(part) {
         return Err(IoError::Format(format!("missing part {part}")));
     }
@@ -397,14 +397,16 @@ fn apply_craft_sheet_part(
     Ok(())
 }
 
-fn read_sheet_notes_and_tables(cx: &mut Ctx<'_>, sp: &CraftSheetPart, rels: &[Rel], sheet: &mut Sheet) -> Result<Vec<String>, IoError> {
+fn read_sheet_notes_and_tables(cx: &mut Ctx<'_>, sp: &CraftSheetPart, rels: &[Rel], sheet: &mut Sheet) -> Result<Vec<(String, Vec<u32>)>, IoError> {
     let tables = cx.pkg.craft_mut().tables(sp).map_err(craft_error)?;
     let mut table_parts = Vec::with_capacity(tables.len());
     for (part, t) in tables {
+        // The ids the file gave the columns, which the kept query table has to be rewritten to.
+        let columns = t.columns.iter().map(|c| c.id).collect();
         let mut model = parts::from_craft_table(cx, &t);
         model.id = cx.next_object_id();
         sheet.tables.push(model);
-        table_parts.push(part);
+        table_parts.push((part, columns));
     }
     if let Some(comments) = cx.pkg.craft_mut().comments(sp).map_err(craft_error)? {
         parts::apply_craft_comments(&comments, sheet);

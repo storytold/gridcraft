@@ -322,10 +322,10 @@ fn selected_workbook_view(workbook: &El) -> Option<&El> {
 
 /// A table part owns the query table it defines, so it is kept with the table rather than with the
 /// sheet, where an independent worksheet query's `queryTable` relationship stays.
-fn keep_table_queries(kept: &mut crate::passthrough::KeptReader, cx: &mut Ctx<'_>, sheet: &mut Sheet, table_parts: &[String]) {
-    for (i, part) in table_parts.iter().enumerate() {
+fn keep_table_queries(kept: &mut crate::passthrough::KeptReader, cx: &mut Ctx<'_>, sheet: &mut Sheet, tables: &[(String, Vec<u32>)]) {
+    for (i, (part, columns)) in tables.iter().enumerate() {
         if let Some(t) = sheet.tables.get_mut(i) {
-            t.preserved = kept.table(cx, part);
+            t.preserved = kept.table(cx, part, columns);
         }
     }
 }
