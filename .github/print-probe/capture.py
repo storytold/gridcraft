@@ -81,7 +81,7 @@ def wait_preview(name, color, visible):
         time.sleep(0.35)
 
 
-def cancel_then_save(driver):
+def cancel_then_save(driver, *, gtk_picker=False):
     before = set(RESULTS.glob("*.pdf"))
     WebDriverWait(driver, 30).until(EC.element_to_be_clickable((By.ID, "first"))).click()
     wait_preview("before-cancel", COLORS["first"][0], True)
@@ -91,9 +91,16 @@ def cancel_then_save(driver):
     WebDriverWait(driver, 30).until(EC.element_to_be_clickable((By.ID, "second"))).click()
     wait_preview("next-document", COLORS["second"][0], True)
     subprocess.run(["xdotool", "key", "Return"], check=True)
+    if gtk_picker:
+        # Firefox's GTK dialog has already focused the filename when it covers
+        # the green preview. The selected filename stem excludes its extension.
+        wait_preview("gtk-file-picker", COLORS["second"][0], False)
+        subprocess.run(["xdotool", "key", "ctrl+a"], check=True)
+        subprocess.run(["xdotool", "type", "--clearmodifiers", str(RESULTS / "retry.pdf")], check=True)
+        subprocess.run(["xdotool", "key", "Return"], check=True)
     # Chrome's Save as PDF destination opens the native Save File dialog.
     deadline = time.monotonic() + 25
-    while time.monotonic() < deadline:
+    while not gtk_picker and time.monotonic() < deadline:
         if set(RESULTS.glob("*.pdf")) != before:
             break
         title = subprocess.run(["xdotool", "getwindowfocus", "getwindowname"], capture_output=True, text=True)
@@ -126,7 +133,7 @@ def firefox_probe(url):
             wait_preview("firefox-parent-preview", yellow, True)
             subprocess.run(["xdotool", "key", "Escape"], check=True)
             wait_preview("firefox-parent-dismissed", yellow, False)
-            cancel_then_save(driver)
+            cancel_then_save(driver, gtk_picker=True)
         finally:
             ImageGrab.grab().save(RESULTS / "firefox-last-screen.png")
 
