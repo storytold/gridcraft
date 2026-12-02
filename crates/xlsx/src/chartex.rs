@@ -137,12 +137,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
     if kind == ChartKind::Pareto {
         let hidden: Vec<&El> = root
             .and_then(|r| r.path(&["chart", "plotArea", "plotAreaRegion"]))
-            .map(|region| {
-                region
-                    .kids("series")
-                    .filter(|s| hidden_true(s) && s.attr("layoutId") != Some("paretoLine"))
-                    .collect()
-            })
+            .map(|region| region.kids("series").filter(|s| hidden_true(s) && s.attr("layoutId") != Some("paretoLine")).collect())
             .unwrap_or_default();
         for sel in hidden {
             let (cat, val) = sel
