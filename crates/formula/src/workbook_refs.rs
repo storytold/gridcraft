@@ -105,7 +105,10 @@ fn unquoted_workbook_prefix(bytes: &[u8], open: usize, end: usize) -> bool {
 }
 
 fn unquoted_sheet_end(bytes: &[u8], start: usize) -> usize {
-    start + bytes[start..].iter().take_while(|&&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.') || b >= 0x80).count()
+    // MS-XLSX sheet-name-character excludes formula operators, apostrophes, brackets, backslash
+    // and question marks. A bang ends the prefix.
+    const DELIMITERS: &[u8] = br#" !,:^*/+-&=<>%'[]\?"#;
+    start + bytes[start..].iter().take_while(|&&b| !b.is_ascii_control() && !DELIMITERS.contains(&b)).count()
 }
 
 #[cfg(test)]
@@ -129,6 +132,13 @@ mod tests {
     #[test]
     fn unquoted_sheet_ranges_require_two_names_and_ignore_table_columns() {
         let text = "SUM([1]Sheet1:Sheet3!A1,'[2]Other Sheet:Last Sheet'!B1,Sales[[#Headers],[2025]],Sales[A''B],[3]Sheet1:!A1)";
+        let actual: Vec<_> = workbook_reference_ordinals(text).map(|(span, ordinal)| (&text[span], ordinal)).collect();
+        assert_eq!(actual, [("[1]", 1), ("[2]", 2)]);
+    }
+
+    #[test]
+    fn unquoted_sheet_names_accept_punctuation_without_crossing_operators() {
+        let text = "SUM([1]Budget$!A1,[2]FY(2026)~:End#!A1,Sales[2025],[3]First-Last!A1,[4]First?Last!A1)";
         let actual: Vec<_> = workbook_reference_ordinals(text).map(|(span, ordinal)| (&text[span], ordinal)).collect();
         assert_eq!(actual, [("[1]", 1), ("[2]", 2)]);
     }
