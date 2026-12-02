@@ -55,7 +55,7 @@ long `.xls` track, so about half parallelizes (≈30–50 wall-clock hours with 
   `SPECIAL_FUNCTIONS` in `crates/calc/src/eval.rs` (evaluator special forms), minus the test-only
   `ADD2`: **505**, all of them Excel names.
 - **Ribbon catalog:** `crates/engine/src/catalog.rs` (297 unique ids across 16 tabs) against the
-  321 command ids registered in `crates/engine/src/cmd/*.rs`, recomputed from source by script and
+  392 command ids registered in `crates/engine/src/cmd/*.rs`, recomputed from source by script and
   identical to the committed `parity-checklist.md`. The catalog is our own transcription of
   Excel's main ribbon tabs; it leaves out most contextual tabs (Picture Format, Shape Format,
   Header & Footer, Sparkline, Slicer, Timeline), most of the Developer tab (its form controls are
