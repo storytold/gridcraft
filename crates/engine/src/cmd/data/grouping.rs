@@ -230,6 +230,15 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
         .and_then(Json::as_array)
         .map(|a| a.iter().filter_map(|c| col_param(Some(c), r.start.col)).collect())
         .unwrap_or_else(|| vec![r.end.col]);
+    // As in Excel, the grouping and total columns must be columns of the range; one outside it
+    // is refused before the sheet changes (#3948).
+    let inside = |c: u32| (r.start.col..=r.end.col).contains(&c);
+    if !inside(group_col) {
+        return Err(bad("data.subtotal", "the `groupBy` column is outside the range"));
+    }
+    if !cols.iter().all(|&c| inside(c)) {
+        return Err(bad("data.subtotal", "a `columns` column is outside the range"));
+    }
     let label = match func {
         "count" => "Count",
         "average" => "Average",

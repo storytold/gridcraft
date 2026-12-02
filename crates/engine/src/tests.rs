@@ -2213,6 +2213,30 @@ fn subtotal_groups_everything_under_the_grand_total() {
     assert_eq!(v(&s, "B7"), Value::Number(60.0));
 }
 
+/// #3948: as in Excel, a grouping or total column outside the range is refused and the sheet
+/// doesn't change.
+#[test]
+fn subtotal_refuses_columns_outside_its_range() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Amount", null], ["A", 10, 901], ["A", 20, 902], ["B", 30, 903]]}))
+        .unwrap();
+    let cells =
+        |s: &Session| -> Vec<Value> { ["A", "B", "C"].iter().flat_map(|c| (1..=7).map(move |r| format!("{c}{r}"))).map(|a| v(s, &a)).collect() };
+    let before = cells(&s);
+    for params in [
+        json!({"range": "A1:B4", "groupBy": "A", "columns": ["C"], "function": "sum"}),
+        json!({"range": "A1:B4", "groupBy": "C", "columns": ["B"], "function": "sum"}),
+        json!({"range": "A1:B4", "groupBy": "A", "columns": ["B", 2], "function": "sum"}),
+    ] {
+        assert!(s.execute("data.subtotal", params.clone()).is_err(), "{params}");
+        assert_eq!(cells(&s), before, "{params}");
+        assert!(s.doc().unwrap().wb.active().unwrap().rows.values().all(|l| l.outline == 0), "{params}");
+    }
+    // The columns of the range still work.
+    s.execute("data.subtotal", json!({"range": "A1:B4", "groupBy": "A", "columns": ["B"], "function": "sum"})).unwrap();
+    assert_ne!(cells(&s), before);
+}
+
 #[test]
 fn formatting_and_styles() {
     let mut s = s();
