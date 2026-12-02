@@ -69,15 +69,65 @@ mod tests {
     /// Checks captured parameters remain literal and partial or unknown messages are not translated.
     #[test]
     fn parameters_are_literal_and_messages_are_anchored() {
+        crate::i18n::set_test_catalog(&[]);
         assert_eq!(format_message("bad number `abc`", super::super::Language::En), None);
         assert_eq!(
-            fill("bad number `abc`", "bad number `{number}`", "Invalid number: {number}", super::super::Language::En),
-            Some("Invalid number: abc".into())
+            fill("bad number `abc`", "bad number `{number}`", "Nombre incorrect : {number}", super::super::Language::Fr),
+            Some("Nombre incorrect : abc".into())
         );
-        assert_eq!(fill("prefix: bad number `abc`", "bad number `{number}`", "Invalid number: {number}", super::super::Language::En), None);
-        assert_eq!(fill("bad number `abc` suffix", "bad number `{number}`", "Invalid number: {number}", super::super::Language::En), None);
-        assert_eq!(fill("bad number `a`b`", "bad number `{number}`", "Invalid number: {number}", super::super::Language::En), None);
-        assert_eq!(format_message("Printer Office: permission denied", super::super::Language::En), None);
+        crate::i18n::set_test_catalog(&[("invalid cell reference `{cell}` for `{key}`", "Неверная ссылка на ячейку `{cell}` в параметре `{key}`")]);
+        assert_eq!(
+            format_message("invalid cell reference `Лист{key}` for `cell`", super::super::Language::Ru),
+            Some("Неверная ссылка на ячейку `Лист{key}` в параметре `cell`".into())
+        );
+        assert_eq!(format_message("prefix: bad number `abc`", super::super::Language::Ru), None);
+        assert_eq!(format_message("bad number `abc` suffix", super::super::Language::Ru), None);
+        assert_eq!(format_message("Printer Office: permission denied", super::super::Language::Ru), None);
+    }
+
+    /// A captured value that repeats the template's own backticks cannot be told from the
+    /// delimiter: the message stays English instead of showing the captures in the wrong places.
+    #[test]
+    fn a_value_that_repeats_the_template_backticks_leaves_the_message_english() {
+        crate::i18n::set_test_catalog(&[(
+            "`{cell}` for `{key}` names a sheet other than the one this command works on",
+            "Ссылка `{cell}` в параметре `{key}` указывает на другой лист",
+        )]);
+        let ru = super::super::Language::Ru;
+        let ambiguous = "`a` for `b` for `key` names a sheet other than the one this command works on";
+        assert_eq!(format_message(ambiguous, ru), None, "the split would be (a, b` for `key`)");
+        // The same words inside a value without a backtick are matched whole and translated.
+        let unambiguous = "`'a for b'!C1` for `key` names a sheet other than the one this command works on";
+        assert_eq!(format_message(unambiguous, ru), Some("Ссылка `'a for b'!C1` в параметре `key` указывает на другой лист".into()));
+    }
+
+    /// Repeated braces in a captured value stay literal: each slot is resolved once.
+    #[test]
+    fn repeated_braces_in_a_captured_value_stay_literal() {
+        crate::i18n::set_test_catalog(&[
+            ("invalid cell reference `{cell}` for `{key}`", "Неверная ссылка на ячейку `{cell}` в параметре `{key}`"),
+            ("unexpected {token}", "Неожиданный элемент: {token}"),
+        ]);
+        let ru = super::super::Language::Ru;
+        assert_eq!(
+            format_message("invalid cell reference `A{a}{b}` for `cell`", ru),
+            Some("Неверная ссылка на ячейку `A{a}{b}` в параметре `cell`".into())
+        );
+        assert_eq!(format_message("unexpected `{token}`", ru), Some("Неожиданный элемент: `{token}`".into()));
+    }
+
+    /// A parser token containing a pipe keeps the entire captured text during localization.
+    #[test]
+    fn parser_tokens_do_not_use_context_fallback() {
+        crate::i18n::set_test_catalog(&[
+            ("There's a problem with this formula:", "Ошибка в формуле:"),
+            ("expected `,` or `)`, found {token}", "ожидались `,` или `)`, найдено {token}"),
+        ]);
+        let token = r#"Text("a|b")"#;
+        let message = format!("There's a problem with this formula: expected `,` or `)`, found {token}");
+        let localized = format_message(&message, super::super::Language::Ru).unwrap();
+        assert!(localized.ends_with(token), "{localized}");
+        assert_ne!(localized, message);
     }
 }
 
@@ -99,5 +149,14 @@ mod contract_tests {
                 }
             }
         }
+    }
+
+    /// Checks a real parser diagnostic is translated only at the UI boundary.
+    #[test]
+    fn a_real_parser_diagnostic_is_translated_at_the_ui_boundary() {
+        crate::i18n::set_test_catalog(&[("unexpected end of formula", "Неожиданный конец формулы")]);
+        let error = gridcraft_engine::formula::parse("=1+").unwrap_err().to_string();
+        assert_eq!(error, "unexpected end of formula");
+        assert_eq!(crate::i18n::Language::Ru.tr_error(&error), "Неожиданный конец формулы");
     }
 }

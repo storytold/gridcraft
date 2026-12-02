@@ -5,7 +5,9 @@
 //! The reference set comes from `keys.rs`, plus any existing catalog key the inventory has not yet
 //! recorded. A catalog is a source file with a `fn translate`; its keys are the string literals
 //! that start a match arm (`"key" => …`) or open a table row (`("key", …)`). With the `engine` feature it also lists function help rows keyed by
-//! English the function catalog no longer has: those show the English help.
+//! English the function catalog no longer has: those show the English help. It also inventories
+//! the per-argument help of the Function Arguments dialog (`params::described`), whose English
+//! sentences are translation keys of the interface catalogs, and counts what each catalog lacks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -43,6 +45,7 @@ pub fn run(root: &Path) -> Result<(), String> {
     }
     print!("{}", render(&catalogs, &inventory));
     print!("{}", function_help(&help));
+    print!("{}", argument_help(&catalogs));
     Ok(())
 }
 
@@ -89,6 +92,38 @@ fn function_help(help: &BTreeMap<String, BTreeSet<String>>) -> String {
         let stale: Vec<&str> = keys.iter().map(String::as_str).filter(|key| !known.contains(key)).collect();
         let _ = writeln!(out, "  {language} function help: {} rows, {} keyed by English the function catalog no longer has", keys.len(), stale.len());
         list(&mut out, stale.iter().copied(), stale.len());
+    }
+    out
+}
+
+/// The English per-argument help sentences of the Function Arguments dialog, each a key that
+/// `Language::tr` looks up in the interface catalogs, whether or not any catalog has a row for it.
+#[cfg(feature = "engine")]
+pub fn argument_help_keys() -> BTreeSet<String> {
+    use gridcraft_engine::functions::params;
+    params::described().filter_map(|(function, param)| params::describe(function, param)).map(str::to_owned).collect()
+}
+
+#[cfg(not(feature = "engine"))]
+pub fn argument_help_keys() -> BTreeSet<String> {
+    BTreeSet::new()
+}
+
+/// Per language: how many per-argument help sentences it has no row for (they show in English).
+fn argument_help(catalogs: &BTreeMap<String, BTreeSet<String>>) -> String {
+    let keys = argument_help_keys();
+    if keys.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "  function argument help: {} English keys from crates/functions/src/params.rs, translated through the interface catalogs\n",
+        keys.len()
+    );
+    for (language, have) in catalogs {
+        let _ = writeln!(out, "    {language}: {} missing", keys.iter().filter(|key| !have.contains(key.as_str())).count());
+    }
+    for key in &keys {
+        let _ = writeln!(out, "      {key:?}");
     }
     out
 }
@@ -204,6 +239,25 @@ fn literals(source: &str) -> Vec<(String, usize, usize)> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "engine")]
+    #[test]
+    fn the_argument_help_is_inventoried_without_any_catalog_row() {
+        let sum = gridcraft_engine::functions::params::describe("SUM", "number").unwrap();
+        assert!(argument_help_keys().contains(sum));
+        let report = argument_help(&BTreeMap::from([("de".to_owned(), BTreeSet::new()), ("es".to_owned(), BTreeSet::from([sum.to_owned()]))]));
+        let n = argument_help_keys().len();
+        assert!(report.contains(&format!("{n} English keys")));
+        assert!(report.contains(&format!("de: {n} missing")));
+        assert!(report.contains(&format!("es: {} missing", n - 1)));
+        assert!(report.contains(&format!("{sum:?}")));
+        let keys: Vec<String> = argument_help_keys().into_iter().collect();
+        assert!(keys.len() > LIST_CAP);
+        let last = keys.last().unwrap();
+        assert!(report.contains(&format!("{last:?}")));
+        assert!(keys.iter().all(|key| report.contains(&format!("{key:?}"))));
+        assert!(!report.contains("more"));
+    }
+
     #[test]
     fn reads_match_arms_and_table_rows_and_lists_what_each_catalog_lacks() {
         let matched = r#"
@@ -238,6 +292,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> { None }
         assert!(report.starts_with("i18n-report: 3 interface strings across 2 catalogs"), "{report}");
         assert!(report.contains("  de: 1 missing\n      \"Long …\"\n"), "{report}");
         assert!(report.contains("  ja: 1 missing\n      \"Line\\nbreak \\\"quoted\\\"\"\n"), "{report}");
+    }
+
+    #[test]
+    fn report_counts_inventory_keys_even_when_no_catalog_has_them() {
+        let report = render(&BTreeMap::from([("de".to_owned(), BTreeSet::from(["Translated".to_owned()]))]), &BTreeSet::from(["UI only".to_owned()]));
+        assert!(report.starts_with("i18n-report: 2 interface strings across 1 catalogs"), "{report}");
+        assert!(report.contains("  de: 1 missing\n      \"UI only\"\n"), "{report}");
     }
 
     #[test]

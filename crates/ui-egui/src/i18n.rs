@@ -188,7 +188,11 @@ impl Language {
     }
 
     pub fn formula_locale(self) -> gridcraft_engine::formula::FormulaLocale {
-        if self == Self::Es { gridcraft_engine::formula::FormulaLocale::Es } else { gridcraft_engine::formula::FormulaLocale::En }
+        match self {
+            Self::Es => gridcraft_engine::formula::FormulaLocale::Es,
+            Self::Pl => gridcraft_engine::formula::FormulaLocale::Pl,
+            _ => gridcraft_engine::formula::FormulaLocale::En,
+        }
     }
 
     /// Translates an interface label; untranslated labels fall back to English.
@@ -208,6 +212,10 @@ impl Language {
 
     /// The catalog entry for `text`, if this language has one.
     pub fn translation(self, text: &str) -> Option<&'static str> {
+        #[cfg(test)]
+        if let Some(t) = TEST_CATALOG.with(|c| c.borrow().iter().find(|(k, _)| *k == text).map(|(_, v)| *v)) {
+            return Some(t);
+        }
         match self {
             Self::En => None,
             Self::Es => es::translate(text),
@@ -370,6 +378,16 @@ pub fn unfill<'a>(template: &'a str, text: &'a str) -> Option<Vec<(&'a str, &'a 
     (rest.is_empty() && fill(template, &values) == text).then_some(values)
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_CATALOG: std::cell::RefCell<Vec<(&'static str, &'static str)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_catalog(rows: &[(&'static str, &'static str)]) {
+    TEST_CATALOG.with(|c| *c.borrow_mut() = rows.to_vec());
+}
+
 /// English text and its translation, sorted by the English.
 type HelpTable = &'static [(&'static str, &'static str)];
 
@@ -508,6 +526,23 @@ mod tests {
         assert_eq!(Language::parse("xx"), None);
     }
 
+    #[test]
+    fn import_warning_templates_preserve_workbook_names_and_unknown_messages() {
+        set_test_catalog(&[
+            ("missing picture {target}", "Image manquante : {target}"),
+            ("grouped shapes are not supported and were skipped", "Les formes groupées ne sont pas prises en charge."),
+        ]);
+        assert_eq!(Language::Fr.open_warning("missing picture logo{target}.png"), "Image manquante : logo{target}.png");
+        let suffix = " (xl/drawings/drawing1.xml, object 7)";
+        assert_eq!(
+            Language::Fr.open_warning(&format!("grouped shapes are not supported and were skipped{suffix}")),
+            format!("Les formes groupées ne sont pas prises en charge.{suffix}")
+        );
+        assert_eq!(Language::Fr.open_warning("Archive|Open"), "Archive|Open");
+        assert_eq!(Language::Fr.open_warning("Open"), "Ouvrir");
+        set_test_catalog(&[]);
+    }
+
     /// A catalog whose translations slip onto their neighbours' keys still covers every key, so
     /// check the shape of each translation against its English: placeholders survive, and a
     /// one-line label (a menu item, a tooltip) doesn't turn into a two-line ribbon label.
@@ -539,6 +574,35 @@ mod tests {
                 if language != Language::En {
                     assert_ne!(shown, key, "{} falls back to English for {key:?}", language.code());
                 }
+            }
+        }
+    }
+
+    /// The right-drag fill menu's Linear Trend and Growth Trend have a row in every catalog, with
+    /// no English fallback.
+    #[test]
+    fn trend_fill_labels_are_translated_in_every_catalog() {
+        for key in ["Linear Trend", "Growth Trend"] {
+            assert_eq!(Language::En.tr(key), key);
+            for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+                let code = language.code();
+                let shown = language.translation(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
+                assert!(!shown.trim().is_empty() && !shown.contains('\n'), "{code}: bad translation of {key:?}: {shown:?}");
+                assert_ne!(shown, key, "{code}: the row for {key:?} is still English");
+            }
+        }
+    }
+
+    /// The note under a validation list that was cut short is a sentence, not a feature name: a
+    /// catalog without it shows the English sentence in the middle of a translated interface.
+    #[test]
+    fn the_cut_short_list_note_is_translated_in_every_catalog() {
+        let key = crate::grid::editor::LIST_MORE_NOTE;
+        for language in Language::ALL {
+            let shown = language.tr(key);
+            assert!(!shown.contains('\n'), "{}: {key:?} is not a single line: {shown:?}", language.code());
+            if language != Language::En {
+                assert_ne!(shown, key, "{} falls back to English for {key:?}", language.code());
             }
         }
     }
@@ -578,6 +642,35 @@ mod tests {
                 let shown = language.translation(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
                 assert!(!shown.trim().is_empty() && !shown.contains('|'), "{code}: bad translation of {key:?}: {shown:?}");
                 assert_eq!(shown.contains("{letters}"), key.contains("{letters}"), "{code}: placeholder of {key:?}: {shown:?}");
+            }
+        }
+    }
+
+    /// The fill-handle menus (the right-drag menu and the Auto Fill Options button) and the
+    /// Home › Fill menu have a row in every catalog, with no silent English fallback (#4458).
+    #[test]
+    fn fill_menu_labels_are_translated_in_every_catalog() {
+        let keys = [
+            "Copy Cells",
+            "Fill Series",
+            "Fill Formatting Only",
+            "Fill Without Formatting",
+            "Fill Days",
+            "Fill Weekdays",
+            "Fill Months",
+            "Fill Years",
+            "Auto Fill Options",
+            "Series…",
+            "Down",
+            "Up",
+        ];
+        for key in keys {
+            assert_eq!(Language::En.tr(key), key);
+            for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+                let code = language.code();
+                let shown = language.translation(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
+                assert!(!shown.trim().is_empty() && !shown.contains('\n'), "{code}: bad translation of {key:?}: {shown:?}");
+                assert_ne!(shown, key, "{code}: the row for {key:?} is still English");
             }
         }
     }
@@ -639,6 +732,24 @@ mod tests {
                 let text = language.tr(template);
                 assert_eq!(placeholders(text), placeholders(template), "{}: {template:?} => {text:?}", language.code());
                 assert!(!text.contains('\n'), "{}: {template:?} => {text:?}", language.code());
+            }
+        }
+    }
+
+    #[test]
+    fn paste_special_add_and_text_to_columns_comma_have_their_own_keys() {
+        // "Add" is also the Solver button and "Comma" also the cell style (Spanish Excel: Sumar
+        // vs Agregar, Coma vs Millares), so the two dialog options are keyed by context. English
+        // shows the plain label, and a catalog that translates the plain label translates the
+        // keyed one too, so the dialog option doesn't fall back to English.
+        for (keyed, plain) in [("Paste Special|Add", "Add"), ("Text to Columns|Comma", "Comma")] {
+            assert_eq!(Language::En.tr(keyed), plain);
+            for language in Language::ALL {
+                let shown = language.tr(keyed);
+                assert!(!shown.contains('|'), "{} shows a context prefix for {keyed}: {shown}", language.code());
+                if language.tr(plain) != plain {
+                    assert_ne!(shown, plain, "{} translates {plain:?} but not {keyed:?}", language.code());
+                }
             }
         }
     }
