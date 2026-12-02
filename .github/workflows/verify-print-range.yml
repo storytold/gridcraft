@@ -1,0 +1,68 @@
+name: Workbook print range verification
+on:
+  push:
+    branches: [verify/gridcraft-print-range-4859]
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+jobs:
+  shared:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: 2ed780c05a40870fe0487b04d74aa0d4d89a18c8
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          cargo test --locked -p craft-pages --lib | tee "$RUNNER_TEMP/shared.txt"
+          grep -E 'print_page_spans_follow_whole_job_bounds.*ok' "$RUNNER_TEMP/shared.txt"
+  workbook:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    env:
+      CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+      CRAFT_FONTS_REQUIRED: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: >-
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+            libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers libgl1-mesa-dev libasound2-dev xvfb xauth
+      - name: Resolve all framework dependencies at the verification revision
+        run: |
+          set -euo pipefail
+          old=8fa4db64a9bb943520259ea95331a303ba788f21
+          new=2ed780c05a40870fe0487b04d74aa0d4d89a18c8
+          git grep -lz -F "$old" -- Cargo.toml Cargo.lock ':(glob)**/Cargo.toml' | xargs -0 sed -i "s/$old/$new/g"
+          cargo metadata --format-version 1 > "$RUNNER_TEMP/graph.json"
+          python3 - "$RUNNER_TEMP/graph.json" "$new" <<'PY'
+          import json, sys
+          packages = json.load(open(sys.argv[1]))["packages"]
+          sources = {p["source"] for p in packages if "github.com/storytold/craft-libs" in (p["source"] or "")}
+          assert len(sources) == 1 and sources.pop().endswith("#" + sys.argv[2])
+          assert any(p["name"] == "craft-pages" for p in packages)
+          PY
+      - name: Workbook print and PDF output
+        run: |
+          set -euo pipefail
+          cargo test --locked -p gridcraft-engine --lib cmd::print::tests | tee "$RUNNER_TEMP/engine.txt"
+          grep -E 'a_page_range_prints_its_pages_under_the_whole_jobs_numbers.*ok' "$RUNNER_TEMP/engine.txt"
+          grep -E 'a_range_prints_instead_of_the_print_area_and_each_area_gets_its_own_pages.*ok' "$RUNNER_TEMP/engine.txt"
+      - name: Native print window, range selection, submission and PDF export
+        run: |
+          set -euo pipefail
+          xvfb-run -a cargo test --locked -p gridcraft-ui-egui --test it native_print:: -- --test-threads=1 | tee "$RUNNER_TEMP/ui.txt"
+          grep -E 'each_window_keeps_its_own_page_range.*ok' "$RUNNER_TEMP/ui.txt"
+          grep -E 'create_pdf_exports_the_page_range_under_it.*ok' "$RUNNER_TEMP/ui.txt"
