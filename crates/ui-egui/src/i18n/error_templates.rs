@@ -74,7 +74,7 @@ fn fill(message: &str, source: &str, translated: &str, language: super::Language
         rendered.push((*name, value));
     }
     let args: Vec<(&str, &str)> = rendered.iter().map(|(key, value)| (*key, value.as_str())).collect();
-    Some(craft_i18n::fmt(translated, &args))
+    Some(crate::i18n::fill(translated, &args))
 }
 
 #[cfg(test)]

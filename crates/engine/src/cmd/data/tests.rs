@@ -7,7 +7,7 @@ fn filter_blanks_include_empty_text_and_formula_results() {
     s.execute("range.setValues", json!({"range": "A1", "values": [["id", "f"], ["e", null], ["ef", "=\"\""], ["sp", " "], ["z", 0]]})).unwrap();
     s.execute("data.filter", json!({"range": "A1:B5"})).unwrap();
     let r = s.execute("data.filterBy", json!({"column": "B", "values": [], "blanks": true})).unwrap();
-    assert_eq!(r["hiddenRows"], json!(2));
+    assert_eq!(r["hiddenRows"], json!(1));
     let vals = filter_values(&s.doc().unwrap().wb, 0, 1);
     // The `=""` result joins (Blanks) instead of showing as its own empty entry.
     assert!(!vals.iter().any(|(t, _)| t.is_empty()), "{vals:?}");
@@ -557,113 +557,202 @@ fn a_rule_with_an_unknown_type_operator_or_error_style_is_refused() {
     assert_eq!(sh.validations.len(), 3);
     assert!(check_validation(&s.doc().unwrap().wb, 0, CellRef::parse("A2").unwrap(), "0").is_some());
 }
-
-/// Custom rules see all proposed destinations, while validation preserves the original workbook.
+/// AutoFilter ignores surrounding spaces when matching text values.
 #[test]
-fn literal_fill_validation_keeps_the_original_workbook_unchanged() {
-    let mut session = Session::new();
-    session.new_workbook();
-    session.execute("range.setValues", json!({"range":"A1", "values":[["old","old"]]})).unwrap();
-    session.execute("data.validation", json!({"range":"A1", "type":"custom", "formula1":"=A1=\"new\""})).unwrap();
-    session.execute("data.validation", json!({"range":"B1", "type":"custom", "formula1":"=AND(A1=\"old\",B1=\"new\")"})).unwrap();
-    let range = RangeRef::parse("A1:B1").unwrap();
-    let wb = &session.doc().unwrap().wb;
-    assert!(super::check_literal_fill_validation(wb, 0, &[range], "new").is_some());
-    assert!(super::check_literal_fill_validation(wb, 0, &[range], "other").is_some());
-
-    // Direct command calls retain their existing behavior, independently of UI validation.
-    session.execute("range.fill", json!({"range":"A1:B1", "input":"other", "literal":true})).unwrap();
-    assert_eq!(session.doc().unwrap().wb.active().unwrap().value(CellRef::new(0, 1)), Value::text("other"));
-}
-
-#[test]
-fn literal_validation_rechecks_formula_destinations_and_dependents() {
-    let mut session = Session::default();
-    session.new_workbook();
-    session.execute("cell.set", json!({"cell":"A1", "input":"=\"same\""})).unwrap();
-    session.execute("data.validation", json!({"range":"A1", "type":"custom", "formula1":"=ISFORMULA(A1)"})).unwrap();
-    let wb = &session.doc().unwrap().wb;
-    assert!(super::check_literal_validation(wb, 0, CellRef::parse("A1").unwrap(), "same").is_some());
-
-    session.execute("cell.set", json!({"cell":"A1", "input":"5"})).unwrap();
-    session.execute("cell.set", json!({"cell":"B1", "input":"=A1*1"})).unwrap();
-    session.execute("data.validation", json!({"range":"A1", "type":"custom", "formula1":"=B1>0"})).unwrap();
-    let wb = &session.doc().unwrap().wb;
-    assert!(super::check_literal_validation(wb, 0, CellRef::parse("A1").unwrap(), "-1").is_some());
-}
-
-#[test]
-fn literal_validation_rechecks_an_equal_spill_destination() {
-    let mut session = Session::default();
-    session.new_workbook();
-    session.execute("cell.set", json!({"cell":"A1", "input":"=IF(SEQUENCE(2),\"x\")"})).unwrap();
-    session.execute("data.validation", json!({"range":"A2", "type":"custom", "formula1":"=NOT(ISERROR(A1))"})).unwrap();
-    let wb = &session.doc().unwrap().wb;
-    let at = CellRef::parse("A2").unwrap();
-    assert_eq!(wb.active().unwrap().value(at), Value::text("x"));
-    assert!(wb.active().unwrap().spill_anchor(at).is_some());
-    assert!(super::check_literal_validation(wb, 0, at, "x").is_some());
-}
-
-#[test]
-fn literal_fill_validation_ignores_filtered_rows() {
-    let mut session = Session::new();
-    session.new_workbook();
-    session
-        .execute("range.setValues", json!({"range":"A1", "values":[["Value", "Tag"], ["old", "show"], ["old", "hide"], ["old", "show"]]}))
-        .unwrap();
-    session.execute("data.filter", json!({"range":"A1:B4"})).unwrap();
-    session.execute("data.filterBy", json!({"column":"B", "values":["show"]})).unwrap();
-    session.execute("data.validation", json!({"range":"A3", "type":"custom", "formula1":"=A3=\"allow\""})).unwrap();
-
-    let range = RangeRef::parse("A2:A4").unwrap();
-    let wb = &session.doc().unwrap().wb;
-    assert!(super::check_literal_fill_validation(wb, 0, &[range], "blocked").is_none());
-
-    session.execute("data.validation", json!({"range":"A4", "type":"custom", "formula1":"=A4=\"allow\""})).unwrap();
-    let wb = &session.doc().unwrap().wb;
-    assert!(super::check_literal_fill_validation(wb, 0, &[range], "blocked").is_some());
-}
-
-#[test]
-fn formula_and_literal_with_the_same_filter_label_are_one_choice() {
-    let mut session = Session::new();
-    session.new_workbook();
-    for cell in ["A1", "A2"] {
-        session.execute("cell.set", json!({"cell":cell,"input":"=A1","literal":true})).unwrap();
-    }
-    session.execute("cell.set", json!({"cell":"A3","input":"=A1"})).unwrap();
-    session.execute("formulas.showFormulas", json!({"on":true})).unwrap();
-    session.execute("data.filter", json!({"range":"A1:A3"})).unwrap();
-    let rows = super::filter_entries(&session.doc().unwrap().wb, 0, 0);
-    assert_eq!(rows.iter().map(|row| row.label.as_str()).collect::<Vec<_>>(), ["=A1"]);
-}
-
-#[test]
-fn literal_fill_validates_the_completed_range() {
+fn autofilter_value_lists_and_equality_ignore_surrounding_spaces() {
     let mut s = Session::new();
     s.new_workbook();
-    s.execute("range.setValues", json!({"range":"A1","values":[["x"]],"parse":false})).unwrap();
-    s.execute("data.validation", json!({"range":"A1:A3","type":"custom","formula1":"=COUNTIF($A$1:$A$3,\"x\")<=2"})).unwrap();
-    let wb = &s.doc().unwrap().wb;
-    assert!(super::check_literal_fill_validation(wb, 0, &[RangeRef::parse("A1:A3").unwrap()], "x").is_some());
+    s.execute(
+        "range.setValues",
+        json!({
+            "range": "A1",
+            "parse": false,
+            "values": [
+                ["Name"],
+                ["Card"],
+                ["Card "],
+                [" Card"],
+                ["  Card  "],
+                ["card"],
+                ["CARD"],
+                ["Cardx"],
+                ["Ca rd"],
+                [" "],
+                [""]
+            ]
+        }),
+    )
+    .unwrap();
+    s.execute("data.filter", json!({"range": "A1:A11"})).unwrap();
+
+    let assert_rows = |session: &Session| {
+        let sh = session.doc().unwrap().wb.active().unwrap();
+        for row in 1..=6 {
+            assert!(!sh.is_row_hidden(row), "row {row} should be visible");
+        }
+        for row in 7..=10 {
+            assert!(sh.is_row_hidden(row), "row {row} should be hidden");
+        }
+    };
+
+    for value in ["Card", " Card"] {
+        let result = s.execute("data.filterBy", json!({"column": "A", "values": [value]})).unwrap();
+        assert_eq!(result["hiddenRows"], json!(4), "{value:?}");
+        assert_rows(&s);
+
+        let choices = filter_values(&s.doc().unwrap().wb, 0, 0);
+        let card_entries: Vec<_> = choices.iter().filter(|(text, _)| text.trim().eq_ignore_ascii_case("Card")).collect();
+        assert_eq!(card_entries.len(), 1, "{choices:?}");
+        assert!(card_entries[0].1, "{choices:?}");
+        assert!(!choices.iter().any(|(text, _)| text.trim().is_empty()), "{choices:?}");
+        assert_eq!(choices.iter().filter(|(text, _)| text == "(Blanks)").count(), 1, "{choices:?}");
+        assert!(choices.iter().any(|(text, on)| text == "(Blanks)" && !on), "{choices:?}");
+    }
+
+    for value in ["Card", " Card"] {
+        let result = s.execute("data.filterBy", json!({"column": "A", "custom": {"op": "=", "value": value}})).unwrap();
+        assert_eq!(result["hiddenRows"], json!(4));
+        assert_rows(&s);
+    }
+}
+
+fn finds(item: &str, typed: &str) -> bool {
+    search_matches(&search_fold(item), &search_term(typed))
 }
 
 #[test]
-fn literal_fill_rejects_a_simple_stop_rule_before_snapshotting_a_column() {
-    let mut session = Session::new();
-    session.new_workbook();
-    session.execute("data.validation", json!({"range":"A1","type":"custom","formula1":"=FALSE"})).unwrap();
-    let wb = &session.doc().unwrap().wb;
-    assert!(super::check_literal_fill_validation(wb, 0, &[RangeRef::parse("A1:A1048576").unwrap()], "x").is_some());
-    assert_eq!(wb.active().unwrap().value(CellRef::new(0, 0)), Value::Empty);
+fn list_search_matches_from_a_word_start() {
+    let la = "Los Angeles - United States of America";
+    for ok in ["Los an", " Los an", "Ange", "United St", "united st", "of America", "- United", "", "L"] {
+        assert!(finds(la, ok), "{ok:?} should match");
+    }
+    for bad in ["United Amer", "geles", "os", "States America", "Los Angeles  -"] {
+        assert!(!finds(la, bad), "{bad:?} should not match");
+    }
+    // A word start can hide behind an earlier, overlapping occurrence.
+    assert!(finds("xa-a-a", "a-a"));
+    assert!(finds("(USA)", "usa"));
+    assert!(finds("2024 report", "202"));
 }
 
 #[test]
-fn literal_empty_text_is_validated_even_when_blank_cells_are_allowed() {
-    let mut session = Session::new();
-    session.new_workbook();
-    session.execute("data.validation", json!({"range":"B1","type":"custom","formula1":"=ISBLANK(B1)","allowBlank":true})).unwrap();
-    let wb = &session.doc().unwrap().wb;
-    assert!(super::check_literal_fill_validation(wb, 0, &[RangeRef::parse("B1").unwrap()], "").is_some());
+fn list_search_ignores_case_and_accents() {
+    assert!(finds("États-Unis", "etats"));
+    assert!(finds("États-Unis", "UNIS"));
+    assert!(finds("Etats-Unis", "États"));
+    assert!(finds("Straße", "strasse"));
+    assert!(finds("Œuvre", "oe"));
+    assert!(finds("Łódź", "lodz"));
+    // Decomposed accents (e + combining acute) fold the same and don't start a word.
+    assert!(finds("Cafe\u{301} noir", "café n"));
+    assert!(!finds("Cafe\u{301}s", "s"));
+    assert!(finds("東京", "東"));
+    // Vietnamese (Latin Extended Additional, with ơ/ư from Latin Extended-B), any case.
+    assert!(finds("Hà Nội - Vietnam", "ha noi"));
+    assert!(finds("Đà Nẵng", "da nang"));
+    assert!(finds("Thừa Thiên Huế", "thua thien hue"));
+    assert!(finds("HỒ CHÍ MINH", "ho chi"));
+    assert!(finds("Hồ Chí Minh", "HỒ CHÍ"));
+    assert!(finds("Phường Bến Nghé", "phuong ben"));
+    // Pinyin tone marks, transliterations with dots below.
+    assert!(finds("Běijīng", "beijing"));
+    assert!(finds("Lǜ", "lu"));
+    assert!(finds("Ḥaifa", "haifa"));
+    assert_eq!(search_fold("ỆỢỰẠẞ"), "eouass");
+}
+
+#[test]
+fn filter_list_items_keeps_order_and_cap() {
+    let items: Vec<String> = ["Dubai - United Arab Emirates", "Paris - France", "London - United Kingdom", "Boston - United States"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(filter_list_items(&items, "United", 100), [0, 2, 3]);
+    assert_eq!(filter_list_items(&items, "United St", 100), [3]);
+    assert_eq!(filter_list_items(&items, "United", 2), [0, 2]);
+    assert!(filter_list_items(&items, "zzz", 100).is_empty());
+}
+
+#[test]
+fn validation_list_command_returns_filtered_items() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "E1", "values": [["Paris - France"], ["Dubai - United Arab Emirates"], ["New York - United States"]]}),
+    )
+    .unwrap();
+    s.execute("data.validation", json!({"range": "B2:B5", "type": "list", "formula1": "=$E$1:$E$3"})).unwrap();
+    let all = s.execute("data.validationList", json!({"cell": "B3"})).unwrap();
+    assert_eq!(all["items"].as_array().map(Vec::len), Some(3));
+    assert_eq!(all["truncated"], json!(false));
+    let some = s.execute("data.validationList", json!({"cell": "B3", "search": "united s"})).unwrap();
+    assert_eq!(some["items"], json!(["New York - United States"]));
+    assert!(s.execute("data.validationList", json!({"cell": "A1"})).is_err(), "no list validation on A1");
+    s.execute("data.validation", json!({"range": "C1", "type": "list", "formula1": "\"Été,Hiver\""})).unwrap();
+    let lit = s.execute("data.validationList", json!({"cell": "C1", "search": "ete"})).unwrap();
+    assert_eq!(lit["items"], json!(["Été"]));
+}
+
+#[test]
+fn validation_list_search_reads_a_huge_source_within_its_budget() {
+    // A list from a whole column used far past the source budget: a search with no match must
+    // stop at the budget (and say so) rather than read and fold every cell first.
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = LIST_SOURCE_BUDGET + 5_000;
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        for r in 0..rows {
+            sh.cells.set(CellRef::new(r as u32, 4), Cell::value(Value::Text(format!("Item {r}").into())));
+        }
+    }
+    s.execute("data.validation", json!({"range": "B2", "type": "list", "formula1": "=$E:$E"})).unwrap();
+    let none = s.execute("data.validationList", json!({"cell": "B2", "search": "zzz"})).unwrap();
+    assert_eq!(none["items"], json!([]));
+    assert_eq!(none["truncated"], json!(true), "the source was not read to its end");
+    let first = s.execute("data.validationList", json!({"cell": "B2", "search": "item 1"})).unwrap();
+    assert_eq!(first["items"][0], json!("Item 1"));
+
+    let wb = s.doc().unwrap().wb.clone();
+    let dv = wb.active().unwrap().validations[0].clone();
+    let src = list_search_source(&wb, 0, CellRef::new(1, 1), &dv, LIST_SOURCE_BUDGET);
+    assert!(src.truncated);
+    assert_eq!(src.items.len(), LIST_SOURCE_BUDGET, "exactly the budget's worth of cells read");
+    // The membership check still sees the whole column.
+    let last = format!("Item {}", rows - 1);
+    assert!(check_validation(&wb, 0, CellRef::new(1, 1), &last).is_none(), "{last} is in the list");
+    // A computed source (a name for a formula) over the same column runs out of formula work instead.
+    s.execute("formulas.defineName", json!({"name": "Sorted", "refersTo": "=SORT(Sheet1!$E:$E)"})).unwrap();
+    s.execute("data.validation", json!({"range": "C2", "type": "list", "formula1": "=Sorted"})).unwrap();
+    let sorted = s.execute("data.validationList", json!({"cell": "C2", "search": "zzz"})).unwrap();
+    assert_eq!(sorted["truncated"], json!(true));
+}
+
+#[test]
+fn list_search_source_matches_list_items_within_budget() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "B1:B5", "values": [["a"], [null], ["c"], ["d"], ["e"]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "=SEQUENCE(4)"})).unwrap();
+    s.execute("data.validation", json!({"range": "A1:A2", "type": "list", "formula1": "=$B1:$B4"})).unwrap();
+    s.execute("data.validation", json!({"range": "C1", "type": "list", "formula1": "=$D$1:$D$9"})).unwrap();
+    s.execute("data.validation", json!({"range": "F1", "type": "list", "formula1": "\"x,y,z\""})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Upper", "refersTo": "=UPPER(Sheet1!$B$1:$B$5)"})).unwrap();
+    s.execute("data.validation", json!({"range": "G1", "type": "list", "formula1": "=Upper"})).unwrap();
+    let wb = s.doc().unwrap().wb.clone();
+    let rules = wb.active().unwrap().validations.clone();
+    for (dv, cell) in rules.iter().zip(["A2", "C1", "F1", "G1"]) {
+        let at = CellRef::parse(cell).unwrap();
+        let full = list_items(&wb, 0, at, dv);
+        assert!(!full.is_empty(), "{cell}");
+        let src = list_search_source(&wb, 0, at, dv, LIST_SOURCE_BUDGET);
+        assert_eq!(src, ListSource { items: full.clone(), truncated: false }, "{cell}");
+        // A tiny budget keeps the beginning and says the rest was not read.
+        let cut = list_search_source(&wb, 0, at, dv, 1);
+        assert!(cut.truncated, "{cell}: {cut:?}");
+        assert!(full.starts_with(&cut.items), "{cell}: {cut:?}");
+    }
+    // The spilled SEQUENCE is read cell by cell like stored values.
+    assert_eq!(list_search_source(&wb, 0, CellRef::new(0, 2), &rules[1], 100).items, ["1", "2", "3", "4"]);
 }

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 mod cs;
 mod cs_functions;
 mod da;
+mod da_functions;
 mod de;
 mod de_functions;
 mod el;
@@ -26,9 +27,11 @@ mod it_functions;
 mod ja;
 mod ja_functions;
 mod ka;
+mod ka_functions;
 mod ko;
 mod ko_functions;
 mod lt;
+mod lt_functions;
 mod nl;
 mod nl_functions;
 mod pl;
@@ -43,6 +46,7 @@ mod ru_functions;
 mod sr;
 mod sr_functions;
 mod sv;
+mod sv_functions;
 mod tr;
 mod tr_functions;
 mod uk;
@@ -261,8 +265,8 @@ impl Language {
     pub fn formula_locale(self) -> gridcraft_engine::formula::FormulaLocale {
         match self {
             Self::Es => gridcraft_engine::formula::FormulaLocale::Es,
-            Self::De => gridcraft_engine::formula::FormulaLocale::De,
             Self::Pl => gridcraft_engine::formula::FormulaLocale::Pl,
+            Self::De => gridcraft_engine::formula::FormulaLocale::De,
             Self::Fr => gridcraft_engine::formula::FormulaLocale::Fr,
             Self::It => gridcraft_engine::formula::FormulaLocale::It,
             Self::PtBr => gridcraft_engine::formula::FormulaLocale::PtBr,
@@ -277,16 +281,15 @@ impl Language {
     /// A label that needs two translations (Home's text "Orientation" vs Page Layout's print
     /// "Orientation") is keyed `context|label`: English shows only the part after the `|`.
     pub fn tr(self, text: &str) -> &str {
-        self.translated(text).unwrap_or_else(|| text.rsplit_once('|').map_or(text, |(_, label)| label))
+        self.translation(text).unwrap_or_else(|| text.rsplit_once('|').map_or(text, |(_, label)| label))
     }
 
-    /// Raw catalog lookup for contextual labels and shared message templates.
+    /// The catalog entry for `text`, if this language has one.
     pub fn translation(self, text: &str) -> Option<&'static str> {
-        self.translated(text)
-    }
-
-    /// The catalog's own translation of `text`, or `None` when it falls back to English.
-    fn translated(self, text: &str) -> Option<&'static str> {
+        #[cfg(test)]
+        if let Some(t) = TEST_CATALOG.with(|c| c.borrow().iter().find(|(k, _)| *k == text).map(|(_, v)| *v)) {
+            return Some(t);
+        }
         match self {
             Self::En => None,
             Self::Es => es::translate(text),
@@ -388,25 +391,29 @@ impl Language {
     fn function_help(self) -> Option<(HelpTable, HelpTable)> {
         match self {
             Self::Cs => Some((cs_functions::DESCRIPTIONS, cs_functions::ARGUMENTS)),
+            Self::Da => Some((da_functions::DESCRIPTIONS, da_functions::ARGUMENTS)),
             Self::De => Some((de_functions::DESCRIPTIONS, de_functions::ARGUMENTS)),
             Self::El => Some((el_functions::DESCRIPTIONS, el_functions::ARGUMENTS)),
             Self::Es => Some((es_functions::DESCRIPTIONS, es_functions::ARGUMENTS)),
             Self::Fr => Some((fr_functions::DESCRIPTIONS, fr_functions::ARGUMENTS)),
             Self::It => Some((it_functions::DESCRIPTIONS, it_functions::ARGUMENTS)),
             Self::Ja => Some((ja_functions::DESCRIPTIONS, ja_functions::ARGUMENTS)),
+            Self::Ka => Some((ka_functions::DESCRIPTIONS, ka_functions::ARGUMENTS)),
             Self::Ko => Some((ko_functions::DESCRIPTIONS, ko_functions::ARGUMENTS)),
+            Self::Lt => Some((lt_functions::DESCRIPTIONS, lt_functions::ARGUMENTS)),
             Self::Nl => Some((nl_functions::DESCRIPTIONS, nl_functions::ARGUMENTS)),
             Self::Pl => Some((pl_functions::DESCRIPTIONS, pl_functions::ARGUMENTS)),
             Self::PtBr => Some((pt_functions::DESCRIPTIONS, pt_functions::ARGUMENTS)),
             Self::Ro => Some((ro_functions::DESCRIPTIONS, ro_functions::ARGUMENTS)),
             Self::Sr => Some((sr_functions::DESCRIPTIONS, sr_functions::ARGUMENTS)),
+            Self::Sv => Some((sv_functions::DESCRIPTIONS, sv_functions::ARGUMENTS)),
             Self::Tr => Some((tr_functions::DESCRIPTIONS, tr_functions::ARGUMENTS)),
             Self::Uk => Some((uk_functions::DESCRIPTIONS, uk_functions::ARGUMENTS)),
             Self::Vi => Some((vi_functions::DESCRIPTIONS, vi_functions::ARGUMENTS)),
             Self::Zh => Some((zh_functions::DESCRIPTIONS, zh_functions::ARGUMENTS)),
             Self::ZhTw => Some((zh_tw_functions::DESCRIPTIONS, zh_tw_functions::ARGUMENTS)),
             Self::Ru => Some((ru_functions::DESCRIPTIONS, ru_functions::ARGUMENTS)),
-            Self::En | Self::Da | Self::Sv | Self::Ka | Self::Lt => None,
+            Self::En => None,
         }
     }
 }
@@ -479,6 +486,16 @@ pub fn unfill<'a>(template: &'a str, text: &'a str) -> Option<Vec<(&'a str, &'a 
         }
     }
     (rest.is_empty() && fill(template, &values) == text).then_some(values)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CATALOG: std::cell::RefCell<Vec<(&'static str, &'static str)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_catalog(rows: &[(&'static str, &'static str)]) {
+    TEST_CATALOG.with(|c| *c.borrow_mut() = rows.to_vec());
 }
 
 /// English text and its translation, sorted by the English.
@@ -634,11 +651,11 @@ mod tests {
     fn every_catalog_has_distinct_diagram_and_decorative_text() {
         for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
             let code = language.code();
-            let diagram = language.translated("Diagram");
+            let diagram = language.translation("Diagram");
             assert!(diagram.is_some(), "{code}: Diagram");
-            assert!(language.translated("Decorative Text").is_some(), "{code}: Decorative Text");
+            assert!(language.translation("Decorative Text").is_some(), "{code}: Decorative Text");
             for chart in ["Chart", "Charts"] {
-                if let Some(chart_text) = language.translated(chart) {
+                if let Some(chart_text) = language.translation(chart) {
                     assert_ne!(diagram, Some(chart_text), "{code}: Diagram equals {chart}");
                 }
             }
@@ -648,16 +665,33 @@ mod tests {
     /// Ukrainian Chart uses the shared craft-i18n term, which is not the Diagram word.
     #[test]
     fn ukrainian_chart_uses_the_shared_term() {
-        assert_eq!(Language::Uk.translated("Chart"), Some("Діаграма"));
-        assert_eq!(Language::Uk.translated("Insert Chart"), Some("Вставити діаграму"));
-        assert_eq!(Language::Uk.translated("Diagram"), Some("Схема"));
+        assert_eq!(Language::Uk.translation("Chart"), Some("Діаграма"));
+        assert_eq!(Language::Uk.translation("Insert Chart"), Some("Вставити діаграму"));
+        assert_eq!(Language::Uk.translation("Diagram"), Some("Схема"));
     }
 
     /// Help tables are sorted and unique: lookups binary-search them.
     #[test]
     fn function_help_tables_are_sorted_and_unique() {
+        let mut descriptions = None;
+        let mut arguments = None;
+        let mut description_mismatches = Vec::new();
+        let mut argument_mismatches = Vec::new();
+        let functions = gridcraft_engine::cmd::formulas::function_list();
+        let current_descriptions = std::collections::BTreeSet::from_iter(functions.iter().filter_map(|function| function["description"].as_str()));
+        let current_arguments: std::collections::BTreeSet<String> = functions
+            .iter()
+            .filter_map(|function| function["signature"].as_str())
+            .flat_map(|signature| gridcraft_engine::functions::params::Params::parse(signature).params)
+            .map(|parameter| parameter.base().to_owned())
+            .collect();
+        let current_arguments = std::collections::BTreeSet::from_iter(current_arguments.iter().map(String::as_str));
         for language in Language::ALL {
-            let Some((description_table, argument_table)) = language.function_help() else { continue };
+            if language == Language::En {
+                assert!(language.function_help().is_none());
+                continue;
+            }
+            let (description_table, argument_table) = language.function_help().unwrap_or_else(|| panic!("{language:?} has no function-help catalog"));
             for table in [description_table, argument_table] {
                 assert!(table.windows(2).all(|pair| pair[0].0 < pair[1].0), "{language:?} function help is not sorted and unique");
                 for (english, translated) in table {
@@ -667,6 +701,47 @@ mod tests {
                         !translated.contains(['\u{200b}', '\u{200c}', '\u{200d}', '\u{feff}']),
                         "{language:?}: invisible formatting in {english:?}"
                     );
+                }
+            }
+            let keys = std::collections::BTreeSet::from_iter(description_table.iter().map(|(key, _)| *key));
+            let extra: Vec<_> = keys.difference(&current_descriptions).collect();
+            let missing: Vec<_> = current_descriptions.difference(&keys).collect();
+            if let Some(expected) = &descriptions {
+                if &keys != expected {
+                    description_mismatches.push(format!("{language:?} differs from other languages"));
+                }
+            } else {
+                descriptions = Some(keys.clone());
+            }
+            if !extra.is_empty() || !missing.is_empty() {
+                description_mismatches.push(format!("{language:?}: extra={extra:?}, missing={missing:?}"));
+            }
+            let keys = std::collections::BTreeSet::from_iter(argument_table.iter().map(|(key, _)| *key));
+            let extra: Vec<_> = keys.difference(&current_arguments).collect();
+            let missing: Vec<_> = current_arguments.difference(&keys).collect();
+            if let Some(expected) = &arguments {
+                if &keys != expected {
+                    argument_mismatches.push(format!("{language:?} differs from other languages"));
+                }
+            } else {
+                arguments = Some(keys.clone());
+            }
+            if !extra.is_empty() || !missing.is_empty() {
+                argument_mismatches.push(format!("{language:?}: extra={extra:?}, missing={missing:?}"));
+            }
+        }
+        assert!(description_mismatches.is_empty(), "function description coverage errors: {}", description_mismatches.join("; "));
+        assert!(argument_mismatches.is_empty(), "function argument label coverage errors: {}", argument_mismatches.join("; "));
+    }
+
+    #[test]
+    fn function_argument_help_is_translated_for_all_languages() {
+        use gridcraft_engine::functions::params;
+        let described: Vec<_> = params::described().collect();
+        for language in Language::ALL.into_iter().filter(|language| *language != Language::En) {
+            for (function, parameter) in &described {
+                if let Some(text) = params::describe(function, parameter) {
+                    assert!(language.translation(text).is_some(), "{} missing function argument help: {text:?}", language.code());
                 }
             }
         }
@@ -680,10 +755,10 @@ mod tests {
             (Language::Pl, "Dostępne polecenia silnika: 368. Zobacz docs/mcp.md i docs/control-protocol.md."),
             (Language::ZhTw, "當前可用 368 個引擎命令。參見 docs/mcp.md 與 docs/control-protocol.md。"),
         ] {
-            assert_eq!(craft_i18n::fmt(language.tr(key), &[("count", "368")]), expected);
+            assert_eq!(crate::i18n::fill(language.tr(key), &[("count", "368")]), expected);
         }
         assert_eq!(
-            craft_i18n::fmt(Language::Pl.tr("{contributors} contributors · {commits} commits"), &[("contributors", "16"), ("commits", "148")]),
+            crate::i18n::fill(Language::Pl.tr("{contributors} contributors · {commits} commits"), &[("contributors", "16"), ("commits", "148")]),
             "Współtwórcy: 16 · commity: 148"
         );
     }
@@ -716,6 +791,13 @@ mod tests {
             assert_eq!(language.tr("Sheet1!A1"), "Sheet1!A1");
             assert_eq!(language.tr("Not in any catalog|Untranslated"), "Untranslated");
         }
+        // The Insert tab and the Insert command have different Russian names; elsewhere the tab
+        // name is the plain label.
+        assert_eq!(Language::Ru.tr_tab("Insert"), "Вставка");
+        assert_eq!(Language::Ru.tr("Insert"), "Вставить");
+        assert_eq!(Language::Ru.tr_tab("Data"), "Данные");
+        assert_eq!(Language::Es.tr_tab("Insert"), Language::Es.tr("Insert"));
+        assert_eq!(Language::En.tr_tab("Insert"), "Insert");
         // A `context|label` key shows only its label in English.
         assert_eq!(Language::En.tr("Page Layout|Orientation"), "Orientation");
         // Errors drop the `command `id`:` prefix before translating; an untranslated one stays whole.
@@ -767,9 +849,116 @@ mod tests {
         }
     }
 
+    /// The right-drag fill menu's Linear Trend and Growth Trend have a row in every catalog, with
+    /// no English fallback.
+    #[test]
+    fn trend_fill_labels_are_translated_in_every_catalog() {
+        for key in ["Linear Trend", "Growth Trend"] {
+            assert_eq!(Language::En.tr(key), key);
+            for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+                let code = language.code();
+                let shown = language.translation(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
+                assert!(!shown.trim().is_empty() && !shown.contains('\n'), "{code}: bad translation of {key:?}: {shown:?}");
+                assert_ne!(shown, key, "{code}: the row for {key:?} is still English");
+            }
+        }
+    }
+
+    /// The note under a validation list that was cut short is a sentence, not a feature name: a
+    /// catalog without it shows the English sentence in the middle of a translated interface.
+    #[test]
+    fn the_cut_short_list_note_is_translated_in_every_catalog() {
+        let key = crate::grid::editor::LIST_MORE_NOTE;
+        for language in Language::ALL {
+            let shown = language.tr(key);
+            assert!(!shown.contains('\n'), "{}: {key:?} is not a single line: {shown:?}", language.code());
+            if language != Language::En {
+                assert_ne!(shown, key, "{} falls back to English for {key:?}", language.code());
+            }
+        }
+    }
+
+    /// The Custom Sort dialog's own strings have a row in every catalog (no silent English
+    /// fallback), keep the `{letters}` placeholder, and read as plain English in English.
+    #[test]
+    fn custom_sort_strings_are_translated_in_every_catalog() {
+        let keys = [
+            "Sort by",
+            "Then by",
+            "My list has headers",
+            "Cell Values",
+            "Cell Color",
+            "Font Color",
+            "A to Z",
+            "Z to A",
+            "Add Level",
+            "Delete Level",
+            "Copy Level",
+            "Move Up",
+            "Move Down",
+            "Order",
+            "Sort On",
+            "Sort|Column",
+            "Column {letters}",
+            "Smallest to Largest",
+            "Largest to Smallest",
+            "Close the Sort dialog before switching or changing worksheets.",
+            "Return to the original worksheet to sort, or cancel.",
+        ];
+        let mut missing = Vec::new();
+        for key in keys {
+            let english = key.rsplit_once('|').map_or(key, |(_, label)| label);
+            assert_eq!(Language::En.tr(key), english);
+            for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+                let code = language.code();
+                let Some(shown) = language.translation(key) else {
+                    missing.push(format!("{code}: {key:?}"));
+                    continue;
+                };
+                assert!(!shown.trim().is_empty() && !shown.contains('|'), "{code}: bad translation of {key:?}: {shown:?}");
+                assert_eq!(shown.contains("{letters}"), key.contains("{letters}"), "{code}: placeholder of {key:?}: {shown:?}");
+            }
+        }
+        assert!(missing.is_empty(), "missing catalog entries: {}", missing.join(", "));
+    }
+
+    /// The fill-handle menus (the right-drag menu and the Auto Fill Options button) and the
+    /// Home › Fill menu have a row in every catalog, with no silent English fallback (#4458).
+    #[test]
+    fn fill_menu_labels_are_translated_in_every_catalog() {
+        let keys = [
+            "Copy Cells",
+            "Fill Series",
+            "Fill Formatting Only",
+            "Fill Without Formatting",
+            "Fill Days",
+            "Fill Weekdays",
+            "Fill Months",
+            "Fill Years",
+            "Auto Fill Options",
+            "Series…",
+            "Down",
+            "Up",
+        ];
+        let mut missing = Vec::new();
+        for key in keys {
+            assert_eq!(Language::En.tr(key), key);
+            for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+                let code = language.code();
+                let Some(shown) = language.translation(key) else {
+                    missing.push(format!("{code}: {key:?}"));
+                    continue;
+                };
+                assert!(!shown.trim().is_empty() && !shown.contains('\n'), "{code}: bad translation of {key:?}: {shown:?}");
+                assert_ne!(shown, key, "{code}: the row for {key:?} is still English");
+            }
+        }
+        assert!(missing.is_empty(), "missing catalog entries: {}", missing.join(", "));
+    }
+
     #[test]
     fn paste_special_add_and_text_to_columns_comma_have_their_own_keys() {
-        // "Add" is also the Solver button and "Comma" also the cell style (Spanish Excel: Sumar
+        // "Add" is also the Solver button and "Comma" also the cell style (Spanish wording: Sumar
         // vs Agregar, Coma vs Millares), so the two dialog options are keyed by context. English
         // shows the plain label, and a catalog that translates the plain label translates the
         // keyed one too, so the dialog option doesn't fall back to English.

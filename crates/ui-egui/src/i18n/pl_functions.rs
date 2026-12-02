@@ -1,6 +1,6 @@
 //! Localized worksheet-function help, keyed by the original GridCraft catalog.
-//! Machine-assisted drafts and existing rows are reviewed against the English catalog.
-//! See docs/localization-parity.md for provenance and review limits.
+//! Function-help translations are keyed by the English catalog.
+//! See docs/localization-parity.md for terminology and review notes.
 
 pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("1 for positive, -1 for negative and 0 for zero.", "1 dla wartości dodatniej, -1 dla wartości ujemnej i 0 dla zera."),
@@ -13,6 +13,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Statystyka modelu FORECAST.ETS: 1 alfa, 2 beta, 3 gamma, 4 MASE, 5 SMAPE, 6 MAE, 7 RMSE, 8 rozmiar kroku.",
     ),
     ("A subtotal that can skip hidden rows.", "Suma częściowa, w której można pominąć ukryte wiersze."),
+    ("A value from a PivotTable report, by value field and items.", "Wartość z raportu tabeli przestawnej według pola wartości i elementów."),
     ("Absolute value (modulus) of a complex number.", "Wartość bezwzględna (moduł) liczby zespolonej."),
     ("Absolute value of a number.", "Wartość bezwzględna liczby."),
     (
@@ -750,6 +751,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("data_all", "dane_wszystkie"),
     ("data_array", "tablica_danych"),
     ("data_completion", "uzupełnienie_danych"),
+    ("data_field", "pole_wartości"),
     ("data_subset", "podzbiór_danych"),
     ("database", "Baza_danych"),
     ("date", "data"),
@@ -815,6 +817,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("inumber", "liczba_zespolona"),
     ("investment", "inwestycja"),
     ("issue", "data_emisji"),
+    ("item", "element"),
     ("k", "k"),
     ("known_xs", "znane_wartości_x"),
     ("known_ys", "znane_wartości_y"),
@@ -879,6 +882,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("per", "numer_okresu"),
     ("percent", "procent"),
     ("period", "okres"),
+    ("pivot_table", "odwołanie_do_tabeli_przestawnej"),
     ("places", "liczba_cyfr_wyjściowych"),
     ("pmt", "płatność"),
     ("population_s", "liczba_sukcesów_w_populacji"),

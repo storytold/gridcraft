@@ -1,6 +1,6 @@
 //! Localized worksheet-function help, keyed by the original GridCraft catalog.
-//! Machine-assisted drafts and existing rows are reviewed against the English catalog.
-//! See docs/localization-parity.md for provenance and review limits.
+//! Function-help translations are keyed by the English catalog.
+//! See docs/localization-parity.md for terminology and review notes.
 
 pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("1 for positive, -1 for negative and 0 for zero.", "1 για το θετικό, -1 για το αρνητικό και 0 για το μηδέν."),
@@ -13,6 +13,10 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Στατιστικό του μοντέλου FORECAST.ETS: 1 άλφα, 2 βήτα, 3 γάμμα, 4 MASE, 5 SMAPE, 6 MAE, 7 RMSE, 8 μέγεθος βήματος.",
     ),
     ("A subtotal that can skip hidden rows.", "Μερικό άθροισμα που μπορεί να παρακάμψει κρυφές γραμμές."),
+    (
+        "A value from a PivotTable report, by value field and items.",
+        "Τιμή από αναφορά συγκεντρωτικού πίνακα, με βάση το πεδίο τιμών και τα στοιχεία.",
+    ),
     ("Absolute value (modulus) of a complex number.", "Απόλυτη τιμή (μέτρο) μιγαδικού αριθμού."),
     ("Absolute value of a number.", "Απόλυτη τιμή ενός αριθμού."),
     ("Accrued interest of a security paying interest at maturity.", "Δεδουλευμένοι τόκοι ομολόγου που πληρώνει τόκους στη λήξη."),
@@ -173,7 +177,10 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Μετρά ημέρες μεταξύ δύο ημερομηνιών σε ένα έτος 360 ημερών (US ή ευρωπαϊκή μέθοδος).",
     ),
     ("Counts empty cells and empty text in a range.", "Μετρά κενά κελιά υπολογιστικού φύλλου και κενό κείμενο σε μια περιοχή."),
-    ("Counts how many values fall into each bin, as a vertical array.", "Μετρά πόσες τιμές εμπίπτουν σε κάθε κάδο, ως κατακόρυφος πίνακας."),
+    (
+        "Counts how many values fall into each bin, as a vertical array.",
+        "Μετρά πόσες τιμές εμπίπτουν σε κάθε κλάση ιστογράμματος, ως κατακόρυφος πίνακας.",
+    ),
     (
         "Counts non-blank cells in a field of the matching records (or the matching records).",
         "Μετρά μη κενά κελιά υπολογιστικού φύλλου σε ένα πεδίο των αντίστοιχων εγγραφών (ή των αντίστοιχων εγγραφών).",
@@ -186,7 +193,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Counts the cells that meet every condition.", "Μετρά τα κελιά υπολογιστικού φύλλου που πληρούν κάθε συνθήκη."),
     ("Counts the characters in a text.", "Μετρά τους χαρακτήρες σε ένα κείμενο."),
     ("Counts the columns in an array or range.", "Μετρά τις στήλες σε έναν πίνακα ή ένα εύρος."),
-    ("Counts the items in a cube set (no cube connections; #N/A).", "Μετρά τα στοιχεία σε ένα σετ κύβου (χωρίς συνδέσεις κύβων, #N/A)."),
+    ("Counts the items in a cube set (no cube connections; #N/A).", "Μετρά τα στοιχεία σε ένα σύνολο μελών κύβου (χωρίς συνδέσεις κύβων, #N/A)."),
     ("Counts the non-empty values.", "Μετρά τις μη κενές τιμές."),
     ("Counts the numbers.", "Μετρά τους αριθμούς."),
     ("Counts the rows in an array or range.", "Μετρά τις σειρές σε έναν πίνακα ή ένα εύρος."),
@@ -585,7 +592,10 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Returns the logical value TRUE.", "Επιστρέφει τη λογική τιμή TRUE."),
     ("Returns the minute (0-59) of a time.", "Επιστρέφει το λεπτό (0-59) του χρόνου."),
     ("Returns the month (1-12) of a date.", "Επιστρέφει τον μήνα (1-12) μιας ημερομηνίας."),
-    ("Returns the nth member of a cube set (no cube connections; #N/A).", "Επιστρέφει το nο μέλος ενός συνόλου κύβου (χωρίς συνδέσεις κύβων, #N/A)."),
+    (
+        "Returns the nth member of a cube set (no cube connections; #N/A).",
+        "Επιστρέφει το nο μέλος ενός συνόλου μελών κύβου (χωρίς συνδέσεις κύβων, #N/A).",
+    ),
     (
         "Returns the number identifying an error value, or #N/A if it is not an error.",
         "Επιστρέφει τον αριθμό που προσδιορίζει μια τιμή σφάλματος ή το #N/A εάν δεν είναι σφάλμα.",
@@ -677,7 +687,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Sorts the rows (or columns) of an array by one or more of its columns.",
         "Ταξινομεί τις σειρές (ή τις στήλες) ενός πίνακα κατά μία ή περισσότερες από τις στήλες του.",
     ),
-    ("Spells out a number in Thai words with Baht.", "Συλλαβίζει έναν αριθμό σε ταϊλανδέζικες λέξεις με μπατ."),
+    ("Spells out a number in Thai words with Baht.", "Γράφει έναν αριθμό ολογράφως στα Ταϊλανδικά με μπατ."),
     (
         "Splits text into a grid of columns and rows at the given delimiters.",
         "Διαχωρίζει το κείμενο σε ένα πλέγμα στηλών και γραμμών στους δεδομένους οριοθέτες.",
@@ -723,8 +733,8 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("The constant pi to 15 digits.", "Η σταθερά pi στα 15 ψηφία."),
     ("The formula of a cell as text.", "Ο τύπος ενός κελιού ως κείμενο."),
     ("The gamma function.", "Η συνάρτηση γάμμα."),
-    ("The k-th largest number in a data set.", "Ο κ-ος μεγαλύτερος αριθμός σε ένα σύνολο δεδομένων."),
-    ("The k-th smallest number in a data set.", "Ο κ-ος μικρότερος αριθμός σε ένα σύνολο δεδομένων."),
+    ("The k-th largest number in a data set.", "Ο k-οστός μεγαλύτερος αριθμός σε ένα σύνολο δεδομένων."),
+    ("The k-th smallest number in a data set.", "Ο k-οστός μικρότερος αριθμός σε ένα σύνολο δεδομένων."),
     ("The reference named by a text string.", "Η αναφορά που ονομάστηκε από μια συμβολοσειρά κειμένου."),
     ("The sum of a subset as a fraction of the sum of all the values.", "Το άθροισμα ενός υποσυνόλου ως κλάσμα του αθροίσματος όλων των τιμών."),
     ("Total interest paid between two periods.", "Συνολικοί τόκοι που καταβλήθηκαν μεταξύ δύο περιόδων."),
@@ -766,7 +776,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("base", "βάση"),
     ("basis", "βάση"),
     ("beta", "beta"),
-    ("bins_array", "πίνακας_ορίων_κάδου"),
+    ("bins_array", "πίνακας_ορίων_κλάσεων"),
     ("bottom", "κάτω_φράγμα"),
     ("by_array", "πίνακας_ταξινόμησης"),
     ("by_col", "ανά_στήλη"),
@@ -795,6 +805,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("data_all", "δεδομένα_όλα"),
     ("data_array", "Συστοιχία_δεδομένων"),
     ("data_completion", "συμπλήρωση_δεδομένων"),
+    ("data_field", "πεδίο_τιμών"),
     ("data_subset", "υποσύνολο_δεδομένων"),
     ("database", "βάση_δεδομένων"),
     ("date", "ημερομηνία"),
@@ -860,6 +871,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("inumber", "μιγαδικός_αριθμός"),
     ("investment", "επένδυση"),
     ("issue", "ημερομηνία_έκδοσης"),
+    ("item", "στοιχείο"),
     ("k", "k"),
     ("known_xs", "γνωστές_τιμές_x"),
     ("known_ys", "γνωστές_τιμές_y"),
@@ -898,7 +910,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("new_text", "νέο_κείμενο"),
     ("new_xs", "νέες_τιμές_x"),
     ("no_commas", "παραλείψτε_τα_διαχωριστικά_ομάδων_ψηφίων"),
-    ("no_switch", "μην_αλλάξετε_μέθοδο_απόσβεσης"),
+    ("no_switch", "να_μην_γίνει_μετάβαση_σε_σταθερή_απόσβεση"),
     ("nominal_rate", "ονομαστικό_επιτόκιο"),
     ("nper", "αριθμός_περιόδων"),
     ("npery", "περιόδους_ανά_έτος"),
@@ -924,6 +936,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("per", "περίοδο"),
     ("percent", "τοις_εκατό"),
     ("period", "περίοδο"),
+    ("pivot_table", "αναφορά_συγκεντρωτικού_πίνακα"),
     ("places", "αριθμός_ψηφίων_εξόδου"),
     ("pmt", "πληρωμή"),
     ("population_s", "επιτυχίες_στον_πληθυσμό"),

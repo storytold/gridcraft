@@ -111,7 +111,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "New\nComment" => "ახალი\nკომენტარი",
         "New Note" => "ახალი შენიშვნა",
         "Show/Hide Note" => "შენიშვნის ჩვენება/დამალვა",
-        "Header &\nFooter" => "კოლონტიტულები",
+        "Header &\nFooter" => "ზედა და\nქვედა კოლონტიტული",
         "Text to\nColumns" => "ტექსტის\nსვეტებად დაყოფა",
         "Link" => "ბმული",
         "Symbol" => "სიმბოლო",
@@ -285,7 +285,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Select destination and press Enter or choose Paste" => "აირჩიეთ დანიშნულება და დააჭირეთ Enter-ს ან აირჩიეთ ჩასმა",
         "General" => "ზოგადი",
         "Number" => "რიცხვი",
-        "Currency" => "ფულადი",
+        "Currency" => "ვალუტა",
         "Accounting" => "საბუღალტრო",
         "Date" => "თარიღი",
         "Time" => "დრო",
@@ -574,7 +574,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Values range (blank: second column of the selection):" => "მნიშვნელობების დიაპაზონი (ცარიელი: მონიშნულის მეორე სვეტი):",
         "Confidence interval" => "ნდობის ინტერვალი",
         "Confidence level (%):" => "ნდობის დონე (%):",
-        "Seasonality (auto, 0 for none, or a season length):" => "სეზონურობა (ავტომატური, 0: გარეშე, ან სეზონის სიგრძე):",
+        "Seasonality (auto, 0 for none, or a season length):" => "სეზონურობა (auto, 0: გარეშე, ან სეზონის სიგრძე):",
         "Fill missing points using" => "გამოტოვებული წერტილების შევსება",
         "Interpolation" => "ინტერპოლაცია",
         "Zeros" => "ნულები",
@@ -639,7 +639,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "This month" => "ეს თვე",
         "Next month" => "შემდეგი თვე",
         "Format values where this formula is true:" => "დაფორმატდეს მნიშვნელობები, სადაც ეს ფორმულა ჭეშმარიტია:",
-        "with" => "ფორმატით:",
+        "with" => "თან",
         "Light Red Fill with Dark Red Text" => "ღია წითელი შევსება მუქი წითელი ტექსტით",
         "Yellow Fill with Dark Yellow Text" => "ყვითელი შევსება მუქი ყვითელი ტექსტით",
         "Green Fill with Dark Green Text" => "მწვანე შევსება მუქი მწვანე ტექსტით",
@@ -651,7 +651,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Blanks" => "ცარიელები",
         "Errors" => "შეცდომები",
         "Numbers" => "რიცხვები",
-        "Current region" => "მიმდინარე რეგიონი",
+        "Current region" => "მიმდინარე არე",
         "Last cell" => "ბოლო უჯრა",
         "Visible cells only" => "მხოლოდ ხილული უჯრები",
         "Conditional formats" => "პირობითი ფორმატები",
@@ -738,7 +738,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Find Next" => "შემდეგის ძებნა",
         "All done. We made {count} replacements." => "დასრულდა. ჩანაცვლდა: {count}.",
         "{count} cell(s) found" => "ნაპოვნი უჯრა: {count}",
-        "Reference:" => "ცნობარი:",
+        "Reference:" => "უჯრედის მითითება:",
         "Special…" => "სპეციალური…",
         "My list has headers" => "ჩემს სიას სათაურები აქვს",
         "Sort by" => "სორტირება:",
@@ -874,7 +874,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Delete Sheet" => "ფურცლის წაშლა",
         "Delete chart" => "დიაგრამის წაშლა",
         "Delete…" => "წაშლა…",
-        "Dismiss" => "უგულებელყოფა",
+        "Dismiss" => "დახურვა",
         "Down" => "ქვემოთ",
         "Edit chart title" => "დიაგრამის სათაურის რედაქტირება",
         "Erase ink strokes" => "მელნის შტრიხების წაშლა",
@@ -1147,7 +1147,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Themed Cell Styles" => "თემის უჯრის სტილები",
         "Number Format" => "რიცხვის ფორმატი",
         "Comma [0]" => "გამყოფიანი [0]",
-        "Currency [0]" => "ფულადი [0]",
+        "Currency [0]" => "ვალუტა [0]",
         "Percent" => "პროცენტული",
         "Place in Cell" => "უჯრაში განთავსება",
         "Place over Cells" => "უჯრებზე განთავსება",
@@ -1221,6 +1221,257 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Page {page}" => "გვერდი {page}",
         "Paste Special|Add" => "მიმატება",
         "Text to Columns|Comma" => "მძიმე",
+        "Copy Cells" => "უჯრების კოპირება",
+        "Add Level" => "დონის დამატება",
+        "Order" => "რიგი",
+        "Sort On" => "დახარისხება",
+        "Sort|Column" => "სვეტი",
+        "Column {letters}" => "სვეტი {letters}",
+        "Smallest to Largest" => "ზრდადობით",
+        "Largest to Smallest" => "კლებადობით",
+        "Close the Sort dialog before switching or changing worksheets." => {
+            "სხვა სამუშაო ფურცელზე გადასვლამდე ან მის შეცვლამდე დახურეთ დახარისხების დიალოგი."
+        }
+        "Return to the original worksheet to sort, or cancel." => "დასახარისხებლად დაბრუნდით საწყის სამუშაო ფურცელზე ან გააუქმეთ მოქმედება.",
+        "Copy Level" => "დონის კოპირება",
+        "Move Up" => "ზემოთ გადატანა",
+        "Move Down" => "ქვემოთ გადატანა",
+        "Linear Trend" => "წრფივი ტრენდი",
+        "More entries not shown" => "მეტი ჩანაწერი არ არის ნაჩვენები",
+        "Fill Series" => "სერიის შევსება",
+        "Fill Days" => "დღეების შევსება",
+        "Fill Weekdays" => "სამუშაო დღეების შევსება",
+        "Fill Months" => "თვეების შევსება",
+        "Fill Years" => "წლების შევსება",
+        "Auto Fill Options" => "ავტომატური შევსების პარამეტრები",
+        "Fill Formatting Only" => "მხოლოდ ფორმატის შევსება",
+        "Fill Without Formatting" => "ფორმატირების გარეშე შევსება",
+        "Delete Level" => "დონის წაშლა",
+        "Growth Trend" => "ზრდის ტენდენცია",
+        "A % can't be combined with a link in an equation." => "განტოლებაში % სიმბოლოს ბმულთან ერთად გამოყენება შეუძლებელია.",
+        "An equation can be at most 4096 bytes long." => "განტოლების ზომა მაქსიმუმ 4096 ბაიტია.",
+        "An equation can have at most 2500 matrix cells (rows times the widest row)." => {
+            "განტოლება შეიძლება შეიცავდეს მაქსიმუმ 2500 მატრიცის უჯრედს (მწკრივების რაოდენობა გამრავლებული ყველაზე ფართო მწკრივის სიგანეზე)."
+        }
+        "Can't use function '{function}' in math mode" => "ფუნქციის „{function}“ გამოყენება მათემატიკურ რეჟიმში შეუძლებელია.",
+        "Can't use function '{function}' in text mode" => "ფუნქციის „{function}“ გამოყენება ტექსტურ რეჟიმში შეუძლებელია.",
+        "Cannot use both \\tag and \\nonumber in the same row" => "ერთსა და იმავე მწკრივში \\tag და \\nonumber ერთად ვერ გამოიყენება.",
+        "Double subscript" => "ორმაგი ქვედა ინდექსი.",
+        "Double superscript" => "ორმაგი ზედა ინდექსი.",
+        "Equations can nest at most 32 levels deep." => "განტოლებების ჩასმის მაქსიმალური სიღრმე 32 დონეა.",
+        "Expected & or \\\\ or \\cr or \\end, got '{got}'" => "მოსალოდნელი იყო &, \\\\, \\cr ან \\end; მიღებულია „{got}“.",
+        "Expected '{expected}', got '{got}'" => "მოსალოდნელი იყო „{expected}“, მიღებულია „{got}“.",
+        "Expected URL" => "მოსალოდნელი იყო URL.",
+        "Expected \\end after environment body" => "გარემოს შიგთავსის შემდეგ მოსალოდნელი იყო \\end.",
+        "Expected \\right after \\left" => "\\left-ის შემდეგ მოსალოდნელი იყო \\right.",
+        "Expected ]" => "მოსალოდნელი იყო ].",
+        "Expected argument for {command}" => "მოსალოდნელი იყო {command}-ის არგუმენტი.",
+        "Expected argument to \\begin{{name}}" => "\\begin{{name}}-ს არგუმენტი აკლია.",
+        "Expected color token" => "მოსალოდნელი იყო ფერის აღმნიშვნელი ტოკენი.",
+        "Expected column alignment character" => "მოსალოდნელი იყო სვეტის გასწორების სიმბოლო.",
+        "Expected delimiter as argument to '{function}'" => "ფუნქციის „{function}“ არგუმენტად მოსალოდნელი იყო გამყოფი.",
+        "Expected group after '{symbol}'" => "„{symbol}“-ის შემდეგ მოსალოდნელი იყო ჯგუფი.",
+        "Expected group as argument to '{function}'" => "ფუნქციის „{function}“ არგუმენტად მოსალოდნელი იყო ჯგუფი.",
+        "Expected l or c or r" => "მოსალოდნელი იყო l, c ან r.",
+        "Expected raw style for \\htmlStyle" => "\\htmlStyle-ისთვის მოსალოდნელი იყო სტილის ტექსტი.",
+        "Expected size for \\raisebox" => "\\raisebox-ისთვის მოსალოდნელი იყო ზომა.",
+        "Expected size for \\rule height" => "\\rule-ის სიმაღლის არგუმენტად მოსალოდნელი იყო ზომა.",
+        "Expected size for \\rule width" => "\\rule-ის სიგანის არგუმენტად მოსალოდნელი იყო ზომა.",
+        "Extra }" => "ზედმეტი }.",
+        "Format Control: {name}" => "მართვის ელემენტის ფორმატი: {name}",
+        "Got function '{function}' with no arguments as \\tag" => "ფუნქცია „{function}“ არგუმენტების გარეშე გამოყენებულია \\tag-ად.",
+        "Got function '{function}' with no arguments as argument to '{parent}'" => {
+            "ფუნქცია „{function}“ არგუმენტების გარეშე გამოყენებულია „{parent}“ ფუნქციის არგუმენტად."
+        }
+        "Got function '{function}' with no arguments as subscript" => "ფუნქცია „{function}“ არგუმენტების გარეშე გამოყენებულია ქვედა ინდექსად.",
+        "Got function '{function}' with no arguments as superscript" => "ფუნქცია „{function}“ არგუმენტების გარეშე გამოყენებულია ზედა ინდექსად.",
+        "Height: {points} ({pixels} pixels)" => "სიმაღლე: {points} ({pixels} პიქსელი)",
+        "Invalid color: '{color}'" => "არასწორი ფერი: „{color}“.",
+        "Invalid column alignment for array" => "მასივისთვის სვეტების გასწორების არასწორი პარამეტრი.",
+        "Invalid column alignment for subarray" => "ქვემასივისთვის სვეტების გასწორების არასწორი პარამეტრი.",
+        "Invalid delimiter '{delimiter}' after '{function}'" => "ფუნქციის „{function}“ შემდეგ გამყოფი „{delimiter}“ არასწორია.",
+        "Invalid delimiter type '{type}'" => "გამყოფის ტიპი „{type}“ არასწორია.",
+        "Invalid delimiter type '{type}' after '{function}'" => "ფუნქციის „{function}“ შემდეგ გამყოფის ტიპი „{type}“ არასწორია.",
+        "Invalid environment name" => "გარემოს სახელი არასწორია.",
+        "Invalid environment name character: {character}" => "გარემოს სახელში სიმბოლო {character} დაუშვებელია.",
+        "Invalid size: '{size}'" => "არასწორი ზომა: „{size}“.",
+        "Invalid unit: '{unit}'" => "არასწორი ერთეული: „{unit}“.",
+        "Macro definitions are not supported in equations." => "განტოლებებში მაკროს განსაზღვრები მხარდაჭერილი არ არის.",
+        "Maximize" => "მაქსიმიზაცია",
+        "Minimize" => "მინიმიზაცია",
+        "Mismatch: \\begin{{begin}} matched by \\end{{end}}" => "გარემოს შეუსაბამობა: \\begin{{begin}} დახურულია \\end{{end}}-ით.",
+        "Mismatched {command}" => "ბრძანება {command} შეუსაბამოა.",
+        "Multiple \\nonumber in a row" => "ერთ მწკრივში \\nonumber რამდენჯერმეა გამოყენებული.",
+        "Multiple \\tag in a row" => "ერთ მწკრივში \\tag რამდენჯერმეა გამოყენებული.",
+        "No such environment: {name}" => "ასეთი გარემო არ არსებობს: {name}.",
+        "Ran macro “{name}” ({steps} step)" => "მაკრო „{name}“ შესრულდა ({steps} ნაბიჯი).",
+        "Ran macro “{name}” ({steps} steps)" => "მაკრო „{name}“ შესრულდა ({steps} ნაბიჯი).",
+        "Recursion limit exceeded" => "რეკურსიის ზღვარი გადაჭარბებულია.",
+        "Restore Down" => "წინა ზომაზე აღდგენა",
+        "Saved macro “{name}” ({steps} step)" => "მაკრო „{name}“ შენახულია ({steps} ნაბიჯი).",
+        "Saved macro “{name}” ({steps} steps)" => "მაკრო „{name}“ შენახულია ({steps} ნაბიჯი).",
+        "This equation could not be laid out." => "ამ განტოლების განლაგება ვერ მოხერხდა.",
+        "This equation is too large to draw." => "ეს განტოლება დასახატად ზედმეტად დიდია.",
+        "Too many expansions: infinite loop or need to increase maxExpand setting" => {
+            "გაფართოებების რაოდენობა მეტისმეტია: უსასრულო ციკლი ან maxExpand პარამეტრის გაზრდაა საჭირო."
+        }
+        "Too many math in a row: expected {expected}, but got {got}" => {
+            "ერთ მწკრივში მეტისმეტად ბევრი ფორმულაა: მოსალოდნელი იყო {expected}, მიღებულია {got}."
+        }
+        "Too many tab characters: &" => "& გამყოფი ზედმეტად ბევრჯერ არის გამოყენებული.",
+        "Undefined control sequence: {name}" => "განუსაზღვრელი მართვის მიმდევრობა: {name}.",
+        "Unexpected end of CD row after @" => "CD მწკრივი მოულოდნელად დასრულდა @-ის შემდეგ.",
+        "Unexpected end of input in a macro argument" => "მაკროს არგუმენტში შეყვანა მოულოდნელად დასრულდა.",
+        "Unknown CD directive: @{directive}" => "უცნობი CD დირექტივა: @{directive}.",
+        "Unknown column alignment: {alignment}" => "სვეტების უცნობი გასწორება: {alignment}.",
+        "Width: {chars} ({pixels} pixels)" => "სიგანე: {chars} სიმბოლო ({pixels} პიქსელი)",
+        "\\@char has non-numeric argument {argument}" => "\\@char ბრძანების არგუმენტი {argument} რიცხვითი არ არის.",
+        "\\@char with invalid code point {code}" => "\\@char ბრძანებას კოდის წერტილი {code} არასწორი აქვს.",
+        "\\middle must be within \\left and \\right" => "\\middle უნდა იყოს \\left-სა და \\right-ს შორის.",
+        "\\nonumber must appear at the end of the row" => "\\nonumber მწკრივის ბოლოში უნდა იყოს.",
+        "\\tag must appear at the end of the row after the equation body" => "\\tag განტოლების შიგთავსის შემდეგ, მწკრივის ბოლოში უნდა იყოს.",
+        "\\tag requires an argument" => "\\tag-ს არგუმენტი სჭირდება.",
+        "\\verb assertion failed" => "\\verb ბრძანების შიდა შემოწმება ვერ შესრულდა.",
+        "only one infix operator per group" => "თითო ჯგუფში მხოლოდ ერთი ინფიქსური ოპერატორია დასაშვები.",
+        "prooftree ended with {count} proof stack item(s), expected 1" => "prooftree დასრულდა მტკიცების სტეკზე {count} ელემენტით; მოსალოდნელი იყო 1.",
+        "prooftree has a \\LeftLabel or \\RightLabel without a following inference command" => {
+            "prooftree-ში \\LeftLabel ან \\RightLabel ბრძანებას შემდეგ დასკვნის ბრძანება არ მოსდევს."
+        }
+        "without {key}: another macro took it while recording" => "{key}-ის გარეშე: ჩაწერისას ეს კლავიში სხვა მაკრომ გამოიყენა.",
+        "{command} needs {count} premise(s), but only {available} available" => {
+            "ბრძანებას {command} სჭირდება {count} წინაპირობა, მაგრამ ხელმისაწვდომია მხოლოდ {available}."
+        }
+        "{command} valid only as a supported bussproofs command within prooftree" => {
+            "ბრძანება {command} დასაშვებია მხოლოდ prooftree გარემოში, მხარდაჭერილი bussproofs ბრძანების სახით."
+        }
+        "{command} valid only within array environment" => "ბრძანება {command} დასაშვებია მხოლოდ array გარემოში.",
+        "{subarray} can contain only one column" => "{subarray} შეიძლება შეიცავდეს მხოლოდ ერთ სვეტს.",
+        "0 or left out: exact match. -1: exact match or the next smaller value. 1: exact match or the next larger value. 2: wildcards *, ? and ~." => {
+            "0 ან გამოტოვებული: ზუსტი დამთხვევა. -1: ზუსტი დამთხვევა ან მომდევნო უფრო მცირე მნიშვნელობა. 1: ზუსტი დამთხვევა ან მომდევნო უფრო დიდი მნიშვნელობა. 2: ნიღბის სიმბოლოები *, ? და ~."
+        }
+        "1 or left out: first to last. -1: last to first. 2: binary search of ascending values. -2: binary search of descending values." => {
+            "1 ან გამოტოვებული: პირველიდან ბოლომდე. -1: ბოლოდან პირველამდე. 2: ზრდადობით დალაგებული მნიშვნელობების ორობითი ძიება. -2: კლებადობით დალაგებული მნიშვნელობების ორობითი ძიება."
+        }
+        "1 or left out: the largest value up to the lookup value (sorted ascending). 0: an exact match. -1: the smallest value from the lookup value up (sorted descending)." => {
+            "1 ან გამოტოვებული: ძიების მნიშვნელობაზე ნაკლები ან მისი ტოლი უდიდესი მნიშვნელობა (ზრდადობით დალაგებულ მონაცემებში). 0: ზუსტი დამთხვევა. -1: ძიების მნიშვნელობაზე მეტი ან მისი ტოლი უმცირესი მნიშვნელობა (კლებადობით დალაგებულ მონაცემებში)."
+        }
+        "A condition that is TRUE or FALSE; the first one that is TRUE gives the result." => {
+            "პირობა, რომლის შედეგიც TRUE ან FALSE-ია; შედეგს პირველი TRUE პირობა განსაზღვრავს."
+        }
+        "A condition, value or range that is TRUE or FALSE. AND is TRUE when all of them are." => {
+            "პირობა, მნიშვნელობა ან დიაპაზონი, რომლის შედეგიც TRUE ან FALSE-ია. AND აბრუნებს TRUE-ს, თუ ყველა მათგანი TRUE-ა."
+        }
+        "A condition, value or range that is TRUE or FALSE. OR is TRUE when any of them is." => {
+            "პირობა, მნიშვნელობა ან დიაპაზონი, რომლის შედეგიც TRUE ან FALSE-ია. OR აბრუნებს TRUE-ს, თუ რომელიმე მათგანი TRUE-ა."
+        }
+        "A number format as text, such as \"0.00\", \"#,##0\" or \"yyyy-mm-dd\"." => {
+            "რიცხვის ფორმატი ტექსტის სახით, მაგალითად \"0.00\", \"#,##0\" ან \"yyyy-mm-dd\"."
+        }
+        "A number, cell or range among which to find the largest number." => {
+            "რიცხვი, უჯრედი ან დიაპაზონი, რომელთა შორისაც უდიდესი რიცხვი უნდა მოიძებნოს."
+        }
+        "A number, cell or range among which to find the smallest number." => {
+            "რიცხვი, უჯრედი ან დიაპაზონი, რომელთა შორისაც უმცირესი რიცხვი უნდა მოიძებნოს."
+        }
+        "A number, cell or range to average. Text, logical values and blank cells in ranges are skipped." => {
+            "რიცხვი, უჯრედი ან დიაპაზონი საშუალოს გამოსათვლელად. დიაპაზონებში ტექსტი, ლოგიკური მნიშვნელობები და ცარიელი უჯრედები არ ითვლება."
+        }
+        "A number, cell, range or expression to add. Text and logical values in ranges are skipped." => {
+            "შესაკრები რიცხვი, უჯრედი, დიაპაზონი ან გამოსახულება. დიაპაზონებში ტექსტი და ლოგიკური მნიშვნელობები არ ითვლება."
+        }
+        "A range or array whose items are multiplied with those of the others at the same position, then added." => {
+            "დიაპაზონი ან მასივი, რომლის ელემენტებიც იმავე პოზიციაზე მყოფ სხვა მასივების ელემენტებზე მრავლდება, შემდეგ კი ჯამდება."
+        }
+        "A range whose cells are tested against the criteria that follows it." => {
+            "დიაპაზონი, რომლის უჯრედებიც მის შემდეგ მითითებული კრიტერიუმით მოწმდება."
+        }
+        "A text, number or cell to join." => "გასაერთიანებელი ტექსტი, რიცხვი ან უჯრედი.",
+        "A text, number, cell or range to join." => "გასაერთიანებელი ტექსტი, რიცხვი, უჯრედი ან დიაპაზონი.",
+        "A value or expression that is TRUE or FALSE, to turn the other way round." => {
+            "TRUE ან FALSE მნიშვნელობა ან გამოსახულება, რომლის ლოგიკური მნიშვნელობაც უნდა შეიცვალოს საპირისპიროთი."
+        }
+        "A value, cell or range whose non-blank entries are counted." => "მნიშვნელობა, უჯრედი ან დიაპაზონი, რომელშიც არაცარიელი ჩანაწერები ითვლება.",
+        "A value, cell or range whose numbers are counted." => "მნიშვნელობა, უჯრედი ან დიაპაზონი, რომელშიც რიცხვები ითვლება.",
+        "A value, reference or expression to choose from." => "მნიშვნელობა, მითითება ან გამოსახულება ასარჩევად.",
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first column sorted ascending." => {
+            "FALSE ზუსტ დამთხვევას ეძებს. თუ TRUE-ს მიუთითებთ ან არგუმენტს გამოტოვებთ, მოიძებნება უახლოესი უფრო მცირე მნიშვნელობა; ამისთვის პირველი სვეტი ზრდადობით უნდა იყოს დალაგებული."
+        }
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first row sorted ascending." => {
+            "FALSE ზუსტ დამთხვევას ეძებს. თუ TRUE-ს მიუთითებთ ან არგუმენტს გამოტოვებთ, მოიძებნება უახლოესი უფრო მცირე მნიშვნელობა; ამისთვის პირველი მწკრივი ზრდადობით უნდა იყოს დალაგებული."
+        }
+        "For a reference made of several areas, which area to use; the first is 1." => {
+            "რამდენიმე უბნისგან შემდგარი ბმულისთვის გამოსაყენებელი უბანი; პირველი უბნის ნომერია 1."
+        }
+        "How many characters to take from the end. Left out, 1." => "ბოლოს ამოსაღები სიმბოლოების რაოდენობა. გამოტოვებისას — 1.",
+        "How many characters to take from the start. Left out, 1." => "დასაწყისიდან ამოსაღები სიმბოლოების რაოდენობა. გამოტოვებისას — 1.",
+        "How many characters to take." => "ამოსაღები სიმბოლოების რაოდენობა.",
+        "How many decimal places to round to: 0 rounds to a whole number, a negative number to tens, hundreds and so on." => {
+            "რამდენ ათწილად ნიშნამდე უნდა დამრგვალდეს: 0 ამრგვალებს მთელ რიცხვამდე, უარყოფითი რიცხვი კი — ათეულამდე, ასეულამდე და ასე შემდეგ."
+        }
+        "TRUE leaves empty cells out; FALSE joins them too." => "TRUE ცარიელ უჯრედებს გამოტოვებს; FALSE მათაც აერთიანებს.",
+        "The cells tested against the criteria." => "კრიტერიუმთან შესადარებელი უჯრედები.",
+        "The cells to add." => "შესაკრები უჯრედები.",
+        "The cells to add. Left out, the cells of the range are added." => "შესაკრები უჯრედები. გამოტოვებისას ჯამდება დიაპაზონის უჯრედები.",
+        "The cells to average." => "საშუალოს გამოსათვლელი უჯრედები.",
+        "The cells to average. Left out, the cells of the range are averaged." => {
+            "საშუალოს გამოსათვლელი უჯრედები. გამოტოვებისას საშუალო დიაპაზონის უჯრედებისთვის გამოითვლება."
+        }
+        "The cells to count in." => "უჯრედები დასათვლელად.",
+        "The condition a cell must meet: a number, an expression or text, such as 32, \">32\", B4 or \"apples\"." => {
+            "პირობა, რომელსაც უჯრედი უნდა აკმაყოფილებდეს: რიცხვი, გამოსახულება ან ტექსტი, მაგალითად 32, \">32\", B4 ან \"apples\"."
+        }
+        "The condition to check: any value or expression that is TRUE or FALSE." => {
+            "შესამოწმებელი პირობა: ნებისმიერი TRUE ან FALSE მნიშვნელობა თუ გამოსახულება."
+        }
+        "The day of the month. Days beyond the month carry into the months after or before." => {
+            "თვის დღე. თვის ფარგლებს გარეთ გასული დღეები მომდევნო ან წინა თვეებში გადადის."
+        }
+        "The month, 1 to 12. Months beyond that carry into the years after or before." => {
+            "თვე, 1-დან 12-მდე. ამ ფარგლებს გარეთ გასული თვეები მომდევნო ან წინა წლებში გადადის."
+        }
+        "The number to round away from zero." => "ნულიდან დაშორებით დამრგვალებისას დასამრგვალებელი რიცხვი.",
+        "The number to round toward zero." => "ნულისკენ დამრგვალებისას დასამრგვალებელი რიცხვი.",
+        "The number to round." => "დასამრგვალებელი რიცხვი.",
+        "The number, date or time to format." => "დასაფორმატებელი რიცხვი, თარიღი ან დრო.",
+        "The position of the first character to take; the text starts at 1." => "ამოსაღები პირველი სიმბოლოს პოზიცია; ტექსტის დასაწყისია 1.",
+        "The range or array to return a value from, as long as the lookup array." => {
+            "დიაპაზონი ან მასივი, საიდანაც მნიშვნელობა უნდა დაბრუნდეს; მისი ზომა საძიებელი მასივის ზომას უნდა ემთხვეოდეს."
+        }
+        "The range or array to take a value from." => "დიაპაზონი ან მასივი, საიდანაც მნიშვნელობა უნდა აიღოს.",
+        "The result when the condition before it is the first that is TRUE." => "შედეგი, თუ წინა პირობა პირველია, რომლის მნიშვნელობაც TRUE-ა.",
+        "The result when the condition is FALSE. Left out, IF returns FALSE." => "შედეგი, როცა პირობა FALSE-ია. გამოტოვებისას IF აბრუნებს FALSE-ს.",
+        "The result when the condition is TRUE." => "შედეგი, როცა პირობა TRUE-ია.",
+        "The result when the value is #N/A." => "შედეგი, როცა მნიშვნელობაა #N/A.",
+        "The result when the value is an error, such as #N/A, #VALUE! or #DIV/0!." => {
+            "შედეგი, როცა მნიშვნელობა შეცდომაა, მაგალითად #N/A, #VALUE! ან #DIV/0!."
+        }
+        "The row, column or array to search." => "საძიებელი მწკრივი, სვეტი ან მასივი.",
+        "The single row or column to search." => "საძიებელი ერთი მწკრივი ან სვეტი.",
+        "The table to search, with the values looked up in its first column." => {
+            "საძიებელი ცხრილი, რომლის პირველ სვეტშიც ხდება მნიშვნელობების ძიება."
+        }
+        "The table to search, with the values looked up in its first row." => "საძიებელი ცხრილი, რომლის პირველ მწკრივშიც ხდება მნიშვნელობების ძიება.",
+        "The text put between the joined values; it may be empty." => "გასაერთიანებელ მნიშვნელობებს შორის ჩასასმელი ტექსტი; შეიძლება ცარიელი იყოს.",
+        "The text to remove extra spaces from." => "ტექსტი ზედმეტი გამოტოვებების მოსაცილებლად.",
+        "The text to take characters from." => "ტექსტი, საიდანაც სიმბოლოები უნდა ამოიღოს.",
+        "The text whose characters are counted." => "ტექსტი, რომელშიც სიმბოლოები ითვლება.",
+        "The value to find in the first column of the table." => "ცხრილის პირველ სვეტში მოსაძებნი მნიშვნელობა.",
+        "The value to find in the first row of the table." => "ცხრილის პირველ მწკრივში მოსაძებნი მნიშვნელობა.",
+        "The value to find." => "მოსაძებნი მნიშვნელობა.",
+        "The value to search for." => "მოსაძებნი მნიშვნელობა.",
+        "The value, reference or expression to check for #N/A." => "მნიშვნელობა, მითითება ან გამოსახულება #N/A-ის შესამოწმებლად.",
+        "The value, reference or expression to check for an error." => "მნიშვნელობა, მითითება ან გამოსახულება შეცდომის შესამოწმებლად.",
+        "The year. A year from 0 to 1899 is counted from 1900." => "წელი. 0-დან 1899-მდე წლები 1900-დან აითვლება.",
+        "What to return when nothing matches. Left out, the result is #N/A." => "რა დააბრუნოს, თუ დამთხვევა არ მოიძებნა. გამოტოვებისას შედეგია #N/A.",
+        "Which column of the table to return a value from; its first column is 1." => {
+            "ცხრილის რომელი სვეტიდან დააბრუნოს მნიშვნელობა; პირველი სვეტის ნომერია 1."
+        }
+        "Which column to return, counting from 1; 0 returns the whole row." => "დასაბრუნებელი სვეტი, 1-დან ათვლით; 0 აბრუნებს მთელ მწკრივს.",
+        "Which row of the table to return a value from; its first row is 1." => {
+            "ცხრილის რომელი მწკრივიდან დააბრუნოს მნიშვნელობა; პირველი მწკრივის ნომერია 1."
+        }
+        "Which row to return, counting from 1; 0 returns the whole column." => "დასაბრუნებელი მწკრივი, 1-დან ათვლით; 0 აბრუნებს მთელ სვეტს.",
+        "Which value to return, counting from 1." => "დასაბრუნებელი მნიშვნელობა, 1-დან ათვლით.",
         _ => return None,
     })
 }

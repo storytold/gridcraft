@@ -1,11 +1,13 @@
 //! `cargo xtask i18n-report`: the interface strings each language doesn't translate yet, read from
-//! the catalogs in `crates/ui-egui/src/i18n/`. A string a catalog lacks shows in English, so the
-//! report always succeeds; `cargo xtask ci` runs it first so the list shows in the gate log.
+//! the catalogs in `crates/ui-egui/src/i18n/`. A string a catalog lacks shows in English, so
+//! missing translations do not fail the report; `cargo xtask ci` runs it first.
 //!
-//! The reference set is every key any catalog translates. A catalog is a source file with a
-//! `fn translate`; its keys are the string literals that start a match arm (`"key" => …`) or open a
-//! table row (`("key", …)`). With the `engine` feature it also lists function help rows keyed by
-//! English the function catalog no longer has: those show the English help.
+//! The reference set comes from `keys.rs`, plus any existing catalog key the inventory has not yet
+//! recorded. A catalog is a source file with a `fn translate`; its keys are the string literals
+//! that start a match arm (`"key" => …`) or open a table row (`("key", …)`). With the `engine` feature it also lists function help rows keyed by
+//! English the function catalog no longer has: those show the English help. It also inventories
+//! the per-argument help of the Function Arguments dialog (`params::described`), whose English
+//! sentences are translation keys of the interface catalogs, and counts what each catalog lacks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -18,6 +20,9 @@ pub fn run(root: &Path) -> Result<(), String> {
     let dir = root.join("crates/ui-egui/src/i18n");
     let mut catalogs = BTreeMap::new();
     let mut help = BTreeMap::new();
+    let inventory_path = dir.join("keys.rs");
+    let source = std::fs::read_to_string(&inventory_path).map_err(|e| format!("can't read {}: {e}", inventory_path.display()))?;
+    let inventory = inventory_keys(&source).map_err(|e| format!("{}: {e}", inventory_path.display()))?;
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(e) => {
@@ -38,22 +43,32 @@ pub fn run(root: &Path) -> Result<(), String> {
             catalogs.insert(stem, catalog_keys(&source));
         }
     }
-    print!("{}", render(&catalogs));
+    print!("{}", render(&catalogs, &inventory));
     print!("{}", function_help(&help));
+    print!("{}", argument_help(&catalogs));
     Ok(())
 }
 
 /// Per language: how many reference keys it lacks, then the first [`LIST_CAP`] of them.
-pub fn render(catalogs: &BTreeMap<String, BTreeSet<String>>) -> String {
-    let reference: BTreeSet<&String> = catalogs.values().flatten().collect();
+pub fn render(catalogs: &BTreeMap<String, BTreeSet<String>>, inventory: &BTreeSet<String>) -> String {
+    let mut reference = inventory.clone();
+    reference.extend(catalogs.values().flatten().cloned());
     let mut out =
         format!("i18n-report: {} interface strings across {} catalogs; a string a catalog lacks shows in English\n", reference.len(), catalogs.len());
     for (language, keys) in catalogs {
-        let missing: Vec<&&String> = reference.iter().filter(|key| !keys.contains(key.as_str())).collect();
+        let missing: Vec<&String> = reference.iter().filter(|key| !keys.contains(key.as_str())).collect();
         let _ = writeln!(out, "  {language}: {} missing", missing.len());
         list(&mut out, missing.iter().map(|key| key.as_str()), missing.len());
     }
     out
+}
+
+/// The explicit interface inventory, rather than a catalog implementation. It lets the report
+/// include UI strings that already call `Language::tr` but do not have a translation yet.
+fn inventory_keys(source: &str) -> Result<BTreeSet<String>, String> {
+    let (_, source) = source.split_once("pub(super) const INTERFACE: &[&str] = &[").ok_or("INTERFACE initializer not recognized")?;
+    let (source, _) = source.split_once("];").ok_or("INTERFACE initializer not terminated")?;
+    Ok(literals(source).into_iter().map(|(value, _, _)| value).collect())
 }
 
 fn list<'a>(out: &mut String, keys: impl Iterator<Item = &'a str>, count: usize) {
@@ -65,8 +80,7 @@ fn list<'a>(out: &mut String, keys: impl Iterator<Item = &'a str>, count: usize)
     }
 }
 
-/// Function help rows whose English the function catalog no longer has (an English description
-/// reworded, an argument renamed).
+/// Missing or stale function-help rows keyed by the catalog's English descriptions and arguments.
 #[cfg(feature = "engine")]
 fn function_help(help: &BTreeMap<String, BTreeSet<String>>) -> String {
     let catalog = gridcraft_engine::cmd::formulas::function_list();
@@ -74,9 +88,43 @@ fn function_help(help: &BTreeMap<String, BTreeSet<String>>) -> String {
     known.extend(catalog.iter().filter_map(|f| f["signature"].as_str()).flat_map(argument_names));
     let mut out = String::new();
     for (language, keys) in help {
+        let missing: Vec<&str> = known.iter().copied().filter(|key| !keys.contains(*key)).collect();
         let stale: Vec<&str> = keys.iter().map(String::as_str).filter(|key| !known.contains(key)).collect();
-        let _ = writeln!(out, "  {language} function help: {} rows, {} keyed by English the function catalog no longer has", keys.len(), stale.len());
+        let _ = writeln!(out, "  {language} function help: {} rows, {} missing current rows, {} stale rows", keys.len(), missing.len(), stale.len());
+        list(&mut out, missing.iter().copied(), missing.len());
         list(&mut out, stale.iter().copied(), stale.len());
+    }
+    out
+}
+
+/// The English per-argument help sentences of the Function Arguments dialog, each a key that
+/// `Language::tr` looks up in the interface catalogs, whether or not any catalog has a row for it.
+#[cfg(feature = "engine")]
+pub fn argument_help_keys() -> BTreeSet<String> {
+    use gridcraft_engine::functions::params;
+    params::described().filter_map(|(function, param)| params::describe(function, param)).map(str::to_owned).collect()
+}
+
+#[cfg(not(feature = "engine"))]
+pub fn argument_help_keys() -> BTreeSet<String> {
+    BTreeSet::new()
+}
+
+/// Per language: how many per-argument help sentences it has no row for (they show in English).
+fn argument_help(catalogs: &BTreeMap<String, BTreeSet<String>>) -> String {
+    let keys = argument_help_keys();
+    if keys.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "  function argument help: {} English keys from crates/functions/src/params.rs, translated through the interface catalogs\n",
+        keys.len()
+    );
+    for (language, have) in catalogs {
+        let _ = writeln!(out, "    {language}: {} missing", keys.iter().filter(|key| !have.contains(key.as_str())).count());
+    }
+    for key in &keys {
+        let _ = writeln!(out, "      {key:?}");
     }
     out
 }
@@ -192,6 +240,34 @@ fn literals(source: &str) -> Vec<(String, usize, usize)> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "engine")]
+    #[test]
+    fn function_help_report_lists_missing_current_rows() {
+        let report = function_help(&BTreeMap::from([("de".to_owned(), BTreeSet::new())]));
+        assert!(report.contains("de function help: 0 rows, "));
+        assert!(report.contains(" missing current rows, "));
+        assert!(report.contains("A value from a PivotTable report, by value field and items."));
+    }
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn the_argument_help_is_inventoried_without_any_catalog_row() {
+        let sum = gridcraft_engine::functions::params::describe("SUM", "number").unwrap();
+        assert!(argument_help_keys().contains(sum));
+        let report = argument_help(&BTreeMap::from([("de".to_owned(), BTreeSet::new()), ("es".to_owned(), BTreeSet::from([sum.to_owned()]))]));
+        let n = argument_help_keys().len();
+        assert!(report.contains(&format!("{n} English keys")));
+        assert!(report.contains(&format!("de: {n} missing")));
+        assert!(report.contains(&format!("es: {} missing", n - 1)));
+        assert!(report.contains(&format!("{sum:?}")));
+        let keys: Vec<String> = argument_help_keys().into_iter().collect();
+        assert!(keys.len() > LIST_CAP);
+        let last = keys.last().unwrap();
+        assert!(report.contains(&format!("{last:?}")));
+        assert!(keys.iter().all(|key| report.contains(&format!("{key:?}"))));
+        assert!(!report.contains("more"));
+    }
+
     #[test]
     fn reads_match_arms_and_table_rows_and_lists_what_each_catalog_lacks() {
         let matched = r#"
@@ -222,9 +298,29 @@ pub(super) fn translate(text: &str) -> Option<&'static str> { None }
         let ja = catalog_keys(table);
         assert_eq!(ja.iter().map(String::as_str).collect::<Vec<_>>(), ["Long …", "Paste"]);
 
-        let report = render(&BTreeMap::from([("de".to_owned(), de), ("ja".to_owned(), ja)]));
+        let report = render(&BTreeMap::from([("de".to_owned(), de), ("ja".to_owned(), ja)]), &BTreeSet::new());
         assert!(report.starts_with("i18n-report: 3 interface strings across 2 catalogs"), "{report}");
         assert!(report.contains("  de: 1 missing\n      \"Long …\"\n"), "{report}");
         assert!(report.contains("  ja: 1 missing\n      \"Line\\nbreak \\\"quoted\\\"\"\n"), "{report}");
+    }
+
+    #[test]
+    fn report_counts_inventory_keys_even_when_no_catalog_has_them() {
+        let report = render(&BTreeMap::from([("de".to_owned(), BTreeSet::from(["Translated".to_owned()]))]), &BTreeSet::from(["UI only".to_owned()]));
+        assert!(report.starts_with("i18n-report: 2 interface strings across 1 catalogs"), "{report}");
+        assert!(report.contains("  de: 1 missing\n      \"UI only\"\n"), "{report}");
+    }
+
+    #[test]
+    fn inventory_keys_reads_the_explicit_interface_list() {
+        let source = r#"
+pub(super) const INTERFACE: &[&str] = &[
+    "Paste",
+    "Long \u{2026}",
+];
+"#;
+        assert_eq!(inventory_keys(source).unwrap().iter().map(String::as_str).collect::<Vec<_>>(), ["Long …", "Paste"]);
+        assert_eq!(inventory_keys(&format!("{source}\nconst OTHER: &[&str] = &[\"Not an interface key\"];\n")).unwrap().len(), 2);
+        assert!(inventory_keys("pub(super) const INTERFACE: &[&str] = something_else;").is_err());
     }
 }

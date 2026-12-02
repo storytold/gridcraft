@@ -29,7 +29,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Increase Font Size" => "放大字型",
         "Decrease Font Size" => "縮小字型",
         "Wrap Text" => "自動換列",
-        "Merge & Center" => "跨欄置中",
+        "Merge & Center" => "合併及置中",
         "Merge Cells" => "合併儲存格",
         "Merge Across" => "同列合併",
         "Unmerge Cells" => "取消合併儲存格",
@@ -99,7 +99,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Find…" => "尋找…",
         "Replace…" => "取代…",
         "Go To…" => "到…",
-        "Go To Special…" => "特殊目標…",
+        "Go To Special…" => "移至特殊…",
         "PivotTable" => "樞紐分析表",
         "Recommended\nCharts" => "推薦\n圖表",
         "Table" => "表格",
@@ -116,7 +116,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Link" => "連結",
         "Symbol" => "符號",
         "Equation" => "公式",
-        "Insert New Equation..." => "插入新公式",
+        "Insert New Equation..." => "插入新公式...",
         "Sparklines" => "走勢圖",
         "Checkbox" => "核取方塊",
         "Insert checkboxes in the selected cells" => "在所選儲存格中插入核取方塊",
@@ -162,7 +162,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Trace Error" => "追蹤錯誤",
         "Circular References" => "迴圈參照",
         "Python Mode" => "Python 模式",
-        "Evaluate Formula" => "評估值公式",
+        "Evaluate Formula" => "評估公式",
         "Watch Window" => "監看視窗",
         "Calculation\nOptions" => "計算\n選項",
         "Calculate Now" => "立即計算",
@@ -194,7 +194,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Solver" => "規劃求解",
         "What-If\nAnalysis" => "模擬分析",
         "Data Table…" => "資料表…",
-        "Scenario Manager…" => "劇本管理員…",
+        "Scenario Manager…" => "情境管理員…",
         "Goal Seek…" => "目標搜尋…",
         "Forecast\nSheet" => "預測工作表",
         "Spelling" => "拼寫檢查",
@@ -552,7 +552,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "More Borders…" => "其他邊框…",
         "More Functions…" => "其他函數…",
         "Text that Contains…" => "文字包含…",
-        "A Date Occurring…" => "發生日期…",
+        "A Date Occurring…" => "日期位於期間…",
         "Duplicate Values…" => "重複值…",
         "New Rule…" => "新建規則…",
         "Manage Rules…" => "管理規則…",
@@ -635,11 +635,10 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "100% Stacked Area" => "百分比堆積區域圖",
         "Sort Ascending" => "遞增",
         "Sort Descending" => "遞減",
-        "Sort On" => "排序依據",
         "At each change in (column letter):" => "每組小計位置（欄字母）：",
         "Background Color:" => "背景色彩：",
         "Before sheet (position, 0 = first):" => "移至工作表之前（位置，0 表示最前）：",
-        "Bin Range (blank for automatic bins):" => "接收區域（留空則自動分段）：",
+        "Bin Range (blank for automatic bins):" => "分箱區間（留空則自動分箱）：",
         "Blanks" => "空白",
         "Border" => "邊框",
         "Bottom" => "底端",
@@ -683,9 +682,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Compatibility" => "相容性",
         "Conditional Formatting Rules Manager" => "條件式格式設定規則管理器",
         "Conditional formats" => "條件式格式設定",
-        "Confidence Level (%):" => "置信度（%）：",
-        "Confidence Level for Mean (%), blank for none:" => "平均數置信度（%），留空表示無：",
-        "Confidence interval" => "置信區間",
+        "Confidence Level (%):" => "信賴水準（%）：",
+        "Confidence Level for Mean (%), blank for none:" => "平均數信賴水準（%），留空表示無：",
+        "Confidence interval" => "信賴區間",
         "Confidence level (%):" => "置信度（%）：",
         "Constant is Zero" => "常量為零",
         "Convert Text to Columns" => "資料剖析",
@@ -721,7 +720,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Destination:" => "目標位置：",
         "Diagonal ↗" => "對角線 ↗",
         "Diagonal ↘" => "對角線 ↘",
-        "Dismiss" => "消除",
+        "Dismiss" => "關閉",
         "Display:" => "顯示：",
         "Distributed" => "分散對齊",
         "Divide" => "除",
@@ -744,7 +743,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Every command run in this session (replayable)" => "本次會話執行的所有命令（可重放）",
         "Expand formula bar" => "展開資料編輯列",
         "Exponential Smoothing" => "指數平滑",
-        "F-Test Two-Sample for Variances" => "F-檢驗：雙樣本方差",
+        "F-Test Two-Sample for Variances" => "雙樣本變異數 F 檢定",
         "Fill missing points using" => "填滿缺失點使用",
         "Filter by Selected Cell's Value" => "按所選儲存格的值篩選",
         "Filters" => "篩選",
@@ -766,7 +765,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Format as Table" => "格式化為表格",
         "Format cells" => "設定儲存格格式",
         "Format cells that are (value):" => "為等於以下值的儲存格設定格式：",
-        "Format cells that contain a date occurring:" => "為發生日期在以下的儲存格設定格式：",
+        "Format cells that contain a date occurring:" => "設定日期位於以下期間的儲存格格式：",
         "Format cells that contain the text:" => "為包含以下文字的儲存格設定格式：",
         "Format columns" => "設定欄格式",
         "Format rows" => "設定列格式",
@@ -869,9 +868,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Month" => "月",
         "Move or Copy" => "移動或複製",
         "Move or Copy Sheet…" => "移動或複製工作表…",
-        "Move to Column Labels" => "移動到列標籤",
+        "Move to Column Labels" => "移至欄標籤",
         "Move to Report Filter" => "移動到報表篩選",
-        "Move to Row Labels" => "移動到行標籤",
+        "Move to Row Labels" => "移至列標籤",
         "Move to Values" => "移動到值",
         "Moving Average" => "移動平均",
         "Multiply" => "乘",
@@ -921,7 +920,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "accent6" => "強調色 6",
         "Number Stored as Text" => "以文字形式儲存的數字",
         "Numbers" => "數字",
-        "One-sided" => "單面",
+        "One-sided" => "單尾",
         "Operation" => "運算",
         "Options|Editing" => "編輯",
         "Orientation (degrees)" => "方向（度）",
@@ -1004,7 +1003,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Search Commands" => "搜尋命令",
         "Search and run any command" => "搜尋並執行任意命令",
         "Search:" => "搜尋：",
-        "Seasonality (auto, 0 for none, or a season length):" => "季節性（自動，0 表示無，或季節長度）：",
+        "Seasonality (auto, 0 for none, or a season length):" => "季節性（auto，0 表示無，或季節長度）：",
         "Select" => "選擇",
         "Select Data" => "選擇資料",
         "Select Data Source" => "選擇資料來源",
@@ -1016,11 +1015,27 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Series" => "系列",
         "Series in" => "系列產生在",
         "Series{n}" => "系列{n}",
-        "Series…" => "系列…",
+        "Series…" => "填滿數列…",
         "Sheets: {sheets}" => "工作表：{sheets}",
         "Shift cells down" => "下方儲存格下移",
         "Shift cells left" => "右側儲存格左移",
-        "Shift cells right" => "左側儲存格右移",
+        "Shift cells right" => "儲存格向右移動",
+        "Add Level" => "新增層級",
+        "Order" => "順序",
+        "Sort On" => "排序依據",
+        "Sort|Column" => "欄",
+        "Column {letters}" => "第 {letters} 欄",
+        "Smallest to Largest" => "由小到大",
+        "Largest to Smallest" => "由大到小",
+        "Close the Sort dialog before switching or changing worksheets." => "切換或變更工作表前，請先關閉「排序」對話方塊。",
+        "Return to the original worksheet to sort, or cancel." => "返回原工作表進行排序，或取消操作。",
+        "Delete Level" => "刪除層級",
+        "Copy Level" => "複製層級",
+        "Move Up" => "上移",
+        "Move Down" => "下移",
+        "Growth Trend" => "成長趨勢",
+        "Linear Trend" => "線性趨勢",
+        "More entries not shown" => "還有更多項目未顯示",
         "Shift cells up" => "下方儲存格上移",
         "Show Formulas (⌃`)" => "顯示公式（⌃`）",
         "Show as % of Grand Total" => "顯示為總計的百分比",
@@ -1184,6 +1199,10 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Equal To…" => "等於…",
         "Fill Formatting Only" => "只填滿格式",
         "Fill Series" => "填滿數列",
+        "Fill Days" => "填滿天數",
+        "Fill Weekdays" => "填滿工作日",
+        "Fill Months" => "填滿月份",
+        "Fill Years" => "填滿年份",
         "Fill Without Formatting" => "填滿但不填入格式",
         "Formula" => "公式",
         "Greater Than…" => "大於…",
@@ -1381,6 +1400,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "First Column" => "首欄",
         "Fonts" => "字型",
         "Forecast" => "預測",
+        "Format Control: {name}" => "設定控制項格式：{name}",
         "Format Painter" => "複製格式",
         "Format Selection" => "設定所選內容格式",
         "Formula Auditing" => "公式稽核",
@@ -1393,6 +1413,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Grand Totals" => "總計",
         "Group Field" => "組合欄位",
         "Header Row" => "標題列",
+        "Height: {points} ({pixels} pixels)" => "高度：{points} 點（{pixels} 像素）",
         "Hide & Unhide" => "隱藏和取消隱藏",
         "Illustrations" => "插圖",
         "Ink Stroke" => "筆劃",
@@ -1404,6 +1425,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Links" => "連結",
         "List Commands" => "列出命令",
         "List Functions" => "列出函數",
+        "Maximize" => "最大化",
+        "Minimize" => "最小化",
         "Move Chart…" => "移動圖表…",
         "Move Columns" => "移動欄",
         "Move Field" => "移動欄位",
@@ -1437,6 +1460,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Refresh All" => "全部重新整理",
         "Reply" => "回覆",
         "Resolve Thread" => "解決註解",
+        "Restore Down" => "還原視窗",
         "Rotate" => "旋轉",
         "Run Script" => "執行指令碼",
         "Save as Web Page" => "另存新檔網頁",
@@ -1487,6 +1511,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Totals Function" => "彙總函數",
         "Undo History" => "復原歷史記錄",
         "Value Field Settings" => "值欄位設定",
+        "Width: {chars} ({pixels} pixels)" => "寬度：{chars} 字元（{pixels} 像素）",
         "Window" => "視窗",
         "Workbook Views" => "活頁簿檢視",
         "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => {
@@ -1610,7 +1635,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Sorting" => "排序操作",
         "Filtering" => "篩選操作",
         "Text that Contains" => "文字包含",
-        "A Date Occurring" => "發生日期",
+        "A Date Occurring" => "日期位於期間",
         "New Formatting Rule" => "新建格式規則",
         "Green - Yellow - Red" => "綠 - 黃 - 紅",
         "Red - Yellow - Green" => "紅 - 黃 - 綠",
@@ -1899,7 +1924,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "cf|BeginsWith" => "開頭是",
         "cf|EndsWith" => "結尾是",
         "cf|Blanks" => "空白",
-        "cf|NoBlanks" => "非空白白",
+        "cf|NoBlanks" => "非空白",
         "cf|Errors" => "錯誤",
         "cf|NoErrors" => "無錯誤",
         "cf|Duplicate" => "重複值",
@@ -2232,6 +2257,108 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "\\@char has non-numeric argument {argument}" => "\\@char 的引數 {argument} 不是數字",
         "\\@char with invalid code point {code}" => "\\@char 的碼位 {code} 無效",
         "Invalid environment name character: {character}" => "環境名稱中有無效字元: {character}",
+        "0 or left out: exact match. -1: exact match or the next smaller value. 1: exact match or the next larger value. 2: wildcards *, ? and ~." => {
+            "0 或省略：完全相符。-1：完全相符或下一個較小值。1：完全相符或下一個較大值。2：使用萬用字元 *、? 和 ~。"
+        }
+        "1 or left out: first to last. -1: last to first. 2: binary search of ascending values. -2: binary search of descending values." => {
+            "1 或省略：由前往後。-1：由後往前。2：對遞增排序的值進行二元搜尋。-2：對遞減排序的值進行二元搜尋。"
+        }
+        "1 or left out: the largest value up to the lookup value (sorted ascending). 0: an exact match. -1: the smallest value from the lookup value up (sorted descending)." => {
+            "1 或省略：小於或等於查找值的最大值（依遞增順序排序）。0：完全相符。-1：大於或等於查找值的最小值（依遞減順序排序）。"
+        }
+        "A condition that is TRUE or FALSE; the first one that is TRUE gives the result." => {
+            "結果為 TRUE 或 FALSE 的條件；第一個 TRUE 條件所對應的結果會被傳回。"
+        }
+        "A condition, value or range that is TRUE or FALSE. AND is TRUE when all of them are." => {
+            "結果為 TRUE 或 FALSE 的條件、值或範圍。全部都為 TRUE 時，AND 才會是 TRUE。"
+        }
+        "A condition, value or range that is TRUE or FALSE. OR is TRUE when any of them is." => {
+            "結果為 TRUE 或 FALSE 的條件、值或範圍。只要其中任一項為 TRUE，OR 就是 TRUE。"
+        }
+        "A number format as text, such as \"0.00\", \"#,##0\" or \"yyyy-mm-dd\"." => {
+            "以文字表示的數字格式，例如「0.00」、「#,##0」或「yyyy-mm-dd」。"
+        }
+        "A number, cell or range among which to find the largest number." => "用來找出最大數值的數字、儲存格或範圍。",
+        "A number, cell or range among which to find the smallest number." => "用來找出最小數值的數字、儲存格或範圍。",
+        "A number, cell or range to average. Text, logical values and blank cells in ranges are skipped." => {
+            "要計算平均值的數字、儲存格或範圍。範圍中的文字、邏輯值和空白儲存格會略過。"
+        }
+        "A number, cell, range or expression to add. Text and logical values in ranges are skipped." => {
+            "加總的數字、儲存格、範圍或運算式。範圍中的文字和邏輯值會略過。"
+        }
+        "A range or array whose items are multiplied with those of the others at the same position, then added." => {
+            "其中各項會與其他範圍或陣列相同位置的項目相乘，然後加總的範圍或陣列。"
+        }
+        "A text, number or cell to join." => "要串接的文字、數字或儲存格。",
+        "A text, number, cell or range to join." => "要串接的文字、數字、儲存格或範圍。",
+        "A value or expression that is TRUE or FALSE, to turn the other way round." => "要反轉其 TRUE 或 FALSE 結果的值或運算式。",
+        "A value, cell or range whose non-blank entries are counted." => "要計算其中非空項目個數的值、儲存格或範圍。",
+        "A value, cell or range whose numbers are counted." => "要計算其中數值個數的值、儲存格或範圍。",
+        "A value, reference or expression to choose from." => "要從中選取的值、參照或運算式。",
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first column sorted ascending." => {
+            "FALSE 會尋找完全相符的項目。TRUE 或省略時，會尋找最接近且較小的值，且第一欄必須依遞增順序排序。"
+        }
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first row sorted ascending." => {
+            "FALSE 會尋找完全相符的項目。TRUE 或省略時，會尋找最接近且較小的值，且第一列必須依遞增順序排序。"
+        }
+        "For a reference made of several areas, which area to use; the first is 1." => "參照包含多個區域時要使用的區域；第一個區域為 1。",
+        "How many characters to take from the end. Left out, 1." => "要從結尾擷取的字元數。省略時為 1。",
+        "How many characters to take from the start. Left out, 1." => "要從開頭擷取的字元數。省略時為 1。",
+        "How many characters to take." => "要擷取的字元數。",
+        "How many decimal places to round to: 0 rounds to a whole number, a negative number to tens, hundreds and so on." => {
+            "要捨入到的小數位數：0 會捨入至整數；負數會捨入至十位、百位等。"
+        }
+        "TRUE leaves empty cells out; FALSE joins them too." => "TRUE 會略過空白儲存格；FALSE 也會將其串接。",
+        "The cells tested against the criteria." => "要依準則檢查的儲存格。",
+        "The cells to add." => "要加總的儲存格。",
+        "The cells to add. Left out, the cells of the range are added." => "要加總的儲存格。省略時，會加總條件範圍中的儲存格。",
+        "The cells to average." => "要計算平均值的儲存格。",
+        "The cells to average. Left out, the cells of the range are averaged." => "要計算平均值的儲存格。省略時，會計算條件範圍中儲存格的平均值。",
+        "The cells to count in." => "要在其中計數的儲存格。",
+        "The condition to check: any value or expression that is TRUE or FALSE." => "要檢查的條件：結果為 TRUE 或 FALSE 的任何值或運算式。",
+        "The day of the month. Days beyond the month carry into the months after or before." => {
+            "月份中的日期。超出該月份的日期會順延或回推至前後月份。"
+        }
+        "The month, 1 to 12. Months beyond that carry into the years after or before." => {
+            "月份，範圍為 1 到 12。超出範圍的月份會順延或回推至前後年份。"
+        }
+        "The number to round away from zero." => "要朝遠離 0 的方向捨入的數字。",
+        "The number to round toward zero." => "要朝 0 的方向捨入的數字。",
+        "The number to round." => "要捨入的數字。",
+        "The number, date or time to format." => "要設定格式的數字、日期或時間。",
+        "The position of the first character to take; the text starts at 1." => "要擷取的第一個字元位置；文字位置從 1 開始。",
+        "The range or array to return a value from, as long as the lookup array." => "要傳回值的範圍或陣列，其大小必須與查找陣列相同。",
+        "The range or array to take a value from." => "要從中取得值的範圍或陣列。",
+        "The result when the condition before it is the first that is TRUE." => "前一個條件是第一個 TRUE 條件時的結果。",
+        "The result when the condition is FALSE. Left out, IF returns FALSE." => "條件為 FALSE 時的結果。省略時，IF 會傳回 FALSE。",
+        "The result when the condition is TRUE." => "條件為 TRUE 時的結果。",
+        "The result when the value is #N/A." => "值為 #N/A 時的結果。",
+        "The result when the value is an error, such as #N/A, #VALUE! or #DIV/0!." => "值為錯誤時的結果，例如 #N/A、#VALUE! 或 #DIV/0!。",
+        "The row, column or array to search." => "要搜尋的列、欄或陣列。",
+        "The single row or column to search." => "要搜尋的單一列或欄。",
+        "The table to search, with the values looked up in its first column." => "要搜尋的資料表，查找值位於其第一欄。",
+        "The table to search, with the values looked up in its first row." => "要搜尋的資料表，查找值位於其第一列。",
+        "The text put between the joined values; it may be empty." => "要放在串接值之間的文字；可以是空字串。",
+        "The text to remove extra spaces from." => "要移除多餘空格的文字。",
+        "The text to take characters from." => "要從中擷取字元的文字。",
+        "The text whose characters are counted." => "要計算字元數的文字。",
+        "The value to find in the first column of the table." => "要在資料表第一欄中尋找的值。",
+        "The value to find in the first row of the table." => "要在資料表第一列中尋找的值。",
+        "The value to find." => "要尋找的值。",
+        "The value to search for." => "要搜尋的值。",
+        "The value, reference or expression to check for #N/A." => "要檢查是否為 #N/A 的值、參照或運算式。",
+        "The value, reference or expression to check for an error." => "要檢查是否發生錯誤的值、參照或運算式。",
+        "The year. A year from 0 to 1899 is counted from 1900." => "年份。0 到 1899 之間的年份會以 1900 為基準計算。",
+        "What to return when nothing matches. Left out, the result is #N/A." => "找不到相符項目時要傳回的值。省略時，結果為 #N/A。",
+        "Which column of the table to return a value from; its first column is 1." => "要從資料表的哪一欄傳回值；第一欄為 1。",
+        "Which column to return, counting from 1; 0 returns the whole row." => "要傳回的欄號，從 1 開始計算；0 會傳回整列。",
+        "Which row of the table to return a value from; its first row is 1." => "要從資料表的哪一列傳回值；第一列為 1。",
+        "Which row to return, counting from 1; 0 returns the whole column." => "要傳回的列號，從 1 開始計算；0 會傳回整欄。",
+        "Which value to return, counting from 1." => "要傳回的值之序號，從 1 開始計算。",
+        "A range whose cells are tested against the criteria that follows it." => "其儲存格要依據後續準則進行檢查的範圍。",
+        "The condition a cell must meet: a number, an expression or text, such as 32, \">32\", B4 or \"apples\"." => {
+            "儲存格必須符合的條件：數字、運算式或文字，例如 32、\">32\"、B4 或 \"apples\"。"
+        }
         _ => return None,
     })
 }

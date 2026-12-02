@@ -3,8 +3,8 @@
 /// Returns the Dutch translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
-        "Series{n}" => "Reeks {n}",
-        "Page {page}" => "Pagina {page}",
+        "Linear Trend" => "Lineaire trend",
+        "Growth Trend" => "Groeitrend",
         "Diagram" => "Diagram",
         "Decorative Text" => "Decoratieve tekst",
         "Paste" => "Plakken",
@@ -305,6 +305,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Point" => "Aanwijzen",
         "Calculate" => "Berekenen",
         "Select destination and press Enter or choose Paste" => "Selecteer de bestemming en druk op Enter of kies Plakken",
+        "Extend Selection" => "Selectie uitbreiden",
+        "Add or Remove Selection" => "Selectie toevoegen of verwijderen",
         "General" => "Algemeen",
         "Number" => "Getal",
         "Currency" => "Valuta",
@@ -375,6 +377,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Recent" => "Recent",
         "No recent workbooks yet." => "Nog geen recente werkmappen.",
         "More workbooks" => "Meer werkmappen",
+        "More entries not shown" => "Meer items worden niet weergegeven",
         "Modified" => "Gewijzigd",
         "Not available" => "Niet beschikbaar",
         "Just now" => "Zojuist",
@@ -416,6 +419,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save the workbook under another name or in another folder." => "De werkmap onder een andere naam of in een andere map opslaan.",
         "Print Active Sheets" => "Actieve bladen afdrukken",
         "Print Entire Workbook" => "Hele werkmap afdrukken",
+        "Print Selection" => "Selectie afdrukken",
         "Fit Sheet on One Page" => "Blad op één pagina passen",
         "Page Setup…" => "Pagina-instelling…",
         "Page {page} of {pages}" => "Pagina {page} van {pages}",
@@ -586,6 +590,34 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "All" => "Alle",
         "Collapse dialog" => "Dialoogvenster samenvouwen",
         "Expand dialog" => "Dialoogvenster uitvouwen",
+        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+            "Deze werkmap bevat een draaitabel met een waardeveld ‘Uniek aantal’. In het .xlsx-bestand wordt het opgeslagen als een gewoon Aantal met een markering die alleen GridCraft leest; Vernieuwen in Excel maakt er een gewoon aantal van."
+        }
+        "Distinct Count" => "Uniek aantal",
+        "Summarize by Distinct Count" => "Samenvatten op Uniek aantal",
+        "A calculated field can't use Distinct Count." => "Een berekend veld kan ‘Uniek aantal’ niet gebruiken.",
+        "My list has headers" => "Mijn gegevens bevatten kopteksten",
+        "Sort by" => "Sorteren op",
+        "Then by" => "Vervolgens op",
+        "Cell Values" => "Celwaarden",
+        "Cell Color" => "Celkleur",
+        "A to Z" => "A tot Z",
+        "Z to A" => "Z tot A",
+        "Add Level" => "Niveau toevoegen",
+        "Delete Level" => "Niveau verwijderen",
+        "Copy Level" => "Niveau kopiëren",
+        "Move Up" => "Omhoog",
+        "Move Down" => "Omlaag",
+        "Order" => "Volgorde",
+        "Sort On" => "Sorteren op",
+        "Sort|Column" => "Kolom",
+        "Column {letters}" => "Kolom {letters}",
+        "Smallest to Largest" => "Van klein naar groot",
+        "Largest to Smallest" => "Van groot naar klein",
+        "Close the Sort dialog before switching or changing worksheets." => {
+            "Sluit het dialoogvenster Sorteren voordat u van blad wisselt of bladen wijzigt."
+        }
+        "Return to the original worksheet to sort, or cancel." => "Ga terug naar het oorspronkelijke blad om te sorteren, of annuleer.",
         "Numerical Count" => "Numerieke telling",
         "Minimum" => "Minimum",
         "Maximum" => "Maximum",
@@ -694,6 +726,186 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "\\@char has non-numeric argument {argument}" => "\\@char heeft een niet-numeriek argument {argument}",
         "\\@char with invalid code point {code}" => "\\@char met ongeldig codepunt {code}",
         "Invalid environment name character: {character}" => "Ongeldig teken in de omgevingsnaam: {character}",
+        "Copy Cells" => "Cellen kopiëren",
+        "Fill Series" => "Reeks vullen",
+        "Fill Formatting Only" => "Alleen opmaak vullen",
+        "Fill Without Formatting" => "Vullen zonder opmaak",
+        "Fill Days" => "Dagen vullen",
+        "Fill Weekdays" => "Werkdagen vullen",
+        "Fill Months" => "Maanden vullen",
+        "Fill Years" => "Jaren vullen",
+        "Auto Fill Options" => "Opties voor automatisch vullen",
+        // Conditional formatting: colour scales.
+        "New Formatting Rule" => "Nieuwe opmaakregel",
+        "Edit Formatting Rule" => "Opmaakregel bewerken",
+        "Select a Rule Type" => "Een regeltype selecteren",
+        "Edit the Rule Description" => "De beschrijving van de regel bewerken",
+        "Format all cells based on their values" => "Alle cellen opmaken op basis van hun waarden",
+        "Format only cells that contain" => "Alleen cellen opmaken die bevatten",
+        "Format only top or bottom ranked values" => "Alleen waarden met een hoge of lage rangorde opmaken",
+        "Format only values that are above or below average" => "Alleen waarden boven of onder het gemiddelde opmaken",
+        "Format only unique or duplicate values" => "Alleen unieke of dubbele waarden opmaken",
+        "Use a formula to determine which cells to format" => "Een formule gebruiken om te bepalen welke cellen worden opgemaakt",
+        "This rule type isn't available yet." => "Dit regeltype is nog niet beschikbaar.",
+        "Format Style:" => "Opmaakstijl:",
+        "2-Color Scale" => "Schaal met 2 kleuren",
+        "3-Color Scale" => "Schaal met 3 kleuren",
+        "Midpoint" => "Middelpunt",
+        "Lowest value" => "Laagste waarde",
+        "Highest value" => "Hoogste waarde",
+        "Percent" => "Percentage",
+        "Percentile" => "Percentiel",
+        "Formula" => "Formule",
+        "Format values where this formula is true:" => "Waarden opmaken waarop deze formule waar is:",
+        "with" => "met",
+        "More Rules…" => "Meer regels…",
+        // Conditional formatting: the formatting presets the rule editor offers.
+        "Light Red Fill with Dark Red Text" => "Lichte rode opvulling met donkerrode tekst",
+        "Yellow Fill with Dark Yellow Text" => "Gele opvulling met donkergele tekst",
+        "Green Fill with Dark Green Text" => "Groene opvulling met donkergroene tekst",
+        "Light Red Fill" => "Lichte rode opvulling",
+        "Red Text" => "Rode tekst",
+        "Red Border" => "Rode rand",
+        "Series{n}" => "Reeks {n}",
+        "Page {page}" => "Pagina {page}",
+        "0 or left out: exact match. -1: exact match or the next smaller value. 1: exact match or the next larger value. 2: wildcards *, ? and ~." => {
+            "0 of weggelaten: exacte overeenkomst. -1: exacte overeenkomst of de eerstvolgende lagere waarde. 1: exacte overeenkomst of de eerstvolgende hogere waarde. 2: jokertekens *, ? en ~."
+        }
+        "1 or left out: first to last. -1: last to first. 2: binary search of ascending values. -2: binary search of descending values." => {
+            "1 of weggelaten: van eerste naar laatste. -1: van laatste naar eerste. 2: binair zoeken in oplopende waarden. -2: binair zoeken in aflopende waarden."
+        }
+        "1 or left out: the largest value up to the lookup value (sorted ascending). 0: an exact match. -1: the smallest value from the lookup value up (sorted descending)." => {
+            "1 of weggelaten: de grootste waarde tot en met de zoekwaarde (oplopend gesorteerd). 0: exacte overeenkomst. -1: de kleinste waarde vanaf de zoekwaarde (aflopend gesorteerd)."
+        }
+        "A condition that is TRUE or FALSE; the first one that is TRUE gives the result." => {
+            "Een voorwaarde die TRUE of FALSE oplevert; de eerste voorwaarde die TRUE oplevert, bepaalt het resultaat."
+        }
+        "A condition, value or range that is TRUE or FALSE. AND is TRUE when all of them are." => {
+            "Een voorwaarde, waarde of bereik dat TRUE of FALSE oplevert. AND is TRUE als ze dat allemaal opleveren."
+        }
+        "A condition, value or range that is TRUE or FALSE. OR is TRUE when any of them is." => {
+            "Een voorwaarde, waarde of bereik dat TRUE of FALSE oplevert. OR is TRUE als een ervan TRUE oplevert."
+        }
+        "A number format as text, such as \"0.00\", \"#,##0\" or \"yyyy-mm-dd\"." => {
+            "Een getalnotatie als tekst, zoals \"0.00\", \"#,##0\" of \"yyyy-mm-dd\"."
+        }
+        "A number, cell or range among which to find the largest number." => {
+            "Een getal, cel of bereik waarin het grootste getal moet worden gevonden."
+        }
+        "A number, cell or range among which to find the smallest number." => {
+            "Een getal, cel of bereik waarin het kleinste getal moet worden gevonden."
+        }
+        "A number, cell or range to average. Text, logical values and blank cells in ranges are skipped." => {
+            "Een getal, cel of bereik waarvan het gemiddelde wordt berekend. In bereiken worden tekst, logische waarden en lege cellen overgeslagen."
+        }
+        "A number, cell, range or expression to add. Text and logical values in ranges are skipped." => {
+            "Een getal, cel, bereik of expressie om op te tellen. In bereiken worden tekst en logische waarden overgeslagen."
+        }
+        "A range or array whose items are multiplied with those of the others at the same position, then added." => {
+            "Een bereik of matrix waarvan de items worden vermenigvuldigd met de items op dezelfde positie in de andere bereiken en daarna worden opgeteld."
+        }
+        "A range whose cells are tested against the criteria that follows it." => {
+            "Een bereik waarvan de cellen worden getoetst aan het criterium dat erop volgt."
+        }
+        "A text, number or cell to join." => "Tekst, getal of cel om samen te voegen.",
+        "A text, number, cell or range to join." => "Tekst, getal, cel of bereik om samen te voegen.",
+        "A value or expression that is TRUE or FALSE, to turn the other way round." => {
+            "Een waarde of expressie die TRUE of FALSE oplevert, om te keren."
+        }
+        "A value, cell or range whose non-blank entries are counted." => "Een waarde, cel of bereik waarvan de niet-lege items worden geteld.",
+        "A value, cell or range whose numbers are counted." => "Een waarde, cel of bereik waarvan de getallen worden geteld.",
+        "A value, reference or expression to choose from." => "Een waarde, verwijzing of expressie om uit te kiezen.",
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first column sorted ascending." => {
+            "FALSE zoekt een exacte overeenkomst. TRUE of weggelaten zoekt de dichtstbijzijnde kleinere waarde; de eerste kolom moet oplopend zijn gesorteerd."
+        }
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first row sorted ascending." => {
+            "FALSE zoekt een exacte overeenkomst. TRUE of weggelaten zoekt de dichtstbijzijnde kleinere waarde; de eerste rij moet oplopend zijn gesorteerd."
+        }
+        "For a reference made of several areas, which area to use; the first is 1." => {
+            "Bij een verwijzing met meerdere gebieden: het te gebruiken gebied; het eerste is 1."
+        }
+        "How many characters to take from the end. Left out, 1." => "Aantal tekens vanaf het einde. Weggelaten: 1.",
+        "How many characters to take from the start. Left out, 1." => "Aantal tekens vanaf het begin. Weggelaten: 1.",
+        "How many characters to take." => "Aantal tekens om te nemen.",
+        "How many decimal places to round to: 0 rounds to a whole number, a negative number to tens, hundreds and so on." => {
+            "Aantal decimalen om op af te ronden: 0 rondt af op een geheel getal; een negatief getal op tientallen, honderdtallen, enzovoort."
+        }
+        "TRUE leaves empty cells out; FALSE joins them too." => "TRUE laat lege cellen weg; FALSE voegt ze ook samen.",
+        "The cells tested against the criteria." => "De cellen die aan het criterium worden getoetst.",
+        "The cells to add." => "De cellen om op te tellen.",
+        "The cells to add. Left out, the cells of the range are added." => {
+            "De cellen om op te tellen. Weggelaten: de cellen van het bereik worden opgeteld."
+        }
+        "The cells to average." => "De cellen waarvan het gemiddelde wordt berekend.",
+        "The cells to average. Left out, the cells of the range are averaged." => {
+            "De cellen waarvan het gemiddelde wordt berekend. Weggelaten: de cellen van het bereik worden gebruikt."
+        }
+        "The cells to count in." => "De cellen waarin moet worden geteld.",
+        "The condition a cell must meet: a number, an expression or text, such as 32, \">32\", B4 or \"apples\"." => {
+            "De voorwaarde waaraan een cel moet voldoen: een getal, expressie of tekst, zoals 32, \">32\", B4 of \"appels\"."
+        }
+        "The condition to check: any value or expression that is TRUE or FALSE." => {
+            "De te controleren voorwaarde: een waarde of expressie die TRUE of FALSE oplevert."
+        }
+        "The day of the month. Days beyond the month carry into the months after or before." => {
+            "De dag van de maand. Dagen buiten de maand schuiven door naar volgende of voorafgaande maanden."
+        }
+        "The month, 1 to 12. Months beyond that carry into the years after or before." => {
+            "De maand, 1 tot en met 12. Waarden daarbuiten schuiven door naar volgende of voorafgaande jaren."
+        }
+        "The number to round away from zero." => "Het getal dat van nul af moet worden afgerond.",
+        "The number to round toward zero." => "Het getal dat naar nul toe moet worden afgerond.",
+        "The number to round." => "Het af te ronden getal.",
+        "The number, date or time to format." => "Het getal, de datum of de tijd om op te maken.",
+        "The position of the first character to take; the text starts at 1." => {
+            "De positie van het eerste teken dat moet worden genomen; de tekst begint bij 1."
+        }
+        "The range or array to return a value from, as long as the lookup array." => {
+            "Het bereik of de matrix waaruit een waarde wordt teruggegeven; deze is even lang als de zoekmatrix."
+        }
+        "The range or array to take a value from." => "Het bereik of de matrix waaruit een waarde wordt genomen.",
+        "The result when the condition before it is the first that is TRUE." => {
+            "Het resultaat als de voorgaande voorwaarde de eerste is die TRUE oplevert."
+        }
+        "The result when the condition is FALSE. Left out, IF returns FALSE." => {
+            "Het resultaat als de voorwaarde FALSE is. Weggelaten geeft IF FALSE terug."
+        }
+        "The result when the condition is TRUE." => "Het resultaat als de voorwaarde TRUE is.",
+        "The result when the value is #N/A." => "Het resultaat als de waarde #N/A is.",
+        "The result when the value is an error, such as #N/A, #VALUE! or #DIV/0!." => {
+            "Het resultaat als de waarde een fout is, zoals #N/A, #VALUE! of #DIV/0!."
+        }
+        "The row, column or array to search." => "De rij, kolom of matrix waarin moet worden gezocht.",
+        "The single row or column to search." => "De enkele rij of kolom waarin moet worden gezocht.",
+        "The table to search, with the values looked up in its first column." => {
+            "De tabel waarin wordt gezocht; de zoekwaarden staan in de eerste kolom."
+        }
+        "The table to search, with the values looked up in its first row." => "De tabel waarin wordt gezocht; de zoekwaarden staan in de eerste rij.",
+        "The text put between the joined values; it may be empty." => "De tekst tussen de samengevoegde waarden; deze mag leeg zijn.",
+        "The text to remove extra spaces from." => "De tekst waaruit overtollige spaties worden verwijderd.",
+        "The text to take characters from." => "De tekst waaruit tekens worden genomen.",
+        "The text whose characters are counted." => "De tekst waarvan de tekens worden geteld.",
+        "The value to find in the first column of the table." => "De waarde die in de eerste kolom van de tabel moet worden gevonden.",
+        "The value to find in the first row of the table." => "De waarde die in de eerste rij van de tabel moet worden gevonden.",
+        "The value to find." => "De te vinden waarde.",
+        "The value to search for." => "De te zoeken waarde.",
+        "The value, reference or expression to check for #N/A." => "De waarde, verwijzing of expressie die op #N/A moet worden gecontroleerd.",
+        "The value, reference or expression to check for an error." => {
+            "De waarde, verwijzing of expressie die op een fout moet worden gecontroleerd."
+        }
+        "The year. A year from 0 to 1899 is counted from 1900." => "Het jaar. Een jaar van 0 tot en met 1899 wordt gerekend vanaf 1900.",
+        "What to return when nothing matches. Left out, the result is #N/A." => {
+            "Wat moet worden teruggegeven als niets overeenkomt. Weggelaten is het resultaat #N/A."
+        }
+        "Which column of the table to return a value from; its first column is 1." => {
+            "De kolom van de tabel waaruit een waarde wordt teruggegeven; de eerste kolom is 1."
+        }
+        "Which column to return, counting from 1; 0 returns the whole row." => "De terug te geven kolom, geteld vanaf 1; 0 geeft de hele rij terug.",
+        "Which row of the table to return a value from; its first row is 1." => {
+            "De rij van de tabel waaruit een waarde wordt teruggegeven; de eerste rij is 1."
+        }
+        "Which row to return, counting from 1; 0 returns the whole column." => "De terug te geven rij, geteld vanaf 1; 0 geeft de hele kolom terug.",
+        "Which value to return, counting from 1." => "De terug te geven waarde, geteld vanaf 1.",
         _ => return None,
     })
 }

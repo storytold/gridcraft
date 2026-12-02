@@ -303,7 +303,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "File\nPath" => "Failo\nkelias",
         "File Name" => "Failo pavadinimas",
         "File Path" => "Failo kelias",
-        "Fill" => "Užpildas",
+        "Fill" => "Užpildyti",
         "Fill Color" => "Užpildo spalva",
         "Fill missing points using" => "Trūkstamus taškus užpildyti naudojant",
         "Filter" => "Filtras",
@@ -701,7 +701,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Reset All Page Breaks" => "Atkurti visus puslapių lūžius",
         "Residuals" => "Liekanos",
         "Restore Original Values" => "Atkurti pradines reikšmes",
-        "Review" => "Recenzavimas",
+        "Review" => "Peržiūra",
         "Right" => "Dešinė",
         "Right Margin" => "Dešinioji paraštė",
         "Right margin (in):" => "Dešinioji paraštė (col.):",
@@ -834,7 +834,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Summarize by Count" => "Apibendrinti skaičiumi",
         "Summarize by Max" => "Apibendrinti maksimumu",
         "Summarize by Min" => "Apibendrinti minimumu",
-        "Summarize by Sum" => "Apibendrinti suma",
+        "Summarize by Sum" => "Apibendrinti pagal sumą",
         "Summary statistics" => "Suvestinė statistika",
         "Superscript" => "Viršutinis indeksas",
         "Switch\nRow/Column" => "Sukeisti\neilutes / stulpelius",
@@ -934,7 +934,34 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Web Page (.html)" => "Tinklalapis (.html)",
         "Weekday" => "Savaitės diena",
         "What-If\nAnalysis" => "Sąlyginė\nanalizė",
-        "What-If Analysis" => "Sąlyginė analizė",
+        "What-If Analysis" => "Kas būtų, jeigu analizė",
+        "Copy Cells" => "Kopijuoti langelius",
+        "Add Level" => "Pridėti lygį",
+        "Order" => "Tvarka",
+        "Sort On" => "Rūšiuoti pagal",
+        "Sort|Column" => "Stulpelis",
+        "Column {letters}" => "Stulpelis {letters}",
+        "Smallest to Largest" => "Nuo mažiausio iki didžiausio",
+        "Largest to Smallest" => "Nuo didžiausio iki mažiausio",
+        "Close the Sort dialog before switching or changing worksheets." => {
+            "Prieš perjungdami arba keisdami darbalapius uždarykite rūšiavimo dialogo langą."
+        }
+        "Return to the original worksheet to sort, or cancel." => "Grįžkite į pradinį darbalapį, kad rūšiuotumėte, arba atšaukite.",
+        "Copy Level" => "Kopijuoti lygį",
+        "Move Up" => "Perkelti aukštyn",
+        "Move Down" => "Perkelti žemyn",
+        "Linear Trend" => "Tiesinė tendencija",
+        "More entries not shown" => "Daugiau įrašų nerodoma",
+        "Fill Series" => "Užpildyti seką",
+        "Fill Days" => "Užpildyti dienas",
+        "Fill Weekdays" => "Užpildyti darbo dienas",
+        "Fill Months" => "Užpildyti mėnesius",
+        "Fill Years" => "Užpildyti metus",
+        "Fill Formatting Only" => "Užpildyti tik formatavimą",
+        "Fill Without Formatting" => "Užpildyti be formatavimo",
+        "Auto Fill Options" => "Automatinio užpildymo parinktys",
+        "Delete Level" => "Pašalinti lygį",
+        "Growth Trend" => "Augimo tendencija",
         "Whole number" => "Sveikasis skaičius",
         "Wide" => "Plačios",
         "Within workbook" => "Darbaknygėje",
@@ -1005,6 +1032,230 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Page order" => "Puslapių tvarka",
         "Down, then over" => "Žemyn, tada į dešinę",
         "Over, then down" => "Į dešinę, tada žemyn",
+        "A % can't be combined with a link in an equation." => "Lygties išraiškoje % negalima naudoti kartu su saitu.",
+        "An equation can be at most 4096 bytes long." => "Lygties ilgis negali viršyti 4096 baitų.",
+        "An equation can have at most 2500 matrix cells (rows times the widest row)." => {
+            "Lygtį gali sudaryti ne daugiau kaip 2500 matricos langelių (eilučių skaičiaus ir plačiausios eilutės stulpelių skaičiaus sandauga)."
+        }
+        "Can't use function '{function}' in math mode" => "Funkcijos „{function}“ negalima naudoti matematiniu režimu",
+        "Can't use function '{function}' in text mode" => "Funkcijos „{function}“ negalima naudoti teksto režimu",
+        "Cannot use both \\tag and \\nonumber in the same row" => "Toje pačioje eilutėje negalima naudoti ir \\tag, ir \\nonumber",
+        "Double subscript" => "Pakartotinis apatinis indeksas",
+        "Double superscript" => "Pakartotinis viršutinis indeksas",
+        "Equations can nest at most 32 levels deep." => "Lygtis galima įdėti ne giliau kaip 32 lygiais.",
+        "Expected & or \\\\ or \\cr or \\end, got '{got}'" => "Tikėtasi &, \\\\, \\cr arba \\end, gauta „{got}“",
+        "Expected '{expected}', got '{got}'" => "Tikėtasi „{expected}“, gauta „{got}“",
+        "Expected URL" => "Tikėtasi URL adreso",
+        "Expected \\end after environment body" => "Po aplinkos turinio tikėtasi \\end",
+        "Expected \\right after \\left" => "Po \\left tikėtasi \\right",
+        "Expected ]" => "Tikėtasi ]",
+        "Expected argument for {command}" => "Tikėtasi komandos {command} argumento",
+        "Expected argument to \\begin{{name}}" => "Tikėtasi \\begin{{name}} argumento",
+        "Expected color token" => "Tikėtasi spalvos žymens",
+        "Expected column alignment character" => "Tikėtasi stulpelio lygiuotės simbolio",
+        "Expected delimiter as argument to '{function}'" => "Tikėtasi skirtuko kaip funkcijos „{function}“ argumento",
+        "Expected group after '{symbol}'" => "Po simbolio „{symbol}“ tikėtasi grupės",
+        "Expected group as argument to '{function}'" => "Tikėtasi grupės kaip funkcijos „{function}“ argumento",
+        "Expected l or c or r" => "Tikėtasi l, c arba r",
+        "Expected raw style for \\htmlStyle" => "Tikėtasi neapdorotojo \\htmlStyle stiliaus",
+        "Expected size for \\raisebox" => "Tikėtasi \\raisebox dydžio",
+        "Expected size for \\rule height" => "Tikėtasi \\rule aukščio dydžio",
+        "Expected size for \\rule width" => "Tikėtasi \\rule pločio dydžio",
+        "Extra }" => "Papildomas }",
+        "Format Control: {name}" => "Valdiklio formatavimas: {name}",
+        "Got function '{function}' with no arguments as \\tag" => "Funkcija „{function}“ be argumentų panaudota kaip \\tag",
+        "Got function '{function}' with no arguments as argument to '{parent}'" => {
+            "Funkcija „{function}“ be argumentų panaudota kaip funkcijos „{parent}“ argumentas"
+        }
+        "Got function '{function}' with no arguments as subscript" => "Funkcija „{function}“ be argumentų panaudota kaip apatinis indeksas",
+        "Got function '{function}' with no arguments as superscript" => "Funkcija „{function}“ be argumentų panaudota kaip viršutinis indeksas",
+        "Height: {points} ({pixels} pixels)" => "Aukštis: {points} ({pixels} pikselių)",
+        "Invalid color: '{color}'" => "Netinkama spalva: „{color}“",
+        "Invalid column alignment for array" => "Netinkama masyvo stulpelių lygiuotė",
+        "Invalid column alignment for subarray" => "Netinkama poaibio stulpelių lygiuotė",
+        "Invalid delimiter '{delimiter}' after '{function}'" => "Po „{function}“ netinkamas skirtukas „{delimiter}“",
+        "Invalid delimiter type '{type}'" => "Netinkamas skirtuko tipas „{type}“",
+        "Invalid delimiter type '{type}' after '{function}'" => "Po „{function}“ netinkamas skirtuko tipas „{type}“",
+        "Invalid environment name" => "Netinkamas aplinkos pavadinimas",
+        "Invalid environment name character: {character}" => "Netinkamas aplinkos pavadinimo simbolis: {character}",
+        "Invalid size: '{size}'" => "Netinkamas dydis: „{size}“",
+        "Invalid unit: '{unit}'" => "Netinkamas vienetas: „{unit}“",
+        "Macro definitions are not supported in equations." => "Lygtyse makrokomandų apibrėžimai nepalaikomi.",
+        "Maximize" => "Maksimizuoti",
+        "Minimize" => "Minimizuoti",
+        "Mismatch: \\begin{{begin}} matched by \\end{{end}}" => "Nesutapimas: \\begin{{begin}} užbaigtas su \\end{{end}}",
+        "Mismatched {command}" => "Nesutampanti komanda {command}",
+        "Multiple \\nonumber in a row" => "Eilutėje yra kelios \\nonumber komandos",
+        "Multiple \\tag in a row" => "Eilutėje yra kelios \\tag komandos",
+        "No such environment: {name}" => "Tokios aplinkos nėra: {name}",
+        "Ran macro “{name}” ({steps} step)" => "Paleista makrokomanda „{name}“ (veiksmų: {steps})",
+        "Ran macro “{name}” ({steps} steps)" => "Paleista makrokomanda „{name}“ (veiksmų: {steps})",
+        "Recursion limit exceeded" => "Viršyta rekursijos riba",
+        "Restore Down" => "Atkurti ankstesnį lango dydį",
+        "Saved macro “{name}” ({steps} step)" => "Įrašyta makrokomanda „{name}“ (veiksmų: {steps})",
+        "Saved macro “{name}” ({steps} steps)" => "Įrašyta makrokomanda „{name}“ (veiksmų: {steps})",
+        "This equation could not be laid out." => "Nepavyko išdėstyti šios lygties.",
+        "This equation is too large to draw." => "Ši lygtis per didelė, kad ją būtų galima pavaizduoti.",
+        "Too many expansions: infinite loop or need to increase maxExpand setting" => {
+            "Per daug išplėtimų: galimas begalinis ciklas arba reikia padidinti maxExpand reikšmę"
+        }
+        "Too many math in a row: expected {expected}, but got {got}" => "Eilutėje per daug matematinių elementų: tikėtasi {expected}, gauta {got}",
+        "Too many tab characters: &" => "Per daug tabuliacijos simbolių: &",
+        "Undefined control sequence: {name}" => "Neapibrėžta valdymo seka: {name}",
+        "Unexpected end of CD row after @" => "Netikėta CD eilutės pabaiga po @",
+        "Unexpected end of input in a macro argument" => "Netikėta įvesties pabaiga makrokomandos argumente",
+        "Unknown CD directive: @{directive}" => "Nežinoma CD direktyva: @{directive}",
+        "Unknown column alignment: {alignment}" => "Nežinoma stulpelių lygiuotė: {alignment}",
+        "Width: {chars} ({pixels} pixels)" => "Plotis: {chars} simbolių ({pixels} pikselių)",
+        "\\@char has non-numeric argument {argument}" => "\\@char argumentas {argument} nėra skaitinis",
+        "\\@char with invalid code point {code}" => "\\@char netinkamas kodo taškas {code}",
+        "\\middle must be within \\left and \\right" => "\\middle turi būti tarp \\left ir \\right",
+        "\\nonumber must appear at the end of the row" => "\\nonumber turi būti eilutės pabaigoje",
+        "\\tag must appear at the end of the row after the equation body" => "\\tag turi būti eilutės pabaigoje, po lygties turinio",
+        "\\tag requires an argument" => "\\tag reikia argumento",
+        "\\verb assertion failed" => "\\verb sąlygos patikra nepavyko",
+        "only one infix operator per group" => "Kiekvienoje grupėje leidžiamas tik vienas infiksinis operatorius",
+        "prooftree ended with {count} proof stack item(s), expected 1" => "prooftree baigėsi su {count} įrodymo steko elementų; tikėtasi 1",
+        "prooftree has a \\LeftLabel or \\RightLabel without a following inference command" => {
+            "prooftree yra \\LeftLabel arba \\RightLabel be po jo einančios išvedimo komandos"
+        }
+        "without {key}: another macro took it while recording" => "be {key}: įrašant tai perėmė kita makrokomanda",
+        "{command} needs {count} premise(s), but only {available} available" => {
+            "Komandai {command} reikia {count} prielaidų, tačiau yra tik {available}"
+        }
+        "{command} valid only as a supported bussproofs command within prooftree" => {
+            "Komanda {command} galima tik kaip palaikoma bussproofs komanda prooftree aplinkoje"
+        }
+        "{command} valid only within array environment" => "Komanda {command} galima tik array aplinkoje",
+        "{subarray} can contain only one column" => "{subarray} gali turėti tik vieną stulpelį",
+        "0 or left out: exact match. -1: exact match or the next smaller value. 1: exact match or the next larger value. 2: wildcards *, ? and ~." => {
+            "0 arba nenurodyta: tikslus atitikmuo. -1: tikslus atitikmuo arba kita mažesnė reikšmė. 1: tikslus atitikmuo arba kita didesnė reikšmė. 2: pakaitos simboliai *, ? ir ~."
+        }
+        "1 or left out: first to last. -1: last to first. 2: binary search of ascending values. -2: binary search of descending values." => {
+            "1 arba nenurodyta: nuo pirmo iki paskutinio. -1: nuo paskutinio iki pirmo. 2: dvejetainė didėjančia tvarka surikiuotų reikšmių paieška. -2: dvejetainė mažėjančia tvarka surikiuotų reikšmių paieška."
+        }
+        "1 or left out: the largest value up to the lookup value (sorted ascending). 0: an exact match. -1: the smallest value from the lookup value up (sorted descending)." => {
+            "1 arba nenurodyta: didžiausia reikšmė, neviršijanti ieškomos reikšmės (surikiuota didėjančiai). 0: tikslus atitikmuo. -1: mažiausia reikšmė, ne mažesnė už ieškomą reikšmę (surikiuota mažėjančiai)."
+        }
+        "A condition that is TRUE or FALSE; the first one that is TRUE gives the result." => {
+            "Sąlyga, kurios reikšmė yra TRUE arba FALSE; pirmoji TRUE sąlyga nurodo rezultatą."
+        }
+        "A condition, value or range that is TRUE or FALSE. AND is TRUE when all of them are." => {
+            "Sąlyga, reikšmė arba intervalas, kurio reikšmė yra TRUE arba FALSE. AND grąžina TRUE, kai visos reikšmės yra TRUE."
+        }
+        "A condition, value or range that is TRUE or FALSE. OR is TRUE when any of them is." => {
+            "Sąlyga, reikšmė arba intervalas, kurio reikšmė yra TRUE arba FALSE. OR grąžina TRUE, kai bent viena reikšmė yra TRUE."
+        }
+        "A number format as text, such as \"0.00\", \"#,##0\" or \"yyyy-mm-dd\"." => {
+            "Skaičių formatas kaip tekstas, pvz., \"0.00\", \"#,##0\" arba \"yyyy-mm-dd\"."
+        }
+        "A number, cell or range among which to find the largest number." => {
+            "Skaičius, langelis arba intervalas, kuriame ieškoma didžiausio skaičiaus."
+        }
+        "A number, cell or range among which to find the smallest number." => {
+            "Skaičius, langelis arba intervalas, kuriame ieškoma mažiausio skaičiaus."
+        }
+        "A number, cell or range to average. Text, logical values and blank cells in ranges are skipped." => {
+            "Skaičius, langelis arba intervalas, kurio vidurkis skaičiuojamas. Tekstas, loginės reikšmės ir tušti langeliai intervaluose praleidžiami."
+        }
+        "A number, cell, range or expression to add. Text and logical values in ranges are skipped." => {
+            "Skaičius, langelis, intervalas arba reiškinys, kurį reikia sudėti. Tekstas ir loginės reikšmės intervaluose praleidžiami."
+        }
+        "A range or array whose items are multiplied with those of the others at the same position, then added." => {
+            "Intervalas arba masyvas, kurio reikšmės dauginamos iš kitų masyvų tose pačiose pozicijose esančių reikšmių, o tada sudedamos."
+        }
+        "A range whose cells are tested against the criteria that follows it." => {
+            "Intervalas, kurio langeliai tikrinami pagal po jo nurodytą kriterijų."
+        }
+        "A text, number or cell to join." => "Tekstas, skaičius arba langelis, kurį reikia sujungti.",
+        "A text, number, cell or range to join." => "Tekstas, skaičius, langelis arba intervalas, kurį reikia sujungti.",
+        "A value or expression that is TRUE or FALSE, to turn the other way round." => {
+            "Reikšmė arba reiškinys, kurio reikšmė yra TRUE arba FALSE ir kurią reikia pakeisti į priešingą."
+        }
+        "A value, cell or range whose non-blank entries are counted." => "Reikšmė, langelis arba intervalas, kuriame skaičiuojami netušti įrašai.",
+        "A value, cell or range whose numbers are counted." => "Reikšmė, langelis arba intervalas, kuriame skaičiuojami skaičiai.",
+        "A value, reference or expression to choose from." => "Reikšmė, nuoroda arba reiškinys, iš kurio pasirenkama.",
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first column sorted ascending." => {
+            "FALSE randa tikslų atitikmenį. TRUE arba nenurodžius parametro randama artimiausia mažesnė reikšmė; pirmasis stulpelis turi būti surikiuotas didėjančiai."
+        }
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first row sorted ascending." => {
+            "FALSE randa tikslų atitikmenį. TRUE arba nenurodžius parametro randama artimiausia mažesnė reikšmė; pirmoji eilutė turi būti surikiuota didėjančiai."
+        }
+        "For a reference made of several areas, which area to use; the first is 1." => {
+            "Nurodo, kurį intervalą naudoti nuorodoje iš kelių intervalų; pirmasis yra 1."
+        }
+        "How many characters to take from the end. Left out, 1." => "Kiek simbolių paimti nuo pabaigos. Jei nenurodyta, imamas 1.",
+        "How many characters to take from the start. Left out, 1." => "Kiek simbolių paimti nuo pradžios. Jei nenurodyta, imamas 1.",
+        "How many characters to take." => "Kiek simbolių paimti.",
+        "How many decimal places to round to: 0 rounds to a whole number, a negative number to tens, hundreds and so on." => {
+            "Iki kiek dešimtainių skilčių apvalinti: 0 apvalina iki sveikojo skaičiaus, neigiamas skaičius – iki dešimčių, šimtų ir t. t."
+        }
+        "TRUE leaves empty cells out; FALSE joins them too." => "TRUE praleidžia tuščius langelius; FALSE įtraukia ir juos.",
+        "The cells tested against the criteria." => "Langelių reikšmės, tikrinamos pagal kriterijų.",
+        "The cells to add." => "Langelių reikšmės, kurias reikia sudėti.",
+        "The cells to add. Left out, the cells of the range are added." => {
+            "Langelių reikšmės, kurias reikia sudėti. Jei nenurodyta, sudedamos intervalo langelių reikšmės."
+        }
+        "The cells to average." => "Langelių reikšmės, kurių vidurkį reikia apskaičiuoti.",
+        "The cells to average. Left out, the cells of the range are averaged." => {
+            "Langelių reikšmės, kurių vidurkį reikia apskaičiuoti. Jei nenurodyta, skaičiuojamas intervalo langelių vidurkis."
+        }
+        "The cells to count in." => "Langeliai, kuriuose skaičiuojama.",
+        "The condition a cell must meet: a number, an expression or text, such as 32, \">32\", B4 or \"apples\"." => {
+            "Sąlyga, kurią turi atitikti langelis: skaičius, reiškinys arba tekstas, pvz., 32, \">32\", B4 arba \"apples\"."
+        }
+        "The condition to check: any value or expression that is TRUE or FALSE." => {
+            "Tikrinama sąlyga: bet kokia reikšmė arba reiškinys, kurio rezultatas yra TRUE arba FALSE."
+        }
+        "The day of the month. Days beyond the month carry into the months after or before." => {
+            "Mėnesio diena. Dienos, viršijančios mėnesio dienų skaičių, perkeliamos į kitus arba ankstesnius mėnesius."
+        }
+        "The month, 1 to 12. Months beyond that carry into the years after or before." => {
+            "Mėnuo, nuo 1 iki 12. Mėnesiai už šio intervalo ribų perkeliami į vėlesnius arba ankstesnius metus."
+        }
+        "The number to round away from zero." => "Skaičius, kurį reikia apvalinti nuo nulio.",
+        "The number to round toward zero." => "Skaičius, kurį reikia apvalinti link nulio.",
+        "The number to round." => "Skaičius, kurį reikia apvalinti.",
+        "The number, date or time to format." => "Skaičius, data arba laikas, kurį reikia formatuoti.",
+        "The position of the first character to take; the text starts at 1." => "Pirmojo paimamo simbolio pozicija; tekstas prasideda nuo 1.",
+        "The range or array to return a value from, as long as the lookup array." => {
+            "Intervalas arba masyvas, iš kurio grąžinama reikšmė; jo dydis turi sutapti su paieškos masyvu."
+        }
+        "The range or array to take a value from." => "Intervalas arba masyvas, iš kurio paimama reikšmė.",
+        "The result when the condition before it is the first that is TRUE." => "Rezultatas, kai ankstesnė sąlyga yra pirmoji, kurios reikšmė TRUE.",
+        "The result when the condition is FALSE. Left out, IF returns FALSE." => {
+            "Rezultatas, kai sąlyga yra FALSE. Jei nenurodyta, IF grąžina FALSE."
+        }
+        "The result when the condition is TRUE." => "Rezultatas, kai sąlyga yra TRUE.",
+        "The result when the value is #N/A." => "Rezultatas, kai reikšmė yra #N/A.",
+        "The result when the value is an error, such as #N/A, #VALUE! or #DIV/0!." => {
+            "Rezultatas, kai reikšmė yra klaida, pvz., #N/A, #VALUE! arba #DIV/0!."
+        }
+        "The row, column or array to search." => "Eilutė, stulpelis arba masyvas, kuriame ieškoma.",
+        "The single row or column to search." => "Viena eilutė arba stulpelis, kuriame ieškoma.",
+        "The table to search, with the values looked up in its first column." => "Lentelė, kurioje ieškoma reikšmės pirmajame stulpelyje.",
+        "The table to search, with the values looked up in its first row." => "Lentelė, kurioje ieškoma reikšmės pirmojoje eilutėje.",
+        "The text put between the joined values; it may be empty." => "Tekstas, įterpiamas tarp sujungiamų reikšmių; jis gali būti tuščias.",
+        "The text to remove extra spaces from." => "Tekstas, iš kurio reikia pašalinti papildomus tarpus.",
+        "The text to take characters from." => "Tekstas, iš kurio imami simboliai.",
+        "The text whose characters are counted." => "Tekstas, kurio simboliai skaičiuojami.",
+        "The value to find in the first column of the table." => "Reikšmė, kurios ieškoma pirmajame lentelės stulpelyje.",
+        "The value to find in the first row of the table." => "Reikšmė, kurios ieškoma pirmojoje lentelės eilutėje.",
+        "The value to find." => "Reikšmė, kurios ieškoma.",
+        "The value to search for." => "Ieškoma reikšmė.",
+        "The value, reference or expression to check for #N/A." => "Reikšmė, nuoroda arba reiškinys, kuriame ieškoma #N/A klaidos.",
+        "The value, reference or expression to check for an error." => "Reikšmė, nuoroda arba reiškinys, kuriame ieškoma klaidos.",
+        "The year. A year from 0 to 1899 is counted from 1900." => "Metai. Metai nuo 0 iki 1899 skaičiuojami nuo 1900 m.",
+        "What to return when nothing matches. Left out, the result is #N/A." => {
+            "Ką grąžinti, kai niekas neatitinka. Jei nenurodyta, rezultatas yra #N/A."
+        }
+        "Which column of the table to return a value from; its first column is 1." => {
+            "Iš kurio lentelės stulpelio grąžinti reikšmę; pirmasis stulpelis yra 1."
+        }
+        "Which column to return, counting from 1; 0 returns the whole row." => "Kurį stulpelį grąžinti, skaičiuojant nuo 1; 0 grąžina visą eilutę.",
+        "Which row of the table to return a value from; its first row is 1." => "Iš kurios lentelės eilutės grąžinti reikšmę; pirmoji eilutė yra 1.",
+        "Which row to return, counting from 1; 0 returns the whole column." => "Kurią eilutę grąžinti, skaičiuojant nuo 1; 0 grąžina visą stulpelį.",
+        "Which value to return, counting from 1." => "Kurią reikšmę grąžinti, skaičiuojant nuo 1.",
         _ => return None,
     })
 }

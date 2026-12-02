@@ -4,84 +4,8 @@
 /// Returns `None` for unknown keys so the shared lookup can apply its English fallback.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
-        "Applies to" => "Применяется к",
-        "Formula" => "Формула",
-        "Maximum" => "Максимальное значение",
-        "Minimum" => "Минимальное значение",
-        "and" => "и",
-        "Agent Control (MCP)…" => "Управление агентами (MCP)…",
-        "Cells…" => "Ячейки…",
-        "Collapse Ribbon" => "Свернуть ленту",
-        "Command Palette…" => "Палитра команд…",
-        "Conditional Formatting…" => "Условное форматирование…",
-        "Contributors…" => "Участники…",
-        "Display Theme" => "Тема оформления",
-        "Error Checking…" => "Проверка ошибок…",
-        "Evaluate Formula…" => "Вычислить формулу…",
-        "Fill Down" => "Заполнить вниз",
-        "Fill Right" => "Заполнить вправо",
-        "Function…" => "Функция…",
-        "Help" => "Справка",
-        "Hide GridCraft" => "Скрыть GridCraft",
-        "Hide Others" => "Скрыть остальные",
-        "Name…" => "Имя…",
-        "New from Sample…" => "Создать из образца…",
-        "Next Sheet" => "Следующий лист",
-        "Picture…" => "Изображение…",
-        "Previous Sheet" => "Предыдущий лист",
-        "Properties…" => "Свойства…",
-        "Quit GridCraft" => "Выйти из GridCraft",
-        "Record Actions" => "Запись действий",
-        "Remove Duplicates…" => "Удалить дубликаты…",
-        "Rename Sheet…" => "Переименовать лист…",
-        "Save as Web Page…" => "Сохранить как веб-страницу…",
-        "Services" => "Службы",
-        "Show All" => "Показать все",
-        "Sort…" => "Сортировка…",
-        "Sparklines…" => "Спарклайны…",
-        "Spelling…" => "Орфография…",
-        "Subtotal…" => "Промежуточные итоги…",
-        "Text to Columns…" => "Текст по столбцам…",
-        "Window" => "Окно",
-        "menu|Tools" => "Инструменты",
-        "v{from} to {to}" => "С версии {from} до {to}",
-        "{app} {version} is available with the latest features and bug fixes." => "Доступен {app} {version} с новыми возможностями и исправлениями.",
-        "What's new" => "Что нового",
-        "Later" => "Позже",
-        "Update" => "Обновление",
-        "Update and Restart" => "Обновить и перезапустить",
-        "by {developer}" => "от {developer}",
-        "Downloading and installing update…" => "Загрузка и установка обновления…",
-        "The update is installed. Close {app} to finish; it restarts by itself." => {
-            "Обновление установлено. Закройте {app}, чтобы завершить установку. Программа перезапустится автоматически."
-        }
-        "Save or close your open work first; the update restarts the app." => {
-            "Сохраните или закройте открытые книги. Обновление перезапустит программу."
-        }
-        "Cannot auto-update this installation type. Please download manually." => {
-            "Этот тип установки нельзя обновить автоматически. Скачайте обновление вручную."
-        }
-        "Couldn't start the update ({error})" => "Не удалось запустить обновление ({error})",
-        "a linked (not embedded) picture was skipped" => "Связанное (не встроенное) изображение пропущено.",
-        "missing picture {target}" => "Изображение {target} отсутствует.",
-        "chart {target} has no supported plot and was skipped" => "У диаграммы {target} нет поддерживаемого типа построения; она пропущена.",
-        "a histogram, waterfall, treemap… chart without its chart part was skipped" => {
-            "Гистограмма, каскадная диаграмма, древовидная карта… без своей части диаграммы пропущена."
-        }
-        "an embedded object (diagram, OLE…) was skipped" => "Встроенный объект (схема, OLE…) пропущен.",
-        "grouped shapes are not supported and were skipped" => "Группировка фигур не поддерживается; фигуры пропущены.",
-        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => {
-            "Импорт XLSB только с данными: формулы заменяются сохранёнными результатами и не пересчитываются. Форматирование, диаграммы, изображения, макросы и другие функции не импортируются; даты, денежные значения и проценты могут отображаться как числа. Сохраните новый файл .xlsx; сохранение в XLSB не поддерживается."
-        }
-        "XLSB module sheets were skipped." => "Листы модулей XLSB пропущены.",
-        "XLSB non-worksheet sheets were skipped." => "Листы XLSB, не являющиеся рабочими листами, пропущены.",
-        "Unsupported XLSB future-record and alternate-content blocks were skipped." => {
-            "Неподдерживаемые будущие записи и блоки альтернативного содержимого XLSB пропущены."
-        }
-        "Invalid XLSB merged ranges were skipped." => "Недопустимые объединённые диапазоны XLSB пропущены.",
-        "{count} items in this file were handled differently. First: {warning}" => "Элементов файла, обработанных иначе: {count}. Первый: {warning}",
-        "Paste Special|Add" => "Сложить",
-        "Text to Columns|Comma" => "Запятая",
+        "Linear Trend" => "Линейное приближение",
+        "Growth Trend" => "Экспоненциальное приближение",
         "Diagram" => "Схема",
         "Decorative Text" => "Декоративный текст",
         "Paste" => "Вставить",
@@ -89,7 +13,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Paste Formulas" => "Вставить формулы",
         "Paste Formatting" => "Вставить форматирование",
         "Transpose" => "Транспонировать",
-        "Paste Link" => "Вставить связь",
+        "Paste Link" => "Вставить ссылку",
         "Paste Special…" => "Специальная вставка…",
         "Insert Copied Cells" => "Вставить скопированные ячейки",
         "Insert Copied Cells…" => "Вставить скопированные ячейки…",
@@ -375,9 +299,11 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Point" => "Указание",
         "Calculate" => "Вычисление",
         "Select destination and press Enter or choose Paste" => "Выберите место вставки и нажмите Enter или выберите «Вставить»",
+        "Extend Selection" => "Расширить выделение",
+        "Add or Remove Selection" => "Добавить или удалить выделение",
         "General" => "Общий",
         "Number" => "Числовой",
-        "Currency" => "Денежный",
+        "Currency" => "Валюта",
         "Accounting" => "Финансовый",
         "Date" => "Дата",
         "Time" => "Время",
@@ -393,7 +319,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Financial" => "Финансовые",
         "Recently Used" => "Последние",
         "Logical" => "Логические",
-        "Math & Trig" => "Математические и тригонометрические",
         "More Functions" => "Другие функции",
         "Page order" => "Порядок страниц",
         "Down, then over" => "Вниз, затем вправо",
@@ -464,6 +389,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Recent" => "Последние",
         "No recent workbooks yet." => "Недавних книг пока нет.",
         "More workbooks" => "Другие книги",
+        "More entries not shown" => "Показаны не все элементы",
         "Modified" => "Изменён",
         "Not available" => "Недоступен",
         "Just now" => "Только что",
@@ -505,6 +431,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save the workbook under another name or in another folder." => "Сохранить книгу под другим именем или в другой папке.",
         "Print Active Sheets" => "Напечатать активные листы",
         "Print Entire Workbook" => "Напечатать всю книгу",
+        "Print Selection" => "Напечатать выделенный диапазон",
         "Fit Sheet on One Page" => "Вписать лист на одну страницу",
         "Page Setup…" => "Параметры страницы…",
         "Page {page}" => "Страница {page}",
@@ -549,12 +476,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft." => {
             "Электронные таблицы с открытым исходным кодом, написанные с нуля на Rust. Часть ArtCraft."
         }
-        "A to Z" => "От А до Я",
         "About" => "О программе",
         "Accessibility" => "Доступность",
         "Action" => "Действие",
         "Action Journal" => "Журнал действий",
         "Add" => "Добавить",
+        "Paste Special|Add" => "Добавить",
         "Add Chart Element" => "Добавить элемент диаграммы",
         "Add subtotal to (columns, e.g. C,D):" => "Добавить итоги по (столбцы, например C,D):",
         "Add to Dictionary" => "Добавить в словарь",
@@ -574,17 +501,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Analysis Tools" => "Инструменты анализа",
         "Anova: Single Factor" => "Дисперсионный анализ: один фактор",
         "Any value" => "Любое значение",
-        "Area" => "С областями",
+        "Area" => "Диаграмма с областями",
         "At each change in (column letter):" => "При каждом изменении в (буква столбца):",
         "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => {
             "Автоматизация в этой книге. GridCraft выполняет собственные сценарии; проект VBA из файла сохраняется, но не выполняется."
         }
-        "Average" => "Среднее",
         "Background Color:" => "Цвет фона:",
         "Before sheet (position, 0 = first):" => "Перед листом (позиция, 0 = первый):",
         "Bin Range (blank for automatic bins):" => "Диапазон интервалов (пусто — автоматически):",
         "Blanks" => "Пустые ячейки",
-        "(Blanks)" => "(Пустые)",
         "Border" => "Граница",
         "Bottom" => "Нижняя",
         "Bottom Align" => "Выровнять по нижнему краю",
@@ -596,9 +521,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Calculation Options" => "Параметры вычислений",
         "Cancel" => "Отмена",
         "Category:" => "Категория:",
-        "Cell Color" => "Цвет ячейки",
         "Cell Styles" => "Стили ячеек",
-        "Cell Values" => "Значения ячеек",
         "Center Across Selection" => "По центру выделения",
         "Change" => "Заменить",
         "Change All" => "Заменить все",
@@ -621,6 +544,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Columns (blank = all, e.g. A,C):" => "Столбцы (пусто = все, например A,C):",
         "Combo" => "Комбинированная",
         "Comma" => "Запятая",
+        "Text to Columns|Comma" => "Запятая",
         "Comment:" => "Комментарий:",
         "Comments and notes (C)" => "Комментарии и заметки (C)",
         "Comments pane" => "Область комментариев",
@@ -637,7 +561,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Convert the last ink stroke to a shape" => "Преобразовать последний рукописный штрих в фигуру",
         "Convert to Range" => "Преобразовать в диапазон",
         "Correlation" => "Корреляция",
-        "Count" => "Количество",
         "CountA" => "Количество значений",
         "Covariance" => "Ковариация",
         "Create Forecast Worksheet" => "Создать лист прогноза",
@@ -731,7 +654,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Go To" => "Перейти",
         "Go To Special" => "Переход к особым ячейкам",
         "Goal Seek" => "Подбор параметра",
-        "Goal Seeking found a solution: {value}" => "Подбор параметра нашёл решение: {value}",
         "Gradebook" => "Журнал оценок",
         "Green Fill with Dark Green Text" => "Зелёная заливка и тёмно-зелёный текст",
         "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => {
@@ -744,7 +666,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Header (in):" => "Верхний колонтитул (дюймы):",
         "Hidden" => "Скрытая",
-        "Hidden: {sheets}" => "Скрытые: {sheets}",
         "Hide" => "Скрыть",
         "Hide Sheet" => "Скрыть лист",
         "Hierarchy & more" => "Иерархия и другие",
@@ -801,7 +722,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Line or Area" => "График или диаграмма с областями",
         "Line with Markers" => "График с маркерами",
         "Linear" => "Линейная",
-        "Link to (web address, e-mail or Sheet!A1):" => "Ссылка на (веб-адрес, электронная почта или Лист!A1):",
+        "Link to (web address, e-mail or Sheet!A1):" => "Ссылка на (веб-адрес, электронная почта или Sheet!A1):",
         "Link…" => "Ссылка…",
         "List" => "Список",
         "Location Range:" => "Диапазон расположения:",
@@ -815,6 +736,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Markers" => "Маркеры",
         "Match case" => "Учитывать регистр",
         "Match entire cell contents" => "Совпадение со всем содержимым ячейки",
+        "Math & Trig" => "Математические и тригонометрические",
         "Max" => "Максимум",
         "Maximum:" => "Максимум:",
         "Median" => "Медиана",
@@ -830,7 +752,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Moving Average" => "Скользящее среднее",
         "Multiply" => "Умножить",
         "My data has headers" => "Мои данные содержат заголовки",
-        "My list has headers" => "Мои данные содержат заголовки",
         "Name" => "Имя",
         "Name Manager" => "Диспетчер имён",
         "Name:" => "Имя:",
@@ -945,7 +866,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Set Objective:" => "Задать цель:",
         "Set cell:" => "Ячейка:",
         "Share: export or save a copy" => "Поделиться: экспорт или сохранение копии",
-        "Sheets: {sheets}" => "Листы: {sheets}",
         "Shift cells down" => "Сдвинуть ячейки вниз",
         "Shift cells left" => "Сдвинуть ячейки влево",
         "Shift cells right" => "Сдвинуть ячейки вправо",
@@ -964,9 +884,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Solver Parameters" => "Параметры поиска решения",
         "Solver Results" => "Результаты поиска решения",
         "Sort & Filter" => "Сортировка и фильтр",
-        "Sort by" => "Сортировать по",
         "Space" => "Пробел",
-        "Special…" => "Выделить…",
+        "Special…" => "Особые…",
         "Spelling (F7)" => "Орфография (F7)",
         "Stacked Area" => "С областями с накоплением",
         "Stacked Bar" => "Линейчатая с накоплением",
@@ -986,7 +905,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Subscript" => "Подстрочный",
         "Subtract" => "Вычесть",
         "Suggestions:" => "Варианты:",
-        "Sum" => "Сумма",
         "Summary statistics" => "Итоговая статистика",
         "Superscript" => "Надстрочный",
         "Switch Row/Column" => "Поменять строки и столбцы",
@@ -997,7 +915,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Text to Columns" => "Текст по столбцам",
         "The output range already holds data. Replace it with the report?" => "Выходной диапазон уже содержит данные. Заменить их отчётом?",
         "The spelling check is complete for the entire sheet." => "Проверка орфографии на всём листе завершена.",
-        "Then by" => "Затем по",
         "There are no conditional formatting rules on this sheet." => "На этом листе нет правил условного форматирования.",
         "This month" => "В текущем месяце",
         "This week" => "На текущей неделе",
@@ -1043,7 +960,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Warning" => "Предупреждение",
         "Waterfall" => "Каскадная",
         "Web" => "Веб",
-        "Weekday" => "Рабочий день",
+        "Weekday" => "День недели",
         "What-If Analysis" => "Анализ «что если»",
         "Whole number" => "Целое число",
         "Within workbook" => "В книге",
@@ -1052,7 +969,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Wrap text" => "Переносить текст",
         "Year" => "Год",
         "Yellow Fill with Dark Yellow Text" => "Жёлтая заливка и тёмно-жёлтый текст",
-        "Z to A" => "От Я до А",
         "Zeros" => "Нули",
         "Zoom In" => "Увеличить",
         "Zoom Out" => "Уменьшить",
@@ -1095,7 +1011,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Tab|Insert" => "Вставка",
         "AutoSave" => "Автосохранение",
         "AutoSave: save after every change (workbooks saved to a file)" => {
-            "Автосохранение: сохранять после каждого изменения (для книг, сохранённых в файл)"
+            "Автосохранение: сохранять после каждого изменения (книги, сохранённые в файл)"
         }
         // PivotTable field list.
         "PivotTable Fields" => "Поля сводной таблицы",
@@ -1208,7 +1124,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Convert to Number" => "Преобразовать в число",
         "Copies" => "Копии",
         "Copy (⌘C)" => "Копировать (⌘C)",
-        "Currency [0]" => "Денежный [0]",
+        "Currency [0]" => "Валюта [0]",
         "Cut (⌘X)" => "Вырезать (⌘X)",
         "Data and Model" => "Данные и модель",
         "Drag to fill cells. Drag from inside a cell to select a range." => {
@@ -1321,7 +1237,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Top and Thick Bottom Border" => "Верхняя и толстая нижняя границы",
         "Top/Bottom Rules" => "Правила отбора первых и последних значений",
         "Total" => "Итог",
-        "Treemap" => "Древовидная",
+        "Treemap" => "Древовидная карта",
         "Triangle" => "Треугольник",
         "Two-sided printing" => "Двусторонняя печать",
         "Two-sided: long edge" => "Двусторонняя: по длинному краю",
@@ -1489,7 +1405,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Check" => "Проверить",
         "Step" => "Шаг",
         "Continue" => "Продолжить",
-        "Run to Here" => "Выполнить до сюда",
+        "Run to Here" => "Выполнить до этого шага",
         "Details" => "Параметры",
         "Inputs" => "Входные данные",
         "Select a step to see its settings." => "Выберите шаг, чтобы увидеть его параметры.",
@@ -1546,6 +1462,34 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Paste Name" => "Вставить имя",
         "Collapse dialog" => "Свернуть диалоговое окно",
         "Expand dialog" => "Развернуть диалоговое окно",
+        "Distinct Count" => "Число уникальных",
+        "Summarize by Distinct Count" => "Итоги по числу уникальных",
+        "A calculated field can't use Distinct Count." => "Вычисляемое поле не может использовать число уникальных.",
+        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+            "В этой книге есть сводная таблица с полем значений «Число уникальных». В файле .xlsx оно сохраняется как обычное Количество вместе с меткой, которую читает только GridCraft, поэтому команда Обновить в Excel превращает его в обычное количество."
+        }
+        "My list has headers" => "В моём списке есть заголовки",
+        "Sort by" => "Сортировать по",
+        "Then by" => "Затем по",
+        "Cell Values" => "Значения ячеек",
+        "Cell Color" => "Цвет ячейки",
+        "A to Z" => "От А до Я",
+        "Z to A" => "От Я до А",
+        "Add Level" => "Добавить уровень",
+        "Delete Level" => "Удалить уровень",
+        "Copy Level" => "Копировать уровень",
+        "Move Up" => "Вверх",
+        "Move Down" => "Вниз",
+        "Order" => "Порядок",
+        "Sort On" => "Сортировка",
+        "Sort|Column" => "Столбец",
+        "Column {letters}" => "Столбец {letters}",
+        "Smallest to Largest" => "От наименьшего к наибольшему",
+        "Largest to Smallest" => "От наибольшего к наименьшему",
+        "Close the Sort dialog before switching or changing worksheets." => {
+            "Закройте диалоговое окно «Сортировка», прежде чем переключать или изменять листы."
+        }
+        "Return to the original worksheet to sort, or cancel." => "Вернитесь на исходный лист, чтобы выполнить сортировку, или отмените действие.",
         "Numerical Count" => "Количество чисел",
         "Circular References: {cell}" => "Циклические ссылки: {cell}",
         "Width: {chars} ({pixels} pixels)" => "Ширина: {chars} (пикселей: {pixels})",
@@ -1648,6 +1592,248 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "\\@char has non-numeric argument {argument}" => "У \\@char нечисловой аргумент {argument}",
         "\\@char with invalid code point {code}" => "\\@char с недопустимой кодовой точкой {code}",
         "Invalid environment name character: {character}" => "Недопустимый символ в имени окружения: {character}",
+        "Copy Cells" => "Копировать ячейки",
+        "Fill Series" => "Заполнить ряд",
+        "Fill Formatting Only" => "Заполнить только форматы",
+        "Fill Without Formatting" => "Заполнить без форматирования",
+        "Fill Days" => "Заполнить по дням",
+        "Fill Weekdays" => "Заполнить по рабочим дням",
+        "Fill Months" => "Заполнить по месяцам",
+        "Fill Years" => "Заполнить по годам",
+        "Auto Fill Options" => "Параметры автозаполнения",
+        // Conditional formatting: colour scales.
+        "Edit Formatting Rule" => "Изменение правила форматирования",
+        "Select a Rule Type" => "Выбор типа правила",
+        "Edit the Rule Description" => "Изменение описания правила",
+        "Format all cells based on their values" => "Форматировать все ячейки на основе их значений",
+        "Format only cells that contain" => "Форматировать только ячейки, которые содержат",
+        "Format only top or bottom ranked values" => "Форматировать только значения, имеющие верхний или нижний рейтинг",
+        "Format only values that are above or below average" => "Форматировать только значения выше или ниже среднего",
+        "Format only unique or duplicate values" => "Форматировать только уникальные или повторяющиеся значения",
+        "Use a formula to determine which cells to format" => "Использовать формулу для определения форматируемых ячеек",
+        "This rule type isn't available yet." => "Этот тип правила пока недоступен.",
+        "Format Style:" => "Стиль формата:",
+        "2-Color Scale" => "Двухцветная шкала",
+        "3-Color Scale" => "Трехцветная шкала",
+        "Midpoint" => "Средняя точка",
+        "Lowest value" => "Наименьшее значение",
+        "Highest value" => "Наибольшее значение",
+        "Percentile" => "Процентиль",
+        "Formula" => "Формула",
+        "More Rules…" => "Другие правила…",
+        // Conditional formatting: the formatting presets the rule editor offers.
+        "Applies to" => "Применяется к",
+        "Maximum" => "Максимальное значение",
+        "Minimum" => "Минимальное значение",
+        "and" => "и",
+        "Agent Control (MCP)…" => "Управление агентами (MCP)…",
+        "Cells…" => "Ячейки…",
+        "Collapse Ribbon" => "Свернуть ленту",
+        "Command Palette…" => "Палитра команд…",
+        "Conditional Formatting…" => "Условное форматирование…",
+        "Contributors…" => "Участники…",
+        "Display Theme" => "Тема оформления",
+        "Error Checking…" => "Проверка ошибок…",
+        "Evaluate Formula…" => "Вычислить формулу…",
+        "Fill Down" => "Заполнить вниз",
+        "Fill Right" => "Заполнить вправо",
+        "Function…" => "Функция…",
+        "Help" => "Справка",
+        "Hide GridCraft" => "Скрыть GridCraft",
+        "Hide Others" => "Скрыть остальные",
+        "Name…" => "Имя…",
+        "New from Sample…" => "Создать из образца…",
+        "Next Sheet" => "Следующий лист",
+        "Picture…" => "Изображение…",
+        "Previous Sheet" => "Предыдущий лист",
+        "Properties…" => "Свойства…",
+        "Quit GridCraft" => "Выйти из GridCraft",
+        "Record Actions" => "Запись действий",
+        "Remove Duplicates…" => "Удалить дубликаты…",
+        "Rename Sheet…" => "Переименовать лист…",
+        "Save as Web Page…" => "Сохранить как веб-страницу…",
+        "Services" => "Службы",
+        "Show All" => "Показать все",
+        "Sort…" => "Сортировка…",
+        "Sparklines…" => "Спарклайны…",
+        "Spelling…" => "Орфография…",
+        "Subtotal…" => "Промежуточные итоги…",
+        "Text to Columns…" => "Текст по столбцам…",
+        "Window" => "Окно",
+        "menu|Tools" => "Инструменты",
+        "v{from} to {to}" => "С версии {from} до {to}",
+        "{app} {version} is available with the latest features and bug fixes." => "Доступен {app} {version} с новыми возможностями и исправлениями.",
+        "What's new" => "Что нового",
+        "Later" => "Позже",
+        "Update" => "Обновление",
+        "Update and Restart" => "Обновить и перезапустить",
+        "by {developer}" => "от {developer}",
+        "Downloading and installing update…" => "Загрузка и установка обновления…",
+        "The update is installed. Close {app} to finish; it restarts by itself." => {
+            "Обновление установлено. Закройте {app}, чтобы завершить установку. Программа перезапустится автоматически."
+        }
+        "Save or close your open work first; the update restarts the app." => {
+            "Сохраните или закройте открытые книги. Обновление перезапустит программу."
+        }
+        "Cannot auto-update this installation type. Please download manually." => {
+            "Этот тип установки нельзя обновить автоматически. Скачайте обновление вручную."
+        }
+        "Couldn't start the update ({error})" => "Не удалось запустить обновление ({error})",
+        "a linked (not embedded) picture was skipped" => "Связанное (не встроенное) изображение пропущено.",
+        "missing picture {target}" => "Изображение {target} отсутствует.",
+        "chart {target} has no supported plot and was skipped" => "У диаграммы {target} нет поддерживаемого типа построения; она пропущена.",
+        "a histogram, waterfall, treemap… chart without its chart part was skipped" => {
+            "Гистограмма, каскадная диаграмма, древовидная карта… без своей части диаграммы пропущена."
+        }
+        "an embedded object (diagram, OLE…) was skipped" => "Встроенный объект (схема, OLE…) пропущен.",
+        "grouped shapes are not supported and were skipped" => "Группировка фигур не поддерживается; фигуры пропущены.",
+        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => {
+            "Импорт XLSB только с данными: формулы заменяются сохранёнными результатами и не пересчитываются. Форматирование, диаграммы, изображения, макросы и другие функции не импортируются; даты, денежные значения и проценты могут отображаться как числа. Сохраните новый файл .xlsx; сохранение в XLSB не поддерживается."
+        }
+        "XLSB module sheets were skipped." => "Листы модулей XLSB пропущены.",
+        "XLSB non-worksheet sheets were skipped." => "Листы XLSB, не являющиеся рабочими листами, пропущены.",
+        "Unsupported XLSB future-record and alternate-content blocks were skipped." => {
+            "Неподдерживаемые будущие записи и блоки альтернативного содержимого XLSB пропущены."
+        }
+        "Invalid XLSB merged ranges were skipped." => "Недопустимые объединённые диапазоны XLSB пропущены.",
+        "{count} items in this file were handled differently. First: {warning}" => "Элементов файла, обработанных иначе: {count}. Первый: {warning}",
+        "0 or left out: exact match. -1: exact match or the next smaller value. 1: exact match or the next larger value. 2: wildcards *, ? and ~." => {
+            "0 или не указано: точное совпадение. -1: точное совпадение или ближайшее меньшее значение. 1: точное совпадение или ближайшее большее значение. 2: подстановочные знаки *, ? и ~."
+        }
+        "1 or left out: first to last. -1: last to first. 2: binary search of ascending values. -2: binary search of descending values." => {
+            "1 или не указано: от первого к последнему. -1: от последнего к первому. 2: двоичный поиск по возрастанию. -2: двоичный поиск по убыванию."
+        }
+        "1 or left out: the largest value up to the lookup value (sorted ascending). 0: an exact match. -1: the smallest value from the lookup value up (sorted descending)." => {
+            "1 или не указано: наибольшее значение, не превышающее искомое (сортировка по возрастанию). 0: точное совпадение. -1: наименьшее значение, не меньшее искомого (сортировка по убыванию)."
+        }
+        "A condition that is TRUE or FALSE; the first one that is TRUE gives the result." => {
+            "Условие со значением TRUE или FALSE; результатом будет значение для первого условия TRUE."
+        }
+        "A condition, value or range that is TRUE or FALSE. AND is TRUE when all of them are." => {
+            "Условие, значение или диапазон со значением TRUE или FALSE. AND возвращает TRUE, если все они имеют значение TRUE."
+        }
+        "A condition, value or range that is TRUE or FALSE. OR is TRUE when any of them is." => {
+            "Условие, значение или диапазон со значением TRUE или FALSE. OR возвращает TRUE, если хотя бы одно из них имеет значение TRUE."
+        }
+        "A number format as text, such as \"0.00\", \"#,##0\" or \"yyyy-mm-dd\"." => {
+            "Числовой формат в виде текста, например \"0.00\", \"#,##0\" или \"yyyy-mm-dd\"."
+        }
+        "A number, cell or range among which to find the largest number." => {
+            "Число, ячейка или диапазон, среди которых нужно найти наибольшее число."
+        }
+        "A number, cell or range among which to find the smallest number." => {
+            "Число, ячейка или диапазон, среди которых нужно найти наименьшее число."
+        }
+        "A number, cell or range to average. Text, logical values and blank cells in ranges are skipped." => {
+            "Число, ячейка или диапазон для вычисления среднего. Текст, логические значения и пустые ячейки в диапазонах пропускаются."
+        }
+        "A number, cell, range or expression to add. Text and logical values in ranges are skipped." => {
+            "Число, ячейка, диапазон или выражение для суммирования. Текст и логические значения в диапазонах пропускаются."
+        }
+        "A range or array whose items are multiplied with those of the others at the same position, then added." => {
+            "Диапазон или массив, значения которого перемножаются со значениями других массивов в тех же позициях, а затем складываются."
+        }
+        "A range whose cells are tested against the criteria that follows it." => {
+            "Диапазон, ячейки которого проверяются по следующему за ним условию."
+        }
+        "A text, number or cell to join." => "Текст, число или ячейка для объединения.",
+        "A text, number, cell or range to join." => "Текст, число, ячейка или диапазон для объединения.",
+        "A value or expression that is TRUE or FALSE, to turn the other way round." => {
+            "Значение или выражение со значением TRUE или FALSE; функция возвращает противоположное логическое значение."
+        }
+        "A value, cell or range whose non-blank entries are counted." => "Значение, ячейка или диапазон для подсчёта непустых элементов.",
+        "A value, cell or range whose numbers are counted." => "Значение, ячейка или диапазон для подсчёта чисел.",
+        "A value, reference or expression to choose from." => "Значение, ссылка или выражение, из которых нужно выбрать.",
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first column sorted ascending." => {
+            "FALSE означает точное совпадение. TRUE или пропущенный параметр означает поиск ближайшего меньшего значения; первый столбец должен быть отсортирован по возрастанию."
+        }
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first row sorted ascending." => {
+            "FALSE означает точное совпадение. TRUE или пропущенный параметр означает поиск ближайшего меньшего значения; первая строка должна быть отсортирована по возрастанию."
+        }
+        "For a reference made of several areas, which area to use; the first is 1." => {
+            "Если ссылка состоит из нескольких областей, указывает нужную область; первая имеет номер 1."
+        }
+        "How many characters to take from the end. Left out, 1." => "Сколько символов взять с конца текста. Если параметр не указан, берётся 1.",
+        "How many characters to take from the start. Left out, 1." => "Сколько символов взять с начала текста. Если параметр не указан, берётся 1.",
+        "How many characters to take." => "Сколько символов взять.",
+        "How many decimal places to round to: 0 rounds to a whole number, a negative number to tens, hundreds and so on." => {
+            "До какого числа знаков после запятой округлить: 0 — до целого, отрицательное значение — до десятков, сотен и так далее."
+        }
+        "TRUE leaves empty cells out; FALSE joins them too." => "TRUE пропускает пустые ячейки; FALSE включает их в объединённый текст.",
+        "The cells tested against the criteria." => "Ячейки, которые проверяются по условию.",
+        "The cells to add." => "Ячейки для суммирования.",
+        "The cells to add. Left out, the cells of the range are added." => {
+            "Ячейки для суммирования. Если параметр не указан, суммируются ячейки проверяемого диапазона."
+        }
+        "The cells to average." => "Ячейки для вычисления среднего.",
+        "The cells to average. Left out, the cells of the range are averaged." => {
+            "Ячейки для вычисления среднего. Если параметр не указан, вычисляется среднее по ячейкам проверяемого диапазона."
+        }
+        "The cells to count in." => "Ячейки для подсчёта.",
+        "The condition a cell must meet: a number, an expression or text, such as 32, \">32\", B4 or \"apples\"." => {
+            "Условие, которому должна соответствовать ячейка: число, выражение или текст, например 32, \">32\", B4 или \"apples\"."
+        }
+        "The condition to check: any value or expression that is TRUE or FALSE." => {
+            "Проверяемое условие: любое значение или выражение со значением TRUE или FALSE."
+        }
+        "The day of the month. Days beyond the month carry into the months after or before." => {
+            "День месяца. Значения за пределами месяца переходят на следующие или предыдущие месяцы."
+        }
+        "The month, 1 to 12. Months beyond that carry into the years after or before." => {
+            "Месяц от 1 до 12. Значения за пределами этого диапазона переходят на следующие или предыдущие годы."
+        }
+        "The number to round away from zero." => "Число для округления в сторону от нуля.",
+        "The number to round toward zero." => "Число для округления к нулю.",
+        "The number to round." => "Число для округления.",
+        "The number, date or time to format." => "Число, дата или время для форматирования.",
+        "The position of the first character to take; the text starts at 1." => "Позиция первого символа для извлечения; отсчёт начинается с 1.",
+        "The range or array to return a value from, as long as the lookup array." => {
+            "Диапазон или массив, из которого нужно вернуть значение; его длина должна совпадать с длиной массива поиска."
+        }
+        "The range or array to take a value from." => "Диапазон или массив, из которого нужно получить значение.",
+        "The result when the condition before it is the first that is TRUE." => "Результат, если предыдущее условие — первое со значением TRUE.",
+        "The result when the condition is FALSE. Left out, IF returns FALSE." => {
+            "Результат, если условие имеет значение FALSE. Если параметр не указан, IF возвращает FALSE."
+        }
+        "The result when the condition is TRUE." => "Результат, если условие имеет значение TRUE.",
+        "The result when the value is #N/A." => "Результат, если значение равно #N/A.",
+        "The result when the value is an error, such as #N/A, #VALUE! or #DIV/0!." => {
+            "Результат, если значение является ошибкой, например #N/A, #VALUE! или #DIV/0!."
+        }
+        "The row, column or array to search." => "Строка, столбец или массив для поиска.",
+        "The single row or column to search." => "Строка или столбец для поиска.",
+        "The table to search, with the values looked up in its first column." => "Таблица для поиска; искомые значения ищутся в её первом столбце.",
+        "The table to search, with the values looked up in its first row." => "Таблица для поиска; искомые значения ищутся в её первой строке.",
+        "The text put between the joined values; it may be empty." => "Текст-разделитель между объединяемыми значениями; может быть пустым.",
+        "The text to remove extra spaces from." => "Текст, из которого нужно удалить лишние пробелы.",
+        "The text to take characters from." => "Текст, из которого нужно извлечь символы.",
+        "The text whose characters are counted." => "Текст для подсчёта символов.",
+        "The value to find in the first column of the table." => "Значение для поиска в первом столбце таблицы.",
+        "The value to find in the first row of the table." => "Значение для поиска в первой строке таблицы.",
+        "The value to find." => "Значение для поиска.",
+        "The value to search for." => "Искомое значение.",
+        "The value, reference or expression to check for #N/A." => "Значение, ссылка или выражение для проверки на ошибку #N/A.",
+        "The value, reference or expression to check for an error." => "Значение, ссылка или выражение для проверки на ошибку.",
+        "The year. A year from 0 to 1899 is counted from 1900." => "Год. Значение от 0 до 1899 считается годом начиная с 1900.",
+        "What to return when nothing matches. Left out, the result is #N/A." => {
+            "Что вернуть, если совпадений нет. Если параметр не указан, результат — #N/A."
+        }
+        "Which column of the table to return a value from; its first column is 1." => {
+            "Номер столбца таблицы, из которого нужно вернуть значение; первый столбец имеет номер 1."
+        }
+        "Which column to return, counting from 1; 0 returns the whole row." => "Номер столбца для возврата, начиная с 1; 0 возвращает всю строку.",
+        "Which row of the table to return a value from; its first row is 1." => {
+            "Номер строки таблицы, из которой нужно вернуть значение; первая строка имеет номер 1."
+        }
+        "Which row to return, counting from 1; 0 returns the whole column." => "Номер строки для возврата, начиная с 1; 0 возвращает весь столбец.",
+        "Which value to return, counting from 1." => "Номер значения для возврата, начиная с 1.",
+        "Average" => "Среднее",
+        "(Blanks)" => "(Пустые)",
+        "Count" => "Количество",
+        "Goal Seeking found a solution: {value}" => "Подбор параметра нашёл решение: {value}",
+        "Hidden: {sheets}" => "Скрытые: {sheets}",
+        "Sheets: {sheets}" => "Листы: {sheets}",
+        "Sum" => "Сумма",
         _ => return None,
     })
 }

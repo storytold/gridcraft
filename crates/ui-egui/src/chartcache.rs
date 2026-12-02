@@ -335,14 +335,15 @@ mod tests {
     // --- frames ---
 
     fn harness(s: Session) -> Harness {
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).build_ui_state(
-            |ui, app: &mut SheetApp| {
-                let ctx = ui.ctx().clone();
-                app.logic(&ctx);
-                app.ui(ui);
-            },
-            SheetApp::new(s, Default::default()),
-        );
+        let mut h =
+            egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).with_context_setup(crate::framework::install_headless).build_ui_state(
+                |ui, app: &mut SheetApp| {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx);
+                    app.ui(ui);
+                },
+                SheetApp::new(s, Default::default()),
+            );
         h.run_steps(8);
         h
     }
@@ -389,7 +390,7 @@ mod tests {
         });
         assert_eq!(n, 2);
         let cache = h.state().chart_cache.lock().unwrap();
-        let expected = craft_i18n::fmt(crate::i18n::Language::Ru.tr("Series{n}"), &[("n", "1")]);
+        let expected = crate::i18n::fill(crate::i18n::Language::Ru.tr("Series{n}"), &[("n", "1")]);
         assert!(
             cache
                 .docs

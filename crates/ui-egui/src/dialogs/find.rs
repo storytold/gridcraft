@@ -1,9 +1,24 @@
+use egui::Modifiers;
+
 use super::show::ok_cancel;
 use super::{Dialog, Json, Key, SheetApp, json};
 
 /// Draws the Find/Replace form with case, whole-cell and workbook options, requests field focus once, and runs find/replace with the current parameters.
 pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     let lang = app.ui.language;
+    // The dialog stays open over the sheet, so Undo and Redo reach the workbook (a Replace All
+    // is undone without closing it first); inside a text box they edit the typed text instead.
+    // A modal message blocks workbook shortcuts; otherwise use the grid's own shortcut table.
+    if app.message.is_none() && !ui.ctx().text_edit_focused() {
+        let pressed = ui.input_mut(|i| {
+            [(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z), (Modifiers::COMMAND, Key::Z), (Modifiers::COMMAND, Key::Y)]
+                .into_iter()
+                .find(|&(m, key)| i.consume_key(m, key))
+        });
+        if let Some((m, key)) = pressed {
+            crate::ribbon::shortcut(app, key, m);
+        }
+    }
     ui.horizontal(|ui| {
         for tab in ["Find", "Replace"] {
             if ui.selectable_label(d.tab == tab, lang.tr(tab)).clicked() {
@@ -65,7 +80,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                 match app.run("edit.replace", p) {
                     Ok(r) => {
                         app.toast = Some((
-                            craft_i18n::fmt(lang.tr("All done. We made {count} replacements."), &[("count", &r["replaced"].to_string())]),
+                            crate::i18n::fill(lang.tr("All done. We made {count} replacements."), &[("count", &r["replaced"].to_string())]),
                             crate::now_ms(),
                         ))
                     }
@@ -96,7 +111,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
         && let Some(list) = r["results"].as_array()
     {
         ui.separator();
-        ui.label(craft_i18n::fmt(lang.tr("{count} cell(s) found"), &[("count", &list.len().to_string())]));
+        ui.label(crate::i18n::fill(lang.tr("{count} cell(s) found"), &[("count", &list.len().to_string())]));
         egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
             for item in list {
                 let label = format!(

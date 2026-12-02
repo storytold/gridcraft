@@ -1,6 +1,6 @@
 //! Localized worksheet-function help, keyed by the original GridCraft catalog.
-//! Machine-assisted drafts and existing rows are reviewed against the English catalog.
-//! See docs/localization-parity.md for provenance and review limits.
+//! Function-help translations are keyed by the English catalog.
+//! See docs/localization-parity.md for terminology and review notes.
 
 pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("1 for positive, -1 for negative and 0 for zero.", "1 para positivo, -1 para negativo y 0 para cero."),
@@ -13,6 +13,10 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Estadística del modelo FORECAST.ETS: 1 alfa, 2 beta, 3 gamma, 4 MASE, 5 SMAPE, 6 MAE, 7 RMSE, 8 tamaño del paso.",
     ),
     ("A subtotal that can skip hidden rows.", "Un subtotal que puede omitir filas ocultas."),
+    (
+        "A value from a PivotTable report, by value field and items.",
+        "Valor de un informe de tabla dinámica según el campo de valores y los elementos.",
+    ),
     ("Absolute value (modulus) of a complex number.", "Valor absoluto (módulo) de un número complejo."),
     ("Absolute value of a number.", "Valor absoluto de un número."),
     ("Accrued interest of a security paying interest at maturity.", "Intereses devengados de un bono que paga intereses al vencimiento."),
@@ -173,7 +177,10 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Cuenta los días entre dos fechas en un año de 360 días (US o método europeo).",
     ),
     ("Counts empty cells and empty text in a range.", "Cuenta celdas vacías de la hoja de cálculo y texto vacío en un rango."),
-    ("Counts how many values fall into each bin, as a vertical array.", "Cuenta cuántos valores caen en cada contenedor, como una matriz vertical."),
+    (
+        "Counts how many values fall into each bin, as a vertical array.",
+        "Cuenta cuántos valores caen en cada intervalo de clase, como una matriz vertical.",
+    ),
     (
         "Counts non-blank cells in a field of the matching records (or the matching records).",
         "Cuenta las celdas de la hoja de cálculo que no están en blanco en un campo de los registros coincidentes (o los registros coincidentes).",
@@ -186,7 +193,10 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Counts the cells that meet every condition.", "Cuenta las celdas de la hoja de cálculo que cumplen todas las condiciones."),
     ("Counts the characters in a text.", "Cuenta los caracteres de un texto."),
     ("Counts the columns in an array or range.", "Cuenta las columnas de una matriz o rango."),
-    ("Counts the items in a cube set (no cube connections; #N/A).", "Cuenta los elementos de un conjunto de cubos (sin conexiones de cubos; #N/A)."),
+    (
+        "Counts the items in a cube set (no cube connections; #N/A).",
+        "Cuenta los elementos de un conjunto de miembros del cubo (sin conexiones de cubos; #N/A).",
+    ),
     ("Counts the non-empty values.", "Cuenta los valores que no están vacíos."),
     ("Counts the numbers.", "Cuenta las celdas que contienen números."),
     ("Counts the rows in an array or range.", "Cuenta las filas en una matriz o rango."),
@@ -540,7 +550,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Returns an aggregated value from a cube (no cube connections; #N/A).", "Devuelve un valor agregado de un cubo (sin conexiones de cubo; #N/A)."),
     ("Returns characters from the middle of a text.", "Devuelve caracteres de la mitad de un texto."),
     ("Returns information about the operating environment.", "Devuelve información sobre el entorno operativo."),
-    ("Returns one value when a condition is TRUE and another when it is FALSE.", "Devuelve un valor según una condición."),
+    ("Returns one value when a condition is TRUE and another when it is FALSE.", "Devuelve un valor si la condición es TRUE y otro si es FALSE."),
     ("Returns the #N/A error value.", "Devuelve el valor de error #N/A."),
     ("Returns the 1-based position of a value in a row or column.", "Devuelve la posición basada en 1 de un valor en una fila o columna."),
     ("Returns the ISO 8601 week number of a date.", "Devuelve el número de semana ISO 8601 de una fecha."),
@@ -587,7 +597,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Returns the month (1-12) of a date.", "Devuelve el mes (1-12) de una fecha."),
     (
         "Returns the nth member of a cube set (no cube connections; #N/A).",
-        "Devuelve el enésimo miembro de un conjunto de cubos (sin conexiones de cubo; #N/A).",
+        "Devuelve el enésimo miembro de un conjunto de miembros del cubo (sin conexiones de cubo; #N/A).",
     ),
     (
         "Returns the number identifying an error value, or #N/A if it is not an error.",
@@ -798,6 +808,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("data_all", "datos_todos"),
     ("data_array", "matriz_de_datos"),
     ("data_completion", "relleno_de_datos"),
+    ("data_field", "campo_de_valores"),
     ("data_subset", "subconjunto_de_datos"),
     ("database", "base_de_datos"),
     ("date", "fecha"),
@@ -863,6 +874,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("inumber", "número_complejo"),
     ("investment", "inversión"),
     ("issue", "fecha_de_emisión"),
+    ("item", "elemento"),
     ("k", "k"),
     ("known_xs", "valores_x_conocidos"),
     ("known_ys", "valores_y_conocidos"),
@@ -901,7 +913,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("new_text", "nuevo_texto"),
     ("new_xs", "nuevos_valores_de_x"),
     ("no_commas", "omitir_separadores_de_grupos_de_dígitos"),
-    ("no_switch", "no_cambiar_el_método_de_depreciación"),
+    ("no_switch", "no_cambiar_a_la_depreciación_lineal"),
     ("nominal_rate", "tasa_nominal"),
     ("nper", "número_de_períodos"),
     ("npery", "períodos_por_año"),
@@ -927,6 +939,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("per", "período"),
     ("percent", "por_ciento"),
     ("period", "período"),
+    ("pivot_table", "referencia_a_la_tabla_dinámica"),
     ("places", "número_de_dígitos_de_salida"),
     ("pmt", "pago"),
     ("population_s", "éxitos_en_la_población"),

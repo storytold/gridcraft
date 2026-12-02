@@ -1,15 +1,11 @@
 //! German (de-DE) function names for formula entry and display.
 //!
-//! Taken from PR #1201 by Herr-Enklo (`crates/formula/src/input/de.rs`), which observed them
-//! black-box in Excel 365 (German interface, de-DE regional format) on 2026-10-13 through its
-//! automation interface, in synthetic workbooks that were never saved: every function GridCraft
-//! knows was entered in canonical form (`Range.Formula2`) and read back as German Excel shows it
-//! (`Range.Formula2Local`). Functions not listed keep their English name in German Excel (ABS,
+//! German aliases and error values for formula entry and display.
+//! Functions not listed keep their canonical English name (ABS,
 //! FILTER, INDEX, LAMBDA, LET, MAP, MAX, MIN, TEXT and others).
 //!
 //! Separators: `;` between arguments, `,` decimal, `.` between array columns, `;` between rows.
-//! `#CALC!` stays English. German Excel does not take `#ÜBERLAUF!` or `#CALC!` as typed literals;
-//! GridCraft accepts them, as it accepts `#SPILL!` in English.
+//! `#CALC!` remains canonical; `#ÜBERLAUF!` is the localized spill error spelling.
 //! Table specifiers (`#Alle`, `#Daten`, `#Kopfzeilen`, `#Ergebnisse`, `#Diese Zeile`) are not
 //! localized yet.
 
@@ -448,7 +444,7 @@ pub(crate) const GERMAN: &[(&str, &str)] = &[
     ("ZTEST", "GTEST"),
 ];
 
-/// Error values as German Excel shows them; `#CALC!` (and `#CIRC!`) keep the English name.
+/// German error literals; `#CALC!` (and `#CIRC!`) keep the canonical name.
 pub(crate) const GERMAN_ERRORS: &[(CellError, &str)] = &[
     (CellError::Value, "#WERT!"),
     (CellError::Ref, "#BEZUG!"),

@@ -1,12 +1,12 @@
-//! Polish formula words: function names as Polish Excel shows them, and error values.
+//! Polish function aliases and error values for formula entry and display.
 //!
 //! Sources for the function names: PhpSpreadsheet's `locale/pl/functions` table (MIT), checked
 //! against a second independent table; every name the two agree on is used. Where they disagree
-//! or one is missing, Microsoft's pl-pl support pages decide (`X.WYSZUKAJ`, `REGLINX.ETS`…), and
-//! the names #1678 observed in Excel for the web (BYROW, GROUPBY, PIVOTBY, PERCENTOF, TRIMRANGE,
-//! VALUETOTEXT) fill the rest. Functions not listed keep their English name in Polish Excel
+//! or one is missing, documented Polish aliases decide (`X.WYSZUKAJ`, `REGLINX.ETS`…), and
+//! the names #1678 observed in the web interface (BYROW, GROUPBY, PIVOTBY, PERCENTOF, TRIMRANGE,
+//! VALUETOTEXT) fill the rest. Functions not listed keep their canonical English name
 //! (COS, MAX, MOD, LET, LAMBDA, MAP…).
-//! Errors: Microsoft's pl-pl pages (`#ROZLANIE!`, `#OBL!`). No alias may equal another function's canonical English name, or committing it
+//! Errors include `#ROZLANIE!` and `#OBL!`. No alias may equal another function's canonical English name, or committing it
 //! would call the wrong function.
 
 use gridcraft_core::CellError;
@@ -15,7 +15,7 @@ use gridcraft_core::CellError;
 pub(super) static DATA: super::LocaleData = super::LocaleData {
     functions: FUNCTIONS,
     errors: ERRORS,
-    table_items: None,
+    table_items: Some(["#Wszystko", "#Dane", "#Nagłówki", "#Sumy", "#Ten wiersz"]),
     separators: super::COMMA_DECIMAL_SEPARATORS,
     fold_alias: str::to_lowercase,
     aliases: std::sync::OnceLock::new(),
@@ -489,3 +489,6 @@ mod tests {
         }
     }
 }
+
+/// An extra accepted spelling that is not used for display.
+pub(super) const ERROR_ALIASES: &[(CellError, &str)] = &[(CellError::NA, "#N/D!")];

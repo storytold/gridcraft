@@ -5,9 +5,8 @@
 /// Returns the Greek translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
-        "Report Layout|Outline" => "Διάρθρωση",
-        "Borders|None" => "Κανένα",
-        "Page {page}" => "Σελίδα {page}",
+        "Linear Trend" => "Γραμμική τάση",
+        "Growth Trend" => "Εκθετική τάση",
         "Diagram" => "Διάγραμμα",
         "Decorative Text" => "Διακοσμητικό κείμενο",
         "Paste" => "Επικόλληση",
@@ -283,6 +282,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Recent" => "Πρόσφατα",
         "No recent workbooks yet." => "Δεν υπάρχουν ακόμη πρόσφατα βιβλία εργασίας.",
         "More workbooks" => "Περισσότερα βιβλία εργασίας",
+        "More entries not shown" => "Περισσότερα στοιχεία δεν εμφανίζονται",
         "Modified" => "Τροποποιήθηκε",
         "Not available" => "Μη διαθέσιμο",
         "Just now" => "Μόλις τώρα",
@@ -315,6 +315,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save the workbook under another name or in another folder." => "Αποθηκεύστε το βιβλίο εργασίας με άλλο όνομα ή σε άλλον φάκελο.",
         "Print Active Sheets" => "Εκτύπωση ενεργών φύλλων",
         "Print Entire Workbook" => "Εκτύπωση ολόκληρου βιβλίου εργασίας",
+        "Print Selection" => "Εκτύπωση επιλογής",
         "Fit Sheet on One Page" => "Προσαρμογή φύλλου σε μία σελίδα",
         "Page Setup…" => "Διαμόρφωση σελίδας…",
         "Page {page} of {pages}" => "Σελίδα {page} από {pages}",
@@ -437,6 +438,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Move to Values" => "Μετακίνηση στις τιμές",
         "Summarize by Sum" => "Σύνοψη με άθροισμα",
         "Summarize by Count" => "Σύνοψη με πλήθος",
+        "Summarize by Distinct Count" => "Σύνοψη με πλήθος διακριτών",
         "Summarize by Average" => "Σύνοψη με μέσο όρο",
         "Summarize by Max" => "Σύνοψη με μέγιστο",
         "Summarize by Min" => "Σύνοψη με ελάχιστο",
@@ -889,7 +891,21 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Cell Color" => "Χρώμα κελιού",
         "A to Z" => "Α έως Ω",
         "Z to A" => "Ω έως Α",
-        "+ Add Level" => "+ Προσθήκη επιπέδου",
+        "Add Level" => "Προσθήκη επιπέδου",
+        "Delete Level" => "Διαγραφή επιπέδου",
+        "Copy Level" => "Αντιγραφή επιπέδου",
+        "Move Up" => "Μετακίνηση πάνω",
+        "Move Down" => "Μετακίνηση κάτω",
+        "Order" => "Σειρά",
+        "Sort On" => "Ταξινόμηση ως προς",
+        "Sort|Column" => "Στήλη",
+        "Column {letters}" => "Στήλη {letters}",
+        "Smallest to Largest" => "Από το μικρότερο στο μεγαλύτερο",
+        "Largest to Smallest" => "Από το μεγαλύτερο στο μικρότερο",
+        "Close the Sort dialog before switching or changing worksheets." => {
+            "Κλείστε το παράθυρο διαλόγου Ταξινόμηση πριν αλλάξετε ή τροποποιήσετε φύλλα εργασίας."
+        }
+        "Return to the original worksheet to sort, or cancel." => "Επιστρέψτε στο αρχικό φύλλο εργασίας για να ταξινομήσετε ή ακυρώστε.",
         "New…" => "Νέο…",
         "Edit…" => "Επεξεργασία…",
         "Name" => "Όνομα",
@@ -908,6 +924,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Line" => "Γραμμή",
         "Line with Markers" => "Γραμμή με δείκτες",
         "Stacked Line" => "Σωρευμένες γραμμές",
+        "100% Stacked Line" => "Σωρευμένες γραμμές 100%",
+        "100% Stacked Line with Markers" => "Σωρευμένες γραμμές 100% με δείκτες",
         "Pie" => "Πίτα",
         "Doughnut" => "Δακτύλιος",
         "Area" => "Περιοχή",
@@ -1039,6 +1057,11 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Check Again" => "Έλεγχος ξανά",
         "Collapse dialog" => "Σύμπτυξη παραθύρου διαλόγου",
         "Expand dialog" => "Ανάπτυξη παραθύρου διαλόγου",
+        "Distinct Count" => "Πλήθος διακριτών",
+        "A calculated field can't use Distinct Count." => "Ένα υπολογιζόμενο πεδίο δεν μπορεί να χρησιμοποιήσει πλήθος διακριτών.",
+        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+            "Αυτό το βιβλίο εργασίας έχει μια συγκεντρωτική λίστα με πεδίο τιμών «Πλήθος διακριτών». Στο αρχείο .xlsx αποθηκεύεται ως απλό Πλήθος μαζί με έναν δείκτη που διαβάζει μόνο το GridCraft, οπότε η Ανανέωση στο Excel το μετατρέπει σε απλό πλήθος."
+        }
         "Numerical Count" => "Αριθμητικό πλήθος",
         "Minimum" => "Ελάχιστο",
         "Maximum" => "Μέγιστο",
@@ -1145,6 +1168,185 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "\\@char has non-numeric argument {argument}" => "Το \\@char έχει μη αριθμητικό όρισμα {argument}",
         "\\@char with invalid code point {code}" => "\\@char με μη έγκυρο σημείο κώδικα {code}",
         "Invalid environment name character: {character}" => "Μη έγκυρος χαρακτήρας στο όνομα περιβάλλοντος: {character}",
+        "Copy Cells" => "Αντιγραφή κελιών",
+        "Fill Series" => "Συμπλήρωση σειράς",
+        "Fill Formatting Only" => "Συμπλήρωση μόνο μορφοποίησης",
+        "Fill Without Formatting" => "Συμπλήρωση χωρίς μορφοποίηση",
+        "Fill Days" => "Συμπλήρωση ημερών",
+        "Fill Weekdays" => "Συμπλήρωση εργάσιμων ημερών",
+        "Fill Months" => "Συμπλήρωση μηνών",
+        "Fill Years" => "Συμπλήρωση ετών",
+        "Auto Fill Options" => "Επιλογές αυτόματης συμπλήρωσης",
+        // Conditional formatting: colour scales.
+        "New Formatting Rule" => "Νέος κανόνας μορφοποίησης",
+        "Edit Formatting Rule" => "Επεξεργασία κανόνα μορφοποίησης",
+        "Select a Rule Type" => "Επιλογή τύπου κανόνα",
+        "Edit the Rule Description" => "Επεξεργασία περιγραφής κανόνα",
+        "Format all cells based on their values" => "Μορφοποίηση όλων των κελιών με βάση τις τιμές τους",
+        "Format only cells that contain" => "Μορφοποίηση μόνο κελιών που περιέχουν",
+        "Format only top or bottom ranked values" => "Μορφοποίηση μόνο τιμών με την υψηλότερη ή χαμηλότερη κατάταξη",
+        "Format only values that are above or below average" => "Μορφοποίηση μόνο τιμών πάνω ή κάτω από τον μέσο όρο",
+        "Format only unique or duplicate values" => "Μορφοποίηση μόνο μοναδικών ή διπλότυπων τιμών",
+        "Use a formula to determine which cells to format" => "Χρήση τύπου για τον καθορισμό των κελιών που θα μορφοποιηθούν",
+        "This rule type isn't available yet." => "Αυτός ο τύπος κανόνα δεν είναι ακόμη διαθέσιμος.",
+        "Format Style:" => "Στυλ μορφής:",
+        "2-Color Scale" => "Κλίμακα 2 χρωμάτων",
+        "3-Color Scale" => "Κλίμακα 3 χρωμάτων",
+        "Midpoint" => "Μέσο σημείο",
+        "Lowest value" => "Χαμηλότερη τιμή",
+        "Highest value" => "Υψηλότερη τιμή",
+        "Percent" => "Ποσοστό",
+        "Percentile" => "Εκατοστημόριο",
+        "Formula" => "Τύπος",
+        "More Rules…" => "Περισσότεροι κανόνες…",
+        "Report Layout|Outline" => "Διάρθρωση",
+        "Borders|None" => "Κανένα",
+        "Page {page}" => "Σελίδα {page}",
+        "+ Add Level" => "+ Προσθήκη επιπέδου",
+        "0 or left out: exact match. -1: exact match or the next smaller value. 1: exact match or the next larger value. 2: wildcards *, ? and ~." => {
+            "0 ή αν παραλειφθεί: ακριβής αντιστοίχιση. -1: ακριβής αντιστοίχιση ή η αμέσως μικρότερη τιμή. 1: ακριβής αντιστοίχιση ή η αμέσως μεγαλύτερη τιμή. 2: χαρακτήρες μπαλαντέρ *, ? και ~."
+        }
+        "1 or left out: first to last. -1: last to first. 2: binary search of ascending values. -2: binary search of descending values." => {
+            "1 ή αν παραλειφθεί: από την πρώτη έως την τελευταία. -1: από την τελευταία έως την πρώτη. 2: δυαδική αναζήτηση σε αύξουσα σειρά. -2: δυαδική αναζήτηση σε φθίνουσα σειρά."
+        }
+        "1 or left out: the largest value up to the lookup value (sorted ascending). 0: an exact match. -1: the smallest value from the lookup value up (sorted descending)." => {
+            "1 ή αν παραλειφθεί: η μεγαλύτερη τιμή έως την τιμή αναζήτησης (αύξουσα ταξινόμηση). 0: ακριβής αντιστοίχιση. -1: η μικρότερη τιμή από την τιμή αναζήτησης και πάνω (φθίνουσα ταξινόμηση)."
+        }
+        "A condition that is TRUE or FALSE; the first one that is TRUE gives the result." => {
+            "Μια συνθήκη που είναι TRUE ή FALSE· η πρώτη συνθήκη που είναι TRUE καθορίζει το αποτέλεσμα."
+        }
+        "A condition, value or range that is TRUE or FALSE. AND is TRUE when all of them are." => {
+            "Μια συνθήκη, τιμή ή περιοχή που είναι TRUE ή FALSE. Η AND είναι TRUE όταν όλα είναι TRUE."
+        }
+        "A condition, value or range that is TRUE or FALSE. OR is TRUE when any of them is." => {
+            "Μια συνθήκη, τιμή ή περιοχή που είναι TRUE ή FALSE. Η OR είναι TRUE όταν έστω ένα είναι TRUE."
+        }
+        "A number format as text, such as \"0.00\", \"#,##0\" or \"yyyy-mm-dd\"." => {
+            "Μια μορφή αριθμού ως κείμενο, όπως \"0.00\", \"#,##0\" ή \"yyyy-mm-dd\"."
+        }
+        "A number, cell or range among which to find the largest number." => {
+            "Ένας αριθμός, κελί ή περιοχή μέσα στα οποία αναζητείται ο μεγαλύτερος αριθμός."
+        }
+        "A number, cell or range among which to find the smallest number." => {
+            "Ένας αριθμός, κελί ή περιοχή μέσα στα οποία αναζητείται ο μικρότερος αριθμός."
+        }
+        "A number, cell or range to average. Text, logical values and blank cells in ranges are skipped." => {
+            "Ένας αριθμός, κελί ή περιοχή για τον υπολογισμό του μέσου όρου. Το κείμενο, οι λογικές τιμές και τα κενά κελιά στις περιοχές παραλείπονται."
+        }
+        "A number, cell, range or expression to add. Text and logical values in ranges are skipped." => {
+            "Ένας αριθμός, κελί, περιοχή ή έκφραση προς άθροιση. Το κείμενο και οι λογικές τιμές στις περιοχές παραλείπονται."
+        }
+        "A range or array whose items are multiplied with those of the others at the same position, then added." => {
+            "Μια περιοχή ή πίνακας του οποίου τα στοιχεία πολλαπλασιάζονται με τα αντίστοιχα στοιχεία των άλλων και στη συνέχεια αθροίζονται τα γινόμενα."
+        }
+        "A range whose cells are tested against the criteria that follows it." => {
+            "Μια περιοχή της οποίας τα κελιά ελέγχονται με βάση το κριτήριο που ακολουθεί."
+        }
+        "A text, number or cell to join." => "Κείμενο, αριθμός ή κελί προς συνένωση.",
+        "A text, number, cell or range to join." => "Κείμενο, αριθμός, κελί ή περιοχή προς συνένωση.",
+        "A value or expression that is TRUE or FALSE, to turn the other way round." => {
+            "Μια τιμή ή έκφραση TRUE ή FALSE, της οποίας η λογική τιμή αντιστρέφεται."
+        }
+        "A value, cell or range whose non-blank entries are counted." => "Μια τιμή, κελί ή περιοχή της οποίας μετρώνται οι μη κενές καταχωρίσεις.",
+        "A value, cell or range whose numbers are counted." => "Μια τιμή, κελί ή περιοχή της οποίας μετρώνται οι αριθμοί.",
+        "A value, reference or expression to choose from." => "Μια τιμή, αναφορά ή έκφραση από την οποία γίνεται επιλογή.",
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first column sorted ascending." => {
+            "Το FALSE αναζητά ακριβή αντιστοίχιση. Το TRUE ή η παράλειψη αναζητά την πλησιέστερη μικρότερη τιμή· η πρώτη στήλη πρέπει να είναι ταξινομημένη αύξουσα."
+        }
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first row sorted ascending." => {
+            "Το FALSE αναζητά ακριβή αντιστοίχιση. Το TRUE ή η παράλειψη αναζητά την πλησιέστερη μικρότερη τιμή· η πρώτη γραμμή πρέπει να είναι ταξινομημένη αύξουσα."
+        }
+        "For a reference made of several areas, which area to use; the first is 1." => {
+            "Για αναφορά που αποτελείται από πολλές περιοχές, ποια περιοχή θα χρησιμοποιηθεί· η πρώτη είναι η 1."
+        }
+        "How many characters to take from the end. Left out, 1." => "Πόσοι χαρακτήρες θα ληφθούν από το τέλος. Αν παραλειφθεί, είναι 1.",
+        "How many characters to take from the start. Left out, 1." => "Πόσοι χαρακτήρες θα ληφθούν από την αρχή. Αν παραλειφθεί, είναι 1.",
+        "How many characters to take." => "Πόσοι χαρακτήρες θα ληφθούν.",
+        "How many decimal places to round to: 0 rounds to a whole number, a negative number to tens, hundreds and so on." => {
+            "Πόσα δεκαδικά ψηφία θα έχει η στρογγυλοποίηση: 0 στρογγυλοποιεί σε ακέραιο, ενώ ένας αρνητικός αριθμός σε δεκάδες, εκατοντάδες κ.ο.κ."
+        }
+        "TRUE leaves empty cells out; FALSE joins them too." => "TRUE παραλείπει τα κενά κελιά· FALSE τα συνενώνει επίσης.",
+        "The cells tested against the criteria." => "Τα κελιά που ελέγχονται με βάση το κριτήριο.",
+        "The cells to add." => "Τα κελιά προς άθροιση.",
+        "The cells to add. Left out, the cells of the range are added." => {
+            "Τα κελιά προς άθροιση. Αν παραλειφθεί, αθροίζονται τα κελιά της περιοχής."
+        }
+        "The cells to average." => "Τα κελιά για τον υπολογισμό του μέσου όρου.",
+        "The cells to average. Left out, the cells of the range are averaged." => {
+            "Τα κελιά για τον υπολογισμό του μέσου όρου. Αν παραλειφθεί, υπολογίζεται ο μέσος όρος των κελιών της περιοχής."
+        }
+        "The cells to count in." => "Τα κελιά που θα μετρηθούν.",
+        "The condition a cell must meet: a number, an expression or text, such as 32, \">32\", B4 or \"apples\"." => {
+            "Η συνθήκη που πρέπει να πληροί ένα κελί: αριθμός, έκφραση ή κείμενο, όπως 32, \">32\", B4 ή \"apples\"."
+        }
+        "The condition to check: any value or expression that is TRUE or FALSE." => {
+            "Η συνθήκη προς έλεγχο: οποιαδήποτε τιμή ή έκφραση που είναι TRUE ή FALSE."
+        }
+        "The day of the month. Days beyond the month carry into the months after or before." => {
+            "Η ημέρα του μήνα. Οι ημέρες πέρα από τα όρια του μήνα μεταφέρονται στους επόμενους ή προηγούμενους μήνες."
+        }
+        "The month, 1 to 12. Months beyond that carry into the years after or before." => {
+            "Ο μήνας, από 1 έως 12. Τιμές πέρα από αυτό το εύρος μεταφέρονται στα επόμενα ή προηγούμενα έτη."
+        }
+        "The number to round away from zero." => "Ο αριθμός που θα στρογγυλοποιηθεί μακριά από το μηδέν.",
+        "The number to round toward zero." => "Ο αριθμός που θα στρογγυλοποιηθεί προς το μηδέν.",
+        "The number to round." => "Ο αριθμός προς στρογγυλοποίηση.",
+        "The number, date or time to format." => "Ο αριθμός, η ημερομηνία ή η ώρα προς μορφοποίηση.",
+        "The position of the first character to take; the text starts at 1." => {
+            "Η θέση του πρώτου χαρακτήρα που θα ληφθεί· το κείμενο αρχίζει από το 1."
+        }
+        "The range or array to return a value from, as long as the lookup array." => {
+            "Η περιοχή ή ο πίνακας από τον οποίο επιστρέφεται τιμή· πρέπει να έχει το ίδιο μέγεθος με τον πίνακα αναζήτησης."
+        }
+        "The range or array to take a value from." => "Η περιοχή ή ο πίνακας από τον οποίο λαμβάνεται μια τιμή.",
+        "The result when the condition before it is the first that is TRUE." => {
+            "Το αποτέλεσμα όταν η προηγούμενη συνθήκη είναι η πρώτη που είναι TRUE."
+        }
+        "The result when the condition is FALSE. Left out, IF returns FALSE." => {
+            "Το αποτέλεσμα όταν η συνθήκη είναι FALSE. Αν παραλειφθεί, η IF επιστρέφει FALSE."
+        }
+        "The result when the condition is TRUE." => "Το αποτέλεσμα όταν η συνθήκη είναι TRUE.",
+        "The result when the value is #N/A." => "Το αποτέλεσμα όταν η τιμή είναι #N/A.",
+        "The result when the value is an error, such as #N/A, #VALUE! or #DIV/0!." => {
+            "Το αποτέλεσμα όταν η τιμή είναι σφάλμα, όπως #N/A, #VALUE! ή #DIV/0!."
+        }
+        "The row, column or array to search." => "Η γραμμή, η στήλη ή ο πίνακας στον οποίο γίνεται αναζήτηση.",
+        "The single row or column to search." => "Η μεμονωμένη γραμμή ή στήλη στην οποία γίνεται αναζήτηση.",
+        "The table to search, with the values looked up in its first column." => {
+            "Ο πίνακας στον οποίο γίνεται αναζήτηση· οι τιμές αναζήτησης βρίσκονται στην πρώτη στήλη του."
+        }
+        "The table to search, with the values looked up in its first row." => {
+            "Ο πίνακας στον οποίο γίνεται αναζήτηση· οι τιμές αναζήτησης βρίσκονται στην πρώτη γραμμή του."
+        }
+        "The text put between the joined values; it may be empty." => {
+            "Το κείμενο που τοποθετείται ανάμεσα στις συνενωμένες τιμές· μπορεί να είναι κενό."
+        }
+        "The text to remove extra spaces from." => "Το κείμενο από το οποίο αφαιρούνται τα επιπλέον κενά.",
+        "The text to take characters from." => "Το κείμενο από το οποίο λαμβάνονται χαρακτήρες.",
+        "The text whose characters are counted." => "Το κείμενο του οποίου μετρώνται οι χαρακτήρες.",
+        "The value to find in the first column of the table." => "Η τιμή που αναζητείται στην πρώτη στήλη του πίνακα.",
+        "The value to find in the first row of the table." => "Η τιμή που αναζητείται στην πρώτη γραμμή του πίνακα.",
+        "The value to find." => "Η τιμή που θα βρεθεί.",
+        "The value to search for." => "Η τιμή που θα αναζητηθεί.",
+        "The value, reference or expression to check for #N/A." => "Η τιμή, αναφορά ή έκφραση που ελέγχεται για #N/A.",
+        "The value, reference or expression to check for an error." => "Η τιμή, αναφορά ή έκφραση που ελέγχεται για σφάλμα.",
+        "The year. A year from 0 to 1899 is counted from 1900." => "Το έτος. Ένα έτος από 0 έως 1899 υπολογίζεται από το 1900.",
+        "What to return when nothing matches. Left out, the result is #N/A." => {
+            "Τι θα επιστραφεί όταν δεν υπάρχει αντιστοίχιση. Αν παραλειφθεί, το αποτέλεσμα είναι #N/A."
+        }
+        "Which column of the table to return a value from; its first column is 1." => {
+            "Από ποια στήλη του πίνακα θα επιστραφεί τιμή· η πρώτη στήλη είναι η 1."
+        }
+        "Which column to return, counting from 1; 0 returns the whole row." => {
+            "Ποια στήλη θα επιστραφεί, με αρίθμηση από το 1· το 0 επιστρέφει ολόκληρη τη γραμμή."
+        }
+        "Which row of the table to return a value from; its first row is 1." => {
+            "Από ποια γραμμή του πίνακα θα επιστραφεί τιμή· η πρώτη γραμμή είναι η 1."
+        }
+        "Which row to return, counting from 1; 0 returns the whole column." => {
+            "Ποια γραμμή θα επιστραφεί, με αρίθμηση από το 1· το 0 επιστρέφει ολόκληρη τη στήλη."
+        }
+        "Which value to return, counting from 1." => "Ποια τιμή θα επιστραφεί, με αρίθμηση από το 1.",
         _ => return None,
     })
 }

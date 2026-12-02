@@ -1,6 +1,20 @@
 # Localization parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-17 · **Change:** minor (regional formula, filter and array corrections in #2880; main now localizes RaTeX messages, status statistics, macro toasts and Arabic PDF output) · **Target:** Microsoft Excel (Microsoft 365), Excel for Mac 16.113.4
+> **Last reviewed:** 2026-12-03 · **Last updated:** 2026-12-03 · **Change:** major (#2880: manual function-help review in all 24 interface languages and the 2,525-key UI inventory from #3663; earlier: Polish formula language; earlier: Paste Special's Add and Text to Columns' Comma get their own keys); previously minor (Ukrainian Chart is Діаграма); previously minor (Diagram and Decorative Text labels, Diagram distinct from Chart); previously minor (CJK fallback baseline alignment); previously minor (Arabic bidi display, editing and cell reading direction; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (Arabic font fallback; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (number formats honour the `B1`/`B2` calendar prefixes, checked against Excel; earlier: fill-handle and Home › Fill menu labels in every catalog); previously minor (RaTeX equation parser messages follow the interface language); previously minor (status bar statistics, resize tips, picture-in-cell text, sheet notes, Format Control title, equation errors, Goal Seek and macro toasts follow the interface language); previously minor (Arabic PDF export no longer fails when a character or the Arabic font is missing; Arabic PDF cells keep their reading direction and RTL pages mirror); previously minor (Brazilian Portuguese function help); previously minor (Ukrainian Chart is Діаграма); previously minor (Diagram and Decorative Text labels, Diagram distinct from Chart); previously minor (CJK fallback baseline alignment); previously minor (Arabic bidi display, editing and cell reading direction; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (Arabic font fallback; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (number formats honour the `B1`/`B2` calendar prefixes, checked against Excel; earlier: missing translations are listed by `cargo xtask i18n-report` and never fail a check; Arabic text sorts by its letters, not its vowel marks); previously minor (AutoFit estimates Arabic text width from measured glyph widths); previously minor (missing translations are listed by `cargo xtask i18n-report` and never fail a check; Arabic text sorts by its letters, not its vowel marks) · **Target:** Microsoft Excel (Microsoft 365), Excel for Mac 16.113.4
+
+## PR #2880 review (2026-12-03)
+
+Function-help tables now cover the current catalog in all 24 interface languages: 480 distinct
+descriptions and 286 argument labels for each of the 23 translated catalogs. All 70 distinct
+per-argument help descriptions are translated in those catalogs. The audit compared entries with
+their function and argument context, corrected misleading labels and removed a stale F-test
+description. No external machine-translation service was used in this review. Earlier draft rows
+had machine-assisted provenance; current meanings and structures were checked, but native-speaker
+review is still advisable for specialized financial and statistical terminology.
+
+The explicit interface inventory now contains 2,525 keys, including the 99-key addition from
+PR #3663. `cargo xtask i18n-report` uses that inventory and also lists keys found in catalogs but
+not yet recorded there; missing UI translations still fall back to English.
 
 Per-language status against Excel, which ships its UI in dozens of languages (Windows language
 packs cover 100+), with localized function names, argument separators, number and date formats,
@@ -26,7 +40,7 @@ codes in storage. The grid and format previews use the workbook region for numbe
 
 ## Czech catalog audit (2026-11-05)
 
-The Czech interface catalog explicitly covers the 2,426 keys in the current audited
+The Czech interface catalog explicitly covered the 2,426 keys in the then-current audited
 inventory, including diagnostic templates, generated names, macro controls, chart and
 filter dialogs, printing and update prompts. A regression checks this inventory.
 This is catalog coverage; connecting every remaining UI literal is a separate audit.
@@ -39,13 +53,14 @@ variances are equal; its English key and all existing translated help rows chang
 
 ## Function help coverage
 
-Twenty languages have descriptions and argument labels for the current
-515-function catalog: the English source plus Czech, German, Greek, Spanish, French, Italian,
-Japanese, Korean, Dutch, Polish, Brazilian Portuguese, Romanian, Russian, Serbian, Turkish,
-Ukrainian, Vietnamese, Simplified Chinese and Traditional Chinese. Danish, Swedish, Georgian
-and Lithuanian use English help. Each translated table covers 479 distinct
-descriptions and 283 argument keys. Existing Spanish/Russian help and the previously added
-translated hints are reviewed alongside the new rows, preserving their keys and correcting mistranslations. Mathematical variables such as `x`, `y` and `n`, and identifiers
+All 24 interface languages have descriptions and argument labels for the current
+515-function catalog: the English source plus Czech, Danish, German, Greek, Spanish, French, Italian,
+Japanese, Georgian, Korean, Lithuanian, Dutch, Polish, Brazilian Portuguese, Romanian, Russian,
+Serbian, Swedish, Turkish, Ukrainian, Vietnamese, Simplified Chinese and Traditional Chinese. Each
+translated table covers 480 distinct descriptions and 286 argument keys. All 70 per-argument help
+descriptions also resolve in each translated interface catalog. Existing Spanish/Russian help and
+the previously added translated hints are reviewed alongside the new rows, preserving their keys
+and correcting mistranslations. Mathematical variables such as `x`, `y` and `n`, and identifiers
 such as XML/XPath, intentionally stay recognizable.
 
 The existing `i18n/<lang>_functions.rs` representation is shared by all languages. A single
@@ -55,14 +70,12 @@ Help strings are not formula aliases: this expansion does not invent function na
 languages without a formula-name table, nor change engine/API/XLSX syntax. Unknown future
 catalog strings still fall back to English instead of blocking a new function.
 
-New non-Russian rows are machine-assisted translation drafts of GridCraft's own English text
-(Google Translate), with manual corrections for terminology, rounding direction/ties,
-forecast-statistic codes and untranslated rows. A separate agent reviews each translated package
-against the English catalog and argument contexts, including existing rows. Existing GridCraft
-translations take priority where correct. The Traditional Chinese catalog comes from #3271.
-The new rows
-need native-speaker review, especially specialized financial/statistical terminology. Automated
-coverage and syntax checks establish completeness and structure, not linguistic certification.
+Earlier non-Russian rows began as machine-assisted drafts of GridCraft's own English text (Google
+Translate). This review used no machine-translation service: subagents checked every description and
+argument label against function and argument contexts, corrected misleading terminology, and
+removed stale rows. Existing GridCraft translations were retained where correct. Native specialist
+review remains advisable for financial and statistical terminology; automated coverage and syntax
+checks establish completeness and structure, not linguistic certification.
 Serbian additions use the Latin script of the existing interface catalog.
 
 Chart rendering supplies translated generated series names through a resolver callback, including
@@ -121,40 +134,42 @@ Arabic PDF output uses harfrust shaping, Unicode bidi and licensed Noto Arabic g
 - **About 2,200 user-visible strings** in all (heuristic source scan: ~1,700 UI and command
   strings plus ~500 function descriptions), so the ribbon-only languages cover **~12%** and
   Japanese and Portuguese **~43%** (measured count / estimated total).
-- **Canonical file/API formulas, localized cell entry.** Files and APIs keep English names,
-  comma arguments and decimal points. Cell and formula-bar entry support localized aliases and
-  separators for Spanish, Russian, Polish, French, German, Italian, Brazilian Portuguese and Turkish.
-  Spanish also localizes structured-reference specifiers. Russian date/time format editing and
-  German format previews retain canonical storage codes.
-- **Calendars in number formats.** The `B1` (Gregorian) and `B2` (Hijri) calendar prefixes that
-  Arabic Excel writes at the start of a format section are hidden; under `B2` the year, month
-  number, day and the Arabic month and weekday names (`mmm` and `ddd` show the full name) count
-  in the tabular Hijri calendar (leap years 2, 5, 7, 10, 13, 15, 18, 21, 24, 26 and 29 of each
-  30-year cycle), while month and weekday names of a Gregorian date follow the display
-  locale's language. Checked against Excel 16.0 (build 20527, en-US) on every serial from 1 to
-  2,958,465 and about 1,700 format/value pairs: a `[$...]` locale or currency tag before `B2`
-  keeps the date Gregorian; a repeated prefix (`B2B2`) is accepted; any other `B` and digit
-  (`B3`, `B12`, `B1B2`, `dd B2`, `\B2`), or a prefix before a number format (`B10.00`), is
-  rejected (`TEXT` gives `#VALUE!`, a cell shows General); serial 60 shows `#VALUE!` under `B2`
-  for any date or clock part; two-word month names use a no-break space. Differs from Excel:
-  in a `B2` section with a weekday and a month name, Excel prints the weekday for
-  `mmmm`/`mmmmm` after `ddd`/`dddd`, and the weekday numbered by the month (Saturday from
-  month 7) for `ddd`/`dddd` after `mmm`/`mmmm`; a `B2` section showing only the weekday uses
-  the real weekday for serials 0–59 and gives `#VALUE!` for the last days of 9999. Excel's
-  Buddhist-year `b`/`bb`/`bbbb` tokens are not supported.
+- **en-US formats; formulas en-US outside the formula bar.** Function names, `,` argument
+  separator, `.` decimal separator, en-US number and date formats (`crates/numfmt` says "en-US
+  only"). Users ask for localized function names and `;` separators (#45). German with localized
+  numbers and formulas is in PR #163 (open). Polish formula entry is supported in the formula bar
+  (`FormulaLocale::Pl`: 434 Excel-Polish function names, PRAWDA/FAŁSZ, Polish error values and
+  table specifiers, `;` argument and `\` array-column separators, decimal comma; see
+  `formula-input.md`); the Polish interface language selects it.
+  Function help is localized; number and date formats stay English (en-US) in Polish too.
+  The `B1` (Gregorian) and `B2` (Hijri) calendar prefixes that Arabic Excel writes at the start
+  of a format section are hidden; under `B2` the year, month number, day, month names and
+  weekday names (Arabic; `mmm` and `ddd` show the full name) count in the tabular Hijri calendar
+  (leap years 2, 5, 7, 10, 13, 15, 18, 21, 24, 26 and 29 of each 30-year cycle). Checked against
+  Excel 16.0 (build 20527, en-US) on every serial from 1 to 2,958,465 and about 1,700
+  format/value pairs: a `[$...]` locale or currency tag before `B2` keeps the date Gregorian; a
+  repeated prefix (`B2B2`) is accepted; any other `B` and digit (`B3`, `B12`, `B1B2`, `dd B2`,
+  `\B2`), or a prefix before a number format (`B10.00`), is rejected (`TEXT` gives `#VALUE!`, a
+  cell shows General); serial 60 shows `#VALUE!` under `B2` for any date or clock part; two-word
+  month names use a no-break space. Differs from Excel: in a `B2` section with a weekday and a
+  month name, Excel prints the weekday for `mmmm`/`mmmmm` after `ddd`/`dddd`, and the weekday
+  numbered by the month (Saturday from month 7) for `ddd`/`dddd` after `mmm`/`mmmm`; a `B2`
+  section showing only the weekday uses the real weekday for serials 0–59 and gives `#VALUE!`
+  for the last days of 9999. Excel's Buddhist-year `b`/`bb`/`bbbb` tokens are not supported.
 - **Script support.** System-font fallback for CJK, Thai and Hebrew landed in #38 (closes #32;
   #142 is still open pending confirmation). Native CJK fallback also probes Flatpak's read-only
   `/run/host/fonts`, `/run/host/local-fonts` and `/run/host/user-fonts` layouts, so installed
   Noto CJK and WenQuanYi faces can render Chinese without a broad filesystem grant. This does
   not change the installed-font catalogue or add bundled fonts. System CJK fallback faces and
   embedded faces tagged with CJK scripts share the Latin baseline in cells, editors and titles
-  (#1265, #2621); other script, emoji and symbol fallbacks retain their alignment. Lao falls back
-  to Lao Sangam MN / Lao MN (macOS), Leelawadee UI / DokChampa (Windows) or Noto Sans Lao /
-  Phetsarath OT (Linux). Arabic falls back to a system Arabic face, fontconfig's Arabic choice or
-  craft-fonts' Noto Sans Arabic; fontconfig's choice leads these fallbacks, but a UI font with
-  Arabic of its own (DejaVu Sans in the Flatpak) still draws interface Arabic (#229). egui uses
-  harfrust shaping and Unicode bidi layout, so Arabic joins and runs both ways; coverage of
-  scripts other than Arabic still needs verification. **Sheet Right-to-Left**
+  (#1265, #2621); other script, emoji and symbol fallbacks retain their alignment.
+  Lao falls back to Lao Sangam MN / Lao MN (macOS),
+  Leelawadee UI / DokChampa (Windows) or Noto Sans Lao / Phetsarath OT (Linux). Arabic falls back to a system Arabic face, fontconfig's
+  Arabic choice or craft-fonts' Noto Sans Arabic; fontconfig's choice leads these fallbacks, but a UI font with Arabic of its
+  own (DejaVu Sans in the Flatpak) still draws interface Arabic (#229). Indian scripts fall back to Nirmala UI and the
+  per-script faces (Windows), Kohinoor, Noto and Sangam MN (macOS) or Noto Sans and Lohit (Linux, BSD, Flatpak). egui uses
+  harfrust shaping and Unicode bidi layout, so conjuncts and reordered vowel signs render wherever a face is present
+  (`theme::tests::indic_text_is_shaped_not_drawn_letter_by_letter`). **Sheet Right-to-Left**
   (`view.rightToLeft`, Page Layout › Sheet Options, XLSX `rightToLeft`, `.xls` WINDOW2 fRightToLeft) mirrors the grid (#146):
   column A and the row headers on the right, the vertical scrollbar on the left; hit-testing,
   arrow keys, editor, popups and floating objects follow; text follows its cell reading direction inside its box,
@@ -201,7 +216,7 @@ catalog (`crates/ui-egui/src/i18n/`), and a string a catalog lacks shows in Engl
 | English | en | ~2,200 / ~2,200 (100%, source) | yes | Latin: yes | yes | full | — |
 | Simplified Chinese (Mandarin) | zh-Hans | 266 (~12%) | no | CJK system-font fallback (#38); IME unverified; PDF can't export | no | menus only | 8–13 h |
 | Spanish | es | 0 (0%) | no | Latin: yes | no | none | 6–10 h |
-| Hindi | hi | 0 (0%) | no | Devanagari: **no shaping** | no | none | 12–18 h |
+| Hindi | hi | 0 (0%) | no | Devanagari: shaped, system faces | no | none | 12–18 h |
 | Arabic | ar | 0 (0%) | no | shared shaping/bidi; no Arabic UI catalog or mirrored shell; PDF export: shaped and joined, follows cell direction, mirrors RTL sheets; Sheet RTL mirrors the grid (#146) | no | none | 25–35 h |
 | French | fr | 0 (0%) | no | Latin: yes | no | none | 6–10 h |
 | Portuguese | pt-BR | 943 (~43%) | dialogs and tooltips (dialogs take effect with #669) | Latin: yes | no | menus, File view, dialogs | 2–4 h |
@@ -210,12 +225,11 @@ catalog (`crates/ui-egui/src/i18n/`), and a string a catalog lacks shows in Engl
 | German | de | 266 (~12%) | no | Latin: yes | no | menus only | 4–8 h |
 | Italian | it | 971 (~44%) | dialogs, tooltips, pivot pane | Latin: yes | no | menus, File view, dialogs, pivot pane | 3–5 h |
 | Korean | ko | 266 (~12%) | no | Hangul via the CJK fallback; IME unverified | no | menus only | 6–10 h |
+| Vietnamese | vi | 1,170 (~53%) | dialogs, PivotTable pane and tooltips | Latin with stacked diacritics: unverified | no | menus, File view, dialogs, pivot pane | 2–4 h |
 | Turkish | tr | 382 (~17%) | no | Latin: yes | yes | menus only | 4–8 h |
-| Vietnamese | vi | 398 (~18%) | no | Latin with stacked diacritics: unverified | no | menus, File view | 5–9 h |
 
-Russian is described in the current update above. Other shipped languages in this historical table
-include German (de), Czech (cs), French (fr) and Turkish (tr); the German (de) and Dutch (nl) counts
-below predate the current Russian catalog.
+Other shipped languages: Russian (ru), German (de), Czech (cs), French (fr) and Turkish (tr), menus only.
+Other shipped languages: Russian (ru) and German (de), 266 labels each (~12%), menus only; Dutch (nl), 518 labels (~24%): ribbon, context menus, File view, dialog titles and the Options page.
 
 **Total:** catalog work 10–20 h + languages 92–144 h ≈ **100–165 h**. Parallelizes almost fully
 once the catalog covers dialogs and commands. **Needs a human:** native-speaker review of every
@@ -238,19 +252,22 @@ language (none so far) and of localized function names.
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-11-17 | minor | Traditional Chinese gained 79 equation and RaTeX message keys from the new main; formula-message tests check translated placeholders and allow the documented English fallback in catalogs still missing these keys |
+| 2026-11-18 | minor | The fill-handle menus (right-drag menu and Auto Fill Options: Copy Cells, Fill Series, Fill Formatting Only, Fill Without Formatting, Fill Days, Fill Weekdays, Fill Months, Fill Years, and the button's own name) have a row in all 18 non-English catalogs, and Series…, Down and Up from the Home › Fill menu in the nine catalogs that lacked them; the Ukrainian rows that held English are translated. A test fails when one goes missing (#4458). The translations are AI-assisted and not yet reviewed by native speakers |
 | 2026-11-15 | minor | The RaTeX equation parser's messages follow the interface language: its 33 fixed messages are catalog keys, and its 33 messages that carry a piece of the source (a command, token, environment name or count) are read back into templates (`i18n::unfill`) whose translation is filled with the same pieces. A message of another shape, such as RaTeX's internal ones or the chemistry parser's, stays English. 66 new keys in every catalog (#4261) |
 | 2026-11-10 | minor | Ukrainian Chart is `Діаграма`, matching [craft-i18n#211](https://github.com/storytold/craft-i18n/pull/211) and distinct from Diagram (`Схема`) |
 | 2026-11-10 | minor | Diagram and Decorative Text labels in all 18 non-English catalogs; Diagram never repeats the catalog's chart word (German `Schema`, Ukrainian `Схема`, Romanian `Schemă`), see [feature-names.md](feature-names.md) |
 | 2026-11-09 | minor | Arabic PDF export no longer fails on a character the Arabic face lacks (it falls back like other text) or when no Arabic font is available (Arabic is set in the CID font, which has no Arabic glyphs, and a message says so) |
 | 2026-10-31 | minor | System and embedded CJK text fallbacks share the Latin baseline in cells, editors and window titles; other scripts, symbols and emoji keep their alignment |
 | 2026-11-08 | minor | Strings built with `format!` in English now translate their template first and fill it in once (`Language::tr_fill`): status bar statistics and the circular-reference note, the column width / row height drag tip, the formula bar text for a picture in a cell, the Move or Copy and Unhide notes, the Format Control title, the equation editor's error prefix and its own check messages (macro definitions, `%` with a link, nesting, length, matrix-cell and size limits; RaTeX parser errors stay English), and the Goal Seek and macro recorder/runner toasts (#3600, #3602, #3603, #3605, #3607–#3611). 24 new keys in every catalog; Average, Count, Sum and the three existing templates added to the 11 catalogs that lacked them, and Ukrainian's English placeholders for those six replaced. Numbers in these strings keep the `.` decimal point |
+| 2026-11-02 | minor | Vietnamese catalog (`i18n/vi.rs`) expanded to 1,170 entries (~53%), covering every key across all catalogs (dialogs, File backstage, PivotTable pane, print settings, cell styles, conditional formatting, chart types, macros, context menus and tooltips; 0 missing in `cargo xtask i18n-report`) |
 | 2026-10-26 | minor | Arabic PDF cells inherit explicit or contextual direction; wrapped lines retain paragraph direction, and RTL pages mirror cell and object geometry |
 | 2026-10-26 | minor | Shared bidi layout supports Arabic clusters, marks, visual cursor navigation and directional accessibility; cell Context/LTR/RTL is stored separately from sheet RTL and round-trips through XLSX |
 | 2026-10-26 | minor | Arabic text renders in cells and the interface: a system Arabic face (Tahoma, Arial or Segoe UI on Windows, Geeza Pro on macOS, Noto Sans or Naskh Arabic on Linux) joins the script fallbacks, fontconfig's Arabic choice, when it has Arabic letters, leads the Arabic fallbacks and draws Arabic wherever the UI or cell font has none, such as the default cell fonts (part of #229; a UI font with Arabic of its own, such as DejaVu Sans in the Flatpak, still draws interface Arabic, left for a follow-up), and craft-fonts' Noto Sans Arabic is a required face allowed on the web. Workbook fonts without Arabic keep every script fallback. Shaping and bidirectional layout remain separate work |
 | 2026-10-27 | minor | Number formats honour the `B1`/`B2` calendar prefixes: never shown; `B2` renders year, month, day and Arabic month and weekday names in the tabular Hijri calendar (1 Jan 2001 = 6 Shawwal 1421; leap years 2, 5, 7, 10, 13, 15, 18, 21, 24, 26 and 29 of the 30-year cycle, which is what Excel shows). Checked against Excel 16.0 (build 20527, en-US) on every serial and about 1,700 format/value pairs: a locale or currency tag before `B2` keeps the date Gregorian, a misplaced `B` and digit or a prefix before a number format is rejected, serial 60 has no Hijri date, serial 0 shows as serial 1, two-word month names use a no-break space. Not matched: Excel's weekday/month-name mix-ups in one `B2` section and its weekday-only quirks |
 | 2026-10-27 | minor | AutoFit column width, wrapped-row height and PivotTable column fit estimate Arabic letters at ~0.48 em (measured 0.36–0.53 em shaped, Noto Sans/Naskh Arabic and DejaVu Sans) instead of 1 em, Arabic-Indic digits as wide as ASCII digits, and give vowel marks and direction marks no width; vowelled Arabic no longer fits ~3.5× too wide |
+| 2026-10-26 | minor | Paste Special's Add operation and Text to Columns' Comma delimiter are keyed `Paste Special\|Add` and `Text to Columns\|Comma`, so they can be translated apart from the Solver's Add button and the Comma cell style (Spanish: Sumar vs Agregar, Coma vs Millares); every catalog keeps the text it showed |
 | 2026-10-26 | minor | Arabic PDF cells, headers and chart labels support joined letters, combining marks, digits, bold/italic, rotation and grapheme wrapping |
+| 2026-10-30 | minor | `FormulaLocale::Pl`: 434 Excel-Polish function names (every function whose Polish Excel name differs), PRAWDA/FAŁSZ, error values (`#DZIEL/0!`, `#N/D`…), table specifiers with `;` between parts, `;` separators and decimal comma; locale tables generalised (`aliases()`, `boolean_names()`); alias matching folds non-ASCII case (`jeżeli` = `JEŻELI`) |
 | 2026-10-23 | minor | Missing translations are reported, never a failure: `cargo xtask i18n-report` prints, per language, the strings other catalogs translate and it lacks (plus Spanish function help rows keyed by English the function catalog no longer has) and always passes; `cargo xtask ci` runs it first. Coverage and per-language parity tests and tests of one language's exact wording are gone; UI tests take the expected text from the catalog. Duplicate-key, placeholder, context-prefix and line-shape checks stay |
 | 2026-10-21 | minor | Romanian interface (`ro`, Română): 970 labels covering every key of the other catalogs (`crates/ui-egui/src/i18n/ro.rs`), `ro-*` system locales, the View-tab switcher and `app.language.set`; context keys show no prefix (File › Options test). English formulas and formats; AI-assisted draft pending native-speaker review |
 | 2026-10-20 | minor | Japanese: furigana (`rPh` phonetic runs and `<phoneticPr>` in `xl/sharedStrings.xml`) is no longer deleted by an open + save; it is kept on the workbook and written back (a `<phoneticPr>` without runs is kept too, while duplicate texts with different readings keep only the first, reported on open). Display of the readings is still missing (`crates/xlsx/src/tests/phonetic_tests.rs`) |

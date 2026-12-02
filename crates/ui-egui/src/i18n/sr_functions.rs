@@ -1,6 +1,6 @@
 //! Localized worksheet-function help, keyed by the original GridCraft catalog.
-//! Machine-assisted drafts and existing rows are reviewed against the English catalog.
-//! See docs/localization-parity.md for provenance and review limits.
+//! Function-help translations are keyed by the English catalog.
+//! See docs/localization-parity.md for terminology and review notes.
 
 pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("1 for positive, -1 for negative and 0 for zero.", "1 za pozitivno, -1 za negativno i 0 za nulu."),
@@ -13,6 +13,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Statistika modela FORECAST.ETS: 1 alfa, 2 beta, 3 gama, 4 MASE, 5 SMAPE, 6 MAE, 7 RMSE, 8 veličina koraka.",
     ),
     ("A subtotal that can skip hidden rows.", "Međuzbir koji može preskočiti skrivene redove."),
+    ("A value from a PivotTable report, by value field and items.", "Vrednost iz izveštaja izvedene tabele, prema polju vrednosti i stavkama."),
     ("Absolute value (modulus) of a complex number.", "Apsolutna vrednost (modul) kompleksnog broja."),
     ("Absolute value of a number.", "Apsolutna vrednost broja."),
     ("Accrued interest of a security paying interest at maturity.", "Obračunata kamata na hartiju od vrednosti koja isplaćuje kamatu po dospeću."),
@@ -155,7 +156,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Broji dane između dva datuma u godini od 360 dana (US ili evropski metod).",
     ),
     ("Counts empty cells and empty text in a range.", "Broji prazne ćelije tabele i prazan tekst u opsegu."),
-    ("Counts how many values fall into each bin, as a vertical array.", "Broji koliko vrednosti pada u svaku korpu, kao vertikalni niz."),
+    ("Counts how many values fall into each bin, as a vertical array.", "Broji koliko vrednosti spada u svaki interval klase, kao vertikalni niz."),
     (
         "Counts non-blank cells in a field of the matching records (or the matching records).",
         "Broji ćelije tabele koje nisu prazne u polju podudarnih zapisa (ili odgovarajućih zapisa).",
@@ -168,7 +169,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Counts the cells that meet every condition.", "Broji ćelije tabele koje ispunjavaju svaki uslov."),
     ("Counts the characters in a text.", "Broji znakove u tekstu."),
     ("Counts the columns in an array or range.", "Broji kolone u nizu ili opsegu."),
-    ("Counts the items in a cube set (no cube connections; #N/A).", "Broji stavke u skupu kocki (bez veza kocke; #N/A)."),
+    ("Counts the items in a cube set (no cube connections; #N/A).", "Broji stavke u skupu članova kocke (bez veza sa kockom; #N/A)."),
     ("Counts the non-empty values.", "Broji vrednosti koje nisu prazne."),
     ("Counts the numbers.", "Broji brojeve."),
     ("Counts the rows in an array or range.", "Broji redove u nizu ili opsegu."),
@@ -184,7 +185,10 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Counts working days between two dates with a custom weekend, excluding holidays.",
         "Broji radne dane između dva datuma sa prilagođenim vikendom, isključujući praznike.",
     ),
-    ("Creates a link; the cell shows the friendly name, or the link itself.", "Pravi vezu; ćelija prikazuje naziv za prikaz ili samu vezu."),
+    (
+        "Creates a link; the cell shows the friendly name, or the link itself.",
+        "Pravi hipervezu; ćelija prikazuje naziv za prikaz ili samu hipervezu.",
+    ),
     ("Creates a reusable custom function.", "Kreira prilagođenu funkciju za višekratnu upotrebu."),
     ("Cumulative beta probability.", "Kumulativna beta verovatnoća."),
     ("Cumulative lognormal probability.", "Kumulativna lognormalna verovatnoća."),
@@ -221,7 +225,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Extracts the first match, all matches or the capture groups of a regular expression.",
         "Izdvaja prvo podudaranje, sva podudaranja ili grupe za hvatanje regularnog izraza.",
     ),
-    ("F distribution density or left-tailed probability.", "F gustina raspodele ili levostrana verovatnoća."),
+    ("F distribution density or left-tailed probability.", "Gustina F-raspodele ili verovatnoća levog repa."),
     ("Factorial of a number.", "Faktorijal broja."),
     ("Fetches data from a web service (not available; returns #VALUE!).", "Dohvata podatke sa veb usluge (nije dostupno; vraća #VALUE!)."),
     (
@@ -501,7 +505,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Returns the logical value TRUE.", "Vraća logičku vrednost TRUE."),
     ("Returns the minute (0-59) of a time.", "Vraća minut (0-59) vremena."),
     ("Returns the month (1-12) of a date.", "Vraća mesec (1-12) datuma."),
-    ("Returns the nth member of a cube set (no cube connections; #N/A).", "Vraća n-ti član skupa kocke (bez veza kocke; #N/A)."),
+    ("Returns the nth member of a cube set (no cube connections; #N/A).", "Vraća n-tog člana skupa članova kocke (bez veza sa kockom; #N/A)."),
     (
         "Returns the number identifying an error value, or #N/A if it is not an error.",
         "Vraća broj koji identifikuje vrednost greške, ili #N/A ako nije greška.",
@@ -696,6 +700,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("data_all", "svi_podaci"),
     ("data_array", "niz_podataka"),
     ("data_completion", "kompletiranje_podataka"),
+    ("data_field", "polje_vrednosti"),
     ("data_subset", "podskup_podataka"),
     ("database", "baza_podataka"),
     ("date", "datum"),
@@ -722,7 +727,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("expected_range", "očekivani_opseg"),
     ("expression", "izraz"),
     ("factor", "faktor"),
-    ("field", "polje_baze_podataka"),
+    ("field", "polje"),
     ("field_headers", "zaglavlja_polja"),
     ("field_relationship", "odnos_između_polja"),
     ("filter_array", "niz_filtera"),
@@ -761,6 +766,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("inumber", "kompleksni_broj"),
     ("investment", "investicija"),
     ("issue", "datum_izdavanja"),
+    ("item", "stavka"),
     ("k", "k"),
     ("known_xs", "poznate_x_vrednosti"),
     ("known_ys", "poznate_y_vrednosti"),
@@ -799,7 +805,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("new_text", "novi_tekst"),
     ("new_xs", "nove_x_vrednosti"),
     ("no_commas", "izostaviti_separatore_grupa_cifara"),
-    ("no_switch", "ne_menjajte_metod_amortizacije"),
+    ("no_switch", "ne_prebacivati_na_linearnu_amortizaciju"),
     ("nominal_rate", "nominalna_stopa"),
     ("nper", "broj_perioda"),
     ("npery", "periodi_godišnje"),
@@ -825,6 +831,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("per", "period"),
     ("percent", "procenat"),
     ("period", "period"),
+    ("pivot_table", "izvedena_tabela"),
     ("places", "broj_izlaznih_cifara"),
     ("pmt", "plaćanje"),
     ("population_s", "broj_uspeha_u_populaciji"),

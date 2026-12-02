@@ -4,44 +4,8 @@
 /// Returns the Portuguese translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
-        "3 Arrows" => "3 setas",
-        "3 Symbols" => "3 símbolos",
-        "3 Traffic Lights" => "3 semáforos",
-        "4 Ratings" => "4 classificações",
-        "5 Arrows" => "5 setas",
-        "5 Quarters" => "5 quartos",
-        "Applies to" => "Aplica-se a",
-        "Apply" => "Aplicar",
-        "Formula" => "Fórmula",
-        "Maximum" => "Máximo",
-        "Minimum" => "Mínimo",
-        "New Formatting Rule" => "Nova regra de formatação",
-        "New Rule…" => "Nova regra…",
-        "No Border" => "Sem borda",
-        "Percent" => "Percentual",
-        "and" => "e",
-        "Borders|None" => "Nenhum",
-        "Report Layout|Outline" => "Estrutura de Tópicos",
-        "a linked (not embedded) picture was skipped" => "A imagem vinculada (não incorporada) foi ignorada.",
-        "missing picture {target}" => "Imagem ausente: {target}.",
-        "chart {target} has no supported plot and was skipped" => "O gráfico {target} não tem um tipo de gráfico compatível e foi ignorado.",
-        "a histogram, waterfall, treemap… chart without its chart part was skipped" => {
-            "O gráfico de histograma, cascata, mapa de árvore… sem a parte de gráfico foi ignorado."
-        }
-        "an embedded object (diagram, OLE…) was skipped" => "O objeto incorporado (diagrama, OLE…) foi ignorado.",
-        "grouped shapes are not supported and were skipped" => "Formas agrupadas não têm suporte e foram ignoradas.",
-        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => {
-            "Importação XLSB somente dos dados: as fórmulas se tornam os resultados salvos e não serão recalculadas. A formatação, os gráficos, as imagens, as macros e outros recursos não são importados; datas, moeda e porcentagens podem ser exibidas como números. Salve um novo arquivo .xlsx; não há suporte para salvar como XLSB."
-        }
-        "XLSB module sheets were skipped." => "As planilhas de módulo XLSB foram ignoradas.",
-        "XLSB non-worksheet sheets were skipped." => "As planilhas XLSB que não são planilhas de cálculo foram ignoradas.",
-        "Unsupported XLSB future-record and alternate-content blocks were skipped." => {
-            "Os blocos de registros futuros e de conteúdo alternativo não compatíveis do XLSB foram ignorados."
-        }
-        "Invalid XLSB merged ranges were skipped." => "Os intervalos mesclados inválidos do XLSB foram ignorados.",
-        "{count} items in this file were handled differently. First: {warning}" => {
-            "{count} itens deste arquivo foram processados de forma diferente. Primeiro: {warning}"
-        }
+        "Linear Trend" => "Tendência Linear",
+        "Growth Trend" => "Tendência de Crescimento",
         "Diagram" => "Diagrama",
         "Decorative Text" => "Texto decorativo",
         "Paste" => "Colar",
@@ -335,6 +299,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Point" => "Apontar",
         "Calculate" => "Calcular",
         "Select destination and press Enter or choose Paste" => "Selecione o destino e pressione Enter ou escolha Colar",
+        "Extend Selection" => "Estender Seleção",
+        "Add or Remove Selection" => "Adicionar ou Remover Seleção",
         "General" => "Geral",
         "Number" => "Número",
         "Currency" => "Moeda",
@@ -419,6 +385,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Recent" => "Recentes",
         "No recent workbooks yet." => "Ainda não há pastas de trabalho recentes.",
         "More workbooks" => "Mais pastas de trabalho",
+        "More entries not shown" => "Mais itens não exibidos",
         "Modified" => "Modificado",
         "Not available" => "Indisponível",
         "Just now" => "Agora mesmo",
@@ -459,6 +426,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save the workbook under another name or in another folder." => "Salve a pasta de trabalho com outro nome ou em outra pasta.",
         "Print Active Sheets" => "Imprimir planilhas ativas",
         "Print Entire Workbook" => "Imprimir toda a pasta de trabalho",
+        "Print Selection" => "Imprimir seleção",
         "Fit Sheet on One Page" => "Ajustar planilha em uma página",
         "Page Setup…" => "Configurar página…",
         "Page {page}" => "Página {page}",
@@ -752,6 +720,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Description (optional):" => "Descrição (opcional):",
         "Fits inside the selected cell and moves with its content." => "Ajusta-se dentro da célula selecionada e move-se com o conteúdo dela.",
         "Choose a PNG or JPEG no larger than 16 MB." => "Escolha um PNG ou JPEG de no máximo 16 MB.",
+        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+            "Esta pasta de trabalho tem uma tabela dinâmica com um campo de valor «Contagem distinta». No arquivo .xlsx ela é salva como uma Contagem comum, com um marcador que só o GridCraft lê; Atualizar no Excel a transforma em contagem comum."
+        }
         "About" => "Sobre",
         "Contributors" => "Colaboradores",
         "Models" => "Modelos",
@@ -836,7 +807,21 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Cell Color" => "Cor da Célula",
         "A to Z" => "De A a Z",
         "Z to A" => "De Z a A",
-        "+ Add Level" => "+ Adicionar Nível",
+        "Add Level" => "Adicionar Nível",
+        "Delete Level" => "Excluir Nível",
+        "Copy Level" => "Copiar Nível",
+        "Move Up" => "Mover para Cima",
+        "Move Down" => "Mover para Baixo",
+        "Order" => "Ordem",
+        "Sort On" => "Classificar em",
+        "Sort|Column" => "Coluna",
+        "Column {letters}" => "Coluna {letters}",
+        "Smallest to Largest" => "Do Menor para o Maior",
+        "Largest to Smallest" => "Do Maior para o Menor",
+        "Close the Sort dialog before switching or changing worksheets." => {
+            "Feche a caixa de diálogo Classificar antes de alternar ou alterar planilhas."
+        }
+        "Return to the original worksheet to sort, or cancel." => "Volte para a planilha original para classificar ou cancele.",
         "New…" => "Novo…",
         "Edit…" => "Editar…",
         "Name" => "Nome",
@@ -856,6 +841,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Line" => "Linhas",
         "Line with Markers" => "Linhas com Marcadores",
         "Stacked Line" => "Linhas Empilhadas",
+        "100% Stacked Line" => "Linhas 100% Empilhadas",
+        "100% Stacked Line with Markers" => "Linhas 100% Empilhadas com Marcadores",
         "Pie" => "Pizza",
         "Doughnut" => "Rosca",
         "Area" => "Área",
@@ -1068,7 +1055,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show" => "Mostrar",
         "Generated|Column" => "Coluna",
         "Generated|Row" => "Linha",
-        "Book" => "Pasta",
+        "Book" => "Pasta de trabalho",
         "Sheet" => "Planilha",
         "Count Numbers" => "Contar números",
         "Type to filter…" => "Digite para filtrar…",
@@ -1087,6 +1074,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Check Again" => "Verificar novamente",
         "Collapse dialog" => "Recolher caixa de diálogo",
         "Expand dialog" => "Expandir caixa de diálogo",
+        "Distinct Count" => "Contagem distinta",
+        "Summarize by Distinct Count" => "Resumir por contagem distinta",
+        "A calculated field can't use Distinct Count." => "Um campo calculado não pode usar «Contagem distinta».",
         "Numerical Count" => "Contagem Numérica",
         "Circular References: {cell}" => "Referências Circulares: {cell}",
         "Width: {chars} ({pixels} pixels)" => "Largura: {chars} ({pixels} pixels)",
@@ -1187,6 +1177,203 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "\\@char has non-numeric argument {argument}" => "\\@char tem um argumento não numérico {argument}",
         "\\@char with invalid code point {code}" => "\\@char com ponto de código inválido {code}",
         "Invalid environment name character: {character}" => "Caractere inválido no nome do ambiente: {character}",
+        "Copy Cells" => "Copiar Células",
+        "Fill Series" => "Preencher Série",
+        "Fill Formatting Only" => "Preencher Somente Formatos",
+        "Fill Without Formatting" => "Preencher Sem Formatação",
+        "Fill Days" => "Preencher Dias",
+        "Fill Weekdays" => "Preencher Dias Úteis",
+        "Fill Months" => "Preencher Meses",
+        "Fill Years" => "Preencher Anos",
+        "Auto Fill Options" => "Opções de Autopreenchimento",
+        // Conditional formatting: colour scales.
+        "New Formatting Rule" => "Nova Regra de Formatação",
+        "Edit Formatting Rule" => "Editar Regra de Formatação",
+        "Select a Rule Type" => "Selecionar um Tipo de Regra",
+        "Edit the Rule Description" => "Editar a Descrição da Regra",
+        "Format all cells based on their values" => "Formatar todas as células com base em seus valores",
+        "Format only cells that contain" => "Formatar apenas células que contenham",
+        "Format only top or bottom ranked values" => "Formatar apenas valores classificados acima ou abaixo",
+        "Format only values that are above or below average" => "Formatar apenas valores acima ou abaixo da média",
+        "Format only unique or duplicate values" => "Formatar apenas valores exclusivos ou duplicados",
+        "Use a formula to determine which cells to format" => "Usar uma fórmula para determinar quais células devem ser formatadas",
+        "This rule type isn't available yet." => "Este tipo de regra ainda não está disponível.",
+        "Format Style:" => "Estilo de Formatação:",
+        "2-Color Scale" => "Escala de 2 Cores",
+        "3-Color Scale" => "Escala de 3 Cores",
+        "Midpoint" => "Ponto Médio",
+        "Lowest value" => "Valor mais baixo",
+        "Highest value" => "Valor mais alto",
+        "Percent" => "Porcentagem",
+        "Percentile" => "Percentil",
+        "Formula" => "Fórmula",
+        "More Rules…" => "Mais Regras…",
+        "3 Arrows" => "3 setas",
+        "3 Symbols" => "3 símbolos",
+        "3 Traffic Lights" => "3 semáforos",
+        "4 Ratings" => "4 classificações",
+        "5 Arrows" => "5 setas",
+        "5 Quarters" => "5 quartos de círculo",
+        "Applies to" => "Aplica-se a",
+        "Apply" => "Aplicar",
+        "Maximum" => "Máximo",
+        "Minimum" => "Mínimo",
+        "New Rule…" => "Nova regra…",
+        "No Border" => "Sem borda",
+        "and" => "e",
+        "Borders|None" => "Sem bordas",
+        "Report Layout|Outline" => "Estrutura de tópicos",
+        "a linked (not embedded) picture was skipped" => "A imagem vinculada (não incorporada) foi ignorada.",
+        "missing picture {target}" => "Imagem ausente: {target}.",
+        "chart {target} has no supported plot and was skipped" => "O gráfico {target} não tem um tipo de gráfico compatível e foi ignorado.",
+        "a histogram, waterfall, treemap… chart without its chart part was skipped" => {
+            "O gráfico de histograma, cascata, mapa de árvore… sem a parte de gráfico foi ignorado."
+        }
+        "an embedded object (diagram, OLE…) was skipped" => "O objeto incorporado (diagrama, OLE…) foi ignorado.",
+        "grouped shapes are not supported and were skipped" => "Formas agrupadas não têm suporte e foram ignoradas.",
+        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => {
+            "Importação XLSB somente dos dados: as fórmulas se tornam os resultados salvos e não serão recalculadas. A formatação, os gráficos, as imagens, as macros e outros recursos não são importados; datas, moeda e porcentagens podem ser exibidas como números. Salve um novo arquivo .xlsx; não há suporte para salvar como XLSB."
+        }
+        "XLSB module sheets were skipped." => "As planilhas de módulo XLSB foram ignoradas.",
+        "XLSB non-worksheet sheets were skipped." => "As abas XLSB que não são planilhas de cálculo foram ignoradas.",
+        "Unsupported XLSB future-record and alternate-content blocks were skipped." => {
+            "Os blocos de registros futuros e de conteúdo alternativo não compatíveis do XLSB foram ignorados."
+        }
+        "Invalid XLSB merged ranges were skipped." => "Os intervalos mesclados inválidos do XLSB foram ignorados.",
+        "{count} items in this file were handled differently. First: {warning}" => {
+            "{count} itens deste arquivo foram processados de forma diferente. Primeiro: {warning}"
+        }
+        "+ Add Level" => "+ Adicionar Nível",
+        "0 or left out: exact match. -1: exact match or the next smaller value. 1: exact match or the next larger value. 2: wildcards *, ? and ~." => {
+            "0 ou omitido: correspondência exata. -1: correspondência exata ou o próximo valor menor. 1: correspondência exata ou o próximo valor maior. 2: curingas *, ? e ~."
+        }
+        "1 or left out: first to last. -1: last to first. 2: binary search of ascending values. -2: binary search of descending values." => {
+            "1 ou omitido: do primeiro ao último. -1: do último ao primeiro. 2: pesquisa binária de valores em ordem crescente. -2: pesquisa binária de valores em ordem decrescente."
+        }
+        "1 or left out: the largest value up to the lookup value (sorted ascending). 0: an exact match. -1: the smallest value from the lookup value up (sorted descending)." => {
+            "1 ou omitido: o maior valor até o valor procurado (ordem crescente). 0: correspondência exata. -1: o menor valor a partir do valor procurado (ordem decrescente)."
+        }
+        "A condition that is TRUE or FALSE; the first one that is TRUE gives the result." => {
+            "Uma condição que resulta em TRUE ou FALSE; a primeira condição TRUE determina o resultado."
+        }
+        "A condition, value or range that is TRUE or FALSE. AND is TRUE when all of them are." => {
+            "Uma condição, valor ou intervalo que resulta em TRUE ou FALSE. AND resulta em TRUE quando todos resultam."
+        }
+        "A condition, value or range that is TRUE or FALSE. OR is TRUE when any of them is." => {
+            "Uma condição, valor ou intervalo que resulta em TRUE ou FALSE. OR resulta em TRUE quando qualquer um resulta."
+        }
+        "A number format as text, such as \"0.00\", \"#,##0\" or \"yyyy-mm-dd\"." => {
+            "Um formato numérico como texto, por exemplo, \"0.00\", \"#,##0\" ou \"yyyy-mm-dd\"."
+        }
+        "A number, cell or range among which to find the largest number." => "Um número, célula ou intervalo no qual encontrar o maior número.",
+        "A number, cell or range among which to find the smallest number." => "Um número, célula ou intervalo no qual encontrar o menor número.",
+        "A number, cell or range to average. Text, logical values and blank cells in ranges are skipped." => {
+            "Um número, célula ou intervalo para calcular a média. Em intervalos, textos, valores lógicos e células vazias são ignorados."
+        }
+        "A number, cell, range or expression to add. Text and logical values in ranges are skipped." => {
+            "Um número, célula, intervalo ou expressão para somar. Em intervalos, textos e valores lógicos são ignorados."
+        }
+        "A range or array whose items are multiplied with those of the others at the same position, then added." => {
+            "Um intervalo ou matriz cujos itens são multiplicados pelos itens na mesma posição nos outros intervalos e, em seguida, somados."
+        }
+        "A range whose cells are tested against the criteria that follows it." => "Um intervalo cujas células são testadas com o critério seguinte.",
+        "A text, number or cell to join." => "Um texto, número ou célula para concatenar.",
+        "A text, number, cell or range to join." => "Um texto, número, célula ou intervalo para concatenar.",
+        "A value or expression that is TRUE or FALSE, to turn the other way round." => {
+            "Um valor ou expressão que resulta em TRUE ou FALSE, para inverter."
+        }
+        "A value, cell or range whose non-blank entries are counted." => "Um valor, célula ou intervalo cujas entradas não vazias são contadas.",
+        "A value, cell or range whose numbers are counted." => "Um valor, célula ou intervalo cujos números são contados.",
+        "A value, reference or expression to choose from." => "Um valor, referência ou expressão para escolher.",
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first column sorted ascending." => {
+            "FALSE encontra uma correspondência exata. TRUE ou omitido encontra o valor menor mais próximo; a primeira coluna precisa estar em ordem crescente."
+        }
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first row sorted ascending." => {
+            "FALSE encontra uma correspondência exata. TRUE ou omitido encontra o valor menor mais próximo; a primeira linha precisa estar em ordem crescente."
+        }
+        "For a reference made of several areas, which area to use; the first is 1." => {
+            "Em uma referência com várias áreas, indica qual área usar; a primeira é 1."
+        }
+        "How many characters to take from the end. Left out, 1." => "Quantidade de caracteres a extrair do fim. Se omitido, 1.",
+        "How many characters to take from the start. Left out, 1." => "Quantidade de caracteres a extrair do início. Se omitido, 1.",
+        "How many characters to take." => "Quantidade de caracteres a extrair.",
+        "How many decimal places to round to: 0 rounds to a whole number, a negative number to tens, hundreds and so on." => {
+            "Quantidade de casas decimais para arredondar: 0 arredonda para um número inteiro; um número negativo, para dezenas, centenas e assim por diante."
+        }
+        "TRUE leaves empty cells out; FALSE joins them too." => "TRUE exclui as células vazias; FALSE também as concatena.",
+        "The cells tested against the criteria." => "As células testadas com o critério.",
+        "The cells to add." => "As células a somar.",
+        "The cells to add. Left out, the cells of the range are added." => "As células a somar. Se omitido, as células do intervalo são somadas.",
+        "The cells to average." => "As células para calcular a média.",
+        "The cells to average. Left out, the cells of the range are averaged." => {
+            "As células para calcular a média. Se omitido, a média é calculada com as células do intervalo."
+        }
+        "The cells to count in." => "As células nas quais contar.",
+        "The condition a cell must meet: a number, an expression or text, such as 32, \">32\", B4 or \"apples\"." => {
+            "A condição que uma célula deve atender: um número, uma expressão ou texto, como 32, \">32\", B4 ou \"maçãs\"."
+        }
+        "The condition to check: any value or expression that is TRUE or FALSE." => {
+            "A condição a verificar: qualquer valor ou expressão que resulte em TRUE ou FALSE."
+        }
+        "The day of the month. Days beyond the month carry into the months after or before." => {
+            "O dia do mês. Dias além dos limites do mês avançam para os meses seguintes ou anteriores."
+        }
+        "The month, 1 to 12. Months beyond that carry into the years after or before." => {
+            "O mês, de 1 a 12. Valores além desse intervalo avançam para os anos seguintes ou anteriores."
+        }
+        "The number to round away from zero." => "O número a arredondar para longe de zero.",
+        "The number to round toward zero." => "O número a arredondar em direção a zero.",
+        "The number to round." => "O número a arredondar.",
+        "The number, date or time to format." => "O número, a data ou o horário a formatar.",
+        "The position of the first character to take; the text starts at 1." => "A posição do primeiro caractere a extrair; o texto começa em 1.",
+        "The range or array to return a value from, as long as the lookup array." => {
+            "O intervalo ou matriz do qual retornar um valor, com o mesmo comprimento da matriz de pesquisa."
+        }
+        "The range or array to take a value from." => "O intervalo ou matriz de onde obter um valor.",
+        "The result when the condition before it is the first that is TRUE." => {
+            "O resultado quando a condição anterior é a primeira que resulta em TRUE."
+        }
+        "The result when the condition is FALSE. Left out, IF returns FALSE." => {
+            "O resultado quando a condição é FALSE. Se omitido, IF retorna FALSE."
+        }
+        "The result when the condition is TRUE." => "O resultado quando a condição é TRUE.",
+        "The result when the value is #N/A." => "O resultado quando o valor é #N/A.",
+        "The result when the value is an error, such as #N/A, #VALUE! or #DIV/0!." => {
+            "O resultado quando o valor é um erro, como #N/A, #VALUE! ou #DIV/0!."
+        }
+        "The row, column or array to search." => "A linha, coluna ou matriz na qual pesquisar.",
+        "The single row or column to search." => "A única linha ou coluna na qual pesquisar.",
+        "The table to search, with the values looked up in its first column." => {
+            "A tabela na qual pesquisar; os valores procurados ficam na primeira coluna."
+        }
+        "The table to search, with the values looked up in its first row." => {
+            "A tabela na qual pesquisar; os valores procurados ficam na primeira linha."
+        }
+        "The text put between the joined values; it may be empty." => "O texto inserido entre os valores concatenados; pode estar vazio.",
+        "The text to remove extra spaces from." => "O texto do qual remover espaços extras.",
+        "The text to take characters from." => "O texto do qual extrair caracteres.",
+        "The text whose characters are counted." => "O texto cujos caracteres são contados.",
+        "The value to find in the first column of the table." => "O valor a encontrar na primeira coluna da tabela.",
+        "The value to find in the first row of the table." => "O valor a encontrar na primeira linha da tabela.",
+        "The value to find." => "O valor a encontrar.",
+        "The value to search for." => "O valor a pesquisar.",
+        "The value, reference or expression to check for #N/A." => "O valor, referência ou expressão a verificar quanto a #N/A.",
+        "The value, reference or expression to check for an error." => "O valor, referência ou expressão a verificar quanto a erros.",
+        "The year. A year from 0 to 1899 is counted from 1900." => "O ano. Um ano de 0 a 1899 é contado a partir de 1900.",
+        "What to return when nothing matches. Left out, the result is #N/A." => {
+            "O que retornar quando nada corresponder. Se omitido, o resultado é #N/A."
+        }
+        "Which column of the table to return a value from; its first column is 1." => {
+            "A coluna da tabela da qual retornar um valor; a primeira coluna é 1."
+        }
+        "Which column to return, counting from 1; 0 returns the whole row." => {
+            "A coluna a retornar, contada a partir de 1; 0 retorna a linha inteira."
+        }
+        "Which row of the table to return a value from; its first row is 1." => "A linha da tabela da qual retornar um valor; a primeira linha é 1.",
+        "Which row to return, counting from 1; 0 returns the whole column." => {
+            "A linha a retornar, contada a partir de 1; 0 retorna a coluna inteira."
+        }
+        "Which value to return, counting from 1." => "O valor a retornar, contado a partir de 1.",
         _ => return None,
     })
 }

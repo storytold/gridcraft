@@ -1,6 +1,6 @@
 //! Localized worksheet-function help, keyed by the original GridCraft catalog.
-//! Machine-assisted drafts and existing rows are reviewed against the English catalog.
-//! See docs/localization-parity.md for provenance and review limits.
+//! Function-help translations are keyed by the English catalog.
+//! See docs/localization-parity.md for terminology and review notes.
 
 pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("1 for positive, -1 for negative and 0 for zero.", "1 pentru pozitiv, -1 pentru negativ și 0 pentru zero."),
@@ -13,6 +13,10 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Statistică a modelului FORECAST.ETS: 1 alfa, 2 beta, 3 gama, 4 MASE, 5 SMAPE, 6 MAE, 7 RMSE, 8 mărimea pasului.",
     ),
     ("A subtotal that can skip hidden rows.", "Un subtotal care poate sări peste rândurile ascunse."),
+    (
+        "A value from a PivotTable report, by value field and items.",
+        "O valoare dintr-un raport de tabel pivot, în funcție de câmpul de valori și de elemente.",
+    ),
     ("Absolute value (modulus) of a complex number.", "Valoarea absolută (modul) a unui număr complex."),
     ("Absolute value of a number.", "Valoarea absolută a unui număr."),
     ("Accrued interest of a security paying interest at maturity.", "Dobândă acumulată a unui titlu de valoare care plătește dobândă la scadență."),
@@ -186,7 +190,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Counts the cells that meet every condition.", "Numărează celulele foii de calcul care îndeplinesc fiecare condiție."),
     ("Counts the characters in a text.", "Numărează caracterele dintr-un text."),
     ("Counts the columns in an array or range.", "Numărează coloanele dintr-o matrice sau interval."),
-    ("Counts the items in a cube set (no cube connections; #N/A).", "Numărează elementele dintr-un set de cuburi (fără conexiuni cub; #N/A)."),
+    ("Counts the items in a cube set (no cube connections; #N/A).", "Numără elementele unui set de membri ai cubului (fără conexiune la cub; #N/A)."),
     ("Counts the non-empty values.", "Contorizează valorile nevide."),
     ("Counts the numbers.", "Numărează numerele."),
     ("Counts the rows in an array or range.", "Numărează rândurile dintr-o matrice sau interval."),
@@ -236,7 +240,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Excess kurtosis of a sample.", "Excesul de curtoză al unui eșantion."),
     ("Exponential curve coefficients and optional regression statistics.", "Coeficienți de curbă exponențială și statistici de regresie opționale."),
     ("Exponential distribution density or probability.", "Densitatea sau probabilitatea distribuției exponențiale."),
-    ("Exponential of a complex number.", "Exponenţialul unui număr complex."),
+    ("Exponential of a complex number.", "Exponențiala unui număr complex."),
     (
         "Extracts data from XML with an XPath (not available; returns #VALUE!).",
         "Extrage datele din XML cu un XPath (nu este disponibil; returnează #VALUE!).",
@@ -596,7 +600,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Returns the month (1-12) of a date.", "Returnează luna (1-12) a unei date."),
     (
         "Returns the nth member of a cube set (no cube connections; #N/A).",
-        "Returnează al n-lea membru al unui set de cuburi (fără conexiuni cub; #N/A).",
+        "Returnează al n-lea membru al unui set de membri ai cubului (fără conexiune la cub; #N/A).",
     ),
     (
         "Returns the number identifying an error value, or #N/A if it is not an error.",
@@ -810,6 +814,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("data_all", "toate_datele"),
     ("data_array", "matrice_de_date"),
     ("data_completion", "completarea_datelor"),
+    ("data_field", "câmp_de_valori"),
     ("data_subset", "subsetul_de_date"),
     ("database", "baza_de_date"),
     ("date", "data"),
@@ -836,7 +841,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("expected_range", "interval_așteptat"),
     ("expression", "expresie"),
     ("factor", "factor"),
-    ("field", "câmpul_bazei_de_date"),
+    ("field", "câmp"),
     ("field_headers", "anteturi_de_câmp"),
     ("field_relationship", "relația_dintre_câmpuri"),
     ("filter_array", "matrice_de_filtrare"),
@@ -875,6 +880,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("inumber", "număr_complex"),
     ("investment", "investiție"),
     ("issue", "data_emiterii"),
+    ("item", "element"),
     ("k", "k"),
     ("known_xs", "valori_x_cunoscute"),
     ("known_ys", "valori_y_cunoscute"),
@@ -913,7 +919,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("new_text", "text_nou"),
     ("new_xs", "noi_valori_x"),
     ("no_commas", "omite_separatorii_de_grupuri_de_cifre"),
-    ("no_switch", "nu_schimbați_metoda_de_amortizare"),
+    ("no_switch", "nu_comuta_la_amortizare_liniară"),
     ("nominal_rate", "rata_nominală"),
     ("nper", "numărul_de_perioade"),
     ("npery", "perioade_pe_an"),
@@ -939,6 +945,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("per", "perioada"),
     ("percent", "proporție"),
     ("period", "perioada"),
+    ("pivot_table", "tabel_pivot"),
     ("places", "numărul_de_cifre_de_ieșire"),
     ("pmt", "plată"),
     ("population_s", "numărul_de_succese_din_populație"),

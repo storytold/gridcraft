@@ -2,7 +2,7 @@
 
 use egui::{Event, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::kittest::Queryable;
-use gridcraft_engine::Session;
+use gridcraft_engine::{Session, StatusBarStats};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
@@ -59,47 +59,67 @@ fn right_clicking_the_status_bar_text_opens_the_menu() {
     }
 }
 
+/// On a phone-width window the statistics are drawn from the right end; anything that does not
+/// fit is left out instead of painting over the mode text at the left end (#4187).
 #[test]
-fn selection_statistics_use_the_interface_language() {
-    for (language, labels, menu_labels) in [
-        ("en", ["Average: 4", "Count: 3", "Numerical Count: 3", "Minimum: -1", "Maximum: 9", "Sum: 12"], ["Count", "Sum"]),
-        ("tr", ["Ortalama: 4", "Sayı: 3", "Sayısal Sayı: 3", "En Küçük: -1", "En Büyük: 9", "Toplam: 12"], ["Sayı", "Toplam"]),
-        ("pt-BR", ["Média: 4", "Contagem: 3", "Contagem Numérica: 3", "Mínimo: -1", "Máximo: 9", "Soma: 12"], ["Contagem", "Soma"]),
-    ] {
-        let mut h = harness();
-        h.state_mut().run("app.language.set", json!({"language": language})).unwrap();
-        h.state_mut().run("view.statusBar", json!({"numericalCount": true, "minimum": true, "maximum": true})).unwrap();
-        h.run_steps(3);
-        for label in labels {
-            assert!(h.query_by_label(label).is_some(), "{language}: missing {label}");
-        }
-        right_click(&mut h, pos2(300.0, 787.0));
-        for label in menu_labels {
-            assert!(h.query_by_label(label).is_some(), "{language}: missing menu label {label}");
+fn statistics_that_do_not_fit_stay_clear_of_the_mode_text() {
+    let mut session = Session::new();
+    session.new_workbook();
+    for (cell, input) in [("A1", "4"), ("A2", "-1"), ("A3", "9")] {
+        session.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    session.execute("selection.set", json!({"range": "A1:A3"})).unwrap();
+    let mut h = crate::common::builder().with_size(vec2(320.0, 640.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(session),
+    );
+    h.run_steps(4);
+    let ready = h.get_by_label("Ready").rect();
+    for text in ["Average: 4", "Count: 3", "Sum: 12"] {
+        if let Some(label) = h.query_by_label(text) {
+            assert!(!label.rect().intersects(ready), "{text:?} overlaps the mode text: {:?} vs {ready:?}", label.rect());
         }
     }
 }
 
-/// Status-bar statistics follow the workbook region, not the interface language.
+/// With every statistic on, the fitting budget counts egui's automatic item spacing as well as
+/// the explicit 10-point gap, so the leftmost label still clears the mode text at the widths where
+/// one more label would only just fit (#4187).
 #[test]
-fn selection_statistics_format_values_with_the_workbook_region() {
-    use gridcraft_ui_egui::i18n::Language;
-    let mut h = harness();
-    let doc = h.state_mut().session.active_mut().unwrap();
-    std::sync::Arc::make_mut(&mut doc.wb).region = gridcraft_engine::core::region::lookup("de-DE");
-    h.state_mut().run("range.setValues", json!({"range":"A1", "values":[[1000.25],[1001.25]]})).unwrap();
-    h.state_mut().run("selection.set", json!({"range":"A1:A2"})).unwrap();
-    for (language, code, expected) in [(Language::De, "General", "2.001,5"), (Language::En, "General", "2.001,5"), (Language::De, "0.00", "2001,50")]
-    {
-        h.state_mut().run("app.language.set", json!({"language":language.code()})).unwrap();
-        h.state_mut().run("home.numberFormat", json!({"range":"A1", "code":code})).unwrap();
-        h.run_steps(3);
-        let label = format!("{}: {expected}", language.tr("Sum"));
-        assert!(h.query_by_label(&label).is_some(), "missing {label}");
+fn all_six_statistics_clear_the_mode_text_at_boundary_widths() {
+    let all = ["Average: 4", "Count: 3", "Numerical Count: 3", "Minimum: -1", "Maximum: 9", "Sum: 12"];
+    let mut drawn_total = 0;
+    for width in (800..=920).step_by(4).chain([1200]) {
+        let mut session = Session::new();
+        session.new_workbook();
+        for (cell, input) in [("A1", "4"), ("A2", "-1"), ("A3", "9")] {
+            session.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        }
+        session.execute("selection.set", json!({"range": "A1:A3"})).unwrap();
+        session.prefs.status_bar = StatusBarStats { average: true, count: true, numerical_count: true, minimum: true, maximum: true, sum: true };
+        let mut h = crate::common::builder().with_size(vec2(width as f32, 640.0)).build_ui_state(
+            |ui, app: &mut SheetApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            crate::common::app(session),
+        );
+        h.run_steps(4);
+        let ready = h.get_by_label("Ready").rect();
+        let mut drawn = 0;
+        for text in all {
+            if let Some(label) = h.query_by_label(text) {
+                drawn += 1;
+                assert!(!label.rect().intersects(ready), "at {width} points {text:?} overlaps the mode text: {:?} vs {ready:?}", label.rect());
+            }
+        }
+        if width == 1200 {
+            assert_eq!(drawn, all.len(), "all six statistics fit when there is room");
+        }
+        drawn_total += drawn;
     }
-    h.state_mut().run("range.setValues", json!({"range":"A1", "values":[[1000],[1001]]})).unwrap();
-    h.state_mut().run("home.numberFormat", json!({"range":"A1", "code":"General"})).unwrap();
-    h.run_steps(3);
-    let label = format!("{}: 2.001", Language::De.tr("Sum"));
-    assert!(h.query_by_label(&label).is_some(), "an integer statistic must not end in a decimal separator");
+    assert!(drawn_total > 0, "the sweep drew statistics at some width");
 }

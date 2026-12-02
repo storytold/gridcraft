@@ -1,6 +1,6 @@
 //! Localized worksheet-function help, keyed by the original GridCraft catalog.
-//! Machine-assisted drafts and existing rows are reviewed against the English catalog.
-//! See docs/localization-parity.md for provenance and review limits.
+//! Function-help translations are keyed by the English catalog.
+//! See docs/localization-parity.md for terminology and review notes.
 
 pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("1 for positive, -1 for negative and 0 for zero.", "1 per positivo, -1 per negativo e 0 per zero."),
@@ -13,6 +13,10 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Statistica del modello FORECAST.ETS: 1 alfa, 2 beta, 3 gamma, 4 MASE, 5 SMAPE, 6 MAE, 7 RMSE, 8 ampiezza del passo.",
     ),
     ("A subtotal that can skip hidden rows.", "Un totale parziale che può ignorare le righe nascoste."),
+    (
+        "A value from a PivotTable report, by value field and items.",
+        "Valore restituito da un rapporto di tabella pivot in base al campo dati e agli elementi.",
+    ),
     ("Absolute value (modulus) of a complex number.", "Valore assoluto (modulo) di un numero complesso."),
     ("Absolute value of a number.", "Valore assoluto di un numero."),
     ("Accrued interest of a security paying interest at maturity.", "Interessi maturati su un'obbligazione che paga interessi alla scadenza."),
@@ -192,7 +196,10 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Counts the cells that meet every condition.", "Conta le celle del foglio di calcolo che soddisfano ogni condizione."),
     ("Counts the characters in a text.", "Conta i caratteri in un testo."),
     ("Counts the columns in an array or range.", "Conta le colonne in una matrice o intervallo."),
-    ("Counts the items in a cube set (no cube connections; #N/A).", "Conta gli elementi in un set di cubi (nessuna connessione al cubo; #N/A)."),
+    (
+        "Counts the items in a cube set (no cube connections; #N/A).",
+        "Conta gli elementi di un insieme di membri del cubo (nessuna connessione ai cubi; #N/A).",
+    ),
     ("Counts the non-empty values.", "Conta i valori non vuoti."),
     ("Counts the numbers.", "Conta i numeri."),
     ("Counts the rows in an array or range.", "Conta le righe in una matrice o intervallo."),
@@ -781,7 +788,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("base", "base"),
     ("basis", "base"),
     ("beta", "beta"),
-    ("bins_array", "matrice_dei_limiti_del_contenitore"),
+    ("bins_array", "matrice_dei_limiti_delle_classi"),
     ("bottom", "limite_inferiore"),
     ("by_array", "matrice_di_ordinamento"),
     ("by_col", "per_colonna"),
@@ -810,6 +817,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("data_all", "dati_tutti"),
     ("data_array", "matrice_di_dati"),
     ("data_completion", "completamento_dati"),
+    ("data_field", "campo_valore"),
     ("data_subset", "sottoinsieme_di_dati"),
     ("database", "banca_dati"),
     ("date", "data"),
@@ -875,6 +883,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("inumber", "numero_complesso"),
     ("investment", "investimento"),
     ("issue", "data_di_emissione"),
+    ("item", "elemento"),
     ("k", "k"),
     ("known_xs", "valori_x_noti"),
     ("known_ys", "valori_y_noti"),
@@ -939,6 +948,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("per", "numero_del_periodo"),
     ("percent", "per_cento"),
     ("period", "periodo"),
+    ("pivot_table", "tabella_pivot"),
     ("places", "numero_di_cifre_in_uscita"),
     ("pmt", "pagamento"),
     ("population_s", "successi_nella_popolazione"),

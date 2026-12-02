@@ -75,6 +75,11 @@ impl FormulaLocale {
         }
     }
 
+    /// The English/localized function-name pairs for this locale.
+    pub fn aliases(self) -> &'static [(&'static str, &'static str)] {
+        self.data().functions
+    }
+
     /// Separates function arguments and reference unions.
     pub fn list_separator(self) -> char {
         self.data().separators.list
@@ -146,6 +151,24 @@ impl FormulaLocale {
             self.data().errors.iter().find(|(_, spelling)| self.fold_alias(spelling) == folded).map(|(error, _)| *error)
         })
     }
+
+    /// Finds a localized or canonical error literal at the start of input.
+    pub fn error_prefix(self, src: &str) -> Option<(CellError, usize)> {
+        let aliases = if self == Self::Pl { pl::ERROR_ALIASES } else { &[] };
+        let localized = aliases.iter().chain(self.data().errors).map(|(error, spelling)| (*error, *spelling));
+        localized.chain(CellError::ALL.iter().map(|error| (*error, error.as_str()))).find_map(|(error, spelling)| {
+            let prefix = crate::lexer::spelling_prefix(src, spelling);
+            crate::same_name(prefix, spelling).then_some((error, prefix.chars().count()))
+        })
+    }
+
+    /// Converts the contents of a localized structured reference to canonical syntax.
+    pub fn table_reference(self, body: &str, display: bool) -> String {
+        let Some(local) = self.data().table_items.as_ref() else { return body.to_string() };
+        let (from, to, from_sep, to_sep) =
+            if display { (&TABLE_ITEMS, local, ',', self.list_separator()) } else { (local, &TABLE_ITEMS, self.list_separator(), ',') };
+        translate_struct(body, from, to, from_sep, to_sep)
+    }
 }
 
 const TABLE_ITEMS: [&str; 5] = ["#All", "#Data", "#Headers", "#Totals", "#This Row"];
@@ -164,7 +187,7 @@ impl FormulaLocale {
 /// items, leaving column names and `'` escapes alone.
 fn translate_struct(inner: &str, from: &[&'static str; 5], to: &[&'static str; 5], from_sep: char, to_sep: char) -> String {
     let item = |text: &str| -> Option<&'static str> { from.iter().position(|f| crate::same_name(text.trim(), f)).and_then(|i| to.get(i).copied()) };
-    // Excel allows spaces around bracketed items (`Tabla1[ [#Datos]; [Col1] ]`).
+    // Structured references allow spaces around bracketed items (`Tabla1[ [#Datos]; [Col1] ]`).
     if !inner.trim_start().starts_with('[') {
         return item(inner).map_or_else(|| inner.to_string(), str::to_string);
     }

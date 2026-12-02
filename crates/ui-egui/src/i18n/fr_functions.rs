@@ -1,6 +1,6 @@
 //! Localized worksheet-function help, keyed by the original GridCraft catalog.
-//! Machine-assisted drafts and existing rows are reviewed against the English catalog.
-//! See docs/localization-parity.md for provenance and review limits.
+//! Function-help translations are keyed by the English catalog.
+//! See docs/localization-parity.md for terminology and review notes.
 
 pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("1 for positive, -1 for negative and 0 for zero.", "1 pour positif, -1 pour négatif et 0 pour zéro."),
@@ -13,6 +13,10 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Statistique du modèle FORECAST.ETS : 1 alpha, 2 bêta, 3 gamma, 4 MASE, 5 SMAPE, 6 MAE, 7 RMSE, 8 taille du pas.",
     ),
     ("A subtotal that can skip hidden rows.", "Un sous-total qui peut ignorer les lignes masquées."),
+    (
+        "A value from a PivotTable report, by value field and items.",
+        "Valeur d'un rapport de tableau croisé dynamique selon le champ de valeurs et les éléments.",
+    ),
     ("Absolute value (modulus) of a complex number.", "Valeur absolue (module) d'un nombre complexe."),
     ("Absolute value of a number.", "Valeur absolue d'un nombre."),
     ("Accrued interest of a security paying interest at maturity.", "Intérêts courus d’un titre payant des intérêts à l'échéance."),
@@ -195,7 +199,10 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Counts the cells that meet every condition.", "Compte les cellules de la feuille de calcul qui remplissent toutes les conditions."),
     ("Counts the characters in a text.", "Compte les caractères d'un texte."),
     ("Counts the columns in an array or range.", "Compte les colonnes d'un tableau ou d'une plage."),
-    ("Counts the items in a cube set (no cube connections; #N/A).", "Compte les éléments d'un ensemble de cubes (aucune connexion de cube ; #N/A)."),
+    (
+        "Counts the items in a cube set (no cube connections; #N/A).",
+        "Compte les éléments d'un ensemble de membres du cube (aucune connexion de cube ; #N/A).",
+    ),
     ("Counts the non-empty values.", "Compte les valeurs non vides."),
     ("Counts the numbers.", "Compte les nombres."),
     ("Counts the rows in an array or range.", "Compte les lignes d'un tableau ou d'une plage."),
@@ -605,7 +612,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Returns the month (1-12) of a date.", "Renvoie le mois (1-12) d'une date."),
     (
         "Returns the nth member of a cube set (no cube connections; #N/A).",
-        "Renvoie le nième membre d'un ensemble de cubes (aucune connexion de cube ; #N/A).",
+        "Renvoie le nième membre d'un ensemble de membres du cube (aucune connexion de cube ; #N/A).",
     ),
     (
         "Returns the number identifying an error value, or #N/A if it is not an error.",
@@ -825,6 +832,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("data_all", "données_toutes"),
     ("data_array", "tableau_de_données"),
     ("data_completion", "complétion_des_données"),
+    ("data_field", "champ_de_valeurs"),
     ("data_subset", "sous_ensemble_de_données"),
     ("database", "base_de_données"),
     ("date", "date"),
@@ -890,6 +898,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("inumber", "nombre_complexe"),
     ("investment", "investissement"),
     ("issue", "date_émission_du_titre"),
+    ("item", "élément"),
     ("k", "k"),
     ("known_xs", "valeurs_x_connues"),
     ("known_ys", "valeurs_y_connues"),
@@ -928,7 +937,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("new_text", "nouveau_texte"),
     ("new_xs", "nouvelles_valeurs_x"),
     ("no_commas", "omettre_les_séparateurs_de_groupes_de_chiffres"),
-    ("no_switch", "ne_pas_changer_de_méthode_d_amortissement"),
+    ("no_switch", "ne_pas_passer_à_l_amortissement_linéaire"),
     ("nominal_rate", "taux_nominal"),
     ("nper", "nombre_de_périodes"),
     ("npery", "périodes_par_an"),
@@ -954,6 +963,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("per", "période"),
     ("percent", "pour_cent"),
     ("period", "période"),
+    ("pivot_table", "référence_au_tableau_croisé_dynamique"),
     ("places", "nombre_de_chiffres_de_sortie"),
     ("pmt", "paiement"),
     ("population_s", "nombre_de_succès_dans_la_population"),

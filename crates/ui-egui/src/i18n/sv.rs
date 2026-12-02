@@ -1,7 +1,7 @@
-//! Swedish translations for the interface strings in i18n.rs. Labels follow Microsoft
-//! Excel's Swedish wording; anything absent falls back to English.
+//! Swedish translations for the interface strings in i18n.rs. Labels use established
+//! spreadsheet terminology; anything absent falls back to English.
 
-/// Translates an English interface label to Swedish using Microsoft Excel terminology.
+/// Translates an English interface label to Swedish.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
         " (password)" => " (lösenord)",
@@ -13,7 +13,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "(unnamed)" => "(namnlös)",
         "+ Add Level" => "+ Lägg till nivå",
         "100%" => "100 %",
-        "100% Stacked Area" => "100 % staplad yta",
+        "100% Stacked Area" => "100 % staplat ytdiagram",
         "100% Stacked Bar" => "100 % staplad liggande stapel",
         "100% Stacked Column" => "100 % staplad kolumn",
         "20% - Accent1" => "20% - Accent1",
@@ -95,7 +95,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Anova: Single Factor" => "ANOVA: Enfaktor",
         "Any value" => "Valfritt värde",
         "Apply" => "Tillämpa",
-        "Area" => "Yta",
+        "Area" => "Ytdiagram",
         "Arrow" => "Pil",
         "At each change in (column letter):" => "Vid varje ändring i (kolumnbokstav):",
         "Author" => "Författare",
@@ -260,7 +260,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Current\nTime" => "Aktuell\ntid",
         "Current Date" => "Aktuellt datum",
         "Current Time" => "Aktuell tid",
-        "Current region" => "Aktuell region",
+        "Current region" => "Aktuellt område",
         "Custom" => "Anpassat",
         "Custom (%):" => "Anpassad (%):",
         "Custom Margins…" => "Anpassade marginaler…",
@@ -314,16 +314,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Diagonal ↗" => "Diagonal ↗",
         "Diagonal ↘" => "Diagonal ↘",
         "Different First Page" => "Annorlunda första sida",
-        "Different Odd & Even Pages" => "Udda och jämna sidor",
-        "Dismiss" => "Avfärda",
+        "Different Odd & Even Pages" => "Olika udda och jämna sidor",
+        "Dismiss" => "Stäng",
         "Display theme" => "Visningstema",
         "Display:" => "Visa:",
-        "Distributed" => "Fördela",
+        "Distributed" => "Distribuerad",
         "Divide" => "Dividera",
         "Do you want to save the changes you made to {title}?" => "Vill du spara ändringarna i {title}?",
         "Don't Save" => "Spara inte",
         "Double" => "Dubbel",
-        "Double Accounting" => "Dubbel redovisning",
+        "Double Accounting" => "Dubbel bokföringsunderstrykning",
         "Double Underline" => "Dubbelt understruken",
         "Doughnut" => "Ringdiagram",
         "Down" => "Nedåt",
@@ -500,7 +500,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Histogram" => "Histogram",
         "Home" => "Start",
         "Horizontal" => "Vågrätt",
-        "Horizontal (Category) Axis Labels:" => "Vågräta axletiketter (kategori):",
+        "Horizontal (Category) Axis Labels:" => "Etiketter för den vågräta kategori-axeln:",
         "Horizontal axis title:" => "Vågrät axelrubrik:",
         "Household Budget" => "Hushållsbudget",
         "How agents drive GridCraft (MCP / control channel)" => "Hur agenter styr GridCraft (MCP / kontrollkanal)",
@@ -589,11 +589,11 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill with Dark Red Text" => "Ljusröd fyllning med mörkröd text",
         "Line" => "Linje",
         "Line chart" => "Linjediagram",
-        "Line or Area" => "Linje eller yta",
-        "Line with Markers" => "Linje med brytpunkter",
+        "Line or Area" => "Linjediagram eller ytdiagram",
+        "Line with Markers" => "Linjediagram med markörer",
         "Linear" => "Linjär",
         "Link" => "Länk",
-        "Link to (web address, e-mail or Sheet!A1):" => "Länk till (webbadress, e-post eller Blad!A1):",
+        "Link to (web address, e-mail or Sheet!A1):" => "Länk till (webbadress, e-post eller Sheet!A1):",
         "Linked Cell" => "Länkad cell",
         "Link…" => "Länk…",
         "List" => "Lista",
@@ -607,7 +607,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Logical" => "Logiska",
         "Long Date" => "Långt datum",
         "Lookup &\nReference" => "Slå upp och\nreferens",
-        "Lookup & Reference" => "Slå upp och referens",
+        "Lookup & Reference" => "Sökning och referens",
         "Macros" => "Makron",
         "Macros and scripts in this workbook (Alt+F8)" => "Makron och skript i den här arbetsboken (Alt+F8)",
         "Magnification" => "Förstoring",
@@ -615,7 +615,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Manage Rules…" => "Hantera regler…",
         "Manual" => "Manuellt",
         "Margins" => "Marginaler",
-        "Markers" => "Brytpunkter",
+        "Markers" => "Markörer",
         "Match case" => "Matcha gemener/VERSALER",
         "Match entire cell contents" => "Matcha hela cellinnehållet",
         "Math &\nTrig" => "Matematik &\ntrig",
@@ -762,8 +762,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Pick From List" => "Välj från listan",
         "Picture file path (PNG or JPEG):" => "Sökväg till bildfil (PNG eller JPEG):",
         "Pictures" => "Bilder",
-        "Pie" => "Cirkel",
-        "Pie or Doughnut" => "Cirkel eller krans",
+        "Pie" => "Cirkeldiagram",
+        "Pie or Doughnut" => "Cirkeldiagram eller ringdiagram",
         "PivotTable" => "Pivottabell",
         "PivotTable Fields" => "Pivottabellfält",
         "Place Picture in Cell" => "Placera bild i cellen",
@@ -910,7 +910,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Series in" => "Serier i",
         "Series{n}" => "Serie{n}",
         "Series…" => "Serie…",
-        "Set Objective:" => "Ange målcelle:",
+        "Set Objective:" => "Ange målcellen:",
         "Set Print Area" => "Ange utskriftsområde",
         "Set cell:" => "Målcell:",
         "Shapes" => "Former",
@@ -945,7 +945,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show/Hide Note" => "Visa/dölj anteckning",
         "Shrink to fit" => "Förminska så att texten ryms",
         "Single" => "Enkel",
-        "Single Accounting" => "Enkel redovisning",
+        "Single Accounting" => "Enkel bokföringsunderstrykning",
         "Size" => "Storlek",
         "Skip blanks" => "Hoppa över tomma",
         "Slicer" => "Utsnitt",
@@ -968,7 +968,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Special…" => "Special…",
         "Spelling" => "Stavning",
         "Spelling (F7)" => "Stavning (F7)",
-        "Stacked Area" => "Staplad yta",
+        "Stacked Area" => "Staplat ytdiagram",
         "Stacked Bar" => "Staplad liggande stapel",
         "Stacked Column" => "Staplad kolumn",
         "Stacked Line" => "Staplad linje",
@@ -1088,7 +1088,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Unhide sheet:" => "Ta fram blad:",
         "Unhide…" => "Ta fram…",
         "Unlock with password" => "Lås upp med lösenord",
-        "Unmerge Cells" => "Dela celler",
+        "Unmerge Cells" => "Ta bort sammanfogning av celler",
         "Unprotect\nSheet" => "Avskydda\nblad",
         "Unprotect Sheet" => "Avskydda blad",
         "Unprotect Sheet…" => "Avskydda blad…",
@@ -1154,7 +1154,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "applies to" => "gäller för",
         "between" => "mellan",
         "dashed" => "streckad",
-        "dotted" => "punktad",
+        "dotted" => "prickad",
         "double" => "dubbel",
         "e.g. lookup, average, date" => "t.ex. LOOKUP, AVERAGE, DATE",
         "equal to" => "lika med",
@@ -1162,7 +1162,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "greater than or equal to" => "större än eller lika med",
         "less than" => "mindre än",
         "less than or equal to" => "mindre än eller lika med",
-        "medium" => "mellan",
+        "medium" => "Medelbred",
         "none" => "inget",
         "not between" => "inte mellan",
         "not equal to" => "inte lika med",
@@ -1186,7 +1186,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "— VBA project (preserved, not run)" => "— VBA-projekt (bevarat, körs ej)",
         "— {steps} steps" => "— {steps} steg",
         "€ Euro" => "€ Euro",
-        "Book" => "Bok",
+        "Book" => "Arbetsbok",
         "Sheet" => "Blad",
         "Generated|Column" => "Kolumn",
         "Generated|Row" => "Rad",
@@ -1199,6 +1199,253 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Page order" => "Sidordning",
         "Down, then over" => "Nedåt, sedan åt höger",
         "Over, then down" => "Åt höger, sedan nedåt",
+        "Copy Cells" => "Kopiera celler",
+        "Add Level" => "Lägg till nivå",
+        "Order" => "Ordning",
+        "Sort On" => "Sortera efter",
+        "Sort|Column" => "Kolumn",
+        "Column {letters}" => "Kolumn {letters}",
+        "Smallest to Largest" => "Minsta till största",
+        "Largest to Smallest" => "Största till minsta",
+        "Close the Sort dialog before switching or changing worksheets." => "Stäng dialogrutan Sortera innan du byter eller ändrar kalkylblad.",
+        "Return to the original worksheet to sort, or cancel." => "Återgå till det ursprungliga kalkylbladet för att sortera, eller avbryt.",
+        "Copy Level" => "Kopiera nivå",
+        "Move Up" => "Flytta upp",
+        "Move Down" => "Flytta ned",
+        "Linear Trend" => "Linjär trend",
+        "More entries not shown" => "Fler poster visas inte",
+        "Fill Series" => "Fyll serie",
+        "Fill Days" => "Fyll dagar",
+        "Fill Weekdays" => "Fyll arbetsdagar",
+        "Fill Months" => "Fyll månader",
+        "Fill Years" => "Fyll år",
+        "Auto Fill Options" => "Alternativ för autofyll",
+        "Fill Formatting Only" => "Fyll endast med formatering",
+        "Fill Without Formatting" => "Fyll utan formatering",
+        "Delete Level" => "Ta bort nivå",
+        "Growth Trend" => "Tillväxttrend",
+        "A % can't be combined with a link in an equation." => "% kan inte kombineras med en länk i en ekvation.",
+        "An equation can be at most 4096 bytes long." => "En ekvation får vara högst 4096 byte lång.",
+        "An equation can have at most 2500 matrix cells (rows times the widest row)." => {
+            "En ekvation får innehålla högst 2500 matrisrutor (antalet rader multiplicerat med den bredaste radens kolumnantal)."
+        }
+        "Can't use function '{function}' in math mode" => "Funktionen '{function}' kan inte användas i matematiskt läge",
+        "Can't use function '{function}' in text mode" => "Funktionen '{function}' kan inte användas i textläge",
+        "Cannot use both \\tag and \\nonumber in the same row" => "\\tag och \\nonumber kan inte användas samtidigt på samma rad",
+        "Double subscript" => "Dubbelt nedsänkt index",
+        "Double superscript" => "Dubbelt upphöjt index",
+        "Equations can nest at most 32 levels deep." => "Ekvationer kan nästlas högst 32 nivåer.",
+        "Expected & or \\\\ or \\cr or \\end, got '{got}'" => "Förväntade &, \\\\, \\cr eller \\end, fick '{got}'",
+        "Expected '{expected}', got '{got}'" => "Förväntade '{expected}', fick '{got}'",
+        "Expected URL" => "Förväntade en URL",
+        "Expected \\end after environment body" => "Förväntade \\end efter miljöns innehåll",
+        "Expected \\right after \\left" => "Förväntade \\right efter \\left",
+        "Expected ]" => "Förväntade ]",
+        "Expected argument for {command}" => "Förväntade ett argument till {command}",
+        "Expected argument to \\begin{{name}}" => "Förväntade ett argument till \\begin{{name}}",
+        "Expected color token" => "Förväntade en färgtoken",
+        "Expected column alignment character" => "Förväntade ett tecken för kolumnjustering",
+        "Expected delimiter as argument to '{function}'" => "Förväntade en avgränsare som argument till '{function}'",
+        "Expected group after '{symbol}'" => "Förväntade en grupp efter '{symbol}'",
+        "Expected group as argument to '{function}'" => "Förväntade en grupp som argument till '{function}'",
+        "Expected l or c or r" => "Förväntade l, c eller r",
+        "Expected raw style for \\htmlStyle" => "Förväntade en rå stil för \\htmlStyle",
+        "Expected size for \\raisebox" => "Förväntade en storlek för \\raisebox",
+        "Expected size for \\rule height" => "Förväntade en storlek för höjden i \\rule",
+        "Expected size for \\rule width" => "Förväntade en storlek för bredden i \\rule",
+        "Extra }" => "Överflödig }",
+        "Format Control: {name}" => "Formatera kontrollen: {name}",
+        "Got function '{function}' with no arguments as \\tag" => "Funktionen '{function}' utan argument användes som \\tag",
+        "Got function '{function}' with no arguments as argument to '{parent}'" => {
+            "Funktionen '{function}' utan argument användes som argument till '{parent}'"
+        }
+        "Got function '{function}' with no arguments as subscript" => "Funktionen '{function}' utan argument användes som nedsänkt index",
+        "Got function '{function}' with no arguments as superscript" => "Funktionen '{function}' utan argument användes som upphöjt index",
+        "Height: {points} ({pixels} pixels)" => "Höjd: {points} ({pixels} pixlar)",
+        "Invalid color: '{color}'" => "Ogiltig färg: '{color}'",
+        "Invalid column alignment for array" => "Ogiltig kolumnjustering för array",
+        "Invalid column alignment for subarray" => "Ogiltig kolumnjustering för subarray",
+        "Invalid delimiter '{delimiter}' after '{function}'" => "Ogiltig avgränsare '{delimiter}' efter '{function}'",
+        "Invalid delimiter type '{type}'" => "Ogiltig avgränsartyp '{type}'",
+        "Invalid delimiter type '{type}' after '{function}'" => "Ogiltig avgränsartyp '{type}' efter '{function}'",
+        "Invalid environment name" => "Ogiltigt miljönamn",
+        "Invalid environment name character: {character}" => "Ogiltigt tecken i miljönamnet: {character}",
+        "Invalid size: '{size}'" => "Ogiltig storlek: '{size}'",
+        "Invalid unit: '{unit}'" => "Ogiltig enhet: '{unit}'",
+        "Macro definitions are not supported in equations." => "Makrodefinitioner stöds inte i ekvationer.",
+        "Maximize" => "Maximera",
+        "Minimize" => "Minimera",
+        "Mismatch: \\begin{{begin}} matched by \\end{{end}}" => "Felmatchning: \\begin{{begin}} avslutades med \\end{{end}}",
+        "Mismatched {command}" => "Felaktig matchning av {command}",
+        "Multiple \\nonumber in a row" => "Flera \\nonumber på samma rad",
+        "Multiple \\tag in a row" => "Flera \\tag på samma rad",
+        "No such environment: {name}" => "Miljön finns inte: {name}",
+        "Ran macro “{name}” ({steps} step)" => "Körde makrot ”{name}” ({steps} steg)",
+        "Ran macro “{name}” ({steps} steps)" => "Körde makrot ”{name}” ({steps} steg)",
+        "Recursion limit exceeded" => "Rekursionsgränsen överskreds",
+        "Restore Down" => "Återställ",
+        "Saved macro “{name}” ({steps} step)" => "Sparade makrot ”{name}” ({steps} steg)",
+        "Saved macro “{name}” ({steps} steps)" => "Sparade makrot ”{name}” ({steps} steg)",
+        "This equation could not be laid out." => "Det gick inte att layouta ekvationen.",
+        "This equation is too large to draw." => "Ekvationen är för stor för att ritas.",
+        "Too many expansions: infinite loop or need to increase maxExpand setting" => {
+            "För många expansioner: oändlig loop eller så måste inställningen maxExpand höjas"
+        }
+        "Too many math in a row: expected {expected}, but got {got}" => "För mycket matematik på en rad: förväntade {expected}, fick {got}",
+        "Too many tab characters: &" => "För många tabulatortecken: &",
+        "Undefined control sequence: {name}" => "Odefinierad styrsekvens: {name}",
+        "Unexpected end of CD row after @" => "Oväntat slut på CD-rad efter @",
+        "Unexpected end of input in a macro argument" => "Oväntat slut på indata i ett makroargument",
+        "Unknown CD directive: @{directive}" => "Okänt CD-direktiv: @{directive}",
+        "Unknown column alignment: {alignment}" => "Okänd kolumnjustering: {alignment}",
+        "Width: {chars} ({pixels} pixels)" => "Bredd: {chars} tecken ({pixels} pixlar)",
+        "\\@char has non-numeric argument {argument}" => "\\@char har ett icke-numeriskt argument {argument}",
+        "\\@char with invalid code point {code}" => "\\@char har en ogiltig kodpunkt {code}",
+        "\\middle must be within \\left and \\right" => "\\middle måste stå mellan \\left och \\right",
+        "\\nonumber must appear at the end of the row" => "\\nonumber måste stå i slutet av raden",
+        "\\tag must appear at the end of the row after the equation body" => "\\tag måste stå i slutet av raden efter ekvationens innehåll",
+        "\\tag requires an argument" => "\\tag kräver ett argument",
+        "\\verb assertion failed" => "\\verb-kontrollen misslyckades",
+        "only one infix operator per group" => "Endast en infixoperator tillåts per grupp",
+        "prooftree ended with {count} proof stack item(s), expected 1" => "prooftree avslutades med {count} objekt i bevisstacken, förväntade 1",
+        "prooftree has a \\LeftLabel or \\RightLabel without a following inference command" => {
+            "prooftree har en \\LeftLabel eller \\RightLabel utan efterföljande slutledningskommando"
+        }
+        "without {key}: another macro took it while recording" => "utan {key}: ett annat makro tog den under inspelningen",
+        "{command} needs {count} premise(s), but only {available} available" => {
+            "{command} behöver {count} premisser, men endast {available} är tillgängliga"
+        }
+        "{command} valid only as a supported bussproofs command within prooftree" => {
+            "{command} är endast giltigt som ett bussproofs-kommando som stöds i prooftree"
+        }
+        "{command} valid only within array environment" => "{command} är endast giltigt i array-miljön",
+        "{subarray} can contain only one column" => "{subarray} kan endast innehålla en kolumn",
+        "0 or left out: exact match. -1: exact match or the next smaller value. 1: exact match or the next larger value. 2: wildcards *, ? and ~." => {
+            "0 eller utelämnat: exakt matchning. -1: exakt matchning eller nästa mindre värde. 1: exakt matchning eller nästa större värde. 2: jokertecknen *, ? och ~."
+        }
+        "1 or left out: first to last. -1: last to first. 2: binary search of ascending values. -2: binary search of descending values." => {
+            "1 eller utelämnat: från första till sista. -1: från sista till första. 2: binär sökning bland stigande värden. -2: binär sökning bland fallande värden."
+        }
+        "1 or left out: the largest value up to the lookup value (sorted ascending). 0: an exact match. -1: the smallest value from the lookup value up (sorted descending)." => {
+            "1 eller utelämnat: det största värdet som är mindre än eller lika med sökvärdet (stigande sortering). 0: exakt matchning. -1: det minsta värdet som är större än eller lika med sökvärdet (fallande sortering)."
+        }
+        "A condition that is TRUE or FALSE; the first one that is TRUE gives the result." => {
+            "Ett villkor som är TRUE eller FALSE; det första villkoret som är TRUE ger resultatet."
+        }
+        "A condition, value or range that is TRUE or FALSE. AND is TRUE when all of them are." => {
+            "Ett villkor, värde eller område som är TRUE eller FALSE. AND är TRUE om alla är det."
+        }
+        "A condition, value or range that is TRUE or FALSE. OR is TRUE when any of them is." => {
+            "Ett villkor, värde eller område som är TRUE eller FALSE. OR är TRUE om någon av dem är det."
+        }
+        "A number format as text, such as \"0.00\", \"#,##0\" or \"yyyy-mm-dd\"." => {
+            "Ett talformat som text, till exempel \"0.00\", \"#,##0\" eller \"yyyy-mm-dd\"."
+        }
+        "A number, cell or range among which to find the largest number." => "Ett tal, en cell eller ett område där det största talet ska hittas.",
+        "A number, cell or range among which to find the smallest number." => "Ett tal, en cell eller ett område där det minsta talet ska hittas.",
+        "A number, cell or range to average. Text, logical values and blank cells in ranges are skipped." => {
+            "Ett tal, en cell eller ett område att beräkna medelvärdet för. Text, logiska värden och tomma celler i områden hoppas över."
+        }
+        "A number, cell, range or expression to add. Text and logical values in ranges are skipped." => {
+            "Ett tal, en cell, ett område eller ett uttryck att addera. Text och logiska värden i områden hoppas över."
+        }
+        "A range or array whose items are multiplied with those of the others at the same position, then added." => {
+            "Ett område eller en matris vars värden multipliceras med värdena på samma position i de andra och sedan summeras."
+        }
+        "A range whose cells are tested against the criteria that follows it." => "Ett område vars celler prövas mot det efterföljande villkoret.",
+        "A text, number or cell to join." => "Text, tal eller cell att sammanfoga.",
+        "A text, number, cell or range to join." => "Text, tal, cell eller område att sammanfoga.",
+        "A value or expression that is TRUE or FALSE, to turn the other way round." => {
+            "Ett värde eller uttryck som är TRUE eller FALSE och vars logiska värde ska vändas."
+        }
+        "A value, cell or range whose non-blank entries are counted." => "Ett värde, en cell eller ett område vars icke-tomma poster räknas.",
+        "A value, cell or range whose numbers are counted." => "Ett värde, en cell eller ett område vars tal räknas.",
+        "A value, reference or expression to choose from." => "Ett värde, en referens eller ett uttryck att välja bland.",
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first column sorted ascending." => {
+            "FALSE hittar en exakt matchning. TRUE eller utelämnat hittar det närmast mindre värdet; den första kolumnen måste vara sorterad i stigande ordning."
+        }
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first row sorted ascending." => {
+            "FALSE hittar en exakt matchning. TRUE eller utelämnat hittar det närmast mindre värdet; den första raden måste vara sorterad i stigande ordning."
+        }
+        "For a reference made of several areas, which area to use; the first is 1." => {
+            "Vilket område som ska användas i en referens med flera områden; det första är 1."
+        }
+        "How many characters to take from the end. Left out, 1." => "Hur många tecken som ska hämtas från slutet. Utelämnat: 1.",
+        "How many characters to take from the start. Left out, 1." => "Hur många tecken som ska hämtas från början. Utelämnat: 1.",
+        "How many characters to take." => "Hur många tecken som ska hämtas.",
+        "How many decimal places to round to: 0 rounds to a whole number, a negative number to tens, hundreds and so on." => {
+            "Antal decimaler att avrunda till: 0 avrundar till ett heltal, ett negativt tal till tiotal, hundratal och så vidare."
+        }
+        "TRUE leaves empty cells out; FALSE joins them too." => "TRUE utelämnar tomma celler; FALSE tar även med dem.",
+        "The cells tested against the criteria." => "Cellerna som prövas mot villkoret.",
+        "The cells to add." => "Cellerna som ska adderas.",
+        "The cells to add. Left out, the cells of the range are added." => "Cellerna som ska adderas. Utelämnat adderas cellerna i området.",
+        "The cells to average." => "Cellerna vars medelvärde ska beräknas.",
+        "The cells to average. Left out, the cells of the range are averaged." => {
+            "Cellerna vars medelvärde ska beräknas. Utelämnat beräknas medelvärdet av områdets celler."
+        }
+        "The cells to count in." => "Cellerna att räkna i.",
+        "The condition a cell must meet: a number, an expression or text, such as 32, \">32\", B4 or \"apples\"." => {
+            "Villkoret som en cell måste uppfylla: ett tal, uttryck eller text, till exempel 32, \">32\", B4 eller \"apples\"."
+        }
+        "The condition to check: any value or expression that is TRUE or FALSE." => {
+            "Villkoret som ska kontrolleras: ett värde eller uttryck som är TRUE eller FALSE."
+        }
+        "The day of the month. Days beyond the month carry into the months after or before." => {
+            "Dagen i månaden. Dagar utanför månaden förs över till följande eller föregående månader."
+        }
+        "The month, 1 to 12. Months beyond that carry into the years after or before." => {
+            "Månaden, 1 till 12. Månader utanför intervallet förs över till följande eller föregående år."
+        }
+        "The number to round away from zero." => "Talet som ska avrundas bort från noll.",
+        "The number to round toward zero." => "Talet som ska avrundas mot noll.",
+        "The number to round." => "Talet som ska avrundas.",
+        "The number, date or time to format." => "Talet, datumet eller tiden som ska formateras.",
+        "The position of the first character to take; the text starts at 1." => {
+            "Positionen för det första tecknet som ska hämtas; texten börjar vid 1."
+        }
+        "The range or array to return a value from, as long as the lookup array." => {
+            "Området eller matrisen som ett värde ska hämtas från; den ska vara lika lång som sökmatrisen."
+        }
+        "The range or array to take a value from." => "Området eller matrisen som ett värde ska hämtas från.",
+        "The result when the condition before it is the first that is TRUE." => "Resultatet när det föregående villkoret är det första som är TRUE.",
+        "The result when the condition is FALSE. Left out, IF returns FALSE." => "Resultatet när villkoret är FALSE. Utelämnat returnerar IF FALSE.",
+        "The result when the condition is TRUE." => "Resultatet när villkoret är TRUE.",
+        "The result when the value is #N/A." => "Resultatet när värdet är #N/A.",
+        "The result when the value is an error, such as #N/A, #VALUE! or #DIV/0!." => {
+            "Resultatet när värdet är ett fel, till exempel #N/A, #VALUE! eller #DIV/0!."
+        }
+        "The row, column or array to search." => "Raden, kolumnen eller matrisen att söka i.",
+        "The single row or column to search." => "Den enda raden eller kolumnen att söka i.",
+        "The table to search, with the values looked up in its first column." => "Tabellen att söka i, där värdena söks i dess första kolumn.",
+        "The table to search, with the values looked up in its first row." => "Tabellen att söka i, där värdena söks i dess första rad.",
+        "The text put between the joined values; it may be empty." => "Texten som placeras mellan de sammanfogade värdena; den kan vara tom.",
+        "The text to remove extra spaces from." => "Texten som extra blanksteg ska tas bort från.",
+        "The text to take characters from." => "Texten som tecken ska hämtas från.",
+        "The text whose characters are counted." => "Texten vars tecken räknas.",
+        "The value to find in the first column of the table." => "Värdet som ska hittas i tabellens första kolumn.",
+        "The value to find in the first row of the table." => "Värdet som ska hittas i tabellens första rad.",
+        "The value to find." => "Värdet som ska hittas.",
+        "The value to search for." => "Värdet att söka efter.",
+        "The value, reference or expression to check for #N/A." => "Värdet, referensen eller uttrycket som ska kontrolleras för #N/A.",
+        "The value, reference or expression to check for an error." => "Värdet, referensen eller uttrycket som ska kontrolleras för fel.",
+        "The year. A year from 0 to 1899 is counted from 1900." => "Året. Ett år från 0 till 1899 räknas från 1900.",
+        "What to return when nothing matches. Left out, the result is #N/A." => {
+            "Vad som ska returneras när inget matchar. Utelämnat blir resultatet #N/A."
+        }
+        "Which column of the table to return a value from; its first column is 1." => {
+            "Vilken kolumn i tabellen som ett värde ska hämtas från; den första kolumnen är 1."
+        }
+        "Which column to return, counting from 1; 0 returns the whole row." => {
+            "Vilken kolumn som ska returneras, räknat från 1; 0 returnerar hela raden."
+        }
+        "Which row of the table to return a value from; its first row is 1." => {
+            "Vilken rad i tabellen som ett värde ska hämtas från; den första raden är 1."
+        }
+        "Which row to return, counting from 1; 0 returns the whole column." => {
+            "Vilken rad som ska returneras, räknat från 1; 0 returnerar hela kolumnen."
+        }
+        "Which value to return, counting from 1." => "Vilket värde som ska returneras, räknat från 1.",
         _ => return None,
     })
 }

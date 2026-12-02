@@ -3,65 +3,8 @@
 /// Returns the Serbian translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
-        "Series{n}" => "Serija {n}",
-        "3 Arrows" => "3 strelice",
-        "3 Symbols" => "3 simbola",
-        "3 Traffic Lights" => "3 semafora",
-        "4 Ratings" => "4 ocene",
-        "5 Arrows" => "5 strelica",
-        "5 Quarters" => "5 četvrtina",
-        "Applies to" => "Primenjuje se na",
-        "Apply" => "Primeni",
-        "Blanks" => "Prazne ćelije",
-        "Conditional Formatting Rules Manager" => "Upravljač pravilima uslovnog oblikovanja",
-        "Errors" => "Greške",
-        "Format values where this formula is true:" => "Oblikuj vrednosti za koje je ova formula tačna:",
-        "Formula" => "Formula",
-        "Green Fill with Dark Green Text" => "Zelena popuna sa tamnozelenim tekstom",
-        "In the last 7 days" => "U poslednjih 7 dana",
-        "Last month" => "Prošlog meseca",
-        "Last week" => "Prošle nedelje",
-        "Light Red Fill" => "Svetlocrvena popuna",
-        "Light Red Fill with Dark Red Text" => "Svetlocrvena popuna sa tamnocrvenim tekstom",
-        "Maximum" => "Maksimum",
-        "Minimum" => "Minimum",
-        "New Formatting Rule" => "Novo pravilo oblikovanja",
-        "New Rule…" => "Novo pravilo…",
-        "Next month" => "Sledećeg meseca",
-        "Next week" => "Sledeće nedelje",
-        "No Border" => "Bez ivice",
-        "Percent" => "Procenat",
-        "Red Border" => "Crvena ivica",
-        "Red Text" => "Crveni tekst",
-        "This month" => "Ovog meseca",
-        "This week" => "Ove nedelje",
-        "Today" => "Danas",
-        "Tomorrow" => "Sutra",
-        "Yellow Fill with Dark Yellow Text" => "Žuta popuna sa tamnožutim tekstom",
-        "and" => "i",
-        "Formula:" => "Formula:",
-        "OK" => "U redu",
-        "There are no conditional formatting rules on this sheet." => "Na ovom listu nema pravila uslovnog oblikovanja.",
-        "a linked (not embedded) picture was skipped" => "Povezana (neugrađena) slika je preskočena.",
-        "missing picture {target}" => "Nedostaje slika {target}.",
-        "chart {target} has no supported plot and was skipped" => "Grafikon {target} nema podržan tip i preskočen je.",
-        "a histogram, waterfall, treemap… chart without its chart part was skipped" => {
-            "Histogram, vodopadni ili treemap grafikon… bez svog dela grafikona je preskočen."
-        }
-        "an embedded object (diagram, OLE…) was skipped" => "Ugrađeni objekat (dijagram, OLE…) je preskočen.",
-        "grouped shapes are not supported and were skipped" => "Grupisani oblici nisu podržani i preskočeni su.",
-        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => {
-            "XLSB uvoz samo podataka: formule postaju sačuvani rezultati i neće se ponovo izračunavati. Formatiranje, grafikoni, slike, makroi i druge funkcije nisu uvezeni; datumi, valuta i procenti mogu biti prikazani kao brojevi. Sačuvajte novu .xlsx datoteku; čuvanje u XLSB formatu nije podržano."
-        }
-        "XLSB module sheets were skipped." => "XLSB listovi modula su preskočeni.",
-        "XLSB non-worksheet sheets were skipped." => "XLSB listovi koji nisu radni listovi su preskočeni.",
-        "Unsupported XLSB future-record and alternate-content blocks were skipped." => {
-            "Nepodržani budući XLSB zapisi i blokovi alternativnog sadržaja su preskočeni."
-        }
-        "Invalid XLSB merged ranges were skipped." => "Nevažeći spojeni opsezi XLSB-a su preskočeni.",
-        "{count} items in this file were handled differently. First: {warning}" => {
-            "{count} stavki u ovoj datoteci obrađeno je drugačije. Prvo: {warning}"
-        }
+        "Linear Trend" => "Linearni trend",
+        "Growth Trend" => "Eksponencijalni trend",
         "Diagram" => "Dijagram",
         "Decorative Text" => "Ukrasni tekst",
         "Paste" => "Nalepi",
@@ -361,6 +304,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Point" => "Pokaži",
         "Calculate" => "Izračunavanje",
         "Select destination and press Enter or choose Paste" => "Izaberi odredište i pritisni Enter ili izaberi Nalepi",
+        "Extend Selection" => "Proširi izbor",
+        "Add or Remove Selection" => "Dodaj ili ukloni izbor",
         "General" => "Opšte",
         "Number" => "Broj",
         "Currency" => "Valuta",
@@ -438,6 +383,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Recent" => "Nedavno",
         "No recent workbooks yet." => "Još nema nedavnih radnih svezaka.",
         "More workbooks" => "Više radnih svezaka",
+        "More entries not shown" => "Još stavki nije prikazano",
         "Modified" => "Izmenjeno",
         "Not available" => "Nije dostupno",
         "Just now" => "Upravo sada",
@@ -479,6 +425,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save the workbook under another name or in another folder." => "Sačuvaj radnu svesku pod drugim imenom ili u drugoj fascikli.",
         "Print Active Sheets" => "Štampaj aktivne listove",
         "Print Entire Workbook" => "Štampaj celu radnu svesku",
+        "Print Selection" => "Štampaj izbor",
         "Fit Sheet on One Page" => "Uklopi list na jednu stranicu",
         "Page Setup…" => "Podešavanje stranice…",
         "Page {page}" => "Stranica {page}",
@@ -566,6 +513,34 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "All" => "Sve",
         "Collapse dialog" => "Skupi dijalog",
         "Expand dialog" => "Proširi dijalog",
+        "Distinct Count" => "Broj različitih",
+        "Summarize by Distinct Count" => "Sažmi po broju različitih",
+        "A calculated field can't use Distinct Count." => "Izračunato polje ne može koristiti broj različitih.",
+        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+            "Ova radna sveska ima zaokretnu tabelu sa poljem vrednosti „Broj različitih“. U .xlsx datoteci čuva se kao običan Broj uz oznaku koju čita samo GridCraft, pa ga Osveži u Excelu pretvara u običan broj."
+        }
+        "My list has headers" => "Moji podaci imaju zaglavlja",
+        "Sort by" => "Sortiraj po",
+        "Then by" => "Zatim po",
+        "Cell Values" => "Vrednosti ćelija",
+        "Cell Color" => "Boja ćelije",
+        "A to Z" => "Od A do Z",
+        "Z to A" => "Od Z do A",
+        "Add Level" => "Dodaj nivo",
+        "Delete Level" => "Izbriši nivo",
+        "Copy Level" => "Kopiraj nivo",
+        "Move Up" => "Pomeri nagore",
+        "Move Down" => "Pomeri nadole",
+        "Order" => "Redosled",
+        "Sort On" => "Sortiraj po",
+        "Sort|Column" => "Kolona",
+        "Column {letters}" => "Kolona {letters}",
+        "Smallest to Largest" => "Od najmanjeg do najvećeg",
+        "Largest to Smallest" => "Od najvećeg do najmanjeg",
+        "Close the Sort dialog before switching or changing worksheets." => {
+            "Zatvorite dijalog Sortiranje pre nego što promenite ili izmenite radne listove."
+        }
+        "Return to the original worksheet to sort, or cancel." => "Vratite se na prvobitni radni list da biste sortirali, ili otkažite.",
         "Numerical Count" => "Broj numeričkih vrednosti",
         "Circular References: {cell}" => "Kružne reference: {cell}",
         "Width: {chars} ({pixels} pixels)" => "Širina: {chars} (piksela: {pixels})",
@@ -670,6 +645,214 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "\\@char has non-numeric argument {argument}" => "\\@char ima nenumerički argument {argument}",
         "\\@char with invalid code point {code}" => "\\@char sa nevažećom kodnom tačkom {code}",
         "Invalid environment name character: {character}" => "Nevažeći znak u nazivu okruženja: {character}",
+        "Copy Cells" => "Kopiraj ćelije",
+        "Fill Series" => "Popuni niz",
+        "Fill Formatting Only" => "Popuni samo oblikovanja",
+        "Fill Without Formatting" => "Popuni bez oblikovanja",
+        "Fill Days" => "Popuni dane",
+        "Fill Weekdays" => "Popuni radne dane",
+        "Fill Months" => "Popuni mesece",
+        "Fill Years" => "Popuni godine",
+        "Auto Fill Options" => "Opcije automatskog popunjavanja",
+        "Series…" => "Niz…",
+        "Down" => "Nadole",
+        "Up" => "Nagore",
+        // Conditional formatting: colour scales.
+        "New Formatting Rule" => "Novo pravilo oblikovanja",
+        "Edit Formatting Rule" => "Izmeni pravilo oblikovanja",
+        "Select a Rule Type" => "Izaberi tip pravila",
+        "Edit the Rule Description" => "Uredi opis pravila",
+        "Format all cells based on their values" => "Oblikuj sve ćelije na osnovu njihovih vrednosti",
+        "Format only cells that contain" => "Oblikuj samo ćelije koje sadrže",
+        "Format only top or bottom ranked values" => "Oblikuj samo vrednosti rangirane na vrhu ili dnu",
+        "Format only values that are above or below average" => "Oblikuj samo vrednosti iznad ili ispod proseka",
+        "Format only unique or duplicate values" => "Oblikuj samo jedinstvene ili duplikatne vrednosti",
+        "Use a formula to determine which cells to format" => "Koristi formulu za određivanje ćelija koje se oblikuju",
+        "This rule type isn't available yet." => "Ovaj tip pravila još nije dostupan.",
+        "Format Style:" => "Stil oblikovanja:",
+        "2-Color Scale" => "Dvobojna skala",
+        "3-Color Scale" => "Trobojna skala",
+        "Midpoint" => "Srednja tačka",
+        "Lowest value" => "Najniža vrednost",
+        "Highest value" => "Najviša vrednost",
+        "Percent" => "Procenat",
+        "Percentile" => "Percentil",
+        "Formula" => "Formula",
+        "Format values where this formula is true:" => "Oblikuj vrednosti za koje je ova formula tačna:",
+        "with" => "sa",
+        "More Rules…" => "Druga pravila…",
+        // Conditional formatting: the formatting presets the rule editor offers.
+        "Light Red Fill with Dark Red Text" => "Svetlo crvena ispuna sa tamno crvenim tekstom",
+        "Yellow Fill with Dark Yellow Text" => "Žuta ispuna sa tamno žutim tekstom",
+        "Green Fill with Dark Green Text" => "Zelena ispuna sa tamno zelenim tekstom",
+        "Light Red Fill" => "Svetlo crvena ispuna",
+        "Red Text" => "Crveni tekst",
+        "Red Border" => "Crveni okvir",
+        "Series{n}" => "Serija {n}",
+        "3 Arrows" => "3 strelice",
+        "3 Symbols" => "3 simbola",
+        "3 Traffic Lights" => "3 semafora",
+        "4 Ratings" => "4 ocene",
+        "5 Arrows" => "5 strelica",
+        "5 Quarters" => "5 četvrtina",
+        "Applies to" => "Primenjuje se na",
+        "Apply" => "Primeni",
+        "Blanks" => "Prazne ćelije",
+        "Conditional Formatting Rules Manager" => "Upravljač pravilima uslovnog oblikovanja",
+        "Errors" => "Greške",
+        "In the last 7 days" => "U poslednjih 7 dana",
+        "Last month" => "Prošlog meseca",
+        "Last week" => "Prošle nedelje",
+        "Maximum" => "Maksimum",
+        "Minimum" => "Minimum",
+        "New Rule…" => "Novo pravilo…",
+        "Next month" => "Sledećeg meseca",
+        "Next week" => "Sledeće nedelje",
+        "No Border" => "Bez ivice",
+        "This month" => "Ovog meseca",
+        "This week" => "Ove nedelje",
+        "Today" => "Danas",
+        "Tomorrow" => "Sutra",
+        "and" => "i",
+        "Formula:" => "Formula:",
+        "OK" => "U redu",
+        "There are no conditional formatting rules on this sheet." => "Na ovom listu nema pravila uslovnog oblikovanja.",
+        "a linked (not embedded) picture was skipped" => "Povezana (neugrađena) slika je preskočena.",
+        "missing picture {target}" => "Nedostaje slika {target}.",
+        "chart {target} has no supported plot and was skipped" => "Grafikon {target} nema podržan tip i preskočen je.",
+        "a histogram, waterfall, treemap… chart without its chart part was skipped" => {
+            "Histogram, vodopadni ili treemap grafikon… bez svog dela grafikona je preskočen."
+        }
+        "an embedded object (diagram, OLE…) was skipped" => "Ugrađeni objekat (dijagram, OLE…) je preskočen.",
+        "grouped shapes are not supported and were skipped" => "Grupisani oblici nisu podržani i preskočeni su.",
+        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => {
+            "XLSB uvoz samo podataka: formule postaju sačuvani rezultati i neće se ponovo izračunavati. Formatiranje, grafikoni, slike, makroi i druge funkcije nisu uvezeni; datumi, valuta i procenti mogu biti prikazani kao brojevi. Sačuvajte novu .xlsx datoteku; čuvanje u XLSB formatu nije podržano."
+        }
+        "XLSB module sheets were skipped." => "XLSB listovi modula su preskočeni.",
+        "XLSB non-worksheet sheets were skipped." => "XLSB listovi koji nisu radni listovi su preskočeni.",
+        "Unsupported XLSB future-record and alternate-content blocks were skipped." => {
+            "Nepodržani budući XLSB zapisi i blokovi alternativnog sadržaja su preskočeni."
+        }
+        "Invalid XLSB merged ranges were skipped." => "Nevažeći spojeni opsezi XLSB-a su preskočeni.",
+        "{count} items in this file were handled differently. First: {warning}" => {
+            "{count} stavki u ovoj datoteci obrađeno je drugačije. Prvo: {warning}"
+        }
+        "0 or left out: exact match. -1: exact match or the next smaller value. 1: exact match or the next larger value. 2: wildcards *, ? and ~." => {
+            "0 ili izostavljeno: tačno poklapanje. -1: tačno poklapanje ili sledeća manja vrednost. 1: tačno poklapanje ili sledeća veća vrednost. 2: džokeri *, ? i ~."
+        }
+        "1 or left out: first to last. -1: last to first. 2: binary search of ascending values. -2: binary search of descending values." => {
+            "1 ili izostavljeno: od prvog ka poslednjem. -1: od poslednjeg ka prvom. 2: binarna pretraga rastućih vrednosti. -2: binarna pretraga opadajućih vrednosti."
+        }
+        "1 or left out: the largest value up to the lookup value (sorted ascending). 0: an exact match. -1: the smallest value from the lookup value up (sorted descending)." => {
+            "1 ili izostavljeno: najveća vrednost koja nije veća od tražene vrednosti (rastući redosled). 0: tačno poklapanje. -1: najmanja vrednost koja nije manja od tražene vrednosti (opadajući redosled)."
+        }
+        "A condition that is TRUE or FALSE; the first one that is TRUE gives the result." => {
+            "Uslov koji je TRUE ili FALSE; prvi uslov koji je TRUE daje rezultat."
+        }
+        "A condition, value or range that is TRUE or FALSE. AND is TRUE when all of them are." => {
+            "Uslov, vrednost ili opseg koji je TRUE ili FALSE. AND je TRUE kada su svi TRUE."
+        }
+        "A condition, value or range that is TRUE or FALSE. OR is TRUE when any of them is." => {
+            "Uslov, vrednost ili opseg koji je TRUE ili FALSE. OR je TRUE kada je bilo koji od njih TRUE."
+        }
+        "A number format as text, such as \"0.00\", \"#,##0\" or \"yyyy-mm-dd\"." => {
+            "Format broja zapisan kao tekst, na primer „0.00”, „#,##0” ili „yyyy-mm-dd”."
+        }
+        "A number, cell or range among which to find the largest number." => "Broj, ćelija ili opseg u kojem se traži najveći broj.",
+        "A number, cell or range among which to find the smallest number." => "Broj, ćelija ili opseg u kojem se traži najmanji broj.",
+        "A number, cell or range to average. Text, logical values and blank cells in ranges are skipped." => {
+            "Broj, ćelija ili opseg za izračunavanje proseka. Tekst, logičke vrednosti i prazne ćelije u opsezima se preskaču."
+        }
+        "A number, cell, range or expression to add. Text and logical values in ranges are skipped." => {
+            "Broj, ćelija, opseg ili izraz koji se sabira. Tekst i logičke vrednosti u opsezima se preskaču."
+        }
+        "A range or array whose items are multiplied with those of the others at the same position, then added." => {
+            "Opseg ili niz čiji se elementi množe sa elementima drugih nizova na istim pozicijama, a zatim sabiraju."
+        }
+        "A range whose cells are tested against the criteria that follows it." => "Opseg čije se ćelije proveravaju prema kriterijumu koji sledi.",
+        "A text, number or cell to join." => "Tekst, broj ili ćelija za spajanje.",
+        "A text, number, cell or range to join." => "Tekst, broj, ćelija ili opseg za spajanje.",
+        "A value or expression that is TRUE or FALSE, to turn the other way round." => {
+            "Vrednost ili izraz koji je TRUE ili FALSE, a čiji rezultat treba obrnuti."
+        }
+        "A value, cell or range whose non-blank entries are counted." => "Vrednost, ćelija ili opseg čiji se neprazni unosi broje.",
+        "A value, cell or range whose numbers are counted." => "Vrednost, ćelija ili opseg čiji se brojevi broje.",
+        "A value, reference or expression to choose from." => "Vrednost, referenca ili izraz iz kojeg se bira.",
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first column sorted ascending." => {
+            "FALSE traži tačno poklapanje. TRUE ili izostavljeno traži najbližu manju vrednost, pa prva kolona mora biti sortirana rastuće."
+        }
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first row sorted ascending." => {
+            "FALSE traži tačno poklapanje. TRUE ili izostavljeno traži najbližu manju vrednost, pa prvi red mora biti sortiran rastuće."
+        }
+        "For a reference made of several areas, which area to use; the first is 1." => {
+            "Za referencu sastavljenu od više oblasti, oblast koja se koristi; prva je 1."
+        }
+        "How many characters to take from the end. Left out, 1." => "Broj znakova koji se uzimaju s kraja. Ako se izostavi, uzima se 1.",
+        "How many characters to take from the start. Left out, 1." => "Broj znakova koji se uzimaju s početka. Ako se izostavi, uzima se 1.",
+        "How many characters to take." => "Broj znakova koji se uzimaju.",
+        "How many decimal places to round to: 0 rounds to a whole number, a negative number to tens, hundreds and so on." => {
+            "Broj decimalnih mesta na koji se zaokružuje: 0 zaokružuje na ceo broj, a negativan broj na desetice, stotine i tako dalje."
+        }
+        "TRUE leaves empty cells out; FALSE joins them too." => "TRUE izostavlja prazne ćelije; FALSE ih takođe uključuje u spajanje.",
+        "The cells tested against the criteria." => "Ćelije koje se proveravaju prema kriterijumima.",
+        "The cells to add." => "Ćelije koje se sabiraju.",
+        "The cells to add. Left out, the cells of the range are added." => "Ćelije koje se sabiraju. Ako se izostavi, sabiraju se ćelije opsega.",
+        "The cells to average." => "Ćelije za izračunavanje proseka.",
+        "The cells to average. Left out, the cells of the range are averaged." => {
+            "Ćelije za izračunavanje proseka. Ako se izostavi, računa se prosek ćelija opsega."
+        }
+        "The cells to count in." => "Ćelije u kojima se vrednosti broje.",
+        "The condition a cell must meet: a number, an expression or text, such as 32, \">32\", B4 or \"apples\"." => {
+            "Uslov koji ćelija mora da ispuni: broj, izraz ili tekst, na primer 32, „>32”, B4 ili „jabuke”."
+        }
+        "The condition to check: any value or expression that is TRUE or FALSE." => {
+            "Uslov koji se proverava: bilo koja vrednost ili izraz koji je TRUE ili FALSE."
+        }
+        "The day of the month. Days beyond the month carry into the months after or before." => {
+            "Dan u mesecu. Dani koji prelaze granice meseca nastavljaju se u naredne ili prethodne mesece."
+        }
+        "The month, 1 to 12. Months beyond that carry into the years after or before." => {
+            "Mesec, od 1 do 12. Meseci van tog opsega prelaze u naredne ili prethodne godine."
+        }
+        "The number to round away from zero." => "Broj koji se zaokružuje od nule.",
+        "The number to round toward zero." => "Broj koji se zaokružuje ka nuli.",
+        "The number to round." => "Broj koji se zaokružuje.",
+        "The number, date or time to format." => "Broj, datum ili vreme čiji se format određuje.",
+        "The position of the first character to take; the text starts at 1." => "Pozicija prvog znaka koji se uzima; tekst počinje od 1.",
+        "The range or array to return a value from, as long as the lookup array." => {
+            "Opseg ili niz iz kojeg se vraća vrednost, iste dužine kao niz za pretragu."
+        }
+        "The range or array to take a value from." => "Opseg ili niz iz kojeg se uzima vrednost.",
+        "The result when the condition before it is the first that is TRUE." => "Rezultat kada je prethodni uslov prvi koji je TRUE.",
+        "The result when the condition is FALSE. Left out, IF returns FALSE." => "Rezultat kada je uslov FALSE. Ako se izostavi, IF vraća FALSE.",
+        "The result when the condition is TRUE." => "Rezultat kada je uslov TRUE.",
+        "The result when the value is #N/A." => "Rezultat kada je vrednost #N/A.",
+        "The result when the value is an error, such as #N/A, #VALUE! or #DIV/0!." => {
+            "Rezultat kada je vrednost greška, na primer #N/A, #VALUE! ili #DIV/0!."
+        }
+        "The row, column or array to search." => "Red, kolona ili niz u kojem se pretražuje.",
+        "The single row or column to search." => "Jedini red ili kolona u kojoj se pretražuje.",
+        "The table to search, with the values looked up in its first column." => "Tabela u kojoj se pretražuje, a vrednosti se traže u prvoj koloni.",
+        "The table to search, with the values looked up in its first row." => "Tabela u kojoj se pretražuje, a vrednosti se traže u prvom redu.",
+        "The text put between the joined values; it may be empty." => "Tekst koji se stavlja između spojenih vrednosti; može biti prazan.",
+        "The text to remove extra spaces from." => "Tekst iz kojeg se uklanjaju suvišni razmaci.",
+        "The text to take characters from." => "Tekst iz kojeg se uzimaju znakovi.",
+        "The text whose characters are counted." => "Tekst čiji se znakovi broje.",
+        "The value to find in the first column of the table." => "Vrednost koja se traži u prvoj koloni tabele.",
+        "The value to find in the first row of the table." => "Vrednost koja se traži u prvom redu tabele.",
+        "The value to find." => "Vrednost koju treba pronaći.",
+        "The value to search for." => "Vrednost koja se traži.",
+        "The value, reference or expression to check for #N/A." => "Vrednost, referenca ili izraz za proveru da li je #N/A.",
+        "The value, reference or expression to check for an error." => "Vrednost, referenca ili izraz za proveru greške.",
+        "The year. A year from 0 to 1899 is counted from 1900." => "Godina. Godina od 0 do 1899 računa se počevši od 1900.",
+        "What to return when nothing matches. Left out, the result is #N/A." => {
+            "Šta se vraća kada nema poklapanja. Ako se izostavi, rezultat je #N/A."
+        }
+        "Which column of the table to return a value from; its first column is 1." => "Kolona tabele iz koje se vraća vrednost; prva kolona je 1.",
+        "Which column to return, counting from 1; 0 returns the whole row." => "Kolona koja se vraća, brojeći od 1; 0 vraća ceo red.",
+        "Which row of the table to return a value from; its first row is 1." => "Red tabele iz kojeg se vraća vrednost; prvi red je 1.",
+        "Which row to return, counting from 1; 0 returns the whole column." => "Red koji se vraća, brojeći od 1; 0 vraća celu kolonu.",
+        "Which value to return, counting from 1." => "Vrednost koja se vraća, brojeći od 1.",
         _ => return None,
     })
 }

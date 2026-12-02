@@ -3,9 +3,8 @@
 /// Returns the Ukrainian translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
-        "Borders|None" => "Без меж",
-        "Report Layout|Outline" => "Структурна форма",
-        "Page {page}" => "Сторінка {page}",
+        "Linear Trend" => "Лінійне наближення",
+        "Growth Trend" => "Експоненційне наближення",
         "Diagram" => "Схема",
         "Decorative Text" => "Декоративний текст",
         "Paste" => "Вставити",
@@ -13,7 +12,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Paste Formulas" => "Вставити формули",
         "Paste Formatting" => "Вставити форматування",
         "Transpose" => "Транспонувати",
-        "Paste Link" => "Вставити зв'язок",
+        "Paste Link" => "Вставити посилання",
         "Paste Special…" => "Спеціальна вставка…",
         "Insert Copied Cells" => "Вставити скопійовані комірки",
         "Insert Copied Cells…" => "Вставити скопійовані комірки…",
@@ -373,6 +372,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Recent" => "Останні",
         "No recent workbooks yet." => "Нещодавніх книг поки немає.",
         "More workbooks" => "Інші книги",
+        "More entries not shown" => "Показано не всі елементи",
         "Modified" => "Змінено",
         "Not available" => "Недоступно",
         "Just now" => "Щойно",
@@ -414,6 +414,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save the workbook under another name or in another folder." => "Зберегти книгу під іншим іменем або в іншій теці.",
         "Print Active Sheets" => "Надрукувати активні аркуші",
         "Print Entire Workbook" => "Надрукувати всю книгу",
+        "Print Selection" => "Надрукувати виділений діапазон",
         "Fit Sheet on One Page" => "Вмістити аркуш на одну сторінку",
         "Page Setup…" => "Параметри сторінки…",
         "Page {page} of {pages}" => "Сторінка {page} з {pages}",
@@ -546,8 +547,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Formulas and number formats" => "Formulas and number formats",
         "Values and number formats" => "Values and number formats",
         "Operation" => "Operation",
-        "Add" => "Додати",
-        "Paste Special|Add" => "Додати",
+        "Add" => "Add",
+        "Paste Special|Add" => "Add",
         "Subtract" => "Subtract",
         "Multiply" => "Multiply",
         "Divide" => "Divide",
@@ -587,7 +588,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Tab" => "Tab",
         "Semicolon" => "Semicolon",
         "Comma" => "Comma",
-        "Text to Columns|Comma" => "Кома",
+        "Text to Columns|Comma" => "Comma",
         "Space" => "Space",
         "Other:" => "Other:",
         "Treat consecutive delimiters as one" => "Treat consecutive delimiters as one",
@@ -603,6 +604,138 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Interpolation" => "Interpolation",
         "Zeros" => "Zeros",
         "Aggregate duplicates using" => "Aggregate duplicates using",
+        "0 or left out: exact match. -1: exact match or the next smaller value. 1: exact match or the next larger value. 2: wildcards *, ? and ~." => {
+            "0 або не вказано: точний збіг. -1: точний збіг або найближче менше значення. 1: точний збіг або найближче більше значення. 2: символи підстановки *, ? і ~."
+        }
+        "1 or left out: first to last. -1: last to first. 2: binary search of ascending values. -2: binary search of descending values." => {
+            "1 або не вказано: від першого до останнього. -1: від останнього до першого. 2: двійковий пошук за зростанням. -2: двійковий пошук за спаданням."
+        }
+        "1 or left out: the largest value up to the lookup value (sorted ascending). 0: an exact match. -1: the smallest value from the lookup value up (sorted descending)." => {
+            "1 або не вказано: найбільше значення, що не перевищує шукане (сортування за зростанням). 0: точний збіг. -1: найменше значення, що не менше за шукане (сортування за спаданням)."
+        }
+        "A condition that is TRUE or FALSE; the first one that is TRUE gives the result." => {
+            "Умова зі значенням TRUE або FALSE; результатом буде значення для першої умови TRUE."
+        }
+        "A condition, value or range that is TRUE or FALSE. AND is TRUE when all of them are." => {
+            "Умова, значення або діапазон зі значенням TRUE або FALSE. AND повертає TRUE, якщо всі вони мають значення TRUE."
+        }
+        "A condition, value or range that is TRUE or FALSE. OR is TRUE when any of them is." => {
+            "Умова, значення або діапазон зі значенням TRUE або FALSE. OR повертає TRUE, якщо хоча б одне з них має значення TRUE."
+        }
+        "A number format as text, such as \"0.00\", \"#,##0\" or \"yyyy-mm-dd\"." => {
+            "Числовий формат у вигляді тексту, наприклад \"0.00\", \"#,##0\" або \"yyyy-mm-dd\"."
+        }
+        "A number, cell or range among which to find the largest number." => {
+            "Число, клітинка або діапазон, серед яких потрібно знайти найбільше число."
+        }
+        "A number, cell or range among which to find the smallest number." => {
+            "Число, клітинка або діапазон, серед яких потрібно знайти найменше число."
+        }
+        "A number, cell or range to average. Text, logical values and blank cells in ranges are skipped." => {
+            "Число, клітинка або діапазон для обчислення середнього. Текст, логічні значення та порожні клітинки в діапазонах пропускаються."
+        }
+        "A number, cell, range or expression to add. Text and logical values in ranges are skipped." => {
+            "Число, клітинка, діапазон або вираз для додавання. Текст і логічні значення в діапазонах пропускаються."
+        }
+        "A range or array whose items are multiplied with those of the others at the same position, then added." => {
+            "Діапазон або масив, значення якого перемножуються зі значеннями інших масивів у тих самих позиціях, а потім додаються."
+        }
+        "A range whose cells are tested against the criteria that follows it." => "Діапазон, клітинки якого перевіряються за наступною умовою.",
+        "A text, number or cell to join." => "Текст, число або клітинка для об’єднання.",
+        "A text, number, cell or range to join." => "Текст, число, клітинка або діапазон для об’єднання.",
+        "A value or expression that is TRUE or FALSE, to turn the other way round." => {
+            "Значення або вираз зі значенням TRUE або FALSE; функція повертає протилежне логічне значення."
+        }
+        "A value, cell or range whose non-blank entries are counted." => "Значення, клітинка або діапазон для підрахунку непорожніх елементів.",
+        "A value, cell or range whose numbers are counted." => "Значення, клітинка або діапазон для підрахунку чисел.",
+        "A value, reference or expression to choose from." => "Значення, посилання або вираз, з яких потрібно вибрати.",
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first column sorted ascending." => {
+            "FALSE означає точний збіг. TRUE або пропущений параметр означає пошук найближчого меншого значення; перший стовпець має бути відсортований за зростанням."
+        }
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first row sorted ascending." => {
+            "FALSE означає точний збіг. TRUE або пропущений параметр означає пошук найближчого меншого значення; перший рядок має бути відсортований за зростанням."
+        }
+        "For a reference made of several areas, which area to use; the first is 1." => {
+            "Якщо посилання складається з кількох областей, указує потрібну область; перша має номер 1."
+        }
+        "How many characters to take from the end. Left out, 1." => "Скільки символів узяти з кінця тексту. Якщо параметр не вказано, береться 1.",
+        "How many characters to take from the start. Left out, 1." => {
+            "Скільки символів узяти з початку тексту. Якщо параметр не вказано, береться 1."
+        }
+        "How many characters to take." => "Скільки символів узяти.",
+        "How many decimal places to round to: 0 rounds to a whole number, a negative number to tens, hundreds and so on." => {
+            "До якої кількості десяткових знаків округлити: 0 — до цілого, від’ємне значення — до десятків, сотень тощо."
+        }
+        "TRUE leaves empty cells out; FALSE joins them too." => "TRUE пропускає порожні клітинки; FALSE також додає їх до об’єднаного тексту.",
+        "The cells tested against the criteria." => "Клітинки, які перевіряються за умовою.",
+        "The cells to add." => "Клітинки для додавання.",
+        "The cells to add. Left out, the cells of the range are added." => {
+            "Клітинки для додавання. Якщо параметр не вказано, додаються клітинки перевірюваного діапазону."
+        }
+        "The cells to average." => "Клітинки для обчислення середнього.",
+        "The cells to average. Left out, the cells of the range are averaged." => {
+            "Клітинки для обчислення середнього. Якщо параметр не вказано, обчислюється середнє за клітинками перевірюваного діапазону."
+        }
+        "The cells to count in." => "Клітинки для підрахунку.",
+        "The condition a cell must meet: a number, an expression or text, such as 32, \">32\", B4 or \"apples\"." => {
+            "Умова, якій має відповідати клітинка: число, вираз або текст, наприклад 32, \">32\", B4 або \"apples\"."
+        }
+        "The condition to check: any value or expression that is TRUE or FALSE." => {
+            "Умова для перевірки: будь-яке значення або вираз зі значенням TRUE чи FALSE."
+        }
+        "The day of the month. Days beyond the month carry into the months after or before." => {
+            "День місяця. Значення за межами місяця переходять на наступні або попередні місяці."
+        }
+        "The month, 1 to 12. Months beyond that carry into the years after or before." => {
+            "Місяць від 1 до 12. Значення за межами цього діапазону переходять на наступні або попередні роки."
+        }
+        "The number to round away from zero." => "Число для округлення в напрямку від нуля.",
+        "The number to round toward zero." => "Число для округлення до нуля.",
+        "The number to round." => "Число для округлення.",
+        "The number, date or time to format." => "Число, дата або час для форматування.",
+        "The position of the first character to take; the text starts at 1." => "Позиція першого символу для отримання; відлік починається з 1.",
+        "The range or array to return a value from, as long as the lookup array." => {
+            "Діапазон або масив, з якого потрібно повернути значення; його довжина має збігатися з довжиною масиву пошуку."
+        }
+        "The range or array to take a value from." => "Діапазон або масив, з якого потрібно отримати значення.",
+        "The result when the condition before it is the first that is TRUE." => "Результат, якщо попередня умова — перша зі значенням TRUE.",
+        "The result when the condition is FALSE. Left out, IF returns FALSE." => {
+            "Результат, якщо умова має значення FALSE. Якщо параметр не вказано, IF повертає FALSE."
+        }
+        "The result when the condition is TRUE." => "Результат, якщо умова має значення TRUE.",
+        "The result when the value is #N/A." => "Результат, якщо значення дорівнює #N/A.",
+        "The result when the value is an error, such as #N/A, #VALUE! or #DIV/0!." => {
+            "Результат, якщо значення є помилкою, наприклад #N/A, #VALUE! або #DIV/0!."
+        }
+        "The row, column or array to search." => "Рядок, стовпець або масив для пошуку.",
+        "The single row or column to search." => "Рядок або стовпець для пошуку.",
+        "The table to search, with the values looked up in its first column." => {
+            "Таблиця для пошуку; шукані значення шукаються в її першому стовпці."
+        }
+        "The table to search, with the values looked up in its first row." => "Таблиця для пошуку; шукані значення шукаються в її першому рядку.",
+        "The text put between the joined values; it may be empty." => "Текст-роздільник між об’єднаними значеннями; може бути порожнім.",
+        "The text to remove extra spaces from." => "Текст, з якого потрібно видалити зайві пробіли.",
+        "The text to take characters from." => "Текст, з якого потрібно отримати символи.",
+        "The text whose characters are counted." => "Текст для підрахунку символів.",
+        "The value to find in the first column of the table." => "Значення для пошуку в першому стовпці таблиці.",
+        "The value to find in the first row of the table." => "Значення для пошуку в першому рядку таблиці.",
+        "The value to find." => "Значення для пошуку.",
+        "The value to search for." => "Значення для пошуку.",
+        "The value, reference or expression to check for #N/A." => "Значення, посилання або вираз для перевірки на помилку #N/A.",
+        "The value, reference or expression to check for an error." => "Значення, посилання або вираз для перевірки на помилку.",
+        "The year. A year from 0 to 1899 is counted from 1900." => "Рік. Значення від 0 до 1899 вважається роком, починаючи з 1900.",
+        "What to return when nothing matches. Left out, the result is #N/A." => {
+            "Що повернути, якщо збігів немає. Якщо параметр не вказано, результат — #N/A."
+        }
+        "Which column of the table to return a value from; its first column is 1." => {
+            "Номер стовпця таблиці, з якого потрібно повернути значення; перший стовпець має номер 1."
+        }
+        "Which column to return, counting from 1; 0 returns the whole row." => "Номер стовпця для повернення, починаючи з 1; 0 повертає весь рядок.",
+        "Which row of the table to return a value from; its first row is 1." => {
+            "Номер рядка таблиці, з якого потрібно повернути значення; перший рядок має номер 1."
+        }
+        "Which row to return, counting from 1; 0 returns the whole column." => "Номер рядка для повернення, починаючи з 1; 0 повертає весь стовпець.",
+        "Which value to return, counting from 1." => "Номер значення для повернення, починаючи з 1.",
         "Average" => "Середнє",
         "Count" => "Кількість",
         "CountA" => "CountA",
@@ -660,8 +793,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Last month" => "Last month",
         "This month" => "This month",
         "Next month" => "Next month",
-        "Format values where this formula is true:" => "Format values where this formula is true:",
-        "with" => "with",
+        "Format values where this formula is true:" => "Форматувати значення, для яких ця формула істинна:",
+        "with" => "з",
         "Light Red Fill with Dark Red Text" => "Light Red Fill with Dark Red Text",
         "Yellow Fill with Dark Yellow Text" => "Yellow Fill with Dark Yellow Text",
         "Green Fill with Dark Green Text" => "Green Fill with Dark Green Text",
@@ -762,14 +895,28 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "{count} cell(s) found" => "{count} cell(s) found",
         "Reference:" => "Reference:",
         "Special…" => "Special…",
-        "My list has headers" => "My list has headers",
-        "Sort by" => "Sort by",
-        "Then by" => "Then by",
-        "Cell Values" => "Cell Values",
-        "Cell Color" => "Cell Color",
-        "A to Z" => "A to Z",
-        "Z to A" => "Z to A",
-        "+ Add Level" => "+ Add Level",
+        "My list has headers" => "Мої дані містять заголовки",
+        "Sort by" => "Сортувати за",
+        "Then by" => "Потім за",
+        "Cell Values" => "Значення клітинок",
+        "Cell Color" => "Колір клітинки",
+        "A to Z" => "Від А до Я",
+        "Z to A" => "Від Я до А",
+        "Add Level" => "Додати рівень",
+        "Delete Level" => "Видалити рівень",
+        "Copy Level" => "Копіювати рівень",
+        "Move Up" => "Вгору",
+        "Move Down" => "Вниз",
+        "Order" => "Порядок",
+        "Sort On" => "Сортування",
+        "Sort|Column" => "Стовпець",
+        "Column {letters}" => "Стовпець {letters}",
+        "Smallest to Largest" => "Від найменшого до найбільшого",
+        "Largest to Smallest" => "Від найбільшого до найменшого",
+        "Close the Sort dialog before switching or changing worksheets." => {
+            "Закрийте діалогове вікно «Сортування», перш ніж перемикати або змінювати аркуші."
+        }
+        "Return to the original worksheet to sort, or cancel." => "Поверніться на вихідний аркуш, щоб виконати сортування, або скасуйте дію.",
         "New…" => "New…",
         "Edit…" => "Edit…",
         "Name" => "Name",
@@ -789,6 +936,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Line" => "Line",
         "Line with Markers" => "Line with Markers",
         "Stacked Line" => "Stacked Line",
+        "100% Stacked Line" => "100% Stacked Line",
+        "100% Stacked Line with Markers" => "100% Stacked Line with Markers",
         "Pie" => "Pie",
         "Doughnut" => "Doughnut",
         "Area" => "Area",
@@ -898,7 +1047,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Delete chart" => "Видалити діаграму",
         "Delete…" => "Delete…",
         "Dismiss" => "Dismiss",
-        "Down" => "Down",
+        "Down" => "Вниз",
         "Edit chart title" => "Редагувати назву діаграми",
         "Erase ink strokes" => "Erase ink strokes",
         "Every command run in this session (replayable)" => "Every command run in this session (replayable)",
@@ -945,7 +1094,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Search and run any command" => "Search and run any command",
         "Search commands" => "Search commands",
         "Select and move ink and shapes" => "Select and move ink and shapes",
-        "Series…" => "Series…",
+        "Series…" => "Ряд…",
         "Share: export or save a copy" => "Share: export or save a copy",
         "Show Formulas (⌃`)" => "Show Formulas (⌃`)",
         "Slicer" => "Slicer",
@@ -960,7 +1109,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Undo" => "Undo",
         "Undo list" => "Undo list",
         "Unhide Sheet…" => "Unhide Sheet…",
-        "Up" => "Up",
+        "Up" => "Угору",
         "Version, contributors and the AI models that helped" => "Version, contributors and the AI models that helped",
         "What-If Analysis" => "What-If Analysis",
         "Zoom In" => "Zoom In",
@@ -992,6 +1141,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Move to Values" => "Move to Values",
         "Summarize by Sum" => "Summarize by Sum",
         "Summarize by Count" => "Summarize by Count",
+        "Summarize by Distinct Count" => "Підсумувати за кількістю унікальних",
         "Summarize by Average" => "Summarize by Average",
         "Summarize by Max" => "Summarize by Max",
         "Summarize by Min" => "Summarize by Min",
@@ -1037,6 +1187,11 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Check Again" => "Перевірити ще раз",
         "Collapse dialog" => "Згорнути діалогове вікно",
         "Expand dialog" => "Розгорнути діалогове вікно",
+        "Distinct Count" => "Кількість унікальних",
+        "A calculated field can't use Distinct Count." => "Обчислюване поле не може використовувати кількість унікальних.",
+        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+            "Ця книга містить зведену таблицю з полем значень «Кількість унікальних». У файлі .xlsx воно зберігається як звичайна Кількість разом із міткою, яку читає лише GridCraft, тому Оновити в Excel перетворює його на звичайну кількість."
+        }
         "Numerical Count" => "Кількість чисел",
         "Minimum" => "Мінімум",
         "Maximum" => "Максимум",
@@ -1141,6 +1296,41 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "\\@char has non-numeric argument {argument}" => "\\@char має нечисловий аргумент {argument}",
         "\\@char with invalid code point {code}" => "\\@char з неприпустимою кодовою точкою {code}",
         "Invalid environment name character: {character}" => "Неприпустимий символ у назві середовища: {character}",
+        "Copy Cells" => "Копіювати комірки",
+        "Fill Series" => "Заповнити ряд",
+        "Fill Formatting Only" => "Заповнити лише формати",
+        "Fill Without Formatting" => "Заповнити без форматування",
+        "Fill Days" => "Заповнити дні",
+        "Fill Weekdays" => "Заповнити робочі дні",
+        "Fill Months" => "Заповнити місяці",
+        "Fill Years" => "Заповнити роки",
+        "Auto Fill Options" => "Параметри автозаповнення",
+        // Conditional formatting: colour scales.
+        "New Formatting Rule" => "Нове правило форматування",
+        "Edit Formatting Rule" => "Змінити правило форматування",
+        "Select a Rule Type" => "Виберіть тип правила",
+        "Edit the Rule Description" => "Редагувати опис правила",
+        "Format all cells based on their values" => "Форматувати всі клітинки за їхніми значеннями",
+        "Format only cells that contain" => "Форматувати лише клітинки, що містять",
+        "Format only top or bottom ranked values" => "Форматувати лише значення з найвищим або найнижчим рейтингом",
+        "Format only values that are above or below average" => "Форматувати лише значення вище або нижче середнього",
+        "Format only unique or duplicate values" => "Форматувати лише унікальні або повторювані значення",
+        "Use a formula to determine which cells to format" => "Використати формулу, щоб визначити, які клітинки форматувати",
+        "This rule type isn't available yet." => "Цей тип правила ще недоступний.",
+        "Format Style:" => "Стиль формату:",
+        "2-Color Scale" => "Двоколірна шкала",
+        "3-Color Scale" => "Триколірна шкала",
+        "Midpoint" => "Середина",
+        "Lowest value" => "Найнижче значення",
+        "Highest value" => "Найвище значення",
+        "Percent" => "Відсоток",
+        "Percentile" => "Перцентиль",
+        "Formula" => "Формула",
+        "More Rules…" => "Більше правил…",
+        "Borders|None" => "Без меж",
+        "Report Layout|Outline" => "Структурна форма",
+        "Page {page}" => "Сторінка {page}",
+        "+ Add Level" => "+ Add Level",
         _ => return None,
     })
 }

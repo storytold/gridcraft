@@ -3,65 +3,8 @@
 /// Returns the Korean translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
-        "Series{n}" => "계열 {n}",
-        "3 Arrows" => "3방향 화살표",
-        "3 Symbols" => "기호 3개",
-        "3 Traffic Lights" => "신호등 3개",
-        "4 Ratings" => "4가지 등급",
-        "5 Arrows" => "5방향 화살표",
-        "5 Quarters" => "5개 사분면",
-        "applies to" => "적용 대상",
-        "Apply" => "적용",
-        "Blanks" => "빈 셀",
-        "Conditional Formatting Rules Manager" => "조건부 서식 규칙 관리자",
-        "Errors" => "오류",
-        "Format values where this formula is true:" => "다음 수식이 참인 값의 서식 지정:",
-        "Formula" => "수식",
-        "Green Fill with Dark Green Text" => "진한 녹색 텍스트가 있는 녹색 채우기",
-        "In the last 7 days" => "지난 7일 동안",
-        "Last month" => "지난달",
-        "Last week" => "지난주",
-        "Light Red Fill" => "연한 빨강 채우기",
-        "Light Red Fill with Dark Red Text" => "진한 빨강 텍스트가 있는 연한 빨강 채우기",
-        "Maximum" => "최대값",
-        "Minimum" => "최소값",
-        "New Formatting Rule" => "새 서식 규칙",
-        "New Rule…" => "새 규칙…",
-        "Next month" => "다음 달",
-        "Next week" => "다음 주",
-        "No Border" => "테두리 없음",
-        "Percent" => "백분율",
-        "Red Border" => "빨강 테두리",
-        "Red Text" => "빨강 텍스트",
-        "This month" => "이번 달",
-        "This week" => "이번 주",
-        "Today" => "오늘",
-        "Tomorrow" => "내일",
-        "Yellow Fill with Dark Yellow Text" => "진한 노랑 텍스트가 있는 노랑 채우기",
-        "and" => "및",
-        "Formula:" => "수식:",
-        "OK" => "확인",
-        "There are no conditional formatting rules on this sheet." => "이 시트에는 조건부 서식 규칙이 없습니다.",
-        "a linked (not embedded) picture was skipped" => "연결된(포함되지 않은) 그림을 건너뛰었습니다.",
-        "missing picture {target}" => "그림 {target}을(를) 찾을 수 없습니다.",
-        "chart {target} has no supported plot and was skipped" => "차트 {target}에 지원되는 플롯이 없어 건너뛰었습니다.",
-        "a histogram, waterfall, treemap… chart without its chart part was skipped" => {
-            "차트 부분이 없는 히스토그램, 폭포형, 트리맵… 차트를 건너뛰었습니다."
-        }
-        "an embedded object (diagram, OLE…) was skipped" => "포함된 개체(다이어그램, OLE…)를 건너뛰었습니다.",
-        "grouped shapes are not supported and were skipped" => "그룹화된 도형은 지원되지 않아 건너뛰었습니다.",
-        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => {
-            "XLSB 데이터만 가져옵니다. 수식은 저장된 결과로 바뀌며 다시 계산되지 않습니다. 서식, 차트, 그림, 매크로 및 기타 기능은 가져오지 않으며 날짜, 통화 및 백분율이 숫자로 표시될 수 있습니다. 새 .xlsx 파일로 저장하세요. XLSB 저장은 지원되지 않습니다."
-        }
-        "XLSB module sheets were skipped." => "XLSB 모듈 시트를 건너뛰었습니다.",
-        "XLSB non-worksheet sheets were skipped." => "XLSB 워크시트가 아닌 시트를 건너뛰었습니다.",
-        "Unsupported XLSB future-record and alternate-content blocks were skipped." => {
-            "지원되지 않는 XLSB 미래 레코드 및 대체 콘텐츠 블록을 건너뛰었습니다."
-        }
-        "Invalid XLSB merged ranges were skipped." => "잘못된 XLSB 병합 범위를 건너뛰었습니다.",
-        "{count} items in this file were handled differently. First: {warning}" => {
-            "이 파일의 {count}개 항목이 다르게 처리되었습니다. 첫 번째 항목: {warning}"
-        }
+        "Linear Trend" => "선형 추세",
+        "Growth Trend" => "지수 추세",
         "Diagram" => "다이어그램",
         "Decorative Text" => "장식 텍스트",
         "Paste" => "붙여넣기",
@@ -356,6 +299,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Point" => "가리키기",
         "Calculate" => "계산",
         "Select destination and press Enter or choose Paste" => "대상을 선택하고 Enter 키를 누르거나 [붙여넣기]를 선택하세요",
+        "Extend Selection" => "선택 영역 확장",
+        "Add or Remove Selection" => "선택 영역 추가 또는 제거",
         "General" => "일반",
         "Number" => "숫자",
         "Currency" => "통화",
@@ -445,6 +390,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Recent" => "최근 항목",
         "No recent workbooks yet." => "최근 통합 문서가 아직 없습니다.",
         "More workbooks" => "더 많은 통합 문서",
+        "More entries not shown" => "표시되지 않은 항목이 더 있습니다",
         "Modified" => "수정한 날짜",
         "Not available" => "사용할 수 없음",
         "Just now" => "방금",
@@ -486,6 +432,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save the workbook under another name or in another folder." => "통합 문서를 다른 이름 또는 다른 폴더에 저장합니다.",
         "Print Active Sheets" => "활성 시트 인쇄",
         "Print Entire Workbook" => "전체 통합 문서 인쇄",
+        "Print Selection" => "선택 영역 인쇄",
         "Fit Sheet on One Page" => "한 페이지에 시트 맞추기",
         "Page Setup…" => "페이지 설정…",
         "Page {page}" => "{page} 페이지",
@@ -575,6 +522,32 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "All" => "모두",
         "Collapse dialog" => "대화 상자 축소",
         "Expand dialog" => "대화 상자 확장",
+        "Distinct Count" => "고유 개수",
+        "Summarize by Distinct Count" => "고유 개수로 요약",
+        "A calculated field can't use Distinct Count." => "계산 필드에는 고유 개수를 사용할 수 없습니다.",
+        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+            "이 통합 문서에는 값 필드가 '고유 개수'인 피벗 테이블이 있습니다. .xlsx 파일에는 일반 개수와 GridCraft만 읽는 표식으로 저장되므로, Excel에서 새로 고치면 일반 개수로 바뀝니다."
+        }
+        "My list has headers" => "내 데이터에 머리글 표시",
+        "Sort by" => "정렬 기준",
+        "Then by" => "다음 기준",
+        "Cell Values" => "셀 값",
+        "Cell Color" => "셀 색",
+        "A to Z" => "A에서 Z",
+        "Z to A" => "Z에서 A",
+        "Add Level" => "기준 추가",
+        "Delete Level" => "기준 삭제",
+        "Copy Level" => "기준 복사",
+        "Move Up" => "위로 이동",
+        "Move Down" => "아래로 이동",
+        "Order" => "정렬",
+        "Sort On" => "정렬 기준",
+        "Sort|Column" => "열",
+        "Column {letters}" => "{letters} 열",
+        "Smallest to Largest" => "가장 작은 값에서 가장 큰 값으로",
+        "Largest to Smallest" => "가장 큰 값에서 가장 작은 값으로",
+        "Close the Sort dialog before switching or changing worksheets." => "시트를 전환하거나 변경하기 전에 정렬 대화 상자를 닫으세요.",
+        "Return to the original worksheet to sort, or cancel." => "정렬하려면 원래 시트로 돌아가거나 취소하세요.",
         "Numerical Count" => "숫자 셀 수",
         "Circular References: {cell}" => "순환 참조: {cell}",
         "Width: {chars} ({pixels} pixels)" => "너비: {chars} ({pixels} 픽셀)",
@@ -679,6 +652,208 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "\\@char has non-numeric argument {argument}" => "\\@char 의 인수 {argument} 이(가) 숫자가 아닙니다",
         "\\@char with invalid code point {code}" => "\\@char 의 코드 포인트 {code} 이(가) 잘못되었습니다",
         "Invalid environment name character: {character}" => "환경 이름에 잘못된 문자가 있습니다: {character}",
+        "Copy Cells" => "셀 복사",
+        "Fill Series" => "연속 데이터 채우기",
+        "Fill Formatting Only" => "서식만 채우기",
+        "Fill Without Formatting" => "서식 없이 채우기",
+        "Fill Days" => "일 단위 채우기",
+        "Fill Weekdays" => "평일 단위 채우기",
+        "Fill Months" => "월 단위 채우기",
+        "Fill Years" => "연 단위 채우기",
+        "Auto Fill Options" => "자동 채우기 옵션",
+        "Series…" => "연속 데이터…",
+        "Down" => "아래쪽",
+        "Up" => "위쪽",
+        // Conditional formatting: colour scales.
+        "New Formatting Rule" => "새 서식 규칙",
+        "Edit Formatting Rule" => "서식 규칙 편집",
+        "Select a Rule Type" => "규칙 유형 선택",
+        "Edit the Rule Description" => "규칙 설명 편집",
+        "Format all cells based on their values" => "해당 값에 따라 모든 셀의 서식 지정",
+        "Format only cells that contain" => "다음을 포함하는 셀만 서식 지정",
+        "Format only top or bottom ranked values" => "순위가 위 또는 아래인 값만 서식 지정",
+        "Format only values that are above or below average" => "평균보다 높거나 낮은 값만 서식 지정",
+        "Format only unique or duplicate values" => "고유하거나 중복되는 값만 서식 지정",
+        "Use a formula to determine which cells to format" => "수식을 사용하여 서식을 지정할 셀 결정",
+        "This rule type isn't available yet." => "이 규칙 유형은 아직 사용할 수 없습니다.",
+        "Format Style:" => "서식 스타일:",
+        "2-Color Scale" => "2색조 눈금",
+        "3-Color Scale" => "3색조 눈금",
+        "Midpoint" => "중간점",
+        "Lowest value" => "최저값",
+        "Highest value" => "최고값",
+        "Percent" => "백분율",
+        "Percentile" => "백분위수",
+        "Formula" => "수식",
+        "Format values where this formula is true:" => "다음 수식을 만족하는 값에 서식 지정:",
+        "with" => "서식:",
+        "More Rules…" => "기타 규칙…",
+        // Conditional formatting: the formatting presets the rule editor offers.
+        "Light Red Fill with Dark Red Text" => "연한 빨강 채우기 및 진한 빨강 텍스트",
+        "Yellow Fill with Dark Yellow Text" => "노랑 채우기 및 진한 노랑 텍스트",
+        "Green Fill with Dark Green Text" => "연한 초록 채우기 및 진한 초록 텍스트",
+        "Light Red Fill" => "연한 빨강 채우기",
+        "Red Text" => "빨강 텍스트",
+        "Red Border" => "빨강 테두리",
+        "Series{n}" => "계열 {n}",
+        "3 Arrows" => "3방향 화살표",
+        "3 Symbols" => "기호 3개",
+        "3 Traffic Lights" => "신호등 3개",
+        "4 Ratings" => "4가지 등급",
+        "5 Arrows" => "5방향 화살표",
+        "5 Quarters" => "5개 사분면",
+        "applies to" => "적용 대상",
+        "Apply" => "적용",
+        "Blanks" => "빈 셀",
+        "Conditional Formatting Rules Manager" => "조건부 서식 규칙 관리자",
+        "Errors" => "오류",
+        "In the last 7 days" => "지난 7일 동안",
+        "Last month" => "지난달",
+        "Last week" => "지난주",
+        "Maximum" => "최대값",
+        "Minimum" => "최소값",
+        "New Rule…" => "새 규칙…",
+        "Next month" => "다음 달",
+        "Next week" => "다음 주",
+        "No Border" => "테두리 없음",
+        "This month" => "이번 달",
+        "This week" => "이번 주",
+        "Today" => "오늘",
+        "Tomorrow" => "내일",
+        "and" => "및",
+        "Formula:" => "수식:",
+        "OK" => "확인",
+        "There are no conditional formatting rules on this sheet." => "이 시트에는 조건부 서식 규칙이 없습니다.",
+        "a linked (not embedded) picture was skipped" => "연결된(포함되지 않은) 그림을 건너뛰었습니다.",
+        "missing picture {target}" => "그림 {target}을(를) 찾을 수 없습니다.",
+        "chart {target} has no supported plot and was skipped" => "차트 {target}에 지원되는 플롯이 없어 건너뛰었습니다.",
+        "a histogram, waterfall, treemap… chart without its chart part was skipped" => {
+            "차트 부분이 없는 히스토그램, 폭포형, 트리맵… 차트를 건너뛰었습니다."
+        }
+        "an embedded object (diagram, OLE…) was skipped" => "포함된 개체(다이어그램, OLE…)를 건너뛰었습니다.",
+        "grouped shapes are not supported and were skipped" => "그룹화된 도형은 지원되지 않아 건너뛰었습니다.",
+        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => {
+            "XLSB 데이터만 가져옵니다. 수식은 저장된 결과로 바뀌며 다시 계산되지 않습니다. 서식, 차트, 그림, 매크로 및 기타 기능은 가져오지 않으며 날짜, 통화 및 백분율이 숫자로 표시될 수 있습니다. 새 .xlsx 파일로 저장하세요. XLSB 저장은 지원되지 않습니다."
+        }
+        "XLSB module sheets were skipped." => "XLSB 모듈 시트를 건너뛰었습니다.",
+        "XLSB non-worksheet sheets were skipped." => "XLSB 워크시트가 아닌 시트를 건너뛰었습니다.",
+        "Unsupported XLSB future-record and alternate-content blocks were skipped." => {
+            "지원되지 않는 XLSB 미래 레코드 및 대체 콘텐츠 블록을 건너뛰었습니다."
+        }
+        "Invalid XLSB merged ranges were skipped." => "잘못된 XLSB 병합 범위를 건너뛰었습니다.",
+        "{count} items in this file were handled differently. First: {warning}" => {
+            "이 파일의 {count}개 항목이 다르게 처리되었습니다. 첫 번째 항목: {warning}"
+        }
+        "0 or left out: exact match. -1: exact match or the next smaller value. 1: exact match or the next larger value. 2: wildcards *, ? and ~." => {
+            "0 또는 생략: 정확히 일치. -1: 정확히 일치하거나 다음으로 작은 값. 1: 정확히 일치하거나 다음으로 큰 값. 2: *, ? 및 ~ 와일드카드."
+        }
+        "1 or left out: first to last. -1: last to first. 2: binary search of ascending values. -2: binary search of descending values." => {
+            "1 또는 생략: 처음부터 끝까지. -1: 끝에서 처음으로. 2: 오름차순 값의 이진 검색. -2: 내림차순 값의 이진 검색."
+        }
+        "1 or left out: the largest value up to the lookup value (sorted ascending). 0: an exact match. -1: the smallest value from the lookup value up (sorted descending)." => {
+            "1 또는 생략: 조회 값 이하의 가장 큰 값(오름차순). 0: 정확히 일치. -1: 조회 값 이상 중 가장 작은 값(내림차순)."
+        }
+        "A condition that is TRUE or FALSE; the first one that is TRUE gives the result." => {
+            "TRUE 또는 FALSE인 조건입니다. 처음으로 TRUE가 되는 조건의 결과를 반환합니다."
+        }
+        "A condition, value or range that is TRUE or FALSE. AND is TRUE when all of them are." => {
+            "TRUE 또는 FALSE인 조건, 값 또는 범위입니다. 모두 TRUE일 때 AND는 TRUE입니다."
+        }
+        "A condition, value or range that is TRUE or FALSE. OR is TRUE when any of them is." => {
+            "TRUE 또는 FALSE인 조건, 값 또는 범위입니다. 하나라도 TRUE이면 OR는 TRUE입니다."
+        }
+        "A number format as text, such as \"0.00\", \"#,##0\" or \"yyyy-mm-dd\"." => {
+            "\"0.00\", \"#,##0\", \"yyyy-mm-dd\"와 같은 텍스트 형식의 숫자 서식입니다."
+        }
+        "A number, cell or range among which to find the largest number." => "가장 큰 수를 찾을 숫자, 셀 또는 범위입니다.",
+        "A number, cell or range among which to find the smallest number." => "가장 작은 수를 찾을 숫자, 셀 또는 범위입니다.",
+        "A number, cell or range to average. Text, logical values and blank cells in ranges are skipped." => {
+            "평균을 구할 숫자, 셀 또는 범위입니다. 범위 안의 텍스트, 논리값 및 빈 셀은 무시됩니다."
+        }
+        "A number, cell, range or expression to add. Text and logical values in ranges are skipped." => {
+            "더할 숫자, 셀, 범위 또는 식입니다. 범위 안의 텍스트와 논리값은 무시됩니다."
+        }
+        "A range or array whose items are multiplied with those of the others at the same position, then added." => {
+            "같은 위치의 항목끼리 곱한 뒤 합산할 범위 또는 배열입니다."
+        }
+        "A range whose cells are tested against the criteria that follows it." => "뒤따르는 조건과 비교할 셀 범위입니다.",
+        "A text, number or cell to join." => "결합할 텍스트, 숫자 또는 셀입니다.",
+        "A text, number, cell or range to join." => "결합할 텍스트, 숫자, 셀 또는 범위입니다.",
+        "A value or expression that is TRUE or FALSE, to turn the other way round." => "TRUE 또는 FALSE인 값이나 식을 반대로 바꿀 대상입니다.",
+        "A value, cell or range whose non-blank entries are counted." => "비어 있지 않은 항목을 세는 값, 셀 또는 범위입니다.",
+        "A value, cell or range whose numbers are counted." => "숫자를 세는 값, 셀 또는 범위입니다.",
+        "A value, reference or expression to choose from." => "선택할 값, 참조 또는 식입니다.",
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first column sorted ascending." => {
+            "FALSE는 정확히 일치하는 값을 찾습니다. TRUE 또는 생략하면 가장 가까운 작은 값을 찾으며, 이때 첫 번째 열을 오름차순으로 정렬해야 합니다."
+        }
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first row sorted ascending." => {
+            "FALSE는 정확히 일치하는 값을 찾습니다. TRUE 또는 생략하면 가장 가까운 작은 값을 찾으며, 이때 첫 번째 행을 오름차순으로 정렬해야 합니다."
+        }
+        "For a reference made of several areas, which area to use; the first is 1." => {
+            "여러 영역으로 이루어진 참조에서 사용할 영역입니다. 첫 번째 영역은 1입니다."
+        }
+        "How many characters to take from the end. Left out, 1." => "끝에서부터 가져올 문자 수입니다. 생략하면 1입니다.",
+        "How many characters to take from the start. Left out, 1." => "처음부터 가져올 문자 수입니다. 생략하면 1입니다.",
+        "How many characters to take." => "가져올 문자 수입니다.",
+        "How many decimal places to round to: 0 rounds to a whole number, a negative number to tens, hundreds and so on." => {
+            "반올림할 소수 자릿수입니다. 0은 정수로, 음수는 십의 자리, 백의 자리 등으로 반올림합니다."
+        }
+        "TRUE leaves empty cells out; FALSE joins them too." => "TRUE이면 빈 셀을 제외하고, FALSE이면 빈 셀도 결합합니다.",
+        "The cells tested against the criteria." => "조건을 검사할 셀입니다.",
+        "The cells to add." => "더할 셀입니다.",
+        "The cells to add. Left out, the cells of the range are added." => "더할 셀입니다. 생략하면 범위의 셀을 합산합니다.",
+        "The cells to average." => "평균을 구할 셀입니다.",
+        "The cells to average. Left out, the cells of the range are averaged." => "평균을 구할 셀입니다. 생략하면 범위의 셀을 평균 냅니다.",
+        "The cells to count in." => "개수를 계산할 셀 또는 범위입니다.",
+        "The condition a cell must meet: a number, an expression or text, such as 32, \">32\", B4 or \"apples\"." => {
+            "셀에서 충족해야 할 조건입니다. 32, \">32\", B4 또는 \"사과\"와 같은 숫자, 식 또는 텍스트를 지정합니다."
+        }
+        "The condition to check: any value or expression that is TRUE or FALSE." => "확인할 조건입니다. TRUE 또는 FALSE인 값이나 식을 지정합니다.",
+        "The day of the month. Days beyond the month carry into the months after or before." => {
+            "월의 날짜입니다. 해당 월 범위를 벗어나면 앞뒤 월로 넘어갑니다."
+        }
+        "The month, 1 to 12. Months beyond that carry into the years after or before." => {
+            "월을 1부터 12까지 지정합니다. 범위를 벗어난 월은 앞뒤 연도로 넘어갑니다."
+        }
+        "The number to round away from zero." => "0에서 멀어지는 방향으로 반올림할 숫자입니다.",
+        "The number to round toward zero." => "0에 가까워지는 방향으로 반올림할 숫자입니다.",
+        "The number to round." => "반올림할 숫자입니다.",
+        "The number, date or time to format." => "서식을 적용할 숫자, 날짜 또는 시간입니다.",
+        "The position of the first character to take; the text starts at 1." => "가져올 첫 문자의 위치입니다. 텍스트의 첫 문자는 1입니다.",
+        "The range or array to return a value from, as long as the lookup array." => {
+            "값을 반환할 범위 또는 배열이며, 조회 배열과 크기가 같아야 합니다."
+        }
+        "The range or array to take a value from." => "값을 가져올 범위 또는 배열입니다.",
+        "The result when the condition before it is the first that is TRUE." => "앞선 조건이 처음으로 TRUE일 때의 결과입니다.",
+        "The result when the condition is FALSE. Left out, IF returns FALSE." => "조건이 FALSE일 때의 결과입니다. 생략하면 IF는 FALSE를 반환합니다.",
+        "The result when the condition is TRUE." => "조건이 TRUE일 때의 결과입니다.",
+        "The result when the value is #N/A." => "값이 #N/A일 때의 결과입니다.",
+        "The result when the value is an error, such as #N/A, #VALUE! or #DIV/0!." => {
+            "값이 #N/A, #VALUE! 또는 #DIV/0!와 같은 오류일 때의 결과입니다."
+        }
+        "The row, column or array to search." => "검색할 행, 열 또는 배열입니다.",
+        "The single row or column to search." => "검색할 단일 행 또는 열입니다.",
+        "The table to search, with the values looked up in its first column." => "검색할 표입니다. 조회 값은 첫 번째 열에서 찾습니다.",
+        "The table to search, with the values looked up in its first row." => "검색할 표입니다. 조회 값은 첫 번째 행에서 찾습니다.",
+        "The text put between the joined values; it may be empty." => "결합할 값 사이에 넣을 텍스트입니다. 빈 문자열이어도 됩니다.",
+        "The text to remove extra spaces from." => "불필요한 공백을 제거할 텍스트입니다.",
+        "The text to take characters from." => "문자를 가져올 텍스트입니다.",
+        "The text whose characters are counted." => "문자 수를 셀 텍스트입니다.",
+        "The value to find in the first column of the table." => "표의 첫 번째 열에서 찾을 값입니다.",
+        "The value to find in the first row of the table." => "표의 첫 번째 행에서 찾을 값입니다.",
+        "The value to find." => "찾을 값입니다.",
+        "The value to search for." => "검색할 값입니다.",
+        "The value, reference or expression to check for #N/A." => "#N/A인지 확인할 값, 참조 또는 식입니다.",
+        "The value, reference or expression to check for an error." => "오류인지 확인할 값, 참조 또는 식입니다.",
+        "The year. A year from 0 to 1899 is counted from 1900." => "연도입니다. 0부터 1899까지의 연도는 1900년을 기준으로 계산됩니다.",
+        "What to return when nothing matches. Left out, the result is #N/A." => {
+            "일치하는 항목이 없을 때 반환할 값입니다. 생략하면 #N/A를 반환합니다."
+        }
+        "Which column of the table to return a value from; its first column is 1." => "값을 반환할 표의 열 번호입니다. 첫 번째 열은 1입니다.",
+        "Which column to return, counting from 1; 0 returns the whole row." => "반환할 열 번호입니다. 1부터 셉니다. 0은 전체 행을 반환합니다.",
+        "Which row of the table to return a value from; its first row is 1." => "값을 반환할 표의 행 번호입니다. 첫 번째 행은 1입니다.",
+        "Which row to return, counting from 1; 0 returns the whole column." => "반환할 행 번호입니다. 1부터 셉니다. 0은 전체 열을 반환합니다.",
+        "Which value to return, counting from 1." => "반환할 값의 번호입니다. 1부터 셉니다.",
         _ => return None,
     })
 }

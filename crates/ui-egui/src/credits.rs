@@ -221,8 +221,8 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
             }
         }
         ui.separator();
-        ui.label(crate::i18n::current(ui.ctx()).tr("Sort"));
-        craft_ui::ComboBox::from_id_salt("credits_sort").selected_text(crate::i18n::current(ui.ctx()).tr(v.key.label().0)).show_ui(ui, |ui| {
+        ui.label("Sort");
+        egui::ComboBox::from_id_salt("credits_sort").selected_text(v.key.label().0).show_ui(ui, |ui| {
             for k in SortKey::ALL {
                 if ui.selectable_label(v.key == k, crate::i18n::current(ui.ctx()).tr(k.label().0)).clicked() {
                     v.key = k;
@@ -243,7 +243,7 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
     });
     let list = sorted(CONTRIBUTORS, v.names, v.key, v.ascending);
     ui.label(
-        RichText::new(craft_i18n::fmt(
+        RichText::new(crate::i18n::fill(
             crate::i18n::current(ui.ctx()).tr("{contributors} contributors · {commits} commits"),
             &[("contributors", &list.len().to_string()), ("commits", &group(TOTAL_COMMITS))],
         ))

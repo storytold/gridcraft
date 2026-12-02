@@ -1,6 +1,6 @@
 //! Localized worksheet-function help, keyed by the original GridCraft catalog.
-//! Machine-assisted drafts and existing rows are reviewed against the English catalog.
-//! See docs/localization-parity.md for provenance and review limits.
+//! Function-help translations are keyed by the English catalog.
+//! See docs/localization-parity.md for terminology and review notes.
 
 pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("1 for positive, -1 for negative and 0 for zero.", "양수이면 1, 음수이면 -1, 0이면 0을 반환합니다."),
@@ -13,6 +13,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "FORECAST.ETS 모델의 통계량: 1 알파, 2 베타, 3 감마, 4 MASE, 5 SMAPE, 6 MAE, 7 RMSE, 8 단계 크기.",
     ),
     ("A subtotal that can skip hidden rows.", "숨겨진 행을 건너뛸 수 있는 소계입니다."),
+    ("A value from a PivotTable report, by value field and items.", "값 필드와 항목을 지정하여 피벗 테이블 보고서에서 값을 가져옵니다."),
     ("Absolute value (modulus) of a complex number.", "복소수의 절대값(모듈러스)입니다."),
     ("Absolute value of a number.", "숫자의 절대값입니다."),
     ("Accrued interest of a security paying interest at maturity.", "만기에 이자를 지급하는 유가증권의 경과이자입니다."),
@@ -120,9 +121,12 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Converts degrees to radians.", "도를 라디안으로 변환합니다."),
     (
         "Converts full-width characters to half-width (no change for single-byte text).",
-        "전자 문자를 반자 문자로 변환합니다(단일 바이트 텍스트의 경우에는 변경되지 않음).",
+        "전각 문자를 반각 문자로 변환합니다(단일 바이트 텍스트의 경우에는 변경되지 않음).",
     ),
-    ("Converts half-width characters to full-width (no change in this locale).", "반자 문자를 전자로 변환합니다(이 로케일에서는 변경되지 않음)."),
+    (
+        "Converts half-width characters to full-width (no change in this locale).",
+        "반각 문자를 전각 문자로 변환합니다(이 로케일에서는 변경되지 않음).",
+    ),
     ("Converts radians to degrees.", "라디안을 도로 변환합니다."),
     ("Converts text that looks like a number, date or time into a number.", "숫자, 날짜, 시간처럼 보이는 텍스트를 숫자로 변환합니다."),
     (
@@ -320,7 +324,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Modified internal rate of return using separate borrow and reinvest rates.",
         "차입 이율과 재투자 이율을 별도로 사용하는 수정 내부 수익률입니다.",
     ),
-    ("Most frequently occurring number.", "가장 자주 발생하는 번호입니다."),
+    ("Most frequently occurring number.", "가장 자주 나타나는 수입니다."),
     ("Multiplies all the numbers in the arguments.", "인수의 모든 숫자를 곱합니다."),
     ("Multiplies matching elements of equally sized arrays and adds the products.", "동일한 크기의 배열에서 일치하는 요소를 곱하고 곱을 더합니다."),
     ("Multiplies the numbers in a field of the matching records.", "일치하는 레코드의 필드에 있는 숫자를 곱합니다."),
@@ -642,6 +646,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("data_all", "데이터_전부"),
     ("data_array", "데이터_배열"),
     ("data_completion", "데이터_완성"),
+    ("data_field", "데이터 필드"),
     ("data_subset", "데이터_하위_집합"),
     ("database", "데이터베이스"),
     ("date", "날짜"),
@@ -707,6 +712,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("inumber", "복소수"),
     ("investment", "투자"),
     ("issue", "발행일"),
+    ("item", "항목"),
     ("k", "k"),
     ("known_xs", "알려진_x_값"),
     ("known_ys", "알려진_y_값"),
@@ -748,7 +754,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("no_switch", "정액법_전환_안_함"),
     ("nominal_rate", "명목금리"),
     ("nper", "기간_수"),
-    ("npery", "연간_기간"),
+    ("npery", "연간_기간_수"),
     ("num_bytes", "바이트_수"),
     ("num_chars", "문자_수"),
     ("num_digits", "자릿수"),
@@ -760,7 +766,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("number_sample", "표본_크기"),
     ("number_times", "반복_횟수"),
     ("numerator", "분자"),
-    ("occurrence", "발생"),
+    ("occurrence", "발생_횟수"),
     ("old_text", "이전_텍스트"),
     ("options", "옵션"),
     ("order", "순서"),
@@ -771,6 +777,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("per", "기간"),
     ("percent", "퍼센트"),
     ("period", "기간"),
+    ("pivot_table", "피벗 테이블"),
     ("places", "출력_자리수"),
     ("pmt", "정기_납입액"),
     ("population_s", "모집단_성공_횟수"),
@@ -795,7 +802,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("reference", "참조"),
     ("reinvest_rate", "재투자_이자율"),
     ("relative_to", "비율_계산_기준"),
-    ("replacement", "교체"),
+    ("replacement", "교체_문자열"),
     ("result", "결과"),
     ("result_vector", "결과_벡터"),
     ("return_array", "반환_배열"),
@@ -852,7 +859,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("triangulation_precision", "유로_중간_환산_정밀도"),
     ("trim_cols", "열_트리밍_모드"),
     ("trim_rows", "행_트리밍_모드"),
-    ("type", "형"),
+    ("type", "유형"),
     ("type_text", "데이터_유형_이름"),
     ("unit", "단위"),
     ("upper_limit", "상한"),

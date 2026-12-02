@@ -132,7 +132,7 @@ fn tree() -> Vec<(&'static str, Vec<Entry>)> {
             ],
         ),
         (
-            // Excel for Mac's name for it differs from the ribbon's Tools in some languages.
+            // The native menu caption differs from the ribbon caption in some languages.
             "menu|Tools",
             vec![
                 ("Spelling…", "dialog:spelling", None),

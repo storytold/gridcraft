@@ -1,6 +1,6 @@
 //! Localized worksheet-function help, keyed by the original GridCraft catalog.
-//! Machine-assisted drafts and existing rows are reviewed against the English catalog.
-//! See docs/localization-parity.md for provenance and review limits.
+//! Function-help translations are keyed by the English catalog.
+//! See docs/localization-parity.md for terminology and review notes.
 
 pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("1 for positive, -1 for negative and 0 for zero.", "1 voor positief, -1 voor negatief en 0 voor nul."),
@@ -13,6 +13,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Statistiek van het FORECAST.ETS-model: 1 alfa, 2 bèta, 3 gamma, 4 MASE, 5 SMAPE, 6 MAE, 7 RMSE, 8 stapgrootte.",
     ),
     ("A subtotal that can skip hidden rows.", "Een subtotaal dat verborgen rijen kan overslaan."),
+    ("A value from a PivotTable report, by value field and items.", "Een waarde uit een draaitabelrapport op basis van het waardeveld en de items."),
     ("Absolute value (modulus) of a complex number.", "Absolute waarde (modulus) van een complex getal."),
     ("Absolute value of a number.", "Absolute waarde van een getal."),
     ("Accrued interest of a security paying interest at maturity.", "Opgelopen rente van een effect dat op de vervaldag rente betaalt."),
@@ -173,7 +174,10 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Telt dagen tussen twee datums in een jaar van 360 dagen (US of Europese methode).",
     ),
     ("Counts empty cells and empty text in a range.", "Telt lege spreadsheetcellen en lege tekst in een bereik."),
-    ("Counts how many values fall into each bin, as a vertical array.", "Telt hoeveel waarden in elke bak vallen, als een verticale array."),
+    (
+        "Counts how many values fall into each bin, as a vertical array.",
+        "Telt hoeveel waarden in elke klasse vallen en geeft de aantallen terug als verticale matrix.",
+    ),
     (
         "Counts non-blank cells in a field of the matching records (or the matching records).",
         "Telt niet-lege spreadsheetcellen in een veld van de overeenkomende records (of de overeenkomende records).",
@@ -361,7 +365,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Keeps the rows or columns of an array whose include flag is TRUE.",
         "Behoudt de rijen of kolommen van een array waarvan de include-vlag TRUE is.",
     ),
-    ("Largest number (0 when there are none).", "Grootste nummer (0 als er geen zijn)."),
+    ("Largest number (0 when there are none).", "Grootste getal (0 als er geen zijn)."),
     ("Largest number in a field of the matching records.", "Grootste getal in een veld van de overeenkomende records."),
     ("Largest value among cells that meet every condition.", "Grootste waarde onder spreadsheetcellen die aan alle voorwaarden voldoen."),
     ("Largest value counting text as 0 and logicals as 1/0.", "Grootste waarde, tekst telt als 0 en logica als 1/0."),
@@ -383,7 +387,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Modified internal rate of return using separate borrow and reinvest rates.",
         "Gewijzigd intern rendement met gebruikmaking van aparte rentetarieven voor lenen en herinvesteren.",
     ),
-    ("Most frequently occurring number.", "Meest voorkomende nummer."),
+    ("Most frequently occurring number.", "Getal dat het vaakst voorkomt."),
     ("Multiplies all the numbers in the arguments.", "Vermenigvuldigt alle getallen in de argumenten."),
     (
         "Multiplies matching elements of equally sized arrays and adds the products.",
@@ -410,11 +414,11 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Number of ordered selections with repetition.", "Aantal geordende selecties met herhaling."),
     ("Number of ordered selections without repetition.", "Aantal geordende selecties zonder herhaling."),
     ("Number of periods needed to pay off or accumulate an amount.", "Aantal termijnen nodig om een bedrag af te lossen of op te bouwen."),
-    ("Number of sheets.", "Aantal vellen."),
+    ("Number of sheets.", "Aantal werkbladen."),
     ("One- or two-tailed Student's t probability.", "Een- of tweezijdige Student's t-kans."),
     ("One-tailed probability of a z-test.", "Eenzijdige waarschijnlijkheid van een z-toets."),
     ("Pearson product-moment correlation coefficient.", "Pearson product-moment correlatiecoëfficiënt."),
-    ("Percent-encodes text for use in a URL.", "Codeert tekst in procenten voor gebruik in een URL."),
+    ("Percent-encodes text for use in a URL.", "Codeert tekst met percentcodering voor gebruik in een URL."),
     (
         "Periodic payment for a loan or annuity with constant payments and rate.",
         "Periodieke betaling voor een lening of lijfrente met constante betalingen en rente.",
@@ -783,6 +787,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("data_all", "gegevens_allemaal"),
     ("data_array", "gegevensarray"),
     ("data_completion", "gegevensaanvulling"),
+    ("data_field", "waardeveld"),
     ("data_subset", "gegevenssubset"),
     ("database", "database"),
     ("date", "datum"),
@@ -848,6 +853,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("inumber", "complex_getal"),
     ("investment", "investering"),
     ("issue", "uitgiftedatum"),
+    ("item", "item"),
     ("k", "k"),
     ("known_xs", "bekende_x_waarden"),
     ("known_ys", "bekende_y_waarden"),
@@ -912,6 +918,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("per", "periode"),
     ("percent", "procent"),
     ("period", "periode"),
+    ("pivot_table", "draaitabel"),
     ("places", "aantal_uitgangscijfers"),
     ("pmt", "betaling"),
     ("population_s", "aantal_successen_in_populatie"),

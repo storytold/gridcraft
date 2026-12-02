@@ -15,24 +15,25 @@ pub(crate) fn canonical(
     if locale == FormulaLocale::En || wb.sheet(sheet).is_some_and(|sh| wb.styles.get(sh.style_id(cell)).num_fmt.as_str() == "@") {
         return Ok(text.to_string());
     }
-    // The engine's leading =/+/- convention, with localized identifiers (no trimming).
     let body = text;
-    if is_formula_entry(body) {
+    // Decimal-comma number entry follows the same preference, without rewriting text or dates.
+    let normalized = body.trim().replace(locale.decimal_separator(), ".");
+    let number = normalized.strip_suffix('%').unwrap_or(&normalized);
+    let is_number = number.parse::<f64>().is_ok_and(f64::is_finite);
+    // Same formula detection as the engine's `input_to_cell` (no trimming: " =1" is text): a `+`
+    // or `-` entry is a formula when it reads as one and text when it doesn't, and a signed number
+    // in this locale (`-1,5`) is a number. The apostrophe keeps the engine from reading such text
+    // again in English syntax.
+    if !body.starts_with('=') && !is_number && gridcraft_engine::core::parse::starts_formula(body) {
+        return Ok(canonical(&format!("={body}"), locale, wb, sheet, cell).unwrap_or_else(|_| format!("'{body}")));
+    }
+    if body.starts_with('=') {
         let known = |name: &str| wb.name(name, sheet).is_some() || wb.table(name).is_some();
         // Match the engine's existing convenience for missing closing parentheses.
         let expr = formula::parse_closing_parens(body, |text| formula::parse_input(text, locale, known));
         return Ok(format!("={}", formula::print(&expr?)));
     }
-    if let Some(error) = locale.parse_error(text.trim()) {
-        return Ok(error.as_str().to_string());
-    }
-    if let Some(value) = localized_boolean(text.trim(), locale) {
-        return Ok(value.to_string());
-    }
-    // Decimal-comma number entry follows the same preference, without rewriting text or dates.
-    let normalized = body.trim().replace(locale.decimal_separator(), ".");
-    let number = normalized.strip_suffix('%').unwrap_or(&normalized);
-    if number.parse::<f64>().is_ok_and(f64::is_finite) {
+    if is_number {
         return Ok(normalized);
     }
     Ok(text.to_string())
@@ -176,6 +177,7 @@ pub(crate) fn display_template(text: &str, locale: FormulaLocale, wb: &Workbook,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gridcraft_engine::core::CellRef;
 
     /// The hint for `name`, empty when there is none.
     fn sig(name: &str, locale: FormulaLocale, language: Language) -> String {
@@ -191,7 +193,12 @@ mod tests {
         // and `...` survive.
         assert_eq!(sig("IF", En, Language::Es), "IF(prueba_lógica, [valor_si_verdadero], [valor_si_falso])");
         assert_eq!(sig("SUM", En, Language::Es), "SUM(número1, [número2], ...)");
-        assert_eq!(description("IF", En, Language::Es).as_deref(), Some("Devuelve un valor según una condición."));
+        assert_eq!(description("IF", En, Language::Es).as_deref(), Some("Devuelve un valor si la condición es TRUE y otro si es FALSE."));
+        // Portuguese help, including brackets that open and close on different arguments.
+        assert_eq!(sig("IF", En, Language::PtBr), "IF(teste_lógico, [valor_se_verdadeiro], [valor_se_falso])");
+        assert_eq!(description("IF", En, Language::PtBr).as_deref(), Some("Retorna um valor quando uma condição é TRUE e outro quando é FALSE."));
+        assert_eq!(sig("SWITCH", En, Language::PtBr), "SWITCH(expressão, valor1, resultado1, [padrão_ou_valor2, resultado2], ...)");
+        assert_eq!(sig("LAMBDA", En, Language::PtBr), "LAMBDA([parâmetro1, ...], cálculo)");
         // Spanish names and separators, from a localized name.
         assert_eq!(sig("suma", Es, Language::Es), "SUMA(número1; [número2]; ...)");
         assert_eq!(description("SUMA", Es, Language::Es).as_deref(), Some("Suma los números."));
@@ -205,6 +212,25 @@ mod tests {
         assert_eq!(description("SUMIFS", Es, Language::Es).as_deref(), Language::Es.function_description(&english));
         assert_eq!(sig("IF", En, Language::En), "IF(logical_test, [value_if_true], [value_if_false])");
     }
+
+    #[test]
+    fn a_leading_sign_starts_a_formula_in_spanish_too() {
+        // #2023: `+5+4` is a formula in every formula language; in Spanish `-1,5` stays the
+        // number -1.5 rather than becoming a formula.
+        let wb = Workbook::new();
+        let at = CellRef::parse("A1").unwrap();
+        let entry = |text: &str| canonical(text, FormulaLocale::Es, &wb, 0, at).ok();
+        assert_eq!(entry("+5+4").as_deref(), Some("=+5+4"));
+        assert_eq!(entry("-5+4").as_deref(), Some("=-5+4"));
+        assert_eq!(entry("-SUMA(1;2)").as_deref(), Some("=-SUM(1,2)"));
+        assert_eq!(entry("-1,5").as_deref(), Some("-1.5"));
+        assert_eq!(entry("+2,5%").as_deref(), Some("+2.5%"));
+        assert_eq!(entry("-").as_deref(), Some("-"));
+        // An entry that doesn't read as a formula stays text; only `=` entries are refused.
+        assert_eq!(entry("--").as_deref(), Some("'--"));
+        assert_eq!(entry("+34 612 345 678").as_deref(), Some("'+34 612 345 678"));
+        assert_eq!(entry("=--"), None);
+    }
 }
 
 #[cfg(test)]
@@ -216,10 +242,6 @@ mod russian_help_tests {
         for language in Language::ALL.into_iter().filter(|language| *language != Language::En) {
             for (name, russian_name) in [("XLOOKUP", "ПРОСМОТРX"), ("COLUMN", "СТОЛБЕЦ"), ("RADIANS", "РАДИАНЫ")] {
                 let english = crate::formula_bar::function_description(name).unwrap();
-                if matches!(language, Language::Da | Language::Sv | Language::Ka | Language::Lt) {
-                    assert_eq!(description(name, FormulaLocale::Ru, language).as_deref(), Some(english.as_str()));
-                    continue;
-                }
                 let expected = language.function_description(&english).unwrap();
                 assert_ne!(expected, english);
                 assert_eq!(description(name, FormulaLocale::Ru, language).as_deref(), Some(expected));
@@ -266,7 +288,7 @@ mod russian_help_tests {
             let locale = language.formula_locale();
             let hint = signature("SUM", locale, language).unwrap();
             let help = description("SUM", locale, language).unwrap();
-            let fallback = matches!(language, Language::En | Language::Da | Language::Sv | Language::Ka | Language::Lt);
+            let fallback = language == Language::En;
             let number = if fallback { "number" } else { language.function_argument("number").unwrap() };
             let expected = match locale {
                 FormulaLocale::Ru => format!("СУММ({number}1; [{number}2]; ...)"),

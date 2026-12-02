@@ -5,214 +5,8 @@
 /// Returns the Italian translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
-        "Borders|None" => "Nessuno",
-        "Report Layout|Outline" => "Struttura",
-        "Recently Used" => "Usate di recente",
-        "Maximum Iterations:" => "Numero massimo:",
-        "Maximum Change:" => "Scarto consentito:",
-        "Maximum Iterations must be a whole number from 1 to 32767." => "Il numero massimo di iterazioni deve essere un numero intero da 1 a 32767.",
-        "Maximum Change must be a number of 0 or more." => "Lo scarto consentito deve essere un numero maggiore o uguale a 0.",
-        "Unprotect Sheet…" => "Rimuovi protezione foglio…",
-        "Fit selection" => "Adatta alla selezione",
-        "Account" => "Account",
-        "Product Information" => "Informazioni sul prodotto",
-        "Version" => "Versione",
-        "Platform" => "Piattaforma",
-        "Licence" => "Licenza",
-        "Rename" => "Rinomina",
-        "Move or Copy…" => "Sposta o copia…",
-        "Duplicate" => "Duplica",
-        "Tab Color" => "Colore scheda",
-        "No Color" => "Nessun colore",
-        "Unhide…" => "Scopri…",
-        "Select All Sheets" => "Seleziona tutti i fogli",
-        "AutoSave: save after every change (workbooks saved to a file)" => {
-            "Salvataggio automatico: salva dopo ogni modifica (cartelle di lavoro salvate in un file)"
-        }
-        "All sheets" => "Tutti i fogli",
-        "Select Data…" => "Seleziona dati…",
-        "Format Chart Area…" => "Formato area del grafico…",
-        "Number Stored as Text" => "Numero memorizzato come testo",
-        "Convert to Number" => "Converti in numero",
-        "Error checking options" => "Opzioni di controllo errori",
-        "Paste formulas that refer to the copied cells" => "Incolla formule che fanno riferimento alle celle copiate",
-        "Cut (⌘X)" => "Taglia (⌘X)",
-        "Copy (⌘C)" => "Copia (⌘C)",
-        "Bold (⌘B)" => "Grassetto (⌘B)",
-        "Italic (⌘I)" => "Corsivo (⌘I)",
-        "Underline (⌘U)" => "Sottolineato (⌘U)",
-        "AutoSum (⌘⇧T)" => "Somma automatica (⌘⇧T)",
-        "Filter (⌘⇧F)" => "Filtro (⌘⇧F)",
-        "Flash Fill (⌘E)" => "Anteprima suggerimenti (⌘E)",
-        "Insert Link (⌘K)" => "Inserisci collegamento (⌘K)",
-        "Paste (⌘V)" => "Incolla (⌘V)",
-        "Redo (⌘Y)" => "Ripeti (⌘Y)",
-        "Save (⌘S)" => "Salva (⌘S)",
-        "Search commands (⌘⇧Space)" => "Cerca comandi (⌘⇧Spazio)",
-        "Table (⌘T)" => "Tabella (⌘T)",
-        "Undo (⌘Z)" => "Annulla (⌘Z)",
-        "New Workbook" => "Nuova cartella di lavoro",
-        "Print…" => "Stampa…",
-        "Export as PDF…" => "Esporta come PDF…",
-        "Save a Copy as Excel Workbook (.xlsx)…" => "Salva una copia come cartella di lavoro di Excel (.xlsx)…",
-        "Export as CSV…" => "Esporta come CSV…",
-        "Export as Web Page (.html)…" => "Esporta come pagina Web (.html)…",
-        "Inside Borders" => "Bordi interni",
-        "No Fill" => "Nessun riempimento",
-        "Theme Colors" => "Colori tema",
-        "Standard Colors" => "Colori standard",
-        "Blue" => "Blu",
-        "Green" => "Verde",
-        "Red" => "Rosso",
-        "Orange" => "Arancione",
-        "Light Blue" => "Azzurro",
-        "Purple" => "Viola",
-        "3 Arrows" => "3 frecce",
-        "3 Traffic Lights" => "3 semafori",
-        "3 Symbols" => "3 simboli",
-        "5 Arrows" => "5 frecce",
-        "Number Format" => "Formato numero",
-        "Place in Cell" => "Inserisci nella cella",
-        "Place over Cells" => "Inserisci sopra le celle",
-        "Rectangle" => "Rettangolo",
-        "Rounded Rectangle" => "Rettangolo arrotondato",
-        "Oval" => "Ovale",
-        "Triangle" => "Triangolo",
-        "Arrow" => "Freccia",
-        "Sort Ascending" => "Ordinamento crescente",
-        "Sort Descending" => "Ordinamento decrescente",
-        "Search" => "Cerca",
-        "Apply" => "Applica",
-        "20% - Accent2" => "20% - Colore2",
-        "20% - Accent3" => "20% - Colore3",
-        "20% - Accent4" => "20% - Colore4",
-        "20% - Accent5" => "20% - Colore5",
-        "20% - Accent6" => "20% - Colore6",
-        "40% - Accent1" => "40% - Colore1",
-        "40% - Accent2" => "40% - Colore2",
-        "40% - Accent3" => "40% - Colore3",
-        "40% - Accent4" => "40% - Colore4",
-        "40% - Accent5" => "40% - Colore5",
-        "40% - Accent6" => "40% - Colore6",
-        "60% - Accent1" => "60% - Colore1",
-        "60% - Accent2" => "60% - Colore2",
-        "60% - Accent3" => "60% - Colore3",
-        "60% - Accent4" => "60% - Colore4",
-        "60% - Accent5" => "60% - Colore5",
-        "60% - Accent6" => "60% - Colore6",
-        "Accent2" => "Colore2",
-        "Accent3" => "Colore3",
-        "Accent4" => "Colore4",
-        "Accent5" => "Colore5",
-        "Accent6" => "Colore6",
-        "Recent Colors" => "Colori recenti",
-        "More Colors…" => "Altri colori…",
-        "Hex" => "Hex",
-        "Page Break Preview" => "Anteprima interruzioni di pagina",
-        "Bubble" => "Bolle",
-        "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" => {
-            "Intestazione (&L sinistra, &C centro, &R destra; &P pagina, &N pagine, &D data, &A foglio):"
-        }
-        "Forecast start (a date or number in the history; blank: after the last point):" => {
-            "Inizio previsione (data o numero nello storico; vuoto: dopo l'ultimo punto):"
-        }
-        "Source:" => "Origine:",
-        "End date:" => "Data di fine:",
-        "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => {
-            "Proteggi cartella di lavoro per: struttura (non è possibile aggiungere, spostare, rinominare, nascondere o eliminare fogli)."
-        }
-        "Printer" => "Stampante",
-        "Select a printer" => "Seleziona una stampante",
-        "Refresh printers" => "Aggiorna stampanti",
-        "Copies" => "Copie",
-        "Two-sided printing" => "Stampa fronte/retro",
-        "Printer default" => "Predefinita della stampante",
-        "One-sided" => "Solo fronte",
-        "Two-sided: long edge" => "Fronte/retro: lato lungo",
-        "Two-sided: short edge" => "Fronte/retro: lato corto",
-        "Grayscale" => "Scala di grigi",
-        "Finding printers…" => "Ricerca stampanti…",
-        "No printers found. Configure a system printer or export a PDF." => {
-            "Nessuna stampante trovata. Configura una stampante di sistema o esporta un PDF."
-        }
-        "Printer discovery failed." => "Ricerca delle stampanti non riuscita.",
-        "Submitting print job…" => "Invio del processo di stampa…",
-        "Print job submitted." => "Processo di stampa inviato.",
-        "Print job submitted: {receipt}" => "Processo di stampa inviato: {receipt}",
-        "Print failed: {error}" => "Stampa non riuscita: {error}",
-        "Print failed: the printing worker stopped." => "Stampa non riuscita: il servizio di stampa si è arrestato.",
-        "Save As…" => "Salva con nome…",
-        "Bottom Border" => "Bordo inferiore",
-        "Top Border" => "Bordo superiore",
-        "Left Border" => "Bordo sinistro",
-        "Right Border" => "Bordo destro",
-        "No Border" => "Nessun bordo",
-        "All Borders" => "Tutti i bordi",
-        "Outside Borders" => "Bordi esterni",
-        "Thick Outside Borders" => "Bordi esterni spessi",
-        "Bottom Double Border" => "Doppio bordo inferiore",
-        "Thick Bottom Border" => "Bordo inferiore spesso",
-        "Top and Bottom Border" => "Bordo superiore e inferiore",
-        "Top and Thick Bottom Border" => "Bordo superiore e inferiore spesso",
-        "Top and Double Bottom Border" => "Bordo superiore e inferiore doppio",
-        "More Borders…" => "Altri bordi…",
-        "More Functions…" => "Altre funzioni…",
-        "Highlight Cells Rules" => "Regole evidenziazione celle",
-        "Greater Than…" => "Maggiore di…",
-        "Less Than…" => "Minore di…",
-        "Between…" => "Tra…",
-        "Equal To…" => "Uguale a…",
-        "Text that Contains…" => "Testo contenente…",
-        "A Date Occurring…" => "Data corrispondente a…",
-        "Duplicate Values…" => "Valori duplicati…",
-        "Top/Bottom Rules" => "Regole primi/ultimi valori",
-        "Green - Yellow - Red" => "Verde - giallo - rosso",
-        "Red - Yellow - Green" => "Rosso - giallo - verde",
-        "Green - White - Red" => "Verde - bianco - rosso",
-        "Blue - White - Red" => "Blu - bianco - rosso",
-        "White - Green" => "Bianco - verde",
-        "White - Red" => "Bianco - rosso",
-        "4 Ratings" => "4 simboli valutazione",
-        "5 Quarters" => "Da 0 a 4 quarti",
-        "New Rule…" => "Nuova regola…",
-        "Clear Rules" => "Cancella regole",
-        "Manage Rules…" => "Gestisci regole…",
-        "Good, Bad and Neutral" => "Valore valido, non valido o neutrale",
-        "Bad" => "Valore non valido",
-        "Good" => "Valore valido",
-        "Neutral" => "Neutrale",
-        "Data and Model" => "Dati e modelli",
-        "Calculation" => "Calcolo",
-        "Check Cell" => "Cella da controllare",
-        "Explanatory Text" => "Testo descrittivo",
-        "Input" => "Input",
-        "Linked Cell" => "Cella collegata",
-        "Note" => "Nota",
-        "Output" => "Output",
-        "Warning Text" => "Testo avviso",
-        "Titles and Headings" => "Titoli e intestazioni",
-        "Heading 1" => "Titolo 1",
-        "Heading 2" => "Titolo 2",
-        "Heading 3" => "Titolo 3",
-        "Heading 4" => "Titolo 4",
-        "Total" => "Totale",
-        "Themed Cell Styles" => "Stili cella con tema",
-        "Comma [0]" => "Migliaia [0]",
-        "Currency [0]" => "Valuta [0]",
-        "Percent" => "Percentuale",
-        "Column" => "Colonne",
-        "Win/Loss" => "Positivi/Negativi",
-        "20% - Accent1" => "20% - Colore 1",
-        "Accent1" => "Colore 1",
-        "Box & Whisker" => "Scatola e baffi",
-        "Treemap" => "Albero",
-        "Sunburst" => "Radiale",
-        "Stock" => "Grafico azionario",
-        "Bar" => "Barre",
-        "Drag to fill cells. Drag from inside a cell to select a range." => {
-            "Trascina per riempire le celle. Trascina dall'interno di una cella per selezionare un intervallo."
-        }
-        "Page {page}" => "Pagina {page}",
+        "Linear Trend" => "Tendenza lineare",
+        "Growth Trend" => "Tendenza esponenziale",
         "Diagram" => "Diagramma",
         "Decorative Text" => "Testo decorativo",
         "Paste" => "Incolla",
@@ -582,7 +376,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Recent" => "Recenti",
         "No recent workbooks yet." => "Nessuna cartella di lavoro recente.",
         "More workbooks" => "Altre cartelle di lavoro",
-        "Modified" => "Data modifica",
+        "More entries not shown" => "Altri elementi non visualizzati",
+        "Modified" => "Modificato",
         "Not available" => "Non disponibile",
         "Just now" => "Adesso",
         "{n} min ago" => "{n} min fa",
@@ -622,6 +417,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save the workbook under another name or in another folder." => "Salva la cartella di lavoro con un altro nome o in un'altra cartella.",
         "Print Active Sheets" => "Stampa fogli attivi",
         "Print Entire Workbook" => "Stampa intera cartella di lavoro",
+        "Print Selection" => "Stampa selezione",
         "Fit Sheet on One Page" => "Adatta foglio a una pagina",
         "Page Setup…" => "Imposta pagina…",
         "Page {page} of {pages}" => "Pagina {page} di {pages}",
@@ -896,6 +692,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Description (optional):" => "Descrizione (facoltativa):",
         "Fits inside the selected cell and moves with its content." => "Si adatta alla cella selezionata e si sposta insieme al suo contenuto.",
         "Choose a PNG or JPEG no larger than 16 MB." => "Scegli un file PNG o JPEG di dimensioni non superiori a 16 MB.",
+        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+            "Questa cartella di lavoro contiene una tabella pivot con un campo valore «Conteggio distinto». Nel file .xlsx è salvato come Conteggio normale con un indicatore che legge solo GridCraft; Aggiorna in Excel lo trasforma in un conteggio normale."
+        }
         "About" => "Informazioni",
         "Contributors" => "Collaboratori",
         "Models" => "Modelli",
@@ -980,7 +779,21 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Cell Color" => "Colore cella",
         "A to Z" => "Dalla A alla Z",
         "Z to A" => "Dalla Z alla A",
-        "+ Add Level" => "+ Aggiungi livello",
+        "Add Level" => "Aggiungi livello",
+        "Delete Level" => "Elimina livello",
+        "Copy Level" => "Copia livello",
+        "Move Up" => "Sposta su",
+        "Move Down" => "Sposta giù",
+        "Order" => "Ordine",
+        "Sort On" => "Ordina in base a",
+        "Sort|Column" => "Colonna",
+        "Column {letters}" => "Colonna {letters}",
+        "Smallest to Largest" => "Dal più piccolo al più grande",
+        "Largest to Smallest" => "Dal più grande al più piccolo",
+        "Close the Sort dialog before switching or changing worksheets." => {
+            "Chiudi la finestra di dialogo Ordina prima di cambiare o modificare i fogli di lavoro."
+        }
+        "Return to the original worksheet to sort, or cancel." => "Torna al foglio di lavoro originale per ordinare oppure annulla.",
         "New…" => "Nuovo…",
         "Edit…" => "Modifica…",
         "Name" => "Nome",
@@ -1000,6 +813,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Line" => "Linee",
         "Line with Markers" => "Linee con indicatori",
         "Stacked Line" => "Linee in pila",
+        "100% Stacked Line" => "Linee in pila 100%",
+        "100% Stacked Line with Markers" => "Linee in pila 100% con indicatori",
         "Pie" => "Torta",
         "Doughnut" => "Anello",
         "Area" => "Area",
@@ -1205,6 +1020,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Move to Values" => "Sposta in Valori",
         "Summarize by Sum" => "Riepiloga per somma",
         "Summarize by Count" => "Riepiloga per conteggio",
+        "Summarize by Distinct Count" => "Riepiloga per conteggio distinto",
         "Summarize by Average" => "Riepiloga per media",
         "Summarize by Max" => "Riepiloga per massimo",
         "Summarize by Min" => "Riepiloga per minimo",
@@ -1250,6 +1066,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Check Again" => "Riprova",
         "Collapse dialog" => "Comprimi finestra di dialogo",
         "Expand dialog" => "Espandi finestra di dialogo",
+        "Distinct Count" => "Conteggio distinto",
+        "A calculated field can't use Distinct Count." => "Un campo calcolato non può usare «Conteggio distinto».",
         "Numerical Count" => "Conteggio numeri",
         "Minimum" => "Minimo",
         "Maximum" => "Massimo",
@@ -1354,6 +1172,375 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "\\@char has non-numeric argument {argument}" => "\\@char ha un argomento non numerico {argument}",
         "\\@char with invalid code point {code}" => "\\@char con punto di codice non valido {code}",
         "Invalid environment name character: {character}" => "Carattere non valido nel nome dell'ambiente: {character}",
+        "Copy Cells" => "Copia celle",
+        "Fill Series" => "Riempi serie",
+        "Fill Formatting Only" => "Riempi solo formattazione",
+        "Fill Without Formatting" => "Riempi senza formattazione",
+        "Fill Days" => "Riempi giorni",
+        "Fill Weekdays" => "Riempi giorni feriali",
+        "Fill Months" => "Riempi mesi",
+        "Fill Years" => "Riempi anni",
+        "Auto Fill Options" => "Opzioni di riempimento automatico",
+        // Conditional formatting: colour scales.
+        "New Formatting Rule" => "Nuova regola di formattazione",
+        "Edit Formatting Rule" => "Modifica regola di formattazione",
+        "Select a Rule Type" => "Seleziona un tipo di regola",
+        "Edit the Rule Description" => "Modifica la descrizione della regola",
+        "Format all cells based on their values" => "Formatta tutte le celle in base ai loro valori",
+        "Format only cells that contain" => "Formatta solo le celle che contengono",
+        "Format only top or bottom ranked values" => "Formatta solo i valori con classificazione superiore o inferiore",
+        "Format only values that are above or below average" => "Formatta solo i valori superiori o inferiori alla media",
+        "Format only unique or duplicate values" => "Formatta solo valori univoci o duplicati",
+        "Use a formula to determine which cells to format" => "Usa una formula per determinare quali celle formattare",
+        "This rule type isn't available yet." => "Questo tipo di regola non è ancora disponibile.",
+        "Format Style:" => "Stile formato:",
+        "2-Color Scale" => "Scala a 2 colori",
+        "3-Color Scale" => "Scala a 3 colori",
+        "Midpoint" => "Punto medio",
+        "Lowest value" => "Valore minimo",
+        "Highest value" => "Valore massimo",
+        "Percent" => "Percentuale",
+        "Percentile" => "Percentile",
+        "Formula" => "Formula",
+        "More Rules…" => "Altre regole…",
+        "Borders|None" => "Nessuno",
+        "Report Layout|Outline" => "Struttura",
+        "Recently Used" => "Usate di recente",
+        "Maximum Iterations:" => "Numero massimo:",
+        "Maximum Change:" => "Scarto consentito:",
+        "Maximum Iterations must be a whole number from 1 to 32767." => "Il numero massimo di iterazioni deve essere un numero intero da 1 a 32767.",
+        "Maximum Change must be a number of 0 or more." => "Lo scarto consentito deve essere un numero maggiore o uguale a 0.",
+        "Unprotect Sheet…" => "Rimuovi protezione foglio…",
+        "Fit selection" => "Adatta alla selezione",
+        "Account" => "Account",
+        "Product Information" => "Informazioni sul prodotto",
+        "Version" => "Versione",
+        "Platform" => "Piattaforma",
+        "Licence" => "Licenza",
+        "Rename" => "Rinomina",
+        "Move or Copy…" => "Sposta o copia…",
+        "Duplicate" => "Duplica",
+        "Tab Color" => "Colore scheda",
+        "No Color" => "Nessun colore",
+        "Unhide…" => "Scopri…",
+        "Select All Sheets" => "Seleziona tutti i fogli",
+        "AutoSave: save after every change (workbooks saved to a file)" => {
+            "Salvataggio automatico: salva dopo ogni modifica (cartelle di lavoro salvate in un file)"
+        }
+        "All sheets" => "Tutti i fogli",
+        "Select Data…" => "Seleziona dati…",
+        "Format Chart Area…" => "Formato area del grafico…",
+        "Number Stored as Text" => "Numero memorizzato come testo",
+        "Convert to Number" => "Converti in numero",
+        "Error checking options" => "Opzioni di controllo errori",
+        "Paste formulas that refer to the copied cells" => "Incolla formule che fanno riferimento alle celle copiate",
+        "Cut (⌘X)" => "Taglia (⌘X)",
+        "Copy (⌘C)" => "Copia (⌘C)",
+        "Bold (⌘B)" => "Grassetto (⌘B)",
+        "Italic (⌘I)" => "Corsivo (⌘I)",
+        "Underline (⌘U)" => "Sottolineato (⌘U)",
+        "AutoSum (⌘⇧T)" => "Somma automatica (⌘⇧T)",
+        "Filter (⌘⇧F)" => "Filtro (⌘⇧F)",
+        "Flash Fill (⌘E)" => "Anteprima suggerimenti (⌘E)",
+        "Insert Link (⌘K)" => "Inserisci collegamento (⌘K)",
+        "Paste (⌘V)" => "Incolla (⌘V)",
+        "Redo (⌘Y)" => "Ripeti (⌘Y)",
+        "Save (⌘S)" => "Salva (⌘S)",
+        "Search commands (⌘⇧Space)" => "Cerca comandi (⌘⇧Spazio)",
+        "Table (⌘T)" => "Tabella (⌘T)",
+        "Undo (⌘Z)" => "Annulla (⌘Z)",
+        "New Workbook" => "Nuova cartella di lavoro",
+        "Print…" => "Stampa…",
+        "Export as PDF…" => "Esporta come PDF…",
+        "Save a Copy as Excel Workbook (.xlsx)…" => "Salva una copia come cartella di lavoro di Excel (.xlsx)…",
+        "Export as CSV…" => "Esporta come CSV…",
+        "Export as Web Page (.html)…" => "Esporta come pagina Web (.html)…",
+        "Inside Borders" => "Bordi interni",
+        "No Fill" => "Nessun riempimento",
+        "Theme Colors" => "Colori tema",
+        "Standard Colors" => "Colori standard",
+        "Blue" => "Blu",
+        "Green" => "Verde",
+        "Red" => "Rosso",
+        "Orange" => "Arancione",
+        "Light Blue" => "Azzurro",
+        "Purple" => "Viola",
+        "3 Arrows" => "3 frecce",
+        "3 Traffic Lights" => "3 semafori",
+        "3 Symbols" => "3 simboli",
+        "5 Arrows" => "5 frecce",
+        "Number Format" => "Formato numero",
+        "Place in Cell" => "Inserisci nella cella",
+        "Place over Cells" => "Inserisci sopra le celle",
+        "Rectangle" => "Rettangolo",
+        "Rounded Rectangle" => "Rettangolo arrotondato",
+        "Oval" => "Ovale",
+        "Triangle" => "Triangolo",
+        "Arrow" => "Freccia",
+        "Sort Ascending" => "Ordinamento crescente",
+        "Sort Descending" => "Ordinamento decrescente",
+        "Search" => "Cerca",
+        "Apply" => "Applica",
+        "20% - Accent2" => "20% - Colore2",
+        "20% - Accent3" => "20% - Colore3",
+        "20% - Accent4" => "20% - Colore4",
+        "20% - Accent5" => "20% - Colore5",
+        "20% - Accent6" => "20% - Colore6",
+        "40% - Accent1" => "40% - Colore1",
+        "40% - Accent2" => "40% - Colore2",
+        "40% - Accent3" => "40% - Colore3",
+        "40% - Accent4" => "40% - Colore4",
+        "40% - Accent5" => "40% - Colore5",
+        "40% - Accent6" => "40% - Colore6",
+        "60% - Accent1" => "60% - Colore1",
+        "60% - Accent2" => "60% - Colore2",
+        "60% - Accent3" => "60% - Colore3",
+        "60% - Accent4" => "60% - Colore4",
+        "60% - Accent5" => "60% - Colore5",
+        "60% - Accent6" => "60% - Colore6",
+        "Accent2" => "Colore2",
+        "Accent3" => "Colore3",
+        "Accent4" => "Colore4",
+        "Accent5" => "Colore5",
+        "Accent6" => "Colore6",
+        "Recent Colors" => "Colori recenti",
+        "More Colors…" => "Altri colori…",
+        "Hex" => "Hex",
+        "Page Break Preview" => "Anteprima interruzioni di pagina",
+        "Bubble" => "Bolle",
+        "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" => {
+            "Intestazione (&L sinistra, &C centro, &R destra; &P pagina, &N pagine, &D data, &A foglio):"
+        }
+        "Forecast start (a date or number in the history; blank: after the last point):" => {
+            "Inizio previsione (data o numero nello storico; vuoto: dopo l'ultimo punto):"
+        }
+        "Source:" => "Origine:",
+        "End date:" => "Data di fine:",
+        "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => {
+            "Proteggi cartella di lavoro per: struttura (non è possibile aggiungere, spostare, rinominare, nascondere o eliminare fogli)."
+        }
+        "Printer" => "Stampante",
+        "Select a printer" => "Seleziona una stampante",
+        "Refresh printers" => "Aggiorna stampanti",
+        "Copies" => "Copie",
+        "Two-sided printing" => "Stampa fronte/retro",
+        "Printer default" => "Predefinita della stampante",
+        "One-sided" => "Solo fronte",
+        "Two-sided: long edge" => "Fronte/retro: lato lungo",
+        "Two-sided: short edge" => "Fronte/retro: lato corto",
+        "Grayscale" => "Scala di grigi",
+        "Finding printers…" => "Ricerca stampanti…",
+        "No printers found. Configure a system printer or export a PDF." => {
+            "Nessuna stampante trovata. Configura una stampante di sistema o esporta un PDF."
+        }
+        "Printer discovery failed." => "Ricerca delle stampanti non riuscita.",
+        "Submitting print job…" => "Invio del processo di stampa…",
+        "Print job submitted." => "Processo di stampa inviato.",
+        "Print job submitted: {receipt}" => "Processo di stampa inviato: {receipt}",
+        "Print failed: {error}" => "Stampa non riuscita: {error}",
+        "Print failed: the printing worker stopped." => "Stampa non riuscita: il servizio di stampa si è arrestato.",
+        "Save As…" => "Salva con nome…",
+        "Bottom Border" => "Bordo inferiore",
+        "Top Border" => "Bordo superiore",
+        "Left Border" => "Bordo sinistro",
+        "Right Border" => "Bordo destro",
+        "No Border" => "Nessun bordo",
+        "All Borders" => "Tutti i bordi",
+        "Outside Borders" => "Bordi esterni",
+        "Thick Outside Borders" => "Bordi esterni spessi",
+        "Bottom Double Border" => "Doppio bordo inferiore",
+        "Thick Bottom Border" => "Bordo inferiore spesso",
+        "Top and Bottom Border" => "Bordo superiore e inferiore",
+        "Top and Thick Bottom Border" => "Bordo superiore e inferiore spesso",
+        "Top and Double Bottom Border" => "Bordo superiore e inferiore doppio",
+        "More Borders…" => "Altri bordi…",
+        "More Functions…" => "Altre funzioni…",
+        "Highlight Cells Rules" => "Regole evidenziazione celle",
+        "Greater Than…" => "Maggiore di…",
+        "Less Than…" => "Minore di…",
+        "Between…" => "Tra…",
+        "Equal To…" => "Uguale a…",
+        "Text that Contains…" => "Testo contenente…",
+        "A Date Occurring…" => "Data corrispondente a…",
+        "Duplicate Values…" => "Valori duplicati…",
+        "Top/Bottom Rules" => "Regole primi/ultimi valori",
+        "Green - Yellow - Red" => "Verde - giallo - rosso",
+        "Red - Yellow - Green" => "Rosso - giallo - verde",
+        "Green - White - Red" => "Verde - bianco - rosso",
+        "Blue - White - Red" => "Blu - bianco - rosso",
+        "White - Green" => "Bianco - verde",
+        "White - Red" => "Bianco - rosso",
+        "4 Ratings" => "4 simboli valutazione",
+        "5 Quarters" => "5 quarti",
+        "New Rule…" => "Nuova regola…",
+        "Clear Rules" => "Cancella regole",
+        "Manage Rules…" => "Gestisci regole…",
+        "Good, Bad and Neutral" => "Valore valido, non valido o neutrale",
+        "Bad" => "Valore non valido",
+        "Good" => "Valore valido",
+        "Neutral" => "Neutrale",
+        "Data and Model" => "Dati e modelli",
+        "Calculation" => "Calcolo",
+        "Check Cell" => "Cella da controllare",
+        "Explanatory Text" => "Testo descrittivo",
+        "Input" => "Input",
+        "Linked Cell" => "Cella collegata",
+        "Note" => "Nota",
+        "Output" => "Output",
+        "Warning Text" => "Testo avviso",
+        "Titles and Headings" => "Titoli e intestazioni",
+        "Heading 1" => "Titolo 1",
+        "Heading 2" => "Titolo 2",
+        "Heading 3" => "Titolo 3",
+        "Heading 4" => "Titolo 4",
+        "Total" => "Totale",
+        "Themed Cell Styles" => "Stili cella con tema",
+        "Comma [0]" => "Migliaia [0]",
+        "Currency [0]" => "Valuta [0]",
+        "Column" => "Colonne",
+        "Win/Loss" => "Positivi/Negativi",
+        "20% - Accent1" => "20% - Colore 1",
+        "Accent1" => "Colore 1",
+        "Box & Whisker" => "Scatola e baffi",
+        "Treemap" => "Albero",
+        "Sunburst" => "Radiale",
+        "Stock" => "Grafico azionario",
+        "Bar" => "Barre",
+        "Drag to fill cells. Drag from inside a cell to select a range." => {
+            "Trascina per riempire le celle. Trascina dall'interno di una cella per selezionare un intervallo."
+        }
+        "Page {page}" => "Pagina {page}",
+        "+ Add Level" => "+ Aggiungi livello",
+        "0 or left out: exact match. -1: exact match or the next smaller value. 1: exact match or the next larger value. 2: wildcards *, ? and ~." => {
+            "0 o omesso: corrispondenza esatta. -1: corrispondenza esatta o valore immediatamente inferiore. 1: corrispondenza esatta o valore immediatamente superiore. 2: caratteri jolly *, ? e ~."
+        }
+        "1 or left out: first to last. -1: last to first. 2: binary search of ascending values. -2: binary search of descending values." => {
+            "1 o omesso: dal primo all’ultimo. -1: dall’ultimo al primo. 2: ricerca binaria di valori in ordine crescente. -2: ricerca binaria di valori in ordine decrescente."
+        }
+        "1 or left out: the largest value up to the lookup value (sorted ascending). 0: an exact match. -1: the smallest value from the lookup value up (sorted descending)." => {
+            "1 o omesso: il valore più grande fino al valore cercato (ordine crescente). 0: corrispondenza esatta. -1: il valore più piccolo a partire dal valore cercato (ordine decrescente)."
+        }
+        "A condition that is TRUE or FALSE; the first one that is TRUE gives the result." => {
+            "Condizione che restituisce TRUE o FALSE; la prima condizione TRUE determina il risultato."
+        }
+        "A condition, value or range that is TRUE or FALSE. AND is TRUE when all of them are." => {
+            "Condizione, valore o intervallo che restituisce TRUE o FALSE. AND restituisce TRUE se tutti lo restituiscono."
+        }
+        "A condition, value or range that is TRUE or FALSE. OR is TRUE when any of them is." => {
+            "Condizione, valore o intervallo che restituisce TRUE o FALSE. OR restituisce TRUE se almeno uno lo restituisce."
+        }
+        "A number format as text, such as \"0.00\", \"#,##0\" or \"yyyy-mm-dd\"." => {
+            "Formato numerico espresso come testo, ad esempio \"0.00\", \"#,##0\" o \"yyyy-mm-dd\"."
+        }
+        "A number, cell or range among which to find the largest number." => "Numero, cella o intervallo in cui trovare il numero più grande.",
+        "A number, cell or range among which to find the smallest number." => "Numero, cella o intervallo in cui trovare il numero più piccolo.",
+        "A number, cell or range to average. Text, logical values and blank cells in ranges are skipped." => {
+            "Numero, cella o intervallo di cui calcolare la media. Negli intervalli, il testo, i valori logici e le celle vuote vengono ignorati."
+        }
+        "A number, cell, range or expression to add. Text and logical values in ranges are skipped." => {
+            "Numero, cella, intervallo o espressione da sommare. Negli intervalli, il testo e i valori logici vengono ignorati."
+        }
+        "A range or array whose items are multiplied with those of the others at the same position, then added." => {
+            "Intervallo o matrice i cui elementi vengono moltiplicati per quelli nelle stesse posizioni negli altri intervalli, quindi sommati."
+        }
+        "A range whose cells are tested against the criteria that follows it." => {
+            "Intervallo le cui celle vengono verificate rispetto al criterio successivo."
+        }
+        "A text, number or cell to join." => "Testo, numero o cella da unire.",
+        "A text, number, cell or range to join." => "Testo, numero, cella o intervallo da unire.",
+        "A value or expression that is TRUE or FALSE, to turn the other way round." => {
+            "Valore o espressione che restituisce TRUE o FALSE da invertire."
+        }
+        "A value, cell or range whose non-blank entries are counted." => "Valore, cella o intervallo di cui contare le voci non vuote.",
+        "A value, cell or range whose numbers are counted." => "Valore, cella o intervallo di cui contare i numeri.",
+        "A value, reference or expression to choose from." => "Valore, riferimento o espressione da cui scegliere.",
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first column sorted ascending." => {
+            "FALSE trova una corrispondenza esatta. TRUE o omesso trova il valore inferiore più vicino; la prima colonna deve essere ordinata in modo crescente."
+        }
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first row sorted ascending." => {
+            "FALSE trova una corrispondenza esatta. TRUE o omesso trova il valore inferiore più vicino; la prima riga deve essere ordinata in modo crescente."
+        }
+        "For a reference made of several areas, which area to use; the first is 1." => {
+            "Per un riferimento composto da più aree, specifica quale usare; la prima è 1."
+        }
+        "How many characters to take from the end. Left out, 1." => "Numero di caratteri da prendere dalla fine. Se omesso, 1.",
+        "How many characters to take from the start. Left out, 1." => "Numero di caratteri da prendere dall’inizio. Se omesso, 1.",
+        "How many characters to take." => "Numero di caratteri da prendere.",
+        "How many decimal places to round to: 0 rounds to a whole number, a negative number to tens, hundreds and so on." => {
+            "Numero di cifre decimali a cui arrotondare: 0 arrotonda a un numero intero, un numero negativo alle decine, centinaia e così via."
+        }
+        "TRUE leaves empty cells out; FALSE joins them too." => "TRUE esclude le celle vuote; FALSE le include nell’unione.",
+        "The cells tested against the criteria." => "Celle da verificare rispetto al criterio.",
+        "The cells to add." => "Celle da sommare.",
+        "The cells to add. Left out, the cells of the range are added." => "Celle da sommare. Se omesso, vengono sommate le celle dell’intervallo.",
+        "The cells to average." => "Celle di cui calcolare la media.",
+        "The cells to average. Left out, the cells of the range are averaged." => {
+            "Celle di cui calcolare la media. Se omesso, si calcola la media delle celle dell’intervallo."
+        }
+        "The cells to count in." => "Celle in cui effettuare il conteggio.",
+        "The condition a cell must meet: a number, an expression or text, such as 32, \">32\", B4 or \"apples\"." => {
+            "Condizione che una cella deve soddisfare: un numero, un’espressione o del testo, ad esempio 32, \">32\", B4 o \"mele\"."
+        }
+        "The condition to check: any value or expression that is TRUE or FALSE." => {
+            "Condizione da verificare: qualsiasi valore o espressione che restituisca TRUE o FALSE."
+        }
+        "The day of the month. Days beyond the month carry into the months after or before." => {
+            "Giorno del mese. I giorni oltre la fine del mese vengono riportati nei mesi successivi o precedenti."
+        }
+        "The month, 1 to 12. Months beyond that carry into the years after or before." => {
+            "Mese, da 1 a 12. I mesi oltre questi limiti vengono riportati agli anni successivi o precedenti."
+        }
+        "The number to round away from zero." => "Numero da arrotondare allontanandosi da zero.",
+        "The number to round toward zero." => "Numero da arrotondare verso zero.",
+        "The number to round." => "Numero da arrotondare.",
+        "The number, date or time to format." => "Numero, data o orario da formattare.",
+        "The position of the first character to take; the text starts at 1." => "Posizione del primo carattere da estrarre; il testo inizia da 1.",
+        "The range or array to return a value from, as long as the lookup array." => {
+            "Intervallo o matrice da cui restituire un valore, della stessa lunghezza della matrice di ricerca."
+        }
+        "The range or array to take a value from." => "Intervallo o matrice da cui prendere un valore.",
+        "The result when the condition before it is the first that is TRUE." => {
+            "Risultato da restituire quando la condizione precedente è la prima che restituisce TRUE."
+        }
+        "The result when the condition is FALSE. Left out, IF returns FALSE." => {
+            "Risultato quando la condizione è FALSE. Se omesso, IF restituisce FALSE."
+        }
+        "The result when the condition is TRUE." => "Risultato quando la condizione è TRUE.",
+        "The result when the value is #N/A." => "Risultato quando il valore è #N/A.",
+        "The result when the value is an error, such as #N/A, #VALUE! or #DIV/0!." => {
+            "Risultato quando il valore è un errore, ad esempio #N/A, #VALUE! o #DIV/0!."
+        }
+        "The row, column or array to search." => "Riga, colonna o matrice in cui cercare.",
+        "The single row or column to search." => "Singola riga o colonna in cui cercare.",
+        "The table to search, with the values looked up in its first column." => {
+            "Tabella in cui cercare; i valori cercati si trovano nella prima colonna."
+        }
+        "The table to search, with the values looked up in its first row." => "Tabella in cui cercare; i valori cercati si trovano nella prima riga.",
+        "The text put between the joined values; it may be empty." => "Testo da inserire tra i valori uniti; può essere vuoto.",
+        "The text to remove extra spaces from." => "Testo da cui rimuovere gli spazi in eccesso.",
+        "The text to take characters from." => "Testo da cui estrarre i caratteri.",
+        "The text whose characters are counted." => "Testo di cui contare i caratteri.",
+        "The value to find in the first column of the table." => "Valore da trovare nella prima colonna della tabella.",
+        "The value to find in the first row of the table." => "Valore da trovare nella prima riga della tabella.",
+        "The value to find." => "Valore da trovare.",
+        "The value to search for." => "Valore da cercare.",
+        "The value, reference or expression to check for #N/A." => "Valore, riferimento o espressione da verificare per #N/A.",
+        "The value, reference or expression to check for an error." => "Valore, riferimento o espressione da verificare per un errore.",
+        "The year. A year from 0 to 1899 is counted from 1900." => "Anno. Gli anni da 0 a 1899 vengono conteggiati a partire dal 1900.",
+        "What to return when nothing matches. Left out, the result is #N/A." => {
+            "Valore da restituire se non ci sono corrispondenze. Se omesso, il risultato è #N/A."
+        }
+        "Which column of the table to return a value from; its first column is 1." => {
+            "Colonna della tabella da cui restituire un valore; la prima colonna è 1."
+        }
+        "Which column to return, counting from 1; 0 returns the whole row." => {
+            "Colonna da restituire, numerata a partire da 1; 0 restituisce l’intera riga."
+        }
+        "Which row of the table to return a value from; its first row is 1." => "Riga della tabella da cui restituire un valore; la prima riga è 1.",
+        "Which row to return, counting from 1; 0 returns the whole column." => {
+            "Riga da restituire, numerata a partire da 1; 0 restituisce l’intera colonna."
+        }
+        "Which value to return, counting from 1." => "Valore da restituire, numerato a partire da 1.",
         _ => return None,
     })
 }

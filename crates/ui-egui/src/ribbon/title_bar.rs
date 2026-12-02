@@ -91,7 +91,7 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
                     ui.label(crate::i18n::current(ui.ctx()).tr("Can't Undo"));
                 }
                 for (i, l) in labels.iter().enumerate() {
-                    if ui.button(craft_i18n::fmt(app.ui.language.tr("Undo {action}"), &[("action", app.ui.language.tr(l))])).clicked() {
+                    if ui.button(crate::i18n::fill(app.ui.language.tr("Undo {action}"), &[("action", app.ui.language.tr(l))])).clicked() {
                         app.run_or_alert("edit.undo", json!({"steps": i + 1}));
                     }
                 }

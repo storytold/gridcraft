@@ -1,16 +1,15 @@
 //! Romanian translations for the interface strings in i18n.rs.
 //!
-//! Written from the plain meaning of the English labels in ordinary Romanian computing vocabulary;
-//! no Microsoft Excel (or other product) localisation was consulted. Commands use the noun form
+//! Written from the plain meaning of English labels in ordinary Romanian computing vocabulary.
+//! Commands use the noun form
 //! usual in Romanian software ("Salvare", "Inserare…") and messages address the user formally.
 //! An AI-assisted draft (Claude) for a Romanian-speaking contributor, pending native-speaker review.
 
 /// Returns the Romanian translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
-        "Borders|None" => "Niciunul",
-        "Report Layout|Outline" => "Schiță",
-        "Page {page}" => "Pagina {page}",
+        "Linear Trend" => "Tendință liniară",
+        "Growth Trend" => "Tendință de creștere",
         "Diagram" => "Schemă",
         "Decorative Text" => "Text decorativ",
         "Paste" => "Lipire",
@@ -376,6 +375,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Recent" => "Recente",
         "No recent workbooks yet." => "Încă niciun registru recent.",
         "More workbooks" => "Mai multe registre",
+        "More entries not shown" => "Alte elemente nu sunt afișate",
         "Modified" => "Modificat",
         "Not available" => "Indisponibil",
         "Just now" => "Chiar acum",
@@ -416,6 +416,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save the workbook under another name or in another folder." => "Salvează registrul cu alt nume sau în alt folder.",
         "Print Active Sheets" => "Imprimare foi active",
         "Print Entire Workbook" => "Imprimare tot registrul",
+        "Print Selection" => "Imprimare selecție",
         "Fit Sheet on One Page" => "Încadrare foaie pe o pagină",
         "Page Setup…" => "Configurare pagină…",
         "Page {page} of {pages}" => "Pagina {page} din {pages}",
@@ -772,7 +773,21 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Cell Color" => "Culoare celulă",
         "A to Z" => "De la A la Z",
         "Z to A" => "De la Z la A",
-        "+ Add Level" => "+ Adăugare nivel",
+        "Add Level" => "Adăugare nivel",
+        "Delete Level" => "Ștergere nivel",
+        "Copy Level" => "Copiere nivel",
+        "Move Up" => "Mutare în sus",
+        "Move Down" => "Mutare în jos",
+        "Order" => "Ordine",
+        "Sort On" => "Sortare pe baza",
+        "Sort|Column" => "Coloană",
+        "Column {letters}" => "Coloană {letters}",
+        "Smallest to Largest" => "De la cel mai mic la cel mai mare",
+        "Largest to Smallest" => "De la cel mai mare la cel mai mic",
+        "Close the Sort dialog before switching or changing worksheets." => {
+            "Închideți caseta de dialog Sortare înainte de a comuta sau a modifica foile de lucru."
+        }
+        "Return to the original worksheet to sort, or cancel." => "Reveniți la foaia de lucru inițială pentru a sorta sau anulați.",
         "New…" => "Nou…",
         "Edit…" => "Editare…",
         "Name" => "Nume",
@@ -792,6 +807,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Line" => "Linie",
         "Line with Markers" => "Linii cu marcaje",
         "Stacked Line" => "Linii stivuite",
+        "100% Stacked Line" => "Linii 100% stivuite",
+        "100% Stacked Line with Markers" => "Linii 100% stivuite cu marcaje",
         "Pie" => "Radială",
         "Doughnut" => "Inel",
         "Area" => "Arie",
@@ -1004,6 +1021,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show as Running Total" => "Afișare ca total cumulat",
         "Summarize by Average" => "Rezumare după medie",
         "Summarize by Count" => "Rezumare după numărare",
+        "Summarize by Distinct Count" => "Rezumare după numărare distinctă",
         "Summarize by Max" => "Rezumare după maxim",
         "Summarize by Min" => "Rezumare după minim",
         "Summarize by Sum" => "Rezumare după sumă",
@@ -1095,6 +1113,11 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Check Again" => "Verificare din nou",
         "Collapse dialog" => "Restrângere casetă de dialog",
         "Expand dialog" => "Extindere casetă de dialog",
+        "Distinct Count" => "Numărare distinctă",
+        "A calculated field can't use Distinct Count." => "Un câmp calculat nu poate folosi numărarea distinctă.",
+        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+            "Acest registru de lucru conține un tabel pivot cu un câmp de valori „Numărare distinctă”. În fișierul .xlsx este salvat ca o Numărare simplă, împreună cu un marcaj pe care îl citește doar GridCraft, așa că Reîmprospătare în Excel îl transformă într-o numărare simplă."
+        }
         "Numerical Count" => "Numărare numerică",
         "Minimum" => "Minim",
         "Maximum" => "Maxim",
@@ -1199,6 +1222,173 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "\\@char has non-numeric argument {argument}" => "\\@char are un argument nenumeric {argument}",
         "\\@char with invalid code point {code}" => "\\@char cu punct de cod nevalid {code}",
         "Invalid environment name character: {character}" => "Caracter nevalid în numele mediului: {character}",
+        "Copy Cells" => "Copiere celule",
+        "Fill Series" => "Umplere serie",
+        "Fill Formatting Only" => "Umplere doar formate",
+        "Fill Without Formatting" => "Umplere fără formatare",
+        "Fill Days" => "Umplere zile",
+        "Fill Weekdays" => "Umplere zile lucrătoare",
+        "Fill Months" => "Umplere luni",
+        "Fill Years" => "Umplere ani",
+        "Auto Fill Options" => "Opțiuni de umplere automată",
+        // Conditional formatting: colour scales.
+        "New Formatting Rule" => "Regulă de formatare nouă",
+        "Edit Formatting Rule" => "Editați regula de formatare",
+        "Select a Rule Type" => "Selectați un tip de regulă",
+        "Edit the Rule Description" => "Editați descrierea regulii",
+        "Format all cells based on their values" => "Formatați toate celulele în funcție de valorile lor",
+        "Format only cells that contain" => "Formatați numai celulele care conțin",
+        "Format only top or bottom ranked values" => "Formatați numai valorile clasate primele sau ultimele",
+        "Format only values that are above or below average" => "Formatați numai valorile peste sau sub medie",
+        "Format only unique or duplicate values" => "Formatați numai valorile unice sau duplicate",
+        "Use a formula to determine which cells to format" => "Utilizați o formulă pentru a stabili ce celule să fie formatate",
+        "This rule type isn't available yet." => "Acest tip de regulă nu este încă disponibil.",
+        "Format Style:" => "Stil de formatare:",
+        "2-Color Scale" => "Scară cu 2 culori",
+        "3-Color Scale" => "Scară cu 3 culori",
+        "Midpoint" => "Punct de mijloc",
+        "Lowest value" => "Valoarea cea mai mică",
+        "Highest value" => "Valoarea cea mai mare",
+        "Percent" => "Procent",
+        "Percentile" => "Percentilă",
+        "Formula" => "Formulă",
+        "More Rules…" => "Mai multe reguli…",
+        "Borders|None" => "Niciunul",
+        "Report Layout|Outline" => "Schiță",
+        "Page {page}" => "Pagina {page}",
+        "+ Add Level" => "+ Adăugare nivel",
+        "0 or left out: exact match. -1: exact match or the next smaller value. 1: exact match or the next larger value. 2: wildcards *, ? and ~." => {
+            "0 sau omis: potrivire exactă. -1: potrivire exactă sau următoarea valoare mai mică. 1: potrivire exactă sau următoarea valoare mai mare. 2: metacaracterele *, ? și ~."
+        }
+        "1 or left out: first to last. -1: last to first. 2: binary search of ascending values. -2: binary search of descending values." => {
+            "1 sau omis: de la primul la ultimul. -1: de la ultimul la primul. 2: căutare binară în valori ordonate crescător. -2: căutare binară în valori ordonate descrescător."
+        }
+        "1 or left out: the largest value up to the lookup value (sorted ascending). 0: an exact match. -1: the smallest value from the lookup value up (sorted descending)." => {
+            "1 sau omis: cea mai mare valoare care nu depășește valoarea căutată (ordonare crescătoare). 0: potrivire exactă. -1: cea mai mică valoare care nu este mai mică decât valoarea căutată (ordonare descrescătoare)."
+        }
+        "A condition that is TRUE or FALSE; the first one that is TRUE gives the result." => {
+            "O condiție care este TRUE sau FALSE; prima condiție TRUE dă rezultatul."
+        }
+        "A condition, value or range that is TRUE or FALSE. AND is TRUE when all of them are." => {
+            "O condiție, valoare sau interval care este TRUE sau FALSE. AND este TRUE când toate sunt TRUE."
+        }
+        "A condition, value or range that is TRUE or FALSE. OR is TRUE when any of them is." => {
+            "O condiție, valoare sau interval care este TRUE sau FALSE. OR este TRUE când oricare dintre ele este TRUE."
+        }
+        "A number format as text, such as \"0.00\", \"#,##0\" or \"yyyy-mm-dd\"." => {
+            "Un format numeric scris ca text, de exemplu „0.00”, „#,##0” sau „yyyy-mm-dd”."
+        }
+        "A number, cell or range among which to find the largest number." => {
+            "Un număr, o celulă sau un interval în care se caută cel mai mare număr."
+        }
+        "A number, cell or range among which to find the smallest number." => {
+            "Un număr, o celulă sau un interval în care se caută cel mai mic număr."
+        }
+        "A number, cell or range to average. Text, logical values and blank cells in ranges are skipped." => {
+            "Un număr, o celulă sau un interval pentru calcularea mediei. Textul, valorile logice și celulele goale din intervale sunt ignorate."
+        }
+        "A number, cell, range or expression to add. Text and logical values in ranges are skipped." => {
+            "Un număr, o celulă, un interval sau o expresie de adunat. Textul și valorile logice din intervale sunt ignorate."
+        }
+        "A range or array whose items are multiplied with those of the others at the same position, then added." => {
+            "Un interval sau o matrice ale cărei elemente se înmulțesc cu elementele aflate în aceeași poziție din celelalte, apoi se adună."
+        }
+        "A range whose cells are tested against the criteria that follows it." => {
+            "Un interval ale cărui celule sunt verificate cu criteriul care urmează."
+        }
+        "A text, number or cell to join." => "Text, număr sau celulă de îmbinat.",
+        "A text, number, cell or range to join." => "Text, număr, celulă sau interval de îmbinat.",
+        "A value or expression that is TRUE or FALSE, to turn the other way round." => {
+            "O valoare sau expresie care este TRUE sau FALSE și al cărei rezultat trebuie inversat."
+        }
+        "A value, cell or range whose non-blank entries are counted." => {
+            "O valoare, celulă sau interval din care se numără elementele care nu sunt goale."
+        }
+        "A value, cell or range whose numbers are counted." => "O valoare, celulă sau interval ale cărui numere sunt numărate.",
+        "A value, reference or expression to choose from." => "O valoare, referință sau expresie din care se alege.",
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first column sorted ascending." => {
+            "FALSE caută o potrivire exactă. TRUE sau omis caută cea mai apropiată valoare mai mică; prima coloană trebuie sortată crescător."
+        }
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first row sorted ascending." => {
+            "FALSE caută o potrivire exactă. TRUE sau omis caută cea mai apropiată valoare mai mică; primul rând trebuie sortat crescător."
+        }
+        "For a reference made of several areas, which area to use; the first is 1." => {
+            "Pentru o referință formată din mai multe zone, zona de folosit; prima este 1."
+        }
+        "How many characters to take from the end. Left out, 1." => "Câte caractere să se preia de la sfârșit. Dacă este omis, se preia 1.",
+        "How many characters to take from the start. Left out, 1." => "Câte caractere să se preia de la început. Dacă este omis, se preia 1.",
+        "How many characters to take." => "Câte caractere să se preia.",
+        "How many decimal places to round to: 0 rounds to a whole number, a negative number to tens, hundreds and so on." => {
+            "La câte zecimale se rotunjește: 0 rotunjește la un număr întreg, iar o valoare negativă la zeci, sute și așa mai departe."
+        }
+        "TRUE leaves empty cells out; FALSE joins them too." => "TRUE omite celulele goale; FALSE le include și pe acestea la îmbinare.",
+        "The cells tested against the criteria." => "Celulele verificate cu criteriile.",
+        "The cells to add." => "Celulele de adunat.",
+        "The cells to add. Left out, the cells of the range are added." => "Celulele de adunat. Dacă este omis, se adună celulele intervalului.",
+        "The cells to average." => "Celulele pentru calcularea mediei.",
+        "The cells to average. Left out, the cells of the range are averaged." => {
+            "Celulele pentru calcularea mediei. Dacă este omis, se calculează media celulelor intervalului."
+        }
+        "The cells to count in." => "Celulele în care se numără valorile.",
+        "The condition a cell must meet: a number, an expression or text, such as 32, \">32\", B4 or \"apples\"." => {
+            "Condiția pe care trebuie să o îndeplinească o celulă: un număr, o expresie sau text, de exemplu 32, „>32”, B4 sau „mere”."
+        }
+        "The condition to check: any value or expression that is TRUE or FALSE." => {
+            "Condiția de verificat: orice valoare sau expresie care este TRUE sau FALSE."
+        }
+        "The day of the month. Days beyond the month carry into the months after or before." => {
+            "Ziua lunii. Zilele care depășesc luna se continuă în lunile următoare sau anterioare."
+        }
+        "The month, 1 to 12. Months beyond that carry into the years after or before." => {
+            "Luna, de la 1 la 12. Lunile care depășesc intervalul se continuă în anii următori sau anteriori."
+        }
+        "The number to round away from zero." => "Numărul de rotunjit în direcția opusă lui zero.",
+        "The number to round toward zero." => "Numărul de rotunjit spre zero.",
+        "The number to round." => "Numărul de rotunjit.",
+        "The number, date or time to format." => "Numărul, data sau ora de formatat.",
+        "The position of the first character to take; the text starts at 1." => "Poziția primului caracter de preluat; textul începe de la 1.",
+        "The range or array to return a value from, as long as the lookup array." => {
+            "Intervalul sau matricea din care se returnează o valoare, cu aceeași lungime ca matricea de căutare."
+        }
+        "The range or array to take a value from." => "Intervalul sau matricea din care se preia o valoare.",
+        "The result when the condition before it is the first that is TRUE." => "Rezultatul dacă condiția anterioară este prima care este TRUE.",
+        "The result when the condition is FALSE. Left out, IF returns FALSE." => {
+            "Rezultatul când condiția este FALSE. Dacă este omis, IF returnează FALSE."
+        }
+        "The result when the condition is TRUE." => "Rezultatul când condiția este TRUE.",
+        "The result when the value is #N/A." => "Rezultatul când valoarea este #N/A.",
+        "The result when the value is an error, such as #N/A, #VALUE! or #DIV/0!." => {
+            "Rezultatul când valoarea este o eroare, cum ar fi #N/A, #VALUE! sau #DIV/0!."
+        }
+        "The row, column or array to search." => "Rândul, coloana sau matricea în care se caută.",
+        "The single row or column to search." => "Rândul sau coloana unică în care se caută.",
+        "The table to search, with the values looked up in its first column." => "Tabelul în care se caută, cu valorile căutate în prima coloană.",
+        "The table to search, with the values looked up in its first row." => "Tabelul în care se caută, cu valorile căutate în primul rând.",
+        "The text put between the joined values; it may be empty." => "Textul pus între valorile îmbinate; poate fi gol.",
+        "The text to remove extra spaces from." => "Textul din care se elimină spațiile în plus.",
+        "The text to take characters from." => "Textul din care se preiau caractere.",
+        "The text whose characters are counted." => "Textul ale cărui caractere sunt numărate.",
+        "The value to find in the first column of the table." => "Valoarea de căutat în prima coloană a tabelului.",
+        "The value to find in the first row of the table." => "Valoarea de căutat în primul rând al tabelului.",
+        "The value to find." => "Valoarea de găsit.",
+        "The value to search for." => "Valoarea căutată.",
+        "The value, reference or expression to check for #N/A." => "Valoarea, referința sau expresia de verificat pentru #N/A.",
+        "The value, reference or expression to check for an error." => "Valoarea, referința sau expresia de verificat pentru o eroare.",
+        "The year. A year from 0 to 1899 is counted from 1900." => "Anul. Un an de la 0 la 1899 este calculat începând din 1900.",
+        "What to return when nothing matches. Left out, the result is #N/A." => {
+            "Ce se returnează când nu există potrivire. Dacă este omis, rezultatul este #N/A."
+        }
+        "Which column of the table to return a value from; its first column is 1." => {
+            "Coloana tabelului din care se returnează o valoare; prima coloană este 1."
+        }
+        "Which column to return, counting from 1; 0 returns the whole row." => "Coloana de returnat, numerotată de la 1; 0 returnează întregul rând.",
+        "Which row of the table to return a value from; its first row is 1." => {
+            "Rândul tabelului din care se returnează o valoare; primul rând este 1."
+        }
+        "Which row to return, counting from 1; 0 returns the whole column." => {
+            "Rândul de returnat, numerotat de la 1; 0 returnează întreaga coloană."
+        }
+        "Which value to return, counting from 1." => "Valoarea de returnat, numerotată de la 1.",
         _ => return None,
     })
 }

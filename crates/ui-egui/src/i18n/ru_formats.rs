@@ -1,5 +1,4 @@
-//! Russian custom-format spellings. Token names follow Microsoft's public format-code guide:
-//! https://support.microsoft.com/ru-ru/excel/format-a-date-the-way-you-want-in-excel
+//! Russian custom-format spellings, checked alongside localized number-format tests.
 
 pub(super) const FORMAT: crate::format_locale::FormatLocale = crate::format_locale::FormatLocale {
     tokens: &[('d', 'д'), ('m', 'м'), ('y', 'г'), ('h', 'ч'), ('s', 'с')],

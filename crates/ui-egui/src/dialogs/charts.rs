@@ -2,7 +2,7 @@ use super::show::ok_cancel;
 use super::{Color32, Dialog, Icon, Json, Sense, SheetApp, Stroke, StrokeKind, icons, json, vec2};
 
 /// Every chart type the All Charts tab offers: `(type, subtype, label)` for `insert.chart`.
-const ALL_CHARTS: [(&str, &str, &str); 21] = [
+const ALL_CHARTS: [(&str, &str, &str); 23] = [
     ("column", "", "Clustered Column"),
     ("column", "stacked", "Stacked Column"),
     ("column", "stacked100", "100% Stacked Column"),
@@ -12,6 +12,8 @@ const ALL_CHARTS: [(&str, &str, &str); 21] = [
     ("line", "", "Line"),
     ("line", "markers", "Line with Markers"),
     ("line", "stacked", "Stacked Line"),
+    ("line", "stacked100", "100% Stacked Line"),
+    ("line", "stacked100Markers", "100% Stacked Line with Markers"),
     ("pie", "", "Pie"),
     ("doughnut", "", "Doughnut"),
     ("area", "", "Area"),
@@ -147,7 +149,7 @@ pub(super) fn select_data(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog,
             let removed = remove.contains(&i);
             ui.horizontal(|ui| {
                 let label =
-                    if name.is_empty() { craft_i18n::fmt(app.ui.language.tr("Series{n}"), &[("n", &(i + 1).to_string())]) } else { name.clone() };
+                    if name.is_empty() { crate::i18n::fill(app.ui.language.tr("Series{n}"), &[("n", &(i + 1).to_string())]) } else { name.clone() };
                 ui.label(if removed { egui::RichText::new(label).strikethrough().weak() } else { egui::RichText::new(label) });
                 if removed {
                     if ui.small_button(lang.tr("Keep")).clicked() {

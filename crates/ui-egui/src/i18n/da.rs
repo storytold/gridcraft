@@ -1,7 +1,7 @@
 //! Danish translations for the interface strings in i18n.rs.
 //!
-//! Written from the plain meaning of the English labels in ordinary Danish computing vocabulary;
-//! no Microsoft Excel (or other product) localisation was consulted. Commands use the imperative
+//! Written from the plain meaning of English labels in ordinary Danish computing vocabulary.
+//! Commands use the imperative
 //! ("Gem", "Indsæt…"), messages address the user as "du", a workbook is a "regneark" and a sheet an
 //! "ark". Short generic labels follow the Danish catalogs of the other Crafting Apps (craft-i18n).
 //! An AI-assisted draft (Claude) for a Danish-speaking contributor.
@@ -1212,6 +1212,261 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Page order" => "Siderækkefølge",
         "Down, then over" => "Nedad, derefter mod højre",
         "Over, then down" => "Mod højre, derefter nedad",
+        "Copy Cells" => "Kopiér celler",
+        "Add Level" => "Tilføj niveau",
+        "Order" => "Rækkefølge",
+        "Sort On" => "Sortér efter",
+        "Sort|Column" => "Kolonne",
+        "Column {letters}" => "Kolonne {letters}",
+        "Smallest to Largest" => "Mindste til største",
+        "Largest to Smallest" => "Største til mindste",
+        "Close the Sort dialog before switching or changing worksheets." => "Luk dialogboksen Sortér, før du skifter eller ændrer regneark.",
+        "Return to the original worksheet to sort, or cancel." => "Vend tilbage til det oprindelige regneark for at sortere, eller annullér.",
+        "Copy Level" => "Kopiér niveau",
+        "Move Up" => "Flyt op",
+        "Move Down" => "Flyt ned",
+        "Linear Trend" => "Lineær tendens",
+        "More entries not shown" => "Flere poster vises ikke",
+        "Fill Series" => "Udfyld serie",
+        "Fill Days" => "Udfyld dage",
+        "Fill Weekdays" => "Udfyld hverdage",
+        "Fill Months" => "Udfyld måneder",
+        "Fill Years" => "Udfyld år",
+        "Auto Fill Options" => "Indstillinger for automatisk udfyldning",
+        "Fill Formatting Only" => "Udfyld kun formatering",
+        "Fill Without Formatting" => "Udfyld uden formatering",
+        "Delete Level" => "Slet niveau",
+        "Growth Trend" => "Væksttrend",
+        "0 or left out: exact match. -1: exact match or the next smaller value. 1: exact match or the next larger value. 2: wildcards *, ? and ~." => {
+            "0 eller udeladt: nøjagtigt match. -1: nøjagtigt match eller den næste mindre værdi. 1: nøjagtigt match eller den næste større værdi. 2: jokertegnene *, ? og ~."
+        }
+        "1 or left out: first to last. -1: last to first. 2: binary search of ascending values. -2: binary search of descending values." => {
+            "1 eller udeladt: fra første til sidste. -1: fra sidste til første. 2: binær søgning i stigende værdier. -2: binær søgning i faldende værdier."
+        }
+        "1 or left out: the largest value up to the lookup value (sorted ascending). 0: an exact match. -1: the smallest value from the lookup value up (sorted descending)." => {
+            "1 eller udeladt: den største værdi op til opslagsværdien (sorteret stigende). 0: nøjagtigt match. -1: den mindste værdi fra opslagsværdien og op (sorteret faldende)."
+        }
+        "A % can't be combined with a link in an equation." => "Et procenttegn (%) kan ikke kombineres med et link i en ligning.",
+        "A condition that is TRUE or FALSE; the first one that is TRUE gives the result." => {
+            "En betingelse, der er TRUE eller FALSE; den første, der er TRUE, afgør resultatet."
+        }
+        "A condition, value or range that is TRUE or FALSE. AND is TRUE when all of them are." => {
+            "En betingelse, værdi eller et område, der er TRUE eller FALSE. AND er TRUE, når de alle er det."
+        }
+        "A condition, value or range that is TRUE or FALSE. OR is TRUE when any of them is." => {
+            "En betingelse, værdi eller et område, der er TRUE eller FALSE. OR er TRUE, når mindst én af dem er det."
+        }
+        "A number format as text, such as \"0.00\", \"#,##0\" or \"yyyy-mm-dd\"." => {
+            "Et talformat som tekst, f.eks. \"0.00\", \"#,##0\" eller \"yyyy-mm-dd\"."
+        }
+        "A number, cell or range among which to find the largest number." => "Et tal, en celle eller et område, hvor det største tal skal findes.",
+        "A number, cell or range among which to find the smallest number." => "Et tal, en celle eller et område, hvor det mindste tal skal findes.",
+        "A number, cell or range to average. Text, logical values and blank cells in ranges are skipped." => {
+            "Et tal, en celle eller et område, der skal beregnes gennemsnit for. Tekst, logiske værdier og tomme celler i områder ignoreres."
+        }
+        "A number, cell, range or expression to add. Text and logical values in ranges are skipped." => {
+            "Et tal, en celle, et område eller et udtryk, der skal lægges sammen. Tekst og logiske værdier i områder ignoreres."
+        }
+        "A range or array whose items are multiplied with those of the others at the same position, then added." => {
+            "Et område eller en matrix, hvis elementer ganges med elementerne på samme placering i de øvrige områder eller matricer og derefter lægges sammen."
+        }
+        "A range whose cells are tested against the criteria that follows it." => "Et område, hvis celler testes mod det efterfølgende kriterium.",
+        "A text, number or cell to join." => "En tekst, et tal eller en celle, der skal sammenkædes.",
+        "A text, number, cell or range to join." => "En tekst, et tal, en celle eller et område, der skal sammenkædes.",
+        "A value or expression that is TRUE or FALSE, to turn the other way round." => {
+            "En værdi eller et udtryk, der er TRUE eller FALSE, og hvis logiske værdi skal vendes om."
+        }
+        "A value, cell or range whose non-blank entries are counted." => "En værdi, celle eller et område, hvor de ikke-tomme poster tælles.",
+        "A value, cell or range whose numbers are counted." => "En værdi, celle eller et område, hvor tallene tælles.",
+        "A value, reference or expression to choose from." => "En værdi, reference eller et udtryk, der kan vælges fra.",
+        "An equation can be at most 4096 bytes long." => "En ligning må højst være 4096 byte lang.",
+        "An equation can have at most 2500 matrix cells (rows times the widest row)." => {
+            "En ligning må højst indeholde 2500 matrixceller (rækker gange den bredeste række)."
+        }
+        "Can't use function '{function}' in math mode" => "Funktionen '{function}' kan ikke bruges i matematisk tilstand.",
+        "Can't use function '{function}' in text mode" => "Funktionen '{function}' kan ikke bruges i teksttilstand.",
+        "Cannot use both \\tag and \\nonumber in the same row" => "\\tag og \\nonumber kan ikke bruges på samme række.",
+        "Double subscript" => "Dobbelt sænket skrift",
+        "Double superscript" => "Dobbelt hævet skrift",
+        "Equations can nest at most 32 levels deep." => "Ligninger kan højst indlejres 32 niveauer.",
+        "Expected & or \\\\ or \\cr or \\end, got '{got}'" => "Forventede &, \\\\, \\cr eller \\end, men fik '{got}'.",
+        "Expected '{expected}', got '{got}'" => "Forventede '{expected}', men fik '{got}'.",
+        "Expected URL" => "Forventede en URL.",
+        "Expected \\end after environment body" => "Forventede \\end efter miljøets indhold.",
+        "Expected \\right after \\left" => "Forventede \\right efter \\left.",
+        "Expected ]" => "Forventede ].",
+        "Expected argument for {command}" => "Forventede et argument til {command}.",
+        "Expected argument to \\begin{{name}}" => "Forventede et argument til \\begin{{name}}.",
+        "Expected color token" => "Forventede et farvetoken.",
+        "Expected column alignment character" => "Forventede et tegn til kolonnejustering.",
+        "Expected delimiter as argument to '{function}'" => "Forventede en afgrænser som argument til '{function}'.",
+        "Expected group after '{symbol}'" => "Forventede en gruppe efter '{symbol}'.",
+        "Expected group as argument to '{function}'" => "Forventede en gruppe som argument til '{function}'.",
+        "Expected l or c or r" => "Forventede l, c eller r.",
+        "Expected raw style for \\htmlStyle" => "Forventede en rå stil til \\htmlStyle.",
+        "Expected size for \\raisebox" => "Forventede en størrelse til \\raisebox.",
+        "Expected size for \\rule height" => "Forventede en størrelse til højden i \\rule.",
+        "Expected size for \\rule width" => "Forventede en størrelse til bredden i \\rule.",
+        "Extra }" => "Ekstra }.",
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first column sorted ascending." => {
+            "FALSE finder et nøjagtigt match. TRUE eller udeladt finder den nærmeste mindre værdi; den første kolonne skal være sorteret stigende."
+        }
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first row sorted ascending." => {
+            "FALSE finder et nøjagtigt match. TRUE eller udeladt finder den nærmeste mindre værdi; den første række skal være sorteret stigende."
+        }
+        "For a reference made of several areas, which area to use; the first is 1." => {
+            "For en reference med flere områder: hvilket område der skal bruges; det første er 1."
+        }
+        "Format Control: {name}" => "Formatér kontrolelement: {name}",
+        "Got function '{function}' with no arguments as \\tag" => "Funktionen '{function}' uden argumenter blev brugt som \\tag.",
+        "Got function '{function}' with no arguments as argument to '{parent}'" => {
+            "Funktionen '{function}' uden argumenter blev brugt som argument til '{parent}'."
+        }
+        "Got function '{function}' with no arguments as subscript" => "Funktionen '{function}' uden argumenter blev brugt som sænket skrift.",
+        "Got function '{function}' with no arguments as superscript" => "Funktionen '{function}' uden argumenter blev brugt som hævet skrift.",
+        "Height: {points} ({pixels} pixels)" => "Højde: {points} ({pixels} pixels)",
+        "How many characters to take from the end. Left out, 1." => "Hvor mange tegn der skal hentes fra slutningen. Udeladt: 1.",
+        "How many characters to take from the start. Left out, 1." => "Hvor mange tegn der skal hentes fra begyndelsen. Udeladt: 1.",
+        "How many characters to take." => "Hvor mange tegn der skal hentes.",
+        "How many decimal places to round to: 0 rounds to a whole number, a negative number to tens, hundreds and so on." => {
+            "Antallet af cifre, der skal afrundes til: 0 afrunder til et helt tal, et negativt tal til tiere, hundreder osv."
+        }
+        "Invalid color: '{color}'" => "Ugyldig farve: '{color}'.",
+        "Invalid column alignment for array" => "Ugyldig kolonnejustering for array.",
+        "Invalid column alignment for subarray" => "Ugyldig kolonnejustering for subarray.",
+        "Invalid delimiter '{delimiter}' after '{function}'" => "Ugyldig afgrænser '{delimiter}' efter '{function}'.",
+        "Invalid delimiter type '{type}'" => "Ugyldig afgrænsningstype '{type}'.",
+        "Invalid delimiter type '{type}' after '{function}'" => "Ugyldig afgrænsningstype '{type}' efter '{function}'.",
+        "Invalid environment name" => "Ugyldigt miljønavn.",
+        "Invalid environment name character: {character}" => "Ugyldigt tegn i miljønavn: {character}.",
+        "Invalid size: '{size}'" => "Ugyldig størrelse: '{size}'.",
+        "Invalid unit: '{unit}'" => "Ugyldig enhed: '{unit}'.",
+        "Macro definitions are not supported in equations." => "Makrodefinitioner understøttes ikke i ligninger.",
+        "Maximize" => "Maksimér",
+        "Minimize" => "Minimér",
+        "Mismatch: \\begin{{begin}} matched by \\end{{end}}" => "Uoverensstemmelse: \\begin{{begin}} blev lukket med \\end{{end}}.",
+        "Mismatched {command}" => "Uoverensstemmende {command}.",
+        "Multiple \\nonumber in a row" => "Flere \\nonumber på samme række.",
+        "Multiple \\tag in a row" => "Flere \\tag på samme række.",
+        "No such environment: {name}" => "Miljøet findes ikke: {name}.",
+        "Ran macro “{name}” ({steps} step)" => "Kørte makroen “{name}” ({steps} trin)",
+        "Ran macro “{name}” ({steps} steps)" => "Kørte makroen “{name}” ({steps} trin)",
+        "Recursion limit exceeded" => "Rekursionsgrænsen er overskredet.",
+        "Restore Down" => "Gendan ned",
+        "Saved macro “{name}” ({steps} step)" => "Gemte makroen “{name}” ({steps} trin)",
+        "Saved macro “{name}” ({steps} steps)" => "Gemte makroen “{name}” ({steps} trin)",
+        "TRUE leaves empty cells out; FALSE joins them too." => "TRUE udelader tomme celler; FALSE sammenkæder også dem.",
+        "The cells tested against the criteria." => "De celler, der testes mod kriteriet.",
+        "The cells to add." => "De celler, der skal lægges sammen.",
+        "The cells to add. Left out, the cells of the range are added." => {
+            "De celler, der skal lægges sammen. Hvis argumentet udelades, lægges cellerne i området sammen."
+        }
+        "The cells to average." => "De celler, der skal beregnes gennemsnit for.",
+        "The cells to average. Left out, the cells of the range are averaged." => {
+            "De celler, der skal beregnes gennemsnit for. Hvis argumentet udelades, beregnes gennemsnittet af cellerne i området."
+        }
+        "The cells to count in." => "De celler, der skal tælles i.",
+        "The condition a cell must meet: a number, an expression or text, such as 32, \">32\", B4 or \"apples\"." => {
+            "Betingelsen, en celle skal opfylde: et tal, et udtryk eller tekst, f.eks. 32, \">32\", B4 eller \"apples\"."
+        }
+        "The condition to check: any value or expression that is TRUE or FALSE." => {
+            "Betingelsen, der skal kontrolleres: en hvilken som helst værdi eller et udtryk, der er TRUE eller FALSE."
+        }
+        "The day of the month. Days beyond the month carry into the months after or before." => {
+            "Dagen i måneden. Dage uden for måneden overføres til de efterfølgende eller foregående måneder."
+        }
+        "The month, 1 to 12. Months beyond that carry into the years after or before." => {
+            "Måneden, fra 1 til 12. Måneder uden for intervallet overføres til de efterfølgende eller foregående år."
+        }
+        "The number to round away from zero." => "Tallet, der skal afrundes væk fra nul.",
+        "The number to round toward zero." => "Tallet, der skal afrundes mod nul.",
+        "The number to round." => "Tallet, der skal afrundes.",
+        "The number, date or time to format." => "Tallet, datoen eller klokkeslættet, der skal formateres.",
+        "The position of the first character to take; the text starts at 1." => {
+            "Positionen for det første tegn, der skal hentes; teksten starter ved 1."
+        }
+        "The range or array to return a value from, as long as the lookup array." => {
+            "Området eller matricen, som der skal returneres en værdi fra; den skal have samme størrelse som opslagsmatricen."
+        }
+        "The range or array to take a value from." => "Området eller matricen, som der skal hentes en værdi fra.",
+        "The result when the condition before it is the first that is TRUE." => {
+            "Resultatet, når den foregående betingelse er den første, der er TRUE."
+        }
+        "The result when the condition is FALSE. Left out, IF returns FALSE." => {
+            "Resultatet, når betingelsen er FALSE. Hvis argumentet udelades, returnerer IF FALSE."
+        }
+        "The result when the condition is TRUE." => "Resultatet, når betingelsen er TRUE.",
+        "The result when the value is #N/A." => "Resultatet, når værdien er #N/A.",
+        "The result when the value is an error, such as #N/A, #VALUE! or #DIV/0!." => {
+            "Resultatet, når værdien er en fejl, f.eks. #N/A, #VALUE! eller #DIV/0!."
+        }
+        "The row, column or array to search." => "Rækken, kolonnen eller matricen, der skal søges i.",
+        "The single row or column to search." => "Den enkelte række eller kolonne, der skal søges i.",
+        "The table to search, with the values looked up in its first column." => "Tabellen, der skal søges i; værdierne søges i dens første kolonne.",
+        "The table to search, with the values looked up in its first row." => "Tabellen, der skal søges i; værdierne søges i dens første række.",
+        "The text put between the joined values; it may be empty." => "Teksten, der indsættes mellem de sammenkædede værdier; den kan være tom.",
+        "The text to remove extra spaces from." => "Teksten, hvor overflødige mellemrum skal fjernes.",
+        "The text to take characters from." => "Teksten, der skal hentes tegn fra.",
+        "The text whose characters are counted." => "Teksten, hvis tegn skal tælles.",
+        "The value to find in the first column of the table." => "Værdien, der skal findes i tabellens første kolonne.",
+        "The value to find in the first row of the table." => "Værdien, der skal findes i tabellens første række.",
+        "The value to find." => "Værdien, der skal findes.",
+        "The value to search for." => "Værdien, der skal søges efter.",
+        "The value, reference or expression to check for #N/A." => "Værdien, referencen eller udtrykket, der skal kontrolleres for #N/A.",
+        "The value, reference or expression to check for an error." => "Værdien, referencen eller udtrykket, der skal kontrolleres for en fejl.",
+        "The year. A year from 0 to 1899 is counted from 1900." => "Året. Et år fra 0 til 1899 regnes fra 1900.",
+        "This equation could not be laid out." => "Ligningen kunne ikke sættes op.",
+        "This equation is too large to draw." => "Ligningen er for stor til at blive tegnet.",
+        "Too many expansions: infinite loop or need to increase maxExpand setting" => {
+            "For mange udvidelser: uendelig løkke, eller værdien af maxExpand skal øges."
+        }
+        "Too many math in a row: expected {expected}, but got {got}" => {
+            "For mange matematiske udtryk på en række: forventede {expected}, men fik {got}."
+        }
+        "Too many tab characters: &" => "For mange tabulatorer: &.",
+        "Undefined control sequence: {name}" => "Udefineret kontrolsekvens: {name}.",
+        "Unexpected end of CD row after @" => "Uventet afslutning på CD-række efter @.",
+        "Unexpected end of input in a macro argument" => "Uventet afslutning på input i et makroargument.",
+        "Unknown CD directive: @{directive}" => "Ukendt CD-direktiv: @{directive}.",
+        "Unknown column alignment: {alignment}" => "Ukendt kolonnejustering: {alignment}.",
+        "What to return when nothing matches. Left out, the result is #N/A." => {
+            "Det, der skal returneres, når intet matcher. Hvis argumentet udelades, er resultatet #N/A."
+        }
+        "Which column of the table to return a value from; its first column is 1." => {
+            "Hvilken kolonne i tabellen værdien skal hentes fra; den første kolonne er 1."
+        }
+        "Which column to return, counting from 1; 0 returns the whole row." => {
+            "Hvilken kolonne der skal returneres, talt fra 1; 0 returnerer hele rækken."
+        }
+        "Which row of the table to return a value from; its first row is 1." => {
+            "Hvilken række i tabellen værdien skal hentes fra; den første række er 1."
+        }
+        "Which row to return, counting from 1; 0 returns the whole column." => {
+            "Hvilken række der skal returneres, talt fra 1; 0 returnerer hele kolonnen."
+        }
+        "Which value to return, counting from 1." => "Hvilken værdi der skal returneres, talt fra 1.",
+        "Width: {chars} ({pixels} pixels)" => "Bredde: {chars} ({pixels} pixels)",
+        "\\@char has non-numeric argument {argument}" => "\\@char har et argument, der ikke er numerisk: {argument}.",
+        "\\@char with invalid code point {code}" => "\\@char har et ugyldigt kodepunkt: {code}.",
+        "\\middle must be within \\left and \\right" => "\\middle skal stå mellem \\left og \\right.",
+        "\\nonumber must appear at the end of the row" => "\\nonumber skal stå sidst på rækken.",
+        "\\tag must appear at the end of the row after the equation body" => "\\tag skal stå sidst på rækken efter ligningens indhold.",
+        "\\tag requires an argument" => "\\tag kræver et argument.",
+        "\\verb assertion failed" => "Kontrollen af \\verb mislykkedes.",
+        "only one infix operator per group" => "Der må kun være én infiksoperator pr. gruppe.",
+        "prooftree ended with {count} proof stack item(s), expected 1" => "prooftree sluttede med {count} elementer på bevisstakken; forventede 1.",
+        "prooftree has a \\LeftLabel or \\RightLabel without a following inference command" => {
+            "prooftree har en \\LeftLabel eller \\RightLabel uden en efterfølgende slutningsregel."
+        }
+        "without {key}: another macro took it while recording" => "uden {key}: en anden makro tog den under optagelsen",
+        "{command} needs {count} premise(s), but only {available} available" => {
+            "{command} kræver {count} præmisser, men kun {available} er tilgængelige."
+        }
+        "{command} valid only as a supported bussproofs command within prooftree" => {
+            "{command} er kun gyldig som en understøttet bussproofs-kommando i prooftree."
+        }
+        "{command} valid only within array environment" => "{command} er kun gyldig i array-miljøet.",
+        "{subarray} can contain only one column" => "{subarray} kan kun indeholde én kolonne.",
         _ => return None,
     })
 }

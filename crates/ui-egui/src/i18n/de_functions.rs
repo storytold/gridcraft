@@ -1,6 +1,6 @@
 //! Localized worksheet-function help, keyed by the original GridCraft catalog.
-//! Machine-assisted drafts and existing rows are reviewed against the English catalog.
-//! See docs/localization-parity.md for provenance and review limits.
+//! Function-help translations are keyed by the English catalog.
+//! See docs/localization-parity.md for terminology and review notes.
 
 pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("1 for positive, -1 for negative and 0 for zero.", "1 für positiv, -1 für negativ und 0 für Null."),
@@ -13,6 +13,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Statistik des FORECAST.ETS-Modells: 1 Alpha, 2 Beta, 3 Gamma, 4 MASE, 5 SMAPE, 6 MAE, 7 RMSE, 8 Schrittweite.",
     ),
     ("A subtotal that can skip hidden rows.", "Eine Zwischensumme, die ausgeblendete Zeilen überspringen kann."),
+    ("A value from a PivotTable report, by value field and items.", "Wert aus einem PivotTable-Bericht anhand des Wertefelds und der Elemente."),
     ("Absolute value (modulus) of a complex number.", "Absolutwert (Modul) einer komplexen Zahl."),
     ("Absolute value of a number.", "Absoluter Wert einer Zahl."),
     ("Accrued interest of a security paying interest at maturity.", "Aufgelaufene Zinsen einer Anleihe, die bei Fälligkeit Zinsen zahlt."),
@@ -167,7 +168,10 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Zählt die Tage zwischen zwei Daten in einem 360-Tage-Jahr (US oder europäische Methode).",
     ),
     ("Counts empty cells and empty text in a range.", "Zählt leere Tabellenzellen und leeren Text in einem Bereich."),
-    ("Counts how many values fall into each bin, as a vertical array.", "Zählt als vertikales Array, wie viele Werte in jedes Bin fallen."),
+    (
+        "Counts how many values fall into each bin, as a vertical array.",
+        "Zählt als vertikales Array, wie viele Werte in jedes Klassenintervall fallen.",
+    ),
     (
         "Counts non-blank cells in a field of the matching records (or the matching records).",
         "Zählt nicht leere Tabellenzellen in einem Feld der übereinstimmenden Datensätze (oder der übereinstimmenden Datensätze).",
@@ -769,7 +773,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("base", "Basis"),
     ("basis", "Basis"),
     ("beta", "Beta"),
-    ("bins_array", "Bin_Grenzen_Array"),
+    ("bins_array", "Klassenintervallgrenzen_Array"),
     ("bottom", "untere_Grenze"),
     ("by_array", "Sortierschlüssel_Array"),
     ("by_col", "nach_Spalte"),
@@ -798,6 +802,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("data_all", "Daten_alle"),
     ("data_array", "Datenarray"),
     ("data_completion", "Datenvervollständigung"),
+    ("data_field", "Wertefeld"),
     ("data_subset", "Datenteilmenge"),
     ("database", "Datenbank"),
     ("date", "Datum"),
@@ -863,6 +868,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("inumber", "komplexe_Zahl"),
     ("investment", "Investition"),
     ("issue", "Ausgabedatum"),
+    ("item", "Element"),
     ("k", "k"),
     ("known_xs", "bekannte_x_Werte"),
     ("known_ys", "bekannte_y_Werte"),
@@ -901,7 +907,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("new_text", "neuer_Text"),
     ("new_xs", "neue_x_Werte"),
     ("no_commas", "Zifferngruppentrennzeichen_weglassen"),
-    ("no_switch", "Abschreibungsmethode_nicht_wechseln"),
+    ("no_switch", "nicht_zur_linearen_Abschreibung_wechseln"),
     ("nominal_rate", "Nominalzinssatz"),
     ("nper", "Anzahl_der_Perioden"),
     ("npery", "Perioden_pro_Jahr"),
@@ -927,6 +933,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("per", "Periode"),
     ("percent", "Prozent"),
     ("period", "Periode"),
+    ("pivot_table", "PivotTable_Bezug"),
     ("places", "Anzahl_der_ausgegebenen_Ziffern"),
     ("pmt", "Zahlung"),
     ("population_s", "Erfolge_in_der_Grundgesamtheit"),
@@ -1010,7 +1017,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("trim_rows", "Reihentrimmmodus"),
     ("type", "Typ"),
     ("type_text", "Datentypname"),
-    ("unit", "Zeiteinheit"),
+    ("unit", "Einheit"),
     ("upper_limit", "Obergrenze"),
     ("url", "URL"),
     ("value", "Wert"),
