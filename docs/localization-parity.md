@@ -1,6 +1,6 @@
 # Localization parity
 
-> **Last reviewed:** 2026-10-24 · **Last updated:** 2026-11-18 · **Change:** minor (Arabic and Thai PDF shaping and extraction; Paste Special's Add and Text to Columns' Comma get their own keys); previously minor (Ukrainian Chart is Діаграма); previously minor (Diagram and Decorative Text labels, Diagram distinct from Chart); previously minor (CJK fallback baseline alignment); previously minor (Arabic bidi display, editing and cell reading direction; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (Arabic font fallback; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (number formats honour the `B1`/`B2` calendar prefixes, checked against Excel; earlier: fill-handle and Home › Fill menu labels in every catalog); previously minor (RaTeX equation parser messages follow the interface language); previously minor (status bar statistics, resize tips, picture-in-cell text, sheet notes, Format Control title, equation errors, Goal Seek and macro toasts follow the interface language); previously minor (Arabic PDF export no longer fails when a character or the Arabic font is missing; Arabic PDF cells keep their reading direction and RTL pages mirror); previously minor (Brazilian Portuguese function help); previously minor (Ukrainian Chart is Діаграма); previously minor (Diagram and Decorative Text labels, Diagram distinct from Chart); previously minor (CJK fallback baseline alignment); previously minor (Arabic bidi display, editing and cell reading direction; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (Arabic font fallback; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (number formats honour the `B1`/`B2` calendar prefixes, checked against Excel; earlier: missing translations are listed by `cargo xtask i18n-report` and never fail a check; Arabic text sorts by its letters, not its vowel marks); previously minor (AutoFit estimates Arabic text width from measured glyph widths); previously minor (missing translations are listed by `cargo xtask i18n-report` and never fail a check; Arabic text sorts by its letters, not its vowel marks) · **Target:** Microsoft Excel (Microsoft 365), Excel for Mac 16.113.4
+> **Last reviewed:** 2026-10-24 · **Last updated:** 2026-11-18 · **Change:** minor (Polish formula language; Arabic and Thai PDF shaping and extraction; Paste Special's Add and Text to Columns' Comma get their own keys); previously minor (Ukrainian Chart is Діаграма); previously minor (Diagram and Decorative Text labels, Diagram distinct from Chart); previously minor (CJK fallback baseline alignment); previously minor (Arabic bidi display, editing and cell reading direction; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (Arabic font fallback; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (number formats honour the `B1`/`B2` calendar prefixes, checked against Excel; earlier: fill-handle and Home › Fill menu labels in every catalog); previously minor (RaTeX equation parser messages follow the interface language); previously minor (status bar statistics, resize tips, picture-in-cell text, sheet notes, Format Control title, equation errors, Goal Seek and macro toasts follow the interface language); previously minor (Arabic PDF export no longer fails when a character or the Arabic font is missing; Arabic PDF cells keep their reading direction and RTL pages mirror); previously minor (Brazilian Portuguese function help); previously minor (Ukrainian Chart is Діаграма); previously minor (Diagram and Decorative Text labels, Diagram distinct from Chart); previously minor (CJK fallback baseline alignment); previously minor (Arabic bidi display, editing and cell reading direction; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (Arabic font fallback; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (number formats honour the `B1`/`B2` calendar prefixes, checked against Excel; earlier: missing translations are listed by `cargo xtask i18n-report` and never fail a check; Arabic text sorts by its letters, not its vowel marks); previously minor (AutoFit estimates Arabic text width from measured glyph widths); previously minor (missing translations are listed by `cargo xtask i18n-report` and never fail a check; Arabic text sorts by its letters, not its vowel marks) · **Target:** Microsoft Excel (Microsoft 365), Excel for Mac 16.113.4
 
 Per-language status against Excel, which ships its UI in dozens of languages (Windows language
 packs cover 100+), with localized function names, argument separators, number and date formats,
@@ -49,24 +49,28 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
 - **About 2,200 user-visible strings** in all (heuristic source scan: ~1,700 UI and command
   strings plus ~500 function descriptions), so the ribbon-only languages cover **~12%** and
   Japanese and Portuguese **~43%** (measured count / estimated total).
-- **en-US only formulas and formats.** Function names, `,` argument separator, `.` decimal
-  separator, en-US number and date formats (`crates/numfmt` says "en-US only"). Users ask for
-  localized function names and `;` separators (#45). German with localized numbers and formulas
-  is in PR #163 (open). The `B1` (Gregorian) and `B2` (Hijri) calendar prefixes that Arabic
-  Excel writes at the start of a format section are hidden; under `B2` the year, month number,
-  day, month names and weekday names (Arabic; `mmm` and `ddd` show the full name) count in the
-  tabular Hijri calendar (leap years 2, 5, 7, 10, 13, 15, 18, 21, 24, 26 and 29 of each 30-year
-  cycle). Checked against Excel 16.0 (build 20527, en-US) on every serial from 1 to 2,958,465
-  and about 1,700 format/value pairs: a `[$...]` locale or currency tag before `B2` keeps the
-  date Gregorian; a repeated prefix (`B2B2`) is accepted; any other `B` and digit (`B3`,
-  `B12`, `B1B2`, `dd B2`, `\B2`), or a prefix before a number format (`B10.00`), is
-  rejected (`TEXT` gives `#VALUE!`, a cell shows General); serial 60 shows `#VALUE!` under `B2`
-  for any date or clock part; two-word month names use a no-break space. Differs from Excel:
-  in a `B2` section with a weekday and a month name, Excel prints the weekday for
-  `mmmm`/`mmmmm` after `ddd`/`dddd`, and the weekday numbered by the month (Saturday from
-  month 7) for `ddd`/`dddd` after `mmm`/`mmmm`; a `B2` section showing only the weekday uses
-  the real weekday for serials 0–59 and gives `#VALUE!` for the last days of 9999. Excel's
-  Buddhist-year `b`/`bb`/`bbbb` tokens are not supported.
+- **en-US formats; formulas en-US outside the formula bar.** Function names, `,` argument
+  separator, `.` decimal separator, en-US number and date formats (`crates/numfmt` says "en-US
+  only"). Users ask for localized function names and `;` separators (#45). German with localized
+  numbers and formulas is in PR #163 (open). Polish formula entry is supported in the formula bar
+  (`FormulaLocale::Pl`: 434 Excel-Polish function names, PRAWDA/FAŁSZ, Polish error values and
+  table specifiers, `;` argument and `\` array-column separators, decimal comma; see
+  `formula-input.md`); the Polish interface language selects it.
+  Function help and number and date formats stay English (en-US) in Polish too.
+  The `B1` (Gregorian) and `B2` (Hijri) calendar prefixes that Arabic Excel writes at the start
+  of a format section are hidden; under `B2` the year, month number, day, month names and
+  weekday names (Arabic; `mmm` and `ddd` show the full name) count in the tabular Hijri calendar
+  (leap years 2, 5, 7, 10, 13, 15, 18, 21, 24, 26 and 29 of each 30-year cycle). Checked against
+  Excel 16.0 (build 20527, en-US) on every serial from 1 to 2,958,465 and about 1,700
+  format/value pairs: a `[$...]` locale or currency tag before `B2` keeps the date Gregorian; a
+  repeated prefix (`B2B2`) is accepted; any other `B` and digit (`B3`, `B12`, `B1B2`, `dd B2`,
+  `\B2`), or a prefix before a number format (`B10.00`), is rejected (`TEXT` gives `#VALUE!`, a
+  cell shows General); serial 60 shows `#VALUE!` under `B2` for any date or clock part; two-word
+  month names use a no-break space. Differs from Excel: in a `B2` section with a weekday and a
+  month name, Excel prints the weekday for `mmmm`/`mmmmm` after `ddd`/`dddd`, and the weekday
+  numbered by the month (Saturday from month 7) for `ddd`/`dddd` after `mmm`/`mmmm`; a `B2`
+  section showing only the weekday uses the real weekday for serials 0–59 and gives `#VALUE!`
+  for the last days of 9999. Excel's Buddhist-year `b`/`bb`/`bbbb` tokens are not supported.
 - **Script support.** System-font fallback for CJK, Thai and Hebrew landed in #38 (closes #32;
   #142 is still open pending confirmation). Native CJK fallback also probes Flatpak's read-only
   `/run/host/fonts`, `/run/host/local-fonts` and `/run/host/user-fonts` layouts, so installed
@@ -163,6 +167,7 @@ language (none so far) and of localized function names.
 | 2026-10-27 | minor | AutoFit column width, wrapped-row height and PivotTable column fit estimate Arabic letters at ~0.48 em (measured 0.36–0.53 em shaped, Noto Sans/Naskh Arabic and DejaVu Sans) instead of 1 em, Arabic-Indic digits as wide as ASCII digits, and give vowel marks and direction marks no width; vowelled Arabic no longer fits ~3.5× too wide |
 | 2026-10-26 | minor | Paste Special's Add operation and Text to Columns' Comma delimiter are keyed `Paste Special\|Add` and `Text to Columns\|Comma`, so they can be translated apart from the Solver's Add button and the Comma cell style (Spanish: Sumar vs Agregar, Coma vs Millares); every catalog keeps the text it showed |
 | 2026-10-26 | minor | Arabic PDF cells, headers and chart labels support joined letters, combining marks, digits, bold/italic, rotation and grapheme wrapping |
+| 2026-10-30 | minor | `FormulaLocale::Pl`: 434 Excel-Polish function names (every function whose Polish Excel name differs), PRAWDA/FAŁSZ, error values (`#DZIEL/0!`, `#N/D`…), table specifiers with `;` between parts, `;` separators and decimal comma; locale tables generalised (`aliases()`, `boolean_names()`); alias matching folds non-ASCII case (`jeżeli` = `JEŻELI`) |
 | 2026-10-24 | minor | PDF fonts are embedded as subsets |
 | 2026-10-24 | minor | PDF export now wraps at whitespace, falls back when script fonts are unavailable, and embeds only manifest-listed optional build fonts |
 | 2026-10-23 | minor | Thai PDF export embeds permitted TrueType faces and preserves Unicode extraction; UI and other script shaping remain open |
