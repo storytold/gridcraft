@@ -571,9 +571,11 @@ pub fn source_path(path: &str) -> Option<std::path::PathBuf> {
 /// `&` converts it (15 significant digits); from 1E+15 as the shortest digits that read back as
 /// the same value (every integer below 1e16 exactly, so long identifiers survive); small numbers
 /// that `&` writes in scientific notation as their 15 digits in full.
+/// With Show Formulas on, a formula cell is written as its formula, as the sheet displays it
+/// (#4450); [`csv_values_bytes`] still writes values.
 /// `delimiter` `None` writes a tab-separated file (`.tsv`, `.txt`).
 fn csv(wb: &Workbook, sh: &Sheet, delimiter: Option<u8>) -> Result<Vec<u8>> {
-    let text = |c| crate::display::value_text(wb, sh, c);
+    let text = |c| crate::display::shown_formula(wb, sh, c).unwrap_or_else(|| crate::display::value_text(wb, sh, c));
     match delimiter {
         Some(d) => gridcraft_xlsx::write_csv(sh, d, text),
         None => gridcraft_xlsx::write_tsv(sh, text),

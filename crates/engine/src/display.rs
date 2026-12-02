@@ -123,13 +123,14 @@ pub fn formula_hidden(wb: &Workbook, sheet: &Sheet, c: CellRef) -> bool {
 /// The text a cell shows (General up to the 11-character cell width; the grid narrows General
 /// further to fit the column).
 pub fn cell_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
-    if sheet.show_formulas
-        && let Some(f) = sheet.cell(c).and_then(|x| x.formula.as_ref())
-        && !formula_hidden(wb, sheet, c)
-    {
-        return format!("={}", f.text);
-    }
-    shown_text(wb, sheet, c)
+    shown_formula(wb, sheet, c).unwrap_or_else(|| shown_text(wb, sheet, c))
+}
+
+/// The formula a cell shows instead of its result while Show Formulas is on (`=A1+1`), unless
+/// sheet protection hides it.
+pub fn shown_formula(wb: &Workbook, sheet: &Sheet, c: CellRef) -> Option<String> {
+    let f = sheet.cell(c)?.formula.as_ref()?;
+    (sheet.show_formulas && !formula_hidden(wb, sheet, c)).then(|| format!("={}", f.text))
 }
 
 /// A cell's value with its number format applied, independent of column width: no `#####`

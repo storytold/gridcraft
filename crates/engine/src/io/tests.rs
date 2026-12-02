@@ -660,9 +660,38 @@ fn csv_writes_displayed_text() {
     sh.cols.insert(1, LineInfo { size: Some(1.0), ..Default::default() });
     sh.show_formulas = true;
     let csv = String::from_utf8(save_bytes(&wb, "out.csv").unwrap()).unwrap();
-    assert_eq!(csv, "2026-01-01,\"$1,234.50\",12.5%,1 1/2,007,#N/A,TRUE\r\n2026-01-02,12345678.90,-0.25,\"1,234,567\",,,\r\n");
+    assert_eq!(csv, "2026-01-01,\"$1,234.50\",12.5%,1 1/2,007,#N/A,TRUE\r\n=A1+1,12345678.90,-0.25,\"1,234,567\",,,\r\n");
     let tsv = String::from_utf8(save_bytes(&wb, "out.tsv").unwrap()).unwrap();
     assert!(tsv.starts_with("2026-01-01\t$1,234.50\t12.5%\t"), "{tsv}");
+}
+
+/// Displayed delimited exports follow Show Formulas, as the sheet does: a formula cell is written
+/// as its formula, unless protection hides it; the raw-values export keeps values (#4450).
+#[test]
+fn delimited_exports_follow_show_formulas() {
+    use serde_json::json;
+    let mut s = crate::Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "B1", "input": "=A1+321"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "=SUM(1,2)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "=SUM(A1,B1)"})).unwrap();
+    let saved = |s: &crate::Session, path: &str| String::from_utf8(save_bytes(&s.doc().unwrap().wb, path).unwrap()).unwrap();
+    let off = saved(&s, "off.csv");
+    assert!(off.contains("321") && !off.contains('='), "{off}");
+
+    s.execute("formulas.showFormulas", json!({"on": true})).unwrap();
+    let csv = saved(&s, "on.csv");
+    assert!(csv.contains("=A1+321") && csv.contains("\"=SUM(1,2)\""), "a formula with a comma is quoted: {csv}");
+    for path in ["on.txt", "on.tsv", "on.tab"] {
+        assert!(saved(&s, path).contains("=A1+321\t=SUM(1,2)"), "{path}");
+    }
+    let raw = String::from_utf8(csv_values_bytes(&s.doc().unwrap().wb).unwrap()).unwrap();
+    assert!(raw.contains("321") && !raw.contains('='), "{raw}");
+
+    s.execute("home.formatCells", json!({"range": "D1", "style": {"protection": {"locked": true, "hidden": true}}})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let protected = saved(&s, "protected.csv");
+    assert!(protected.contains("=A1+321") && !protected.contains("=SUM(A1,B1)"), "a hidden formula stays hidden: {protected}");
 }
 
 #[test]
