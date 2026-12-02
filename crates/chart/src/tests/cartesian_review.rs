@@ -321,10 +321,7 @@ fn no_line_scatter_keeps_markers_past_the_line_point_limit() {
         let mut values: Vec<f64> = (0..points).map(|i| i as f64).collect();
         let mut d = data(ChartKind::ScatterLines, &values);
         d.series[0].x = Some(values.drain(..).map(Some).collect());
-        render(&c, &d, 640.0, 400.0, &ApproxMeasure)
-            .iter()
-            .filter(|p| matches!(p, Prim::Circle { fill: Some(SERIES), .. }))
-            .count()
+        render(&c, &d, 640.0, 400.0, &ApproxMeasure).iter().filter(|p| matches!(p, Prim::Circle { fill: Some(SERIES), .. })).count()
     };
     let dense = markers(501);
     let sparse = markers(400);

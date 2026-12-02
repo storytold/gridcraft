@@ -90,11 +90,26 @@ fn each_effect_round_trips_on_a_surface_a_series_and_a_title() {
         ch.format.series.insert(0, ChartSeriesFormat { effects: effects.clone(), ..Default::default() });
         ch.format.text.insert("title".into(), ChartTextFormat { effects: effects.clone(), ..Default::default() });
 
+        // DrawingML requires a colour child on a glow and on a shadow, so an automatic effect is
+        // written with the renderer's default colour and reads back explicit.
+        let written_back = {
+            let mut e = effects.clone();
+            if let Some(s) = e.outer_shadow.as_mut() {
+                s.color.get_or_insert([0, 0, 0, 255]);
+            }
+            if let Some(s) = e.inner_shadow.as_mut() {
+                s.color.get_or_insert([0, 0, 0, 255]);
+            }
+            if let Some(g) = e.glow.as_mut() {
+                g.color.get_or_insert([89, 89, 89, 255]);
+            }
+            e
+        };
         let xml = write(&ch);
         let back = read(&native_only(&xml));
-        assert_eq!(back.format.chart_area.effects, effects, "{xml}");
-        assert_eq!(back.format.series[&0].effects, effects, "{xml}");
-        assert_eq!(back.format.text["title"].effects, effects, "{xml}");
+        assert_eq!(back.format.chart_area.effects, written_back, "{xml}");
+        assert_eq!(back.format.series[&0].effects, written_back, "{xml}");
+        assert_eq!(back.format.text["title"].effects, written_back, "{xml}");
     }
 }
 

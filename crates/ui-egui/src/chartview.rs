@@ -552,7 +552,13 @@ fn image_texture(ctx: &egui::Context, data: &[u8]) -> Option<TextureHandle> {
 /// are refused before they are decoded.
 fn decode_image(data: &[u8]) -> Option<egui::ColorImage> {
     let format = image::guess_format(data).ok()?;
-    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+    // The same formats the chart rasteriser and the PDF export decode; anything else (EMF, WMF)
+    // would upload nothing and silently show an unpainted shape.
+    if !matches!(
+        format,
+        image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::Gif | image::ImageFormat::Bmp | image::ImageFormat::Tiff
+    ) || !format.reading_enabled()
+    {
         return None;
     }
     let (w, h) = image::ImageReader::with_format(Cursor::new(data), format).into_dimensions().ok()?;

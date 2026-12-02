@@ -728,8 +728,7 @@ pub(crate) fn finalize(prims: Vec<Prim>, w: f32, h: f32) -> Vec<Prim> {
                     let (fy0, fy1) = ((y0 - oy0) / (oy1 - oy0), (y1 - oy0) / (oy1 - oy0));
                     if fx0 > 0.0 || fx1 < 1.0 || fy0 > 0.0 || fy1 < 1.0 {
                         let (dw, dh) = (base[2] - base[0], base[3] - base[1]);
-                        let rect =
-                            [base[0] + dw * fx0, base[1] + dh * fy0, base[0] + dw * fx1, base[1] + dh * fy1].map(|v| v.clamp(0.0, 1.0));
+                        let rect = [base[0] + dw * fx0, base[1] + dh * fy0, base[0] + dw * fx1, base[1] + dh * fy1].map(|v| v.clamp(0.0, 1.0));
                         if rect[2] > rect[0] && rect[3] > rect[1] {
                             source = Some(rect);
                         }

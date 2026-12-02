@@ -2055,7 +2055,9 @@ fn chart_apply_fill_kind(
     }
 }
 
-/// The image's MIME type from its signature, limited to what a picture fill can render.
+/// The image's MIME type from its signature, limited to what every picture path can decode and
+/// paint (the UI, the rasteriser and the PDF export). Vector metafiles are not rendered, so a
+/// picture fill never stores one.
 fn chart_picture_mime(data: &[u8]) -> Option<&'static str> {
     if data.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
@@ -2067,10 +2069,6 @@ fn chart_picture_mime(data: &[u8]) -> Option<&'static str> {
         Some("image/bmp")
     } else if data.starts_with(b"II*\0") || data.starts_with(b"MM\0*") {
         Some("image/tiff")
-    } else if data.len() >= 44 && data.starts_with(&[1, 0, 0, 0]) && &data[40..44] == b" EMF" {
-        Some("image/x-emf")
-    } else if data.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A]) {
-        Some("image/x-wmf")
     } else {
         None
     }
@@ -2079,7 +2077,7 @@ fn chart_picture_mime(data: &[u8]) -> Option<&'static str> {
 /// Reads `path` into a picture fill and the file name shown beside it.
 fn chart_picture_from_path(path: &str) -> Result<(ChartPictureFill, String), String> {
     let bytes = std::fs::read(path).map_err(|error| format!("The picture could not be read: {error}"))?;
-    let mime = chart_picture_mime(&bytes).ok_or_else(|| "Choose a PNG, JPEG, GIF, BMP, TIFF, EMF, or WMF picture.".to_string())?;
+    let mime = chart_picture_mime(&bytes).ok_or_else(|| "Choose a PNG, JPEG, GIF, BMP or TIFF picture.".to_string())?;
     let name = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or("Picture").to_string();
     Ok((ChartPictureFill { data: std::sync::Arc::new(bytes), mime: mime.to_string(), ..Default::default() }, name))
 }
@@ -2148,7 +2146,14 @@ fn chart_picture_crop(ui: &mut Ui, rect: &mut Option<[f32; 4]>) -> bool {
     for (index, label) in ["Left", "Top", "Right", "Bottom"].into_iter().enumerate() {
         let mut value = Some(crop[index]);
         if chart_number_f32(ui, &format!("Crop {label} (%)"), &mut value) {
-            crop[index] = value.unwrap_or(0.0).clamp(0.0, 100.0);
+            let mut value = value.unwrap_or(0.0).clamp(0.0, 100.0);
+            // Opposite insets are the source rectangle's two edges: a pair that meets or crosses
+            // leaves no source area, so the edited edge keeps a sliver of the picture.
+            value = match index {
+                0 | 1 => value.clamp(0.0, (crop[index + 2] - 1.0).max(0.0)),
+                _ => value.clamp((crop[index - 2] + 1.0).min(100.0), 100.0),
+            };
+            crop[index] = value;
             changed = true;
         }
     }

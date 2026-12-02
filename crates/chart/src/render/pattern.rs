@@ -27,7 +27,11 @@ const EPS: f32 = 1e-4;
 /// A foreground motif in tile coordinates.
 #[derive(Clone)]
 enum Motif {
-    Line { a: [f32; 2], b: [f32; 2], width: f32 },
+    Line {
+        a: [f32; 2],
+        b: [f32; 2],
+        width: f32,
+    },
     Fill(Vec<[f32; 2]>),
     /// A hole punched in a `Fill`: painted in the pattern's background colour afterwards.
     BackFill(Vec<[f32; 2]>),
@@ -240,12 +244,7 @@ fn dots(tile: f32, percent: f32) -> Spec {
     } else {
         let hole = (((100.0 - percent) / 100.0 * tile * tile) / OCTAGON).sqrt();
         let square = vec![[0.0, 0.0], [tile, 0.0], [tile, tile], [0.0, tile]];
-        Spec {
-            tw: tile,
-            th: tile,
-            margin: 1.0,
-            motifs: vec![Motif::Fill(square), hole_motif(tile / 2.0, tile / 2.0, hole)],
-        }
+        Spec { tw: tile, th: tile, margin: 1.0, motifs: vec![Motif::Fill(square), hole_motif(tile / 2.0, tile / 2.0, hole)] }
     }
 }
 

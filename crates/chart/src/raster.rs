@@ -480,8 +480,16 @@ mod tests {
             image::DynamicImage::ImageRgba8(image).write_to(&mut bytes, image::ImageFormat::Png).ok();
             std::sync::Arc::new(bytes.into_inner())
         };
-        let prim = |data: &std::sync::Arc<Vec<u8>>, x: f32| {
-            Prim::Image { x, y: 0.0, w: 8.0, h: 8.0, data: data.clone(), mime: "image/png".into(), alpha: 1.0, source: None, clip: None }
+        let prim = |data: &std::sync::Arc<Vec<u8>>, x: f32| Prim::Image {
+            x,
+            y: 0.0,
+            w: 8.0,
+            h: 8.0,
+            data: data.clone(),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: None,
         };
         let first = png(255);
         let second = png(128);
