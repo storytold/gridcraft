@@ -916,7 +916,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn trim_references_skip_the_dense_grid_for_sparse_constants() {
+    fn trim_references_skip_the_dense_grid_for_sparse_stored_values() {
         use crate::eval::{Area, Ev, Evaluator};
         use gridcraft_core::CellError;
         use gridcraft_model::StyleId;
@@ -925,7 +925,9 @@ pub(crate) mod tests {
         let sh = wb.sheet_mut(0).unwrap();
         let at = |s: &str| CellRef::parse(s).unwrap();
         sh.set_cell(at("C3"), Cell::value(Value::Number(0.0)));
-        sh.set_cell(at("N39999"), Cell::value(Value::text("")));
+        let mut cached = Cell::formula(Formula::new("\"\""));
+        cached.value = Value::text("");
+        sh.set_cell(at("N39999"), cached);
         sh.set_cell(at("Q40001"), Cell::styled(Value::Empty, StyleId(1)));
         // These cells keep the sheet's used extent wide and tall without being in the trim range.
         sh.set_cell(at("Q1"), Cell::value(Value::Number(1.0)));
@@ -944,6 +946,37 @@ pub(crate) mod tests {
         let blank = gridcraft_formula::parse("TRIMRANGE(O2:Q40001)").unwrap();
         assert!(matches!(ev.eval(&blank), Ev::V(Value::Error(CellError::Calc))));
         assert_eq!(host.materialized_range_cells, 0, "bounds reads must not allocate a dense grid");
+    }
+
+    #[test]
+    fn trim_range_includes_a_spill_from_outside_the_block() {
+        use crate::eval::Evaluator;
+
+        let mut wb = Workbook::new();
+        let sh = wb.sheet_mut(0).unwrap();
+        let at = |s: &str| CellRef::parse(s).unwrap();
+        let anchor = (0, at("C1"));
+        let target = at("I1");
+        let source = Formula::new("SEQUENCE(2,5)");
+        let consumer = Formula::new("COLUMNS(TRIMRANGE(C2:G4))");
+        let exprs = [(anchor, source.expr_arc().unwrap()), ((0, target), consumer.expr_arc().unwrap())].into_iter().collect();
+        sh.set_cell(anchor.1, Cell::formula(source));
+        sh.set_cell(target, Cell::formula(consumer));
+        // Extend the read area before the new spill has been committed to the sheet.
+        sh.set_cell(at("H5"), Cell::value(Value::Number(1.0)));
+
+        let mut rng = 1u64;
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        host.calculate(anchor);
+        host.calculate((0, target));
+        assert_eq!(host.results.get(&(0, target)), Some(&Value::Number(5.0)), "new spill in the current pass");
+
+        Calc::new().recalc_all(&mut wb);
+        let exprs = HashMap::default();
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        let consumer = gridcraft_formula::parse("COLUMNS(TRIMRANGE(C2:G4))").unwrap();
+        let result = Evaluator::new(&mut host, 0, target).value(&consumer);
+        assert_eq!(result, Value::Number(5.0), "stored spill from a completed recalculation");
     }
 
     /// A 1,000 x 1,000 Python result laid out from A1 in a pass, with the same values already

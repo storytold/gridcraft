@@ -742,11 +742,18 @@ impl Host for PassHost<'_> {
             return None;
         }
         let sh = self.wb.sheet(sheet)?;
+        // When fewer calculations are in play than cells to inspect, check their coordinates
+        // first. A formula near the bottom of a dense range would otherwise cost two walks.
+        let pass_cells = self.pending.len() + self.results.len();
+        let checked_pass = (pass_cells as u64) < range.count() && pass_cells < sh.cells.len();
+        if checked_pass && self.pending.iter().chain(self.results.keys()).any(|&(s, c)| s == sheet && range.contains(c)) {
+            return None;
+        }
         let mut bounds: Option<RangeRef> = None;
         for (c, cell) in sh.cells.iter_range(range) {
-            // Evaluation can fill blank cells with a new spill. Leave the entire read to
-            // range_values so it evaluates these cells and applies spills in the usual order.
-            if cell.formula.is_some() || cell.py.is_some() {
+            // With no pending or computed results in the block, formula and Python readers
+            // see the stored values as well. Otherwise leave their evaluation to range_values.
+            if !checked_pass && (cell.formula.is_some() || cell.py.is_some()) {
                 return None;
             }
             if !cell.value.is_empty() {
