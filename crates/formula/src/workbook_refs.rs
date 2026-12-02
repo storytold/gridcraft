@@ -17,7 +17,8 @@ pub fn workbook_reference_ordinals(text: &str) -> impl Iterator<Item = (Range<us
                 b'"' => {
                     // An interior quote in an unquoted sheet name belongs to the prefix.
                     // A quote after an operator or an argument opener starts a string.
-                    let previous = start.checked_sub(1).and_then(|index| bytes.get(index));
+                    // At the start of an operand `@` is an implicit-intersection operator.
+                    let previous = bytes[..start].iter().rev().find(|&&b| b != b'@');
                     if start >= sheet_checked_until
                         && previous.is_some_and(|&b| unquoted_sheet_byte(b) && !matches!(b, b'(' | b'{' | b'}' | b';'))
                     {
@@ -173,6 +174,18 @@ mod tests {
         let text = r#"=LEN("X!A1")&"[2]Fake!A1"&[3]Real!B1"#;
         let actual: Vec<_> = workbook_reference_ordinals(text).map(|(span, ordinal)| (&text[span], ordinal)).collect();
         assert_eq!(actual, [("[3]", 3)]);
+    }
+
+    #[test]
+    fn implicit_intersection_keeps_its_string_operand_out_of_workbook_ordinals() {
+        for text in [
+            r#"=@"X!+[2]Fake!A1"&[3]Real!B1"#,
+            r#"=LEN(@@"X!+[2]Fake!A1")&[3]Real!B1"#,
+            r#"=A@"B!A1&"[2]Fake!A1"&[3]Real!B1"#,
+        ] {
+            let actual: Vec<_> = workbook_reference_ordinals(text).map(|(span, ordinal)| (&text[span], ordinal)).collect();
+            assert_eq!(actual, [("[3]", 3)], "{text}");
+        }
     }
 
     #[test]
