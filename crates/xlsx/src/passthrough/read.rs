@@ -584,10 +584,8 @@ fn attr_values(data: &[u8], local: &[&[u8]], mut f: impl FnMut(&[u8], &str)) -> 
                 for a in e.attributes().with_checks(false) {
                     let a = a.ok()?;
                     let k = a.key.local_name();
-                    if let Some(name) = local.iter().find(|n| **n == k.as_ref())
-                        && let Ok(v) = std::str::from_utf8(&a.value)
-                    {
-                        f(name, v);
+                    if let Some(name) = local.iter().find(|n| **n == k.as_ref().as_bytes()) {
+                        f(name, &a.value);
                     }
                 }
             }
