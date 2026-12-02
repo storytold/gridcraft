@@ -103,16 +103,11 @@ impl PrintOptions {
     /// past the last page stops at the last page, and `from` greater than `to` prints the pages
     /// between them (3 to 2 prints pages 2 and 3).
     pub(super) fn page_span(&self, total: usize, cmd: &str) -> Result<(usize, usize)> {
-        if self.from.is_none() && self.to.is_none() {
-            return Ok((1, total));
-        }
-        let (a, b) = (self.from.unwrap_or(1), self.to.unwrap_or(usize::MAX));
-        let (first, last) = (a.min(b), a.max(b));
-        if first > total {
+        let span = craft_pages::range::print_page_span(total, self.from, self.to).map_err(|first| {
             let pages = if total == 1 { "1 page".to_string() } else { format!("{total} pages") };
-            return Err(bad(cmd, format!("nothing to print: the job has {pages} and the page range starts at page {first}")));
-        }
-        Ok((first, last.min(total)))
+            bad(cmd, format!("nothing to print: the job has {pages} and the page range starts at page {first}"))
+        })?;
+        Ok((span.start + 1, span.end))
     }
 }
 

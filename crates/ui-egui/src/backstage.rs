@@ -100,7 +100,7 @@ impl Page {
 }
 
 /// What a print preview was built for: document, revision, scope, the selection when it is
-/// the scope, and fit to page.
+/// the scope, fit to page, and the requested page range.
 type PreviewKey = (u64, u64, PrintScope, String, bool, PageRange);
 
 /// What File › Print › Settings prints.
