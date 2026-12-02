@@ -85,11 +85,14 @@ fn wrapped_text_clip(p: &Painter, rect: Rect, galley: &egui::Galley, y: f32, val
 
     // A line fits by its primary font's line box, the same bounds the text is placed with: the
     // taller box a fallback face adds to the row must not hide a line that fits inside the cell.
-    if y + row_primary_bounds(last_row).1 <= rect.bottom() + 0.01 {
+    // egui rounds the row box to pixels, so the primary font's box can end below it; a line fits
+    // when either box fits.
+    if y + row_primary_bounds(last_row).1.min(last_row.rect().bottom()) <= rect.bottom() + 0.01 {
         return clip;
     }
 
-    let last_full_bottom = galley.rows.iter().map(|row| y + row_primary_bounds(row).1).rfind(|bottom| *bottom <= rect.bottom() + 0.01);
+    let last_full_bottom =
+        galley.rows.iter().map(|row| y + row_primary_bounds(row).1.min(row.rect().bottom())).rfind(|bottom| *bottom <= rect.bottom() + 0.01);
 
     clip.max.y = last_full_bottom.map(|bottom| clip.bottom().min(bottom)).unwrap_or(clip.top()).max(clip.top());
 
