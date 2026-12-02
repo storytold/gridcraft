@@ -25,9 +25,12 @@ const MAX_TILES: usize = 250_000;
 const EPS: f32 = 1e-4;
 
 /// A foreground motif in tile coordinates.
+#[derive(Clone)]
 enum Motif {
     Line { a: [f32; 2], b: [f32; 2], width: f32 },
     Fill(Vec<[f32; 2]>),
+    /// A hole punched in a `Fill`: painted in the pattern's background colour afterwards.
+    BackFill(Vec<[f32; 2]>),
 }
 
 /// One generator: tile size, tile overshoot of the motifs, and the motifs inside a tile.
@@ -36,6 +39,27 @@ struct Spec {
     th: f32,
     margin: f32,
     motifs: Vec<Motif>,
+}
+
+impl Spec {
+    /// The same pattern drawn on `s` times as large a lattice: the motif geometry scales with the
+    /// tile, so the foreground keeps the same share of the surface.
+    fn scaled(&self, s: f32) -> Spec {
+        if (s - 1.0).abs() <= f32::EPSILON {
+            return Spec { tw: self.tw, th: self.th, margin: self.margin, motifs: self.motifs.clone() };
+        }
+        let at = |p: [f32; 2]| [p[0] * s, p[1] * s];
+        let motifs = self
+            .motifs
+            .iter()
+            .map(|m| match m {
+                Motif::Line { a, b, width } => Motif::Line { a: at(*a), b: at(*b), width: width * s },
+                Motif::Fill(pts) => Motif::Fill(pts.iter().copied().map(at).collect()),
+                Motif::BackFill(pts) => Motif::BackFill(pts.iter().copied().map(at).collect()),
+            })
+            .collect();
+        Spec { tw: self.tw * s, th: self.th * s, margin: self.margin * s, motifs }
+    }
 }
 
 /// Whether the pattern has a known preset and can be drawn.
@@ -187,17 +211,42 @@ fn circle_motif(cx: f32, cy: f32, r: f32, width: f32, steps: usize) -> Vec<Motif
     segments(&pts, width)
 }
 
-fn dot_motif(cx: f32, cy: f32, r: f32) -> Motif {
+/// A regular octagon with circumradius `r` around `(cx, cy)`.
+fn octagon(cx: f32, cy: f32, r: f32) -> Vec<[f32; 2]> {
     let mut pts = Vec::with_capacity(8);
     for k in 0..8 {
         let a = k as f32 * std::f32::consts::TAU / 8.0;
         pts.push([cx + r * a.cos(), cy + r * a.sin()]);
     }
-    Motif::Fill(pts)
+    pts
 }
 
-fn dots(tile: f32) -> Spec {
-    Spec { tw: tile, th: tile, margin: 3.0, motifs: vec![dot_motif(tile / 2.0, tile / 2.0, 1.2)] }
+fn dot_motif(cx: f32, cy: f32, r: f32) -> Motif {
+    Motif::Fill(octagon(cx, cy, r))
+}
+
+fn hole_motif(cx: f32, cy: f32, r: f32) -> Motif {
+    Motif::BackFill(octagon(cx, cy, r))
+}
+
+/// A dot lattice whose foreground covers about `percent` of the surface, as DrawingML defines the
+/// `pct*` presets. Up to 50% a single dot per tile reaches the target; denser presets paint the
+/// tile and punch a background hole, because dots that large would merge into a solid field.
+fn dots(tile: f32, percent: f32) -> Spec {
+    const OCTAGON: f32 = 2.828_427; // area of a unit-circumradius regular octagon
+    if percent <= 50.0 {
+        let r = ((percent / 100.0 * tile * tile) / OCTAGON).sqrt().min(tile * 0.5);
+        Spec { tw: tile, th: tile, margin: r + 1.0, motifs: vec![dot_motif(tile / 2.0, tile / 2.0, r)] }
+    } else {
+        let hole = (((100.0 - percent) / 100.0 * tile * tile) / OCTAGON).sqrt();
+        let square = vec![[0.0, 0.0], [tile, 0.0], [tile, tile], [0.0, tile]];
+        Spec {
+            tw: tile,
+            th: tile,
+            margin: 1.0,
+            motifs: vec![Motif::Fill(square), hole_motif(tile / 2.0, tile / 2.0, hole)],
+        }
+    }
 }
 
 fn hlines(tile: f32, width: f32, dash: bool) -> Spec {
@@ -358,18 +407,18 @@ fn zigzag(tw: f32, th: f32) -> Spec {
 /// The generator for a preset: the table shared by several presets, and their tile parameters.
 fn spec(preset: &str) -> Spec {
     match preset {
-        "pct5" => dots(16.0),
-        "pct10" => dots(14.0),
-        "pct20" => dots(12.0),
-        "pct25" => dots(11.0),
-        "pct30" => dots(10.0),
-        "pct40" => dots(9.0),
-        "pct50" => dots(8.0),
-        "pct60" => dots(7.0),
-        "pct70" => dots(6.0),
-        "pct75" => dots(5.5),
-        "pct80" => dots(5.0),
-        "pct90" => dots(4.5),
+        "pct5" => dots(16.0, 5.0),
+        "pct10" => dots(14.0, 10.0),
+        "pct20" => dots(12.0, 20.0),
+        "pct25" => dots(11.0, 25.0),
+        "pct30" => dots(10.0, 30.0),
+        "pct40" => dots(9.0, 40.0),
+        "pct50" => dots(8.0, 50.0),
+        "pct60" => dots(7.0, 60.0),
+        "pct70" => dots(6.0, 70.0),
+        "pct75" => dots(5.5, 75.0),
+        "pct80" => dots(5.0, 80.0),
+        "pct90" => dots(4.5, 90.0),
         "horz" | "ltHorz" | "dkHorz" | "narHorz" | "dashHorz" => match preset {
             "ltHorz" => hlines(6.0, 0.6, false),
             "dkHorz" => hlines(6.0, 2.2, false),
@@ -428,7 +477,7 @@ fn spec(preset: &str) -> Spec {
         "trellis" => diagonal_cross(8.0, 0.7),
         "zigZag" => zigzag(10.0, 8.0),
         // Only known presets reach here (`sanitized` filters them).
-        _ => dots(8.0),
+        _ => dots(8.0, 10.0),
     }
 }
 
@@ -437,8 +486,6 @@ fn spec(preset: &str) -> Spec {
 /// reduced to its uniform background rather than being drawn row by row down to the limit, and the
 /// number of piece tests is bounded separately so empty tiles cannot make the scan unbounded.
 fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>) {
-    let start = out.len();
-    let mut tests = 0usize;
     let Some(piece_bounds) = pieces.iter().map(|p| bounds(p)).collect::<Option<Vec<_>>>() else {
         return;
     };
@@ -453,30 +500,41 @@ fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>)
     for b in &piece_bounds[1..] {
         all = all.union(*b);
     }
-    let start_x = ((all.x0 - spec.margin) / spec.tw).floor() * spec.tw;
-    let start_y = ((all.y0 - spec.margin) / spec.th).floor() * spec.th;
     let end_x = all.x1 + spec.margin;
     let end_y = all.y1 + spec.margin;
-    let nx = (((end_x - start_x) / spec.tw).ceil() as usize).max(1);
-    let ny = (((end_y - start_y) / spec.th).ceil() as usize).max(1);
-    if nx.saturating_mul(ny) > MAX_TILES {
-        return;
-    }
-    // A dense surface that cannot fit the primitive budget is retried on a coarser lattice, so the
-    // pattern keeps spanning the whole shape; only when even the coarsest pass overflows is the
-    // surface left as its uniform background.
-    for stride in [1usize, 2, 4, 8] {
-        let before = out.len();
-        if tile_motifs(pieces, &piece_bounds, &spec, pattern, start_x, start_y, end_x, end_y, nx, ny, stride, out, &mut tests) {
+    // A dense surface is redrawn on a progressively coarser lattice until its motifs fit the
+    // primitive budget, so the pattern always covers the whole shape instead of stopping part way
+    // down; only a surface that no lattice can paint within the test budget is left as its
+    // uniform background.
+    let before = out.len();
+    let mut scale = 1.0f32;
+    let mut total = 0usize;
+    loop {
+        let mut tests = 0usize;
+        let spec = spec.scaled(scale);
+        let start_x = ((all.x0 - spec.margin) / spec.tw).floor() * spec.tw;
+        let start_y = ((all.y0 - spec.margin) / spec.th).floor() * spec.th;
+        let nx = (((end_x - start_x) / spec.tw).ceil() as usize).max(1);
+        let ny = (((end_y - start_y) / spec.th).ceil() as usize).max(1);
+        if nx.saturating_mul(ny) > MAX_TILES {
+            out.truncate(before);
             return;
         }
         out.truncate(before);
+        if tile_motifs(pieces, &piece_bounds, &spec, pattern, start_x, start_y, end_x, end_y, nx, ny, out, &mut tests) {
+            return;
+        }
+        total += tests;
+        if total > 4 * MAX_PATTERN_TESTS || scale >= 128.0 {
+            out.truncate(before);
+            return;
+        }
+        scale *= 2.0;
     }
-    out.truncate(start);
 }
 
-/// One tiling pass at `stride` tiles. Returns false when either budget is exhausted, leaving the
-/// caller to retry coarser or fall back to the uniform background.
+/// One tiling pass. Returns false when either budget is exhausted, leaving the caller to drop the
+/// partial motifs and fall back to the uniform background.
 #[allow(clippy::too_many_arguments)]
 fn tile_motifs(
     pieces: &[Vec<[f32; 2]>],
@@ -489,17 +547,16 @@ fn tile_motifs(
     end_y: f32,
     nx: usize,
     ny: usize,
-    stride: usize,
     out: &mut Vec<Prim>,
     tests: &mut usize,
 ) -> bool {
     let base = out.len();
-    for iy in (0..ny).step_by(stride) {
+    for iy in 0..ny {
         let ty = start_y + iy as f32 * spec.th;
         if ty > end_y {
             break;
         }
-        for ix in (0..nx).step_by(stride) {
+        for ix in 0..nx {
             let tx = start_x + ix as f32 * spec.tw;
             if tx > end_x {
                 break;
@@ -541,6 +598,26 @@ fn tile_motifs(
                             let clipped = clip_to(piece, &pts);
                             if clipped.len() >= 3 {
                                 out.push(Prim::Polygon { pts: clipped, fill: pattern.foreground, stroke: None });
+                                if out.len() - base >= MAX_PATTERN_PRIMS {
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+                    Motif::BackFill(tile) => {
+                        let pts: Vec<[f32; 2]> = tile.iter().map(|p| translate(*p, tx, ty)).collect();
+                        let Some(mb) = bounds(&pts) else { continue };
+                        for (piece, pb) in pieces.iter().zip(piece_bounds) {
+                            *tests += 1;
+                            if *tests > MAX_PATTERN_TESTS {
+                                return false;
+                            }
+                            if !mb.overlaps(*pb) {
+                                continue;
+                            }
+                            let clipped = clip_to(piece, &pts);
+                            if clipped.len() >= 3 {
+                                out.push(Prim::Polygon { pts: clipped, fill: pattern.background, stroke: None });
                                 if out.len() - base >= MAX_PATTERN_PRIMS {
                                     return false;
                                 }

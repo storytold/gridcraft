@@ -3078,6 +3078,40 @@ fn area_gradient_clips_bands_to_the_strip() {
     }));
 }
 
+/// A peak between two sampled points must survive the strip simplification: the banded envelope
+/// reaches the same top as the solid polygon does.
+#[test]
+fn area_gradient_bands_keep_a_peak_between_sampled_points() {
+    let mut c = chart(ChartKind::Area);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let series_color = [20, 96, 130, 255];
+    let mut values = vec![10.0f64; 193];
+    values[95] = 100.0;
+    let data = ChartData {
+        categories: (0..193).map(|i| format!("C{i}")).collect(),
+        series: vec![series("S", &values, series_color, c.kind)],
+        ..Default::default()
+    };
+    let top_of = |prims: &[Prim]| {
+        prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Polygon { pts, .. } => pts.iter().map(|q| q[1]).reduce(f32::min),
+                _ => None,
+            })
+            .fold(f32::INFINITY, f32::min)
+    };
+    let solid_peak = top_of(&render(&c, &data, 800.0, 300.0, &ApproxMeasure));
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(red_blue(90.0)), ..Default::default() });
+    let band_peak = top_of(&render(&c, &data, 800.0, 300.0, &ApproxMeasure));
+    assert!(solid_peak.is_finite() && band_peak.is_finite(), "both paths drew the strip");
+    assert!(band_peak <= solid_peak + 1.0, "the bands keep the peak: {band_peak} vs {solid_peak}");
+}
+
 #[test]
 fn unrenderable_gradients_leave_the_drawing_identical() {
     let mut base = chart(ChartKind::ColumnClustered);
@@ -3272,6 +3306,48 @@ fn pct50_dots_are_denser_than_pct5() {
 
     assert!(sparse > 5, "{sparse} pct5 dots");
     assert!(dense > sparse * 2, "pct50 has {dense} dots, pct5 has {sparse}");
+}
+
+/// DrawingML defines `pctN` by the share of the surface its foreground paints, not by a sparse
+/// lattice of fixed dots.
+#[test]
+fn pct_presets_cover_the_surface_they_declare() {
+    fn shoelace(pts: &[[f32; 2]]) -> f32 {
+        (0..pts.len())
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum::<f32>()
+            .abs()
+            / 2.0
+    }
+    let coverage = |preset: &str| {
+        let (mut c, data) = plain_column();
+        c.format.plot_area.pattern = Some(pattern(preset));
+        let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+        let surface = prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Rect { w, h, fill: Some(fill), .. } if *fill == [200, 210, 220, 255] => Some(*w * *h),
+                _ => None,
+            })
+            .expect("the pattern paints its background");
+        let foreground: f32 = prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Polygon { pts, fill, .. } if *fill == [10, 20, 30, 255] => Some(shoelace(pts)),
+                Prim::Polygon { pts, fill, .. } if *fill == [200, 210, 220, 255] => Some(-shoelace(pts)),
+                _ => None,
+            })
+            .sum();
+        foreground / surface
+    };
+    let (light, mid, dense) = (coverage("pct10"), coverage("pct50"), coverage("pct90"));
+    assert!((light - 0.10).abs() < 0.06, "pct10 covers {light}");
+    assert!((mid - 0.50).abs() < 0.10, "pct50 covers {mid}");
+    assert!((dense - 0.90).abs() < 0.10, "pct90 covers {dense}");
+    assert!(light < mid && mid < dense, "coverage rises with the preset: {light}, {mid}, {dense}");
 }
 
 #[test]

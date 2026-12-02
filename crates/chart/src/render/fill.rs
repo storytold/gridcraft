@@ -86,7 +86,9 @@ pub(crate) fn area_bands(top: &[[f32; 2]], base: &[[f32; 2]], gradient: &ChartGr
     if hi - lo <= EPS {
         return None;
     }
-    let idx = sampled_indices(n);
+    let height: Vec<f32> = top.iter().take(n).zip(base.iter().take(n)).map(|(t, b)| (t[1] - b[1]).abs()).collect();
+    let centre: Vec<f32> = top.iter().take(n).zip(base.iter().take(n)).map(|(t, b)| (t[1] + b[1]) * 0.5).collect();
+    let idx = sampled_indices(n, &height, &centre);
     let step = (hi - lo) / BANDS as f32;
     let mut out = Vec::new();
     for i in 0..BANDS {
@@ -242,17 +244,39 @@ pub(super) fn clip(poly: &[[f32; 2]], dir: [f32; 2], c: f32, keep_ge: bool) -> V
     out
 }
 
-/// Indices sampled from `n` paired points, keeping the last point, at most `AREA_SEGMENTS` apart.
-fn sampled_indices(n: usize) -> Vec<usize> {
+/// Indices sampled from `n` paired points, keeping the last point, at most `AREA_SEGMENTS` apart,
+/// plus the strip's own local extrema: a peak that falls between two kept points would otherwise
+/// be replaced by the straight edge joining its flat neighbours.
+fn sampled_indices(n: usize, height: &[f32], centre: &[f32]) -> Vec<usize> {
     if n <= AREA_SEGMENTS {
         return (0..n).collect();
     }
     let step = (n - 1).div_ceil(AREA_SEGMENTS);
-    let mut idx: Vec<usize> = (0..n).step_by(step).collect();
-    if idx.last().copied() != Some(n - 1) {
-        idx.push(n - 1);
+    let mut keep = vec![false; n];
+    for i in (0..n).step_by(step) {
+        keep[i] = true;
     }
-    idx
+    keep[n - 1] = true;
+    let mut extrema = 0usize;
+    for series in [height, centre] {
+        if extrema >= AREA_SEGMENTS {
+            break;
+        }
+        for i in 1..n - 1 {
+            if keep[i] {
+                continue;
+            }
+            let (a, b, c) = (series[i - 1], series[i], series[i + 1]);
+            if (b - a) * (c - b) < 0.0 {
+                keep[i] = true;
+                extrema += 1;
+                if extrema >= AREA_SEGMENTS {
+                    break;
+                }
+            }
+        }
+    }
+    (0..n).filter(|i| keep[*i]).collect()
 }
 
 /// The gradient's RGBA at `u` in 0..=1, interpolating stops linearly in premultiplied-free RGBA.

@@ -236,7 +236,7 @@ fn an_automatic_effect_exports_its_required_colour_child() {
     assert!(glow.contains("<a:srgbClr"), "a glow without a colour is invalid: <a:glow{glow}");
     let back = read(&xml);
     let shadow = back.format.chart_area.effects.outer_shadow.expect("round-tripped shadow");
-    assert_eq!(shadow.color.as_deref(), Some(&[0, 0, 0, 255]), "the automatic shadow keeps its default colour");
+    assert_eq!(shadow.color, Some([0, 0, 0, 255]), "the automatic shadow keeps its default colour");
     let glow = back.format.chart_area.effects.glow.expect("round-tripped glow");
     assert_eq!(glow.color, Some([89, 89, 89, 255]), "the automatic glow keeps its default colour");
 }

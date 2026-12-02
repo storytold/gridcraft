@@ -240,6 +240,6 @@ fn a_box_whisker_custom_fill_keeps_its_outline() {
     ch.format.series.insert(0, ChartSeriesFormat { fill_color: Some([255, 0, 0, 255]), ..Default::default() });
 
     let xml = crate::chartex::write_chartex(&Workbook::default(), 0, &ch, &mut Vec::new());
-    let ser = xml.split("<cx:series").nth(1).unwrap_or(xml);
+    let ser: &str = xml.split("<cx:series").nth(1).unwrap_or(&xml);
     assert!(ser.contains("<a:ln"), "the series outline survives the custom fill: {xml}");
 }
