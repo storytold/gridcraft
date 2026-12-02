@@ -569,7 +569,7 @@ impl KeptReader {
 
 /// Attribute values of `local` (any prefix) in an XML part, in document order. `None` when the
 /// XML is damaged.
-fn attr_values(data: &[u8], local: &[&[u8]], mut f: impl FnMut(&[u8], &str)) -> Option<()> {
+fn attr_values(data: &[u8], local: &[&str], mut f: impl FnMut(&str, &str)) -> Option<()> {
     let text = xml::to_utf8(data);
     let mut reader = Reader::from_reader(text.as_ref());
     let mut buf = vec![];
@@ -580,10 +580,8 @@ fn attr_values(data: &[u8], local: &[&[u8]], mut f: impl FnMut(&[u8], &str)) -> 
                 for a in e.attributes().with_checks(false) {
                     let a = a.ok()?;
                     let k = a.key.local_name();
-                    if let Some(name) = local.iter().find(|n| **n == k.as_ref())
-                        && let Ok(v) = std::str::from_utf8(&a.value)
-                    {
-                        f(name, v);
+                    if let Some(name) = local.iter().find(|n| **n == k.as_ref()) {
+                        f(name, &a.value);
                     }
                 }
             }
@@ -601,9 +599,9 @@ fn style_refs(cx: &Ctx<'_>, data: &[u8]) -> Option<StyleRefs> {
     let mut fmts: Vec<(u32, String)> = vec![];
     // Membership sets: a crafted part can name many distinct ids, so scanning the vectors would be quadratic.
     let (mut seen_dxfs, mut seen_fmts) = (HashSet::new(), HashSet::new());
-    attr_values(data, &[b"dxfId", b"numFmtId"], |name, v| {
+    attr_values(data, &["dxfId", "numFmtId"], |name, v| {
         let Ok(id) = v.trim().parse::<u32>() else { return };
-        if name == b"dxfId" {
+        if name == "dxfId" {
             if let Some(s) = cx.dxfs.get(id as usize)
                 && seen_dxfs.insert(id)
             {
