@@ -16,7 +16,8 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) -> C
     let lang = app.ui.language;
     let choices = crate::chart_tools::element_choices(chart, &names, |label| lang.tr(label).to_owned());
     let mut element = selected_element(ui.ctx(), id);
-    let shown = choices.iter().find(|(choice, _)| *choice == element).map(|(_, label)| label.clone()).unwrap_or_else(|| lang.tr(element.label()).to_owned());
+    let shown =
+        choices.iter().find(|(choice, _)| *choice == element).map(|(_, label)| label.clone()).unwrap_or_else(|| lang.tr(element.label()).to_owned());
     ui.add_space(10.0);
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;

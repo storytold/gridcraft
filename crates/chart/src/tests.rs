@@ -3182,7 +3182,10 @@ fn point_gradient_wins_over_its_solid_fill_and_the_series_gradient() {
     c.format.point_mut(0, 1).gradient = Some(red_blue(0.0));
     c.format.point_mut(0, 1).fill_color = Some(point_solid);
     let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
-    assert!(!prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == point_solid)), "the point gradient replaces its solid fill");
+    assert!(
+        !prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == point_solid)),
+        "the point gradient replaces its solid fill"
+    );
     assert!(gradient_bands(&prims).len() >= 24, "the point's own gradient is drawn");
     let series_bands = bands_matching(&prims, is_green_yellow_band);
     assert!(series_bands >= 24 * 3, "{series_bands} series-gradient bands for the other bars");
@@ -3505,12 +3508,11 @@ fn data_label_text_and_fill_style_are_applied() {
         ..Default::default()
     };
     let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some([9, 8, 7, 255]), stroke: Some(([4, 5, 6, 255], 1.0)), .. })), "label fill box");
     assert!(
-        prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some([9, 8, 7, 255]), stroke: Some(([4, 5, 6, 255], 1.0)), .. })),
-        "label fill box"
-    );
-    assert!(
-        prims.iter().any(|p| matches!(p, Prim::Text { role, size, color, bold, .. } if role == "data_labels" && *size == 7.0 && *color == [1, 2, 3, 255] && *bold)),
+        prims.iter().any(
+            |p| matches!(p, Prim::Text { role, size, color, bold, .. } if role == "data_labels" && *size == 7.0 && *color == [1, 2, 3, 255] && *bold)
+        ),
         "label text style"
     );
 }
@@ -3520,8 +3522,7 @@ fn pie_percentage_and_position_options_move_the_label() {
     let mut c = chart(ChartKind::Pie);
     c.title = None;
     c.legend = LegendPos::None;
-    c.format.data_label_options =
-        Some(ChartDataLabels { show_percentage: true, position: Some("outsideEnd".into()), ..Default::default() });
+    c.format.data_label_options = Some(ChartDataLabels { show_percentage: true, position: Some("outsideEnd".into()), ..Default::default() });
     let data = ChartData {
         categories: ["A", "B"].map(String::from).to_vec(),
         series: vec![series("Share", &[50.0, 50.0], [20, 96, 130, 255], c.kind)],
@@ -3552,10 +3553,7 @@ fn legend_surface_fill_is_painted_behind_the_entries() {
         .iter()
         .position(|p| matches!(p, Prim::Rect { fill: Some([9, 8, 7, 255]), stroke: Some(([4, 5, 6, 255], 1.0)), .. }))
         .expect("legend fill rectangle");
-    let first_legend_text = prims
-        .iter()
-        .position(|p| matches!(p, Prim::Text { role, .. } if role == "legend"))
-        .expect("legend text");
+    let first_legend_text = prims.iter().position(|p| matches!(p, Prim::Text { role, .. } if role == "legend")).expect("legend text");
     assert!(fill_at < first_legend_text, "the fill sits behind the entries");
 }
 
@@ -3637,10 +3635,7 @@ fn point_number_format_position_and_fill_override_the_chart() {
     )]));
     let prims = render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure);
     assert_eq!(data_labels(&prims), ["10.00", "20", "30"]);
-    assert!(
-        prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some([9, 8, 7, 255]), .. })),
-        "per-point label backdrop"
-    );
+    assert!(prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some([9, 8, 7, 255]), .. })), "per-point label backdrop");
     let y = prims
         .iter()
         .find_map(|p| match p {
@@ -3667,25 +3662,18 @@ fn legend_key_swatch_is_drawn_before_the_label_text() {
     c.legend = LegendPos::None;
     c.format.data_label_options = Some(ChartDataLabels { show_legend_key: true, ..points([]) });
     let swatch = |prims: &[Prim]| {
-        prims
-            .iter()
-            .filter(|p| matches!(p, Prim::Rect { w, h, fill: Some([20, 96, 130, 255]), .. } if (w - h).abs() < 0.01 && *w < 10.0))
-            .count()
+        prims.iter().filter(|p| matches!(p, Prim::Rect { w, h, fill: Some([20, 96, 130, 255]), .. } if (w - h).abs() < 0.01 && *w < 10.0)).count()
     };
     let prims = render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure);
     assert_eq!(swatch(&prims), 3, "one swatch per label");
     let text_at = prims.iter().position(|p| matches!(p, Prim::Text { text, role, .. } if role == "data_labels" && text == "10")).unwrap();
-    let swatch_at = prims
-        .iter()
-        .position(|p| matches!(p, Prim::Rect { w, h, fill: Some([20, 96, 130, 255]), .. } if (w - h).abs() < 0.01 && *w < 10.0))
-        .unwrap();
+    let swatch_at =
+        prims.iter().position(|p| matches!(p, Prim::Rect { w, h, fill: Some([20, 96, 130, 255]), .. } if (w - h).abs() < 0.01 && *w < 10.0)).unwrap();
     assert!(swatch_at < text_at, "the swatch precedes its text");
 
     // A point can turn the swatch off while the chart-wide flag stays on.
-    c.format.data_label_options = Some(ChartDataLabels {
-        show_legend_key: true,
-        ..points([(2, ChartPointLabels { show_legend_key: Some(false), ..Default::default() })])
-    });
+    c.format.data_label_options =
+        Some(ChartDataLabels { show_legend_key: true, ..points([(2, ChartPointLabels { show_legend_key: Some(false), ..Default::default() })]) });
     assert_eq!(swatch(&render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure)), 2);
 }
 

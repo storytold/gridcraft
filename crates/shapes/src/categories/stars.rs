@@ -259,20 +259,14 @@ fn vertical_scroll(w: f32, h: f32) -> Vec<Path> {
     append_arc(&mut curl, ch2, ch2, 0.0, 90.0, 8);
     append_arc(&mut curl, ch4, ch4, 90.0, 180.0, 8);
 
-    vec![
-        Path { points: outer, closed: true },
-        Path { points: curl, closed: true },
-    ]
+    vec![Path { points: outer, closed: true }, Path { points: curl, closed: true }]
 }
 
 /// Horizontal scroll: the vertical scroll rotated a quarter turn clockwise.
 fn horizontal_scroll(w: f32, h: f32) -> Vec<Path> {
     vertical_scroll(h, w)
         .into_iter()
-        .map(|path| Path {
-            points: path.points.into_iter().map(|[x, y]| [w - y, x]).collect(),
-            closed: path.closed,
-        })
+        .map(|path| Path { points: path.points.into_iter().map(|[x, y]| [w - y, x]).collect(), closed: path.closed })
         .collect()
 }
 
@@ -298,7 +292,7 @@ fn wave_band(w: f32, h: f32, cycles: f32) -> Vec<Path> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{geometry, Category};
+    use crate::{Category, geometry};
 
     const SIZES: [(f32, f32); 3] = [(100.0, 100.0), (200.0, 60.0), (60.0, 200.0)];
 
@@ -345,13 +339,7 @@ mod tests {
             let paths = geometry(preset, 100.0, 100.0);
             assert_eq!(paths.len(), 1, "{}: expected one path", preset.xml_name());
             assert!(paths[0].closed, "{}: star must be closed", preset.xml_name());
-            assert_eq!(
-                paths[0].points.len(),
-                2 * n,
-                "{}: expected {} vertices",
-                preset.xml_name(),
-                2 * n
-            );
+            assert_eq!(paths[0].points.len(), 2 * n, "{}: expected {} vertices", preset.xml_name(), 2 * n);
         }
     }
 
@@ -360,11 +348,7 @@ mod tests {
         let rect = vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
         for preset in stars_and_banners() {
             let paths = geometry(preset, 100.0, 100.0);
-            assert!(
-                !(paths.len() == 1 && paths[0].closed && paths[0].points == rect),
-                "{}: still uses the rectangle fallback",
-                preset.xml_name()
-            );
+            assert!(!(paths.len() == 1 && paths[0].closed && paths[0].points == rect), "{}: still uses the rectangle fallback", preset.xml_name());
         }
     }
 }

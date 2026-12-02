@@ -51,14 +51,7 @@ fn dimension_glyph(ui: &Ui, rect: Rect, horizontal: bool, color: Color32) {
 }
 
 /// One labelled spinner: 20 px glyph, then Excel's 69 px value box and 21 px stepper column.
-fn field(
-    ui: &mut Ui,
-    horizontal_glyph: bool,
-    label: &str,
-    value: &mut f32,
-    range: std::ops::RangeInclusive<f32>,
-    tag: &'static str,
-) -> Edit {
+fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, tag: &'static str) -> Edit {
     let t = Tokens::get(ui.ctx());
     let mut edit = Edit::default();
     let (lo, hi) = (*range.start(), *range.end());

@@ -133,8 +133,7 @@ pub(crate) fn point_label<'a>(
         (Some(o), None) => (o.show_value, o.show_series_name, o.show_category_name, o.show_percentage, o.show_legend_key),
         (None, _) => (true, false, false, false, false),
     };
-    let number_format =
-        point.and_then(|p| p.number_format.as_deref()).or_else(|| options.and_then(|o| o.number_format.as_deref()));
+    let number_format = point.and_then(|p| p.number_format.as_deref()).or_else(|| options.and_then(|o| o.number_format.as_deref()));
     let fmt = Fmt::new(number_format.unwrap_or(series_number_format));
     let separator = options.and_then(|o| o.separator.as_deref()).unwrap_or(", ");
     let mut parts: Vec<String> = Vec::new();
@@ -144,14 +143,10 @@ pub(crate) fn point_label<'a>(
     if show_series_name && !series.is_empty() {
         parts.push(series.to_string());
     }
-    if show_category_name
-        && let Some(category) = category.filter(|c| !c.is_empty())
-    {
+    if show_category_name && let Some(category) = category.filter(|c| !c.is_empty()) {
         parts.push(category.to_string());
     }
-    if show_percentage
-        && let Some(percentage) = percentage.filter(|p| p.is_finite())
-    {
+    if show_percentage && let Some(percentage) = percentage.filter(|p| p.is_finite()) {
         let code = number_format.filter(|code| code.contains('%')).unwrap_or("0.0%");
         parts.push(Fmt::new(code).format(percentage, None));
     }
@@ -332,17 +327,7 @@ impl Ctx<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn data_label_over(
-        &mut self,
-        x: f32,
-        y: f32,
-        s: &str,
-        size: f32,
-        color: Rgba,
-        align: HAlign,
-        valign: VAlign,
-        point: Option<&PointLabel>,
-    ) {
+    fn data_label_over(&mut self, x: f32, y: f32, s: &str, size: f32, color: Rgba, align: HAlign, valign: VAlign, point: Option<&PointLabel>) {
         if s.is_empty() {
             return;
         }
@@ -356,18 +341,16 @@ impl Ctx<'_> {
         if let Some(surface) = surface {
             let w = self.tw(&text, size) + 4.0;
             let h = size * 1.3 + 2.0;
-            let x0 = x
-                - match align {
-                    HAlign::Left => 0.0,
-                    HAlign::Center => w / 2.0,
-                    HAlign::Right => w,
-                };
-            let y0 = y
-                - match valign {
-                    VAlign::Top => 0.0,
-                    VAlign::Middle => h / 2.0,
-                    VAlign::Bottom => h,
-                };
+            let x0 = x - match align {
+                HAlign::Left => 0.0,
+                HAlign::Center => w / 2.0,
+                HAlign::Right => w,
+            };
+            let y0 = y - match valign {
+                VAlign::Top => 0.0,
+                VAlign::Middle => h / 2.0,
+                VAlign::Bottom => h,
+            };
             let rect = Bx { x: x0, y: y0, w, h };
             let fill = surface.fill;
             let shape = effects::Shape::Rect { x: x0, y: y0, w, h };

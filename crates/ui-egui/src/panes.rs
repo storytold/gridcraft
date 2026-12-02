@@ -5,7 +5,7 @@ use serde_json::{Value as Json, json};
 
 use gridcraft_engine::model::{
     ChartBlur, ChartEffects, ChartGlow, ChartGradient, ChartGradientPath, ChartGradientStop, ChartPattern, ChartPictureFill, ChartReflection,
-    ChartShadow, ChartSoftEdge, ChartTile, PATTERN_PRESETS, ObjKind, ObjRef,
+    ChartShadow, ChartSoftEdge, ChartTile, ObjKind, ObjRef, PATTERN_PRESETS,
 };
 
 use crate::SheetApp;
@@ -28,13 +28,7 @@ fn chart_series_controls(
     let point_count = if page == 0 {
         app.session
             .active()
-            .map(|d| {
-                gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart)
-                    .series
-                    .get(i)
-                    .map(|series| series.values.len())
-                    .unwrap_or(0)
-            })
+            .map(|d| gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart).series.get(i).map(|series| series.values.len()).unwrap_or(0))
             .unwrap_or(0)
     } else {
         0
@@ -159,13 +153,7 @@ fn chart_series_controls(
 ///
 /// The controls mirror the series ones so a point reads the same way; "Clear point formatting"
 /// drops the whole override, letting the renderer fall back to the series' values.
-fn chart_point_controls(
-    ui: &mut Ui,
-    format: &mut gridcraft_engine::model::ChartFormat,
-    series: usize,
-    point: usize,
-    lines: bool,
-) -> bool {
+fn chart_point_controls(ui: &mut Ui, format: &mut gridcraft_engine::model::ChartFormat, series: usize, point: usize, lines: bool) -> bool {
     let mut changed = false;
     let clear = {
         let spec = format.point_mut(series, (point - 1) as u16);
@@ -203,11 +191,7 @@ fn chart_point_flag(ui: &mut Ui, label: &str, value: &mut Option<bool>, inherite
     let response = if value.is_some() {
         response
     } else {
-        response.on_hover_text(format!(
-            "{}: {}",
-            crate::widgets::tr(ui, "Inherited"),
-            crate::widgets::tr(ui, if inherited { "on" } else { "off" })
-        ))
+        response.on_hover_text(format!("{}: {}", crate::widgets::tr(ui, "Inherited"), crate::widgets::tr(ui, if inherited { "on" } else { "off" })))
     };
     if response.changed() {
         *value = Some(shown);
@@ -221,12 +205,7 @@ fn chart_point_flag(ui: &mut Ui, label: &str, value: &mut Option<bool>, inherite
 fn chart_point_text(ui: &mut Ui, id: egui::Id, current: &str, hint: &str, label: &str) -> Option<String> {
     let draft = id.with("draft");
     let mut text = ui.data_mut(|d| d.get_temp::<String>(draft)).unwrap_or_else(|| current.to_string());
-    let r = ui.add(
-        egui::TextEdit::singleline(&mut text)
-            .id(id)
-            .desired_width(ui.spacing().text_edit_width)
-            .hint_text(hint),
-    );
+    let r = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(ui.spacing().text_edit_width).hint_text(hint));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), label));
     if r.lost_focus() {
         ui.data_mut(|d| d.remove::<String>(draft));
@@ -276,9 +255,9 @@ fn chart_data_label_point_controls(
             ui.label(crate::widgets::tr(ui, "Position"));
             let inherited_label = inherited.5.as_deref().and_then(data_label_position_label).unwrap_or("Automatic");
             let selected = spec.position.as_deref().and_then(data_label_position_label).unwrap_or(inherited_label);
-            ComboBox::from_id_salt(("data_label_point_position", chart.id, point))
-                .selected_text(crate::widgets::tr(ui, selected))
-                .show_ui(ui, |ui| {
+            ComboBox::from_id_salt(("data_label_point_position", chart.id, point)).selected_text(crate::widgets::tr(ui, selected)).show_ui(
+                ui,
+                |ui| {
                     let automatic = spec.position.is_none();
                     if ui.selectable_label(automatic, crate::widgets::tr(ui, "Automatic")).clicked() && !automatic {
                         spec.position = None;
@@ -286,10 +265,8 @@ fn chart_data_label_point_controls(
                     }
                     for (value, label) in DATA_LABEL_POSITIONS {
                         let supported = data_label_position_supported(chart.kind, value);
-                        let response = ui.add_enabled(
-                            supported,
-                            egui::Button::selectable(spec.position.as_deref() == Some(value), crate::widgets::tr(ui, label)),
-                        );
+                        let response = ui
+                            .add_enabled(supported, egui::Button::selectable(spec.position.as_deref() == Some(value), crate::widgets::tr(ui, label)));
                         if !supported {
                             response.on_disabled_hover_text(crate::widgets::tr(ui, "Not supported by this chart type."));
                         } else if response.clicked() {
@@ -297,7 +274,8 @@ fn chart_data_label_point_controls(
                             changed = true;
                         }
                     }
-                });
+                },
+            );
             ui.label(crate::widgets::tr(ui, "Number Format"));
             let hint = inherited.6.clone().unwrap_or_else(|| crate::widgets::tr(ui, "Inherited from chart").to_string());
             if let Some(code) = chart_point_text(
@@ -459,7 +437,9 @@ fn chart_alt_text_fields(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
         format.alt_description = (!text.is_empty()).then_some(text);
         changed = true;
     }
-    ui.label(egui::RichText::new(crate::widgets::tr(ui, "Enter applies; Shift+Enter starts a new line.")).small().color(Tokens::get(ui.ctx()).text_dim));
+    ui.label(
+        egui::RichText::new(crate::widgets::tr(ui, "Enter applies; Shift+Enter starts a new line.")).small().color(Tokens::get(ui.ctx()).text_dim),
+    );
     ui.add_space(6.0);
 
     let mut mark_decorative = decorative;
@@ -865,9 +845,7 @@ fn chart_pane_tiles(element: crate::chartview::ChartElement) -> &'static [(u8, &
         ChartElement::Series(_) => &[FILL, (1, "Series Options", Icon::ChartBar), EFFECTS],
         ChartElement::DataLabels => &[FILL, (1, "Label Options", Icon::ChartBar), SIZE, EFFECTS],
         ChartElement::Gridlines => &[FILL, (1, "Gridlines Options", Icon::ChartBar)],
-        ChartElement::Title | ChartElement::XAxisTitle | ChartElement::YAxisTitle => {
-            &[FILL, (1, "Title Options", Icon::ChartBar), EFFECTS]
-        }
+        ChartElement::Title | ChartElement::XAxisTitle | ChartElement::YAxisTitle => &[FILL, (1, "Title Options", Icon::ChartBar), EFFECTS],
         ChartElement::TrendlineText => &[FILL, (1, "Trendline Options", Icon::ChartBar), EFFECTS],
     }
 }
@@ -899,10 +877,8 @@ fn chart_tab_strip(ui: &mut Ui, tabs: &[&'static str], active: &mut u8) {
             let response = ui.add(egui::Button::new(text).frame(false).selected(selected));
             if selected {
                 let y = response.rect.bottom() + 3.0;
-                ui.painter().line_segment(
-                    [egui::pos2(response.rect.left(), y), egui::pos2(response.rect.right(), y)],
-                    egui::Stroke::new(2.0, t.accent),
-                );
+                ui.painter()
+                    .line_segment([egui::pos2(response.rect.left(), y), egui::pos2(response.rect.right(), y)], egui::Stroke::new(2.0, t.accent));
             }
             if response.clicked() {
                 *active = i as u8;
@@ -1033,8 +1009,7 @@ fn chart_display_units(ui: &mut Ui, axis: &mut gridcraft_engine::model::ChartAxi
         ("Trillions", Some(1_000_000_000_000.0)),
     ];
     let preset = PRESETS.iter().find(|(_, value)| *value == axis.display_unit);
-    let mut custom = ui.ctx().data_mut(|d| d.get_temp::<bool>(custom_id)).unwrap_or(false)
-        || (axis.display_unit.is_some() && preset.is_none());
+    let mut custom = ui.ctx().data_mut(|d| d.get_temp::<bool>(custom_id)).unwrap_or(false) || (axis.display_unit.is_some() && preset.is_none());
     let mut changed = false;
     let mut pick: Option<Option<f64>> = None;
     ui.horizontal(|ui| {
@@ -1132,14 +1107,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
     let label_point_count = if selected == ChartElement::DataLabels {
         app.session
             .active()
-            .map(|d| {
-                gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart)
-                    .series
-                    .iter()
-                    .map(|series| series.values.len())
-                    .max()
-                    .unwrap_or(0)
-            })
+            .map(|d| gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart).series.iter().map(|series| series.values.len()).max().unwrap_or(0))
             .unwrap_or(0)
     } else {
         0
@@ -1189,10 +1157,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 | ChartKind::AreaStacked100
                 | ChartKind::Combo
         );
-    egui::ScrollArea::vertical()
-        .id_salt(("chart_properties_scroll", id, selected, category, page))
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt(("chart_properties_scroll", id, selected, category, page)).auto_shrink([false, false]).show(ui, |ui| {
         if category == 1 {
             ui.push_id(("chart_text_options", id, format!("{selected:?}"), page), |ui| match page {
                 21 => {
@@ -1229,16 +1194,9 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 ChartElement::ChartArea => Some(&mut format.chart_area.effects),
                 ChartElement::PlotArea => Some(&mut format.plot_area.effects),
                 ChartElement::Series(i) if i < chart.series.len() => Some(&mut format.series.entry(i).or_default().effects),
-                ChartElement::DataLabels if label_point > 0 => Some(
-                    &mut format
-                        .data_label_options
-                        .get_or_insert_default()
-                        .points
-                        .entry((label_point - 1) as u16)
-                        .or_default()
-                        .text
-                        .effects,
-                ),
+                ChartElement::DataLabels if label_point > 0 => {
+                    Some(&mut format.data_label_options.get_or_insert_default().points.entry((label_point - 1) as u16).or_default().text.effects)
+                }
                 _ => crate::chart_tools::text_role(selected).map(|role| &mut format.text.entry(role.to_string()).or_default().effects),
             };
             if let Some(effects) = effects {
@@ -1247,308 +1205,313 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 chart_disabled_section(ui, "Effects", "Effects are not modelled for this element.");
             }
         } else {
-        ui.push_id(("chart_format", id, format!("{selected:?}")), |ui| match selected {
-            ChartElement::XAxis | ChartElement::YAxis if supported && page == 0 => {
-                let axis = if selected == ChartElement::XAxis { &mut format.x_axis } else { &mut format.y_axis };
-                chart_section(ui, "Chart|Line", |ui| {
-                    changed |= chart_stroke(ui, &mut axis.line);
-                });
-                chart_section(ui, "Tick Marks", |ui| {
-                    changed |= chart_stroke(ui, &mut axis.tick_line);
-                });
-            }
-            ChartElement::XAxis | ChartElement::YAxis if supported && page == 1 => {
-                let x = selected == ChartElement::XAxis;
-                let numeric = if x { scatter || bars } else { !bars };
-                let axis = if x { &mut format.x_axis } else { &mut format.y_axis };
-                chart_section(ui, "Axis Options", |ui| {
-                    ui.label(crate::widgets::tr(ui, "Axis Title"));
-                    let title = if x { chart.x_title.as_deref() } else { chart.y_title.as_deref() }.unwrap_or("");
-                    if let Some(title) = crate::widgets::committed_text(ui, ui.scope_id().with("axis_title"), title, None) {
-                        let key = if x { "xTitle" } else { "yTitle" };
-                        let mut params = json!({"chart":id});
-                        params[key] = if title.is_empty() { Json::Null } else { json!(title) };
-                        app.run_or_alert("chart.set", params);
-                    }
-                    if numeric {
-                        ui.label(crate::widgets::tr(ui, "Bounds (blank = Automatic)"));
-                        changed |= chart_number(ui, "Minimum", &mut axis.minimum);
-                        changed |= chart_number(ui, "Maximum", &mut axis.maximum);
-                        if !axis.logarithmic {
-                            changed |= chart_number(ui, "Major Unit", &mut axis.major_unit);
+            ui.push_id(("chart_format", id, format!("{selected:?}")), |ui| match selected {
+                ChartElement::XAxis | ChartElement::YAxis if supported && page == 0 => {
+                    let axis = if selected == ChartElement::XAxis { &mut format.x_axis } else { &mut format.y_axis };
+                    chart_section(ui, "Chart|Line", |ui| {
+                        changed |= chart_stroke(ui, &mut axis.line);
+                    });
+                    chart_section(ui, "Tick Marks", |ui| {
+                        changed |= chart_stroke(ui, &mut axis.tick_line);
+                    });
+                }
+                ChartElement::XAxis | ChartElement::YAxis if supported && page == 1 => {
+                    let x = selected == ChartElement::XAxis;
+                    let numeric = if x { scatter || bars } else { !bars };
+                    let axis = if x { &mut format.x_axis } else { &mut format.y_axis };
+                    chart_section(ui, "Axis Options", |ui| {
+                        ui.label(crate::widgets::tr(ui, "Axis Title"));
+                        let title = if x { chart.x_title.as_deref() } else { chart.y_title.as_deref() }.unwrap_or("");
+                        if let Some(title) = crate::widgets::committed_text(ui, ui.scope_id().with("axis_title"), title, None) {
+                            let key = if x { "xTitle" } else { "yTitle" };
+                            let mut params = json!({"chart":id});
+                            params[key] = if title.is_empty() { Json::Null } else { json!(title) };
+                            app.run_or_alert("chart.set", params);
                         }
-                        changed |= ui.checkbox(&mut axis.logarithmic, crate::widgets::tr(ui, "Logarithmic Scale (base 10)")).changed();
-                        if axis.logarithmic {
-                            ui.small(crate::widgets::tr(ui, "Only positive values can be plotted."));
-                        }
-                    }
-                    changed |= ui
-                        .checkbox(
-                            &mut axis.reversed,
-                            crate::widgets::tr(ui, if numeric { "Values in reverse order" } else { "Categories in reverse order" }),
-                        )
-                        .changed();
-                    if numeric {
-                        ui.separator();
-                        changed |= chart_display_units(ui, axis, egui::Id::unique(("axis_display_units_custom", x)));
-                    }
-                });
-                chart_section(ui, "Tick Marks", |ui| {
-                    changed |= chart_tick_picker(ui, "Minor Tick Marks", &mut axis.minor_tick);
-                    if numeric && !axis.logarithmic {
-                        changed |= chart_number(ui, "Minor Unit", &mut axis.minor_unit);
-                    }
-                    ui.label(crate::widgets::tr(ui, "Major Tick Marks"));
-                    let old_tick = axis.major_tick.clone();
-                    ComboBox::from_id_salt("major_ticks")
-                        .selected_text(crate::widgets::tr(
-                            ui,
-                            match axis.major_tick.as_deref() {
-                                Some("in") => "Inside",
-                                Some("out") => "Outside",
-                                Some("cross") => "Cross",
-                                _ => "None",
-                            },
-                        ))
-                        .show_ui(ui, |ui| {
-                            for (value, label) in [("none", "None"), ("in", "Inside"), ("out", "Outside"), ("cross", "Cross")] {
-                                ui.selectable_value(&mut axis.major_tick, Some(value.into()), crate::widgets::tr(ui, label));
+                        if numeric {
+                            ui.label(crate::widgets::tr(ui, "Bounds (blank = Automatic)"));
+                            changed |= chart_number(ui, "Minimum", &mut axis.minimum);
+                            changed |= chart_number(ui, "Maximum", &mut axis.maximum);
+                            if !axis.logarithmic {
+                                changed |= chart_number(ui, "Major Unit", &mut axis.major_unit);
                             }
-                        });
-                    changed |= old_tick != axis.major_tick;
-                });
-                if numeric {
-                    chart_section(ui, "Number", |ui| {
-                        ui.label(crate::widgets::tr(ui, "Category"));
-                        let category = match axis.number_format.as_deref() {
-                            None => "Linked to source",
-                            Some("General") => "General",
-                            Some("0.00") => "Number",
-                            Some("0.00%") => "Percentage",
-                            Some("0.00E+00") => "Scientific",
-                            _ => "Custom",
-                        };
-                        ComboBox::from_id_salt("number_category").selected_text(crate::widgets::tr(ui, category)).show_ui(ui, |ui| {
-                            for (label, code) in [
-                                ("Linked to source", None),
-                                ("General", Some("General")),
-                                ("Number", Some("0.00")),
-                                ("Percentage", Some("0.00%")),
-                                ("Scientific", Some("0.00E+00")),
-                            ] {
-                                if ui.selectable_label(category == label, crate::widgets::tr(ui, label)).clicked() {
-                                    axis.number_format = code.map(str::to_string);
-                                    changed = true;
+                            changed |= ui.checkbox(&mut axis.logarithmic, crate::widgets::tr(ui, "Logarithmic Scale (base 10)")).changed();
+                            if axis.logarithmic {
+                                ui.small(crate::widgets::tr(ui, "Only positive values can be plotted."));
+                            }
+                        }
+                        changed |= ui
+                            .checkbox(
+                                &mut axis.reversed,
+                                crate::widgets::tr(ui, if numeric { "Values in reverse order" } else { "Categories in reverse order" }),
+                            )
+                            .changed();
+                        if numeric {
+                            ui.separator();
+                            changed |= chart_display_units(ui, axis, egui::Id::unique(("axis_display_units_custom", x)));
+                        }
+                    });
+                    chart_section(ui, "Tick Marks", |ui| {
+                        changed |= chart_tick_picker(ui, "Minor Tick Marks", &mut axis.minor_tick);
+                        if numeric && !axis.logarithmic {
+                            changed |= chart_number(ui, "Minor Unit", &mut axis.minor_unit);
+                        }
+                        ui.label(crate::widgets::tr(ui, "Major Tick Marks"));
+                        let old_tick = axis.major_tick.clone();
+                        ComboBox::from_id_salt("major_ticks")
+                            .selected_text(crate::widgets::tr(
+                                ui,
+                                match axis.major_tick.as_deref() {
+                                    Some("in") => "Inside",
+                                    Some("out") => "Outside",
+                                    Some("cross") => "Cross",
+                                    _ => "None",
+                                },
+                            ))
+                            .show_ui(ui, |ui| {
+                                for (value, label) in [("none", "None"), ("in", "Inside"), ("out", "Outside"), ("cross", "Cross")] {
+                                    ui.selectable_value(&mut axis.major_tick, Some(value.into()), crate::widgets::tr(ui, label));
                                 }
-                            }
-                        });
-                        ui.label(crate::widgets::tr(ui, "Number Format (blank = linked to source)"));
-                        if let Some(code) = crate::widgets::committed_text(
-                            ui,
-                            ui.scope_id().with("axis_number_format"),
-                            axis.number_format.as_deref().unwrap_or(""),
-                            None,
-                        ) {
-                            axis.number_format = if code.trim().is_empty() { None } else { Some(code) };
-                            changed = true;
-                        }
-                        ui.small(crate::widgets::tr(ui, "Examples: 0.00; 0%; 0.00E+00; 0 \"kg\". Use the internal format syntax."));
+                            });
+                        changed |= old_tick != axis.major_tick;
                     });
-                }
-                if ui.button(crate::widgets::tr(ui, "Reset to Automatic")).clicked() {
-                    *axis = Default::default();
-                    changed = true;
-                }
-            }
-            ChartElement::Gridlines if page == 0 => {
-                chart_section(ui, "Primary Horizontal", |ui| {
-                    changed |= chart_stroke(ui, &mut format.horizontal_gridline);
-                });
-                chart_section(ui, "Primary Vertical", |ui| {
-                    changed |= chart_stroke(ui, &mut format.vertical_gridline);
-                });
-            }
-            ChartElement::Gridlines if page == 1 => {
-                chart_section(ui, "Gridlines Options", |ui| {
-                    let mut grid = chart.gridlines;
-                    if ui.checkbox(&mut grid, crate::widgets::tr(ui, if bars { "Primary Vertical" } else { "Primary Horizontal" })).changed() {
-                        app.run_or_alert("chart.set", json!({"chart":id,"gridlines":grid}));
-                    }
-                    changed |= ui
-                        .checkbox(&mut format.vertical_gridlines, crate::widgets::tr(ui, if bars { "Primary Horizontal" } else { "Primary Vertical" }))
-                        .changed();
-                });
-            }
-            ChartElement::Series(i) if supported && i < chart.series.len() => {
-                changed |= chart_series_controls(app, ui, chart, i, page, &mut format);
-            }
-            ChartElement::ChartArea if page == 0 => {
-                changed |= chart_surface(app, ui, &mut format.chart_area);
-            }
-            ChartElement::PlotArea if supported && page == 0 => {
-                changed |= chart_surface(app, ui, &mut format.plot_area);
-            }
-            ChartElement::Title if page == 1 => {
-                chart_section(ui, "Title Options", |ui| {
-                    ui.label(crate::widgets::tr(ui, "Title Text"));
-                    if let Some(title) = crate::widgets::committed_text(ui, ui.scope_id().with("title"), chart.title.as_deref().unwrap_or(""), None) {
-                        app.run_or_alert("chart.set", json!({"chart":id,"title":title}));
-                    }
-                    ui.label(crate::widgets::tr(ui, "Drag the title to reposition it."));
-                });
-            }
-            ChartElement::Legend if page == 0 => {
-                changed |= chart_surface(app, ui, &mut format.legend);
-            }
-            ChartElement::DataLabels if page == 0 => {
-                let options = format.data_label_options.get_or_insert_default();
-                if label_point > 0 {
-                    let point = options.points.entry((label_point - 1) as u16).or_default();
-                    changed |= chart_surface(app, ui, &mut point.fill);
-                } else {
-                    changed |= chart_surface(app, ui, &mut options.fill);
-                }
-            }
-            ChartElement::Legend if page == 1 => {
-                chart_section(ui, "Legend Options", |ui| {
-                    ui.label(crate::widgets::tr(ui, "Legend Position"));
-                    ui.horizontal_wrapped(|ui| {
-                        for (label, pos) in [("None", "none"), ("Bottom", "bottom"), ("Top", "top"), ("Left", "left"), ("Right", "right")] {
-                            if ui.button(crate::widgets::tr(ui, label)).clicked() {
-                                app.run_or_alert("chart.set", json!({"chart":id,"legend":pos}));
-                            }
-                        }
-                    });
-                    let mut without_overlap = !format.legend_overlay;
-                    if ui
-                        .checkbox(&mut without_overlap, crate::widgets::tr(ui, "Show legend without overlapping the plot area"))
-                        .changed()
-                    {
-                        format.legend_overlay = !without_overlap;
-                        changed = true;
-                    }
-                    if ui.button(crate::widgets::tr(ui, "Reset Position")).clicked() {
-                        format.legend_position = None;
-                        changed = true;
-                    }
-                });
-            }
-            ChartElement::DataLabels if page == 1 => {
-                if label_point > 0 {
-                    let options = format.data_label_options.get_or_insert_default();
-                    changed |= chart_data_label_point_controls(ui, chart, options, label_point);
-                } else {
-                chart_section(ui, "Label Options", |ui| {
-                    let mut on = chart.data_labels;
-                    if ui.checkbox(&mut on, crate::widgets::tr(ui, "Show Data Labels")).changed() {
-                        app.run_or_alert("chart.set", json!({"chart":id,"dataLabels":on}));
-                    }
-                    let options = format.data_label_options.get_or_insert_default();
-                    ui.separator();
-                    ui.label(crate::widgets::tr(ui, "Label Contains"));
-                    changed |= ui.checkbox(&mut options.show_value, crate::widgets::tr(ui, "Value")).changed();
-                    changed |= ui.checkbox(&mut options.show_series_name, crate::widgets::tr(ui, "Series name")).changed();
-                    changed |= ui.checkbox(&mut options.show_category_name, crate::widgets::tr(ui, "Category name")).changed();
-                    changed |= ui.checkbox(&mut options.show_percentage, crate::widgets::tr(ui, "Percentage")).changed();
-                    changed |= ui.checkbox(&mut options.show_legend_key, crate::widgets::tr(ui, "Legend key")).changed();
-                    ui.label(crate::widgets::tr(ui, "Separator"));
-                    if let Some(separator) = crate::widgets::committed_text_labeled(
-                        ui,
-                        ui.scope_id().with("data_label_separator"),
-                        options.separator.as_deref().unwrap_or(""),
-                        None,
-                        crate::widgets::tr(ui, "Separator"),
-                    ) {
-                        options.separator = if separator.is_empty() { None } else { Some(separator) };
-                        changed = true;
-                    }
-                    ui.label(crate::widgets::tr(ui, "Position"));
-                    let position_label = options
-                        .position
-                        .as_deref()
-                        .and_then(|position| DATA_LABEL_POSITIONS.iter().find(|(value, _)| *value == position).map(|(_, label)| *label))
-                        .unwrap_or("Automatic");
-                    ComboBox::from_id_salt("data_label_position")
-                        .selected_text(crate::widgets::tr(ui, position_label))
-                        .show_ui(ui, |ui| {
-                            if ui.selectable_label(options.position.is_none(), crate::widgets::tr(ui, "Automatic")).clicked() {
-                                options.position = None;
+                    if numeric {
+                        chart_section(ui, "Number", |ui| {
+                            ui.label(crate::widgets::tr(ui, "Category"));
+                            let category = match axis.number_format.as_deref() {
+                                None => "Linked to source",
+                                Some("General") => "General",
+                                Some("0.00") => "Number",
+                                Some("0.00%") => "Percentage",
+                                Some("0.00E+00") => "Scientific",
+                                _ => "Custom",
+                            };
+                            ComboBox::from_id_salt("number_category").selected_text(crate::widgets::tr(ui, category)).show_ui(ui, |ui| {
+                                for (label, code) in [
+                                    ("Linked to source", None),
+                                    ("General", Some("General")),
+                                    ("Number", Some("0.00")),
+                                    ("Percentage", Some("0.00%")),
+                                    ("Scientific", Some("0.00E+00")),
+                                ] {
+                                    if ui.selectable_label(category == label, crate::widgets::tr(ui, label)).clicked() {
+                                        axis.number_format = code.map(str::to_string);
+                                        changed = true;
+                                    }
+                                }
+                            });
+                            ui.label(crate::widgets::tr(ui, "Number Format (blank = linked to source)"));
+                            if let Some(code) = crate::widgets::committed_text(
+                                ui,
+                                ui.scope_id().with("axis_number_format"),
+                                axis.number_format.as_deref().unwrap_or(""),
+                                None,
+                            ) {
+                                axis.number_format = if code.trim().is_empty() { None } else { Some(code) };
                                 changed = true;
                             }
-                            for (value, label) in DATA_LABEL_POSITIONS {
-                                let supported = data_label_position_supported(chart.kind, value);
-                                let response = ui.add_enabled(
-                                    supported,
-                                    egui::Button::selectable(options.position.as_deref() == Some(value), crate::widgets::tr(ui, label)),
-                                );
-                                if !supported {
-                                    response.on_disabled_hover_text(crate::widgets::tr(ui, "Not supported by this chart type."));
-                                } else if response.clicked() {
-                                    options.position = Some(value.to_string());
-                                    changed = true;
+                            ui.small(crate::widgets::tr(ui, "Examples: 0.00; 0%; 0.00E+00; 0 \"kg\". Use the internal format syntax."));
+                        });
+                    }
+                    if ui.button(crate::widgets::tr(ui, "Reset to Automatic")).clicked() {
+                        *axis = Default::default();
+                        changed = true;
+                    }
+                }
+                ChartElement::Gridlines if page == 0 => {
+                    chart_section(ui, "Primary Horizontal", |ui| {
+                        changed |= chart_stroke(ui, &mut format.horizontal_gridline);
+                    });
+                    chart_section(ui, "Primary Vertical", |ui| {
+                        changed |= chart_stroke(ui, &mut format.vertical_gridline);
+                    });
+                }
+                ChartElement::Gridlines if page == 1 => {
+                    chart_section(ui, "Gridlines Options", |ui| {
+                        let mut grid = chart.gridlines;
+                        if ui.checkbox(&mut grid, crate::widgets::tr(ui, if bars { "Primary Vertical" } else { "Primary Horizontal" })).changed() {
+                            app.run_or_alert("chart.set", json!({"chart":id,"gridlines":grid}));
+                        }
+                        changed |= ui
+                            .checkbox(
+                                &mut format.vertical_gridlines,
+                                crate::widgets::tr(ui, if bars { "Primary Horizontal" } else { "Primary Vertical" }),
+                            )
+                            .changed();
+                    });
+                }
+                ChartElement::Series(i) if supported && i < chart.series.len() => {
+                    changed |= chart_series_controls(app, ui, chart, i, page, &mut format);
+                }
+                ChartElement::ChartArea if page == 0 => {
+                    changed |= chart_surface(app, ui, &mut format.chart_area);
+                }
+                ChartElement::PlotArea if supported && page == 0 => {
+                    changed |= chart_surface(app, ui, &mut format.plot_area);
+                }
+                ChartElement::Title if page == 1 => {
+                    chart_section(ui, "Title Options", |ui| {
+                        ui.label(crate::widgets::tr(ui, "Title Text"));
+                        if let Some(title) =
+                            crate::widgets::committed_text(ui, ui.scope_id().with("title"), chart.title.as_deref().unwrap_or(""), None)
+                        {
+                            app.run_or_alert("chart.set", json!({"chart":id,"title":title}));
+                        }
+                        ui.label(crate::widgets::tr(ui, "Drag the title to reposition it."));
+                    });
+                }
+                ChartElement::Legend if page == 0 => {
+                    changed |= chart_surface(app, ui, &mut format.legend);
+                }
+                ChartElement::DataLabels if page == 0 => {
+                    let options = format.data_label_options.get_or_insert_default();
+                    if label_point > 0 {
+                        let point = options.points.entry((label_point - 1) as u16).or_default();
+                        changed |= chart_surface(app, ui, &mut point.fill);
+                    } else {
+                        changed |= chart_surface(app, ui, &mut options.fill);
+                    }
+                }
+                ChartElement::Legend if page == 1 => {
+                    chart_section(ui, "Legend Options", |ui| {
+                        ui.label(crate::widgets::tr(ui, "Legend Position"));
+                        ui.horizontal_wrapped(|ui| {
+                            for (label, pos) in [("None", "none"), ("Bottom", "bottom"), ("Top", "top"), ("Left", "left"), ("Right", "right")] {
+                                if ui.button(crate::widgets::tr(ui, label)).clicked() {
+                                    app.run_or_alert("chart.set", json!({"chart":id,"legend":pos}));
                                 }
                             }
                         });
-                    ui.label(crate::widgets::tr(ui, "Number Format"));
-                    if let Some(code) = crate::widgets::committed_text_labeled(
-                        ui,
-                        ui.scope_id().with("data_label_number_format"),
-                        options.number_format.as_deref().unwrap_or(""),
-                        None,
-                        crate::widgets::tr(ui, "Number Format"),
-                    ) {
-                        options.number_format = if code.trim().is_empty() { None } else { Some(code) };
-                        changed = true;
-                    }
-                    ui.small(crate::widgets::tr(ui, "Examples: 0.00; 0%; 0.00E+00."));
-                });
-                ui.label(crate::widgets::tr(ui, "Use Home > Font to format the selected chart text."));
+                        let mut without_overlap = !format.legend_overlay;
+                        if ui.checkbox(&mut without_overlap, crate::widgets::tr(ui, "Show legend without overlapping the plot area")).changed() {
+                            format.legend_overlay = !without_overlap;
+                            changed = true;
+                        }
+                        if ui.button(crate::widgets::tr(ui, "Reset Position")).clicked() {
+                            format.legend_position = None;
+                            changed = true;
+                        }
+                    });
                 }
-            }
-            ChartElement::XAxisTitle | ChartElement::YAxisTitle if page == 1 => {
-                let x = selected == ChartElement::XAxisTitle;
-                chart_section(ui, "Title Options", |ui| {
-                    ui.label(crate::widgets::tr(ui, "Title Text"));
-                    let current = if x { chart.x_title.as_deref() } else { chart.y_title.as_deref() }.unwrap_or("");
-                    if let Some(title) = crate::widgets::committed_text(ui, ui.scope_id().with("axis_title_text"), current, None) {
-                        let mut params = json!({"chart":id});
-                        params[if x { "xTitle" } else { "yTitle" }] = if title.is_empty() { Json::Null } else { json!(title) };
-                        app.run_or_alert("chart.set", params);
-                    }
-                });
-                ui.label(crate::widgets::tr(ui, "Use Home > Font to format the selected chart text."));
-            }
-            ChartElement::TrendlineText if page == 1 => {
-                chart_section(ui, "Trendline Options", |ui| {
-                    let key = ui.scope_id().with(("trendline_series", id));
-                    let mut i = ui.ctx().data_mut(|d| d.get_temp::<usize>(key)).unwrap_or(0).min(chart.series.len().saturating_sub(1));
-                    ComboBox::from_id_salt("trendline_series")
-                        .selected_text(format!("{} {}", crate::widgets::tr(ui, "Chart|Series"), i + 1))
-                        .show_ui(ui, |ui| {
-                            for j in 0..chart.series.len() {
-                                ui.selectable_value(&mut i, j, format!("{} {}", crate::widgets::tr(ui, "Chart|Series"), j + 1));
+                ChartElement::DataLabels if page == 1 => {
+                    if label_point > 0 {
+                        let options = format.data_label_options.get_or_insert_default();
+                        changed |= chart_data_label_point_controls(ui, chart, options, label_point);
+                    } else {
+                        chart_section(ui, "Label Options", |ui| {
+                            let mut on = chart.data_labels;
+                            if ui.checkbox(&mut on, crate::widgets::tr(ui, "Show Data Labels")).changed() {
+                                app.run_or_alert("chart.set", json!({"chart":id,"dataLabels":on}));
                             }
+                            let options = format.data_label_options.get_or_insert_default();
+                            ui.separator();
+                            ui.label(crate::widgets::tr(ui, "Label Contains"));
+                            changed |= ui.checkbox(&mut options.show_value, crate::widgets::tr(ui, "Value")).changed();
+                            changed |= ui.checkbox(&mut options.show_series_name, crate::widgets::tr(ui, "Series name")).changed();
+                            changed |= ui.checkbox(&mut options.show_category_name, crate::widgets::tr(ui, "Category name")).changed();
+                            changed |= ui.checkbox(&mut options.show_percentage, crate::widgets::tr(ui, "Percentage")).changed();
+                            changed |= ui.checkbox(&mut options.show_legend_key, crate::widgets::tr(ui, "Legend key")).changed();
+                            ui.label(crate::widgets::tr(ui, "Separator"));
+                            if let Some(separator) = crate::widgets::committed_text_labeled(
+                                ui,
+                                ui.scope_id().with("data_label_separator"),
+                                options.separator.as_deref().unwrap_or(""),
+                                None,
+                                crate::widgets::tr(ui, "Separator"),
+                            ) {
+                                options.separator = if separator.is_empty() { None } else { Some(separator) };
+                                changed = true;
+                            }
+                            ui.label(crate::widgets::tr(ui, "Position"));
+                            let position_label = options
+                                .position
+                                .as_deref()
+                                .and_then(|position| DATA_LABEL_POSITIONS.iter().find(|(value, _)| *value == position).map(|(_, label)| *label))
+                                .unwrap_or("Automatic");
+                            ComboBox::from_id_salt("data_label_position").selected_text(crate::widgets::tr(ui, position_label)).show_ui(ui, |ui| {
+                                if ui.selectable_label(options.position.is_none(), crate::widgets::tr(ui, "Automatic")).clicked() {
+                                    options.position = None;
+                                    changed = true;
+                                }
+                                for (value, label) in DATA_LABEL_POSITIONS {
+                                    let supported = data_label_position_supported(chart.kind, value);
+                                    let response = ui.add_enabled(
+                                        supported,
+                                        egui::Button::selectable(options.position.as_deref() == Some(value), crate::widgets::tr(ui, label)),
+                                    );
+                                    if !supported {
+                                        response.on_disabled_hover_text(crate::widgets::tr(ui, "Not supported by this chart type."));
+                                    } else if response.clicked() {
+                                        options.position = Some(value.to_string());
+                                        changed = true;
+                                    }
+                                }
+                            });
+                            ui.label(crate::widgets::tr(ui, "Number Format"));
+                            if let Some(code) = crate::widgets::committed_text_labeled(
+                                ui,
+                                ui.scope_id().with("data_label_number_format"),
+                                options.number_format.as_deref().unwrap_or(""),
+                                None,
+                                crate::widgets::tr(ui, "Number Format"),
+                            ) {
+                                options.number_format = if code.trim().is_empty() { None } else { Some(code) };
+                                changed = true;
+                            }
+                            ui.small(crate::widgets::tr(ui, "Examples: 0.00; 0%; 0.00E+00."));
                         });
-                    ui.ctx().data_mut(|d| d.insert_temp(key, i));
-                    chart_trendline_controls(app, ui, chart, i);
-                    ui.label(crate::widgets::tr(ui, "Drag the equation to reposition it."));
-                    if ui.button(crate::widgets::tr(ui, "Reset Position")).clicked() {
-                        format.trendline_label_position = None;
-                        changed = true;
+                        ui.label(crate::widgets::tr(ui, "Use Home > Font to format the selected chart text."));
                     }
-                });
-                ui.label(crate::widgets::tr(ui, "Use Home > Font to format the selected chart text."));
-            }
-            ChartElement::Title | ChartElement::Legend | ChartElement::DataLabels | ChartElement::XAxisTitle | ChartElement::YAxisTitle | ChartElement::TrendlineText
-                if page == 0 =>
-            {
-                chart_disabled_section(ui, "Chart Fill|Fill", "Fill for this chart element is not modelled.");
-                chart_disabled_section(ui, "Chart|Border", "Border for this chart element is not modelled.");
-            }
-            _ => {
-                ui.label(crate::widgets::tr(ui, "Choose another category to format this element."));
-            }
-        });
+                }
+                ChartElement::XAxisTitle | ChartElement::YAxisTitle if page == 1 => {
+                    let x = selected == ChartElement::XAxisTitle;
+                    chart_section(ui, "Title Options", |ui| {
+                        ui.label(crate::widgets::tr(ui, "Title Text"));
+                        let current = if x { chart.x_title.as_deref() } else { chart.y_title.as_deref() }.unwrap_or("");
+                        if let Some(title) = crate::widgets::committed_text(ui, ui.scope_id().with("axis_title_text"), current, None) {
+                            let mut params = json!({"chart":id});
+                            params[if x { "xTitle" } else { "yTitle" }] = if title.is_empty() { Json::Null } else { json!(title) };
+                            app.run_or_alert("chart.set", params);
+                        }
+                    });
+                    ui.label(crate::widgets::tr(ui, "Use Home > Font to format the selected chart text."));
+                }
+                ChartElement::TrendlineText if page == 1 => {
+                    chart_section(ui, "Trendline Options", |ui| {
+                        let key = ui.scope_id().with(("trendline_series", id));
+                        let mut i = ui.ctx().data_mut(|d| d.get_temp::<usize>(key)).unwrap_or(0).min(chart.series.len().saturating_sub(1));
+                        ComboBox::from_id_salt("trendline_series")
+                            .selected_text(format!("{} {}", crate::widgets::tr(ui, "Chart|Series"), i + 1))
+                            .show_ui(ui, |ui| {
+                                for j in 0..chart.series.len() {
+                                    ui.selectable_value(&mut i, j, format!("{} {}", crate::widgets::tr(ui, "Chart|Series"), j + 1));
+                                }
+                            });
+                        ui.ctx().data_mut(|d| d.insert_temp(key, i));
+                        chart_trendline_controls(app, ui, chart, i);
+                        ui.label(crate::widgets::tr(ui, "Drag the equation to reposition it."));
+                        if ui.button(crate::widgets::tr(ui, "Reset Position")).clicked() {
+                            format.trendline_label_position = None;
+                            changed = true;
+                        }
+                    });
+                    ui.label(crate::widgets::tr(ui, "Use Home > Font to format the selected chart text."));
+                }
+                ChartElement::Title
+                | ChartElement::Legend
+                | ChartElement::DataLabels
+                | ChartElement::XAxisTitle
+                | ChartElement::YAxisTitle
+                | ChartElement::TrendlineText
+                    if page == 0 =>
+                {
+                    chart_disabled_section(ui, "Chart Fill|Fill", "Fill for this chart element is not modelled.");
+                    chart_disabled_section(ui, "Chart|Border", "Border for this chart element is not modelled.");
+                }
+                _ => {
+                    ui.label(crate::widgets::tr(ui, "Choose another category to format this element."));
+                }
+            });
         }
         if category == 0 {
             chart_section_closed(ui, "Alt Text", |ui| chart_alt_text_fields(app, ui, chart));
@@ -1681,25 +1644,11 @@ fn chart_stroke(ui: &mut Ui, style: &mut gridcraft_engine::model::ChartStroke) -
 /// The values a preset writes when no shadow/glow exists yet: Excel's black shadow with a small
 /// downward offset, and an accent-coloured glow.
 fn chart_default_outer_shadow() -> ChartShadow {
-    ChartShadow {
-        color: Some([0, 0, 0, 255]),
-        alpha: Some(40),
-        blur: Some(4.0),
-        distance: Some(3.0),
-        direction: Some(90.0),
-        ..Default::default()
-    }
+    ChartShadow { color: Some([0, 0, 0, 255]), alpha: Some(40), blur: Some(4.0), distance: Some(3.0), direction: Some(90.0), ..Default::default() }
 }
 
 fn chart_default_inner_shadow() -> ChartShadow {
-    ChartShadow {
-        color: Some([0, 0, 0, 255]),
-        alpha: Some(40),
-        blur: Some(5.0),
-        distance: Some(2.0),
-        direction: Some(90.0),
-        ..Default::default()
-    }
+    ChartShadow { color: Some([0, 0, 0, 255]), alpha: Some(40), blur: Some(5.0), distance: Some(2.0), direction: Some(90.0), ..Default::default() }
 }
 
 fn chart_default_glow() -> ChartGlow {
@@ -1935,7 +1884,6 @@ fn chart_effect_percent(ui: &mut Ui, label: &str, value: &mut Option<u8>) -> boo
     }
 }
 
-
 fn chart_tick_picker(ui: &mut Ui, label: &str, value: &mut Option<String>) -> bool {
     ui.label(crate::widgets::tr(ui, label));
     let old = value.clone();
@@ -2016,14 +1964,7 @@ fn chart_fill_gradient(
         }
     };
     let old = kind;
-    for (value, label) in [
-        (0, "Automatic"),
-        (1, "No Fill"),
-        (2, "Solid Fill"),
-        (3, "Gradient Fill"),
-        (4, "Pattern Fill"),
-        (5, "Picture Fill"),
-    ] {
+    for (value, label) in [(0, "Automatic"), (1, "No Fill"), (2, "Solid Fill"), (3, "Gradient Fill"), (4, "Pattern Fill"), (5, "Picture Fill")] {
         ui.radio_value(&mut kind, value, crate::widgets::tr(ui, label));
     }
     let mut changed = false;
@@ -2540,9 +2481,7 @@ fn chart_gradient_controls(ui: &mut Ui, gradient: &mut ChartGradient) -> bool {
         ui.small(crate::widgets::tr(ui, "Two to ten stops, from 0% to 100%."));
         changed |= chart_gradient_stops(ui, gradient);
     });
-    if changed
-        && let Some(clean) = gradient.sanitized()
-    {
+    if changed && let Some(clean) = gradient.sanitized() {
         *gradient = clean;
     }
     changed

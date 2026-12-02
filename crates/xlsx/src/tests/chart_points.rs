@@ -354,7 +354,10 @@ fn an_unrenderable_point_pattern_falls_back_to_the_fill_it_cannot_replace() {
     ch.format.series.insert(
         0,
         ChartSeriesFormat {
-            points: BTreeMap::from([(1, ChartPointFormat { gradient: Some(gradient.clone()), pattern: Some(unknown.clone()), ..Default::default() })]),
+            points: BTreeMap::from([(
+                1,
+                ChartPointFormat { gradient: Some(gradient.clone()), pattern: Some(unknown.clone()), ..Default::default() },
+            )]),
             ..Default::default()
         },
     );

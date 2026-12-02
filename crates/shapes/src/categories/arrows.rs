@@ -64,24 +64,8 @@ fn horizontal_arrow(w: f32, h: f32, heads: Heads) -> Vec<Path> {
     let bottom = h * 0.75;
     let mid = h / 2.0;
     let points = match heads {
-        Heads::Right => vec![
-            [0.0, top],
-            [w - head, top],
-            [w - head, 0.0],
-            [w, mid],
-            [w - head, h],
-            [w - head, bottom],
-            [0.0, bottom],
-        ],
-        Heads::Left => vec![
-            [w, top],
-            [head, top],
-            [head, 0.0],
-            [0.0, mid],
-            [head, h],
-            [head, bottom],
-            [w, bottom],
-        ],
+        Heads::Right => vec![[0.0, top], [w - head, top], [w - head, 0.0], [w, mid], [w - head, h], [w - head, bottom], [0.0, bottom]],
+        Heads::Left => vec![[w, top], [head, top], [head, 0.0], [0.0, mid], [head, h], [head, bottom], [w, bottom]],
         Heads::Both => vec![
             [0.0, mid],
             [head, 0.0],
@@ -104,25 +88,9 @@ fn vertical_arrow(w: f32, h: f32, down: bool) -> Vec<Path> {
     let right = w * 0.75;
     let mid = w / 2.0;
     let points = if down {
-        vec![
-            [left, 0.0],
-            [left, h - head],
-            [0.0, h - head],
-            [mid, h],
-            [w, h - head],
-            [right, h - head],
-            [right, 0.0],
-        ]
+        vec![[left, 0.0], [left, h - head], [0.0, h - head], [mid, h], [w, h - head], [right, h - head], [right, 0.0]]
     } else {
-        vec![
-            [left, h],
-            [left, head],
-            [0.0, head],
-            [mid, 0.0],
-            [w, head],
-            [right, head],
-            [right, h],
-        ]
+        vec![[left, h], [left, head], [0.0, head], [mid, 0.0], [w, head], [right, head], [right, h]]
     };
     polygon(points)
 }
@@ -291,68 +259,32 @@ fn uturn_arrow(w: f32, h: f32) -> Vec<Path> {
 fn curved_right_arrow(w: f32, h: f32) -> Vec<Path> {
     let m = w.min(h);
     let head = 0.2 * m;
-    curved_arrow(
-        [0.12 * w, 0.85 * h],
-        [0.5 * w, 0.3 * h],
-        [w - head, 0.3 * h],
-        0.09 * m,
-        head,
-        0.2 * m,
-    )
+    curved_arrow([0.12 * w, 0.85 * h], [0.5 * w, 0.3 * h], [w - head, 0.3 * h], 0.09 * m, head, 0.2 * m)
 }
 
 fn curved_left_arrow(w: f32, h: f32) -> Vec<Path> {
     let m = w.min(h);
     let head = 0.2 * m;
-    curved_arrow(
-        [0.88 * w, 0.85 * h],
-        [0.5 * w, 0.3 * h],
-        [head, 0.3 * h],
-        0.09 * m,
-        head,
-        0.2 * m,
-    )
+    curved_arrow([0.88 * w, 0.85 * h], [0.5 * w, 0.3 * h], [head, 0.3 * h], 0.09 * m, head, 0.2 * m)
 }
 
 fn curved_up_arrow(w: f32, h: f32) -> Vec<Path> {
     let m = w.min(h);
     let head = 0.2 * m;
-    curved_arrow(
-        [0.15 * w, 0.85 * h],
-        [0.8 * w, 0.6 * h],
-        [0.8 * w, head],
-        0.09 * m,
-        head,
-        0.2 * m,
-    )
+    curved_arrow([0.15 * w, 0.85 * h], [0.8 * w, 0.6 * h], [0.8 * w, head], 0.09 * m, head, 0.2 * m)
 }
 
 fn curved_down_arrow(w: f32, h: f32) -> Vec<Path> {
     let m = w.min(h);
     let head = 0.2 * m;
-    curved_arrow(
-        [0.15 * w, 0.15 * h],
-        [0.8 * w, 0.4 * h],
-        [0.8 * w, h - head],
-        0.09 * m,
-        head,
-        0.2 * m,
-    )
+    curved_arrow([0.15 * w, 0.15 * h], [0.8 * w, 0.4 * h], [0.8 * w, h - head], 0.09 * m, head, 0.2 * m)
 }
 
 fn striped_right_arrow(w: f32, h: f32) -> Vec<Path> {
     let head = horizontal_head(w, h);
     let top = h * 0.25;
     let bottom = h * 0.75;
-    let mut paths = polygon(vec![
-        [0.0, top],
-        [w - head, top],
-        [w - head, 0.0],
-        [w, h / 2.0],
-        [w - head, h],
-        [w - head, bottom],
-        [0.0, bottom],
-    ]);
+    let mut paths = polygon(vec![[0.0, top], [w - head, top], [w - head, 0.0], [w, h / 2.0], [w - head, h], [w - head, bottom], [0.0, bottom]]);
     let tail = (w - head).max(1.0);
     for fraction in [0.18, 0.4] {
         let x = tail * fraction;
@@ -366,39 +298,17 @@ fn notched_right_arrow(w: f32, h: f32) -> Vec<Path> {
     let top = h * 0.25;
     let bottom = h * 0.75;
     let notch = 0.2 * (w - head);
-    polygon(vec![
-        [0.0, top],
-        [w - head, top],
-        [w - head, 0.0],
-        [w, h / 2.0],
-        [w - head, h],
-        [w - head, bottom],
-        [0.0, bottom],
-        [notch, h / 2.0],
-    ])
+    polygon(vec![[0.0, top], [w - head, top], [w - head, 0.0], [w, h / 2.0], [w - head, h], [w - head, bottom], [0.0, bottom], [notch, h / 2.0]])
 }
 
 fn home_plate(w: f32, h: f32) -> Vec<Path> {
     let head = (0.3 * w.min(h)).min(0.4 * w);
-    polygon(vec![
-        [0.0, 0.0],
-        [w - head, 0.0],
-        [w, h / 2.0],
-        [w - head, h],
-        [0.0, h],
-    ])
+    polygon(vec![[0.0, 0.0], [w - head, 0.0], [w, h / 2.0], [w - head, h], [0.0, h]])
 }
 
 fn chevron(w: f32, h: f32) -> Vec<Path> {
     let head = (0.3 * w.min(h)).min(0.4 * w);
-    polygon(vec![
-        [0.0, 0.0],
-        [w - head, 0.0],
-        [w, h / 2.0],
-        [w - head, h],
-        [0.0, h],
-        [head, h / 2.0],
-    ])
+    polygon(vec![[0.0, 0.0], [w - head, 0.0], [w, h / 2.0], [w - head, h], [0.0, h], [head, h / 2.0]])
 }
 
 fn circular_arrow(w: f32, h: f32, start: f32, end: f32) -> Vec<Path> {
@@ -428,10 +338,7 @@ fn radial_arrow(cx: f32, cy: f32, r_out: f32, r_in: f32, start: f32, end: f32) -
     let tangent = [-sin * dir, cos * dir];
     let r_mid = 0.5 * (r_out + r_in);
     let tip = [cx + r_mid * cos + tangent[0] * head_len, cy + r_mid * sin + tangent[1] * head_len];
-    let base_out = [
-        cx + (r_out + head_extra) * cos,
-        cy + (r_out + head_extra) * sin,
-    ];
+    let base_out = [cx + (r_out + head_extra) * cos, cy + (r_out + head_extra) * sin];
     let r_base_in = (r_in - head_extra).max(0.0);
     let base_in = [cx + r_base_in * cos, cy + r_base_in * sin];
     let mut points = arc_points(cx, cy, r_out, start, end, SEGMENTS);
@@ -445,31 +352,15 @@ fn radial_arrow(cx: f32, cy: f32, r_out: f32, r_in: f32, start: f32, end: f32) -
 fn swoosh_arrow(w: f32, h: f32) -> Vec<Path> {
     let m = w.min(h);
     let head = 0.2 * m;
-    curved_arrow(
-        [0.1 * w, 0.88 * h],
-        [0.3 * w, 0.15 * h],
-        [0.8 * w, 0.5 * h],
-        0.09 * m,
-        head,
-        0.2 * m,
-    )
+    curved_arrow([0.1 * w, 0.88 * h], [0.3 * w, 0.15 * h], [0.8 * w, 0.5 * h], 0.09 * m, head, 0.2 * m)
 }
 
 /// A constant-width band following the quadratic Bezier `p0 -> p1 -> p2`, ending in a triangle.
 ///
 /// `p2` is the centre of the head's base and `head_len` the tip distance along the end tangent.
-fn curved_arrow(
-    p0: [f32; 2],
-    p1: [f32; 2],
-    p2: [f32; 2],
-    half_thickness: f32,
-    head_len: f32,
-    head_half: f32,
-) -> Vec<Path> {
+fn curved_arrow(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], half_thickness: f32, head_len: f32, head_half: f32) -> Vec<Path> {
     const SEGMENTS: usize = 24;
-    let centre: Vec<[f32; 2]> = (0..=SEGMENTS)
-        .map(|i| quadratic(p0, p1, p2, i as f32 / SEGMENTS as f32))
-        .collect();
+    let centre: Vec<[f32; 2]> = (0..=SEGMENTS).map(|i| quadratic(p0, p1, p2, i as f32 / SEGMENTS as f32)).collect();
     let end = centre[SEGMENTS];
     let previous = centre[SEGMENTS - 1];
     let dx = end[0] - previous[0];
@@ -493,25 +384,14 @@ fn curved_arrow(
 
 fn quadratic(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], t: f32) -> [f32; 2] {
     let u = 1.0 - t;
-    [
-        u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0],
-        u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1],
-    ]
+    [u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0], u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1]]
 }
 
 fn arc_points(cx: f32, cy: f32, radius: f32, start: f32, end: f32, segments: usize) -> Vec<[f32; 2]> {
     ellipse_arc(cx, cy, radius, radius, start, end, segments)
 }
 
-fn ellipse_arc(
-    cx: f32,
-    cy: f32,
-    rx: f32,
-    ry: f32,
-    start: f32,
-    end: f32,
-    segments: usize,
-) -> Vec<[f32; 2]> {
+fn ellipse_arc(cx: f32, cy: f32, rx: f32, ry: f32, start: f32, end: f32, segments: usize) -> Vec<[f32; 2]> {
     (0..=segments)
         .map(|i| {
             let angle = start + (end - start) * (i as f32 / segments as f32);
@@ -523,7 +403,7 @@ fn ellipse_arc(
 
 #[cfg(test)]
 mod tests {
-    use crate::{geometry, Category, ShapePreset};
+    use crate::{Category, ShapePreset, geometry};
 
     const SIZES: [(f32, f32); 3] = [(100.0, 100.0), (200.0, 60.0), (60.0, 200.0)];
 

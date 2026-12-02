@@ -25,10 +25,7 @@ fn cubic(points: &mut Vec<[f32; 2]>, p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p
         let t = i as f32 / CURVE_STEPS as f32;
         let u = 1.0 - t;
         let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
-        points.push([
-            a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0],
-            a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1],
-        ]);
+        points.push([a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0], a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]]);
     }
 }
 
@@ -177,10 +174,7 @@ mod tests {
                 assert!(path.points.len() >= 2, "{preset:?}: needs at least two points");
                 for &[x, y] in &path.points {
                     assert!(x.is_finite() && y.is_finite(), "{preset:?}: non-finite point");
-                    assert!(
-                        (0.0..=w).contains(&x) && (0.0..=h).contains(&y),
-                        "{preset:?}: point ({x}, {y}) outside {w}x{h}"
-                    );
+                    assert!((0.0..=w).contains(&x) && (0.0..=h).contains(&y), "{preset:?}: point ({x}, {y}) outside {w}x{h}");
                 }
             }
         }
@@ -206,14 +200,8 @@ mod tests {
 
     #[test]
     fn line_and_arc_match_the_preset_endpoints() {
-        assert_eq!(
-            crate::geometry(ShapePreset::Line, 100.0, 50.0)[0].points,
-            vec![[0.0, 0.0], [100.0, 50.0]]
-        );
-        assert_eq!(
-            crate::geometry(ShapePreset::LineInv, 100.0, 50.0)[0].points,
-            vec![[0.0, 50.0], [100.0, 0.0]]
-        );
+        assert_eq!(crate::geometry(ShapePreset::Line, 100.0, 50.0)[0].points, vec![[0.0, 0.0], [100.0, 50.0]]);
+        assert_eq!(crate::geometry(ShapePreset::LineInv, 100.0, 50.0)[0].points, vec![[0.0, 50.0], [100.0, 0.0]]);
         let arc = &crate::geometry(ShapePreset::Arc, 100.0, 50.0)[0].points;
         let (first, last) = (arc[0], *arc.last().unwrap());
         assert!((first[0] - 50.0).abs() < 0.01 && first[1].abs() < 0.01, "arc start: {first:?}");

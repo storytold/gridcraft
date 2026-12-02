@@ -637,10 +637,7 @@ mod tests {
 
     #[test]
     fn text_shadow_emits_an_offset_copy() {
-        let effects = ChartEffects {
-            outer_shadow: Some(ChartShadow { distance: Some(5.0), ..Default::default() }),
-            ..Default::default()
-        };
+        let effects = ChartEffects { outer_shadow: Some(ChartShadow { distance: Some(5.0), ..Default::default() }), ..Default::default() };
         let base = Prim::Text {
             role: "title".into(),
             format: Box::new(gridcraft_model::ChartTextFormat { effects, ..Default::default() }),

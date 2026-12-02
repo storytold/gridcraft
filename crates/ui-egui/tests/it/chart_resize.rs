@@ -93,13 +93,13 @@ fn typing_a_width_in_the_size_field_resizes_the_chart() {
     button(&mut h, field.center(), true);
     button(&mut h, field.center(), false);
     // Clicking the field selects its text; each keystroke must survive the next frame.
-    for digit in ["6", "4", "0"] {
+    for digit in ["7", ".", "5", "0"] {
         h.input_mut().events.push(Event::Text(digit.into()));
         h.run_steps(2);
     }
     h.key_press(Key::Enter);
     h.run_steps(2);
-    assert_eq!(size(&h, id), (640.0, h0));
+    assert_eq!(size(&h, id), (540.0, h0));
 }
 
 #[test]
@@ -147,18 +147,18 @@ fn the_size_fields_keep_an_oversized_imported_chart_width_when_the_height_change
         let height = fields.next().unwrap();
         (width.value(), height.rect())
     };
-    assert!(width_value.as_deref().is_some_and(|v| v.contains("12000")), "the field shows the file's width: {width_value:?}");
+    assert!(width_value.as_deref().is_some_and(|v| v.contains("166.67")), "the field shows the file's width in inches: {width_value:?}");
     h.input_mut().events.push(Event::PointerMoved(height_field.center()));
     button(&mut h, height_field.center(), true);
     button(&mut h, height_field.center(), false);
-    for digit in ["2", "0", "1"] {
+    for digit in ["2", ".", "7", "9"] {
         h.input_mut().events.push(Event::Text(digit.into()));
         h.run_steps(2);
     }
     h.key_press(Key::Enter);
     h.run_steps(2);
     let (w, hh) = size(&h, id);
-    assert_eq!((w.round(), hh), (12_000.0, 201.0), "the width stays and the height is the typed one");
+    assert_eq!((w.round(), hh.round()), (12_000.0, 201.0), "the width stays and the height is the typed one");
     let (_, p) = h.state().session.journal.iter().rev().find(|(cmd, _)| cmd == "chart.set").unwrap();
     assert!(p.get("width").is_none(), "a height edit sends no width: {p}");
 }

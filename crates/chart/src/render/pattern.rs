@@ -90,20 +90,9 @@ pub(crate) fn area_prims(top: &[[f32; 2]], base: &[[f32; 2]], pattern: &ChartPat
 
 /// The pattern's background and motifs clipped to the annular sector of `r_inner..r_outer`
 /// around `(cx, cy)`, spanning `a0..a0 + sweep` (radians, 0 at 12 o'clock, clockwise).
-pub(crate) fn wedge_prims(
-    cx: f32,
-    cy: f32,
-    r_outer: f32,
-    r_inner: f32,
-    a0: f32,
-    sweep: f32,
-    pattern: &ChartPattern,
-) -> Option<Vec<Prim>> {
+pub(crate) fn wedge_prims(cx: f32, cy: f32, r_outer: f32, r_inner: f32, a0: f32, sweep: f32, pattern: &ChartPattern) -> Option<Vec<Prim>> {
     let p = pattern.clone().sanitized()?;
-    if !(cx.is_finite() && cy.is_finite() && r_outer.is_finite() && r_inner.is_finite())
-        || r_outer <= 0.0
-        || sweep.abs() <= EPS
-    {
+    if !(cx.is_finite() && cy.is_finite() && r_outer.is_finite() && r_inner.is_finite()) || r_outer <= 0.0 || sweep.abs() <= EPS {
         return None;
     }
     let inner = r_inner.max(0.0).min(r_outer);
@@ -149,12 +138,7 @@ struct Bounds {
 
 impl Bounds {
     fn union(self, other: Self) -> Self {
-        Self {
-            x0: self.x0.min(other.x0),
-            y0: self.y0.min(other.y0),
-            x1: self.x1.max(other.x1),
-            y1: self.y1.max(other.y1),
-        }
+        Self { x0: self.x0.min(other.x0), y0: self.y0.min(other.y0), x1: self.x1.max(other.x1), y1: self.y1.max(other.y1) }
     }
 
     fn overlaps(self, other: Self) -> bool {
@@ -229,10 +213,7 @@ fn crosses(tile: f32, width: f32) -> Spec {
         tw: tile,
         th: tile,
         margin: width + 2.0,
-        motifs: vec![
-            line_motif([0.0, tile / 2.0], [tile, tile / 2.0], width),
-            line_motif([tile / 2.0, 0.0], [tile / 2.0, tile], width),
-        ],
+        motifs: vec![line_motif([0.0, tile / 2.0], [tile, tile / 2.0], width), line_motif([tile / 2.0, 0.0], [tile / 2.0, tile], width)],
     }
 }
 
@@ -261,10 +242,7 @@ fn grid(tile: f32, width: f32) -> Spec {
         tw: tile,
         th: tile,
         margin: width + 2.0,
-        motifs: vec![
-            line_motif([0.0, tile / 2.0], [tile, tile / 2.0], width),
-            line_motif([tile / 2.0, 0.0], [tile / 2.0, tile], width),
-        ],
+        motifs: vec![line_motif([0.0, tile / 2.0], [tile, tile / 2.0], width), line_motif([tile / 2.0, 0.0], [tile / 2.0, tile], width)],
     }
 }
 
@@ -541,12 +519,7 @@ fn line_bbox(a: [f32; 2], b: [f32; 2], width: f32) -> Option<Bounds> {
         return None;
     }
     let h = width / 2.0 + EPS;
-    Some(Bounds {
-        x0: a[0].min(b[0]) - h,
-        y0: a[1].min(b[1]) - h,
-        x1: a[0].max(b[0]) + h,
-        y1: a[1].max(b[1]) + h,
-    })
+    Some(Bounds { x0: a[0].min(b[0]) - h, y0: a[1].min(b[1]) - h, x1: a[0].max(b[0]) + h, y1: a[1].max(b[1]) + h })
 }
 
 fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {

@@ -109,15 +109,7 @@ pub(crate) fn area_bands(top: &[[f32; 2]], base: &[[f32; 2]], gradient: &ChartGr
 /// Solid bands clipped to the annular sector of an inner radius `r_inner` and outer radius
 /// `r_outer` around `(cx, cy)`, spanning `a0..a0 + sweep` (radians, 0 at 12 o'clock, clockwise).
 /// Used by pie and doughnut slices, the only non-rectangular shapes this module bands.
-pub(crate) fn wedge_bands(
-    cx: f32,
-    cy: f32,
-    r_outer: f32,
-    r_inner: f32,
-    a0: f32,
-    sweep: f32,
-    gradient: &ChartGradient,
-) -> Option<Vec<Prim>> {
+pub(crate) fn wedge_bands(cx: f32, cy: f32, r_outer: f32, r_inner: f32, a0: f32, sweep: f32, gradient: &ChartGradient) -> Option<Vec<Prim>> {
     if !(cx.is_finite() && cy.is_finite() && r_outer.is_finite() && r_inner.is_finite()) || r_outer <= 0.0 || sweep.abs() <= EPS {
         return None;
     }
@@ -343,11 +335,7 @@ fn clip_polygon(pts: &[[f32; 2]]) -> Option<Vec<[f32; 2]>> {
 /// offsets shift the grid, and the alignment token anchors it. Each emitted box is the tile's
 /// visible part, its `source` reduced to the same part of the picture. `None` when the picture cannot be rendered at all (so the caller keeps the
 /// solid fill); an empty vector when it is valid but paints nothing, such as a zero tile scale.
-pub(crate) fn picture_prims(
-    rect: Bx,
-    picture: &gridcraft_model::ChartPictureFill,
-    clip: Option<&[[f32; 2]]>,
-) -> Option<Vec<Prim>> {
+pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFill, clip: Option<&[[f32; 2]]>) -> Option<Vec<Prim>> {
     let picture = picture.clone().sanitized()?;
     if ![rect.x, rect.y, rect.w, rect.h].iter().all(|v| v.is_finite()) || rect.w <= 0.0 || rect.h <= 0.0 {
         return Some(Vec::new());

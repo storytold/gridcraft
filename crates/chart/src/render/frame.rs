@@ -70,7 +70,6 @@ fn tick_text(fmt: &Fmt, scale: &Scale, unit: AxisUnit, value: f64) -> String {
     }
 }
 
-
 pub(super) fn chart_title(chart: &Chart, data: &ChartData) -> Option<String> {
     match &chart.title {
         Some(t) => Some(t.trim().to_string()).filter(|t| !t.is_empty()),

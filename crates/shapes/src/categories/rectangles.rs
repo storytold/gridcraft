@@ -121,16 +121,7 @@ fn snip2_same_rect(w: f32, h: f32) -> Vec<Path> {
     let ss = w.min(h);
     let top = ss * adjustment(16667.0);
     let bottom = ss * adjustment(0.0);
-    polygon(&[
-        [top, 0.0],
-        [w - top, 0.0],
-        [w, top],
-        [w, h - bottom],
-        [w - bottom, h],
-        [bottom, h],
-        [0.0, h - bottom],
-        [0.0, top],
-    ])
+    polygon(&[[top, 0.0], [w - top, 0.0], [w, top], [w, h - bottom], [w - bottom, h], [bottom, h], [0.0, h - bottom], [0.0, top]])
 }
 
 /// `snip2DiagRect`: top-right and bottom-left cut (`adj2`), the other diagonal cut by `adj1`.
@@ -138,16 +129,7 @@ fn snip2_diag_rect(w: f32, h: f32) -> Vec<Path> {
     let ss = w.min(h);
     let first = ss * adjustment(0.0);
     let second = ss * adjustment(16667.0);
-    polygon(&[
-        [first, 0.0],
-        [w - second, 0.0],
-        [w, second],
-        [w, h - first],
-        [w - first, h],
-        [second, h],
-        [0.0, h - second],
-        [0.0, first],
-    ])
+    polygon(&[[first, 0.0], [w - second, 0.0], [w, second], [w, h - first], [w - first, h], [second, h], [0.0, h - second], [0.0, first]])
 }
 
 /// `snipRoundRect`: top-left rounded (`adj1`) and top-right cut (`adj2`).
@@ -206,10 +188,7 @@ mod tests {
                     assert!(path.points.len() >= 4, "{preset:?}: a rectangle needs at least 4 points");
                     for &[x, y] in &path.points {
                         assert!(x.is_finite() && y.is_finite(), "{preset:?}: non-finite point");
-                        assert!(
-                            (-0.01..=w + 0.01).contains(&x) && (-0.01..=h + 0.01).contains(&y),
-                            "{preset:?}: ({x}, {y}) outside {w}x{h}"
-                        );
+                        assert!((-0.01..=w + 0.01).contains(&x) && (-0.01..=h + 0.01).contains(&y), "{preset:?}: ({x}, {y}) outside {w}x{h}");
                     }
                 }
             }
@@ -221,12 +200,7 @@ mod tests {
         let rect = path(ShapePreset::Rect, 100.0, 60.0);
         let rounded = path(ShapePreset::RoundRect, 100.0, 60.0);
         assert_eq!(rect[0].points.len(), 4);
-        assert!(
-            rounded[0].points.len() > rect[0].points.len(),
-            "roundRect {} points, rect {}",
-            rounded[0].points.len(),
-            rect[0].points.len()
-        );
+        assert!(rounded[0].points.len() > rect[0].points.len(), "roundRect {} points, rect {}", rounded[0].points.len(), rect[0].points.len());
     }
 
     #[test]

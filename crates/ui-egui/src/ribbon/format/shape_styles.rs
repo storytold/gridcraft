@@ -136,7 +136,15 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart, elem
                     });
                 }
             } else {
-                disabled_wide_split(ui, Icon::Borders, "Shape Outline", "Shape Outline", "Outline is not modelled for this element yet", 176.0, ROW_H);
+                disabled_wide_split(
+                    ui,
+                    Icon::Borders,
+                    "Shape Outline",
+                    "Shape Outline",
+                    "Outline is not modelled for this element yet",
+                    176.0,
+                    ROW_H,
+                );
             }
         });
         ui.add_space(2.0);

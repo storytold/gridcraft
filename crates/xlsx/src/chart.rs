@@ -1051,17 +1051,12 @@ pub(crate) fn label_position_to_xml(value: &str) -> Option<&'static str> {
 /// deleted. An empty `dLbls` shows none.
 fn d_lbls_shows(dl: &El) -> bool {
     const FLAGS: [&str; 6] = ["showLegendKey", "showVal", "showCatName", "showSerName", "showPercent", "showBubbleSize"];
-    !dl.child("delete").is_some_and(|e| e.flag("val", true))
-        && FLAGS.iter().any(|name| dl.child(name).is_some_and(|e| e.flag("val", true)))
+    !dl.child("delete").is_some_and(|e| e.flag("val", true)) && FLAGS.iter().any(|name| dl.child(name).is_some_and(|e| e.flag("val", true)))
 }
 
 /// Whether any chart group's native `c:dLbls` shows labels.
 fn native_data_labels(plot: &El) -> bool {
-    plot.children
-        .iter()
-        .filter(|g| group_kind(g).is_some())
-        .filter_map(|g| g.child("dLbls"))
-        .any(d_lbls_shows)
+    plot.children.iter().filter(|g| group_kind(g).is_some()).filter_map(|g| g.child("dLbls")).any(d_lbls_shows)
 }
 
 /// Reads the `c:dLbl` overrides of one `c:dLbls` block into the format's point map. A series'
@@ -1165,16 +1160,14 @@ fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool,
             options.logarithmic = true;
         }
     }
-    options.major_unit =
-        a.child_val("majorUnit").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).or(options.major_unit);
+    options.major_unit = a.child_val("majorUnit").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).or(options.major_unit);
     if let Some(v) = a.child_val("majorTickMark") {
         options.major_tick = if matches!(v, "in" | "out" | "cross") { Some(v.to_string()) } else { None };
     }
     if let Some(v) = a.child_val("minorTickMark") {
         options.minor_tick = if matches!(v, "in" | "out" | "cross") { Some(v.to_string()) } else { None };
     }
-    options.minor_unit =
-        a.child_val("minorUnit").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).or(options.minor_unit);
+    options.minor_unit = a.child_val("minorUnit").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).or(options.minor_unit);
     if let Some(units) = a.child("dispUnits") {
         options.display_unit = builtin_unit_value(units.child_val("builtInUnit"))
             .or_else(|| units.child_val("custUnit").and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0));
@@ -1348,10 +1341,7 @@ fn read_gradient_stop(gs: &El) -> Option<ChartGradientStop> {
     let pos = gs.attr_u32("pos")?;
     let color = gs.child("srgbClr")?;
     let rgb = Color::from_hex(color.attr("val")?)?.resolve(&Default::default())?;
-    let alpha = color
-        .child_val("alpha")
-        .and_then(|value| value.parse::<f32>().ok())
-        .map(|value| (value / 1000.0).round().clamp(0.0, 100.0) as u8);
+    let alpha = color.child_val("alpha").and_then(|value| value.parse::<f32>().ok()).map(|value| (value / 1000.0).round().clamp(0.0, 100.0) as u8);
     // `a:gs@pos` is in 1000ths of a percent; the model keeps permille.
     let pos = ((pos + 50) / 100).min(1000) as u16;
     Some(ChartGradientStop { pos, color: [rgb[0], rgb[1], rgb[2], 255], alpha })
@@ -1361,11 +1351,7 @@ fn read_gradient_stop(gs: &El) -> Option<ChartGradientStop> {
 /// than two usable stops reads as absent.
 fn read_gradient(fill: &El) -> Option<ChartGradient> {
     let stops: Vec<ChartGradientStop> = fill.child("gsLst")?.kids("gs").filter_map(read_gradient_stop).collect();
-    let angle = fill
-        .child("lin")
-        .and_then(|lin| lin.attr("ang"))
-        .and_then(|ang| ang.parse::<f64>().ok())
-        .map(|ang| (ang / 60000.0) as f32);
+    let angle = fill.child("lin").and_then(|lin| lin.attr("ang")).and_then(|ang| ang.parse::<f64>().ok()).map(|ang| (ang / 60000.0) as f32);
     let path = fill.child("path").and_then(|path| path.attr("path")).and_then(|path| match path {
         "linear" => Some(ChartGradientPath::Linear),
         "circle" => Some(ChartGradientPath::Circle),
@@ -1665,15 +1651,9 @@ fn angle_attr(e: &El, name: &str) -> Option<f32> {
 /// An `a:srgbClr` child and its `a:alpha` (1000ths of a percent) as an RGB colour and 0–100 opacity.
 fn read_effect_color(e: &El) -> (Option<[u8; 4]>, Option<u8>) {
     let Some(color) = e.child("srgbClr") else { return (None, None) };
-    let rgb = color
-        .attr("val")
-        .and_then(Color::from_hex)
-        .and_then(|color| color.resolve(&Default::default()));
-    let alpha = color
-        .child_val("alpha")
-        .and_then(|v| v.parse::<f32>().ok())
-        .filter(|v| v.is_finite())
-        .map(|v| (v / 1000.0).round().clamp(0.0, 100.0) as u8);
+    let rgb = color.attr("val").and_then(Color::from_hex).and_then(|color| color.resolve(&Default::default()));
+    let alpha =
+        color.child_val("alpha").and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).map(|v| (v / 1000.0).round().clamp(0.0, 100.0) as u8);
     (rgb.map(|rgb| [rgb[0], rgb[1], rgb[2], 255]), alpha)
 }
 
@@ -1685,10 +1665,7 @@ fn read_shadow(e: &El) -> ChartShadow {
         blur: emu_attr(e, "blurRad"),
         distance: emu_attr(e, "dist"),
         direction: angle_attr(e, "dir"),
-        align: e
-            .attr("algn")
-            .filter(|align| matches!(*align, "tl" | "t" | "tr" | "l" | "ctr" | "r" | "bl" | "b" | "br"))
-            .map(str::to_string),
+        align: e.attr("algn").filter(|align| matches!(*align, "tl" | "t" | "tr" | "l" | "ctr" | "r" | "bl" | "b" | "br")).map(str::to_string),
         rotate_with_shape: e.attr("rotWithShape").map(|v| matches!(v.trim(), "1" | "true")),
     }
 }
@@ -1876,11 +1853,7 @@ fn shadow_xml(tag: &str, shadow: &ChartShadow, outer: bool) -> String {
         }
     }
     let color = effect_color_xml(shadow.color, shadow.alpha);
-    if color.is_empty() {
-        format!("<a:{tag}{attrs}/>")
-    } else {
-        format!("<a:{tag}{attrs}>{color}</a:{tag}>")
-    }
+    if color.is_empty() { format!("<a:{tag}{attrs}/>") } else { format!("<a:{tag}{attrs}>{color}</a:{tag}>") }
 }
 
 fn reflection_xml(reflection: &ChartReflection) -> String {
@@ -1956,10 +1929,7 @@ fn gradient_xml(gradient: &ChartGradient) -> String {
     let Some(gradient) = gradient.sanitized() else { return String::new() };
     let mut s = String::from("<a:gradFill><a:gsLst>");
     for stop in &gradient.stops {
-        let alpha = stop
-            .alpha
-            .map(|alpha| alpha.min(100))
-            .or_else(|| (stop.color[3] != 255).then_some((u16::from(stop.color[3]) * 100 / 255) as u8));
+        let alpha = stop.alpha.map(|alpha| alpha.min(100)).or_else(|| (stop.color[3] != 255).then_some((u16::from(stop.color[3]) * 100 / 255) as u8));
         let _ = write!(
             s,
             "<a:gs pos=\"{}\"><a:srgbClr val=\"{:02X}{:02X}{:02X}\"",
@@ -2876,12 +2846,7 @@ fn point_xml(index: u16, point: &gridcraft_model::ChartPointFormat) -> String {
         }
         x.push_str("</c:marker>");
     }
-    if point.pattern.is_some()
-        || point.gradient.is_some()
-        || point.fill_color.is_some()
-        || point.line_color.is_some()
-        || point.line_width.is_some()
-    {
+    if point.pattern.is_some() || point.gradient.is_some() || point.fill_color.is_some() || point.line_color.is_some() || point.line_width.is_some() {
         x.push_str("<c:spPr>");
         // One fill slot, in precedence order: a pattern, a gradient, then a solid fill.
         if let Some(pattern) = point.pattern.as_ref().and_then(pattern_xml) {
@@ -2927,11 +2892,11 @@ fn series_format_xml(spec: &gridcraft_model::ChartSeriesFormat, idx: usize, g: G
     let fill = match picture {
         Some(blip) => blip,
         None => match spec.pattern.as_ref().and_then(pattern_xml) {
-        Some(pattern) => pattern,
-        None => match spec.gradient.as_ref().and_then(|gradient| gradient.sanitized()) {
-            Some(gradient) => gradient_xml(&gradient),
-            None => format!("<a:solidFill>{}</a:solidFill>", spec.fill_color.map(rgba_xml).unwrap_or_else(|| c.clone())),
-        },
+            Some(pattern) => pattern,
+            None => match spec.gradient.as_ref().and_then(|gradient| gradient.sanitized()) {
+                Some(gradient) => gradient_xml(&gradient),
+                None => format!("<a:solidFill>{}</a:solidFill>", spec.fill_color.map(rgba_xml).unwrap_or_else(|| c.clone())),
+            },
         },
     };
     let line = spec.line_color.map(rgba_xml).unwrap_or_else(|| c.clone());
@@ -2953,10 +2918,11 @@ fn series_format_xml(spec: &gridcraft_model::ChartSeriesFormat, idx: usize, g: G
     if matches!(g, G::Line { .. } | G::Scatter { .. }) {
         // Styling a line must retain its marker-free default. Markers are opt-in on
         // ScatterLines, just as they are on a line chart without markers.
-        let marker = spec
-            .marker
-            .as_deref()
-            .unwrap_or(if matches!(g, G::Line { markers: false, .. } | G::Scatter { lines: true }) { "none" } else { "circle" });
+        let marker = spec.marker.as_deref().unwrap_or(if matches!(g, G::Line { markers: false, .. } | G::Scatter { lines: true }) {
+            "none"
+        } else {
+            "circle"
+        });
         let marker = match marker {
             "none" => "none",
             "circle" => "circle",
@@ -3220,11 +3186,7 @@ fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str, sink: &mut dyn 
         }
     }
     inner.push_str(&effects_xml(&style.effects));
-    if inner.is_empty() {
-        format!("<a:{tag}{attrs}/>")
-    } else {
-        format!("<a:{tag}{attrs}>{inner}</a:{tag}>")
-    }
+    if inner.is_empty() { format!("<a:{tag}{attrs}/>") } else { format!("<a:{tag}{attrs}>{inner}</a:{tag}>") }
 }
 
 /// Whether a role sets any text property the native DrawingML can carry.
@@ -3763,11 +3725,8 @@ mod marker_safety_tests {
             for axis in plot.children.iter().filter(|a| matches!(a.name.as_str(), "catAx" | "valAx")) {
                 let grid = axis.child("majorGridlines").unwrap();
                 let surface = read_surface(grid.child("spPr"));
-                let expected = if matches!(axis.child_val("axPos"), Some("b" | "t")) {
-                    &ch.format.vertical_gridline
-                } else {
-                    &ch.format.horizontal_gridline
-                };
+                let expected =
+                    if matches!(axis.child_val("axPos"), Some("b" | "t")) { &ch.format.vertical_gridline } else { &ch.format.horizontal_gridline };
                 assert_eq!(surface.border, expected.color, "{kind:?}");
                 assert_eq!(surface.border_width, expected.width, "{kind:?}");
             }

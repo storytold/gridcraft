@@ -528,11 +528,7 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         if surface.is_empty() {
             let _ = write!(s, "<cx:legend pos=\"{p}\" align=\"ctr\" overlay=\"{}\"/>", u8::from(ch.format.legend_overlay));
         } else {
-            let _ = write!(
-                s,
-                "<cx:legend pos=\"{p}\" align=\"ctr\" overlay=\"{}\">{surface}</cx:legend>",
-                u8::from(ch.format.legend_overlay)
-            );
+            let _ = write!(s, "<cx:legend pos=\"{p}\" align=\"ctr\" overlay=\"{}\">{surface}</cx:legend>", u8::from(ch.format.legend_overlay));
         }
     }
     s.push_str("</cx:chart>");

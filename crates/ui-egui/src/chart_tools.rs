@@ -72,7 +72,12 @@ pub(crate) fn fill_is_modelled(element: ChartElement) -> bool {
 pub(crate) fn line_is_modelled(element: ChartElement) -> bool {
     matches!(
         element,
-        ChartElement::ChartArea | ChartElement::PlotArea | ChartElement::Series(_) | ChartElement::XAxis | ChartElement::YAxis | ChartElement::Gridlines
+        ChartElement::ChartArea
+            | ChartElement::PlotArea
+            | ChartElement::Series(_)
+            | ChartElement::XAxis
+            | ChartElement::YAxis
+            | ChartElement::Gridlines
     )
 }
 

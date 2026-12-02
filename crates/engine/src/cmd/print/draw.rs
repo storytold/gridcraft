@@ -26,7 +26,7 @@ pub(super) struct Look {
     pub(super) cf: Option<crate::cf::CfLook>,
 }
 
-fn cell_look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &mut crate::cf::CfCache) -> Look {
+pub(super) fn cell_look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &mut crate::cf::CfCache) -> Look {
     let mut style = match sh.table_at(c) {
         Some(t) => crate::tables::table_cell_shown_style(wb, si, t, cf.table_edges(sh, t), c),
         None => wb.styles.get(sh.style_id(c)).clone(),
@@ -259,7 +259,8 @@ fn draw_chart_picture(
     let tw = ((dw / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32;
     let th = ((dh / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32;
     let format = image::ImageFormat::from_mime_type(mime);
-    let decoded = cache.entry((std::sync::Arc::as_ptr(data) as usize, data.len(), format)).or_insert_with(|| decode_chart_picture(data, mime, format));
+    let decoded =
+        cache.entry((std::sync::Arc::as_ptr(data) as usize, data.len(), format)).or_insert_with(|| decode_chart_picture(data, mime, format));
     let Some(image) = decoded.as_ref() else { return };
     let Some((mut rgba, pw, ph)) = picture_pixels(image, source, tw, th, alpha) else { return };
     if let Some(poly) = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
@@ -755,8 +756,7 @@ mod image_tests {
     /// A 1×1 opaque-red GIF, BMP and TIFF (43, 58 and 143 bytes).
     const RED_GIF_B64: &str = "R0lGODdhAQABAIEAAP8AAAAAAAAAAAAAACwAAAAAAQABAAAIBAABBAQAOw==";
     const RED_BMP_B64: &str = "Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAADEDgAAxA4AAAAAAAAAAAAAAAD/AA==";
-    const RED_TIFF_B64: &str =
-        "SUkqAAgAAAAKAAABBAABAAAAAQAAAAEBBAABAAAAAQAAAAIBAwADAAAAhgAAAAMBAwABAAAAAQAAAAYBAwABAAAAAgAAABEBBAABAAAAjAAAABUBAwABAAAAAwAAABYBBAABAAAAAQAAABcBBAABAAAAAwAAABwBAwABAAAAAQAAAAAAAAAIAAgACAD/AAA=";
+    const RED_TIFF_B64: &str = "SUkqAAgAAAAKAAABBAABAAAAAQAAAAEBBAABAAAAAQAAAAIBAwADAAAAhgAAAAMBAwABAAAAAQAAAAYBAwABAAAAAgAAABEBBAABAAAAjAAAABUBAwABAAAAAwAAABYBBAABAAAAAQAAABcBBAABAAAAAwAAABwBAwABAAAAAQAAAAAAAAAIAAgACAD/AAA=";
 
     fn red_png() -> std::sync::Arc<Vec<u8>> {
         std::sync::Arc::new(crate::io::base64_decode(RED_PNG_B64).unwrap())
@@ -769,17 +769,7 @@ mod image_tests {
     }
 
     fn image_prim_bytes(data: std::sync::Arc<Vec<u8>>, mime: &str, alpha: f32, source: Option<[f32; 4]>) -> gridcraft_chart::Prim {
-        gridcraft_chart::Prim::Image {
-            x: 10.0,
-            y: 20.0,
-            w: 50.0,
-            h: 50.0,
-            data,
-            mime: mime.into(),
-            alpha,
-            source,
-            clip: None,
-        }
+        gridcraft_chart::Prim::Image { x: 10.0, y: 20.0, w: 50.0, h: 50.0, data, mime: mime.into(), alpha, source, clip: None }
     }
 
     fn image_prim(mime: &str, alpha: f32, source: Option<[f32; 4]>) -> gridcraft_chart::Prim {

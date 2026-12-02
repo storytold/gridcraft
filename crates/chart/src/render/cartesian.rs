@@ -3,12 +3,12 @@ use super::fill;
 use super::frame::{AxisUnit, Bx, CatAxis, ValAxis, frame, on, value_range};
 use super::legend::cat_label;
 use super::lines::{draw_area_run, draw_base_markers, draw_clipped_runs, draw_point_markers, draw_point_segments, inside_plot, style_series};
-use super::points;
 use super::pattern;
+use super::points;
 use super::trend::{draw_trend_labels, draw_trendlines, max_backward, max_forward, max_forward_slots, supports_trendline};
 use super::{
-    Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, MAX_CATS, MAX_LABELS, MAX_MARKERS, MIN_BAR_PX, Prim, Rgba, Scale, SeriesData, TEXT,
-    PointLabel, VAlign, WHITE, clean, configured_scale, fixed_scale, nice_scale, point_label,
+    Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, MAX_CATS, MAX_LABELS, MAX_MARKERS, MIN_BAR_PX, PointLabel, Prim, Rgba, Scale,
+    SeriesData, TEXT, VAlign, WHITE, clean, configured_scale, fixed_scale, nice_scale, point_label,
 };
 
 // ---------------------------------------------------------------- cartesian (column/bar/line/area/combo)
@@ -982,8 +982,7 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             for (j, (p, raw)) in px.iter().zip(pts).enumerate() {
                 if let (Some(p), Some((x, y))) = (p, raw)
                     && inside_plot(*p, plot)
-                    && let Some(label) =
-                        point_label(chart, j, *y, &s.number_format, &s.name, Some(&x_format.format(*x, None)), None)
+                    && let Some(label) = point_label(chart, j, *y, &s.number_format, &s.name, Some(&x_format.format(*x, None)), None)
                 {
                     let (dx, dy, align, valign) = match label.position {
                         Some("center") => (p[0], p[1], HAlign::Center, VAlign::Middle),

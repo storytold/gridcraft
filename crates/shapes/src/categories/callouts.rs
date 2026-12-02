@@ -43,11 +43,7 @@ fn push_arc(points: &mut Vec<[f32; 2]>, cx: f32, cy: f32, r: f32, start: f32, sw
 /// Rectangle (optionally rounded) with a triangular pointer growing out of its bottom edge.
 fn wedge_rect(w: f32, h: f32, rounded: bool) -> Vec<Path> {
     let body_h = WEDGE_BODY * h;
-    let radius = if rounded {
-        (0.16667 * w.min(h)).min(w / 4.0).min(body_h / 4.0)
-    } else {
-        0.0
-    };
+    let radius = if rounded { (0.16667 * w.min(h)).min(w / 4.0).min(body_h / 4.0) } else { 0.0 };
     let tip = wedge_tip(w, h);
     let half_base = 0.13 * w;
     let bx1 = (tip[0] - half_base).max(radius);
@@ -150,10 +146,7 @@ fn line_callout(w: f32, h: f32, segments: usize, accent: bool) -> Vec<Path> {
     let right = w - margin;
     let bottom = h - margin;
 
-    let mut paths = vec![Path {
-        points: vec![[left, top], [right, top], [right, bottom], [left, bottom]],
-        closed: true,
-    }];
+    let mut paths = vec![Path { points: vec![[left, top], [right, top], [right, bottom], [left, bottom]], closed: true }];
 
     if accent {
         let x = left + 0.10 * (right - left);
@@ -163,12 +156,7 @@ fn line_callout(w: f32, h: f32, segments: usize, accent: bool) -> Vec<Path> {
     let pointer = match segments {
         1 => vec![[left, bottom], [0.0, h]],
         2 => vec![[left, bottom], [0.5 * margin, bottom], [0.0, h]],
-        _ => vec![
-            [left, bottom],
-            [0.5 * margin, bottom],
-            [0.5 * margin, h - 0.5 * margin],
-            [0.0, h],
-        ],
+        _ => vec![[left, bottom], [0.5 * margin, bottom], [0.5 * margin, h - 0.5 * margin], [0.0, h]],
     };
     paths.push(Path { points: pointer, closed: false });
     paths
@@ -194,35 +182,11 @@ fn horizontal_arrow(w: f32, h: f32, left: bool) -> Vec<Path> {
     let points = if left {
         let x1 = dx3;
         let x2 = w - w * a4 / 100000.0;
-        vec![
-            [0.0, 0.5 * h],
-            [x1, y1],
-            [x1, y2],
-            [x2, y2],
-            [x2, 0.0],
-            [w, 0.0],
-            [w, h],
-            [x2, h],
-            [x2, y3],
-            [x1, y3],
-            [x1, y4],
-        ]
+        vec![[0.0, 0.5 * h], [x1, y1], [x1, y2], [x2, y2], [x2, 0.0], [w, 0.0], [w, h], [x2, h], [x2, y3], [x1, y3], [x1, y4]]
     } else {
         let x3 = w - dx3;
         let x2 = w * a4 / 100000.0;
-        vec![
-            [0.0, 0.0],
-            [x2, 0.0],
-            [x2, y2],
-            [x3, y2],
-            [x3, y1],
-            [w, 0.5 * h],
-            [x3, y4],
-            [x3, y3],
-            [x2, y3],
-            [x2, h],
-            [0.0, h],
-        ]
+        vec![[0.0, 0.0], [x2, 0.0], [x2, y2], [x3, y2], [x3, y1], [w, 0.5 * h], [x3, y4], [x3, y3], [x2, y3], [x2, h], [0.0, h]]
     };
     polygon(points)
 }
@@ -246,35 +210,11 @@ fn vertical_arrow(w: f32, h: f32, up: bool) -> Vec<Path> {
     let points = if up {
         let y1 = ss * a3 / 100000.0;
         let y2 = h - h * a4 / 100000.0;
-        vec![
-            [0.0, y2],
-            [x2, y2],
-            [x2, y1],
-            [x1, y1],
-            [0.5 * w, 0.0],
-            [x4, y1],
-            [x3, y1],
-            [x3, y2],
-            [w, y2],
-            [w, h],
-            [0.0, h],
-        ]
+        vec![[0.0, y2], [x2, y2], [x2, y1], [x1, y1], [0.5 * w, 0.0], [x4, y1], [x3, y1], [x3, y2], [w, y2], [w, h], [0.0, h]]
     } else {
         let y3 = h - ss * a3 / 100000.0;
         let y2 = h * a4 / 100000.0;
-        vec![
-            [0.0, 0.0],
-            [w, 0.0],
-            [w, y2],
-            [x3, y2],
-            [x3, y3],
-            [x4, y3],
-            [0.5 * w, h],
-            [x1, y3],
-            [x2, y3],
-            [x2, y2],
-            [0.0, y2],
-        ]
+        vec![[0.0, 0.0], [w, 0.0], [w, y2], [x3, y2], [x3, y3], [x4, y3], [0.5 * w, h], [x1, y3], [x2, y3], [x2, y2], [0.0, y2]]
     };
     polygon(points)
 }
@@ -461,7 +401,7 @@ pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{geometry, Category};
+    use crate::{Category, geometry};
 
     const SIZES: [(f32, f32); 3] = [(100.0, 100.0), (200.0, 60.0), (60.0, 200.0)];
 
@@ -472,10 +412,7 @@ mod tests {
     #[test]
     fn all_twenty_three_callouts_are_implemented() {
         assert_eq!(callouts().count(), 23);
-        let fallback = vec![Path {
-            points: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]],
-            closed: true,
-        }];
+        let fallback = vec![Path { points: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]], closed: true }];
         for preset in callouts() {
             assert_ne!(geometry(preset, 100.0, 100.0), fallback, "{} still uses the fallback", preset.xml_name());
         }
@@ -491,11 +428,7 @@ mod tests {
                     assert!(!path.points.is_empty(), "{}: empty path", preset.xml_name());
                     for &[x, y] in &path.points {
                         assert!(x.is_finite() && y.is_finite(), "{}: non-finite point", preset.xml_name());
-                        assert!(
-                            (0.0..=w).contains(&x) && (0.0..=h).contains(&y),
-                            "{}: ({x}, {y}) outside {w}x{h}",
-                            preset.xml_name()
-                        );
+                        assert!((0.0..=w).contains(&x) && (0.0..=h).contains(&y), "{}: ({x}, {y}) outside {w}x{h}", preset.xml_name());
                     }
                 }
             }
@@ -514,40 +447,26 @@ mod tests {
                 continue;
             }
             let paths = geometry(preset, 100.0, 100.0);
-            assert!(
-                paths.iter().any(|p| !p.closed),
-                "{name}: expected a stroked pointer path"
-            );
+            assert!(paths.iter().any(|p| !p.closed), "{name}: expected a stroked pointer path");
         }
     }
 
     #[test]
     fn wedge_callouts_point_past_the_body() {
-        let wedges = [
-            ShapePreset::WedgeRectCallout,
-            ShapePreset::WedgeRoundRectCallout,
-            ShapePreset::WedgeEllipseCallout,
-        ];
+        let wedges = [ShapePreset::WedgeRectCallout, ShapePreset::WedgeRoundRectCallout, ShapePreset::WedgeEllipseCallout];
         for &(w, h) in &SIZES {
             let tip = wedge_tip(w, h);
             for preset in wedges {
                 let paths = geometry(preset, w, h);
                 assert!(
-                    paths
-                        .iter()
-                        .flat_map(|p| &p.points)
-                        .any(|p| (p[0] - tip[0]).abs() < 1e-4 && (p[1] - tip[1]).abs() < 1e-4),
+                    paths.iter().flat_map(|p| &p.points).any(|p| (p[0] - tip[0]).abs() < 1e-4 && (p[1] - tip[1]).abs() < 1e-4),
                     "{}: pointer tip {tip:?} missing",
                     preset.xml_name()
                 );
 
                 let centroid = [0.5 * w, 0.5 * WEDGE_BODY * h];
                 let distance = ((tip[0] - centroid[0]).powi(2) + (tip[1] - centroid[1]).powi(2)).sqrt();
-                assert!(
-                    distance > 0.25 * h,
-                    "{}: tip {tip:?} is not outside the body centroid {centroid:?}",
-                    preset.xml_name()
-                );
+                assert!(distance > 0.25 * h, "{}: tip {tip:?} is not outside the body centroid {centroid:?}", preset.xml_name());
                 assert!(tip[1] > WEDGE_BODY * h, "{}: tip is not below the body", preset.xml_name());
             }
         }

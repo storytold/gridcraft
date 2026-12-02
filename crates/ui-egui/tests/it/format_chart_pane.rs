@@ -43,10 +43,7 @@ fn chart_session(kind: &str) -> (Session, u32) {
     let mut session = Session::new();
     session.new_workbook();
     session
-        .execute(
-            "range.setValues",
-            json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}),
-        )
+        .execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))
         .unwrap();
     session.execute("selection.set", json!({"range": "A1:C4"})).unwrap();
     let mut params = json!({"type": kind, "at": "E3"});
@@ -156,16 +153,8 @@ fn size_page_shows_height_and_width_in_inches() {
     h.state_mut().session.execute("chart.set", json!({"chart": id, "width": 300.0, "height": 200.0})).unwrap();
     h.run_steps(2);
     click_pane_button(&mut h, "Size & Properties");
-    assert_eq!(
-        h.get_by_role_and_label(Role::SpinButton, "Height").value().as_deref(),
-        Some("2.78\""),
-        "200 points is 2.78 inches"
-    );
-    assert_eq!(
-        h.get_by_role_and_label(Role::SpinButton, "Width").value().as_deref(),
-        Some("4.17\""),
-        "300 points is 4.17 inches"
-    );
+    assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Height").value().as_deref(), Some("2.78\""), "200 points is 2.78 inches");
+    assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Width").value().as_deref(), Some("4.17\""), "300 points is 4.17 inches");
 }
 
 /// Typing the displayed hundredths keeps the chart's exact stored points; a new inch value
@@ -225,10 +214,7 @@ fn legend_pane_has_its_options_section_and_alt_text() {
     let (mut h, _) = open_pane();
     select_element(&mut h, "Chart Area", "Legend");
     assert!(h.query_by_label("Format Legend").is_some(), "the header names the legend");
-    assert!(
-        h.get_all_by_role_and_label(Role::Button, "Legend Options").any(|n| n.rect().left() > 800.0),
-        "the legend-options tab is shown"
-    );
+    assert!(h.get_all_by_role_and_label(Role::Button, "Legend Options").any(|n| n.rect().left() > 800.0), "the legend-options tab is shown");
     assert_sections_in_order(&h, &["Legend Options", "Alt Text"]);
 }
 
@@ -237,10 +223,7 @@ fn series_pane_has_a_single_series_tab_and_line_and_marker_sub_tabs() {
     let (mut h, _) = open_pane();
     select_element(&mut h, "Chart Area", "Series 1 — North");
     assert!(h.query_by_label("Format Data Series").is_some(), "the header names the series");
-    assert!(
-        h.get_all_by_role_and_label(Role::Button, "Series Options").any(|n| n.rect().left() > 800.0),
-        "the series tab is shown"
-    );
+    assert!(h.get_all_by_role_and_label(Role::Button, "Series Options").any(|n| n.rect().left() > 800.0), "the series tab is shown");
     assert!(h.get_all_by_role_and_label(Role::Button, "Marker").any(|n| n.rect().left() > 800.0), "the marker sub-tab is shown");
     assert_sections_in_order(&h, &["Line", "Alt Text"]);
 }
@@ -288,10 +271,7 @@ fn picking_a_point_and_setting_a_fill_writes_its_override() {
 #[test]
 fn clearing_a_point_restores_the_series_value_in_one_chart_set() {
     let (mut h, id) = open_pane();
-    h.state_mut()
-        .session
-        .execute("chart.set", json!({"chart": id, "format": {"series": {"0": {"fill_color": [10, 20, 30, 255]}}}}))
-        .unwrap();
+    h.state_mut().session.execute("chart.set", json!({"chart": id, "format": {"series": {"0": {"fill_color": [10, 20, 30, 255]}}}})).unwrap();
     h.run_steps(2);
     select_element(&mut h, "Chart Area", "Series 1 — North");
     pick_point(&mut h, "Point 2");
@@ -326,10 +306,7 @@ fn effects_tile_shows_the_excel_effect_sections() {
     assert_sections_in_order(&h, &["Presets", "Shadow", "Glow", "Soft Edges", "Reflection", "Blur", "3-D Format"]);
     h.get_by_role_and_label(Role::DisclosureTriangle, "3-D Format").click_accesskit();
     h.run_steps(2);
-    assert!(
-        h.query_by_label_contains("3-D format").is_some(),
-        "the unmodelled 3-D controls explain why they are disabled"
-    );
+    assert!(h.query_by_label_contains("3-D format").is_some(), "the unmodelled 3-D controls explain why they are disabled");
 }
 
 #[test]
@@ -378,10 +355,7 @@ fn the_effects_tile_binds_the_selected_series_effects() {
     click_pane_button(&mut h, "Shadow Below");
     let format = chart_format(&h, id);
     assert!(format.chart_area.effects.is_default(), "the chart area keeps its own block");
-    assert!(
-        format.series.get(&0).expect("the series format is stored").effects.outer_shadow.is_some(),
-        "the preset lands on the selected series"
-    );
+    assert!(format.series.get(&0).expect("the series format is stored").effects.outer_shadow.is_some(), "the preset lands on the selected series");
 }
 
 #[test]
@@ -469,11 +443,7 @@ fn a_radial_gradient_keeps_its_path_and_drops_the_angle() {
     assert_eq!(gradient.angle, None, "a radial gradient has no linear angle");
     assert_eq!(gradient.path, Some(ChartGradientPath::Circle));
     click_fill_radio(&mut h, "Rectangle");
-    assert_eq!(
-        chart_area_gradient(&h, id).and_then(|gradient| gradient.path),
-        Some(ChartGradientPath::Rect),
-        "the path radios choose another shape"
-    );
+    assert_eq!(chart_area_gradient(&h, id).and_then(|gradient| gradient.path), Some(ChartGradientPath::Rect), "the path radios choose another shape");
 }
 
 #[test]
@@ -481,10 +451,7 @@ fn the_stops_editor_guards_two_to_ten_stops() {
     let (mut h, id) = open_pane();
     open_fill_section(&mut h);
     click_fill_radio(&mut h, "Gradient Fill");
-    assert!(
-        h.get_by_label("Remove Stop 1").accesskit_node().is_disabled(),
-        "two stops is the minimum, so no stop can be removed"
-    );
+    assert!(h.get_by_label("Remove Stop 1").accesskit_node().is_disabled(), "two stops is the minimum, so no stop can be removed");
     let sets = chart_set_count(&h);
     click_pane_button(&mut h, "Remove Stop 1");
     assert_eq!(chart_set_count(&h), sets, "a disabled remove sends nothing");
@@ -501,10 +468,7 @@ fn the_stops_editor_guards_two_to_ten_stops() {
         click_pane_button(&mut h, &format!("Remove Stop {n}"));
     }
     assert_eq!(chart_area_gradient(&h, id).expect("the gradient stays").stops.len(), 2);
-    assert!(
-        h.get_by_label("Remove Stop 1").accesskit_node().is_disabled(),
-        "removal stops at the second stop"
-    );
+    assert!(h.get_by_label("Remove Stop 1").accesskit_node().is_disabled(), "removal stops at the second stop");
 }
 
 #[test]
@@ -667,10 +631,7 @@ fn picture_tiling_toggles_the_tile_in_one_chart_set() {
     assert_eq!(chart_set_count(&h), sets + 1, "the toggle is one chart.set");
     h.get_by_label("Tile Picture").click_accesskit();
     h.run_steps(2);
-    assert!(
-        chart_format(&h, id).chart_area.picture.expect("the picture stays").tile.is_none(),
-        "clearing the toggle drops the tiling"
-    );
+    assert!(chart_format(&h, id).chart_area.picture.expect("the picture stays").tile.is_none(), "clearing the toggle drops the tiling");
     std::fs::remove_file(path).unwrap();
 }
 
@@ -706,10 +667,7 @@ fn the_picture_fill_binds_the_text_role() {
     h.get_all_by_role_and_label(Role::Button, "Text Options").find(|node| node.rect().left() > 800.0).unwrap().click();
     h.run_steps(2);
     pick_picture_fill(&mut h);
-    assert!(
-        chart_format(&h, id).text.get("chart").and_then(|text| text.picture.clone()).is_some(),
-        "the text role takes a picture"
-    );
+    assert!(chart_format(&h, id).text.get("chart").and_then(|text| text.picture.clone()).is_some(), "the text role takes a picture");
     std::fs::remove_file(path).unwrap();
 }
 
@@ -772,9 +730,7 @@ fn axis_display_units_write_the_divisor_and_the_label() {
     let combo = h
         .get_all_by_role(Role::ComboBox)
         .find(|node| {
-            node.rect().left() > 800.0
-                && node.value().as_deref() == Some("None")
-                && (node.rect().center().y - label.center().y).abs() < 12.0
+            node.rect().left() > 800.0 && node.value().as_deref() == Some("None") && (node.rect().center().y - label.center().y).abs() < 12.0
         })
         .expect("the axis page offers a display-units selector");
     combo.click_accesskit();
@@ -836,14 +792,8 @@ fn unsupported_data_label_positions_are_disabled() {
         .expect("the label page offers a Position selector")
         .click_accesskit();
     h.run_steps(3);
-    assert!(
-        h.get_by_role_and_label(Role::Button, "Inside Base").accesskit_node().is_disabled(),
-        "a line chart cannot place labels inside a base"
-    );
-    assert!(
-        !h.get_by_role_and_label(Role::Button, "Above").accesskit_node().is_disabled(),
-        "Above is a line-chart position"
-    );
+    assert!(h.get_by_role_and_label(Role::Button, "Inside Base").accesskit_node().is_disabled(), "a line chart cannot place labels inside a base");
+    assert!(!h.get_by_role_and_label(Role::Button, "Above").accesskit_node().is_disabled(), "Above is a line-chart position");
     h.get_by_role_and_label(Role::Button, "Above").click_accesskit();
     h.run_steps(3);
     assert_eq!(

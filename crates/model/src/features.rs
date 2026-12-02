@@ -2526,12 +2526,7 @@ mod tests {
         assert!(plain.is_default());
 
         let format = ChartFormat {
-            legend: ChartSurface {
-                fill: Some([1, 2, 3, 255]),
-                border: Some([4, 5, 6, 255]),
-                border_width: Some(1.25),
-                ..Default::default()
-            },
+            legend: ChartSurface { fill: Some([1, 2, 3, 255]), border: Some([4, 5, 6, 255]), border_width: Some(1.25), ..Default::default() },
             ..Default::default()
         };
         assert!(!format.is_default(), "a formatted legend is a real override");
@@ -2649,10 +2644,7 @@ mod tests {
         let format = ChartFormat { data_label_options: Some(ChartDataLabels::default()), ..Default::default() };
         assert!(!format.is_default(), "an explicit label block is an override");
 
-        let format = ChartFormat {
-            data_label_options: Some(ChartDataLabels { show_series_name: true, ..Default::default() }),
-            ..Default::default()
-        };
+        let format = ChartFormat { data_label_options: Some(ChartDataLabels { show_series_name: true, ..Default::default() }), ..Default::default() };
         let json = serde_json::to_string(&format).expect("serialize");
         let back: ChartFormat = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, format);

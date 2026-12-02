@@ -1,9 +1,7 @@
 //! A chart's native DrawingML wins over the GridCraft format extension; the extension is only a
 //! fallback for properties the native surface cannot state.
 
-use gridcraft_model::{
-    Anchor, Chart, ChartFormat, ChartKind, ChartTextFormat, Color, LegendPos, Series, Workbook,
-};
+use gridcraft_model::{Anchor, Chart, ChartFormat, ChartKind, ChartTextFormat, Color, LegendPos, Series, Workbook};
 
 const EXT_URI: &str = "{CE01AC23-6FC7-453A-BE98-475249444346}";
 
@@ -11,9 +9,7 @@ const EXT_URI: &str = "{CE01AC23-6FC7-453A-BE98-475249444346}";
 fn chart_xml(title: &str, series: &str, ext_json: Option<&str>) -> String {
     let ext = ext_json
         .map(|json| {
-            format!(
-                r#"<c:extLst><c:ext uri="{EXT_URI}"><gc:format xmlns:gc="urn:gridcraft:chart-format:1">{json}</gc:format></c:ext></c:extLst>"#
-            )
+            format!(r#"<c:extLst><c:ext uri="{EXT_URI}"><gc:format xmlns:gc="urn:gridcraft:chart-format:1">{json}</gc:format></c:ext></c:extLst>"#)
         })
         .unwrap_or_default();
     format!(
@@ -60,12 +56,7 @@ fn titled_chart() -> Chart {
         kind: ChartKind::ColumnClustered,
         anchor: Anchor::default(),
         title: Some("Styled".into()),
-        series: vec![Series {
-            name: Some("Sales".into()),
-            values: "{1,2,3}".into(),
-            categories: Some("{1,2,3}".into()),
-            ..Default::default()
-        }],
+        series: vec![Series { name: Some("Sales".into()), values: "{1,2,3}".into(), categories: Some("{1,2,3}".into()), ..Default::default() }],
         legend: LegendPos::Bottom,
         data_labels: false,
         data_table: None,
@@ -85,15 +76,13 @@ fn titled_chart() -> Chart {
 #[test]
 fn title_colour_and_size_are_written_on_the_native_run_and_read_back() {
     let mut ch = titled_chart();
-    ch.format.text.insert(
-        "title".into(),
-        ChartTextFormat { size: Some(18.0), bold: Some(true), color: Some([0xFF, 0, 0, 255]), ..Default::default() },
-    );
+    ch.format
+        .text
+        .insert("title".into(), ChartTextFormat { size: Some(18.0), bold: Some(true), color: Some([0xFF, 0, 0, 255]), ..Default::default() });
     let xml = crate::chart::write_chart(&Workbook::default(), 0, &ch, "Book1");
     let root = crate::xml::parse(xml.as_bytes()).expect("chart XML");
-    let run = root
-        .path(&["chart", "title", "tx", "rich", "p", "r", "rPr"])
-        .unwrap_or_else(|| panic!("the title run must carry its own properties: {xml}"));
+    let run =
+        root.path(&["chart", "title", "tx", "rich", "p", "r", "rPr"]).unwrap_or_else(|| panic!("the title run must carry its own properties: {xml}"));
     assert_eq!(run.attr("sz"), Some("1800"));
     assert_eq!(run.attr("b"), Some("1"));
     assert_eq!(run.path(&["solidFill", "srgbClr"]).and_then(|c| c.attr("val")), Some("FF0000"), "{xml}");

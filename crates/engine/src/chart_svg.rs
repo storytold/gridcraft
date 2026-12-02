@@ -104,9 +104,8 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                 }
                 let crop = source.and_then(full_crop);
                 // A degenerate polygon would clip everything away; drop it as the chart crate does.
-                let clip: Option<&[[f32; 2]]> = clip
-                    .as_deref()
-                    .filter(|pts| pts.len() >= 3 && pts.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
+                let clip: Option<&[[f32; 2]]> =
+                    clip.as_deref().filter(|pts| pts.len() >= 3 && pts.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
                 // The full picture is scaled so that its crop lands on the box, then clipped
                 // to the box: the part outside the crop is never shown.
                 let (ix, iy, iw, ih) = match crop {
@@ -392,7 +391,7 @@ mod tests {
         assert!(svg.contains("href=\"data:image/jpeg;base64,"), "{svg}");
         // The crop is half the picture's width: the whole picture is twice the box wide and
         // starts half a box to the left, so the crop lands exactly on the box.
-        assert!(svg.contains("<image x=\"-10\" y=\"20\" width=\"80\" height=\"40\"") , "{svg}");
+        assert!(svg.contains("<image x=\"-10\" y=\"20\" width=\"80\" height=\"40\""), "{svg}");
         assert!(svg.contains("<clipPath id=\"img-clip-"), "{svg}");
         assert!(svg.contains("<rect x=\"10\" y=\"20\" width=\"40\" height=\"20\"/>"), "{svg}");
         assert!(svg.contains("clip-path=\"url(#img-clip-"), "{svg}");

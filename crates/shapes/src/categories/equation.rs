@@ -58,20 +58,7 @@ fn math_plus(w: f32, h: f32) -> Vec<Path> {
     let y3 = vc + arm;
     let y4 = vc + outer_y;
 
-    polygon(vec![
-        [x1, y2],
-        [x2, y2],
-        [x2, y1],
-        [x3, y1],
-        [x3, y2],
-        [x4, y2],
-        [x4, y3],
-        [x3, y3],
-        [x3, y4],
-        [x2, y4],
-        [x2, y3],
-        [x1, y3],
-    ])
+    polygon(vec![[x1, y2], [x2, y2], [x2, y1], [x3, y1], [x3, y2], [x4, y2], [x4, y3], [x3, y3], [x3, y4], [x2, y4], [x2, y3], [x1, y3]])
 }
 
 fn math_minus(w: f32, h: f32) -> Vec<Path> {
@@ -120,15 +107,7 @@ fn math_divide(w: f32, h: f32) -> Vec<Path> {
     vec![
         Path { points: circle(hc, upper_centre, radius), closed: true },
         Path { points: circle(hc, lower_centre, radius), closed: true },
-        Path {
-            points: vec![
-                [bar_left, bar_top],
-                [bar_right, bar_top],
-                [bar_right, bar_bottom],
-                [bar_left, bar_bottom],
-            ],
-            closed: true,
-        },
+        Path { points: vec![[bar_left, bar_top], [bar_right, bar_top], [bar_right, bar_bottom], [bar_left, bar_bottom]], closed: true },
     ]
 }
 
@@ -145,14 +124,8 @@ fn math_equal(w: f32, h: f32) -> Vec<Path> {
     let lower_bottom = vc + offset + bar_thickness;
 
     vec![
-        Path {
-            points: vec![[x1, upper_top], [x2, upper_top], [x2, upper_bottom], [x1, upper_bottom]],
-            closed: true,
-        },
-        Path {
-            points: vec![[x1, lower_top], [x2, lower_top], [x2, lower_bottom], [x1, lower_bottom]],
-            closed: true,
-        },
+        Path { points: vec![[x1, upper_top], [x2, upper_top], [x2, upper_bottom], [x1, upper_bottom]], closed: true },
+        Path { points: vec![[x1, lower_top], [x2, lower_top], [x2, lower_bottom], [x1, lower_bottom]], closed: true },
     ]
 }
 
@@ -160,12 +133,7 @@ fn math_not_equal(w: f32, h: f32) -> Vec<Path> {
     let mut paths = math_equal(w, h);
 
     // A full-height slash from bottom-left to top-right, wide enough to read as a stroke.
-    let slash = vec![
-        [w * 0.28, h],
-        [w * 0.42, h],
-        [w * 0.78, 0.0],
-        [w * 0.64, 0.0],
-    ];
+    let slash = vec![[w * 0.28, h], [w * 0.42, h], [w * 0.78, 0.0], [w * 0.64, 0.0]];
     paths.push(Path { points: slash, closed: true });
     paths
 }
@@ -195,11 +163,7 @@ mod tests {
                     assert!(path.closed, "{}: open path", preset.xml_name());
                     assert!(path.points.len() >= 3, "{}: degenerate path", preset.xml_name());
                     for &[x, y] in &path.points {
-                        assert!(
-                            (0.0..=w).contains(&x) && (0.0..=h).contains(&y),
-                            "{}: ({x}, {y}) outside {w}x{h}",
-                            preset.xml_name()
-                        );
+                        assert!((0.0..=w).contains(&x) && (0.0..=h).contains(&y), "{}: ({x}, {y}) outside {w}x{h}", preset.xml_name());
                     }
                 }
             }

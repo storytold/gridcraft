@@ -19,15 +19,7 @@ const ELLIPSE_STEPS: usize = 32;
 /// Append an arc's samples, excluding the current point, which must already be present.
 ///
 /// Angles are radians in the local y-down frame: `0` points right, `PI/2` points down.
-fn push_arc(
-    points: &mut Vec<[f32; 2]>,
-    cx: f32,
-    cy: f32,
-    rx: f32,
-    ry: f32,
-    start: f32,
-    sweep: f32,
-) {
+fn push_arc(points: &mut Vec<[f32; 2]>, cx: f32, cy: f32, rx: f32, ry: f32, start: f32, sweep: f32) {
     for step in 1..=ARC_STEPS {
         let angle = start + sweep * step as f32 / ARC_STEPS as f32;
         points.push([cx + rx * angle.cos(), cy + ry * angle.sin()]);
@@ -40,14 +32,8 @@ fn push_cubic(points: &mut Vec<[f32; 2]>, control1: [f32; 2], control2: [f32; 2]
     for step in 1..=BEZIER_STEPS {
         let t = step as f32 / BEZIER_STEPS as f32;
         let u = 1.0 - t;
-        let x = u * u * u * start[0]
-            + 3.0 * u * u * t * control1[0]
-            + 3.0 * u * t * t * control2[0]
-            + t * t * t * end[0];
-        let y = u * u * u * start[1]
-            + 3.0 * u * u * t * control1[1]
-            + 3.0 * u * t * t * control2[1]
-            + t * t * t * end[1];
+        let x = u * u * u * start[0] + 3.0 * u * u * t * control1[0] + 3.0 * u * t * t * control2[0] + t * t * t * end[0];
+        let y = u * u * u * start[1] + 3.0 * u * u * t * control1[1] + 3.0 * u * t * t * control2[1] + t * t * t * end[1];
         points.push([x, y]);
     }
 }
@@ -118,12 +104,7 @@ fn document(w: f32, h: f32) -> Vec<Path> {
     let y1 = h * 17322.0 / 21600.0;
     let y2 = h * 20172.0 / 21600.0;
     let mut points = vec![[0.0, 0.0], [w, 0.0], [w, y1]];
-    push_cubic(
-        &mut points,
-        [w / 2.0, y1],
-        [w / 2.0, h * 23922.0 / 21600.0],
-        [0.0, y2],
-    );
+    push_cubic(&mut points, [w / 2.0, y1], [w / 2.0, h * 23922.0 / 21600.0], [0.0, y2]);
     closed(points)
 }
 
@@ -136,42 +117,23 @@ fn multidocument(w: f32, h: f32) -> Vec<Path> {
 
     // Front sheet.
     let mut front = vec![[0.0, y8]];
-    push_cubic(
-        &mut front,
-        [x3, sy(23542.0)],
-        [x3, sy(18022.0)],
-        [x5, sy(18022.0)],
-    );
+    push_cubic(&mut front, [x3, sy(23542.0)], [x3, sy(18022.0)], [x5, sy(18022.0)]);
     line_to(&mut front, x5, y2);
     line_to(&mut front, 0.0, y2);
 
     // Middle sheet.
     let mut middle = vec![[sx(1532.0), y2], [sx(1532.0), sy(1815.0)], [sx(20000.0), sy(1815.0)]];
     line_to(&mut middle, sx(20000.0), sy(16252.0));
-    push_cubic(
-        &mut middle,
-        [sx(19298.0), sy(16252.0)],
-        [sx(18595.0), sy(16352.0)],
-        [x5, sy(16352.0)],
-    );
+    push_cubic(&mut middle, [sx(19298.0), sy(16252.0)], [sx(18595.0), sy(16352.0)], [x5, sy(16352.0)]);
     line_to(&mut middle, x5, y2);
 
     // Back sheet.
     let mut back = vec![[sx(2972.0), sy(1815.0)], [sx(2972.0), 0.0], [w, 0.0]];
     line_to(&mut back, w, sy(14392.0));
-    push_cubic(
-        &mut back,
-        [sx(20800.0), sy(14392.0)],
-        [sx(20000.0), sy(14467.0)],
-        [sx(20000.0), sy(14467.0)],
-    );
+    push_cubic(&mut back, [sx(20800.0), sy(14392.0)], [sx(20000.0), sy(14467.0)], [sx(20000.0), sy(14467.0)]);
     line_to(&mut back, sx(20000.0), sy(1815.0));
 
-    vec![
-        Path { points: front, closed: true },
-        Path { points: middle, closed: true },
-        Path { points: back, closed: true },
-    ]
+    vec![Path { points: front, closed: true }, Path { points: middle, closed: true }, Path { points: back, closed: true }]
 }
 
 /// `flowChartPredefinedProcess`: a process box with two vertical rules.
@@ -274,49 +236,23 @@ fn delay(w: f32, h: f32) -> Vec<Path> {
 
 pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
     match preset {
-        ShapePreset::FlowChartProcess => {
-            polygon(&[[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]])
-        }
+        ShapePreset::FlowChartProcess => polygon(&[[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]),
         ShapePreset::FlowChartAlternateProcess => round_rect(w, h, w.min(h) / 6.0),
-        ShapePreset::FlowChartDecision => {
-            polygon(&[[w / 2.0, 0.0], [w, h / 2.0], [w / 2.0, h], [0.0, h / 2.0]])
-        }
-        ShapePreset::FlowChartInputOutput => polygon(&[
-            [0.0, h],
-            [w / 5.0, 0.0],
-            [w, 0.0],
-            [w * 4.0 / 5.0, h],
-        ]),
+        ShapePreset::FlowChartDecision => polygon(&[[w / 2.0, 0.0], [w, h / 2.0], [w / 2.0, h], [0.0, h / 2.0]]),
+        ShapePreset::FlowChartInputOutput => polygon(&[[0.0, h], [w / 5.0, 0.0], [w, 0.0], [w * 4.0 / 5.0, h]]),
         ShapePreset::FlowChartPredefinedProcess => predefined_process(w, h),
         ShapePreset::FlowChartInternalStorage => internal_storage(w, h),
         ShapePreset::FlowChartDocument => document(w, h),
         ShapePreset::FlowChartMultidocument => multidocument(w, h),
         ShapePreset::FlowChartTerminator => stadium(w, h, w * 3475.0 / 21600.0),
-        ShapePreset::FlowChartPreparation => polygon(&[
-            [0.0, h / 2.0],
-            [w / 5.0, 0.0],
-            [w * 4.0 / 5.0, 0.0],
-            [w, h / 2.0],
-            [w * 4.0 / 5.0, h],
-            [w / 5.0, h],
-        ]),
-        ShapePreset::FlowChartManualInput => {
-            polygon(&[[0.0, h / 5.0], [w, 0.0], [w, h], [0.0, h]])
+        ShapePreset::FlowChartPreparation => {
+            polygon(&[[0.0, h / 2.0], [w / 5.0, 0.0], [w * 4.0 / 5.0, 0.0], [w, h / 2.0], [w * 4.0 / 5.0, h], [w / 5.0, h]])
         }
-        ShapePreset::FlowChartManualOperation => {
-            polygon(&[[0.0, 0.0], [w, 0.0], [w * 4.0 / 5.0, h], [w / 5.0, h]])
-        }
+        ShapePreset::FlowChartManualInput => polygon(&[[0.0, h / 5.0], [w, 0.0], [w, h], [0.0, h]]),
+        ShapePreset::FlowChartManualOperation => polygon(&[[0.0, 0.0], [w, 0.0], [w * 4.0 / 5.0, h], [w / 5.0, h]]),
         ShapePreset::FlowChartConnector => vec![ellipse(w, h)],
-        ShapePreset::FlowChartOffpageConnector => polygon(&[
-            [0.0, 0.0],
-            [w, 0.0],
-            [w, h * 4.0 / 5.0],
-            [w / 2.0, h],
-            [0.0, h * 4.0 / 5.0],
-        ]),
-        ShapePreset::FlowChartPunchedCard => {
-            polygon(&[[0.0, h / 5.0], [w / 5.0, 0.0], [w, 0.0], [w, h], [0.0, h]])
-        }
+        ShapePreset::FlowChartOffpageConnector => polygon(&[[0.0, 0.0], [w, 0.0], [w, h * 4.0 / 5.0], [w / 2.0, h], [0.0, h * 4.0 / 5.0]]),
+        ShapePreset::FlowChartPunchedCard => polygon(&[[0.0, h / 5.0], [w / 5.0, 0.0], [w, 0.0], [w, h], [0.0, h]]),
         ShapePreset::FlowChartPunchedTape => punched_tape(w, h),
         ShapePreset::FlowChartSummingJunction => {
             let mut paths = vec![ellipse(w, h)];
@@ -333,21 +269,9 @@ pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
             paths.push(open(vec![[0.0, h / 2.0], [w, h / 2.0]]));
             paths
         }
-        ShapePreset::FlowChartCollate => polygon(&[
-            [0.0, 0.0],
-            [w, 0.0],
-            [w / 2.0, h / 2.0],
-            [w, h],
-            [0.0, h],
-            [w / 2.0, h / 2.0],
-        ]),
+        ShapePreset::FlowChartCollate => polygon(&[[0.0, 0.0], [w, 0.0], [w / 2.0, h / 2.0], [w, h], [0.0, h], [w / 2.0, h / 2.0]]),
         ShapePreset::FlowChartSort => {
-            let mut paths = polygon(&[
-                [0.0, h / 2.0],
-                [w / 2.0, 0.0],
-                [w, h / 2.0],
-                [w / 2.0, h],
-            ]);
+            let mut paths = polygon(&[[0.0, h / 2.0], [w / 2.0, 0.0], [w, h / 2.0], [w / 2.0, h]]);
             paths.push(open(vec![[0.0, h / 2.0], [w, h / 2.0]]));
             paths
         }
@@ -377,9 +301,7 @@ mod tests {
     const SIZES: [(f32, f32); 4] = [(120.0, 80.0), (40.0, 140.0), (90.0, 90.0), (2.0, 2.0)];
 
     fn presets() -> impl Iterator<Item = ShapePreset> {
-        ShapePreset::ALL
-            .into_iter()
-            .filter(|preset| preset.category() == Category::Flowchart)
+        ShapePreset::ALL.into_iter().filter(|preset| preset.category() == Category::Flowchart)
     }
 
     #[test]
@@ -392,14 +314,8 @@ mod tests {
                 for path in &paths {
                     assert!(!path.points.is_empty(), "{preset:?}: empty path");
                     for &[x, y] in &path.points {
-                        assert!(
-                            x.is_finite() && y.is_finite(),
-                            "{preset:?}: non-finite point {x},{y}"
-                        );
-                        assert!(
-                            (-0.01..=w + 0.01).contains(&x) && (-0.01..=h + 0.01).contains(&y),
-                            "{preset:?}: ({x}, {y}) outside {w}x{h}"
-                        );
+                        assert!(x.is_finite() && y.is_finite(), "{preset:?}: non-finite point {x},{y}");
+                        assert!((-0.01..=w + 0.01).contains(&x) && (-0.01..=h + 0.01).contains(&y), "{preset:?}: ({x}, {y}) outside {w}x{h}");
                     }
                 }
             }
@@ -412,9 +328,6 @@ mod tests {
         assert_eq!(paths.len(), 1);
         assert!(paths[0].closed);
         assert_eq!(paths[0].points.len(), 4);
-        assert_eq!(
-            paths[0].points,
-            vec![[50.0, 0.0], [100.0, 30.0], [50.0, 60.0], [0.0, 30.0]]
-        );
+        assert_eq!(paths[0].points, vec![[50.0, 0.0], [100.0, 30.0], [50.0, 60.0], [0.0, 30.0]]);
     }
 }

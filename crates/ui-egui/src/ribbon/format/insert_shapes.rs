@@ -5,15 +5,15 @@
 //! Each tile paints the preset's own [`gridcraft_shapes::geometry`] — the same paths the sheet and
 //! PDF output use — filled with a translucent accent and stroked with the accent. The grid carries
 //! no text labels; the preset's English label is its accessible name and hover text.
-use egui::{pos2, vec2, Color32, Layout, Rect, Response, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
+use egui::{Color32, Layout, Rect, Response, RichText, ScrollArea, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use gridcraft_engine::model::Chart;
-use gridcraft_shapes::{geometry, Category, ShapePreset};
+use gridcraft_shapes::{Category, ShapePreset, geometry};
 use serde_json::json;
 
+use crate::SheetApp;
 use crate::icons::Icon;
 use crate::theme::Tokens;
 use crate::widgets::tr;
-use crate::SheetApp;
 
 use super::disabled_big;
 

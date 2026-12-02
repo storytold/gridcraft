@@ -310,12 +310,8 @@ fn a_second_window_does_not_reset_the_first_windows_table_design_tab() {
 fn session_with_chart() -> (Session, u32) {
     let mut session = Session::new();
     session.new_workbook();
-    session
-        .execute("range.setValues", json!({"range": "A1", "values": [["", "Sales", "Cost"], ["Jan", 10, 4], ["Feb", 12, 5]]}))
-        .unwrap();
-    let id = session
-        .execute("insert.chart", json!({"range": "A1:C3", "type": "column", "at": "E3", "width": 300, "height": 200}))
-        .unwrap()["chart"]
+    session.execute("range.setValues", json!({"range": "A1", "values": [["", "Sales", "Cost"], ["Jan", 10, 4], ["Feb", 12, 5]]})).unwrap();
+    let id = session.execute("insert.chart", json!({"range": "A1:C3", "type": "column", "at": "E3", "width": 300, "height": 200})).unwrap()["chart"]
         .as_u64()
         .unwrap() as u32;
     (session, id)
@@ -370,7 +366,7 @@ fn format_tab_paints_its_seven_group_labels_in_order() {
     h.state_mut().ui.ribbon_tab = "Format".into();
     h.run_steps(3);
     let mut xs = Vec::new();
-    for label in ["Current Selection", "Insert Shapes", "Shape Styles", "WordArt Styles", "Accessibility", "Arrange", "Size"] {
+    for label in ["Current Selection", "Insert Shapes", "Shape Styles", "Text Effects", "Accessibility", "Arrange", "Size"] {
         let x = h
             .output()
             .shapes
@@ -399,7 +395,11 @@ fn size_group_shows_both_fields_and_commits_one_width_edit() {
 
     let height = h.get_by_role_and_label(Role::SpinButton, "Height");
     let width = h.get_by_role_and_label(Role::SpinButton, "Width");
-    assert!(height.value().as_deref().is_some_and(|v| v.contains("2.78")), "the Height field shows the anchor height in inches: {:?}", height.value());
+    assert!(
+        height.value().as_deref().is_some_and(|v| v.contains("2.78")),
+        "the Height field shows the anchor height in inches: {:?}",
+        height.value()
+    );
     assert!(width.value().as_deref().is_some_and(|v| v.contains("4.17")), "the Width field shows the anchor width in inches: {:?}", width.value());
     assert!(h.query_by_label("Increase Width").is_some(), "Width has an up stepper");
     assert!(h.query_by_label("Decrease Width").is_some(), "Width has a down stepper");

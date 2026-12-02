@@ -115,10 +115,7 @@ fn units_opacity_and_angles_are_written_and_read_back() {
         ),
         "{xml}"
     );
-    assert!(
-        xml.contains(r#"<a:glow rad="63500"><a:srgbClr val="4472C4"><a:alpha val="40000"/></a:srgbClr></a:glow>"#),
-        "{xml}"
-    );
+    assert!(xml.contains(r#"<a:glow rad="63500"><a:srgbClr val="4472C4"><a:alpha val="40000"/></a:srgbClr></a:glow>"#), "{xml}");
     assert_eq!(xml.matches("<a:effectLst>").count(), 1, "one surface effect list");
 
     let back = read(&native_only(&xml));
@@ -174,10 +171,16 @@ fn a_default_chart_writes_no_effect_list() {
 #[test]
 fn native_effects_override_the_extension() {
     let stored = ChartFormat {
-        chart_area: ChartSurface { effects: ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 2.0 }), ..Default::default() }, ..Default::default() },
+        chart_area: ChartSurface {
+            effects: ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 2.0 }), ..Default::default() },
+            ..Default::default()
+        },
         series: [(
             0,
-            ChartSeriesFormat { effects: ChartEffects { glow: Some(ChartGlow { radius: Some(9.0), ..Default::default() }), ..Default::default() }, ..Default::default() },
+            ChartSeriesFormat {
+                effects: ChartEffects { glow: Some(ChartGlow { radius: Some(9.0), ..Default::default() }), ..Default::default() },
+                ..Default::default()
+            },
         )]
         .into_iter()
         .collect(),

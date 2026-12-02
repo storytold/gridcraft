@@ -5,8 +5,8 @@ use super::legend::{cat_label, point_color};
 use super::pattern;
 use super::points;
 use super::{
-    AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_LABELS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES, Prim,
-    PointLabel, QuartileMethod, Rgba, STOCK, SeriesData, TAU, TEXT, UP, VAlign, WHITE, clean, nice_scale, point_label,
+    AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_LABELS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES, PointLabel, Prim,
+    QuartileMethod, Rgba, STOCK, SeriesData, TAU, TEXT, UP, VAlign, WHITE, clean, nice_scale, point_label,
 };
 
 // ---------------------------------------------------------------- histogram
@@ -44,7 +44,15 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
     let maxc = counts.iter().copied().max().unwrap_or(0) as f64;
     let ys = nice_scale(0.0, maxc, true);
     let fc = Fmt::new("General");
-    let plot = frame(ctx, area, CatAxis::Labels(&labels, &[]), &ValAxis { scale: ys, fmt: &fc, unit: AxisUnit::of(&chart.format.y_axis) }, None, false, chart);
+    let plot = frame(
+        ctx,
+        area,
+        CatAxis::Labels(&labels, &[]),
+        &ValAxis { scale: ys, fmt: &fc, unit: AxisUnit::of(&chart.format.y_axis) },
+        None,
+        false,
+        chart,
+    );
     if !plot.ok() {
         return;
     }
@@ -57,9 +65,7 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
             if chart.format.data_label_options.is_none() {
                 // Without options a histogram's labels are the raw counts, not series-formatted.
                 ctx.data_label(x + cw / 2.0, top - 2.0, &c.to_string(), LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom);
-            } else if let Some(label) =
-                point_label(chart, b, *c as f64, &s.number_format, &s.name, labels.get(b).map(String::as_str), None)
-            {
+            } else if let Some(label) = point_label(chart, b, *c as f64, &s.number_format, &s.name, labels.get(b).map(String::as_str), None) {
                 ctx.data_label_point(x + cw / 2.0, top - 2.0, &label, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom, s.color);
             }
         }
@@ -103,7 +109,15 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
     let (lo, hi) = value_range(bars.iter().flat_map(|(b, t, _)| [*b, *t])).unwrap_or((0.0, 0.0));
     let ys = nice_scale(lo, hi, true);
     let f = Fmt::new(&s.number_format);
-    let plot = frame(ctx, area, CatAxis::Labels(&labels, &[]), &ValAxis { scale: ys, fmt: &f, unit: AxisUnit::of(&chart.format.y_axis) }, None, false, chart);
+    let plot = frame(
+        ctx,
+        area,
+        CatAxis::Labels(&labels, &[]),
+        &ValAxis { scale: ys, fmt: &f, unit: AxisUnit::of(&chart.format.y_axis) },
+        None,
+        false,
+        chart,
+    );
     if !plot.ok() {
         return;
     }
@@ -234,11 +248,8 @@ fn wedge(
         fill::picture_prims(rect, p, Some(&clip))
     });
     let pattern = pattern.filter(|p| pattern::renderable(p));
-    let pattern_prims = if picture_prims.is_none() {
-        pattern.and_then(|p| pattern::wedge_prims(cx, cy, outer, inner, start, sweep, p))
-    } else {
-        None
-    };
+    let pattern_prims =
+        if picture_prims.is_none() { pattern.and_then(|p| pattern::wedge_prims(cx, cy, outer, inner, start, sweep, p)) } else { None };
     let bands = if picture_prims.is_some() || pattern.is_some() {
         None
     } else {
@@ -313,10 +324,7 @@ fn wedge(
 const MAX_GRADIENT_WEDGE_BANDS: usize = 4096;
 
 /// A point's renderable gradient when the shared band budget still affords it.
-fn wedge_gradient<'a>(
-    gradient: Option<&'a gridcraft_model::ChartGradient>,
-    budget: &mut usize,
-) -> Option<&'a gridcraft_model::ChartGradient> {
+fn wedge_gradient<'a>(gradient: Option<&'a gridcraft_model::ChartGradient>, budget: &mut usize) -> Option<&'a gridcraft_model::ChartGradient> {
     let gradient = gradient.filter(|g| fill::renderable(g))?;
     if *budget < fill::BANDS {
         return None;
@@ -332,9 +340,7 @@ fn slice_pattern(chart: &Chart, si: usize, j: usize) -> Option<&gridcraft_model:
     if let Some(p) = point.and_then(|p| p.pattern.as_ref()).filter(|p| pattern::renderable(p)) {
         return Some(p);
     }
-    let overridden = point.is_some_and(|p| {
-        p.fill_color.is_some() || p.gradient.as_ref().is_some_and(fill::renderable)
-    });
+    let overridden = point.is_some_and(|p| p.fill_color.is_some() || p.gradient.as_ref().is_some_and(fill::renderable));
     if overridden {
         return None;
     }
@@ -345,9 +351,7 @@ fn slice_pattern(chart: &Chart, si: usize, j: usize) -> Option<&gridcraft_model:
 /// pattern (a point format outranks the series format).
 fn slice_picture(chart: &Chart, si: usize, j: usize) -> Option<&gridcraft_model::ChartPictureFill> {
     let overridden = points::point(chart, si, j).is_some_and(|p| {
-        p.fill_color.is_some()
-            || p.gradient.as_ref().is_some_and(fill::renderable)
-            || p.pattern.as_ref().is_some_and(pattern::renderable)
+        p.fill_color.is_some() || p.gradient.as_ref().is_some_and(fill::renderable) || p.pattern.as_ref().is_some_and(pattern::renderable)
     });
     if overridden {
         return None;
@@ -403,10 +407,7 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
             } else {
                 wedge_gradient(points::point(chart, 0, j).and_then(|p| p.gradient.as_ref()), &mut band_budget)
             };
-            let label_fill = pattern
-                .and_then(pattern::mid_color)
-                .or_else(|| gradient.map(fill::mid_color))
-                .unwrap_or(fill);
+            let label_fill = pattern.and_then(pattern::mid_color).or_else(|| gradient.map(fill::mid_color)).unwrap_or(fill);
             wedge(ctx, &Ring { cx, cy, outer: r, inner: ri, stroke }, a, sweep, fill, picture, gradient, pattern, fx);
             if (chart.data_labels || names) && vals.len() <= MAX_LABELS {
                 let label = if names {
@@ -510,10 +511,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                 } else {
                     wedge_gradient(points::point(chart, *si, j).and_then(|p| p.gradient.as_ref()), &mut band_budget)
                 };
-                let label_fill = pattern
-                    .and_then(pattern::mid_color)
-                    .or_else(|| gradient.map(fill::mid_color))
-                    .unwrap_or(fill);
+                let label_fill = pattern.and_then(pattern::mid_color).or_else(|| gradient.map(fill::mid_color)).unwrap_or(fill);
                 wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill, picture, gradient, pattern, fx);
                 if chart.data_labels
                     && n <= MAX_LABELS
@@ -640,16 +638,7 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                 && let Some(mut label) = point_label(chart, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None)
             {
                 label.text = ctx.fit(&label.text, LABEL_SIZE, b.w - 8.0);
-                ctx.data_label_point(
-                    b.x + 4.0,
-                    b.y + 4.0 + LABEL_SIZE * 1.4,
-                    &label,
-                    LABEL_SIZE,
-                    on(fill),
-                    HAlign::Left,
-                    VAlign::Top,
-                    fill,
-                );
+                ctx.data_label_point(b.x + 4.0, b.y + 4.0 + LABEL_SIZE * 1.4, &label, LABEL_SIZE, on(fill), HAlign::Left, VAlign::Top, fill);
             }
         }
     }
@@ -762,7 +751,15 @@ pub(super) fn box_whisker(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: 
     let Some((lo, hi)) = value_range(data.series.iter().flat_map(|s| s.values.iter().flatten().copied())) else { return };
     let ys = nice_scale(lo, hi, false);
     let f = Fmt::new(data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"));
-    let plot = frame(ctx, area, CatAxis::Labels(&labels, &[]), &ValAxis { scale: ys, fmt: &f, unit: AxisUnit::of(&chart.format.y_axis) }, None, false, chart);
+    let plot = frame(
+        ctx,
+        area,
+        CatAxis::Labels(&labels, &[]),
+        &ValAxis { scale: ys, fmt: &f, unit: AxisUnit::of(&chart.format.y_axis) },
+        None,
+        false,
+        chart,
+    );
     if !plot.ok() {
         return;
     }
@@ -811,7 +808,15 @@ pub(super) fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let Some((lo, hi)) = value_range(data.series.iter().flat_map(|s| s.values.iter().flatten().copied())) else { return };
     let ys = nice_scale(lo, hi, false);
     let f = Fmt::new(data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"));
-    let plot = frame(ctx, area, CatAxis::Labels(&labels, &[]), &ValAxis { scale: ys, fmt: &f, unit: AxisUnit::of(&chart.format.y_axis) }, None, false, chart);
+    let plot = frame(
+        ctx,
+        area,
+        CatAxis::Labels(&labels, &[]),
+        &ValAxis { scale: ys, fmt: &f, unit: AxisUnit::of(&chart.format.y_axis) },
+        None,
+        false,
+        chart,
+    );
     if !plot.ok() {
         return;
     }

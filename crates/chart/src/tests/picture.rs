@@ -11,8 +11,7 @@ const RED_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQ
 /// A 1×1 opaque-red GIF, BMP and TIFF (43, 58 and 143 bytes).
 const RED_GIF_B64: &str = "R0lGODdhAQABAIEAAP8AAAAAAAAAAAAAACwAAAAAAQABAAAIBAABBAQAOw==";
 const RED_BMP_B64: &str = "Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAADEDgAAxA4AAAAAAAAAAAAAAAD/AA==";
-const RED_TIFF_B64: &str =
-    "SUkqAAgAAAAKAAABBAABAAAAAQAAAAEBBAABAAAAAQAAAAIBAwADAAAAhgAAAAMBAwABAAAAAQAAAAYBAwABAAAAAgAAABEBBAABAAAAjAAAABUBAwABAAAAAwAAABYBBAABAAAAAQAAABcBBAABAAAAAwAAABwBAwABAAAAAQAAAAAAAAAIAAgACAD/AAA=";
+const RED_TIFF_B64: &str = "SUkqAAgAAAAKAAABBAABAAAAAQAAAAEBBAABAAAAAQAAAAIBAwADAAAAhgAAAAMBAwABAAAAAQAAAAYBAwABAAAAAgAAABEBBAABAAAAjAAAABUBAwABAAAAAwAAABYBBAABAAAAAQAAABcBBAABAAAAAwAAABwBAwABAAAAAQAAAAAAAAAIAAgACAD/AAA=";
 
 const BAR: Rgba = [12, 34, 56, 255];
 
@@ -32,11 +31,7 @@ fn bar_chart() -> (Chart, ChartData) {
     c.data_labels = false;
     c.x_title = None;
     c.y_title = None;
-    let data = ChartData {
-        categories: vec!["A".into()],
-        series: vec![series("S", &[5.0], BAR, ChartKind::ColumnClustered)],
-        ..Default::default()
-    };
+    let data = ChartData { categories: vec!["A".into()], series: vec![series("S", &[5.0], BAR, ChartKind::ColumnClustered)], ..Default::default() };
     (c, data)
 }
 
@@ -85,11 +80,7 @@ fn pie_chart() -> (Chart, ChartData) {
     c.data_labels = false;
     c.x_title = None;
     c.y_title = None;
-    let data = ChartData {
-        categories: vec!["A".into()],
-        series: vec![series("S", &[5.0], BAR, ChartKind::Pie)],
-        ..Default::default()
-    };
+    let data = ChartData { categories: vec!["A".into()], series: vec![series("S", &[5.0], BAR, ChartKind::Pie)], ..Default::default() };
     (c, data)
 }
 
@@ -118,17 +109,8 @@ fn a_wedge_picture_is_one_image_clipped_to_its_sector() {
 #[test]
 fn raster_masks_a_picture_by_its_clip_polygon() {
     let clip = vec![[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]];
-    let prim = Prim::Image {
-        x: 0.0,
-        y: 0.0,
-        w: 10.0,
-        h: 10.0,
-        data: red_png(),
-        mime: "image/png".into(),
-        alpha: 1.0,
-        source: None,
-        clip: Some(clip),
-    };
+    let prim =
+        Prim::Image { x: 0.0, y: 0.0, w: 10.0, h: 10.0, data: red_png(), mime: "image/png".into(), alpha: 1.0, source: None, clip: Some(clip) };
     let background = [0, 0, 255, 255];
     let pixels = rasterize(&[prim], 10, 10, background);
     let at = |x: usize, y: usize| (y * 10 + x) * 4;
@@ -160,7 +142,10 @@ fn an_area_picture_is_clipped_to_its_strip() {
         let Prim::Image { x, y, w, h, clip: Some(clip), .. } = p else { panic!("an area picture needs a clip polygon: {p:?}") };
         let eps = 0.5;
         assert!(clip.len() >= 3, "{clip:?}");
-        assert!(clip.iter().all(|q| q[0] >= *x - eps && q[0] <= x + w + eps && q[1] >= *y - eps && q[1] <= y + h + eps), "{clip:?} vs {x},{y},{w},{h}");
+        assert!(
+            clip.iter().all(|q| q[0] >= *x - eps && q[0] <= x + w + eps && q[1] >= *y - eps && q[1] <= y + h + eps),
+            "{clip:?} vs {x},{y},{w},{h}"
+        );
     }
 }
 

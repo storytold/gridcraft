@@ -2,8 +2,8 @@
 //! native-over-extension precedence.
 
 use gridcraft_model::{
-    Anchor, Chart, ChartFormat, ChartGradient, ChartGradientPath, ChartGradientStop, ChartKind, ChartSeriesFormat, ChartSurface,
-    ChartTextFormat, LegendPos, Series, Workbook,
+    Anchor, Chart, ChartFormat, ChartGradient, ChartGradientPath, ChartGradientStop, ChartKind, ChartSeriesFormat, ChartSurface, ChartTextFormat,
+    LegendPos, Series, Workbook,
 };
 
 const EXT_URI: &str = "{CE01AC23-6FC7-453A-BE98-475249444346}";
@@ -70,11 +70,8 @@ fn native_gradient(hexes: [&str; 2]) -> String {
 #[test]
 fn two_stop_gradient_round_trips_on_chart_and_plot_areas() {
     let mut ch = chart();
-    let chart_gradient = ChartGradient {
-        stops: vec![stop(0, [0xFF, 0x00, 0x00], None), stop(1000, [0x00, 0x00, 0xFF], None)],
-        angle: Some(45.0),
-        path: None,
-    };
+    let chart_gradient =
+        ChartGradient { stops: vec![stop(0, [0xFF, 0x00, 0x00], None), stop(1000, [0x00, 0x00, 0xFF], None)], angle: Some(45.0), path: None };
     let plot_gradient = two_stop([0x00, 0xFF, 0x00], [0xFF, 0xFF, 0xFF], 135.0);
     ch.format.chart_area = ChartSurface { gradient: Some(chart_gradient.clone()), ..Default::default() };
     ch.format.plot_area = ChartSurface { gradient: Some(plot_gradient.clone()), ..Default::default() };
@@ -133,13 +130,10 @@ fn three_stop_gradient_round_trips_on_series_and_text() {
 
 #[test]
 fn gradient_path_variants_round_trip() {
-    for (path, token) in [
-        (ChartGradientPath::Circle, "circle"),
-        (ChartGradientPath::Rect, "rect"),
-        (ChartGradientPath::Shape, "shape"),
-    ] {
+    for (path, token) in [(ChartGradientPath::Circle, "circle"), (ChartGradientPath::Rect, "rect"), (ChartGradientPath::Shape, "shape")] {
         let mut ch = chart();
-        let gradient = ChartGradient { stops: vec![stop(0, [0x01, 0x02, 0x03], None), stop(1000, [0x04, 0x05, 0x06], None)], angle: None, path: Some(path) };
+        let gradient =
+            ChartGradient { stops: vec![stop(0, [0x01, 0x02, 0x03], None), stop(1000, [0x04, 0x05, 0x06], None)], angle: None, path: Some(path) };
         ch.format.plot_area = ChartSurface { gradient: Some(gradient.clone()), ..Default::default() };
         let xml = write(&ch);
         assert!(xml.contains(&format!(r#"<a:path path="{token}"/>"#)), "{xml}");

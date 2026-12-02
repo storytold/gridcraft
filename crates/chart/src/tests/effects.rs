@@ -1,8 +1,6 @@
 //! Render-level coverage for the modelled effects (see `render::effects`).
 
-use gridcraft_model::{
-    Chart, ChartEffects, ChartGlow, ChartReflection, ChartSeriesFormat, ChartShadow, ChartSoftEdge, ChartTextFormat,
-};
+use gridcraft_model::{Chart, ChartEffects, ChartGlow, ChartReflection, ChartSeriesFormat, ChartShadow, ChartSoftEdge, ChartTextFormat};
 
 use super::{ApproxMeasure, ChartKind, Prim, chart, render, sample};
 
@@ -59,10 +57,7 @@ fn text_outer_shadow_adds_an_offset_copy_behind_the_title() {
     let mut with = chart(kind);
     with.format.text.insert("title".into(), title_shadow());
     let prims = rendered(&with, kind);
-    let title = prims
-        .iter()
-        .position(|p| matches!(p, Prim::Text { role, color, .. } if role == "title" && color[3] == 255))
-        .expect("title");
+    let title = prims.iter().position(|p| matches!(p, Prim::Text { role, color, .. } if role == "title" && color[3] == 255)).expect("title");
     let Prim::Text { x, y, text: main, format, .. } = &prims[title] else { panic!("title is text") };
     let Prim::Text { x: sx, y: sy, text, color, format: copy, .. } = &prims[title - 1] else {
         panic!("the shadow copy is directly behind the title")
@@ -108,10 +103,7 @@ fn text_glow_adds_more_than_two_copies() {
         },
     );
     let prims = rendered(&with, kind);
-    let title = prims
-        .iter()
-        .position(|p| matches!(p, Prim::Text { role, color, .. } if role == "title" && color[3] == 255))
-        .expect("title");
+    let title = prims.iter().position(|p| matches!(p, Prim::Text { role, color, .. } if role == "title" && color[3] == 255)).expect("title");
     let copies = prims[..title]
         .iter()
         .filter(|p| matches!(p, Prim::Text { text, color, .. } if text == "Quarterly Sales" && color[..3] == [0, 128, 0] && color[3] < 255))

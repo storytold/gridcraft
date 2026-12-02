@@ -824,8 +824,7 @@ fn paint_shape_geometry(p: &Painter, r: Rect, sp: &Shape, wb: &Workbook, z: f32,
         ShapeKind::Ink => {
             let pt = gridcraft_engine::cmd::draw::ink_width(sp);
             let w = pt * z;
-            let pts: Vec<Pos2> =
-                gridcraft_engine::cmd::draw::ink_points(sp).iter().map(|q| pos2(r.left() + q[0] * z, r.top() + q[1] * z)).collect();
+            let pts: Vec<Pos2> = gridcraft_engine::cmd::draw::ink_points(sp).iter().map(|q| pos2(r.left() + q[0] * z, r.top() + q[1] * z)).collect();
             if pts.len() >= 2 {
                 let col = ink_color(line, pt);
                 p.add(PathShape::line(pts, PathStroke::new(w, col)));
@@ -1592,10 +1591,7 @@ mod shape_preset_paint_tests {
         assert!(stroked.closed);
         assert_eq!(stroked.fill, Color32::TRANSPARENT);
         assert_eq!(stroked.stroke.color, egui::epaint::ColorMode::Solid(Color32::from_rgb(10, 20, 30)));
-        assert_eq!(
-            stroked.points,
-            outline.iter().map(|q| pos2(10.0 + q[0], 20.0 + q[1])).collect::<Vec<_>>(),
-        );
+        assert_eq!(stroked.points, outline.iter().map(|q| pos2(10.0 + q[0], 20.0 + q[1])).collect::<Vec<_>>(),);
     }
 
     #[test]

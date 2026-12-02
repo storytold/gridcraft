@@ -136,9 +136,7 @@ fn is_ear(points: &[[f32; 2]], remaining: &[usize], (a, b, c): (usize, usize, us
     if cross(pa, pb, pc) <= eps {
         return false;
     }
-    remaining
-        .iter()
-        .all(|&j| j == a || j == b || j == c || !point_in_triangle(points[j], pa, pb, pc, eps))
+    remaining.iter().all(|&j| j == a || j == b || j == c || !point_in_triangle(points[j], pa, pb, pc, eps))
 }
 
 fn point_in_triangle(p: [f32; 2], a: [f32; 2], b: [f32; 2], c: [f32; 2], eps: f32) -> bool {
@@ -171,10 +169,7 @@ mod tests {
         // A filled star covers its centre; what must not happen is a triangle bridging a notch.
         // Every ear's centroid lies in the star, and the ears tile its area exactly.
         for tri in &tris {
-            let centroid = [
-                (tri[0][0] + tri[1][0] + tri[2][0]) / 3.0,
-                (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0,
-            ];
+            let centroid = [(tri[0][0] + tri[1][0] + tri[2][0]) / 3.0, (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0];
             assert!(point_in_polygon(centroid, polygon), "triangle {tri:?} bridges outside the star");
         }
         let star_area = signed_area(polygon, &(0..polygon.len()).collect::<Vec<_>>()).abs();

@@ -106,7 +106,6 @@ pub(super) fn draw_swatch(ctx: &mut Ctx, sw: Swatch, x: f32, yc: f32, s: f32, co
     }
 }
 
-
 /// Paints the legend's own fill, gradient, border and effects behind its entries. A default
 /// surface draws nothing, keeping the unformatted legend byte-identical.
 fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
