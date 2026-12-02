@@ -12,7 +12,7 @@ fn bars(grouping: &str, spacing: &str) -> Chart {
         <c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:val><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>12</c:v></c:pt></c:numLit></c:val></c:ser>\
         {spacing}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart><c:catAx/><c:valAx/></c:plotArea></c:chart></c:chartSpace>"
     );
-    read_chart(&parse(xml.as_bytes()).unwrap()).unwrap()
+    read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn the_hidden_value_axis_is_the_first_groups() {
             <c:lineChart><c:grouping val=\"standard\"/><c:ser><c:idx val=\"1\"/><c:order val=\"1\"/></c:ser><c:axId val=\"3\"/><c:axId val=\"4\"/></c:lineChart>\
             <c:catAx><c:axId val=\"1\"/></c:catAx><c:catAx><c:axId val=\"3\"/></c:catAx>{axes}</c:plotArea></c:chart></c:chartSpace>"
         );
-        read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().value_axis_hidden
+        read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0.value_axis_hidden
     };
     let primary = |hidden: u8| format!("<c:valAx><c:axId val=\"2\"/><c:delete val=\"{hidden}\"/></c:valAx>");
     let secondary = |hidden: u8| format!("<c:valAx><c:axId val=\"4\"/><c:delete val=\"{hidden}\"/></c:valAx>");
@@ -84,7 +84,7 @@ fn series_lines_come_from_the_bar_group_that_has_them() {
         group("clustered", "<c:axId val=\"1\"/><c:axId val=\"2\"/>", "<c:gapWidth val=\"80\"/>"),
         group("stacked", "<c:axId val=\"3\"/><c:axId val=\"4\"/>", "<c:overlap val=\"100\"/><c:serLines/>"),
     );
-    let chart = read_chart(&parse(xml.as_bytes()).unwrap()).unwrap();
+    let chart = read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0;
     assert_eq!(chart.series_lines, Some(Default::default()));
     assert_eq!(chart.gap_width, Some(80), "spacing still comes from the first group");
 }
@@ -107,5 +107,5 @@ fn a_combo_with_a_clustered_bar_group_keeps_its_overlap() {
         group("stacked", 0, (1, 2)),
         group("clustered", 1, (3, 4))
     );
-    assert_eq!(read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().overlap, Some(100));
+    assert_eq!(read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0.overlap, Some(100));
 }
