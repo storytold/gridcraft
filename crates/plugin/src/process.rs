@@ -74,6 +74,10 @@ mod web {
     pub struct Connection;
 
     impl Connection {
+        /// The browser never starts a process, so there is only generation 0.
+        pub fn generation(&self) -> u64 {
+            0
+        }
         pub fn start(_m: &Manifest, _dir: &Path, _generation: u64) -> Result<Connection, String> {
             Err("plugins need the desktop app or the CLI".into())
         }
