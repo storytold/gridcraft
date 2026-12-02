@@ -161,9 +161,12 @@ pub fn pick_asset(names: &[String], os: &str, arch: &str) -> Option<usize> {
     best.map(|(_, i)| i)
 }
 
+/// A plugin zip, its manifest, and the folder inside the zip holding that manifest.
+type OpenedZip<'a> = (zip::ZipArchive<std::io::Cursor<&'a [u8]>>, Manifest, PathBuf);
+
 /// Opens a plugin zip and reads its manifest: the shallowest `plugin.json` (a GitHub source zip
 /// wraps everything in one folder). Returns the zip, the manifest and the folder holding it.
-fn open_zip(zip_bytes: &[u8]) -> Result<(zip::ZipArchive<std::io::Cursor<&[u8]>>, Manifest, PathBuf), String> {
+fn open_zip(zip_bytes: &[u8]) -> Result<OpenedZip<'_>, String> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).map_err(|e| format!("not a zip file: {e}"))?;
     if zip.len() > MAX_ENTRIES {
         return Err(format!("the zip holds more than {MAX_ENTRIES} files"));

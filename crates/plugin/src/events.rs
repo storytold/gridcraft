@@ -142,7 +142,7 @@ mod native {
     use std::sync::{Condvar, Mutex, OnceLock};
     use std::time::Instant;
 
-    use super::*;
+    use super::{Duration, Json, deliver, subscribers, timeout};
 
     struct Queue {
         /// Event, params, and the plugins it's for (`None`: every subscriber).

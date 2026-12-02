@@ -667,6 +667,7 @@ mod requirements {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)] // One scenario walks the whole block/unblock cycle for the registry.
     fn blocked_add_ins_lose_their_functions_until_what_they_need_arrives() {
         add(
             "t.req.reports",
