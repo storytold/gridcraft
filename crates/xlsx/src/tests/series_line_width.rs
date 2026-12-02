@@ -50,10 +50,10 @@ fn with_width(w: &str) -> Vec<u8> {
         let mut f = zip.by_index(i).unwrap();
         let mut data = Vec::new();
         f.read_to_end(&mut data).unwrap();
-        if f.name() == "xl/charts/chart1.xml" {
+        if f.name().unwrap() == "xl/charts/chart1.xml" {
             data = String::from_utf8(data).unwrap().replace(r#"w="63500""#, &format!(r#"w="{w}""#)).into_bytes();
         }
-        out.start_file(f.name(), zip::write::SimpleFileOptions::default()).unwrap();
+        out.start_file(f.name().unwrap().to_string(), zip::write::SimpleFileOptions::default()).unwrap();
         std::io::Write::write_all(&mut out, &data).unwrap();
     }
     out.finish().unwrap().into_inner()

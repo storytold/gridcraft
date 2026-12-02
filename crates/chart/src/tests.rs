@@ -1593,10 +1593,8 @@ fn hundred_percent_stacked_lines_end_each_category_at_its_total() {
         let line = |color: Rgba| {
             p.iter()
                 .find_map(|p| match p {
-                    // The series line is 2.25 wide; its legend swatch is 2.0.
-                    Prim::Line { pts, color: c, width, .. } if *c == color && *width > 2.1 => {
-                        Some(pts.iter().map(|q| frac(q[1])).collect::<Vec<f32>>())
-                    }
+                    // The series line has a point per category; its legend swatch has two.
+                    Prim::Line { pts, color: c, .. } if *c == color && pts.len() > 2 => Some(pts.iter().map(|q| frac(q[1])).collect::<Vec<f32>>()),
                     _ => None,
                 })
                 .unwrap_or_default()
@@ -1875,7 +1873,6 @@ fn series_lines_take_their_width() {
     }
 }
 
-
 /// Volatile functions in series values or names mark the chart as volatile.
 #[test]
 fn volatile_series_formulas_are_detected() {
@@ -2122,8 +2119,10 @@ fn explicit_excel_styles_set_line_stroke_width() {
         c.legend = LegendPos::None;
         c.data_labels = false;
 
-        for (style, expected_width) in [(0, 2.25_f32), (1, 3.0), (2, 2.25), (9, 5.0), (48, 2.25)] {
+        // Excel's widths in points, measured per row of styles; a style outside 1-48 reads as style 2.
+        for (style, pt) in [(0, 1.5_f32), (1, 1.5), (2, 1.5), (9, 2.5), (25, 3.5), (48, 2.5)] {
             c.style = style;
+            let expected_width = pt * (96.0 / 72.0);
 
             let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
 

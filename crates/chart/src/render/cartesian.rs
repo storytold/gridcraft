@@ -58,15 +58,6 @@ fn has_markers(k: ChartKind) -> bool {
     matches!(k, ChartKind::LineMarkers | ChartKind::LineStacked100Markers)
 }
 
-/// Stroke widths for explicitly selected Excel chart styles.
-fn line_style_width(style: u32) -> f32 {
-    match style {
-        1 => 3.0,
-        9 => 5.0,
-        _ => 2.25,
-    }
-}
-
 /// Bars that fall into one pixel column, merged: extent along the category axis (`a0..=a1`, the
 /// bars' start positions) and along the value axis (`lo..hi`).
 struct BarRun {
