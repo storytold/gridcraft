@@ -1,4 +1,4 @@
-use super::frame::Bx;
+use super::frame::{Bx, on};
 use super::lines::style_series;
 use super::trend::supports_trendline;
 use super::{
@@ -106,6 +106,13 @@ pub(super) fn draw_swatch(ctx: &mut Ctx, sw: Swatch, x: f32, yc: f32, s: f32, co
     }
 }
 
+/// The legend's own painted colour: its solid fill, else the pattern or gradient midpoint.
+/// `None` when the legend has no colour fill (a picture fill is not one).
+fn legend_fill(chart: &Chart) -> Option<Rgba> {
+    let surface = &chart.format.legend;
+    surface.solid_fill().or_else(|| surface.pattern.as_ref().and_then(pattern::mid_color)).or_else(|| surface.gradient.as_ref().map(fill::mid_color))
+}
+
 /// Paints the legend's own fill, gradient, border and effects behind its entries. A default
 /// surface draws nothing, keeping the unformatted legend byte-identical.
 fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
@@ -114,12 +121,11 @@ fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
         return;
     }
     let width = surface.border_width.unwrap_or(if surface.border.is_some() { 1.0 } else { 0.0 });
-    let fill_color = surface
-        .solid_fill()
-        .or_else(|| surface.pattern.as_ref().and_then(pattern::mid_color))
-        .or_else(|| surface.gradient.as_ref().map(fill::mid_color));
+    let fill_color = legend_fill(chart);
     let shape = effects::Shape::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
-    let backdrop = fill_color.unwrap_or([0, 0, 0, 0]);
+    // A glow (or shadow) with no explicit colour falls back to the legend's text colour, so an
+    // automatic glow on an unfilled legend still draws instead of silently vanishing.
+    let backdrop = fill_color.unwrap_or(TEXT);
     ctx.out.extend(effects::backdrop(&shape, backdrop, &surface.effects));
     let stroke = (width > 0.0).then_some((surface.border.unwrap_or(GRID), width));
     ctx.fill_rect(rect, surface.picture.as_ref(), surface.pattern.as_ref(), surface.gradient.as_ref(), surface.fill, stroke);
@@ -128,6 +134,8 @@ fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
 
 pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos: LegendPos, area: Bx, chart: &Chart, series_count: usize) -> Bx {
     let size = ctx.font_size("legend", LABEL_SIZE);
+    // An explicit role colour still wins inside `text_role`; this is only the automatic default.
+    let text_color = legend_fill(chart).filter(|fill| fill[3] == 255).map(on).unwrap_or(TEXT);
     // Category entries do not correspond to series indices.
     let series_count = match chart.kind {
         ChartKind::Pie | ChartKind::Doughnut | ChartKind::Treemap | ChartKind::Sunburst | ChartKind::Waterfall => 0,
@@ -176,7 +184,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                         }
                         let sx = swatch_w(e.2, s) + gap;
                         let t = ctx.fit(&e.0, size, (iw - sx).max(0.0) + 0.5);
-                        ctx.text_role("legend", x + sx, yc, &t, size, TEXT, HAlign::Left, VAlign::Middle);
+                        ctx.text_role("legend", x + sx, yc, &t, size, text_color, HAlign::Left, VAlign::Middle);
                     }
                     x += iw + spacing;
                 }
@@ -210,7 +218,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                 }
                 let sx = swatch_w(e.2, s) + gap;
                 let t = ctx.fit(&e.0, size, (colw - sx).max(0.0) + 0.5);
-                ctx.text_role("legend", x0 + sx, yc, &t, size, TEXT, HAlign::Left, VAlign::Middle);
+                ctx.text_role("legend", x0 + sx, yc, &t, size, text_color, HAlign::Left, VAlign::Middle);
             }
             let used = colw + 8.0;
             if pos == LegendPos::Right { Bx { w: area.w - used, ..area } } else { Bx { x: area.x + used, w: area.w - used, ..area } }

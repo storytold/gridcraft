@@ -237,18 +237,20 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         if let Some(position) = dl.attr("pos").and_then(crate::chart::label_position_to_model) {
             options.position = Some(position.to_string());
         }
-        if let Some(num_fmt) = dl.child("numFmt")
-            && num_fmt.attr("sourceLinked").is_none_or(|linked| linked == "0")
-            && let Some(code) = num_fmt.attr("formatCode").filter(|code| !code.is_empty())
-        {
-            options.number_format = Some(code.to_string());
+        if let Some(num_fmt) = dl.child("numFmt") {
+            options.number_format = crate::chart::unlinked_number_format(num_fmt).map(str::to_string);
         }
         if let Some(separator) = dl.child("separator") {
             options.separator = Some(separator.text.clone());
         }
         crate::chart::merge_native_surface(&mut options.fill, dl.child("spPr"));
+        // Native text properties belong to the chart-wide role, exactly as in the classic part:
+        // copying them into the options would mask role edits (Home ▸ Font) after a reopen.
         let native_text = crate::chart::text_props_from_part(dl);
-        crate::chart::merge_text_props(&mut options.text, &native_text);
+        crate::chart::merge_text_props(format.text.entry("data_labels".to_string()).or_default(), &native_text);
+        if crate::chart::part_states_effects(dl) && native_text.effects.is_default() {
+            options.text.effects = Default::default();
+        }
         format.data_label_options = (!options.is_default()).then_some(options);
     }
     crate::chart::sanitize_chart_format(&mut format);
@@ -565,8 +567,10 @@ fn data_labels_xml(ch: &Chart) -> String {
                 let _ = write!(s, "<cx:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
             }
             s.push_str(&crate::chart::surface_xml(&options.fill, "cx"));
-            if crate::chart::text_has_props(&options.text) {
-                s.push_str(&crate::chart::text_txpr(Some(&options.text), "cx"));
+            let mut merged = ch.format.text.get("data_labels").cloned().unwrap_or_default();
+            crate::chart::merge_text_props(&mut merged, &options.text);
+            if crate::chart::text_has_props(&merged) {
+                s.push_str(&crate::chart::text_txpr(Some(&merged), "cx"));
             }
             let _ = write!(
                 s,

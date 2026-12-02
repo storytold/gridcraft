@@ -165,6 +165,7 @@ pub(crate) fn point_label<'a>(
 
 /// Applies a label text format's set properties over `style`, leaving the rest untouched.
 fn merge_label_text(style: &mut ChartTextFormat, text: &ChartTextFormat) {
+    style.name = text.name.clone().or_else(|| style.name.clone());
     style.size = text.size.or(style.size);
     style.color = text.color.or(style.color);
     if text.gradient.is_some() {
@@ -198,7 +199,12 @@ mod perf_tests;
 
 impl Ctx<'_> {
     fn tw(&self, s: &str, size: f32) -> f32 {
-        let w = self.m.text_width(s, size, false);
+        self.tw_weight(s, size, false)
+    }
+    /// Width of `s` at `size` in the given weight; the label backdrop must use the same weight as
+    /// the text primitive so a bold label is never wider than its background.
+    fn tw_weight(&self, s: &str, size: f32, bold: bool) -> f32 {
+        let w = self.m.text_width(s, size, bold);
         if w.is_finite() { w.max(0.0) } else { 0.0 }
     }
     /// `s` shortened with an ellipsis to fit `maxw`; empty when not even one character fits.
@@ -334,12 +340,26 @@ impl Ctx<'_> {
         let style = self.label_style(point);
         let text = if style.caps { s.to_uppercase() } else { s.to_string() };
         let size = style.size.unwrap_or(size);
-        let color = style.color.unwrap_or(color);
+        let bold = style.bold.unwrap_or(false);
         let surface = point
             .and_then(|label| label.fill)
             .or_else(|| self.format.data_label_options.as_ref().map(|o| &o.fill).filter(|surface| !surface.is_default()));
+        // An explicit text colour wins; otherwise an opaque label fill decides the readable colour
+        // instead of the caller's default (an outside label's grey would vanish on a grey fill).
+        let color = style.color.unwrap_or_else(|| {
+            surface
+                .and_then(|surface| {
+                    surface
+                        .solid_fill()
+                        .or_else(|| surface.pattern.as_ref().and_then(pattern::mid_color))
+                        .or_else(|| surface.gradient.as_ref().map(fill::mid_color))
+                })
+                .filter(|fill| fill[3] == 255)
+                .map(on)
+                .unwrap_or(color)
+        });
         if let Some(surface) = surface {
-            let w = self.tw(&text, size) + 4.0;
+            let w = self.tw_weight(&text, size, bold) + 4.0;
             let h = size * 1.3 + 2.0;
             let x0 = x - match align {
                 HAlign::Left => 0.0,

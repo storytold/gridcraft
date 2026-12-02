@@ -291,6 +291,7 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
             || a.major_tick.as_deref().is_some_and(|v| !matches!(v, "none" | "in" | "out" | "cross"))
             || a.minor_tick.as_deref().is_some_and(|v| !matches!(v, "none" | "in" | "out" | "cross"))
             || a.minor_unit.is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 1e100)
+            || a.display_unit.is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 1e100)
         {
             return Err(bad(cmd, "Axis bounds must increase; logarithmic bounds and major units must be positive."));
         }

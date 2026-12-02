@@ -1,7 +1,9 @@
 //! Legend boxes, axis display units and chart-group data-label options carried natively in
 //! DrawingML, plus their XLSX round trips.
 
-use gridcraft_model::{Anchor, Chart, ChartDataLabels, ChartFormat, ChartKind, ChartSurface, ChartTextFormat, LegendPos, Series, Workbook};
+use gridcraft_model::{
+    Anchor, Chart, ChartDataLabels, ChartEffects, ChartFormat, ChartKind, ChartShadow, ChartSurface, ChartTextFormat, LegendPos, Series, Workbook,
+};
 
 fn chart() -> Chart {
     Chart {
@@ -198,9 +200,13 @@ fn native_data_labels_are_read_with_their_formatting() {
     assert_eq!(labels.position.as_deref(), Some("center"));
     assert_eq!(labels.number_format.as_deref(), Some("0.00"));
     assert_eq!(labels.fill.fill, Some([0x11, 0x22, 0x33, 0xFF]));
-    assert_eq!(labels.text.size, Some(9.0));
-    assert_eq!(labels.text.bold, Some(true));
-    assert_eq!(labels.text.color, Some([0x44, 0x55, 0x66, 0xFF]));
+    // Native `dLbls` text properties belong to the chart-wide `data_labels` role, not to the
+    // label options: a later Home ▸ Font edit to the role must still render after a reopen.
+    assert_eq!(labels.text, ChartTextFormat::default());
+    let role = back.format.text.get("data_labels").expect("data label role");
+    assert_eq!(role.size, Some(9.0));
+    assert_eq!(role.bold, Some(true));
+    assert_eq!(role.color, Some([0x44, 0x55, 0x66, 0xFF]));
 }
 
 #[test]
@@ -242,4 +248,59 @@ fn default_charts_write_no_new_elements() {
         assert_eq!(back.format.data_label_options, None, "read back for {labels}");
         assert_eq!(back.data_labels, labels);
     }
+}
+
+#[test]
+fn role_and_option_label_text_merge_on_export() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.text.insert("data_labels".into(), ChartTextFormat { bold: Some(true), ..Default::default() });
+    ch.format.data_label_options = Some(ChartDataLabels { text: ChartTextFormat { size: Some(12.0), ..Default::default() }, ..Default::default() });
+    let xml = written(&ch);
+    assert!(xml.contains("b=\"1\""), "the role's bold reaches Excel: {xml}");
+    assert!(xml.contains("sz=\"1200\""), "the option's size reaches Excel: {xml}");
+
+    // An explicit option value overrides the role, including turning bold off.
+    ch.format.data_label_options = Some(ChartDataLabels { text: ChartTextFormat { bold: Some(false), ..Default::default() }, ..Default::default() });
+    let xml = written(&ch);
+    assert!(xml.contains("b=\"0\""), "an explicit option bold=false wins: {xml}");
+}
+
+#[test]
+fn source_linked_controls_whether_a_native_label_format_is_kept() {
+    let xml = |num_fmt: &str| {
+        format!(
+            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/></c:ser><c:dLbls>{num_fmt}<c:showVal val="1"/></c:dLbls></c:barChart></c:plotArea></c:chart></c:chartSpace>"#
+        )
+    };
+    let options = |xml: &str| read(xml).format.data_label_options.unwrap_or_default();
+    assert_eq!(options(&xml(r#"<c:numFmt formatCode="0.00" sourceLinked="false"/>"#)).number_format.as_deref(), Some("0.00"));
+    assert_eq!(options(&xml(r#"<c:numFmt formatCode="0.00" sourceLinked="0"/>"#)).number_format.as_deref(), Some("0.00"));
+    assert_eq!(
+        options(&xml(r#"<c:numFmt formatCode="0.00" sourceLinked="1"/>"#)).number_format,
+        None,
+        "a linked format keeps the extension override (none here)"
+    );
+    assert_eq!(options(&xml(r#"<c:numFmt formatCode="0.00"/>"#)).number_format, None, "sourceLinked defaults to true");
+}
+
+#[test]
+fn an_empty_native_effect_list_clears_a_stored_label_shadow() {
+    let stored = ChartFormat {
+        data_label_options: Some(ChartDataLabels {
+            text: ChartTextFormat {
+                effects: ChartEffects { outer_shadow: Some(ChartShadow::default()), ..Default::default() },
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let json = serde_json::to_string(&stored).unwrap();
+    let xml = format!(
+        r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/></c:ser><c:dLbls><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr><a:effectLst/></a:defRPr></a:p></a:p></c:txPr><c:showVal val="1"/></c:dLbls></c:barChart></c:plotArea></c:chart><c:extLst><c:ext uri="{{CE01AC23-6FC7-453A-BE98-475249444346}}"><gc:format xmlns:gc="urn:gridcraft:chart-format:1">{json}</gc:format></c:ext></c:extLst></c:chartSpace>"#
+    );
+    let back = read(&xml);
+    let options = back.format.data_label_options.expect("label options");
+    assert!(options.text.effects.is_default(), "an explicit empty effect list clears the stored shadow");
 }

@@ -48,7 +48,13 @@ impl AxisUnit {
 
     /// The unit configured on `axis`; invalid divisors are ignored like an absent one.
     pub(super) fn of(axis: &gridcraft_model::ChartAxis) -> Self {
-        let divisor = axis.display_unit.filter(|d| d.is_finite() && *d > 0.0).map(|d| d.min(super::MAX_DISPLAY_UNIT));
+        // Also reject divisors whose reciprocal is not finite (or exceeds the largest scaled value):
+        // dividing any visible tick by such a value overflows to infinity, and the formatter would
+        // turn every affected tick into "0". Unscaled ticks stay truthful instead.
+        let divisor = axis
+            .display_unit
+            .filter(|d| d.is_finite() && *d > 0.0 && (1.0 / *d).is_finite() && 1.0 / *d <= super::MAX_DISPLAY_UNIT)
+            .map(|d| d.min(super::MAX_DISPLAY_UNIT));
         Self { divisor, label: axis.display_unit_label }
     }
 
@@ -451,7 +457,10 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         let level_w: Vec<f32> =
             outer.iter().map(|l| (l.iter().take(2000).map(|t| ctx.tw(t, ls)).fold(0.0f32, f32::max) + 6.0).min(area.w * 0.15)).collect();
         let levels_w: f32 = level_w.iter().sum();
-        let right = ylabels.last().map(|(_, t)| ctx.tw(t, ls) / 2.0).unwrap_or(0.0).min(area.w * 0.2) + 2.0;
+        // The label half-width is capped; the unit name beside it is not, since the margin has to
+        // hold the name even when its width exceeds that cap.
+        let unit_w = y.unit.name().map(|name| ctx.tw(name, lsx)).unwrap_or(0.0);
+        let right = ylabels.last().map(|(_, t)| ctx.tw(t, ls) / 2.0).unwrap_or(0.0).min(area.w * 0.2) + unit_w + 2.0;
         let left = (lw + levels_w).max(stub);
         let plot = Bx { x: area.x + left, y: area.y + 2.0, w: area.w - left - right, h: area.h - lh - 6.0 };
         if !plot.ok() {

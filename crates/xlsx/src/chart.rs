@@ -1050,13 +1050,20 @@ pub(crate) fn label_position_to_xml(value: &str) -> Option<&'static str> {
 /// Whether a chart group's `c:dLbls` shows any label: one of its show flags is on and it is not
 /// deleted. An empty `dLbls` shows none.
 fn d_lbls_shows(dl: &El) -> bool {
-    const FLAGS: [&str; 6] = ["showLegendKey", "showVal", "showCatName", "showSerName", "showPercent", "showBubbleSize"];
+    const FLAGS: [&str; 5] = ["showVal", "showCatName", "showSerName", "showPercent", "showBubbleSize"];
     !dl.child("delete").is_some_and(|e| e.flag("val", true)) && FLAGS.iter().any(|name| dl.child(name).is_some_and(|e| e.flag("val", true)))
 }
 
 /// Whether any chart group's native `c:dLbls` shows labels.
 fn native_data_labels(plot: &El) -> bool {
     plot.children.iter().filter(|g| group_kind(g).is_some()).filter_map(|g| g.child("dLbls")).any(d_lbls_shows)
+}
+
+/// The format code of a `numFmt` that is explicitly unlinked from its source. `sourceLinked`
+/// defaults to true, so an omitted attribute keeps any stored extension override; an explicit
+/// `sourceLinked="1"` clears it, and an unlinked format replaces it.
+pub(crate) fn unlinked_number_format(num_fmt: &El) -> Option<&str> {
+    (!num_fmt.flag("sourceLinked", true)).then(|| num_fmt.attr("formatCode")).flatten().filter(|code| !code.is_empty())
 }
 
 /// Reads the `c:dLbl` overrides of one `c:dLbls` block into the format's point map. A series'
@@ -1077,11 +1084,8 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_mode
             fill: Default::default(),
             text: Default::default(),
         };
-        if let Some(num_fmt) = d.child("numFmt")
-            && num_fmt.attr("sourceLinked").is_none_or(|linked| linked == "0")
-            && let Some(code) = num_fmt.attr("formatCode").filter(|code| !code.is_empty())
-        {
-            label.number_format = Some(code.to_string());
+        if let Some(num_fmt) = d.child("numFmt") {
+            label.number_format = unlinked_number_format(num_fmt).map(str::to_string);
         }
         merge_native_surface_with(&mut label.fill, d.child("spPr"), pictures);
         label.text = text_props_from_part_with(d, pictures);
@@ -1094,22 +1098,25 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_mode
 /// each series. A disabled group leaves the extension's stored options untouched.
 fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El, pictures: PictureLookup<'_>) {
     let groups: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).collect();
-    let group = groups.iter().find_map(|g| g.child("dLbls"));
+    // The first group whose `dLbls` actually shows labels speaks for the options; a later group
+    // can be the visible one when an earlier chart group deletes or hides its labels.
+    let group = groups.iter().find_map(|g| g.child("dLbls").filter(|dl| d_lbls_shows(dl)));
     let mut points = std::collections::BTreeMap::new();
-    if let Some(dl) = group {
-        read_point_labels(&mut points, dl, pictures);
+    for g in &groups {
+        if let Some(dl) = g.child("dLbls") {
+            read_point_labels(&mut points, dl, pictures);
+        }
     }
     for series in groups.iter().flat_map(|g| g.children.iter()).filter(|e| e.name == "ser") {
         if let Some(dl) = series.child("dLbls") {
             read_point_labels(&mut points, dl, pictures);
         }
     }
-    let shows = group.is_some_and(d_lbls_shows);
-    if !shows && points.is_empty() {
+    if group.is_none() && points.is_empty() {
         return;
     }
     let mut options = format.data_label_options.take().unwrap_or_default();
-    if let Some(dl) = group.filter(|dl| d_lbls_shows(dl)) {
+    if let Some(dl) = group {
         let flag = |name: &str| dl.child(name).map(|e| e.flag("val", true));
         if let Some(value) = flag("showVal") {
             options.show_value = value;
@@ -1132,15 +1139,17 @@ fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El,
         if let Some(position) = dl.child_val("dLblPos").and_then(label_position_to_model) {
             options.position = Some(position.to_string());
         }
-        if let Some(num_fmt) = dl.child("numFmt")
-            && num_fmt.attr("sourceLinked").is_none_or(|linked| linked == "0")
-            && let Some(code) = num_fmt.attr("formatCode").filter(|code| !code.is_empty())
-        {
-            options.number_format = Some(code.to_string());
+        if let Some(num_fmt) = dl.child("numFmt") {
+            options.number_format = unlinked_number_format(num_fmt).map(str::to_string);
         }
         merge_native_surface_with(&mut options.fill, dl.child("spPr"), pictures);
+        // Native `dLbls` text belongs to the chart-wide role (`merge_native_text` reads it there):
+        // copying it into the label options would mask later role edits (Home ▸ Font) after a
+        // reopen. Only an explicit empty effect list still clears a stored label shadow.
         let native_text = text_props_from_part_with(dl, pictures);
-        merge_text_props(&mut options.text, &native_text);
+        if part_states_effects(dl) && native_text.effects.is_default() {
+            options.text.effects = Default::default();
+        }
     }
     // A native point entry replaces the stored extension entry with the same index.
     options.points.extend(points);
@@ -1591,7 +1600,7 @@ pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, na
 }
 
 /// Whether any text-property layer of a part states an `a:effectLst`, even an empty one.
-fn part_states_effects(part: &El) -> bool {
+pub(crate) fn part_states_effects(part: &El) -> bool {
     let txpr = if part.name == "txPr" { Some(part) } else { part.child("txPr") };
     [
         part.path(&["tx", "rich", "p", "r", "rPr"]),
@@ -3253,8 +3262,12 @@ fn dlbls(ch: &Chart, sink: &mut dyn PictureSink) -> String {
                 let _ = write!(s, "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
             }
             s.push_str(&surface_xml_with(&options.fill, "c", sink));
-            if text_has_props(&options.text) {
-                s.push_str(&text_txpr_with(Some(&options.text), "c", sink));
+            // The renderer merges the option text over the role property by property; the writer
+            // must emit that merged result, or a role-only bold/size/colour never reaches Excel.
+            let mut merged = ch.format.text.get("data_labels").cloned().unwrap_or_default();
+            merge_text_props(&mut merged, &options.text);
+            if text_has_props(&merged) {
+                s.push_str(&text_txpr_with(Some(&merged), "c", sink));
             } else {
                 s.push_str(&role_txpr);
             }

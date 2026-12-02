@@ -1194,9 +1194,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 ChartElement::ChartArea => Some(&mut format.chart_area.effects),
                 ChartElement::PlotArea => Some(&mut format.plot_area.effects),
                 ChartElement::Series(i) if i < chart.series.len() => Some(&mut format.series.entry(i).or_default().effects),
-                ChartElement::DataLabels if label_point > 0 => {
-                    Some(&mut format.data_label_options.get_or_insert_default().points.entry((label_point - 1) as u16).or_default().text.effects)
-                }
+                ChartElement::DataLabels => chart_element_text(&mut format, selected, label_point).map(|text| &mut text.effects),
                 _ => crate::chart_tools::text_role(selected).map(|role| &mut format.text.entry(role.to_string()).or_default().effects),
             };
             if let Some(effects) = effects {

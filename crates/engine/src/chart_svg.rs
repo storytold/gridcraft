@@ -45,6 +45,23 @@ fn prims_svg(prims: &[Prim], w: f32, h: f32, style: &str) -> String {
     prims_svg_within(prims, w, h, style, usize::MAX).unwrap_or_default()
 }
 
+/// The distinct picture payloads in `prims`, in first-use order. Tiles that share an allocation
+/// share one entry, so a patterned picture fill is encoded once rather than once per tile.
+fn shared_pictures(prims: &[Prim]) -> Vec<(&std::sync::Arc<Vec<u8>>, &str)> {
+    let mut pictures: Vec<(&std::sync::Arc<Vec<u8>>, &str)> = Vec::new();
+    for p in prims {
+        if let Prim::Image { data, mime, alpha, .. } = p
+            && !data.is_empty()
+            && alpha.is_finite()
+            && *alpha > 0.0
+            && !pictures.iter().any(|(seen, seen_mime)| std::sync::Arc::ptr_eq(seen, data) && *seen_mime == mime.as_str())
+        {
+            pictures.push((data, mime.as_str()));
+        }
+    }
+    pictures
+}
+
 /// The `<svg>` element, or `None` as soon as it grows past `budget` bytes.
 fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) -> Option<String> {
     let mut out = String::new();
@@ -52,6 +69,29 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
         out,
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\" font-family=\"Helvetica,Arial,sans-serif\" style=\"{style}\">"
     );
+    // A tiled picture fill repeats one payload across many primitives; encode each payload once
+    // in `<defs>` so the base64 text does not multiply by the tile count and exhaust the page
+    // budget. Tiles that share an allocation share the symbol.
+    let pictures = shared_pictures(prims);
+    let ids: Vec<String> = (0..pictures.len()).map(|i| format!("chart-pic-{i}")).collect();
+    if !pictures.is_empty() {
+        let mut defs = String::from("<defs>");
+        for (i, (data, mime)) in pictures.iter().enumerate() {
+            let b64_len = data.len().div_ceil(3).saturating_mul(4);
+            if out.len().saturating_add(defs.len()).saturating_add(b64_len).saturating_add(512) > budget {
+                return None;
+            }
+            let _ = write!(
+                defs,
+                "<symbol id=\"{id}\" viewBox=\"0 0 1 1\" preserveAspectRatio=\"none\"><image width=\"1\" height=\"1\" preserveAspectRatio=\"none\" image-rendering=\"auto\" href=\"data:{};base64,{}\"/></symbol>",
+                esc(mime),
+                crate::io::base64_encode(data),
+                id = ids[i]
+            );
+        }
+        defs.push_str("</defs>");
+        out.push_str(&defs);
+    }
     for p in prims {
         if out.len() > budget {
             return None;
@@ -96,12 +136,11 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                 if alpha <= 0.0 {
                     continue;
                 }
-                // The data URI is a third longer than the picture: refuse it before building
-                // the string, so an oversized fill cannot allocate past the element's budget.
-                let b64_len = data.len().div_ceil(3).saturating_mul(4);
-                if out.len().saturating_add(b64_len).saturating_add(512) > budget {
-                    return None;
-                }
+                let Some(id) =
+                    pictures.iter().position(|(seen, seen_mime)| std::sync::Arc::ptr_eq(seen, data) && *seen_mime == mime.as_str()).map(|i| &ids[i])
+                else {
+                    continue;
+                };
                 let crop = source.and_then(full_crop);
                 // A degenerate polygon would clip everything away; drop it as the chart crate does.
                 let clip: Option<&[[f32; 2]]> =
@@ -143,16 +182,17 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                 }
                 let _ = write!(
                     out,
-                    "<image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" image-rendering=\"auto\"",
+                    "<use href=\"#{id}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" opacity=\"{:.2}\"",
                     num(ix),
                     num(iy),
                     num(iw),
-                    num(ih)
+                    num(ih),
+                    alpha
                 );
-                if let Some(id) = poly_id.as_ref().or_else(|| crop_id.as_ref().filter(|_| !nested)) {
-                    let _ = write!(out, " clip-path=\"url(#{id})\"");
+                if let Some(clip_id) = poly_id.as_ref().or_else(|| crop_id.as_ref().filter(|_| !nested)) {
+                    let _ = write!(out, " clip-path=\"url(#{clip_id})\"");
                 }
-                let _ = write!(out, " href=\"data:{};base64,{}\" opacity=\"{:.2}\"/>", esc(mime), crate::io::base64_encode(data), alpha);
+                out.push_str("/>");
                 if nested {
                     out.push_str("</g>");
                 }
@@ -366,7 +406,7 @@ mod tests {
             clip: None,
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
-        assert!(svg.contains("<image x=\"10\" y=\"20\" width=\"30\" height=\"40\""), "{svg}");
+        assert!(svg.contains("<use href=\"#chart-pic-0\" x=\"10\" y=\"20\" width=\"30\" height=\"40\""), "{svg}");
         assert!(svg.contains("preserveAspectRatio=\"none\""), "{svg}");
         assert!(svg.contains("image-rendering=\"auto\""), "{svg}");
         assert!(svg.contains(&format!("href=\"{uri}\"")), "{svg}");
@@ -391,7 +431,7 @@ mod tests {
         assert!(svg.contains("href=\"data:image/jpeg;base64,"), "{svg}");
         // The crop is half the picture's width: the whole picture is twice the box wide and
         // starts half a box to the left, so the crop lands exactly on the box.
-        assert!(svg.contains("<image x=\"-10\" y=\"20\" width=\"80\" height=\"40\""), "{svg}");
+        assert!(svg.contains("<use href=\"#chart-pic-0\" x=\"-10\" y=\"20\" width=\"80\" height=\"40\""), "{svg}");
         assert!(svg.contains("<clipPath id=\"img-clip-"), "{svg}");
         assert!(svg.contains("<rect x=\"10\" y=\"20\" width=\"40\" height=\"20\"/>"), "{svg}");
         assert!(svg.contains("clip-path=\"url(#img-clip-"), "{svg}");
@@ -414,7 +454,7 @@ mod tests {
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
         assert!(svg.contains("<clipPath id=\"img-clip-"), "{svg}");
         assert!(svg.contains("<polygon points=\"10,20 50,20 10,60\" clip-rule=\"evenodd\"/>"), "{svg}");
-        assert!(svg.contains("<image x=\"10\" y=\"20\" width=\"40\" height=\"40\""), "{svg}");
+        assert!(svg.contains("<use href=\"#chart-pic-0\" x=\"10\" y=\"20\" width=\"40\" height=\"40\""), "{svg}");
         assert!(svg.contains("clip-path=\"url(#img-clip-"), "{svg}");
         // A picture without a crop keeps its own box; no group is needed.
         assert!(!svg.contains("<g "), "a clip without a crop needs no group: {svg}");
@@ -439,10 +479,10 @@ mod tests {
         assert_eq!(svg.matches("<clipPath id=").count(), 2, "{svg}");
         assert!(svg.contains("<g clip-path=\"url(#img-clip-"), "the crop becomes a group clip: {svg}");
         assert!(svg.contains("</g>"), "{svg}");
-        assert!(svg.contains("<image x=\"-10\" y=\"20\" width=\"80\" height=\"40\""), "{svg}");
+        assert!(svg.contains("<use href=\"#chart-pic-0\" x=\"-10\" y=\"20\" width=\"80\" height=\"40\""), "{svg}");
         assert!(svg.contains("<polygon points=\"10,20 50,20 30,40\" clip-rule=\"evenodd\"/>"), "{svg}");
-        // The image itself carries the polygon clip, inside the crop group.
-        let image = &svg[svg.find("<image ").unwrap()..];
+        // The use element itself carries the polygon clip, inside the crop group.
+        let image = &svg[svg.find("<use ").unwrap()..];
         assert!(image.contains("clip-path=\"url(#img-clip-"), "{svg}");
     }
 
@@ -461,6 +501,16 @@ mod tests {
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
         assert!(!svg.contains("clipPath"), "two points mask nothing: {svg}");
+    }
+
+    #[test]
+    fn tiles_sharing_a_picture_payload_encode_it_once() {
+        let data = std::sync::Arc::new(b"shared-picture".to_vec());
+        let tile =
+            |x: f32| Prim::Image { x, y: 0.0, w: 10.0, h: 10.0, data: data.clone(), mime: "image/png".into(), alpha: 1.0, source: None, clip: None };
+        let svg = prims_svg(&[tile(0.0), tile(10.0)], 100.0, 100.0, "");
+        assert_eq!(svg.matches("image/png;base64,").count(), 1, "the payload is encoded once: {svg}");
+        assert_eq!(svg.matches("<use href=\"#chart-pic-0\"").count(), 2, "both tiles reference it: {svg}");
     }
 
     #[test]

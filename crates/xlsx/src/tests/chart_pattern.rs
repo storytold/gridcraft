@@ -1,5 +1,5 @@
-//! Pattern fills (`a:pattFill`) in the classic chart part: native read/write, round trips, and
-//! native-over-extension precedence.
+//! Pattern fills (`a:pattFill`) in the classic and chartex chart parts: native read/write, round
+//! trips, and native-over-extension precedence.
 
 use gridcraft_model::{
     Anchor, Chart, ChartDataLabels, ChartFormat, ChartGradient, ChartKind, ChartPattern, ChartSeriesFormat, ChartSurface, ChartTextFormat, LegendPos,
@@ -203,4 +203,18 @@ fn native_pattern_overrides_the_extension_fill() {
 fn a_default_chart_writes_no_pattern() {
     let plain = write(&chart());
     assert!(!plain.contains("pattFill"), "{plain}");
+}
+
+#[test]
+fn chartex_series_patterns_round_trip() {
+    let mut ch = chart();
+    ch.kind = ChartKind::Treemap;
+    let fill = pattern("dkUpDiag", [0x21, 0x43, 0x65, 0xFF], [0x87, 0xA9, 0xCB, 0xFF]);
+    ch.format.series.insert(0, ChartSeriesFormat { pattern: Some(fill.clone()), ..Default::default() });
+
+    let xml = crate::chartex::write_chartex(&Workbook::default(), 0, &ch, &mut Vec::new());
+    assert!(xml.contains(r#"<a:pattFill prst="dkUpDiag">"#), "{xml}");
+    let round = crate::chartex::read_chartex(&crate::xml::parse(xml.as_bytes()).expect("chartex XML")).expect("chartex");
+    assert_eq!(round.format.series.get(&0).and_then(|style| style.pattern.as_ref()), Some(&fill));
+    assert_eq!(round.format.series.get(&0).and_then(|style| style.gradient.as_ref()), None);
 }

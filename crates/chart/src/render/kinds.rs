@@ -65,7 +65,7 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
             if chart.format.data_label_options.is_none() {
                 // Without options a histogram's labels are the raw counts, not series-formatted.
                 ctx.data_label(x + cw / 2.0, top - 2.0, &c.to_string(), LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom);
-            } else if let Some(label) = point_label(chart, b, *c as f64, &s.number_format, &s.name, labels.get(b).map(String::as_str), None) {
+            } else if let Some(label) = point_label(chart, b, *c as f64, "General", &s.name, labels.get(b).map(String::as_str), None) {
                 ctx.data_label_point(x + cw / 2.0, top - 2.0, &label, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom, s.color);
             }
         }
@@ -323,6 +323,18 @@ fn wedge(
 /// gradient's midpoint colour, keeping the primitive list bounded.
 const MAX_GRADIENT_WEDGE_BANDS: usize = 4096;
 
+/// Places an `outsideEnd` label inside `area`: shorten its text to the room on its side of the
+/// chart and keep the anchored text box within the boundary. The inside-label fit rule is
+/// unchanged, and a label with no position never reaches here.
+fn fit_outside_label(ctx: &Ctx, text: &str, (x, y): (f32, f32), area: Bx) -> (String, f32, f32) {
+    let room = if x >= area.cx() { area.right() - x } else { x - area.x };
+    let text = ctx.fit(text, LABEL_SIZE, (2.0 * room - 6.0).max(0.0));
+    let half = ctx.tw(&text, LABEL_SIZE) / 2.0 + 1.0;
+    let x = if area.w > 2.0 * half { x.clamp(area.x + half, area.right() - half) } else { area.cx() };
+    let y = if area.h > 2.0 * LABEL_SIZE { y.clamp(area.y + LABEL_SIZE, area.bottom() - LABEL_SIZE) } else { area.cy() };
+    (text, x, y)
+}
+
 /// A point's renderable gradient when the shared band budget still affords it.
 fn wedge_gradient<'a>(gradient: Option<&'a gridcraft_model::ChartGradient>, budget: &mut usize) -> Option<&'a gridcraft_model::ChartGradient> {
     let gradient = gradient.filter(|g| fill::renderable(g))?;
@@ -428,8 +440,13 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                     };
                     let room = sweep * base;
                     let outside = !names && position == Some("outsideEnd");
+                    let (t, x, y) = if outside {
+                        fit_outside_label(ctx, &t, (cx + rr * mid.sin(), cy - rr * mid.cos()), area)
+                    } else {
+                        (t, cx + rr * mid.sin(), cy - rr * mid.cos())
+                    };
                     if outside || (ctx.tw(&t, LABEL_SIZE) <= room.max(r - ri) && room >= LABEL_SIZE) {
-                        labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), label, t, color, label_fill));
+                        labels.push((x, y, label, t, color, label_fill));
                     }
                 }
             }
@@ -515,7 +532,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                 wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill, picture, gradient, pattern, fx);
                 if chart.data_labels
                     && n <= MAX_LABELS
-                    && let Some(label) = point_label(
+                    && let Some(mut label) = point_label(
                         chart,
                         j,
                         s.values.get(j).copied().flatten().unwrap_or(0.0),
@@ -533,8 +550,11 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                         _ => (base, on(label_fill)),
                     };
                     let room = sweep * base;
-                    let outside = label.position == Some("outsideEnd");
-                    if outside || (ctx.tw(&label.text, LABEL_SIZE) <= room.max(outer - inner) && room >= LABEL_SIZE) {
+                    if label.position == Some("outsideEnd") {
+                        let (text, x, y) = fit_outside_label(ctx, &label.text, (cx + rr * mid.sin(), cy - rr * mid.cos()), area);
+                        label.text = text;
+                        labels.push((x, y, label, color, label_fill));
+                    } else if ctx.tw(&label.text, LABEL_SIZE) <= room.max(outer - inner) && room >= LABEL_SIZE {
                         labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), label, color, label_fill));
                     }
                 }
