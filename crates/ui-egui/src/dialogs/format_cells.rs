@@ -82,7 +82,11 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     }
                 }
             });
-            st.num_fmt = gridcraft_engine::model::NumFmt::new(&gridcraft_engine::display::canonical_code(&code, region));
+            // Only an edited code is stored: converting an unchanged one back could escape a
+            // literal and push a code at the length limit past it.
+            if code != gridcraft_engine::display::regional_code(st.num_fmt.as_str(), region) {
+                st.num_fmt = gridcraft_engine::model::NumFmt::new(&gridcraft_engine::display::canonical_code(&code, region));
+            }
             d.values.insert(REGIONAL_CODE.into(), serde_json::Value::String(code));
             d.values.insert(REGIONAL_CODE_REGION.into(), serde_json::Value::String(region.tag.to_string()));
         }

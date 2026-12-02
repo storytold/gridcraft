@@ -384,8 +384,8 @@ impl DocState {
     /// Applies `region` to this workbook without making it dirty. The region belongs to the
     /// window, not to the file, so a clean workbook stays clean (`saved` moves with it); and a
     /// workbook another window shares is cloned only when the region really changes. Formulas
-    /// are calculated again unless calculation is manual, because `TEXT`, `VALUETOTEXT` and the
-    /// criteria of `COUNTIF` read the region. The workbook always gets a new `Arc` and the
+    /// are calculated again unless calculation is manual, so a function that reads the workbook's
+    /// region gives its result in the new one. The workbook always gets a new `Arc` and the
     /// document a new revision, so caches keyed on either (charts, print preview) see the change.
     pub(crate) fn adopt_region(&mut self, region: &'static gridcraft_core::Region) {
         if self.wb.region.tag == region.tag {
@@ -1118,9 +1118,15 @@ impl Session {
         if !Arc::ptr_eq(&d.wb, &g.wb) {
             // The snapshot keeps the region of its time; the window's current one stays.
             let region = d.wb.region;
+            let restored = Arc::clone(&g.wb);
             d.wb = g.wb;
             d.calc.rebuild(&d.wb);
             d.adopt_region(region);
+            // An enclosing group that held the restored snapshot follows the adopted copy, as in
+            // `set_region`, so ending it records no step and rolling it back keeps the workbook clean.
+            for o in self.groups.iter_mut().filter(|o| o.doc == d.uid && Arc::ptr_eq(&o.wb, &restored)) {
+                o.wb = d.wb.clone();
+            }
         }
         d.selection = g.selection;
         d.undo.truncate(g.start);

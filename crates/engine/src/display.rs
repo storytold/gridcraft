@@ -103,10 +103,11 @@ pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     if cell.formula.is_some() {
         return raw;
     }
+    // `raw` writes a constant number with the canonical `.`, while the editor's text is read
+    // back in the workbook's region, so it gets the region's decimal (it has no grouping).
+    let regional = if wb.region.decimal == '.' { raw } else { raw.replace('.', &wb.region.decimal.to_string()) };
     if !parsed(code).is_date() {
-        // `raw` writes a constant number with the canonical `.`, while the editor's text is read
-        // back in the workbook's region, so it gets the region's decimal (it has no grouping).
-        return if wb.region.decimal == '.' { raw } else { raw.replace('.', &wb.region.decimal.to_string()) };
+        return regional;
     }
     let reads_back =
         |s: &str| matches!(gridcraft_core::parse::parse_input_in(s, wb.date_system, wb.region).value, Value::Number(m) if (m - n).abs() < 1e-9);
@@ -114,7 +115,7 @@ pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     if reads_back(&shown) {
         return shown;
     }
-    let Some(dt) = gridcraft_core::date::datetime_from_serial(wb.date_system, *n) else { return raw };
+    let Some(dt) = gridcraft_core::date::datetime_from_serial(wb.date_system, *n) else { return regional };
     let time = format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
     let date = format!("{:04}-{:02}-{:02}", dt.year, dt.month, dt.day);
     let iso = if *n < 1.0 {
@@ -124,7 +125,7 @@ pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     } else {
         format!("{date} {time}")
     };
-    if reads_back(&iso) { iso } else { raw }
+    if reads_back(&iso) { iso } else { regional }
 }
 
 /// Whether `c` has a formula or Python code that must not be shown: its cell is formatted
