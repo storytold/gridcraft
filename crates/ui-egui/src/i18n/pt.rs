@@ -1214,9 +1214,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Page Break Preview" => "Visualização de Quebras de Página",
         "Place in Cell" => "Colocar na Célula",
         "Place over Cells" => "Colocar sobre as Células",
-        "Drag to fill cells. Drag from inside a cell to select a range." => {
-            "Arraste para preencher as células. Arraste a partir do interior de uma célula para selecionar um intervalo."
-        }
         // Cell Styles gallery.
         "Good, Bad and Neutral" => "Bom, Incorreto e Neutro",
         "Good" => "Bom",
