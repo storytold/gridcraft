@@ -491,21 +491,34 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
             }
         }
         clip = Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom()));
-        // Paint over the gridlines the text passes through, unless a gradient lies under the text:
-        // `grid_bg` would erase a neighbouring cell's gradient. Conditional formats live in the
-        // effective look, not the stored style, so ask `look`.
-        let gradient_under = (lo_col..=hi_col).any(|col| col != c.col && look(wb, si, sh, CellRef::new(c.row, col), &mut *q.cf).0.gradient.is_some());
-        if lk.fill.is_none() && lk.gradient.is_none() && !gradient_under {
+        // Paint over the gridlines the text passes through, but not over a neighbouring cell's
+        // gradient: split each clearing span around the gradient-filled columns instead of
+        // leaving every gridline under the text when any reached cell has a gradient.
+        // Conditional formats live in the effective look, not the stored style, so ask `look`.
+        if lk.fill.is_none() && lk.gradient.is_none() {
+            let gradient_spans: Vec<(f32, f32)> = (lo_col..=hi_col)
+                .filter(|col| *col != c.col)
+                .filter(|col| look(wb, si, sh, CellRef::new(c.row, *col), &mut *q.cf).0.gradient.is_some())
+                .map(|col| (geo.x(sh, col), geo.x_end(sh, col)))
+                .collect();
             let inner = Rect::from_min_max(pos2(clip.left() + 1.0, clip.top() + 0.5), pos2(clip.right() - 1.0, clip.bottom() - 1.0));
-            let extra_l = Rect::from_min_max(inner.min, pos2(rect.left() + 1.0, inner.bottom()));
-            let extra_r = Rect::from_min_max(pos2(rect.right() - 1.0, inner.top()), inner.max);
-            if extra_l.width() > 0.0 {
-                p.rect_filled(extra_l, 0.0, t.grid_bg);
-                paint_active_row(q, Some(extra_l));
+            // The parts outside the text's own cell; its interior is left alone.
+            let mut spans: Vec<(f32, f32)> = vec![(inner.left(), rect.left() + 1.0), (rect.right() - 1.0, inner.right())];
+            for (g0, g1) in gradient_spans {
+                spans = spans
+                    .into_iter()
+                    .flat_map(|(a, b)| {
+                        if g1 <= a || g0 >= b { vec![(a, b)] } else { [(a, g0.min(b)), (g1.max(a), b)].into_iter().filter(|(s, e)| e > s).collect() }
+                    })
+                    .collect();
             }
-            if extra_r.width() > 0.0 {
-                p.rect_filled(extra_r, 0.0, t.grid_bg);
-                paint_active_row(q, Some(extra_r));
+            for (a, b) in spans {
+                if b <= a {
+                    continue;
+                }
+                let part = Rect::from_min_max(pos2(a, inner.top()), pos2(b, inner.bottom()));
+                p.rect_filled(part, 0.0, t.grid_bg);
+                paint_active_row(q, Some(part));
             }
         }
     }

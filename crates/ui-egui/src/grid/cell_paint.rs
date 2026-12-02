@@ -8,7 +8,7 @@ use super::{
 pub(super) struct Look {
     pub(super) style: Style,
     pub(super) fill: Option<Color32>,
-    pub(super) gradient: Option<gridcraft_engine::model::GradientFill>,
+    pub(super) gradient: Option<std::sync::Arc<gridcraft_engine::model::GradientFill>>,
     pub(super) text_color: Color32,
 }
 

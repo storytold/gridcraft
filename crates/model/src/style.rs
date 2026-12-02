@@ -269,9 +269,15 @@ pub struct GradientStop {
 
 impl Eq for GradientStop {}
 
+/// Hashes a float field by value: `-0.0 == 0.0`, so equal stops and kinds must hash the same
+/// bits even when a literal or JSON input bypasses [`GradientFill::new`]'s normalisation.
+fn hash_f64(v: f64, h: &mut impl Hasher) {
+    (if v == 0.0 { 0.0 } else { v }).to_bits().hash(h);
+}
+
 impl Hash for GradientStop {
     fn hash<H: Hasher>(&self, h: &mut H) {
-        self.position.to_bits().hash(h);
+        hash_f64(self.position, h);
         self.color.hash(h);
     }
 }
@@ -292,14 +298,14 @@ impl Hash for GradientKind {
         match self {
             GradientKind::Linear { degree } => {
                 0u8.hash(h);
-                degree.to_bits().hash(h);
+                hash_f64(*degree, h);
             }
             GradientKind::Path { left, right, top, bottom } => {
                 1u8.hash(h);
-                left.to_bits().hash(h);
-                right.to_bits().hash(h);
-                top.to_bits().hash(h);
-                bottom.to_bits().hash(h);
+                hash_f64(*left, h);
+                hash_f64(*right, h);
+                hash_f64(*top, h);
+                hash_f64(*bottom, h);
             }
         }
     }
@@ -360,9 +366,8 @@ impl GradientFill {
             .map(|s| GradientStop { position: s.position.clamp(0.0, 1.0) + 0.0, color: s.color })
             .collect();
         stops.sort_by(|a, b| a.position.partial_cmp(&b.position).unwrap_or(std::cmp::Ordering::Equal));
-        if stops.is_empty() {
-            stops.push(GradientStop { position: 0.0, color: Color::Auto });
-        }
+        // The schema allows zero `<stop>` elements. Keep the empty list so the gradient's kind
+        // (a degree or path focus) still round-trips instead of the fill disappearing.
         GradientFill { kind: kind.normalized(), stops }
     }
 
@@ -465,9 +470,10 @@ pub struct Fill {
     /// Pattern foreground (the solid colour for `Solid`).
     pub fg: Color,
     pub bg: Color,
-    /// When set, this is a gradient fill and `pattern` is `None`.
+    /// When set, this is a gradient fill and `pattern` is `None`. Shared (`Arc`) so the many
+    /// formats that reference one file fill do not each keep a copy of its stop list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gradient: Option<GradientFill>,
+    pub gradient: Option<Arc<GradientFill>>,
 }
 
 impl Fill {
@@ -476,7 +482,7 @@ impl Fill {
     }
 
     pub fn gradient(kind: GradientKind, stops: Vec<GradientStop>) -> Fill {
-        Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(GradientFill::new(kind, stops)) }
+        Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(Arc::new(GradientFill::new(kind, stops))) }
     }
 
     pub fn is_set(&self) -> bool {
@@ -514,7 +520,7 @@ impl Fill {
     /// gradient and a pattern from both being active.
     pub fn normalize(&mut self) {
         if let Some(g) = self.gradient.take() {
-            self.gradient = Some(GradientFill::new(g.kind, g.stops));
+            self.gradient = Some(Arc::new(GradientFill::new(g.kind, g.stops.clone())));
             self.pattern = PatternType::None;
             self.fg = Color::Auto;
             self.bg = Color::Auto;
@@ -967,11 +973,27 @@ mod tests {
             assert_eq!(bottom.to_bits(), 0.0f64.to_bits());
         }
 
-        let fill = |g: GradientFill| Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(g) };
+        let fill = |g: GradientFill| Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(Arc::new(g)) };
         let mut styles = StyleTable::default();
         let ia = styles.intern(Style { fill: fill(a), ..Style::default() });
         let ib = styles.intern(Style { fill: fill(b), ..Style::default() });
         assert_eq!(ia, ib, "equal fills must intern to one StyleId");
+    }
+
+    #[test]
+    fn gradient_hashes_equal_literals_alike() {
+        use std::hash::Hasher;
+        let stop = |p: f64| GradientStop { position: p, color: Color::Rgb(0xFF0000) };
+        // A literal (or JSON) fill bypasses `GradientFill::new`, so `Hash` itself must canonicalise.
+        let a = GradientFill { kind: GradientKind::Path { left: -0.0, right: 0.0, top: -0.0, bottom: 0.0 }, stops: vec![stop(-0.0)] };
+        let b = GradientFill { kind: GradientKind::Path { left: 0.0, right: -0.0, top: 0.0, bottom: -0.0 }, stops: vec![stop(0.0)] };
+        assert_eq!(a, b);
+        let hash = |g: &GradientFill| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            g.hash(&mut h);
+            h.finish()
+        };
+        assert_eq!(hash(&a), hash(&b), "equal gradients must hash alike");
     }
 
     #[test]

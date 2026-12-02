@@ -83,15 +83,20 @@ pub(super) fn in_cell_editor(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, s
     child.set_clip_rect(clip);
     // The theme's caret is meant for the UI chrome and vanishes on some fills (and, in the dark
     // theme, on the white paper): pick black or white against what is under the caret, like Excel.
-    let caret_byte = ed.text.char_indices().nth(ed.caret).map_or(ed.text.len(), |(i, _)| i);
-    let before_caret = &ed.text[..caret_byte];
-    let caret_line = before_caret.matches('\n').count();
-    let caret_x = ui.painter().layout_no_wrap(before_caret.rsplit('\n').next().unwrap_or("").to_string(), font.clone(), Color32::BLACK).size().x;
-    let u = ((caret_x + 2.0) / erect.width().max(1.0)).clamp(0.0, 1.0) as f64;
+    // Sample the gradient at the caret's displayed position: with Wrap Text the caret can sit on
+    // a soft-wrapped row, where measuring the whole logical-line prefix clamps to the right edge.
+    // A real layout (wrapped, or one row per `\n`) gives both that row and the x within it.
+    let caret_galley = if wrap {
+        ui.painter().layout(ed.text.clone(), font.clone(), Color32::BLACK, (rect.width() - 4.0).max(1.0))
+    } else {
+        ui.painter().layout_no_wrap(ed.text.clone(), font.clone(), Color32::BLACK)
+    };
+    let caret_pos = caret_galley.pos_from_cursor(egui::text::CCursor::new(ed.caret)).center();
+    let u = ((caret_pos.x + 2.0) / erect.width().max(1.0)).clamp(0.0, 1.0) as f64;
     // The editor paints the gradient with its colours mirrored on a right-to-left sheet, so the
     // caret samples the same reflected colour axis.
     let u = if geo.rtl { 1.0 - u } else { u };
-    let v = if wrap { ((caret_line as f32 + 0.5) / lines.max(1.0)).clamp(0.0, 1.0) as f64 } else { 0.5 };
+    let v = ((caret_pos.y + 2.0) / erect.height().max(1.0)).clamp(0.0, 1.0) as f64;
     let caret_bg = gradient.as_ref().and_then(|g| g.sample(u, v, &wb.theme)).map_or(fill, |rgb| Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
     child.visuals_mut().text_cursor.stroke.color = ink_on(caret_bg);
     crate::formula_bar::editor_widget(app, &mut child, id, font, wrap, erect.width() - 4.0, erect.height() - 2.0);

@@ -2,6 +2,7 @@ use super::{
     Anchor, AnchorMode, Arc, Cell, CellRef, Comment, EngineError, Formula, Hyperlink, Json, LineInfo, Ordering, RangeRef, Result, Session, Sheet,
     Value, bad, bool_param, col_param, data_range, edit, guess_header, json, ok, sort_compare, split_sheet, str_param, target_sheet,
 };
+use gridcraft_model::Color;
 
 #[derive(Clone)]
 struct SortKey {
@@ -121,7 +122,14 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
             let v = sh.value(c);
             let color = match k.by.as_str() {
                 "cellColor" => {
-                    styles.get(sh.style_id(c)).fill.color().resolve(&theme).map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])).unwrap_or(u32::MAX)
+                    let fill = &styles.get(sh.style_id(c)).fill;
+                    // An automatic first stop on a gradient renders black: sort by that, while an
+                    // unfilled cell stays `u32::MAX` (after every colour).
+                    let rgb = match &fill.gradient {
+                        Some(g) if fill.color() == Color::Auto && !g.stops.is_empty() => Some([0, 0, 0]),
+                        _ => fill.color().resolve(&theme),
+                    };
+                    rgb.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])).unwrap_or(u32::MAX)
                 }
                 "fontColor" => {
                     styles.get(sh.style_id(c)).font.color.resolve(&theme).map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])).unwrap_or(u32::MAX)

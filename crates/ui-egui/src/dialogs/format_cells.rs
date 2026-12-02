@@ -63,7 +63,7 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
             }
         }
         _ => {
-            let Some(mut g) = fill.gradient.clone() else { return };
+            let Some(mut g) = fill.gradient.as_deref().cloned() else { return };
             let mut linear = g.is_linear();
             ui.horizontal(|ui| {
                 ui.radio_value(&mut linear, true, lang.tr("Linear"));
@@ -149,7 +149,7 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
             let t = crate::theme::Tokens::get(ui.ctx());
             ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, t.separator), StrokeKind::Inside);
             *fill = if editing {
-                Fill { pattern: PatternType::None, fg: CellColor::Auto, bg: CellColor::Auto, gradient: Some(g) }
+                Fill { pattern: PatternType::None, fg: CellColor::Auto, bg: CellColor::Auto, gradient: Some(std::sync::Arc::new(g)) }
             } else {
                 Fill::gradient(preview.kind, preview.stops)
             };

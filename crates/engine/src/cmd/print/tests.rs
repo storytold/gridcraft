@@ -1439,6 +1439,40 @@ fn gradient_stop_inside_the_cell_keeps_its_colour_in_the_pdf() {
     assert!(text.contains("0 0 0 rg"), "the black midpoint is painted, not averaged away: {text}");
 }
 
+/// A right-to-left sheet mirrors a cell's geometry, so its gradient's colour axis must reverse
+/// with it: the tile at the employee's left edge is the far end of the gradient, as in the grid.
+#[test]
+fn right_to_left_sheets_mirror_gradient_colours() {
+    use gridcraft_model::{Fill, GradientKind, GradientStop};
+    let fill = Fill::gradient(
+        GradientKind::Linear { degree: 0.0 },
+        vec![GradientStop { position: 0.0, color: Color::Rgb(0xFF0000) }, GradientStop { position: 1.0, color: Color::Rgb(0x0000FF) }],
+    );
+    // Each fill changes colour per tile, so each is its own `r g b rg` line.
+    let colours = |pdf: &[u8]| -> Vec<[f32; 3]> {
+        String::from_utf8_lossy(pdf)
+            .lines()
+            .filter_map(|line| {
+                let p: Vec<&str> = line.split_whitespace().collect();
+                (p.len() == 4 && p[3] == "rg").then(|| [p[0].parse().unwrap(), p[1].parse().unwrap(), p[2].parse().unwrap()])
+            })
+            .collect()
+    };
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1]]})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": fill}})).unwrap();
+    let (ltr, _) = pdf_of(&mut s, json!({"range": "A1"}));
+    s.execute("view.rightToLeft", json!({"on": true})).unwrap();
+    let (rtl, _) = pdf_of(&mut s, json!({"range": "A1"}));
+    // Six tiles across, two down.
+    let ltr: Vec<_> = colours(&ltr).into_iter().take(12).collect();
+    let rtl: Vec<_> = colours(&rtl).into_iter().take(12).collect();
+    assert_eq!((ltr.len(), rtl.len()), (12, 12), "gradient tiles were not painted");
+    assert!(ltr[0][0] > ltr[11][0], "left-to-right runs red to blue: {ltr:?}");
+    assert!(rtl[0][0] < rtl[11][0], "right-to-left must run blue to red: {rtl:?}");
+    assert_eq!(rtl[0], ltr[11], "the mirrored first tile is the old last tile");
+}
+
 /// Tiles follow the cell's size, as the grid renderer's mesh does: a small cell must not pay for a
 /// 16×16 grid, and a large one still reaches the cap.
 #[test]

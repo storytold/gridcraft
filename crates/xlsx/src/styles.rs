@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use gridcraft_model::style::{DxfStated, Protection};
 use gridcraft_model::{
@@ -177,9 +178,9 @@ fn pattern_name(p: PatternType) -> &'static str {
     }
 }
 
-/// A `<gradientFill>` with all its stops. Malformed or empty gradients are rejected so callers
-/// can fall back to no fill.
-fn read_gradient_fill(g: &El, palette: &[u32]) -> Option<GradientFill> {
+/// A `<gradientFill>` with all its stops. A stop without a colour element is skipped; a gradient
+/// with no stops at all is kept, because the schema allows it and its geometry must round-trip.
+fn read_gradient_fill(g: &El, palette: &[u32]) -> GradientFill {
     let kind = match g.attr("type").unwrap_or("linear") {
         // Excel writes its default (corner) path gradient as `type="path"` with no convergence
         // attributes. OOXML defaults those to 0.0; do not substitute 0.5 here, or the gradient
@@ -199,7 +200,7 @@ fn read_gradient_fill(g: &El, palette: &[u32]) -> Option<GradientFill> {
             Some(GradientStop { position: s.attr_f64("position").unwrap_or(0.0), color })
         })
         .collect();
-    (!stops.is_empty()).then(|| GradientFill::new(kind, stops))
+    GradientFill::new(kind, stops)
 }
 
 /// A `<fill>`. In differential formats a solid fill's colour is the *background* colour and the
@@ -222,10 +223,9 @@ pub fn read_fill(e: &El, palette: &[u32], dxf: bool) -> Fill {
         }
         return Fill { pattern, fg, bg, gradient: None };
     }
-    if let Some(g) = e.child("gradientFill")
-        && let Some(gradient) = read_gradient_fill(g, palette)
-    {
-        return Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(gradient) };
+    if let Some(g) = e.child("gradientFill") {
+        let gradient = read_gradient_fill(g, palette);
+        return Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(Arc::new(gradient)) };
     }
     Fill::default()
 }
@@ -964,5 +964,36 @@ mod tests {
             assert_eq!(reopened.named, styles.named);
             assert_eq!(reopened.dxfs, styles.dxfs);
         }
+    }
+
+    #[test]
+    fn gradient_without_stops_keeps_its_geometry() {
+        let xml = r#"<styleSheet><fills><fill><patternFill patternType="none"/></fill>
+            <fill><gradientFill degree="45"/></fill></fills>
+            <cellXfs><xf/><xf fillId="1"/></cellXfs></styleSheet>"#;
+        let styles = read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri");
+        let g = styles.xfs[1].fill.gradient.as_ref().expect("an empty gradient is still a gradient");
+        assert!(g.stops.is_empty());
+        assert!(matches!(g.kind, GradientKind::Linear { degree } if degree == 45.0));
+        let mut wb = Workbook::new();
+        wb.styles.intern(styles.xfs[1].clone());
+        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default());
+        assert!(xml.contains("<gradientFill degree=\"45\">"), "the degree must be written: {xml}");
+        let reopened = read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri");
+        let again = reopened.xfs[1].fill.gradient.as_ref().expect("an empty gradient survives a round trip");
+        assert!(again.stops.is_empty());
+        assert!(matches!(again.kind, GradientKind::Linear { degree } if degree == 45.0));
+    }
+
+    #[test]
+    fn formats_sharing_a_fill_share_its_gradient_stops() {
+        let xml = r#"<styleSheet><fills><fill><patternFill patternType="none"/></fill><fill><gradientFill degree="90">
+            <stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FF0000FF"/></stop>
+            </gradientFill></fill></fills>
+            <cellXfs><xf fillId="1"/><xf fillId="1"><alignment horizontal="center"/></xf></cellXfs></styleSheet>"#;
+        let styles = read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri");
+        let a = styles.xfs[0].fill.gradient.as_ref().unwrap();
+        let b = styles.xfs[1].fill.gradient.as_ref().unwrap();
+        assert!(Arc::ptr_eq(a, b), "one file fill must not be copied once per cell format");
     }
 }
