@@ -1891,7 +1891,6 @@ fn bar_labels_are_drawn_after_every_bar() {
     assert!(labels >= values, "{labels} labels after the last bar, of {values}");
 }
 
-
 /// Volatile functions in series values or names mark the chart as volatile.
 #[test]
 fn volatile_series_formulas_are_detected() {

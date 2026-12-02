@@ -2304,6 +2304,7 @@ fn remove_personal_information_is_kept_and_honoured() {
 fn assert_same_bar_spacing(x: &Chart, y: &Chart) {
     if x.gap_width.is_some() {
         assert_eq!((y.gap_width, y.overlap), (x.gap_width, x.overlap));
+    }
 }
 
 /// A password set in GridCraft (both forms) is written as its Excel form, which reads back and

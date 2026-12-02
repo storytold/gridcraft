@@ -12,7 +12,7 @@ fn bars(grouping: &str, spacing: &str) -> Chart {
         <c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:val><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>12</c:v></c:pt></c:numLit></c:val></c:ser>\
         {spacing}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart><c:catAx/><c:valAx/></c:plotArea></c:chart></c:chartSpace>"
     );
-    read_chart(&parse(xml.as_bytes()).unwrap()).unwrap()
+    read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0
 }
 
 #[test]
@@ -54,5 +54,5 @@ fn a_combo_with_a_clustered_bar_group_keeps_its_overlap() {
         group("stacked", 0, (1, 2)),
         group("clustered", 1, (3, 4))
     );
-    assert_eq!(read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().overlap, Some(100));
+    assert_eq!(read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0.overlap, Some(100));
 }
