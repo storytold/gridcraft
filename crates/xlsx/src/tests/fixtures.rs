@@ -772,7 +772,7 @@ fn pareto_multi_series_keeps_one_hidden_column_per_extra_series() {
     });
     wb.sheets = vec![std::sync::Arc::new(sheet)];
     let bytes = crate::write_xlsx(&wb).unwrap();
-    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
     let mut cx = String::new();
     std::io::Read::read_to_string(&mut z.by_name("xl/charts/chartEx1.xml").unwrap(), &mut cx).unwrap();
     assert_eq!(cx.matches("layoutId=\"clusteredColumn\"").count(), 2, "{cx}");
@@ -780,6 +780,27 @@ fn pareto_multi_series_keeps_one_hidden_column_per_extra_series() {
     assert_eq!(cx.matches("layoutId=\"paretoLine\"").count(), 2, "a cumulative line per column, as Excel writes it: {cx}");
     assert!(cx.contains("ownerIdx=\"0\"") && cx.contains("ownerIdx=\"2\""), "{cx}");
     assert!(cx.contains("<cx:data id=\"1\">"), "the hidden column keeps its data: {cx}");
+    let (back, _) = crate::read_xlsx(&bytes).unwrap();
+    let after = &back.sheet(0).unwrap().charts[0];
+    assert_eq!(after.series.len(), 2, "the hidden column still carries its value series");
+    assert_eq!(
+        (after.series[1].name.as_deref(), after.series[1].categories.as_deref(), after.series[1].values.as_str()),
+        (Some("Data!$C$1"), Some("Data!$A$2:$A$5"), "Data!$C$2:$C$5")
+    );
+    // An explicit false hidden value means visible: its XML entry must still pair with
+    // the parsed series, keeping each series' own name and data reference.
+    let cleared = String::from_utf8(bytes).unwrap().replace("hidden=\"1\"", "hidden=\"0\"");
+    let (back, _) = read_xlsx(cleared.as_bytes()).unwrap();
+    let after = &back.sheet(0).unwrap().charts[0];
+    assert_eq!(after.series.len(), 2, "hidden=\"0\" stays visible, not a second hidden column");
+    assert_eq!(
+        (
+            after.series[0].name.as_deref(),
+            after.series[1].name.as_deref(),
+            after.series[1].values.as_str()
+        ),
+        (Some("Data!$B$1"), Some("Data!$C$1"), "Data!$C$2:$C$5")
+    );
 }
 
 #[test]

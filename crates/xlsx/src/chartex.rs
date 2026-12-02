@@ -89,11 +89,14 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 .collect()
         })
         .unwrap_or_default();
+    // Match craft-drawingml's boolean rule: only true literals hide a series. An explicit
+    // hidden="0" is visible and must stay paired with its parsed series by index.
+    let hidden_true = |e: &El| matches!(e.attr("hidden").map(str::trim), Some("1" | "true" | "on" | "t"));
     let series_els: Vec<&El> = root
         .and_then(|r| r.path(&["chart", "plotArea", "plotAreaRegion"]))
-        .map(|region| region.kids("series").filter(|s| s.attr("layoutId") != Some("paretoLine") && s.attr("hidden").is_none()).collect())
+        .map(|region| region.kids("series").filter(|s| s.attr("layoutId") != Some("paretoLine") && !hidden_true(s)).collect())
         .unwrap_or_default();
-    let series = dc
+    let mut series: Vec<Series> = dc
         .series
         .into_iter()
         .enumerate()
@@ -129,6 +132,44 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
             Series { quartiles, name, categories, values, color, ..Default::default() }
         })
         .collect();
+    // Excel hides every Pareto column after the first, and craft's chartex parser drops
+    // hidden series. Keep them so the extra value columns survive an xlsx round trip.
+    if kind == ChartKind::Pareto {
+        let hidden: Vec<&El> = root
+            .and_then(|r| r.path(&["chart", "plotArea", "plotAreaRegion"]))
+            .map(|region| {
+                region
+                    .kids("series")
+                    .filter(|s| hidden_true(s) && s.attr("layoutId") != Some("paretoLine"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for sel in hidden {
+            let (cat, val) = sel
+                .child_val("dataId")
+                .and_then(|id| data.iter().find(|(i, _, _)| i == id))
+                .map(|(_, c, v)| (c.clone(), v.clone()))
+                .unwrap_or_default();
+            let idx = series.len();
+            let quartiles = sel
+                .path(&["layoutPr", "statistics"])
+                .and_then(|st| st.attr("quartileMethod"))
+                .map(|m| if m == "inclusive" { QuartileMethod::Inclusive } else { QuartileMethod::Exclusive })
+                .unwrap_or(default_quartiles);
+            let color = sel
+                .path(&["spPr", "solidFill"])
+                .and_then(crate::drawing::dml_color)
+                .filter(|c| *c != gridcraft_model::Color::Theme(4 + (idx % 6) as u8, 0));
+            series.push(Series {
+                quartiles,
+                name: sel.child("tx").and_then(chartex_text),
+                categories: cat,
+                values: val.unwrap_or_default(),
+                color,
+                ..Default::default()
+            });
+        }
+    }
     let legend = match dc.legend.as_deref() {
         None => LegendPos::None,
         Some("b") => LegendPos::Bottom,
