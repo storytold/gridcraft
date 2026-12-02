@@ -1313,6 +1313,28 @@ fn kept_parts_without_a_sheet_owner_or_cache_are_skipped() {
 }
 
 #[test]
+fn a_pivot_whose_sheet_was_deleted_does_not_keep_its_cache() {
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let before = entries(&write_xlsx(&wb).expect("save"));
+    assert!(before.keys().any(|name| name.starts_with("xl/pivotTables/pivotTable")), "{:?}", before.keys());
+    assert!(before.keys().any(|name| name.starts_with("xl/pivotCache/pivotCacheDefinition")), "{:?}", before.keys());
+
+    // Deleting the sheet leaves the data-model definition at the workbook's level. The save must
+    // treat it as the orphan it now is: nothing relates to it, so it and its cache are gone rather
+    // than keeping an unused cache and its `<pivotCaches>` binding alive.
+    let index = wb.sheet_index("Pivot").expect("the pivot sheet");
+    wb.sheets.remove(index);
+    let bytes = write_xlsx(&wb).expect("save after the sheet was deleted");
+    let after = entries(&bytes);
+    assert!(!after.keys().any(|name| name.starts_with("xl/pivotTables/pivotTable")), "the orphan definition was written: {:?}", after.keys());
+    assert!(!after.keys().any(|name| name.starts_with("xl/pivotCache/")), "the unused cache was written: {:?}", after.keys());
+    let workbook_xml = text(&after, "xl/workbook.xml");
+    assert!(!workbook_xml.contains("pivotCacheDefinition"), "the workbook still binds the dropped cache: {workbook_xml}");
+    assert_package_is_consistent(&bytes);
+}
+
+#[test]
 fn kept_parts_read_a_reopened_package_pivots() {
     // The reader keeps a data-model PivotTable with its sheet and the cache with the workbook;
     // read_kept_model_pivots must find both, with the kept x15:dataModel declaration's tables.

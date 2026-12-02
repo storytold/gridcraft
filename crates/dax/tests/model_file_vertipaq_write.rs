@@ -90,9 +90,9 @@ fn adding_a_row_keeps_all_columns_aligned() {
     }
     let written = write_model(&base, &model).expect("write");
     let back = read_model(&written).expect("read back");
-    assert_eq!(back.tables.iter().find(|table| table.name == "Products").map(|table| table.columns[0].values.len()), Some(4));
-    assert_eq!(find(&back, "Products", "Product").values[3], Scalar::String("Saddle".into()));
-    assert_eq!(find(&back, "Products", "Price").values[3], Scalar::Decimal(4_200.0));
+    // The whole read-back model equals the model that was written: every appended value in every
+    // column is checked, and a blank that should hold a value fails here.
+    assert_eq!(back, model);
 }
 
 #[test]
@@ -146,19 +146,25 @@ fn opt_in_export_for_the_excel_oracle() {
     }
     if let Ok(output) = std::env::var("GRIDCRAFT_VERTIPAQ_MODIFIED_OUTPUT") {
         let mut modified = model.clone();
+        let mut changed = 0usize;
         if let Some(table) = modified.tables.iter_mut().find(|table| table.name == "Sales")
             && let Some(column) = table.columns.iter_mut().find(|column| column.name == "Amount")
         {
             for value in column.values.iter_mut() {
                 if let Scalar::Integer(number) = value {
                     *number *= 2;
+                    changed += 1;
                 }
             }
         }
-        let written = write_model(&base, &modified).expect("write modified");
-        std::fs::write(&output, &written).expect("write modified output");
-        let back = read_model(&written).expect("read modified back");
-        assert_eq!(back, modified);
+        // Only a real edit is worth exporting: an unchanged stream would let the Excel oracle run
+        // pass without exercising a rewrite.
+        if changed > 0 {
+            let written = write_model(&base, &modified).expect("write modified");
+            std::fs::write(&output, &written).expect("write modified output");
+            let back = read_model(&written).expect("read modified back");
+            assert_eq!(back, modified);
+        }
     }
     if let Ok(dump) = std::env::var("GRIDCRAFT_VERTIPAQ_DUMP") {
         std::fs::write(dump, serde_json::to_vec_pretty(&model).expect("serialize")).expect("write dump");

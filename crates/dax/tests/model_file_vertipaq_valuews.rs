@@ -9,7 +9,7 @@
 //! tests; without it they are skipped so the suite stays machine independent.
 
 use gridcraft_dax::model_file::{
-    ModelColumnData, ModelData, ModelMeasure, column_metrics, file_contents, read_measures, read_model, write_measures, write_model,
+    ModelColumnData, ModelData, ModelMeasure, column_metrics, read_measures, read_model, stored_contents, write_measures, write_model,
 };
 use gridcraft_dax::value::Scalar;
 
@@ -22,16 +22,21 @@ fn table<'a>(model: &'a ModelData, name: &str) -> &'a gridcraft_dax::model_file:
     model.tables.iter().find(|table| table.name == name).unwrap_or_else(|| panic!("missing table {name}"))
 }
 
-/// Finds a value-encoded column that exists both in the model and in the metrics report.
+/// Finds a value-encoded column this suite can edit: present in the model, with at least two
+/// numeric rows holding different values. A `DateTime`-encoded value column has no editable
+/// number, so it is skipped instead of failing the edit before the writer is called.
 fn value_column(model: &ModelData, base: &[u8]) -> (String, String) {
     let metrics = column_metrics(base).expect("metrics");
     for metric in metrics.iter().filter(|metric| metric.encoding == "value") {
         let Some(candidate) = model.tables.iter().find(|table| table.name == metric.table) else { continue };
-        if candidate.columns.iter().any(|column| column.name == metric.column) {
+        let Some(column) = candidate.columns.iter().find(|column| column.name == metric.column) else { continue };
+        let mut numbers: Vec<f64> = column.values.iter().filter_map(numeric).collect();
+        numbers.sort_by(f64::total_cmp);
+        if numbers.len() >= 2 && numbers.windows(2).any(|window| window[0] != window[1]) {
             return (metric.table.clone(), metric.column.clone());
         }
     }
-    panic!("fixture has no value-encoded column present in the model")
+    panic!("fixture has no value-encoded numeric column with two different values")
 }
 
 fn column_mut<'a>(model: &'a mut ModelData, table_name: &str, column_name: &str) -> &'a mut ModelColumnData {
@@ -76,23 +81,35 @@ fn with_numeric(value: &Scalar, number: f64) -> Scalar {
     }
 }
 
-/// Compares two models column by column and asserts that only the edited column's values moved;
-/// table shape, every other column, the relationships and the measures must be untouched.
-fn assert_only_column_changed(before: &ModelData, after: &ModelData, table_name: &str, column_name: &str) {
-    assert_eq!(before.tables.len(), after.tables.len());
-    for (old_table, new_table) in before.tables.iter().zip(&after.tables) {
-        assert_eq!(old_table.name, new_table.name);
-        assert_eq!(old_table.visible, new_table.visible);
-        for (old_column, new_column) in old_table.columns.iter().zip(&new_table.columns) {
-            assert_eq!(old_column.name, new_column.name);
-            assert_eq!(old_column.data_type, new_column.data_type);
-            if old_table.name != table_name || old_column.name != column_name {
-                assert_eq!(old_column.values, new_column.values, "untouched column {}[{}] changed", old_table.name, old_column.name);
-            }
+/// Asserts the read-back model equals the model that was written, every column of every table
+/// included: a rewrite that fixes the edited row while changing another row in the same column, or
+/// that drops a trailing column, fails here.
+fn assert_round_trip(expected: &ModelData, back: &ModelData) {
+    assert_eq!(back, expected);
+}
+
+/// Two rows `(source, destination)` with different numeric values, where the destination's value
+/// is still held by a third row: replacing the destination with the source's value leaves the
+/// referenced id set unchanged, so the hierarchy's hash index must survive.
+fn swap_rows(values: &[Scalar]) -> Option<(usize, usize)> {
+    let rows: Vec<usize> = values.iter().enumerate().filter(|(_, value)| numeric(value).is_some()).map(|(row, _)| row).collect();
+    for &destination in &rows {
+        let old = numeric(&values[destination])?;
+        if !rows.iter().any(|&row| row != destination && numeric(&values[row]) == Some(old)) {
+            continue;
+        }
+        if let Some(&source) = rows.iter().find(|&&row| row != destination && numeric(&values[row]) != Some(old)) {
+            return Some((source, destination));
         }
     }
-    assert_eq!(before.relationships, after.relationships);
-    assert_eq!(before.measures, after.measures);
+    None
+}
+
+/// The column's numeric values, sorted, so a multiset comparison ignores row order.
+fn numeric_multiset(values: &[Scalar]) -> Vec<f64> {
+    let mut numbers: Vec<f64> = values.iter().filter_map(numeric).collect();
+    numbers.sort_by(f64::total_cmp);
+    numbers
 }
 
 #[test]
@@ -102,36 +119,29 @@ fn changing_a_value_to_another_existing_value_round_trips() {
     let (table_name, column_name) = value_column(&original, &base);
     let mut model = original.clone();
     let target = column_mut(&mut model, &table_name, &column_name);
-    // Point one row at another row's value: the id set is unchanged, so only the column's `.idf`
-    // has to move, while the hierarchy and its hash index stay exactly as Excel wrote them.
-    let rows: Vec<usize> = target.values.iter().enumerate().filter(|(_, value)| numeric(value).is_some()).map(|(row, _)| row).collect();
-    assert!(rows.len() >= 2, "value-encoded column needs two numeric rows");
-    // The fixture is real Excel output and may repeat a value, so do not assume the first two
-    // numeric rows differ: find one that actually holds a different value.
-    let first = rows[0];
-    let source = target.values[first].clone();
-    let source_number = numeric(&source).unwrap_or_else(|| panic!("value-encoded column needs a numeric row"));
-    let destination_row = rows
-        .iter()
-        .copied()
-        .skip(1)
-        .find(|row| numeric(&target.values[*row]).is_some_and(|value| value != source_number))
-        .unwrap_or_else(|| panic!("value-encoded column needs two different numeric values"));
+    // Point one row at another row's value, choosing a destination whose old value is still held
+    // by a third row: the referenced id set is unchanged, so only the column's `.idf` has to move,
+    // while the hierarchy and its hash index stay exactly as Excel wrote them.
+    let (source_row, destination_row) =
+        swap_rows(&target.values).unwrap_or_else(|| panic!("value-encoded column needs a repeatable numeric value to move"));
+    let source = target.values[source_row].clone();
+    let before_values = numeric_multiset(&target.values);
     target.values[destination_row] = source.clone();
+    assert_eq!(numeric_multiset(&target.values), before_values, "the edit must leave the referenced value set unchanged");
 
     let written = write_model(&base, &model).expect("write");
     let back = read_model(&written).expect("read back");
     assert_eq!(column(&back, &table_name, &column_name).values[destination_row], source);
-    assert_only_column_changed(&model, &back, &table_name, &column_name);
+    assert_round_trip(&model, &back);
 
     // The hierarchy itself did not change ids, so Excel's hash index must still be valid byte for
     // byte: this is the strictest form of the "no unnecessary churn" requirement.
-    let before_files = file_contents(&base).expect("base files");
-    let after_files = file_contents(&written).expect("written files");
+    let before_files = stored_contents(&base).expect("base files");
+    let after_files = stored_contents(&written).expect("written files");
     for (logical, content) in &before_files {
         let file = logical.rsplit(['\\', '/']).next().unwrap_or(logical);
         if file.starts_with(&format!("H${table_name}${column_name}")) && file.ends_with(".hidx") {
-            assert_eq!(stored(&after_files, logical), Some(content.as_slice()), "an unchanged id set must keep the hash index");
+            assert_eq!(stored(&after_files, logical), Some(content.as_slice()), "an unchanged id set must keep the hash index bytes");
         }
     }
 }
@@ -151,13 +161,14 @@ fn growing_a_value_encoded_column_rebuilds_the_coupled_structures() {
     let written = write_model(&base, &model).expect("write");
     let back = read_model(&written).expect("read back");
     assert_eq!(numeric(&column(&back, &table_name, &column_name).values[row]), Some(candidate));
-    assert_only_column_changed(&model, &back, &table_name, &column_name);
+    assert_round_trip(&model, &back);
     let again = write_model(&written, &back).expect("second write");
     assert_eq!(again, written, "re-writing the same model must be byte-identical");
 
-    // Every column file other than the edited column keeps its exact stored bytes.
-    let before_files = file_contents(&base).expect("base files");
-    let after_files = file_contents(&written).expect("written files");
+    // Every column file other than the edited column keeps its exact stored bytes (chunk framing,
+    // compression and CRC included), so an unnecessary re-encode is a failure.
+    let before_files = stored_contents(&base).expect("base files");
+    let after_files = stored_contents(&written).expect("written files");
     for (logical, content) in &before_files {
         let file = logical.rsplit(['\\', '/']).next().unwrap_or(logical);
         let shared = file == "PARTITIONS"
@@ -206,7 +217,7 @@ fn lowering_the_minimum_rebases_every_data_id() {
     let written = write_model(&base, &model).expect("write");
     let back = read_model(&written).expect("read back");
     assert_eq!(numeric(&column(&back, &table_name, &column_name).values[row]), Some(candidate));
-    assert_only_column_changed(&model, &back, &table_name, &column_name);
+    assert_round_trip(&model, &back);
     assert_eq!(write_model(&written, &back).expect("second write"), written);
 }
 
@@ -230,7 +241,7 @@ fn blank_and_non_blank_transitions_round_trip() {
     let rewritten = write_model(&written, &restored).expect("write restored");
     let after = read_model(&rewritten).expect("read restored");
     assert_eq!(column(&after, &table_name, &column_name).values[row], removed);
-    assert_only_column_changed(&restored, &after, &table_name, &column_name);
+    assert_round_trip(&restored, &after);
 }
 
 #[test]
@@ -242,9 +253,10 @@ fn a_no_op_rewrite_is_stable_and_touches_only_the_script() {
     assert_eq!(back, model);
     assert_eq!(write_model(&written, &back).expect("second write"), written, "same inputs must produce byte-identical output");
 
-    // No-op means no column payload, dictionary, hierarchy or hash index changes.
-    let before_files = file_contents(&base).expect("base files");
-    let after_files = file_contents(&written).expect("written files");
+    // No-op means no column payload, dictionary, hierarchy or hash index changes, in the stored
+    // form as well: a re-compressed or re-chunked file is churn even when it decodes the same.
+    let before_files = stored_contents(&base).expect("base files");
+    let after_files = stored_contents(&written).expect("written files");
     assert_eq!(before_files.len(), after_files.len());
     for (logical, content) in &before_files {
         let file = logical.rsplit(['\\', '/']).next().unwrap_or(logical);
@@ -267,15 +279,20 @@ fn opt_in_export_single_value_for_the_excel_oracle() {
     let mut model = read_model(&base).expect("read model");
     let (table_name, column_name) = value_column(&model, &base);
     let target = column_mut(&mut model, &table_name, &column_name);
+    let new_number = 777.0;
     let row = target
         .values
         .iter()
         .position(|value| numeric(value).is_some_and(|number| (number - 50.0).abs() < 1.0e-9))
-        .or_else(|| target.values.iter().position(|value| numeric(value).is_some()))
-        .unwrap_or_else(|| panic!("value-encoded column needs a numeric row"));
+        // Falling back to any numeric row, skip one that already holds the probe value: writing it
+        // back unchanged would let the oracle run pass without exercising a value edit.
+        .or_else(|| target.values.iter().position(|value| numeric(value).is_some_and(|number| number != new_number)))
+        .unwrap_or_else(|| panic!("value-encoded column needs a numeric row that is not already {new_number}"));
     let old = target.values[row].clone();
-    let new = with_numeric(&old, 777.0);
+    let new = with_numeric(&old, new_number);
+    assert_ne!(new, old, "the probe must change the value");
     target.values[row] = new.clone();
+    let expected_values = numeric_multiset(&target.values);
     let written = write_model(&base, &model).expect("write");
     // The Excel oracle reads the value through a pivot, so the part optionally carries one
     // measure; `write_measures` only rewrites the MDX script and the backup log.
@@ -301,6 +318,7 @@ fn opt_in_export_single_value_for_the_excel_oracle() {
             "old": numeric(&old),
             "new": numeric(&new),
             "sum": sum,
+            "values": expected_values,
         });
         std::fs::write(path, serde_json::to_vec_pretty(&expectation).expect("serialize")).expect("write expectation");
     }
@@ -322,8 +340,18 @@ fn opt_in_excel_resaved_part_reads_back() {
     let column_name = expectation["column"].as_str().expect("column");
     let expected = expectation["new"].as_f64().expect("new");
     let discarded = expectation["old"].as_f64().expect("old");
-    let values = &column(&model, table_name, column_name).values;
-    let present: Vec<f64> = values.iter().filter_map(numeric).collect();
+    let present = numeric_multiset(&column(&model, table_name, column_name).values);
+    // Compare the sorted multisets: presence, absence and the sum cannot tell a resave that
+    // changed other rows (5, 7, 8, 10 -> [13, 9, 9, 7] keeps the sum and the new value) from one
+    // that kept the column.
+    let expected_values: Vec<f64> = expectation["values"].as_array().expect("values").iter().filter_map(serde_json::Value::as_f64).collect();
+    assert_eq!(present.len(), expected_values.len(), "Excel's re-saved part changed the row count: {present:?} vs {expected_values:?}");
+    for (row, (got, want)) in present.iter().zip(&expected_values).enumerate() {
+        assert!(
+            (got - want).abs() < 1.0e-9,
+            "Excel's re-saved part differs at sorted row {row}: {got} vs {want} ({present:?} vs {expected_values:?})"
+        );
+    }
     assert!(present.iter().any(|number| (number - expected).abs() < 1.0e-9), "Excel's re-saved part lost the changed value {expected}");
     if (expected - discarded).abs() > 1.0e-9 {
         assert!(
@@ -331,7 +359,4 @@ fn opt_in_excel_resaved_part_reads_back() {
             "Excel's re-saved part still holds the replaced value {discarded}"
         );
     }
-    let sum: f64 = present.iter().sum();
-    let expected_sum = expectation["sum"].as_f64().expect("sum");
-    assert!((sum - expected_sum).abs() < 1.0e-6, "sum {sum} differs from the expected {expected_sum}");
 }

@@ -451,8 +451,23 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
     let root_of = |s: &PreservedSheet| p.rels.iter().find(|r| r.id == s.rel_id);
     // Pivot caches no kept PivotTable uses any more (their sheets were deleted). A kept PivotTable
     // is normally the sheet's, but the data-model writer keeps its definition at the workbook
-    // level with a sheet relationship, so both owners count.
-    let kept_parts = || p.parts.iter().chain(wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|q| q.parts.iter()));
+    // level with a sheet relationship, so both owners count — and a workbook-level definition
+    // only counts while a surviving sheet still relates to it.
+    let sheet_owned = |name: &str| {
+        let wanted = normalize(name);
+        wb.sheets.iter().any(|sheet| {
+            sheet
+                .preserved
+                .as_deref()
+                .is_some_and(|q| q.rels.iter().any(|rel| !rel.external && rel.rel_type.ends_with("/pivotTable") && normalize(&rel.target) == wanted))
+        })
+    };
+    let kept_parts = || {
+        p.parts
+            .iter()
+            .filter(|part| part.content_type != CT_PIVOT_TABLE || sheet_owned(&part.name))
+            .chain(wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|q| q.parts.iter()))
+    };
     let mut used_caches: HashSet<String> = kept_parts()
         .flat_map(|part| part.rels.iter())
         .filter(|r| !r.external && is_kind(r, &["pivotCacheDefinition"]))
@@ -482,6 +497,12 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
     // Parts reached only by dropped chart sheets and pivot caches go with them.
     let mut gone: HashSet<String> =
         dropped.iter().filter_map(|s| root_of(s)).chain(unused_caches.iter().copied()).flat_map(|r| reachable(p, r)).collect();
+    // A workbook-level PivotTable definition whose sheet was deleted is an orphan: it stays out
+    // of the cache scans above and its parts go with it.
+    for part in p.parts.iter().filter(|part| part.content_type == CT_PIVOT_TABLE && !sheet_owned(&part.name)) {
+        let root = PreservedRel { id: String::new(), rel_type: String::new(), target: part.name.clone(), external: false };
+        gone.extend(reachable(p, &root));
+    }
     if !gone.is_empty() {
         let others = p.rels.iter().filter(|r| !dropped_ids.contains(r.id.as_str())).flat_map(|r| reachable(p, r));
         for n in others {

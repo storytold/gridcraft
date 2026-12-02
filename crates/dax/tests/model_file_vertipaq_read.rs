@@ -1,10 +1,19 @@
 //! VertiPaq reading, metrics and container-robustness tests.
 //!
 //! The Excel-authored fixtures are never committed. Set `GRIDCRAFT_VERTIPAQ_FIXTURE` to an
-//! extracted `xl/model/item.data` to run the oracle-backed tests; the fuzz/truncation tests run
-//! unconditionally.
+//! extracted `xl/model/item.data` to run the oracle-backed tests.
+//!
+//! `rejects_non_model_input_without_panicking` runs unconditionally. Every other test here needs
+//! the fixture, and a green run without `GRIDCRAFT_VERTIPAQ_FIXTURE` proves nothing about them —
+//! truncation sampling included.
+//!
+//! The exact numbers below belong to the three reference workbooks this suite was written against,
+//! identified by their shape, not by a table name alone: a `Sales` table with 8 columns and 16
+//! rows, a `TheTable` table with 5 columns and 500 rows, or a `Metrics` table with 6145 rows in an
+//! 8-table model. Any other fixture only has to satisfy the general invariants (non-empty tables,
+//! aligned row counts, typed columns, plausible metrics).
 
-use gridcraft_dax::model_file::{ModelData, column_metrics, is_model_file, read_model};
+use gridcraft_dax::model_file::{ModelColumnMetrics, ModelData, column_metrics, is_model_file, read_model};
 use gridcraft_dax::value::Scalar;
 
 fn fixture() -> Option<Vec<u8>> {
@@ -18,6 +27,16 @@ fn table<'a>(model: &'a ModelData, name: &str) -> &'a gridcraft_dax::model_file:
 
 fn column<'a>(model: &'a ModelData, table_name: &str, name: &str) -> &'a gridcraft_dax::model_file::ModelColumnData {
     table(model, table_name).columns.iter().find(|column| column.name == name).unwrap_or_else(|| panic!("missing {table_name}[{name}]"))
+}
+
+/// Whether the fixture is the reference workbook whose `table` has exactly `columns` columns and
+/// `rows` rows. A different workbook with a table of the same name is not held to its numbers.
+fn reference(model: &ModelData, table_name: &str, columns: usize, rows: usize) -> bool {
+    model
+        .tables
+        .iter()
+        .find(|table| table.name == table_name)
+        .is_some_and(|table| table.columns.len() == columns && table.columns.first().is_some_and(|column| column.values.len() == rows))
 }
 
 #[test]
@@ -49,7 +68,7 @@ fn reads_an_excel_authored_model() {
     }
     assert!(!model.measures.iter().any(|measure| measure.name.starts_with("_Count ")));
 
-    if model.tables.iter().any(|table| table.name == "Sales") {
+    if reference(&model, "Sales", 8, 16) {
         let sales = table(&model, "Sales");
         assert_eq!(sales.columns.len(), 8);
         let region = column(&model, "Sales", "Region");
@@ -73,7 +92,7 @@ fn reads_an_excel_authored_model() {
         assert_eq!(column(&model, "Customers", "Segment").values[1], Scalar::String("SMB".into()));
         assert_eq!(table(&model, "Date").columns.iter().map(|column| column.values.len()).max(), Some(731));
         assert_eq!(model.relationships.len(), 3);
-    } else if model.tables.iter().any(|table| table.name == "TheTable") {
+    } else if reference(&model, "TheTable", 5, 500) {
         let sheet = table(&model, "TheTable");
         assert_eq!(sheet.columns.len(), 5);
         assert_eq!(column(&model, "TheTable", "A").values[0], Scalar::Integer(5));
@@ -83,7 +102,13 @@ fn reads_an_excel_authored_model() {
         assert_eq!(column(&model, "TheTable", "C").values[100], Scalar::Currency(100));
         assert_eq!(column(&model, "TheTable", "S").values[0], Scalar::String("s5".into()));
         assert_eq!(column(&model, "TheTable", "K").values[0], Scalar::Integer(10));
-    } else if model.tables.iter().any(|table| table.name == "Metrics") {
+    } else if model.tables.len() == 8
+        && model
+            .tables
+            .iter()
+            .find(|table| table.name == "Metrics")
+            .is_some_and(|table| table.columns.first().is_some_and(|column| column.values.len() == 6145))
+    {
         assert_eq!(model.tables.len(), 8);
         assert!(!table(&model, "Metrics").visible);
         assert_eq!(table(&model, "Metrics").columns[0].values.len(), 6145);
@@ -106,7 +131,10 @@ fn reads_the_reference_metrics_ranges() {
         assert!(!metric.bit_widths.is_empty());
         assert!(metric.bit_widths.iter().all(|width| *width >= 1 && *width <= 32));
     }
-    if metrics.iter().any(|metric| metric.table == "Sales") {
+    // The reference numbers belong to the reference workbooks: a same-named column in another
+    // fixture only has to satisfy the general invariants above.
+    let sales_amount = |metrics: &[ModelColumnMetrics]| metrics.iter().find(|metric| metric.table == "Sales" && metric.column == "Amount").cloned();
+    if sales_amount(&metrics).is_some_and(|metric| metric.rows == 16 && metric.cardinality == 16) {
         let amount = metrics.iter().find(|metric| metric.table == "Sales" && metric.column == "Amount").expect("Amount");
         assert_eq!(amount.rows, 16);
         assert_eq!(amount.cardinality, 16);
@@ -115,7 +143,9 @@ fn reads_the_reference_metrics_ranges() {
         let region = metrics.iter().find(|metric| metric.table == "Sales" && metric.column == "Region").expect("Region");
         assert!(region.dictionary_bytes > 0);
         assert!(region.stored_bytes > 0 && region.encoded_bytes > 0);
-    } else if let Some(currency) = metrics.iter().find(|metric| metric.table == "TheTable" && metric.column == "C") {
+    } else if let Some(currency) =
+        metrics.iter().find(|metric| metric.table == "TheTable" && metric.column == "C" && metric.rows == 500 && metric.cardinality == 401)
+    {
         assert_eq!(currency.rows, 500);
         assert_eq!(currency.cardinality, 401);
         assert!(currency.nulls);

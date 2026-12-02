@@ -914,11 +914,16 @@ pub fn column_metrics(data: &[u8]) -> Result<Vec<ModelColumnMetrics>> {
 /// This is a read-only inspection helper for tests and for comparing a part against Excel's own
 /// copy; it never modifies the stream. A file whose logical name the backup log does not map is
 /// returned under its virtual-directory storage path.
-pub fn file_contents(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+/// The bytes each file is stored as in a `xl/model/item.data` stream, keyed by logical name.
+///
+/// These are the container's bytes — chunk headers, compressed payload and CRC trailer — so a
+/// rewrite that re-encodes an untouched file is visible even when the decoded content would match.
+pub fn stored_contents(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     let base = Base::load(data)?;
     let mut result = Vec::with_capacity(base.entries.len());
     for (index, entry) in base.entries.iter().enumerate() {
-        result.push((entry.logical.clone(), base.decode(index)?));
+        let stored = base.container.entries.get(index).ok_or_else(|| ModelFileError::Corrupt("file index".into()))?;
+        result.push((entry.logical.clone(), base.container.entry_bytes(stored)?.to_vec()));
     }
     Ok(result)
 }
