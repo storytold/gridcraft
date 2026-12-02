@@ -1,6 +1,6 @@
 use super::{
-    Align2, Backstage, Icon, Json, Language, Outcome, PageRange, Rect, Sense, SheetApp, Stroke, StrokeKind, Tokens, Ui, dim, json, pos2,
-    square_button, theme, vec2,
+    Align2, Backstage, Icon, Json, Language, Outcome, PageRange, PreviewKey, PrintScope, Rect, Sense, SheetApp, Stroke, StrokeKind, Tokens, Ui, dim,
+    json, pos2, square_button, theme, vec2,
 };
 
 /// Builds the print scope, page range and fit-to-page parameters, caches `file.printPreview` per document revision/options, and draws page thumbnails with navigation plus the print settings and Print action.
@@ -24,9 +24,9 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
         params["fitToPage"] = json!(true);
     }
     app.print_pages.apply(&mut params);
-    let key = (uid, revision, bs.print_scope, selection, bs.fit_to_page, app.print_pages);
+    let key = PreviewKey { document: uid, revision, scope: bs.print_scope, selection, fit_to_page: bs.fit_to_page, pages: app.print_pages };
     if bs.preview.as_ref().is_none_or(|(k, _)| *k != key) {
-        if bs.preview.as_ref().is_some_and(|(k, _)| k.4 != key.4) {
+        if bs.preview.as_ref().is_some_and(|(k, _)| k.pages != key.pages) {
             bs.preview_page = 0;
         }
         // A range that starts after the last page is an error: nothing to print.

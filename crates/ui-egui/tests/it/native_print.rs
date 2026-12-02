@@ -178,7 +178,7 @@ fn footers(pdf: &[u8]) -> Vec<String> {
 /// cleared with `null`, and `ui.printSubmit` prints that range unless the call names its own.
 fn print_settings_hold_the_page_range_that_print_submit_prints() {
     let mut app = SheetApp::new(five_pages(), Services::default());
-    app.printing.printers.push(Printer { name: "Queue".into(), label: String::new(), default: true });
+    app.printing.printers.push(Printer::new("Queue").is_default(true));
     let jobs = Rc::new(RefCell::new(Vec::new()));
     let observed = jobs.clone();
     app.services.print_native = Some(Box::new(move |bytes, _| {
@@ -245,7 +245,7 @@ fn print_calls_for_another_window_use_its_page_range() {
     use gridcraft_ui_egui::control::{Outcome, handle};
     use gridcraft_ui_egui::printing::PageRange;
     let mut app = SheetApp::new(five_pages(), Services::default());
-    app.printing.printers.push(Printer { name: "Queue".into(), label: String::new(), default: true });
+    app.printing.printers.push(Printer::new("Queue").is_default(true));
     let jobs = Rc::new(RefCell::new(Vec::new()));
     let observed = jobs.clone();
     app.services.print_native = Some(Box::new(move |bytes, _| {
@@ -311,6 +311,10 @@ fn the_print_views_page_fields_set_the_range_and_the_preview_follows() {
     assert!(h.query_by_label("Page 3 of 5").is_some());
     assert!(h.get_by_label("▶").accesskit_node().is_disabled(), "page 3 is the last page that prints");
     assert!(h.get_all_by_role_and_label(Role::Button, "Print").all(|b| !b.accesskit_node().is_disabled()));
+    // A range changed by automation also returns the preview to the start of the new range.
+    h.state_mut().run("ui.printSettings", json!({"from": 1, "to": 2})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Page 1 of 5").is_some());
     // An emptied field has no bound; a range after the last page has nothing to print, and Print is off.
     type_into(&mut h, "to", "");
     assert_eq!(h.state().print_pages.to, None);

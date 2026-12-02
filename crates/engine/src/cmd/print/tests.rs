@@ -1749,6 +1749,15 @@ fn a_range_prints_instead_of_the_print_area_and_each_area_gets_its_own_pages() {
     assert_eq!(preview_ranges(&mut s, json!({"range": "A1:B2"})), ["A1:B2"]);
     // Several areas, like a multi-area selection: one run of pages each, in the order given.
     assert_eq!(preview_ranges(&mut s, json!({"range": "D4:E5,A1:B2"})), ["D4:E5", "A1:B2"]);
+    let second_area = json!({"range": "D4:E5,A1:B2", "from": 2, "to": 2});
+    let preview = s.execute("file.printPreview", second_area.clone()).unwrap();
+    assert_eq!(preview["pageList"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["pageList"][0]["range"], "A1:B2");
+    assert_eq!(preview["pageList"][0]["page"], 2);
+    let (pdf, count) = pdf_of(&mut s, second_area);
+    assert_eq!(count, 1);
+    assert!(contains(&pdf, "/Count 1 >>"));
+    assert!(contains(&pdf, "(x) Tj"));
     assert_eq!(preview_ranges(&mut s, json!({"range": "Sheet1!A1:B2, D4:E5"})), ["A1:B2", "D4:E5"]);
     let (_, pages) = pdf_of(&mut s, json!({"range": "A1:B2,D4:E5"}));
     assert_eq!(pages, 2);
