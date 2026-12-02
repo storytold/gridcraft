@@ -227,11 +227,7 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
                 log::error!("download of {name} failed: {e}");
             }
         })),
-        print: Some(Box::new(|bytes: &[u8]| {
-            if let Err(e) = craft_print::browser::print_pdf(bytes) {
-                log::error!("print failed: {e}");
-            }
-        })),
+        print: Some(Box::new(craft_print::browser::print_pdf)),
         open_url: Some(Box::new(|url: &str| {
             if let Some(w) = web_sys::window()
                 && let gridcraft_engine::links::LinkKind::External(url) = gridcraft_engine::links::classify(url)

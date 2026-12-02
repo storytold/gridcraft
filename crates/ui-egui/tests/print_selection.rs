@@ -21,7 +21,10 @@ fn harness(jobs: Rc<RefCell<Vec<Vec<u8>>>>) -> egui_kittest::Harness<'static, Sh
     app.run("cell.set", json!({"cell": "H20", "input": "Outside"})).unwrap();
     app.run("pageLayout.pageSetup", json!({"printArea": "F10:H20"})).unwrap();
     app.run("selection.set", json!({"range": "A1:B2"})).unwrap();
-    app.services.print = Some(Box::new(move |bytes| jobs.borrow_mut().push(bytes.to_vec())));
+    app.services.print = Some(Box::new(move |bytes| {
+        jobs.borrow_mut().push(bytes.to_vec());
+        Ok(())
+    }));
     app.run("ui.backstage", json!({"page": "print"})).unwrap();
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 800.0)).build_ui_state(
         |ui, app: &mut SheetApp| {
@@ -75,4 +78,31 @@ fn the_preview_follows_the_selection_and_each_area_gets_its_own_page() {
     h.state_mut().run("selection.set", json!({"range": "A1:B2,D4:E5"})).unwrap();
     h.run_steps(4);
     assert!(h.query_by_label("Page 1 of 2").is_some(), "two areas, two pages");
+}
+
+#[test]
+fn refused_browser_handoff_keeps_the_print_selection_available_for_retry() {
+    let jobs = Rc::new(RefCell::new(Vec::new()));
+    let mut h = harness(jobs.clone());
+    choose_selection(&mut h);
+    let accepted = h.state_mut().services.print.take();
+    h.state_mut().services.print = Some(Box::new(|_| Err("The browser blocked the print window".into())));
+    let error = h.state_mut().run("ui.printSubmit", json!({})).unwrap_err();
+    assert!(error.contains("blocked the print window"));
+    h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Print").last().expect("Print button").click();
+    h.run_steps(3);
+    assert!(h.state().backstage.is_some());
+    assert!(h.state().message.as_ref().unwrap().1.contains("blocked the print window"));
+    assert!(jobs.borrow().is_empty());
+
+    h.state_mut().message = None;
+    h.state_mut().services.print = accepted;
+    h.run_steps(3);
+    h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Print").last().expect("Print button").click();
+    h.run_steps(3);
+    assert!(h.state().backstage.is_none());
+    let jobs = jobs.borrow();
+    assert_eq!(jobs.len(), 1);
+    assert!(contains(&jobs[0], "(Inside) Tj"));
+    assert!(!contains(&jobs[0], "(Outside) Tj"));
 }
