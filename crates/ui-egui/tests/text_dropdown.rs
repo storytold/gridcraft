@@ -7,6 +7,7 @@ use gridcraft_engine::Session;
 use gridcraft_engine::model::SheetViewMode;
 use gridcraft_ui_egui::SheetApp;
 
+/// A blank workbook with the Insert tab showing, stepped until the ribbon settles.
 fn harness() -> egui_kittest::Harness<'static, SheetApp> {
     let mut session = Session::new();
     session.new_workbook();
@@ -22,10 +23,12 @@ fn harness() -> egui_kittest::Harness<'static, SheetApp> {
     h
 }
 
+/// Whether the session journal recorded command `id`.
 fn journal_has(h: &egui_kittest::Harness<'static, SheetApp>, id: &str) -> bool {
     h.state().session.journal.iter().any(|(command, _)| command == id)
 }
 
+/// The split button's body inserts a text box and never opens the drop-down.
 #[test]
 fn body_inserts_a_text_box_instead_of_opening_the_menu() {
     let mut h = harness();
@@ -35,6 +38,7 @@ fn body_inserts_a_text_box_instead_of_opening_the_menu() {
     assert!(h.query_by_label("Header & Footer").is_none(), "the body does not open the drop-down");
 }
 
+/// The arrow opens the drop-down and both items run: Text Box journals, Header & Footer edits.
 #[test]
 fn arrow_opens_the_menu_and_both_items_work() {
     let mut h = harness();
@@ -58,21 +62,25 @@ fn arrow_opens_the_menu_and_both_items_work() {
     assert_eq!(edit.section, 1, "the centre section is edited");
 }
 
+/// A key press or release event without modifiers.
 fn key_event(key: Key, pressed: bool) -> Event {
     Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }
 }
 
+/// Press and release one key, stepping the harness twice.
 fn key(h: &mut egui_kittest::Harness<'static, SheetApp>, key: Key) {
     h.input_mut().events.extend([key_event(key, true), key_event(key, false)]);
     h.run_steps(2);
 }
 
+/// Type the key's letter, as a key-tip sequence step does.
 fn letter(h: &mut egui_kittest::Harness<'static, SheetApp>, key: Key) {
     let text = Event::Text(key.name().to_ascii_lowercase());
     h.input_mut().events.extend([key_event(key, true), text, key_event(key, false)]);
     h.run_steps(2);
 }
 
+/// `NH1` routes to the control: Page Layout view, in-place header edit, no dialog.
 #[test]
 fn nh1_starts_editing_the_page_header() {
     let mut h = harness();
@@ -87,6 +95,7 @@ fn nh1_starts_editing_the_page_header() {
     assert!(h.state().dialog.is_none(), "NH1 no longer opens the Page Setup dialog");
 }
 
+/// `NZ` opens the Text drop-down, so both items list their key-tip letters.
 #[test]
 fn nz_opens_the_text_menu_so_the_item_letters_show() {
     let mut h = harness();
@@ -99,6 +108,7 @@ fn nz_opens_the_text_menu_so_the_item_letters_show() {
     assert!(h.query_by_label("Header & Footer").is_some(), "the Header & Footer item is listed too");
 }
 
+/// `NH` opens the Text drop-down, so both items list their key-tip letters.
 #[test]
 fn nh_opens_the_text_menu_so_the_item_letters_show() {
     let mut h = harness();
@@ -111,6 +121,7 @@ fn nh_opens_the_text_menu_so_the_item_letters_show() {
     assert!(h.query_by_label("Text Box").is_some(), "the Text Box item is listed too");
 }
 
+/// `NZH` picks Header & Footer from the drop-down and starts the in-place header edit.
 #[test]
 fn nz_then_h_edits_the_header() {
     let mut h = harness();
@@ -124,6 +135,7 @@ fn nz_then_h_edits_the_header() {
     assert!(h.state().grid.hf_edit.is_some(), "it starts the in-place header edit");
 }
 
+/// `NHT` picks Text Box from the drop-down and journals `insert.textBox`.
 #[test]
 fn nh_then_t_inserts_a_text_box() {
     let mut h = harness();

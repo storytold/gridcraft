@@ -57,6 +57,7 @@ pub(super) fn keytip_group(app: &SheetApp, ui: &Ui, sequences: &[&str], at: egui
     }
 }
 
+/// Paint one badge (`rest`, the suffix of a sequence) centred on `at` in a tooltip layer.
 fn paint_keytip(ui: &Ui, rest: &str, at: egui::Pos2) {
     let t = Tokens::get(ui.ctx());
     let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("ribbon_keytips"))).with_clip_rect(ui.clip_rect());
