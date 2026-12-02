@@ -910,3 +910,58 @@ fn all_keeps_the_chart_wide_label_controls() {
     assert!(options.points.is_empty(), "All writes no point override");
     assert_eq!(chart_set_count(&h), sets + 1, "the edit is one chart.set");
 }
+#[test]
+fn picture_fill_keeps_the_gradient_until_the_file_is_loaded() {
+    let (mut h, id, path, _) = picture_harness("seeded", "line");
+    open_fill_section(&mut h);
+    click_fill_radio(&mut h, "Gradient Fill");
+    assert!(chart_area_gradient(&h, id).is_some(), "the fixture starts with a real gradient");
+    let sets = chart_set_count(&h);
+
+    click_fill_radio(&mut h, "Picture Fill");
+    assert!(chart_area_gradient(&h, id).is_some(), "the gradient stays while the picker is pending");
+    assert_eq!(chart_set_count(&h), sets, "pending does not send a chart.set");
+
+    click_pane_button(&mut h, "Choose Image…");
+    let format = chart_format(&h, id);
+    assert!(format.chart_area.gradient.is_none(), "a loaded picture replaces the gradient");
+    assert!(format.chart_area.picture.is_some());
+    assert_eq!(chart_set_count(&h), sets + 1, "the successful load is one chart.set");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn stop_transparency_reads_the_color_alpha_and_normalizes_both_fields() {
+    let (mut h, id) = open_pane();
+    open_fill_section(&mut h);
+    click_fill_radio(&mut h, "Gradient Fill");
+    h.state_mut()
+        .session
+        .execute(
+            "chart.set",
+            json!({"chart": id, "format": {"chart_area": {"gradient": {"stops": [
+                    {"pos": 0, "color": [255, 0, 0, 128]},
+                    {"pos": 1000, "color": [0, 0, 255, 255]}
+                ], "angle": 90.0}}}}),
+        )
+        .unwrap();
+    h.run_steps(2);
+    let field = h
+        .get_all_by_role_and_label(Role::TextInput, "Transparency (%)")
+        .find(|node| node.value().as_deref() == Some("50"))
+        .expect("the stop's transparency reflects its colour alpha");
+    let rect = field.rect();
+    h.get_all_by_role_and_label(Role::TextInput, "Transparency (%)").find(|node| node.rect() == rect).unwrap().focus();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    for c in "0".chars() {
+        h.input_mut().events.push(Event::Text(c.to_string()));
+        h.run_steps(2);
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    let gradient = chart_area_gradient(&h, id).expect("the gradient stays");
+    assert_eq!(gradient.stops[0].color, [255, 0, 0, 255], "the colour alpha is normalized");
+    assert_eq!(gradient.stops[0].alpha, None, "the explicit alpha agrees");
+}

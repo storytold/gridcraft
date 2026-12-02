@@ -1059,7 +1059,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
         .map(|d| gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart).series.into_iter().map(|s| s.name).collect::<Vec<_>>())
         .unwrap_or_default();
     let mut selected = selected_element(ui.ctx(), id);
-    ComboBox::new(("chart_current_selection", id), crate::widgets::tr(ui, "Current Selection"))
+    let selection_response = ComboBox::new(("chart_current_selection", id), crate::widgets::tr(ui, "Current Selection"))
         .selected_text(crate::widgets::tr(ui, selected.label()))
         .show_ui(ui, |ui| {
             for e in [
@@ -1090,6 +1090,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 );
             }
         });
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("chart_current_selection_id", id)), selection_response.response.id));
     select_element(ui.ctx(), id, selected);
     let category_id = ui.scope_id().with(("chart_pane_category", id, selected));
     let mut category = ui.ctx().data_mut(|d| d.get_temp::<u8>(category_id)).unwrap_or(0);
@@ -1982,7 +1983,7 @@ fn chart_fill_gradient(
         }
     }
     if kind == 5 {
-        chart_section(ui, "Picture", |ui| changed |= chart_picture_controls(app, ui, picture, &mut pending));
+        chart_section(ui, "Picture", |ui| changed |= chart_picture_controls(app, ui, picture, solid, gradient, pattern, &mut pending));
     } else if kind == 2 {
         changed |= chart_color(ui, "Color", solid);
     } else if kind == 3
@@ -2103,11 +2104,24 @@ fn chart_picture_size(bytes: usize) -> String {
 }
 
 /// The chosen file's name, type and size, the picker, then transparency, crop and tiling.
-fn chart_picture_controls(app: &mut SheetApp, ui: &mut Ui, picture: &mut Option<ChartPictureFill>, pending: &mut bool) -> bool {
+fn chart_picture_controls(
+    app: &mut SheetApp,
+    ui: &mut Ui,
+    picture: &mut Option<ChartPictureFill>,
+    solid: &mut Option<[u8; 4]>,
+    gradient: &mut Option<ChartGradient>,
+    pattern: &mut Option<ChartPattern>,
+    pending: &mut bool,
+) -> bool {
     let mut changed = false;
     let file_id = ui.scope_id().with("chart_picture_file");
+    type NamedPicture = (std::sync::Arc<Vec<u8>>, String);
     let info = picture.as_ref().map(|fill| {
-        let name = ui.ctx().data_mut(|d| d.get_temp::<String>(file_id)).unwrap_or_else(|| crate::widgets::tr(ui, "Picture").to_string());
+        let stored: Option<NamedPicture> = ui.ctx().data_mut(|d| d.get_temp(file_id));
+        let name = stored
+            .filter(|(bytes, _)| std::sync::Arc::ptr_eq(bytes, &fill.data))
+            .map(|(_, name)| name)
+            .unwrap_or_else(|| crate::widgets::tr(ui, "Picture").to_string());
         (name, fill.mime.clone(), fill.data.len())
     });
     if let Some((name, mime, size)) = info {
@@ -2119,9 +2133,13 @@ fn chart_picture_controls(app: &mut SheetApp, ui: &mut Ui, picture: &mut Option<
         match picked {
             Some(path) => match chart_picture_from_path(&path) {
                 Ok((fill, name)) => {
+                    let identity = fill.data.clone();
                     *picture = Some(fill);
+                    // Only a successful load replaces the previous fill; a cancel or read error
+                    // leaves it in place and sends no second fill in the chart.set.
+                    chart_apply_fill_kind(5, solid, gradient, pattern, picture);
                     *pending = false;
-                    ui.ctx().data_mut(|d| d.insert_temp(file_id, name));
+                    ui.ctx().data_mut(|d| d.insert_temp::<NamedPicture>(file_id, (identity, name)));
                     changed = true;
                 }
                 Err(error) => app.alert(error),
@@ -2544,20 +2562,17 @@ fn chart_gradient_stops(ui: &mut Ui, gradient: &mut ChartGradient) -> bool {
     changed
 }
 
-/// Excel shows transparency, while the model stores the inverse opacity; 0% is opaque (`None`).
+/// Excel shows transparency, while the model stores the inverse opacity (`alpha`) and may also
+/// carry it in the stop colour. Both fields must agree on the effective opacity.
 fn chart_gradient_stop_transparency(ui: &mut Ui, stop: &mut ChartGradientStop) -> bool {
-    let mut transparency = Some(100 - stop.alpha.unwrap_or(100));
+    let effective = stop.alpha.unwrap_or_else(|| (u32::from(stop.color[3]) * 100 / 255).min(100) as u8);
+    let mut transparency = Some(100 - effective);
     if !chart_effect_percent(ui, "Transparency (%)", &mut transparency) {
         return false;
     }
-    let transparency = transparency.unwrap_or(0).min(100);
-    stop.alpha = if transparency >= 100 {
-        Some(0)
-    } else if transparency == 0 {
-        None
-    } else {
-        Some(100 - transparency)
-    };
+    let alpha = 100 - transparency.unwrap_or(0).min(100);
+    stop.color[3] = (u32::from(alpha) * 255 / 100).min(255) as u8;
+    stop.alpha = if alpha == 100 { None } else { Some(alpha) };
     true
 }
 

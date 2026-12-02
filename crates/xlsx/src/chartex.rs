@@ -430,6 +430,19 @@ fn accent(i: usize) -> String {
     format!("<a:schemeClr val=\"accent{}\"/>", i % 6 + 1)
 }
 
+/// Records the series' own colour alongside every fill override, so a later import can tell the
+/// native override apart from the base series colour.
+fn stored_format(ch: &Chart) -> gridcraft_model::ChartFormat {
+    let mut format = ch.format.clone();
+    for (i, ser) in ch.series.iter().enumerate() {
+        if let Some(style) = format.series.get_mut(&i)
+            && (style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some())
+        {
+            style.base_fill_color = Some(ser.color.unwrap_or_default());
+        }
+    }
+    format
+}
 /// Chartex part XML for a model chart on sheet `si`. The references it uses are appended to
 /// `names` (see [`NAME_PREFIX`]).
 pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<String>) -> String {
@@ -582,15 +595,7 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         }
         s.push_str(&crate::chart::surface_xml(&chart_area, "cx"));
     }
-    let mut stored_format = ch.format.clone();
-    for (i, ser) in ch.series.iter().enumerate() {
-        if let Some(style) = stored_format.series.get_mut(&i) {
-            if style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some() {
-                style.base_fill_color = Some(ser.color.unwrap_or_default());
-            }
-        }
-    }
-    s.push_str(&crate::chart::format_extension(&stored_format, "cx"));
+    s.push_str(&crate::chart::format_extension(&stored_format(ch), "cx"));
     s.push_str("</cx:chartSpace>");
     s
 }

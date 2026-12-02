@@ -370,6 +370,14 @@ fn chart_selection_elements(chart: &gridcraft_engine::model::Chart) -> Vec<crate
     elements
 }
 
+/// The pane's Current Selection combo is the accessible control for the chosen chart element:
+/// its selected text names the element, so focusing it also announces the change to screen readers.
+fn chart_selection_focus(ctx: &egui::Context, id: u32) {
+    let target = ctx
+        .data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("chart_current_selection_id", id))))
+        .unwrap_or_else(|| egui::Id::unique(("chart_current_selection", id)));
+    ctx.memory_mut(|memory| memory.request_focus(target));
+}
 /// Handles a key press in the grid. Returns whether it was a shortcut.
 pub(crate) fn dispatch(app: &mut SheetApp, ctx: &egui::Context, key: Key, physical: Option<Key>, m: Modifiers, geo: &Geo, sh: &Sheet) -> bool {
     if !m.ctrl
@@ -388,7 +396,7 @@ pub(crate) fn dispatch(app: &mut SheetApp, ctx: &egui::Context, key: Key, physic
         if let Some(element) = elements.get(at) {
             crate::chartview::select_element(ctx, id, *element);
         }
-        app.grid.pane = Some("formatChart".into());
+        chart_selection_focus(ctx, id);
         return true;
     }
     let mac = ctx.os() == egui::os::OperatingSystem::Mac;
@@ -513,5 +521,13 @@ mod chart_cycle_tests {
         assert!(!elements.contains(&crate::chartview::ChartElement::DataLabels));
         assert!(!elements.contains(&crate::chartview::ChartElement::Gridlines));
         assert!(elements.contains(&crate::chartview::ChartElement::Series(0)));
+    }
+    #[test]
+    fn chart_selection_shortcut_focuses_the_current_selection_combo() {
+        let ctx = egui::Context::default();
+        let widget = egui::Id::unique("the pane combo");
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("chart_current_selection_id", 7)), widget));
+        chart_selection_focus(&ctx, 7);
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(widget));
     }
 }

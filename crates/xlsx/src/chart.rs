@@ -3081,10 +3081,11 @@ fn stock_picture_xml(spec: &gridcraft_model::ChartSeriesFormat, sink: &mut dyn P
         .unwrap_or_default();
     let width = spec.line_width.unwrap_or(1.5);
     let mut x = format!("<c:spPr>{picture}<a:ln w=\"{}\">", (width * 12700.0).round() as u32);
-    if spec.no_line || width == 0.0 || spec.line_color.is_none() {
-        x.push_str("<a:noFill/>");
-    } else {
-        let _ = write!(x, "<a:solidFill>{}</a:solidFill>", rgba_xml(spec.line_color.unwrap()));
+    match spec.line_color {
+        Some(color) if !spec.no_line && width > 0.0 => {
+            let _ = write!(x, "<a:solidFill>{}</a:solidFill>", rgba_xml(color));
+        }
+        _ => x.push_str("<a:noFill/>"),
     }
     if spec.dashed {
         x.push_str("<a:prstDash val=\"dash\"/>");
@@ -3132,7 +3133,8 @@ fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut d
     }
     let color = s.color.as_ref().and_then(|c: &Color| srgb(c, &wb.theme));
     if g == G::Stock && has_picture {
-        x.push_str(&stock_picture_xml(spec.unwrap(), sink));
+        let stock_spec = spec.cloned().unwrap_or_default();
+        x.push_str(&stock_picture_xml(&stock_spec, sink));
     } else if let Some(spec) = spec {
         x.push_str(&series_format_xml(spec, idx, g, color.as_deref(), sink));
     } else {
