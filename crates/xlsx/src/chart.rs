@@ -955,11 +955,7 @@ pub(crate) fn literal_name_from_file(text: String) -> String {
     let trimmed = text.trim();
     let bare = trimmed.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX).unwrap_or(trimmed);
     let synthetic = bare.get(0.."_xlchart.".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("_xlchart."));
-    if synthetic || matches!(gridcraft_formula::parse(trimmed), Ok(Expr::Paren(_))) {
-        format!("\"{}\"", text.replace('"', "\"\""))
-    } else {
-        text
-    }
+    if synthetic || matches!(gridcraft_formula::parse(trimmed), Ok(Expr::Paren(_))) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text }
 }
 
 /// The text of a literal series name: a quoted formula literal (`"Sales ""East"""`) without its

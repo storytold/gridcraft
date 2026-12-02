@@ -446,14 +446,7 @@ fn rename_name_in_formulas(
     if affected_callers > 0 && !all_callers {
         // A workbook name is evaluated on its calling sheet. Reject an edit if binding
         // its bare references to one definition would change what other callers see.
-        let probe = NameRename {
-            old,
-            new,
-            bare: true,
-            old_qualifier: &|_| false,
-            scope_qualifier: Some(workbook),
-            qualify_workbook: &|_| false,
-        };
+        let probe = NameRename { old, new, bare: true, old_qualifier: &|_| false, scope_qualifier: Some(workbook), qualify_workbook: &|_| false };
         for name in wb.names.iter().filter(|n| n.scope.is_none() && !(old_scope.is_none() && n.name.eq_ignore_ascii_case(old))) {
             if let Ok(expr) = gridcraft_formula::parse_name(&name.formula)
                 && rename_free_name(expr.clone(), &probe, &mut Vec::new(), &captured, 0) != expr
@@ -526,8 +519,7 @@ struct NameRename<'a> {
 
 impl NameRename<'_> {
     fn replacement_qualifier(&self, qualifier: Option<&str>) -> Option<&str> {
-        self.scope_qualifier
-            .or_else(|| (self.qualify_workbook)(qualifier).then_some(gridcraft_formula::WORKBOOK_NAME_PREFIX.trim_end_matches('!')))
+        self.scope_qualifier.or_else(|| (self.qualify_workbook)(qualifier).then_some(gridcraft_formula::WORKBOOK_NAME_PREFIX.trim_end_matches('!')))
     }
 }
 
