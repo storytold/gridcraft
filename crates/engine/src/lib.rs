@@ -600,8 +600,9 @@ pub struct Session {
     /// Open undo groups, innermost last.
     groups: Vec<OpenGroup>,
     next_group: u64,
-    /// Counts data-model edits, so a rollback takes the newest back first (see [`daxstate`]).
-    dax_seq: u64,
+    /// Which write last touched each entity of the session's data-model state: a rollback takes
+    /// back only the writes no later write has replaced (see [`daxstate::Writes`]).
+    dax_writes: daxstate::Writes,
     /// Counts group begins and ends, so `execute` can tell that a command opened or closed one.
     group_epoch: u64,
     /// Where the last group ended, so `execute` can tell a command's own changes from its group's.
@@ -1045,11 +1046,10 @@ impl Session {
         let active = self.active().map(|d| d.uid);
         let position =
             active.and_then(|doc| self.groups.iter().rposition(|g| g.doc == doc)).or_else(|| self.groups.iter().rposition(|g| g.doc_state.is_none()));
+        // Every edit is a write to the shared state, whether a group takes it back or not: the
+        // write's identity says which edit is the newest one to an entity (see [`daxstate`]).
+        self.dax_writes.record(&mut changes);
         let Some(position) = position else { return };
-        for change in &mut changes {
-            change.seq = self.dax_seq;
-            self.dax_seq = self.dax_seq.saturating_add(1);
-        }
         self.groups[position].dax.extend(changes);
     }
 
@@ -1158,14 +1158,36 @@ impl Session {
     }
 
     /// Rolls back every open undo group numbered `first` or later (the groups a failed command
-    /// opened), outermost first on each document.
+    /// opened), outermost first on each document. The groups' data-model edits are reverted in one
+    /// newest-first pass: two documents' groups can edit the same entity, and reverting each group
+    /// in turn would leave the intermediate value behind (CodeRabbit, #3412).
     fn rollback_groups_from(&mut self, first: u64) {
         let opened: Vec<(u64, u64)> = self.groups.iter().filter(|g| g.id >= first).map(|g| (g.id, g.doc)).collect();
+        let mut changes = Vec::new();
+        let mut groups = Vec::new();
         for (id, doc) in opened {
             // A group inside one rolled back before it is already gone.
-            if self.groups.iter().any(|g| g.id == id) {
-                let _ = self.group_rollback(GroupToken { id, doc });
+            if self.groups.iter().any(|g| g.id == id)
+                && let Ok(g) = self.take_group(&GroupToken { id, doc })
+            {
+                changes.extend(g.dax.iter().cloned());
+                groups.push(g);
             }
+        }
+        // The edits of all the rolled-back groups go back in one pass, newest first: two
+        // documents' groups can edit the same entity, and taking them back group by group would
+        // leave the intermediate value behind (CodeRabbit, #3412).
+        self.revert_dax(&mut changes);
+        for g in groups {
+            let _ = self.finish_group_rollback(g);
+        }
+    }
+
+    /// Reverts data-model edits newest first, whether they came from one group or several.
+    fn revert_dax(&mut self, changes: &mut [daxstate::Change]) {
+        changes.sort_unstable_by_key(|change| std::cmp::Reverse(change.write));
+        for change in changes.iter() {
+            self.dax_writes.revert(change, &mut self.dax_model, &mut self.dax_metadata, &mut self.dax_view);
         }
     }
 
@@ -1203,18 +1225,17 @@ impl Session {
         // step, so the group takes its own edits back; otherwise a failed group would revert the
         // workbook and leave the model changed. They are session state, not the document's, so
         // they come back even when the group's document closed. Each change reverts only the
-        // entity the group's edit left as it was, so an edit another document's open group made
-        // in the meantime stays.
-        let mut changes: Vec<&daxstate::Change> = g.dax.iter().collect();
-        changes.sort_unstable_by_key(|change| std::cmp::Reverse(change.seq));
-        for change in changes {
-            daxstate::revert(change, &mut self.dax_model, &mut self.dax_metadata, &mut self.dax_view);
-        }
+        // write that group made, so a later write to the entity stays.
+        let mut changes = g.dax.clone();
+        self.revert_dax(&mut changes);
+        self.finish_group_rollback(g)
+    }
+
+    /// Puts back the document part of a group whose data-model edits have already been reverted.
+    fn finish_group_rollback(&mut self, g: OpenGroup) -> Result<()> {
         // The steps recorded while the group was open go with their edits (all of them when the
         // recording started inside the group). This runs before the closed-document returns
-        // below: the recording outlives the close, so a step whose edit the rollback just took
-        // back would otherwise stay available for replay, and replaying it would make an edit the
-        // model no longer has (CodeRabbit, #3412).
+        // below: the recording outlives the close, so a step whose edit the rollback took
         if let Some(rec) = self.recorder.as_mut() {
             rec.cut_back(g.recorded.unwrap_or((0, 0)), g.doc);
         }

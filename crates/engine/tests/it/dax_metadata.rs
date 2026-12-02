@@ -105,6 +105,31 @@ fn implicit_measures_follow_the_toggle_type_and_summarization() {
 }
 
 #[test]
+fn implicit_measures_are_identifiable_when_two_tables_share_a_caption() {
+    // Both Calendar and Gap have a Date column. A bare `Count of Date` used to pick the first
+    // match, so the Gap measure could not be evaluated at all (CodeRabbit, #3412).
+    let mut s = load();
+    s.execute("dataModel.setShowImplicitMeasures", json!({"show": true})).expect("show implicit");
+    let status = current(&mut s);
+    let entries = status["implicit_measures"].as_array().expect("implicit measures");
+    let ids: Vec<&str> = entries.iter().filter_map(|entry| entry["id"].as_str()).collect();
+    assert!(ids.contains(&"Calendar[Count of Date]"), "{ids:?}");
+    assert!(ids.contains(&"Gap[Count of Date]"), "{ids:?}");
+
+    let gap = s.execute("dataModel.evaluate", json!({"measure": "Gap[Count of Date]"})).expect("qualified implicit measure");
+    assert_eq!(gap["id"], json!("Gap[Count of Date]"));
+    assert_eq!(gap["value"].as_f64(), Some(2.0), "Gap has two date rows");
+    let calendar = s.execute("dataModel.evaluate", json!({"measure": "Count of Date", "table": "Calendar"})).expect("table-qualified implicit");
+    assert_eq!(calendar["value"].as_f64(), Some(3.0), "Calendar has three date rows");
+
+    let ambiguous = s.execute("dataModel.evaluate", json!({"measure": "Count of Date"}));
+    assert!(ambiguous.is_err(), "a shared caption must not silently select the first table");
+    let message = ambiguous.expect_err("ambiguous").to_string();
+    assert!(message.contains("ambiguous"), "{message}");
+    assert!(message.contains("Calendar[Count of Date]") && message.contains("Gap[Count of Date]"), "{message}");
+}
+
+#[test]
 fn show_hidden_and_hide_a_column() {
     let mut s = load();
     s.execute("dataModel.setColumnHidden", json!({"table": "Sales", "column": "Region"})).expect("hide");

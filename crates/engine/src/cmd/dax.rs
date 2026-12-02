@@ -591,6 +591,8 @@ fn adjust_decimals(format: &str, delta: i32) -> String {
 /// shows implicit measures.
 #[derive(Clone, Debug, PartialEq)]
 struct ImplicitMeasure {
+    /// Table-qualified identity: two tables can show the same `Count of Date` caption.
+    id: String,
     name: String,
     table: String,
     column: String,
@@ -631,8 +633,10 @@ fn implicit_measure_list(model: &DataModel, metadata: &ModelMetadata) -> Vec<Imp
             let Some(formula) = gridcraft_dax::implicit_measure_formula(aggregate, &table.name, &column.name) else {
                 continue;
             };
+            let name = format!("{aggregate} of {}", column.name);
             out.push(ImplicitMeasure {
-                name: format!("{aggregate} of {}", column.name),
+                id: format!("{}[{name}]", table.name),
+                name,
                 table: table.name.clone(),
                 column: column.name.clone(),
                 aggregate,
@@ -700,6 +704,7 @@ fn status(s: &mut Session, _: &Json) -> Result<Json> {
             .into_iter()
             .map(|measure| {
                 json!({
+                    "id": measure.id,
                     "name": measure.name,
                     "table": measure.table,
                     "column": measure.column,
@@ -758,7 +763,8 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// `dataModel.evaluate`: a scalar for `formula` or `measure`, or with `table: true` the table the
-/// formula evaluates to. A stored measure wins over an implicit one of the same name.
+/// formula evaluates to. A stored measure wins over an implicit one, which is resolved by its
+/// table-qualified id, by its name plus `table`, or by an unqualified name only when it is unique.
 fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
     let model = s.dax_model.as_ref().ok_or_else(|| EngineError::Other("no data model loaded".into()))?;
     let evaluator = Evaluator::new(model).map_err(|error| EngineError::Other(error.to_string()))?;
@@ -774,9 +780,9 @@ fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
             }));
         }
         // Implicit measures are not stored, so an explicit measure of the same name always wins.
-        if s.dax_view.show_implicit_measures
-            && let Some(implicit) = implicit_measure_list(model, &s.dax_metadata).into_iter().find(|entry| entry.name.eq_ignore_ascii_case(measure))
-        {
+        if s.dax_view.show_implicit_measures {
+            let list = implicit_measure_list(model, &s.dax_metadata);
+            let implicit = find_implicit(&list, measure, p.get("table").and_then(Json::as_str))?;
             let expr = parse_expression(&implicit.formula).map_err(|error| EngineError::Other(error.to_string()))?;
             let bound = Binder::new(model).bind_expression(&expr).map_err(|error| EngineError::Other(error.to_string()))?;
             let value = evaluator.evaluate(&bound).map_err(|error| EngineError::Other(error.to_string()))?;
@@ -784,8 +790,9 @@ fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
                 "value": value_json(&value),
                 "display": display_scalar(&value, None),
                 "implicit": true,
+                "id": implicit.id.clone(),
                 "aggregate": implicit.aggregate,
-                "formula": implicit.formula,
+                "formula": implicit.formula.clone(),
             }));
         }
         return Err(EngineError::Other(format!("unknown measure `{measure}`")));
@@ -800,6 +807,25 @@ fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let value = evaluator.evaluate(&bound).map_err(|error| EngineError::Other(error.to_string()))?;
     Ok(json!({"value": value_json(&value), "display": display_scalar(&value, None)}))
+}
+
+/// Finds the implicit measure named by a caller: a qualified id, a bare name narrowed by `table`,
+/// or a bare name that belongs to only one table. Two tables can show the same caption, so the
+/// first match is never a valid answer (CodeRabbit, #3412).
+fn find_implicit<'a>(list: &'a [ImplicitMeasure], measure: &str, table: Option<&str>) -> Result<&'a ImplicitMeasure> {
+    let matches: Vec<&ImplicitMeasure> = list
+        .iter()
+        .filter(|entry| table.is_none_or(|name| entry.table.eq_ignore_ascii_case(name)))
+        .filter(|entry| entry.id.eq_ignore_ascii_case(measure) || entry.name.eq_ignore_ascii_case(measure))
+        .collect();
+    match matches.as_slice() {
+        [only] => Ok(only),
+        [] => Err(EngineError::Other(format!("unknown measure `{measure}`"))),
+        _ => Err(EngineError::Other(format!(
+            "implicit measure `{measure}` is ambiguous; pass `table` or the qualified id {}",
+            matches.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>().join(", ")
+        ))),
+    }
 }
 
 /// `dataModel.pivot`: cross-tabulates `measure` over `rows` (and `columns` when given). The
@@ -1978,6 +2004,64 @@ mod tests {
 
         s.group_rollback(second).expect("roll back B");
         assert_eq!(s.dax_model, model_before, "both groups' edits are gone");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two documents' groups edit the same measure: the failed command's bulk rollback must
+    /// revert their writes newest first, not leave the newer group's intermediate value behind
+    /// (CodeRabbit, #3412).
+    #[test]
+    fn a_bulk_rollback_reverts_two_documents_edits_newest_first() {
+        let (path, dir) = fixture("bulk-rollback-order");
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        let model_before = s.dax_model.clone();
+
+        let first = s.group_begin("A").expect("group on the first document");
+        s.execute("dataModel.updateMeasure", json!({"name": "Total Sales", "formula": "1"})).expect("A's edit");
+        s.new_workbook();
+        let second = s.group_begin("B").expect("group on the second document");
+        s.execute("dataModel.updateMeasure", json!({"name": "Total Sales", "formula": "2"})).expect("B's first edit");
+
+        s.rollback_groups_from(first.id);
+        assert!(!s.group_is_open(&first) && !s.group_is_open(&second), "both groups went");
+        assert_eq!(s.dax_model, model_before, "the measure is back at its original formula");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Rolling back one group leaves another document's later write to the same measure alone even
+    /// when that write happens to restore the value the first group left (CodeRabbit, #3412).
+    #[test]
+    fn a_rollback_keeps_another_documents_equal_later_write() {
+        let (path, dir) = fixture("equal-later-write");
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        let model_before = s.dax_model.clone();
+        let formula = |s: &Session| {
+            s.dax_model
+                .as_ref()
+                .expect("model")
+                .measures
+                .iter()
+                .find(|measure| measure.name == "Total Sales")
+                .expect("measure")
+                .formula
+                .clone()
+        };
+
+        let first = s.group_begin("A").expect("group on the first document");
+        s.execute("dataModel.updateMeasure", json!({"name": "Total Sales", "formula": "1"})).expect("A's edit");
+        s.new_workbook();
+        let second = s.group_begin("B").expect("group on the second document");
+        s.execute("dataModel.updateMeasure", json!({"name": "Total Sales", "formula": "2"})).expect("B's first edit");
+        s.execute("dataModel.updateMeasure", json!({"name": "Total Sales", "formula": "1"})).expect("B's second edit");
+
+        s.group_rollback(first).expect("roll back A");
+        assert_eq!(formula(&s), "1", "B's final write stays though its value equals A's");
+        s.group_rollback(second).expect("roll back B");
+        assert_eq!(s.dax_model, model_before, "B's own rollback restores the original measure");
         let _ = std::fs::remove_dir_all(dir);
     }
 

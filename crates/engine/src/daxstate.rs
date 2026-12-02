@@ -7,11 +7,19 @@
 //! edit changed — a measure, a relationship, a table, a column's declared type, a metadata entry,
 //! a Data View setting.
 //!
-//! A rollback replays its group's changes backwards. Each one puts its `before` value back only
-//! while the entity still holds the `after` value the edit left, so an entity another open group
-//! edited in the meantime keeps that group's edit. Restoring one snapshot of the whole state, as
-//! an undo group used to, would throw the other group's work away: the state is shared by every
-//! document, so a snapshot cannot tell whose edits are in it.
+//! The writes to an entity are a log ([`Writes`]): each records the value the entity held before
+//! it and the value it left. A rollback takes back the writes of the group it rolls back and
+//! leaves the other groups' writes alone — the entity keeps the value the newest write left. When
+//! the writes above an undone one are gone, that one is undone too, so a rollback of two groups
+//! that edited the same entity leaves the value from before the first of them. Comparing values
+//! alone cannot tell the two apart: another group can write the same value back (CodeRabbit,
+//! #3412).
+//!
+//! Restoring one snapshot of the whole state, as an undo group used to, would throw the other
+//! group's work away: the state is shared by every document, so a snapshot cannot tell whose
+//! edits are in it.
+
+use std::collections::HashMap;
 
 use gridcraft_dax::model::{ColumnMetadata, ModelMetadata};
 use gridcraft_dax::{DataModel, Measure, ModelTable, Relationship};
@@ -20,7 +28,7 @@ use crate::cmd::dax::{ModelView, TableView};
 
 /// What identifies one entity of the data-model state. Names are lowercased: the model matches
 /// table, column, measure and relationship names case-insensitively.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 enum Key {
     /// The whole model: it was absent, or the edit replaced more than an entity can hold (a load).
     Model,
@@ -38,7 +46,7 @@ enum Key {
 }
 
 /// A relationship, by its four names, lowercased.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct RelKey {
     from_table: String,
     from_column: String,
@@ -84,34 +92,82 @@ enum Entity {
     ShowImplicitMeasures(bool),
 }
 
-/// One data-model edit, as the group that made it holds it: the entity, what it held before and
-/// after, and where it sat in its collection.
+/// One data-model edit: the entity, what it held before and after, and where it sat in its
+/// collection.
 #[derive(Clone, Debug)]
 pub(crate) struct Change {
-    /// Position in the session's order of data-model edits: a rollback reverts the newest first.
-    pub(crate) seq: u64,
     key: Key,
     before: Entity,
     after: Entity,
     /// Where `before` sat in its collection, for a rollback that has to put a dropped value back.
     at: usize,
+    /// The identity of the write this change made, and of the write it replaced. Two edits can
+    /// leave the same value, so only the write's identity says which edit an entity holds
+    /// (CodeRabbit, #3412).
+    pub(crate) write: u64,
+    previous: u64,
 }
 
 impl Change {
-    /// A change of `key` from `before` to `after`, at position `at` in its collection. `seq`
-    /// starts at 0: the session stamps it when it records the change.
+    /// A change of `key` from `before` to `after`, at position `at` in its collection.
     fn new(key: Key, before: Entity, after: Entity, at: usize) -> Change {
-        Change { seq: 0, key, before, after, at }
+        Change { key, before, after, at, write: 0, previous: 0 }
     }
 }
 
-/// Puts `change`'s `before` value back, unless the entity no longer holds the value the edit left
-/// (another open group changed it since, and its edit stays).
-pub(crate) fn revert(change: &Change, model: &mut Option<DataModel>, metadata: &mut ModelMetadata, view: &mut ModelView) {
-    if read(model, metadata, view, &change.key) != change.after {
-        return;
+/// Which write each entity of the session's data-model state holds.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Writes {
+    next: u64,
+    current: HashMap<Key, u64>,
+    /// Writes whose group's rollback found a later write over the entity: they go back once that
+    /// write does (CodeRabbit, #3412).
+    blocked: HashMap<u64, Change>,
+}
+
+impl Writes {
+    /// Stamps `changes` as the writes they make: each becomes the write its entity holds, and
+    /// remembers the write it replaced.
+    pub(crate) fn record(&mut self, changes: &mut [Change]) {
+        for change in changes {
+            change.previous = self.current.get(&change.key).copied().unwrap_or(0);
+            self.next = self.next.saturating_add(1);
+            change.write = self.next;
+            self.current.insert(change.key.clone(), change.write);
+        }
     }
-    write(model, metadata, view, &change.key, change.before.clone(), change.at);
+
+    /// Puts `change`'s `before` value back, but only while its write is the write the entity
+    /// holds: an edit another group made since stands, even one that left the same value
+    /// (CodeRabbit, #3412).
+    pub(crate) fn revert(
+        &mut self,
+        change: &Change,
+        model: &mut Option<DataModel>,
+        metadata: &mut ModelMetadata,
+        view: &mut ModelView,
+    ) {
+        if self.current.get(&change.key).copied().unwrap_or(0) != change.write {
+            // A later write holds the entity: this change waits for it and goes back with it.
+            self.blocked.entry(change.write).or_insert_with(|| change.clone());
+            return;
+        }
+        // The entity holds another value than the change left: an edit the session made outside a
+        // group stands.
+        if read(model, metadata, view, &change.key) != change.after {
+            return;
+        }
+        write(model, metadata, view, &change.key, change.before.clone(), change.at);
+        if change.previous == 0 {
+            self.current.remove(&change.key);
+        } else {
+            self.current.insert(change.key.clone(), change.previous);
+        }
+        // A change that waited for this write goes back now: the entity holds its write.
+        if let Some(waiting) = self.blocked.remove(&change.previous) {
+            self.revert(&waiting, model, metadata, view);
+        }
+    }
 }
 
 /// The changes that take `after` back to `before` for the model.
@@ -523,9 +579,49 @@ mod tests {
     /// Reverts the changes newest first, as
     /// [`Session::group_rollback`](crate::Session::group_rollback) does.
     fn revert_all(changes: &[Change], model: &mut Option<DataModel>, metadata: &mut ModelMetadata, view: &mut ModelView) {
+        let mut changes = changes.to_vec();
+        let mut writes = Writes::default();
+        writes.record(&mut changes);
         for change in changes.iter().rev() {
-            revert(change, model, metadata, view);
+            writes.revert(change, model, metadata, view);
         }
+    }
+
+    /// A later write that leaves the same contents is still a different edit: rolling back the
+    /// older one must not undo it (CodeRabbit, #3412).
+    #[test]
+    fn an_equal_later_write_is_not_mistaken_for_an_earlier_one() {
+        let zero = Some(DataModel { measures: vec![measure("M", "0")], ..DataModel::default() });
+        let one = Some(DataModel { measures: vec![measure("M", "1")], ..DataModel::default() });
+        let two = Some(DataModel { measures: vec![measure("M", "2")], ..DataModel::default() });
+        // The first group writes "1", the second writes "2" and then "1" again.
+        let first = model_changes(&zero, one.as_ref());
+        let second = model_changes(&one, two.as_ref());
+        let third = model_changes(&two, one.as_ref());
+        assert_eq!(first.len(), 1, "one measure changed");
+        assert_eq!(second.len(), 1, "one measure changed");
+        assert_eq!(third.len(), 1, "one measure changed");
+
+        let mut current = one.clone();
+        let mut writes = Writes::default();
+        let mut first = first.clone();
+        let mut second = second.clone();
+        let mut third = third.clone();
+        writes.record(&mut first);
+        writes.record(&mut second);
+        writes.record(&mut third);
+
+        // The first group's write is not the newest one, though the measure holds the value it
+        // left: its rollback must not undo the second group's write.
+        writes.revert(&first[0], &mut current, &mut ModelMetadata::default(), &mut ModelView::default());
+        assert_eq!(current, one, "the later group's write stays");
+
+        // Undoing the second group's writes newest first restores the value before them, and the
+        // first group's write, which waited for them, comes back with it.
+        writes.revert(&third[0], &mut current, &mut ModelMetadata::default(), &mut ModelView::default());
+        assert_eq!(current, two, "the second group's newer write came back");
+        writes.revert(&second[0], &mut current, &mut ModelMetadata::default(), &mut ModelView::default());
+        assert_eq!(current, zero, "the waiting first group's write came back too");
     }
 
     /// A measure edit reverts that measure only: one another edit added since stays.
