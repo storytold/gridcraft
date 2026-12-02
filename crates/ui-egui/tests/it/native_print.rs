@@ -178,7 +178,7 @@ fn footers(pdf: &[u8]) -> Vec<String> {
 /// cleared with `null`, and `ui.printSubmit` prints that range unless the call names its own.
 fn print_settings_hold_the_page_range_that_print_submit_prints() {
     let mut app = SheetApp::new(five_pages(), Services::default());
-    app.printing.printers.push(Printer { name: "Queue".into(), label: String::new(), default: true });
+    app.printing.printers.push(Printer::new("Queue").is_default(true));
     let jobs = Rc::new(RefCell::new(Vec::new()));
     let observed = jobs.clone();
     app.services.print_native = Some(Box::new(move |bytes, _| {
@@ -245,7 +245,7 @@ fn print_calls_for_another_window_use_its_page_range() {
     use gridcraft_ui_egui::control::{Outcome, handle};
     use gridcraft_ui_egui::printing::PageRange;
     let mut app = SheetApp::new(five_pages(), Services::default());
-    app.printing.printers.push(Printer { name: "Queue".into(), label: String::new(), default: true });
+    app.printing.printers.push(Printer::new("Queue").is_default(true));
     let jobs = Rc::new(RefCell::new(Vec::new()));
     let observed = jobs.clone();
     app.services.print_native = Some(Box::new(move |bytes, _| {

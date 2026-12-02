@@ -1754,7 +1754,10 @@ fn a_range_prints_instead_of_the_print_area_and_each_area_gets_its_own_pages() {
     assert_eq!(preview["pageList"].as_array().unwrap().len(), 1);
     assert_eq!(preview["pageList"][0]["range"], "A1:B2");
     assert_eq!(preview["pageList"][0]["page"], 2);
-    assert_eq!(pdf_of(&mut s, second_area).1, 1);
+    let (pdf, count) = pdf_of(&mut s, second_area);
+    assert_eq!(count, 1);
+    assert!(contains(&pdf, "/Count 1 >>"));
+    assert!(contains(&pdf, "(x) Tj"));
     assert_eq!(preview_ranges(&mut s, json!({"range": "Sheet1!A1:B2, D4:E5"})), ["A1:B2", "D4:E5"]);
     let (_, pages) = pdf_of(&mut s, json!({"range": "A1:B2,D4:E5"}));
     assert_eq!(pages, 2);
