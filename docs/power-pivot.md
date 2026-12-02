@@ -80,10 +80,9 @@ Groups: Perspectives, Show Implicit Measures, Summarize By, Reporting Properties
 
 - **Show Implicit Measures** is a real toggle (`dataModel.setShowImplicitMeasures`): with it on, the
   Calculation Area lists an implicit measure per numeric column (its default aggregation) and per
-  non-numeric column (`COUNT(column)`, the column's non-blank values), matching Excel's default
-  summarization. Hidden columns and columns summarized by `None` get no implicit measure. One gap:
-  `COUNT` skips `Scalar::Boolean` values, so a Boolean column has no implicit count measure where
-  Excel would show its non-blank count.
+  non-numeric column (`COUNTA(column)`, the column's non-blank values), matching Excel's default
+  summarization. Hidden columns and columns summarized by `None` get no implicit measure; `COUNTA`
+  counts Boolean values too, as Excel's non-blank count does.
 - **Summarize By** works (`dataModel.setSummarizeBy`): Sum, Average, Count, Min, Max or None on the
   selected column, which is what the implicit measure uses.
 - Perspectives, Table Detail, Table Behavior and Image URL are disabled: the model engine has no
