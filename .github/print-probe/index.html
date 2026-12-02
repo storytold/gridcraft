@@ -18,6 +18,18 @@
     style.textContent = "#craft-print-frame { width: 612px !important; height: 792px !important; opacity: .02; pointer-events: none; }";
     document.head.append(style);
   }
+  let editor;
+  if (safariCase === "production") {
+    editor = document.createElement("input");
+    editor.setAttribute("aria-label", "Unsaved editor buffer");
+    document.body.append(editor);
+    // Simulate one blocked popup so the real production failure and retry path are exercised.
+    const open = window.open.bind(window);
+    window.open = () => {
+      window.open = open;
+      return null;
+    };
+  }
   await init();
   for (const id of ["first", "second"]) {
     const pdf = new Uint8Array(await (await fetch("./" + id + ".pdf")).arrayBuffer());
@@ -26,6 +38,7 @@
       if (safariCase === "top-level-blob") {
         location.assign(URL.createObjectURL(new Blob([pdf], { type: "application/pdf" })));
       } else {
+        if (editor && id === "first") editor.value = "Unsaved browser print fixture";
         print_document(pdf);
       }
     });

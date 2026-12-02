@@ -30,6 +30,29 @@ on run argv
                 keystroke "p" using command down
                 return "requested-print-current"
             end if
+            if actionName is "close-pdf-tab" then
+                if not frontmost or name of window 1 is "Parent page control" then error "The PDF tab is not frontmost"
+                keystroke "w" using command down
+                return "closed-pdf-tab"
+            end if
+            if actionName begins with "probe-text:" then
+                set wantedText to text 12 thru -1 of actionName
+                repeat with windowIndex from 1 to count of windows
+                    set browserWindow to window windowIndex
+                    if name of browserWindow is "Parent page control" then
+                        set pageControls to entire contents of browserWindow
+                        repeat with controlItem in pageControls
+                            try
+                                set targetControl to contents of controlItem
+                                if role of targetControl is "AXStaticText" or role of targetControl is "AXTextField" then
+                                    if (value of targetControl as text) begins with wantedText then return "probe-text-present"
+                                end if
+                            end try
+                        end repeat
+                    end if
+                end repeat
+                return "probe-text-unavailable"
+            end if
             if actionName begins with "page:" then
                 set buttonName to text 6 thru -1 of actionName
                 repeat with windowIndex from 1 to count of windows
@@ -136,7 +159,7 @@ def native_sheet(action):
     )
     if result.returncode:
         # A newly opened Safari window can change title as System Events resolves it.
-        if (action.startswith("page:") or action in {"inspect", "confirm-webpage"}) and any(
+        if (action.startswith(("page:", "probe-text:")) or action in {"inspect", "confirm-webpage"}) and any(
             code in result.stderr for code in ("(-1728)", "(-1719)")
         ):
             return "window-changing"
@@ -202,7 +225,7 @@ def click_document(driver, name):
 
 
 def click_page_control(name):
-    label = {"control": "Print parent", "first": "Print first PDF", "second": "Print second PDF"}[name]
+    label = {"control": "Print parent", "first": "Print first PDF", "second": "Print second PDF", "open": "Open PDF"}[name]
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         state = native_sheet(f"page:{label}")
@@ -212,6 +235,17 @@ def click_page_control(name):
         time.sleep(0.35)
     snapshot(RESULTS / f"{name}-control-timeout.png")
     raise TimeoutError(f"regular Safari did not expose a clickable {label} control; observed {state}")
+
+
+def wait_page_text(text):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if native_sheet(f"probe-text:{text}") == "probe-text-present":
+            print(f"Safari editor shows {text!r}", flush=True)
+            return
+        time.sleep(0.35)
+    snapshot(RESULTS / "editor-text-timeout.png")
+    raise TimeoutError(f"Safari editor did not expose {text!r}")
 
 
 def click_in_safari(name):
@@ -264,7 +298,7 @@ def main():
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         case = os.environ.get("SAFARI_CASE", "baseline")
-        assert case in {"baseline", "expanded-frame", "top-level-blob"}
+        assert case in {"baseline", "expanded-frame", "top-level-blob", "production"}
         url = f"http://127.0.0.1:{server.server_port}/?safari-case={case}"
         if os.environ.get("SAFARI_MODE") == "regular":
             def open_probe():
@@ -275,15 +309,27 @@ def main():
                     click_in_safari(name)
                     return
                 click_page_control(name)
+                if case == "production":
+                    wait_page_text("Open the PDF in another tab, then choose File > Print")
+                    if name == "first":
+                        click_page_control("open")
+                        wait_page_text("Safari blocked the PDF tab.")
+                    click_page_control("open")
                 rendered = preview(f"{name}-blob-view", COLORS[name][0])
-                print(f"{name}: top-level PDF rendered marker={rendered}", flush=True)
+                assert rendered, f"{name}: the top-level Safari viewer did not render the requested PDF"
                 assert native_sheet("print-current") == "requested-print-current"
                 wait_sheet(name, True)
+
+            def return_from_pdf():
+                assert native_sheet("close-pdf-tab") == "closed-pdf-tab"
+                wait_page_text("Unsaved browser print fixture")
 
             print(f"Starting regular Safari through Launch Services ({case})", flush=True)
             open_probe()
             if case == "top-level-blob":
                 exercise(spool, click_top_level, return_to_probe=open_probe)
+            elif case == "production":
+                exercise(spool, click_top_level, return_to_probe=return_from_pdf)
             else:
                 exercise(spool, click_in_safari)
             return
