@@ -689,6 +689,11 @@ mod tests {
             is_err(ev(f, vec![n(1.0), rf(Value::Bool(false))]), CellError::Value);
             assert!(matches!(ev(f, vec![n(1.0), n(2.0)]), Value::Number(_)), "{f}(1,2)");
             is_err(ev(f, vec![t("x"), n(2.0)]), CellError::Value);
+            is_err(ev(f, vec![b(false), n(2.0)]), CellError::Value);
+            is_err(ev(f, vec![b(true), n(-1.0)]), CellError::Value);
+        }
+        for f in ["BESSELY", "BESSELK"] {
+            is_err(ev(f, vec![n(0.0), n(2.0)]), CellError::Num);
         }
     }
 }

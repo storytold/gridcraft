@@ -207,8 +207,8 @@ impl LnCosh for f64 {
 }
 
 fn bessel_args(a: &[Arg]) -> R<(f64, u32)> {
-    let x = num(a, 0)?;
-    let n = num(a, 1)?.trunc();
+    let x = bessel_num(a, 0)?;
+    let n = bessel_num(a, 1)?.trunc();
     if n < 0.0 {
         return Err(CellError::Num);
     }
@@ -220,15 +220,18 @@ fn bessel_args(a: &[Arg]) -> R<(f64, u32)> {
 
 /// A logical `x` or `n` is #VALUE!, directly or by reference, although `num` reads TRUE as 1.
 /// Observed in Excel: `BESSELJ(TRUE,2)`, `BESSELJ(1,TRUE)` and `BESSELJ(1,FALSE)` are #VALUE!, and
-/// likewise for BESSELY, BESSELI and BESSELK. It is checked after the other argument checks, so
-/// the error those give for a logical (`BESSELY(FALSE,2)` is #NUM!) is unchanged.
-fn no_logicals(a: &[Arg]) -> R<()> {
-    if a.iter().take(2).any(|v| matches!(scalar(v), Value::Bool(_))) { Err(CellError::Value) } else { Ok(()) }
+/// likewise for BESSELY, BESSELI and BESSELK. It is checked as each argument is read, before the
+/// order and `x` range checks, so `BESSELY(FALSE,2)` is #VALUE! rather than the #NUM! a zero `x`
+/// gives; that ordering follows how a logical is refused on reading and was not measured.
+fn bessel_num(a: &[Arg], i: usize) -> R<f64> {
+    if a.get(i).is_some_and(|v| matches!(scalar(v), Value::Bool(_))) {
+        return Err(CellError::Value);
+    }
+    num(a, i)
 }
 
 pub(super) fn besselj(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     let (x, n) = bessel_args(a)?;
-    no_logicals(a)?;
     num_val(bessel_j(n, x).ok_or(CellError::Num)?)
 }
 
@@ -237,13 +240,11 @@ pub(super) fn bessely(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     if x <= 0.0 {
         return Err(CellError::Num);
     }
-    no_logicals(a)?;
     num_val(bessel_y(n, x).ok_or(CellError::Num)?)
 }
 
 pub(super) fn besseli(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     let (x, n) = bessel_args(a)?;
-    no_logicals(a)?;
     num_val(bessel_i(n, x).ok_or(CellError::Num)?)
 }
 
@@ -252,6 +253,5 @@ pub(super) fn besselk(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     if x <= 0.0 {
         return Err(CellError::Num);
     }
-    no_logicals(a)?;
     num_val(bessel_k(n, x).ok_or(CellError::Num)?)
 }
