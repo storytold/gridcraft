@@ -66,7 +66,7 @@ fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
             "dark" => "Dark",
             _ => "Light",
         };
-        craft_ui::ComboBox::from_id_salt("backstage_theme")
+        egui::ComboBox::from_id_salt("backstage_theme")
             .width(160.0)
             .selected_text(lang.tr(current))
             .show_ui(ui, |ui| {
@@ -80,7 +80,7 @@ fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
             .labelled_by(label.id);
         ui.end_row();
         let label = ui.label(lang.tr("Interface language"));
-        craft_ui::ComboBox::from_id_salt("backstage_language")
+        egui::ComboBox::from_id_salt("backstage_language")
             .width(160.0)
             .selected_text(lang.name())
             .show_ui(ui, |ui| {
@@ -96,7 +96,7 @@ fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
         let label = ui.label(lang.tr("Interface size"));
         let current = app.ui.interface_scale;
         let text = |v: u16| if v == 100 { lang.tr("Auto").to_string() } else { format!("{v}%") };
-        craft_ui::ComboBox::from_id_salt("backstage_interface_size")
+        egui::ComboBox::from_id_salt("backstage_interface_size")
             .width(160.0)
             .selected_text(text(current))
             .show_ui(ui, |ui| {
