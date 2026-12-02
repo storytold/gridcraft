@@ -118,9 +118,11 @@ fn check_reports_and_exits_with_the_verdict() {
 
 #[test]
 fn sandbox_check_without_a_program_reports_on_stdout() {
-    let (code, out, _) = run(&["sandbox-check"]);
-    assert!(out.starts_with("sandbox:"), "{out}");
-    assert!(code == 0 || code == 1 || code == 2, "{code}");
+    // In-process `run` is not the CLI binary, so the no-program self-test is refused. The real
+    // verdict is asserted in `tests/it/sandbox.rs` through `CARGO_BIN_EXE_gridcraft-cli`.
+    let (code, out, err) = run(&["sandbox-check"]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("error:") && err.contains("gridcraft-cli binary"), "{err}");
 }
 
 /// A closed stdout (`gridcraft-cli commands | head`) ends the program quietly; any other write error is reported.
@@ -140,4 +142,47 @@ fn a_closed_pipe_ends_quietly_and_another_write_error_is_an_error() {
     assert!(err.is_empty());
     assert_eq!(gridcraft_cli::run(["commands"], &mut Failing(std::io::ErrorKind::StorageFull), &mut err), 1);
     assert!(String::from_utf8(err).unwrap().starts_with("error:"));
+}
+
+/// `convert` and `run --out` refuse to replace the input without `--overwrite`.
+#[test]
+fn convert_and_run_refuse_to_replace_the_input() {
+    let dir = Dir::new("replace");
+    let book = dir.file("book.xlsx");
+    let (code, _, err) = run(&["run", "--cmd", r#"cell.set={"cell":"A1","input":"1"}"#, "--out", &book]);
+    assert_eq!(code, 0, "{err}");
+    let before = std::fs::read(&book).unwrap();
+    let (code, out, err) = run(&["convert", &book, &book]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("would replace") || err.contains("--overwrite"), "{err}");
+    assert_eq!(std::fs::read(&book).unwrap(), before);
+    let (code, out, err) = run(&["run", "--in", &book, "--cmd", r#"cell.set={"cell":"A1","input":"9"}"#, "--out", &book]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("would replace") || err.contains("--overwrite"), "{err}");
+    assert_eq!(std::fs::read(&book).unwrap(), before);
+    let (code, _, err) = run(&["run", "--in", &book, "--cmd", r#"cell.set={"cell":"A1","input":"9"}"#, "--out", &book, "--overwrite"]);
+    assert_eq!(code, 0, "{err}");
+}
+
+/// A StorageFull write of `--help` is reported and returns 1; a usage write failure still returns 2.
+#[test]
+fn help_write_failures_other_than_a_closed_pipe_return_1() {
+    struct Failing(std::io::ErrorKind);
+    impl std::io::Write for Failing {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(self.0.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut err = Vec::new();
+    assert_eq!(gridcraft_cli::run(["--help"], &mut Failing(std::io::ErrorKind::BrokenPipe), &mut err), 0);
+    assert!(err.is_empty());
+    err.clear();
+    assert_eq!(gridcraft_cli::run(["--help"], &mut Failing(std::io::ErrorKind::StorageFull), &mut err), 1);
+    assert!(String::from_utf8(err.clone()).unwrap().starts_with("error:"));
+    err.clear();
+    let mut out = Vec::new();
+    assert_eq!(gridcraft_cli::run(["eval"], &mut out, &mut Failing(std::io::ErrorKind::StorageFull)), 2);
 }

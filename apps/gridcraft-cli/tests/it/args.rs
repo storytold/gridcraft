@@ -34,6 +34,7 @@ fn every_subcommand_answers_help_and_version_on_stdout() {
             assert!(r.out.contains("Exit status:"), "{sub} {flag}: {:?}", r.out);
         }
         let r = run(&[sub, "--version"]);
+        assert_eq!((r.code, r.err.as_str()), (Some(0), ""), "{sub} --version");
         assert!(r.out.starts_with(&format!("gridcraft-cli-{sub} ")), "{sub}: {:?}", r.out);
     }
     let r = run(&["help", "run"]);
@@ -103,6 +104,10 @@ fn a_formula_may_start_with_a_dash() {
     // A mistyped option is not a formula; `=` makes it one.
     usage_error(&["eval", "--no-such-option"], "--no-such-option");
     assert_eq!(run(&["eval", "=--1"]).code, Some(0));
+    // After `--`, a formula that starts with `--` is a positional value, not an option.
+    let r = run(&["eval", "--", "--1"]);
+    assert_eq!((r.code, r.out.trim()), (Some(0), "1"), "{:?}", r.err);
+    usage_error(&["sandbox-check", "--"], "--");
 }
 
 /// A word after the options (or after `--`) is a filter; `--search` is the same filter as an option.

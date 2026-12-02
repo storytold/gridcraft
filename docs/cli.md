@@ -32,7 +32,7 @@ cargo install --path apps/gridcraft-cli     # or: cargo run -p gridcraft-cli -- 
 | Subcommand | Example |
 |---|---|
 | `info <file> [--json]` | `gridcraft-cli info book.xlsx` — sheets, used ranges, cell counts, tables, charts, names. |
-| `convert <in> <out> [--sheet NAME]` | `gridcraft-cli convert book.xlsx data.csv --sheet Sales` — output format from the extension: `.xlsx`, `.csv`, `.tsv`, `.json`, `.html`. |
+| `convert <in> <out> [--sheet NAME] [--overwrite]` | `gridcraft-cli convert book.xlsx data.csv --sheet Sales` — output format from the extension: `.xlsx`, `.csv`, `.tsv`, `.json`, `.html`. Replacing the input requires `--overwrite`. |
 | `eval <formula> [--in FILE] [--sheet S] [--cell A1] [--json]` | `gridcraft-cli eval '=PMT(5%/12,360,-300000)'`; `gridcraft-cli eval '=SUM(B2:B9)' --in book.xlsx` — formulas in English with `,` between arguments. A formula that couldn't be entered in a cell (it doesn't parse, or a function gets the wrong number of arguments) is an error saying why; an unknown function is `#NAME?`, as in Excel. |
 | `cat <file> [--range R] [--sheet S] [--formulas] [--csv]` | `gridcraft-cli cat book.xlsx --range A1:F20` — aligned table of displayed values. |
 | `check <file-or-dir>... [--json] [--tolerance 1e-9] [--max-report N]` | `gridcraft-cli check corpus/` — calc oracle and XLSX round-trip fidelity, see below. |
@@ -47,11 +47,11 @@ cargo install --path apps/gridcraft-cli     # or: cargo run -p gridcraft-cli -- 
 ```sh
 gridcraft-cli run [--in FILE | --sample budget|sales|grades] \
     [--cmd 'id={json}']... [--script steps.jsonl] \
-    [--out FILE] [--print RANGE|used] [--sheet S] [--csv] [--formulas] [--quiet]
+    [--out FILE] [--overwrite] [--print RANGE|used] [--sheet S] [--csv] [--formulas] [--quiet]
 ```
 
 Opens a file (or a sample, or a blank workbook), runs `--cmd` and `--script` steps in the order given, then saves
-`--out` and prints each `--print` range. Each non-null command result is printed as a JSON line unless `--quiet`.
+`--out` and prints each `--print` range. `--out` that names the same file as `--in` requires `--overwrite`. Each non-null command result is printed as a JSON line unless `--quiet`.
 The first failing step stops the run with a non-zero exit.
 
 A `--cmd` is `id`, `id={json}` or `id {json}`. A script has one command per line in the same forms, or as JSON objects
@@ -62,7 +62,7 @@ gridcraft-cli run --in book.xlsx \
   --cmd 'home.bold={"range":"A1:C1"}' \
   --cmd 'cell.set={"cell":"D2","input":"=B2*C2"}' \
   --cmd 'edit.fillDown={"range":"D2:D20"}' \
-  --out book.xlsx --print A1:D5
+  --out book-out.xlsx --print A1:D5
 ```
 
 Command ids and parameters: `gridcraft-cli commands`.

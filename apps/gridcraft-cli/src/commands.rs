@@ -1,5 +1,7 @@
 //! The subcommands: each takes its typed arguments and the streams, and returns what to exit with.
 
+use std::path::Path;
+
 use gridcraft_engine::Session;
 use serde_json::{Value, json};
 
@@ -166,7 +168,32 @@ fn info(a: &InfoArgs, io: &mut Io) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Whether `out` is the file `input` names: the same path, a symlink to it or, on Unix, a hard
+/// link (the same device and inode). An `out` that doesn't exist yet can't be the input.
+fn names_the_same_file(input: &Path, out: &Path) -> bool {
+    let (Ok(a), Ok(b)) = (std::fs::canonicalize(input), std::fs::canonicalize(out)) else { return false };
+    if a == b {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(a), Ok(b)) = (std::fs::metadata(&a), std::fs::metadata(&b)) {
+            return (a.dev(), a.ino()) == (b.dev(), b.ino());
+        }
+    }
+    false
+}
+
+fn refuse_replace(input: &Path, out: &Path, overwrite: bool) -> Result<(), CliError> {
+    if !overwrite && names_the_same_file(input, out) {
+        return Err(CliError::WouldReplace { out: out.to_owned(), input: input.to_owned() });
+    }
+    Ok(())
+}
+
 fn convert(a: &ConvertArgs, io: &mut Io) -> Result<(), CliError> {
+    refuse_replace(&a.input, &a.output, a.overwrite)?;
     let out = unicode(&a.output)?;
     let pdf = out.to_ascii_lowercase().ends_with(".pdf");
     if !pdf && gridcraft_engine::io::FileKind::from_path(out).is_none() {
@@ -216,9 +243,7 @@ fn print_range(io: &mut Io, s: &mut Session, range: Option<&str>, sheet: Option<
     if let Some(r) = range {
         p["range"] = json!(r);
     }
-    if let Some(sh) = sheet {
-        p["sheet"] = json!(sh);
-    }
+    // Activation already selected a numeric `--sheet` index; `sheet.read` takes names only.
     let raw = exec(io, s, "sheet.read", p.clone())?;
     p["formatted"] = json!(true);
     p["formulas"] = json!(formulas);
@@ -263,6 +288,9 @@ fn cat(a: &CatArgs, io: &mut Io) -> Result<(), CliError> {
 }
 
 fn run(a: &RunArgs, io: &mut Io) -> Result<(), CliError> {
+    if let (Some(input), Some(out)) = (&a.input, &a.out) {
+        refuse_replace(input, out, a.overwrite)?;
+    }
     let mut s = match (&a.input, &a.sample) {
         (Some(p), _) => open(io, p)?,
         (None, Some(name)) => sample(io, name)?,
@@ -385,10 +413,9 @@ fn mcp(a: &McpArgs, io: &mut Io) -> Result<(), CliError> {
         }
     };
     errln!(io, "gridcraft-cli: MCP server on stdio ({})", backend.describe());
-    // The server speaks on the process's own stdin and stdout: that is the protocol, not this program's output.
+    // Replies go to the writer supplied to `run` (the CLI binary passes process stdout).
     let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    Server::new(backend).serve(stdin.lock(), stdout.lock()).map_err(CliError::engine)
+    Server::new(backend).serve(stdin.lock(), &mut *io.out).map_err(CliError::engine)
 }
 
 /// `send PORT METHOD [JSON]`: one control-channel request to a running app.

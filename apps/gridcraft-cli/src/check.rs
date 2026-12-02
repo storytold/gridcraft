@@ -25,7 +25,7 @@ use serde_json::{Value as Json, json};
 
 use crate::args::CheckArgs;
 use crate::commands::{number_text, pretty};
-use crate::error::CliError;
+use crate::error::{CliError, unicode};
 use crate::{Io, outln};
 
 mod calc;
@@ -199,7 +199,7 @@ pub(crate) fn run(a: &CheckArgs, io: &mut Io) -> Result<i32, CliError> {
     if let Some(n) = a.max_report {
         opts.max_report = n;
     }
-    let inputs: Vec<String> = a.inputs.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    let inputs: Vec<String> = a.inputs.iter().map(|p| unicode(p).map(str::to_owned)).collect::<Result<_, _>>()?;
     let Discovery { files, failures: mut reports, .. } = collect_inputs(&inputs);
     reports.extend(files.iter().map(|p| {
         let path = p.to_string_lossy().into_owned();

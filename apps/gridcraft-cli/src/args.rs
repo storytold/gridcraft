@@ -89,12 +89,15 @@ pub(crate) struct ConvertArgs {
     /// The sheet to write, by name or index
     #[arg(long, value_name = "NAME")]
     pub(crate) sheet: Option<String>,
+    /// Allow OUTPUT to replace the input workbook
+    #[arg(long)]
+    pub(crate) overwrite: bool,
 }
 
 #[derive(Args, Debug)]
 pub(crate) struct EvalArgs {
     /// The formula; a leading `=` is optional
-    #[arg(allow_hyphen_values = true, value_parser = formula)]
+    #[arg(allow_hyphen_values = true)]
     pub(crate) formula: String,
     /// Evaluate against this workbook
     #[arg(long = "in", value_name = "FILE")]
@@ -144,11 +147,6 @@ pub(crate) struct CheckArgs {
     pub(crate) max_report: Option<usize>,
 }
 
-/// A formula may start with one dash (`-1+3`), but `--word` is a mistyped option, not a formula (`=--1` is one).
-fn formula(text: &str) -> Result<String, UsageError> {
-    if text.starts_with("--") { Err(UsageError::Formula(text.to_owned())) } else { Ok(text.to_owned()) }
-}
-
 fn tolerance(text: &str) -> Result<f64, UsageError> {
     text.parse().ok().filter(|t: &f64| t.is_finite() && *t >= 0.0).ok_or_else(|| UsageError::Tolerance(text.to_owned()))
 }
@@ -179,6 +177,9 @@ pub(crate) struct RunArgs {
     /// Save the workbook here when the steps are done (by extension)
     #[arg(long, value_name = "FILE")]
     pub(crate) out: Option<PathBuf>,
+    /// Allow `--out` to replace `--in`
+    #[arg(long, requires = "out")]
+    pub(crate) overwrite: bool,
     /// Print a range when the steps are done (`used` or empty: the used range); repeatable
     #[arg(long, value_name = "RANGE")]
     pub(crate) print: Vec<String>,
@@ -266,7 +267,7 @@ pub(crate) struct SendArgs {
     /// The control-channel method
     pub(crate) method: String,
     /// Its parameters, as JSON
-    #[arg(value_name = "JSON", value_parser = json_value)]
+    #[arg(value_name = "JSON", allow_negative_numbers = true, value_parser = json_value)]
     pub(crate) params: Option<Value>,
 }
 
@@ -292,8 +293,6 @@ pub(crate) struct SandboxCheckArgs {
 pub(crate) enum UsageError {
     #[error("--tolerance: expected a number ≥ 0, not `{0}`")]
     Tolerance(String),
-    #[error("unexpected argument '{0}' found (start a formula that begins with `--` with `=`, as in `=--1`)")]
-    Formula(String),
     #[error("--cmd: {0}")]
     Cmd(ScriptError),
     #[error("bad JSON params: {0}")]
@@ -311,6 +310,11 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     let mut cli = Cli::from_arg_matches(&matches)?;
     if let (Command::Run(run), Some(("run", sub))) = (&mut cli.command, matches.subcommand()) {
         run.check(sub);
+    }
+    if let Command::SandboxCheck(check) = &cli.command {
+        if check.program.is_empty() && args.iter().any(|arg| arg == "--") {
+            return Err(Cli::command().error(clap::error::ErrorKind::InvalidValue, "sandbox-check: a program is required after `--`"));
+        }
     }
     Ok(cli)
 }

@@ -52,6 +52,14 @@ pub(crate) fn run(a: &SandboxCheckArgs, io: &mut Io) -> Result<i32, CliError> {
         // A confined copy of this program, reporting each attempt; it reads its own executable as
         // the allowed file.
         None => {
+            // The self-test re-runs this executable with REPORT_FLAG. That only works when this
+            // process is the gridcraft-cli binary (its `main` calls `handle_args` first). A host
+            // that only called `run` — a test binary, for example — would not run the probes.
+            if !is_gridcraft_cli_binary(&exe) {
+                return Err(CliError::Sandbox(
+                    "the self-test must be run through the gridcraft-cli binary (pass a program after `--` to confine one from any host)".into(),
+                ));
+            }
             let home = std::env::var_os("HOME").unwrap_or_default();
             (exe.clone(), vec![REPORT_FLAG.into(), canary.file().into(), exe.clone().into(), home])
         }
@@ -91,4 +99,12 @@ pub(crate) fn run(a: &SandboxCheckArgs, io: &mut Io) -> Result<i32, CliError> {
             Ok(1)
         }
     }
+}
+
+/// The installed CLI, including the nightly package's renamed command.
+fn is_gridcraft_cli_binary(exe: &std::path::Path) -> bool {
+    exe.file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.strip_suffix(".exe").unwrap_or(n))
+        .is_some_and(|n| n == "gridcraft-cli" || n == "gridcraft-nightly-cli")
 }

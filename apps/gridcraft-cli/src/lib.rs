@@ -80,10 +80,21 @@ where
     // Help and the version (`help`, `-h`, `<subcommand> --help`, `-V`) come back as errors too.
     let cli = match args::parse(&args) {
         Ok(cli) => cli,
-        Err(e) => {
-            let to: &mut dyn Write = if e.use_stderr() { err } else { out };
-            let _ = write!(to, "{}", e.render());
+        Err(e) if e.use_stderr() => {
+            // A usage diagnostic that cannot be written still returns 2.
+            let _ = write!(err, "{}", e.render()).and_then(|()| err.flush());
             return e.exit_code();
+        }
+        Err(e) => {
+            // Help or the version, on stdout: a closed pipe ends quietly; any other failure is reported and returns 1.
+            return match write!(out, "{}", e.render()).and_then(|()| out.flush()) {
+                Ok(()) => e.exit_code(),
+                Err(w) if w.kind() == std::io::ErrorKind::BrokenPipe => e.exit_code(),
+                Err(w) => {
+                    let _ = writeln!(err, "error: {}", CliError::Stdout(w));
+                    1
+                }
+            };
         }
     };
     let mut io = Io { out, err };
