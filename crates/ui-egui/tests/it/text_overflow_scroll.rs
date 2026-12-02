@@ -514,3 +514,48 @@ fn frozen_column_gridlines_stay_put_when_scrolled() {
     let expected = [a5.left(), a5.right(), b5.right()].map(|x| x.round() - 0.5);
     assert!(verticals.iter().all(|x| expected.iter().any(|e| (x - e).abs() <= 0.5)), "only A and B's edges: {verticals:?} vs {expected:?}");
 }
+
+/// Centred across a run wider than the frozen pane, the text sits at the same place in both panes.
+#[test]
+fn center_across_selection_is_centred_alike_in_both_panes() {
+    const TEXT: &str = "Centred across many columns";
+    let h = harness(|s| {
+        s.execute("cell.set", json!({"cell": "A1", "input": TEXT})).unwrap();
+        s.execute("home.formatCells", json!({"range": "A1:AD1", "style": {"align": {"h": "CenterAcross"}}})).unwrap();
+        s.execute("view.freezePanes", json!({"cell": "C2"})).unwrap();
+    });
+    let xs: Vec<f32> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.job.text == TEXT => Some(t.pos.x),
+            _ => None,
+        })
+        .collect();
+    assert!(xs.len() >= 2, "each pane draws its part: {xs:?}");
+    assert!(xs.iter().all(|x| (x - xs[0]).abs() < 0.01), "one centre for both panes: {xs:?}");
+}
+
+/// Text overflowing across the freeze line leaves a filled empty neighbour's fill as it is.
+#[test]
+fn overflow_across_the_freeze_line_keeps_a_filled_neighbour() {
+    let h = harness(|s| {
+        s.execute("cell.set", json!({"cell": "A1", "input": LEFT})).unwrap();
+        s.execute("home.fillColor", json!({"range": "B1", "color": "#FF0000"})).unwrap();
+        s.execute("view.freezePanes", json!({"cell": "B2"})).unwrap();
+    });
+    let inside = cell_rect(&h, "B1").shrink(3.0).center();
+    let red = egui::Color32::from_rgb(255, 0, 0);
+    let fills: Vec<egui::Color32> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Rect(r) if r.rect.contains(inside) && s.clip_rect.contains(inside) && r.fill.a() == 255 => Some(r.fill),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills.last(), Some(&red), "B1's fill is the last one painted over it: {fills:?}");
+    assert!(text_clips(&h, LEFT).iter().any(|r| r.contains(inside)), "the text still runs over B1");
+}
