@@ -27,6 +27,10 @@ pub(super) struct PassHost<'a> {
     pub(super) spills: HashMap<Key, std::sync::Arc<Array>>,
     /// Where the areas in `spills` are, so a read finds the ones it meets without scanning them all.
     spill_index: SpillIndex,
+    /// Spill ownership before this pass, retained while cyclic anchors have no new array yet.
+    pub(super) prior_spills: Option<&'a SpillIndex>,
+    /// A lookup read a stored spill child before this pass validated its current ownership.
+    pub(super) lookup_needs_validation: bool,
     /// Used range per sheet: the workbook doesn't change during a pass, and working it out walks
     /// every row, so once per sheet rather than once per range read.
     used: HashMap<usize, Option<RangeRef>>,
@@ -64,6 +68,8 @@ pub(super) struct PassHost<'a> {
     pub(super) iterate: bool,
     /// Values from the previous iteration; cells not in it read their stored value.
     prev: HashMap<Key, Value>,
+    /// Arrays from the previous iteration, so circular child reads keep their own value.
+    previous_spills: HashMap<Key, std::sync::Arc<Array>>,
     /// Formulas being evaluated, innermost last (kept only when iterating).
     stack: Vec<Key>,
     /// Formulas found on a circular reference (when iterating).
@@ -99,6 +105,8 @@ impl<'a> PassHost<'a> {
             in_progress: HashSet::default(),
             spills: HashMap::default(),
             spill_index: SpillIndex::default(),
+            prior_spills: None,
+            lookup_needs_validation: false,
             used: HashMap::default(),
             rng,
             standing: None,
@@ -117,6 +125,7 @@ impl<'a> PassHost<'a> {
             cycle_seen: HashSet::default(),
             iterate: false,
             prev: HashMap::default(),
+            previous_spills: HashMap::default(),
             stack: Vec::new(),
             members: HashSet::default(),
             tainted: HashSet::default(),
@@ -504,8 +513,11 @@ impl PassHost<'_> {
             self.prev = again.iter().filter_map(|k| self.results.remove(k).map(|v| (*k, v))).collect();
             self.pending = set.clone();
             let gone: Vec<Key> = self.spills.keys().filter(|a| set.contains(a)).copied().collect();
+            self.previous_spills.clear();
             for a in gone {
-                self.spills.remove(&a);
+                if let Some(array) = self.spills.remove(&a) {
+                    self.previous_spills.insert(a, array);
+                }
                 self.spill_index.remove(a);
             }
             for k in &again {
@@ -606,6 +618,54 @@ impl Host for PassHost<'_> {
             return arr.get(dr, dc).cloned().unwrap_or_default();
         }
         self.wb.sheet(sheet).map(|s| s.value(c)).unwrap_or_default()
+    }
+    fn lookup_result(&mut self, sheet: usize, c: CellRef) -> Value {
+        // A selected spill child depends on its anchor even before the new spill is laid out.
+        // Stored cells (including a newly typed spill blocker) keep their own values.
+        let vacant =
+            self.wb.sheet(sheet).and_then(|sh| sh.cell(c)).is_none_or(|cell| cell.formula.is_none() && cell.py.is_none() && cell.value.is_empty());
+        // We cannot infer a current cycle from an old rectangle. Ask the caller to validate
+        // against this pass's finished spill layouts, even when all spilled values stay equal.
+        if !self.iterate && vacant && self.prior_spills.is_none() && self.wb.sheet(sheet).is_some_and(|sh| sh.spill.contains_key(&c)) {
+            self.lookup_needs_validation = true;
+        }
+        // Resolve validated spill ownership during iteration too: computing the anchor
+        // records any cycle members and taint before reading its selected child.
+        if vacant && let Some(prior) = self.prior_spills {
+            let anchor = match prior.covering(sheet, c) {
+                Cover::One(anchor) => Some(anchor),
+                // Valid laid-out spills do not overlap; ambiguous historical coverage is not
+                // enough to assign this cell to an anchor.
+                Cover::None | Cover::Many => None,
+            };
+            if let Some(anchor) = anchor.filter(|anchor| *anchor != c) {
+                let anchor = (sheet, anchor);
+                if self.pending.contains(&anchor) || self.results.contains_key(&anchor) {
+                    let circular = self.iterate && (self.in_progress.contains(&anchor) || self.waiting.contains(&anchor));
+                    let value = self.compute(anchor);
+                    if circular {
+                        // `compute` records the loop, but its previous scalar is the first
+                        // element. A selected child must read its own previous element.
+                        return self
+                            .previous_spills
+                            .get(&anchor)
+                            .map(|arr| arr.get((c.row - anchor.1.row) as usize, (c.col - anchor.1.col) as usize).cloned().unwrap_or_default())
+                            .unwrap_or_else(|| self.previous((sheet, c)));
+                    }
+                    // The anchor's scalar value is its first element, which may be an error
+                    // even while a different child is valid. Prefer the current child value.
+                    if self.spills.get(&anchor).is_some_and(|arr| spill_covers(anchor.1, arr, c)) {
+                        return self.cell_value(sheet, c);
+                    }
+                    if matches!(value, Value::Error(CellError::Circ | CellError::Calc)) {
+                        return value;
+                    }
+                    // A resized, blocked or errored anchor no longer supplies its old children.
+                    return Value::Empty;
+                }
+            }
+        }
+        self.cell_value(sheet, c)
     }
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
         let (h, w) = (range.height() as usize, range.width() as usize);
