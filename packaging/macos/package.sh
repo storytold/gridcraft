@@ -117,8 +117,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # Executable and icon carry the display name (CFBundleExecutable / CFBundleIconFile).
 cp "$WORK/bin/gridcraft" "$APP/Contents/MacOS/GridCraft"
 # The CLI too, beside the app: the ArtCraft Launcher finds `gridcraft-cli` next to the app's
-# executable and registers `gridcraft-cli mcp` for agents, and the CLI starts the app (through
-# LaunchServices) when an agent needs the window.
+# executable and registers `gridcraft-cli mcp` for agents.
 cp "$WORK/bin/gridcraft-cli" "$APP/Contents/MacOS/gridcraft-cli"
 cp "$ROOT/assets/app-icon/gridcraft.icns" "$APP/Contents/Resources/GridCraft.icns"
 # Bundled dependency font notices are installed before the app is signed.
