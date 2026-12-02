@@ -100,7 +100,8 @@ pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     }
     let Value::Number(n) = &cell.value else { return raw };
     let code = wb.styles.get(cell.style).num_fmt.as_str();
-    if cell.formula.is_some() {
+    // A formula or Python code is shown as written: only a constant number gets the region's decimal.
+    if cell.formula.is_some() || cell.py.is_some() {
         return raw;
     }
     // `raw` writes a constant number with the canonical `.`, while the editor's text is read
