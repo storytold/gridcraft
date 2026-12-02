@@ -160,8 +160,8 @@ pub fn field_names(formula: &str) -> Vec<String> {
 /// A calculated-field formula with the field names `rename` maps written as their new names (the
 /// rest as they are). A longer name can take the formula past [`MAX_FORMULA_LEN`], which
 /// [`compile`] refuses: the spaces outside text values and quoted names are then dropped where
-/// they separate nothing. `None` when the formula can't be read, or still doesn't fit; it is then
-/// left as it is.
+/// they separate nothing. The result can still be too long (see [`fits`]). `None` when the
+/// formula can't be read; it is then left as it is.
 pub fn rename_fields(formula: &str, rename: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     let trimmed = formula.trim();
     let (prefix, text) = match trimmed.strip_prefix('=') {
@@ -170,7 +170,13 @@ pub fn rename_fields(formula: &str, rename: &dyn Fn(&str) -> Option<String>) -> 
     };
     let body = scan(text, &mut |name, _| Ok(rename(name).map(|n| written(&n)))).ok()?;
     let body = if body.trim().len() > MAX_FORMULA_LEN { compact(&body) } else { body };
-    (body.trim().len() <= MAX_FORMULA_LEN).then(|| format!("{prefix}{body}"))
+    Some(format!("{prefix}{body}"))
+}
+
+/// Whether a formula is within [`MAX_FORMULA_LEN`], as [`compile`] counts it.
+pub fn fits(formula: &str) -> bool {
+    let text = formula.trim();
+    text.strip_prefix('=').unwrap_or(text).trim().len() <= MAX_FORMULA_LEN
 }
 
 /// A formula without the spaces that separate nothing: a run of spaces outside text values and
@@ -428,8 +434,7 @@ mod tests {
     }
 
     /// A rename that takes a formula past the length limit drops the spaces that separate nothing,
-    /// keeping text values and the space between two operands, or leaves the formula when it still
-    /// doesn't fit.
+    /// keeping text values and the space between two operands; one with none to drop stays too long.
     #[test]
     fn a_renamed_formula_is_kept_within_the_length_limit() {
         let to = |n: &str| (n == "Amount").then(|| "Amount2".to_string());
@@ -441,7 +446,9 @@ mod tests {
         assert!(renamed.contains("\" \"") && renamed.contains("Units 1"), "text and an intersection keep their spaces: {renamed}");
         assert!(renamed.starts_with("=Amount2+"));
         let text = format!("=Amount&\"{}\"", "x".repeat(MAX_FORMULA_LEN - "Amount&\"\"".len()));
-        assert_eq!(rename_fields(&text, &to), None, "no spaces to drop");
+        assert!(fits(&text));
+        let renamed = rename_fields(&text, &to).unwrap();
+        assert!(renamed.starts_with("=Amount2&") && !fits(&renamed), "no spaces to drop: {}", renamed.len());
     }
 
     #[test]

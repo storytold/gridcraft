@@ -2247,6 +2247,33 @@ fn an_older_calculated_value_keeps_its_field_when_only_the_other_layout_has_its_
     assert_eq!(grand_total(&s, 3), Value::Number(167.0));
 }
 
+/// As above, with `Twice` at the length limit and no spaces to drop, so `Margin2` doesn't fit.
+/// Its old text would read `Margin` as the column now (2 × Units, 144); instead it takes the new
+/// name and shows its length error.
+#[test]
+fn an_older_calculated_formula_that_cannot_take_a_longer_name_shows_an_error() {
+    let mut s = sales();
+    s.execute("cell.set", json!({"cell": "D1", "input": "=\"Margin\""})).unwrap();
+    s.execute("formulas.showFormulas", json!({"on": true})).unwrap();
+    s.execute("insert.pivotTable", json!({"rows": ["Region"], "values": ["Sales"]})).unwrap();
+    let pad = "x".repeat(crate::pivot_calc::MAX_FORMULA_LEN - "Margin*2+0*LEN(\"\")".len());
+    let twice = format!("=Margin*2+0*LEN(\"{pad}\")");
+    assert!(crate::pivot_calc::fits(&twice));
+    reopen_as_older(&mut s, |pt| {
+        let sales = pt.values[0].clone();
+        pt.calculated_fields.push(gridcraft_model::PivotCalcField { name: "Margin".into(), formula: "=Sales*0.1".into() });
+        pt.calculated_fields.push(gridcraft_model::PivotCalcField { name: "Twice".into(), formula: twice });
+        pt.values.push(gridcraft_model::PivotValue { source_col: "Margin".into(), name: "Sum of Margin".into(), ..sales.clone() });
+        pt.values.push(gridcraft_model::PivotValue { source_col: "Twice".into(), name: "Sum of Twice".into(), ..sales });
+    });
+    s.execute("pivot.refresh", json!({})).unwrap();
+    let p = pt(&s);
+    assert!(p.calculated_fields[1].formula.starts_with("=Margin2*2"));
+    assert_eq!(grand_total(&s, 2), Value::Number(83.5));
+    let twice = grand_total(&s, 3);
+    assert!(matches!(twice, Value::Error(_)), "an error, not another field's result: {twice:?}");
+}
+
 /// A calculated field's formula names a column as the sheet showed it: in an older PivotTable
 /// with a formula header `="Amount"` (A) beside a text header `Amount` (B), `=Amount*2` read B.
 /// Now A reads `Amount` and B `Amount2`: the value field takes `Amount` and the formula

@@ -276,7 +276,9 @@ fn readings(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Readin
 /// name. Worksheet formulas are not rewritten: each changed name is kept in
 /// `older_names`, where GETPIVOTDATA finds a field a formula still spells the older way.
 /// A calculated formula that a longer name would take past the length limit even without its
-/// spare spaces keeps its text, and shows its error until it is shortened.
+/// spare spaces keeps its text when that still reads the fields it named. Otherwise it takes the
+/// new names anyway and shows its length error until it is shortened, rather than reading
+/// other fields.
 fn migrated(pt: &PivotTable, read: &Readings) -> PivotTable {
     let current = &read.current;
     let calc_name = |n: &str| pt.calculated_fields.iter().any(|c| c.name.trim().eq_ignore_ascii_case(n.trim()));
@@ -347,9 +349,21 @@ fn migrated(pt: &PivotTable, read: &Readings) -> PivotTable {
         }
     }
     let rename = |n: &str| column(n).or_else(|| calculated(n));
+    // How a name in a formula reads with the new names, as `CalcSet` looks it up.
+    let reads = |n: &str| current.iter().chain(&calc_names).find(|h| h.trim().eq_ignore_ascii_case(n.trim())).cloned();
     for (c, name) in new.calculated_fields.iter_mut().zip(&calc_names) {
         if let Some(f) = crate::pivot_calc::rename_fields(&c.formula, &value_ref) {
-            c.formula = f;
+            // A rewrite past the length limit is kept only when the old text would read other
+            // fields than it named (old `Margin` is the column now, the calculated field
+            // `Margin2`): it then shows its length error instead of the other fields' result.
+            let same = || {
+                crate::pivot_calc::field_names(&c.formula)
+                    .iter()
+                    .all(|n| value_ref(n).is_none_or(|to| reads(n).is_some_and(|r| r.trim().eq_ignore_ascii_case(to.trim()))))
+            };
+            if crate::pivot_calc::fits(&f) || !same() {
+                c.formula = f;
+            }
         }
         c.name = name.clone();
     }
