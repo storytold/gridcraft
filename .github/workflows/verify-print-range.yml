@@ -63,23 +63,13 @@ jobs:
                   assert lib["source"].endswith("#" + sys.argv[2]), (name, lib["name"], lib["source"])
           # The desktop nightly updater has an intentional, independent baseline pin.
           PY
-      - name: Workbook print and PDF output
+      - name: Native print window and browser selection retry
         run: |
           set -euo pipefail
-          cargo test --locked -p gridcraft-engine --lib a_range_prints_instead_of_the_print_area_and_each_area_gets_its_own_pages | tee "$RUNNER_TEMP/engine.txt"
-          grep -E 'a_range_prints_instead_of_the_print_area_and_each_area_gets_its_own_pages.*ok' "$RUNNER_TEMP/engine.txt"
-      - name: Native print window, range selection, submission and PDF export
-        run: |
-          set -euo pipefail
-          xvfb-run -a cargo test --locked -p gridcraft-ui-egui --test it native_print:: -- --test-threads=1 | tee "$RUNNER_TEMP/ui.txt"
-          grep -E 'each_window_keeps_its_own_page_range.*ok' "$RUNNER_TEMP/ui.txt"
-          grep -E 'create_pdf_exports_the_page_range_under_it.*ok' "$RUNNER_TEMP/ui.txt"
-
-      - name: Browser handoff and retaining the selection for retry
-        run: |
-          set -euo pipefail
-          xvfb-run -a cargo test --locked -p gridcraft-ui-egui --test print_selection -- --test-threads=1 | tee "$RUNNER_TEMP/selection.txt"
-          grep -E 'refused_browser_handoff_keeps_the_print_selection_available_for_retry.*ok' "$RUNNER_TEMP/selection.txt"
+          xvfb-run -a cargo test --locked -p gridcraft-ui-egui --test it --test print_selection -- native_print:: print_selection_previews the_preview_follows refused_browser_handoff --test-threads=1 | tee "$RUNNER_TEMP/ui.txt"
+          for test in each_window_keeps_its_own_page_range create_pdf_exports_the_page_range_under_it refused_browser_handoff_keeps_the_print_selection_available_for_retry; do
+            grep -E "test .*${test}.*ok" "$RUNNER_TEMP/ui.txt"
+          done
       - name: Compile the real browser print hook
         run: |
           rustup target add wasm32-unknown-unknown

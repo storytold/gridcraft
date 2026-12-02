@@ -1,5 +1,5 @@
 use super::{
-    Align2, Backstage, Icon, Json, Language, Outcome, PageRange, Rect, Sense, SheetApp, Stroke, StrokeKind, Tokens, Ui, dim, json, pos2,
+    Align2, Backstage, Icon, Json, Language, Outcome, PageRange, PrintScope, Rect, Sense, SheetApp, Stroke, StrokeKind, Tokens, Ui, dim, json, pos2,
     square_button, theme, vec2,
 };
 
