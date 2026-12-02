@@ -157,7 +157,7 @@ fn too_many_cells() -> EngineError {
     EngineError::Other(format!("The data is too large to import ({MAX_IMPORT_CELLS} cells at most)."))
 }
 
-pub(super) fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
+pub(crate) fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
     let bytes = if let Some(t) = str_param(p, "text") {
         t.as_bytes().to_vec()
     } else if let Some(path) = str_param(p, "path") {
@@ -215,7 +215,7 @@ pub(super) fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
 /// The `delimiter` parameter as the byte the CSV reader splits at: one character other than a
 /// quote or line break. The reader reads the byte back as a character, so U+0001–U+00FF all work.
 /// `None` without one.
-fn delimiter_param(p: &Json) -> Result<Option<u8>> {
+pub(crate) fn delimiter_param(p: &Json) -> Result<Option<u8>> {
     let Some(d) = str_param(p, "delimiter") else { return Ok(None) };
     let mut chars = d.chars();
     match (chars.next(), chars.next()) {

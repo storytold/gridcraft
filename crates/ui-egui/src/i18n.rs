@@ -577,6 +577,45 @@ mod tests {
         }
     }
 
+    /// Data › Get Data (Text/CSV): every label of the Import Text/CSV dialog has a row in each catalog.
+    #[test]
+    fn text_import_strings_are_translated_in_every_catalog() {
+        let keys = [
+            "Import Text/CSV",
+            "Detect automatically",
+            "Text to Columns|Comma",
+            "Semicolon",
+            "Tab",
+            "Dot (1.5)",
+            "Comma (1,5)",
+            "Based on first 200 rows",
+            "Based on entire dataset",
+            "Do not detect data types",
+            "General",
+            "Text",
+            "Number",
+            "Date",
+            "Do not import column",
+            "Choose at least one column to import.",
+            "Delimiter",
+            "Decimal separator",
+            "Data Type Detection",
+            "My data has headers",
+            "Rows of data:",
+            "Cancel",
+            "Load",
+        ];
+        for key in keys {
+            // A key with a `context|` prefix shows its plain label in English.
+            assert_eq!(Language::En.tr(key), key.rsplit('|').next().unwrap_or(key));
+            for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+                let code = language.code();
+                let shown = language.translated(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
+                assert!(!shown.trim().is_empty() && !shown.contains('|'), "{code}: bad translation of {key:?}: {shown:?}");
+            }
+        }
+    }
+
     /// The fill-handle menus (the right-drag menu and the Auto Fill Options button) and the
     /// Home › Fill menu have a row in every catalog, with no silent English fallback (#4458).
     #[test]
