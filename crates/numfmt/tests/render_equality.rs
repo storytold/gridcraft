@@ -10,8 +10,22 @@
 
 use std::fmt::Write as _;
 
+use gridcraft_core::CellError;
 use gridcraft_core::{DateSystem, Value};
-use gridcraft_numfmt::{NumberFormat, format_general_fit, format_value, text_function};
+use gridcraft_numfmt::{Formatted, NumberFormat};
+
+// The en-US entry points, called through their region forms with en-US explicit.
+fn format_value(v: &Value, fmt: &NumberFormat, sys: DateSystem) -> Formatted {
+    gridcraft_numfmt::format_value_in(v, fmt, sys, &gridcraft_core::region::EN_US)
+}
+
+fn format_general_fit(n: f64, max_chars: usize) -> Option<String> {
+    gridcraft_numfmt::format_general_fit_in(n, max_chars, '.')
+}
+
+fn text_function(v: &Value, code: &str, sys: DateSystem) -> Result<String, CellError> {
+    gridcraft_numfmt::text_function_in(v, code, sys, &gridcraft_core::region::EN_US)
+}
 
 // Placeholders far beyond the 15 significant digits.
 const LONG_DECIMALS: &str = "0.0000000000000000000000000";

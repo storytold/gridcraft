@@ -173,6 +173,25 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(bad("data.filterBy", "column outside the filter range"));
     }
     let off = col - af.range.start.col;
+    // Criteria are stored with en-US separators, the way XLSX writes them, so a saved filter means
+    // the same number in every region. A JSON number already is; a comparison operand typed the
+    // way only the region reads a number (`1,5` in pt-BR) is stored as that number. The text
+    // operators (`contains`, `beginsWith`, ...) search the shown text, so theirs stays as typed.
+    let region = s.doc()?.wb.region;
+    let to_operand = |op: &str, v: &Json| {
+        let text = crate::cmd::edit::json_to_input(v);
+        match v {
+            Json::String(t)
+                if matches!(op, "=" | "<>" | "<" | "<=" | ">" | ">=")
+                    && gridcraft_core::parse::parse_number_text_in_region(t, gridcraft_core::DateSystem::D1900, &gridcraft_core::region::EN_US)
+                        .is_none() =>
+            {
+                gridcraft_core::parse::parse_number_text_in_region(t, gridcraft_core::DateSystem::D1900, region)
+                    .map_or(text, |n| crate::cmd::edit::json_to_input(&json!(n)))
+            }
+            _ => text,
+        }
+    };
     let crit = if bool_param(p, "clear").unwrap_or(false) {
         None
     } else if let Some(vals) = p.get("values").and_then(Json::as_array) {
@@ -189,10 +208,9 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
         values.retain(|v| !v.trim().is_empty());
         Some(FilterCriterion::Values { values, blanks, identities })
     } else if let Some(c) = p.get("custom") {
-        let a =
-            (c.get("op").and_then(Json::as_str).unwrap_or("=").to_string(), c.get("value").map(crate::cmd::edit::json_to_input).unwrap_or_default());
-        let b =
-            c.get("op2").and_then(Json::as_str).map(|o| (o.to_string(), c.get("value2").map(crate::cmd::edit::json_to_input).unwrap_or_default()));
+        let op = c.get("op").and_then(Json::as_str).unwrap_or("=");
+        let a = (op.to_string(), c.get("value").map(|v| to_operand(op, v)).unwrap_or_default());
+        let b = c.get("op2").and_then(Json::as_str).map(|o| (o.to_string(), c.get("value2").map(|v| to_operand(o, v)).unwrap_or_default()));
         Some(FilterCriterion::Custom { a, b, and: c.get("and").and_then(Json::as_bool).unwrap_or(true) })
     } else if let Some(t) = p.get("top") {
         Some(FilterCriterion::Top10 {
@@ -225,9 +243,10 @@ fn filter_case_key(s: &str) -> String {
     s.chars().flat_map(char::to_lowercase).collect()
 }
 
-/// Does a value pass a custom comparison (`>`, `=*abc*`, `<>x`…)?
+/// Does a value pass a custom comparison (`>`, `=*abc*`, `<>x`…)? The criterion is stored with
+/// the separators XLSX writes, so it is read in en-US.
 fn custom_ok(v: &Value, text: &str, op: &str, crit: &str) -> bool {
-    let num = gridcraft_core::parse::parse_number_text(crit);
+    let num = gridcraft_core::parse::parse_number_text_in_region(crit, gridcraft_core::DateSystem::D1900, &gridcraft_core::region::EN_US);
     let cmp = match (v.as_f64(), num) {
         (Some(a), Some(b)) => a.partial_cmp(&b),
         // A numeric ordering comparison only matches numbers; blanks and text never do.

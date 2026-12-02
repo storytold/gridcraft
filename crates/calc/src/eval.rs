@@ -18,7 +18,7 @@ mod lambda;
 mod reference_fns;
 mod special;
 
-use array::{binary_scalar_snapped, map_unary};
+use array::{binary_scalar_snapped, map_unary, numbers_as_text};
 pub use array::{binary_values, zip2};
 pub use format::r1c1_to_a1;
 pub use special::{SPECIAL_FUNCTIONS, is_known_function, precedents, resized_sum_range};
@@ -205,6 +205,9 @@ impl Ctx for FnCtx<'_, '_> {
     fn date_system(&self) -> gridcraft_core::DateSystem {
         self.ev.host.workbook().date_system
     }
+    fn region(&self) -> &'static gridcraft_core::Region {
+        self.ev.host.workbook().region
+    }
     fn now_serial(&self) -> f64 {
         self.ev.host.now_serial()
     }
@@ -346,8 +349,9 @@ impl<'h> Evaluator<'h> {
                 let x = self.value(a);
                 let y = self.value(b);
                 self.depth -= 1;
-                let sys = self.host.workbook().date_system;
-                zip2(&x, &y, |l, r| binary_scalar_snapped(*op, l, r, sys))
+                let wb = self.host.workbook();
+                let (sys, region) = (wb.date_system, wb.region);
+                zip2(&x, &y, |l, r| binary_scalar_snapped(*op, l, r, sys, region))
             }
             _ => self.value(e),
         }
@@ -689,6 +693,7 @@ impl<'h> Evaluator<'h> {
             },
             op == UnOp::Plus,
             sys,
+            self.host.workbook().region,
         ))
     }
 
@@ -787,9 +792,15 @@ impl<'h> Evaluator<'h> {
                     left = l.as_ref();
                 }
                 let mut acc = self.value(left);
+                let decimal = self.host.workbook().region.decimal;
                 while let Some((o, r)) = rest.pop() {
                     let y = self.value(r);
-                    acc = binary_values(o, &acc, &y, self.host.workbook().date_system);
+                    let wb = self.host.workbook();
+                    acc = if o == BinOp::Concat && decimal != '.' {
+                        binary_values(o, &numbers_as_text(&acc, decimal), &numbers_as_text(&y, decimal), wb.date_system, wb.region)
+                    } else {
+                        binary_values(o, &acc, &y, wb.date_system, wb.region)
+                    };
                 }
                 Ev::V(acc)
             }
@@ -809,7 +820,8 @@ impl<'h> Evaluator<'h> {
             None | Some(Expr::Missing) => Ok(default),
             Some(e) => {
                 let v = self.value(e);
-                v.scalar().to_number()
+                let wb = self.host.workbook();
+                v.scalar().to_number_region(wb.date_system, wb.region)
             }
         }
     }

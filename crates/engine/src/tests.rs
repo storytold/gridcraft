@@ -8561,3 +8561,59 @@ fn a_refused_cut_paste_leaves_the_cut_to_paste_plainly() {
     s.execute("edit.paste", json!({})).unwrap();
     assert_eq!((v(&s, "E1"), v(&s, "C3"), v(&s, "D3")), (Value::Empty, Value::Number(1.0), Value::Number(2.0)));
 }
+
+/// A6: a number typed as text in a command's criterion (`12,5`) is read in the workbook's region
+/// by conditional formatting, Advanced Filter, Goal Seek and Solver; the en-US `.` the API sends
+/// still reads.
+#[test]
+fn command_criteria_read_numbers_in_the_workbook_region() {
+    let mut s = s();
+    s.set_region(gridcraft_core::region::lookup("pt-BR"));
+    // Conditional formatting writes the number canonical in the rule's formula.
+    for (at, value, want) in [("J1", "12,5", "12.5"), ("J2", "12.5", "12.5"), ("J3", "1.200,5", "1200.5")] {
+        s.execute("home.conditionalFormat", json!({"range": at, "rule": {"type": "cellIs", "operator": "greater", "value": value}})).unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        let rule = sh.cond_formats.iter().find(|c| c.ranges.first().is_some_and(|r| r.a1() == at)).map(|c| c.rule.clone());
+        assert!(matches!(&rule, Some(gridcraft_model::CfRule::CellIs { a, .. }) if a == want), "{value}: {rule:?}");
+    }
+    // Advanced Filter: `>12,5` keeps 13 and 20.
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Qty"], [10], [13], [20]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "H1", "values": [["Qty"], [">12,5"]]})).unwrap();
+    let r = s.execute("data.advancedFilter", json!({"range": "A1:A4", "criteria": "H1:H2"})).unwrap();
+    assert_eq!(r["matched"], 2, "{r}");
+    // Goal Seek to 12,5.
+    s.execute("cell.set", json!({"cell": "C1", "input": "1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "=C1*2"})).unwrap();
+    s.execute("data.goalSeek", json!({"set": "D1", "to": "12,5", "changing": "C1"})).unwrap();
+    assert!((v(&s, "D1").as_f64().unwrap_or(f64::NAN) - 12.5).abs() < 1e-6, "{:?}", v(&s, "D1"));
+    // Solver: maximise E1 with E1 <= 12,5.
+    s.execute("cell.set", json!({"cell": "E1", "input": "0"})).unwrap();
+    s.execute("cell.set", json!({"cell": "F1", "input": "=E1"})).unwrap();
+    let r = s
+        .execute("data.solver", json!({"objective": "F1", "goal": "max", "variables": "E1", "constraints": ["E1 <= 12,5"], "method": "simplex"}))
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+    assert!((v(&s, "E1").as_f64().unwrap_or(f64::NAN) - 12.5).abs() < 1e-9, "{:?}", v(&s, "E1"));
+}
+
+/// Numeric text is read in the workbook region by typing (a negative currency amount is not a
+/// formula), by a validation bound whose formula gives text and by Paste Special operations on
+/// numbers stored as text.
+#[test]
+fn typing_validation_and_paste_special_read_numeric_text_in_the_workbook_region() {
+    let mut s = s();
+    s.set_region(gridcraft_core::region::lookup("pt-BR"));
+    s.execute("cell.set", json!({"cell": "A1", "input": "-R$ 10"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(-10.0));
+    assert!(s.doc().unwrap().wb.active().unwrap().cells.get(CellRef::parse("A1").unwrap()).is_some_and(|c| c.formula.is_none()));
+    s.execute("data.validation", json!({"range": "B1", "type": "decimal", "operator": "lessOrEqual", "formula1": "=\"2,5\""})).unwrap();
+    let ok = |s: &mut Session, input: &str| s.execute("data.validate", json!({"cell": "B1", "input": input})).unwrap()["ok"] == true;
+    assert!(ok(&mut s, "2"));
+    assert!(!ok(&mut s, "3"));
+    s.execute("cell.set", json!({"cell": "C1", "input": "'1,5"})).unwrap();
+    assert_eq!(v(&s, "C1"), Value::text("1,5"));
+    s.execute("cell.set", json!({"cell": "D1", "input": "2"})).unwrap();
+    s.execute("edit.copy", json!({"range": "D1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "values", "at": "C1", "operation": "multiply"})).unwrap();
+    assert_eq!(v(&s, "C1"), Value::Number(3.0));
+}

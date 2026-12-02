@@ -538,6 +538,8 @@ fn borders(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
+    // A style's `num_fmt` is canonical, as `cell.get` returns it, so a style read and written
+    // back keeps its code in every region.
     let Some(patch) = p.get("style").map(snake_case_keys) else {
         // Menu invocation without params: the UI opens the dialog.
         s.ui_requests.push(crate::UiRequest::Dialog("formatCells".into(), json!({})));
@@ -735,16 +737,25 @@ pub fn format_code_for(name: &str) -> &str {
 }
 
 fn number_format(s: &mut Session, p: &Json) -> Result<Json> {
-    let code = str_param(p, "code")
-        .map(str::to_string)
-        .or_else(|| str_param(p, "format").map(|f| format_code_for(f).to_string()))
-        .ok_or_else(|| bad("home.numberFormat", "missing `format` or `code`"))?;
+    let region = s.doc()?.wb.region;
+    // A `code` is typed with the region's separators (`#.##0,00` in pt-BR) and is stored once in
+    // its canonical en-US spelling. A ribbon `format` name already maps to a canonical code, and
+    // rewriting it here would turn `#,##0.00` into `#,##0,00` in pt-BR.
+    let code = match str_param(p, "code") {
+        Some(c) => gridcraft_numfmt::canonical_code(c, region),
+        None => {
+            str_param(p, "format").map(|f| format_code_for(f).to_string()).ok_or_else(|| bad("home.numberFormat", "missing `format` or `code`"))?
+        }
+    };
     set_fmt(s, p, &code)
 }
 
 /// How many stored cells [`widen_for_numbers`] looks at in one command.
 const MAX_WIDEN_CELLS: usize = 1_000_000;
 
+/// Applies a number format code that is already canonical: every caller passes a built-in code or
+/// one that [`number_format`] converted. Canonicalizing here as well used to rewrite the
+/// canonical `#,##0.00` into `#,##0,00` in a region that writes a decimal comma.
 fn set_fmt(s: &mut Session, p: &Json, code: &str) -> Result<Json> {
     let nf = NumFmt::new(code);
     apply_style(s, p, |st| st.num_fmt = nf.clone())?;

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use gridcraft_core::parse::parse_number_text_in;
+use gridcraft_core::parse::parse_number_text_in_region;
 use gridcraft_core::{CellError, Value, number_to_text};
 
 use crate::criteria::wildcard_find;
@@ -39,21 +39,24 @@ fn push_capped(out: &mut String, piece: &str, over: CellError) -> R<()> {
 }
 
 /// `v.to_text()` without copying text values.
-fn piece(v: &Value) -> R<std::borrow::Cow<'_, str>> {
+/// `v` as joined text, a number written with `decimal` as `&` writes it (`1,5` in pt-BR).
+fn piece(v: &Value, decimal: char) -> R<std::borrow::Cow<'_, str>> {
     match v {
         Value::Text(t) => Ok(std::borrow::Cow::Borrowed(t)),
-        Value::Array(a) => a.data.first().map_or(Ok(std::borrow::Cow::Borrowed("")), piece),
+        Value::Array(a) => a.data.first().map_or(Ok(std::borrow::Cow::Borrowed("")), |x| piece(x, decimal)),
+        Value::Number(n) if decimal != '.' => Ok(std::borrow::Cow::Owned(number_to_text(*n).replace('.', decimal.encode_utf8(&mut [0u8; 4])))),
         _ => v.to_text().map(std::borrow::Cow::Owned),
     }
 }
 
 /// CONCATENATE cuts at the cell limit like `&`; CONCAT and TEXTJOIN give `#CALC!` past it.
-fn concatenate(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn concatenate(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    let decimal = c.region().decimal;
     let mut out = String::new();
     for x in a {
         // Past the budget, later arguments are still converted so their errors propagate.
         let v = scalar(x);
-        let piece = piece(&v)?;
+        let piece = piece(&v, decimal)?;
         if out.len() <= MAX_TEXT * 4 {
             out.push_str(&piece);
         }
@@ -68,11 +71,12 @@ fn check_calc(s: String) -> R<Value> {
     text_val(s)
 }
 
-fn concat(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn concat(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    let decimal = c.region().decimal;
     let mut out = String::new();
     for x in a {
         for v in as_array(&x.value).iter() {
-            push_capped(&mut out, &piece(v)?, CellError::Calc)?;
+            push_capped(&mut out, &piece(v, decimal)?, CellError::Calc)?;
         }
     }
     check_calc(out)
@@ -87,7 +91,8 @@ fn text_error(v: &Value) -> Option<CellError> {
     }
 }
 
-fn textjoin(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn textjoin(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    let decimal = c.region().decimal;
     // Errors are found first, in argument order, so they win as before; text is then built one
     // piece at a time into the capped output, so many references to one long text (or a long
     // delimiter list) stop at the cap instead of first copying every piece.
@@ -103,7 +108,7 @@ fn textjoin(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     let mut out = String::new();
     let mut joined = 0usize;
     for v in items.iter().flat_map(|x| x.iter()) {
-        let s = piece(v)?;
+        let s = piece(v, decimal)?;
         if ignore && s.is_empty() {
             continue;
         }
@@ -111,7 +116,7 @@ fn textjoin(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
             && !delims.data.is_empty()
             && let Some(d) = delims.data.get((joined - 1) % delims.data.len())
         {
-            push_capped(&mut out, &piece(d)?, CellError::Calc)?;
+            push_capped(&mut out, &piece(d, decimal)?, CellError::Calc)?;
         }
         push_capped(&mut out, &s, CellError::Calc)?;
         joined += 1;
@@ -119,33 +124,33 @@ fn textjoin(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     check_calc(out)
 }
 
-fn count_arg(a: &[Arg], i: usize, default: f64) -> R<usize> {
-    let n = opt_num(a, i, default)?;
+fn count_arg(a: &[Arg], i: usize, default: f64, c: &dyn Ctx) -> R<usize> {
+    let n = opt_num(a, i, default, c)?;
     if n < 0.0 || n.is_nan() {
         return Err(CellError::Value);
     }
     Ok(if n > 1e9 { 1_000_000_000 } else { n.trunc() as usize })
 }
 
-fn left(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn left(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let s = text(a, 0)?;
-    let n = count_arg(a, 1, 1.0)?;
+    let n = count_arg(a, 1, 1.0, c)?;
     text_val(s.chars().take(n).collect::<String>())
 }
 
-fn right(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn right(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let s = chars(&text(a, 0)?);
-    let n = count_arg(a, 1, 1.0)?.min(s.len());
+    let n = count_arg(a, 1, 1.0, c)?.min(s.len());
     text_val(s[s.len() - n..].iter().collect::<String>())
 }
 
-fn mid(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn mid(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let s = text(a, 0)?;
-    let start = num(a, 1)?;
+    let start = num(a, 1, c)?;
     if start.is_nan() || start < 1.0 {
         return Err(CellError::Value);
     }
-    let n = count_arg(a, 2, 0.0)?;
+    let n = count_arg(a, 2, 0.0, c)?;
     let start = if start > 1e9 { 1_000_000_000 } else { start as usize };
     text_val(s.chars().skip(start - 1).take(n).collect::<String>())
 }
@@ -210,7 +215,7 @@ fn clean(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     text_val(text(a, 0)?.chars().filter(|c| (*c as u32) >= 32).collect::<String>())
 }
 
-fn substitute(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn substitute(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let s = text(a, 0)?;
     let old = text(a, 1)?;
     let new = text(a, 2)?;
@@ -218,7 +223,7 @@ fn substitute(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
         return text_val(s);
     }
     if has(a, 3) {
-        let inst = num(a, 3)?;
+        let inst = num(a, 3, c)?;
         if inst.is_nan() || inst < 1.0 {
             return Err(CellError::Value);
         }
@@ -242,13 +247,13 @@ fn substitute(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     }
 }
 
-fn replace(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn replace(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let s = chars(&text(a, 0)?);
-    let start = num(a, 1)?;
+    let start = num(a, 1, c)?;
     if start.is_nan() || start < 1.0 {
         return Err(CellError::Value);
     }
-    let n = count_arg(a, 2, 0.0)?;
+    let n = count_arg(a, 2, 0.0, c)?;
     let new = text(a, 3)?;
     let start = (if start > 1e9 { 1_000_000_000 } else { start as usize } - 1).min(s.len());
     let end = start.saturating_add(n).min(s.len());
@@ -258,9 +263,9 @@ fn replace(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     check_len(out)
 }
 
-fn rept(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn rept(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let s = text(a, 0)?;
-    let n = num(a, 1)?;
+    let n = num(a, 1, c)?;
     if n.is_nan() || n < 0.0 {
         return Err(CellError::Value);
     }
@@ -272,10 +277,10 @@ fn rept(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     text_val(s.repeat(n as usize))
 }
 
-fn find_impl(a: &[Arg], wild: bool) -> R<Value> {
+fn find_impl(a: &[Arg], wild: bool, c: &dyn Ctx) -> R<Value> {
     let needle = text(a, 0)?;
     let hay = text(a, 1)?;
-    let start = opt_num(a, 2, 1.0)?;
+    let start = opt_num(a, 2, 1.0, c)?;
     let hc = chars(&hay);
     if (start.is_nan() || start < 1.0) || start > hc.len().max(1) as f64 {
         return Err(CellError::Value);
@@ -296,12 +301,12 @@ fn find_impl(a: &[Arg], wild: bool) -> R<Value> {
     }
 }
 
-fn find(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    find_impl(a, false)
+fn find(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    find_impl(a, false, c)
 }
 
-fn search(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    find_impl(a, true)
+fn search(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    find_impl(a, true, c)
 }
 
 fn exact(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
@@ -314,8 +319,8 @@ const CP1252: [u32; 32] = [
     0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178,
 ];
 
-fn char_fn(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let n = num(a, 0)?.trunc();
+fn char_fn(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    let n = num(a, 0, c)?.trunc();
     if !(1.0..=255.0).contains(&n) {
         return Err(CellError::Value);
     }
@@ -338,8 +343,8 @@ fn code(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     num_val(code as f64)
 }
 
-fn unichar(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let n = num(a, 0)?.trunc();
+fn unichar(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    let n = num(a, 0, c)?.trunc();
     if !(1.0..=1_114_111.0).contains(&n) {
         return Err(CellError::Value);
     }
@@ -366,7 +371,8 @@ fn value(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
         Value::Number(n) => num_val(n),
         Value::Empty => num_val(0.0),
         Value::Error(e) => Err(e),
-        Value::Text(t) => parse_number_text_in(&t, c.date_system()).ok_or(CellError::Value).and_then(num_val),
+        // Read in the workbook's region: 1,5 is one and a half in pt-BR.
+        Value::Text(t) => parse_number_text_in_region(&t, c.date_system(), c.region()).ok_or(CellError::Value).and_then(num_val),
         _ => Err(CellError::Value),
     }
 }
@@ -406,7 +412,8 @@ fn numbervalue(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
             out.push(c);
         }
     }
-    let mut n = parse_number_text_in(&out, c.date_system()).ok_or(CellError::Value)?;
+    // NUMBERVALUE already rewrote the text with en-US separators.
+    let mut n = parse_number_text_in_region(&out, c.date_system(), &gridcraft_core::region::EN_US).ok_or(CellError::Value)?;
     for _ in 0..pct {
         n /= 100.0;
     }
@@ -444,9 +451,9 @@ fn format_fixed(x: f64, decimals: i64, commas: bool) -> String {
     out
 }
 
-fn rounded(a: &[Arg], default_dec: f64) -> R<(f64, i64)> {
-    let x = num(a, 0)?;
-    let d = opt_num(a, 1, default_dec)?.trunc();
+fn rounded(a: &[Arg], default_dec: f64, c: &dyn Ctx) -> R<(f64, i64)> {
+    let x = num(a, 0, c)?;
+    let d = opt_num(a, 1, default_dec, c)?.trunc();
     if d > 127.0 {
         return Err(CellError::Value);
     }
@@ -458,21 +465,47 @@ fn rounded(a: &[Arg], default_dec: f64) -> R<(f64, i64)> {
     Ok((r, d))
 }
 
-fn fixed(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let (r, d) = rounded(a, 2.0)?;
+/// `body`, written by [`format_fixed`] with `.` and `,`, with the region's decimal and thousands
+/// separators instead (`1.234,50` in pt-BR), so the region reads the text back as the number.
+fn fixed_in_region(body: String, region: &gridcraft_core::Region) -> String {
+    if region.decimal == '.' && region.group == ',' {
+        return body;
+    }
+    body.chars()
+        .map(|ch| match ch {
+            '.' => region.decimal,
+            ',' => region.group,
+            other => other,
+        })
+        .collect()
+}
+
+/// The text around the amount in the region's currency format: `$` before it in en-US, `R$ `
+/// in pt-BR, ` €` after it in de-DE.
+fn currency_affixes(region: &gridcraft_core::Region) -> (String, String) {
+    let code = region.currency_format_int;
+    let start = code.find(['#', '0']).unwrap_or(0);
+    let end = code.rfind('0').map_or(code.len(), |i| i + 1);
+    let affix = |s: &str| s.replace('"', "");
+    (affix(code.get(..start).unwrap_or("")), affix(code.get(end..).unwrap_or("")))
+}
+
+fn fixed(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    let (r, d) = rounded(a, 2.0, c)?;
     let no_commas = opt_bool(a, 2, false)?;
-    let body = format_fixed(r, d, !no_commas);
+    let body = fixed_in_region(format_fixed(r, d, !no_commas), c.region());
     if body.len() + if r < 0.0 { 1 } else { 0 } > 255 {
         return Err(CellError::Value);
     }
     text_val(if r < 0.0 { format!("-{body}") } else { body })
 }
 
-fn dollar(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let (r, d) = rounded(a, 2.0)?;
-    let negative = r < 0.0 || (r == 0.0 && d >= 0 && num(a, 0)? < 0.0);
-    let body = format_fixed(r, d, true);
-    let out = if negative { format!("(${body})") } else { format!("${body}") };
+fn dollar(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    let (r, d) = rounded(a, 2.0, c)?;
+    let negative = r < 0.0 || (r == 0.0 && d >= 0 && num(a, 0, c)? < 0.0);
+    let body = fixed_in_region(format_fixed(r, d, true), c.region());
+    let (before, after) = currency_affixes(c.region());
+    let out = if negative { format!("({before}{body}{after})") } else { format!("{before}{body}{after}") };
     if out.len() > 254 {
         return Err(CellError::Value);
     }
@@ -536,8 +569,8 @@ fn thai_number(digits: &str) -> String {
 
 /// BAHTTEXT(number): the amount in Thai words with บาท, rounded to satang (สตางค์); a whole
 /// number of baht ends in ถ้วน and a negative amount starts with ลบ.
-fn bahttext(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let x = round_half_away(num(a, 0)?, 2);
+fn bahttext(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    let x = round_half_away(num(a, 0, c)?, 2);
     if !x.is_finite() {
         return Err(CellError::Num);
     }
@@ -654,11 +687,11 @@ fn find_matches(text: &[char], delims: &[Vec<char>], insensitive: bool, from_end
     Ok(out)
 }
 
-fn text_before_after(a: &[Arg], before: bool) -> R<Value> {
+fn text_before_after(a: &[Arg], before: bool, c: &dyn Ctx) -> R<Value> {
     let s = chars(&text(a, 0)?);
     let delims = delimiters(&arg(a, 1)?.value)?;
-    let inst = if has(a, 2) { int(a, 2)? } else { 1 };
-    let mode = opt_int(a, 3, 0)?;
+    let inst = if has(a, 2) { int(a, 2, c)? } else { 1 };
+    let mode = opt_int(a, 3, 0, c)?;
     let match_end = opt_bool(a, 4, false)?;
     if !(0..=1).contains(&mode) || inst == 0 || inst.unsigned_abs() as usize > s.len().max(1) {
         return Err(CellError::Value);
@@ -684,12 +717,12 @@ fn text_before_after(a: &[Arg], before: bool) -> R<Value> {
     }
 }
 
-fn textbefore(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    text_before_after(a, true)
+fn textbefore(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    text_before_after(a, true, c)
 }
 
-fn textafter(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    text_before_after(a, false)
+fn textafter(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    text_before_after(a, false, c)
 }
 
 fn split_by(s: &[char], delims: &[Vec<char>], insensitive: bool) -> R<Vec<Vec<char>>> {
@@ -706,7 +739,7 @@ fn split_by(s: &[char], delims: &[Vec<char>], insensitive: bool) -> R<Vec<Vec<ch
     Ok(out)
 }
 
-fn textsplit(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn textsplit(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let s = chars(&text(a, 0)?);
     let col_d = if has(a, 1) { delimiters(&arg(a, 1)?.value)? } else { vec![] };
     let row_d = if has(a, 2) { delimiters(&arg(a, 2)?.value)? } else { vec![] };
@@ -714,7 +747,7 @@ fn textsplit(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
         return Err(CellError::Value);
     }
     let ignore = opt_bool(a, 3, false)?;
-    let mode = opt_int(a, 4, 0)?;
+    let mode = opt_int(a, 4, 0, c)?;
     if !(0..=1).contains(&mode) {
         return Err(CellError::Value);
     }
@@ -758,21 +791,21 @@ fn value_text(v: &Value, strict: bool) -> String {
     }
 }
 
-fn format_arg(a: &[Arg], i: usize) -> R<bool> {
-    match opt_int(a, i, 0)? {
+fn format_arg(a: &[Arg], i: usize, c: &dyn Ctx) -> R<bool> {
+    match opt_int(a, i, 0, c)? {
         0 => Ok(false),
         1 => Ok(true),
         _ => Err(CellError::Value),
     }
 }
 
-fn valuetotext(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let strict = format_arg(a, 1)?;
+fn valuetotext(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    let strict = format_arg(a, 1, c)?;
     check_len(value_text(&scalar(arg(a, 0)?), strict))
 }
 
-fn arraytotext(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let strict = format_arg(a, 1)?;
+fn arraytotext(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    let strict = format_arg(a, 1, c)?;
     let arr = as_array(&arg(a, 0)?.value);
     let mut out = String::new();
     if strict {
@@ -807,24 +840,24 @@ fn build_regex(pattern: &str, insensitive: bool) -> R<regex::Regex> {
         .map_err(|_| CellError::Value)
 }
 
-fn case_arg(a: &[Arg], i: usize) -> R<bool> {
-    match opt_int(a, i, 0)? {
+fn case_arg(a: &[Arg], i: usize, c: &dyn Ctx) -> R<bool> {
+    match opt_int(a, i, 0, c)? {
         0 => Ok(false),
         1 => Ok(true),
         _ => Err(CellError::Value),
     }
 }
 
-fn regextest(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn regextest(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let s = text(a, 0)?;
-    let re = build_regex(&text(a, 1)?, case_arg(a, 2)?)?;
+    let re = build_regex(&text(a, 1)?, case_arg(a, 2, c)?)?;
     Ok(Value::Bool(re.is_match(&s)))
 }
 
-fn regexextract(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn regexextract(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let s = text(a, 0)?;
-    let mode = opt_int(a, 2, 0)?;
-    let re = build_regex(&text(a, 1)?, case_arg(a, 3)?)?;
+    let mode = opt_int(a, 2, 0, c)?;
+    let re = build_regex(&text(a, 1)?, case_arg(a, 3, c)?)?;
     match mode {
         0 => re.find(&s).map(|m| Value::from(m.as_str())).ok_or(CellError::NA),
         1 => {
@@ -935,11 +968,11 @@ fn expand_capped(cap: &regex::Captures, pieces: &[Piece], out: &mut String, limi
     Some(())
 }
 
-fn regexreplace(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn regexreplace(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let s = text(a, 0)?;
     let rep = template(&convert_replacement(&text(a, 2)?));
-    let occ = opt_int(a, 3, 0)?;
-    let re = build_regex(&text(a, 1)?, case_arg(a, 4)?)?;
+    let occ = opt_int(a, 3, 0, c)?;
+    let re = build_regex(&text(a, 1)?, case_arg(a, 4, c)?)?;
     // Built match by match within a bound past which the text can only be too long (a character
     // is at most four bytes), instead of building every replacement first (#2162).
     let limit = MAX_TEXT * 4;
