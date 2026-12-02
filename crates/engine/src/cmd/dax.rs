@@ -626,8 +626,8 @@ fn implicit_measure_list(model: &DataModel, metadata: &ModelMetadata) -> Vec<Imp
             if aggregate == "None" {
                 continue;
             }
-            // The same formula a model PivotTable shows under this caption (`Count` is COUNT,
-            // so both count the column's non-blank values).
+            // The formula the DAX crate gives a model PivotTable under this caption (`Count` is
+            // COUNTA, so it counts the column's non-blank values).
             let Some(formula) = gridcraft_dax::implicit_measure_formula(aggregate, &table.name, &column.name) else {
                 continue;
             };
