@@ -286,6 +286,14 @@ pub struct SheetApp {
     /// (`control::poll_agents`).
     #[cfg(not(target_arch = "wasm32"))]
     pub agent_input: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+    /// Workbooks an agent changed since they were last saved, with that agent's folders: AutoSave
+    /// writes them only inside those folders (`autosave`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agent_changed: std::collections::HashMap<u64, std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+    /// Each workbook as it was when the agent's queued input last started a frame, to see what
+    /// that input changed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_seen: Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>,
     pub grid: grid::GridState,
     pub perf: Perf,
     pub fonts_ready: bool,

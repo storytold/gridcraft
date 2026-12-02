@@ -1257,11 +1257,11 @@ fn python_mode_does_not_start_on_a_draft_typed_inside_a_spill() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-mod agents {
+mod agents_support {
     use super::*;
     use craft_control::agents::{AgentSettings, AgentSwitch, read_connection};
 
-    fn temp(label: &str) -> std::path::PathBuf {
+    pub(super) fn temp(label: &str) -> std::path::PathBuf {
         #[allow(clippy::disallowed_methods)] // native-only fixture
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("gridcraft-ui-agents-{label}-{}-{stamp}", std::process::id()));
@@ -1269,7 +1269,7 @@ mod agents {
         dir
     }
 
-    fn agents(dir: &std::path::Path, launcher: bool, folder: &std::path::Path) -> crate::agents::Agents {
+    pub(super) fn agents(dir: &std::path::Path, launcher: bool, folder: &std::path::Path) -> crate::agents::Agents {
         let mut settings = AgentSettings::default();
         settings.read_root = folder.display().to_string();
         settings.write_root = folder.display().to_string();
@@ -1285,7 +1285,12 @@ mod agents {
 
     /// Runs `calls` from another thread over the window's agent connection while this thread runs
     /// the app's frames, as the app's loop would.
-    fn agent_calls(app: &mut SheetApp, ctx: &egui::Context, dir: &std::path::Path, calls: Vec<(&'static str, Json)>) -> Vec<Result<Json, String>> {
+    pub(super) fn agent_calls(
+        app: &mut SheetApp,
+        ctx: &egui::Context,
+        dir: &std::path::Path,
+        calls: Vec<(&'static str, Json)>,
+    ) -> Vec<Result<Json, String>> {
         let connection = read_connection(dir).unwrap().expect("the window publishes its connection while agents may use it");
         let token = std::fs::read_to_string(&connection.token_file).unwrap().trim().to_owned();
         let addr: std::net::SocketAddr = connection.addr().parse().unwrap();
@@ -1299,6 +1304,13 @@ mod agents {
         }
         client.join().unwrap()
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod agents {
+    use super::agents_support::*;
+    use super::*;
+    use craft_control::agents::read_connection;
 
     #[test]
     fn agents_link_follows_the_switch() {
@@ -1355,5 +1367,42 @@ mod agents {
         assert!(app.agent_input.is_some(), "queued agent input must keep the agent folders");
         // The person at the keyboard isn't confined: the same open runs from the window.
         assert!(app.run("file.open", json!({"path": outside})).is_ok());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod agent_autosave {
+    use super::agents_support::*;
+    use super::*;
+
+    #[test]
+    fn autosave_keeps_an_agents_change_inside_the_agent_folders() {
+        let dir = temp("autosave");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        // The person saved this workbook outside the agent folder and turned AutoSave on.
+        let outside = dir.join("person.xlsx");
+        app.run("cell.set", json!({"cell": "A1", "input": "mine"})).unwrap();
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        poll_agents(&mut app, &ctx);
+        let replies =
+            agent_calls(&mut app, &ctx, &dir, vec![("engine.execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "agent"}}))]);
+        assert!(replies[0].is_ok(), "{:?}", replies[0]);
+        // AutoSave's two seconds have passed.
+        app.grid.last_autosave = f64::MIN;
+        app.logic(&ctx);
+        assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote an agent's change outside the agent folders");
+        assert!(app.session.active().unwrap().is_dirty());
+        // The person's own Save still writes it, and the workbook is theirs again.
+        app.run("file.save", json!({})).unwrap();
+        assert_ne!(std::fs::read(&outside).unwrap(), saved);
+        app.grid.last_autosave = f64::MIN;
+        app.logic(&ctx);
+        assert!(app.agent_changed.is_empty());
     }
 }

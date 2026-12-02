@@ -52,6 +52,10 @@ impl SheetApp {
             agents: None,
             #[cfg(not(target_arch = "wasm32"))]
             agent_input: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_changed: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_seen: Vec::new(),
             grid: grid::GridState {
                 last_border: "bottom".into(),
                 last_fill: "#FFFF00".into(),

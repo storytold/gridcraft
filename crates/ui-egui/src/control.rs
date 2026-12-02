@@ -556,6 +556,11 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
     use gridcraft_engine::file_access;
     let Some(agents) = app.agents.as_mut() else { return };
     agents.sync(&craft_ui::runtime::windows::WindowHost::of(ctx));
+    // What the agent's queued input changed in the frames since the last look is the agent's too.
+    if let Some(roots) = app.agent_input.clone() {
+        let seen = std::mem::take(&mut app.agent_seen);
+        mark_agent_changes(app, &seen, &roots);
+    }
     // The agent's queued input has been applied: the frames that follow are the person's again.
     if app.synthetic.is_empty() && !app.synthetic_pending {
         app.agent_input = None;
@@ -566,12 +571,15 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
             continue;
         }
         let queued = app.synthetic.len();
+        let before = workbooks(app);
         let outcome = file_access::confine(Some(&roots), || handle(app, ctx, &req.method, &req.params));
+        mark_agent_changes(app, &before, &roots);
         // Input an agent queued is applied in later passes, outside this call: those passes run
         // with the agent folders too (`SheetApp::agent_input`), so a key or click the agent sends
         // can't save outside them or change the agent settings.
         if app.synthetic.len() > queued {
             app.agent_input = Some(roots.clone());
+            app.agent_seen = workbooks(app);
         }
         match outcome {
             Outcome::Done(v) => {
@@ -587,6 +595,32 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
     }
     if !app.synthetic.is_empty() {
         ctx.request_repaint();
+    }
+}
+
+/// Each open workbook by document uid, to see later which ones changed.
+#[cfg(not(target_arch = "wasm32"))]
+fn workbooks(app: &SheetApp) -> Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)> {
+    app.session.documents().iter().map(|d| (d.uid, d.wb.clone())).collect()
+}
+
+/// Workbooks that changed since `before` are an agent's changes: AutoSave writes them only inside
+/// `roots` until they are saved (`SheetApp::agent_changed`). While queued agent input remains, the
+/// current state is kept for the next look.
+#[cfg(not(target_arch = "wasm32"))]
+fn mark_agent_changes(
+    app: &mut SheetApp,
+    before: &[(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)],
+    roots: &std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>,
+) {
+    for d in app.session.documents() {
+        let unchanged = before.iter().any(|(uid, wb)| *uid == d.uid && std::sync::Arc::ptr_eq(wb, &d.wb));
+        if !unchanged && d.is_dirty() {
+            app.agent_changed.insert(d.uid, roots.clone());
+        }
+    }
+    if app.agent_input.is_some() {
+        app.agent_seen = workbooks(app);
     }
 }
 
