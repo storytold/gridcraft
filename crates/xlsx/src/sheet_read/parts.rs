@@ -1,3 +1,7 @@
+use std::sync::Arc;
+
+use gridcraft_model::preserved::PreservedNoteText;
+
 use super::{
     AutoFilter, CellRef, Comment, Ctx, El, FilterCriterion, HashMap, MAX_COLS, MAX_ROWS, NoteBox, NoteCorner, RangeRef, Sheet, Table, TableColumn,
     TotalsFn, XmlColumnPr, from_file, xml,
@@ -74,10 +78,36 @@ pub(super) fn apply_craft_comments(comments: &craft_xlsx::Comments, sheet: &mut 
         {
             text = rest.strip_prefix('\n').unwrap_or(rest).to_string();
         }
-        sheet
-            .comments
-            .insert(cell, Comment { author, text, replies: vec![], threaded: false, resolved: false, visible: false, dates: vec![], note_box: None });
+        let preserved_note_text = preserve_note_text(&c.text, &author, &text);
+        sheet.comments.insert(
+            cell,
+            Comment {
+                author,
+                text,
+                replies: vec![],
+                threaded: false,
+                resolved: false,
+                visible: false,
+                dates: vec![],
+                note_box: None,
+                preserved_note_text,
+            },
+        );
     }
+}
+
+fn preserve_note_text(item: &craft_xlsx::StringItem, author: &str, text: &str) -> Option<Arc<PreservedNoteText>> {
+    if !item.runs.iter().any(|run| run.font.is_some()) {
+        return None;
+    }
+    let mut element = item.to_el("text");
+    // Keep the base text and run formatting. Phonetic properties can refer to source font IDs.
+    element.children.retain(|node| matches!(node, craft_xml::Node::El(el) if matches!(el.name.as_str(), "t" | "r")));
+    // If an input mixes direct text with runs, the codec may emit only the runs.
+    if craft_xlsx::rich_text(&element) != item.text.as_ref() {
+        return None;
+    }
+    Some(Arc::new(PreservedNoteText { author: author.to_owned(), text: text.to_owned(), xml: element.to_xml() }))
 }
 
 pub(super) fn apply_craft_note_shapes(shapes: &[craft_xlsx::NoteShape], sheet: &mut Sheet) {
@@ -193,7 +223,17 @@ pub(super) fn read_threaded(cx: &Ctx<'_>, x: &El, sheet: &mut Sheet) {
                 let dates = if date.is_empty() { vec![] } else { vec![date] };
                 sheet.comments.insert(
                     cell,
-                    Comment { author, text, replies: vec![], threaded: true, resolved: t.flag("done", false), visible: false, dates, note_box: None },
+                    Comment {
+                        author,
+                        text,
+                        replies: vec![],
+                        threaded: true,
+                        resolved: t.flag("done", false),
+                        visible: false,
+                        dates,
+                        note_box: None,
+                        preserved_note_text: None,
+                    },
                 );
             }
         }

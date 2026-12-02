@@ -6354,6 +6354,7 @@ fn filtered_copy_with_many_runs_moves_notes_and_merges_with_their_rows() {
             visible: false,
             dates: vec![],
             note_box: None,
+            preserved_note_text: None,
         };
         sh.comments.insert(CellRef::new(r - 1, 0), note);
     }
@@ -6374,6 +6375,26 @@ fn filtered_copy_with_many_runs_moves_notes_and_merges_with_their_rows() {
     // Only the merge on a row showing (row 4) came along, packed to the row it landed in (row 3).
     assert!(sh.merges.contains(&gridcraft_core::RangeRef::new(CellRef::new(2, 8), CellRef::new(2, 9))));
     assert_eq!(sh.merges.iter().filter(|m| m.start.col >= 7).count(), 1);
+}
+
+#[test]
+fn editing_a_note_back_to_its_original_text_does_not_restore_imported_formatting() {
+    let mut s = s();
+    let at = CellRef::new(0, 0);
+    s.execute("review.newNote", json!({"cell": "A1", "author": "A", "text": "Original"})).unwrap();
+    let sheet = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    sheet.comments.get_mut(&at).unwrap().preserved_note_text = Some(std::sync::Arc::new(gridcraft_model::preserved::PreservedNoteText {
+        author: "A".into(),
+        text: "Original".into(),
+        xml: "<text><r><rPr><b/></rPr><t>Original</t></r></text>".into(),
+    }));
+
+    for text in ["Edited", "Original"] {
+        s.execute("review.newNote", json!({"cell": "A1", "text": text})).unwrap();
+    }
+    let note = &s.doc().unwrap().wb.active().unwrap().comments[&at];
+    assert_eq!(note.text, "Original");
+    assert!(note.preserved_note_text.is_none());
 }
 
 #[test]
