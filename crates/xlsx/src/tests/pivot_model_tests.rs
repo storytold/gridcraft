@@ -14,7 +14,7 @@ use crate::{
     ModelPivotScalar, ModelPivotSpec, ModelPivotTable, ModelPivotValue, attach_model_pivot, read_model_pivots, read_xlsx, write_model_pivot,
     write_xlsx,
 };
-use gridcraft_model::preserved::{Preserved, PreservedPart};
+use gridcraft_model::preserved::{Preserved, PreservedPart, PreservedRel, PreservedXml};
 
 fn at(a: &str) -> CellRef {
     CellRef::parse(a).unwrap()
@@ -796,13 +796,33 @@ fn connection_names_are_resolved_from_the_kept_connections_part() {
     assert!(!wb_xml.contains("connection=\"\""), "{wb_xml}");
 }
 
-/// A package with a workbook-level data-model database and its `powerPivotData` relationship.
+/// The workbook relationship of the model database.
+const MODEL_REL: &str =
+    r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/powerPivotData" Target="model/item.data"/>"#;
+/// The workbook relationship of the connections part.
+const CONNECTIONS_REL: &str =
+    r#"<Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections" Target="connections.xml"/>"#;
+/// The model connection Excel writes with a Data Model.
+const MODEL_CONNECTIONS: &str = r#"<?xml version="1.0"?><connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><connection id="1" keepAlive="1" name="ThisWorkbookDataModel" description="Data Model" type="5" refreshedVersion="8" minRefreshableVersion="5"><dbPr connection="Data Model Connection" command="Model" commandType="1"/><olapPr sendLocale="1" rowDrillCount="1000"/></connection></connections>"#;
+const WORKBOOK_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
+const SHEET_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
+const CONNECTIONS_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml";
+
+/// A package with a workbook-level data-model database, its `powerPivotData` relationship and the
+/// connections that load it.
+///
+/// The model is kept on read only together with the workbook's connections (an OLAP cache names its
+/// connection by id, so a model without them cannot be refreshed), so the package carries the model
+/// connection Excel always writes with it — see
+/// [`a_model_without_connections_is_dropped_rather_than_kept`].
 fn with_model_part() -> Vec<u8> {
-    let rel = r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/powerPivotData" Target="model/item.data"/>"#;
-    let ct = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="data" ContentType="application/vnd.openxmlformats-officedocument.model+data"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#;
+    let ct = format!(
+        r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="data" ContentType="{}"/><Override PartName="/xl/workbook.xml" ContentType="{WORKBOOK_CT}"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="{SHEET_CT}"/><Override PartName="/xl/connections.xml" ContentType="{CONNECTIONS_CT}"/></Types>"#,
+        crate::pivot_model::CT_MODEL_DATA
+    );
     let wb = r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
     let rels = format!(
-        r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>{rel}</Relationships>"#
+        r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>{MODEL_REL}{CONNECTIONS_REL}</Relationships>"#
     );
     let sheet = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#;
     super::make_zip(&[
@@ -810,9 +830,38 @@ fn with_model_part() -> Vec<u8> {
         ("_rels/.rels", super::ROOT_RELS.as_bytes()),
         ("xl/workbook.xml", wb.as_bytes()),
         ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/connections.xml", MODEL_CONNECTIONS.as_bytes()),
         ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
         ("xl/model/item.data", b"the model database"),
     ])
+}
+
+/// The same package with its connections part and workbook relationship taken out.
+fn model_part_without_connections() -> Vec<u8> {
+    let mut parts: Vec<(String, Vec<u8>)> = entries(&with_model_part())
+        .into_iter()
+        .filter(|(name, _)| name != "xl/connections.xml")
+        .map(|(name, data)| {
+            if name == "xl/_rels/workbook.xml.rels" {
+                let text = String::from_utf8(data).unwrap();
+                (name, text.replace(CONNECTIONS_REL, "").into_bytes())
+            } else {
+                (name, data)
+            }
+        })
+        .collect();
+    parts.sort();
+    super::make_zip(&parts.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect::<Vec<_>>())
+}
+
+#[test]
+fn a_model_without_connections_is_dropped_rather_than_kept() {
+    // Why [`with_model_part`] declares the model connection: a database nothing loads its tables
+    // through is dropped, with a warning, so no attach could ever have kept it.
+    let (wb, report) = read_xlsx(&model_part_without_connections()).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains("Data Model was dropped")), "{:?}", report.warnings);
+    let parts = entries(&write_xlsx(&wb).unwrap());
+    assert!(!parts.contains_key("xl/model/item.data"), "parts {:?}", parts.keys().collect::<Vec<_>>());
 }
 
 #[test]
@@ -1047,4 +1096,385 @@ fn kept_parts_without_a_sheet_owner_or_cache_are_skipped() {
     let (parts, report) = read_kept_model_pivots(&wb).unwrap();
     assert!(parts.is_empty());
     assert!(report.warnings.iter().any(|warning| warning.contains("not related from a sheet")), "{:?}", report.warnings);
+}
+
+// ------------------------------------------------------- review findings: ids, axes, items, pages
+
+/// A workbook that keeps a range PivotTable cache registered under `id` the way a read of a package
+/// has it: one `pivotCache` element per cache, related from the workbook.
+fn wb_keeping_range_cache(id: u32) -> Workbook {
+    let cache = r#"<?xml version="1.0"?><pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cacheSource type="worksheet"><worksheetSource ref="A1:B2" sheet="Data"/></cacheSource><cacheFields count="0"/></pivotCacheDefinition>"#;
+    let rel = PreservedRel {
+        id: "rId5".into(),
+        rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition".into(),
+        target: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+        external: false,
+    };
+    let mut wb = workbook();
+    wb.preserved = Some(Arc::new(Preserved {
+        parts: vec![PreservedPart {
+            name: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+            content_type: crate::pivot_model::CT_PIVOT_CACHE_DEF.into(),
+            data: Arc::from(cache.as_bytes().to_vec()),
+            ..Default::default()
+        }],
+        rels: vec![rel.clone()],
+        elements: vec![PreservedXml {
+            slot: "pivotCache".into(),
+            xml: format!(
+                r#"<pivotCache xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" cacheId="{id}" r:id="{}"/>"#,
+                rel.id
+            ),
+        }],
+        ..Default::default()
+    }));
+    wb
+}
+
+#[test]
+fn a_model_cache_does_not_take_a_kept_range_caches_id() {
+    // A read registers each kept cache in its own `pivotCache` element; an attach that only looked at
+    // the `<pivotCaches>` element it wrote itself would claim an id a range cache already holds, and
+    // the save would register the model cache under nothing.
+    let mut wb = wb_keeping_range_cache(1);
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let kept = wb.preserved.as_deref().expect("the workbook keeps content");
+    let element = kept.elements.iter().find(|e| e.slot == "pivotCaches").expect("the model caches element");
+    assert!(element.xml.contains("cacheId=\"2\""), "the model cache must not claim the kept id: {}", element.xml);
+    let table = kept.parts.iter().find(|q| q.content_type == crate::pivot_model::CT_PIVOT_TABLE).expect("a pivot definition");
+    let xml = String::from_utf8_lossy(&table.data).into_owned();
+    assert!(xml.contains("cacheId=\"2\""), "the definition names the id its cache was given: {xml}");
+}
+
+#[test]
+fn a_second_pivot_never_shares_the_registered_cache_id() {
+    // Two differently named pivots asked for the default cache id 1: the first holds it, so the
+    // second is registered — and defines itself — under the next one.
+    let mut wb = workbook();
+    let mut second = spec();
+    second.name = "ModelPivot2".into();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    attach_model_pivot(&mut wb, "Pivot", at("A12"), &second, &report(), None).unwrap();
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = entries(&bytes);
+    let wb_xml = text(&parts, "xl/workbook.xml");
+    assert_eq!(wb_xml.matches("<pivotCache ").count(), 2, "both caches are registered: {wb_xml}");
+    let (pivots, warnings) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 2, "{:?}", warnings.warnings);
+    let first = pivots.iter().find(|p| p.spec.name == "ModelPivot").expect("the first pivot");
+    let other = pivots.iter().find(|p| p.spec.name == "ModelPivot2").expect("the second pivot");
+    assert_ne!(first.spec.cache_id, other.spec.cache_id, "two caches share one workbook id");
+    assert_eq!(other.spec.cache_id, 2);
+    assert_package_is_consistent(&bytes);
+}
+
+#[test]
+fn a_new_model_connection_does_not_take_an_id_a_query_holds() {
+    // The default spec asks for connection id 1, which the workbook's query already has: two
+    // connections under one id leave the cache naming whichever Excel reads first.
+    let mut wb = workbook();
+    let kept = "<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><connection id=\"1\" name=\"Query - Sales\" type=\"1\"/></connections>";
+    wb.preserved = Some(Arc::new(Preserved {
+        parts: vec![PreservedPart {
+            name: "xl/connections.xml".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml".into(),
+            data: Arc::from(kept.as_bytes().to_vec()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let parts = entries(&write_xlsx(&wb).unwrap());
+    let connections = text(&parts, "xl/connections.xml");
+    assert!(connections.contains("id=\"1\" name=\"Query - Sales\""), "{connections}");
+    assert!(connections.contains("id=\"2\" keepAlive=\"1\" name=\"ThisWorkbookDataModel\""), "the model connection took a used id: {connections}");
+    assert!(
+        text(&parts, "xl/pivotCache/pivotCacheDefinition1.xml").contains("connectionId=\"2\""),
+        "the cache must name the connection the file gave the model"
+    );
+}
+
+#[test]
+fn a_multi_field_axis_lists_one_item_per_rendered_tuple() {
+    // A row axis of two fields has one item per tuple, each naming both field positions: a repeated
+    // prefix has to be explicit or the tuples collapse into one list of members.
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region"), field("Products", "Category")];
+    spec.row_members = vec![
+        vec![ModelPivotScalar::Text("East".into()), ModelPivotScalar::Text("West".into())],
+        vec![ModelPivotScalar::Text("Hardware".into()), ModelPivotScalar::Text("Software".into())],
+    ];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    assert!(table.contains("<rowItems count=\"5\">"), "{table}");
+    assert!(
+        table.contains("<i><x/><x/></i><i><x/><x v=\"1\"/></i><i><x v=\"1\"/><x/></i><i><x v=\"1\"/><x v=\"1\"/></i>"),
+        "each item must name every field of its tuple: {table}"
+    );
+    let (pivots, warnings) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 1, "{:?}", warnings.warnings);
+    assert_eq!(pivots[0].spec.row_fields, vec![field("Sales", "Region"), field("Products", "Category")]);
+    assert_eq!(pivots[0].spec.row_members[1], vec![ModelPivotScalar::Text("Hardware".into()), ModelPivotScalar::Text("Software".into())]);
+    assert_package_is_consistent(&bytes);
+}
+
+#[test]
+fn an_axis_field_without_members_has_no_item_list() {
+    // An index into a field with no shared items resolves to nothing, so the axis is left out rather
+    // than written with items that name no member.
+    let mut spec = spec();
+    spec.row_members = vec![vec![]];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    assert!(!table.contains("<rowItems"), "a field with no members cannot be indexed: {table}");
+    assert!(table.contains("<colItems count="), "the column axis keeps its members: {table}");
+}
+
+#[test]
+fn a_filter_member_is_escaped_once_and_reads_back() {
+    let mut spec = spec();
+    spec.filters[0].allowed = vec![ModelPivotScalar::Text("R&D".into())];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    assert!(table.contains("name=\"[Customers].[Segment].&amp;[R&amp;D]\""), "{table}");
+    assert!(!table.contains("&amp;amp;"), "the member was escaped twice: {table}");
+    let (pivots, warnings) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 1, "{:?}", warnings.warnings);
+    assert_eq!(pivots[0].spec.filters[0].allowed, vec![ModelPivotScalar::Text("R&D".into())]);
+}
+
+#[test]
+fn a_single_page_selection_keeps_its_value_type() {
+    for value in [ModelPivotScalar::Boolean(true), ModelPivotScalar::Number(42.0), ModelPivotScalar::Text("SMB".into()), ModelPivotScalar::Blank] {
+        let mut spec = spec();
+        spec.filters[0].allowed = vec![value.clone()];
+        let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+        let (pivots, warnings) = read_model_pivots(&bytes).unwrap();
+        assert_eq!(pivots.len(), 1, "{value:?}: {:?}", warnings.warnings);
+        let filter = &pivots[0].spec.filters[0];
+        if matches!(value, ModelPivotScalar::Blank) {
+            // A blank is the shared item `<m/>`, not a member called `(blank)`.
+            assert!(filter.allowed.is_empty() && filter.include_blank && !filter.all, "a blank selection came back as text: {filter:?}");
+        } else {
+            assert_eq!(filter.allowed, vec![value.clone()], "the selection lost its type: {filter:?}");
+        }
+    }
+}
+
+#[test]
+fn a_member_called_all_stays_selected() {
+    // `(All)` is the hierarchy's `[All]` unique name, not a caption: a real member called `All` is
+    // written as `&[All]` and must still read as selected.
+    let mut spec = spec();
+    spec.filters[0].allowed = vec![ModelPivotScalar::Text("All".into())];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    assert!(table.contains(".&amp;[All]\""), "the member is written as a selection: {table}");
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    let filter = &pivots[0].spec.filters[0];
+    assert_eq!(filter.allowed, vec![ModelPivotScalar::Text("All".into())], "{filter:?}");
+    assert!(!filter.all, "a member called All is not the unfiltered state");
+}
+
+#[test]
+fn an_unfiltered_page_selection_reads_as_all() {
+    let mut spec = spec();
+    spec.filters[0].allowed.clear();
+    spec.filters[0].all = true;
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let (pivots, warnings) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 1, "{:?}", warnings.warnings);
+    let filter = &pivots[0].spec.filters[0];
+    assert!(filter.all && filter.allowed.is_empty() && !filter.include_blank, "{filter:?}");
+}
+
+#[test]
+fn a_refused_attach_leaves_the_workbook_unchanged() {
+    // A named spec with no tables has no model hierarchy, so building its cache fails. The cells, the
+    // connections part and any stale pivot must not have moved by then.
+    let mut wb = workbook();
+    wb.sheet_mut(1).expect("the Pivot sheet").set_value(at("A3"), Value::text("keep me"));
+    let mut spec = spec();
+    spec.tables.clear();
+    spec.measures.clear();
+    spec.row_fields.clear();
+    spec.row_members.clear();
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.values.clear();
+    let before = wb.clone();
+    let err = attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report(), None).unwrap_err();
+    assert!(format!("{err:?}").contains("no model hierarchy"), "{err:?}");
+    assert_eq!(wb, before, "a refused Apply changed the workbook");
+    assert_eq!(wb.sheet(1).expect("the Pivot sheet").value(at("A3")), Value::text("keep me"));
+}
+
+#[test]
+fn applying_a_pivot_leaves_a_shared_cache_to_the_pivot_that_uses_it() {
+    let (mut wb, _) = read_xlsx(&written_with_model()).unwrap();
+    // An imported workbook can have two PivotTables read one cache. Re-applying one of them must not
+    // rewrite the field layout the other one's indexes point into.
+    let sheet = wb.sheet_mut(1).expect("the Pivot sheet");
+    let kept = Arc::make_mut(sheet.preserved.get_or_insert_with(|| Arc::new(Preserved::default())));
+    let first = kept.parts.iter().find(|q| q.content_type == crate::pivot_model::CT_PIVOT_TABLE).expect("the reopened PivotTable").clone();
+    let mut twin = first;
+    twin.name = "xl/pivotTables/pivotTable9.xml".into();
+    twin.data = Arc::from(String::from_utf8_lossy(&twin.data).replace("ModelPivot", "OtherPivot").into_bytes());
+    kept.parts.push(twin);
+    kept.rels.push(PreservedRel {
+        id: "gcRel9".into(),
+        rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable".into(),
+        target: "xl/pivotTables/pivotTable9.xml".into(),
+        external: false,
+    });
+    let cache_before = wb
+        .preserved
+        .as_deref()
+        .expect("the workbook keeps content")
+        .parts
+        .iter()
+        .find(|q| q.name.ends_with("pivotCacheDefinition1.xml"))
+        .expect("the shared cache")
+        .data
+        .clone();
+
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec_with_fields("Sales", "Product"), &report(), None).unwrap();
+
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = entries(&bytes);
+    assert_eq!(
+        text(&parts, "xl/pivotCache/pivotCacheDefinition1.xml"),
+        String::from_utf8(cache_before.to_vec()).unwrap(),
+        "the cache another PivotTable reads was rewritten"
+    );
+    assert_package_is_consistent(&bytes);
+    let (pivots, warnings) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 2, "{:?}", warnings.warnings);
+    let other = pivots.iter().find(|p| p.spec.name == "OtherPivot").expect("the other pivot keeps its cache registration");
+    assert_eq!(other.spec.row_fields, vec![field("Sales", "Region")], "its cache kept the fields it had");
+    let updated = pivots.iter().find(|p| p.spec.name == "ModelPivot").expect("the reapplied pivot");
+    assert_eq!(updated.spec.row_fields, vec![field("Sales", "Product")]);
+}
+
+#[test]
+fn a_reopened_pivot_is_updated_in_place() {
+    use crate::read_kept_model_pivots;
+
+    // A saved-and-reopened data-model pivot is kept with its sheet, not with the workbook: both the
+    // field list's read and a same-name Apply have to see it there.
+    let (mut wb, _) = read_xlsx(&written_with_model()).unwrap();
+    let (kept, warnings) = read_kept_model_pivots(&wb).unwrap();
+    assert_eq!(kept.len(), 1, "the reopened pivot is visible without a save: {:?}", warnings.warnings);
+    assert_eq!(kept[0].sheet, "Pivot");
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec_with_fields("Sales", "Product"), &report(), None).unwrap();
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = entries(&bytes);
+    assert_eq!(
+        pivot_parts(&parts, "xl/pivotTables", "pivotTable"),
+        vec!["xl/pivotTables/pivotTable1.xml"],
+        "a second definition was written beside the reopened pivot"
+    );
+    let (pivots, warnings) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 1, "{:?}", warnings.warnings);
+    assert_eq!(pivots[0].spec.row_fields, vec![field("Sales", "Product")]);
+    assert_package_is_consistent(&bytes);
+}
+
+#[test]
+fn an_olap_server_cache_is_not_read_as_a_model_pivot() {
+    let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let rels_ns = "http://schemas.openxmlformats.org/package/2006/relationships";
+    let rels = |body: String| format!(r#"<?xml version="1.0"?><Relationships xmlns="{rels_ns}">{body}</Relationships>"#);
+    let cache = format!(
+        r#"<?xml version="1.0"?><pivotCacheDefinition xmlns="{ns}"><cacheSource type="external" connectionId="3"/><cacheFields count="1"><cacheField name="[Sales].[Region].[Region]" caption="Region" hierarchy="0" level="1"><sharedItems count="1"><s v="East"/></sharedItems></cacheField></cacheFields><cacheHierarchies count="1"><cacheHierarchy uniqueName="[Sales].[Region]" caption="Region" attribute="1" dimensionUniqueName="[Sales]" memberValueDatatype="130"/></cacheHierarchies></pivotCacheDefinition>"#
+    );
+    let table = format!(
+        r#"<?xml version="1.0"?><pivotTableDefinition xmlns="{ns}" name="Server" cacheId="1"><location ref="A3:B4" firstHeaderRow="0" firstDataRow="1" firstDataCol="0"/><pivotFields count="1"><pivotField axis="axisRow" showAll="0"/></pivotFields><rowFields count="1"><field x="0"/></rowFields></pivotTableDefinition>"#
+    );
+    let connections = format!(
+        r#"<?xml version="1.0"?><connections xmlns="{ns}"><connection id="1" name="ThisWorkbookDataModel" type="5"/><connection id="3" name="Contoso" type="5"><dbPr connection="Provider=MSOLAP.4;Data Source=server" command="AdventureWorks"/></connection></connections>"#
+    );
+    let table_rels = rels(r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="../pivotCache/pivotCacheDefinition1.xml"/>"#.to_string());
+    let sheet_rels = rels(r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/>"#.to_string());
+    let parts = [
+        ("xl/pivotTables/pivotTable1.xml", table.as_str()),
+        ("xl/pivotCache/pivotCacheDefinition1.xml", cache.as_str()),
+        ("xl/connections.xml", connections.as_str()),
+        ("xl/pivotTables/_rels/pivotTable1.xml.rels", table_rels.as_str()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_str()),
+    ];
+    let bytes = minimal(
+        "",
+        &parts,
+        r#"<Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections" Target="connections.xml"/>"#,
+        "",
+    );
+    let (pivots, report) = read_model_pivots(&bytes).unwrap();
+    assert!(pivots.is_empty(), "a server-backed OLAP pivot is not a model pivot: {:?}", pivots.iter().map(|p| &p.spec.name).collect::<Vec<_>>());
+    assert!(report.warnings.iter().any(|w| w.contains("not the workbook's Data Model")), "{:?}", report.warnings);
+}
+
+#[test]
+fn an_unreadable_shared_item_keeps_the_later_indexes() {
+    // An `<e>` error item is not a member a spec can name, but the pivot's `<item x>` counts it: the
+    // filter that names index 1 selects `East`, not whatever shifted into its place.
+    let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let rels_ns = "http://schemas.openxmlformats.org/package/2006/relationships";
+    let rels = |body: String| format!(r#"<?xml version="1.0"?><Relationships xmlns="{rels_ns}">{body}</Relationships>"#);
+    let cache = format!(
+        r##"<?xml version="1.0"?><pivotCacheDefinition xmlns="{ns}"><cacheSource type="external" connectionId="1"/><cacheFields count="1"><cacheField name="[Sales].[Region].[Region]" caption="Region" hierarchy="0" level="1"><sharedItems count="3"><e v="#DIV/0!"/><s v="East"/><s v="West"/></sharedItems></cacheField></cacheFields><cacheHierarchies count="1"><cacheHierarchy uniqueName="[Sales].[Region]" caption="Region" attribute="1" dimensionUniqueName="[Sales]" memberValueDatatype="130"/></cacheHierarchies></pivotCacheDefinition>"##
+    );
+    let table = format!(
+        r#"<?xml version="1.0"?><pivotTableDefinition xmlns="{ns}" name="Err" cacheId="1"><location ref="A3:B4" firstHeaderRow="0" firstDataRow="1" firstDataCol="0"/><pivotFields count="1"><pivotField axis="axisPage" multipleItemSelectionAllowed="1" showAll="0"><items count="1"><item x="1"/></items></pivotField></pivotFields><pageFields count="1"><pageField fld="0" hier="0"/></pageFields></pivotTableDefinition>"#
+    );
+    let table_rels = rels(r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="../pivotCache/pivotCacheDefinition1.xml"/>"#.to_string());
+    let sheet_rels = rels(r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/>"#.to_string());
+    let parts = [
+        ("xl/pivotTables/pivotTable1.xml", table.as_str()),
+        ("xl/pivotCache/pivotCacheDefinition1.xml", cache.as_str()),
+        ("xl/pivotTables/_rels/pivotTable1.xml.rels", table_rels.as_str()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_str()),
+    ];
+    let (pivots, report) = read_model_pivots(&minimal("", &parts, "", "")).unwrap();
+    assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
+    assert_eq!(pivots[0].spec.filters[0].allowed, vec![ModelPivotScalar::Text("East".into())]);
+}
+
+#[test]
+fn axis_members_are_read_in_the_pivot_item_order() {
+    // The cache's shared items are `[East, West]`; this report shows West first, and the field list
+    // re-applied from a read must keep the order the reader saw.
+    let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let rels_ns = "http://schemas.openxmlformats.org/package/2006/relationships";
+    let rels = |body: String| format!(r#"<?xml version="1.0"?><Relationships xmlns="{rels_ns}">{body}</Relationships>"#);
+    let cache = format!(
+        r#"<?xml version="1.0"?><pivotCacheDefinition xmlns="{ns}"><cacheSource type="external" connectionId="1"/><cacheFields count="1"><cacheField name="[Sales].[Region].[Region]" caption="Region" hierarchy="0" level="1"><sharedItems count="2"><s v="East"/><s v="West"/></sharedItems></cacheField></cacheFields><cacheHierarchies count="1"><cacheHierarchy uniqueName="[Sales].[Region]" caption="Region" attribute="1" dimensionUniqueName="[Sales]" memberValueDatatype="130"/></cacheHierarchies></pivotCacheDefinition>"#
+    );
+    let table = format!(
+        r#"<?xml version="1.0"?><pivotTableDefinition xmlns="{ns}" name="Shown" cacheId="1" rowGrandTotals="1" colGrandTotals="1"><location ref="A3:B5" firstHeaderRow="0" firstDataRow="1" firstDataCol="1"/><pivotFields count="1"><pivotField axis="axisRow" allDrilled="1" showAll="0"><items count="2"><item x="1"/><item x="0"/></items></pivotField></pivotFields><rowFields count="1"><field x="0"/></rowFields><rowItems count="3"><i><x v="1"/></i><i><x/></i><i t="grand"><x/></i></rowItems></pivotTableDefinition>"#
+    );
+    let table_rels = rels(r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="../pivotCache/pivotCacheDefinition1.xml"/>"#.to_string());
+    let sheet_rels = rels(r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/>"#.to_string());
+    let parts = [
+        ("xl/pivotTables/pivotTable1.xml", table.as_str()),
+        ("xl/pivotCache/pivotCacheDefinition1.xml", cache.as_str()),
+        ("xl/pivotTables/_rels/pivotTable1.xml.rels", table_rels.as_str()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_str()),
+    ];
+    let (pivots, report) = read_model_pivots(&minimal("", &parts, "", "")).unwrap();
+    assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
+    assert_eq!(
+        pivots[0].spec.row_members[0],
+        vec![ModelPivotScalar::Text("West".into()), ModelPivotScalar::Text("East".into())],
+        "the pivot items are the display order"
+    );
+}
+
+/// A package holding a data-model pivot, its cache, its connections and its model database: the
+/// parts a save keeps and a reopen brings back.
+fn written_with_model() -> Vec<u8> {
+    write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec(), &report(), Some(b"the model database")).unwrap()
 }
