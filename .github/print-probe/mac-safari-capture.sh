@@ -42,4 +42,7 @@ sudo -n /usr/sbin/lpadmin -d "$SAFARI_IPP_QUEUE"
 [[ $(cat "$results/device.log") == "device for $SAFARI_IPP_QUEUE: $uri" ]]
 /usr/bin/lpstat -d | tee "$results/default.log"
 grep -Fxq "system default destination: $SAFARI_IPP_QUEUE" "$results/default.log"
-"$1" .github/print-probe/safari.py 2>&1 | tee "$results/safari.log"
+status=0
+"$1" .github/print-probe/safari.py 2>&1 | tee "$results/safari.log" || status=$?
+ls -la "$SAFARI_IPP_SPOOL" >"$results/spool-files.log"
+exit "$status"

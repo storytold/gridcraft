@@ -178,15 +178,16 @@ def preview(name, color):
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
         if not snapshot(path):
-            return
+            return False
         with Image.open(path) as image:
             pixels = image.convert("RGB").resize((320, 240)).getdata()
             count = sum(max(abs(a - b) for a, b in zip(pixel, color)) < 22 for pixel in pixels)
         if count > 130:
             print(f"{name}: {count} matching pixels in native Safari preview", flush=True)
-            return
+            return True
         time.sleep(0.3)
-    raise AssertionError(f"{name}: {count} matching pixels in native Safari preview")
+    print(f"{name}: preview mismatch ({count} matching pixels)", flush=True)
+    return False
 
 
 def click_document(driver, name):
@@ -227,17 +228,21 @@ def capture_output(spool, before):
 
 
 def exercise(spool, click):
-    before = set(spool.glob("*.pdf"))
+    before = set(spool.iterdir())
+    mismatches = []
     for name, color in [("control", (240, 185, 20)), ("first", COLORS["first"][0])]:
         click(name)
-        preview(name, color)
+        if not preview(name, color):
+            mismatches.append(name)
         assert native_sheet("Cancel") == "clicked Cancel"
         wait_sheet(f"{name}-cancelled", False)
-        assert set(spool.glob("*.pdf")) == before, f"cancelling {name} created a PDF"
+        assert set(spool.iterdir()) == before, f"cancelling {name} changed the isolated printer spool"
     click("second")
-    preview("second", COLORS["second"][0])
+    if not preview("second", COLORS["second"][0]):
+        mismatches.append("second")
     assert native_sheet("Print") == "clicked Print"
     capture_output(spool, before)
+    assert not mismatches, f"native Safari preview mismatches: {mismatches}"
 
 
 def main():
