@@ -171,7 +171,12 @@ fn chart_point_controls(ui: &mut Ui, format: &mut gridcraft_engine::model::Chart
             });
         } else {
             chart_section(ui, "Chart Fill|Fill", |ui| {
-                changed |= chart_fill(ui, &mut spec.fill_color);
+                if chart_fill(ui, &mut spec.fill_color) {
+                    // The renderer ignores `fill_color` while a gradient is present, so choosing a
+                    // fill here must replace the imported gradient instead of hiding behind it.
+                    spec.gradient = None;
+                    changed = true;
+                }
             });
         }
         ui.button(crate::widgets::tr(ui, "Clear point formatting")).clicked()
@@ -2028,7 +2033,9 @@ fn chart_apply_fill_kind(
             *gradient = None;
             *pattern = None;
             *picture = None;
-            if solid.is_none() {
+            // `No Fill` leaves a transparent colour behind; selecting Solid Fill again has to
+            // restore something visible or the shape stays invisible and reverts on redraw.
+            if solid.is_none_or(|color| color[3] == 0) {
                 *solid = Some([128, 128, 128, 255]);
             }
         }
