@@ -16,6 +16,21 @@ use super::zoom::zoom;
 use super::{Dialog, Field, Json, Key, Map, RefPick, SheetApp, json, vec2};
 use gridcraft_engine::model::PageOrder;
 
+/// The Conditional Formatting value fields as numbers when the text is one in the session's
+/// region (`1,234` is 1.234 in pt-BR): the command reads text parameters en-US first, as the
+/// automation interface sends them, so the dialog sends what the user typed as a number.
+fn typed_numbers_in_region(app: &SheetApp, rule: &mut Map<String, Json>) {
+    let region = app.session.region();
+    let sys = app.session.active().map(|doc| doc.wb.date_system).unwrap_or_default();
+    for key in ["value", "value2"] {
+        let typed =
+            rule.get(key).and_then(Json::as_str).and_then(|t| gridcraft_engine::core::parse::parse_number_text_in_region(t.trim(), sys, region));
+        if let Some(n) = typed {
+            rule.insert(key.into(), json!(n));
+        }
+    }
+}
+
 /// Builds the command params from form values for dialogs that need translation.
 /// The parameters OK sends to the dialog's command: its field values, reshaped per dialog.
 /// Unchanged hyperlink display text is omitted so its number or formula stays intact.
@@ -486,7 +501,12 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         confirm = false;
     }
     if confirm && let Some(cmd) = d.command {
-        let params = build_params(&d);
+        let mut params = build_params(&d);
+        if d.name == "cfQuick"
+            && let Some(rule) = params.get_mut("rule").and_then(Json::as_object_mut)
+        {
+            typed_numbers_in_region(app, rule);
+        }
         match app.run(cmd, params) {
             Ok(r) => {
                 open = false;

@@ -92,6 +92,7 @@ impl<'h> Evaluator<'h> {
                 let v = self.arg_val(args, 0).unwrap_or_default();
                 let f = self.arg_val(args, 1).unwrap_or_default();
                 let sys = self.host.workbook().date_system;
+                let region = self.host.workbook().region;
                 let one = |v: &Value, f: &Value| -> Value {
                     if let Value::Error(e) = v {
                         return Value::Error(*e);
@@ -100,7 +101,7 @@ impl<'h> Evaluator<'h> {
                         Ok(c) => c,
                         Err(e) => return Value::Error(e),
                     };
-                    match gridcraft_numfmt::text_function(v, &code, sys) {
+                    match gridcraft_numfmt::text_function_in(v, &code, sys, region) {
                         Ok(s) => Value::text(s),
                         Err(e) => Value::Error(e),
                     }
@@ -225,7 +226,8 @@ impl<'h> Evaluator<'h> {
             let mut context = FnCtx { ev: self, criteria: None, lambda: None };
             return gridcraft_functions::call(spec, &evaluated, &mut context).pipe(Ev::V);
         }
-        let index = match index.to_number() {
+        let wb = self.host.workbook();
+        let index = match index.to_number_region(wb.date_system, wb.region) {
             Ok(number) => number.trunc() as i64,
             Err(error) => return err(error),
         };
@@ -456,7 +458,8 @@ impl<'h> Evaluator<'h> {
         };
         let args = [Arg { value, from_ref, blank_value: false }];
         if kind != Agg::Count {
-            match gridcraft_functions::numbers(&args) {
+            let numbers = gridcraft_functions::numbers(&args, &FnCtx { ev: self, criteria: None, lambda: None });
+            match numbers {
                 Ok(ns) => ns.into_iter().for_each(|n| acc.add(n)),
                 Err(e) => return Err(err(e)),
             }
