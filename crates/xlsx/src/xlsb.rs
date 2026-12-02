@@ -300,42 +300,18 @@ fn remap_workbook_external_ordinals(wb: &mut Workbook, remap: &[Option<usize>], 
 }
 
 pub(crate) fn remap_external_formula(text: &str, remap: &[Option<usize>]) -> Result<Option<String>, ()> {
-    let bytes = text.as_bytes();
     let mut out: Option<String> = None;
-    let mut i = 0;
     let mut copied = 0;
-    let mut in_string = false;
-    while i < bytes.len() {
-        if bytes[i] == b'"' {
-            in_string = !in_string;
-            i += 1;
-            continue;
+    for (span, old) in gridcraft_formula::workbook_reference_ordinals(text) {
+        let Some(&Some(new_n)) = remap.get(old) else {
+            return Err(());
+        };
+        if new_n != old {
+            let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
+            buf.push_str(&text[copied..span.start]);
+            let _ = write!(buf, "[{new_n}]");
+            copied = span.end;
         }
-        if !in_string && bytes[i] == b'[' {
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                j += 1;
-            }
-            if j > i + 1
-                && j < bytes.len()
-                && bytes[j] == b']'
-                && is_external_ordinal(text, i, j)
-                && let Ok(old) = text[i + 1..j].parse::<usize>()
-            {
-                let Some(&Some(new_n)) = remap.get(old) else {
-                    return Err(());
-                };
-                if new_n != old {
-                    let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
-                    buf.push_str(&text[copied..=i]);
-                    let _ = write!(buf, "{new_n}]");
-                    i = j + 1;
-                    copied = i;
-                    continue;
-                }
-            }
-        }
-        i += 1;
     }
     if let Some(mut buf) = out {
         buf.push_str(&text[copied..]);
@@ -343,41 +319,6 @@ pub(crate) fn remap_external_formula(text: &str, remap: &[Option<usize>]) -> Res
     } else {
         Ok(None)
     }
-}
-
-/// True when `[digits]` at `open..=close` is an external-book ordinal (`[1]Sheet!A1`,
-/// `'[1]Other Sheet'!A1`, `[1]!Name`) rather than a numeric structured-table column (`Sales[2024]`,
-/// `Sales[[#Headers],[2024]]`).
-fn is_external_ordinal(text: &str, open: usize, close: usize) -> bool {
-    let bytes = text.as_bytes();
-    let prev = open.checked_sub(1).map(|k| bytes[k]);
-    if let Some(b) = prev
-        && (b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'\\' | b']' | b'['))
-    {
-        return false;
-    }
-    let mut k = close + 1;
-    if prev == Some(b'\'') {
-        while k < bytes.len() {
-            if bytes[k] == b'\'' {
-                if bytes.get(k + 1) == Some(&b'\'') {
-                    k += 2;
-                    continue;
-                }
-                return bytes.get(k + 1) == Some(&b'!');
-            }
-            k += 1;
-        }
-        return false;
-    }
-    if bytes.get(k) == Some(&b'!') {
-        return true;
-    }
-    let start = k;
-    while k < bytes.len() && (bytes[k].is_ascii_alphanumeric() || matches!(bytes[k], b'_' | b'.') || bytes[k] >= 0x80) {
-        k += 1;
-    }
-    k > start && bytes.get(k) == Some(&b'!')
 }
 
 fn external_link_part_xml(book: &craft_xlsx::ExternalBook) -> (String, Vec<PreservedRel>) {

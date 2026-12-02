@@ -3297,3 +3297,76 @@ fn computed_criterion_that_reenters_itself_is_not_met() {
     t.set("B60", "=DCOUNT($F$2:$G$7,\"age\",N46:N47)");
     assert_eq!(t.num("B60"), 0.0);
 }
+
+#[test]
+fn opt_in_keeps_saved_unavailable_results_and_recalculates_dependents() {
+    use crate::SavedFormulaReason::{ExternalWorkbook, UnknownFunction};
+
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "NamedDouble".into(),
+        scope: None,
+        formula: "LAMBDA(x,x*2)".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    {
+        let sh = t.wb.sheet_mut(0).unwrap();
+        for (at, formula, value) in [
+            ("B1", "='[2]Output'!A1+A1", Value::Number(39.0)),
+            ("B2", "=_xll.Absent(A1)", Value::text("saved text")),
+            ("B3", "=_xll.Absent(A1)", Value::Bool(true)),
+            ("B4", "=_xll.Absent(A1)", Value::Error(CellError::NA)),
+            ("B5", "=_xll.Absent(A1)", Value::Empty),
+            ("B6", "=LET(d,LAMBDA(x,x*2),d(A1))", Value::Number(88.0)),
+            ("B7", "=MissingFunction(A1)+LET(missingFunction,LAMBDA(x,x),missingFunction(1))", Value::Number(42.0)),
+            ("B8", "=NamedDouble(A1)", Value::Number(99.0)),
+            ("B9", "=1/0", Value::Number(99.0)),
+        ] {
+            sh.cells.set(c(at), Cell { value, ..Cell::formula(Formula::new(formula)) });
+        }
+        sh.cells.set(c("A1"), Cell::value(Value::Number(3.0)));
+        sh.cells.set(c("C1"), Cell::formula(Formula::new("=B1+A1")));
+        sh.cells.set(c("C2"), Cell::formula(Formula::new("=FORMULATEXT(B1)")));
+    }
+
+    let mut default = t.wb.clone();
+    Calc::new().recalc_all(&mut default);
+    assert_eq!(default.sheet(0).unwrap().value(c("B2")), Value::Error(CellError::Name));
+
+    let selected = t.calc.recalc_all_with_saved_unavailable(&mut t.wb);
+    assert_eq!(selected, [
+        ((0, c("B1")), ExternalWorkbook),
+        ((0, c("B2")), UnknownFunction),
+        ((0, c("B3")), UnknownFunction),
+        ((0, c("B4")), UnknownFunction),
+        ((0, c("B7")), UnknownFunction),
+    ]);
+    assert_eq!(t.num("C1"), 42.0);
+    assert_eq!(t.get("B2"), Value::text("saved text"));
+    assert_eq!(t.get("B3"), Value::Bool(true));
+    assert_eq!(t.get("B4"), Value::Error(CellError::NA));
+    assert_eq!(t.get("B5"), Value::Error(CellError::Name));
+    assert_eq!(t.num("B6"), 6.0);
+    assert_eq!(t.num("B7"), 42.0);
+    assert_eq!(t.num("B8"), 6.0);
+    assert_eq!(t.get("B9"), Value::Error(CellError::Div0));
+    assert!(t.get("C2").display().contains("[2]Output"));
+
+    t.set("A1", "8");
+    assert_eq!(t.num("C1"), 47.0);
+    assert_eq!(t.num("B6"), 16.0);
+    t.set("B1", "=A1*2");
+    assert_eq!(t.num("C1"), 24.0);
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "MissingFunction".into(),
+        scope: None,
+        formula: "LAMBDA(x,x+10)".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("C1"), 24.0);
+    assert_eq!(t.num("B7"), 19.0);
+    assert_eq!(t.get("B2"), Value::text("saved text"));
+}
