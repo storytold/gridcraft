@@ -913,6 +913,9 @@ fn walk_component(
     for &start in component {
         let mut stack: Vec<(usize, usize, Option<usize>)> = vec![(start, 0, None)];
         let mut path: Vec<usize> = vec![start];
+        // The current path's table positions. Looking a table up in `path` at every edge would
+        // rescan the whole path (quadratic on a long ring); the map keeps the cycle test O(log n).
+        let mut on_path: BTreeMap<usize, usize> = BTreeMap::from([(start, 0)]);
         while let Some(&(node, cursor, arrived_on)) = stack.last() {
             let neighbours = adjacency.get(&node).map_or(&[][..], Vec::as_slice);
             if cursor < neighbours.len() {
@@ -928,7 +931,7 @@ fn walk_component(
                     // The edge we came in on is not a second path back.
                     continue;
                 }
-                match path.iter().position(|table| *table == next) {
+                match on_path.get(&next).copied() {
                     Some(position) => {
                         let cycle = path.get(position..).map_or_else(Vec::new, <[usize]>::to_vec);
                         cycles.insert(canonical_cycle(&cycle));
@@ -938,12 +941,14 @@ fn walk_component(
                     }
                     None => {
                         stack.push((next, 0, Some(edge)));
+                        on_path.insert(next, path.len());
                         path.push(next);
                     }
                 }
             } else {
                 stack.pop();
                 path.pop();
+                on_path.remove(&node);
             }
         }
     }

@@ -8,19 +8,34 @@
 //! `catalog_counts_by_category` guards the documented catalog numbers; `catalog_names_are_unique`
 //! guards against a duplicate record hiding a missing function.
 
+use std::collections::BTreeMap;
+
 use gridcraft_dax::functions::{FunctionCategory, ParamKind, ReturnType, catalog};
 use gridcraft_dax::model::{DataModel, ModelColumn, ModelTable};
 use gridcraft_dax::value::Scalar;
 use gridcraft_dax::{Binder, Evaluator, parse_expression};
 
-/// Whether this build links every evaluator family.
-///
-/// The evaluator families ship in separate branches, and the crate documents that a function
-/// whose family is not linked reports "not implemented". Only a build that links all of them can
-/// assert that *no* catalogued function lacks an evaluator path, so the assertion below is armed
-/// again automatically as soon as the last family lands.
-fn all_families_linked() -> bool {
-    gridcraft_dax::eval::linked_families().count() == gridcraft_dax::eval::ALL_FAMILIES.len()
+/// The evaluator family a catalog category ships in, when that category belongs to a family that
+/// this branch can leave unlinked. Categories without a one-to-one family still require an
+/// evaluator path, so a missing dispatch there is a regression.
+fn category_family(category: FunctionCategory) -> Option<&'static str> {
+    match category {
+        FunctionCategory::DateAndTime => Some("date_time"),
+        FunctionCategory::Financial => Some("financial"),
+        FunctionCategory::MathAndTrig => Some("math_trig"),
+        FunctionCategory::Text => Some("text"),
+        FunctionCategory::TimeIntelligence => Some("time_intelligence"),
+        _ => None,
+    }
+}
+
+/// Exempt only functions whose own family is absent: a linked family that reports "not
+/// implemented" is a dispatch regression even while another family ships in a later branch.
+fn category_is_linked(category: FunctionCategory) -> bool {
+    match category_family(category) {
+        Some(family) => gridcraft_dax::eval::linked_families().any(|linked| linked == family),
+        None => true,
+    }
 }
 
 fn model() -> DataModel {
@@ -126,7 +141,7 @@ fn every_catalogued_function_has_an_evaluator_path() {
             };
             if let Err(error) = result
                 && error.message.contains("not implemented")
-                && all_families_linked()
+                && category_is_linked(spec.category)
             {
                 failures.push(format!("{}: `{source}` -> {error}", spec.name));
             }
@@ -177,11 +192,12 @@ fn catalog_counts_by_category() {
 
 #[test]
 fn catalog_names_are_unique() {
-    let mut names: Vec<String> = catalog().iter().map(|spec| spec.name.to_ascii_uppercase()).collect();
-    let total = names.len();
-    names.sort_unstable();
-    names.dedup();
-    assert_eq!(total, names.len(), "the catalog has duplicate function names");
+    let mut names = BTreeMap::new();
+    for spec in catalog() {
+        if let Some(previous) = names.insert(spec.name.to_ascii_uppercase(), spec.name) {
+            panic!("catalog names `{}` and `{}` differ only by case", previous, spec.name);
+        }
+    }
     for spec in catalog() {
         assert!(gridcraft_dax::functions::lookup(spec.name).is_some(), "{} is not reachable through lookup", spec.name);
     }

@@ -1034,11 +1034,30 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                 if table.columns.len() != args.len().saturating_sub(1) {
                     return Err(EvalError::new("TREATAS needs one target column per table column"));
                 }
-                for (index, column_expr) in args[1..].iter().enumerate() {
-                    let column = resolve_column(ev, column_expr)?;
-                    let position = index;
-                    let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-                    filters.set(column.table, column.column, keys);
+                let targets: Vec<(usize, usize)> =
+                    args[1..].iter().map(|expr| resolve_column(ev, expr).map(|column| (column.table, column.column))).collect::<Result<_, _>>()?;
+                // Targets on one table describe row pairs, not independent value sets: installing
+                // `{1,2}` on A and B would admit `(A=1,B=2)` when the source only held `(1,1)` and
+                // `(2,2)`.
+                let mut by_table: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+                for (position, (target_table, _)) in targets.iter().enumerate() {
+                    by_table.entry(*target_table).or_default().push(position);
+                }
+                for (target_table, positions) in by_table {
+                    if positions.len() == 1 {
+                        let position = positions[0];
+                        let column = targets[position].1;
+                        let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
+                        filters.set(target_table, column, keys);
+                    } else {
+                        let columns: Vec<usize> = positions.iter().map(|position| targets[*position].1).collect();
+                        for column in &columns {
+                            filters.filters.remove(&(target_table, *column));
+                        }
+                        let rows =
+                            table.rows.iter().map(|row| positions.iter().filter_map(|position| row.get(*position)).map(distinct_key).collect());
+                        filters.push_tuples(target_table, columns, rows);
+                    }
                 }
                 return Ok(());
             }

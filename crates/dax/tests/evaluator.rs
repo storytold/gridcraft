@@ -768,3 +768,89 @@ fn related_reads_the_dimension_row_even_when_a_filter_excludes_it() {
     let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
     assert_eq!(evaluator.evaluate(&bound).expect("evaluate"), Scalar::Decimal(20.0));
 }
+
+#[test]
+fn selectedvalue_uses_the_visible_distinct_value() {
+    // Two visible regions: the alternate is returned.
+    assert_eq!(eval("SELECTEDVALUE(Sales[Region], \"many\")"), Scalar::String("many".into()));
+    // A filter on another column can still leave a single visible region.
+    assert_eq!(eval("CALCULATE(SELECTEDVALUE(Sales[Region], \"many\"), Sales[Flag] = TRUE)"), Scalar::String("East".into()));
+    // A direct singleton filter resolves without a row frame.
+    assert_eq!(eval("CALCULATE(SELECTEDVALUE(Sales[Region], \"none\"), Sales[Region] = \"West\")"), Scalar::String("West".into()));
+    // No visible rows: the alternate, not a stale scalar.
+    assert_eq!(eval("CALCULATE(SELECTEDVALUE(Sales[Region], \"none\"), Sales[Region] = \"North\")"), Scalar::String("none".into()));
+}
+
+#[test]
+fn removefilters_with_no_arguments_clears_the_filter_context() {
+    // The outer filter selects two of the three rows; the zero-argument modifier in the inner
+    // CALCULATE must clear it, so COUNTROWS sees every row.
+    assert_eq!(eval("CALCULATE(CALCULATE(COUNTROWS(Sales), REMOVEFILTERS()), Sales[Region] = \"East\")"), Scalar::Integer(3));
+}
+
+#[test]
+fn integer_arithmetic_is_exact_above_the_f64_limit() {
+    // 2^53 + 1 is not representable in `f64`; the checked integer path must not round it.
+    assert_eq!(eval("9007199254740993 + 1"), Scalar::Integer(9_007_199_254_740_994));
+    assert_eq!(eval("9007199254740993 - 1"), Scalar::Integer(9_007_199_254_740_992));
+    assert_eq!(eval("9007199254740993 * 2"), Scalar::Integer(18_014_398_509_481_986));
+}
+
+#[test]
+fn a_failing_projection_restores_the_row_context() {
+    // ADDCOLUMNS pushes the inner table's row frame; the fallback must read the outer row, or the
+    // leaked frame turns the current SUMX row into a one-row filter.
+    assert_eq!(eval("SUMX(Sales, IFERROR(COUNTROWS(ADDCOLUMNS(Sales, \"X\", ERROR(\"x\"))), Sales[Quantity]))"), Scalar::Decimal(9.0));
+    // TOPN's sort-key frame is popped before the error propagates, so the fallback sees all rows.
+    assert_eq!(eval("IFERROR(COUNTROWS(TOPN(1, Sales, ERROR(\"x\"))), CALCULATE(COUNTROWS(Sales)))"), Scalar::Integer(3));
+}
+
+#[test]
+fn a_failing_initializer_does_not_leak_variable_slots() {
+    // The first branch binds A before ERROR leaves its second initializer; the fallback's C must
+    // not read A from slot 0.
+    assert_eq!(eval("IFERROR(VAR A = 1 VAR B = ERROR(\"x\") RETURN B, VAR C = 9 RETURN C)"), Scalar::Integer(9));
+}
+
+#[test]
+fn crossjoin_folds_every_input() {
+    let model = model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("CROSSJOIN(ROW(\"A\", 1), ROW(\"B\", 1), ROW(\"C\", 1), ROW(\"D\", 2))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let table = evaluator.evaluate_table(&bound).expect("evaluate");
+    assert_eq!(table.columns.len(), 4, "every input contributes its columns");
+    assert_eq!(table.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), ["A", "B", "C", "D"]);
+    // Every input holds one row, so the folded product is one row; the fold is visible in the
+    // column order, which concatenates each input in turn.
+    assert_eq!(table.rows.len(), 1, "the per-step products multiply to one row");
+    let second = parse_expression("CROSSJOIN(ROW(\"A\", 1), ROW(\"B\", 2), ROW(\"C\", 3))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&second).expect("bind");
+    let table = evaluator.evaluate_table(&bound).expect("evaluate");
+    assert_eq!(table.rows.len(), 1, "each single-row input still multiplies");
+    assert_eq!(table.rows[0], vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(3)], "values keep their input order");
+}
+
+#[test]
+fn relatedtable_without_a_row_frame_reads_the_current_filter_context() {
+    assert_eq!(eval("COUNTROWS(RELATEDTABLE(Sales))"), Scalar::Integer(3));
+    assert_eq!(eval("CALCULATE(COUNTROWS(RELATEDTABLE(Sales)), Sales[Region] = \"East\")"), Scalar::Integer(2));
+}
+
+#[test]
+fn treatas_as_a_table_keeps_target_values_and_lineage() {
+    // A value the target column never holds filters nothing, so the returned table has no rows,
+    // and COUNTROWS of an empty table is BLANK (the same rule the direct table path applies).
+    assert_eq!(eval("COUNTROWS(TREATAS({\"Missing\"}, Sales[Region]))"), Scalar::Blank);
+    assert_eq!(eval("COUNTROWS(TREATAS({10, 20, 40}, Sales[Amount]))"), Scalar::Integer(2));
+}
+
+#[test]
+fn search_interprets_wildcards_and_escapes() {
+    assert_eq!(eval("SEARCH(\"cell*s100\", \"GridCraft Cell S100 Blue\", 1, BLANK())"), Scalar::Integer(11));
+    assert_eq!(eval("SEARCH(\"S?00\", \"Cell S100\")"), Scalar::Integer(6));
+    // `FIND` stays literal; `~*` in `SEARCH` matches a literal asterisk.
+    assert_eq!(eval("FIND(\"*\", \"a*b\")"), Scalar::Integer(2));
+    assert_eq!(eval("SEARCH(\"~*\", \"a*b\")"), Scalar::Integer(2));
+    assert_eq!(eval("SEARCH(\"x*\", \"abc\", 1, -1)"), Scalar::Integer(-1));
+}

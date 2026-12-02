@@ -1,0 +1,569 @@
+//! Integration tests for the "Other" DAX functions implemented in `eval/other.rs`.
+
+mod inner {
+    use gridcraft_dax::model::{DataModel, ModelColumn, ModelTable};
+    use gridcraft_dax::value::{Scalar, TableValue};
+    use gridcraft_dax::{Binder, Evaluator, parse_expression};
+
+    fn model() -> DataModel {
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "Sales".into(),
+                    columns: vec![
+                        ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                        ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Quantity".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Radius".into(), data_type: Some("Double".into()) },
+                    ],
+                    rows: vec![
+                        vec![
+                            Scalar::String("East".into()),
+                            Scalar::Integer(10),
+                            Scalar::Integer(5),
+                            Scalar::Integer(0),
+                            Scalar::Integer(0),
+                            Scalar::Integer(1),
+                        ],
+                        vec![
+                            Scalar::String("West".into()),
+                            Scalar::Integer(30),
+                            Scalar::Integer(2),
+                            Scalar::Integer(0),
+                            Scalar::Integer(0),
+                            Scalar::Integer(2),
+                        ],
+                        vec![
+                            Scalar::String("East".into()),
+                            Scalar::Integer(20),
+                            Scalar::Integer(8),
+                            Scalar::Integer(1),
+                            Scalar::Integer(1),
+                            Scalar::Integer(3),
+                        ],
+                        vec![
+                            Scalar::String("North".into()),
+                            Scalar::Integer(40),
+                            Scalar::Integer(1),
+                            Scalar::Integer(2),
+                            Scalar::Integer(2),
+                            Scalar::Integer(4),
+                        ],
+                        vec![
+                            Scalar::String("South".into()),
+                            Scalar::Integer(20),
+                            Scalar::Integer(4),
+                            Scalar::Decimal(0.5),
+                            Scalar::Decimal(0.5),
+                            Scalar::Integer(5),
+                        ],
+                    ],
+                },
+                ModelTable {
+                    name: "Points".into(),
+                    columns: vec![ModelColumn { name: "Value".into(), data_type: Some("Double".into()) }],
+                    rows: vec![vec![Scalar::Integer(-5)], vec![Scalar::Blank], vec![Scalar::Integer(1)]],
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    }
+
+    fn eval(src: &str) -> Result<Scalar, String> {
+        let model = model();
+        let evaluator = Evaluator::new(&model).map_err(|error| error.to_string())?;
+        let expr = parse_expression(src).map_err(|error| error.to_string())?;
+        let bound = Binder::new(&model).bind_expression(&expr).map_err(|error| error.to_string())?;
+        evaluator.evaluate(&bound).map_err(|error| error.to_string())
+    }
+
+    fn scalar(src: &str) -> Scalar {
+        match eval(src) {
+            Ok(value) => value,
+            Err(error) => panic!("{src} failed: {error}"),
+        }
+    }
+
+    fn eval_table(src: &str) -> Result<TableValue, String> {
+        let model = model();
+        let evaluator = Evaluator::new(&model).map_err(|error| error.to_string())?;
+        let expr = parse_expression(src).map_err(|error| error.to_string())?;
+        let bound = Binder::new(&model).bind_expression(&expr).map_err(|error| error.to_string())?;
+        evaluator.evaluate_table(&bound).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn bit_shifts_follow_two_complement_semantics() {
+        assert_eq!(scalar("BITLSHIFT(4, 2)"), Scalar::Integer(16));
+        assert_eq!(scalar("BITLSHIFT(128, -1)"), Scalar::Integer(64));
+        assert_eq!(scalar("BITLSHIFT(1, 63)"), Scalar::Integer(i64::MIN));
+        assert_eq!(scalar("BITLSHIFT(1, 64)"), Scalar::Integer(0));
+        // Shift amounts are truncated to integers, like the engine's integer expressions.
+        assert_eq!(scalar("BITLSHIFT(1.9, 2.9)"), Scalar::Integer(4));
+        // A whole number beyond f64's exact range keeps its low bit: the operand is read as an
+        // integer instead of through `f64`, which would return ...992.
+        assert_eq!(scalar("BITLSHIFT(9007199254740993, 0)"), Scalar::Integer(9_007_199_254_740_993));
+
+        assert_eq!(scalar("BITRSHIFT(8, 2)"), Scalar::Integer(2));
+        assert_eq!(scalar("BITRSHIFT(4, -2)"), Scalar::Integer(16));
+        // Right shift is arithmetic: the sign bit is replicated.
+        assert_eq!(scalar("BITRSHIFT(-8, 1)"), Scalar::Integer(-4));
+        assert_eq!(scalar("BITRSHIFT(-1, 64)"), Scalar::Integer(-1));
+
+        assert!(eval("BITLSHIFT(\"many\", 1)").is_err());
+        assert!(eval("BITRSHIFT(1e300, 1)").is_err());
+    }
+
+    #[test]
+    fn earlier_reads_the_outer_row_context() {
+        // Amounts [10, 30, 20, 40, 20], quantities [5, 2, 8, 1, 4]. For every outer row the inner
+        // iterator sums the quantities of rows with an amount greater than or equal to the outer one:
+        // 20 + 3 + 15 + 1 + 15 = 54.
+        assert_eq!(scalar("SUMX(Sales, SUMX(FILTER(Sales, Sales[Amount] >= EARLIER(Sales[Amount])), Sales[Quantity]))"), Scalar::Decimal(54.0));
+        // The explicit level 1 matches the default.
+        assert_eq!(scalar("SUMX(Sales, SUMX(FILTER(Sales, Sales[Amount] >= EARLIER(Sales[Amount], 1)), Sales[Quantity]))"), Scalar::Decimal(54.0));
+        // Every outer row repeats its amount for each of the 5 inner rows: 5 * (10+30+20+40+20).
+        assert_eq!(scalar("SUMX(Sales, SUMX(Sales, EARLIEST(Sales[Amount])))"), Scalar::Decimal(600.0));
+    }
+
+    #[test]
+    fn earlier_levels_count_table_scans() {
+        // The two scans hold different rows, so the level decides the value: level 2 reads the outer
+        // East row's quantity (5 or 8) and level 1 the middle West row's (2). With the same rows in
+        // both scans an implementation that always reads level 1 would still pass.
+        // Three scans: East (quantities 5, 8), West (2) and the whole table (5 rows). Level 2 reads
+        // the East row, level 1 the West row, so the totals are 10 * (5 + 8) and 10 * 2.
+        let east = "FILTER(Sales, Sales[Region] = \"East\")";
+        let west = "FILTER(Sales, Sales[Region] = \"West\")";
+        assert_eq!(scalar(&format!("SUMX({east}, SUMX({west}, SUMX(Sales, EARLIER(Sales[Quantity], 2))))")), Scalar::Decimal(65.0));
+        assert_eq!(scalar(&format!("SUMX({east}, SUMX({west}, SUMX(Sales, EARLIER(Sales[Quantity], 1))))")), Scalar::Decimal(20.0));
+    }
+
+    #[test]
+    fn earlier_requires_an_outer_row_context() {
+        assert!(eval("SUMX(Sales, EARLIER(Sales[Amount]))").is_err());
+        assert!(eval("SUMX(Sales, EARLIEST(Sales[Amount]))").is_err());
+        assert!(eval("SUMX(Sales, EARLIER(Sales[Amount], 0))").is_err());
+        assert!(eval("SUMX(Sales, EARLIER(Sales[Amount], 2))").is_err());
+        // Outside any row context there is no frame at all.
+        assert!(eval("EARLIER(Sales[Amount])").is_err());
+    }
+
+    #[test]
+    fn external_measure_reports_the_missing_remote_model() {
+        // Without a remote model connection the value cannot be produced; a BLANK would present
+        // missing remote data as a genuine result.
+        for source in ["EXTERNALMEASURE(\"Remote Sales\", \"DOUBLE\", \"RemoteModel\")", "EXTERNALMEASURE(\"Remote Sales\")"] {
+            let error = eval(source).expect_err("no remote model connection");
+            assert!(error.contains("remote model"), "{source}: {error}");
+        }
+        // No hierarchy/visual-level model exists, so a column is never at the current level.
+        assert_eq!(scalar("ISATLEVEL(Sales[Amount])"), Scalar::Boolean(false));
+        assert_eq!(scalar("ISATLEVEL([Region])"), Scalar::Boolean(false));
+    }
+
+    fn fnv(seed: &mut u64, bytes: &[u8]) {
+        for byte in bytes {
+            *seed ^= u64::from(*byte);
+            *seed = seed.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    /// Independent FNV-1a computation of the documented `HASH` encoding for one string argument.
+    fn expected_hash(text: &str) -> i64 {
+        let mut state = 0xcbf2_9ce4_8422_2325u64;
+        fnv(&mut state, &[6]);
+        fnv(&mut state, &(text.len() as u64).to_le_bytes());
+        fnv(&mut state, text.as_bytes());
+        fnv(&mut state, &[0xff]);
+        state as i64
+    }
+
+    #[test]
+    fn hash_is_stable_and_type_aware() {
+        assert_eq!(scalar("HASH(\"abc\")"), Scalar::Integer(expected_hash("abc")));
+        assert_eq!(scalar("HASH(\"abc\")"), scalar("HASH(\"abc\")"));
+        assert_ne!(scalar("HASH(\"abc\")"), scalar("HASH(\"abd\")"));
+        // Argument boundaries matter.
+        assert_ne!(scalar("HASH(\"ab\", \"c\")"), scalar("HASH(\"a\", \"bc\")"));
+        // A blank and an empty string are different values in the DAX type system.
+        assert_ne!(scalar("HASH(BLANK())"), scalar("HASH(\"\")"));
+        assert!(scalar("HASH(1)").to_number().is_some());
+    }
+
+    #[test]
+    fn keyword_match_is_case_insensitive_and_wildcard_aware() {
+        assert_eq!(scalar("KEYWORDMATCH(\"bike\", \"Mountain Bike\")"), Scalar::Boolean(true));
+        assert_eq!(scalar("KEYWORDMATCH(\"BIKE\", \"mountain BIKE\")"), Scalar::Boolean(true));
+        assert_eq!(scalar("KEYWORDMATCH(\"mountain*\", \"Mountain Bike\")"), Scalar::Boolean(true));
+        assert_eq!(scalar("KEYWORDMATCH(\"b?ke\", \"Mountain Bike\")"), Scalar::Boolean(true));
+        assert_eq!(scalar("KEYWORDMATCH(\"car\", \"Mountain Bike\")"), Scalar::Boolean(false));
+        assert_eq!(scalar("KEYWORDMATCH(\"\", \"Mountain Bike\")"), Scalar::Boolean(false));
+        assert_eq!(scalar("KEYWORDMATCH(\"bike\", \"\")"), Scalar::Boolean(false));
+        // A literal `*` in the text does not swallow a pattern wildcard.
+        assert_eq!(scalar("KEYWORDMATCH(\"b\", \"*ab\")"), Scalar::Boolean(true));
+        assert_eq!(scalar("KEYWORDMATCH(\"a*c\", \"a*bc\")"), Scalar::Boolean(true));
+        assert_eq!(scalar("KEYWORDMATCH(\"a?c\", \"a*c\")"), Scalar::Boolean(true));
+    }
+
+    #[test]
+    fn rownumber_numbers_rows_in_order() {
+        // Amount order: 10, 20, 20, 30, 40. Row numbers preserve the relation's row order for ties:
+        // [1, 4, 2, 5, 3] sums to 15.
+        assert_eq!(scalar("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount])))"), Scalar::Decimal(15.0));
+        assert_eq!(scalar("MAXX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount])))"), Scalar::Integer(5));
+        assert_eq!(scalar("MINX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount])))"), Scalar::Integer(1));
+        // The tied Amount=20 rows must be numbered by their own row, so a unique secondary key pins
+        // the mapping: Quantity 5, 8, 2, 1, 4 orders within the fixture as 10 -> 1, 20/4 -> 2,
+        // 20/8 -> 3, 30 -> 4, 40 -> 5. A sum cannot see the two tied rows swapping numbers.
+        let numbered = eval_table("ADDCOLUMNS(Sales, \"N\", ROWNUMBER(Sales, ORDERBY(Sales[Amount], Sales[Quantity])))").expect("row numbers");
+        assert_eq!(
+            numbered.column(numbered.column_index("N").expect("number column")),
+            vec![Scalar::Integer(1), Scalar::Integer(4), Scalar::Integer(3), Scalar::Integer(5), Scalar::Integer(2)],
+            "each row keeps its own number: East 10 -> 1, West 30 -> 4, East 20/8 -> 3, North 40 -> 5, South 20/4 -> 2"
+        );
+        // Descending order reverses the numbering: [5, 2, 3, 1, 4], so the weighted sum is
+        // 10*5 + 30*2 + 20*3 + 40*1 + 20*4 = 290.
+        assert_eq!(scalar("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount], DESC)) * Sales[Amount])"), Scalar::Decimal(290.0));
+        // The documented `0`/`1` direction spellings sort descending and ascending instead of
+        // becoming an extra constant sort key.
+        assert_eq!(scalar("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount], 0)) * Sales[Amount])"), Scalar::Decimal(290.0));
+        assert_eq!(scalar("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount], 1)) * Sales[Amount])"), Scalar::Decimal(430.0));
+    }
+
+    #[test]
+    fn rank_defaults_to_the_ordering_columns_not_the_whole_table() {
+        // Without a `Relation` argument the default relation is ALLSELECTED of the ORDERBY (and
+        // PARTITIONBY) columns, so the two Amount=20 rows share one relation row and both rank 2:
+        // [1, 3, 2, 4, 2]. The whole model table would number them 2 and 3 and skip to 4.
+        let ranked = eval_table("ADDCOLUMNS(Sales, \"R\", RANK(ORDERBY(Sales[Amount])))").expect("default relation");
+        assert_eq!(
+            ranked.column(ranked.column_index("R").expect("rank column")),
+            vec![Scalar::Integer(1), Scalar::Integer(3), Scalar::Integer(2), Scalar::Integer(4), Scalar::Integer(2)],
+            "the default relation holds distinct amounts only"
+        );
+    }
+
+    #[test]
+    fn rownumber_rejects_an_identity_that_matches_several_rows() {
+        // Two identical rows cannot be told apart, and ROWNUMBER numbers rows individually: picking
+        // the first match would silently number both rows 1. RANK keeps the tie, where both rows rank
+        // the same, so only ROWNUMBER rejects the unresolved identity.
+        let scratch = ModelTable {
+            name: "Scratch".into(),
+            columns: vec![
+                ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::String("East".into()), Scalar::Integer(10)],
+                vec![Scalar::String("East".into()), Scalar::Integer(10)],
+                vec![Scalar::String("West".into()), Scalar::Integer(20)],
+            ],
+        };
+        let mut model = model();
+        model.tables.push(scratch);
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate_table(&bound)
+        };
+        let error = run("ADDCOLUMNS(Scratch, \"N\", ROWNUMBER(Scratch, ORDERBY(Scratch[Amount])))").expect_err("ambiguous identity");
+        assert!(error.to_string().contains("more than one relation row"), "{error}");
+
+        let ranked = run("ADDCOLUMNS(Scratch, \"R\", RANK(Scratch, ORDERBY(Scratch[Amount])))").expect("a RANK tie is valid");
+        assert_eq!(ranked.column(ranked.column_index("R").expect("rank column")), vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(3)]);
+    }
+
+    #[test]
+    fn rank_with_a_keyword_relation_ignores_a_trailing_reset_literal() {
+        // `RANK(Sales, ORDERBY(...))` names its relation through the catalog's Text position, so the
+        // binder stores it as a keyword. A later positional Reset literal must not be taken as the
+        // relation and evaluated as a table.
+        let plain = scalar("SUMX(Sales, RANK(Sales, ORDERBY(Sales[Amount])))");
+        assert_eq!(scalar("SUMX(Sales, RANK(Sales, ORDERBY(Sales[Amount]), 0))"), plain);
+    }
+
+    #[test]
+    fn rank_handles_ties_and_dense_mode() {
+        // Amounts [10, 30, 20, 40, 20]: SKIP ranks are [1, 4, 2, 5, 2] = 14.
+        assert_eq!(scalar("SUMX(Sales, RANK(SKIP, Sales, ORDERBY(Sales[Amount])))"), Scalar::Decimal(14.0));
+        // DENSE ranks are [1, 3, 2, 4, 2] = 12.
+        assert_eq!(scalar("SUMX(Sales, RANK(DENSE, Sales, ORDERBY(Sales[Amount])))"), Scalar::Decimal(12.0));
+        // The default is SKIP.
+        assert_eq!(scalar("SUMX(Sales, RANK(Sales, ORDERBY(Sales[Amount])))"), Scalar::Decimal(14.0));
+    }
+
+    #[test]
+    fn rank_and_rownumber_partition_and_order_blanks() {
+        // Partitions by region: East [10 -> 1, 20 -> 2], West [30 -> 1], North [40 -> 1],
+        // South [20 -> 1]; sum = 6.
+        assert_eq!(scalar("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount]), DEFAULT, PARTITIONBY(Sales[Region])))"), Scalar::Decimal(6.0));
+        // Point values are [-5, blank, 1]. DEFAULT orders the blank between -5 and 1 (position 2).
+        assert_eq!(scalar("SUMX(Points, IF(Points[Value] = BLANK(), ROWNUMBER(Points, ORDERBY(Points[Value])), 0))"), Scalar::Decimal(2.0));
+        // LAST puts the blank at the end, FIRST at the beginning.
+        assert_eq!(scalar("SUMX(Points, IF(Points[Value] = BLANK(), ROWNUMBER(Points, ORDERBY(Points[Value]), LAST), 0))"), Scalar::Decimal(3.0));
+        assert_eq!(scalar("SUMX(Points, IF(Points[Value] = BLANK(), ROWNUMBER(Points, ORDERBY(Points[Value]), FIRST), 0))"), Scalar::Decimal(1.0));
+    }
+
+    #[test]
+    fn rank_partitions_text_case_insensitively() {
+        // "East" and "east" form one partition under the model collation: without the folded
+        // partition comparison the mixed-case spelling starts a new partition and is numbered 1
+        // instead of 2. The extra spelling keeps every existing assertion's partition intact.
+        let scratch = ModelTable {
+            name: "Scratch".into(),
+            columns: vec![
+                ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::String("East".into()), Scalar::Integer(10)],
+                vec![Scalar::String("east".into()), Scalar::Integer(20)],
+                vec![Scalar::String("West".into()), Scalar::Integer(30)],
+            ],
+        };
+        let mut model = model();
+        model.tables.push(scratch);
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate_table(&bound).expect("evaluates")
+        };
+        // Per-row numbers pin the folded partition rule: both spellings share one partition
+        // (East rows numbered 1, 2, West numbered 1), not just the same total.
+        let numbered = run("ADDCOLUMNS(Scratch, \"N\", ROWNUMBER(Scratch, ORDERBY(Scratch[Amount]), DEFAULT, PARTITIONBY(Scratch[Region])))");
+        assert_eq!(
+            numbered.column(numbered.column_index("N").expect("number column")),
+            vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(1)],
+            "East rows are numbered 1, 2 and West is 1"
+        );
+
+        // `RANK` reads the same partition comparison: split spellings would rank every row 1.
+        let ranked = run("ADDCOLUMNS(Scratch, \"R\", RANK(Scratch, ORDERBY(Scratch[Amount]), PARTITIONBY(Scratch[Region])))");
+        let ranks: Vec<f64> =
+            ranked.column(ranked.column_index("R").expect("rank column")).iter().map(|value| value.to_number().unwrap_or(f64::NAN)).collect();
+        assert_eq!(ranks, vec![1.0, 2.0, 1.0], "East rows rank 1 and 2 inside one folded partition");
+    }
+
+    #[test]
+    fn rank_is_blank_when_the_current_row_is_not_in_the_relation() {
+        // "If a match cannot be found then the rank is blank" (RANK docs), and ROWNUMBER's documented
+        // unmatched-row result is BLANK too. The relation keeps only West rows, so the
+        // East/North/South rows have no rank or number; a surrounding ADDCOLUMNS must not abort.
+        let ranked = eval_table(
+            "ADDCOLUMNS(Sales, \"R\", RANK(FILTER(Sales, Sales[Region] = \"West\"), ORDERBY(Sales[Amount]), MATCHBY(Sales[Amount], Sales[Region])))",
+        )
+        .expect("RANK with an unmatched row");
+        assert_eq!(
+            ranked.column(ranked.column_index("R").expect("rank column")),
+            vec![Scalar::Blank, Scalar::Integer(1), Scalar::Blank, Scalar::Blank, Scalar::Blank]
+        );
+        let numbered = eval_table(
+        "ADDCOLUMNS(Sales, \"N\", ROWNUMBER(FILTER(Sales, Sales[Region] = \"West\"), ORDERBY(Sales[Amount]), MATCHBY(Sales[Amount], Sales[Region])))",
+    )
+    .expect("ROWNUMBER with an unmatched row");
+        assert_eq!(
+            numbered.column(numbered.column_index("N").expect("number column")),
+            vec![Scalar::Blank, Scalar::Integer(1), Scalar::Blank, Scalar::Blank, Scalar::Blank],
+            "an unmatched row is BLANK, not an error"
+        );
+    }
+
+    #[test]
+    fn rank_matches_the_current_row_within_its_partition() {
+        // `MATCHBY` identifies the row together with `PARTITIONBY`: ID 1 exists in both partitions,
+        // and the West row must rank inside West (1), not by East's ID 1 row (2).
+        let scratch = ModelTable {
+            name: "Scratch".into(),
+            columns: vec![
+                ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "ID".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::String("East".into()), Scalar::Integer(1), Scalar::Integer(30)],
+                vec![Scalar::String("East".into()), Scalar::Integer(2), Scalar::Integer(10)],
+                vec![Scalar::String("West".into()), Scalar::Integer(1), Scalar::Integer(20)],
+            ],
+        };
+        let mut model = model();
+        model.tables.push(scratch);
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let src = "ADDCOLUMNS(Scratch, \"R\", RANK(DENSE, Scratch, ORDERBY(Scratch[Amount]), PARTITIONBY(Scratch[Region]), MATCHBY(Scratch[ID])))";
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let ranked = evaluator.evaluate_table(&bound).expect("evaluates");
+        assert_eq!(ranked.column(ranked.column_index("R").expect("rank column")), vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::Integer(1)]);
+    }
+
+    #[test]
+    fn rank_is_blank_without_a_current_row() {
+        // "RANK returns a blank value for total rows": outside a row context and without a
+        // single-value filter there is no row to rank. ROWNUMBER's unmatched row is BLANK too.
+        assert_eq!(eval("RANK(SKIP, Sales, ORDERBY(Sales[Amount]))"), Ok(Scalar::Blank));
+        assert_eq!(eval("RANK(\"SKIP\", Sales, ORDERBY(Sales[Amount]))"), Ok(Scalar::Blank));
+        assert_eq!(eval("ROWNUMBER(Sales, ORDERBY(Sales[Amount]))"), Ok(Scalar::Blank));
+    }
+
+    #[test]
+    fn rank_matchby_keeps_blank_distinct_from_zero() {
+        // BLANK is its own identity: the BLANK-ID row must not match the ID-0 row when RANK looks up
+        // the current row, or it would receive that row's rank instead of its own.
+        let scratch = ModelTable {
+            name: "Scratch".into(),
+            columns: vec![
+                ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "ID".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::String("East".into()), Scalar::Integer(0), Scalar::Integer(10)],
+                vec![Scalar::String("East".into()), Scalar::Blank, Scalar::Integer(20)],
+            ],
+        };
+        let mut model = model();
+        model.tables.push(scratch);
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let src = "ADDCOLUMNS(Scratch, \"R\", RANK(DENSE, Scratch, ORDERBY(Scratch[Amount]), PARTITIONBY(Scratch[Region]), MATCHBY(Scratch[ID])))";
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let ranked = evaluator.evaluate_table(&bound).expect("evaluates");
+        assert_eq!(
+            ranked.column(ranked.column_index("R").expect("rank column")),
+            vec![Scalar::Integer(1), Scalar::Integer(2)],
+            "the BLANK-ID row ranks by its own Amount instead of matching the ID-0 row"
+        );
+    }
+
+    #[test]
+    fn rank_matchby_keeps_large_integers_distinct() {
+        // 9007199254740992 and 9007199254740993 share an f64, so a value comparison would let the
+        // second row match the first row's identity and take its rank.
+        let scratch = ModelTable {
+            name: "Scratch".into(),
+            columns: vec![
+                ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "ID".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::String("East".into()), Scalar::Integer(9_007_199_254_740_992), Scalar::Integer(10)],
+                vec![Scalar::String("East".into()), Scalar::Integer(9_007_199_254_740_993), Scalar::Integer(20)],
+            ],
+        };
+        let mut model = model();
+        model.tables.push(scratch);
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let src = "ADDCOLUMNS(Scratch, \"R\", RANK(DENSE, Scratch, ORDERBY(Scratch[Amount]), PARTITIONBY(Scratch[Region]), MATCHBY(Scratch[ID])))";
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let ranked = evaluator.evaluate_table(&bound).expect("evaluates");
+        assert_eq!(
+            ranked.column(ranked.column_index("R").expect("rank column")),
+            vec![Scalar::Integer(1), Scalar::Integer(2)],
+            "the large-ID row ranks by its own Amount instead of matching the rounded identity"
+        );
+    }
+
+    #[test]
+    fn rank_keeps_large_integer_partitions_distinct() {
+        // 9007199254740992 and 9007199254740993 share an f64, so a value comparison would treat the
+        // two single-row partitions as one and number the second row 2; the exact partition keys keep
+        // them apart and each row ranks 1.
+        let scratch = ModelTable {
+            name: "Scratch".into(),
+            columns: vec![
+                ModelColumn { name: "Partition".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::Integer(9_007_199_254_740_992), Scalar::Integer(10)],
+                vec![Scalar::Integer(9_007_199_254_740_993), Scalar::Integer(20)],
+            ],
+        };
+        let mut model = model();
+        model.tables.push(scratch);
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let src = "ADDCOLUMNS(Scratch, \"R\", RANK(DENSE, Scratch, ORDERBY(Scratch[Amount]), PARTITIONBY(Scratch[Partition])))";
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let ranked = evaluator.evaluate_table(&bound).expect("evaluates");
+        assert_eq!(
+            ranked.column(ranked.column_index("R").expect("rank column")),
+            vec![Scalar::Integer(1), Scalar::Integer(1)],
+            "each single-row partition ranks 1"
+        );
+    }
+
+    #[test]
+    fn info_storage_tables_has_the_documented_schema() {
+        let table = match eval_table("INFO.STORAGETABLES()") {
+            Ok(table) => table,
+            Err(error) => panic!("INFO.STORAGETABLES failed: {error}"),
+        };
+        let names: Vec<&str> = table.columns.iter().map(|column| column.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Database_Name",
+                "Cube_Name",
+                "Measure_Group_Name",
+                "Dimension_Name",
+                "Table_ID",
+                "Table_Partitions_Count",
+                "Hint_Table_Type",
+                "Rows_Count",
+                "RIViolation_Count",
+            ]
+        );
+        assert!(table.rows.is_empty());
+
+        let restricted = eval_table("INFO.STORAGETABLES(\"DATABASE_NAME\", \"Sales\")").expect("restricted storage tables");
+        assert_eq!(restricted.columns, table.columns);
+        assert!(restricted.rows.is_empty());
+
+        assert!(eval_table("INFO.STORAGETABLES(\"DATABASE_NAME\")").is_err());
+    }
+
+    #[test]
+    fn sample_cartesian_points_by_cover_drops_overlapping_points() {
+        // 3x3 cell grid (Size 9) over x/y in [0, 2]: the two (0,0) points share a cell, and the
+        // remaining points fall on distinct cells.
+        let table = match eval_table("SAMPLECARTESIANPOINTSBYCOVER(9, Sales, Sales[X], Sales[Y])") {
+            Ok(table) => table,
+            Err(error) => panic!("sampling failed: {error}"),
+        };
+        assert_eq!(table.rows.len(), 3);
+        assert_eq!(table.columns.len(), 6);
+        let answers: Vec<Scalar> = table.rows.iter().filter_map(|row| row.get(3).cloned()).collect();
+        assert_eq!(answers, vec![Scalar::Integer(0), Scalar::Integer(1), Scalar::Integer(2)]);
+
+        // A 10x10 grid keeps one point per distinct coordinate, so only the exact duplicate is gone.
+        let fine = eval_table("SAMPLECARTESIANPOINTSBYCOVER(100, Sales, Sales[X], Sales[Y])").expect("fine sample");
+        assert_eq!(fine.rows.len(), 4);
+
+        // Large radii cover neighbouring cells, so a single point covers the whole sample space.
+        let covered = eval_table("SAMPLECARTESIANPOINTSBYCOVER(9, Sales, Sales[X], Sales[Y], Sales[Radius])").expect("radius sample");
+        assert_eq!(covered.rows.len(), 1);
+
+        // MaxMinRatio clamps the smallest drawn radius to 5/2, which still covers the grid.
+        let ratio = eval_table("SAMPLECARTESIANPOINTSBYCOVER(9, Sales, Sales[X], Sales[Y], Sales[Radius], 2)").expect("ratio sample");
+        assert_eq!(ratio.rows.len(), 1);
+
+        assert!(eval_table("SAMPLECARTESIANPOINTSBYCOVER(0, Sales, Sales[X], Sales[Y])").is_err());
+    }
+}

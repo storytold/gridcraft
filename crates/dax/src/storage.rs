@@ -2006,18 +2006,24 @@ fn run_length_i64(values: &[i64]) -> Option<(Vec<i64>, Vec<usize>)> {
     if values.is_empty() {
         return None;
     }
-    let mut runs: Vec<i64> = Vec::new();
-    let mut offsets: Vec<usize> = Vec::new();
+    // Count the runs before allocating: a high-entropy column has one run per value, and building
+    // the vectors first would allocate the whole encoding only to discard it.
+    let runs = 1 + values.windows(2).filter(|pair| pair[0] != pair[1]).count();
+    let encoded = runs.checked_mul(std::mem::size_of::<i64>())?.checked_add(runs.checked_add(1)?.checked_mul(std::mem::size_of::<usize>())?)?;
+    let plain = values.len().checked_mul(std::mem::size_of::<i64>())?;
+    if encoded.saturating_add(MIN_ENCODING_SAVING) > plain {
+        return None;
+    }
+    let mut run_values: Vec<i64> = Vec::with_capacity(runs);
+    let mut offsets: Vec<usize> = Vec::with_capacity(runs + 1);
     for (row, value) in values.iter().enumerate() {
-        if runs.last() != Some(value) {
-            runs.push(*value);
+        if run_values.last() != Some(value) {
+            run_values.push(*value);
             offsets.push(row);
         }
     }
     offsets.push(values.len());
-    let encoded = runs.len().checked_mul(std::mem::size_of::<i64>())?.checked_add(offsets.len().checked_mul(std::mem::size_of::<usize>())?)?;
-    let plain = values.len().checked_mul(std::mem::size_of::<i64>())?;
-    (encoded.saturating_add(MIN_ENCODING_SAVING) <= plain).then_some((runs, offsets))
+    Some((run_values, offsets))
 }
 
 /// Run-length encodes a boolean vector under the same size rule as [`run_length_i64`].
@@ -2025,16 +2031,22 @@ fn run_length_bool(values: &[bool]) -> Option<(Vec<bool>, Vec<usize>)> {
     if values.is_empty() {
         return None;
     }
-    let mut runs: Vec<bool> = Vec::new();
-    let mut offsets: Vec<usize> = Vec::new();
+    // As with `run_length_i64`, count first: alternating booleans have one run per value, so the
+    // size check can reject them before the two vectors are allocated.
+    let runs = 1 + values.windows(2).filter(|pair| pair[0] != pair[1]).count();
+    let encoded = runs.checked_add(runs.checked_add(1)?.checked_mul(std::mem::size_of::<usize>())?)?;
+    let plain = values.len();
+    if encoded.saturating_add(MIN_ENCODING_SAVING) > plain {
+        return None;
+    }
+    let mut run_values: Vec<bool> = Vec::with_capacity(runs);
+    let mut offsets: Vec<usize> = Vec::with_capacity(runs + 1);
     for (row, value) in values.iter().enumerate() {
-        if runs.last() != Some(value) {
-            runs.push(*value);
+        if run_values.last() != Some(value) {
+            run_values.push(*value);
             offsets.push(row);
         }
     }
     offsets.push(values.len());
-    let encoded = runs.len().checked_add(offsets.len().checked_mul(std::mem::size_of::<usize>())?)?;
-    let plain = values.len();
-    (encoded.saturating_add(MIN_ENCODING_SAVING) <= plain).then_some((runs, offsets))
+    Some((run_values, offsets))
 }

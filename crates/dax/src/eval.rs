@@ -576,11 +576,16 @@ impl<'a> Evaluator<'a> {
             BoundExpr::Keyword(name) => Ok(Scalar::String(name.clone())),
             BoundExpr::VarReturn { vars, body } => {
                 let saved = ctx.vars.len();
-                for var in vars {
-                    let value = self.eval(&var.expr, ctx)?;
-                    ctx.vars.push(value);
-                }
-                let result = self.eval(body, ctx);
+                // The initializers and the body are one fallible operation: a failing initializer
+                // must not leave its earlier bindings in `ctx.vars`, or a fallback that pushes a
+                // variable at the same slot would read the stale value.
+                let result = (|| {
+                    for var in vars {
+                        let value = self.eval(&var.expr, ctx)?;
+                        ctx.vars.push(value);
+                    }
+                    self.eval(body, ctx)
+                })();
                 ctx.vars.truncate(saved);
                 result
             }
@@ -1111,6 +1116,26 @@ impl<'a> Evaluator<'a> {
                 return Ok(Scalar::Blank);
             }
             "SELECTEDVALUE" => {
+                // `SELECTEDVALUE(column, alternate)` is `IF(HASONEVALUE(column), VALUES(column),
+                // alternate)`: the answer is the single value visible in the filter context, not
+                // the scalar a direct filter or row frame happens to expose.
+                if let Some((table, column)) = self.resolve_column(args.first().ok_or_else(|| EvalError::new("SELECTEDVALUE needs a column"))?) {
+                    let values = match self.storage_distinct_values(table, column, &ctx.filters) {
+                        Some(values) => values,
+                        None => {
+                            let filtered = self.table(table, &ctx.filters);
+                            filtered.column(column)
+                        }
+                    };
+                    let distinct: BTreeSet<ScalarKey> = values.iter().map(distinct_key).collect();
+                    if distinct.len() == 1 {
+                        return Ok(values.into_iter().next().unwrap_or(Scalar::Blank));
+                    }
+                    return match args.get(1) {
+                        Some(alternative) => self.eval(alternative, ctx),
+                        None => Ok(Scalar::Blank),
+                    };
+                }
                 let value = self.eval(args.first().ok_or_else(|| EvalError::new("SELECTEDVALUE needs a column"))?, ctx);
                 return match value {
                     Ok(value) if !value.is_blank() => Ok(value),
@@ -1235,6 +1260,11 @@ impl<'a> Evaluator<'a> {
                         .map(|table| table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect())
                         .unwrap_or_default();
                     return Ok(TableValue::new(columns, rows).with_lineage(*lineage));
+                }
+                // `RELATEDTABLE` is the no-modifier form of `CALCULATETABLE`: without a row frame
+                // it returns the table in the current filter context instead of demanding a frame.
+                if ctx.rows.last().is_none() {
+                    return self.eval_table(argument, ctx);
                 }
                 let table = self.eval_table(argument, ctx)?;
                 let Some(frame) = ctx.rows.last() else {
@@ -1378,10 +1408,22 @@ impl<'a> Evaluator<'a> {
                 for (position, row) in table.rows.iter().enumerate() {
                     ctx.rows.push(frame_for_at(self, &table, row, position));
                     let mut out = if select { Vec::new() } else { row.clone() };
+                    let mut failure = None;
                     for expr in &expressions {
-                        out.push(self.eval(expr, ctx)?);
+                        match self.eval(expr, ctx) {
+                            Ok(value) => out.push(value),
+                            Err(error) => {
+                                failure = Some(error);
+                                break;
+                            }
+                        }
                     }
+                    // The frame belongs to this row even when a projection fails: pop it before
+                    // propagating, or an enclosing IFERROR would read the leaked inner row.
                     ctx.rows.pop();
+                    if let Some(error) = failure {
+                        return Err(error);
+                    }
                     rows.push(out);
                 }
                 // A projected table's columns are new names, so it loses the source lineage; the
@@ -1414,19 +1456,28 @@ impl<'a> Evaluator<'a> {
                 Ok(TableValue::new(left.columns, rows))
             }
             "CROSSJOIN" => {
-                let left = self.eval_table(args.first().ok_or_else(|| EvalError::new("CROSSJOIN needs tables"))?, ctx)?;
-                let right = self.eval_table(args.get(1).ok_or_else(|| EvalError::new("CROSSJOIN needs tables"))?, ctx)?;
-                let mut columns = left.columns.clone();
-                columns.extend(right.columns.clone());
-                let mut rows = Vec::new();
-                for l in &left.rows {
-                    for r in &right.rows {
-                        let mut row = l.clone();
-                        row.extend(r.clone());
-                        rows.push(row);
+                let mut tables = args.iter();
+                let Some(first) = tables.next() else {
+                    return Ok(TableValue::new(Vec::new(), Vec::new()));
+                };
+                let mut result = self.eval_table(first, ctx)?;
+                // The Cartesian product folds over every input, not only the first two: each step
+                // keeps the previous argument order and multiplies the current rows.
+                for arg in tables {
+                    let right = self.eval_table(arg, ctx)?;
+                    let mut columns = result.columns.clone();
+                    columns.extend(right.columns.clone());
+                    let mut rows = Vec::with_capacity(result.rows.len().saturating_mul(right.rows.len()));
+                    for left_row in &result.rows {
+                        for right_row in &right.rows {
+                            let mut row = left_row.clone();
+                            row.extend(right_row.clone());
+                            rows.push(row);
+                        }
                     }
+                    result = TableValue::new(columns, rows);
                 }
-                Ok(TableValue::new(columns, rows))
+                Ok(result)
             }
             "TOPN" => {
                 let n = self.eval(args.first().ok_or_else(|| EvalError::new("TOPN needs N"))?, ctx)?.to_number().unwrap_or(0.0).max(0.0) as usize;
@@ -1460,10 +1511,22 @@ impl<'a> Evaluator<'a> {
                 for row in &table.rows {
                     ctx.rows.push(frame_for(self, &table, row));
                     let mut keys = Vec::with_capacity(pairs.len());
+                    let mut failure = None;
                     for (expr, _) in &pairs {
-                        keys.push(self.eval(expr, ctx)?);
+                        match self.eval(expr, ctx) {
+                            Ok(value) => keys.push(value),
+                            Err(error) => {
+                                failure = Some(error);
+                                break;
+                            }
+                        }
                     }
+                    // Pop the sort-key frame before propagating a failure, as `aggregate_x` does:
+                    // an enclosing IFERROR must see the outer row, not the TOPN candidate.
                     ctx.rows.pop();
+                    if let Some(error) = failure {
+                        return Err(error);
+                    }
                     scored.push((keys, row.clone()));
                 }
                 scored.sort_by(|(left, _), (right, _)| compare_order_keys(left, right, &descending));
@@ -1496,9 +1559,60 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(TableValue::new(columns, out))
             }
-            "TREATAS" => self.eval_table(args.first().ok_or_else(|| EvalError::new("TREATAS needs a table"))?, ctx),
+            "TREATAS" => self.treatas_table(args, ctx),
             _ => self.call_categories_table(name, args, ctx).unwrap_or_else(|| Err(EvalError::not_implemented(name))),
         }
+    }
+
+    /// Table-valued `TREATAS`: map the source columns onto their targets, keep the values the
+    /// target columns actually hold, and record the target lineage.
+    fn treatas_table(&self, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
+        let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("TREATAS needs a table"))?, ctx)?;
+        let targets: Vec<(usize, usize)> = args[1..]
+            .iter()
+            .map(|arg| self.resolve_column(arg).ok_or_else(|| EvalError::new("TREATAS needs column references")))
+            .collect::<Result<_, _>>()?;
+        if targets.len() != table.columns.len() {
+            return Err(EvalError::new("TREATAS needs one target column per table column"));
+        }
+        // The returned table carries the target lineage and drops values the target columns never
+        // hold: such a value filters nothing, so it is not part of the table-valued result either.
+        let mut columns = Vec::with_capacity(targets.len());
+        let mut origins = Vec::with_capacity(targets.len());
+        for &(target_table, target_column) in &targets {
+            let name = self
+                .model
+                .tables
+                .get(target_table)
+                .and_then(|model_table| model_table.columns.get(target_column))
+                .map(|column| column.name.clone())
+                .unwrap_or_default();
+            columns.push(TableColumn { name });
+            origins.push(Some((target_table, target_column)));
+        }
+        let mut by_table: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (position, &(target_table, _)) in targets.iter().enumerate() {
+            by_table.entry(target_table).or_default().push(position);
+        }
+        let mut allowed: BTreeMap<usize, BTreeSet<Vec<ScalarKey>>> = BTreeMap::new();
+        for (target_table, positions) in &by_table {
+            let source = self.table(*target_table, &ctx.filters);
+            let keys: BTreeSet<Vec<ScalarKey>> =
+                source.rows.iter().map(|row| positions.iter().filter_map(|position| row.get(*position)).map(distinct_key).collect()).collect();
+            allowed.insert(*target_table, keys);
+        }
+        let rows = table
+            .rows
+            .into_iter()
+            .filter(|row| {
+                by_table.iter().all(|(target_table, positions)| {
+                    let tuple: Vec<ScalarKey> = positions.iter().filter_map(|position| row.get(*position)).map(distinct_key).collect();
+                    allowed.get(target_table).is_some_and(|keys| keys.contains(&tuple))
+                })
+            })
+            .collect();
+        let lineage = if by_table.len() == 1 { targets.first().map(|(table, _)| *table) } else { None };
+        Ok(TableValue::new(columns, rows).with_lineage_if(lineage).with_column_origins(origins))
     }
 
     /// Runs the family modules for table functions the core switch does not handle.
@@ -1797,6 +1911,12 @@ impl<'a> Evaluator<'a> {
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "ALL" || spec.name == "REMOVEFILTERS" => {
+                if args.is_empty() {
+                    // `REMOVEFILTERS()` with no arguments clears every column and tuple filter.
+                    // Relationship overrides are not filters and stay in place.
+                    filters.clear();
+                    return Ok(());
+                }
                 if args.first().is_some_and(|arg| matches!(arg, BoundExpr::Column { .. })) {
                     // ALL(column)/REMOVEFILTERS(column) clears only the named columns' filters.
                     for arg in args {
@@ -2240,6 +2360,22 @@ fn in_equals(left: &Scalar, right: &Scalar) -> bool {
     }
 }
 
+/// Exact `Integer` addition, subtraction and multiplication when the result fits, so values above
+/// 2^53 are not rounded through `f64` first. Returns `None` for other operators, other operand
+/// types, or an overflow that must take the decimal path.
+fn exact_integer_arithmetic(op: BinaryOp, left: &Scalar, right: &Scalar) -> Option<Scalar> {
+    let (Scalar::Integer(a), Scalar::Integer(b)) = (left, right) else {
+        return None;
+    };
+    let value = match op {
+        BinaryOp::Add => a.checked_add(*b),
+        BinaryOp::Sub => a.checked_sub(*b),
+        BinaryOp::Mul => a.checked_mul(*b),
+        _ => None,
+    }?;
+    Some(Scalar::Integer(value))
+}
+
 fn binary(op: BinaryOp, left: Scalar, right: Scalar) -> Result<Scalar, EvalError> {
     match op {
         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Pow => {
@@ -2250,6 +2386,12 @@ fn binary(op: BinaryOp, left: Scalar, right: Scalar) -> Result<Scalar, EvalError
             }
             if matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Div) && left.is_blank() && right.is_blank() {
                 return Ok(Scalar::Blank);
+            }
+            // Whole-number addition, subtraction and multiplication stay exact: the `f64` route
+            // rounds above 2^53 before the result is cast back. A checked overflow falls through
+            // to the decimal path instead of returning a saturated or rounded integer.
+            if let Some(value) = exact_integer_arithmetic(op, &left, &right) {
+                return Ok(value);
             }
             let a = left.to_number().ok_or_else(|| EvalError::new("arithmetic needs numbers"))?;
             let b = right.to_number().ok_or_else(|| EvalError::new("arithmetic needs numbers"))?;
@@ -2271,9 +2413,6 @@ fn binary(op: BinaryOp, left: Scalar, right: Scalar) -> Result<Scalar, EvalError
             };
             if value.is_nan() {
                 return Ok(Scalar::Blank);
-            }
-            if matches!(left, Scalar::Integer(_)) && matches!(right, Scalar::Integer(_)) && !matches!(op, BinaryOp::Div | BinaryOp::Pow) {
-                return Ok(Scalar::Integer(value as i64));
             }
             Ok(Scalar::Decimal(value))
         }
@@ -2343,6 +2482,72 @@ fn find_text(haystack: &str, needle: &str, start: usize, insensitive: bool) -> O
     (0..=folded.len() - span)
         .find(|&position| folded[position].0 >= start && folded[position..position + span].iter().map(|(_, lower)| *lower).eq(target.iter().copied()))
         .map(|position| folded[position].0)
+}
+
+/// Finds `pattern` in `text` from character position `start` using Excel wildcards: `?` matches one
+/// character, `*` matches any run and `~` escapes the following wildcard. Like `SEARCH`, the match
+/// ignores case. The returned index counts characters of the original text, so it is already the
+/// 0-based position the caller reports as 1-based.
+fn wildcard_text_position(text: &str, pattern: &str, start: usize) -> Option<usize> {
+    let haystack: Vec<char> = text.chars().collect();
+    let pattern: Vec<char> = pattern.chars().collect();
+    if start > haystack.len() {
+        return None;
+    }
+    (start..=haystack.len()).find(|begin| wildcard_matches_at(&haystack[*begin..], &pattern))
+}
+
+/// Whether `pattern` matches a prefix of `text`, with greedy single-star backtracking.
+fn wildcard_matches_at(text: &[char], pattern: &[char]) -> bool {
+    let (mut t, mut p) = (0usize, 0usize);
+    let mut star: Option<(usize, usize)> = None;
+    while t < text.len() && p < pattern.len() {
+        let matched = match pattern.get(p) {
+            Some('*') => {
+                star = Some((p, t));
+                p += 1;
+                continue;
+            }
+            Some('?') => {
+                t += 1;
+                p += 1;
+                true
+            }
+            Some('~') if p + 1 < pattern.len() => {
+                if fold_eq(text[t], pattern[p + 1]) {
+                    t += 1;
+                    p += 2;
+                    true
+                } else {
+                    false
+                }
+            }
+            Some(&literal) if fold_eq(text[t], literal) => {
+                t += 1;
+                p += 1;
+                true
+            }
+            Some(_) | None => false,
+        };
+        if !matched {
+            let Some((star_pattern, star_text)) = star else { return false };
+            if star_text + 1 > text.len() {
+                return false;
+            }
+            p = star_pattern + 1;
+            t = star_text + 1;
+            star = Some((star_pattern, star_text + 1));
+        }
+    }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
+}
+
+/// Case-insensitive equality of one character, matching `SEARCH`'s collation.
+fn fold_eq(left: char, right: char) -> bool {
+    left.to_lowercase().eq(right.to_lowercase())
 }
 
 /// `CEILING`/`ISO.CEILING`: the closest multiple of `significance` at or above `value`.
@@ -2418,7 +2623,13 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
             let haystack = text(1)?;
             let start = if args.len() > 2 { number(2)?.max(1.0) as usize - 1 } else { 0 };
             let insensitive = name.eq_ignore_ascii_case("SEARCH");
-            match find_text(&haystack, &needle, start, insensitive) {
+            // `SEARCH` interprets `?`/`*` wildcards and `~` escapes; `FIND` stays literal.
+            let position = if insensitive && needle.chars().any(|c| matches!(c, '*' | '?' | '~')) {
+                wildcard_text_position(&haystack, &needle, start)
+            } else {
+                find_text(&haystack, &needle, start, insensitive)
+            };
+            match position {
                 Some(index) => Ok(Scalar::Integer((index + 1) as i64)),
                 // DAX raises an error for absent text unless a `NotFoundValue` was supplied.
                 None => match args.get(3) {
