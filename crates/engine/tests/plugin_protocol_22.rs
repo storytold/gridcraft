@@ -20,7 +20,15 @@ const PLUGIN: &str = "org.gridcraft.test-protocol-21";
 type Case = (&'static str, fn(&std::path::Path));
 
 fn main() {
-    if std::env::args().any(|a| a == "--serve-plugin") {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--list") {
+        // nextest lists a custom harness's tests from `--list --format terse`: one `<name>: test`.
+        if !args.iter().any(|a| a == "--ignored") {
+            println!("plugin_protocol_22: test");
+        }
+        return;
+    }
+    if args.iter().any(|a| a == "--serve-plugin") {
         serve();
         return;
     }

@@ -11,7 +11,15 @@ use serde_json::{Value as Json, json};
 const PLUGIN: &str = "org.gridcraft.test-engine";
 
 fn main() {
-    if std::env::args().any(|a| a == "--serve-plugin") {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--list") {
+        // nextest lists a custom harness's tests from `--list --format terse`: one `<name>: test`.
+        if !args.iter().any(|a| a == "--ignored") {
+            println!("plugins: test");
+        }
+        return;
+    }
+    if args.iter().any(|a| a == "--serve-plugin") {
         serve();
         return;
     }
