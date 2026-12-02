@@ -1335,13 +1335,28 @@ fn read_rgba(fill: &El) -> Option<[u8; 4]> {
     Some([rgb[0], rgb[1], rgb[2], (alpha * 255.0 / 100000.0).round() as u8])
 }
 
+/// One `a:pattFill` colour child: any supported DrawingML colour resolved against the default
+/// theme, keeping the colour's own alpha. Absent or unsupported, the caller's default applies.
+fn pattern_colour(fill: &El, name: &str) -> Option<[u8; 4]> {
+    let holder = fill.child(name)?;
+    let rgb = dml_color(holder)?.resolve(&Default::default())?;
+    let alpha = ["srgbClr", "schemeClr", "sysClr"]
+        .iter()
+        .find_map(|tag| holder.child(tag))
+        .and_then(|color| color.child_val("alpha"))
+        .and_then(|value| value.parse::<f32>().ok())
+        .unwrap_or(100000.0)
+        .clamp(0.0, 100000.0);
+    Some([rgb[0], rgb[1], rgb[2], (alpha * 255.0 / 100000.0).round() as u8])
+}
+
 /// An `a:pattFill`: its `prst` and its foreground/background colours. A preset outside
 /// [`gridcraft_model::PATTERN_PRESETS`] reads as absent; a missing colour keeps the default.
 fn read_pattern(fill: &El) -> Option<ChartPattern> {
     let preset = fill.attr("prst")?.to_string();
     let fallback = ChartPattern::default();
-    let foreground = fill.child("fgClr").and_then(read_rgba).unwrap_or(fallback.foreground);
-    let background = fill.child("bgClr").and_then(read_rgba).unwrap_or(fallback.background);
+    let foreground = pattern_colour(fill, "fgClr").unwrap_or(fallback.foreground);
+    let background = pattern_colour(fill, "bgClr").unwrap_or(fallback.background);
     ChartPattern { preset, foreground, background }.sanitized()
 }
 
@@ -3430,6 +3445,9 @@ fn axis_xml(a: &Ax<'_>, chart: &Chart, sink: &mut dyn PictureSink) -> String {
     }
     let _ = write!(s, "</c:scaling><c:delete val=\"{}\"/><c:axPos val=\"{}\"/>", a.delete as u8, a.pos);
     let scatter = matches!(chart.kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
+    // A scatter or bubble value axis lying along the bottom or top is the *horizontal* axis even
+    // though it is not a category axis; a horizontal bar chart's value axis stays in the Y roles.
+    let x_roles = a.cat || (scatter && matches!(a.pos, "b" | "t"));
     let category_grid = if scatter { matches!(a.pos, "b" | "t") } else { a.cat };
     if a.grid || (a.id <= 2 && category_grid && chart.format.vertical_gridlines) {
         // Stroke names follow visual orientation; visibility remains category/value-role based.
@@ -3442,7 +3460,7 @@ fn axis_xml(a: &Ax<'_>, chart: &Chart, sink: &mut dyn PictureSink) -> String {
         }
     }
     if let Some(t) = a.title {
-        let role = if a.cat { "x_axis_title" } else { "y_axis_title" };
+        let role = if x_roles { "x_axis_title" } else { "y_axis_title" };
         s.push_str(&title_xml(t, chart.format.text.get(role), sink));
     }
     let _ = write!(
@@ -3459,7 +3477,7 @@ fn axis_xml(a: &Ax<'_>, chart: &Chart, sink: &mut dyn PictureSink) -> String {
         sink,
     ));
     if a.id <= 2 {
-        let role = if a.cat { "x_axis" } else { "y_axis" };
+        let role = if x_roles { "x_axis" } else { "y_axis" };
         s.push_str(&text_txpr_with(chart.format.text.get(role), "c", sink));
     }
     let _ = write!(s, "<c:crossAx val=\"{}\"/><c:crosses val=\"{}\"/>", a.cross, if a.crosses_max { "max" } else { "autoZero" });

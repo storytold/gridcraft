@@ -102,6 +102,20 @@ fn a_chart_with_default_text_writes_no_text_properties() {
     assert!(!xml.contains("txPr"), "{xml}");
 }
 
+/// On a scatter chart both axes are value axes; the one along the bottom is still the horizontal
+/// axis, so its text style must round-trip through the X roles.
+#[test]
+fn a_scatter_horizontal_value_axis_keeps_the_x_text_role() {
+    let mut ch = chart();
+    ch.kind = ChartKind::Scatter;
+    ch.series = vec![Series { values: "Data!$B$2:$B$4".into(), ..Default::default() }];
+    ch.format.text.insert("x_axis".into(), ChartTextFormat { size: Some(18.0), ..Default::default() });
+    ch.format.text.insert("y_axis".into(), ChartTextFormat { size: Some(10.0), ..Default::default() });
+    let back = read(&without_extension(&written(&ch)));
+    assert_eq!(back.format.text.get("x_axis").and_then(|t| t.size), Some(18.0), "the X style survives the round trip");
+    assert_eq!(back.format.text.get("y_axis").and_then(|t| t.size), Some(10.0));
+}
+
 #[test]
 fn native_text_properties_override_stored_ones() {
     let ch = styled();

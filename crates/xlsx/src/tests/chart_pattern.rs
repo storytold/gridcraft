@@ -205,6 +205,19 @@ fn a_default_chart_writes_no_pattern() {
     assert!(!plain.contains("pattFill"), "{plain}");
 }
 
+/// A `schemeClr` in `a:pattFill` is a supported colour: it resolves against the workbook theme
+/// instead of silently becoming the default colour.
+#[test]
+fn a_pattern_resolves_theme_colours() {
+    let sp = r#"<c:spPr><a:pattFill prst="upDiag"><a:fgClr><a:schemeClr val="accent1"/></a:fgClr><a:bgClr><a:schemeClr val="bg1"/></a:bgClr></a:pattFill></c:spPr>"#;
+    let back = read(&native_chart(sp, "", None));
+    let pattern = back.format.plot_area.pattern.as_ref().expect("the native pattern is read");
+    let accent = gridcraft_model::Color::Theme(4, 0).resolve(&Default::default()).expect("accent1");
+    let background = gridcraft_model::Color::Theme(0, 0).resolve(&Default::default()).expect("bg1");
+    assert_eq!(pattern.foreground, [accent[0], accent[1], accent[2], 255], "{pattern:?}");
+    assert_eq!(pattern.background, [background[0], background[1], background[2], 255], "{pattern:?}");
+}
+
 #[test]
 fn chartex_series_patterns_round_trip() {
     let mut ch = chart();
