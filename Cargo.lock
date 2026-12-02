@@ -2918,7 +2918,7 @@ dependencies = [
  "gridcraft-mcp",
  "gridcraft-sandbox",
  "log",
- "quick-xml 0.41.0",
+ "quick-xml 0.42.0",
  "serde_json",
  "zip",
 ]
@@ -2926,6 +2926,17 @@ dependencies = [
 [[package]]
 name = "gridcraft-core"
 version = "0.20.0"
+dependencies = [
+ "chrono",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "gridcraft-dax"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "js-sys",
@@ -3115,7 +3126,7 @@ dependencies = [
  "gridcraft-functions",
  "gridcraft-math",
  "gridcraft-model",
- "quick-xml 0.41.0",
+ "quick-xml 0.42.0",
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "zip",
