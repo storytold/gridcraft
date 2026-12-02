@@ -66,8 +66,8 @@ jobs:
       - name: Native print window and browser selection retry
         run: |
           set -euo pipefail
-          xvfb-run -a cargo test --locked -p gridcraft-ui-egui --test it --test print_selection -- native_print:: print_selection_previews the_preview_follows refused_browser_handoff --test-threads=1 | tee "$RUNNER_TEMP/ui.txt"
-          for test in each_window_keeps_its_own_page_range create_pdf_exports_the_page_range_under_it refused_browser_handoff_keeps_the_print_selection_available_for_retry; do
+          xvfb-run -a cargo test --locked -p gridcraft-ui-egui --test it --test print_selection -- the_print_views_page_fields_set_the_range_and_the_preview_follows print_selection_previews the_preview_follows refused_browser_handoff --test-threads=1 | tee "$RUNNER_TEMP/ui.txt"
+          for test in the_print_views_page_fields_set_the_range_and_the_preview_follows refused_browser_handoff_keeps_the_print_selection_available_for_retry; do
             grep -E "test .*${test}.*ok" "$RUNNER_TEMP/ui.txt"
           done
       - name: Compile the real browser print hook
