@@ -1317,11 +1317,12 @@ impl<'a> Evaluator<'a> {
                     let (BoundExpr::Tuple(values) | BoundExpr::TableConstructor(values)) = row else { continue };
                     // DAX documents the data values as constants: they "cannot refer to columns,
                     // tables, relationships, or anything else". A cell that names model data
-                    // would read the active row, so the result would depend on the row context.
+                    // would read the active row, so the result would depend on the row context,
+                    // and a cell that computes a value is not a data value either.
                     for value in values {
-                        if datatable_cell_uses_model(value) {
+                        if !datatable_cell_is_constant(value) {
                             return Err(EvalError::new(
-                                "DATATABLE data cells must be constants; a cell cannot refer to a column, table, measure or variable",
+                                "DATATABLE data cells must be constants: only literal, blank and date or time values are allowed",
                             ));
                         }
                     }
@@ -1948,27 +1949,32 @@ fn is_removal_modifier(expr: &BoundExpr) -> bool {
             || spec.name.eq_ignore_ascii_case("ALLEXCEPT"))
 }
 
-/// Whether a `DATATABLE` data cell refers to model data.
+/// Whether a `DATATABLE` data cell is one of the constant forms the function accepts.
 ///
 /// DAX documents the data values as constants: they "cannot refer to columns, tables,
-/// relationships, or anything else". A cell naming a column, table, measure or variable reads
-/// the model or the row context, so the table would depend on where it is evaluated.
-fn datatable_cell_uses_model(expr: &BoundExpr) -> bool {
+/// relationships, or anything else". A cell naming model data reads the model or the row
+/// context, so the table would depend on where it is evaluated, and a cell that calls a
+/// function computes a value instead of naming one. The accepted forms are a literal, a
+/// blank, a date or a time built from constant arguments, and arithmetic over constants.
+fn datatable_cell_is_constant(expr: &BoundExpr) -> bool {
     match expr {
+        BoundExpr::Literal(_) => true,
+        // `TRUE`, `FALSE` and a model name that shadows a keyword bind as a keyword.
+        BoundExpr::Keyword(_) => true,
+        BoundExpr::Call { spec, args } => {
+            matches!(spec.name, "BLANK" | "DATE" | "TIME" | "DATEVALUE" | "TIMEVALUE")
+                && args.iter().all(datatable_cell_is_constant)
+        }
+        BoundExpr::Unary { expr, .. } => datatable_cell_is_constant(expr),
+        BoundExpr::Binary { left, right, .. } => datatable_cell_is_constant(left) && datatable_cell_is_constant(right),
         BoundExpr::Column { .. }
         | BoundExpr::UnqualifiedColumn { .. }
         | BoundExpr::Table(_)
         | BoundExpr::Measure(_)
         | BoundExpr::Variable { .. }
-        | BoundExpr::VarReturn { .. } => true,
-        // `RELATED` and the window functions read the row context without naming a column.
-        BoundExpr::Call { spec, args } => {
-            matches!(spec.name, "RELATED" | "RELATEDTABLE" | "EARLIER" | "EARLIEST") || args.iter().any(datatable_cell_uses_model)
-        }
-        BoundExpr::Unary { expr, .. } => datatable_cell_uses_model(expr),
-        BoundExpr::Binary { left, right, .. } => datatable_cell_uses_model(left) || datatable_cell_uses_model(right),
-        BoundExpr::TableConstructor(items) | BoundExpr::Tuple(items) => items.iter().any(datatable_cell_uses_model),
-        BoundExpr::Literal(_) | BoundExpr::Keyword(_) => false,
+        | BoundExpr::VarReturn { .. }
+        | BoundExpr::TableConstructor(_)
+        | BoundExpr::Tuple(_) => false,
     }
 }
 

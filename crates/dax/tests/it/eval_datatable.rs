@@ -47,6 +47,14 @@ fn a_cell_that_names_model_data_is_rejected() {
 }
 
 #[test]
+fn a_cell_that_computes_a_value_is_rejected() {
+    // A model-free computed expression is not a data value: the cell must name a constant, so
+    // a table expression evaluated inside a cell is rejected as well.
+    let error = eval_table(r#"DATATABLE("Q", INTEGER, {{COUNTROWS(ROW("X", 1))}})"#).expect_err("a computed cell is rejected");
+    assert!(error.contains("constant"), "{error}");
+}
+
+#[test]
 fn constant_cells_are_accepted() {
     // Literals and constant expressions are the documented data values.
     let table = eval_table(r#"DATATABLE("Name", STRING, "Ordinal", INTEGER, {{"Small", 1}, {"Medium", 2}})"#).expect("literal cells");
@@ -57,4 +65,8 @@ fn constant_cells_are_accepted() {
     let table = eval_table(r#"DATATABLE("Day", DATETIME, {{DATE(2024, 1, 2)}}) "#).expect("a DATE cell");
     assert_eq!(table.rows.len(), 1);
     assert_eq!(table.rows[0][0], Scalar::DateTime(45293.0));
+    // A blank is a constant as well.
+    let table = eval_table(r#"DATATABLE("Name", STRING, "Ordinal", INTEGER, {{BLANK(), 1}})"#).expect("a blank cell");
+    assert_eq!(table.rows.len(), 1);
+    assert_eq!(table.rows[0][0], Scalar::Blank);
 }
