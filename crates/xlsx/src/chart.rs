@@ -949,10 +949,17 @@ fn str_data(tag: &str, f: &str, wb: &Workbook, si: usize) -> String {
     s
 }
 
-/// Keep a file's literal parenthesized label distinct from a parenthesized name formula.
+/// Keep a file's literal label distinct from a parenthesized or synthetic chart name.
 /// Formula-bearing `c:f`/`cx:f` text never passes through this literal boundary.
 pub(crate) fn literal_name_from_file(text: String) -> String {
-    if matches!(gridcraft_formula::parse(text.trim()), Ok(Expr::Paren(_))) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text }
+    let trimmed = text.trim();
+    let bare = trimmed.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX).unwrap_or(trimmed);
+    let synthetic = bare.get(0.."_xlchart.".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("_xlchart."));
+    if synthetic || matches!(gridcraft_formula::parse(trimmed), Ok(Expr::Paren(_))) {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text
+    }
 }
 
 /// The text of a literal series name: a quoted formula literal (`"Sales ""East"""`) without its

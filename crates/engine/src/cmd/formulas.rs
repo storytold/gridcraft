@@ -1,5 +1,7 @@
 //! Formulas tab: AutoSum, Insert Function, names, auditing, calculation.
 
+use std::collections::{HashMap, HashSet};
+
 use gridcraft_core::{CellError, CellRef, RangeRef, Value};
 use gridcraft_model::{CalcMode, Cell, DefinedName, Workbook};
 use serde_json::{Value as Json, json};
@@ -431,37 +433,80 @@ fn rename_name_in_formulas(
     new: &str,
     new_scope: Option<usize>,
 ) -> Result<()> {
-    let shadowed: Vec<usize> = wb.names.iter().filter(|n| n.name.eq_ignore_ascii_case(old)).filter_map(|n| n.scope).collect();
+    let shadowed: HashSet<usize> = wb.names.iter().filter(|n| n.name.eq_ignore_ascii_case(old)).filter_map(|n| n.scope).collect();
+    let new_shadowed: HashSet<usize> = wb.names.iter().filter(|n| n.name.eq_ignore_ascii_case(new)).filter_map(|n| n.scope).collect();
     let applies = |sheet: usize| match old_scope {
         Some(s) => s == sheet,
         None => !shadowed.contains(&sheet),
     };
-    let sheet_of: std::collections::HashMap<String, usize> = wb.sheets.iter().enumerate().map(|(i, s)| (s.name.to_ascii_lowercase(), i)).collect();
+    let affected_callers = (0..wb.sheets.len()).filter(|&sheet| applies(sheet)).count();
+    let all_callers = affected_callers > 0 && affected_callers == wb.sheets.len();
     let workbook = gridcraft_formula::WORKBOOK_NAME_PREFIX.trim_end_matches('!');
-    let old_qualifier = |qualifier: &str| {
-        if qualifier == workbook { old_scope.is_none() } else { sheet_of.get(&qualifier.to_ascii_lowercase()).copied().is_some_and(applies) }
-    };
-    let new_qualifier = (old_scope != new_scope).then(|| new_scope.and_then(|i| wb.sheet(i)).map_or(workbook, |s| &s.name).to_string());
-    // Set when an occurrence would be captured by a LET or LAMBDA local of the new name.
     let captured = std::cell::Cell::new(false);
+    if affected_callers > 0 && !all_callers {
+        // A workbook name is evaluated on its calling sheet. Reject an edit if binding
+        // its bare references to one definition would change what other callers see.
+        let probe = NameRename {
+            old,
+            new,
+            bare: true,
+            old_qualifier: &|_| false,
+            scope_qualifier: Some(workbook),
+            qualify_workbook: &|_| false,
+        };
+        for name in wb.names.iter().filter(|n| n.scope.is_none() && !(old_scope.is_none() && n.name.eq_ignore_ascii_case(old))) {
+            if let Ok(expr) = gridcraft_formula::parse_name(&name.formula)
+                && rename_free_name(expr.clone(), &probe, &mut Vec::new(), &captured, 0) != expr
+            {
+                return Err(EngineError::Other(format!(
+                    "The name {old} can't be changed: workbook name {} uses it without a qualifier and it refers to different definitions on different sheets. \
+                     Qualify that reference first.",
+                    name.name
+                )));
+            }
+        }
+    }
+
+    let sheet_of: HashMap<String, usize> = wb.sheets.iter().enumerate().map(|(i, s)| (s.name.to_ascii_lowercase(), i)).collect();
+    let sheet_index = |name: &str| sheet_of.get(&name.to_ascii_lowercase()).copied();
+    let old_qualifier = |qualifier: &str| {
+        if qualifier == workbook { old_scope.is_none() } else { sheet_index(qualifier).is_some_and(applies) }
+    };
+    let scope_qualifier = (old_scope != new_scope).then(|| new_scope.and_then(|i| wb.sheet(i)).map_or(workbook, |s| &s.name).to_string());
+    // PivotTable sources currently accept a bare name. Refuse an edit that would
+    // require an unsupported qualifier or make the source bind to a table instead.
+    if wb.table(old).is_none() {
+        let destination_is_table = wb.table(new).is_some();
+        for (i, sheet) in wb.sheets.iter().enumerate() {
+            if applies(i)
+                && (scope_qualifier.is_some() || (new_scope.is_none() && new_shadowed.contains(&i)) || destination_is_table)
+                && let Some(pivot) = sheet.pivots.iter().find(|p| p.source.trim().trim_start_matches('=').trim().eq_ignore_ascii_case(old))
+            {
+                return Err(EngineError::Other(format!("The name {old} can't be changed without changing the source of {}.", pivot.name)));
+            }
+        }
+    }
     let rename = |sheet: Option<usize>, e: gridcraft_formula::Expr| {
-        // A workbook name's bare references can resolve differently on each calling sheet.
-        let applies_to_bare = match sheet {
-            Some(sheet) => applies(sheet),
-            None => new_qualifier.is_none() || (old_scope.is_none() && shadowed.is_empty()),
+        let qualify_workbook = |qualifier: Option<&str>| {
+            new_scope.is_none()
+                && match qualifier {
+                    Some(qualifier) => sheet_index(qualifier).is_some_and(|i| new_shadowed.contains(&i)),
+                    None => sheet.map_or(!new_shadowed.is_empty(), |i| new_shadowed.contains(&i)),
+                }
         };
         let names = NameRename {
             old,
             new,
-            bare: applies_to_bare && (new_qualifier.is_some() || !old.eq_ignore_ascii_case(new)),
+            bare: sheet.map_or(all_callers, applies),
             old_qualifier: &old_qualifier,
-            new_qualifier: new_qualifier.as_deref(),
+            scope_qualifier: scope_qualifier.as_deref(),
+            qualify_workbook: &qualify_workbook,
         };
         rename_free_name(e, &names, &mut Vec::new(), &captured, 0)
     };
     wb.rewrite_references(&|host, e| rename(host.sheet, e));
     // Python cells' `xl("…")` references too.
-    crate::cmd::edit::rewrite_python_refs(wb, &|host, e| rename(sheet_of.get(&host.to_ascii_lowercase()).copied(), e))?;
+    crate::cmd::edit::rewrite_python_refs(wb, &|host, e| rename(sheet_index(host), e))?;
     if captured.get() {
         return Err(EngineError::Other(format!(
             "The name can't be changed to {new}: a LET or LAMBDA in a formula that uses it already has a local name {new}."
@@ -475,13 +520,19 @@ struct NameRename<'a> {
     new: &'a str,
     bare: bool,
     old_qualifier: &'a dyn Fn(&str) -> bool,
-    new_qualifier: Option<&'a str>,
+    scope_qualifier: Option<&'a str>,
+    qualify_workbook: &'a dyn Fn(Option<&str>) -> bool,
 }
 
-/// `e` with every free occurrence of the name `old` renamed to `new`. A LET or LAMBDA local is not
-/// the defined name, so its own occurrences (of `old`) are left alone, and a free occurrence
-/// inside the scope of a local named `new` would be captured by it: that sets `captured`. `bound`
-/// holds the locals in scope. Nesting deeper than any formula the parser accepts is left as it is.
+impl NameRename<'_> {
+    fn replacement_qualifier(&self, qualifier: Option<&str>) -> Option<&str> {
+        self.scope_qualifier
+            .or_else(|| (self.qualify_workbook)(qualifier).then_some(gridcraft_formula::WORKBOOK_NAME_PREFIX.trim_end_matches('!')))
+    }
+}
+
+/// Rename each free occurrence of the edited name, preserving LET and LAMBDA locals and
+/// detecting capture by a local of the new name. Nesting deeper than the parser accepts is left alone.
 fn rename_free_name(
     e: gridcraft_formula::Expr,
     names: &NameRename<'_>,
@@ -494,17 +545,17 @@ fn rename_free_name(
     if depth > MAX_DEPTH {
         return e;
     }
-    let is_bound = |bound: &[String], n: &str| bound.iter().any(|b| b.eq_ignore_ascii_case(n));
+    let is_bound = |bound: &[String], n: &str| bound.iter().any(|b| gridcraft_formula::same_name(b, n));
     let walk = |e: Expr, bound: &mut Vec<String>| rename_free_name(e, names, bound, captured, depth + 1);
     match e {
         Expr::Name(n) => {
             if let Some((qualifier, bare)) = n.rsplit_once('!') {
                 if bare.eq_ignore_ascii_case(names.old) && (names.old_qualifier)(qualifier) {
-                    let qualifier = names.new_qualifier.unwrap_or(qualifier);
+                    let qualifier = names.replacement_qualifier(Some(qualifier)).unwrap_or(qualifier);
                     return Expr::Name(format!("{qualifier}!{}", names.new));
                 }
             } else if names.bare && n.eq_ignore_ascii_case(names.old) && !is_bound(bound, &n) {
-                if let Some(qualifier) = names.new_qualifier {
+                if let Some(qualifier) = names.replacement_qualifier(None) {
                     return Expr::Name(format!("{qualifier}!{}", names.new));
                 }
                 if is_bound(bound, names.new) {

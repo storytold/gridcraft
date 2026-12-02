@@ -468,7 +468,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     }
     wb.set_active_sheet(file_to_model.get(active_tab).copied().flatten().unwrap_or(0));
     // Defined names. Chartex parts refer to their data through hidden `_xlchart.*` names.
-    let mut chart_names: Vec<(String, String)> = vec![];
+    let mut chart_names = Vec::new();
     if let Some(dn) = wb_xml.child("definedNames") {
         for d in dn.kids("definedName") {
             let Some(name) = d.attr("name") else { continue };
@@ -485,7 +485,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
                 continue;
             }
             if lname.starts_with("_xlchart.") {
-                chart_names.push((lname, crate::fmla::from_file(&crate::chart::chart_ref_from_file(text))));
+                chart_names.push((lname, scope, crate::fmla::from_file(&crate::chart::chart_ref_from_file(text))));
                 continue;
             }
             if lname == "_xlnm.print_area" || lname == "_xlnm.print_titles" {
@@ -514,8 +514,12 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
 
     if !chart_names.is_empty() {
         let resolve = |f: &mut String| {
-            if let Some((_, r)) = chart_names.iter().find(|(n, _)| f.eq_ignore_ascii_case(n)) {
-                *f = r.clone();
+            let workbook_name = f.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX);
+            let lookup = workbook_name.unwrap_or(f);
+            if let Some((_, _, range)) =
+                chart_names.iter().find(|(name, scope, _)| lookup.eq_ignore_ascii_case(name) && (workbook_name.is_none() || scope.is_none()))
+            {
+                *f = range.clone();
             }
         };
         for sheet in wb.sheets.iter_mut().filter(|s| !s.charts.is_empty()) {

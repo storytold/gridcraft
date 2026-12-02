@@ -230,6 +230,59 @@ fn moving_a_defined_name_keeps_references_on_the_same_definition() {
     assert_eq!(v(&s, "A1"), Value::number(2.0));
 }
 
+#[test]
+fn renaming_a_workbook_name_keeps_its_binding_when_the_destination_is_shadowed() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Notes"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "refersTo": "=9"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "NextRate", "scope": "Sheet1", "refersTo": "=17"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Alias", "refersTo": "=Rate"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=Sheet1!Rate"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    let cases = [("A1", "=Rate", 9.0), ("A2", "=Sheet1!Rate", 9.0), ("A3", "=[0]!Rate", 9.0), ("A4", "=Alias", 9.0), ("A5", "=NextRate", 17.0)];
+    for (cell, input, _) in cases {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+
+    s.execute("formulas.defineName", json!({"name": "NextRate", "oldName": "Rate", "refersTo": "=9"})).unwrap();
+
+    for (cell, _, expected) in cases {
+        assert_eq!(v(&s, cell), Value::number(expected), "{cell}");
+    }
+    s.execute("sheet.activate", json!({"sheet": "Notes"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::number(9.0), "a sheet qualifier can also be used from another sheet");
+}
+
+#[test]
+fn renaming_a_name_with_a_caller_dependent_alias_is_refused() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Notes"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "refersTo": "=9"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "scope": "Notes", "refersTo": "=2"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Alias", "refersTo": "=Rate"})).unwrap();
+    for (sheet, expected) in [("Notes", 2.0), ("Sheet1", 9.0)] {
+        s.execute("sheet.activate", json!({"sheet": sheet})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "=Alias"})).unwrap();
+        assert_eq!(v(&s, "A1"), Value::number(expected));
+    }
+
+    let before = s.doc().unwrap().wb.clone();
+    for scope in ["Workbook", "Sheet1"] {
+        let result = s.execute("formulas.defineName", json!({"name": "NextRate", "oldName": "Rate", "scope": scope, "refersTo": "=9"}));
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("Alias") && error.contains("different definitions on different sheets"), "{error}");
+        assert_eq!(*s.doc().unwrap().wb, *before);
+    }
+
+    s.execute("formulas.defineName", json!({"name": "Alias", "oldName": "Alias", "refersTo": "=[0]!Rate"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "NextRate", "oldName": "Rate", "scope": "Sheet1", "refersTo": "=9"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::number(9.0), "an explicit alias can follow the moved name");
+    s.execute("sheet.activate", json!({"sheet": "Notes"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "=Rate"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::number(9.0));
+    assert_eq!(v(&s, "B1"), Value::number(2.0), "the sheet-local name is still intact");
+}
+
 /// A sheet-level name's unqualified references are read on its sheet, so they move with edits
 /// there, and stay put for edits on other sheets.
 #[test]

@@ -349,6 +349,11 @@ fn series_names_with_quotes_survive_a_save() {
     let xml = crate::chartex::write_chartex(&Workbook::new(), 0, &c, &mut names);
     let back = crate::chartex::read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
     assert_eq!(shown(back.series[0].name.as_deref()).as_deref(), Some("Sales \"East\""));
+
+    c.series[0].name = Some("\"[0]!_xlchart.v1.0\"".into());
+    let xml = crate::chartex::write_chartex(&Workbook::new(), 0, &c, &mut names);
+    let back = crate::chartex::read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+    assert_eq!(back.series[0].name.as_deref(), Some("\"[0]!_xlchart.v1.0\""));
 }
 
 #[test]
