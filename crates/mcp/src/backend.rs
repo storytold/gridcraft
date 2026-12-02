@@ -1,6 +1,6 @@
 //! Where MCP tool calls end up: a control-channel method call.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
@@ -21,6 +21,42 @@ pub trait Backend {
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest reply line accepted from the app (guards against a runaway peer).
 const MAX_REPLY: u64 = 256 * 1024 * 1024;
+
+enum AttemptError {
+    Unsent(io::Error),
+    OutcomeUnknown(io::Error),
+}
+
+fn retry_unsent(mut attempt: impl FnMut() -> Result<String, AttemptError>) -> Result<String, AttemptError> {
+    match attempt() {
+        Err(AttemptError::Unsent(_)) => attempt(),
+        result => result,
+    }
+}
+
+fn exchange(reader: &mut impl BufRead, writer: &mut impl Write, line: &str) -> Result<String, AttemptError> {
+    let bytes = line.as_bytes();
+    // A single write reports whether any request bytes were accepted. A later write_all
+    // error cannot tell us how much of the request already reached the app.
+    let written = loop {
+        match writer.write(bytes) {
+            Ok(0) => return Err(AttemptError::Unsent(io::ErrorKind::WriteZero.into())),
+            Ok(n) => break n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(AttemptError::Unsent(e)),
+        }
+    };
+    writer.write_all(&bytes[written..]).map_err(AttemptError::OutcomeUnknown)?;
+    writer.write_all(b"\n").map_err(AttemptError::OutcomeUnknown)?;
+    writer.flush().map_err(AttemptError::OutcomeUnknown)?;
+
+    let mut reply = String::new();
+    io::Read::take(reader, MAX_REPLY).read_line(&mut reply).map_err(AttemptError::OutcomeUnknown)?;
+    if !reply.ends_with('\n') {
+        return Err(AttemptError::OutcomeUnknown(io::Error::new(io::ErrorKind::UnexpectedEof, "incomplete control reply")));
+    }
+    Ok(reply)
+}
 
 /// A running GridCraft app, reached through its loopback control port.
 pub struct Remote {
@@ -98,22 +134,14 @@ impl Remote {
         }
     }
 
-    fn roundtrip(&mut self, line: &str) -> std::io::Result<String> {
+    fn roundtrip(&mut self, line: &str) -> Result<String, AttemptError> {
         if self.conn.is_none() {
-            self.reconnect()?;
+            self.reconnect().map_err(AttemptError::Unsent)?;
         }
         let Some((reader, writer)) = self.conn.as_mut() else {
-            return Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "not connected"));
+            return Err(AttemptError::Unsent(io::ErrorKind::NotConnected.into()));
         };
-        writer.write_all(line.as_bytes())?;
-        writer.write_all(b"\n")?;
-        writer.flush()?;
-        let mut reply = String::new();
-        let n = std::io::Read::take(reader, MAX_REPLY).read_line(&mut reply)?;
-        if n == 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "control channel closed"));
-        }
-        Ok(reply)
+        exchange(reader, writer, line)
     }
 }
 
@@ -122,18 +150,21 @@ impl Backend for Remote {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         let line = json!({"id": id, "method": method, "params": params}).to_string();
-        // One retry with a fresh connection (the app may have restarted).
-        let reply = match self.roundtrip(&line) {
-            Ok(r) => r,
-            Err(_) => {
+        let reply = retry_unsent(|| {
+            self.roundtrip(&line).inspect_err(|_| {
                 self.conn = None;
-                self.roundtrip(&line).map_err(|e| {
-                    self.conn = None;
-                    format!("GridCraft app at {} is not reachable: {e}", self.addr)
-                })?
+            })
+        })
+        .map_err(|e| match e {
+            AttemptError::Unsent(e) => format!("GridCraft app at {} is not reachable: {e}", self.addr),
+            AttemptError::OutcomeUnknown(e) => {
+                format!("GridCraft did not confirm the request: {e}. It may have been applied. Check the workbook before retrying.")
             }
-        };
-        let v: Value = serde_json::from_str(reply.trim()).map_err(|e| format!("bad reply from app: {e}"))?;
+        })?;
+        let v: Value = serde_json::from_str(reply.trim()).map_err(|e| {
+            self.conn = None;
+            format!("Bad reply from GridCraft: {e}. The request may have been applied. Check the workbook before retrying.")
+        })?;
         if v.get("ok").and_then(Value::as_bool) == Some(true) {
             Ok(v.get("result").cloned().unwrap_or(Value::Null))
         } else {
@@ -147,5 +178,74 @@ impl Backend for Remote {
 
     fn describe(&self) -> String {
         format!("connected to the GridCraft app at {}", self.addr)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AttemptError, exchange, io, retry_unsent};
+    use std::io::{BufReader, Cursor, Read, Write};
+
+    struct LimitedWriter(usize);
+
+    impl Write for LimitedWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.0 == 0 {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            let n = self.0.min(bytes.len());
+            self.0 -= n;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct TimedOut;
+
+    impl Read for TimedOut {
+        fn read(&mut self, _bytes: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::TimedOut.into())
+        }
+    }
+
+    #[test]
+    fn retries_once_after_an_unsent_request() {
+        let mut attempts = 0;
+        let mut request = Vec::new();
+        let result = retry_unsent(|| {
+            attempts += 1;
+            if attempts == 1 {
+                exchange(&mut Cursor::new(b""), &mut LimitedWriter(0), "request")
+            } else {
+                exchange(&mut Cursor::new(b"reply\n"), &mut request, "request")
+            }
+        });
+        assert!(matches!(result, Ok(reply) if reply == "reply\n"));
+        assert_eq!(request.as_slice(), b"request\n");
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn does_not_retry_after_a_partial_write_or_incomplete_reply() {
+        for mut writer in [LimitedWriter(2), LimitedWriter(64)] {
+            let mut attempts = 0;
+            let result = retry_unsent(|| {
+                attempts += 1;
+                exchange(&mut Cursor::new(b"incomplete reply"), &mut writer, "request")
+            });
+            assert!(matches!(result, Err(AttemptError::OutcomeUnknown(_))));
+            assert_eq!(attempts, 1);
+        }
+    }
+
+    #[test]
+    fn never_writes_the_request_again_after_a_reply_timeout() {
+        let mut request = Vec::new();
+        let result = retry_unsent(|| exchange(&mut BufReader::new(TimedOut), &mut request, "request"));
+        assert!(matches!(result, Err(AttemptError::OutcomeUnknown(e)) if e.kind() == io::ErrorKind::TimedOut));
+        assert_eq!(request.as_slice(), b"request\n");
     }
 }
