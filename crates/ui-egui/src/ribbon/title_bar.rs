@@ -215,7 +215,7 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
                     crate::collab_ui::people_circles(app, ui, plan.circle_slots);
                 }
                 if plan.search {
-                    let __k = icon_button(ui, Icon::Search, t.text_dim, "Search commands (⌘⇧Space)", vec2(28.0, ch));
+                    let __k = icon_button(ui, Icon::Search, t.text_dim, "Search commands", vec2(28.0, ch));
                     control_keytip(app, ui, &__k, "commandSearch");
                     if __k.clicked() {
                         app.open_dialog("commandSearch", json!({}));
