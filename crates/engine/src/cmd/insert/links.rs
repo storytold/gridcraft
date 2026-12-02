@@ -156,7 +156,19 @@ pub(super) fn delete_comment(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
     edit(s, |cx| {
-        cx.sheet_mut(sheet)?.comments.retain(|c, _| !ranges.iter().any(|r| r.contains(*c)));
+        cx.sheet_mut(sheet)?.comments.retain(|cell, comment| {
+            if !ranges.iter().any(|range| range.contains(*cell)) {
+                return true;
+            }
+            // The last imported root is primary. Promote its predecessor in the same order.
+            let Some(previous) = comment.other_threads.pop() else { return false };
+            comment.author = previous.author;
+            comment.text = previous.text;
+            comment.replies = previous.replies;
+            comment.resolved = previous.resolved;
+            comment.dates = previous.dates;
+            true
+        });
         Ok(Json::Null)
     })
 }

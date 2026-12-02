@@ -5136,6 +5136,43 @@ fn editing_a_note_or_a_comment_keeps_its_thread() {
     assert!(!replaced.threaded && replaced.replies.is_empty());
 }
 
+#[test]
+fn deleting_the_primary_comment_keeps_earlier_threads_and_is_undoable() {
+    let mut s = s();
+    let cell = CellRef::parse("B2").unwrap();
+    let note = CellRef::parse("B3").unwrap();
+    s.execute("review.newComment", json!({"cell": "B2", "text": "primary"})).unwrap();
+    s.execute("review.newNote", json!({"cell": "B3", "text": "ordinary note"})).unwrap();
+    let first = gridcraft_model::CommentThread { author: "Ada".into(), text: "first".into(), replies: vec![], resolved: false, dates: vec![] };
+    let previous = gridcraft_model::CommentThread {
+        author: "Bob".into(),
+        text: "previous".into(),
+        replies: vec![("Cal".into(), "reply".into())],
+        resolved: true,
+        dates: vec!["2026-01-01T09:00:00Z".into(), "2026-01-01T10:00:00Z".into()],
+    };
+    let sheet = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    sheet.comments.get_mut(&cell).unwrap().other_threads = vec![first.clone(), previous.clone()];
+    let before = sheet.comments.clone();
+
+    s.execute("review.deleteComment", json!({"cell": "B2"})).unwrap();
+    let after = &s.doc().unwrap().wb.active().unwrap().comments;
+    let promoted = &after[&cell];
+    assert_eq!((promoted.author.as_str(), promoted.text.as_str()), ("Bob", "previous"));
+    assert_eq!(promoted.replies, previous.replies);
+    assert_eq!(promoted.dates, previous.dates);
+    assert!(promoted.threaded && promoted.resolved);
+    assert_eq!(promoted.other_threads, [first]);
+    assert_eq!(after[&note], before[&note]);
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().comments, before);
+    s.execute("review.deleteComment", json!({"cell": "B3"})).unwrap();
+    let after = &s.doc().unwrap().wb.active().unwrap().comments;
+    assert!(!after.contains_key(&note));
+    assert_eq!(after[&cell], before[&cell]);
+}
+
 /// A cut moves the block's notes, hyperlinks and merged areas with it. The source's cells and
 /// pictures were removed but the block's merges and notes were not, so one merged block became
 /// two (an empty one left at the old place) and a note ended up on both the old and the new
