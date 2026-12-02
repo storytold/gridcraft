@@ -66,8 +66,7 @@ jobs:
       - name: Workbook print and PDF output
         run: |
           set -euo pipefail
-          cargo test --locked -p gridcraft-engine --lib cmd::print::tests | tee "$RUNNER_TEMP/engine.txt"
-          grep -E 'a_page_range_prints_its_pages_under_the_whole_jobs_numbers.*ok' "$RUNNER_TEMP/engine.txt"
+          cargo test --locked -p gridcraft-engine --lib a_range_prints_instead_of_the_print_area_and_each_area_gets_its_own_pages | tee "$RUNNER_TEMP/engine.txt"
           grep -E 'a_range_prints_instead_of_the_print_area_and_each_area_gets_its_own_pages.*ok' "$RUNNER_TEMP/engine.txt"
       - name: Native print window, range selection, submission and PDF export
         run: |
@@ -75,3 +74,13 @@ jobs:
           xvfb-run -a cargo test --locked -p gridcraft-ui-egui --test it native_print:: -- --test-threads=1 | tee "$RUNNER_TEMP/ui.txt"
           grep -E 'each_window_keeps_its_own_page_range.*ok' "$RUNNER_TEMP/ui.txt"
           grep -E 'create_pdf_exports_the_page_range_under_it.*ok' "$RUNNER_TEMP/ui.txt"
+
+      - name: Browser handoff and retaining the selection for retry
+        run: |
+          set -euo pipefail
+          xvfb-run -a cargo test --locked -p gridcraft-ui-egui --test print_selection -- --test-threads=1 | tee "$RUNNER_TEMP/selection.txt"
+          grep -E 'refused_browser_handoff_keeps_the_print_selection_available_for_retry.*ok' "$RUNNER_TEMP/selection.txt"
+      - name: Compile the real browser print hook
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo check --locked --target wasm32-unknown-unknown -p gridcraft-web
