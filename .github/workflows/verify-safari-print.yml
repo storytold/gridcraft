@@ -8,11 +8,16 @@ jobs:
   safari-print:
     runs-on: macos-15
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [expanded-frame, top-level-blob]
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       CARGO_PROFILE_DEV_DEBUG: 0
       PYTHONDONTWRITEBYTECODE: 1
       SAFARI_MODE: regular
+      SAFARI_CASE: ${{ matrix.case }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -69,7 +74,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: safari-print-output
+          name: safari-print-output-${{ matrix.case }}
           path: browser-capture
           if-no-files-found: warn
           retention-days: 7

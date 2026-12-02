@@ -25,6 +25,11 @@ on run argv
     tell application "System Events"
         tell process "Safari"
             if not (exists window 1) then return "no-window"
+            if actionName is "print-current" then
+                if not frontmost then error "Safari is not the frontmost application"
+                keystroke "p" using command down
+                return "requested-print-current"
+            end if
             if actionName begins with "page:" then
                 set buttonName to text 6 thru -1 of actionName
                 repeat with windowIndex from 1 to count of windows
@@ -196,18 +201,22 @@ def click_document(driver, name):
     wait_sheet(name, True)
 
 
-def click_in_safari(name):
+def click_page_control(name):
     label = {"control": "Print parent", "first": "Print first PDF", "second": "Print second PDF"}[name]
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         state = native_sheet(f"page:{label}")
         if state == f"clicked {label}":
             print(f"Safari accessibility clicked {name}", flush=True)
-            wait_sheet(name, True)
             return
         time.sleep(0.35)
     snapshot(RESULTS / f"{name}-control-timeout.png")
     raise TimeoutError(f"regular Safari did not expose a clickable {label} control; observed {state}")
+
+
+def click_in_safari(name):
+    click_page_control(name)
+    wait_sheet(name, True)
 
 
 def capture_output(spool, before):
@@ -227,7 +236,7 @@ def capture_output(spool, before):
     raise TimeoutError("the isolated IPP printer received no complete Safari PDF")
 
 
-def exercise(spool, click):
+def exercise(spool, click, return_to_probe=None):
     before = set(spool.iterdir())
     mismatches = []
     for name, color in [("control", (240, 185, 20)), ("first", COLORS["first"][0])]:
@@ -237,6 +246,8 @@ def exercise(spool, click):
         assert native_sheet("Cancel") == "clicked Cancel"
         wait_sheet(f"{name}-cancelled", False)
         assert set(spool.iterdir()) == before, f"cancelling {name} changed the isolated printer spool"
+        if return_to_probe is not None and name in COLORS:
+            return_to_probe()
     click("second")
     if not preview("second", COLORS["second"][0]):
         mismatches.append("second")
@@ -252,11 +263,29 @@ def main():
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=SITE)
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        url = f"http://127.0.0.1:{server.server_port}/"
+        case = os.environ.get("SAFARI_CASE", "baseline")
+        assert case in {"baseline", "expanded-frame", "top-level-blob"}
+        url = f"http://127.0.0.1:{server.server_port}/?safari-case={case}"
         if os.environ.get("SAFARI_MODE") == "regular":
-            print("Starting regular Safari through Launch Services", flush=True)
-            subprocess.run(["/usr/bin/open", "-a", "Safari", url], check=True, timeout=15)
-            exercise(spool, click_in_safari)
+            def open_probe():
+                subprocess.run(["/usr/bin/open", "-a", "Safari", url], check=True, timeout=15)
+
+            def click_top_level(name):
+                if name == "control":
+                    click_in_safari(name)
+                    return
+                click_page_control(name)
+                rendered = preview(f"{name}-blob-view", COLORS[name][0])
+                print(f"{name}: top-level PDF rendered marker={rendered}", flush=True)
+                assert native_sheet("print-current") == "requested-print-current"
+                wait_sheet(name, True)
+
+            print(f"Starting regular Safari through Launch Services ({case})", flush=True)
+            open_probe()
+            if case == "top-level-blob":
+                exercise(spool, click_top_level, return_to_probe=open_probe)
+            else:
+                exercise(spool, click_in_safari)
             return
         with webdriver.Safari(service=Service(executable_path="/usr/bin/safaridriver")) as driver:
             print("Safari", driver.capabilities["browserVersion"], flush=True)

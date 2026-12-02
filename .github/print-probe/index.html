@@ -12,11 +12,23 @@
 <button id="second" disabled>Print second PDF</button>
 <script type="module">
   import init, { print_document } from "./pkg/browser_print_probe.js";
+  const safariCase = new URLSearchParams(location.search).get("safari-case");
+  if (safariCase === "expanded-frame") {
+    const style = document.createElement("style");
+    style.textContent = "#craft-print-frame { width: 612px !important; height: 792px !important; opacity: .02; pointer-events: none; }";
+    document.head.append(style);
+  }
   await init();
   for (const id of ["first", "second"]) {
     const pdf = new Uint8Array(await (await fetch("./" + id + ".pdf")).arrayBuffer());
     const button = document.getElementById(id);
-    button.addEventListener("click", () => print_document(pdf));
+    button.addEventListener("click", () => {
+      if (safariCase === "top-level-blob") {
+        location.assign(URL.createObjectURL(new Blob([pdf], { type: "application/pdf" })));
+      } else {
+        print_document(pdf);
+      }
+    });
     button.disabled = false;
   }
 </script>
