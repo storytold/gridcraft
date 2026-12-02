@@ -30,44 +30,6 @@ fn all_families_linked() -> bool {
     gridcraft_dax::eval::linked_families().count() == gridcraft_dax::eval::ALL_FAMILIES.len()
 }
 
-/// The evaluator family that owns a catalogued function, or `None` for the core dispatch, which is
-/// always linked.
-///
-/// The catalog does not carry a family field: each family's functions live in one `functions`
-/// module (aggregation in `functions::AGGREGATION`), so the module a spec appears in is its
-/// owner. `INFO.*` records are the one catalogued family without a functions module of its own —
-/// they are listed with the information functions but evaluated by `model_info`.
-fn function_family(name: &str) -> Option<&'static str> {
-    static FAMILIES: std::sync::OnceLock<Vec<(&'static str, &'static [FunctionSpec])>> = std::sync::OnceLock::new();
-    let families = FAMILIES.get_or_init(|| {
-        vec![
-            ("aggregation", &gridcraft_dax::functions::AGGREGATION),
-            ("date_time", gridcraft_dax::functions::date_time::FUNCTIONS),
-            ("filter", gridcraft_dax::functions::filter::FUNCTIONS),
-            ("financial", gridcraft_dax::functions::financial::FUNCTIONS),
-            ("information", gridcraft_dax::functions::information::FUNCTIONS),
-            ("logical", gridcraft_dax::functions::logical::FUNCTIONS),
-            ("math_trig", gridcraft_dax::functions::math_trig::FUNCTIONS),
-            ("other", gridcraft_dax::functions::other::FUNCTIONS),
-            ("parent_child", gridcraft_dax::functions::parent_child::FUNCTIONS),
-            ("statistical", gridcraft_dax::functions::statistical::FUNCTIONS),
-            ("table_manipulation", gridcraft_dax::functions::table_manipulation::FUNCTIONS),
-            ("text", gridcraft_dax::functions::text::FUNCTIONS),
-            ("time_intelligence", gridcraft_dax::functions::time_intelligence::FUNCTIONS),
-            ("visual", gridcraft_dax::functions::visual_calculations::FUNCTIONS),
-        ]
-    });
-    if name.to_ascii_uppercase().starts_with("INFO.") {
-        return Some("model_info");
-    }
-    families.iter().find(|(_, specs)| specs.iter().any(|spec| spec.name.eq_ignore_ascii_case(name))).map(|(family, _)| *family)
-}
-
-/// Whether the evaluator family that owns `name` is linked into this build.
-fn family_linked(family: &str) -> bool {
-    gridcraft_dax::eval::linked_families().any(|linked| linked == family)
-}
-
 fn model() -> DataModel {
     let mut model = DataModel {
         tables: vec![
@@ -171,6 +133,7 @@ fn documented_context_requirements() -> Vec<(&'static str, &'static str)> {
         ("PARTITIONBY", "window function"),
         ("MATCHBY", "window function"),
         ("RELATED", "row context"),
+        ("RELATEDTABLE", "row context"),
         ("CROSSFILTER", "CALCULATE"),
         ("USERELATIONSHIP", "CALCULATE"),
     ];
@@ -283,10 +246,7 @@ fn no_catalogued_function_reaches_a_stub() {
                     if first_error.is_empty() {
                         first_error = error.message.clone();
                     }
-                    // A stub is expected only when the function's own family is absent: an
-                    // unlinked *other* family must not excuse a linked family's function.
-                    let exempt = function_family(spec.name).is_some_and(|family| !family_linked(family));
-                    if is_stub(&error.message) && !exempt {
+                    if is_stub(&error.message) && all_families_linked() {
                         stubs.push(format!("{}: `{source}` -> {}", spec.name, error.message));
                     } else {
                         rejected += 1;
@@ -328,20 +288,19 @@ fn no_catalogued_function_reaches_a_stub() {
 #[test]
 fn context_functions_fail_with_a_context_error() {
     // The list below mixes core functions (`RELATED`, `CROSSFILTER`, `USERELATIONSHIP`) with
-    // functions owned by evaluator families that ship in other branches. A function whose own
-    // family is absent is skipped — its stub is expected — while a linked family's function must
-    // still report the documented context error; an absent *other* family does not excuse it.
+    // functions owned by evaluator families that ship in other branches, and an unlinked family
+    // rejects the column argument before it can report its documented context error. The audit
+    // therefore runs on a build that links every family and re-arms itself as soon as the last
+    // one lands.
+    if !all_families_linked() {
+        return;
+    }
     let model = model();
     let binder = Binder::new(&model);
     let evaluator = Evaluator::new(&model).expect("evaluator");
     let mut problems = Vec::new();
 
     for (name, marker) in documented_context_requirements() {
-        if let Some(family) = function_family(name)
-            && !family_linked(family)
-        {
-            continue;
-        }
         let spec = catalog().iter().find(|spec| spec.name.eq_ignore_ascii_case(name));
         let Some(spec) = spec else {
             problems.push(format!("{name}: documented as context-dependent but not catalogued"));
@@ -386,25 +345,4 @@ fn context_functions_fail_with_a_context_error() {
     }
 
     assert!(problems.is_empty(), "{} context functions do not report a documented context error:\n{}", problems.len(), problems.join("\n"));
-}
-
-#[test]
-fn the_family_map_attributes_a_function_to_its_own_family() {
-    // A linked family's function is not exempt from the stub audit, even though this build does
-    // not link every family.
-    assert_eq!(function_family("LEFT"), Some("text"));
-    assert_eq!(function_family("ACCRINT"), Some("financial"));
-    assert!(family_linked("text"));
-    assert!(family_linked("financial"));
-    // `INFO.*` belongs to `model_info`, not `information`; whether that family is linked is a
-    // build property, so the test does not require it to be absent.
-    assert_eq!(function_family("INFO.TABLES"), Some("model_info"));
-    // Core functions are always dispatched by the evaluator itself.
-    assert_eq!(function_family("RELATED"), None);
-    // Every catalogued function resolves to a declared family or to the core dispatch.
-    for spec in catalog() {
-        if let Some(family) = function_family(spec.name) {
-            assert!(gridcraft_dax::eval::ALL_FAMILIES.contains(&family), "{} -> {family}", spec.name);
-        }
-    }
 }

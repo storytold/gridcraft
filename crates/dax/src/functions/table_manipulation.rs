@@ -459,19 +459,16 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
     spec(
         "SUBSTITUTEWITHINDEX",
         FunctionCategory::TableManipulation,
-        3,
+        4,
         usize::MAX,
         &[
             required("Table", ParamKind::Table),
             required("Name", ParamKind::Text),
             required("SemiJoinIndexTable", ParamKind::Table),
-            optional("Expression", ParamKind::Expression),
+            required("Expression", ParamKind::Expression),
             optional("Order", ParamKind::Number),
         ],
-        &[
-            overload(&[ParamKind::Table, ParamKind::Text, ParamKind::Table]),
-            variadic(&[ParamKind::Table, ParamKind::Text, ParamKind::Table, ParamKind::Expression]),
-        ],
+        &[variadic(&[ParamKind::Table, ParamKind::Text, ParamKind::Table, ParamKind::Expression])],
         ReturnType::Table,
         ITERATOR,
         "Semijoins two tables and replaces the common columns with a zero-based index column. \
@@ -494,8 +491,6 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         &[
             overload(&[ParamKind::Table]),
             overload(&[ParamKind::Table, ParamKind::Reference]),
-            // Extension columns need no group-by column: `SUMMARIZE(Sales, "Total", SUM(…))`.
-            overload(&[ParamKind::Table, ParamKind::Text, ParamKind::Expression]),
             variadic(&[ParamKind::Table, ParamKind::Reference, ParamKind::Any]),
         ],
         ReturnType::Table,

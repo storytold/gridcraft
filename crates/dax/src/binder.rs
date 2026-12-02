@@ -63,7 +63,12 @@ pub enum BoundExpr {
     TableConstructor(Vec<BoundExpr>),
     /// `( value, ... )`.
     Tuple(Vec<BoundExpr>),
-    /// A variable reference, indexed in the enclosing [`BoundExpr::VarReturn`].
+    /// A variable reference.
+    ///
+    /// `index` is the variable's absolute slot in the cumulative stack of every enclosing
+    /// [`BoundExpr::VarReturn`] block — outer blocks first, each block appending its own
+    /// declarations in order — not its position inside the innermost `vars` list. The evaluator
+    /// pushes each block's values onto the same stack, so the index stays valid across nesting.
     Variable {
         index: usize,
         name: String,
@@ -262,9 +267,6 @@ impl<'a> Binder<'a> {
             // as bare names. The parser cannot tell them from table/measure names, but the
             // catalog's parameter kind can: a Text position only accepts a literal or a keyword.
             let expected = spec.overload_for(call.args.len()).and_then(|overload| overload.params.get(index)).copied();
-            // A DATATABLE type slot is always a keyword: a model table named INTEGER must not
-            // turn the declared type into a table reference.
-            let force_keyword = spec.name == "DATATABLE" && index % 2 == 1;
             let keyword = match spec.name {
                 "DATATABLE" if index % 2 == 1 => keyword_name(arg),
                 "CONVERT" if index == 1 => keyword_name(arg),
@@ -275,9 +277,6 @@ impl<'a> Binder<'a> {
                 "DATEDIFF" if index == 2 => keyword_name(arg),
                 // TOPN's `(expression, Order)` pairs: ASC/DESC sit at every odd index from 3.
                 "TOPN" if index >= 3 && index % 2 == 1 => clause_keyword(arg, &["ASC", "DESC"]),
-                // ISAFTER/ISONORAFTER take an order word after each comparison expression: the
-                // first sits at index 2, then every following pair at even indexes.
-                "ISAFTER" | "ISONORAFTER" if index >= 2 && index % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
                 "CROSSFILTER" if index == 2 => {
                     clause_keyword(arg, &["NONE", "ONE", "ONEWAY", "BOTH", "TWOWAY", "ONEWAY_LEFTFILTERSRIGHT", "ONEWAY_RIGHTFILTERSLEFT"])
                 }
@@ -287,8 +286,11 @@ impl<'a> Binder<'a> {
                 // The documented bare ASC/DESC slots: RANKX and RANK.EQ take Order at index 3/2,
                 // TOPNSKIP/CONCATENATEX at index 4 and SAMPLE at index 3.
                 "RANK.EQ" if index == 2 => clause_keyword(arg, &["ASC", "DESC"]),
-                "TOPNSKIP" if index == 4 => clause_keyword(arg, &["ASC", "DESC"]),
-                "SAMPLE" if index == 3 => clause_keyword(arg, &["ASC", "DESC"]),
+                // SAMPLE and TOPNSKIP repeat `(orderBy, Order)` pairs, so every order word sits at
+                // an even offset from the first one: 3, 5, 7, ... for SAMPLE and 4, 6, 8, ... for
+                // TOPNSKIP.
+                "TOPNSKIP" if index >= 4 && (index - 4) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
+                "SAMPLE" if index >= 3 && (index - 3) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
                 // CONCATENATEX takes `(orderBy, Order)` pairs from index 4 on, so every even
                 // offset from 4 is an order word.
                 "CONCATENATEX" if index >= 4 && (index - 4) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
@@ -310,17 +312,21 @@ impl<'a> Binder<'a> {
                 _ if matches!(expected, Some(ParamKind::Text)) => keyword_name(arg),
                 _ => visual_keyword_name(spec.name, index, arg),
             }
-            // A real table or measure name always wins: `RANK(Sales, ORDERBY(...))` uses the
-            // table in a position whose documented overload would otherwise be `Ties`. A variable
-            // only shadows a documented text argument (`RANKX(..., Dense)`), because an interval
-            // or enum keyword is not a name position: a variable called `YEAR` must not turn
-            // `DATEDIFF(a, b, YEAR)` into a variable reference.
+            // A name only wins where the position genuinely accepts one — a documented `Text`
+            // argument such as `RANKX(..., Dense)` or a visual calculation's axis. A fixed enum
+            // slot (`DATEDIFF`'s interval, `CONVERT`'s type, the order words) is not a name
+            // position: a table called `Month` must not turn `DATEDIFF(a, b, MONTH)` into a table
+            // reference, and a variable called `YEAR` must not either.
             .filter(|keyword| {
-                if force_keyword {
+                // `DATATABLE`'s type words are types even though the catalog marks them `Text`,
+                // so a table named `INTEGER` must not capture them either.
+                let fixed_slot =
+                    spec.name == "DATATABLE" || (!matches!(expected, Some(ParamKind::Text)) && !is_visual_keyword(spec.name, index, keyword));
+                if fixed_slot {
                     return true;
                 }
                 let named = self.model.table_index(keyword).is_some() || self.model.measure_index(keyword).is_some();
-                let variable = matches!(expected, Some(ParamKind::Text)) && vars.iter().any(|var| var.eq_ignore_ascii_case(keyword));
+                let variable = vars.iter().any(|var| var.eq_ignore_ascii_case(keyword));
                 !named && !variable
             });
             if let Some(keyword) = keyword {
@@ -366,8 +372,7 @@ fn is_visual_keyword(function: &str, index: usize, word: &str) -> bool {
         "PREVIOUS" | "NEXT" => axis(&[2]) || order_by(&[3]) || blanks(&[4]) || reset(&[5]),
         "MOVINGAVERAGE" => axis(&[3]) || order_by(&[4]) || blanks(&[5]) || reset(&[6]),
         "RUNNINGSUM" => axis(&[1]) || order_by(&[2]) || blanks(&[3]) || reset(&[4]),
-        // includeCurrent may be omitted, so the bare axis can occupy index 1 as well.
-        "RANGE" => axis(&[1, 2]) || order_by(&[3]) || blanks(&[4]) || reset(&[5]),
+        "RANGE" => axis(&[2]) || order_by(&[3]) || blanks(&[4]) || reset(&[5]),
         _ => false,
     }
 }

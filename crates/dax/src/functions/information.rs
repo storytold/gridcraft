@@ -69,7 +69,9 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         "Returns TRUE when the table has a row whose values equal every supplied value, in \
          column order. The IN operator executes this function; comparisons are strict, so \
          BLANK does not match 0.",
-        &["CONTAINSROW ( { \"Red\", \"Blue\" }, Product[Color] )", "CONTAINSROW ( VALUES ( Sales[ProductKey] ), 1 )"],
+        // The first argument is the row to test against, so both examples pair a one-column table
+        // (a constructor, or a table expression) with exactly one scalar value.
+        &["CONTAINSROW ( { \"Red\", \"Blue\" }, \"Red\" )", "CONTAINSROW ( VALUES ( Sales[ProductKey] ), 1 )"],
     ),
     spec(
         "CONTAINSSTRING",
@@ -108,7 +110,8 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         FunctionFlags::new(false, true, false, true, false),
         "Returns the CustomData connection-string property supplied by the client, or an empty \
          string when the connection did not define it. It does not inspect the data model or the \
-         filter context.",
+         filter context. GridCraft has no client connection string in a workbook, so the \
+         evaluator always answers the empty string.",
         &["CUSTOMDATA ()"],
     ),
     spec(
@@ -675,14 +678,13 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         FunctionCategory::Information,
         1,
         1,
-        &[required("ColumnName", ParamKind::Reference)],
-        &[overload(&[ParamKind::Reference])],
+        &[required("ColumnName", ParamKind::Column)],
+        &[overload(&[ParamKind::Column])],
         ReturnType::Boolean,
         FunctionFlags::new(false, false, false, true, true),
-        "TRUE when the column, or any column of the named table, carries direct filters in the \
-         current context; filters propagated from a related table do not count, so use \
-         ISCROSSFILTERED for those.",
-        &["ISFILTERED ( Product[Color] )", "ISFILTERED ( Product )", "ISFILTERED ( Sales[Quantity] )"],
+        "TRUE when the column carries direct filters in the current context; filters propagated \
+         from a related table do not count, so use ISCROSSFILTERED for those.",
+        &["ISFILTERED ( Product[Color] )", "ISFILTERED ( Sales[Quantity] )"],
     ),
     spec(
         "ISINSCOPE",
@@ -851,7 +853,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             overload(&[ParamKind::Reference, ParamKind::Text, ParamKind::Text]),
         ],
         ReturnType::String,
-        FunctionFlags::new(false, true, false, false, true),
+        FunctionFlags::new(false, false, false, false, true),
         "Text name of a table, column, measure or calendar. Component selects TABLE, COLUMN, \
          MEASURE, CALENDAR, FULL, SELF or PARENT; Escaped selects ESCAPED, UNESCAPED or \
          MINIMALLYESCAPED. Variables and dynamic expressions are not accepted.",

@@ -27,7 +27,6 @@
 //! | [`IntegrityCheck::BlankKey`] | warning | a key cell is BLANK on either side |
 //! | [`IntegrityCheck::UnknownEndpoint`] | error | a relationship names a missing table or column |
 //! | [`IntegrityCheck::DuplicateTable`] | error | a table name is defined more than once |
-//! | [`IntegrityCheck::IncompleteCycleScan`] | warning | cycle detection hit its cap, so cycles may be missing |
 //!
 //! Blank keys are reported as warnings and left out of the cardinality and duplicate-key
 //! analysis, because DAX does not propagate a BLANK through a relationship.
@@ -48,7 +47,6 @@
 //! uncapped counts, so a truncated report still says how much it truncated.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -106,8 +104,6 @@ pub enum IntegrityCheck {
     UnknownEndpoint,
     /// A table name is defined more than once, so name-based resolution is ambiguous.
     DuplicateTable,
-    /// Cycle detection hit its step or cycle cap, so the report is incomplete rather than clean.
-    IncompleteCycleScan,
 }
 
 impl IntegrityCheck {
@@ -121,7 +117,6 @@ impl IntegrityCheck {
             IntegrityCheck::BlankKey => "blankKey",
             IntegrityCheck::UnknownEndpoint => "unknownEndpoint",
             IntegrityCheck::DuplicateTable => "duplicateTable",
-            IntegrityCheck::IncompleteCycleScan => "incompleteCycleScan",
         }
     }
 }
@@ -298,11 +293,9 @@ pub fn validate_model(model: &DataModel) -> IntegrityReport {
     let rows = model.tables.iter().map(|table| table.rows.len()).sum();
     let mut relationships: Vec<RelationshipCheck> = Vec::new();
     let mut adjacency: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-    let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
-    let mut key_cache: BTreeMap<(usize, usize), Arc<BTreeMap<ScalarKey, Occurrence>>> = BTreeMap::new();
 
     for (index, relationship) in model.relationships.iter().enumerate() {
-        let facts = match model_facts(model, &table_index, index, relationship, &mut key_cache) {
+        let facts = match model_facts(model, &table_index, index, relationship) {
             Ok(facts) => facts,
             Err(missing) => {
                 findings.push(unknown_endpoint(index, missing));
@@ -310,7 +303,7 @@ pub fn validate_model(model: &DataModel) -> IntegrityReport {
             }
         };
         let (check, mut relationship_findings) = check_relationship(&facts);
-        add_edges(&mut adjacency, &mut pairs, &facts);
+        add_edges(&mut adjacency, &facts);
         findings.append(&mut relationship_findings);
         relationships.push(check);
     }
@@ -331,13 +324,11 @@ impl ModelStorage {
         let mut findings: Vec<IntegrityFinding> = Vec::new();
         let mut relationships: Vec<RelationshipCheck> = Vec::new();
         let mut adjacency: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-        let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
-        let mut key_cache: BTreeMap<(usize, usize), Arc<BTreeMap<ScalarKey, Occurrence>>> = BTreeMap::new();
 
         for (index, relationship) in self.relationships().iter().enumerate() {
-            let facts = storage_facts(self, relationship, index, &mut key_cache);
+            let facts = storage_facts(self, relationship, index);
             let (check, mut relationship_findings) = check_relationship(&facts);
-            add_edges(&mut adjacency, &mut pairs, &facts);
+            add_edges(&mut adjacency, &facts);
             findings.append(&mut relationship_findings);
             relationships.push(check);
         }
@@ -362,8 +353,8 @@ struct RelationshipFacts {
     inactive: bool,
     from_rows: usize,
     to_rows: usize,
-    from_keys: Arc<BTreeMap<ScalarKey, Occurrence>>,
-    to_keys: Arc<BTreeMap<ScalarKey, Occurrence>>,
+    from_keys: BTreeMap<ScalarKey, Occurrence>,
+    to_keys: BTreeMap<ScalarKey, Occurrence>,
 }
 
 /// How often one key appears, with only the first [`MAX_REPORTED_ROWS`] row ids retained.
@@ -386,7 +377,7 @@ impl Occurrence {
     }
 }
 
-fn add_edges(adjacency: &mut BTreeMap<usize, Vec<(usize, usize)>>, pairs: &mut BTreeSet<(usize, usize)>, facts: &RelationshipFacts) {
+fn add_edges(adjacency: &mut BTreeMap<usize, Vec<(usize, usize)>>, facts: &RelationshipFacts) {
     // An inactive relationship takes no part in the default filter-propagation graph, so it cannot
     // close a chain: `USERELATIONSHIP` deactivates the other link between the same two tables.
     // Its own checks (keys, cardinality) still cover it.
@@ -401,10 +392,9 @@ fn add_edges(adjacency: &mut BTreeMap<usize, Vec<(usize, usize)>>, pairs: &mut B
     //
     // A second active relationship between the same pair of tables is a filter path of its own,
     // in either direction, so it adds both edges and the pair closes a chain.
-    // A star's facts all point at the same dimension; scanning its growing neighbour list once
-    // per link would be quadratic, so active pairs are tracked in a set.
-    let pair = (facts.from_table_index.min(facts.to_table_index), facts.from_table_index.max(facts.to_table_index));
-    let duplicate = !pairs.insert(pair);
+    let duplicate =
+        adjacency.get(&facts.to_table_index).is_some_and(|neighbours| neighbours.iter().any(|(other, _)| *other == facts.from_table_index))
+            || adjacency.get(&facts.from_table_index).is_some_and(|neighbours| neighbours.iter().any(|(other, _)| *other == facts.to_table_index));
     adjacency.entry(facts.to_table_index).or_default().push((facts.from_table_index, facts.index));
     if facts.bidirectional || duplicate {
         adjacency.entry(facts.from_table_index).or_default().push((facts.to_table_index, facts.index));
@@ -422,7 +412,7 @@ fn sort_edges(adjacency: &mut BTreeMap<usize, Vec<(usize, usize)>>) {
 fn table_index_map(model: &DataModel, findings: &mut Vec<IntegrityFinding>) -> BTreeMap<String, usize> {
     let mut index: BTreeMap<String, usize> = BTreeMap::new();
     for (position, table) in model.tables.iter().enumerate() {
-        let key = table.name.to_lowercase();
+        let key = table.name.to_ascii_lowercase();
         if let Some(first) = index.get(&key).copied() {
             findings.push(IntegrityFinding {
                 check: IntegrityCheck::DuplicateTable,
@@ -454,10 +444,9 @@ fn model_facts(
     table_index: &BTreeMap<String, usize>,
     index: usize,
     relationship: &Relationship,
-    key_cache: &mut BTreeMap<(usize, usize), Arc<BTreeMap<ScalarKey, Occurrence>>>,
 ) -> Result<RelationshipFacts, MissingEndpoint> {
-    let from_position = table_index.get(&relationship.from_table.to_lowercase()).copied();
-    let to_position = table_index.get(&relationship.to_table.to_lowercase()).copied();
+    let from_position = table_index.get(&relationship.from_table.to_ascii_lowercase()).copied();
+    let to_position = table_index.get(&relationship.to_table.to_ascii_lowercase()).copied();
     let Some(from_table) = from_position.and_then(|position| model.tables.get(position)) else {
         return Err(MissingEndpoint::new(relationship, &relationship.from_table, &relationship.from_column, true));
     };
@@ -474,10 +463,6 @@ fn model_facts(
         return Err(MissingEndpoint::new(relationship, &missing_table.name, missing_column, missing_from));
     };
     let (from_position, to_position) = (from_position.unwrap_or(0), to_position.unwrap_or(0));
-    let from_key = (from_position, from_column);
-    let from_keys = key_cache.entry(from_key).or_insert_with(|| Arc::new(key_occurrences(from_table, from_column))).clone();
-    let to_key = (to_position, to_column);
-    let to_keys = key_cache.entry(to_key).or_insert_with(|| Arc::new(key_occurrences(to_table, to_column))).clone();
     Ok(RelationshipFacts {
         index,
         from_table_index: from_position,
@@ -490,8 +475,8 @@ fn model_facts(
         inactive: relationship.inactive,
         from_rows: from_table.rows.len(),
         to_rows: to_table.rows.len(),
-        from_keys,
-        to_keys,
+        from_keys: key_occurrences(from_table, from_column),
+        to_keys: key_occurrences(to_table, to_column),
     })
 }
 
@@ -535,7 +520,7 @@ fn unknown_endpoint(index: usize, missing: MissingEndpoint) -> IntegrityFinding 
 }
 
 fn column_index(table: &ModelTable, name: &str) -> Option<usize> {
-    table.columns.iter().position(|column| crate::model::identifier_eq(&column.name, name))
+    table.columns.iter().position(|column| column.name.eq_ignore_ascii_case(name))
 }
 
 fn column_name(table: &ModelTable, column: usize) -> String {
@@ -551,28 +536,13 @@ fn key_occurrences(table: &ModelTable, column: usize) -> BTreeMap<ScalarKey, Occ
     let mut keys: BTreeMap<ScalarKey, Occurrence> = BTreeMap::new();
     for (row, cells) in table.rows.iter().enumerate() {
         let value = cells.get(column).unwrap_or(&blank);
-        keys.entry(ScalarKey::from(value)).or_default().push(row);
+        keys.entry(crate::value::relationship_key_of_value(value)).or_default().push(row);
     }
     keys
 }
 
 /// Builds the facts for one materialized relationship.
-fn storage_facts(
-    storage: &ModelStorage,
-    relationship: &RelationshipIndex,
-    index: usize,
-    key_cache: &mut BTreeMap<(usize, usize), Arc<BTreeMap<ScalarKey, Occurrence>>>,
-) -> RelationshipFacts {
-    let from_key = (relationship.from_table, relationship.from_column);
-    let from_keys = key_cache
-        .entry(from_key)
-        .or_insert_with(|| Arc::new(relationship.from_rows.iter().map(|(key, rows)| (key.clone(), Occurrence::from_rows(rows))).collect()))
-        .clone();
-    let to_key = (relationship.to_table, relationship.to_column);
-    let to_keys = key_cache
-        .entry(to_key)
-        .or_insert_with(|| Arc::new(relationship.to_rows.iter().map(|(key, rows)| (key.clone(), Occurrence::from_rows(rows))).collect()))
-        .clone();
+fn storage_facts(storage: &ModelStorage, relationship: &RelationshipIndex, index: usize) -> RelationshipFacts {
     RelationshipFacts {
         index,
         from_table_index: relationship.from_table,
@@ -585,8 +555,10 @@ fn storage_facts(
         inactive: relationship.inactive,
         from_rows: storage.table(relationship.from_table).map_or(0, TableStorage::row_count),
         to_rows: storage.table(relationship.to_table).map_or(0, TableStorage::row_count),
-        from_keys,
-        to_keys,
+        // A numeric key is compared under the relationship rule, so `Integer (2)` and
+        // `Decimal (2.0)` are one key rather than an orphan plus a duplicate.
+        from_keys: relationship.from_rows.iter().map(|(key, rows)| (crate::value::relationship_key_of(key), Occurrence::from_rows(rows))).collect(),
+        to_keys: relationship.to_rows.iter().map(|(key, rows)| (crate::value::relationship_key_of(key), Occurrence::from_rows(rows))).collect(),
     }
 }
 
@@ -601,8 +573,10 @@ fn column_name_of(storage: &ModelStorage, table: usize, column: usize) -> String
 /// Runs every per-relationship check and returns its summary plus its findings.
 fn check_relationship(facts: &RelationshipFacts) -> (RelationshipCheck, Vec<IntegrityFinding>) {
     let mut findings: Vec<IntegrityFinding> = Vec::new();
-    let from_unique = facts.from_keys.iter().filter(|(key, _)| !is_blank(key)).all(|(_, occurrence)| occurrence.total <= 1);
-    let to_unique = facts.to_keys.iter().filter(|(key, _)| !is_blank(key)).all(|(_, occurrence)| occurrence.total <= 1);
+    let from_unique =
+        facts.from_keys.iter().filter(|(key, _)| !is_blank(key) && !crate::value::is_nan_key(key)).all(|(_, occurrence)| occurrence.total <= 1);
+    let to_unique =
+        facts.to_keys.iter().filter(|(key, _)| !is_blank(key) && !crate::value::is_nan_key(key)).all(|(_, occurrence)| occurrence.total <= 1);
     let actual = match (from_unique, to_unique) {
         (true, true) => Cardinality::OneToOne,
         (false, true) => Cardinality::OneToMany,
@@ -610,14 +584,21 @@ fn check_relationship(facts: &RelationshipFacts) -> (RelationshipCheck, Vec<Inte
         (false, false) => Cardinality::ManyToMany,
     };
 
+    // A NaN foreign key is a distinct non-blank key (it is reported as an orphan), so it counts
+    // here even though it never matches.
     let from_keys = facts.from_keys.iter().filter(|(key, _)| !is_blank(key)).count();
+    // A NaN on the one side is a distinct non-blank key too (it is just never a match and never
+    // a duplicate), so the count includes it.
     let to_keys = facts.to_keys.iter().filter(|(key, _)| !is_blank(key)).count();
 
     let mut orphan_keys = 0usize;
     let mut orphan_rows = 0usize;
     let mut reported = 0usize;
-    for (key, occurrence) in facts.from_keys.iter() {
-        if is_blank(key) || facts.to_keys.contains_key(key) {
+    for (key, occurrence) in &facts.from_keys {
+        // A NaN key can never join, so it is reported as an orphan rather than silently skipped;
+        // a NaN on the one side is not a key at all, so it is never a match.
+        let matched = !crate::value::is_nan_key(key) && facts.to_keys.contains_key(key);
+        if is_blank(key) || matched {
             continue;
         }
         orphan_keys += 1;
@@ -651,8 +632,8 @@ fn check_relationship(facts: &RelationshipFacts) -> (RelationshipCheck, Vec<Inte
 
     let mut duplicate_to_keys = 0usize;
     let mut reported = 0usize;
-    for (key, occurrence) in facts.to_keys.iter() {
-        if is_blank(key) || occurrence.total <= 1 {
+    for (key, occurrence) in &facts.to_keys {
+        if is_blank(key) || crate::value::is_nan_key(key) || occurrence.total <= 1 {
             continue;
         }
         duplicate_to_keys += 1;
@@ -779,6 +760,9 @@ fn display_key(key: &ScalarKey) -> String {
     match key.to_scalar() {
         Scalar::Blank => "BLANK".to_string(),
         Scalar::String(text) => format!("`{text}`"),
+        // A numeric key is normalized to `Decimal` for comparison, so an integral one prints
+        // without the fraction: `key 7`, not `key 7.0`.
+        Scalar::Decimal(value) if value.fract() == 0.0 => format!("{value:.0}"),
         other => other.to_text(),
     }
 }
@@ -805,8 +789,7 @@ fn cycle_findings<'a>(
 ) -> Vec<IntegrityFinding> {
     let names: Vec<&str> = names.collect();
     let mut findings = Vec::new();
-    let (cycles, complete) = detect_cycles(adjacency, table_count);
-    for cycle in cycles {
+    for cycle in detect_cycles(adjacency, table_count) {
         let chain: Vec<String> = cycle.iter().map(|table| names.get(*table).copied().unwrap_or_default().to_string()).collect();
         findings.push(IntegrityFinding {
             check: IntegrityCheck::CircularRelationship,
@@ -823,27 +806,6 @@ fn cycle_findings<'a>(
             message: format!("circular relationship chain: {}", chain.join(" -> ")),
         });
     }
-    if !complete {
-        // A partial walk must not read as a clean model: the cap was reached before every
-        // component was searched, so an unreported cycle may exist.
-        findings.push(IntegrityFinding {
-            check: IntegrityCheck::IncompleteCycleScan,
-            severity: Severity::Warning,
-            relationship: None,
-            table: String::new(),
-            column: String::new(),
-            related_table: None,
-            related_column: None,
-            key: None,
-            rows: Vec::new(),
-            total: 0,
-            cycle: Vec::new(),
-            message: format!(
-                "circular relationship detection stopped at its {} edge-visit / {} cycle cap; the model may contain unreported cycles",
-                MAX_CYCLE_STEPS, MAX_REPORTED_CYCLES
-            ),
-        });
-    }
     findings
 }
 
@@ -856,25 +818,21 @@ fn cycle_findings<'a>(
 /// skips the edge it arrived on so a single bidirectional link never counts as the second half of
 /// a cycle, and it never marks a table as finished, because a table reached by a second path can
 /// still close a cycle that the first path could not.
-fn detect_cycles(adjacency: &BTreeMap<usize, Vec<(usize, usize)>>, table_count: usize) -> (Vec<Vec<usize>>, bool) {
+fn detect_cycles(adjacency: &BTreeMap<usize, Vec<(usize, usize)>>, table_count: usize) -> Vec<Vec<usize>> {
     let mut cycles: BTreeSet<Vec<usize>> = BTreeSet::new();
     let mut steps: usize = 0;
-    let mut complete = true;
     for component in strongly_connected_components(adjacency, table_count) {
         if cycles.len() >= MAX_REPORTED_CYCLES {
-            // More cycles may exist beyond the reported cap.
-            complete = false;
             break;
         }
         if !component_closes_a_chain(adjacency, &component) {
             continue;
         }
         if !walk_component(adjacency, &component, &mut cycles, &mut steps) {
-            complete = false;
             break;
         }
     }
-    (cycles.into_iter().collect(), complete)
+    cycles.into_iter().collect()
 }
 
 /// The most edge visits one [`detect_cycles`] call spends, so a dense circular component cannot

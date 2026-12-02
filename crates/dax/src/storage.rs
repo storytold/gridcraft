@@ -59,9 +59,11 @@
 //!   [`TableStorage::numeric_values`] and [`TableStorage::distinct_values`] for the aggregate fast
 //!   paths, `VALUES`/`DISTINCT` and the statistical aggregates. The typed exact aggregates
 //!   ([`TableStorage::sum`], [`TableStorage::min`], [`TableStorage::max`],
-//!   [`TableStorage::aggregate`]) stay the API for typed consumers; the evaluator derives the six
-//!   numeric DAX aggregates from [`TableStorage::numeric_values`] because DAX's `SUM`/`MIN`/`MAX`
-//!   are defined over `f64` observations in this evaluator, not over an exact integer total.
+//!   [`TableStorage::aggregate`]) stay the API for typed consumers. The evaluator reads
+//!   `SUM`/`AVERAGE`/`PRODUCT` from [`TableStorage::numeric_values`] (DAX defines them over `f64`
+//!   observations) and `MIN`/`MAX` from [`TableStorage::min`]/[`TableStorage::max`], which return
+//!   the winning value with its own type — an Int64 column answers an Integer, a date column a
+//!   DateTime.
 //!
 //! What still scans model rows: `FILTER`, `ADDCOLUMNS`, `TOPN` and every other function that
 //! evaluates an expression per row, because those need a row context; plus any model that is not
@@ -90,7 +92,6 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use crate::model::DataModel;
 use crate::value::{Scalar, ScalarKey, distinct_key, folded_key};
@@ -408,42 +409,6 @@ pub enum ColumnData {
     },
 }
 
-/// Checks the encoded payload against the row count: vector lengths, dictionary codes for
-/// non-blank rows, and run offsets.
-fn column_data_is_consistent(data: &ColumnData) -> bool {
-    let len = data.len();
-    match data {
-        ColumnData::Integer { values, nulls } | ColumnData::Currency { values, nulls } => values.len() == len && nulls.len() == len,
-        ColumnData::Decimal { values, nulls } | ColumnData::DateTime { values, nulls } => values.len() == len && nulls.len() == len,
-        ColumnData::Boolean { values, nulls } => values.len() == len && nulls.len() == len,
-        ColumnData::String { dictionary, codes, nulls } => {
-            codes.len() == len
-                && nulls.len() == len
-                && codes.iter().enumerate().all(|(row, code)| nulls.get(row) || (*code as usize) < dictionary.len())
-        }
-        ColumnData::RleInteger { values, offsets, nulls } | ColumnData::RleCurrency { values, offsets, nulls } => {
-            offsets.first() == Some(&0)
-                && offsets.last() == Some(&len)
-                && offsets.len() == values.len() + 1
-                && offsets.windows(2).all(|pair| pair[0] < pair[1])
-                && nulls.len() == len
-        }
-        ColumnData::RleBoolean { values, offsets, nulls } => {
-            offsets.first() == Some(&0)
-                && offsets.last() == Some(&len)
-                && offsets.len() == values.len() + 1
-                && offsets.windows(2).all(|pair| pair[0] < pair[1])
-                && nulls.len() == len
-        }
-        ColumnData::PackedString { dictionary, packed, nulls } => {
-            packed.len() == len
-                && nulls.len() == len
-                && (0..len).all(|row| nulls.get(row) || packed.get(row).is_some_and(|code| (code as usize) < dictionary.len()))
-        }
-        ColumnData::Blank { .. } => true,
-    }
-}
-
 impl ColumnData {
     /// The number of rows covered by the column.
     pub fn len(&self) -> usize {
@@ -463,11 +428,6 @@ impl ColumnData {
     /// `true` when the column covers no rows.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
-    }
-
-    /// Whether the encoded payload is internally consistent with the row count.
-    fn is_consistent(&self) -> bool {
-        column_data_is_consistent(self)
     }
 
     /// The physical representation of the column.
@@ -808,7 +768,7 @@ impl TableStorage {
         let name = name.into();
         let mut names = BTreeSet::new();
         for column in &columns {
-            if !names.insert(column.name().to_lowercase()) {
+            if !names.insert(column.name().to_ascii_lowercase()) {
                 return Err(StorageError::DuplicateColumn { table: name, column: column.name().to_string() });
             }
             if column.len() != row_count {
@@ -817,13 +777,6 @@ impl TableStorage {
                     column: column.name().to_string(),
                     column_len: column.len(),
                     row_count,
-                });
-            }
-            if !column.data().is_consistent() {
-                return Err(StorageError::MalformedColumn {
-                    table: name,
-                    column: column.name().to_string(),
-                    detail: "dictionary codes or run offsets do not match the row count".into(),
                 });
             }
         }
@@ -835,15 +788,10 @@ impl TableStorage {
     /// Missing trailing cells in ragged rows are read as BLANK. The row count is the number of
     /// supplied rows; extra cells beyond `column_names.len()` are ignored.
     pub fn from_rows(name: impl Into<String>, column_names: Vec<String>, rows: Vec<Vec<Scalar>>) -> Result<Self, StorageError> {
-        Self::from_rows_ref(name, column_names, &rows)
-    }
-
-    /// [`Self::from_rows`] over borrowed rows, so a model need not clone its rows to build storage.
-    pub(crate) fn from_rows_ref(name: impl Into<String>, column_names: Vec<String>, rows: &[Vec<Scalar>]) -> Result<Self, StorageError> {
         let name = name.into();
         let row_count = rows.len();
         let columns =
-            column_names.into_iter().enumerate().map(|(index, column_name)| ColumnStorage::new(column_name, build_column(rows, index))).collect();
+            column_names.into_iter().enumerate().map(|(index, column_name)| ColumnStorage::new(column_name, build_column(&rows, index))).collect();
         TableStorage::new(name, row_count, columns)
     }
 
@@ -879,12 +827,12 @@ impl TableStorage {
 
     /// The index of a column by name, ignoring case.
     pub fn column_index(&self, name: &str) -> Option<usize> {
-        self.columns.iter().position(|column| crate::model::identifier_eq(column.name(), name))
+        self.columns.iter().position(|column| column.name.eq_ignore_ascii_case(name))
     }
 
     /// The column with this name, ignoring case.
     pub fn column_by_name(&self, name: &str) -> Option<&ColumnStorage> {
-        self.columns.iter().find(|column| crate::model::identifier_eq(column.name(), name))
+        self.columns.iter().find(|column| column.name.eq_ignore_ascii_case(name))
     }
 
     /// The value at `(column, row)`, or `None` when either is out of range.
@@ -1432,9 +1380,6 @@ impl StorageFootprint {
 /// value to row ids in the `from` table (the many side in a typical star schema), and `to_rows`
 /// maps a key value to row ids in the `to` table (the one side). Duplicate keys keep every row id
 /// in ascending order, and blank keys are indexed like any other value.
-/// One endpoint's key index: key value to row ids, shared across relationships.
-type SharedKeyIndex = Arc<BTreeMap<ScalarKey, Vec<usize>>>;
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelationshipIndex {
     pub from_table: usize,
@@ -1443,17 +1388,33 @@ pub struct RelationshipIndex {
     pub to_column: usize,
     pub bidirectional: bool,
     pub inactive: bool,
-    /// Key value to row ids in the `from` table. Shared between relationships that use the same
-    /// endpoint, so a dimension with many facts has one index.
-    pub from_rows: SharedKeyIndex,
-    /// Key value to row ids in the `to` table, shared like `from_rows`.
-    pub to_rows: SharedKeyIndex,
+    /// Key value to row ids in the `from` table.
+    pub from_rows: BTreeMap<ScalarKey, Vec<usize>>,
+    /// Key value to row ids in the `to` table.
+    pub to_rows: BTreeMap<ScalarKey, Vec<usize>>,
+    /// `from_rows` under the numeric key rule (`value::relationship_key_of`), so a probe with the
+    /// other variant still joins. Kept beside the exact map because integrity reporting needs the
+    /// model's own variant.
+    from_rows_normalized: BTreeMap<ScalarKey, Vec<usize>>,
+    /// `to_rows` under the same rule.
+    to_rows_normalized: BTreeMap<ScalarKey, Vec<usize>>,
 }
 
 impl RelationshipIndex {
     /// Row ids in the `from` table whose key equals `key`; empty when there is no match.
+    ///
+    /// Keys are normalized the same way the index is built (`value::relationship_key_of`), so a
+    /// caller can probe with the plain `ScalarKey` of a value and still join an `Integer` key to a
+    /// `Decimal` or `Currency` one.
     pub fn rows_from(&self, key: &ScalarKey) -> &[usize] {
-        match self.from_rows.get(key) {
+        if crate::value::is_nan_key(key) {
+            return &[];
+        }
+        if let Some(rows) = self.from_rows.get(key) {
+            return rows;
+        }
+        // A numeric key still joins its other variants: `Integer (2)` finds a `Decimal (2.0)` row.
+        match self.from_rows_normalized.get(&crate::value::relationship_key_of(key)) {
             Some(rows) => rows.as_slice(),
             None => &[],
         }
@@ -1461,7 +1422,13 @@ impl RelationshipIndex {
 
     /// Row ids in the `to` table whose key equals `key`; empty when there is no match.
     pub fn rows_to(&self, key: &ScalarKey) -> &[usize] {
-        match self.to_rows.get(key) {
+        if crate::value::is_nan_key(key) {
+            return &[];
+        }
+        if let Some(rows) = self.to_rows.get(key) {
+            return rows;
+        }
+        match self.to_rows_normalized.get(&crate::value::relationship_key_of(key)) {
             Some(rows) => rows.as_slice(),
             None => &[],
         }
@@ -1506,19 +1473,16 @@ impl ModelStorage {
         let mut names = BTreeSet::new();
         let mut faithful = true;
         for table in &model.tables {
-            if !names.insert(table.name.to_lowercase()) {
+            if !names.insert(table.name.to_ascii_lowercase()) {
                 return Err(StorageError::DuplicateTable { table: table.name.clone() });
             }
             let column_names = table.columns.iter().map(|column| column.name.clone()).collect();
-            let storage = TableStorage::from_rows_ref(table.name.clone(), column_names, &table.rows)?;
+            let storage = TableStorage::from_rows(table.name.clone(), column_names, table.rows.clone())?;
             faithful &= storage_round_trips(&storage, table);
             tables.push(storage);
         }
 
         let mut relationships = Vec::with_capacity(model.relationships.len());
-        // One immutable key index per (table, column): several facts commonly reference the same
-        // dimension column, and each link would otherwise rebuild and retain the whole index.
-        let mut key_indexes: BTreeMap<(usize, usize), SharedKeyIndex> = BTreeMap::new();
         for relationship in &model.relationships {
             let from_table = table_index_by_name(&tables, &relationship.from_table)
                 .ok_or_else(|| StorageError::UnknownTable { table: relationship.from_table.clone() })?;
@@ -1533,8 +1497,6 @@ impl ModelStorage {
             let to_column = to_storage
                 .column_index(&relationship.to_column)
                 .ok_or_else(|| StorageError::UnknownColumn { table: relationship.to_table.clone(), column: relationship.to_column.clone() })?;
-            let from_rows = shared_key_index(&mut key_indexes, from_storage, from_table, from_column);
-            let to_rows = shared_key_index(&mut key_indexes, to_storage, to_table, to_column);
             relationships.push(RelationshipIndex {
                 from_table,
                 from_column,
@@ -1542,8 +1504,10 @@ impl ModelStorage {
                 to_column,
                 bidirectional: relationship.bidirectional,
                 inactive: relationship.inactive,
-                from_rows,
-                to_rows,
+                from_rows: build_key_index(from_storage, from_column, |value| ScalarKey::from(value)),
+                to_rows: build_key_index(to_storage, to_column, |value| ScalarKey::from(value)),
+                from_rows_normalized: build_key_index(from_storage, from_column, crate::value::relationship_key_of_value),
+                to_rows_normalized: build_key_index(to_storage, to_column, crate::value::relationship_key_of_value),
             });
         }
 
@@ -1608,18 +1572,18 @@ impl ModelStorage {
     /// The `from` side must match exactly; the `to` side is compared for convenience.
     pub fn relationship(&self, from_table: &str, from_column: &str, to_table: &str, to_column: &str) -> Option<&RelationshipIndex> {
         self.relationships.iter().find(|relationship| {
-            self.tables.get(relationship.from_table).is_some_and(|table| crate::model::identifier_eq(table.name(), from_table))
-                && self.tables.get(relationship.to_table).is_some_and(|table| crate::model::identifier_eq(table.name(), to_table))
+            self.tables.get(relationship.from_table).is_some_and(|table| table.name().eq_ignore_ascii_case(from_table))
+                && self.tables.get(relationship.to_table).is_some_and(|table| table.name().eq_ignore_ascii_case(to_table))
                 && self
                     .tables
                     .get(relationship.from_table)
                     .and_then(|table| table.column(relationship.from_column))
-                    .is_some_and(|column| crate::model::identifier_eq(column.name(), from_column))
+                    .is_some_and(|column| column.name().eq_ignore_ascii_case(from_column))
                 && self
                     .tables
                     .get(relationship.to_table)
                     .and_then(|table| table.column(relationship.to_column))
-                    .is_some_and(|column| crate::model::identifier_eq(column.name(), to_column))
+                    .is_some_and(|column| column.name().eq_ignore_ascii_case(to_column))
         })
     }
 
@@ -1662,9 +1626,6 @@ pub enum StorageError {
     DuplicateTable { table: String },
     #[error("column `{column}` of table `{table}` has {column_len} values but the table has {row_count} rows")]
     ColumnLengthMismatch { table: String, column: String, column_len: usize, row_count: usize },
-    /// A column's encoded data is internally inconsistent (codes or run offsets out of range).
-    #[error("column `{column}` of table `{table}` is malformed: {detail}")]
-    MalformedColumn { table: String, column: String, detail: String },
     #[error("table `{table}` does not exist")]
     UnknownTable { table: String },
     #[error("table `{table}` has no column named `{column}`")]
@@ -1672,7 +1633,7 @@ pub enum StorageError {
 }
 
 fn table_index_by_name(tables: &[TableStorage], name: &str) -> Option<usize> {
-    tables.iter().position(|table| crate::model::identifier_eq(table.name(), name))
+    tables.iter().position(|table| table.name().eq_ignore_ascii_case(name))
 }
 
 /// Whether `storage` is a rectangular, value-for-value copy of `table`'s rows.
@@ -1690,16 +1651,11 @@ fn storage_round_trips(storage: &TableStorage, table: &crate::model::ModelTable)
     })
 }
 
-/// The cached key index for one endpoint, built once and shared by every relationship using it.
-fn shared_key_index(cache: &mut BTreeMap<(usize, usize), SharedKeyIndex>, table: &TableStorage, table_index: usize, column: usize) -> SharedKeyIndex {
-    cache.entry((table_index, column)).or_insert_with(|| Arc::new(build_key_index(table, column))).clone()
-}
-
-fn build_key_index(table: &TableStorage, column: usize) -> BTreeMap<ScalarKey, Vec<usize>> {
+fn build_key_index(table: &TableStorage, column: usize, key: fn(&crate::value::Scalar) -> ScalarKey) -> BTreeMap<ScalarKey, Vec<usize>> {
     let mut index: BTreeMap<ScalarKey, Vec<usize>> = BTreeMap::new();
     for row in 0..table.row_count() {
         if let Some(value) = table.value(column, row) {
-            index.entry(ScalarKey::from(&value)).or_default().push(row);
+            index.entry(key(&value)).or_default().push(row);
         }
     }
     index
@@ -1781,10 +1737,12 @@ fn infer_kind(rows: &[Vec<Scalar>], index: usize) -> ColumnKind {
 }
 
 fn numeric_i64(value: &Scalar) -> i64 {
-    // The stored integer is read directly: `to_number` routes an `i64` above 2^53 through `f64`
-    // and stores a different value, which breaks an `Integer` column's round trip.
+    // The stored variant is read directly: `to_number` would route an `i64` above 2^53 through
+    // `f64` and collapse distinct keys into one, which a model with large integer keys does not
+    // survive.
     match value {
-        Scalar::Integer(number) => *number,
+        Scalar::Integer(number) | Scalar::Currency(number) => *number,
+        Scalar::Decimal(number) | Scalar::DateTime(number) => *number as i64,
         other => other.to_number().map_or(0, |number| number as i64),
     }
 }
@@ -1958,24 +1916,8 @@ fn run_length_i64(values: &[i64]) -> Option<(Vec<i64>, Vec<usize>)> {
     if values.is_empty() {
         return None;
     }
-    // Count the runs first: a run needs one value and one offset, so a column that cannot save the
-    // minimum must not allocate its buffers at all.
-    let plain = values.len().checked_mul(std::mem::size_of::<i64>())?;
-    let per_run = std::mem::size_of::<i64>() + std::mem::size_of::<usize>();
-    let max_runs = plain.saturating_sub(MIN_ENCODING_SAVING) / per_run;
-    let mut count = 0usize;
-    let mut previous: Option<i64> = None;
-    for value in values {
-        if previous != Some(*value) {
-            count += 1;
-            if count > max_runs {
-                return None;
-            }
-            previous = Some(*value);
-        }
-    }
-    let mut runs: Vec<i64> = Vec::with_capacity(count);
-    let mut offsets: Vec<usize> = Vec::with_capacity(count + 1);
+    let mut runs: Vec<i64> = Vec::new();
+    let mut offsets: Vec<usize> = Vec::new();
     for (row, value) in values.iter().enumerate() {
         if runs.last() != Some(value) {
             runs.push(*value);
@@ -1983,7 +1925,9 @@ fn run_length_i64(values: &[i64]) -> Option<(Vec<i64>, Vec<usize>)> {
         }
     }
     offsets.push(values.len());
-    Some((runs, offsets))
+    let encoded = runs.len().checked_mul(std::mem::size_of::<i64>())?.checked_add(offsets.len().checked_mul(std::mem::size_of::<usize>())?)?;
+    let plain = values.len().checked_mul(std::mem::size_of::<i64>())?;
+    (encoded.saturating_add(MIN_ENCODING_SAVING) <= plain).then_some((runs, offsets))
 }
 
 /// Run-length encodes a boolean vector under the same size rule as [`run_length_i64`].
@@ -1991,22 +1935,8 @@ fn run_length_bool(values: &[bool]) -> Option<(Vec<bool>, Vec<usize>)> {
     if values.is_empty() {
         return None;
     }
-    let plain = values.len();
-    let per_run = 1 + std::mem::size_of::<usize>();
-    let max_runs = plain.saturating_sub(MIN_ENCODING_SAVING) / per_run;
-    let mut count = 0usize;
-    let mut previous: Option<bool> = None;
-    for value in values {
-        if previous != Some(*value) {
-            count += 1;
-            if count > max_runs {
-                return None;
-            }
-            previous = Some(*value);
-        }
-    }
-    let mut runs: Vec<bool> = Vec::with_capacity(count);
-    let mut offsets: Vec<usize> = Vec::with_capacity(count + 1);
+    let mut runs: Vec<bool> = Vec::new();
+    let mut offsets: Vec<usize> = Vec::new();
     for (row, value) in values.iter().enumerate() {
         if runs.last() != Some(value) {
             runs.push(*value);
@@ -2014,5 +1944,7 @@ fn run_length_bool(values: &[bool]) -> Option<(Vec<bool>, Vec<usize>)> {
         }
     }
     offsets.push(values.len());
-    Some((runs, offsets))
+    let encoded = runs.len().checked_add(offsets.len().checked_mul(std::mem::size_of::<usize>())?)?;
+    let plain = values.len();
+    (encoded.saturating_add(MIN_ENCODING_SAVING) <= plain).then_some((runs, offsets))
 }

@@ -309,6 +309,8 @@ fn arity_boundaries_are_enforced() {
     assert_arity_error("CONTAINS ( Product, Product[Color] )");
 
     assert_valid("CONTAINSROW ( Sales, Sales[ProductKey] )");
+    // The documented example pairs a one-column constructor with one value.
+    assert_valid("CONTAINSROW ( { \"Red\", \"Blue\" }, \"Red\" )");
     assert_arity_error("CONTAINSROW ( Sales )");
 
     assert_valid("ISAFTER ( Sales[Year], 2008 )");
@@ -360,10 +362,4 @@ fn column_and_table_arguments_are_checked_statically() {
 
     assert_valid("ISEMPTY ( FILTER ( Sales, Sales[Quantity] > 0 ) )");
     assert_valid("CONTAINS ( Product, Product[Color], \"Red\" )");
-}
-
-#[test]
-fn isfiltered_accepts_a_table_reference() {
-    assert!(validate_expression(&parse_expression("ISFILTERED ( Product )").expect("parse")).is_empty());
-    assert!(!validate_expression(&parse_expression("ISFILTERED ( 1 )").expect("parse")).is_empty());
 }

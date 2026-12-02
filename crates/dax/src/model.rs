@@ -115,12 +115,12 @@ impl ModelMetadata {
     pub fn validate(&mut self) -> Result<(), ModelError> {
         let mut tables = BTreeMap::new();
         for table in &mut self.tables {
-            if tables.insert(table.name.to_lowercase(), ()).is_some() {
+            if tables.insert(table.name.to_ascii_lowercase(), ()).is_some() {
                 return Err(ModelError::new(format!("duplicate model table `{}`", table.name)));
             }
             let mut columns = BTreeMap::new();
             for column in &mut table.columns {
-                if columns.insert(column.name.to_lowercase(), ()).is_some() {
+                if columns.insert(column.name.to_ascii_lowercase(), ()).is_some() {
                     return Err(ModelError::new(format!("duplicate column `{}` in table `{}`", column.name, table.name)));
                 }
                 if let Some(name) = column.summarize_by.clone() {
@@ -131,7 +131,7 @@ impl ModelMetadata {
                 }
             }
             if let Some(date) = table.date_column.clone() {
-                let Some(column) = table.columns.iter().find(|column| identifier_eq(&column.name, &date)) else {
+                let Some(column) = table.columns.iter().find(|column| column.name.eq_ignore_ascii_case(&date)) else {
                     return Err(ModelError::new(format!("table `{}` marks unknown column `{date}` as its date column", table.name)));
                 };
                 table.date_column = Some(column.name.clone());
@@ -142,23 +142,23 @@ impl ModelMetadata {
 
     /// A table's metadata, matching names case-insensitively.
     pub fn table(&self, name: &str) -> Option<&TableMetadata> {
-        self.tables.iter().find(|table| identifier_eq(&table.name, name))
+        self.tables.iter().find(|table| table.name.eq_ignore_ascii_case(name))
     }
 
     /// A table's metadata for editing.
     pub fn table_mut(&mut self, name: &str) -> Option<&mut TableMetadata> {
-        self.tables.iter_mut().find(|table| identifier_eq(&table.name, name))
+        self.tables.iter_mut().find(|table| table.name.eq_ignore_ascii_case(name))
     }
 
     /// A column's metadata, matching table and column names case-insensitively.
     pub fn column(&self, table: &str, column: &str) -> Option<&ColumnMetadata> {
-        self.table(table)?.columns.iter().find(|entry| identifier_eq(&entry.name, column))
+        self.table(table)?.columns.iter().find(|entry| entry.name.eq_ignore_ascii_case(column))
     }
 
     /// A column's metadata for editing.
     pub fn column_mut(&mut self, table: &str, column: &str) -> Option<&mut ColumnMetadata> {
         let table = self.table_mut(table)?;
-        table.columns.iter_mut().find(|entry| identifier_eq(&entry.name, column))
+        table.columns.iter_mut().find(|entry| entry.name.eq_ignore_ascii_case(column))
     }
 }
 
@@ -216,14 +216,6 @@ impl ModelError {
     }
 }
 
-/// Case-insensitive identifier comparison under the model's collation.
-///
-/// The documented lookup contract is case-insensitive, so non-ASCII names follow it too: `État`
-/// and `état` name the same table, column or measure.
-pub(crate) fn identifier_eq(left: &str, right: &str) -> bool {
-    left == right || left.to_lowercase() == right.to_lowercase()
-}
-
 impl DataModel {
     /// Parses every measure formula and validates table/column/relationship names.
     ///
@@ -232,13 +224,13 @@ impl DataModel {
     pub fn parse_formulas(&mut self) -> Result<(), ModelError> {
         let mut tables: BTreeMap<String, usize> = BTreeMap::new();
         for (index, table) in self.tables.iter().enumerate() {
-            let key = table.name.to_lowercase();
+            let key = table.name.to_ascii_lowercase();
             if tables.insert(key, index).is_some() {
                 return Err(ModelError::new(format!("duplicate model table `{}`", table.name)));
             }
             let mut columns = BTreeMap::new();
             for column in &table.columns {
-                if columns.insert(column.name.to_lowercase(), ()).is_some() {
+                if columns.insert(column.name.to_ascii_lowercase(), ()).is_some() {
                     return Err(ModelError::new(format!("duplicate column `{}` in table `{}`", column.name, table.name)));
                 }
             }
@@ -249,21 +241,14 @@ impl DataModel {
             self.require_column(&relationship.to_table, &relationship.to_column)?;
         }
 
-        // A failed parse must not leave some measures prepared and others stale.
-        for measure in &mut self.measures {
-            measure.expr = None;
-        }
         let mut names = BTreeMap::new();
-        let mut parsed = Vec::with_capacity(self.measures.len());
-        for measure in &self.measures {
+        for measure in &mut self.measures {
             // Measure names are compared case-insensitively everywhere else, so a duplicate would
             // silently hide the second formula.
-            if names.insert(measure.name.to_lowercase(), ()).is_some() {
+            if names.insert(measure.name.to_ascii_lowercase(), ()).is_some() {
                 return Err(ModelError::new(format!("duplicate measure `{}`", measure.name)));
             }
-            parsed.push(parse_expression(&measure.formula).map_err(|error| ModelError::new(format!("measure `{}`: {error}", measure.name)))?);
-        }
-        for (measure, expr) in self.measures.iter_mut().zip(parsed) {
+            let expr = parse_expression(&measure.formula).map_err(|error| ModelError::new(format!("measure `{}`: {error}", measure.name)))?;
             measure.expr = Some(expr);
         }
         Ok(())
@@ -271,17 +256,17 @@ impl DataModel {
 
     /// The index of a table, ignoring case.
     pub fn table_index(&self, name: &str) -> Option<usize> {
-        self.tables.iter().position(|table| identifier_eq(&table.name, name))
+        self.tables.iter().position(|table| table.name.eq_ignore_ascii_case(name))
     }
 
     /// The index of a column within a table, ignoring case.
     pub fn column_index(&self, table: usize, name: &str) -> Option<usize> {
-        self.tables.get(table)?.columns.iter().position(|column| identifier_eq(&column.name, name))
+        self.tables.get(table)?.columns.iter().position(|column| column.name.eq_ignore_ascii_case(name))
     }
 
     /// The index of a measure, ignoring case.
     pub fn measure_index(&self, name: &str) -> Option<usize> {
-        self.measures.iter().position(|measure| identifier_eq(&measure.name, name))
+        self.measures.iter().position(|measure| measure.name.eq_ignore_ascii_case(name))
     }
 
     /// Tables that contain a column with this name.
@@ -289,7 +274,7 @@ impl DataModel {
         self.tables
             .iter()
             .enumerate()
-            .filter(|(_, table)| table.columns.iter().any(|column| identifier_eq(&column.name, name)))
+            .filter(|(_, table)| table.columns.iter().any(|column| column.name.eq_ignore_ascii_case(name)))
             .map(|(index, _)| index)
             .collect()
     }

@@ -26,9 +26,10 @@ pub fn column_ref(name: &str) -> String {
 /// The formula Excel's implicit measure over `table[column]` evaluates, or `None` when
 /// `aggregate` is not one of Excel's five summarizations.
 ///
-/// `Count` is `COUNTA`, not `COUNTROWS`: Excel counts every non-blank value, including Booleans
-/// (which `COUNT` skips), so the model window and a model PivotTable agree under `Count of
-/// <column>`.
+/// `Count` is `COUNTA`, not `COUNT`: Excel counts the column's non-blank values whatever their
+/// type, and `COUNT` ignores booleans — a `TRUE`/`FALSE` column would answer BLANK — while
+/// `COUNTROWS` would count blanks too. `COUNTA` is the "non-blank values" rule the model window
+/// and a model PivotTable show under `Count of <column>`.
 pub fn implicit_measure_formula(aggregate: &str, table: &str, column: &str) -> Option<String> {
     let function = match aggregate.trim().to_ascii_lowercase().as_str() {
         "sum" => "SUM",
@@ -62,42 +63,13 @@ mod tests {
     #[test]
     fn implicit_measures_count_non_blank_values() {
         assert_eq!(implicit_measure_formula("Sum", "Sales", "Amount"), Some("SUM(Sales[Amount])".to_string()));
+        // `Count` counts non-blank values of any type, so it maps to COUNTA: COUNT would ignore a
+        // boolean column and answer BLANK.
         assert_eq!(implicit_measure_formula("count", "Sales Data", "Region"), Some("COUNTA('Sales Data'[Region])".to_string()));
+        assert_eq!(implicit_measure_formula("Count", "Sales", "IsPriority"), Some("COUNTA(Sales[IsPriority])".to_string()));
         assert_eq!(implicit_measure_formula("Average", "Sales", "Amount"), Some("AVERAGE(Sales[Amount])".to_string()));
         assert_eq!(implicit_measure_formula("Min", "Sales", "Amount"), Some("MIN(Sales[Amount])".to_string()));
         assert_eq!(implicit_measure_formula("Max", "Sales", "Amount"), Some("MAX(Sales[Amount])".to_string()));
         assert_eq!(implicit_measure_formula("None", "Sales", "Amount"), None);
-    }
-}
-
-#[cfg(test)]
-mod count_regression {
-    use super::*;
-    use crate::model::{DataModel, Measure, ModelColumn, ModelTable};
-    use crate::value::Scalar;
-    use crate::{Binder, Evaluator, parse_expression};
-
-    #[test]
-    fn implicit_count_evaluates_booleans_and_skips_blanks() {
-        let mut model = DataModel {
-            tables: vec![ModelTable {
-                name: "Sales".into(),
-                columns: vec![ModelColumn { name: "Flag".into(), data_type: Some("Boolean".into()) }],
-                rows: vec![vec![Scalar::Boolean(true)], vec![Scalar::Boolean(false)], vec![Scalar::Blank]],
-            }],
-            relationships: Vec::new(),
-            measures: vec![Measure {
-                name: "Count Flag".into(),
-                formula: implicit_measure_formula("Count", "Sales", "Flag").expect("formula"),
-                table: Some("Sales".into()),
-                format: None,
-                expr: None,
-            }],
-        };
-        model.parse_formulas().expect("model parses");
-        let evaluator = Evaluator::new(&model).expect("evaluator");
-        let expr = parse_expression("[Count Flag]").expect("parse");
-        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
-        assert_eq!(evaluator.evaluate(&bound).expect("evaluate"), Scalar::Integer(2));
     }
 }

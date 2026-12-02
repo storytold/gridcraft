@@ -4,7 +4,7 @@
 //! group. This is the integration point a workbook/PivotTable adapter can call; the full
 //! PivotTable layout engine remains outside this crate.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::binder::{BindError, Binder, BoundExpr};
 use crate::eval::{Evaluator, FilterContext};
@@ -40,29 +40,20 @@ pub fn pivot_cross(model: &DataModel, measure: &str, row_fields: &[PivotField], 
         .and_then(|table| model.table_index(table));
     let Some(table_index) = table_index else {
         return Err(PivotError::Eval(EvalError::new(format!(
-            "measure `{measure}` has no home table; give the measure a home table or set `PivotTable::source_table`"
+            "measure `{measure}` has no home table; give the measure a home table, or set `PivotTable::source_table` and render through `PivotTable` instead of `pivot`/`pivot_cross`"
         ))));
     };
     let source = model.tables.get(table_index).ok_or_else(|| PivotError::Eval(EvalError::new("missing table")))?;
 
     let mut row_groups: BTreeMap<Vec<ScalarKey>, Vec<Scalar>> = BTreeMap::new();
     let mut column_groups: BTreeMap<Vec<ScalarKey>, Vec<Scalar>> = BTreeMap::new();
-    // Which row/column combinations the source actually contains; a missing pair is BLANK, not a
-    // measure evaluated over an empty context.
-    let mut observed: BTreeSet<(Vec<ScalarKey>, Vec<ScalarKey>)> = BTreeSet::new();
     for row in &source.rows {
         let row_values = group_values(row, row_fields, table_index)?;
-        let row_key: Vec<ScalarKey> = row_values.iter().map(crate::value::distinct_key).collect();
-        row_groups.entry(row_key.clone()).or_insert(row_values);
-        let column_key: Vec<ScalarKey> = if column_fields.is_empty() {
-            Vec::new()
-        } else {
+        row_groups.entry(row_values.iter().map(crate::value::distinct_key).collect()).or_insert(row_values);
+        if !column_fields.is_empty() {
             let column_values = group_values(row, column_fields, table_index)?;
-            let key: Vec<ScalarKey> = column_values.iter().map(crate::value::distinct_key).collect();
-            column_groups.entry(key.clone()).or_insert(column_values);
-            key
-        };
-        observed.insert((row_key, column_key));
+            column_groups.entry(column_values.iter().map(crate::value::distinct_key).collect()).or_insert(column_values);
+        }
     }
     if column_fields.is_empty() {
         column_groups.insert(Vec::new(), Vec::new());
@@ -91,10 +82,6 @@ pub fn pivot_cross(model: &DataModel, measure: &str, row_fields: &[PivotField], 
     for (row_key, row_values) in row_groups {
         let mut out = row_values;
         for (column_key, _) in &column_headers {
-            if !observed.contains(&(row_key.clone(), column_key.clone())) {
-                out.push(Scalar::Blank);
-                continue;
-            }
             let mut filters = FilterContext::default();
             for (field, key) in row_fields.iter().zip(&row_key) {
                 crate::pivot_table::narrow_to_key(&mut filters, field.table, field.column, key);

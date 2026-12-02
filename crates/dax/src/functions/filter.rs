@@ -28,15 +28,14 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         0,
         usize::MAX,
         &[optional("TableNameOrColumnName", ParamKind::Reference), optional("ColumnName", ParamKind::Column)],
-        &[overload(&[]), overload(&[ParamKind::Table]), variadic(&[ParamKind::Column])],
+        &[overload(&[]), overload(&[ParamKind::Reference]), variadic(&[ParamKind::Reference, ParamKind::Column])],
         ReturnType::Table,
         EXCEL,
-        "Returns a table ignoring any filters on it, or every distinct combination of one or more \
-         columns of one table ignoring the filters on those columns. The arguments are either a \
-         single table or one or more columns of the same table; a table mixed with columns is \
-         rejected. Without arguments it works only inside CALCULATE/CALCULATETABLE and clears the \
-         whole filter context.",
-        &["ALL ( Sales )", "ALL ( Sales[Region] )", "ALL ( Sales[Region], Sales[Country] )", "ALL ( )"],
+        "Returns a table ignoring any filters on it, or every value of a column ignoring the \
+         filters on that column. As a table expression it materialises all rows (or all distinct \
+         values of one or more columns). Without arguments it works only inside \
+         CALCULATE/CALCULATETABLE and clears the whole filter context.",
+        &["ALL ( Sales )", "ALL ( Sales[Region] )", "ALL ( Sales, Sales[Region], Sales[Country] )", "ALL ( )"],
     ),
     spec(
         "ALLCROSSFILTERED",

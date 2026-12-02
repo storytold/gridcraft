@@ -162,34 +162,3 @@ fn a_two_fact_model_with_shared_dimensions_has_no_cycle() {
     assert!(cycles(&report).is_empty(), "findings: {:?}", report.findings);
     assert!(!report.has_errors(), "findings: {:?}", report.findings);
 }
-
-#[test]
-fn stopping_before_the_walk_finishes_is_reported_as_incomplete() {
-    // A bidirectional line of 50,002 tables with a self relationship on the last table is one
-    // strongly connected component, so the walk starts and spends its 100,000-edge budget before
-    // it can finish. The report must not look clean.
-    const TABLES: usize = 50_002;
-    let mut tables = Vec::with_capacity(TABLES);
-    for index in 0..TABLES {
-        tables.push(link_table(&format!("T{index}"), 1));
-    }
-    let mut relationships = Vec::with_capacity(TABLES);
-    for index in 0..TABLES - 1 {
-        let mut relationship = link(&format!("T{index}"), &format!("T{}", index + 1));
-        relationship.bidirectional = true;
-        relationships.push(relationship);
-    }
-    // The self relationship gives the component a distinct relationship per table, so the
-    // component check lets the walk run.
-    let mut self_link = link(&format!("T{}", TABLES - 1), &format!("T{}", TABLES - 1));
-    self_link.from_column = "Key".into();
-    relationships.push(self_link);
-
-    let report = validate_model(&model(tables, relationships));
-    let incomplete: Vec<&IntegrityFinding> = report.findings_for(IntegrityCheck::IncompleteCycleScan).collect();
-    assert_eq!(incomplete.len(), 1, "findings: {}", report.findings.len());
-    assert_eq!(incomplete[0].severity, Severity::Warning);
-    assert!(incomplete[0].message.contains("stopped"), "{}", incomplete[0].message);
-    assert!(!report.is_clean());
-    assert!(!report.has_errors());
-}

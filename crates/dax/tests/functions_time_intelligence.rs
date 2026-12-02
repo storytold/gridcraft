@@ -158,7 +158,7 @@ fn every_record_has_consistent_signature_and_metadata() {
 
         // Every time intelligence function requires a date/calendar or source-column argument.
         if matches!(spec.name, "FIRSTNONBLANK" | "FIRSTNONBLANKVALUE" | "LASTNONBLANK" | "LASTNONBLANKVALUE") {
-            assert_eq!(spec.params[0].kind, ParamKind::Expression, "{} source column or table", spec.name);
+            assert_eq!(spec.params[0].kind, ParamKind::Column, "{} source column", spec.name);
             assert_eq!(spec.params[1].kind, ParamKind::Expression, "{} iterator expression", spec.name);
         } else {
             let has_date = spec.params.iter().any(|param| param.kind == ParamKind::Date || param.name == "Calendar");
@@ -231,7 +231,7 @@ fn overloads_model_the_documented_signatures() {
     assert_eq!(overload_kinds(spec("DATESYTD"), 2), Some(vec![ParamKind::Date, ParamKind::Text]));
     assert_eq!(overload_kinds(spec("TOTALYTD"), 4), Some(vec![ParamKind::Expression, ParamKind::Date, ParamKind::Any, ParamKind::Text]));
     assert_eq!(overload_kinds(spec("CLOSINGBALANCEWEEK"), 2), Some(vec![ParamKind::Expression, ParamKind::Table]));
-    assert_eq!(overload_kinds(spec("FIRSTNONBLANK"), 2), Some(vec![ParamKind::Expression, ParamKind::Expression]));
+    assert_eq!(overload_kinds(spec("FIRSTNONBLANK"), 2), Some(vec![ParamKind::Column, ParamKind::Expression]));
 
     let totalytd = spec("TOTALYTD");
     assert_eq!(totalytd.params.len(), 4);
@@ -346,7 +346,7 @@ fn every_documented_arity_boundary_is_enforced() {
 }
 
 #[test]
-fn nonblank_sources_accept_column_references_and_table_expressions() {
+fn column_only_arguments_must_be_bracketed_references() {
     for src in [
         "FIRSTNONBLANK ( 1, [Sales Amount] )",
         "FIRSTNONBLANK ( \"Date\", [Sales Amount] )",
@@ -354,12 +354,10 @@ fn nonblank_sources_accept_column_references_and_table_expressions() {
         "LASTNONBLANK ( TRUE, [Sales Amount] )",
         "LASTNONBLANKVALUE ( -1, [Sales Amount] )",
     ] {
-        assert_valid(src);
+        assert_invalid_kind(src, ValidationErrorKind::ArgumentKind);
     }
 
     for src in [
-        "FIRSTNONBLANK ( VALUES ( Sales[Region] ), [Sales Amount] )",
-        "FIRSTNONBLANK ( 'Date'[Date], [Sales Amount] )",
         "FIRSTNONBLANK ( 'Date'[Date], [Sales Amount] )",
         "FIRSTNONBLANK ( [Date], [Sales Amount] )",
         "FIRSTNONBLANKVALUE ( Sales[ProductKey], [Sales Amount] )",
@@ -441,7 +439,10 @@ fn unknown_functions_are_ignored_but_nested_calls_are_checked() {
     assert!(expression_errors("CALCULATE ( TOTALYTD ( SUM ( Sales[Amount] ), 'Date'[Date] ) )").is_empty());
     assert!(call_errors("FOO ( 1, 2, 3 )").is_empty());
 
-    assert!(expression_errors("CALCULATE ( FIRSTNONBLANK ( 1, [Sales Amount] ) )").is_empty());
+    let errors = expression_errors("CALCULATE ( FIRSTNONBLANK ( 1, [Sales Amount] ) )");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].function, "FIRSTNONBLANK");
+    assert_eq!(errors[0].kind, ValidationErrorKind::ArgumentKind);
 }
 
 #[test]
@@ -452,7 +453,10 @@ fn validate_call_reports_arities_and_kinds() {
     // `Call` has no own span; the expression validator supplies it.
     assert!(errors[0].span.is_empty());
 
-    assert!(call_errors("FIRSTNONBLANK ( 1, [Sales Amount] )").is_empty());
+    let errors = call_errors("FIRSTNONBLANK ( 1, [Sales Amount] )");
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].kind, ValidationErrorKind::ArgumentKind);
+    assert!(!errors[0].span.is_empty());
 
     assert!(call_errors("DATESYTD ( 'Date'[Date] )").is_empty());
     assert!(call_errors("TOTALYTD ( SUM ( Sales[Amount] ), 'Date'[Date] )").is_empty());
@@ -460,7 +464,7 @@ fn validate_call_reports_arities_and_kinds() {
 
 #[test]
 fn validate_expression_reports_every_error_with_a_span() {
-    let src = "SUMX ( 1, [Sales Amount] ) + AVERAGEX ( 2, [Sales Amount] )";
+    let src = "FIRSTNONBLANK ( 1, [Sales Amount] ) + LASTNONBLANK ( 2, [Sales Amount] )";
     let errors = expression_errors(src);
     assert_eq!(errors.len(), 2, "{errors:?}");
     for error in &errors {
@@ -475,10 +479,4 @@ fn validate_expression_reports_every_error_with_a_span() {
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].kind, ValidationErrorKind::Arity);
     assert_eq!(&src[errors[0].span.start..errors[0].span.end], src);
-}
-
-#[test]
-fn nonblank_functions_accept_a_single_column_table_expression() {
-    let expr = parse_expression("FIRSTNONBLANK(VALUES(Sales[Region]), 1)").expect("parse");
-    assert!(validate_expression(&expr).is_empty(), "{:?}", validate_expression(&expr));
 }

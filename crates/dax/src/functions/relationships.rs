@@ -6,8 +6,7 @@
 //! The four functions mirror <https://dax.guide/functions/relationships-management/> in index
 //! order. `CROSSFILTER` and `USERELATIONSHIP` are filter modifiers: they return no value and
 //! only alter filter propagation while the filter context that contains them is evaluated.
-//! `RELATED` and `RELATEDTABLE` traverse an existing relationship. `RELATED` needs a row
-//! context; `RELATEDTABLE` without one is the table in the current context.
+//! `RELATED` and `RELATEDTABLE` traverse an existing relationship from a row context.
 
 use super::{FunctionCategory, FunctionFlags, FunctionSpec, Overload, ParamKind, Parameter, ReturnType, overload, required, spec, standard};
 

@@ -38,14 +38,14 @@ mod support;
 // The evaluator families link themselves in here and in `FAMILIES` below. Each family owns one
 // marker line in both lists, in `ALL_FAMILIES` order, so a family branch replaces exactly its own
 // line instead of inserting at a shared anchor and conflicting with its siblings.
-// aggregation
+mod aggregation;
 // date_time
 // filter
 mod financial;
-// information
-// logical
+mod information;
+mod logical;
 // math_trig
-// model_info
+mod model_info;
 // other
 // parent_child
 // statistical
@@ -60,10 +60,9 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::ast::{BinaryOp, Literal, UnaryOp};
 use crate::binder::{BindError, Binder, BoundExpr};
-use crate::functions::ReturnType;
 use crate::model::DataModel;
 use crate::storage::{ColumnKind, ModelStorage, StorageError, TableStorage};
-use crate::value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue, distinct_key, folded_key};
+use crate::value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue, distinct_key, fold_intersect, folded_key, relationship_key_of};
 
 use support::*;
 
@@ -108,14 +107,14 @@ pub const ALL_FAMILIES: &[&str] = &[
 /// assertion only holds for a build that links all of [`ALL_FAMILIES`]. Each family replaces its
 /// own marker line below with its `Family` entry.
 const FAMILIES: &[Family] = &[
-    // aggregation
+    Family { name: "aggregation", scalar: aggregation::call, table: aggregation::call_table },
     // date_time
     // filter
     Family { name: "financial", scalar: financial::call, table: financial::call_table },
-    // information
-    // logical
+    Family { name: "information", scalar: information::call, table: information::call_table },
+    Family { name: "logical", scalar: logical::call, table: logical::call_table },
     // math_trig
-    // model_info
+    Family { name: "model_info", scalar: model_info::call, table: model_info::call_table },
     // other
     // parent_child
     // statistical
@@ -174,67 +173,39 @@ pub struct FilterContext {
     /// Relationship behaviour set by `USERELATIONSHIP`/`CROSSFILTER` inside CALCULATE:
     /// relationship index -> [`RelationshipFlow`].
     pub relationships: BTreeMap<usize, RelationshipFlow>,
-    /// Whole-row restrictions: a table's rows must project onto one of the constraints' tuples.
-    /// They keep a multi-column filter's row combinations together, which independent per-column
-    /// key sets cannot express.
-    pub row_filters: BTreeMap<usize, Vec<RowConstraint>>,
-}
-
-/// A whole-row filter over `columns` of `table`: the row's projection must be one of `tuples`.
-///
-/// `tuples` hold folded [`ScalarKey`]s (text lowercased, the model collation) and the projected
-/// row is folded the same way before it is compared.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RowConstraint {
-    pub table: usize,
-    pub columns: Vec<usize>,
-    pub tuples: BTreeSet<Vec<ScalarKey>>,
-}
-
-impl RowConstraint {
-    /// Whether `row` projects onto one of the constraint's tuples.
-    pub fn matches(&self, row: &[Scalar]) -> bool {
-        let blank = Scalar::Blank;
-        let projection: Vec<ScalarKey> = self.columns.iter().map(|column| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&blank)))).collect();
-        self.tuples.contains(&projection)
-    }
 }
 
 impl FilterContext {
     pub fn clear(&mut self) {
         self.filters.clear();
-        self.row_filters.clear();
     }
 
+    /// Sets a column filter. The keys keep their own variant so `column_value` can rebuild the
+    /// original scalar (`SELECTEDVALUE` must answer a date for a date filter); matching folds both
+    /// sides through [`folded_key`] instead.
     pub fn set(&mut self, table: usize, column: usize, values: impl IntoIterator<Item = ScalarKey>) {
-        self.filters.insert((table, column), values.into_iter().map(|key| folded_key(&key)).collect());
+        self.filters.insert((table, column), values.into_iter().collect());
     }
 
     pub fn remove_table(&mut self, table: usize) {
         self.filters.retain(|(t, _), _| *t != table);
-        self.row_filters.remove(&table);
     }
 
     fn matches(&self, table: usize, column: usize, value: &Scalar) -> bool {
         match self.filters.get(&(table, column)) {
-            // Filter keys and values fold text the same way, so `VALUES`/`DISTINCTCOUNT` and the
-            // filters they feed agree on `"A"` and `"a"`.
-            Some(values) => values.contains(&distinct_key(value)),
+            // Both sides fold through the same rule, so text ignores case and a numeric key
+            // matches its other variants (a caller may insert keys into the public map directly).
+            Some(values) => {
+                // Fast path: the exact key is usually in the set; only a miss folds.
+                let exact = ScalarKey::from(value);
+                values.contains(&exact) || {
+                    let wanted = folded_key(&exact);
+                    values.iter().any(|allowed| folded_key(allowed) == wanted)
+                }
+            }
             None => true,
         }
     }
-}
-
-/// Per-call `CALCULATE` filter state: the columns the call has filtered, and the row constraints
-/// it installed (which must survive a sibling table filter's replacement).
-#[derive(Default)]
-struct CallFilters {
-    narrowed: BTreeSet<(usize, usize)>,
-    rows: BTreeMap<usize, Vec<RowConstraint>>,
-    /// Inherited column keys on the columns a `KEEPFILTERS` argument protects.
-    inherited: BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
-    /// Inherited row constraints that name a protected column.
-    inherited_rows: BTreeMap<usize, Vec<RowConstraint>>,
 }
 
 /// One row of the evaluation row context.
@@ -259,7 +230,7 @@ impl RowFrame {
     }
 
     fn get_name(&self, name: &str) -> Option<Scalar> {
-        self.names.iter().position(|candidate| crate::model::identifier_eq(candidate, name)).and_then(|index| self.values.get(index)).cloned()
+        self.names.iter().position(|candidate| candidate.eq_ignore_ascii_case(name)).and_then(|index| self.values.get(index)).cloned()
     }
 }
 
@@ -350,6 +321,11 @@ pub struct Evaluator<'a> {
     /// is the behaviour this evaluator had before storage existed.
     storage_error: Option<StorageError>,
     counters: StorageCounters,
+    /// One memo slot a family may fill with an expensive per-evaluation value (a BM25 corpus, an
+    /// index). It lives on the `Evaluator`, so it is built once per evaluation and cannot leak
+    /// across models — a thread-local would survive a second evaluation on the same stack.
+    #[allow(dead_code)] // the family that fills it (a corpus statistic) ships in its own slice
+    memo: std::sync::Mutex<Option<(&'static str, Box<dyn std::any::Any + Send>)>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -372,7 +348,33 @@ impl<'a> Evaluator<'a> {
             Ok(storage) => (Some(storage), None),
             Err(error) => (None, Some(error)),
         };
-        Ok(Evaluator { model, measures, storage, storage_error, counters: StorageCounters::default() })
+        Ok(Evaluator { model, measures, storage, storage_error, counters: StorageCounters::default(), memo: std::sync::Mutex::new(None) })
+    }
+
+    /// Runs `with` against the value memoized under `tag`, building it with `build` on first use.
+    ///
+    /// A family that needs an expensive statistic once per evaluation (a corpus, an index) stores
+    /// it here. `T` is cloned out of the slot, so `with` cannot deadlock on the lock; a slot
+    /// written for another tag is replaced.
+    #[allow(dead_code)]
+    pub(crate) fn memoized<T: 'static + Send + Clone, R>(&self, tag: &'static str, build: impl FnOnce() -> T, with: impl FnOnce(&T) -> R) -> R {
+        let cached = {
+            let slot = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
+            match slot.as_ref() {
+                Some((existing, value)) if *existing == tag => value.downcast_ref::<T>().cloned(),
+                _ => None,
+            }
+        };
+        let value = match cached {
+            Some(value) => value,
+            None => {
+                let built = build();
+                let mut slot = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
+                *slot = Some((tag, Box::new(built.clone())));
+                built
+            }
+        };
+        with(&value)
     }
 
     /// The columnar substrate, when the model could be materialized.
@@ -430,18 +432,18 @@ impl<'a> Evaluator<'a> {
     }
 
     pub fn evaluate_with(&self, expr: &BoundExpr, filters: FilterContext) -> Result<Scalar, EvalError> {
-        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), measure_depth: 0 };
+        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
         self.eval(expr, &mut ctx)
     }
 
     pub fn evaluate_table(&self, expr: &BoundExpr) -> Result<TableValue, EvalError> {
-        let mut ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), measure_depth: 0 };
+        let mut ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
         self.eval_table(expr, &mut ctx)
     }
 
     pub fn evaluate_measure(&self, name: &str, filters: FilterContext) -> Result<Scalar, EvalError> {
         let index = self.model.measure_index(name).ok_or_else(|| EvalError::new(format!("unknown measure `{name}`")))?;
-        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), measure_depth: 0 };
+        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
         self.eval_measure(index, &mut ctx)
     }
 
@@ -467,72 +469,20 @@ impl<'a> Evaluator<'a> {
             }
             BoundExpr::TableConstructor(_) => Err(EvalError::new("a table constructor cannot be used as a scalar")),
             BoundExpr::Tuple(_) => Err(EvalError::new("a row constructor cannot be used as a scalar")),
-            BoundExpr::Variable { index, .. } => match ctx.vars.get(*index) {
-                Some(VarValue::Scalar(value)) => Ok(value.clone()),
-                Some(VarValue::Table(_)) => Err(EvalError::new("a table variable cannot be used as a scalar")),
-                None => Err(EvalError::new(format!("variable index {index} is out of scope"))),
-            },
+            BoundExpr::Variable { index, .. } => {
+                ctx.vars.get(*index).cloned().ok_or_else(|| EvalError::new(format!("variable index {index} is out of scope")))
+            }
             BoundExpr::Keyword(name) => Ok(Scalar::String(name.clone())),
             BoundExpr::VarReturn { vars, body } => {
                 let saved = ctx.vars.len();
                 for var in vars {
-                    let value = match self.eval_var_initializer(&var.expr, ctx) {
-                        Ok(value) => value,
-                        Err(error) => {
-                            // A failed initializer must not leave earlier variables behind: an
-                            // `IFERROR` fallback declares its own VAR at the same index.
-                            ctx.vars.truncate(saved);
-                            return Err(error);
-                        }
-                    };
+                    let value = self.eval(&var.expr, ctx)?;
                     ctx.vars.push(value);
                 }
                 let result = self.eval(body, ctx);
                 ctx.vars.truncate(saved);
                 result
             }
-        }
-    }
-
-    /// Evaluates a `VAR` initializer as a table when it is one, otherwise as a scalar.
-    fn eval_var_initializer(&self, expr: &BoundExpr, ctx: &mut Context) -> Result<VarValue, EvalError> {
-        if self.initializer_is_table(expr, ctx) {
-            return self.eval_table(expr, ctx).map(VarValue::Table);
-        }
-        self.eval(expr, ctx).map(VarValue::Scalar)
-    }
-
-    /// Whether a `VAR` initializer produces a table, resolving aliases to the active bindings.
-    fn initializer_is_table(&self, expr: &BoundExpr, ctx: &Context) -> bool {
-        self.initializer_is_table_with(expr, ctx, &[])
-    }
-
-    /// [`Self::initializer_is_table`] with the kinds of `pending` local declarations known.
-    ///
-    /// `pending[i]` is the kind of the variable at index `ctx.vars.len() + i`, which is how a
-    /// nested `VAR..RETURN` resolves an alias to a local declaration before it is installed.
-    fn initializer_is_table_with(&self, expr: &BoundExpr, ctx: &Context, pending: &[bool]) -> bool {
-        match expr {
-            BoundExpr::Variable { index, .. } => {
-                let base = ctx.vars.len();
-                if *index >= base {
-                    pending.get(*index - base).copied().unwrap_or(false)
-                } else {
-                    matches!(ctx.vars.get(*index), Some(VarValue::Table(_)))
-                }
-            }
-            BoundExpr::VarReturn { vars, body } => {
-                let mut kinds: Vec<bool> = Vec::with_capacity(vars.len());
-                for var in vars {
-                    let mut scope = pending.to_vec();
-                    scope.extend_from_slice(&kinds);
-                    kinds.push(self.initializer_is_table_with(&var.expr, ctx, &scope));
-                }
-                let mut scope = pending.to_vec();
-                scope.extend_from_slice(&kinds);
-                self.initializer_is_table_with(body, ctx, &scope)
-            }
-            other => is_table_expression(other),
         }
     }
 
@@ -544,26 +494,13 @@ impl<'a> Evaluator<'a> {
     /// carry no model column, so they contribute no filter.
     pub(crate) fn transitioned_filters(&self, ctx: &Context) -> FilterContext {
         let mut filters = ctx.filters.clone();
-        // Every row frame in scope contributes, not only the innermost one: nested iterators over
-        // two dimensions restrict the measure by both current rows.
-        let mut transitioned: BTreeSet<(usize, usize)> = BTreeSet::new();
-        for frame in &ctx.rows {
-            let Some(table) = frame.lineage else { continue };
-            if self.model.tables.get(table).is_none() {
-                continue;
-            }
+        if let Some(frame) = ctx.rows.last()
+            && let Some(table) = frame.lineage
+            && self.model.tables.get(table).is_some()
+        {
             for (index, column) in frame.model_columns.iter().enumerate() {
-                let (Some(column), Some(value)) = (column, frame.values.get(index)) else { continue };
-                let key = folded_key(&ScalarKey::from(value));
-                if transitioned.insert((table, *column)) {
-                    // The row value replaces the outer filter for this column, including its
-                    // coordinate in a whole-row constraint, as a CALCULATE predicate does.
-                    forget_row_column(&mut filters, table, *column);
+                if let (Some(column), Some(value)) = (column, frame.values.get(index)) {
                     filters.set(table, *column, [ScalarKey::from(value)]);
-                } else {
-                    // Two frames on the same column intersect, as two filter arguments do.
-                    let keeps = filters.filters.get(&(table, *column)).is_some_and(|keys| keys.contains(&key));
-                    filters.filters.insert((table, *column), if keeps { BTreeSet::from([key]) } else { BTreeSet::new() });
                 }
             }
         }
@@ -572,28 +509,15 @@ impl<'a> Evaluator<'a> {
 
     pub(crate) fn eval_measure(&self, index: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
         let expr = self.measures.get(index).ok_or_else(|| EvalError::new(format!("measure index {index} is out of range")))?;
-        // The binder proves the acyclic chain, but evaluation still recurses per link; cap the
-        // nesting so a hostile chain returns an error rather than aborting the process.
-        const MAX_MEASURE_DEPTH: usize = 256;
-        let depth = ctx.measure_depth;
-        if depth >= MAX_MEASURE_DEPTH {
-            return Err(EvalError::new("measure chain is too deep to evaluate"));
-        }
         let filters = self.transitioned_filters(ctx);
-        let mut inner = Context { filters, rows: Vec::new(), vars: Vec::new(), measure_depth: depth + 1 };
+        // A measure keeps the grouping scope it is called from.
+        let mut inner = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: ctx.grouping_scope.clone() };
         self.eval(expr, &mut inner)
     }
 
     pub(crate) fn column_value(&self, table: usize, column: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
-        // A projection frame may carry the table's lineage but omit the requested column
-        // (`VALUES(Sales[Region])` inside `SUMX(Sales, …)`): keep looking outward for the
-        // innermost frame that supplies both, and prefer it over a filter.
-        for frame in ctx.rows.iter().rev() {
-            if frame.lineage == Some(table)
-                && let Some(value) = frame.get(column)
-            {
-                return Ok(value.clone());
-            }
+        if let Some(frame) = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(table)) {
+            return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
         }
         if let Some(values) = ctx.filters.filters.get(&(table, column))
             && values.len() == 1
@@ -610,9 +534,8 @@ impl<'a> Evaluator<'a> {
             }
             if let Some(table) = frame.lineage
                 && let Some(column) = self.model.column_index(table, name)
-                && let Some(value) = frame.get(column)
             {
-                return Ok(value.clone());
+                return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
             }
         }
         let tables = self.model.tables_with_column(name);
@@ -688,19 +611,6 @@ impl<'a> Evaluator<'a> {
             });
         }
         let mut rows = rows.unwrap_or_else(|| (0..table_storage.row_count()).collect());
-        if let Some(constraints) = filters.row_filters.get(&table) {
-            for constraint in constraints {
-                rows.retain(|row| {
-                    let blank = Scalar::Blank;
-                    let projection: Vec<ScalarKey> = constraint
-                        .columns
-                        .iter()
-                        .map(|column| folded_key(&ScalarKey::from(table_storage.value(*column, *row).as_ref().unwrap_or(&blank))))
-                        .collect();
-                    constraint.tuples.contains(&projection)
-                });
-            }
-        }
 
         for (index, relationship) in storage.relationships().iter().enumerate() {
             let flow = filters
@@ -729,21 +639,24 @@ impl<'a> Evaluator<'a> {
             }
             let other_rows = self.filtered_row_ids_inner(other, filters, visited)?;
             self.bump(|counters| &counters.relationship_lookups);
+            // Both sides use the relationship key rule, so an `Integer` key on one side joins a
+            // `Decimal` or `Currency` key on the other.
             let keys: BTreeSet<ScalarKey> = other_rows
                 .iter()
                 .filter_map(|row| storage.value(other, other_column, *row))
-                .filter_map(|value| crate::value::join_key(&value))
+                .map(|value| relationship_key_of(&ScalarKey::from(&value)))
+                .filter(|key| !crate::value::is_nan_key(key))
                 .collect();
             let mut retained = Vec::with_capacity(rows.len());
             for row in rows {
                 let Some(value) = storage.value(table, self_column, row) else { continue };
-                let Some(key) = crate::value::join_key(&value) else { continue };
+                let key = ScalarKey::from(&value);
                 // A BLANK foreign key never joins a one-side row, whatever the related table
                 // holds: it is an orphan, exactly as `column_field_value` reads it.
-                if key == ScalarKey::Blank {
+                if key == ScalarKey::Blank || crate::value::is_nan_key(&key) {
                     continue;
                 }
-                if keys.contains(&key) {
+                if keys.contains(&relationship_key_of(&key)) {
                     retained.push(row);
                 }
             }
@@ -795,7 +708,6 @@ impl<'a> Evaluator<'a> {
             })
             .filter(|row| {
                 model_table.columns.iter().enumerate().all(|(column, _)| row.get(column).is_none_or(|value| filters.matches(table, column, value)))
-                    && filters.row_filters.get(&table).is_none_or(|constraints| constraints.iter().all(|constraint| constraint.matches(row)))
             })
             .collect();
 
@@ -842,13 +754,14 @@ impl<'a> Evaluator<'a> {
                 .rows
                 .iter()
                 .filter_map(|row| row.get(other_col))
-                .filter_map(crate::value::join_key)
+                .map(|value| relationship_key_of(&ScalarKey::from(value)))
+                .filter(|key| !crate::value::is_nan_key(key))
                 .collect();
             rows.retain(|row| {
                 let Some(value) = row.get(self_col) else { return false };
-                let Some(key) = crate::value::join_key(value) else { return false };
+                let key = ScalarKey::from(value);
                 // A BLANK foreign key never joins, so it is never in the related key set.
-                key != ScalarKey::Blank && keys.contains(&key)
+                key != ScalarKey::Blank && !crate::value::is_nan_key(&key) && keys.contains(&relationship_key_of(&key))
             });
         }
 
@@ -862,9 +775,7 @@ impl<'a> Evaluator<'a> {
         if !visited.insert(table) {
             return false;
         }
-        if filters.filters.keys().any(|(filtered, _)| *filtered == table)
-            || filters.row_filters.get(&table).is_some_and(|constraints| !constraints.is_empty())
-        {
+        if filters.filters.keys().any(|(filtered, _)| *filtered == table) {
             return true;
         }
         for (index, relationship) in self.model.relationships.iter().enumerate() {
@@ -898,49 +809,8 @@ impl<'a> Evaluator<'a> {
             BoundExpr::Table(table) => Ok(self.table(*table, &ctx.filters)),
             BoundExpr::Call { spec, args } => self.call_table(spec.name, args, ctx),
             BoundExpr::TableConstructor(items) => {
-                // A table constructor holds either scalars (`{ 1, 2 }`, one column) or row tuples
-                // (`{ (1, 2), (3, 4) }`); every row must have the same width.
-                let mut width: Option<usize> = None;
-                let mut rows = Vec::with_capacity(items.len());
-                for item in items {
-                    let row = match item {
-                        BoundExpr::Tuple(values) => values.iter().map(|value| self.eval(value, ctx)).collect::<Result<Vec<_>, _>>()?,
-                        other => vec![self.eval(other, ctx)?],
-                    };
-                    match width {
-                        Some(width) if row.len() != width => {
-                            return Err(EvalError::new("a table constructor row has the wrong number of values"));
-                        }
-                        _ => width = Some(row.len()),
-                    }
-                    rows.push(row);
-                }
-                let columns = match width {
-                    Some(1) | None => vec![TableColumn { name: "Value".into() }],
-                    Some(width) => (1..=width).map(|index| TableColumn { name: format!("Value{index}") }).collect(),
-                };
-                Ok(TableValue::new(columns, rows))
-            }
-            BoundExpr::Variable { index, .. } => match ctx.vars.get(*index) {
-                Some(VarValue::Table(table)) => Ok(table.clone()),
-                Some(VarValue::Scalar(_)) => Err(EvalError::new("a scalar variable cannot be used as a table")),
-                None => Err(EvalError::new(format!("variable index {index} is out of scope"))),
-            },
-            BoundExpr::VarReturn { vars, body } => {
-                let saved = ctx.vars.len();
-                for var in vars {
-                    let value = match self.eval_var_initializer(&var.expr, ctx) {
-                        Ok(value) => value,
-                        Err(error) => {
-                            ctx.vars.truncate(saved);
-                            return Err(error);
-                        }
-                    };
-                    ctx.vars.push(value);
-                }
-                let result = self.eval_table(body, ctx);
-                ctx.vars.truncate(saved);
-                result
+                let rows = items.iter().map(|item| Ok(vec![self.eval(item, ctx)?])).collect::<Result<Vec<_>, EvalError>>()?;
+                Ok(TableValue::new(vec![TableColumn { name: "Value".into() }], rows))
             }
             BoundExpr::Tuple(_) => Err(EvalError::new("a row constructor is not a table")),
             _ => Err(EvalError::new("expected a table expression")),
@@ -1032,40 +902,19 @@ impl<'a> Evaluator<'a> {
                 // reports that row, the way a measure reference does; the filter arguments then
                 // override the transitioned filters, and the row frames are gone.
                 let mut filters = self.transitioned_filters(ctx);
-                // Every column a KEEPFILTERS argument in this call names: an ordinary predicate on
-                // one of them intersects with the inherited filter instead of replacing it, which
-                // makes the result independent of the argument order.
-                let mut keep: BTreeSet<(usize, usize)> = BTreeSet::new();
-                for arg in &args[1..] {
-                    if !is_removal_modifier(arg) {
-                        self.collect_keep_columns(arg, &mut keep, ctx);
-                    }
-                }
-                let mut call = CallFilters::default();
                 // DAX applies the removal modifiers to the outer context before it intersects the
                 // other filters, so the answer never depends on the order of the arguments.
                 for arg in &args[1..] {
                     if is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, &keep, &mut call, ctx)?;
+                        self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
-                // The state a KEEPFILTERS argument protects: a table filter later in the call
-                // replaces inherited filters except these columns and constraints.
-                call.inherited = filters.filters.iter().filter(|(key, _)| keep.contains(key)).map(|(key, keys)| (*key, keys.clone())).collect();
-                call.inherited_rows = filters
-                    .row_filters
-                    .iter()
-                    .filter(|(table, constraints)| {
-                        constraints.iter().any(|constraint| constraint.columns.iter().any(|column| keep.contains(&(**table, *column))))
-                    })
-                    .map(|(table, constraints)| (*table, constraints.clone()))
-                    .collect();
                 for arg in &args[1..] {
                     if !is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, &keep, &mut call, ctx)?;
+                        self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
-                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), measure_depth: ctx.measure_depth };
+                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
                 return self.eval(&args[0], &mut inner);
             }
             "CALCULATETABLE" => return Err(EvalError::new("CALCULATETABLE returns a table and cannot be used as a scalar")),
@@ -1091,7 +940,16 @@ impl<'a> Evaluator<'a> {
                 let _ = self.eval_table(args.first().ok_or_else(|| EvalError::new("VALUES needs a table"))?, ctx)?;
                 return Ok(Scalar::Blank);
             }
-            "SELECTEDVALUE" => return self.selected_value(args, ctx),
+            "SELECTEDVALUE" => {
+                let value = self.eval(args.first().ok_or_else(|| EvalError::new("SELECTEDVALUE needs a column"))?, ctx);
+                return match value {
+                    Ok(value) if !value.is_blank() => Ok(value),
+                    _ => match args.get(1) {
+                        Some(alternative) => self.eval(alternative, ctx),
+                        None => Ok(Scalar::Blank),
+                    },
+                };
+            }
             "RELATED" => return self.related(args.first(), ctx),
             "RELATEDTABLE" => return Err(EvalError::new("RELATEDTABLE returns a table and cannot be used as a scalar")),
             "USERELATIONSHIP" | "CROSSFILTER" => {
@@ -1151,7 +1009,6 @@ impl<'a> Evaluator<'a> {
         None
     }
 
-    #[allow(clippy::cognitive_complexity)] // a flat dispatcher: each arm is one table function
     fn call_table(&self, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
         match name.to_ascii_uppercase().as_str() {
             "FILTER" => {
@@ -1173,53 +1030,29 @@ impl<'a> Evaluator<'a> {
             }
             "CALCULATETABLE" => {
                 let mut filters = self.transitioned_filters(ctx);
-                // Every column a KEEPFILTERS argument in this call names: an ordinary predicate on
-                // one of them intersects with the inherited filter instead of replacing it, which
-                // makes the result independent of the argument order.
-                let mut keep: BTreeSet<(usize, usize)> = BTreeSet::new();
-                for arg in &args[1..] {
-                    if !is_removal_modifier(arg) {
-                        self.collect_keep_columns(arg, &mut keep, ctx);
-                    }
-                }
-                let mut call = CallFilters::default();
                 // DAX applies the removal modifiers to the outer context before it intersects the
                 // other filters, so the answer never depends on the order of the arguments.
                 for arg in &args[1..] {
                     if is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, &keep, &mut call, ctx)?;
+                        self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
-                // The state a KEEPFILTERS argument protects: a table filter later in the call
-                // replaces inherited filters except these columns and constraints.
-                call.inherited = filters.filters.iter().filter(|(key, _)| keep.contains(key)).map(|(key, keys)| (*key, keys.clone())).collect();
-                call.inherited_rows = filters
-                    .row_filters
-                    .iter()
-                    .filter(|(table, constraints)| {
-                        constraints.iter().any(|constraint| constraint.columns.iter().any(|column| keep.contains(&(**table, *column))))
-                    })
-                    .map(|(table, constraints)| (*table, constraints.clone()))
-                    .collect();
                 for arg in &args[1..] {
                     if !is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, &keep, &mut call, ctx)?;
+                        self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
-                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), measure_depth: ctx.measure_depth };
+                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
                 self.eval_table(&args[0], &mut inner)
             }
             "RELATEDTABLE" => {
                 let argument = args.first().ok_or_else(|| EvalError::new("RELATEDTABLE needs a table"))?;
-                // `RELATEDTABLE ( t )` is `CALCULATETABLE ( t )`: every active row frame joins the
-                // filter context, not only the innermost one.
-                let transitioned = self.transitioned_filters(ctx);
                 // A plain model table over a row context needs no materialized source table: the
                 // index gives the matching row ids directly.
                 if let BoundExpr::Table(lineage) = argument
                     && let Some(frame) = ctx.rows.last()
                     && let Some(frame_table) = frame.lineage
-                    && let Some(rows) = self.related_table_via_index(*lineage, frame_table, frame, &transitioned)
+                    && let Some(rows) = self.related_table_via_index(*lineage, frame_table, frame, &ctx.filters)
                 {
                     let columns = self
                         .model
@@ -1229,18 +1062,9 @@ impl<'a> Evaluator<'a> {
                         .unwrap_or_default();
                     return Ok(TableValue::new(columns, rows).with_lineage(*lineage));
                 }
-                let table = match argument {
-                    BoundExpr::Table(lineage) => self.table(*lineage, &transitioned),
-                    _ => {
-                        let mut inner =
-                            Context { filters: transitioned.clone(), rows: Vec::new(), vars: ctx.vars.clone(), measure_depth: ctx.measure_depth };
-                        self.eval_table(argument, &mut inner)?
-                    }
-                };
+                let table = self.eval_table(argument, ctx)?;
                 let Some(frame) = ctx.rows.last() else {
-                    // With no row context `RELATEDTABLE ( t )` is the table in the current
-                    // context, exactly like `CALCULATETABLE ( t )`.
-                    return Ok(table);
+                    return Err(EvalError::new("RELATEDTABLE needs a row context"));
                 };
                 let Some(frame_table) = frame.lineage else {
                     return Err(EvalError::new("RELATEDTABLE needs a row context over a model table"));
@@ -1275,43 +1099,18 @@ impl<'a> Evaluator<'a> {
                 // ALL removes the target's filters from the context it reads the table in; the
                 // outer filters on other tables (and the relationships they propagate through)
                 // stay, as DAX defines. ALLSELECTED is different by design: it keeps them.
+                let arg = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a table or column")))?;
                 let drop_blanks = name.eq_ignore_ascii_case("ALLNOBLANKROW");
                 let mut filters = ctx.filters.clone();
-                // `ALL` takes either one table or several columns of one table, never a mix;
-                // their distinct combinations are projected together.
-                let mut columns: Vec<(usize, usize)> = Vec::new();
-                for arg in args {
-                    match arg {
-                        BoundExpr::Column { table, column } => columns.push((*table, *column)),
-                        BoundExpr::Table(_) if args.len() == 1 => {}
-                        BoundExpr::Table(_) => return Err(mixed_all_error(name)),
-                        _ => return Err(EvalError::new(format!("{name} needs a table or column reference"))),
-                    }
-                }
-                if !columns.is_empty() && columns.iter().any(|(table, _)| *table != columns[0].0) {
-                    return Err(mixed_all_error(name));
-                }
-                if !columns.is_empty() && columns.iter().all(|(table, _)| *table == columns[0].0) {
-                    let table = columns[0].0;
-                    for (table, column) in &columns {
-                        filters.filters.remove(&(*table, *column));
-                        forget_row_column(&mut filters, *table, *column);
-                    }
-                    let source = self.table(table, &filters);
-                    let names: Vec<TableColumn> = columns
-                        .iter()
-                        .map(|(_, column)| TableColumn { name: source.columns.get(*column).map(|column| column.name.clone()).unwrap_or_default() })
-                        .collect();
-                    let rows: Vec<Vec<Scalar>> = source
-                        .rows
-                        .iter()
-                        .map(|row| columns.iter().map(|(_, column)| row.get(*column).cloned().unwrap_or(Scalar::Blank)).collect())
-                        .filter(|row: &Vec<Scalar>| !drop_blanks || row.iter().all(|value| !value.is_blank()))
-                        .collect();
-                    return Ok(TableValue::new(names, rows).distinct_rows().with_lineage(table));
-                }
-                let arg = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a table or column")))?;
                 match arg {
+                    BoundExpr::Column { table, column } => {
+                        filters.filters.remove(&(*table, *column));
+                        let source = self.table(*table, &filters);
+                        let column_name = source.columns.get(*column).map(|column| column.name.clone()).unwrap_or_default();
+                        let rows =
+                            source.column(*column).into_iter().map(|value| vec![value]).filter(|row| !drop_blanks || !row[0].is_blank()).collect();
+                        Ok(TableValue::new(vec![TableColumn { name: column_name }], rows).distinct_rows().with_lineage(*table))
+                    }
                     BoundExpr::Table(table) => {
                         filters.remove_table(*table);
                         // ALLNOBLANKROW drops the blank row a relationship adds; this model stores
@@ -1364,11 +1163,7 @@ impl<'a> Evaluator<'a> {
                     return Ok(distinct.with_lineage(*table));
                 }
                 let table = self.eval_table(arg, ctx)?;
-                // `VALUES ( <Table> )` keeps duplicate rows; only `DISTINCT` deduplicates.
-                if name.eq_ignore_ascii_case("DISTINCT") {
-                    return Ok(table.distinct_rows());
-                }
-                Ok(table)
+                Ok(table.distinct_rows())
             }
             "ROW" => {
                 let mut columns = Vec::new();
@@ -1390,15 +1185,6 @@ impl<'a> Evaluator<'a> {
                 // ADDCOLUMNS keeps the source columns and appends to them.
                 let select = name.eq_ignore_ascii_case("SELECTCOLUMNS");
                 let mut columns = if select { Vec::new() } else { table.columns.clone() };
-                // ADDCOLUMNS keeps the source mapping and gives every appended value no model
-                // column: a computed `"Amount"` is not `Sales[Amount]` for context transition.
-                let mut column_map = if select || table.lineage.is_none() {
-                    None
-                } else {
-                    Some(table.column_lineage.clone().filter(|mapping| mapping.len() == table.columns.len()).unwrap_or_else(|| {
-                        table.columns.iter().map(|column| table.lineage.and_then(|lineage| self.model.column_index(lineage, &column.name))).collect()
-                    }))
-                };
                 let mut expressions = Vec::new();
                 for pair in args[1..].chunks(2) {
                     let name = match pair.first() {
@@ -1407,80 +1193,38 @@ impl<'a> Evaluator<'a> {
                     };
                     let expr = pair.get(1).ok_or_else(|| EvalError::new("column needs an expression"))?;
                     columns.push(TableColumn { name });
-                    if let Some(mapping) = &mut column_map {
-                        mapping.push(None);
-                    }
                     expressions.push(expr);
                 }
                 let mut rows = Vec::new();
                 for row in &table.rows {
                     ctx.rows.push(frame_for(self, &table, row));
                     let mut out = if select { Vec::new() } else { row.clone() };
-                    let mut failure = None;
                     for expr in &expressions {
-                        match self.eval(expr, ctx) {
-                            Ok(value) => out.push(value),
-                            Err(error) => {
-                                failure = Some(error);
-                                break;
-                            }
-                        }
+                        out.push(self.eval(expr, ctx)?);
                     }
-                    // Propagate only after the inner frame is gone, so an `IFERROR` handler does
-                    // not read this computed row as the enclosing iterator's row.
                     ctx.rows.pop();
-                    if let Some(error) = failure {
-                        return Err(error);
-                    }
                     rows.push(out);
                 }
                 // A projected table's columns are new names, so it loses the source lineage; the
-                // added-columns form keeps it and the per-column model mapping.
-                let result = TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage });
-                Ok(match column_map {
-                    Some(mapping) => result.with_column_lineage(mapping),
-                    None => result,
-                })
+                // added-columns form keeps it.
+                Ok(TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage }))
             }
             "UNION" => {
                 let tables = args.iter().map(|arg| self.eval_table(arg, ctx)).collect::<Result<Vec<_>, _>>()?;
                 let mut tables = tables.into_iter();
                 let Some(first) = tables.next() else { return Ok(TableValue::new(Vec::new(), Vec::new())) };
                 let mut rows = first.rows.clone();
-                let lineage = first.lineage;
-                let mut mapping = self.table_model_columns(&first, lineage.unwrap_or(0));
-                let mut same_columns = true;
                 for table in tables {
-                    if table.columns.len() != first.columns.len() {
-                        return Err(EvalError::new("UNION requires tables with the same number of columns"));
-                    }
-                    if table.lineage != lineage
-                        || !table.columns.iter().zip(&first.columns).all(|(left, right)| left.name.eq_ignore_ascii_case(&right.name))
-                    {
-                        same_columns = false;
-                    } else {
-                        let other = self.table_model_columns(&table, lineage.unwrap_or(0));
-                        for (left, right) in mapping.iter_mut().zip(other) {
-                            if *left != right {
-                                *left = None;
-                            }
-                        }
-                    }
                     rows.extend(table.rows);
                 }
-                // Only keep lineage when every input identifies the same base column at that
-                // position; a mix of computed values leaves the position without lineage.
-                let lineage = if same_columns && lineage.is_some() { lineage } else { None };
-                let result = TableValue::new(first.columns, rows).with_lineage_if(lineage);
-                Ok(if lineage.is_some() { result.with_column_lineage(mapping) } else { result })
+                Ok(TableValue::new(first.columns, rows))
             }
             "INTERSECT" | "EXCEPT" => {
                 let left = self.eval_table(args.first().ok_or_else(|| EvalError::new("needs two tables"))?, ctx)?;
                 let right = self.eval_table(args.get(1).ok_or_else(|| EvalError::new("needs two tables"))?, ctx)?;
                 let right_keys: BTreeSet<Vec<ScalarKey>> = right.rows.iter().map(|row| row.iter().map(ScalarKey::from).collect()).collect();
                 let keep = name.eq_ignore_ascii_case("INTERSECT");
-                let lineage = left.lineage;
-                let rows: Vec<Vec<Scalar>> = left
+                let rows = left
                     .rows
                     .into_iter()
                     .filter(|row| {
@@ -1488,47 +1232,21 @@ impl<'a> Evaluator<'a> {
                         right_keys.contains(&key) == keep
                     })
                     .collect();
-                Ok(TableValue::new(left.columns, rows).with_lineage_if(lineage))
+                Ok(TableValue::new(left.columns, rows))
             }
             "CROSSJOIN" => {
-                let tables = args.iter().map(|arg| self.eval_table(arg, ctx)).collect::<Result<Vec<_>, _>>()?;
-                let Some(first) = tables.first() else {
-                    return Err(EvalError::new("CROSSJOIN needs tables"));
-                };
-                // Fold the Cartesian product over every operand: the catalog accepts more than two.
-                let mut columns = Vec::new();
-                let mut seen: BTreeSet<String> = BTreeSet::new();
-                for table in &tables {
-                    for column in &table.columns {
-                        if !seen.insert(column.name.to_lowercase()) {
-                            return Err(EvalError::new(format!("CROSSJOIN operands share the column `{}`", column.name)));
-                        }
+                let left = self.eval_table(args.first().ok_or_else(|| EvalError::new("CROSSJOIN needs tables"))?, ctx)?;
+                let right = self.eval_table(args.get(1).ok_or_else(|| EvalError::new("CROSSJOIN needs tables"))?, ctx)?;
+                let mut columns = left.columns.clone();
+                columns.extend(right.columns.clone());
+                let mut rows = Vec::new();
+                for l in &left.rows {
+                    for r in &right.rows {
+                        let mut row = l.clone();
+                        row.extend(r.clone());
+                        rows.push(row);
                     }
-                    columns.extend(table.columns.clone());
                 }
-                if tables.iter().any(|table| table.rows.is_empty()) {
-                    return Ok(TableValue::new(columns, Vec::new()));
-                }
-                let expected_rows = tables.iter().fold(1usize, |total, table| total.saturating_mul(table.rows.len()));
-                if expected_rows.saturating_mul(columns.len()) > MAX_TABLE_CELLS {
-                    return Err(EvalError::new(format!(
-                        "CROSSJOIN result would have {expected_rows} rows x {} columns, over the {MAX_TABLE_CELLS}-cell limit",
-                        columns.len()
-                    )));
-                }
-                let mut rows: Vec<Vec<Scalar>> = vec![Vec::new()];
-                for table in &tables {
-                    let mut joined = Vec::with_capacity(rows.len().saturating_mul(table.rows.len()));
-                    for row in &rows {
-                        for next in &table.rows {
-                            let mut combined = row.clone();
-                            combined.extend(next.clone());
-                            joined.push(combined);
-                        }
-                    }
-                    rows = joined;
-                }
-                let _ = first;
                 Ok(TableValue::new(columns, rows))
             }
             "TOPN" => {
@@ -1563,22 +1281,10 @@ impl<'a> Evaluator<'a> {
                 for row in &table.rows {
                     ctx.rows.push(frame_for(self, &table, row));
                     let mut keys = Vec::with_capacity(pairs.len());
-                    let mut failure = None;
                     for (expr, _) in &pairs {
-                        match self.eval(expr, ctx) {
-                            Ok(key) => keys.push(key),
-                            Err(error) => {
-                                failure = Some(error);
-                                break;
-                            }
-                        }
+                        keys.push(self.eval(expr, ctx)?);
                     }
-                    // The frame must be gone before the error propagates: an `IFERROR` handler
-                    // continues in this context and would otherwise read this row.
                     ctx.rows.pop();
-                    if let Some(error) = failure {
-                        return Err(error);
-                    }
                     scored.push((keys, row.clone()));
                 }
                 scored.sort_by(|(left, _), (right, _)| compare_order_keys(left, right, &descending));
@@ -1599,109 +1305,19 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("DATATABLE rows must be a table constructor"));
                 };
                 let mut columns = Vec::new();
-                let mut types: Vec<String> = Vec::new();
                 for pair in args[..args.len() - 1].chunks(2) {
                     if let Some(BoundExpr::Literal(Literal::String(name))) = pair.first() {
                         columns.push(TableColumn { name: name.clone() });
-                        let declared = match pair.get(1) {
-                            Some(BoundExpr::Keyword(kind)) => kind.clone(),
-                            Some(BoundExpr::Literal(Literal::String(kind))) => kind.clone(),
-                            _ => String::new(),
-                        };
-                        types.push(declared);
                     }
                 }
                 let mut out = Vec::new();
                 for row in rows {
-                    // The documented brace form `{ { "Small", 1 }, … }` parses each row as a
-                    // table constructor; the parenthesized form is a tuple.
-                    let (BoundExpr::Tuple(values) | BoundExpr::TableConstructor(values)) = row else { continue };
-                    if values.len() != columns.len() {
-                        return Err(EvalError::new("DATATABLE row width does not match the column count"));
-                    }
-                    let mut cells = values.iter().map(|value| self.eval(value, ctx)).collect::<Result<Vec<_>, _>>()?;
-                    for (cell, declared) in cells.iter_mut().zip(&types) {
-                        *cell = datatable_value(cell.clone(), declared)?;
-                    }
-                    out.push(cells);
+                    let BoundExpr::Tuple(values) = row else { continue };
+                    out.push(values.iter().map(|value| self.eval(value, ctx)).collect::<Result<Vec<_>, _>>()?);
                 }
                 Ok(TableValue::new(columns, out))
             }
-            "TREATAS" => {
-                // As a table function, TREATAS returns the source rows whose values exist in the
-                // target columns, with the source columns renamed to the targets.
-                let source = self.eval_table(args.first().ok_or_else(|| EvalError::new("TREATAS needs a table"))?, ctx)?;
-                let targets = &args[1..];
-                if targets.is_empty() {
-                    return Err(EvalError::new("TREATAS needs at least one target column"));
-                }
-                if source.columns.len() != targets.len() {
-                    return Err(EvalError::new("TREATAS needs one target column per table column"));
-                }
-                let mut resolved: Vec<(usize, usize)> = Vec::with_capacity(targets.len());
-                for target in targets {
-                    let Some(column) = self.resolve_column(target) else {
-                        return Err(EvalError::new("TREATAS needs column references"));
-                    };
-                    resolved.push(column);
-                }
-                let same_table = resolved.iter().all(|(table, _)| *table == resolved[0].0);
-                let mut rows = Vec::new();
-                if same_table {
-                    let (table, _) = resolved[0];
-                    let positions: Vec<usize> = resolved.iter().map(|(_, column)| *column).collect();
-                    let Some(model_table) = self.model.tables.get(table) else {
-                        return Err(EvalError::new("TREATAS targets an unknown table"));
-                    };
-                    let domain: BTreeSet<Vec<ScalarKey>> = model_table
-                        .rows
-                        .iter()
-                        .map(|row| positions.iter().map(|column| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect())
-                        .collect();
-                    for row in &source.rows {
-                        let tuple: Vec<ScalarKey> =
-                            (0..targets.len()).map(|index| folded_key(&ScalarKey::from(row.get(index).unwrap_or(&Scalar::Blank)))).collect();
-                        if domain.contains(&tuple) {
-                            rows.push(row.clone());
-                        }
-                    }
-                    let columns = positions
-                        .iter()
-                        .map(|column| TableColumn { name: model_table.columns.get(*column).map(|column| column.name.clone()).unwrap_or_default() })
-                        .collect();
-                    return Ok(TableValue::new(columns, rows).with_lineage(table));
-                }
-                // Targets in different tables cannot be paired; each column keeps its own domain.
-                let mut domains: Vec<BTreeSet<ScalarKey>> = Vec::with_capacity(resolved.len());
-                for (table, column) in &resolved {
-                    let Some(model_table) = self.model.tables.get(*table) else {
-                        return Err(EvalError::new("TREATAS targets an unknown table"));
-                    };
-                    domains
-                        .push(model_table.rows.iter().map(|row| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect());
-                }
-                for row in &source.rows {
-                    let keep = (0..targets.len())
-                        .all(|index| domains[index].contains(&folded_key(&ScalarKey::from(row.get(index).unwrap_or(&Scalar::Blank)))));
-                    if keep {
-                        rows.push(row.clone());
-                    }
-                }
-                let columns = resolved
-                    .iter()
-                    .map(|(table, column)| {
-                        let name = self
-                            .model
-                            .tables
-                            .get(*table)
-                            .and_then(|model| model.columns.get(*column))
-                            .map(|column| column.name.clone())
-                            .unwrap_or_default();
-                        TableColumn { name }
-                    })
-                    .collect();
-                Ok(TableValue::new(columns, rows))
-            }
+            "TREATAS" => self.eval_table(args.first().ok_or_else(|| EvalError::new("TREATAS needs a table"))?, ctx),
             _ => self.call_categories_table(name, args, ctx).unwrap_or_else(|| Err(EvalError::not_implemented(name))),
         }
     }
@@ -1846,15 +1462,6 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// The model column of each output column: an explicit mapping wins, otherwise names are
-    /// matched against the table's model columns (the legacy fallback).
-    fn table_model_columns(&self, table: &TableValue, table_index: usize) -> Vec<Option<usize>> {
-        match &table.column_lineage {
-            Some(mapping) if mapping.len() == table.columns.len() => mapping.clone(),
-            _ => table.columns.iter().map(|column| self.model.column_index(table_index, &column.name)).collect(),
-        }
-    }
-
     /// Values of one column over the filtered row set, read from storage.
     fn storage_column(&self, table: usize, column: usize, filters: &FilterContext) -> Option<Vec<Scalar>> {
         let storage = self.substrate()?;
@@ -1892,38 +1499,6 @@ impl<'a> Evaluator<'a> {
         Some(numbers)
     }
 
-    /// `SELECTEDVALUE ( column [, alternative] )`: the single distinct value the column has in the
-    /// current filter context, or the alternative when the context leaves none or several.
-    ///
-    /// A scalar column lookup only answers inside a row context or with a single-key filter, so
-    /// the visible values are read through the same column path the aggregates use.
-    fn selected_value(&self, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
-        let column = args.first().ok_or_else(|| EvalError::new("SELECTEDVALUE needs a column"))?;
-        let fallback = |evaluator: &Self, ctx: &mut Context| match args.get(1) {
-            Some(alternative) => evaluator.eval(alternative, ctx),
-            None => Ok(Scalar::Blank),
-        };
-        let values = match self.resolve_column(column) {
-            Some((table, column)) => match self.storage_distinct_values(table, column, &ctx.filters) {
-                Some(values) => values,
-                None => self.table(table, &ctx.filters).column(column),
-            },
-            // A column reference is the documented form; any other expression keeps the scalar
-            // path so a single row value still answers.
-            None => match self.eval(column, ctx) {
-                Ok(value) if !value.is_blank() => return Ok(value),
-                _ => return fallback(self, ctx),
-            },
-        };
-        // The distinctness rule is the model collation's (`"A"`/`"a"` are one value), so a column
-        // that holds one value in any spelling is selected.
-        let distinct: BTreeSet<ScalarKey> = values.iter().map(distinct_key).collect();
-        match (distinct.len(), values.first()) {
-            (1, Some(value)) => Ok(value.clone()),
-            _ => fallback(self, ctx),
-        }
-    }
-
     fn column_values(&self, expr: &BoundExpr, ctx: &mut Context) -> Result<Vec<Scalar>, EvalError> {
         match expr {
             BoundExpr::Column { table, column } => {
@@ -1949,147 +1524,9 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Collects the columns any `KEEPFILTERS` argument of this `CALCULATE` call names.
-    ///
-    /// Those columns intersect with the inherited filter instead of replacing it, so the answer
-    /// does not depend on the order of the filter arguments.
-    fn collect_keep_columns(&self, expr: &BoundExpr, keep: &mut BTreeSet<(usize, usize)>, ctx: &Context) {
-        // Only a KEEPFILTERS argument marks columns; an ordinary predicate replaces the inherited
-        // filter on its column as before.
-        if let BoundExpr::Call { spec, args } = expr
-            && spec.name == "KEEPFILTERS"
-            && let Some(inner) = args.first()
-        {
-            self.collect_keep_columns_inner(inner, keep, ctx);
-        }
-    }
-
-    /// The columns one `KEEPFILTERS` argument constrains.
-    fn collect_keep_columns_inner(&self, expr: &BoundExpr, keep: &mut BTreeSet<(usize, usize)>, ctx: &Context) {
-        match expr {
-            BoundExpr::Call { spec, args } if spec.name == "KEEPFILTERS" => {
-                if let Some(inner) = args.first() {
-                    self.collect_keep_columns_inner(inner, keep, ctx);
-                }
-            }
-            BoundExpr::Binary {
-                op: BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge | BinaryOp::In,
-                left,
-                right,
-            } => {
-                if let Some(column) = self.resolve_column(left) {
-                    keep.insert(column);
-                }
-                if let Some(column) = self.resolve_column(right) {
-                    keep.insert(column);
-                }
-            }
-            BoundExpr::Call { spec, args } if spec.name == "TREATAS" => {
-                for target in &args[1..] {
-                    if let Some(column) = self.resolve_column(target) {
-                        keep.insert(column);
-                    }
-                }
-            }
-            BoundExpr::Variable { index, .. } => {
-                // A table variable defined earlier in the CALL's scope emits its columns; resolve
-                // them now so argument order cannot drop an inherited tuple coordinate.
-                if let Some(crate::eval::VarValue::Table(table)) = ctx.vars.get(*index)
-                    && let Some(lineage) = table.lineage
-                    && !table.columns.is_empty()
-                {
-                    // Use the explicit per-column mapping: a computed column named like a model
-                    // column must not protect that model column.
-                    for model_column in self.table_model_columns(table, lineage).into_iter().flatten() {
-                        keep.insert((lineage, model_column));
-                    }
-                }
-            }
-            BoundExpr::Table(table) => {
-                if let Some(model_table) = self.model.tables.get(*table) {
-                    for column in 0..model_table.columns.len() {
-                        keep.insert((*table, column));
-                    }
-                }
-            }
-            other => {
-                // A wrapped table filter (`VALUES(col)`, `FILTER(ALL(T), …)`) protects every column
-                // it emits, so its own restrictions survive an earlier sibling replacement.
-                if let Some((table, columns)) = self.emitted_columns(other) {
-                    for column in columns {
-                        keep.insert((table, column));
-                    }
-                }
-            }
-        }
-    }
-
-    /// The model columns a bound table expression emits, when they are statically known.
-    fn emitted_columns(&self, expr: &BoundExpr) -> Option<(usize, Vec<usize>)> {
-        match expr {
-            BoundExpr::Table(table) => {
-                let model_table = self.model.tables.get(*table)?;
-                Some((*table, (0..model_table.columns.len()).collect()))
-            }
-            BoundExpr::Call { spec, args } if spec.name == "VALUES" || spec.name == "DISTINCT" => match args.first() {
-                Some(BoundExpr::Column { table, column }) => Some((*table, vec![*column])),
-                Some(inner) => self.emitted_columns(inner),
-                None => None,
-            },
-            BoundExpr::Call { spec, args } if spec.name == "FILTER" => self.emitted_columns(args.first()?),
-            // INTERSECT/EXCEPT keep the first operand's columns and lineage; a KEEPFILTERS around
-            // one protects those columns from an earlier sibling replacement.
-            BoundExpr::Call { spec, args } if spec.name == "INTERSECT" || spec.name == "EXCEPT" => self.emitted_columns(args.first()?),
-            BoundExpr::Call { spec, args } if spec.name == "ALL" || spec.name == "REMOVEFILTERS" || spec.name == "ALLEXCEPT" => {
-                if args.first().is_some_and(|arg| self.resolve_column(arg).is_some()) {
-                    // `ALL(T[A], T[B])` emits both columns; a KEEPFILTERS around it protects each.
-                    let mut table = None;
-                    let mut columns = Vec::new();
-                    for arg in args {
-                        let (arg_table, column) = self.resolve_column(arg)?;
-                        if table.is_some_and(|table| table != arg_table) {
-                            return None;
-                        }
-                        table = Some(arg_table);
-                        columns.push(column);
-                    }
-                    table.map(|table| (table, columns))
-                } else {
-                    self.emitted_columns(args.first()?)
-                }
-            }
-            BoundExpr::Call { spec, args } if spec.name == "TREATAS" => {
-                let mut table = None;
-                let mut columns = Vec::new();
-                for target in &args[1..] {
-                    let (target_table, target_column) = self.resolve_column(target)?;
-                    if table.is_some_and(|table| table != target_table) {
-                        return None;
-                    }
-                    table = Some(target_table);
-                    columns.push(target_column);
-                }
-                table.map(|table| (table, columns))
-            }
-            _ => None,
-        }
-    }
-
     /// Whether a `CALCULATE` argument is a removal modifier (`ALL`, `REMOVEFILTERS`, `ALLEXCEPT`):
     /// those narrow the outer context first, whatever their position in the call.
-    ///
-    /// `call.narrowed` records the columns this call has already filtered, so a second predicate on
-    /// the same column intersects with the first instead of replacing it. `keep` holds the columns
-    /// any `KEEPFILTERS` argument names: a predicate on one of those intersects even when it runs
-    /// first, so the result does not depend on the argument order.
-    fn apply_filter(
-        &self,
-        expr: &BoundExpr,
-        filters: &mut FilterContext,
-        keep: &BTreeSet<(usize, usize)>,
-        call: &mut CallFilters,
-        ctx: &mut Context,
-    ) -> Result<(), EvalError> {
+    fn apply_filter(&self, expr: &BoundExpr, filters: &mut FilterContext, ctx: &mut Context) -> Result<(), EvalError> {
         match expr {
             BoundExpr::Binary { op, left, right }
                 if matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge) =>
@@ -2097,13 +1534,9 @@ impl<'a> Evaluator<'a> {
                 // DAX boolean filters accept every comparison operator, not just equality. The
                 // column may be on either side; reverse the operator when it is on the right.
                 let (table, column, value_expr, comparison) = match (&**left, &**right) {
-                    // A value expression that itself references a column (`Sales[A] > Sales[B]`)
-                    // has to be evaluated per row; the direct path has no row context yet.
-                    (BoundExpr::Column { table, column }, value) if self.predicate_table(value).is_none() => (*table, *column, value, *op),
-                    (value, BoundExpr::Column { table, column }) if self.predicate_table(value).is_none() => {
-                        (*table, *column, value, reverse_comparison(*op))
-                    }
-                    _ => return self.apply_predicate_filter(expr, filters, keep, call, ctx),
+                    (BoundExpr::Column { table, column }, value) => (*table, *column, value, *op),
+                    (value, BoundExpr::Column { table, column }) => (*table, *column, value, reverse_comparison(*op)),
+                    _ => return Err(EvalError::new("CALCULATE filter must compare a column")),
                 };
                 let value = self.eval(value_expr, ctx)?;
                 // Build candidates without the target column's current filter: a CALCULATE filter
@@ -2120,7 +1553,7 @@ impl<'a> Evaluator<'a> {
                     })
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
-                apply_column_filter(filters, keep, call, table, column, keys);
+                filters.set(table, column, keys);
                 Ok(())
             }
             BoundExpr::Binary { op: BinaryOp::In, left, right } => {
@@ -2142,7 +1575,7 @@ impl<'a> Evaluator<'a> {
                     .filter(|candidate| members.rows.iter().any(|row| row.first().is_some_and(|member| in_equals(member, candidate))))
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
-                apply_column_filter(filters, keep, call, *table, *column, keys);
+                filters.set(*table, *column, keys);
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "USERELATIONSHIP" || spec.name == "CROSSFILTER" => {
@@ -2160,68 +1593,22 @@ impl<'a> Evaluator<'a> {
                 if table.columns.len() != targets.len() {
                     return Err(EvalError::new("TREATAS needs one target column per table column"));
                 }
-                let mut resolved: Vec<(usize, usize)> = Vec::with_capacity(targets.len());
                 for (index, column_expr) in targets.iter().enumerate() {
                     let Some((target_table, target_column)) = self.resolve_column(column_expr) else {
                         return Err(EvalError::new("TREATAS needs column references"));
                     };
-                    resolved.push((target_table, target_column));
                     let position = index;
                     let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-                    apply_column_filter(filters, keep, call, target_table, target_column, keys);
-                }
-                // The source rows are tuples: mapping two columns with independent key sets would
-                // admit combinations the source table does not contain.
-                // Targets may name different tables. A row constraint reads one table's columns,
-                // so each table's part of the mapping becomes its own constraint; pairing across
-                // tables cannot be expressed as a single table's row restriction.
-                let mut by_table: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-                for (position, (target_table, _)) in resolved.iter().enumerate() {
-                    by_table.entry(*target_table).or_default().push(position);
-                }
-                for (target_table, positions) in by_table {
-                    let mut tuples: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
-                    for row in &table.rows {
-                        tuples.insert(
-                            positions.iter().map(|position| folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank)))).collect(),
-                        );
-                    }
-                    let columns = resolved.iter().filter(|(table, _)| *table == target_table).map(|(_, column)| *column).collect();
-                    let constraint = RowConstraint { table: target_table, columns, tuples };
-                    filters.row_filters.entry(target_table).or_default().push(constraint.clone());
-                    call.rows.entry(target_table).or_default().push(constraint);
+                    filters.set(target_table, target_column, keys);
                 }
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "ALL" || spec.name == "REMOVEFILTERS" => {
-                if let Some(first) = args.first() {
-                    match first {
-                        BoundExpr::Table(_) if args.len() > 1 => return Err(mixed_all_error(spec.name)),
-                        BoundExpr::Column { .. } => {
-                            let mut table = None;
-                            for arg in args {
-                                let Some((arg_table, _)) = self.resolve_column(arg) else { return Err(mixed_all_error(spec.name)) };
-                                if table.is_some_and(|table| table != arg_table) {
-                                    return Err(mixed_all_error(spec.name));
-                                }
-                                table = Some(arg_table);
-                            }
-                        }
-                        BoundExpr::Table(_) => {}
-                        _ => return Err(EvalError::new(format!("{} needs a table or column reference", spec.name))),
-                    }
-                }
-                if (spec.name == "REMOVEFILTERS" || spec.name == "ALL") && args.is_empty() {
-                    // `REMOVEFILTERS ()` removes every filter in context, including the whole-row
-                    // constraints a TREATAS or table filter installed.
-                    filters.filters.clear();
-                    filters.row_filters.clear();
-                } else if args.first().is_some_and(|arg| matches!(arg, BoundExpr::Column { .. })) {
+                if args.first().is_some_and(|arg| matches!(arg, BoundExpr::Column { .. })) {
                     // ALL(column)/REMOVEFILTERS(column) clears only the named columns' filters.
                     for arg in args {
                         if let BoundExpr::Column { table, column } = arg {
                             filters.filters.remove(&(*table, *column));
-                            forget_row_column(filters, *table, *column);
                         }
                     }
                 } else if let Some(BoundExpr::Table(table)) = args.first() {
@@ -2243,7 +1630,6 @@ impl<'a> Evaluator<'a> {
                     })
                     .collect();
                 filters.filters.retain(|(filter_table, column), _| filter_table != table || keep.contains(column));
-                project_row_constraints(filters, *table, &keep);
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "KEEPFILTERS" => {
@@ -2253,16 +1639,10 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("KEEPFILTERS needs a filter"));
                 };
                 let mut narrowed = filters.clone();
-                let mut inner_call = CallFilters {
-                    narrowed: call.narrowed.clone(),
-                    rows: call.rows.clone(),
-                    inherited: call.inherited.clone(),
-                    inherited_rows: call.inherited_rows.clone(),
-                };
-                self.apply_filter(inner, &mut narrowed, keep, &mut inner_call, ctx)?;
+                self.apply_filter(inner, &mut narrowed, ctx)?;
                 for (key, keys) in narrowed.filters {
                     let merged = match filters.filters.get(&key) {
-                        Some(existing) => existing.intersection(&keys).cloned().collect(),
+                        Some(existing) => fold_intersect(existing, &keys),
                         None => keys,
                     };
                     filters.set(key.0, key.1, merged);
@@ -2270,181 +1650,27 @@ impl<'a> Evaluator<'a> {
                 for (key, state) in narrowed.relationships {
                     filters.relationships.insert(key, state);
                 }
-                // A wrapped table filter keeps its row combinations; the inherited constraints
-                // stay in place because KEEPFILTERS adds to the current context.
-                for (table, constraints) in narrowed.row_filters {
-                    let existing = filters.row_filters.entry(table).or_default();
-                    for constraint in constraints {
-                        if !existing.contains(&constraint) {
-                            existing.push(constraint);
-                        }
-                    }
-                }
-                // The columns KEEPFILTERS constrained, and the constraints it installed, count as
-                // this call's filters for later siblings.
-                call.narrowed.extend(inner_call.narrowed);
-                for (table, constraints) in inner_call.rows {
-                    let existing = call.rows.entry(table).or_default();
-                    for constraint in constraints {
-                        if !existing.contains(&constraint) {
-                            existing.push(constraint);
-                        }
-                    }
-                }
                 Ok(())
             }
-            BoundExpr::Binary { .. } => self.apply_predicate_filter(expr, filters, keep, call, ctx),
             _ => {
                 // A table expression filter replaces the existing filters on its table (that is
                 // what makes `CALCULATE(expr, PREVIOUSMONTH(Date[Date]))` override a Month
                 // slicer); filters on other tables keep applying.
                 let table = self.eval_table(expr, ctx)?;
-                self.install_table_filter(table, filters, keep, call)
-            }
-        }
-    }
-
-    /// Evaluates a Boolean predicate over the referenced table's rows and installs the matching
-    /// rows as a table filter.
-    fn apply_predicate_filter(
-        &self,
-        expr: &BoundExpr,
-        filters: &mut FilterContext,
-        keep: &BTreeSet<(usize, usize)>,
-        call: &mut CallFilters,
-        ctx: &mut Context,
-    ) -> Result<(), EvalError> {
-        let Some(table) = self.predicate_table(expr) else {
-            return Err(EvalError::new("CALCULATE filter must reference one table"));
-        };
-        let Some(model_table) = self.model.tables.get(table) else {
-            return Err(EvalError::new("CALCULATE filter references an unknown table"));
-        };
-        let source = self.table(table, &FilterContext::default());
-        let mut rows = Vec::new();
-        for row in &model_table.rows {
-            ctx.rows.push(frame_for(self, &source, row));
-            let keep_row = self.eval(expr, ctx).and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("CALCULATE filter must be Boolean")));
-            ctx.rows.pop();
-            if keep_row? {
-                rows.push(row.clone());
-            }
-        }
-        let columns: Vec<TableColumn> = model_table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect();
-        let filtered = TableValue::new(columns, rows).with_lineage(table);
-        self.install_table_filter(filtered, filters, keep, call)
-    }
-
-    /// Installs a table expression's rows as the `CALCULATE` filter for its lineage table.
-    fn install_table_filter(
-        &self,
-        table: TableValue,
-        filters: &mut FilterContext,
-        keep: &BTreeSet<(usize, usize)>,
-        call: &mut CallFilters,
-    ) -> Result<(), EvalError> {
-        let Some(table_index) = table.lineage else {
-            return Err(EvalError::new("CALCULATE table filter has no source table"));
-        };
-        // Columns this call already constrained keep their predicate: the table filter
-        // narrows the table, and every CALCULATE filter is an AND.
-        let sibling: Vec<((usize, usize), BTreeSet<ScalarKey>)> = call
-            .narrowed
-            .iter()
-            .filter(|(filter_table, _)| *filter_table == table_index)
-            .filter_map(|key| filters.filters.get(key).map(|keys| (*key, keys.clone())))
-            .collect();
-        // A row constraint another argument of this call installed is a sibling filter:
-        // the table expression replaces the inherited state, not its siblings.
-        let sibling_rows = call.rows.get(&table_index).cloned().unwrap_or_default();
-        filters.remove_table(table_index);
-        if !sibling_rows.is_empty() {
-            filters.row_filters.insert(table_index, sibling_rows);
-        }
-        // KEEPFILTERS protects these inherited filters from the table replacement.
-        let protected_rows = call.inherited_rows.get(&table_index).cloned().unwrap_or_default();
-        // Columns this table filter replaces count as narrowed before projection, whatever order
-        // the CALCULATE arguments appear in.
-        let model_columns = self.table_model_columns(&table, table_index);
-        let mut replaced = call.narrowed.clone();
-        replaced.extend(model_columns.iter().flatten().map(|model_column| (table_index, *model_column)));
-        let protected_rows: Vec<RowConstraint> =
-            protected_rows.iter().filter_map(|constraint| project_constraint(constraint, keep, &replaced)).collect();
-        if !protected_rows.is_empty() {
-            filters.row_filters.entry(table_index).or_default().extend(protected_rows);
-        }
-        let protected_keys: Vec<((usize, usize), BTreeSet<ScalarKey>)> =
-            call.inherited.iter().filter(|((table, _), _)| *table == table_index).map(|(key, keys)| (*key, keys.clone())).collect();
-        let mut emitted: BTreeSet<usize> = BTreeSet::new();
-        let mut emitted_pairs: Vec<(usize, usize)> = Vec::new();
-        for (position, _column) in table.columns.iter().enumerate() {
-            // A table expression may expose a subset/reordering of the model columns
-            // (VALUES(Sales[Amount]), DATESMTD(...)), so use its resolved mapping; a computed
-            // column explicitly marked without a model column installs no filter.
-            let Some(model_column) = model_columns.get(position).copied().flatten() else { continue };
-            emitted.insert(model_column);
-            emitted_pairs.push((model_column, position));
-            let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-            let keys: BTreeSet<ScalarKey> = keys.into_iter().map(|key| folded_key(&key)).collect();
-            let keys = match sibling.iter().find(|(key, _)| *key == (table_index, model_column)) {
-                Some((_, existing)) => existing.intersection(&keys).cloned().collect(),
-                None => keys,
-            };
-            filters.set(table_index, model_column, keys);
-            call.narrowed.insert((table_index, model_column));
-        }
-        // The table expression may project only some of the table's columns
-        // (`VALUES(Sales[Amount])`); a sibling predicate on a column it does not emit is
-        // still an AND term and must survive the table replacement.
-        for ((filter_table, filter_column), keys) in &sibling {
-            if *filter_table == table_index && !emitted.contains(filter_column) {
-                filters.set(*filter_table, *filter_column, keys.clone());
-            }
-        }
-        for ((filter_table, filter_column), keys) in protected_keys {
-            let merged = match filters.filters.get(&(filter_table, filter_column)) {
-                Some(current) => current.intersection(&keys).cloned().collect(),
-                None => keys,
-            };
-            filters.set(filter_table, filter_column, merged);
-        }
-        // Keep the selected rows as tuples: the per-column key sets above admit every
-        // combination of the projected values, which is not what the table filter chose.
-        if !emitted_pairs.is_empty() {
-            let mut tuples: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
-            for row in &table.rows {
-                let tuple =
-                    emitted_pairs.iter().map(|(_, position)| folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank)))).collect();
-                tuples.insert(tuple);
-            }
-            let constraint = RowConstraint { table: table_index, columns: emitted_pairs.iter().map(|(column, _)| *column).collect(), tuples };
-            filters.row_filters.entry(table_index).or_default().push(constraint.clone());
-            call.rows.entry(table_index).or_default().push(constraint);
-        }
-        Ok(())
-    }
-
-    /// The single model table a Boolean filter expression references, when it references one.
-    fn predicate_table(&self, expr: &BoundExpr) -> Option<usize> {
-        fn walk(evaluator: &Evaluator<'_>, expr: &BoundExpr, table: &mut Option<usize>) -> bool {
-            if let Some((candidate, _)) = evaluator.resolve_column(expr) {
-                return match *table {
-                    Some(existing) if existing != candidate => false,
-                    _ => {
-                        *table = Some(candidate);
-                        true
-                    }
+                let Some(table_index) = table.lineage else {
+                    return Err(EvalError::new("CALCULATE table filter has no source table"));
                 };
-            }
-            match expr {
-                BoundExpr::Binary { left, right, .. } => walk(evaluator, left, table) && walk(evaluator, right, table),
-                BoundExpr::Unary { expr, .. } => walk(evaluator, expr, table),
-                BoundExpr::Call { args, .. } => args.iter().all(|arg| walk(evaluator, arg, table)),
-                _ => true,
+                filters.remove_table(table_index);
+                for (position, column) in table.columns.iter().enumerate() {
+                    // A table expression may expose a subset/reordering of the model columns
+                    // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.
+                    let Some(model_column) = self.model.column_index(table_index, &column.name) else { continue };
+                    let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
+                    filters.set(table_index, model_column, keys);
+                }
+                Ok(())
             }
         }
-        let mut table = None;
-        walk(self, expr, &mut table).then_some(table).flatten()
     }
 
     /// `USERELATIONSHIP` and `CROSSFILTER` change how a relationship filters for the duration
@@ -2468,7 +1694,7 @@ impl<'a> Evaluator<'a> {
         let (Some(table_a_name), Some(table_b_name)) = (table_name(table_a), table_name(table_b)) else {
             return Err(EvalError::new(format!("{name} needs two column references")));
         };
-        let same = crate::model::identifier_eq;
+        let same = |left: &str, right: &str| left.eq_ignore_ascii_case(right);
         let found = self.model.relationships.iter().enumerate().find(|(_, candidate)| {
             let direct = same(&candidate.from_table, &table_a_name)
                 && same(&candidate.from_column, &name_a)
@@ -2536,7 +1762,7 @@ impl<'a> Evaluator<'a> {
         let Some(frame_table) = frame.lineage else {
             return Err(EvalError::new("RELATED needs a row context over a model table"));
         };
-        if let Some(result) = self.related_via_index(*table, *column, frame_table, frame) {
+        if let Some(result) = self.related_via_index(*table, *column, frame_table, frame, &ctx.filters) {
             return result;
         }
         for relationship in &self.model.relationships {
@@ -2549,8 +1775,7 @@ impl<'a> Evaluator<'a> {
                 let from_col = self.model.column_index(frame_table, &relationship.from_column).ok_or_else(|| EvalError::new("bad relationship"))?;
                 let to_col = self.model.column_index(*table, &relationship.to_column).ok_or_else(|| EvalError::new("bad relationship"))?;
                 let key = frame.get(from_col).cloned().ok_or_else(|| EvalError::new("row is out of range"))?;
-                // The related lookup ignores the target table's filters.
-                let Some(related) = self.model.tables.get(*table) else { continue };
+                let related = self.table(*table, &ctx.filters);
                 for row in &related.rows {
                     if row.get(to_col).is_some_and(|value| value.strict_eq(&key)) {
                         return row.get(*column).cloned().ok_or_else(|| EvalError::new("column is out of range"));
@@ -2564,7 +1789,14 @@ impl<'a> Evaluator<'a> {
     /// `RELATED` through the relationship index: the frame's key selects related row ids, so the
     /// related key column is never scanned. `None` keeps the row path, which also reproduces its
     /// errors (no row context, no active relationship, a key with no match).
-    fn related_via_index(&self, table: usize, column: usize, frame_table: usize, frame: &RowFrame) -> Option<Result<Scalar, EvalError>> {
+    fn related_via_index(
+        &self,
+        table: usize,
+        column: usize,
+        frame_table: usize,
+        frame: &RowFrame,
+        filters: &FilterContext,
+    ) -> Option<Result<Scalar, EvalError>> {
         let storage = self.substrate()?;
         for relationship in storage.relationships() {
             if relationship.inactive || relationship.from_table != frame_table || relationship.to_table != table {
@@ -2578,9 +1810,10 @@ impl<'a> Evaluator<'a> {
             }
             let key = ScalarKey::from(key);
             self.bump(|counters| &counters.relationship_lookups);
-            // `RELATED` reads the related row by key regardless of the filters on the target
-            // table: those filters restrict the context, not the lookup.
-            let found = relationship.rows_to(&key).first().copied();
+            let rows = self.filtered_row_ids(table, filters)?;
+            let found = relationship.rows_to(&key).iter().copied().find(|row| rows.binary_search(row).is_ok());
+            // A matching relationship whose key is absent from the filtered rows falls through to
+            // the next candidate relationship, like the key-column scan does.
             if let Some(matched) = found
                 && let Some(value) = storage.value(table, column, matched)
             {
@@ -2588,9 +1821,6 @@ impl<'a> Evaluator<'a> {
                 self.note_rows(1);
                 return Some(Ok(value));
             }
-            // The index is keyed by the exact scalar variant; a cross-variant match must be left
-            // to the row scan, which keeps model order across every active relationship.
-            return None;
         }
         None
     }
@@ -2601,15 +1831,8 @@ impl<'a> Evaluator<'a> {
     fn related_table_via_index(&self, lineage: usize, frame_table: usize, frame: &RowFrame, filters: &FilterContext) -> Option<Vec<Vec<Scalar>>> {
         let storage = self.substrate()?;
         let table_storage = storage.table(lineage)?;
-        for (index, relationship) in storage.relationships().iter().enumerate() {
-            // USERELATIONSHIP/CROSSFILTER override the model's base flags: a relationship the
-            // call marked NONE must not answer, and one it activated answers despite its flag.
-            let flow = filters
-                .relationships
-                .get(&index)
-                .copied()
-                .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
-            if flow == RelationshipFlow::NONE {
+        for relationship in storage.relationships() {
+            if relationship.inactive {
                 continue;
             }
             // `RELATEDTABLE` reads both directions: a many-side row lists its one-side rows and a
@@ -2634,13 +1857,6 @@ impl<'a> Evaluator<'a> {
                 .filter(|row| rows.binary_search(row).is_ok())
                 .map(|row| (0..columns).map(|column| storage.value(lineage, column, *row).unwrap_or(Scalar::Blank)).collect())
                 .collect();
-            if matched.is_empty() {
-                // The index is keyed by the normalized scalar variant; a key that `strict_eq`
-                // treats as a match (an `Integer` frame key against a `Decimal` column) lands in
-                // another variant and would otherwise return an empty table instead of letting
-                // the row scan answer.
-                continue;
-            }
             self.bump(|counters| &counters.related_table);
             self.note_rows(matched.len());
             return Some(matched);
@@ -2656,82 +1872,20 @@ impl<'a> Evaluator<'a> {
         self.model.tables.iter().position(|model_table| {
             model_table.rows.len() == table.rows.len()
                 && model_table.columns.len() == table.columns.len()
-                && model_table.columns.iter().zip(&table.columns).all(|(a, b)| crate::model::identifier_eq(&a.name, &b.name))
+                && model_table.columns.iter().zip(&table.columns).all(|(a, b)| a.name.eq_ignore_ascii_case(&b.name))
         })
     }
 }
 
-/// Upper bound on cells one materialized table may hold, guarding table-building functions from
-/// allocations that would abort the process before an error can be returned.
-const MAX_TABLE_CELLS: usize = 10_000_000;
-
 pub(crate) struct Context {
     pub(crate) filters: FilterContext,
     pub(crate) rows: Vec<RowFrame>,
-    pub(crate) vars: Vec<VarValue>,
-    /// Measure-reference nesting for this evaluation, so independent evaluations do not share a
-    /// depth allowance.
-    pub(crate) measure_depth: usize,
-}
-
-/// A `VAR` binding: DAX variables can hold a scalar or a table.
-#[derive(Clone)]
-pub(crate) enum VarValue {
-    Scalar(Scalar),
-    Table(TableValue),
-}
-
-/// Whether a bound expression produces a table, so a `VAR` initializer is stored as one.
-fn is_table_expression(expr: &BoundExpr) -> bool {
-    match expr {
-        BoundExpr::Table(_) | BoundExpr::TableConstructor(_) | BoundExpr::Tuple(_) => true,
-        BoundExpr::Call { spec, .. } => spec.return_type == ReturnType::Table,
-        BoundExpr::VarReturn { body, .. } => is_table_expression(body),
-        _ => false,
-    }
-}
-
-/// Converts one `DATATABLE` cell to its declared column type (`INTEGER`, `STRING`, …).
-fn datatable_value(value: Scalar, declared: &str) -> Result<Scalar, EvalError> {
-    let kind = declared.to_ascii_uppercase();
-    match kind.as_str() {
-        "" => Ok(value),
-        "BOOLEAN" | "LOGICAL" => value.to_bool().map(Scalar::Boolean).ok_or_else(|| EvalError::new("DATATABLE value is not Boolean")),
-        "INTEGER" | "INT64" => match value {
-            // An already-integer value is kept exactly; routing it through `f64` would lose units
-            // above 2^53.
-            Scalar::Integer(number) => Ok(Scalar::Integer(number)),
-            value => value
-                .to_number()
-                .filter(|number| number.is_finite())
-                .map(|number| Scalar::Integer(number.trunc() as i64))
-                .ok_or_else(|| EvalError::new("DATATABLE value is not an Integer")),
-        },
-        "CURRENCY" => value
-            .to_number()
-            .filter(|number| number.is_finite())
-            .map(|number| Scalar::Currency((number * 10_000.0).round() as i64))
-            .ok_or_else(|| EvalError::new("DATATABLE value is not a Currency")),
-        "DECIMAL" | "DOUBLE" => value
-            .to_number()
-            .filter(|number| number.is_finite())
-            .map(Scalar::Decimal)
-            .ok_or_else(|| EvalError::new("DATATABLE value is not a number")),
-        "DATETIME" => support::date_value(&value)
-            .filter(|number| number.is_finite())
-            .map(Scalar::DateTime)
-            .ok_or_else(|| EvalError::new("DATATABLE value is not a DateTime")),
-        "STRING" | "TEXT" => Ok(Scalar::String(value.to_text())),
-        _ => Err(EvalError::new(format!("DATATABLE has an unknown column type `{declared}`"))),
-    }
-}
-
-/// Hour/minute/second of a serial, decoded from one rounded second-of-day value so the three
-/// components agree exactly (`DATE(2024,1,1) + 1/24` is 01:00:00, not 00:59:60).
-fn clock_components(serial: f64) -> (i64, i64, i64) {
-    let total = (serial.fract() * 86_400.0).round() as i64;
-    let wrapped = total.rem_euclid(86_400);
-    (wrapped / 3_600, (wrapped % 3_600) / 60, wrapped % 60)
+    pub(crate) vars: Vec<Scalar>,
+    /// The `(table, column)` pairs of the group-by columns still active in this row, or `None`
+    /// outside any grouping: `SUMMARIZE`/`SUMMARIZECOLUMNS` set it per group, context transition
+    /// and measure calls carry it along, and a fresh entry point starts with `None`. `ISINSCOPE`
+    /// and the time-intelligence totals read it.
+    pub(crate) grouping_scope: Option<Vec<(usize, usize)>>,
 }
 
 fn literal_value(literal: &Literal) -> Scalar {
@@ -2774,128 +1928,7 @@ fn compare_order_keys(left: &[Scalar], right: &[Scalar], descending: &[bool]) ->
     Ordering::Equal
 }
 
-/// Applies one `CALCULATE` predicate's column keys, intersecting with an earlier predicate on the
-/// same column *in the same call* instead of letting the later one replace it.
-fn apply_column_filter(
-    filters: &mut FilterContext,
-    keep: &BTreeSet<(usize, usize)>,
-    call: &mut CallFilters,
-    table: usize,
-    column: usize,
-    keys: BTreeSet<ScalarKey>,
-) {
-    let keys: BTreeSet<ScalarKey> = keys.into_iter().map(|key| folded_key(&key)).collect();
-    // A column a KEEPFILTERS argument names, or one this call already filtered, intersects with
-    // what is in context; every other predicate replaces the inherited filter on its column.
-    let intersects = keep.contains(&(table, column)) || call.narrowed.contains(&(table, column));
-    if !intersects {
-        // A whole-row constraint that still names the replaced column would keep the inherited
-        // value in force.
-        forget_row_column(filters, table, column);
-    }
-    let merged = if intersects {
-        match filters.filters.get(&(table, column)) {
-            Some(existing) => existing.intersection(&keys).cloned().collect(),
-            None => keys,
-        }
-    } else {
-        keys
-    };
-    filters.set(table, column, merged);
-    call.narrowed.insert((table, column));
-}
-
-fn mixed_all_error(name: &str) -> EvalError {
-    EvalError::new(format!("{name} accepts one table or columns from one table, not a mix of a table and columns"))
-}
-
 /// Whether a `CALCULATE`/`CALCULATETABLE` argument is a removal modifier.
-/// Projects a protected inherited constraint onto the coordinates a sibling did not replace.
-///
-/// A coordinate a `KEEPFILTERS` argument protects stays even when a sibling replaced it (the
-/// restore is what keeps the pairing); a coordinate a sibling replaced and nothing protects stays
-/// replaced, so restoring it cannot make the result order-dependent.
-fn project_constraint(constraint: &RowConstraint, keep: &BTreeSet<(usize, usize)>, narrowed: &BTreeSet<(usize, usize)>) -> Option<RowConstraint> {
-    if constraint.tuples.iter().any(|tuple| tuple.len() != constraint.columns.len()) {
-        return None;
-    }
-    let positions: Vec<usize> = constraint
-        .columns
-        .iter()
-        .enumerate()
-        .filter(|(_, column)| keep.contains(&(constraint.table, **column)) || !narrowed.contains(&(constraint.table, **column)))
-        .map(|(position, _)| position)
-        .collect();
-    if positions.is_empty() {
-        return None;
-    }
-    Some(RowConstraint {
-        table: constraint.table,
-        columns: positions.iter().map(|position| constraint.columns[*position]).collect(),
-        tuples: constraint.tuples.iter().map(|tuple| positions.iter().map(|position| tuple[*position].clone()).collect()).collect(),
-    })
-}
-
-/// Keeps only the coordinates `keep` names in each whole-row constraint of `table`.
-fn project_row_constraints(filters: &mut FilterContext, table: usize, keep: &BTreeSet<usize>) {
-    let Some(constraints) = filters.row_filters.remove(&table) else { return };
-    let mut kept = Vec::with_capacity(constraints.len());
-    for constraint in constraints {
-        if constraint.tuples.iter().any(|tuple| tuple.len() != constraint.columns.len()) {
-            continue;
-        }
-        let positions: Vec<usize> =
-            constraint.columns.iter().enumerate().filter(|(_, column)| keep.contains(column)).map(|(position, _)| position).collect();
-        if positions.is_empty() {
-            continue;
-        }
-        kept.push(RowConstraint {
-            table,
-            columns: positions.iter().map(|position| constraint.columns[*position]).collect(),
-            tuples: constraint.tuples.iter().map(|tuple| positions.iter().map(|position| tuple[*position].clone()).collect()).collect(),
-        });
-    }
-    if !kept.is_empty() {
-        filters.row_filters.insert(table, kept);
-    }
-}
-
-/// Drops `column` from the inherited row constraints of `table`, keeping their other coordinates.
-///
-/// A predicate that replaces a column's filter must not leave a whole-row constraint naming that
-/// column: the old value would keep restricting the rows the predicate selected.
-fn forget_row_column(filters: &mut FilterContext, table: usize, column: usize) {
-    let Some(constraints) = filters.row_filters.remove(&table) else { return };
-    let mut kept = Vec::with_capacity(constraints.len());
-    for constraint in constraints {
-        if constraint.tuples.iter().any(|tuple| tuple.len() != constraint.columns.len()) {
-            continue;
-        }
-        let Some(position) = constraint.columns.iter().position(|candidate| *candidate == column) else {
-            kept.push(constraint);
-            continue;
-        };
-        if constraint.columns.len() == 1 {
-            continue;
-        }
-        let mut columns = constraint.columns.clone();
-        columns.remove(position);
-        let tuples = constraint
-            .tuples
-            .iter()
-            .map(|tuple| {
-                let mut tuple = tuple.clone();
-                tuple.remove(position);
-                tuple
-            })
-            .collect();
-        kept.push(RowConstraint { table, columns, tuples });
-    }
-    if !kept.is_empty() {
-        filters.row_filters.insert(table, kept);
-    }
-}
-
 fn is_removal_modifier(expr: &BoundExpr) -> bool {
     matches!(expr, BoundExpr::Call { spec, .. }
         if spec.name.eq_ignore_ascii_case("ALL")
@@ -2928,10 +1961,8 @@ fn unary(op: UnaryOp, value: Scalar) -> Result<Scalar, EvalError> {
         UnaryOp::Plus => Ok(value),
         UnaryOp::Neg => match value {
             Scalar::Blank => Ok(Scalar::Blank),
-            Scalar::Integer(value) => value.checked_neg().map(Scalar::Integer).ok_or_else(|| EvalError::new("unary minus overflows an integer")),
-            Scalar::Currency(value) => {
-                value.checked_neg().map(Scalar::Currency).ok_or_else(|| EvalError::new("unary minus overflows a currency amount"))
-            }
+            Scalar::Integer(value) => Ok(Scalar::Integer(-value)),
+            Scalar::Currency(value) => Ok(Scalar::Currency(-value)),
             other => other.to_number().map(|value| Scalar::Decimal(-value)).ok_or_else(|| EvalError::new("unary minus needs a number")),
         },
     }
@@ -2960,24 +1991,6 @@ fn binary(op: BinaryOp, left: Scalar, right: Scalar) -> Result<Scalar, EvalError
             }
             let a = left.to_number().ok_or_else(|| EvalError::new("arithmetic needs numbers"))?;
             let b = right.to_number().ok_or_else(|| EvalError::new("arithmetic needs numbers"))?;
-            // Two Integer operands stay exact for the operators that can stay inside the integer
-            // range: the f64 route loses a unit above 2^53 (`9007199254740992 + 1`). Overflow
-            // falls through to the existing numeric path.
-            if let (Scalar::Integer(a), Scalar::Integer(b)) = (&left, &right)
-                && matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul)
-            {
-                let exact = match op {
-                    BinaryOp::Add => a.checked_add(*b),
-                    BinaryOp::Sub => a.checked_sub(*b),
-                    BinaryOp::Mul => a.checked_mul(*b),
-                    _ => None,
-                };
-                return match exact {
-                    Some(value) => Ok(Scalar::Integer(value)),
-                    // The f64 fallback would saturate the cast and return a wrong integer.
-                    None => Err(EvalError::new("integer arithmetic overflowed")),
-                };
-            }
             if op == BinaryOp::Div && b == 0.0 {
                 // DAX (the model engine, unlike the worksheet) yields BLANK for 0/0 and ±Infinity
                 // for x/0 — including x/BLANK, which coerces to 0 — instead of an error.
@@ -3070,117 +2083,6 @@ fn find_text(haystack: &str, needle: &str, start: usize, insensitive: bool) -> O
         .map(|position| folded[position].0)
 }
 
-/// One token of a `SEARCH` pattern: `?` matches one character, `*` any run, and `~` escapes the
-/// character after it so `~?` and `~*` are literals.
-enum SearchToken {
-    Any,
-    Star,
-    Literal(char),
-}
-
-fn search_tokens(pattern: &str) -> Vec<SearchToken> {
-    let mut tokens = Vec::new();
-    let mut chars = pattern.chars();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '~' => tokens.push(SearchToken::Literal(chars.next().unwrap_or('~'))),
-            '?' => tokens.push(SearchToken::Any),
-            '*' => tokens.push(SearchToken::Star),
-            literal => tokens.push(SearchToken::Literal(literal)),
-        }
-    }
-    tokens
-}
-
-/// Case-insensitive character equality, which is how `SEARCH` compares text.
-fn search_char_eq(left: char, right: char) -> bool {
-    left == right || left.to_lowercase().eq(right.to_lowercase())
-}
-
-/// `SEARCH` with wildcards: the first character index at or after `start` where `pattern` matches.
-///
-/// Candidate starts are narrowed by the pattern's first literal instead of running the whole
-/// wildcard match from every offset: `SEARCH("*z", <all a's>)` visits each character once and
-/// finds no `z`, rather than rescanning the suffix 32,767 times.
-fn search_wildcard(haystack: &str, pattern: &str, start: usize) -> Option<usize> {
-    let chars: Vec<char> = haystack.chars().collect();
-    if start > chars.len() {
-        return None;
-    }
-    let tokens = search_tokens(pattern);
-    // A leading `*` absorbs any gap, so the match starts at `start` whenever the rest of the
-    // pattern occurs at or after it.
-    let mut first = 0;
-    while matches!(tokens.get(first), Some(SearchToken::Star)) {
-        first += 1;
-    }
-    if first > 0 {
-        let rest = &tokens[first..];
-        if rest.is_empty() {
-            return Some(start);
-        }
-        return wildcard_occurs(&chars, rest, start).then_some(start);
-    }
-    // Without a leading `*` the first token must match at the candidate start; a literal narrows
-    // the candidates to its own positions.
-    match tokens.first() {
-        Some(SearchToken::Literal(expected)) => {
-            let expected = *expected;
-            (start..chars.len()).filter(|&offset| search_char_eq(chars[offset], expected)).find(|&offset| wildcard_prefix(&chars[offset..], &tokens))
-        }
-        _ => (start..chars.len()).find(|&offset| wildcard_prefix(&chars[offset..], &tokens)),
-    }
-}
-
-/// Whether `tokens` match somewhere at or after `start`, used after a leading `*`.
-fn wildcard_occurs(chars: &[char], tokens: &[SearchToken], start: usize) -> bool {
-    match tokens.first() {
-        Some(SearchToken::Literal(expected)) => {
-            let expected = *expected;
-            (start..chars.len()).filter(|&offset| search_char_eq(chars[offset], expected)).any(|offset| wildcard_prefix(&chars[offset..], tokens))
-        }
-        _ => (start..chars.len()).any(|offset| wildcard_prefix(&chars[offset..], tokens)),
-    }
-}
-
-/// Whether `tokens` match a prefix of `text`, allowing the pattern to end before the text does.
-fn wildcard_prefix(text: &[char], tokens: &[SearchToken]) -> bool {
-    let (mut position, mut token) = (0usize, 0usize);
-    let mut star: Option<usize> = None;
-    let mut resume = 0usize;
-    while position < text.len() {
-        // The pattern may end before the text does: a substring match, not a whole-suffix match.
-        if token >= tokens.len() {
-            return true;
-        }
-        match tokens.get(token) {
-            Some(SearchToken::Star) => {
-                star = Some(token);
-                resume = position;
-                token += 1;
-            }
-            Some(SearchToken::Any) => {
-                position += 1;
-                token += 1;
-            }
-            Some(SearchToken::Literal(expected)) if search_char_eq(text[position], *expected) => {
-                position += 1;
-                token += 1;
-            }
-            _ => match star {
-                // Retry the last `*` with one more character consumed, keeping the same start.
-                Some(star_token) => {
-                    resume += 1;
-                    position = resume;
-                    token = star_token + 1;
-                }
-                None => return false,
-            },
-        }
-    }
-    tokens[token..].iter().all(|remaining| matches!(remaining, SearchToken::Star))
-}
-
 /// `CEILING`/`ISO.CEILING`: the closest multiple of `significance` at or above `value`.
 ///
 /// `ISO.CEILING` takes the magnitude of the significance and always rounds up; plain `CEILING`
@@ -3254,13 +2156,7 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
             let haystack = text(1)?;
             let start = if args.len() > 2 { number(2)?.max(1.0) as usize - 1 } else { 0 };
             let insensitive = name.eq_ignore_ascii_case("SEARCH");
-            // `SEARCH` interprets the documented wildcards; `FIND` matches literally.
-            let found = if insensitive && (needle.contains('?') || needle.contains('*') || needle.contains('~')) {
-                search_wildcard(&haystack, &needle, start)
-            } else {
-                find_text(&haystack, &needle, start, insensitive)
-            };
-            match found {
+            match find_text(&haystack, &needle, start, insensitive) {
                 Some(index) => Ok(Scalar::Integer((index + 1) as i64)),
                 // DAX raises an error for absent text unless a `NotFoundValue` was supplied.
                 None => match args.get(3) {
@@ -3269,14 +2165,7 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
                 },
             }
         }
-        "UNICHAR" => {
-            let code = number(0)? as i64;
-            if !(1..=0x10FFFF).contains(&code) {
-                return Err(EvalError::new("UNICHAR argument must be a positive Unicode code point"));
-            }
-            let ch = char::from_u32(code as u32).ok_or_else(|| EvalError::new("UNICHAR argument must not be a surrogate"))?;
-            Ok(Scalar::String(ch.to_string()))
-        }
+        "UNICHAR" => Ok(char::from_u32(number(0)?.max(0.0) as u32).map(|c| Scalar::String(c.to_string())).unwrap_or(Scalar::Blank)),
         "GCD" => {
             let value = gcd(number(0)? as i64, number(1)? as i64);
             // Excel answers `#NUM!` when the divisor does not fit the integer type.
@@ -3300,14 +2189,10 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
         "LEN" => Ok(Scalar::Integer(text(0)?.chars().count() as i64)),
         "UPPER" => Ok(Scalar::String(text(0)?.to_uppercase())),
         "LOWER" => Ok(Scalar::String(text(0)?.to_lowercase())),
-        // The count is optional and defaults to 1 character.
-        "LEFT" => {
-            let count = if args.len() > 1 { number(1)? as usize } else { 1 };
-            Ok(Scalar::String(text(0)?.chars().take(count).collect()))
-        }
+        "LEFT" => Ok(Scalar::String(text(0)?.chars().take(number(1)? as usize).collect())),
         "RIGHT" => {
             let value = text(0)?;
-            let n = if args.len() > 1 { number(1)? as usize } else { 1 };
+            let n = number(1)? as usize;
             Ok(Scalar::String(value.chars().rev().take(n).collect::<Vec<_>>().into_iter().rev().collect()))
         }
         "MID" => {
@@ -3321,8 +2206,7 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
         "REPT" => {
             let value = text(0)?;
             let count = number(1)?.max(0.0) as usize;
-            // The documented limit counts characters, not UTF-8 bytes.
-            if value.chars().count().checked_mul(count).is_none_or(|len| len > 32_767) {
+            if value.len().checked_mul(count).is_none_or(|len| len > 32_767) {
                 return Err(EvalError::new("REPT result is too long"));
             }
             Ok(Scalar::String(value.repeat(count)))
@@ -3331,34 +2215,7 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
             let value = text(0)?;
             let old = text(1)?;
             let new = text(2)?;
-            if old.is_empty() {
-                return Ok(Scalar::String(value));
-            }
-            let Some(instance) = args.get(3) else {
-                return Ok(Scalar::String(value.replace(&old, &new)));
-            };
-            let instance = instance.to_number().ok_or_else(|| EvalError::new("SUBSTITUTE InstanceNumber must be numeric"))?;
-            if !instance.is_finite() || instance < 1.0 {
-                return Err(EvalError::new("SUBSTITUTE InstanceNumber must be at least 1"));
-            }
-            // Replace only the requested occurrence; an instance past the last match leaves the
-            // text unchanged, as DAX documents.
-            let instance = instance as usize;
-            let mut seen = 0usize;
-            let mut out = String::with_capacity(value.len());
-            let mut rest = value.as_str();
-            while let Some(position) = rest.find(&old) {
-                seen += 1;
-                out.push_str(&rest[..position]);
-                if seen == instance {
-                    out.push_str(&new);
-                    out.push_str(&rest[position + old.len()..]);
-                    return Ok(Scalar::String(out));
-                }
-                out.push_str(&old);
-                rest = &rest[position + old.len()..];
-            }
-            Ok(Scalar::String(value))
+            if old.is_empty() { Ok(Scalar::String(value)) } else { Ok(Scalar::String(value.replace(&old, &new))) }
         }
         "VALUE" => Ok(Scalar::Decimal(number(0)?)),
         "ISBLANK" => Ok(Scalar::Boolean(arg(0)?.is_blank())),
@@ -3371,35 +2228,13 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
         "ISODD" => Ok(Scalar::Boolean(number(0)? as i64 % 2 != 0)),
         "ISINTEGER" => Ok(Scalar::Boolean(matches!(arg(0)?, Scalar::Integer(_)))),
         "ISCURRENCY" => Ok(Scalar::Boolean(matches!(arg(0)?, Scalar::Currency(_)))),
-        "DATE" => {
-            let year = number(0)?;
-            if !year.is_finite() {
-                return Err(EvalError::new("DATE year must be finite"));
-            }
-            let year = year.trunc() as i64;
-            // DAX documents two-digit shortcuts: 0-49 add 2000, 50-99 add 1900.
-            let year = match year {
-                0..=49 => year + 2000,
-                50..=99 => year + 1900,
-                _ => year,
-            };
-            if !(0..=9999).contains(&year) {
-                return Err(EvalError::new("DATE year must be between 0 and 9999"));
-            }
-            Ok(Scalar::DateTime(date_serial(year, number(1)? as i64, number(2)? as i64, 0, 0, 0)))
-        }
+        "DATE" => Ok(Scalar::DateTime(date_serial(number(0)? as i64, number(1)? as i64, number(2)? as i64, 0, 0, 0))),
         "YEAR" => Ok(Scalar::Integer(date_parts(number(0)?).0)),
         "MONTH" => Ok(Scalar::Integer(date_parts(number(0)?).1)),
         "DAY" => Ok(Scalar::Integer(date_parts(number(0)?).2)),
-        "HOUR" | "MINUTE" | "SECOND" => {
-            let (hour, minute, second) = clock_components(number(0)?);
-            let value = match name {
-                "HOUR" => hour,
-                "MINUTE" => minute,
-                _ => second,
-            };
-            Ok(Scalar::Integer(value))
-        }
+        "HOUR" => Ok(Scalar::Integer((number(0)?.fract() * 24.0).floor() as i64)),
+        "MINUTE" => Ok(Scalar::Integer(((number(0)?.fract() * 24.0).fract() * 60.0).floor() as i64)),
+        "SECOND" => Ok(Scalar::Integer((((number(0)?.fract() * 24.0).fract() * 60.0).fract() * 60.0).round() as i64)),
         "EOMONTH" => Ok(Scalar::DateTime(eomonth(number(0)?, number(1)? as i64))),
         "EDATE" => Ok(Scalar::DateTime(edate(number(0)?, number(1)? as i64))),
         "PATHLENGTH" => Ok(Scalar::Integer(text(0)?.split('|').count() as i64)),

@@ -86,10 +86,7 @@ pub(crate) fn eval_table(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context
 pub(crate) fn frame_for(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar]) -> RowFrame {
     let names: Vec<String> = table.columns.iter().map(|column| column.name.clone()).collect();
     let model_columns: Vec<Option<usize>> = match table.lineage {
-        Some(lineage) => match &table.column_lineage {
-            Some(mapping) if mapping.len() == names.len() => mapping.clone(),
-            _ => names.iter().map(|name| ev.model().column_index(lineage, name)).collect(),
-        },
+        Some(lineage) => names.iter().map(|name| ev.model().column_index(lineage, name)).collect(),
         None => vec![None; names.len()],
     };
     RowFrame { lineage: table.lineage, names, values: row.to_vec(), model_columns }
@@ -153,51 +150,8 @@ pub(crate) fn total_order(left: &Scalar, right: &Scalar) -> Ordering {
         Ordering::Equal => match (left, right) {
             (Scalar::String(a), Scalar::String(b)) => a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)),
             (Scalar::Boolean(a), Scalar::Boolean(b)) => a.cmp(b),
-            _ => number_order(left, right),
+            _ => number(left).total_cmp(&number(right)),
         },
-        ordering => ordering,
-    }
-}
-
-/// A total numeric order that keeps integers exact at the `f64` boundary.
-///
-/// Same-variant integers compare exactly, and an integer against an `f64` compares by the real
-/// values: `9007199254740992` and `9007199254740993` are distinct even though one `f64` represents
-/// both. Other mixed numeric pairs use the `f64` order, with NaN last.
-fn number_order(left: &Scalar, right: &Scalar) -> Ordering {
-    match (left, right) {
-        (Scalar::Integer(a), Scalar::Integer(b)) => a.cmp(b),
-        (Scalar::Currency(a), Scalar::Currency(b)) => a.cmp(b),
-        (Scalar::Integer(a), Scalar::Decimal(b) | Scalar::DateTime(b)) => integer_float_order(*a, *b),
-        (Scalar::Decimal(b) | Scalar::DateTime(b), Scalar::Integer(a)) => integer_float_order(*a, *b).reverse(),
-        _ => left.to_number().unwrap_or(f64::NAN).total_cmp(&right.to_number().unwrap_or(f64::NAN)),
-    }
-}
-
-/// Compares an `i64` with an `f64` by their real values, keeping the integer exact.
-fn integer_float_order(integer: i64, number: f64) -> Ordering {
-    const TWO_TO_63: f64 = 9_223_372_036_854_775_808.0;
-    if number.is_nan() {
-        return Ordering::Greater;
-    }
-    if number >= TWO_TO_63 {
-        return Ordering::Less;
-    }
-    if number < -TWO_TO_63 {
-        return Ordering::Greater;
-    }
-    let integral = number.trunc();
-    match integer.cmp(&(integral as i64)) {
-        Ordering::Equal => {
-            let fraction = number - integral;
-            if fraction > 0.0 {
-                Ordering::Less
-            } else if fraction < 0.0 {
-                Ordering::Greater
-            } else {
-                Ordering::Equal
-            }
-        }
         ordering => ordering,
     }
 }
@@ -323,8 +277,20 @@ pub(crate) fn today_serial() -> f64 {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn today_serial() -> f64 {
-    // The web build has no clock; TODAY/NOW return a fixed serial instead of trapping.
-    25569.0
+    now_serial().floor()
+}
+
+/// The browser clock as an Excel serial, the wasm arm of [`now_serial`]/[`utc_now_serial`].
+///
+/// The standard library's clock traps on wasm, so the epoch comes from `js_sys::Date`, the same
+/// source `crates/core/src/date.rs` uses. `Date::now()` is UTC milliseconds; for the local serial
+/// the browser's time-zone offset is subtracted (it counts minutes *west* of UTC), and only
+/// `TODAY`/`UTCTODAY` floor the result.
+#[cfg(target_arch = "wasm32")]
+fn wasm_now_serial(local: bool) -> f64 {
+    const MILLISECONDS_PER_DAY: f64 = 86_400_000.0;
+    let offset_minutes = if local { -js_sys::Date::new_0().get_timezone_offset() } else { 0.0 };
+    25569.0 + js_sys::Date::now() / MILLISECONDS_PER_DAY + offset_minutes / 1_440.0
 }
 
 /// The local date and time as an Excel serial (NOW).
@@ -344,7 +310,7 @@ pub(crate) fn now_serial() -> f64 {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn now_serial() -> f64 {
-    25569.0
+    wasm_now_serial(true)
 }
 
 /// The UTC date and time as an Excel serial (UTCNOW).
@@ -364,7 +330,7 @@ pub(crate) fn utc_now_serial() -> f64 {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn utc_now_serial() -> f64 {
-    25569.0
+    wasm_now_serial(false)
 }
 
 /// The UTC date at midnight as an Excel serial (UTCTODAY).

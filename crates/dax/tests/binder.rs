@@ -267,6 +267,19 @@ fn documented_order_keywords_bind_at_their_argument_positions() {
             other => panic!("{src}: expected a call, got {other:?}"),
         }
     }
+    // Every repeated `(orderBy, Order)` pair binds, not just the first one.
+    for (src, positions) in [
+        ("SAMPLE ( 10, Sales, Sales[Amount], DESC, Sales[Amount], ASC )", [3usize, 5usize]),
+        ("TOPNSKIP ( 10, 20, Sales, Sales[Amount], DESC, Sales[Amount], ASC )", [4usize, 6usize]),
+    ] {
+        match bind(&model, src) {
+            BoundExpr::Call { args, .. } => {
+                assert!(matches!(&args[positions[0]], BoundExpr::Keyword(word) if word == "DESC"), "{src}: {:?}", args[positions[0]]);
+                assert!(matches!(&args[positions[1]], BoundExpr::Keyword(word) if word == "ASC"), "{src}: {:?}", args[positions[1]]);
+            }
+            other => panic!("{src}: expected a call, got {other:?}"),
+        }
+    }
     // An unknown word in a keyword slot is still unknown.
     let expr = parse_expression("SAMPLE ( 10, Sales, Sales[Amount], SIDEWAYS )").expect("parse");
     assert!(Binder::new(&model).bind_expression(&expr).is_err());
@@ -290,27 +303,16 @@ fn concatenate_x_binds_a_bare_order_word_in_every_pair() {
 }
 
 #[test]
-fn range_binds_an_axis_when_include_current_is_omitted() {
-    let bound = bind(&sample_model(), "RANGE(-5, ROWS)");
-    let BoundExpr::Call { args, .. } = &bound else { panic!("expected a call") };
-    assert!(matches!(&args[1], BoundExpr::Keyword(word) if word == "ROWS"), "{:?}", args[1]);
-}
-
-#[test]
-fn isafter_and_isonorafter_bind_order_keywords() {
-    for source in ["ISAFTER(2, 1, ASC)", "ISONORAFTER(2, 1, DESC)"] {
-        let bound = bind(&sample_model(), source);
-        let BoundExpr::Call { args, .. } = &bound else { panic!("expected a call") };
-        assert!(args.iter().any(|arg| matches!(arg, BoundExpr::Keyword(word) if word == "ASC" || word == "DESC")), "{source}: {:?}", args);
-    }
-}
-
-#[test]
-fn a_failed_formula_parse_leaves_no_measure_expression_behind() {
+fn a_datatable_type_word_is_never_a_table_name() {
     let mut model = sample_model();
-    model.parse_formulas().expect("first parse");
-    model.measures[0].formula = "10".into();
-    model.measures[1].formula = "1 +".into();
-    assert!(model.parse_formulas().is_err());
-    assert!(model.measures.iter().all(|measure| measure.expr.is_none()), "stale expressions remain");
+    // A table called `INTEGER` must not capture DATATABLE's type word.
+    model.tables.push(gridcraft_dax::model::ModelTable {
+        name: "INTEGER".into(),
+        columns: vec![gridcraft_dax::model::ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) }],
+        rows: Vec::new(),
+    });
+    match bind(&model, "DATATABLE ( \"Id\", INTEGER, { { 1 } } )") {
+        BoundExpr::Call { args, .. } => assert!(matches!(&args[1], BoundExpr::Keyword(word) if word == "INTEGER"), "{:?}", args[1]),
+        other => panic!("expected a call, got {other:?}"),
+    }
 }

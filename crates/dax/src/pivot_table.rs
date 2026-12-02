@@ -33,8 +33,9 @@
 //! * A source row's related value is the related row's column, found through the storage's
 //!   [`RelationshipIndex`](crate::storage::RelationshipIndex) key indexes (or through the model
 //!   rows when the model is not faithfully materialized). A key with no related row groups as
-//!   BLANK. A key duplicated on the one side resolves to the **lowest row id**, so a source row
-//!   still reaches exactly one related row and its measure value is counted once.
+//!   BLANK. A key duplicated on the one side resolves to the **lowest row id** for the group
+//!   label; the cell filter still passes every related key, so the measure follows the key set
+//!   (see the duplicate-key note below).
 //! * The path must be unique. Two active relationships between the same pair of tables, or a
 //!   second chain to the same table (what a cycle in the relationship graph offers), are rejected
 //!   ([`PivotTableError::AmbiguousFieldPath`]) because a pivot field names a table and a column,
@@ -89,19 +90,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::eval::{Evaluator, FilterContext, StorageStats};
-use crate::model::{DataModel, Relationship};
+use crate::model::DataModel;
 use crate::pivot::{PivotError, PivotField, pivot_fields};
 use crate::storage::ModelStorage;
 use crate::value::{Scalar, ScalarKey, TableColumn, TableValue};
 
 /// The default [`PivotTable::max_cells`] budget.
 pub const DEFAULT_MAX_CELLS: usize = 1_000_000;
-
-/// Upper bound on the row-label cells a render retains.
-///
-/// `max_cells` bounds measure cells; a wide layout with subtotals also materializes one label cell
-/// per row field per rendered row, which needs its own bound.
-pub const MAX_LABEL_CELLS: usize = 1_000_000;
 
 /// Separator used when a header collapses several column fields.
 const COLUMN_SEPARATOR: &str = " | ";
@@ -113,6 +108,11 @@ const TOTAL_LABEL: &str = "Grand Total";
 const ROW_LABELS: &str = "Row Labels";
 /// Indent unit of the compact layout, per row-field level.
 const INDENT: &str = "  ";
+/// Maximum number of relationships one related field may follow. Star and snowflake models need
+/// one hop per dimension level; the bound only exists so a cyclic relationship graph cannot make
+/// the path search unbounded.
+const MAX_RELATIONSHIP_HOPS: usize = 8;
+
 /// Maximum number of search steps one field-path lookup may spend: one per table state popped from
 /// the work stack and one per relationship examined for it. A search that spends the budget cannot
 /// prove a field's path is unique, so the field is rejected as ambiguous instead of being bound to
@@ -136,7 +136,8 @@ pub enum PivotLayout {
 ///
 /// An empty `allowed` list keeps nothing (the pivot renders no rows), unless [`PivotFilter::all`]
 /// is set: that is the page field's `(All)` — a filter that names its field but keeps every value.
-/// Values compare exactly; string values are case-sensitive.
+/// Values are matched with the model collation: text compares case-insensitively, like `=`, and
+/// everything else exactly.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PivotFilter {
     /// A field reference in `Table[Column]` form, resolved with [`crate::pivot::pivot_fields`].
@@ -392,7 +393,7 @@ impl<'a> Plan<'a> {
             let field =
                 resolved.into_iter().next().ok_or_else(|| PivotTableError::UnknownField { pivot: name.clone(), field: filter.field.clone() })?;
             let bound = bind_field(model, table, &table_name, field)?;
-            let allowed = filter.allowed.iter().map(|value| crate::value::folded_key(&ScalarKey::from(value))).collect();
+            let allowed = filter.allowed.iter().map(ScalarKey::from).collect();
             filters.push((bound, allowed));
         }
 
@@ -418,18 +419,10 @@ impl<'a> Plan<'a> {
                     let values = self.column_group_values(storage, row, &self.row_fields);
                     // The group key folds text exactly like the cell filter, so `East` and
                     // `east` are one leaf; the first spelling seen is the one displayed.
-                    let key: Vec<ScalarKey> = values.iter().map(crate::value::distinct_key).collect();
-                    if !row_groups.contains_key(&key) {
-                        self.check_leaf_budget(row_groups.len().saturating_add(1), self.row_fields.len())?;
-                    }
-                    row_groups.entry(key).or_insert(values);
+                    row_groups.entry(values.iter().map(crate::value::distinct_key).collect()).or_insert(values);
                     if !self.column_fields.is_empty() {
                         let values = self.column_group_values(storage, row, &self.column_fields);
-                        let key: Vec<ScalarKey> = values.iter().map(crate::value::distinct_key).collect();
-                        if !column_groups.contains_key(&key) {
-                            self.check_leaf_budget(column_groups.len().saturating_add(1), self.column_fields.len())?;
-                        }
-                        column_groups.entry(key).or_insert(values);
+                        column_groups.entry(values.iter().map(crate::value::distinct_key).collect()).or_insert(values);
                     }
                 }
             }
@@ -437,18 +430,10 @@ impl<'a> Plan<'a> {
                 let lookups = hop_key_lookups(self.model, self.row_fields.iter().chain(&self.column_fields));
                 for row in rows.iter() {
                     let values = self.model_group_values(&lookups, row, &self.row_fields);
-                    let key: Vec<ScalarKey> = values.iter().map(crate::value::distinct_key).collect();
-                    if !row_groups.contains_key(&key) {
-                        self.check_leaf_budget(row_groups.len().saturating_add(1), self.row_fields.len())?;
-                    }
-                    row_groups.entry(key).or_insert(values);
+                    row_groups.entry(values.iter().map(crate::value::distinct_key).collect()).or_insert(values);
                     if !self.column_fields.is_empty() {
                         let values = self.model_group_values(&lookups, row, &self.column_fields);
-                        let key: Vec<ScalarKey> = values.iter().map(crate::value::distinct_key).collect();
-                        if !column_groups.contains_key(&key) {
-                            self.check_leaf_budget(column_groups.len().saturating_add(1), self.column_fields.len())?;
-                        }
-                        column_groups.entry(key).or_insert(values);
+                        column_groups.entry(values.iter().map(crate::value::distinct_key).collect()).or_insert(values);
                     }
                 }
             }
@@ -457,49 +442,26 @@ impl<'a> Plan<'a> {
             column_groups.insert(Vec::new(), Vec::new());
         }
 
-        // Count the rendered groups before the layouts allocate their keys and values: with
-        // subtotals every prefix is cloned, so a rejected pivot must be rejected first.
-        let row_count = self.row_group_count(&row_groups);
-        let column_count = self.column_group_count(&column_groups);
-        self.check_budget(row_count, column_count)?;
-        let label_width = match self.pivot.layout {
-            PivotLayout::Compact => 1,
-            PivotLayout::Tabular | PivotLayout::Outline => self.row_fields.len(),
-        };
-        let label_cells = row_count.saturating_mul(label_width);
-        // Compact layout stores one joined label per field, so the per-leaf header text is
-        // `leaf groups × fields` even when the count above looks small.
-        let leaf_label_cells = row_groups.len().saturating_mul(self.row_fields.len());
-        let label_cells = label_cells.max(leaf_label_cells);
-        if label_cells > MAX_LABEL_CELLS {
-            return Err(PivotTableError::TooManyLabels { pivot: self.pivot.display_name(), labels: label_cells, limit: MAX_LABEL_CELLS });
-        }
         let columns = self.column_layout(&column_groups);
         let rows = self.row_layout(&row_groups);
-        // The layouts reference their leaf groups; the leaves themselves are read from the maps,
-        // so a subtotal never copies its prefix.
-        let column_leaves: Vec<(&Vec<ScalarKey>, &Vec<Scalar>)> = column_groups.iter().collect();
-        let row_leaves: Vec<(&Vec<ScalarKey>, &Vec<Scalar>)> = row_groups.iter().collect();
+        self.check_budget(rows.len(), columns.len())?;
 
         let mut header = self.label_columns();
         for group in &columns {
-            let values = group_values(group.leaf, group.len, &column_leaves);
             for measure in &self.measures {
-                header.push(TableColumn { name: self.value_column_name(group, values, measure) });
+                header.push(TableColumn { name: self.value_column_name(group, measure) });
             }
         }
 
         let mut out_rows = Vec::with_capacity(rows.len());
-        let mut previous_leaf: Option<&[Scalar]> = None;
+        let mut previous_leaf: Option<Vec<Scalar>> = None;
         for row_group in &rows {
-            let values = group_values(row_group.leaf, row_group.len, &row_leaves);
-            let mut out = self.row_header_cells(row_group, values, previous_leaf);
+            let mut out = self.row_header_cells(row_group, previous_leaf.as_deref());
             if row_group.kind == RowKind::Leaf {
-                previous_leaf = Some(values);
+                previous_leaf = Some(row_group.values.clone());
             }
             for group in &columns {
-                let context =
-                    self.filter_context(group_key(row_group.leaf, row_group.len, &row_leaves), group_key(group.leaf, group.len, &column_leaves));
+                let context = self.filter_context(&row_group.values, &group.values);
                 for measure in &self.measures {
                     let value = self.evaluator.evaluate_measure(measure, context.clone()).map_err(PivotError::from)?;
                     out.push(value);
@@ -512,16 +474,6 @@ impl<'a> Plan<'a> {
 
     /// The source rows the pivot groups: row ids from the substrate when it can answer, the model
     /// rows otherwise.
-    /// Rejects a group map as soon as one more leaf would exceed the label-cell budget, before
-    /// the keys and label values are retained.
-    fn check_leaf_budget(&self, groups: usize, fields: usize) -> Result<(), PivotTableError> {
-        let labels = groups.saturating_mul(fields);
-        if labels > MAX_LABEL_CELLS {
-            return Err(PivotTableError::TooManyLabels { pivot: self.pivot.display_name(), labels, limit: MAX_LABEL_CELLS });
-        }
-        Ok(())
-    }
-
     fn source_rows(&self) -> SourceRows<'_> {
         if let Some(storage) = self.usable_storage()
             && let Some(rows) = self.column_rows()
@@ -573,7 +525,7 @@ impl<'a> Plan<'a> {
     fn passes(&self, row: &[Scalar]) -> bool {
         self.filters.iter().all(|(field, allowed)| {
             let value = row.get(field.field.column).cloned().unwrap_or(Scalar::Blank);
-            allowed.contains(&crate::value::distinct_key(&value))
+            allowed.iter().any(|allowed| crate::value::folded_key(allowed) == crate::value::distinct_key(&value))
         })
     }
 
@@ -591,28 +543,15 @@ impl<'a> Plan<'a> {
     ///
     /// A related field's group value is set on the related table, so the evaluator's relationship
     /// propagation restricts the source table exactly as a slicer on that dimension would.
-    fn filter_context(&self, row_key: &[ScalarKey], column_key: &[ScalarKey]) -> FilterContext {
+    fn filter_context(&self, row_values: &[Scalar], column_values: &[Scalar]) -> FilterContext {
         let mut context = FilterContext::default();
-        // A column the cell's own group key narrows does not need the slicer set copied into the
-        // cell first: the group constraint replaces it. Skipping the copy keeps a slicer with many
-        // values from being cloned once per cell.
-        let provided: BTreeSet<(usize, usize)> = self
-            .row_fields
-            .iter()
-            .take(row_key.len())
-            .chain(self.column_fields.iter().take(column_key.len()))
-            .map(|field| (field.field.table, field.field.column))
-            .collect();
         // Several filters on one column intersect, the same way `passes` ANDs them for the groups:
         // the last one must not silently win in the cells while the groups use all of them.
         let mut merged: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
         for (field, allowed) in &self.filters {
             let key = (field.field.table, field.field.column);
-            if provided.contains(&key) {
-                continue;
-            }
             match merged.get_mut(&key) {
-                Some(existing) => *existing = existing.intersection(allowed).cloned().collect(),
+                Some(existing) => *existing = crate::value::fold_intersect(existing, allowed),
                 None => {
                     merged.insert(key, allowed.clone());
                 }
@@ -621,11 +560,13 @@ impl<'a> Plan<'a> {
         for ((table, column), allowed) in merged {
             context.set(table, column, allowed);
         }
-        for (field, key) in self.row_fields.iter().zip(row_key) {
-            narrow_to_key(&mut context, field.field.table, field.field.column, key);
+        // The group values keep their own variant and case, so a date group stays a date for
+        // `SELECTEDVALUE`; matching folds both sides inside `narrow_to_key`.
+        for (field, value) in self.row_fields.iter().zip(row_values) {
+            narrow_to_key(&mut context, field.field.table, field.field.column, &ScalarKey::from(value));
         }
-        for (field, key) in self.column_fields.iter().zip(column_key) {
-            narrow_to_key(&mut context, field.field.table, field.field.column, key);
+        for (field, value) in self.column_fields.iter().zip(column_values) {
+            narrow_to_key(&mut context, field.field.table, field.field.column, &ScalarKey::from(value));
         }
         context
     }
@@ -633,20 +574,24 @@ impl<'a> Plan<'a> {
     /// Every rendered column group: leaf groups plus subtotal and grand-total groups.
     fn column_layout(&self, groups: &BTreeMap<Vec<ScalarKey>, Vec<Scalar>>) -> Vec<ColumnGroup> {
         let levels = self.column_fields.len();
-        let keys: Vec<&Vec<ScalarKey>> = groups.keys().collect();
-        let mut out = Vec::with_capacity(keys.len());
-        for (index, key) in keys.iter().enumerate() {
-            out.push(ColumnGroup { leaf: Some(index), len: key.len(), is_total: false });
+        let leaves: Vec<(&Vec<ScalarKey>, &Vec<Scalar>)> = groups.iter().collect();
+        let mut out = Vec::with_capacity(leaves.len());
+        for (index, entry) in leaves.iter().enumerate() {
+            let key: &[ScalarKey] = entry.0.as_slice();
+            let values: &[Scalar] = entry.1.as_slice();
+            out.push(ColumnGroup { values: values.to_vec(), is_total: false });
             if !self.pivot.column_subtotals {
                 continue;
             }
-            let next = keys.get(index + 1).map(|key| key.as_slice());
-            for level in closed_levels(key, next, levels) {
-                out.push(ColumnGroup { leaf: Some(index), len: level, is_total: true });
+            let next = leaves.get(index + 1).map(|entry| entry.0.as_slice());
+            for level in (1..levels).rev() {
+                if prefix_closed(key, next, level) {
+                    out.push(ColumnGroup { values: values[..level].to_vec(), is_total: true });
+                }
             }
         }
         if self.pivot.grand_totals && levels > 0 && !groups.is_empty() {
-            out.push(ColumnGroup { leaf: None, len: 0, is_total: true });
+            out.push(ColumnGroup { values: Vec::new(), is_total: true });
         }
         out
     }
@@ -654,48 +599,26 @@ impl<'a> Plan<'a> {
     /// Every rendered row: leaf groups plus subtotal and grand-total rows.
     fn row_layout(&self, groups: &BTreeMap<Vec<ScalarKey>, Vec<Scalar>>) -> Vec<RowGroup> {
         let levels = self.row_fields.len();
-        let keys: Vec<&Vec<ScalarKey>> = groups.keys().collect();
-        let mut out = Vec::with_capacity(keys.len());
-        for (index, key) in keys.iter().enumerate() {
-            out.push(RowGroup { leaf: Some(index), len: key.len(), kind: RowKind::Leaf });
+        let leaves: Vec<(&Vec<ScalarKey>, &Vec<Scalar>)> = groups.iter().collect();
+        let mut out = Vec::with_capacity(leaves.len());
+        for (index, entry) in leaves.iter().enumerate() {
+            let key: &[ScalarKey] = entry.0.as_slice();
+            let values: &[Scalar] = entry.1.as_slice();
+            out.push(RowGroup { values: values.to_vec(), kind: RowKind::Leaf });
             if !self.pivot.row_subtotals || levels < 2 {
                 continue;
             }
-            let next = keys.get(index + 1).map(|key| key.as_slice());
-            for level in closed_levels(key, next, levels) {
-                out.push(RowGroup { leaf: Some(index), len: level, kind: RowKind::Subtotal(level) });
+            let next = leaves.get(index + 1).map(|entry| entry.0.as_slice());
+            for level in (1..levels).rev() {
+                if prefix_closed(key, next, level) {
+                    out.push(RowGroup { values: values[..level].to_vec(), kind: RowKind::Subtotal(level) });
+                }
             }
         }
         if self.pivot.grand_totals && levels > 0 && !groups.is_empty() {
-            out.push(RowGroup { leaf: None, len: 0, kind: RowKind::GrandTotal });
+            out.push(RowGroup { values: Vec::new(), kind: RowKind::GrandTotal });
         }
         out
-    }
-
-    /// The number of rendered row groups, counted without allocating their key/value vectors.
-    fn row_group_count(&self, groups: &BTreeMap<Vec<ScalarKey>, Vec<Scalar>>) -> usize {
-        let levels = self.row_fields.len();
-        let mut count = groups.len();
-        if self.pivot.row_subtotals && levels >= 2 {
-            count = count.saturating_add(subtotal_group_count(groups, levels));
-        }
-        if self.pivot.grand_totals && levels > 0 && !groups.is_empty() {
-            count = count.saturating_add(1);
-        }
-        count
-    }
-
-    /// The number of rendered column groups, counted without allocating their key/value vectors.
-    fn column_group_count(&self, groups: &BTreeMap<Vec<ScalarKey>, Vec<Scalar>>) -> usize {
-        let levels = self.column_fields.len();
-        let mut count = groups.len();
-        if self.pivot.column_subtotals {
-            count = count.saturating_add(subtotal_group_count(groups, levels));
-        }
-        if self.pivot.grand_totals && levels > 0 && !groups.is_empty() {
-            count = count.saturating_add(1);
-        }
-        count
     }
 
     /// The row-label columns of the layout.
@@ -707,23 +630,23 @@ impl<'a> Plan<'a> {
     }
 
     /// The header of one measure column of `group`.
-    fn value_column_name(&self, group: &ColumnGroup, values: &[Scalar], measure: &str) -> String {
+    fn value_column_name(&self, group: &ColumnGroup, measure: &str) -> String {
         if self.column_fields.is_empty() {
             return measure.to_string();
         }
-        let label = group.label(values);
+        let label = group.label();
         if self.measures.len() > 1 { format!("{label}{COLUMN_SEPARATOR}{measure}") } else { label }
     }
 
     /// The label cells of one rendered row.
-    fn row_header_cells(&self, row: &RowGroup, values: &[Scalar], previous_leaf: Option<&[Scalar]>) -> Vec<Scalar> {
+    fn row_header_cells(&self, row: &RowGroup, previous_leaf: Option<&[Scalar]>) -> Vec<Scalar> {
         let levels = self.row_fields.len();
         match self.pivot.layout {
             PivotLayout::Tabular => {
                 let mut cells = vec![Scalar::Blank; levels];
                 match row.kind {
                     RowKind::Leaf | RowKind::Subtotal(_) => {
-                        for (cell, value) in cells.iter_mut().zip(values) {
+                        for (cell, value) in cells.iter_mut().zip(&row.values) {
                             *cell = value.clone();
                         }
                     }
@@ -735,19 +658,27 @@ impl<'a> Plan<'a> {
                 let mut cells = vec![Scalar::Blank; levels];
                 match row.kind {
                     RowKind::Leaf => {
-                        let deepest = values.len().saturating_sub(1);
+                        let deepest = row.values.len().saturating_sub(1);
                         // Blank a label only while every level up to it repeats the previous leaf:
                         // a new ancestor starts a new group, so its inner labels show again.
+                        // The predecessor check uses the folded key: `East` and `east` are one
+                        // ancestor, so the repeated label blanks while the value shown keeps its
+                        // own spelling.
                         let mut same_prefix = previous_leaf.is_some();
-                        for (level, (cell, value)) in cells.iter_mut().zip(values).enumerate() {
-                            same_prefix = same_prefix && previous_leaf.is_some_and(|previous| previous.get(level) == Some(value));
+                        for (level, (cell, value)) in cells.iter_mut().zip(&row.values).enumerate() {
+                            same_prefix = same_prefix
+                                && previous_leaf.is_some_and(|previous| {
+                                    previous.get(level).is_some_and(|earlier| {
+                                        crate::value::folded_key(&ScalarKey::from(earlier)) == crate::value::folded_key(&ScalarKey::from(value))
+                                    })
+                                });
                             let repeats = level < deepest && same_prefix;
                             *cell = if repeats { Scalar::Blank } else { value.clone() };
                         }
                     }
                     RowKind::Subtotal(level) => {
                         if let Some(cell) = cells.get_mut(level.saturating_sub(1)) {
-                            *cell = Scalar::String(format!("{} Total", display_value(&values[level - 1])));
+                            *cell = Scalar::String(format!("{} Total", display_value(&row.values[level - 1])));
                         }
                     }
                     RowKind::GrandTotal => set_total_label(&mut cells, TOTAL_LABEL),
@@ -758,14 +689,14 @@ impl<'a> Plan<'a> {
                 let text = match row.kind {
                     RowKind::Leaf if levels == 0 => TOTAL_LABEL.to_string(),
                     RowKind::Leaf => {
-                        let indent = INDENT.repeat(values.len().saturating_sub(1));
-                        let deepest = values.last().cloned().unwrap_or(Scalar::Blank);
+                        let indent = INDENT.repeat(row.values.len().saturating_sub(1));
+                        let deepest = row.values.last().cloned().unwrap_or(Scalar::Blank);
                         format!("{indent}{}", display_value(&deepest))
                     }
                     RowKind::Subtotal(level) => {
                         let indent = INDENT.repeat(level.saturating_sub(1));
                         let field = self.row_fields.get(level - 1).map(|field| field.label.as_str()).unwrap_or_default();
-                        let value = values.get(level - 1).cloned().unwrap_or(Scalar::Blank);
+                        let value = row.values.get(level - 1).cloned().unwrap_or(Scalar::Blank);
                         format!("{indent}{field} {} Total", display_value(&value))
                     }
                     RowKind::GrandTotal => TOTAL_LABEL.to_string(),
@@ -793,41 +724,30 @@ impl<'a> Plan<'a> {
 
 /// One rendered column group: a leaf column-field combination, or a subtotal/grand-total column.
 struct ColumnGroup {
-    /// The leaf whose key/values the group reads, or `None` for the grand total.
-    leaf: Option<usize>,
-    /// How many leading field values the group constrains (a prefix length for subtotals).
-    len: usize,
+    /// The group's column-field values, crossing the row/column layout; a prefix for a subtotal,
+    /// empty for the grand total. They keep their own variant and case so the cell's filter can
+    /// rebuild the scalar.
+    values: Vec<Scalar>,
     /// `true` for a subtotal or grand-total group.
     is_total: bool,
 }
 
 impl ColumnGroup {
     /// The group's header label, before the measure name is appended.
-    fn label(&self, values: &[Scalar]) -> String {
+    fn label(&self) -> String {
         if !self.is_total {
-            return value_label(values);
+            return value_label(&self.values);
         }
-        if values.is_empty() { TOTAL_LABEL.to_string() } else { format!("{} Total", value_label(values)) }
+        if self.values.is_empty() { TOTAL_LABEL.to_string() } else { format!("{} Total", value_label(&self.values)) }
     }
 }
 
 /// One rendered row.
 struct RowGroup {
-    /// The leaf whose key/values the row reads, or `None` for the grand total.
-    leaf: Option<usize>,
-    /// How many leading row-field values the row constrains.
-    len: usize,
+    /// The row's field values; a prefix for a subtotal, empty for the grand total. They keep their
+    /// own variant and case so the cell's filter can rebuild the scalar.
+    values: Vec<Scalar>,
     kind: RowKind,
-}
-
-/// The key prefix a rendered group constrains, read from the leaf list without copying it.
-fn group_key<'a>(leaf: Option<usize>, len: usize, leaves: &[(&'a Vec<ScalarKey>, &'a Vec<Scalar>)]) -> &'a [ScalarKey] {
-    leaf.and_then(|index| leaves.get(index)).map_or(&[], |(key, _)| &key[..len.min(key.len())])
-}
-
-/// The field values of a rendered group, read from the leaf list without copying them.
-fn group_values<'a>(leaf: Option<usize>, len: usize, leaves: &[(&'a Vec<ScalarKey>, &'a Vec<Scalar>)]) -> &'a [Scalar] {
-    leaf.and_then(|index| leaves.get(index)).map_or(&[], |(_, values)| &values[..len.min(values.len())])
 }
 
 /// What kind of row a [`RowGroup`] is.
@@ -842,37 +762,16 @@ enum RowKind {
 }
 
 /// Whether the `level`-long field prefix of `key` differs from `next`'s.
-/// Counts the subtotal groups the row/column layouts add for closed prefixes.
-///
-/// The layouts clone each prefix; this walks the same sorted keys and applies the same
-/// [`prefix_closed`] rule, so the budget can be checked before anything is allocated.
-fn subtotal_group_count(groups: &BTreeMap<Vec<ScalarKey>, Vec<Scalar>>, levels: usize) -> usize {
-    let mut count = 0usize;
-    let mut keys = groups.keys().peekable();
-    while let Some(key) = keys.next() {
-        let next = keys.peek().map(|next| next.as_slice());
-        count = count.saturating_add(closed_levels(key, next, levels).count());
+fn prefix_closed(key: &[ScalarKey], next: Option<&[ScalarKey]>, level: usize) -> bool {
+    if level > key.len() {
+        return false;
     }
-    count
-}
-
-/// The number of leading fields `key` shares with `next`; every field when there is no next key.
-fn common_prefix_len(key: &[ScalarKey], next: Option<&[ScalarKey]>) -> usize {
     match next {
-        Some(next) => key.iter().zip(next).take_while(|(left, right)| left == right).count(),
-        None => key.len(),
+        Some(next) if next.len() >= level => next[..level] != key[..level],
+        // A shorter or absent next key closes every remaining prefix.
+        Some(_) => true,
+        None => true,
     }
-}
-
-/// The subtotal levels of `key` that close after it, descending.
-///
-/// A level closes when the next key's prefix differs at that level (or there is no next key).
-/// Comparing the common prefix once per adjacent pair replaces a comparison per level.
-fn closed_levels(key: &[ScalarKey], next: Option<&[ScalarKey]>, levels: usize) -> impl Iterator<Item = usize> {
-    let deepest = levels.min(key.len());
-    let common = common_prefix_len(key, next);
-    let closed = if next.is_none() { deepest.saturating_sub(1) } else { deepest.saturating_sub(1).saturating_sub(common) };
-    (0..closed).map(move |offset| deepest - 1 - offset)
 }
 
 /// The source rows a render groups: row ids from the substrate, or model rows.
@@ -915,66 +814,7 @@ struct BoundField {
 
 /// Binds every field reference in `fields` to `source`.
 fn bind_fields(model: &DataModel, source: usize, source_name: &str, fields: &[String]) -> Result<Vec<BoundField>, PivotTableError> {
-    let bound = pivot_fields(model, fields)?.into_iter().map(|field| bind_field(model, source, source_name, field)).collect::<Result<Vec<_>, _>>()?;
-    if !bound.is_empty() {
-        reject_bidirectional_membership(model, source, &bound)?;
-    }
-    Ok(bound)
-}
-
-/// Rejects a model whose bidirectional link can filter the source differently from the group
-/// membership. A bidirectional relationship that is not itself one of the fields' lookup hops
-/// lets a cell filter spread to another path into the source, so a sale placed in a group can be
-/// dropped from that group's cell; reject instead of rendering inconsistent values.
-fn reject_bidirectional_membership(model: &DataModel, source: usize, fields: &[BoundField]) -> Result<(), PivotTableError> {
-    let mut relevant: BTreeSet<usize> = BTreeSet::from([source]);
-    let mut used: BTreeSet<usize> = BTreeSet::new();
-    for field in fields {
-        relevant.insert(field.field.table);
-        for hop in &field.hops {
-            relevant.insert(hop.to_table);
-            used.insert(hop.relationship);
-        }
-    }
-    // Close over active relationships reachable from the pivot's tables.
-    loop {
-        let mut changed = false;
-        for relationship in &model.relationships {
-            if relationship.inactive {
-                continue;
-            }
-            let Some(from) = model.table_index(&relationship.from_table) else { continue };
-            let Some(to) = model.table_index(&relationship.to_table) else { continue };
-            if relevant.contains(&from) != relevant.contains(&to) {
-                relevant.insert(from);
-                relevant.insert(to);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    for (index, relationship) in model.relationships.iter().enumerate() {
-        if !relationship.bidirectional || relationship.inactive || used.contains(&index) {
-            continue;
-        }
-        let (Some(from), Some(to)) = (model.table_index(&relationship.from_table), model.table_index(&relationship.to_table)) else { continue };
-        if relevant.contains(&from) && relevant.contains(&to) {
-            return Err(PivotTableError::BidirectionalFilter { relationship: relationship_label(model, relationship) });
-        }
-    }
-    Ok(())
-}
-
-fn relationship_label(model: &DataModel, relationship: &Relationship) -> String {
-    let name = |table: &str, column: &str| {
-        model.table_index(table).map_or_else(
-            || format!("{table}[{column}]"),
-            |index| format!("{}[{column}]", model.tables.get(index).map_or(table, |table| table.name.as_str())),
-        )
-    };
-    format!("{} - {}", name(&relationship.from_table, &relationship.from_column), name(&relationship.to_table, &relationship.to_column))
+    pivot_fields(model, fields)?.into_iter().map(|field| bind_field(model, source, source_name, field)).collect()
 }
 
 /// Binds one field to the source table, resolving a field on a related table to its lookup path.
@@ -1052,9 +892,8 @@ enum ChainSearch {
     Exhausted,
 }
 
-/// Every simple chain of many-to-one lookups from `source` to `target`, in model relationship
-/// order, stopping after `limit` chains. A table is never entered twice on one chain, so the
-/// visited set (not a hop count) bounds a chain's length.
+/// Every simple chain of at most [`MAX_RELATIONSHIP_HOPS`] many-to-one lookups from `source` to
+/// `target`, in model relationship order, stopping after `limit` chains.
 ///
 /// Only lookup steps are followed (`from_table` to `to_table`, the direction one row can resolve to
 /// a single related row) and a table is never entered twice on one chain, so a cyclic relationship
@@ -1064,61 +903,40 @@ enum ChainSearch {
 /// The search is bounded by [`MAX_PATH_SEARCH_STEPS`]: a dense graph whose path count explodes
 /// returns [`ChainSearch::Exhausted`] instead of enumerating paths, and never a partial chain list.
 fn lookup_chains(model: &DataModel, source: usize, target: usize, limit: usize, include_inactive: bool) -> ChainSearch {
-    // Index each table's outgoing relationships once: a search that touches many tables must not
-    // rescan every relationship (and spend the step budget) for tables with no outgoing edge.
-    let mut outgoing: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-    for (index, relationship) in model.relationships.iter().enumerate() {
-        if relationship.inactive && !include_inactive {
-            continue;
-        }
-        let Some(from) = model.table_index(&relationship.from_table) else { continue };
-        let Some(to) = model.table_index(&relationship.to_table) else { continue };
-        outgoing.entry(from).or_default().push((to, index));
-    }
     let mut steps = 0usize;
     let mut chains = Vec::new();
-    // One traversal frame per table on the current path, each remembering the next outgoing edge
-    // to try. The path, edge chain and visited table set are shared and updated as frames are
-    // pushed and popped, so pending siblings never retain their own copies.
-    let mut frames: Vec<(usize, usize)> = vec![(source, 0)];
-    let mut path: Vec<usize> = vec![source];
-    let mut chain: Vec<usize> = Vec::new();
-    let mut visited: Vec<bool> = vec![false; model.tables.len()];
-    if source < visited.len() {
-        visited[source] = true;
-    }
-    while let Some(&(table, cursor)) = frames.last() {
+    let mut stack: Vec<(usize, Vec<usize>, Vec<usize>)> = vec![(source, Vec::new(), vec![source])];
+    while let Some((table, chain, visited)) = stack.pop() {
         if !spend_step(&mut steps) {
             return ChainSearch::Exhausted;
         }
-        let neighbours = outgoing.get(&table).map_or(&[][..], Vec::as_slice);
-        if cursor < neighbours.len() {
-            if let Some(frame) = frames.last_mut() {
-                frame.1 = cursor + 1;
+        if chain.len() >= MAX_RELATIONSHIP_HOPS {
+            continue;
+        }
+        for (index, relationship) in model.relationships.iter().enumerate() {
+            if !spend_step(&mut steps) {
+                return ChainSearch::Exhausted;
             }
-            let (to, index) = neighbours[cursor];
-            if visited.get(to).copied().unwrap_or(true) {
+            if relationship.inactive && !include_inactive {
                 continue;
             }
-            chain.push(index);
+            let Some(from) = model.table_index(&relationship.from_table) else { continue };
+            let Some(to) = model.table_index(&relationship.to_table) else { continue };
+            if from != table || id_visited(&visited, to) {
+                continue;
+            }
+            let mut next_chain = chain.clone();
+            next_chain.push(index);
             if to == target {
-                chains.push(chain.clone());
-                chain.pop();
+                chains.push(next_chain);
                 if chains.len() >= limit {
                     return ChainSearch::Complete(chains);
                 }
                 continue;
             }
-            visited[to] = true;
-            path.push(to);
-            frames.push((to, 0));
-        } else {
-            frames.pop();
-            path.pop();
-            chain.pop();
-            if table < visited.len() {
-                visited[table] = false;
-            }
+            let mut next_visited = visited.clone();
+            next_visited.push(to);
+            stack.push((to, next_chain, next_visited));
         }
     }
     ChainSearch::Complete(chains)
@@ -1133,36 +951,38 @@ fn spend_step(steps: &mut usize) -> bool {
     true
 }
 
+/// Whether `table` is in `visited`. Table ids are dense, but a `Vec` keeps the search allocation
+/// small for the handful of tables a model has.
+fn id_visited(visited: &[usize], table: usize) -> bool {
+    visited.contains(&table)
+}
+
 /// Whether any chain of active relationships connects `source` and `target`, in either direction.
 ///
 /// Used only to explain a failure: a table connected this way but not by a lookup chain is on the
 /// one-to-many side of its path.
 fn reachable(model: &DataModel, source: usize, target: usize) -> bool {
-    // Build the undirected active-relationship graph once: the diagnostic used to rescan every
-    // relationship for every visited table, which is quadratic on a wide star.
-    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); model.tables.len()];
-    for relationship in &model.relationships {
-        if relationship.inactive {
-            continue;
-        }
-        let Some(from) = model.table_index(&relationship.from_table) else { continue };
-        let Some(to) = model.table_index(&relationship.to_table) else { continue };
-        if from == to {
-            continue;
-        }
-        adjacency[from].push(to);
-        adjacency[to].push(from);
-    }
-    let mut visited = vec![false; model.tables.len()];
+    let mut seen = vec![source];
     let mut pending = vec![source];
-    visited[source] = true;
     while let Some(table) = pending.pop() {
         if table == target {
             return true;
         }
-        for &next in &adjacency[table] {
-            if !visited[next] {
-                visited[next] = true;
+        for relationship in &model.relationships {
+            if relationship.inactive {
+                continue;
+            }
+            let Some(from) = model.table_index(&relationship.from_table) else { continue };
+            let Some(to) = model.table_index(&relationship.to_table) else { continue };
+            let next = if from == table {
+                to
+            } else if to == table {
+                from
+            } else {
+                continue;
+            };
+            if !id_visited(&seen, next) && next != table {
+                seen.push(next);
                 pending.push(next);
             }
         }
@@ -1181,8 +1001,8 @@ fn storage_mirrors_model(storage: &ModelStorage, model: &DataModel) -> bool {
     relationships.len() == model.relationships.len()
         && relationships.iter().zip(&model.relationships).all(|(index, relationship)| {
             index.inactive == relationship.inactive
-                && storage.tables().get(index.from_table).is_some_and(|table| crate::model::identifier_eq(table.name(), &relationship.from_table))
-                && storage.tables().get(index.to_table).is_some_and(|table| crate::model::identifier_eq(table.name(), &relationship.to_table))
+                && storage.tables().get(index.from_table).is_some_and(|table| table.name().eq_ignore_ascii_case(&relationship.from_table))
+                && storage.tables().get(index.to_table).is_some_and(|table| table.name().eq_ignore_ascii_case(&relationship.to_table))
         })
 }
 
@@ -1190,8 +1010,9 @@ fn storage_mirrors_model(storage: &ModelStorage, model: &DataModel) -> bool {
 /// relationship hops through the substrate's key indexes.
 ///
 /// A hop whose key has no related row (an orphan key) yields BLANK, like `RELATED`. A key
-/// duplicated on the one side resolves to the lowest row id, so a source row reaches at most one
-/// related row and its measure value is never counted twice.
+/// duplicated on the one side resolves to the lowest row id for the label only: the cell's filter
+/// passes every related key, so a duplicated one-side key can put a source row in more than one
+/// leaf cell (`integrity` reports it as a duplicate key).
 fn column_field_value(storage: &ModelStorage, table: usize, row: usize, field: &BoundField) -> Scalar {
     let mut current_table = table;
     let mut current_row = row;
@@ -1226,9 +1047,12 @@ fn model_field_value(model: &DataModel, lookups: &HopKeyLookups, row: &[Scalar],
         if key == ScalarKey::Blank {
             return Scalar::Blank;
         }
+        if crate::value::is_nan_key(&key) {
+            return Scalar::Blank;
+        }
         let matched = lookups
             .get(&(hop.to_table, hop.to_column))
-            .and_then(|index| index.get(&key).copied())
+            .and_then(|index| index.get(&crate::value::relationship_key_of(&key)).copied())
             .and_then(|row_id| model.tables.get(hop.to_table).and_then(|table| table.rows.get(row_id)));
         let Some(next) = matched else { return Scalar::Blank };
         current = next;
@@ -1256,7 +1080,11 @@ fn hop_key_lookups<'a>(model: &DataModel, fields: impl IntoIterator<Item = &'a B
             if let Some(table) = model.tables.get(hop.to_table) {
                 for (row_id, row) in table.rows.iter().enumerate() {
                     if let Some(value) = row.get(hop.to_column) {
-                        index.entry(ScalarKey::from(value)).or_insert(row_id);
+                        let key = crate::value::relationship_key_of_value(value);
+                        // A NaN never joins, so it is not in the lookup.
+                        if !crate::value::is_nan_key(&key) {
+                            index.entry(key).or_insert(row_id);
+                        }
                     }
                 }
             }
@@ -1274,12 +1102,12 @@ fn hop_key_lookups<'a>(model: &DataModel, fields: impl IntoIterator<Item = &'a B
 /// off-diagonal combination leaves the column's filter empty, and an empty filter matches no row,
 /// so the cell is BLANK rather than the other axis's total.
 pub(crate) fn narrow_to_key(context: &mut FilterContext, table: usize, column: usize, key: &ScalarKey) {
-    // Filter keys fold text, so the group key is folded before it is compared with them.
-    let key = crate::value::folded_key(key);
+    // The stored keys keep their variants; the comparison folds both sides.
+    let folded = crate::value::folded_key(key);
     match context.filters.get(&(table, column)) {
         // The intersection with `{key}` is empty: no row can satisfy both axes.
-        Some(allowed) if !allowed.contains(&key) => context.set(table, column, std::iter::empty()),
-        _ => context.set(table, column, [key]),
+        Some(allowed) if !allowed.iter().any(|allowed| crate::value::folded_key(allowed) == folded) => context.set(table, column, std::iter::empty()),
+        _ => context.set(table, column, [key.clone()]),
     }
 }
 
@@ -1329,11 +1157,6 @@ pub enum PivotTableError {
         "pivot field `{field}` on table `{table}` is reachable from `{source_table}` through {paths} relationship chains; a related pivot field needs exactly one"
     )]
     AmbiguousFieldPath { field: String, table: String, source_table: String, paths: usize },
-    /// A bidirectional relationship can filter the source outside its pivot group membership.
-    #[error(
-        "pivot cannot evaluate bidirectional relationship `{relationship}`: its filter can exclude rows the group placed in a cell; make it one-way or remove it from the pivot's filter path"
-    )]
-    BidirectionalFilter { relationship: String },
     /// A related field is reachable only through an inactive relationship.
     #[error(
         "pivot field `{field}` on table `{table}` is reachable from `{source_table}` only through an inactive relationship; activate it in the model (`USERELATIONSHIP` is not supported in pivots)"
@@ -1347,9 +1170,6 @@ pub enum PivotTableError {
     /// The rendered table would exceed the cell budget.
     #[error("pivot `{pivot}` would materialize {rows} rows x {columns} columns x {measures} values, over the limit of {limit} cells")]
     TooManyCells { pivot: String, rows: usize, columns: usize, measures: usize, limit: usize },
-    /// The rendered label cells would exceed [`MAX_LABEL_CELLS`].
-    #[error("pivot `{pivot}` would materialize {labels} label cells, over the limit of {limit}")]
-    TooManyLabels { pivot: String, labels: usize, limit: usize },
 }
 
 #[cfg(test)]
