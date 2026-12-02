@@ -1197,7 +1197,7 @@ fn pivot_part_named<'a>(p: &'a Preserved, name: &str) -> Option<&'a PreservedPar
 }
 
 /// A kept PivotTable definition that already uses `cache_id`.
-fn pivot_part_with_cache_id<'a>(p: &'a Preserved, cache_id: u32) -> Option<&'a PreservedPart> {
+fn pivot_part_with_cache_id(p: &Preserved, cache_id: u32) -> Option<&PreservedPart> {
     p.parts.iter().find(|part| {
         let lower = part.name.to_ascii_lowercase();
         if !lower.starts_with("xl/pivottables/") || !lower.ends_with(".xml") {
