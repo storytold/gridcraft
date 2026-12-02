@@ -386,10 +386,7 @@ fn a_specific_clear_clears_only_its_mode_and_an_unknown_one_is_refused() {
     assert!(out.get("error").is_none(), "{out}");
     let read = sync(&mut s, &id, json!([{"op": "load", "path": a1, "props": ["values"]}]));
     assert_eq!(read["results"][0]["values"], json!([["keep"]]), "Hyperlinks keeps the content: {read}");
-    assert!(
-        !s.active().unwrap().wb.active().unwrap().hyperlinks.contains_key(&gridcraft_core::CellRef::new(0, 0)),
-        "the link is gone"
-    );
+    assert!(!s.active().unwrap().wb.active().unwrap().hyperlinks.contains_key(&gridcraft_core::CellRef::new(0, 0)), "the link is gone");
     let bad = sync(&mut s, &id, json!([{"op": "call", "path": a1, "method": "clear", "args": ["Sideways"]}]));
     assert_eq!(bad["error"]["code"], "InvalidArgument", "{bad}");
     assert!(gridcraft_plugin::unload(&id));

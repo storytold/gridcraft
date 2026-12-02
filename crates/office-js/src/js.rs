@@ -1143,13 +1143,7 @@ async fn load_settings() {
 /// The workbook the pane serves now (settings belong to one).
 async fn read_workbook_name() -> String {
     match send(vec![json!({"op": "load", "path": [prop("workbook")], "props": ["name"]})]).await {
-        Ok(answer) => answer
-            .get("results")
-            .and_then(|r| r.get(0))
-            .and_then(|w| w.get("name"))
-            .and_then(Json::as_str)
-            .unwrap_or_default()
-            .to_string(),
+        Ok(answer) => answer.get("results").and_then(|r| r.get(0)).and_then(|w| w.get("name")).and_then(Json::as_str).unwrap_or_default().to_string(),
         Err(_) => String::new(),
     }
 }

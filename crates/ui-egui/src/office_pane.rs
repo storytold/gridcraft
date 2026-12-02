@@ -404,10 +404,12 @@ pub fn eval(app: &mut SheetApp, key: &str, script: &str, timeout_ms: f64, reply:
             q.push((token, answer));
         }),
     );
-    app.office
-        .evals
-        .pending
-        .push(PendingEval { token, reply, deadline_ms: crate::now_ms() + timeout_ms, host: host_id.map(|id| (key.to_string(), id)) });
+    app.office.evals.pending.push(PendingEval {
+        token,
+        reply,
+        deadline_ms: crate::now_ms() + timeout_ms,
+        host: host_id.map(|id| (key.to_string(), id)),
+    });
 }
 
 /// Passes on the `office.eval` answers that arrived, and fails the calls past their deadline.
@@ -434,8 +436,7 @@ pub fn finish_evals(app: &mut SheetApp, now_ms: f64) {
     }
     // The timed-out requests' router entries go: a page that never settles must not hold a
     // slot (the router refuses new evals past 256), and a late reply matches nothing.
-    let timed_out: Vec<(String, u64)> =
-        evals.pending.iter().filter(|p| now_ms >= p.deadline_ms).filter_map(|p| p.host.clone()).collect();
+    let timed_out: Vec<(String, u64)> = evals.pending.iter().filter(|p| now_ms >= p.deadline_ms).filter_map(|p| p.host.clone()).collect();
     evals.pending.retain(|p| {
         if now_ms < p.deadline_ms {
             return true;

@@ -215,7 +215,9 @@ impl Ctx {
         }
         let answer = match results(reply) {
             Ok(r) if r.len() == pending.actions => Answer::Results(r),
-            Ok(r) => Answer::Failed(OfficeError::new("GeneralException", format!("the host answered {} results for {} actions", r.len(), pending.actions))),
+            Ok(r) => {
+                Answer::Failed(OfficeError::new("GeneralException", format!("the host answered {} results for {} actions", r.len(), pending.actions)))
+            }
             Err(e) => Answer::Failed(e),
         };
         let results = match answer {

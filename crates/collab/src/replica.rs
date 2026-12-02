@@ -1086,14 +1086,7 @@ impl Replica {
     }
 
     /// Rows and columns inserted and deleted: the ids move with the lines.
-    fn apply_line_ops(
-        &mut self,
-        txn: &mut TransactionMut,
-        ids: &mut SheetIds,
-        ops: &[&StructOp],
-        rows_arr: &ArrayRef,
-        cols_arr: &ArrayRef,
-    ) {
+    fn apply_line_ops(&mut self, txn: &mut TransactionMut, ids: &mut SheetIds, ops: &[&StructOp], rows_arr: &ArrayRef, cols_arr: &ArrayRef) {
         for op in ops {
             let (line, arr, limit) = match op.axis {
                 Axis::Rows => (&mut ids.rows, rows_arr, MAX_ROWS),

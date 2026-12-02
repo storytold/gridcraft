@@ -297,9 +297,7 @@ mod native {
         fn send_to_plugin(&self, bytes: Vec<u8>) -> Result<(), RequestError> {
             match self.to_plugin.try_send(bytes) {
                 Ok(()) => Ok(()),
-                Err(std::sync::mpsc::TrySendError::Full(_)) => {
-                    Err(RequestError::fatal("the plugin isn't reading: its input queue is full"))
-                }
+                Err(std::sync::mpsc::TrySendError::Full(_)) => Err(RequestError::fatal("the plugin isn't reading: its input queue is full")),
                 Err(std::sync::mpsc::TrySendError::Disconnected(_)) => Err(RequestError::fatal("the plugin stopped reading")),
             }
         }
