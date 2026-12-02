@@ -30,6 +30,8 @@ winresource = "0.1"
 winit = { version = "0.30", default-features = false, features = ["x11", "wayland-csd-adwaita-notitle"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Nightly self-isolation, launch protocol, and security fence (storytold/craft-libs).
+craft-nightly = { workspace = true }
 # Same craft-libs revision as the workspace's craft-update and craft-window (see the root
 # Cargo.toml).
 craft-print = { workspace = true }
@@ -42,6 +44,10 @@ getrandom = "0.4"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 arboard = { workspace = true, features = ["image-data", "wayland-data-control"] }
+
+# GNOME does not provide server-side decorations on Wayland. Keep the Adwaita frame
+# and buttons without embedding its fallback title font; the ribbon shows the name (#54).
+winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita-notitle"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Blocks on the start-up DirectX 12 adapter probe (`graphics.rs`); already in the tree via eframe.
