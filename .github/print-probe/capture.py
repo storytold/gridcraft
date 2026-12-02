@@ -1,6 +1,7 @@
 """Use real Chrome print preview on an isolated runner, then inspect the saved PDFs."""
 import functools
 import http.server
+import io
 import json
 import os
 from pathlib import Path
@@ -96,7 +97,12 @@ def cancel_then_save(driver):
         if set(RESULTS.glob("*.pdf")) != before:
             break
         title = subprocess.run(["xdotool", "getwindowfocus", "getwindowname"], capture_output=True, text=True)
-        if "save" in title.stdout.lower():
+        # Firefox's GTK picker can be a transient without a separate window title.
+        image = io.BytesIO()
+        ImageGrab.grab().save(image, format="PNG")
+        words = subprocess.run(["tesseract", "stdin", "stdout", "--psm", "6"], input=image.getvalue(), capture_output=True, check=True).stdout.decode()
+        if "save" in title.stdout.lower() or ("Name:" in words and "Save" in words):
+            print("Native Save File dialog is visible", flush=True)
             subprocess.run(["xdotool", "key", "ctrl+l"], check=True)
             subprocess.run(["xdotool", "type", "--clearmodifiers", str(RESULTS / "retry.pdf")], check=True)
             subprocess.run(["xdotool", "key", "Return"], check=True)

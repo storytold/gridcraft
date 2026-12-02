@@ -17,7 +17,7 @@ jobs:
           path: shared
       - uses: storytold/craft-common-actions/actions/install-apt-packages@main
         with:
-          packages: xvfb xauth xdotool poppler-utils python3-selenium python3-reportlab python3-pil
+          packages: xvfb xauth xdotool tesseract-ocr poppler-utils python3-selenium python3-reportlab python3-pil
       - name: Build the shared browser entry point as WebAssembly
         working-directory: .github/print-probe
         env:
