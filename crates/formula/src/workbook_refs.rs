@@ -15,13 +15,17 @@ pub fn workbook_reference_ordinals(text: &str) -> impl Iterator<Item = (Range<us
             i += 1;
             match byte {
                 b'"' => {
-                    // An interior quote in an unquoted sheet name belongs to the prefix.
-                    // A quote after an operator or an argument opener starts a string.
                     // At the start of an operand `@` is an implicit-intersection operator.
                     let previous = bytes[..start].iter().rev().find(|&&b| b != b'@');
-                    if start >= sheet_checked_until
-                        && previous.is_some_and(|&b| unquoted_sheet_byte(b) && !matches!(b, b'(' | b'{' | b'}' | b';'))
-                    {
+                    let after_paren = bytes.get(start.wrapping_sub(1)) == Some(&b'(');
+                    let string_end = if after_paren { after_quote(bytes, i, byte) } else { None };
+                    // Prefer a complete function argument or group over an ambiguous sheet prefix.
+                    let inside_sheet = if after_paren {
+                        !string_end.is_some_and(|end| can_follow_string(bytes, end))
+                    } else {
+                        previous.is_some_and(|&b| unquoted_sheet_byte(b) && !matches!(b, b'(' | b'{' | b'}' | b';'))
+                    };
+                    if inside_sheet && start >= sheet_checked_until {
                         match unquoted_sheet_prefix_end(bytes, start) {
                             Ok(end) => {
                                 i = end;
@@ -31,11 +35,11 @@ pub fn workbook_reference_ordinals(text: &str) -> impl Iterator<Item = (Range<us
                             Err(end) => sheet_checked_until = end,
                         }
                     }
-                    i = after_quote(bytes, i, byte);
+                    i = if after_paren { string_end } else { after_quote(bytes, i, byte) }.unwrap_or(bytes.len());
                 }
                 b'\'' => {
                     let open = i;
-                    i = after_quote(bytes, i, byte);
+                    i = after_quote(bytes, i, byte).unwrap_or(bytes.len());
                     if bytes.get(i) == Some(&b'!') && let Some((end, ordinal)) = ordinal_at(text, open) {
                         return Some((open..end, ordinal));
                     }
@@ -69,17 +73,21 @@ fn ordinal_at(text: &str, start: usize) -> Option<(usize, usize)> {
     Some((end + 1, text[first..end].parse().ok()?))
 }
 
-fn after_quote(bytes: &[u8], mut i: usize, quote: u8) -> usize {
+fn after_quote(bytes: &[u8], mut i: usize, quote: u8) -> Option<usize> {
     while let Some(&byte) = bytes.get(i) {
         i += 1;
         if byte == quote {
             if bytes.get(i) != Some(&quote) {
-                break;
+                return Some(i);
             }
             i += 1;
         }
     }
-    i
+    None
+}
+
+fn can_follow_string(bytes: &[u8], end: usize) -> bool {
+    bytes[end..].iter().find(|b| !b.is_ascii_whitespace()).is_none_or(|b| b")};,:^*/+-&=<>%".contains(b))
 }
 
 fn after_structured_reference(bytes: &[u8], mut i: usize) -> usize {
@@ -186,6 +194,18 @@ mod tests {
             let actual: Vec<_> = workbook_reference_ordinals(text).map(|(span, ordinal)| (&text[span], ordinal)).collect();
             assert_eq!(actual, [("[3]", 3)], "{text}");
         }
+    }
+
+    #[test]
+    fn unquoted_sheet_names_can_contain_an_open_parenthesis_before_a_quote() {
+        let text = r#"=A("B!A1+[2]Real!B1"#;
+        assert_eq!(workbook_reference_ordinals(text).map(|(_, ordinal)| ordinal).collect::<Vec<_>>(), [2]);
+
+        let text = r#"=A("B!A1&"[2]Fake!A1""#;
+        assert!(workbook_reference_ordinals(text).next().is_none());
+
+        let text = r#"=LEN("X!+[2]Fake!A1")&[3]Real!B1"#;
+        assert_eq!(workbook_reference_ordinals(text).map(|(_, ordinal)| ordinal).collect::<Vec<_>>(), [3]);
     }
 
     #[test]
