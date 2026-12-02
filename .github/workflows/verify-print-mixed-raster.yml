@@ -1,0 +1,24 @@
+name: Verify the shared raster print writer
+on:
+  push:
+    branches: [verify/gridcraft-mixed-raster-writer-4859]
+permissions:
+  contents: read
+jobs:
+  writer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: a4e332ced38fd0ea0d7d3097a42a2be8c5a64456
+      - name: Run the mixed-sheet writer tests and lint together
+        run: |
+          set -euo pipefail
+          cargo fmt -p craft-pdf --check
+          cargo test --locked -p craft-pdf --features write-raster --lib write_raster::print::tests
+          cargo clippy --locked -p craft-pdf --features write-raster --lib -- -D warnings
