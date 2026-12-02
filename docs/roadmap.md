@@ -1,10 +1,6 @@
 # Roadmap detail
 
-<<<<<<< HEAD
-> **Last reviewed:** 2026-10-13 · **Last updated:** 2026-10-13 · **Change:** minor (plugin host landed, gap #21) · **Target:** Microsoft Excel (Microsoft 365)
-=======
 > **Last reviewed:** 2026-10-11 · **Last updated:** 2026-10-26 · **Change:** minor (`cargo xtask bench`: measured recalc baselines) · **Target:** Microsoft Excel (Microsoft 365)
->>>>>>> upstream/main
 
 Forward-looking plan. The one-page summary is [`ROADMAP.md`](../ROADMAP.md); the ranked work
 list is [`gaps.md`](gaps.md); numbers and method are in
@@ -118,12 +114,9 @@ to check our files, and Windows machines with the reported GPU drivers.
 
 | Date | Change | Summary |
 |---|---|---|
-<<<<<<< HEAD
-| 2026-10-13 | minor | Plugin host landed; #21 narrowed to live data and streams |
-=======
 | 2026-10-26 | minor | Measuring: `cargo xtask bench` |
 | 2026-10-23 | minor | Measuring: tests run through `cargo xtask test` |
->>>>>>> upstream/main
+| 2026-10-13 | minor | Plugin host landed; #21 narrowed to live data and streams |
 | 2026-10-11 | minor | PivotTable calculated fields landed |
 | 2026-10-10 | minor | Current focus and M15 updated for the 10-10 merges |
 | 2026-10-10 | minor | Added the alpha gate table (six core workflows; passes, stays alpha) |

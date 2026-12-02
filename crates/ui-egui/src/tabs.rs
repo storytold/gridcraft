@@ -349,38 +349,16 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                             ui.close();
                                         }
                                     });
-<<<<<<< HEAD
-                                    ui.separator();
-                                    if ui.button("Hide").clicked() {
-                                        app.run_or_alert("sheet.hide", json!({"sheet": i}));
-                                    }
-                                    if ui.button("Unhide…").clicked() {
-                                        app.run_or_alert("sheet.unhide", json!({}));
-                                    }
-                                    ui.separator();
-                                    let protected = app.session.active().and_then(|d| d.wb.active().map(|s| s.is_protected())).unwrap_or(false);
-                                    if ui.button(if protected { "Unprotect Sheet…" } else { "Protect Sheet…" }).clicked() {
-                                        app.open_dialog(if protected { "unprotectSheet" } else { "protectSheet" }, json!({}));
-                                    }
-                                    if ui.button("Select All Sheets").clicked() {
-                                        ui.close();
-                                    }
-                                    let plugin_items = crate::plugin_ui::menu_items(gridcraft_engine::plugin::MenuKind::SheetTab);
-                                    if !plugin_items.is_empty() {
                                         ui.separator();
-                                    }
-                                    for item in &plugin_items {
-                                        if ui.button(item.label.as_str()).on_hover_text(&item.tooltip).clicked() {
-                                            crate::plugin_ui::run(app, item, json!({"sheet": i}));
-                                            ui.close();
+                                        let plugin_items = crate::plugin_ui::menu_items(gridcraft_engine::plugin::MenuKind::SheetTab);
+                                        for item in &plugin_items {
+                                            if ui.button(item.label.as_str()).on_hover_text(&item.tooltip).clicked() {
+                                                crate::plugin_ui::run(app, item, json!({"sheet": i}));
+                                                ui.close();
+                                            }
                                         }
-                                    }
-                                });
-                            }
-=======
                                 }
                             });
->>>>>>> upstream/main
                         });
                 });
                 ui.add_space(6.0);
@@ -449,34 +427,30 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     gridcraft_engine::Mode::Edit => "Edit",
                     gridcraft_engine::Mode::Point => "Point",
                 };
-<<<<<<< HEAD
-                ui.label(egui::RichText::new(app.ui.language.tr(mode)).font(theme::ui_font(12.5)).color(t.text_dim));
+                text(ui, egui::RichText::new(app.ui.language.tr(mode)).font(theme::ui_font(12.5)).color(t.text_dim));
                 // Where a plugin opened the workbook from (protocol 1.2 `open.label`).
                 if let Some(label) = app.session.active().and_then(|d| app.doc_labels.get(&d.uid)) {
                     ui.add_space(12.0);
-                    ui.label(egui::RichText::new(label).font(theme::ui_font(12.5)).color(t.text_dim));
+                    text(ui, egui::RichText::new(label).font(theme::ui_font(12.5)).color(t.text_dim));
                 }
                 // A live session: its state and the people in it.
                 crate::collab_ui::status(app, ui);
                 // A plugin's answer to a document event, for 10 seconds.
-                if let Some((text, at)) = &app.status_message {
+                if let Some((message, at)) = &app.status_message {
                     if crate::now_ms() - at < 10_000.0 {
                         ui.add_space(12.0);
-                        ui.label(egui::RichText::new(text).font(theme::ui_font(12.5)).color(t.text_dim));
+                        text(ui, egui::RichText::new(message).font(theme::ui_font(12.5)).color(t.text_dim));
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
                     } else {
                         app.status_message = None;
                     }
                 }
-=======
-                text(ui, egui::RichText::new(app.ui.language.tr(mode)).font(theme::ui_font(12.5)).color(t.text_dim));
                 // F8 / Shift+F8 selection mode.
                 if let Some(label) = app.grid.selection_mode.status_text() {
                     ui.add_space(12.0);
                     text(ui, egui::RichText::new(app.ui.language.tr(label)).font(theme::ui_font(12.5)).color(t.text_dim));
                 }
                 crate::macro_ui::status(app, ui);
->>>>>>> upstream/main
                 if let Some(d) = app.session.active() {
                     if d.wb.vba_project.is_some() {
                         ui.add_space(12.0);

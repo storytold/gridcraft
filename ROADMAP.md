@@ -2,13 +2,9 @@
 
 **Stage: alpha** · next: beta, ~25 points of "ready for real work" and ~160–240 h away
 
-<<<<<<< HEAD
-> **Last reviewed:** 2026-10-13 · **Last updated:** 2026-10-16 · **Change:** minor (progress log: plugin protocol 2.2; previously minor: progress log: the web app in Nextcloud through craft-live; previously minor: progress log: document chat; previously minor: progress log: Office.js and Microsoft's add-in samples; previously minor: progress log: add-ins that require other add-ins; previously minor: progress log: co-editing, plugin protocol 2; previously minor: progress log: plugin protocol 1.2; previously minor: plugin host) · **Target:** Microsoft Excel (Microsoft 365)
-=======
 > **Last reviewed:** 2026-11-15 · **Last updated:** 2026-11-16 · **Change:** minor (File › Print › Settings: Print Selection; earlier: XLSX password to modify is kept and enforced; earlier: IRR's Newton solver checks its scaled residual before accepting a small step; earlier: XLSX keeps PivotTables on a data connection, the Data Model or another workbook on save; earlier: a selected chart outlines its names, categories and values in Excel's colours, and dragging the values outline's corner changes the chart's data, #4389, #4390; earlier: performance: formula entry and XLSX save win back time lost since 23829d8c (#2654), 465 → 420 ms and 540 → 488 ms on the 100k-row benchmark; Sandbox refuses fcntl's asynchronous notification and the socket ioctls that notify another process on Linux (#3846); CI provisions pinned fonts for coverage tests; the oversized pivot-cache warning's test names the part limit; readiness estimates unchanged) · **Target:** Microsoft Excel (Microsoft 365)
 > **Last reviewed:** 2026-11-01 · **Last updated:** 2026-11-05 · **Change:** minor (CJK fallback text shares the Latin baseline; earlier: form controls: buttons, sliders and spin buttons; earlier: RefEdit reference boxes in dialogs: Goal Seek, Solver and Data Analysis take ranges by selection on the grid; earlier: Python mode in the formula bar; earlier: Python cells stored and kept in files; earlier: equations: Insert › Equation, editor, gridcraft-math; earlier: What-if and analysis: Solver Sensitivity report for Simplex LP and GRG Nonlinear; earlier: floating objects: one selection, eight resize handles, keyboard delete; earlier: Chart data tables: live source values beneath column, bar, line, area and compatible combo charts; legend keys and borders; XLSX round-trip and print/PDF; earlier: Formulas › Function Library as labelled buttons with category menus; Recently Used and Insert Function categories; XLSX workbook-view selection, bounded tab ratios and sheet-edit regressions; readiness estimates unchanged; earlier: CSV and text open detects each column's date order, so day-first dates are not silently swapped; earlier: searchable data validation dropdown) · **Target:** Microsoft Excel (Microsoft 365)
 
->>>>>>> upstream/main
 
 GridCraft aims at full Microsoft Excel parity, and at being better in places: faster, open (XLSX
 is the native format), fully scriptable by agents (MCP, control channel, CLI), and on the web.
@@ -27,14 +23,9 @@ This page is the summary. The detail is in:
 
 | Number | Value | Kind |
 |---|---|---|
-<<<<<<< HEAD
-| **Feature breadth** (weighted) | **~75%** | estimated, anchored on two measurements: ribbon catalog 274 / 290 (94.5%), worksheet functions 513 / 523 (98.1%; 504 working, 96.4%) |
-| **Ready for real work** | **~50%** | estimated from written weights (51.8); [target-app-parity.md](docs/target-app-parity.md) |
-=======
 | 2026-10-14 | Editing a cell with text that would read back as a number, boolean, date or formula (entered with a leading apostrophe) shows the apostrophe in the editor and formula bar, so Enter unchanged keeps it text (#1362) |
 | **Feature breadth** (weighted) | **~75%** | estimated, anchored on two measurements: ribbon catalog 281 / 296 (94.9%), worksheet functions 514 / 523 (98.3%; 505 working, 96.6%) |
 | **Ready for real work** | **~50%** | estimated from written weights (51.6); [target-app-parity.md](docs/target-app-parity.md) |
->>>>>>> upstream/main
 | **Mainstream practitioner** | **~50%** | estimated: typical analyst/finance user, weekly features, × 0.90 interaction × 0.92 stability × 0.88 file exchange; [method](docs/target-app-parity.md#mainstream-practitioner) |
 | **Essentials user** | **~63%** | estimated: core features only, × 0.92 launch/stability × 0.95 clarity × 0.90 opening sent files; [method](docs/target-app-parity.md#essentials-user) |
 | Remaining to **beta** | **~160–240 Opus 5.5 agent-hours** | estimated; itemized in [roadmap.md](docs/roadmap.md#beta-gates) |
@@ -145,16 +136,6 @@ Ranked; estimates in Opus 5.5 agent-hours. Detail and the full beta-gate list in
 
 | Date | What landed |
 |---|---|
-<<<<<<< HEAD
-| 2026-10-16 | Plugin protocol 2.2, for add-ins that run code from workbooks (R, Python): their functions know which workbook calls them, so trust follows each formula's workbook; opening a file tells them before any formula is calculated; multi-line code fields in plugin dialogs; functions can return a real blank; plugins write text that stays text; and a plugin can make GridCraft recalculate the formulas that use its functions ([docs/plugins.md](docs/plugins.md#protocol-22-functions-that-know-their-workbook)) |
-| 2026-10-16 | The web app edits live in Nextcloud: craft-live (a WOPI editor that replaces Collabora in Nextcloud Office) opens spreadsheets in GridCraft's web build, which loads the Nextcloud file, edits it with everyone who has it open (selections, chat, per-person undo), saves it back in its own format (`.xlsx`, `.xlsm`, `.xltx`; an `.ods` as an `.xlsx` copy) and closes from its own Close button; the desktop writes the format craft-live asks for ([docs/collab.md](docs/collab.md#in-nextcloud-craft-live)) |
-| 2026-10-16 | Document chat (protocol 2.1, shared with WordCraft and DeckCraft): the people working on a workbook talk in a Chat pane beside it, with replies, edits, mentions and links; the title bar's chat button shows unread messages and flashes when someone mentions you; the chat is shared live in a session (encrypted with the room), saved in the file (`/craft/chat.json`; Office drops it) and never undone ([docs/collab.md](docs/collab.md#document-chat)) |
-| 2026-10-15 | Office add-ins written like Microsoft's samples work further: Microsoft's own `office.js` never runs in the task pane (GridCraft answers it with an empty script and keeps its `Office` object), colours by name (`"yellow"`), ribbon buttons that call a function of the add-in (ExecuteFunction, with `event.completed()`), selection-change events, the common API's enumerations and `new Excel.RequestContext()`; unsupported calls fail politely instead of breaking the page ([docs/officejs.md](docs/officejs.md)) |
-| 2026-10-15 | Add-ins that need other add-ins (plugin manifests 1.3, shared with WordCraft and DeckCraft): a manifest names the add-ins, app versions and protocol features it needs, with version ranges; GridCraft blocks an add-in whose needs aren't met and says why, starts required add-ins first, asks before turning off one others need, and installs what's missing from its newest GitHub release in range; Office add-ins needing more of Office.js than GridCraft has are blocked with the reason ([docs/plugins.md](docs/plugins.md#requirements-manifest-13)) |
-| 2026-10-15 | Co-editing (plugin protocol 2, shared with WordCraft and DeckCraft): several people edit one workbook live through a transport plugin (MQTT, a local relay…); GridCraft merges the edits itself (Yjs), shows the others' selections and edits in their colours, keeps a per-person undo, encrypts end to end with a room key, and recovers a session after a crash; Share and the people in the title bar ([docs/collab.md](docs/collab.md)) |
-| 2026-10-15 | Plugin protocol 1.2, shared with WordCraft and DeckCraft: plugins show dialogs GridCraft draws (lists, forms, messages, chained one step at a time), open local files, and hear when workbooks open, save and close (never holding them up); commands see the workbook's file (`context.document`) ([docs/plugins.md](docs/plugins.md#protocol-12-dialogs-opening-files-document-events)) |
-| 2026-10-13 | Plugins: programs in any language add formula functions and commands, each in its own process (a crash or hang costs a cell `#VALUE!`, never the workbook); Automate › Add-ins, `--plugin`, [docs/plugins.md](docs/plugins.md) |
-=======
 | 2026-11-16 | A selected chart outlines its data as Excel does (series names red, category labels purple, values one blue block), and dragging a corner of the values outline changes the cells the chart plots: series keep their formatting, a wider block adds series, aligned names and labels follow, one undo step, Esc cancels; `chart.setValuesRange` does the same for scripts, the CLI and MCP (#4389, #4390) |
 | 2026-11-06 | A sheet keeps its own scroll position when sheets are inserted, deleted or moved before it: a new PivotTable or inserted sheet opens at the top instead of where its neighbour was scrolled; a closed window's positions are let go (#3485) |
 | 2026-11-02 | Form controls: Insert › Controls places buttons, sliders (scroll bars) and spin buttons on the sheet. A slider or spin button holds a whole number from 0 to 30000 in a linked cell (a drag or a held arrow is one undo step, and editing the cell moves the control); a button runs a macro or one command through the macro policy, asking first in a workbook opened from a file; Assign Action and Format Control edit them, and XLSX files read and write them (control properties, `<controls>` and VML), alongside the form controls GridCraft keeps unchanged |
@@ -253,7 +234,14 @@ Ranked; estimates in Opus 5.5 agent-hours. Detail and the full beta-gate list in
 | 2026-10-13 | Charts: work and memory are bounded by series x points (2,000,000 per chart: every series keeps its first points; 16 trendlines per chart), hairline columns and bars are merged per pixel column, series ranges are clipped before they are evaluated, the moving average is linear and rendering clean data no longer copies it (#1147) |
 | 2026-10-13 | Charts: one combo plot-kind rule for resolving and drawing; ticks of a scale off the step grid keep their own values (#1146) |
 | 2026-10-12 | Security: the `--control` server requires an auth token (random, kept in a 0600 file or chosen with `GRIDCRAFT_CONTROL_TOKEN`) on each connection's first line and closes bad connections (#777) |
->>>>>>> upstream/main
+| 2026-10-16 | Plugin protocol 2.2, for add-ins that run code from workbooks (R, Python): their functions know which workbook calls them, so trust follows each formula's workbook; opening a file tells them before any formula is calculated; multi-line code fields in plugin dialogs; functions can return a real blank; plugins write text that stays text; and a plugin can make GridCraft recalculate the formulas that use its functions ([docs/plugins.md](docs/plugins.md#protocol-22-functions-that-know-their-workbook)) |
+| 2026-10-16 | The web app edits live in Nextcloud: craft-live (a WOPI editor that replaces Collabora in Nextcloud Office) opens spreadsheets in GridCraft's web build, which loads the Nextcloud file, edits it with everyone who has it open (selections, chat, per-person undo), saves it back in its own format (`.xlsx`, `.xlsm`, `.xltx`; an `.ods` as an `.xlsx` copy) and closes from its own Close button; the desktop writes the format craft-live asks for ([docs/collab.md](docs/collab.md#in-nextcloud-craft-live)) |
+| 2026-10-16 | Document chat (protocol 2.1, shared with WordCraft and DeckCraft): the people working on a workbook talk in a Chat pane beside it, with replies, edits, mentions and links; the title bar's chat button shows unread messages and flashes when someone mentions you; the chat is shared live in a session (encrypted with the room), saved in the file (`/craft/chat.json`; Office drops it) and never undone ([docs/collab.md](docs/collab.md#document-chat)) |
+| 2026-10-15 | Office add-ins written like Microsoft's samples work further: Microsoft's own `office.js` never runs in the task pane (GridCraft answers it with an empty script and keeps its `Office` object), colours by name (`"yellow"`), ribbon buttons that call a function of the add-in (ExecuteFunction, with `event.completed()`), selection-change events, the common API's enumerations and `new Excel.RequestContext()`; unsupported calls fail politely instead of breaking the page ([docs/officejs.md](docs/officejs.md)) |
+| 2026-10-15 | Add-ins that need other add-ins (plugin manifests 1.3, shared with WordCraft and DeckCraft): a manifest names the add-ins, app versions and protocol features it needs, with version ranges; GridCraft blocks an add-in whose needs aren't met and says why, starts required add-ins first, asks before turning off one others need, and installs what's missing from its newest GitHub release in range; Office add-ins needing more of Office.js than GridCraft has are blocked with the reason ([docs/plugins.md](docs/plugins.md#requirements-manifest-13)) |
+| 2026-10-15 | Co-editing (plugin protocol 2, shared with WordCraft and DeckCraft): several people edit one workbook live through a transport plugin (MQTT, a local relay…); GridCraft merges the edits itself (Yjs), shows the others' selections and edits in their colours, keeps a per-person undo, encrypts end to end with a room key, and recovers a session after a crash; Share and the people in the title bar ([docs/collab.md](docs/collab.md)) |
+| 2026-10-15 | Plugin protocol 1.2, shared with WordCraft and DeckCraft: plugins show dialogs GridCraft draws (lists, forms, messages, chained one step at a time), open local files, and hear when workbooks open, save and close (never holding them up); commands see the workbook's file (`context.document`) ([docs/plugins.md](docs/plugins.md#protocol-12-dialogs-opening-files-document-events)) |
+| 2026-10-13 | Plugins: programs in any language add formula functions and commands, each in its own process (a crash or hang costs a cell `#VALUE!`, never the workbook); Automate › Add-ins, `--plugin`, [docs/plugins.md](docs/plugins.md) |
 | 2026-10-12 | Rows auto-fit oversized fonts: opening a file and whole-row/column formatting grow non-custom rows to their tallest font (#833) |
 | 2026-10-12 | Number formats: parsing a format code is linear in its length (long runs of `[`, `,` or `/` no longer take quadratic time), and an unclosed `[` is a literal when splitting sections as well as when tokenizing (#810) |
 | 2026-10-12 | Number formats: a fraction denominator with 65,536 zeros no longer crashes; format codes are capped at 255 characters like Excel (longer codes display as General, `TEXT` gives `#VALUE!`) (#807) |
@@ -316,15 +304,6 @@ Ranked; estimates in Opus 5.5 agent-hours. Detail and the full beta-gate list in
 
 | Date | Change | Summary |
 |---|---|---|
-<<<<<<< HEAD
-| 2026-10-16 | trivial | Progress log: plugin protocol 2.2 |
-| 2026-10-16 | trivial | Progress log: the web app edits live in Nextcloud through craft-live |
-| 2026-10-15 | trivial | Progress log: Office.js and Microsoft's add-in samples |
-| 2026-10-15 | trivial | Progress log: add-ins that require other add-ins (manifest 1.3) |
-| 2026-10-15 | trivial | Progress log: co-editing (plugin protocol 2) |
-| 2026-10-15 | trivial | Progress log: plugin protocol 1.2 |
-| 2026-10-13 | minor | Plugin host; ecosystem 10% → 20%; full number 51.8 (~50%); progress log row |
-=======
 | 2026-11-16 | minor | Progress log: chart data outline in three colours, dragged from its corners (#4389, #4390) |
 | 2026-11-03 | minor | IRR's Newton solver checks its scaled polynomial residual before accepting a small step; the roadmap qualifies XIRR's known `#NUM!` differences |
 | 2026-11-06 | trivial | Progress log: scroll positions follow their sheet through sheet inserts, deletes and moves (#3485) |
@@ -395,7 +374,13 @@ Ranked; estimates in Opus 5.5 agent-hours. Detail and the full beta-gate list in
 | 2026-10-12 | minor | Catalog 276 → 277 / 292: Insert › WordArt (#784) |
 | 2026-10-12 | minor | Numfmt cleanup: one built-in format table (gridcraft-xlsx), fewer allocations rendering numbers, dates and General, equality test against the previous output (#817); progress log row |
 | 2026-10-12 | minor | The control server requires an auth token and closes bad connections (#777); progress log row |
->>>>>>> upstream/main
+| 2026-10-16 | trivial | Progress log: plugin protocol 2.2 |
+| 2026-10-16 | trivial | Progress log: the web app edits live in Nextcloud through craft-live |
+| 2026-10-15 | trivial | Progress log: Office.js and Microsoft's add-in samples |
+| 2026-10-15 | trivial | Progress log: add-ins that require other add-ins (manifest 1.3) |
+| 2026-10-15 | trivial | Progress log: co-editing (plugin protocol 2) |
+| 2026-10-15 | trivial | Progress log: plugin protocol 1.2 |
+| 2026-10-13 | minor | Plugin host; ecosystem 10% → 20%; full number 51.8 (~50%); progress log row |
 | 2026-10-12 | minor | Rows auto-fit oversized fonts on open and whole-row/column formatting (#833); progress log row |
 | 2026-10-12 | minor | Progress log: multi-area row/column delete (#758) |
 | 2026-10-12 | trivial | Progress log: XLSX chart sheets kept on save (#727) |

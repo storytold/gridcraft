@@ -1,10 +1,6 @@
 # Architecture
 
-<<<<<<< HEAD
-> **Last reviewed:** 2026-10-13 · **Last updated:** 2026-10-15 · **Change:** minor (the `collab` crate; previously minor: plugin install from GitHub) · **Target:** Microsoft Excel (Microsoft 365)
-=======
 > **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-13 · **Change:** minor (paper names and sizes in one table, `model::paper`; earlier: one workbook-wide reference rewrite; formula printer dialects and parsing from tokens; earlier: shared CJK fallback baselines; earlier: Python mode in the formula bar; earlier: Python cells as data; earlier: equations: the `math` crate and the layout cache; earlier: recently used functions kept in the preferences; Function Library module; accent icons; earlier: the hidden names that hold macros) · **Target:** Microsoft Excel (Microsoft 365)
->>>>>>> upstream/main
 
 How GridCraft is built today. Rules for contributors are in [`AGENTS.md`](../AGENTS.md).
 
@@ -290,12 +286,6 @@ rpm, tarball), FreeBSD, and web (WASM; WebGPU or WebGL2). Release workflows in
 
 | Date | Change | Summary |
 |---|---|---|
-<<<<<<< HEAD
-| 2026-10-15 | minor | `collab` (L3): co-editing, plugin protocol 2 |
-| 2026-10-13 | minor | Plugin install from GitHub (`plugin::install`, `ureq`) |
-| 2026-10-13 | minor | Plugin ribbon groups and menu items (`plugin_ui.rs`) |
-| 2026-10-13 | minor | `plugin` crate (L4) and the plugin data flow |
-=======
 | 2026-11-13 | minor | Paper sizes: `model::paper` (`canonical`, `size_pt`, `for_size`) replaces the engine's `known_paper` and the XLSX alias list; an empty `PrintSettings::paper` means no paper is stated (no reader sets it yet); `for_size` picks the nearest paper; Statement, Envelope #10 and Envelope DL are accepted by Page Setup and Size |
 | 2026-11-13 | minor | Reference rewriting: `Workbook::rewrite_references` as the one walker for every reference-moving edit; rule formulas re-hosted by how their ranges moved and moved with a cut |
 | 2026-11-13 | minor | Formula printer dialects: a `Dialect` trait states how another syntax spells references, names, functions, booleans, separators and operators, and `print_with` prints through it (`print`/`print_r1c1` are the A1 and R1C1 dialects, output unchanged); `parse_tokens` builds an `Expr` from another tokenizer's tokens, with `Tok::Ref` for a reference it has already read (every accepted tree prints as text that parses back to it: refused off the grid, for a negative or non-finite number, a sheet name empty or holding `:`, a word or function name the A1 tokenizer would not read as one, a word before `(`, a trim operator, tokens after `Eof`, or any other tree whose printed text reads back differently (numbers compared as printed); spaces only intersect between operands; text and nesting bounded as formula text is; `Tok` is `#[non_exhaustive]`) |
@@ -310,5 +300,8 @@ rpm, tarball), FreeBSD, and web (WASM; WebGPU or WebGL2). Release workflows in
 | 2026-10-24 | minor | Macro engine on the building blocks (`macros/`, `cmd/macros.rs`) |
 | 2026-10-24 | minor | Engine building blocks for multi-command actions: undo groups, recording buffer, document trust, chunked hidden-name storage |
 | 2026-10-14 | minor | Document Undo's retained-cell-storage budget and latest-step guarantee |
->>>>>>> upstream/main
+| 2026-10-15 | minor | `collab` (L3): co-editing, plugin protocol 2 |
+| 2026-10-13 | minor | Plugin install from GitHub (`plugin::install`, `ureq`) |
+| 2026-10-13 | minor | Plugin ribbon groups and menu items (`plugin_ui.rs`) |
+| 2026-10-13 | minor | `plugin` crate (L4) and the plugin data flow |
 | 2026-10-10 | major | Created from the code on main: crates, layers, data flow, agent control, known gaps |

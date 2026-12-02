@@ -10,6 +10,9 @@ pub(super) fn automate(app: &mut SheetApp, ui: &mut Ui) {
     if big_button(ui, Icon::Script, "Macros", "Macros and scripts in this workbook (Alt+F8)", false).clicked() {
         app.open_dialog("macros", json!({}));
     }
+    if big_button(ui, Icon::Script, "Add-ins", "Plugins: their functions and commands", false).clicked() {
+        app.open_dialog("addIns", json!({}));
+    }
     let recording = app.session.is_recording();
     ui.vertical(|ui| {
         let (label, tip) =

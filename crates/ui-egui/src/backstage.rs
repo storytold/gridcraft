@@ -829,7 +829,6 @@ fn account(app: &mut SheetApp, ui: &mut Ui) {
             ui.label(RichText::new(lang.tr(label)).color(t.text_dim));
             ui.label(value);
             ui.end_row();
->>>>>>> upstream/main
         }
     });
     ui.add_space(18.0);

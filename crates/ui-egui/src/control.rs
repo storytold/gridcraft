@@ -294,7 +294,6 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                 ),
                 ("view.collapseRibbon", "Collapse Ribbon", ""),
                 ("view.chat", "Chat", "{on?: bool} (toggles without it) → {on}: the document chat's pane"),
-=======
                 (
                     "view.expandFormulaBar",
                     "Expand Formula Bar",
@@ -600,7 +599,6 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
             }
             Outcome::Screenshot { path } => admit(app, ctx, path, req.reply),
             Outcome::OfficeEval { pane, script, timeout_ms } => crate::office_pane::eval(app, &pane, &script, timeout_ms, req.reply),
-=======
         }
     }
     app.control_rx = Some(rx);

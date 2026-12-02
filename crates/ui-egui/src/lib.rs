@@ -24,7 +24,6 @@ mod chartcache;
 pub mod chartview;
 pub mod chat_ui;
 pub mod collab_ui;
-=======
 pub mod code_editor;
 mod combo_menu;
 pub mod control;
@@ -55,7 +54,6 @@ pub mod macro_editor;
 pub mod macro_ui;
 pub mod objects;
 pub mod office_pane;
-=======
 pub mod outline;
 pub mod panes;
 pub mod paper_view;

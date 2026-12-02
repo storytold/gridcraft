@@ -53,6 +53,13 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui) {
         }
     });
     sep(ui);
+    // The document chat (craft-collab `docs/chat.md`), also on the title bar beside Share.
+    let __k = big_button(ui, Icon::Chat, "Chat", "Chat with the people working on this workbook", false);
+    control_keytip(app, ui, &__k, "view.chat");
+    if __k.clicked() {
+        act(app, "view.chat", json!({}));
+    }
+    sep(ui);
     let __k = big_button(ui, Icon::Zoom, "Zoom", "Zoom…", false);
     control_keytip(app, ui, &__k, "dialog:zoom");
     if __k.clicked() {

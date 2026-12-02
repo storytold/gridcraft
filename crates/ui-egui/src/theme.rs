@@ -92,7 +92,6 @@ pub struct Tokens {
     /// A live session's state in the title bar: online, and connecting or joining.
     pub presence_online: Color32,
     pub presence_connecting: Color32,
-=======
     /// Text and glyphs drawn on an `accent` fill (primary buttons, switched-on toggles).
     pub on_accent: Color32,
     /// The category palette, indexed by [`Cat`]: the coloured parts of icons, gallery highlights.

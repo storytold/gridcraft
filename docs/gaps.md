@@ -1,11 +1,7 @@
 # Gaps
 
-<<<<<<< HEAD
-> **Last reviewed:** 2026-10-13 · **Last updated:** 2026-10-16 · **Change:** minor (§21: plugin protocol 2.2: functions know their workbook, opening waits for plugins, multi-line fields, blanks, literal text, invalidation; previously minor: §16, §21: the web build edits live in Nextcloud through craft-live; previously minor: §21: document chat, protocol 2.1; previously minor: §21: Office.js: what Microsoft's samples need (their office.js never runs, colour names, function commands, common-API enums); previously minor: §21: add-ins that require other add-ins, manifest 1.3; previously minor: §21: Share and the session's people in the title bar; previously minor: §21: co-editing, plugin protocol 2; previously minor: §21: plugin protocol 1.2: dialogs, opening files, document events; previously minor: §21: plugin functions in autocomplete and Insert Function; previously minor: §21: ribbon buttons that run macros; previously minor: §21: VBA through a macro add-in and the Developer tab; previously minor: Office add-ins on top of the plugins; previously minor: §21: install plugins from GitHub) · **Target:** Microsoft Excel (Microsoft 365)
-=======
 > **Last reviewed:** 2026-10-11 · **Last updated:** 2026-11-13 · **Change:** minor (`cargo xtask bench`: measured recalc baselines; earlier: File › Print › Settings: Print Selection; earlier: §5: Arabic PDF output preserves cell direction, joined glyphs and RTL sheet geometry; earlier: §17: equations; earlier: §13: Solver Sensitivity report; earlier: §4: chart resizing is no longer a gap; earlier: §13: Analysis ToolPak has all 19 tools; earlier: §4: chart data tables implemented with XLSX round-trip and print/PDF; earlier: §13: Solver Options; earlier: §13: Solver Load/Save Model and Reset All) · **Target:** Microsoft Excel (Microsoft 365)
 
->>>>>>> upstream/main
 
 Every known shortfall against Excel, one entry each, ranked by user impact (what blocks someone
 using GridCraft for real work first). This is the work list: pick from the top, check the open
@@ -242,24 +238,6 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 
 | Date | Change | Summary |
 |---|---|---|
-<<<<<<< HEAD
-| 2026-10-16 | minor | §21: plugin protocol 2.2: `functions/call` carries the calling workbook, `documentOpened` before the opening calculation, multi-line form fields, blank results, literal text in `range.setValues`, `host/functions/invalidate` |
-| 2026-10-16 | minor | §16, §21: the web build edits live in Nextcloud Office through craft-live (embed contract, seeding, saving in the file's format, Close); §16 no longer says there's no co-authoring |
-| 2026-10-16 | minor | §21: document chat (protocol 2.1): `chat.*` commands, the Chat pane and title-bar button, the XLSX part `/craft/chat.json`, shared in live sessions ([collab.md](collab.md#document-chat)) |
-| 2026-10-15 | minor | §21: Office.js compatibility with Microsoft's add-in samples: their `office.js` gets an empty script, colour names, function commands (ExecuteFunction), common-API enums and harmless unsupported calls |
-| 2026-10-15 | minor | §21: manifest 1.3: add-ins require other add-ins (version ranges, blocked add-ins with reasons, start order, Install Missing from the newest release in range); Office add-ins' requirement sets checked |
-| 2026-10-15 | minor | §21: Share and the live session's people in the title bar (Review › Share group removed) |
-| 2026-10-15 | minor | §21: co-editing (plugin protocol 2): the push channel, live sessions through transport plugins, schema 1, encryption, per-user undo, Review › Share ([collab.md](collab.md)) |
-| 2026-10-15 | minor | §21: plugin protocol 1.2: host-drawn dialogs, opening files from a command, document events, `context.document` |
-| 2026-10-14 | minor | §21: plugin functions are suggested while typing a formula (with their signature hint and description) and listed in Insert Function under Add-ins |
-| 2026-10-14 | minor | §21: ribbon buttons that run the workbook's macros (Excel's `customUI14.xml`); macros save as `.xlsm` |
-| 2026-10-14 | minor | §21: VBA macros through an external add-in (protocol 1.1 host requests, the Developer tab, Macro Security) |
-| 2026-10-14 | minor | §21: Office add-ins (Office.js) on top of the plugins: manifests, task panes, the `office.sync` bridge |
-| 2026-10-13 | minor | §21: plugins install from a GitHub repository |
-| 2026-10-13 | minor | §21: Options › Add-ins turns plugins off and on |
-| 2026-10-13 | minor | §21: plugins add ribbon groups, tabs and menu items |
-| 2026-10-13 | minor | §21: plugin host landed (custom functions, commands); live data and streams remain |
-=======
 | 2026-11-02 | minor | §17: equations (Insert › Equation, LaTeX source, gallery, editor) |
 | 2026-11-02 | minor | §13: Solver Sensitivity report: shadow prices, reduced costs and allowable ranges for Simplex LP; Lagrange multipliers and reduced gradients for GRG Nonlinear |
 | 2026-11-02 | minor | §4: charts, like every floating object, move and resize from eight handles (#190), so resizing is no longer listed as missing; the evidence is one paragraph again, without the stale "PRs #158, #161 open" |
@@ -286,7 +264,22 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 | 2026-10-13 | trivial | §4: multi-level category axes landed |
 | 2026-10-12 | minor | §9: next/previous sheet commands retain the current visible sheet and selection when there is no visible destination |
 | 2026-10-12 | minor | §8, §15: GETPIVOTDATA added (9 functions missing) |
->>>>>>> upstream/main
+| 2026-10-16 | minor | §21: plugin protocol 2.2: `functions/call` carries the calling workbook, `documentOpened` before the opening calculation, multi-line form fields, blank results, literal text in `range.setValues`, `host/functions/invalidate` |
+| 2026-10-16 | minor | §16, §21: the web build edits live in Nextcloud Office through craft-live (embed contract, seeding, saving in the file's format, Close); §16 no longer says there's no co-authoring |
+| 2026-10-16 | minor | §21: document chat (protocol 2.1): `chat.*` commands, the Chat pane and title-bar button, the XLSX part `/craft/chat.json`, shared in live sessions ([collab.md](collab.md#document-chat)) |
+| 2026-10-15 | minor | §21: Office.js compatibility with Microsoft's add-in samples: their `office.js` gets an empty script, colour names, function commands (ExecuteFunction), common-API enums and harmless unsupported calls |
+| 2026-10-15 | minor | §21: manifest 1.3: add-ins require other add-ins (version ranges, blocked add-ins with reasons, start order, Install Missing from the newest release in range); Office add-ins' requirement sets checked |
+| 2026-10-15 | minor | §21: Share and the live session's people in the title bar (Review › Share group removed) |
+| 2026-10-15 | minor | §21: co-editing (plugin protocol 2): the push channel, live sessions through transport plugins, schema 1, encryption, per-user undo, Review › Share ([collab.md](collab.md)) |
+| 2026-10-15 | minor | §21: plugin protocol 1.2: host-drawn dialogs, opening files from a command, document events, `context.document` |
+| 2026-10-14 | minor | §21: plugin functions are suggested while typing a formula (with their signature hint and description) and listed in Insert Function under Add-ins |
+| 2026-10-14 | minor | §21: ribbon buttons that run the workbook's macros (Excel's `customUI14.xml`); macros save as `.xlsm` |
+| 2026-10-14 | minor | §21: VBA macros through an external add-in (protocol 1.1 host requests, the Developer tab, Macro Security) |
+| 2026-10-14 | minor | §21: Office add-ins (Office.js) on top of the plugins: manifests, task panes, the `office.sync` bridge |
+| 2026-10-13 | minor | §21: plugins install from a GitHub repository |
+| 2026-10-13 | minor | §21: Options › Add-ins turns plugins off and on |
+| 2026-10-13 | minor | §21: plugins add ribbon groups, tabs and menu items |
+| 2026-10-13 | minor | §21: plugin host landed (custom functions, commands); live data and streams remain |
 | 2026-10-12 | minor | rows auto-fit oversized fonts on open and whole-row/column formatting (#833) |
 | 2026-10-12 | minor | Page Layout view: dragging margins on the rulers (#792) removed from the §14 remainder |
 | 2026-10-12 | minor | §13: Forecast Sheet Forecast Start (hindcast) landed (#785) |
