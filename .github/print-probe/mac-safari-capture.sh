@@ -20,7 +20,7 @@ prefix=$(brew --prefix cups)
 attributes="$prefix/share/cups/ipptool/get-printer-attributes.test"
 [[ -r "$attributes" ]] || attributes=/usr/share/cups/ipptool/get-printer-attributes.test
 [[ -r "$attributes" ]]
-"$prefix/bin/ippeveprinter" -r off -n localhost -p "$port" -d "$SAFARI_IPP_SPOOL" -k -f application/pdf -v "$SAFARI_IPP_QUEUE" >"$results/ipp-printer.log" 2>&1 &
+"$prefix/bin/ippeveprinter" -r off -n localhost -p "$port" -d "$SAFARI_IPP_SPOOL" -k -s 20,10 -f application/pdf -v "$SAFARI_IPP_QUEUE" >"$results/ipp-printer.log" 2>&1 &
 server=$!
 created=false
 cleanup() {
@@ -34,7 +34,7 @@ for attempt in {1..20}; do
     kill -0 "$server"
     sleep 1
 done
-"$prefix/bin/ipptool" -T 3 "$uri" "$attributes" >"$results/attributes.log" 2>&1
+"$prefix/bin/ipptool" -tv -T 3 "$uri" "$attributes" >"$results/attributes.log" 2>&1
 sudo -n /usr/sbin/lpadmin -p "$SAFARI_IPP_QUEUE" -E -v "$uri" -m everywhere -o printer-is-shared=false
 created=true
 sudo -n /usr/sbin/lpadmin -d "$SAFARI_IPP_QUEUE"
