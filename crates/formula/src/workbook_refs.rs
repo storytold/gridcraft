@@ -8,65 +8,104 @@ use std::ops::Range;
 pub fn workbook_reference_ordinals(text: &str) -> impl Iterator<Item = (Range<usize>, usize)> + '_ {
     let bytes = text.as_bytes();
     let mut i = 0;
-    let mut in_string = false;
     std::iter::from_fn(move || {
         while let Some(&byte) = bytes.get(i) {
             let start = i;
             i += 1;
-            if byte == b'"' {
-                in_string = !in_string;
-            } else if !in_string && byte == b'[' {
-                let mut close = i;
-                while bytes.get(close).is_some_and(u8::is_ascii_digit) {
-                    close += 1;
+            match byte {
+                b'"' => i = after_quote(bytes, i, byte),
+                b'\'' => {
+                    let open = i;
+                    i = after_quote(bytes, i, byte);
+                    if bytes.get(i) == Some(&b'!') && let Some((end, ordinal)) = ordinal_at(text, open) {
+                        return Some((open..end, ordinal));
+                    }
                 }
-                if close > i
-                    && bytes.get(close) == Some(&b']')
-                    && is_external_ordinal(text, start, close)
-                    && let Ok(ordinal) = text[i..close].parse::<usize>()
-                {
-                    i = close + 1;
-                    return Some((start..i, ordinal));
+                b'[' => {
+                    if let Some((end, ordinal)) = ordinal_at(text, start)
+                        && unquoted_workbook_prefix(bytes, start, end)
+                    {
+                        i = end;
+                        return Some((start..end, ordinal));
+                    }
+                    i = after_structured_reference(bytes, i);
                 }
+                _ => {}
             }
         }
         None
     })
 }
 
-/// True when `[digits]` at `open..=close` is an external-book ordinal (`[1]Sheet!A1`,
-/// `'[1]Other Sheet'!A1`, `[1]!Name`) rather than a numeric structured-table column (`Sales[2024]`,
-/// `Sales[[#Headers],[2024]]`).
-fn is_external_ordinal(text: &str, open: usize, close: usize) -> bool {
+fn ordinal_at(text: &str, start: usize) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();
-    let prev = open.checked_sub(1).map(|k| bytes[k]);
-    if let Some(b) = prev
-        && (b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'\\' | b']' | b'['))
-    {
-        return false;
+    if bytes.get(start) != Some(&b'[') {
+        return None;
     }
-    let mut k = close + 1;
-    if prev == Some(b'\'') {
-        while k < bytes.len() {
-            if bytes[k] == b'\'' {
-                if bytes.get(k + 1) == Some(&b'\'') {
-                    k += 2;
-                    continue;
-                }
-                return bytes.get(k + 1) == Some(&b'!');
+    let first = start + 1;
+    let end = first + bytes[first..].iter().take_while(|b| b.is_ascii_digit()).count();
+    if first == end || bytes.get(end) != Some(&b']') {
+        return None;
+    }
+    Some((end + 1, text[first..end].parse().ok()?))
+}
+
+fn after_quote(bytes: &[u8], mut i: usize, quote: u8) -> usize {
+    while let Some(&byte) = bytes.get(i) {
+        i += 1;
+        if byte == quote {
+            if bytes.get(i) != Some(&quote) {
+                break;
             }
-            k += 1;
+            i += 1;
         }
+    }
+    i
+}
+
+fn after_structured_reference(bytes: &[u8], mut i: usize) -> usize {
+    let mut depth = 1;
+    while let Some(&byte) = bytes.get(i) {
+        i += 1;
+        match byte {
+            b'\'' => i += 1,
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    i
+}
+
+/// Recognizes a name prefix, a single sheet, or a sheet range ending in `!`.
+fn unquoted_workbook_prefix(bytes: &[u8], open: usize, end: usize) -> bool {
+    if open.checked_sub(1).and_then(|k| bytes.get(k)).is_some_and(|&b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'\\' | b']' | b'[') || b >= 0x80
+    }) {
         return false;
     }
-    if bytes.get(k) == Some(&b'!') {
+    if bytes.get(end) == Some(&b'!') {
         return true;
     }
-    let start = k;
-    while k < bytes.len() && (bytes[k].is_ascii_alphanumeric() || matches!(bytes[k], b'_' | b'.') || bytes[k] >= 0x80) {
-        k += 1;
+    let first_end = unquoted_sheet_end(bytes, end);
+    if first_end == end {
+        return false;
     }
-    k > start && bytes.get(k) == Some(&b'!')
+    if bytes.get(first_end) != Some(&b':') {
+        return bytes.get(first_end) == Some(&b'!');
+    }
+    let second = first_end + 1;
+    let second_end = unquoted_sheet_end(bytes, second);
+    second_end > second && bytes.get(second_end) == Some(&b'!')
+}
+
+fn unquoted_sheet_end(bytes: &[u8], start: usize) -> usize {
+    start + bytes[start..].iter().take_while(|&&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.') || b >= 0x80).count()
 }
 
 #[cfg(test)]
@@ -78,5 +117,19 @@ mod tests {
         let text = "SUM([12]\u{58f2}\u{4e0a}!A1,'[001]O''Brien'!B4,Sales[2024],Sales[[#Headers],[2025]],\"[8]X!A1\",[0]!Global)";
         let actual: Vec<_> = workbook_reference_ordinals(text).map(|(span, ordinal)| (&text[span], ordinal)).collect();
         assert_eq!(actual, [("[12]", 12), ("[001]", 1), ("[0]", 0)]);
+    }
+
+    #[test]
+    fn sheet_quotes_keep_double_quotes_out_of_string_delimiter_handling() {
+        let text = r#"='A"B''s'!A1&"[1]Other!A1"&'[2]A"B''s'!B1&"a""[3]X!A1""b""#;
+        let actual: Vec<_> = workbook_reference_ordinals(text).map(|(span, ordinal)| (&text[span], ordinal)).collect();
+        assert_eq!(actual, [("[2]", 2)]);
+    }
+
+    #[test]
+    fn unquoted_sheet_ranges_require_two_names_and_ignore_table_columns() {
+        let text = "SUM([1]Sheet1:Sheet3!A1,'[2]Other Sheet:Last Sheet'!B1,Sales[[#Headers],[2025]],Sales[A''B],[3]Sheet1:!A1)";
+        let actual: Vec<_> = workbook_reference_ordinals(text).map(|(span, ordinal)| (&text[span], ordinal)).collect();
+        assert_eq!(actual, [("[1]", 1), ("[2]", 2)]);
     }
 }
