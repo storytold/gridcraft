@@ -205,9 +205,18 @@ fn map_craft_error(e: craft_xlsx::CellError) -> CellError {
     }
 }
 
+/// What reading a sheet part gives: the model sheet, which form controls its VML shapes hold, and,
+/// for every table in the file's order, the table part's name with whether the file gave all of its
+/// columns an `id` (pass-through keeps a table part's query table, whose column references are
+/// rewritten at save only when it did).
+pub type ReadSheet = (Sheet, crate::controls::ReadControls, Vec<TablePartInfo>);
+
+/// A table part's name with whether the file numbered every one of its columns.
+pub type TablePartInfo = (String, bool);
+
 /// Reads the sheet part `part`, with the VML shape numbers of the form controls read into the
 /// model (pass-through keeps the other controls).
-pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, crate::controls::ReadControls, Vec<String>), IoError> {
+pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<ReadSheet, IoError> {
     if !cx.pkg.has(part) {
         return Err(IoError::Format(format!("missing part {part}")));
     }
@@ -397,14 +406,17 @@ fn apply_craft_sheet_part(
     Ok(())
 }
 
-fn read_sheet_notes_and_tables(cx: &mut Ctx<'_>, sp: &CraftSheetPart, rels: &[Rel], sheet: &mut Sheet) -> Result<Vec<String>, IoError> {
+fn read_sheet_notes_and_tables(cx: &mut Ctx<'_>, sp: &CraftSheetPart, rels: &[Rel], sheet: &mut Sheet) -> Result<Vec<TablePartInfo>, IoError> {
     let tables = cx.pkg.craft_mut().tables(sp).map_err(craft_error)?;
     let mut table_parts = Vec::with_capacity(tables.len());
     for (part, t) in tables {
+        // Whether the file numbered every column: what makes rewriting the kept query table's
+        // references at save safe (sheet_write keeps it as read otherwise).
+        let numbered = !t.columns.is_empty() && t.columns.iter().all(|c| c.id.is_some_and(|i| i != 0));
         let mut model = parts::from_craft_table(cx, &t);
         model.id = cx.next_object_id();
         sheet.tables.push(model);
-        table_parts.push(part);
+        table_parts.push((part, numbered));
     }
     if let Some(comments) = cx.pkg.craft_mut().comments(sp).map_err(craft_error)? {
         parts::apply_craft_comments(&comments, sheet);

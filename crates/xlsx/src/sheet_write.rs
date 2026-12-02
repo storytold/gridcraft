@@ -211,10 +211,13 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             // The table part's own kept graph: the query table it defines, written with the table
             // it belongs to (and dropped with it on unlink).
             if let Some(k) = &t.preserved {
-                let ids: HashMap<u32, u32> = t.columns.iter().enumerate().filter_map(|(i, c)| c.file_id.map(|f| (f, i as u32 + 1))).collect();
-                // Only when every column still carries the id the file gave it can the references
-                // be renumbered; otherwise the kept part is passed through as it was read.
-                let ids = (!t.columns.is_empty() && ids.len() == t.columns.len()).then_some(ids);
+                // A file that numbered every column gives each one a file id to rewrite by: the
+                // references then follow their own column through an insert, a delete or a rename,
+                // with a newly inserted column (no file id) simply taking a fresh written one.
+                // Otherwise the kept part is passed through as it was read.
+                let ids = k
+                    .table_columns_numbered
+                    .then(|| t.columns.iter().enumerate().filter_map(|(i, c)| c.file_id.map(|f| (f, i as u32 + 1))).collect::<HashMap<u32, u32>>());
                 let table_rels = crate::passthrough::write_table_rels(out, k, ids.as_ref());
                 out.part(&format!("xl/tables/_rels/table{n}.xml.rels"), None, table_rels.into_bytes());
             }

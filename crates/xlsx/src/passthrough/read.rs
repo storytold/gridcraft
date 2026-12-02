@@ -440,7 +440,11 @@ impl KeptReader {
     /// The kept parts the table part `part` owns relationships to: the `queryTable` part it
     /// defines, which belongs to the table rather than the sheet, so unlinking the table can drop
     /// it and saving keeps it with the table part. `None` when it has no such relationship.
-    pub fn table(&mut self, cx: &mut Ctx<'_>, part: &str) -> Option<Arc<Preserved>> {
+    ///
+    /// `columns_numbered` says the file gave every column of the table part an `id`, which lets
+    /// saving rewrite the query fields' `tableColumnId` values onto the ids the table is written
+    /// with (see [`crate::passthrough::write_table_rels`]).
+    pub fn table(&mut self, cx: &mut Ctx<'_>, part: &str, columns_numbered: bool) -> Option<Arc<Preserved>> {
         if !self.on {
             return None;
         }
@@ -456,6 +460,7 @@ impl KeptReader {
                 cx.warn(format!("{part}: a query table was dropped: {why}"));
             }
         }
+        p.table_columns_numbered = columns_numbered;
         (!p.is_empty()).then(|| Arc::new(p))
     }
 

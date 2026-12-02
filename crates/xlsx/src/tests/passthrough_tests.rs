@@ -623,8 +623,8 @@ fn a_query_table_keeps_its_type_and_connection() {
 /// GridCraft writes a table's columns with ids 1..n, so the kept query table's
 /// `queryTableField/@tableColumnId` values are rewritten through the id each column carried: a file
 /// whose column ids are not 1..n (Excel leaves gaps when a column is deleted in it) would otherwise
-/// save fields that name the wrong columns, and deleting a column afterwards moves the references the
-/// way it moves the columns.
+/// save fields that name the wrong columns, and inserting or deleting a column afterwards moves the
+/// references the way it moves the columns.
 #[test]
 fn a_query_table_follows_the_written_column_ids() {
     let workbook = format!(
@@ -691,7 +691,12 @@ fn a_query_table_follows_the_written_column_ids() {
     );
 
     // Deleting Qty moves Note to the second written column, and Qty's own field stops naming one.
-    std::sync::Arc::make_mut(&mut wb.sheets[0]).tables[0].columns.remove(1);
+    // The engine's column delete narrows the table range with it; the model stays consistent.
+    {
+        let sh = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+        sh.tables[0].columns.remove(1);
+        sh.tables[0].range.end.col -= 1;
+    }
     let u = Unpacked::new(&write_xlsx(&wb).unwrap());
     u.assert_valid();
     let (_, table_part) = u.rels(&sheet_part(&u, "Data")).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/table")).unwrap();
@@ -708,6 +713,48 @@ fn a_query_table_follows_the_written_column_ids() {
         fields(u.text(&query_part).as_bytes()),
         [("Note".to_string(), 2), ("Item".to_string(), 1), ("Qty".to_string(), 0), ("Dropped".to_string(), 0)],
         "the surviving fields follow their columns"
+    );
+
+    // Inserting a column gives it a written id of its own, and the fields shift to keep naming
+    // their columns: the file numbered every column, so an unmapped one marks the inserted column,
+    // not a lost reference.
+    let (mut wb, _) = read_xlsx(&package).unwrap();
+    {
+        let sh = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+        sh.tables[0].columns.insert(
+            1,
+            gridcraft_model::TableColumn {
+                name: "Extra".into(),
+                totals: gridcraft_model::TotalsFn::None,
+                totals_label: None,
+                formula: None,
+                unique_name: None,
+                xml: None,
+                file_id: None,
+            },
+        );
+        sh.tables[0].range.end.col += 1;
+    }
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    let (_, table_part) = u.rels(&sheet_part(&u, "Data")).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/table")).unwrap();
+    let written = xml::parse(u.text(&table_part).as_bytes()).unwrap();
+    let ids: Vec<(String, u32)> = written
+        .child("tableColumns")
+        .unwrap()
+        .kids("tableColumn")
+        .map(|c| (c.attr("name").unwrap_or("").to_string(), c.attr_u32("id").unwrap_or(0)))
+        .collect();
+    assert_eq!(
+        ids,
+        [("Item".to_string(), 1), ("Extra".to_string(), 2), ("Qty".to_string(), 3), ("Note".to_string(), 4)],
+        "the inserted column is written too"
+    );
+    let (_, query_part) = u.rels(&table_part).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/queryTable")).unwrap();
+    assert_eq!(
+        fields(u.text(&query_part).as_bytes()),
+        [("Note".to_string(), 4), ("Item".to_string(), 1), ("Qty".to_string(), 3), ("Dropped".to_string(), 0)],
+        "the fields follow their columns across the insert"
     );
 }
 

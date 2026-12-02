@@ -202,8 +202,8 @@ fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap)
 /// `columns` maps the `id` each table column had in the file to the id the table is written with
 /// (GridCraft numbers them 1..n), so a query field keeps naming its own column after an insert, a
 /// delete or a reordering; a field whose column is gone is left naming none (`0`, the attribute's
-/// default). `None` when the table's columns do not all carry the id the file gave them, which
-/// leaves the part passed through as it was.
+/// default). `None` when the file did not number all of the table's columns, which leaves the part
+/// passed through as it was.
 pub fn write_table_rels(out: &mut Out, p: &Preserved, columns: Option<&HashMap<u32, u32>>) -> String {
     let parts: Vec<PreservedPart> = p
         .parts
