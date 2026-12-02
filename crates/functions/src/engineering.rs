@@ -677,4 +677,18 @@ mod tests {
         assert!(matches!(ev("BESSELJ", vec![n(50.0), n(3.0)]), Value::Number(_)));
         assert!(matches!(ev("BESSELK", vec![n(30.0), n(5.0)]), Value::Number(_)));
     }
+
+    /// A logical x or order is #VALUE!, written or by reference, while numbers still compute and
+    /// non-numeric text stays #VALUE!. Observed in Excel (#4040).
+    #[test]
+    fn bessel_rejects_logicals() {
+        for f in ["BESSELJ", "BESSELY", "BESSELI", "BESSELK"] {
+            is_err(ev(f, vec![b(true), n(2.0)]), CellError::Value);
+            is_err(ev(f, vec![n(1.0), b(true)]), CellError::Value);
+            is_err(ev(f, vec![rf(Value::Bool(true)), n(2.0)]), CellError::Value);
+            is_err(ev(f, vec![n(1.0), rf(Value::Bool(false))]), CellError::Value);
+            assert!(matches!(ev(f, vec![n(1.0), n(2.0)]), Value::Number(_)), "{f}(1,2)");
+            is_err(ev(f, vec![t("x"), n(2.0)]), CellError::Value);
+        }
+    }
 }
