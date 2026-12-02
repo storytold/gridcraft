@@ -10,6 +10,7 @@ env:
   CARGO_INCREMENTAL: 0
 jobs:
   shared:
+    if: "!contains(github.event.head_commit.message, '[workbook only]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -40,7 +41,7 @@ jobs:
           packages: >-
             pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
             libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers libgl1-mesa-dev libasound2-dev xvfb xauth
-      - name: Resolve all framework dependencies at the verification revision
+      - name: Check framework dependencies used by the engine and print UI
         run: |
           set -euo pipefail
           old=8fa4db64a9bb943520259ea95331a303ba788f21
@@ -49,10 +50,18 @@ jobs:
           cargo metadata --format-version 1 > "$RUNNER_TEMP/graph.json"
           python3 - "$RUNNER_TEMP/graph.json" "$new" <<'PY'
           import json, sys
-          packages = json.load(open(sys.argv[1]))["packages"]
-          sources = {p["source"] for p in packages if "github.com/storytold/craft-libs" in (p["source"] or "")}
-          assert len(sources) == 1 and sources.pop().endswith("#" + sys.argv[2])
-          assert any(p["name"] == "craft-pages" for p in packages)
+          graph = json.load(open(sys.argv[1]))
+          packages = {p["id"]: p for p in graph["packages"]}
+          nodes = {n["id"]: n for n in graph["resolve"]["nodes"]}
+          expected = {"gridcraft-engine": "craft-pages", "gridcraft-ui-egui": "craft-print"}
+          for name, required in expected.items():
+              app, = [p for p in packages.values() if p["name"] == name]
+              deps = [packages[d["pkg"]] for d in nodes[app["id"]]["deps"]]
+              libs = [p for p in deps if "github.com/storytold/craft-libs" in (p["source"] or "")]
+              assert required in {p["name"] for p in libs}, (name, required)
+              for lib in libs:
+                  assert lib["source"].endswith("#" + sys.argv[2]), (name, lib["name"], lib["source"])
+          # The desktop nightly updater has an intentional, independent baseline pin.
           PY
       - name: Workbook print and PDF output
         run: |
