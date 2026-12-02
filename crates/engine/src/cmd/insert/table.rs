@@ -1,7 +1,12 @@
 use super::{
-    Axis, Cell, CellRef, Edit, EngineError, Formula, Json, MAX_ROWS, RangeRef, Result, Session, Sheet, Style, Table, TableColumn, TotalsFn, bad,
-    block, bool_param, edit, json, rewrite, shift_cell_features, str_param, target_range, target_sheet, with,
+    Axis, Cell, CellRef, Ctx, Edit, EngineError, Formula, Json, MAX_ROWS, RangeRef, Result, Session, Sheet, Style, Table, TableColumn, TotalsFn, bad,
+    block, bool_param, check_table_shift, edit, json, rewrite, shift_cell_features, str_param, target_range, target_sheet, with,
 };
+
+#[cfg(test)]
+pub(super) fn compiled() -> bool {
+    true
+}
 
 // ---------------------------------------------------------------- tables
 
@@ -51,7 +56,7 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
             let sh = cx.sheet_mut(sheet)?;
             // The header row pushes the data down one row: never off the end of the sheet.
             let last = RangeRef::new(CellRef::new(MAX_ROWS - 1, r.start.col), CellRef::new(MAX_ROWS - 1, r.end.col));
-            if sh.cells.iter_range(last).any(|(_, x)| x.formula.is_some() || !x.value.is_empty()) {
+            if sh.cells.iter_range(last).any(|(_, x)| x.has_content()) {
                 return Err(EngineError::Other("To prevent possible loss of data, cells can't be pushed off the end of the worksheet.".into()));
             }
             sh.cells.shift_rows_in_cols(r.start.col, r.end.col, r.start.row, 1);
@@ -68,6 +73,13 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
             cx.structural = true;
             RangeRef::new(r.start, CellRef::new((r.end.row + 1).min(MAX_ROWS - 1), r.end.col))
         };
+        let sh = cx.sheet_mut(sheet)?;
+        // As in Excel, the table unmerges the merged cells it covers: a table can't hold them.
+        let merged = sh.merges.len();
+        sh.merges.retain(|m| !m.intersects(&r));
+        if sh.merges.len() != merged {
+            cx.structural = true;
+        }
         let sh = cx.sheet_mut(sheet)?;
         let mut names: Vec<String> = Vec::new();
         // Lower-case names taken, and the next suffix for each header, so that thousands of equal
@@ -188,16 +200,208 @@ pub(super) fn table_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json>
             "bandedCols" => t.banded_cols = on.unwrap_or(!t.banded_cols),
             "firstCol" => t.first_col = on.unwrap_or(!t.first_col),
             "lastCol" => t.last_col = on.unwrap_or(!t.last_col),
-            "header" => {
-                t.filter_button = on.unwrap_or(!t.filter_button);
-                if !t.filter_button {
-                    t.filter.clear();
-                }
-            }
             _ => {}
         }
         Ok(Json::Null)
     })
+}
+
+/// Header Row, as Excel: turning it off drops the header row from the table (the range starts one
+/// row lower and the header cells are cleared), removes the filter, and keeps the column names in
+/// the table definition. Turning it back on restores the row, writes those names into it and shows
+/// the filter buttons again; when the row above is taken (or the table starts in row 1) a row's
+/// worth of cells is inserted for the header instead of refusing.
+pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Result<Json> {
+    let (si, ti) = find_table(s, p)?;
+    edit(s, |cx| {
+        let Some(t) = cx.wb.sheet(si).and_then(|sh| sh.tables.get(ti)) else { return Ok(Json::Null) };
+        let want = on.unwrap_or(!t.header_row);
+        if want == t.header_row {
+            return Ok(Json::Null);
+        }
+        let c0 = t.range.start.col;
+        let c1 = t.range.end.col;
+        if want {
+            let start = t.range.start.row;
+            let names: Vec<String> = t.columns.iter().map(|c| c.name.clone()).collect();
+            // The row above can take the header when it exists, holds nothing in the table's
+            // columns and doesn't belong to another table.
+            let free_above = start.checked_sub(1).is_some_and(|row| {
+                cx.wb.sheet(si).is_some_and(|sh| {
+                    (c0..=c1).all(|c| {
+                        !sh.tables.iter().enumerate().any(|(i, o)| i != ti && o.range.contains(CellRef::new(row, c)))
+                            && sh.cell(CellRef::new(row, c)).is_none_or(|x| x.formula.is_none() && x.value.is_empty())
+                    })
+                })
+            });
+            if free_above {
+                let new_start = start.saturating_sub(1);
+                let Some(t) = cx.wb.sheet_mut(si).and_then(|sh| sh.tables.get_mut(ti)) else { return Ok(Json::Null) };
+                t.range.start.row = new_start;
+                t.header_row = true;
+                t.filter_button = true;
+                let Some(sh) = cx.wb.sheet_mut(si) else { return Ok(Json::Null) };
+                for (i, name) in names.iter().enumerate() {
+                    sh.set_value(CellRef::new(new_start, c0 + i as u32), gridcraft_core::Value::text(name.as_str()));
+                }
+            } else {
+                // Excel inserts a row's worth of cells over the table's columns and shifts the
+                // table down, keeping whatever sits above it (a value typed in A1 stays in A1).
+                let e = Edit::InsertCells { axis: Axis::Rows, range: RangeRef::new(CellRef::new(start, c0), CellRef::new(start, c1)) };
+                let name = {
+                    let sh = cx.wb.sheet(si).ok_or(EngineError::NoDocument)?;
+                    check_table_shift(sh, &e)?;
+                    let bottom = RangeRef::new(CellRef::new(MAX_ROWS - 1, c0), CellRef::new(MAX_ROWS - 1, c1));
+                    if sh.cells.iter_range(bottom).any(|(_, x)| x.formula.is_some() || !x.value.is_empty()) {
+                        return Err(EngineError::Other(
+                            "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet.".into(),
+                        ));
+                    }
+                    sh.name.clone()
+                };
+                let sh = cx.sheet_mut(si)?;
+                sh.cells.shift_rows_in_cols(c0, c1, start, 1);
+                shift_cell_features(sh, &e);
+                rewrite(cx, &name, &e)?;
+                let Some(t) = cx.wb.sheet_mut(si).and_then(|sh| sh.tables.get_mut(ti)) else { return Ok(Json::Null) };
+                t.range.start.row = start;
+                t.header_row = true;
+                t.filter_button = true;
+                let Some(sh) = cx.wb.sheet_mut(si) else { return Ok(Json::Null) };
+                for (i, name) in names.iter().enumerate() {
+                    sh.set_value(CellRef::new(start, c0 + i as u32), gridcraft_core::Value::text(name.as_str()));
+                }
+            }
+        } else {
+            let old_start = t.range.start.row;
+            let data_end = t.range.end.row.saturating_sub(t.totals_row as u32);
+            if data_end <= old_start {
+                return Err(EngineError::Other("A table without data rows needs its header row.".into()));
+            }
+            clear_table_filter(cx, si, ti);
+            let Some(t) = cx.wb.sheet_mut(si).and_then(|sh| sh.tables.get_mut(ti)) else { return Ok(Json::Null) };
+            t.range.start.row = old_start + 1;
+            t.header_row = false;
+            t.filter_button = false;
+            let Some(sh) = cx.wb.sheet_mut(si) else { return Ok(Json::Null) };
+            for c in c0..=c1 {
+                sh.remove_cell(CellRef::new(old_start, c));
+            }
+            // The contextual tab follows an active cell: keep it inside the table when the header
+            // row it was in just disappeared. `cx.sel` belongs to the active sheet, so a table on
+            // another sheet must not move it.
+            if cx.wb.active_sheet() == si && cx.sel.active.row == old_start && (c0..=c1).contains(&cx.sel.active.col) {
+                let at = CellRef::new(old_start + 1, cx.sel.active.col);
+                *cx.sel = crate::selection::Selection { active: at, anchor: at, ranges: vec![RangeRef::new(at, at)] };
+            }
+        }
+        cx.structural = true;
+        Ok(Json::Null)
+    })
+}
+
+/// Filter Button: shows or hides the header dropdowns, as the Table Design box does. Hiding them
+/// keeps the criteria and the hidden rows; Data › Filter removes the filter. It needs a header row.
+pub(super) fn table_filter_button(s: &mut Session, p: &Json, on: Option<bool>) -> Result<Json> {
+    let (si, ti) = find_table(s, p)?;
+    edit(s, |cx| {
+        let want = on.unwrap_or(!cx.wb.sheet(si).and_then(|sh| sh.tables.get(ti)).is_some_and(|t| t.filter_button));
+        set_table_filter_button(cx, si, ti, want)?;
+        Ok(Json::Null)
+    })
+}
+
+/// Applies Filter Button for the Table Design checkbox: it only shows or hides the header
+/// dropdowns. The criteria and the rows they hide stay as they are; removing the filter is
+/// Data › Filter (`toggle_filter`), which also reveals the rows.
+pub(crate) fn set_table_filter_button(cx: &mut Ctx, si: usize, ti: usize, want: bool) -> Result<()> {
+    let Some((header, current)) = cx.wb.sheet(si).and_then(|sh| sh.tables.get(ti)).map(|t| (t.header_row, t.filter_button)) else {
+        return Ok(());
+    };
+    if want && !header {
+        return Err(EngineError::Disabled("table.filterButton".into(), "turn Header Row on first".into()));
+    }
+    if want == current {
+        return Ok(());
+    }
+    if let Some(t) = cx.wb.sheet_mut(si).and_then(|sh| sh.tables.get_mut(ti)) {
+        t.filter_button = want;
+    }
+    cx.structural = true;
+    Ok(())
+}
+
+/// Clears a table's filter (its own `Table::filter` and a sheet AutoFilter covering it) and
+/// reveals the rows those criteria hid. Evaluation is shared with `apply_filter`, so manually
+/// hidden rows that pass the criteria are left hidden; rows another table's criteria hide stay
+/// hidden.
+pub(crate) fn clear_table_filter(cx: &mut Ctx, si: usize, ti: usize) {
+    let Some((full, table_filter, filter_range)) =
+        cx.wb.sheet(si).and_then(|sh| sh.tables.get(ti)).map(|t| (t.range, t.filter.clone(), t.filter_range()))
+    else {
+        return;
+    };
+    let af = cx.wb.sheet(si).and_then(|sh| sh.autofilter.clone());
+    // The sheet AutoFilter hosted on this table's header row is the table's filter too.
+    let hosted = af.as_ref().is_some_and(|a| {
+        a.range.start == full.start
+            && a.range.end.col == full.end.col
+            && (a.range.end.row == full.end.row || Some(a.range.end.row) == filter_range.map(|r| r.end.row))
+    });
+    let mut hide = std::collections::HashSet::new();
+    if let Some(sh) = cx.wb.sheet(si) {
+        if !table_filter.is_empty()
+            && let Some(r) = filter_range
+        {
+            hide.extend(crate::cmd::data::criteria_hide_rows(&cx.wb, sh, r, &table_filter));
+        }
+        if hosted
+            && let Some(a) = &af
+            && !a.criteria.is_empty()
+        {
+            hide.extend(crate::cmd::data::criteria_hide_rows(&cx.wb, sh, a.range, &a.criteria));
+        }
+    }
+    let saved_af = if hosted { None } else { af };
+    {
+        let Some(sh) = cx.wb.sheet_mut(si) else { return };
+        sh.autofilter = saved_af.clone();
+        if let Some(t) = sh.tables.get_mut(ti) {
+            t.filter.clear();
+        }
+        for row in hide {
+            if let Some(info) = sh.rows.get_mut(&row) {
+                info.hidden = false;
+            }
+        }
+    }
+    // Rows another table's criteria hide stay hidden: evaluate each such table's saved criteria
+    // through the live filter, then hide the union once (a later table would unhide what an
+    // earlier one excluded) and put the sheet filter back as it was.
+    let others: Vec<(RangeRef, Vec<(u32, gridcraft_model::FilterCriterion)>)> = cx
+        .wb
+        .sheet(si)
+        .map(|sh| sh.tables.iter().filter(|t| !t.filter.is_empty()).map(|t| (t.range, t.filter.clone())).collect())
+        .unwrap_or_default();
+    if others.is_empty() {
+        return;
+    }
+    let mut excluded: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    for (range, criteria) in others {
+        if let Some(sh) = cx.wb.sheet_mut(si) {
+            sh.autofilter = Some(gridcraft_model::AutoFilter { range, criteria });
+        }
+        crate::cmd::data::apply_filter(&mut cx.wb, si);
+        if let Some(sh) = cx.wb.sheet(si) {
+            excluded.extend((range.start.row.saturating_add(1)..=range.end.row).filter(|r| sh.is_row_hidden(*r)));
+        }
+    }
+    if let Some(sh) = cx.wb.sheet_mut(si) {
+        sh.autofilter = saved_af;
+        for row in excluded {
+            sh.rows.entry(row).or_default().hidden = true;
+        }
+    }
 }
 
 /// Writes the totals row cells (labels and SUBTOTAL formulas).
@@ -211,7 +415,10 @@ fn write_totals(sh: &mut Sheet, ti: usize) {
         let c = CellRef::new(row, t.range.start.col + i as u32);
         if let Some(code) = col.totals.subtotal_code() {
             let f = format!("=SUBTOTAL({code},{}[{}])", t.name, col.name);
-            sh.set_cell(c, Cell { formula: Some(std::sync::Arc::new(Formula::new(&f))), value: gridcraft_core::Value::Empty, style: sh.style_id(c) });
+            sh.set_cell(
+                c,
+                Cell { formula: Some(std::sync::Arc::new(Formula::new(&f))), value: gridcraft_core::Value::Empty, style: sh.style_id(c), py: None },
+            );
         } else if let Some(l) = &col.totals_label {
             sh.set_value(c, gridcraft_core::Value::text(l.as_str()));
         } else {
@@ -285,28 +492,39 @@ pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
         if let Some(t) = cx.sheet_mut(si)?.tables.get_mut(ti) {
             t.name = name.clone();
         }
-        // Structured references follow the rename.
+        // Every reference to the table follows the rename. A bare name that is also a defined
+        // name where it is held resolves to the defined name, so it is not the table; in a
+        // workbook name, that is a workbook-level defined name.
+        let shadowed: Vec<bool> = (0..cx.wb.sheets.len()).map(|i| cx.wb.name(&old, i).is_some()).collect();
+        let shadowed_in_book = cx.wb.names.iter().any(|n| n.scope.is_none() && n.name.eq_ignore_ascii_case(&old));
+        let sheet_of: std::collections::HashMap<String, usize> =
+            cx.wb.sheets.iter().enumerate().map(|(i, s)| (s.name.to_ascii_lowercase(), i)).collect();
+        let rename = |sheet: Option<usize>, e: gridcraft_formula::Expr| {
+            let shadow = sheet.map_or(shadowed_in_book, |i| shadowed.get(i).copied().unwrap_or(false));
+            e.map(&mut |x| match x {
+                gridcraft_formula::Expr::Struct(mut st) if st.table.eq_ignore_ascii_case(&old) => {
+                    st.table = name.clone();
+                    gridcraft_formula::Expr::Struct(st)
+                }
+                gridcraft_formula::Expr::Name(n) if !shadow && n.eq_ignore_ascii_case(&old) => gridcraft_formula::Expr::Name(name.clone()),
+                o => o,
+            })
+        };
+        cx.wb.rewrite_references(&|host, e| rename(host.sheet, e));
+        // A bare PivotTable source binds to a table before a defined name (`pivot::resolve_source`),
+        // so a defined name with the old name doesn't shadow it: it follows the rename regardless.
         for i in 0..cx.wb.sheets.len() {
-            let keys: Vec<(CellRef, std::sync::Arc<Formula>)> =
-                cx.wb.sheets.get(i).map(|s| s.cells.iter().filter_map(|(c, x)| x.formula.clone().map(|f| (c, f))).collect()).unwrap_or_default();
-            // A bare name that is also a defined name resolves to the defined name, so it is not the table.
-            let shadowed = cx.wb.name(&old, i).is_some();
-            let Some(sh) = cx.wb.sheet_mut(i) else { continue };
-            for (c, f) in keys {
-                let Some(e) = f.expr() else { continue };
-                let ne = e.map(&mut |x| match x {
-                    gridcraft_formula::Expr::Struct(mut st) if st.table.eq_ignore_ascii_case(&old) => {
-                        st.table = name.clone();
-                        gridcraft_formula::Expr::Struct(st)
-                    }
-                    gridcraft_formula::Expr::Name(n) if !shadowed && n.eq_ignore_ascii_case(&old) => gridcraft_formula::Expr::Name(name.clone()),
-                    o => o,
-                });
-                if let Some(cell) = sh.cells.get_mut(c) {
-                    cell.formula = Some(std::sync::Arc::new(Formula::from_expr(ne)));
+            let names_old = |src: &str| src.trim().trim_start_matches('=').trim().eq_ignore_ascii_case(&old);
+            if !cx.wb.sheet(i).is_some_and(|sh| sh.pivots.iter().any(|pt| names_old(&pt.source))) {
+                continue;
+            }
+            for pt in &mut cx.sheet_mut(i)?.pivots {
+                if names_old(&pt.source) {
+                    pt.source = name.clone();
                 }
             }
         }
+        crate::cmd::edit::rewrite_python_refs(&mut cx.wb, &|host, e| rename(sheet_of.get(&host.to_ascii_lowercase()).copied(), e))?;
         cx.structural = true;
         Ok(Json::Null)
     })
