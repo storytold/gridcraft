@@ -952,7 +952,15 @@ fn read_format(
                 .and_then(|w| w.parse::<f32>().ok())
                 .map(|w| w / 12700.0)
                 .filter(|width| *width != 0.75 || marker_no_fill || marker_border_color.is_some());
-            let default_marker = match kind {
+            // A scatter group can mix marker-only and line series. The marker-only series keeps
+            // the group's circle default; a line series must not inherit it, or its explicit
+            // circle would be mistaken for the default and dropped on the next save.
+            let marker_kind = if kind == ChartKind::Scatter && series_kind_in(group, kind, ser) == ChartKind::ScatterLines {
+                ChartKind::ScatterLines
+            } else {
+                kind
+            };
+            let default_marker = match marker_kind {
                 ChartKind::Line | ChartKind::LineStacked | ChartKind::LineStacked100 | ChartKind::ScatterLines => Some("none"),
                 ChartKind::LineMarkers | ChartKind::LineStacked100Markers | ChartKind::Scatter => Some("circle"),
                 _ => None,
@@ -1004,8 +1012,13 @@ fn read_format(
                 }
             } else if matches!(kind, ChartKind::Scatter) {
                 // A marker-only scatter group encodes its structural no-line default in `spPr`.
-                // Preserve its marker-only kind instead of turning that XML into a line override.
-                spec.line_width = None;
+                // A series with a real line in that group is still a line series, so keep its
+                // width instead of turning every series into marker-only.
+                spec.line_width = if series_kind_in(group, kind, ser) == ChartKind::ScatterLines {
+                    width.filter(|value| *value != 2.25 && !spec.no_line)
+                } else {
+                    None
+                };
             } else {
                 spec.line_width = width.filter(|value| *value != 2.25 && !spec.no_line);
             }
@@ -3858,6 +3871,26 @@ mod marker_safety_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn marker_only_first_scatter_keeps_a_line_series_explicit_circle() {
+        let mut ch = chart(ChartKind::Scatter);
+        ch.format.series.insert(0, gridcraft_model::ChartSeriesFormat { no_line: true, marker: Some("circle".into()), ..Default::default() });
+        ch.format.series.insert(1, gridcraft_model::ChartSeriesFormat { line_width: Some(2.0), marker: Some("circle".into()), ..Default::default() });
+
+        let xml = write_chart(&Workbook::default(), 0, &ch, "Book");
+        let root = crate::xml::parse(xml.as_bytes()).unwrap();
+        let group = root.path(&["chart", "plotArea", "scatterChart"]).unwrap();
+        let series: Vec<_> = group.kids("ser").collect();
+        assert!(series[0].path(&["spPr", "ln", "noFill"]).is_some());
+        assert_eq!(series[0].path(&["marker", "symbol"]).and_then(|m| m.attr("val")), Some("circle"));
+        assert!(series[1].path(&["spPr", "ln", "solidFill"]).is_some());
+        assert_eq!(series[1].path(&["marker", "symbol"]).and_then(|m| m.attr("val")), Some("circle"));
+
+        let back = read_chart(&root).unwrap().0;
+        assert_eq!(back.format.series[&1].line_width, Some(2.0));
+        assert_eq!(back.format.series[&1].marker.as_deref(), Some("circle"));
     }
 
     #[test]
