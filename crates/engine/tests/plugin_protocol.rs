@@ -96,7 +96,16 @@ fn serve() {
             match p["command"].as_str().unwrap_or("") {
                 "hello" => json!({"result": {"result": {"init": init, "events": seen, "document": p["context"]["document"]}}}),
                 "openFile" => {
-                    json!({"result": {"commands": [write], "open": {"path": q["path"], "label": q["label"], "readOnly": true}, "message": "Opened from the cloud"}})
+                    // The plugin writes the workbook itself before it answers (protocol 1.1).
+                    let hosted = host(
+                        "host/sync",
+                        json!({"actions": [{"op": "set", "path": [{"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": ["Sheet1"]}, {"m": "getRange", "a": ["A1"]}], "prop": "values", "value": "hosted"}]}),
+                    );
+                    if hosted.get("error").is_some() {
+                        json!({"error": {"code": -32000, "message": "host write failed"}})
+                    } else {
+                        json!({"result": {"commands": [write], "open": {"path": q["path"], "label": q["label"], "readOnly": true}, "message": "Opened from the cloud"}})
+                    }
                 }
                 "dialog" => json!({"result": {"commands": [write], "dialog": q["dialog"], "message": "Pick a file", "result": {"listed": 2}}}),
                 other => json!({"error": {"code": -32000, "message": format!("unknown command {other}")}}),
@@ -227,7 +236,7 @@ fn open_results_are_checked_and_returned(dir: &std::path::Path) {
     ] {
         let e = run(&mut s, QUIET, "openFile", json!({"path": path})).unwrap_err();
         assert!(e.contains(why), "{path}: {e}");
-        assert_eq!(a1(&s), Value::Empty, "{path}: nothing ran");
+        assert_eq!(a1(&s), Value::Empty, "{path}: the host write is undone too");
     }
     let dir_xlsx = dir.join("folder.xlsx");
     std::fs::create_dir_all(&dir_xlsx).unwrap();

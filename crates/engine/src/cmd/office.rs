@@ -288,9 +288,11 @@ fn resolve(s: &Session, path: &[Step]) -> R<Obj> {
             (Obj::Workbook, Step::Prop { p }) if p == "names" => Obj::Names,
             (Obj::Names, Step::Method { m, a }) if m == "getItem" || m == "getItemOrNullObject" => {
                 let name = arg_str(a, 0).ok_or_else(|| invalid("getItem needs a name"))?;
+                // `Workbook.names` holds only workbook-scoped definitions; a same-named sheet name
+                // is `worksheet.names`, not this collection.
                 let i = s
                     .active()
-                    .and_then(|d| d.wb.names.iter().position(|n| n.name.eq_ignore_ascii_case(name)))
+                    .and_then(|d| d.wb.names.iter().position(|n| n.scope.is_none() && n.name.eq_ignore_ascii_case(name)))
                     .ok_or_else(|| OfficeError("ItemNotFound", format!("no defined name `{name}`")))?;
                 Obj::Name(i)
             }
@@ -588,8 +590,11 @@ fn load(s: &mut Session, addin: &str, obj: &Obj, props: &[String]) -> R<Json> {
             let items: Vec<Json> = s
                 .active()
                 .map(|d| {
+                    // Only the workbook's own definitions: a sheet-scoped name is
+                    // `worksheet.names`, and both would build the same name-based path.
                     d.wb.names
                         .iter()
+                        .filter(|n| n.scope.is_none())
                         .map(|n| {
                             json!({
                                 "name": n.name,
@@ -783,10 +788,17 @@ fn set(s: &mut Session, obj: &Obj, prop: &str, value: &Json) -> R<()> {
             let d = s.active().ok_or_else(|| OfficeError("GeneralException", "no workbook is open".into()))?;
             let n = d.wb.names.get(*i).cloned().ok_or_else(|| OfficeError("ItemNotFound", "the defined name is gone".into()))?;
             let formula = value.as_str().ok_or_else(|| invalid("a defined name's formula is text"))?;
-            let mut params = json!({"name": n.name, "refersTo": formula});
-            if let Some(scope) = n.scope {
-                let sheet = d.wb.sheets.get(scope).map(|sh| sh.name.clone()).ok_or_else(|| invalid("the name's worksheet is gone"))?;
-                params["scope"] = json!(sheet);
+            let mut params = json!({"name": n.name, "oldName": n.name, "refersTo": formula, "comment": n.comment, "hidden": n.hidden});
+            match n.scope {
+                Some(scope) => {
+                    let sheet = d.wb.sheets.get(scope).map(|sh| sh.name.clone()).ok_or_else(|| invalid("the name's worksheet is gone"))?;
+                    params["scope"] = json!(sheet);
+                    params["oldScope"] = json!(sheet);
+                }
+                None => {
+                    params["scope"] = json!("Workbook");
+                    params["oldScope"] = json!("Workbook");
+                }
             }
             run(s, "formulas.defineName", params)?;
         }
@@ -921,7 +933,7 @@ fn call(s: &mut Session, addin: &str, obj: &Obj, method: &str, args: &[Json]) ->
         (Obj::Name(i), "delete") => {
             let d = s.active().ok_or_else(|| OfficeError("GeneralException", "no workbook is open".into()))?;
             let n = d.wb.names.get(*i).cloned().ok_or_else(|| OfficeError("ItemNotFound", "the defined name is gone".into()))?;
-            let mut params = json!({"name": n.name});
+            let mut params = json!({"name": n.name, "scope": "Workbook"});
             if let Some(scope) = n.scope {
                 let sheet = d.wb.sheets.get(scope).map(|sh| sh.name.clone()).ok_or_else(|| invalid("the name's worksheet is gone"))?;
                 params["scope"] = json!(sheet);

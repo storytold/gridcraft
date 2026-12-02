@@ -162,7 +162,9 @@ impl Precedents<'_> {
             }
             Expr::Name(_) | Expr::Struct(_) => self.dynamic = true,
             // Unknown names (a plugin may provide them later) and volatile plugin functions.
-            Expr::Call(n, _) if gridcraft_functions::lookup(n).is_none() && !is_special(n) && crate::external::get(n).is_none_or(|f| f.volatile()) => {
+            Expr::Call(n, _)
+                if gridcraft_functions::lookup(n).is_none() && !is_special(n) && crate::external::get(n).is_none_or(|f| f.volatile()) =>
+            {
                 self.dynamic = true
             }
             // A range ending in a function's result (`A1:INDEX(B1:B9,n)`), or a chain of plain

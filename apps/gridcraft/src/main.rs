@@ -24,9 +24,9 @@ mod logging;
 #[cfg(target_os = "macos")]
 mod native_menu;
 mod nightly_session;
-mod opener;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod office_web;
+mod opener;
 mod print;
 mod process_identity;
 mod profile_root;

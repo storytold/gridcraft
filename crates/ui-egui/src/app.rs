@@ -7,8 +7,8 @@ use super::state::{AfterSave, NoticeKind, OpenWindow, PendingSave, SaveAnswer, S
 use super::updates_ui;
 use super::{
     CellRef, HashMap, INTERFACE_SCALE_MAX, INTERFACE_SCALE_MIN, Json, Notice, Perf, RangeRef, Session, SheetApp, UiRequest, UiState, backstage,
-    clamp_interface_scale, clean_error, control, desktop_theme, dialogs, editor, floating_pictures, formula_bar, formula_locale, grid, i18n, json,
-    chat_ui, collab_ui, developer_ui, keytips, macro_ui, office_pane, panes, pivot_pane, plugin_ui, printing, ribbon, tabs, text_box, theme, widgets,
+    chat_ui, clamp_interface_scale, clean_error, collab_ui, control, desktop_theme, developer_ui, dialogs, editor, floating_pictures, formula_bar,
+    formula_locale, grid, i18n, json, keytips, macro_ui, office_pane, panes, pivot_pane, plugin_ui, printing, ribbon, tabs, text_box, theme, widgets,
 };
 
 mod clipboard;

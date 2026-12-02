@@ -2,8 +2,6 @@
 
 mod array_export;
 mod cellmetadata;
-mod chat_tests;
-mod ribbon_tests;
 mod chart_book_names;
 mod chart_bool_default;
 mod chart_combo_kinds;
@@ -12,6 +10,7 @@ mod chart_line_percent_stacked;
 mod chart_read_tests;
 mod chart_ref_offsets;
 mod chart_style_roundtrip;
+mod chat_tests;
 mod controls_tests;
 mod csv_tests;
 mod encrypted_tests;
@@ -30,6 +29,7 @@ mod page_order;
 mod passthrough_tests;
 mod phonetic_tests;
 mod pivot_tests;
+mod ribbon_tests;
 mod richdata_tests;
 mod roundtrip;
 mod shape_text_rtl;

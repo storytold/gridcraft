@@ -304,6 +304,9 @@ impl<'h> Evaluator<'h> {
             // A defined name holding a LAMBDA, or a LET-bound lambda.
             match self.name(name) {
                 Ev::L(l) => return self.apply_lambda(&l, args),
+                // An absent name still reaches the plugin lookup below; an error an existing
+                // name produces is the call's own answer.
+                Ev::V(Value::Error(CellError::Name)) => {}
                 Ev::V(Value::Error(x)) => return err(x),
                 _ => {}
             }

@@ -194,8 +194,10 @@ pub fn install_requirements(s: &mut Session, plugin: &str, root: &std::path::Pat
             if seen.contains(&m.id) || installed.len() + failed.len() >= MAX_INSTALLS {
                 continue;
             }
-            seen.push(m.id.clone());
+            // A source-less edge must not mark the dependency visited: a later edge may name a
+            // source the earlier one didn't, and `seen` would suppress that attempt.
             let Some(github) = m.github.clone() else { continue };
+            seen.push(m.id.clone());
             let outcome = (|| -> std::result::Result<Json, String> {
                 let range = Range::parse(&m.version)?;
                 let fetched = fetch(&github, &range)?;
@@ -264,6 +266,13 @@ fn now_blocked(ids: &[String]) -> Vec<String> {
 /// and those of the plugins it unblocked or blocked.
 pub fn load_from(s: &mut Session, id: &str, path: &std::path::Path) -> Result<Json> {
     let before = activity();
+    // The manifest being replaced: a formula may call a function this load removes, so the union
+    // of the old and new names drives the recalculation.
+    let replaced = gridcraft_plugin::read_manifest(path)
+        .ok()
+        .map(|(m, _)| m.id)
+        .and_then(|id| gridcraft_plugin::get(&id).map(|p| p.manifest.functions.iter().map(|f| f.name.clone()).collect::<Vec<_>>()))
+        .unwrap_or_default();
     let plugin = gridcraft_plugin::load(path).map_err(|e| bad(id, e))?;
     // A plugin turned off stays off when it's loaded again.
     if s.prefs.disabled_plugins.contains(&plugin.manifest.id) {
@@ -271,6 +280,7 @@ pub fn load_from(s: &mut Session, id: &str, path: &std::path::Path) -> Result<Js
     }
     let mut names: Vec<String> = plugin.manifest.functions.iter().map(|f| f.name.clone()).collect();
     names.extend(changed_functions(&before));
+    names.extend(replaced);
     recalc_users(s, &names);
     Ok(plugin.info())
 }
@@ -548,6 +558,8 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     let journal_at = s.journal.len();
     let ctx = context(s);
     let reply = gridcraft_plugin::run_command_with(plugin, command, params, ctx, &mut |m, p| super::developer::host_call(s, plugin, m, p));
+    // A batch that fails later must also undo the workbook writes the plugin made while it ran.
+    let host_writes = if reply.as_ref().map_or(false, |r| !r.commands.is_empty()) { before_host.clone() } else { None };
     s.journal.truncate(journal_at);
     if let Some((uid, wb, sel, undo_len)) = before_host
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
@@ -561,9 +573,19 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let reply = reply.map_err(|e| bad(ID, e))?;
     // A file the plugin asks to open must be one GridCraft can open; otherwise the command fails
-    // before anything changed.
+    // before anything changed — including the writes the plugin made while it ran.
     if let Some(o) = &reply.open {
-        check_open(o).map_err(|e| bad(ID, format!("{plugin} › {command}: {e}")))?;
+        if let Err(e) = check_open(o) {
+            if let Some((uid, wb, sel, undo_len)) = host_writes
+                && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
+            {
+                d.undo.truncate(undo_len);
+                d.wb = wb;
+                d.selection = sel;
+                d.calc.rebuild(&d.wb);
+            }
+            return Err(bad(ID, format!("{plugin} › {command}: {e}")));
+        }
     }
     // An Office add-in's command opens its task pane or calls its function: nothing runs here.
     if let Some(office) = reply.office {
@@ -593,6 +615,17 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     s.journal.truncate(journal_len);
+    if failure.is_some()
+        && let Some((uid, wb, sel, undo_len)) = host_writes
+        && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
+    {
+        // The batch's own restore covers the commands it ran; this one covers the writes the
+        // plugin made through `host/sync` before it returned the batch.
+        d.undo.truncate(undo_len);
+        d.wb = wb;
+        d.selection = sel;
+        d.calc.rebuild(&d.wb);
+    }
     if let Some((uid, wb, sel, undo_len)) = before
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
     {

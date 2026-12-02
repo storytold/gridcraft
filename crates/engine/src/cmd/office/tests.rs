@@ -396,3 +396,27 @@ fn range_alignment_and_wrap_are_read_and_written() {
     assert_eq!(bad["error"]["code"], "InvalidArgument");
     assert!(gridcraft_plugin::unload(&id));
 }
+
+#[test]
+fn editing_a_name_keeps_its_metadata_and_deleting_it_keeps_other_scopes() {
+    let _g = serial();
+    let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000b", "ReadWriteDocument");
+    let mut s = session();
+    s.execute("formulas.defineName", json!({"name": "Rate", "refersTo": "=Sheet1!$B$2", "comment": "source", "hidden": true})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "refersTo": "=Sheet1!$A$1", "scope": "Sheet1"})).unwrap();
+    let name = json!([{"p": "workbook"}, {"p": "names"}, {"m": "getItem", "a": ["Rate"]}]);
+    let out = sync(&mut s, &id, json!([{"op": "set", "path": name, "prop": "formula", "value": "=Sheet1!$A$2"}]));
+    assert!(out.get("error").is_none(), "{out}");
+    let names = &s.active().unwrap().wb.names;
+    let edited = names.iter().find(|n| n.name == "Rate" && n.scope.is_none()).expect("workbook name");
+    assert_eq!(edited.formula, "Sheet1!$A$2");
+    assert_eq!(edited.comment, "source");
+    assert!(edited.hidden, "the add-in's edit keeps the name hidden");
+
+    let out = sync(&mut s, &id, json!([{"op": "call", "path": name, "method": "delete"}]));
+    assert!(out.get("error").is_none(), "{out}");
+    let names = &s.active().unwrap().wb.names;
+    assert!(!names.iter().any(|n| n.name == "Rate" && n.scope.is_none()), "the workbook name is gone");
+    assert!(names.iter().any(|n| n.name == "Rate" && n.scope == Some(0)), "the sheet's name stays");
+    assert!(gridcraft_plugin::unload(&id));
+}

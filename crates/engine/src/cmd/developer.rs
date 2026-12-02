@@ -484,7 +484,7 @@ fn record_macro(s: &mut Session, p: &Json) -> Result<Json> {
         s.recording = Some(s.journal.len());
         return Ok(json!({"recording": true}));
     }
-    let Some(start) = s.recording.take() else { return Ok(json!({"recording": false})) };
+    let Some(start) = s.recording else { return Ok(json!({"recording": false})) };
     let steps: Vec<Json> = s
         .journal
         .iter()
@@ -506,6 +506,7 @@ fn record_macro(s: &mut Session, p: &Json) -> Result<Json> {
         .map(|t| format!("{}\r\n\r\n", t.trim_end()))
         .unwrap_or_default();
     call(s, ID, &plugin, "macros/saveModule", json!({"name": module, "source": format!("{before}{source}")}))?;
+    s.recording = None;
     Ok(json!({"recording": false, "module": module, "source": source, "steps": steps.len()}))
 }
 

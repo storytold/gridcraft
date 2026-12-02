@@ -32,10 +32,10 @@ mod host;
 mod host_save;
 #[cfg(any(target_arch = "wasm32", test))]
 mod hostmode;
-#[cfg(any(target_arch = "wasm32", test))]
-mod prefs;
 #[cfg(target_arch = "wasm32")]
 mod live;
+#[cfg(any(target_arch = "wasm32", test))]
+mod prefs;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
