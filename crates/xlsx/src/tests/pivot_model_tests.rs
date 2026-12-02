@@ -969,6 +969,20 @@ fn pivots_with_different_names_stay_separate() {
 }
 
 #[test]
+fn a_cache_id_taken_by_another_pivot_is_rejected_before_the_report_is_written() {
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let mut second = spec();
+    second.name = "ModelPivot2".into();
+    let err = attach_model_pivot(&mut wb, "Pivot", at("A12"), &second, &report(), None).unwrap_err();
+    assert!(err.to_string().contains("cache id"), "{err:?}");
+    assert!(wb.sheet(1).unwrap().cell(at("A12")).is_none(), "the rejected pivot must not write report cells");
+    let parts = entries(&write_xlsx(&wb).unwrap());
+    assert_eq!(pivot_parts(&parts, "xl/pivotTables", "pivotTable").len(), 1);
+    assert_eq!(text(&parts, "xl/workbook.xml").matches("<pivotCache ").count(), 1);
+}
+
+#[test]
 fn a_stale_pivot_part_is_replaced_without_leaving_dangling_relationships() {
     let mut wb = workbook();
     attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();

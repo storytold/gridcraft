@@ -1196,6 +1196,17 @@ fn pivot_part_named<'a>(p: &'a Preserved, name: &str) -> Option<&'a PreservedPar
     })
 }
 
+/// A kept PivotTable definition that already uses `cache_id`.
+fn pivot_part_with_cache_id<'a>(p: &'a Preserved, cache_id: u32) -> Option<&'a PreservedPart> {
+    p.parts.iter().find(|part| {
+        let lower = part.name.to_ascii_lowercase();
+        if !lower.starts_with("xl/pivottables/") || !lower.ends_with(".xml") {
+            return false;
+        }
+        crate::xml::parse(&part.data).is_ok_and(|root| root.name == "pivotTableDefinition" && root.attr_u32("cacheId") == Some(cache_id))
+    })
+}
+
 /// The PivotTable definition part named `name` and the cache it uses, recovered from the part's
 /// own `pivotCacheDefinition` relationship.
 fn existing_pivot(p: &Preserved, name: &str) -> Option<ExistingPivot> {
@@ -1313,6 +1324,21 @@ pub fn attach_model_pivot(
     let mut spec = spec.clone();
     spec.cache_id = spec.cache_id.max(1);
     let spec = &spec;
+    let existing = wb.preserved.as_deref().and_then(|p| existing_pivot(p, &spec.name));
+    let reused = match &existing {
+        Some(ExistingPivot::Usable { table_part, cache_part, cache_id }) => Some((table_part.clone(), cache_part.clone(), *cache_id)),
+        _ => None,
+    };
+    let effective_id = reused.as_ref().map_or(spec.cache_id, |(_, _, id)| *id);
+    if let Some(p) = wb.preserved.as_deref()
+        && let Some(owner) = pivot_part_with_cache_id(p, effective_id)
+        && crate::xml::parse(&owner.data)
+            .ok()
+            .and_then(|root| root.attr("name").map(str::to_string))
+            .is_none_or(|name| !name.eq_ignore_ascii_case(&spec.name))
+    {
+        return Err(IoError::Format(format!("the cache id {effective_id} is already used by another PivotTable")));
+    }
     validate_spec(spec)?;
     let sheet_index = wb.sheet_index(sheet).ok_or_else(|| IoError::Format(format!("there is no sheet named \"{sheet}\"")))?;
     if !location.is_valid() {
@@ -1330,16 +1356,11 @@ pub fn attach_model_pivot(
     }
     write_report(wb, sheet_index, location, report)?;
 
-    // A field-list pane re-applies one pivot as its fields change, so update the pivot the workbook
-    // already keeps under this name instead of accumulating a second definition and cache.
-    let existing = wb.preserved.as_deref().and_then(|p| existing_pivot(p, &spec.name));
+    // A field-list pane re-applies one pivot as its fields change; `existing` was read before the
+    // report was written, and a stale definition is dropped before the new one is created.
     if let Some(ExistingPivot::Stale { table_part }) = &existing {
         drop_stale_pivot(wb, table_part);
     }
-    let reused = match existing {
-        Some(ExistingPivot::Usable { table_part, cache_part, cache_id }) => Some((table_part, cache_part, cache_id)),
-        _ => None,
-    };
     let updating = reused.is_some();
     // The definition carries the id the file already uses, so it keeps matching its
     // `<pivotCaches>` entry.

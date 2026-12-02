@@ -1202,7 +1202,7 @@ fn options(ui: &mut Ui, lang: &i18n::Language, draft: &mut Draft) -> bool {
             "tabular" => lang.tr("Tabular"),
             _ => lang.tr("Compact"),
         };
-        let combo = craft_ui::ComboBox::from_id_salt("model_pivot_layout").selected_text(selected).show_ui(ui, |ui| {
+        let combo = egui::ComboBox::from_id_salt("model_pivot_layout").selected_text(selected).show_ui(ui, |ui| {
             for (label, value) in [("Compact", "compact"), ("Outline", "outline"), ("Tabular", "tabular")] {
                 if ui.selectable_label(draft.layout == value, lang.tr(label)).clicked() && draft.layout != value {
                     draft.layout = value.to_string();
