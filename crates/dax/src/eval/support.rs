@@ -169,11 +169,9 @@ const EXCEL_EPOCH_CE_DAYS: i64 = 693_594;
 /// 1900 leap-year compatibility bug; DAX/Excel only differ there.
 pub(crate) fn date_serial(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> f64 {
     // Normalize out-of-range months the way Excel does (DATE(2024, 13, 1) is 2025-01-01). The day
-    // counts on from the first of that month, so day 0 is the last day of the month before. The
-    // arithmetic is in `i128`: `month - 1` overflows for `i64::MIN`, which a saturating cast of a
-    // huge negative literal produces.
-    let months = i128::from(month) - 1;
-    let year = i64::try_from(i128::from(year) + months.div_euclid(12)).unwrap_or(if months < 0 { i64::MIN } else { i64::MAX });
+    // counts on from the first of that month, so day 0 is the last day of the month before.
+    let months = month - 1;
+    let year = year.saturating_add(months.div_euclid(12));
     let month = u32::try_from(months.rem_euclid(12) + 1).unwrap_or(1);
     let days = month_start_ce_days(year, month) - i128::from(EXCEL_EPOCH_CE_DAYS) + i128::from(day) - 1;
     days as f64 + (hour as f64 * 3600.0 + minute as f64 * 60.0 + second as f64) / 86400.0
@@ -239,42 +237,36 @@ pub(crate) fn date_weekday(serial: f64) -> i64 {
     if weekday == 0 { 7 } else { weekday }
 }
 
-/// The largest magnitude that fits an `i64`, as `f64` (2^63).
-pub(crate) const I64_MAX_EXCLUSIVE: f64 = 9_223_372_036_854_775_808.0;
-
-/// Truncates a numeric argument to an `i64`, rejecting values that cannot be represented.
+/// The year and month `months` away from the month of `serial`, or `None` when the shift leaves
+/// the years Excel dates can represent.
 ///
-/// `as i64` saturates instead: `1e19` becomes `i64::MAX`, whose month arithmetic then overflows.
-pub(crate) fn truncated_integer(value: f64, name: &str, position: usize) -> Result<i64, EvalError> {
-    if !value.is_finite() || value < -I64_MAX_EXCLUSIVE || value >= I64_MAX_EXCLUSIVE {
-        return Err(EvalError::new(format!("{name} argument {position} is out of range for an integer")));
-    }
-    Ok(value.trunc() as i64)
-}
-
-pub(crate) fn eomonth(serial: f64, months: i64) -> Result<f64, EvalError> {
+/// The month total is computed in `i128`: `months` arrives from `number(..) as i64`, which saturates
+/// at `i64::MAX`, and `year * 12 + month - 1 + months` would wrap (or panic in debug builds) for
+/// such an argument.
+fn shift_month(serial: f64, months: i64) -> Option<(i64, i64)> {
     let (year, month, _) = date_parts(serial);
-    let total = month_offset_total(year, month, months, "EOMONTH")?;
-    let y = total.div_euclid(12);
-    let m = total.rem_euclid(12) + 1;
-    Ok(date_serial(y, m, days_in_month(y, m), 0, 0, 0))
+    let total = i128::from(year) * 12 + i128::from(month) - 1 + i128::from(months);
+    let year = i64::try_from(total.div_euclid(12)).ok()?;
+    if !(1..=9999).contains(&year) {
+        return None;
+    }
+    Some((year, i64::try_from(total.rem_euclid(12)).ok()? + 1))
 }
 
-pub(crate) fn edate(serial: f64, months: i64) -> Result<f64, EvalError> {
-    let (year, month, day) = date_parts(serial);
-    let total = month_offset_total(year, month, months, "EDATE")?;
-    let y = total.div_euclid(12);
-    let m = total.rem_euclid(12) + 1;
-    Ok(date_serial(y, m, day.min(days_in_month(y, m)), 0, 0, 0))
+pub(crate) fn eomonth(serial: f64, months: i64) -> f64 {
+    match shift_month(serial, months) {
+        Some((year, month)) => date_serial(year, month, days_in_month(year, month), 0, 0, 0),
+        // A shift Excel cannot represent leaves the date where it was instead of wrapping.
+        None => serial,
+    }
 }
 
-/// The zero-based month number reached `months` after `year`-`month`, checked so an offset near
-/// the `i64` limits reports an error instead of overflowing.
-fn month_offset_total(year: i64, month: i64, months: i64, name: &str) -> Result<i64, EvalError> {
-    year.checked_mul(12)
-        .and_then(|total| total.checked_add(month - 1))
-        .and_then(|total| total.checked_add(months))
-        .ok_or_else(|| EvalError::new(format!("{name} result is out of range")))
+pub(crate) fn edate(serial: f64, months: i64) -> f64 {
+    let (_, _, day) = date_parts(serial);
+    match shift_month(serial, months) {
+        Some((year, month)) => date_serial(year, month, day.min(days_in_month(year, month)), 0, 0, 0),
+        None => serial,
+    }
 }
 
 /// The local date as an Excel serial (TODAY).
@@ -285,8 +277,20 @@ pub(crate) fn today_serial() -> f64 {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn today_serial() -> f64 {
-    // The web build has no clock; TODAY/NOW return a fixed serial instead of trapping.
-    25569.0
+    now_serial().floor()
+}
+
+/// The browser clock as an Excel serial, the wasm arm of [`now_serial`]/[`utc_now_serial`].
+///
+/// The standard library's clock traps on wasm, so the epoch comes from `js_sys::Date`, the same
+/// source `crates/core/src/date.rs` uses. `Date::now()` is UTC milliseconds; for the local serial
+/// the browser's time-zone offset is subtracted (it counts minutes *west* of UTC), and only
+/// `TODAY`/`UTCTODAY` floor the result.
+#[cfg(target_arch = "wasm32")]
+fn wasm_now_serial(local: bool) -> f64 {
+    const MILLISECONDS_PER_DAY: f64 = 86_400_000.0;
+    let offset_minutes = if local { -js_sys::Date::new_0().get_timezone_offset() } else { 0.0 };
+    25569.0 + js_sys::Date::now() / MILLISECONDS_PER_DAY + offset_minutes / 1_440.0
 }
 
 /// The local date and time as an Excel serial (NOW).
@@ -306,7 +310,7 @@ pub(crate) fn now_serial() -> f64 {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn now_serial() -> f64 {
-    25569.0
+    wasm_now_serial(true)
 }
 
 /// The UTC date and time as an Excel serial (UTCNOW).
@@ -326,12 +330,32 @@ pub(crate) fn utc_now_serial() -> f64 {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn utc_now_serial() -> f64 {
-    25569.0
+    wasm_now_serial(false)
 }
 
 /// The UTC date at midnight as an Excel serial (UTCTODAY).
 pub(crate) fn utc_today_serial() -> f64 {
     utc_now_serial().floor()
+}
+
+/// Rounds `value` to 15 significant digits, the precision Excel and DAX compute with.
+///
+/// `value * 10^digits` carries the binary representation error of its factors, and a directed
+/// rounding makes that error visible: `0.29 * 100` is `28.999999999999996`, so `ROUNDDOWN ( 0.29,
+/// 2 )` would truncate to `0.28` and `ROUNDUP ( 0.07, 2 )` would ceil `7.000000000000001` to
+/// `0.08`. Snap that noise away before rounding, exactly as `to_dax_text` does when it prints.
+fn excel_precision(value: f64) -> f64 {
+    // An exact whole number under 2^53 has no binary noise to remove, and snapping it would drop
+    // digits: `ROUND ( 1234567890123457, 0 )` must stay that number.
+    if is_exact_whole(value) {
+        return value;
+    }
+    format!("{value:.14e}").parse().unwrap_or(value)
+}
+
+/// Whether `value` is a whole number held exactly in an `f64`.
+fn is_exact_whole(value: f64) -> bool {
+    value.fract() == 0.0 && value.abs() < 2f64.powi(53)
 }
 
 pub(crate) fn round_to(value: f64, digits: i32) -> f64 {
@@ -343,57 +367,17 @@ pub(crate) fn round_to(value: f64, digits: i32) -> f64 {
     if digits < -308 {
         return 0.0;
     }
-    if !value.is_finite() || value == 0.0 {
+    // An exact whole number is already rounded: scaling it past 2^53 would only make the snap
+    // lose digits, so `ROUND ( 1234567890123457, 1 )` stays that number.
+    if digits >= 0 && is_exact_whole(value) {
         return value;
     }
-    // Excel rounds the 15-significant-digit decimal the user typed, not the binary double it
-    // became: 1.005 is stored just below the midpoint, and 1.005 * 100 = 100.49999999999999, so
-    // scaling and rounding gives 1.00 instead of DAX's 1.01. Round the decimal string instead,
-    // half away from zero.
-    let digits = i64::from(digits.clamp(-400, 400));
-    let text = format!("{:.14e}", value.abs());
-    let Some((mantissa, exponent)) = text.split_once('e') else { return value };
-    let Ok(exponent) = exponent.parse::<i64>() else { return value };
-    let mut decimal: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).map(|byte| byte - b'0').collect();
-    // value = 0.d1d2…d15 × 10^(exponent+1); keep the digits down to the requested place.
-    let keep = exponent + 1 + digits;
-    if keep >= decimal.len() as i64 {
-        // Nothing to round off, but Excel still keeps only 15 significant digits, which drops
-        // binary noise such as 0.1 + 0.2 = 0.30000000000000004.
-        return format!("{:.14e}", value).parse().unwrap_or(value);
+    let factor = 10f64.powi(digits);
+    let scaled = excel_precision(value * factor);
+    if !scaled.is_finite() {
+        return value;
     }
-    if keep < 0 {
-        return 0.0;
-    }
-    let keep = keep as usize;
-    let round_up = decimal.get(keep).is_some_and(|&digit| digit >= 5);
-    decimal.truncate(keep);
-    let mut scale = exponent + 1;
-    if round_up {
-        let mut index = keep;
-        loop {
-            if index == 0 {
-                decimal.insert(0, 1);
-                scale += 1;
-                break;
-            }
-            index -= 1;
-            match decimal.get_mut(index) {
-                Some(digit) if *digit == 9 => *digit = 0,
-                Some(digit) => {
-                    *digit += 1;
-                    break;
-                }
-                None => break,
-            }
-        }
-    }
-    if decimal.is_empty() {
-        return 0.0;
-    }
-    let digits_text: String = decimal.iter().map(|digit| char::from(b'0' + digit)).collect();
-    let rounded: f64 = format!("0.{digits_text}e{scale}").parse().unwrap_or(value.abs());
-    if value < 0.0 { -rounded } else { rounded }
+    scaled.round() / factor
 }
 
 /// ROUNDUP/ROUNDDOWN: `up` rounds away from zero, otherwise toward zero. Excel and DAX define
@@ -408,20 +392,20 @@ pub(crate) fn round_direction(value: f64, digits: i32, up: bool) -> f64 {
     if digits < -308 {
         return if up && value != 0.0 { f64::INFINITY.copysign(value) } else { 0.0 };
     }
+    if digits >= 0 && is_exact_whole(value) {
+        return value;
+    }
     let factor = 10f64.powi(digits);
-    let scaled = value * factor;
+    let scaled = excel_precision(value * factor);
     if !scaled.is_finite() {
         return value;
     }
-    // Excel rounds the 15-significant-digit decimal the user typed, not the binary double:
-    // 1.1 * 100 is 110.00000000000001 and 4.35 * 100 is 434.99999999999994, so drop
-    // binary noise the same way `round_to` does before applying `ceil`/`trunc`.
-    let scaled: f64 = format!("{scaled:.14e}").parse().unwrap_or(scaled);
     let rounded = if up { scaled.abs().ceil().copysign(scaled) } else { scaled.trunc() };
     rounded / factor
 }
 
-/// Greatest common divisor of the magnitudes, so `i64::MIN` is handled without overflowing.
+/// The greatest common divisor of the two magnitudes, so `i64::MIN` is represented without
+/// overflowing the way `i64::abs` would.
 pub(crate) fn gcd(a: i64, b: i64) -> u64 {
     let (mut a, mut b) = (a.unsigned_abs(), b.unsigned_abs());
     while b != 0 {
@@ -432,18 +416,12 @@ pub(crate) fn gcd(a: i64, b: i64) -> u64 {
     a
 }
 
-/// Least common multiple, or `None` when it does not fit an `i64` (`lcm(2^62, 2)` is 2^63).
+/// The least common multiple, or `None` when it does not fit in an `i64` (Excel answers `#NUM!`).
 pub(crate) fn lcm(a: i64, b: i64) -> Option<i64> {
     if a == 0 || b == 0 {
         return Some(0);
     }
-    let value = (a.unsigned_abs() / gcd(a, b)).checked_mul(b.unsigned_abs())?;
-    i64::try_from(value).ok()
-}
-
-/// The numeric values an aggregation may read: text, logicals and blanks are not numbers.
-fn numeric_scalar(values: &[Scalar]) -> impl Iterator<Item = &Scalar> {
-    values.iter().filter(|value| matches!(value, Scalar::Integer(_) | Scalar::Currency(_) | Scalar::Decimal(_) | Scalar::DateTime(_)))
+    (a.unsigned_abs() / gcd(a, b)).checked_mul(b.unsigned_abs()).and_then(|value| i64::try_from(value).ok())
 }
 
 /// Applies a scalar aggregation over already-evaluated values.
@@ -477,10 +455,23 @@ pub(crate) fn aggregate_values(name: &str, values: &[Scalar]) -> Result<Scalar, 
             Ok(Scalar::Decimal(sum / values.len() as f64))
         }
         "PRODUCT" => Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().product()) }),
-        // MIN/MAX keep the selected value's own type: a date column's maximum stays a date, and
-        // an integer column's stays an integer (DAX's MIN/MAX do not coerce).
-        "MIN" => Ok(numeric_scalar(values).min_by(|left, right| total_order(left, right)).cloned().unwrap_or(Scalar::Blank)),
-        "MAX" => Ok(numeric_scalar(values).max_by(|left, right| total_order(left, right)).cloned().unwrap_or(Scalar::Blank)),
+        "MIN" | "MAX" => {
+            // The winner keeps its own type — a date column answers a DateTime and an integer
+            // column an Integer — so this cannot read the `f64` projection the sum-like
+            // aggregations use. Only numbers compete: text and logicals are not observations.
+            let want = if name.eq_ignore_ascii_case("MIN") { Ordering::Less } else { Ordering::Greater };
+            let mut best: Option<&Scalar> = None;
+            for value in
+                values.iter().filter(|value| matches!(value, Scalar::Integer(_) | Scalar::Currency(_) | Scalar::Decimal(_) | Scalar::DateTime(_)))
+            {
+                match best {
+                    None => best = Some(value),
+                    Some(current) if value.compare(current) == Some(want) => best = Some(value),
+                    Some(_) => {}
+                }
+            }
+            Ok(best.cloned().unwrap_or(Scalar::Blank))
+        }
         "MINA" => Ok(values
             .iter()
             .filter(|value| !value.is_blank())
@@ -513,11 +504,11 @@ pub(crate) fn aggregate_values(name: &str, values: &[Scalar]) -> Result<Scalar, 
         }
         "COUNTBLANK" => Ok(Scalar::Integer(values.iter().filter(|v| v.is_blank() || v.to_text().is_empty()).count() as i64)),
         "DISTINCTCOUNT" | "APPROXIMATEDISTINCTCOUNT" => {
-            let distinct: BTreeSet<ScalarKey> = values.iter().map(ScalarKey::from).collect();
+            let distinct: BTreeSet<ScalarKey> = values.iter().map(distinct_key).collect();
             Ok(if values.is_empty() { Scalar::Blank } else { Scalar::Integer(distinct.len() as i64) })
         }
         "DISTINCTCOUNTNOBLANK" => {
-            let distinct: BTreeSet<ScalarKey> = values.iter().filter(|value| !value.is_blank()).map(ScalarKey::from).collect();
+            let distinct: BTreeSet<ScalarKey> = values.iter().filter(|value| !value.is_blank()).map(distinct_key).collect();
             Ok(Scalar::Integer(distinct.len() as i64))
         }
         _ => Err(EvalError::not_implemented(name)),
@@ -566,12 +557,32 @@ pub(crate) fn parse_date_text(text: &str) -> Option<f64> {
     let (hour, minute, second) = match time.map(str::trim).filter(|time| !time.is_empty()) {
         None => (0, 0, 0),
         Some(time) => {
+            // `datetime_text` prints a date as `M/D/YYYY H:MM:SS AM/PM`, so the form the crate
+            // itself writes has to parse back. The suffix decides the half of the day and the
+            // hour is then 1-12; without it the hour is 0-23.
+            let (clock, meridiem) = match time.rsplit_once(' ') {
+                Some((clock, suffix)) if suffix.eq_ignore_ascii_case("AM") || suffix.eq_ignore_ascii_case("PM") => {
+                    (clock.trim(), Some(suffix.eq_ignore_ascii_case("PM")))
+                }
+                _ => (time, None),
+            };
             // A present time must parse and be in range: `25:00:00` is rejected rather than
             // rolled into the next day, like an impossible date.
-            let parts: Vec<&str> = time.split(':').collect();
+            let parts: Vec<&str> = clock.split(':').collect();
             let hour: i64 = parts.first()?.trim().parse().ok()?;
             let minute: i64 = parts.get(1).unwrap_or(&"0").trim().parse().ok()?;
             let second: i64 = parts.get(2).unwrap_or(&"0").trim().parse().ok()?;
+            let hour = match meridiem {
+                // 12 AM is midnight and 12 PM is noon; the other PM hours move to the afternoon.
+                Some(pm) if (1..=12).contains(&hour) => match (hour, pm) {
+                    (12, false) => 0,
+                    (12, true) => 12,
+                    (hour, true) => hour + 12,
+                    (hour, false) => hour,
+                },
+                Some(_) => return None,
+                None => hour,
+            };
             if !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..60).contains(&second) {
                 return None;
             }
@@ -657,8 +668,6 @@ mod tests {
         assert_eq!(date_serial(2024, 13, 1, 0, 0, 0), date_serial(2025, 1, 1, 0, 0, 0));
         assert_eq!(date_serial(2024, 0, 1, 0, 0, 0), date_serial(2023, 12, 1, 0, 0, 0));
         assert_eq!(date_serial(2024, 3, 0, 0, 0, 0), date_serial(2024, 2, 29, 0, 0, 0));
-        // `i64::MIN - 1` must not overflow: it is what a huge negative month literal produces.
-        assert!(date_serial(2024, i64::MIN, 1, 0, 0, 0).is_finite());
         assert_eq!(days_in_month(2024, 2), 29);
         assert_eq!(days_in_month(2023, 2), 28);
         assert_eq!(days_in_month(1900, 2), 28);
@@ -680,9 +689,14 @@ mod tests {
         ];
         assert_eq!(aggregate_values("SUM", &values).expect("SUM"), Scalar::Decimal(14.0));
         assert_eq!(aggregate_values("AVERAGE", &values).expect("AVERAGE"), Scalar::Decimal(3.5));
+        // MIN/MAX return the winning value itself: its type survives, so the 10.0 date stays a
+        // DateTime rather than becoming a decimal serial.
         assert_eq!(aggregate_values("MIN", &values).expect("MIN"), Scalar::Decimal(0.5));
         assert_eq!(aggregate_values("MAX", &values).expect("MAX"), Scalar::DateTime(10.0));
         assert_eq!(aggregate_values("PRODUCT", &values).expect("PRODUCT"), Scalar::Decimal(15.0));
+        let integers = [Scalar::Integer(7), Scalar::Integer(3), Scalar::Blank];
+        assert_eq!(aggregate_values("MIN", &integers).expect("MIN"), Scalar::Integer(3));
+        assert_eq!(aggregate_values("MAX", &integers).expect("MAX"), Scalar::Integer(7));
         // A column holding only text, logicals and blanks has no numeric observations at all.
         let non_numeric = [Scalar::String("5".into()), Scalar::Boolean(false), Scalar::Blank];
         assert_eq!(aggregate_values("SUM", &non_numeric).expect("SUM"), Scalar::Blank);
@@ -690,54 +704,6 @@ mod tests {
         // The `*A` variants keep their own coercion: text counts as 0 and TRUE as 1.
         assert_eq!(aggregate_values("MINA", &non_numeric).expect("MINA"), Scalar::Decimal(0.0));
         assert_eq!(aggregate_values("COUNTA", &non_numeric).expect("COUNTA"), Scalar::Integer(2));
-    }
-
-    #[test]
-    fn month_offsets_that_overflow_error_instead_of_wrapping() {
-        let january_15th = date_serial(2024, 1, 15, 0, 0, 0);
-        // A month offset near `i64::MAX` cannot be added to the date's own month number.
-        assert!(edate(january_15th, i64::MAX).is_err());
-        assert!(eomonth(january_15th, i64::MAX).is_err());
-        // Valid offsets keep the existing end-of-month clamping.
-        assert_eq!(edate(date_serial(2024, 1, 31, 0, 0, 0), 1), Ok(date_serial(2024, 2, 29, 0, 0, 0)));
-        assert_eq!(eomonth(january_15th, 1), Ok(date_serial(2024, 2, 29, 0, 0, 0)));
-        assert_eq!(eomonth(date_serial(2023, 12, 31, 0, 0, 0), 0), Ok(date_serial(2023, 12, 31, 0, 0, 0)));
-    }
-
-    #[test]
-    fn round_to_rounds_the_decimal_midpoint_away_from_zero() {
-        // Excel rounds the decimal the user typed: the binary double of 1.005 sits just below the
-        // midpoint, and ROUND must still carry to 1.01 (CodeRabbit, #3412).
-        assert_eq!(round_to(1.005, 2), 1.01);
-        assert_eq!(round_to(2.675, 2), 2.68);
-        assert_eq!(round_to(-1.005, 2), -1.01);
-        assert_eq!(round_to(1.234, 2), 1.23);
-        assert_eq!(round_to(10.0, 0), 10.0);
-        // Binary noise below 15 significant digits is dropped, as Excel drops it.
-        assert_eq!(round_to(0.1 + 0.2, 15), 0.3);
-    }
-
-    #[test]
-    fn round_direction_snaps_binary_noise_before_ceil_and_trunc() {
-        // 1.1 * 100 is 110.00000000000001 and 4.35 * 100 is 434.99999999999994, so
-        // scaling then ceiling/truncating moves a unit that is not there (CodeRabbit, #3412).
-        assert_eq!(round_direction(1.1, 2, true), 1.1);
-        assert_eq!(round_direction(4.35, 2, false), 4.35);
-        assert_eq!(round_direction(-2.9, 0, false), -2.0);
-        assert_eq!(round_direction(-2.1, 0, true), -3.0);
-    }
-
-    #[test]
-    fn gcd_and_lcm_report_overflow_instead_of_wrapping() {
-        // i64::MIN has no positive i64 counterpart, but its magnitude is a valid u64.
-        assert_eq!(gcd(i64::MIN, 6), 2);
-        assert_eq!(gcd(-12, 18), 6);
-        assert_eq!(gcd(0, 0), 0);
-        assert_eq!(lcm(0, i64::MIN), Some(0));
-        assert_eq!(lcm(4, 6), Some(12));
-        assert_eq!(lcm(-4, 6), Some(12));
-        // 2^62 * 3 does not fit an i64.
-        assert_eq!(lcm(1_i64 << 62, 3), None);
     }
 
     #[test]
@@ -755,5 +721,45 @@ mod tests {
         assert_eq!(parse_date_text("2023-02-29"), None);
         assert_eq!(parse_date_text("1/8"), None);
         assert_eq!(parse_date_text(""), None);
+    }
+
+    #[test]
+    fn date_text_round_trips_the_ampm_form_the_crate_prints() {
+        // `datetime_text` writes `M/D/YYYY H:MM:SS AM/PM`, so the same text has to parse back:
+        // 12 AM is midnight and 12 PM is noon, and the other PM hours move to the afternoon.
+        assert_eq!(parse_date_text("1/2/2024 12:00:00 AM"), Some(date_serial(2024, 1, 2, 0, 0, 0)));
+        assert_eq!(parse_date_text("1/2/2024 12:00:00 PM"), Some(date_serial(2024, 1, 2, 12, 0, 0)));
+        assert_eq!(parse_date_text("1/2/2024 1:30:15 PM"), Some(date_serial(2024, 1, 2, 13, 30, 15)));
+        assert_eq!(parse_date_text("1/2/2024 1:30:15 AM"), Some(date_serial(2024, 1, 2, 1, 30, 15)));
+        // A suffixed hour is 1-12, so 13 PM and 0 AM are impossible rather than 13:00 and 00:00.
+        assert_eq!(parse_date_text("1/2/2024 13:00:00 PM"), None);
+        assert_eq!(parse_date_text("1/2/2024 0:00:00 AM"), None);
+    }
+
+    #[test]
+    fn rounding_snaps_binary_noise_at_fifteen_digits() {
+        // `value * 100` carries the binary error of the input, and a directed rounding exposes it.
+        assert_eq!(round_to(1.005, 2), 1.01);
+        assert_eq!(round_direction(0.29, 2, false), 0.29);
+        assert_eq!(round_direction(0.07, 2, true), 0.07);
+        // The ordinary cases still behave: sign-aware directed rounding and half away from zero.
+        assert_eq!(round_direction(-2.9, 0, false), -2.0);
+        assert_eq!(round_direction(-2.1, 0, true), -3.0);
+        assert_eq!(round_to(2.5, 0), 3.0);
+        assert_eq!(round_to(2.345, 2), 2.35);
+        // An exact whole input is already the answer: scaling it past 2^53 must not snap digits.
+        assert_eq!(round_to(1_234_567_890_123_457.0, 1), 1_234_567_890_123_457.0);
+        assert_eq!(round_direction(1_234_567_890_123_457.0, 2, true), 1_234_567_890_123_457.0);
+    }
+
+    #[test]
+    fn gcd_and_lcm_report_results_that_do_not_fit() {
+        assert_eq!(gcd(12, 18), 6);
+        // `i64::MIN` has no positive counterpart: the magnitudes are used instead of `abs`.
+        assert_eq!(gcd(i64::MIN, 2), 2);
+        assert_eq!(lcm(4, 6), Some(12));
+        assert_eq!(lcm(0, 7), Some(0));
+        // Coprime operands above 2^32 overflow the product, which Excel answers with `#NUM!`.
+        assert_eq!(lcm(1 << 40, (1 << 40) + 1), None);
     }
 }

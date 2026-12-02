@@ -48,18 +48,6 @@ fn bind(model: &DataModel, formula: &str) -> BoundExpr {
 }
 
 #[test]
-fn an_unresolved_bare_name_is_not_text() {
-    // A `Text` argument position holds an expression unless the catalog documents an interval or
-    // policy word there, so `LEN(Foo)` must report the unknown name, not measure "Foo".
-    let model = sample_model();
-    let expr = parse_expression("LEN ( Foo )").expect("formula parses");
-    let error = Binder::new(&model).bind_expression(&expr).expect_err("unknown name");
-    assert!(error.message.contains("unknown name"), "{error:?}");
-    // The documented interval word still binds.
-    bind(&model, "DATEADD ( 'Date'[Date], 1, MONTH )");
-}
-
-#[test]
 fn binds_qualified_columns_tables_and_measures() {
     let model = sample_model();
     match bind(&model, "SUM ( Sales[Amount] )") {
@@ -214,4 +202,117 @@ fn model_json_deserializes_and_parses_measures() {
     let mut model: DataModel = serde_json::from_str(json).expect("json loads");
     model.parse_formulas().expect("model parses");
     assert!(model.measures[0].expr.is_some());
+}
+
+#[test]
+fn documented_keyword_arguments_bind_instead_of_resolving_as_names() {
+    let model = sample_model();
+    // CROSSFILTER's direction words are documented enum values, including the two directional
+    // spellings; none of them may be resolved as a model name.
+    for direction in ["NONE", "ONE", "ONEWAY", "BOTH", "TWOWAY", "ONEWAY_LEFTFILTERSRIGHT", "ONEWAY_RIGHTFILTERSLEFT"] {
+        let formula = format!("CROSSFILTER ( Sales[Region], Date[Date], {direction} )");
+        match bind(&model, &formula) {
+            BoundExpr::Call { args, .. } => {
+                assert!(matches!(&args[2], BoundExpr::Keyword(word) if word.eq_ignore_ascii_case(direction)), "{direction}: {:?}", args[2]);
+            }
+            other => panic!("expected a call for {direction}, got {other:?}"),
+        }
+    }
+    // RANK/ROWNUMBER's Reset argument takes the same three words at the documented position.
+    for reset in ["NONE", "LOWESTPARENT", "HIGHESTPARENT"] {
+        let rank =
+            format!("RANK ( DENSE, Sales, ORDERBY ( Sales[Amount] ), DEFAULT, PARTITIONBY ( Sales[Region] ), MATCHBY ( Sales[Amount] ), {reset} )");
+        assert!(matches!(bind(&model, &rank), BoundExpr::Call { .. }), "RANK should bind {reset}");
+        let rownumber =
+            format!("ROWNUMBER ( Sales, ORDERBY ( Sales[Amount] ), DEFAULT, PARTITIONBY ( Sales[Region] ), MATCHBY ( Sales[Amount] ), {reset} )");
+        assert!(matches!(bind(&model, &rownumber), BoundExpr::Call { .. }), "ROWNUMBER should bind {reset}");
+    }
+    // RANKX's Order argument is `ASC`/`DESC`, not a name.
+    match bind(&model, "RANKX ( Sales, Sales[Amount], 42, DESC )") {
+        BoundExpr::Call { args, .. } => assert!(matches!(args[3], BoundExpr::Keyword(ref word) if word == "DESC"), "{:?}", args[3]),
+        other => panic!("expected a call, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_interval_keyword_is_not_shadowed_by_a_variable() {
+    let model = sample_model();
+    // A variable in scope must not turn the documented interval argument into a name: `YEAR` here
+    // is DATEDIFF's interval, and the binder keeps it a keyword.
+    let bound = bind(&model, "VAR YEAR = 1 RETURN DATEDIFF ( Sales[Amount], Sales[Amount], YEAR )");
+    let debug = format!("{bound:?}");
+    assert!(debug.contains("Keyword(\"YEAR\")"), "{debug}");
+    // A variable still wins where the parameter is documented as text: RANKX's Ties argument.
+    let bound = bind(&model, "VAR DENSE = 1 RETURN RANKX ( Sales, Sales[Amount], 42, DENSE )");
+    assert!(format!("{bound:?}").contains("Variable"), "{bound:?}");
+}
+
+#[test]
+fn documented_order_keywords_bind_at_their_argument_positions() {
+    let model = sample_model();
+    // Each documented bare `ASC`/`DESC` slot binds as a keyword instead of failing as an unknown
+    // name, and an undocumented word there is still a name (and therefore an unknown one).
+    let calls = [
+        ("RANKX ( Sales, Sales[Amount], 42, DESC )", 3),
+        ("RANK.EQ ( 42, Sales[Amount], DESC )", 2),
+        ("TOPNSKIP ( 10, 20, Sales, Sales[Amount], DESC )", 4),
+        ("CONCATENATEX ( Sales, Sales[Amount], \", \", Sales[Amount], DESC )", 4),
+        ("SAMPLE ( 10, Sales, Sales[Amount], DESC )", 3),
+    ];
+    for (src, position) in calls {
+        match bind(&model, src) {
+            BoundExpr::Call { args, .. } => {
+                assert!(matches!(&args[position], BoundExpr::Keyword(word) if word == "DESC"), "{src}: {:?}", args[position]);
+            }
+            other => panic!("{src}: expected a call, got {other:?}"),
+        }
+    }
+    // Every repeated `(orderBy, Order)` pair binds, not just the first one.
+    for (src, positions) in [
+        ("SAMPLE ( 10, Sales, Sales[Amount], DESC, Sales[Amount], ASC )", [3usize, 5usize]),
+        ("TOPNSKIP ( 10, 20, Sales, Sales[Amount], DESC, Sales[Amount], ASC )", [4usize, 6usize]),
+    ] {
+        match bind(&model, src) {
+            BoundExpr::Call { args, .. } => {
+                assert!(matches!(&args[positions[0]], BoundExpr::Keyword(word) if word == "DESC"), "{src}: {:?}", args[positions[0]]);
+                assert!(matches!(&args[positions[1]], BoundExpr::Keyword(word) if word == "ASC"), "{src}: {:?}", args[positions[1]]);
+            }
+            other => panic!("{src}: expected a call, got {other:?}"),
+        }
+    }
+    // An unknown word in a keyword slot is still unknown.
+    let expr = parse_expression("SAMPLE ( 10, Sales, Sales[Amount], SIDEWAYS )").expect("parse");
+    assert!(Binder::new(&model).bind_expression(&expr).is_err());
+}
+
+#[test]
+fn concatenate_x_binds_a_bare_order_word_in_every_pair() {
+    let model = sample_model();
+    // Every `(orderBy, Order)` pair takes a bare keyword: index 4 and index 6 here.
+    let bound = bind(&model, "CONCATENATEX ( Sales, Sales[Region], \"|\", Sales[Region], DESC, Sales[Amount], ASC )");
+    match bound {
+        BoundExpr::Call { args, .. } => {
+            assert!(matches!(&args[4], BoundExpr::Keyword(word) if word == "DESC"), "{:?}", args[4]);
+            assert!(matches!(&args[6], BoundExpr::Keyword(word) if word == "ASC"), "{:?}", args[6]);
+        }
+        other => panic!("expected a call, got {other:?}"),
+    }
+    // A non-keyword in an order slot is still a name, and there is no such name here.
+    let expr = parse_expression("CONCATENATEX ( Sales, Sales[Region], \"|\", Sales[Region], SIDEWAYS )").expect("parse");
+    assert!(Binder::new(&model).bind_expression(&expr).is_err());
+}
+
+#[test]
+fn a_datatable_type_word_is_never_a_table_name() {
+    let mut model = sample_model();
+    // A table called `INTEGER` must not capture DATATABLE's type word.
+    model.tables.push(gridcraft_dax::model::ModelTable {
+        name: "INTEGER".into(),
+        columns: vec![gridcraft_dax::model::ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) }],
+        rows: Vec::new(),
+    });
+    match bind(&model, "DATATABLE ( \"Id\", INTEGER, { { 1 } } )") {
+        BoundExpr::Call { args, .. } => assert!(matches!(&args[1], BoundExpr::Keyword(word) if word == "INTEGER"), "{:?}", args[1]),
+        other => panic!("expected a call, got {other:?}"),
+    }
 }

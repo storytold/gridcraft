@@ -508,10 +508,11 @@ pub static AGGREGATION: [FunctionSpec; 22] = [
         overloads: &[overload(&[ParamKind::Column])],
         return_type: ReturnType::Integer,
         flags: FunctionFlags::new(false, false, false, false, true),
-        sugar_of: Some("DISTINCTCOUNT"),
+        sugar_of: None,
         blank_policy: BlankPolicy::Unspecified,
-        description: "Counts distinct values in a column, excluding BLANK. Syntax sugar for \
-                      DISTINCTCOUNT with an ISBLANK filter. Not available to Excel's embedded engine.",
+        description: "Counts distinct values in a column, excluding BLANK — DISTINCTCOUNT counts \
+                      BLANK, so this is not pure sugar for it. Not available to Excel's embedded \
+                      engine.",
         examples: &["DISTINCTCOUNTNOBLANK ( Store[Area Manager] )"],
     },
     FunctionSpec {
@@ -523,10 +524,10 @@ pub static AGGREGATION: [FunctionSpec; 22] = [
         overloads: &[overload(&[ParamKind::Column]), overload(&[ParamKind::Scalar, ParamKind::Scalar])],
         return_type: ReturnType::Any,
         flags: standard(false),
-        sugar_of: Some("MAXX"),
+        sugar_of: None,
         blank_policy: BlankPolicy::Unspecified,
-        description: "With one argument, the largest non-blank value of a column (internally \
-                      MAXX); text compares alphabetically and logical values are unsupported. With \
+        description: "With one argument, the largest non-blank value of a column (the same result \
+                      MAXX gives over the column); text compares alphabetically and logical values are unsupported. With \
                       two arguments, the larger scalar, where BLANK is significant per dax.guide \
                       but treated as zero by Microsoft Learn.",
         examples: &["MAX ( Sales[Net Price] )", "MAX ( 10000, [Sales Amount] )", "MAX ( 3, 5 )"],
@@ -572,10 +573,10 @@ pub static AGGREGATION: [FunctionSpec; 22] = [
         overloads: &[overload(&[ParamKind::Column]), overload(&[ParamKind::Scalar, ParamKind::Scalar])],
         return_type: ReturnType::Any,
         flags: standard(false),
-        sugar_of: Some("MINX"),
+        sugar_of: None,
         blank_policy: BlankPolicy::Unspecified,
-        description: "With one argument, the smallest non-blank value of a column (internally \
-                      MINX); text compares alphabetically and logical values are unsupported. With \
+        description: "With one argument, the smallest non-blank value of a column (the same result \
+                      MINX gives over the column); text compares alphabetically and logical values are unsupported. With \
                       two arguments, the smaller scalar, where BLANK is significant per dax.guide \
                       but treated as zero by Microsoft Learn.",
         examples: &["MIN ( Sales[Net Price] )", "MIN ( 5000000, [Sales Amount] )", "MIN ( 3, 5 )"],
@@ -680,22 +681,6 @@ pub static AGGREGATION: [FunctionSpec; 22] = [
     },
 ];
 
-pub mod catalog;
-
-/// All aggregation functions, in the order listed by dax.guide. Rows live in
-/// `aggregation.toml`; see [`catalog`] for the schema.
-pub fn aggregation() -> &'static [FunctionSpec] {
-    use std::sync::LazyLock;
-
-    static TABLE: LazyLock<Result<Vec<FunctionSpec>, catalog::CatalogError>> =
-        LazyLock::new(|| catalog::load(FunctionCategory::Aggregation, include_str!("functions/aggregation.toml")));
-
-    // As in the per-category tables: checked-in data is validated by
-    // `catalog::load`; corruption is recorded for the fidelity test and served
-    // as an empty table, never a panic (CodeRabbit, #3412).
-    catalog::shared(&TABLE)
-}
-
 pub mod date_time;
 pub mod filter;
 pub mod financial;
@@ -714,21 +699,21 @@ pub mod visual_calculations;
 /// Every function from every category, in dax.guide category order.
 static CATALOG: std::sync::LazyLock<Vec<FunctionSpec>> = std::sync::LazyLock::new(|| {
     let mut all = Vec::with_capacity(600);
-    all.extend(aggregation());
-    all.extend(date_time::functions());
-    all.extend(filter::functions());
-    all.extend(financial::functions());
-    all.extend(information::functions());
-    all.extend(logical::functions());
-    all.extend(math_trig::functions());
-    all.extend(other::functions());
-    all.extend(parent_child::functions());
-    all.extend(relationships::functions());
-    all.extend(statistical::functions());
-    all.extend(table_manipulation::functions());
-    all.extend(text::functions());
-    all.extend(time_intelligence::functions());
-    all.extend(visual_calculations::functions());
+    all.extend_from_slice(&AGGREGATION);
+    all.extend_from_slice(date_time::FUNCTIONS);
+    all.extend_from_slice(filter::FUNCTIONS);
+    all.extend_from_slice(financial::FUNCTIONS);
+    all.extend_from_slice(information::FUNCTIONS);
+    all.extend_from_slice(logical::FUNCTIONS);
+    all.extend_from_slice(math_trig::FUNCTIONS);
+    all.extend_from_slice(other::FUNCTIONS);
+    all.extend_from_slice(parent_child::FUNCTIONS);
+    all.extend_from_slice(relationships::FUNCTIONS);
+    all.extend_from_slice(statistical::FUNCTIONS);
+    all.extend_from_slice(table_manipulation::FUNCTIONS);
+    all.extend_from_slice(text::FUNCTIONS);
+    all.extend_from_slice(time_intelligence::FUNCTIONS);
+    all.extend_from_slice(visual_calculations::FUNCTIONS);
     all
 });
 

@@ -63,7 +63,12 @@ pub enum BoundExpr {
     TableConstructor(Vec<BoundExpr>),
     /// `( value, ... )`.
     Tuple(Vec<BoundExpr>),
-    /// A variable reference, indexed in the enclosing [`BoundExpr::VarReturn`].
+    /// A variable reference.
+    ///
+    /// `index` is the variable's absolute slot in the cumulative stack of every enclosing
+    /// [`BoundExpr::VarReturn`] block — outer blocks first, each block appending its own
+    /// declarations in order — not its position inside the innermost `vars` list. The evaluator
+    /// pushes each block's values onto the same stack, so the index stays valid across nesting.
     Variable {
         index: usize,
         name: String,
@@ -267,16 +272,29 @@ impl<'a> Binder<'a> {
                 "CONVERT" if index == 1 => keyword_name(arg),
                 // RANKX's Ties argument is documented as `Dense` but catalogued as a Scalar.
                 "RANKX" if index == 4 => keyword_name(arg),
+                // RANKX's Order argument is catalogued as a Scalar too, but it is `ASC`/`DESC`.
+                "RANKX" if index == 3 => clause_keyword(arg, &["ASC", "DESC"]),
                 "DATEDIFF" if index == 2 => keyword_name(arg),
                 // TOPN's `(expression, Order)` pairs: ASC/DESC sit at every odd index from 3.
                 "TOPN" if index >= 3 && index % 2 == 1 => clause_keyword(arg, &["ASC", "DESC"]),
                 "CROSSFILTER" if index == 2 => {
-                    clause_keyword(arg, &["ONE", "ONEWAY", "ONEWAY_LEFTFILTERSRIGHT", "ONEWAY_RIGHTFILTERSLEFT", "BOTH", "TWOWAY", "NONE"])
+                    clause_keyword(arg, &["NONE", "ONE", "ONEWAY", "BOTH", "TWOWAY", "ONEWAY_LEFTFILTERSRIGHT", "ONEWAY_RIGHTFILTERSLEFT"])
                 }
-                // RANK/ROWNUMBER take ties, blanks and reset words wherever the optional
-                // layout puts them; `parse_window` rejects words that fit no slot. A table,
-                // measure or variable with the same name still wins via `bare_name_resolves`.
-                "RANK" | "ROWNUMBER" => clause_keyword(arg, &["DENSE", "SKIP", "DEFAULT", "FIRST", "LAST", "NONE", "LOWESTPARENT", "HIGHESTPARENT"]),
+                // RANK/ROWNUMBER's Reset argument is `NONE`, `LOWESTPARENT` or `HIGHESTPARENT`,
+                // catalogued as `Any` so that a relation expression still binds there.
+                "RANK" if index == 6 => clause_keyword(arg, &["NONE", "LOWESTPARENT", "HIGHESTPARENT"]),
+                // The documented bare ASC/DESC slots: RANKX and RANK.EQ take Order at index 3/2,
+                // TOPNSKIP/CONCATENATEX at index 4 and SAMPLE at index 3.
+                "RANK.EQ" if index == 2 => clause_keyword(arg, &["ASC", "DESC"]),
+                // SAMPLE and TOPNSKIP repeat `(orderBy, Order)` pairs, so every order word sits at
+                // an even offset from the first one: 3, 5, 7, ... for SAMPLE and 4, 6, 8, ... for
+                // TOPNSKIP.
+                "TOPNSKIP" if index >= 4 && (index - 4) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
+                "SAMPLE" if index >= 3 && (index - 3) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
+                // CONCATENATEX takes `(orderBy, Order)` pairs from index 4 on, so every even
+                // offset from 4 is an order word.
+                "CONCATENATEX" if index >= 4 && (index - 4) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
+                "ROWNUMBER" if index == 5 => clause_keyword(arg, &["NONE", "LOWESTPARENT", "HIGHESTPARENT"]),
                 // Window/relation clauses take bare enum words: `ORDERBY(x, DESC)`,
                 // `WINDOW(1, ABS, 1, ABS, ...)`, `INDEX(..., KEEP, PARTITIONBY(...))`, and the
                 // LOOKUP associated-columns behaviour (`INFERRED`).
@@ -291,14 +309,26 @@ impl<'a> Binder<'a> {
                 // PATHITEM's optional Type is documented as `TEXT`/`INTEGER` but catalogued as
                 // `Any` so that the numeric `0`/`1` spellings still bind.
                 "PATHITEM" | "PATHITEMREVERSE" if index == 2 => clause_keyword(arg, &["TEXT", "INTEGER"]),
-                // A `Text` position is an expression unless the catalog documents an interval word
-                // there: an unresolved bare name (`LEN(Foo)`) must be an error, not text "Foo".
-                _ if matches!(expected, Some(ParamKind::Text)) && text_enum_position(spec.name, index) => keyword_name(arg),
+                _ if matches!(expected, Some(ParamKind::Text)) => keyword_name(arg),
                 _ => visual_keyword_name(spec.name, index, arg),
             }
-            // A real table, measure or variable name always wins: `RANK(Sales, ORDERBY(...))`
-            // uses the table in a position whose documented overload would otherwise be `Ties`.
-            .filter(|keyword| !self.bare_name_resolves(keyword, vars));
+            // A name only wins where the position genuinely accepts one — a documented `Text`
+            // argument such as `RANKX(..., Dense)` or a visual calculation's axis. A fixed enum
+            // slot (`DATEDIFF`'s interval, `CONVERT`'s type, the order words) is not a name
+            // position: a table called `Month` must not turn `DATEDIFF(a, b, MONTH)` into a table
+            // reference, and a variable called `YEAR` must not either.
+            .filter(|keyword| {
+                // `DATATABLE`'s type words are types even though the catalog marks them `Text`,
+                // so a table named `INTEGER` must not capture them either.
+                let fixed_slot =
+                    spec.name == "DATATABLE" || (!matches!(expected, Some(ParamKind::Text)) && !is_visual_keyword(spec.name, index, keyword));
+                if fixed_slot {
+                    return true;
+                }
+                let named = self.model.table_index(keyword).is_some() || self.model.measure_index(keyword).is_some();
+                let variable = vars.iter().any(|var| var.eq_ignore_ascii_case(keyword));
+                !named && !variable
+            });
             if let Some(keyword) = keyword {
                 args.push(BoundExpr::Keyword(keyword));
             } else {
@@ -309,31 +339,10 @@ impl<'a> Binder<'a> {
     }
 }
 
-/// Functions whose catalogued `Text` parameter is a bare interval word rather than an expression.
-/// Everything else at a `Text` position is bound as an expression, so an unresolved bare name
-/// there reports "unknown name" instead of silently becoming text.
-fn text_enum_position(name: &str, index: usize) -> bool {
-    match name.to_ascii_uppercase().as_str() {
-        "DATEADD" | "DATESINPERIOD" => index == 2,
-        // `RANK`/`ROWNUMBER` window words are accepted by their own match arm
-        // above, which takes them at every position; nothing else needs this path.
-        _ => false,
-    }
-}
-
 fn keyword_name(expr: &Expr) -> Option<String> {
     match &expr.kind {
         ExprKind::Name(name) if name.table.is_none() && name.name.style == crate::NameStyle::Bare => Some(name.name.text.clone()),
         _ => None,
-    }
-}
-
-impl Binder<'_> {
-    /// Whether a bare name denotes a model table, measure or expression-level variable.
-    fn bare_name_resolves(&self, name: &str, vars: &[String]) -> bool {
-        self.model.table_index(name).is_some()
-            || self.model.measure_index(name).is_some()
-            || vars.iter().any(|variable| variable.eq_ignore_ascii_case(name))
     }
 }
 

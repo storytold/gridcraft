@@ -1411,6 +1411,7 @@ pub fn attach_model_pivot(
             content_type: CT_PIVOT_TABLE.to_string(),
             data: Arc::from(table_xml.into_bytes()),
             rels: vec![cache_rel],
+            ..Default::default()
         }),
     }
     if let Some(data) = model_data {

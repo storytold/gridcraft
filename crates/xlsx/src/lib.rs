@@ -12,13 +12,13 @@
 #![forbid(unsafe_code)]
 
 mod array_formula;
-mod cfb;
 mod chart;
 mod chartex;
 mod controls;
 mod crypto;
 mod csv;
 mod drawing;
+mod extlist;
 mod feature_bags;
 mod fmla;
 mod ods;
@@ -49,7 +49,7 @@ use gridcraft_core::DateSystem;
 use gridcraft_model::Workbook;
 
 pub use crypto::{DecryptError, check_encryption, decrypt};
-pub use csv::{MAX_CSV_BYTES, decode_text, read_csv, read_csv_with_report, write_csv, write_csv_limited};
+pub use csv::{MAX_CSV_BYTES, decode_text, read_csv, read_csv_with_report, write_csv, write_csv_limited, write_tsv};
 pub use ods::read_ods;
 pub use package::MAX_PART;
 pub use passthrough::rebase_links;
@@ -78,6 +78,13 @@ pub enum IoError {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReadReport {
     pub warnings: Vec<String>,
+    /// A CSV read: how many records the text has and the most fields one of them has, blank ones
+    /// included, which a paste covers. The sheet's used range holds only the non-empty cells.
+    pub records: u32,
+    pub fields: u32,
+    /// A CSV read: the text has records past a sheet's last row, or fields past its last column,
+    /// which were left out.
+    pub truncated: bool,
 }
 
 impl ReadReport {
@@ -237,11 +244,14 @@ pub struct CsvOptions {
     pub date_system: DateSystem,
     /// Interpret fields like typed input (numbers, dates, booleans…); otherwise keep text.
     pub parse_values: bool,
+    /// Refuse (with [`IoError::TooLarge`], while reading) a file whose used range, from its first to
+    /// its last non-empty cell, would pass this many cells; `None` for no limit.
+    pub max_used_cells: Option<u64>,
 }
 
 impl Default for CsvOptions {
     fn default() -> Self {
-        CsvOptions { delimiter: b',', quote: b'"', date_system: DateSystem::D1900, parse_values: true }
+        CsvOptions { delimiter: b',', quote: b'"', date_system: DateSystem::D1900, parse_values: true, max_used_cells: None }
     }
 }
 
@@ -275,8 +285,8 @@ pub fn sniff(bytes: &[u8]) -> Format {
     // CFB/OLE2 compound file: a password-protected workbook when it holds an encryption
     // stream, an Excel 97-2003 workbook when it holds a workbook stream, otherwise another
     // legacy binary (.doc…).
-    if bytes.starts_with(&cfb::SIGNATURE) {
-        return if cfb::is_encrypted(bytes) {
+    if bytes.starts_with(&craft_cfb::SIGNATURE) {
+        return if crypto::is_encrypted(bytes) {
             Format::Encrypted
         } else if xls::is_xls(bytes) {
             Format::Xls

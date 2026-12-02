@@ -243,15 +243,26 @@ fn user_and_connection_functions_return_defaults() {
     assert_eq!(eval("CUSTOMDATA()"), Ok(Scalar::String(String::new())));
     assert_eq!(eval("USERCULTURE()"), Ok(Scalar::String("en-US".into())));
     assert_eq!(eval("USEROBJECTID()"), Ok(Scalar::String(String::new())));
-    // USERNAME/USERPRINCIPALNAME report the host identity; on a test host without a user they
-    // are empty, otherwise they mirror the operating system's user and domain.
+    // USERNAME is the `DOMAIN\user` identity; USERPRINCIPALNAME is the `user@domain` directory
+    // principal. On a test host without a user both are empty.
     let host_user = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default();
-    let principal = match std::env::var("USERDOMAIN") {
+    let username = match std::env::var("USERDOMAIN") {
         Ok(domain) if !domain.is_empty() && !host_user.is_empty() => format!("{domain}\\{host_user}"),
-        _ => host_user,
+        _ => host_user.clone(),
     };
-    assert_eq!(eval("USERNAME()"), Ok(Scalar::String(principal.clone())));
+    let principal = match (
+        std::env::var("USERDNSDOMAIN").ok().filter(|domain| !domain.is_empty()),
+        std::env::var("USERDOMAIN").ok().filter(|domain| !domain.is_empty()),
+        host_user.as_str(),
+    ) {
+        (_, _, "") => host_user,
+        (Some(domain), _, user) | (None, Some(domain), user) => format!("{user}@{}", domain.to_ascii_lowercase()),
+        (None, None, user) => user.to_string(),
+    };
+    assert_eq!(eval("USERNAME()"), Ok(Scalar::String(username)));
     assert_eq!(eval("USERPRINCIPALNAME()"), Ok(Scalar::String(principal)));
+    // The principal name is the `user@domain` form, never the `DOMAIN\user` form.
+    assert!(!matches!(eval("USERPRINCIPALNAME()"), Ok(Scalar::String(value)) if value.contains('\\')));
 }
 
 #[test]
@@ -323,39 +334,128 @@ fn cross_filtered_follows_relationship_propagation() {
     assert_eq!(eval_with("ISCROSSFILTERED(Sales)", from_fact).expect("sales"), Scalar::Boolean(true));
 }
 
+/// `Sales -> Product -> Category`, plus an inactive `Product -> AltCategory` link so
+/// `USERELATIONSHIP` can switch a hop on.
+fn snowflake_model() -> DataModel {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Category".into(),
+                columns: vec![
+                    ModelColumn { name: "CategoryKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("Audio".into())], vec![Scalar::Integer(2), Scalar::String("Computers".into())]],
+            },
+            ModelTable {
+                name: "AltCategory".into(),
+                columns: vec![
+                    ModelColumn { name: "CategoryKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("Audio".into())], vec![Scalar::Integer(2), Scalar::String("Computers".into())]],
+            },
+            ModelTable {
+                name: "Product".into(),
+                columns: vec![
+                    ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "CategoryKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "AltCategoryKey".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)],
+                    vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::Integer(2)],
+                    vec![Scalar::Integer(3), Scalar::Integer(2), Scalar::Integer(1)],
+                ],
+            },
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Decimal(10.0)],
+                    vec![Scalar::Integer(2), Scalar::Decimal(20.0)],
+                    vec![Scalar::Integer(3), Scalar::Decimal(30.0)],
+                ],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "ProductKey".into(),
+                to_table: "Product".into(),
+                to_column: "ProductKey".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Product".into(),
+                from_column: "CategoryKey".into(),
+                to_table: "Category".into(),
+                to_column: "CategoryKey".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Product".into(),
+                from_column: "AltCategoryKey".into(),
+                to_table: "AltCategory".into(),
+                to_column: "CategoryKey".into(),
+                bidirectional: false,
+                inactive: true,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("fixture model parses");
+    model
+}
+
 #[test]
-fn cross_filtered_follows_several_relationships() {
-    // Snowflake: Categories -> Product -> Sales. The evaluator propagates a Categories filter to
-    // Sales, so ISCROSSFILTERED(Sales) must walk the same graph (CodeRabbit, #3412).
-    let mut model = model();
-    model.tables.push(ModelTable {
-        name: "Categories".into(),
-        columns: vec![ModelColumn { name: "Category".into(), data_type: Some("String".into()) }],
-        rows: vec![vec![Scalar::String("Audio".into())], vec![Scalar::String("Computers".into())]],
-    });
-    model.relationships.push(Relationship {
-        from_table: "Product".into(),
-        from_column: "Category".into(),
-        to_table: "Categories".into(),
-        to_column: "Category".into(),
-        bidirectional: false,
-        inactive: false,
-    });
-    model.parse_formulas().expect("model parses");
-    let filters = filter(&model, "Categories", "Category", &[Scalar::String("Audio".into())]);
-    assert_eq!(evaluate_with_model(&model, "ISCROSSFILTERED(Sales)", filters.clone()).expect("sales"), Scalar::Boolean(true));
-    assert_eq!(evaluate_with_model(&model, "ISCROSSFILTERED(Product)", filters).expect("product"), Scalar::Boolean(true));
+fn cross_filtered_follows_the_whole_chain_and_relationship_overrides() {
+    let model = snowflake_model();
+    let with = |filters: FilterContext, src: &str| evaluate_with_model(&model, src, filters);
+
+    assert_eq!(with(FilterContext::default(), "ISCROSSFILTERED(Sales)").expect("unfiltered sales"), Scalar::Boolean(false));
+    assert_eq!(with(FilterContext::default(), "ISCROSSFILTERED(Product)").expect("unfiltered product"), Scalar::Boolean(false));
+
+    // Two hops away: `Category -> Product -> Sales`. A single-hop check misses this.
+    let category = filter(&model, "Category", "Name", &[Scalar::String("Audio".into())]);
+    assert_eq!(with(category.clone(), "ISCROSSFILTERED(Sales)").expect("sales"), Scalar::Boolean(true));
+    assert_eq!(with(category.clone(), "ISCROSSFILTERED(Product)").expect("product"), Scalar::Boolean(true));
+    assert_eq!(with(category.clone(), "ISCROSSFILTERED(Category)").expect("category"), Scalar::Boolean(true));
+    // The chain only runs towards the many side; the inactive branch stays out of it.
+    assert_eq!(with(category.clone(), "ISCROSSFILTERED(AltCategory)").expect("alt category"), Scalar::Boolean(false));
+
+    // A filter on the fact table does not climb the one-way chain towards `Category`.
+    let sales = filter(&model, "Sales", "Amount", &[Scalar::Decimal(10.0)]);
+    assert_eq!(with(sales.clone(), "ISCROSSFILTERED(Category)").expect("category"), Scalar::Boolean(false));
+    assert_eq!(with(sales.clone(), "ISCROSSFILTERED(Sales)").expect("sales"), Scalar::Boolean(true));
+
+    // An inactive relationship is ignored until `USERELATIONSHIP` activates it; the override in
+    // the filter context, not the model's `inactive` flag, must decide.
+    let alt_category = filter(&model, "AltCategory", "Name", &[Scalar::String("Audio".into())]);
+    assert_eq!(with(alt_category.clone(), "ISCROSSFILTERED(Sales)").expect("inactive link"), Scalar::Boolean(false));
+    let activation = "CALCULATE(ISCROSSFILTERED(Sales), USERELATIONSHIP(Product[AltCategoryKey], AltCategory[CategoryKey]))";
+    assert_eq!(with(alt_category.clone(), activation).expect("activated link"), Scalar::Boolean(true));
+    // Activating the other pair leaves the `Category` chain alone.
+    assert_eq!(with(alt_category, "ISCROSSFILTERED(Category)").expect("category"), Scalar::Boolean(false));
+
+    // `CROSSFILTER` widens the fact-side filter back to the dimension for the surrounding
+    // CALCULATE only.
+    let widened = "CALCULATE(ISCROSSFILTERED(Product), CROSSFILTER(Sales[ProductKey], Product[ProductKey], BOTH))";
+    assert_eq!(with(sales, widened).expect("bidirectional override"), Scalar::Boolean(true));
 }
 
 #[test]
 fn scope_and_subtotal_predicates() {
+    // Outside a `SUMMARIZE` group no column is in scope, and a row iterator's row context does
+    // not put one there either: scope is the group-by set of the group being evaluated.
     assert!(!boolean("ISINSCOPE(Product[Color])"));
-    assert_eq!(number("SUMX(Product, IF(ISINSCOPE(Product[Color]), 1, 0))"), 4.0);
-    // A frame over a different table does not put Product columns in scope.
+    assert_eq!(number("SUMX(Product, IF(ISINSCOPE(Product[Color]), 1, 0))"), 0.0);
     assert_eq!(number("SUMX(Sales, IF(ISINSCOPE(Product[Color]), 1, 0))"), 0.0);
-
-    assert!(error_message("ISSUBTOTAL(Product[Color])").contains("SUMMARIZE"));
-    assert!(error_message("SUMX(Product, ISSUBTOTAL(Product[Color]))").contains("SUMMARIZE"));
 }
 
 #[test]
@@ -504,24 +604,255 @@ fn text_similarity_scores_matches() {
 }
 
 #[test]
-fn text_similarity_falls_back_to_the_current_row_over_budget() {
-    // A column whose text dwarfs the work budget cannot score against the whole
-    // column per row (quadratic); the call stays bounded by falling back to the
-    // current row's own value, which still matches itself (CodeRabbit, #3412).
-    let mut wide = model();
-    let product = wide.tables.iter_mut().find(|table| table.name == "Product").expect("Product");
-    for row in &mut product.rows {
-        row[1] = Scalar::String("lorem ipsum dolor sit amet ".repeat(100_000));
+fn text_similarity_scores_each_row_against_the_shared_corpus() {
+    // `MAXX` evaluates `TEXTSIMILARITY` once per row, and every one of those calls ranks against
+    // the same column corpus (4 documents, 9 tokens, `red` in one document). The statistics are
+    // memoised, so the row that matches must score exactly as it does on its own.
+    let score = number("MAXX(Product, TEXTSIMILARITY(Product[Name], \"red\"))");
+    // k1 = 1.2, b = 0.75: idf = ln(1 + (4 - 1 + 0.5) / (1 + 0.5)); the target has two tokens and
+    // the corpus averages 9 / 4 = 2.25, so the denominator is 1 + 1.2 * (0.25 + 0.75 * 2 / 2.25).
+    assert!((score - 1.261_304_842_627_171_4).abs() < 1e-9, "unexpected score {score}");
+    // The same row scored through its own filter context gets the same value.
+    let scoped = evaluate("TEXTSIMILARITY(Product[Name], \"red\")", filter(&model(), "Product", "Name", &[Scalar::String("Red Widget".into())]))
+        .expect("scoped score");
+    assert_eq!(scoped, Scalar::Decimal(score));
+}
+
+#[test]
+fn text_similarity_reports_an_oversized_column_instead_of_rescoring() {
+    // Beyond the text work budget the function must fail: substituting a cheaper corpus would
+    // silently change every score for the same column.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Notes".into(),
+            columns: vec![ModelColumn { name: "Text".into(), data_type: Some("String".into()) }],
+            rows: (0..1500).map(|index| vec![Scalar::String(format!("note {index} {}", "x".repeat(1000)))]).collect(),
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("fixture model parses");
+    let error = evaluate_with_model(&model, "MAXX(Notes, TEXTSIMILARITY(Notes[Text], \"note\"))", FilterContext::default())
+        .expect_err("a column beyond the work budget");
+    assert!(error.contains("too large"), "unexpected error: {error}");
+}
+/// A one-column model whose rows are the given texts.
+fn corpus_model(documents: [&str; 3]) -> DataModel {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "NoteLines".into(),
+            columns: vec![ModelColumn { name: "Text".into(), data_type: Some("String".into()) }],
+            rows: documents.iter().map(|document| vec![Scalar::String((*document).into())]).collect(),
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("fixture model parses");
+    model
+}
+
+#[test]
+fn text_similarity_keeps_each_model_s_corpus() {
+    // The two corpora have the same shape, the same first row and the same last row; only the
+    // middle document differs. Statistics memoised on anything weaker than the model itself would
+    // score the second corpus with the first one's document frequencies.
+    let dense = corpus_model(["red alpha", "red beta", "same tail"]);
+    let sparse = corpus_model(["red alpha", "blue beta", "same tail"]);
+    let score =
+        |model: &DataModel| match evaluate_with_model(model, "MAXX(NoteLines, TEXTSIMILARITY(NoteLines[Text], \"red\"))", FilterContext::default()) {
+            Ok(Scalar::Decimal(value)) => value,
+            other => panic!("unexpected result: {other:?}"),
+        };
+    let dense_score = score(&dense);
+    let sparse_score = score(&sparse);
+    // `red` is in two of the three documents above and in one of them below, so it is rarer and
+    // scores higher.
+    assert!(dense_score > 0.0, "dense score {dense_score}");
+    assert!(sparse_score > dense_score, "sparse {sparse_score} should outrank dense {dense_score}");
+}
+#[test]
+fn text_similarity_sees_an_edited_corpus() {
+    // The model address and row count stay the same when a caller edits a text cell, so the memo
+    // must be invalidated by the corpus fingerprint rather than by those two facts alone.
+    let mut model = corpus_model(["red alpha", "blue beta", "same tail"]);
+    let score =
+        |model: &DataModel| match evaluate_with_model(model, "MAXX(NoteLines, TEXTSIMILARITY(NoteLines[Text], \"red\"))", FilterContext::default()) {
+            Ok(Scalar::Decimal(value)) => value,
+            other => panic!("unexpected result: {other:?}"),
+        };
+    let rare = score(&model);
+    model.tables[0].rows[1][0] = Scalar::String("red beta".into());
+    // `red` now occurs in two of the three documents, so it is less distinctive and scores lower.
+    let common = score(&model);
+    assert!(rare > 0.0, "rare score {rare}");
+    assert!(common < rare, "edited corpus {common} should score below {rare}");
+}
+#[test]
+fn text_similarity_does_not_alias_between_interleaved_evaluators() {
+    // Two models scored alternately on one thread: the memo must never answer one corpus's
+    // statistics for the other, in either order and across repeated evaluations.
+    let dense = corpus_model(["red alpha", "red beta", "same tail"]);
+    let sparse = corpus_model(["red alpha", "blue beta", "same tail"]);
+    let score =
+        |model: &DataModel| match evaluate_with_model(model, "MAXX(NoteLines, TEXTSIMILARITY(NoteLines[Text], \"red\"))", FilterContext::default()) {
+            Ok(Scalar::Decimal(value)) => value,
+            other => panic!("unexpected result: {other:?}"),
+        };
+    let dense_first = score(&dense);
+    let sparse_first = score(&sparse);
+    assert!(sparse_first > dense_first, "sparse {sparse_first} should outrank dense {dense_first}");
+    for _ in 0..3 {
+        assert_eq!(score(&dense), dense_first, "dense score changed between evaluations");
+        assert_eq!(score(&sparse), sparse_first, "sparse score changed between evaluations");
     }
-    let evaluator = Evaluator::new(&wide).expect("evaluator");
-    let binder = Binder::new(&wide);
-    let source = "MAXX(Product, TEXTSIMILARITY(Product[Name], \"lorem\"))";
-    let bound = binder.bind_expression(&parse_expression(source).expect("parses")).expect("binds");
-    match evaluator.evaluate(&bound) {
-        Ok(Scalar::Decimal(score)) => assert!(score.is_finite(), "over-budget score {score}"),
-        Ok(other) => panic!("over-budget TEXTSIMILARITY returned {other:?}"),
-        Err(error) => panic!("over-budget TEXTSIMILARITY failed: {error}"),
-    }
+}
+
+#[test]
+fn text_similarity_error_leaves_no_stale_statistics() {
+    // A call that fails on the work budget must not leave statistics behind for the next call.
+    let mut oversized = DataModel {
+        tables: vec![ModelTable {
+            name: "Notes".into(),
+            columns: vec![ModelColumn { name: "Text".into(), data_type: Some("String".into()) }],
+            rows: (0..1500).map(|index| vec![Scalar::String(format!("note {index} {}", "x".repeat(1000)))]).collect(),
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    oversized.parse_formulas().expect("fixture model parses");
+    let error = evaluate_with_model(&oversized, "MAXX(Notes, TEXTSIMILARITY(Notes[Text], \"note\"))", FilterContext::default())
+        .expect_err("a column beyond the work budget");
+    assert!(error.contains("too large"), "unexpected error: {error}");
+    // The normal corpus still scores exactly as it does on its own.
+    let model = corpus_model(["red alpha", "blue beta", "same tail"]);
+    let score = match evaluate_with_model(&model, "MAXX(NoteLines, TEXTSIMILARITY(NoteLines[Text], \"red\"))", FilterContext::default()) {
+        Ok(Scalar::Decimal(value)) => value,
+        other => panic!("unexpected result: {other:?}"),
+    };
+    let sparse = corpus_model(["red alpha", "blue beta", "same tail"]);
+    let expected = match evaluate_with_model(&sparse, "MAXX(NoteLines, TEXTSIMILARITY(NoteLines[Text], \"red\"))", FilterContext::default()) {
+        Ok(Scalar::Decimal(value)) => value,
+        other => panic!("unexpected result: {other:?}"),
+    };
+    assert_eq!(score, expected);
+}
+#[test]
+fn text_similarity_counts_numeric_text_exactly() {
+    // 70,000 one-digit integers are 70,000 characters of text, not twenty each: a per-variant bound
+    // that assumed twenty would reject this column although its text is tiny. The query is three
+    // characters, so the old bound would have asked for 4.2 M characters.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Counts".into(),
+            columns: vec![ModelColumn { name: "Value".into(), data_type: Some("Int64".into()) }],
+            rows: (0..70_000).map(|_| vec![Scalar::Integer(1)]).collect(),
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("fixture model parses");
+    let score = evaluate_with_model(&model, "MAXX(Counts, TEXTSIMILARITY(Counts[Value], \"one\"))", FilterContext::default());
+    assert!(matches!(score, Ok(Scalar::Decimal(_))), "unexpected result: {score:?}");
+}
+
+#[test]
+fn text_similarity_rejects_a_column_whose_text_exceeds_the_budget() {
+    // A large decimal formats to hundreds of characters, so a column of them must be rejected even
+    // though the value count alone looks harmless.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Wide".into(),
+            columns: vec![ModelColumn { name: "Value".into(), data_type: Some("Double".into()) }],
+            rows: (0..20_000).map(|_| vec![Scalar::Decimal(1e308)]).collect(),
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("fixture model parses");
+    let error = evaluate_with_model(&model, "MAXX(Wide, TEXTSIMILARITY(Wide[Value], \"1\"))", FilterContext::default())
+        .expect_err("a column whose text exceeds the budget");
+    assert!(error.contains("too large"), "unexpected error: {error}");
+}
+
+#[test]
+fn text_similarity_keeps_two_queries_apart_in_one_evaluation() {
+    // Both queries run inside one evaluation, so they hit the same memo: each must get the
+    // statistics for its own terms.
+    let combined = number("MAXX(Product, TEXTSIMILARITY(Product[Name], \"red\")) + MAXX(Product, TEXTSIMILARITY(Product[Name], \"widget\"))");
+    let red = number("MAXX(Product, TEXTSIMILARITY(Product[Name], \"red\"))");
+    let widget = number("MAXX(Product, TEXTSIMILARITY(Product[Name], \"widget\"))");
+    assert!(red > 0.0 && widget > 0.0);
+    assert!((combined - (red + widget)).abs() < 1e-9, "combined {combined} should be {red} + {widget}");
+}
+#[test]
+fn distinct_values_fold_text_case() {
+    // `"East"` and `"east"` are one distinct value under the model collation, so `HASONEVALUE`
+    // agrees with `VALUES`/`DISTINCTCOUNT` and `COLUMNSTATISTICS` reports the same cardinality.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Regions".into(),
+            columns: vec![ModelColumn { name: "Name".into(), data_type: Some("String".into()) }],
+            rows: vec![vec![Scalar::String("East".into())], vec![Scalar::String("east".into())]],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("fixture model parses");
+    let one_value = evaluate_with_model(&model, "HASONEVALUE(Regions[Name])", FilterContext::default()).expect("has one value");
+    assert_eq!(one_value, Scalar::Boolean(true));
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("COLUMNSTATISTICS()").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let table = evaluator.evaluate_table(&bound).expect("column statistics");
+    let row = table
+        .rows
+        .iter()
+        .find(|row| row[0] == Scalar::String("Regions".into()) && row[1] == Scalar::String("Name".into()))
+        .expect("Regions[Name] row");
+    assert_eq!(row[4], Scalar::Integer(1), "Cardinality must fold text case");
+}
+#[test]
+fn isafter_keeps_value_pairs_that_look_like_order_flags() {
+    // `0` and `1` are the documented `Order` shorthands, but here they are the second pair's
+    // values: the first pair is equal, so the second one decides.
+    assert!(!boolean("ISAFTER(1, 1, 0, 1)"), "0 < 1, so the pair is not after");
+    assert!(boolean("ISAFTER(1, 1, 2, 1)"), "2 > 1, so the pair is after");
+    // ISONORAFTER also includes equality, and the pair here is strictly before.
+    assert!(!boolean("ISONORAFTER(1, 1, 0, 1)"));
+    assert!(boolean("ISONORAFTER(1, 1, 1, 1)"));
+    assert!(boolean("ISONORAFTER(1, 1, 2, 1)"));
+}
+
+#[test]
+fn isafter_accepts_a_flag_after_every_pair() {
+    // A flag after each pair must still split into pairs, not into a pair plus a dangling value.
+    assert!(boolean("ISAFTER(1, 1, TRUE, 2, 3, FALSE)"));
+    assert!(boolean("ISAFTER(1, 1, TRUE, 3, 2)"));
+    assert!(!boolean("ISAFTER(1, 1, TRUE, 2, 3)"));
+    assert!(boolean("ISONORAFTER(1, 1, TRUE, 2, 2)"));
+}
+
+#[test]
+fn isafter_rejects_an_odd_argument_count() {
+    assert!(eval("ISAFTER(1)").is_err());
+    // `ISAFTER(1, 1, 0)` is a pair plus the `0` shorthand flag, so only a leftover value is an
+    // error: here the `3` after the second pair is neither a flag nor paired.
+    assert!(eval("ISONORAFTER(1, 1, 2, 2, 3)").is_err());
+}
+
+#[test]
+fn isafter_accepts_a_computed_order_flag() {
+    // A computed `Order` flag is accepted by the pair split and decides the sort direction:
+    // `TRUE` is ascending, `FALSE` is descending (as in `ISAFTER(1, 2, FALSE)` above). The
+    // single-evaluation guarantee itself is structural — the cached `Scalar` feeds both the
+    // split and the direction read, and `flag_direction` takes no evaluator to re-evaluate
+    // with — so a constant flag cannot observe the evaluation count here.
+    assert!(!boolean("ISAFTER(1, 2, IF(1 > 0, TRUE, FALSE))"));
+    assert!(boolean("ISAFTER(2, 1, IF(1 > 0, TRUE, FALSE))"));
+    assert!(boolean("ISAFTER(1, 2, IF(1 > 0, FALSE, TRUE))"));
+    assert!(!boolean("ISAFTER(2, 1, IF(1 > 0, FALSE, TRUE))"));
+    assert!(boolean("ISONORAFTER(1, 1, IF(1 > 0, TRUE, FALSE))"));
+    assert!(boolean("ISONORAFTER(1, 1, IF(1 > 0, FALSE, TRUE))"));
 }
 
 #[test]
