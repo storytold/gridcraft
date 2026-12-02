@@ -70,7 +70,8 @@ const WRITE_CHUNK: usize = PAGE_SIZE;
 /// A measure definition read from a Power Pivot model.
 ///
 /// `table` is the measure's home table, `name` the measure name, `formula` the DAX expression
-/// and `format` the Excel number-format string (`""` for General).
+/// and `format` the Excel number-format string (`""` for General). The format is authoritative on
+/// write: `""` resets a stored measure to General rather than leaving its old format in place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelMeasure {
     pub table: String,
@@ -1043,11 +1044,11 @@ fn measure_statement(measure: &ModelMeasure) -> String {
     format!("CREATE MEASURE {}{}={}\n;", mdx_table(&measure.table), mdx_name(&measure.name), measure.formula)
 }
 
+/// The Power Pivot command header Excel writes above the measures of one command.
+const MEASURE_COMMAND_HEADER: &str = "----------------------------------------------------------\n-- PowerPivot measures command (do not modify manually) --\n----------------------------------------------------------";
+
 fn measure_command(measure: &ModelMeasure) -> XmlNode {
-    let text = format!(
-        "----------------------------------------------------------\n-- PowerPivot measures command (do not modify manually) --\n----------------------------------------------------------\n\n\n{}\n",
-        measure_statement(measure)
-    );
+    let text = format!("{MEASURE_COMMAND_HEADER}\n\n\n{}\n", measure_statement(measure));
     let mut annotations = XmlNode { name: "Annotations".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new() };
     for (name, value) in [("FullName", measure.name.as_str()), ("Table", measure.table.as_str())] {
         let mut annotation = XmlNode { name: "Annotation".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new() };
@@ -1059,6 +1060,26 @@ fn measure_command(measure: &ModelMeasure) -> XmlNode {
     command.children.push(push_text_element("Text", &text));
     command.children.push(annotations);
     command
+}
+
+/// The text before a measure statement with the Power Pivot command header removed.
+///
+/// `statement` starts at the previous terminator, so it carries the comments and whitespace in
+/// front of the measure. Keeping that text preserves a user's comment when the measure is
+/// resubmitted; dropping the header's three comment lines keeps the command from carrying a stale
+/// copy of the header [`measure_command`] writes for a new one.
+fn measure_leading_text(statement: &str) -> String {
+    let start = skip_trivia(statement.as_bytes(), 0);
+    let prefix = statement.get(..start).unwrap_or_default();
+    let mut kept = String::with_capacity(prefix.len());
+    for line in prefix.split_inclusive('\n') {
+        let text = line.trim_end_matches(['\r', '\n']).trim();
+        let header_line = !text.is_empty() && MEASURE_COMMAND_HEADER.lines().any(|header| header.trim() == text);
+        if !header_line {
+            kept.push_str(line);
+        }
+    }
+    kept
 }
 
 fn decimal_places(format: &str) -> usize {
@@ -1199,6 +1220,9 @@ fn apply_script_edits(root: &mut XmlNode, measures: &[ModelMeasure]) -> Result<(
     // `<as:MdxScript>` without a default namespace must not receive unprefixed children.
     let prefix = element_prefix(&script.name).to_string();
     let mut unplaced: Vec<usize> = (0..measures.len()).collect();
+    // Measures the old script declared and the caller did not resubmit. Only their properties are
+    // dropped: a `CREATE MEMBER` or another retained calculation keeps its property untouched.
+    let mut dropped: Vec<String> = Vec::new();
     {
         let commands = ensure_child(&mut *script, "Commands");
         let mut kept = Vec::new();
@@ -1229,8 +1253,13 @@ fn apply_script_edits(root: &mut XmlNode, measures: &[ModelMeasure]) -> Result<(
                         if let Some(position) = position {
                             let index = unplaced.remove(position);
                             if let Some(measure) = measures.get(index) {
+                                // Keep a user's comment above the resubmitted measure (but not
+                                // the stale Power Pivot header the command already carries).
+                                rewritten.push_str(&measure_leading_text(statement));
                                 rewritten.push_str(&measure_statement(measure));
                             }
+                        } else {
+                            dropped.push(measured.name.clone());
                         }
                     }
                     None => rewritten.push_str(statement),
@@ -1262,7 +1291,8 @@ fn apply_script_edits(root: &mut XmlNode, measures: &[ModelMeasure]) -> Result<(
         let properties = ensure_child(&mut *script, "CalculationProperties");
         // A retained measure keeps the property Excel wrote: only the format the caller supplied
         // is applied, so `DisplayFolder`, `Description`, `Translations` and the other fields
-        // survive an edit of a different measure.
+        // survive an edit of a different measure. A property that belongs to another calculation
+        // (a `CREATE MEMBER`, for example) is kept unless its measure was removed.
         let mut retained: Vec<(String, XmlNode)> = Vec::new();
         let mut kept: Vec<XmlNode> = Vec::new();
         for child in properties.children.drain(..) {
@@ -1273,6 +1303,8 @@ fn apply_script_edits(root: &mut XmlNode, measures: &[ModelMeasure]) -> Result<(
             let reference = child.child("CalculationReference").map(|node| normalize_reference(&node.text)).unwrap_or_default();
             if measures.iter().any(|measure| measure.name == reference) {
                 retained.push((reference, child));
+            } else if !dropped.contains(&reference) {
+                kept.push(child);
             }
         }
         properties.children = kept;
@@ -1319,12 +1351,10 @@ fn prefix_generated(node: &mut XmlNode, prefix: &str) {
     }
 }
 
-/// Applies a caller-supplied format to a retained property's `FormatString` and its `Format`
-/// annotation. An empty format is not applied: the caller did not edit it, so Excel's value stays.
+/// Applies the caller's format to a retained property's `FormatString` and its `Format`
+/// annotation. `""` is General, so an empty format resets a stored measure instead of meaning
+/// "unchanged": the measure reads back as `format`.
 fn update_property_format(property: &mut XmlNode, format: &str) {
-    if format.trim().is_empty() {
-        return;
-    }
     let expression = format_string_expression(format);
     match property.children.iter_mut().find(|child| child.local_name() == "FormatString") {
         Some(string) => string.text = expression,
@@ -1574,12 +1604,18 @@ pub fn read_measures(data: &[u8]) -> Result<Vec<ModelMeasure>> {
 /// Both public writers call this, so [`write_measures`] and
 /// [`crate::model_file::write_model`] enforce the same rules for the same type.
 pub(super) fn validate_measures(measures: &[ModelMeasure]) -> Result<()> {
+    let mut seen = std::collections::BTreeSet::new();
     for measure in measures {
         if measure.name.trim().is_empty() || measure.table.trim().is_empty() {
             return Err(ModelFileError::InvalidMeasure("table and name must not be empty".into()));
         }
         if measure.formula.trim().is_empty() {
             return Err(ModelFileError::InvalidMeasure(format!("measure {} has an empty formula", measure.name)));
+        }
+        // Analysis Services resolves member names case-insensitively, so `Net` and `net` are the
+        // same measure: a script declaring both is refused by the engine, not written.
+        if !seen.insert(measure.name.to_lowercase()) {
+            return Err(ModelFileError::InvalidMeasure(format!("measure {} is declared twice", measure.name)));
         }
     }
     Ok(())
@@ -1804,27 +1840,107 @@ mod tests {
 <Command><Text>CREATE MEASURE 'Sales'[Net]=1;\n</Text></Command></Commands>\
 <CalculationProperties><CalculationProperty><CalculationReference>[Net]</CalculationReference>\
 <Description>the net</Description><DisplayFolder>Reporting</DisplayFolder><FormatString>'0.0'</FormatString>\
-<Annotations><Annotation><Name>Format</Name><Value><Format Format=\"General\" xmlns=\"\"/></Value></Annotation></Annotations>\
+<Annotations><Annotation><Name>Format</Name><Value><Format Format=\"NumberDecimal\" Accuracy=\"1\" xmlns=\"\"/></Value></Annotation></Annotations>\
 </CalculationProperty></CalculationProperties></MdxScript></ObjectDefinition>",
         );
         let container = synthetic_container(&script)?;
-        // The caller edits the formula only: the fields it cannot express survive, and the format
-        // it did not supply is not cleared.
-        let unchanged_format =
+        // The caller edits the formula: the fields it cannot express survive, and the empty format
+        // means General, so it resets the stored string and annotation instead of leaving them.
+        let generalized =
             ModelMeasure { table: "Sales".to_string(), name: "Net".to_string(), formula: "SUM(Sales[Amount])".to_string(), format: String::new() };
-        let updated = write_measures(&container, std::slice::from_ref(&unchanged_format))?;
+        let updated = write_measures(&container, std::slice::from_ref(&generalized))?;
         let text = script_text(&updated)?;
         assert!(text.contains("<DisplayFolder>Reporting</DisplayFolder>"), "{text}");
         assert!(text.contains("<Description>the net</Description>"), "{text}");
-        assert!(text.contains("<FormatString>&apos;0.0&apos;</FormatString>"), "an unspecified format must not be cleared: {text}");
+        assert!(text.contains("<FormatString>&apos;&apos;</FormatString>"), "an empty format resets the measure to General: {text}");
+        assert!(text.contains("<Format Format=\"General\" xmlns=\"\"/>"), "the annotation follows the reset: {text}");
+        assert!(!text.contains("Accuracy"), "the old number kind is gone: {text}");
+        assert_eq!(read_measures(&updated)?, vec![generalized.clone()]);
         // A supplied format updates the string and the annotation together.
-        let reformatted = ModelMeasure { format: "0.0000".to_string(), ..unchanged_format };
+        let reformatted = ModelMeasure { format: "0.0000".to_string(), ..generalized };
         let updated = write_measures(&updated, std::slice::from_ref(&reformatted))?;
         let text = script_text(&updated)?;
         assert!(text.contains("<FormatString>&apos;0.0000&apos;</FormatString>"), "{text}");
         assert!(text.contains("Accuracy=\"4\""), "the annotation follows the format: {text}");
         assert!(text.contains("<DisplayFolder>Reporting</DisplayFolder>"), "{text}");
         assert_eq!(read_measures(&updated)?, vec![reformatted]);
+        Ok(())
+    }
+
+    #[test]
+    fn properties_of_kept_calculations_survive_a_measure_edit() -> Result<()> {
+        // The property filter dropped everything that did not name a caller measure, including
+        // the `__No measures defined` member the writer itself keeps from a `CREATE MEMBER`
+        // command: the member stayed but its Visible/format/annotations were lost.
+        let script = load(
+            "<ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands>\
+<Command><Text>CREATE MEASURE 'Sales'[Old]=1;\n</Text></Command>\
+<Command><Text>CREATE MEMBER CURRENTCUBE.Measures.[__No measures defined] AS 1;\n</Text></Command></Commands>\
+<CalculationProperties>\
+<CalculationProperty><CalculationReference>[Old]</CalculationReference><FormatString>'0.0'</FormatString></CalculationProperty>\
+<CalculationProperty><CalculationReference>Measures.[__No measures defined]</CalculationReference><FormatString>'0'</FormatString></CalculationProperty>\
+</CalculationProperties></MdxScript></ObjectDefinition>",
+        );
+        let container = synthetic_container(&script)?;
+        let measure =
+            ModelMeasure { table: "Sales".to_string(), name: "Net".to_string(), formula: "SUM(Sales[Amount])".to_string(), format: String::new() };
+        let updated = write_measures(&container, std::slice::from_ref(&measure))?;
+        let text = script_text(&updated)?;
+        assert!(text.contains("CREATE MEMBER"), "the non-measure command is kept: {text}");
+        assert!(
+            text.contains("<CalculationReference>Measures.[__No measures defined]</CalculationReference>"),
+            "a kept calculation keeps its property: {text}"
+        );
+        assert!(!text.contains("<CalculationReference>[Old]</CalculationReference>"), "the removed measure's property is dropped: {text}");
+        assert!(!text.contains("[Old]"), "the removed measure is gone: {text}");
+        assert_eq!(read_measures(&updated)?, vec![measure]);
+        Ok(())
+    }
+
+    #[test]
+    fn resubmitted_measures_keep_the_comment_above_them() -> Result<()> {
+        // Excel writes the Power Pivot header above the first measure; a user comment between the
+        // header and the statement must survive the rewrite, and the header must not be duplicated.
+        let script = load(
+            "<ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands><Command><Text>\
+----------------------------------------------------------
+-- PowerPivot measures command (do not modify manually) --
+----------------------------------------------------------
+
+// quarterly rollup
+CREATE MEASURE 'Sales'[Net]=1;\n</Text></Command></Commands><CalculationProperties/></MdxScript></ObjectDefinition>",
+        );
+        let container = synthetic_container(&script)?;
+        let measure =
+            ModelMeasure { table: "Sales".to_string(), name: "Net".to_string(), formula: "SUM(Sales[Amount])".to_string(), format: String::new() };
+        let updated = write_measures(&container, std::slice::from_ref(&measure))?;
+        let text = script_text(&updated)?;
+        assert!(text.contains("// quarterly rollup"), "the user comment survives: {text}");
+        let comment = text.find("// quarterly rollup").expect("comment");
+        let statement = text.find("SUM(Sales[Amount])").expect("the replacement");
+        assert!(comment < statement, "the comment stays above the measure: {text}");
+        assert_eq!(text.matches("PowerPivot measures command").count(), 0, "the stale header is dropped: {text}");
+        assert_eq!(read_measures(&updated)?, vec![measure.clone()]);
+        // A second write is stable: the comment is not duplicated and the script bytes do not move.
+        let twice = write_measures(&updated, std::slice::from_ref(&measure))?;
+        assert_eq!(script_text(&twice)?, text);
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_measure_names_are_rejected() -> Result<()> {
+        // Analysis Services compares member names case-insensitively, so two `Net` entries used to
+        // append a second `CREATE MEASURE` the engine refuses to load.
+        let script = "<Load xmlns=\"http://schemas.microsoft.com/analysisservices/2003/engine\"><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands/><CalculationProperties/></MdxScript></ObjectDefinition></Load>";
+        let container = synthetic_container(script)?;
+        let measures = vec![
+            ModelMeasure { table: "Sales".to_string(), name: "Net".to_string(), formula: "1".to_string(), format: String::new() },
+            ModelMeasure { table: "Sales".to_string(), name: "net".to_string(), formula: "2".to_string(), format: String::new() },
+        ];
+        match write_measures(&container, &measures) {
+            Err(ModelFileError::InvalidMeasure(message)) => assert!(message.contains("declared twice"), "{message}"),
+            other => panic!("expected InvalidMeasure, got {other:?}"),
+        }
         Ok(())
     }
 
