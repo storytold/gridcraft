@@ -119,7 +119,7 @@ impl ChartCache {
             self.builds += 1;
         }
         let prims: Arc<[Prim]> = build().into();
-        let bytes = prims.iter().map(prim_bytes).fold(0usize, usize::saturating_add);
+        let bytes = entry_bytes(&prims);
         let Some(doc) = self.docs.get_mut(&uid) else { return prims };
         if let Some(old) = doc.charts.remove(&(sheet, index)) {
             self.bytes = self.bytes.saturating_sub(old.bytes);
