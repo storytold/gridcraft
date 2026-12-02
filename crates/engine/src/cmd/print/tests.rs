@@ -16,6 +16,17 @@ fn pdf_of(s: &mut Session, p: Json) -> (Vec<u8>, u64) {
 fn contains(hay: &[u8], needle: &str) -> bool {
     hay.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
+/// Every fill colour operator in a PDF content stream, in painting order. Each tile changes
+/// colour, so each gradient tile has its own `r g b rg` line.
+fn fill_colours(pdf: &[u8]) -> Vec<[f32; 3]> {
+    String::from_utf8_lossy(pdf)
+        .lines()
+        .filter_map(|line| {
+            let p: Vec<&str> = line.split_whitespace().collect();
+            (p.len() == 4 && p[3] == "rg").then(|| [p[0].parse().unwrap(), p[1].parse().unwrap(), p[2].parse().unwrap()])
+        })
+        .collect()
+}
 fn arabic_face_available() -> bool {
     let mut doc = gridcraft_pdf::PdfDoc::new();
     doc.add_page(100.0, 100.0).text(0.0, 50.0, 10.0, Font::Helvetica, [0, 0, 0], "مرحبا");
@@ -1449,15 +1460,6 @@ fn right_to_left_sheets_mirror_gradient_colours() {
         vec![GradientStop { position: 0.0, color: Color::Rgb(0xFF0000) }, GradientStop { position: 1.0, color: Color::Rgb(0x0000FF) }],
     );
     // Each fill changes colour per tile, so each is its own `r g b rg` line.
-    let colours = |pdf: &[u8]| -> Vec<[f32; 3]> {
-        String::from_utf8_lossy(pdf)
-            .lines()
-            .filter_map(|line| {
-                let p: Vec<&str> = line.split_whitespace().collect();
-                (p.len() == 4 && p[3] == "rg").then(|| [p[0].parse().unwrap(), p[1].parse().unwrap(), p[2].parse().unwrap()])
-            })
-            .collect()
-    };
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [[1]]})).unwrap();
     s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": fill}})).unwrap();
@@ -1465,12 +1467,42 @@ fn right_to_left_sheets_mirror_gradient_colours() {
     s.execute("view.rightToLeft", json!({"on": true})).unwrap();
     let (rtl, _) = pdf_of(&mut s, json!({"range": "A1"}));
     // Six tiles across, two down.
-    let ltr: Vec<_> = colours(&ltr).into_iter().take(12).collect();
-    let rtl: Vec<_> = colours(&rtl).into_iter().take(12).collect();
+    let ltr: Vec<_> = fill_colours(&ltr).into_iter().take(12).collect();
+    let rtl: Vec<_> = fill_colours(&rtl).into_iter().take(12).collect();
     assert_eq!((ltr.len(), rtl.len()), (12, 12), "gradient tiles were not painted");
     assert!(ltr[0][0] > ltr[11][0], "left-to-right runs red to blue: {ltr:?}");
     assert!(rtl[0][0] < rtl[11][0], "right-to-left must run blue to red: {rtl:?}");
     assert_eq!(rtl[0], ltr[11], "the mirrored first tile is the old last tile");
+}
+
+/// An interior stop's extra sample must be mirrored with the colours it belongs to: adding it at
+/// the unmirrored position samples `1 - position`, so the stop's own colour never paints on RTL
+/// sheets. A four-tile white → black → white gradient puts the black band at 1/4 on LTR and 3/4
+/// on RTL.
+#[test]
+fn right_to_left_sheets_keep_interior_gradient_stops() {
+    use gridcraft_model::{Fill, GradientKind, GradientStop};
+    let fill = Fill::gradient(
+        GradientKind::Linear { degree: 0.0 },
+        vec![
+            GradientStop { position: 0.0, color: Color::Rgb(0xFFFFFF) },
+            GradientStop { position: 0.25, color: Color::Rgb(0x000000) },
+            GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) },
+        ],
+    );
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1]]})).unwrap();
+    // 36 px is 27 pt, so the gradient is four tiles across and the stop lands on a tile boundary.
+    s.execute("home.columnWidth", json!({"cols": "A", "width": 36})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": fill}})).unwrap();
+    let (ltr, _) = pdf_of(&mut s, json!({"range": "A1"}));
+    s.execute("view.rightToLeft", json!({"on": true})).unwrap();
+    let (rtl, _) = pdf_of(&mut s, json!({"range": "A1"}));
+    let black = |pdf: &[u8]| fill_colours(pdf).into_iter().position(|c| c == [0.0, 0.0, 0.0]);
+    let ltr_black = black(&ltr).unwrap_or_else(|| panic!("the interior stop's black band is missing from LTR"));
+    let rtl_black = black(&rtl).unwrap_or_else(|| panic!("the interior stop's black band is missing from RTL"));
+    // Four tiles plus the added stop sample; the mirror puts the band at the other end.
+    assert_eq!(ltr_black + rtl_black, 4, "the black band must mirror: LTR {ltr_black}, RTL {rtl_black}");
 }
 
 /// Tiles follow the cell's size, as the grid renderer's mesh does: a small cell must not pay for a

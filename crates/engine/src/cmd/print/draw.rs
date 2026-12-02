@@ -269,8 +269,8 @@ fn fill_gradient(pg: &mut Page, b: &Block, x: f32, y: f32, w: f32, h: f32, g: &G
     let stops = g.resolved_stops(&b.wb.theme);
     let along = gradient_axis(g);
     let knots = |axis: GradientAxis| if along == Some(axis) { g.stops.as_slice() } else { &[] };
-    let us = gradient_axis_samples(gradient_tiles(w), knots(GradientAxis::Horizontal));
-    let vs = gradient_axis_samples(gradient_tiles(h), knots(GradientAxis::Vertical));
+    let us = gradient_axis_samples(gradient_tiles(w), knots(GradientAxis::Horizontal), b.sh.right_to_left);
+    let vs = gradient_axis_samples(gradient_tiles(h), knots(GradientAxis::Vertical), false);
     for (iy, &v) in vs.iter().enumerate() {
         let (y0, y1) = gradient_band(&vs, iy);
         for (ix, &u) in us.iter().enumerate() {
@@ -311,11 +311,13 @@ fn gradient_axis(g: &GradientFill) -> Option<GradientAxis> {
 /// sampled only at 1/4 and 3/4 is one flat grey; the middle stop gets its own band instead. Stops
 /// at 0 or 1 need none, and a stop within half a tile of a centre is already sampled faithfully,
 /// which bounds the samples at twice the tile count.
-fn gradient_axis_samples(tiles: usize, knots: &[GradientStop]) -> Vec<f64> {
+fn gradient_axis_samples(tiles: usize, knots: &[GradientStop], mirror: bool) -> Vec<f64> {
     let band = 1.0 / tiles as f64;
     let mut samples: Vec<f64> = (0..tiles).map(|i| (i as f64 + 0.5) * band).collect();
     for stop in knots {
-        let knot = stop.position;
+        // Colours are sampled mirrored on RTL sheets, so the stop's band must move with them:
+        // placing the sample at the unmirrored position would paint `1 - position` there.
+        let knot = if mirror { 1.0 - stop.position } else { stop.position };
         if knot > 0.0 && knot < 1.0 && samples.iter().all(|s| (s - knot).abs() >= band * 0.5) {
             samples.push(knot);
         }
