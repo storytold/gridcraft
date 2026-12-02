@@ -457,22 +457,43 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
         p.sheets.iter().partition(|s| chart_sheet_usable(wb, p, s, &mut refs))
     };
     let root_of = |s: &PreservedSheet| p.rels.iter().find(|r| r.id == s.rel_id);
+    // The model-file writer keeps one `<pivotCaches>` wrapper with `<pivotCache>` children;
+    // upstream's reader keeps one element per cache. Read both shapes.
+    let cache_specs: Vec<(u32, String)> = p
+        .elements
+        .iter()
+        .filter(|e| e.slot == "pivotCache" || e.slot == "pivotCaches")
+        .filter_map(|e| {
+            let x = xml::parse(e.xml.as_bytes()).ok()?;
+            let mut out = Vec::new();
+            if x.name == "pivotCaches" {
+                for c in x.kids("pivotCache") {
+                    if let (Some(id), Some(rid)) = (c.attr_u32("cacheId"), c.attr("r:id").or_else(|| c.attr("id"))) {
+                        out.push((id, rid.to_string()));
+                    }
+                }
+            } else if let (Some(id), Some(rid)) = (x.attr_u32("cacheId"), x.attr("r:id").or_else(|| x.attr("id"))) {
+                out.push((id, rid.to_string()));
+            }
+            Some(out)
+        })
+        .flatten()
+        .collect();
     // Pivot caches no kept PivotTable of a sheet uses any more (their sheets were deleted).
-    let sheet_parts = || wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|q| q.parts.iter());
+    // The model-file writer keeps its PivotTable parts on the workbook, not on the sheet whose
+    // relationship points at them, so both owners must count as users of a kept cache.
+    let sheet_parts = || p.parts.iter().chain(wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|q| q.parts.iter()));
     let mut used_caches: HashSet<String> = sheet_parts()
         .flat_map(|part| part.rels.iter())
         .filter(|r| !r.external && is_kind(r, &["pivotCacheDefinition"]))
         .map(|r| normalize(&r.target))
         .collect();
     // A PivotTable can name its cache only by the workbook's `cacheId`.
-    let cache_of_id: HashMap<u32, String> = p
-        .elements
+    let cache_of_id: HashMap<u32, String> = cache_specs
         .iter()
-        .filter(|e| e.slot == "pivotCache")
-        .filter_map(|e| {
-            let x = xml::parse(e.xml.as_bytes()).ok()?;
-            let rel = p.rels.iter().find(|r| Some(r.id.as_str()) == x.attr("id"))?;
-            Some((x.attr_u32("cacheId")?, normalize(&rel.target)))
+        .filter_map(|(id, rid)| {
+            let rel = p.rels.iter().find(|r| r.id == *rid)?;
+            Some((*id, normalize(&rel.target)))
         })
         .collect();
     used_caches.extend(
@@ -503,15 +524,7 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
             out.kept.root.push((r.rel_type.clone(), target, r.external));
         }
     }
-    let pivot_caches: Vec<(u32, String)> = p
-        .elements
-        .iter()
-        .filter(|e| e.slot == "pivotCache")
-        .filter_map(|e| {
-            let x = xml::parse(e.xml.as_bytes()).ok()?;
-            Some((x.attr_u32("cacheId")?, ids.get(x.attr("id")?)?.clone()))
-        })
-        .collect();
+    let pivot_caches: Vec<(u32, String)> = cache_specs.iter().filter_map(|(id, rid)| Some((*id, ids.get(rid)?.clone()))).collect();
     out.kept.wb_names = names;
     out.kept.cache_ids = pivot_caches.iter().map(|(id, _)| *id).collect();
     WorkbookKept {
