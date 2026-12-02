@@ -196,13 +196,13 @@ table below rather than a fixed grammar cascade.
 
 ## Operators
 
-Precedence from the DAX Guide operator table (tighter first); equal precedence evaluates left to
-right, except `^`:
+Precedence from the operator table (tighter first); operators of equal precedence evaluate left to
+right, including `^`:
 
 | Level | Operators | Associativity |
 | --- | --- | --- |
 | 1 | grouping `()`, function calls | — |
-| 2 | `^` | right |
+| 2 | `^` | left |
 | 3 | unary `+`, `-` | prefix |
 | 4 | `*`, `/` | left |
 | 5 | binary `+`, `-` | left |
@@ -217,9 +217,10 @@ operator was written. `IN` is a comparison at the same level as `=`, so `1 + 2 I
 `(1 + 2) IN { 3 }`, and it takes a list (`expr IN { v1, v2 }`) or a table expression
 (`expr IN VALUES(T[Col])`).
 
-Excel evaluates `2^3^2` as `512` (`2^(3^2)`), so `^` is right-associative even though the generic
-DAX Guide note says operators of equal precedence go left to right. Unary minus binds looser than
-`^`: `-2^2` parses as `-(2^2)`.
+Microsoft's operator reference states that operators of equal precedence are ordered from left to
+right, and `^` shares no tier with another operator, so a chain groups left: `2^3^2` is `(2^3)^2` =
+64, the value Excel and Power Pivot produce as well. Unary minus binds looser than `^`: `-2^2` parses
+as `-(2^2)`.
 
 ## Data types and static inference
 
@@ -262,8 +263,11 @@ and `dt` literal engine support) instead of hiding them behind one total order.
 ## Limits, errors and printing
 
 Expressions are capped at 8192 bytes, queries at 1 MiB, and expression nesting at 256 levels; each
-limit produces an error, never a stack overflow. The printer and `Expr::walk` use explicit stacks, and the parser's binary loop is
-iterative for left-associated chains.
+limit produces an error, never a stack overflow. The printer and `Expr::walk` use explicit stacks, and
+the parser's binary loop is iterative, so a left-associated chain does not recurse — but the chain
+still grows the tree one level per operator, and the depth check applies to it: a flat
+`1 + 1 + ... + 1` with more than about 256 terms is rejected as too deeply nested (asserted for a
+1,000-term chain in `src/tests.rs`). Long generated `&&`, `||` or `&` chains hit the same limit.
 
 Numeric literal overflow (an integer outside `i64`, or a decimal outside finite `f64`) and invalid
 date/time literals are lexer errors with the literal's span. Errors carry `message` and a byte

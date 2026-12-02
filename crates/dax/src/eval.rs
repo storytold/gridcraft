@@ -38,14 +38,14 @@ mod support;
 // The evaluator families link themselves in here and in `FAMILIES` below. Each family owns one
 // marker line in both lists, in `ALL_FAMILIES` order, so a family branch replaces exactly its own
 // line instead of inserting at a shared anchor and conflicting with its siblings.
-// aggregation
+mod aggregation;
 mod date_time;
 // filter
 // financial
-// information
-// logical
+mod information;
+mod logical;
 mod math_trig;
-// model_info
+mod model_info;
 // other
 // parent_child
 // statistical
@@ -62,7 +62,7 @@ use crate::ast::{BinaryOp, Literal, UnaryOp};
 use crate::binder::{BindError, Binder, BoundExpr};
 use crate::model::DataModel;
 use crate::storage::{ColumnKind, ModelStorage, StorageError, TableStorage};
-use crate::value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue, distinct_key, folded_key, join_key};
+use crate::value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue, distinct_key, fold_intersect, folded_key, relationship_key_of};
 
 use support::*;
 
@@ -107,14 +107,14 @@ pub const ALL_FAMILIES: &[&str] = &[
 /// assertion only holds for a build that links all of [`ALL_FAMILIES`]. Each family replaces its
 /// own marker line below with its `Family` entry.
 const FAMILIES: &[Family] = &[
-    // aggregation
+    Family { name: "aggregation", scalar: aggregation::call, table: aggregation::call_table },
     Family { name: "date_time", scalar: date_time::call, table: date_time::call_table },
     // filter
     // financial
-    // information
-    // logical
+    Family { name: "information", scalar: information::call, table: information::call_table },
+    Family { name: "logical", scalar: logical::call, table: logical::call_table },
     Family { name: "math_trig", scalar: math_trig::call, table: math_trig::call_table },
-    // model_info
+    Family { name: "model_info", scalar: model_info::call, table: model_info::call_table },
     // other
     // parent_child
     // statistical
@@ -180,8 +180,11 @@ impl FilterContext {
         self.filters.clear();
     }
 
+    /// Sets a column filter. The keys keep their own variant so `column_value` can rebuild the
+    /// original scalar (`SELECTEDVALUE` must answer a date for a date filter); matching folds both
+    /// sides through [`folded_key`] instead.
     pub fn set(&mut self, table: usize, column: usize, values: impl IntoIterator<Item = ScalarKey>) {
-        self.filters.insert((table, column), values.into_iter().map(|key| folded_key(&key)).collect());
+        self.filters.insert((table, column), values.into_iter().collect());
     }
 
     pub fn remove_table(&mut self, table: usize) {
@@ -190,9 +193,16 @@ impl FilterContext {
 
     fn matches(&self, table: usize, column: usize, value: &Scalar) -> bool {
         match self.filters.get(&(table, column)) {
-            // Filter keys and values fold text the same way, so `VALUES`/`DISTINCTCOUNT` and the
-            // filters they feed agree on `"A"` and `"a"`.
-            Some(values) => values.contains(&distinct_key(value)),
+            // Both sides fold through the same rule, so text ignores case and a numeric key
+            // matches its other variants (a caller may insert keys into the public map directly).
+            Some(values) => {
+                // Fast path: the exact key is usually in the set; only a miss folds.
+                let exact = ScalarKey::from(value);
+                values.contains(&exact) || {
+                    let wanted = folded_key(&exact);
+                    values.iter().any(|allowed| folded_key(allowed) == wanted)
+                }
+            }
             None => true,
         }
     }
@@ -311,6 +321,11 @@ pub struct Evaluator<'a> {
     /// is the behaviour this evaluator had before storage existed.
     storage_error: Option<StorageError>,
     counters: StorageCounters,
+    /// One memo slot a family may fill with an expensive per-evaluation value (a BM25 corpus, an
+    /// index). It lives on the `Evaluator`, so it is built once per evaluation and cannot leak
+    /// across models — a thread-local would survive a second evaluation on the same stack.
+    #[allow(dead_code)] // the family that fills it (a corpus statistic) ships in its own slice
+    memo: std::sync::Mutex<Option<(&'static str, Box<dyn std::any::Any + Send>)>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -333,7 +348,33 @@ impl<'a> Evaluator<'a> {
             Ok(storage) => (Some(storage), None),
             Err(error) => (None, Some(error)),
         };
-        Ok(Evaluator { model, measures, storage, storage_error, counters: StorageCounters::default() })
+        Ok(Evaluator { model, measures, storage, storage_error, counters: StorageCounters::default(), memo: std::sync::Mutex::new(None) })
+    }
+
+    /// Runs `with` against the value memoized under `tag`, building it with `build` on first use.
+    ///
+    /// A family that needs an expensive statistic once per evaluation (a corpus, an index) stores
+    /// it here. `T` is cloned out of the slot, so `with` cannot deadlock on the lock; a slot
+    /// written for another tag is replaced.
+    #[allow(dead_code)]
+    pub(crate) fn memoized<T: 'static + Send + Clone, R>(&self, tag: &'static str, build: impl FnOnce() -> T, with: impl FnOnce(&T) -> R) -> R {
+        let cached = {
+            let slot = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
+            match slot.as_ref() {
+                Some((existing, value)) if *existing == tag => value.downcast_ref::<T>().cloned(),
+                _ => None,
+            }
+        };
+        let value = match cached {
+            Some(value) => value,
+            None => {
+                let built = build();
+                let mut slot = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
+                *slot = Some((tag, Box::new(built.clone())));
+                built
+            }
+        };
+        with(&value)
     }
 
     /// The columnar substrate, when the model could be materialized.
@@ -598,18 +639,24 @@ impl<'a> Evaluator<'a> {
             }
             let other_rows = self.filtered_row_ids_inner(other, filters, visited)?;
             self.bump(|counters| &counters.relationship_lookups);
-            let keys: BTreeSet<ScalarKey> =
-                other_rows.iter().filter_map(|row| storage.value(other, other_column, *row)).map(|value| join_key(&value)).collect();
+            // Both sides use the relationship key rule, so an `Integer` key on one side joins a
+            // `Decimal` or `Currency` key on the other.
+            let keys: BTreeSet<ScalarKey> = other_rows
+                .iter()
+                .filter_map(|row| storage.value(other, other_column, *row))
+                .map(|value| relationship_key_of(&ScalarKey::from(&value)))
+                .filter(|key| !crate::value::is_nan_key(key))
+                .collect();
             let mut retained = Vec::with_capacity(rows.len());
             for row in rows {
                 let Some(value) = storage.value(table, self_column, row) else { continue };
-                let key = join_key(&value);
+                let key = ScalarKey::from(&value);
                 // A BLANK foreign key never joins a one-side row, whatever the related table
                 // holds: it is an orphan, exactly as `column_field_value` reads it.
-                if key == ScalarKey::Blank {
+                if key == ScalarKey::Blank || crate::value::is_nan_key(&key) {
                     continue;
                 }
-                if keys.contains(&key) {
+                if keys.contains(&relationship_key_of(&key)) {
                     retained.push(row);
                 }
             }
@@ -702,13 +749,19 @@ impl<'a> Evaluator<'a> {
             else {
                 continue;
             };
-            let keys: BTreeSet<ScalarKey> =
-                self.table_inner(other, filters, visited).rows.iter().filter_map(|row| row.get(other_col)).map(join_key).collect();
+            let keys: BTreeSet<ScalarKey> = self
+                .table_inner(other, filters, visited)
+                .rows
+                .iter()
+                .filter_map(|row| row.get(other_col))
+                .map(|value| relationship_key_of(&ScalarKey::from(value)))
+                .filter(|key| !crate::value::is_nan_key(key))
+                .collect();
             rows.retain(|row| {
                 let Some(value) = row.get(self_col) else { return false };
-                let key = join_key(value);
+                let key = ScalarKey::from(value);
                 // A BLANK foreign key never joins, so it is never in the related key set.
-                key != ScalarKey::Blank && keys.contains(&key)
+                key != ScalarKey::Blank && !crate::value::is_nan_key(&key) && keys.contains(&relationship_key_of(&key))
             });
         }
 
@@ -1589,7 +1642,7 @@ impl<'a> Evaluator<'a> {
                 self.apply_filter(inner, &mut narrowed, ctx)?;
                 for (key, keys) in narrowed.filters {
                     let merged = match filters.filters.get(&key) {
-                        Some(existing) => existing.intersection(&keys).cloned().collect(),
+                        Some(existing) => fold_intersect(existing, &keys),
                         None => keys,
                     };
                     filters.set(key.0, key.1, merged);
@@ -1755,9 +1808,10 @@ impl<'a> Evaluator<'a> {
             if is_nan_key(key) {
                 return None;
             }
+            let key = ScalarKey::from(key);
             self.bump(|counters| &counters.relationship_lookups);
             let rows = self.filtered_row_ids(table, filters)?;
-            let found = relationship.rows_to_value(key).iter().copied().find(|row| rows.binary_search(row).is_ok());
+            let found = relationship.rows_to(&key).iter().copied().find(|row| rows.binary_search(row).is_ok());
             // A matching relationship whose key is absent from the filtered rows falls through to
             // the next candidate relationship, like the key-column scan does.
             if let Some(matched) = found
@@ -1793,8 +1847,9 @@ impl<'a> Evaluator<'a> {
             if is_nan_key(key) {
                 return None;
             }
+            let key = ScalarKey::from(key);
             self.bump(|counters| &counters.relationship_lookups);
-            let candidates = if forward { relationship.rows_to_value(key) } else { relationship.rows_from_value(key) };
+            let candidates = if forward { relationship.rows_to(&key) } else { relationship.rows_from(&key) };
             let rows = self.filtered_row_ids(lineage, filters)?;
             let columns = table_storage.columns().len();
             let matched: Vec<Vec<Scalar>> = candidates

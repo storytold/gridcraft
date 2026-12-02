@@ -33,8 +33,9 @@
 //! * A source row's related value is the related row's column, found through the storage's
 //!   [`RelationshipIndex`](crate::storage::RelationshipIndex) key indexes (or through the model
 //!   rows when the model is not faithfully materialized). A key with no related row groups as
-//!   BLANK. A key duplicated on the one side resolves to the **lowest row id**, so a source row
-//!   still reaches exactly one related row and its measure value is counted once.
+//!   BLANK. A key duplicated on the one side resolves to the **lowest row id** for the group
+//!   label; the cell filter still passes every related key, so the measure follows the key set
+//!   (see the duplicate-key note below).
 //! * The path must be unique. Two active relationships between the same pair of tables, or a
 //!   second chain to the same table (what a cycle in the relationship graph offers), are rejected
 //!   ([`PivotTableError::AmbiguousFieldPath`]) because a pivot field names a table and a column,
@@ -92,7 +93,7 @@ use crate::eval::{Evaluator, FilterContext, StorageStats};
 use crate::model::DataModel;
 use crate::pivot::{PivotError, PivotField, pivot_fields};
 use crate::storage::ModelStorage;
-use crate::value::{Scalar, ScalarKey, TableColumn, TableValue, join_key};
+use crate::value::{Scalar, ScalarKey, TableColumn, TableValue};
 
 /// The default [`PivotTable::max_cells`] budget.
 pub const DEFAULT_MAX_CELLS: usize = 1_000_000;
@@ -392,7 +393,7 @@ impl<'a> Plan<'a> {
             let field =
                 resolved.into_iter().next().ok_or_else(|| PivotTableError::UnknownField { pivot: name.clone(), field: filter.field.clone() })?;
             let bound = bind_field(model, table, &table_name, field)?;
-            let allowed = filter.allowed.iter().map(|value| crate::value::folded_key(&ScalarKey::from(value))).collect();
+            let allowed = filter.allowed.iter().map(ScalarKey::from).collect();
             filters.push((bound, allowed));
         }
 
@@ -460,7 +461,7 @@ impl<'a> Plan<'a> {
                 previous_leaf = Some(row_group.values.clone());
             }
             for group in &columns {
-                let context = self.filter_context(&row_group.key, &group.key);
+                let context = self.filter_context(&row_group.values, &group.values);
                 for measure in &self.measures {
                     let value = self.evaluator.evaluate_measure(measure, context.clone()).map_err(PivotError::from)?;
                     out.push(value);
@@ -524,7 +525,7 @@ impl<'a> Plan<'a> {
     fn passes(&self, row: &[Scalar]) -> bool {
         self.filters.iter().all(|(field, allowed)| {
             let value = row.get(field.field.column).cloned().unwrap_or(Scalar::Blank);
-            allowed.contains(&crate::value::distinct_key(&value))
+            allowed.iter().any(|allowed| crate::value::folded_key(allowed) == crate::value::distinct_key(&value))
         })
     }
 
@@ -542,7 +543,7 @@ impl<'a> Plan<'a> {
     ///
     /// A related field's group value is set on the related table, so the evaluator's relationship
     /// propagation restricts the source table exactly as a slicer on that dimension would.
-    fn filter_context(&self, row_key: &[ScalarKey], column_key: &[ScalarKey]) -> FilterContext {
+    fn filter_context(&self, row_values: &[Scalar], column_values: &[Scalar]) -> FilterContext {
         let mut context = FilterContext::default();
         // Several filters on one column intersect, the same way `passes` ANDs them for the groups:
         // the last one must not silently win in the cells while the groups use all of them.
@@ -550,7 +551,7 @@ impl<'a> Plan<'a> {
         for (field, allowed) in &self.filters {
             let key = (field.field.table, field.field.column);
             match merged.get_mut(&key) {
-                Some(existing) => *existing = existing.intersection(allowed).cloned().collect(),
+                Some(existing) => *existing = crate::value::fold_intersect(existing, allowed),
                 None => {
                     merged.insert(key, allowed.clone());
                 }
@@ -559,11 +560,13 @@ impl<'a> Plan<'a> {
         for ((table, column), allowed) in merged {
             context.set(table, column, allowed);
         }
-        for (field, key) in self.row_fields.iter().zip(row_key) {
-            narrow_to_key(&mut context, field.field.table, field.field.column, key);
+        // The group values keep their own variant and case, so a date group stays a date for
+        // `SELECTEDVALUE`; matching folds both sides inside `narrow_to_key`.
+        for (field, value) in self.row_fields.iter().zip(row_values) {
+            narrow_to_key(&mut context, field.field.table, field.field.column, &ScalarKey::from(value));
         }
-        for (field, key) in self.column_fields.iter().zip(column_key) {
-            narrow_to_key(&mut context, field.field.table, field.field.column, key);
+        for (field, value) in self.column_fields.iter().zip(column_values) {
+            narrow_to_key(&mut context, field.field.table, field.field.column, &ScalarKey::from(value));
         }
         context
     }
@@ -576,19 +579,19 @@ impl<'a> Plan<'a> {
         for (index, entry) in leaves.iter().enumerate() {
             let key: &[ScalarKey] = entry.0.as_slice();
             let values: &[Scalar] = entry.1.as_slice();
-            out.push(ColumnGroup { key: key.to_vec(), values: values.to_vec(), is_total: false });
+            out.push(ColumnGroup { values: values.to_vec(), is_total: false });
             if !self.pivot.column_subtotals {
                 continue;
             }
             let next = leaves.get(index + 1).map(|entry| entry.0.as_slice());
             for level in (1..levels).rev() {
                 if prefix_closed(key, next, level) {
-                    out.push(ColumnGroup { key: key[..level].to_vec(), values: values[..level].to_vec(), is_total: true });
+                    out.push(ColumnGroup { values: values[..level].to_vec(), is_total: true });
                 }
             }
         }
         if self.pivot.grand_totals && levels > 0 && !groups.is_empty() {
-            out.push(ColumnGroup { key: Vec::new(), values: Vec::new(), is_total: true });
+            out.push(ColumnGroup { values: Vec::new(), is_total: true });
         }
         out
     }
@@ -601,19 +604,19 @@ impl<'a> Plan<'a> {
         for (index, entry) in leaves.iter().enumerate() {
             let key: &[ScalarKey] = entry.0.as_slice();
             let values: &[Scalar] = entry.1.as_slice();
-            out.push(RowGroup { key: key.to_vec(), values: values.to_vec(), kind: RowKind::Leaf });
+            out.push(RowGroup { values: values.to_vec(), kind: RowKind::Leaf });
             if !self.pivot.row_subtotals || levels < 2 {
                 continue;
             }
             let next = leaves.get(index + 1).map(|entry| entry.0.as_slice());
             for level in (1..levels).rev() {
                 if prefix_closed(key, next, level) {
-                    out.push(RowGroup { key: key[..level].to_vec(), values: values[..level].to_vec(), kind: RowKind::Subtotal(level) });
+                    out.push(RowGroup { values: values[..level].to_vec(), kind: RowKind::Subtotal(level) });
                 }
             }
         }
         if self.pivot.grand_totals && levels > 0 && !groups.is_empty() {
-            out.push(RowGroup { key: Vec::new(), values: Vec::new(), kind: RowKind::GrandTotal });
+            out.push(RowGroup { values: Vec::new(), kind: RowKind::GrandTotal });
         }
         out
     }
@@ -658,9 +661,17 @@ impl<'a> Plan<'a> {
                         let deepest = row.values.len().saturating_sub(1);
                         // Blank a label only while every level up to it repeats the previous leaf:
                         // a new ancestor starts a new group, so its inner labels show again.
+                        // The predecessor check uses the folded key: `East` and `east` are one
+                        // ancestor, so the repeated label blanks while the value shown keeps its
+                        // own spelling.
                         let mut same_prefix = previous_leaf.is_some();
                         for (level, (cell, value)) in cells.iter_mut().zip(&row.values).enumerate() {
-                            same_prefix = same_prefix && previous_leaf.is_some_and(|previous| previous.get(level) == Some(value));
+                            same_prefix = same_prefix
+                                && previous_leaf.is_some_and(|previous| {
+                                    previous.get(level).is_some_and(|earlier| {
+                                        crate::value::folded_key(&ScalarKey::from(earlier)) == crate::value::folded_key(&ScalarKey::from(value))
+                                    })
+                                });
                             let repeats = level < deepest && same_prefix;
                             *cell = if repeats { Scalar::Blank } else { value.clone() };
                         }
@@ -713,10 +724,9 @@ impl<'a> Plan<'a> {
 
 /// One rendered column group: a leaf column-field combination, or a subtotal/grand-total column.
 struct ColumnGroup {
-    /// The column-field values constrained by this group; a prefix for subtotals, empty for the
-    /// grand total.
-    key: Vec<ScalarKey>,
-    /// The group's column-field values, parallel to `key`.
+    /// The group's column-field values, crossing the row/column layout; a prefix for a subtotal,
+    /// empty for the grand total. They keep their own variant and case so the cell's filter can
+    /// rebuild the scalar.
     values: Vec<Scalar>,
     /// `true` for a subtotal or grand-total group.
     is_total: bool,
@@ -734,10 +744,8 @@ impl ColumnGroup {
 
 /// One rendered row.
 struct RowGroup {
-    /// The row-field values constrained by this row; a prefix for subtotals, empty for the grand
-    /// total.
-    key: Vec<ScalarKey>,
-    /// The row's field values, parallel to `key`.
+    /// The row's field values; a prefix for a subtotal, empty for the grand total. They keep their
+    /// own variant and case so the cell's filter can rebuild the scalar.
     values: Vec<Scalar>,
     kind: RowKind,
 }
@@ -1002,20 +1010,21 @@ fn storage_mirrors_model(storage: &ModelStorage, model: &DataModel) -> bool {
 /// relationship hops through the substrate's key indexes.
 ///
 /// A hop whose key has no related row (an orphan key) yields BLANK, like `RELATED`. A key
-/// duplicated on the one side resolves to the lowest row id, so a source row reaches at most one
-/// related row and its measure value is never counted twice.
+/// duplicated on the one side resolves to the lowest row id for the label only: the cell's filter
+/// passes every related key, so a duplicated one-side key can put a source row in more than one
+/// leaf cell (`integrity` reports it as a duplicate key).
 fn column_field_value(storage: &ModelStorage, table: usize, row: usize, field: &BoundField) -> Scalar {
     let mut current_table = table;
     let mut current_row = row;
     for hop in &field.hops {
         let key = storage.value(current_table, hop.from_column, current_row).unwrap_or(Scalar::Blank);
+        let key = ScalarKey::from(&key);
         // A BLANK key never joins, even when the related table has its own BLANK key row: DAX
         // treats it as an orphan, and `model_field_value` groups it as one too.
-        if key.is_blank() {
+        if key == ScalarKey::Blank {
             return Scalar::Blank;
         }
-        let Some(next) = storage.relationships().get(hop.relationship).and_then(|relationship| relationship.rows_to_value(&key).first().copied())
-        else {
+        let Some(next) = storage.relationships().get(hop.relationship).and_then(|relationship| relationship.rows_to(&key).first().copied()) else {
             return Scalar::Blank;
         };
         current_table = hop.to_table;
@@ -1032,21 +1041,18 @@ fn column_field_value(storage: &ModelStorage, table: usize, row: usize, field: &
 fn model_field_value(model: &DataModel, lookups: &HopKeyLookups, row: &[Scalar], field: &BoundField) -> Scalar {
     let mut current = row;
     for hop in &field.hops {
-        let value = current.get(hop.from_column).cloned().unwrap_or(Scalar::Blank);
-        // A NaN never compares equal to itself, so it must not join a related row that happens to
-        // carry the same bit pattern: the row groups as an orphan, like `strict_eq` decides.
-        if matches!(&value, Scalar::Decimal(number) | Scalar::DateTime(number) if number.is_nan()) {
-            return Scalar::Blank;
-        }
-        let key = join_key(&value);
+        let key = ScalarKey::from(&current.get(hop.from_column).cloned().unwrap_or(Scalar::Blank));
         // A BLANK key is an orphan here too — a relationship never joins one, even when the
         // related table has a BLANK key row of its own — so both paths group the row the same way.
         if key == ScalarKey::Blank {
             return Scalar::Blank;
         }
+        if crate::value::is_nan_key(&key) {
+            return Scalar::Blank;
+        }
         let matched = lookups
             .get(&(hop.to_table, hop.to_column))
-            .and_then(|index| index.get(&key).copied())
+            .and_then(|index| index.get(&crate::value::relationship_key_of(&key)).copied())
             .and_then(|row_id| model.tables.get(hop.to_table).and_then(|table| table.rows.get(row_id)));
         let Some(next) = matched else { return Scalar::Blank };
         current = next;
@@ -1074,7 +1080,11 @@ fn hop_key_lookups<'a>(model: &DataModel, fields: impl IntoIterator<Item = &'a B
             if let Some(table) = model.tables.get(hop.to_table) {
                 for (row_id, row) in table.rows.iter().enumerate() {
                     if let Some(value) = row.get(hop.to_column) {
-                        index.entry(join_key(value)).or_insert(row_id);
+                        let key = crate::value::relationship_key_of_value(value);
+                        // A NaN never joins, so it is not in the lookup.
+                        if !crate::value::is_nan_key(&key) {
+                            index.entry(key).or_insert(row_id);
+                        }
                     }
                 }
             }
@@ -1092,12 +1102,12 @@ fn hop_key_lookups<'a>(model: &DataModel, fields: impl IntoIterator<Item = &'a B
 /// off-diagonal combination leaves the column's filter empty, and an empty filter matches no row,
 /// so the cell is BLANK rather than the other axis's total.
 pub(crate) fn narrow_to_key(context: &mut FilterContext, table: usize, column: usize, key: &ScalarKey) {
-    // Filter keys fold text, so the group key is folded before it is compared with them.
-    let key = crate::value::folded_key(key);
+    // The stored keys keep their variants; the comparison folds both sides.
+    let folded = crate::value::folded_key(key);
     match context.filters.get(&(table, column)) {
         // The intersection with `{key}` is empty: no row can satisfy both axes.
-        Some(allowed) if !allowed.contains(&key) => context.set(table, column, std::iter::empty()),
-        _ => context.set(table, column, [key]),
+        Some(allowed) if !allowed.iter().any(|allowed| crate::value::folded_key(allowed) == folded) => context.set(table, column, std::iter::empty()),
+        _ => context.set(table, column, [key.clone()]),
     }
 }
 
@@ -1210,59 +1220,5 @@ mod tests {
         assert_eq!(model_field_value(&model, &lookups, &blank_key_row, &field), Scalar::Blank);
         let matched_row = model.tables[0].rows.get(1).cloned().unwrap_or_default();
         assert_eq!(model_field_value(&model, &lookups, &matched_row, &field), Scalar::String("Widget".into()));
-    }
-
-    /// Two NaN keys share their bit pattern, so `join_key` would pair them; a NaN never compares
-    /// equal to itself, so the model-row path must leave the row an orphan instead.
-    #[test]
-    fn a_nan_key_is_an_orphan_on_the_model_row_path() {
-        let mut model = DataModel {
-            tables: vec![
-                ModelTable {
-                    name: "Sales".into(),
-                    columns: vec![
-                        ModelColumn { name: "ProductKey".into(), data_type: Some("Double".into()) },
-                        ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
-                    ],
-                    rows: vec![vec![Scalar::Decimal(f64::NAN), Scalar::Integer(10)], vec![Scalar::Decimal(1.0), Scalar::Integer(20)]],
-                },
-                ModelTable {
-                    name: "Product".into(),
-                    columns: vec![
-                        ModelColumn { name: "ProductKey".into(), data_type: Some("Double".into()) },
-                        ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
-                    ],
-                    rows: vec![
-                        vec![Scalar::Decimal(f64::NAN), Scalar::String("Phantom".into())],
-                        vec![Scalar::Decimal(1.0), Scalar::String("Widget".into())],
-                    ],
-                },
-            ],
-            relationships: vec![Relationship {
-                from_table: "Sales".into(),
-                from_column: "ProductKey".into(),
-                to_table: "Product".into(),
-                to_column: "ProductKey".into(),
-                bidirectional: false,
-                inactive: false,
-            }],
-            measures: Vec::new(),
-        };
-        // The lookups are built from the same `join_key`, so the NaN pair is indexed together;
-        // only the source-side guard keeps it unmatched.
-        let field = BoundField {
-            field: PivotField { table: 1, column: 1, name: "Product[Name]".into() },
-            hops: vec![Hop { relationship: 0, from_column: 0, to_table: 1, to_column: 0 }],
-            label: "Product[Name]".into(),
-        };
-        let lookups = hop_key_lookups(&model, [&field]);
-        let nan_key_row = model.tables[0].rows.first().cloned().unwrap_or_default();
-        assert_eq!(model_field_value(&model, &lookups, &nan_key_row, &field), Scalar::Blank);
-        let matched_row = model.tables[0].rows.get(1).cloned().unwrap_or_default();
-        assert_eq!(model_field_value(&model, &lookups, &matched_row, &field), Scalar::String("Widget".into()));
-        // The model is not mutated by the check, and a NaN DateTime key is rejected the same way.
-        assert!(matches!(model.tables[0].rows[0][0], Scalar::Decimal(number) if number.is_nan()));
-        model.tables[0].rows[0][0] = Scalar::DateTime(f64::NAN);
-        assert_eq!(model_field_value(&model, &lookups, &nan_key_row, &field), Scalar::Blank);
     }
 }

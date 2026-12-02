@@ -7,39 +7,41 @@ and printer. **Evaluated** means the evaluator has a dispatch path for it.
 - Catalogued (parsed and validated): **484**
 - Evaluated by the scalar core in this crate: **the aggregations, the logical spine and the
   relationship/table helpers listed in `crates/dax/README.md`**
-- Everything else: **not implemented until its evaluator family is linked**
+- Every other catalogued function, including the ones named below that the scalar core does
+  not carry: **not implemented until its evaluator family is linked**
 
 The per-category counts below are the catalog's. This crate links no evaluator family yet
 (`eval::FAMILIES` is empty), so a catalogued function outside the scalar core returns
 `not implemented`; each family PR adds its own dispatch and its own suite.
 
-| Category | Catalogued | Evaluated |
-| --- | ---: | ---: |
-| Aggregation | 22 | 22 |
-| Date and time | 24 | 24 |
-| Filter | 29 | 29 |
-| Financial | 51 | 51 |
-| Information | 114 | 114 |
-| Logical | 13 | 13 |
-| Math and trig | 49 | 49 |
-| Other | 16 | 16 |
-| Parent and child | 5 | 5 |
-| Relationships | 4 | 4 |
-| Statistical | 43 | 43 |
-| Table manipulation | 35 | 35 |
-| Text | 23 | 23 |
-| Time intelligence | 45 | 45 |
-| Visual calculations | 11 | 11 |
+| Category | Catalogued |
+| --- | ---: |
+| Aggregation | 22 |
+| Date and time | 24 |
+| Filter | 29 |
+| Financial | 51 |
+| Information | 114 |
+| Logical | 13 |
+| Math and trig | 49 |
+| Other | 16 |
+| Parent and child | 5 |
+| Relationships | 4 |
+| Statistical | 43 |
+| Table manipulation | 35 |
+| Text | 23 |
+| Time intelligence | 45 |
+| Visual calculations | 11 |
 
 ## Evaluated functions
 
-In this crate only the scalar core listed in `crates/dax/README.md` has an evaluator path: the
-aggregations and their `*X` iterators, the logical spine, `CALCULATE`/`FILTER`/`ALL*`/`VALUES`/
-`DISTINCT`/`SELECTEDVALUE`, `RELATED*`, `COUNTROWS` and the text/math helpers the core switch
-carries. Every other catalogued function reports "not implemented" until its evaluator family is
-linked (`eval::FAMILIES` is empty here); each family PR adds its dispatch and its own suite under
-`crates/dax/tests/`. The lists below are therefore the **catalog**, not a claim that this build
-evaluates them.
+In this crate the evaluator is `Evaluator::eval`'s built-in switch plus whatever `eval::FAMILIES`
+links, and `FAMILIES` is empty here. The switch handles the aggregations and their `*X` iterators,
+the logical spine, `CALCULATE`/`FILTER`/`ALL`/`ALLEXCEPT`/`ALLNOBLANKROW`/`ALLSELECTED`/`VALUES`/`DISTINCT`/`SELECTEDVALUE`, `RELATED*`,
+`COUNTROWS`, the statement operators, and the scalar helpers it carries directly — `ABS`, `DATE`,
+`LEN`, `PATHLENGTH` and the rest of the small scalar set in `crates/dax/src/eval.rs`. Every other
+catalogued function reports "not implemented" until its evaluator family is linked; each family PR
+adds its dispatch and its own suite under `crates/dax/tests/`. The lists below are therefore the
+**catalog**, not a claim that this build evaluates every name in it.
 
 ## Catalogued (parsed and validated)
 
@@ -105,11 +107,16 @@ evaluates them.
 
 ## Notes
 
-- `Evaluated` means a dispatch arm exists in one of the family modules under
+- `Evaluated` means a dispatch path exists: either the built-in switch in
+  `crates/dax/src/eval.rs` (`Evaluator::eval`/`call_table`) or a family module under
   `crates/dax/src/eval/`; table-valued functions are counted when they have a `call_table` path.
+  In this crate only the built-in switch is linked (`FAMILIES` is empty), which is the subset the
+  scope paragraph above lists.
 - Engine-only functions (internal filter clusters, `INFO.*` storage views, visual calculations)
-  use bounded equivalents of their documented behaviour, described in the module that implements
-  them; `MS Learn` and dax.guide are the semantic references for everything else.
+  have no evaluator in this crate: like every other catalogued name outside the scalar core they
+  report `not implemented` until the family that owns them is linked. Where a family is linked it
+  documents any bounded equivalent in its own module; `MS Learn` and dax.guide are the semantic
+  references throughout.
 - The catalog is the dax.guide aggregation/data-type/statement/operator surface plus every
   function category in `crates/dax/src/functions/`; see `docs/parity-checklist.md` for the
   GridCraft command surface.

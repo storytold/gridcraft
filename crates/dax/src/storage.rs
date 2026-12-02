@@ -59,9 +59,11 @@
 //!   [`TableStorage::numeric_values`] and [`TableStorage::distinct_values`] for the aggregate fast
 //!   paths, `VALUES`/`DISTINCT` and the statistical aggregates. The typed exact aggregates
 //!   ([`TableStorage::sum`], [`TableStorage::min`], [`TableStorage::max`],
-//!   [`TableStorage::aggregate`]) stay the API for typed consumers; the evaluator derives the six
-//!   numeric DAX aggregates from [`TableStorage::numeric_values`] because DAX's `SUM`/`MIN`/`MAX`
-//!   are defined over `f64` observations in this evaluator, not over an exact integer total.
+//!   [`TableStorage::aggregate`]) stay the API for typed consumers. The evaluator reads
+//!   `SUM`/`AVERAGE`/`PRODUCT` from [`TableStorage::numeric_values`] (DAX defines them over `f64`
+//!   observations) and `MIN`/`MAX` from [`TableStorage::min`]/[`TableStorage::max`], which return
+//!   the winning value with its own type — an Int64 column answers an Integer, a date column a
+//!   DateTime.
 //!
 //! What still scans model rows: `FILTER`, `ADDCOLUMNS`, `TOPN` and every other function that
 //! evaluates an expression per row, because those need a row context; plus any model that is not
@@ -92,7 +94,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::DataModel;
-use crate::value::{Scalar, ScalarKey, distinct_key, folded_key, join_key};
+use crate::value::{Scalar, ScalarKey, distinct_key, folded_key};
 
 /// A bitset used for column blank/null bitmaps.
 ///
@@ -1390,16 +1392,29 @@ pub struct RelationshipIndex {
     pub from_rows: BTreeMap<ScalarKey, Vec<usize>>,
     /// Key value to row ids in the `to` table.
     pub to_rows: BTreeMap<ScalarKey, Vec<usize>>,
-    /// Numeric keys folded to the one key [`Scalar::strict_eq`] compares with, so an `Integer`
-    /// fact key can reach a `Decimal` dimension key and the other way round.
-    from_joined: BTreeMap<ScalarKey, Vec<usize>>,
-    to_joined: BTreeMap<ScalarKey, Vec<usize>>,
+    /// `from_rows` under the numeric key rule (`value::relationship_key_of`), so a probe with the
+    /// other variant still joins. Kept beside the exact map because integrity reporting needs the
+    /// model's own variant.
+    from_rows_normalized: BTreeMap<ScalarKey, Vec<usize>>,
+    /// `to_rows` under the same rule.
+    to_rows_normalized: BTreeMap<ScalarKey, Vec<usize>>,
 }
 
 impl RelationshipIndex {
     /// Row ids in the `from` table whose key equals `key`; empty when there is no match.
+    ///
+    /// Keys are normalized the same way the index is built (`value::relationship_key_of`), so a
+    /// caller can probe with the plain `ScalarKey` of a value and still join an `Integer` key to a
+    /// `Decimal` or `Currency` one.
     pub fn rows_from(&self, key: &ScalarKey) -> &[usize] {
-        match self.from_rows.get(key) {
+        if crate::value::is_nan_key(key) {
+            return &[];
+        }
+        if let Some(rows) = self.from_rows.get(key) {
+            return rows;
+        }
+        // A numeric key still joins its other variants: `Integer (2)` finds a `Decimal (2.0)` row.
+        match self.from_rows_normalized.get(&crate::value::relationship_key_of(key)) {
             Some(rows) => rows.as_slice(),
             None => &[],
         }
@@ -1407,34 +1422,13 @@ impl RelationshipIndex {
 
     /// Row ids in the `to` table whose key equals `key`; empty when there is no match.
     pub fn rows_to(&self, key: &ScalarKey) -> &[usize] {
-        match self.to_rows.get(key) {
-            Some(rows) => rows.as_slice(),
-            None => &[],
+        if crate::value::is_nan_key(key) {
+            return &[];
         }
-    }
-
-    /// Row ids in the `from` table whose key joins `value`, across numeric variants.
-    ///
-    /// [`Scalar::strict_eq`] joins `Integer(1)` with `Decimal(1.0)`, so a lookup folds the probe
-    /// and the stored keys to the same key before comparing.
-    pub fn rows_from_value(&self, value: &Scalar) -> &[usize] {
-        if !value.is_numeric() {
-            return self.rows_from(&ScalarKey::from(value));
+        if let Some(rows) = self.to_rows.get(key) {
+            return rows;
         }
-        let key = join_key(value);
-        match self.from_joined.get(&key).or_else(|| self.from_rows.get(&key)) {
-            Some(rows) => rows.as_slice(),
-            None => &[],
-        }
-    }
-
-    /// Row ids in the `to` table whose key joins `value`, across numeric variants.
-    pub fn rows_to_value(&self, value: &Scalar) -> &[usize] {
-        if !value.is_numeric() {
-            return self.rows_to(&ScalarKey::from(value));
-        }
-        let key = join_key(value);
-        match self.to_joined.get(&key).or_else(|| self.to_rows.get(&key)) {
+        match self.to_rows_normalized.get(&crate::value::relationship_key_of(key)) {
             Some(rows) => rows.as_slice(),
             None => &[],
         }
@@ -1510,10 +1504,10 @@ impl ModelStorage {
                 to_column,
                 bidirectional: relationship.bidirectional,
                 inactive: relationship.inactive,
-                from_rows: build_key_index(from_storage, from_column),
-                to_rows: build_key_index(to_storage, to_column),
-                from_joined: build_joined_index(from_storage, from_column),
-                to_joined: build_joined_index(to_storage, to_column),
+                from_rows: build_key_index(from_storage, from_column, |value| ScalarKey::from(value)),
+                to_rows: build_key_index(to_storage, to_column, |value| ScalarKey::from(value)),
+                from_rows_normalized: build_key_index(from_storage, from_column, crate::value::relationship_key_of_value),
+                to_rows_normalized: build_key_index(to_storage, to_column, crate::value::relationship_key_of_value),
             });
         }
 
@@ -1657,27 +1651,11 @@ fn storage_round_trips(storage: &TableStorage, table: &crate::model::ModelTable)
     })
 }
 
-fn build_key_index(table: &TableStorage, column: usize) -> BTreeMap<ScalarKey, Vec<usize>> {
+fn build_key_index(table: &TableStorage, column: usize, key: fn(&crate::value::Scalar) -> ScalarKey) -> BTreeMap<ScalarKey, Vec<usize>> {
     let mut index: BTreeMap<ScalarKey, Vec<usize>> = BTreeMap::new();
     for row in 0..table.row_count() {
         if let Some(value) = table.value(column, row) {
-            index.entry(ScalarKey::from(&value)).or_default().push(row);
-        }
-    }
-    index
-}
-
-/// The numeric keys of one column, folded to the key [`Scalar::strict_eq`] compares with.
-///
-/// Only numeric values are indexed here: text, boolean and blank keys are their own join key, so
-/// the exact [`build_key_index`] map already answers them.
-fn build_joined_index(table: &TableStorage, column: usize) -> BTreeMap<ScalarKey, Vec<usize>> {
-    let mut index: BTreeMap<ScalarKey, Vec<usize>> = BTreeMap::new();
-    for row in 0..table.row_count() {
-        if let Some(value) = table.value(column, row)
-            && value.is_numeric()
-        {
-            index.entry(join_key(&value)).or_default().push(row);
+            index.entry(key(&value)).or_default().push(row);
         }
     }
     index

@@ -312,12 +312,19 @@ impl<'a> Binder<'a> {
                 _ if matches!(expected, Some(ParamKind::Text)) => keyword_name(arg),
                 _ => visual_keyword_name(spec.name, index, arg),
             }
-            // A real table or measure name always wins: `RANK(Sales, ORDERBY(...))` uses the
-            // table in a position whose documented overload would otherwise be `Ties`. A variable
-            // only shadows a documented text argument (`RANKX(..., Dense)`), because an interval
-            // or enum keyword is not a name position: a variable called `YEAR` must not turn
-            // `DATEDIFF(a, b, YEAR)` into a variable reference.
+            // A name only wins where the position genuinely accepts one — a documented `Text`
+            // argument such as `RANKX(..., Dense)` or a visual calculation's axis. A fixed enum
+            // slot (`DATEDIFF`'s interval, `CONVERT`'s type, the order words) is not a name
+            // position: a table called `Month` must not turn `DATEDIFF(a, b, MONTH)` into a table
+            // reference, and a variable called `YEAR` must not either.
             .filter(|keyword| {
+                // `DATATABLE`'s type words are types even though the catalog marks them `Text`,
+                // so a table named `INTEGER` must not capture them either.
+                let fixed_slot =
+                    spec.name == "DATATABLE" || (!matches!(expected, Some(ParamKind::Text)) && !is_visual_keyword(spec.name, index, keyword));
+                if fixed_slot {
+                    return true;
+                }
                 let named = self.model.table_index(keyword).is_some() || self.model.measure_index(keyword).is_some();
                 // `DATEADD`'s and `DATESINPERIOD`'s interval is catalogued as `Text` but is a
                 // documented enumeration, so a variable named `MONTH` must not turn
@@ -329,8 +336,7 @@ impl<'a> Binder<'a> {
                     ("DATESINPERIOD", 3) => ["DAY", "WEEK", "MONTH", "QUARTER", "YEAR"].iter().any(|interval| keyword.eq_ignore_ascii_case(interval)),
                     _ => false,
                 };
-                let variable =
-                    matches!(expected, Some(ParamKind::Text)) && !interval_keyword && vars.iter().any(|var| var.eq_ignore_ascii_case(keyword));
+                let variable = !interval_keyword && vars.iter().any(|var| var.eq_ignore_ascii_case(keyword));
                 !named && !variable
             });
             if let Some(keyword) = keyword {
