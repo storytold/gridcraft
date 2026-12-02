@@ -279,7 +279,11 @@ impl<'a> Binder<'a> {
                 // truncation flags, `DATESINPERIOD` an interval plus an end behaviour,
                 // `PARALLELPERIOD` an interval.
                 "DATEADD" if index == 2 => clause_keyword(arg, &["DAY", "MONTH", "QUARTER", "YEAR"]),
-                "DATEADD" if index == 3 || index == 4 => clause_keyword(arg, &["EXTENDING", "ANCHORED", "PRECISE"]),
+                // Extension and Truncation are separate enumerations, not one shared list: the
+                // extension says how a shorter selection grows into a longer period and the
+                // truncation how a longer one shrinks into a shorter period.
+                "DATEADD" if index == 3 => clause_keyword(arg, &["EXTENDING", "PRECISE", "ENDALIGNED"]),
+                "DATEADD" if index == 4 => clause_keyword(arg, &["BLANKS", "ANCHORED"]),
                 "DATESINPERIOD" if index == 3 => clause_keyword(arg, &["DAY", "WEEK", "MONTH", "QUARTER", "YEAR"]),
                 "DATESINPERIOD" if index == 4 => clause_keyword(arg, &["PRECISE", "ENDALIGNED"]),
                 "PARALLELPERIOD" if index == 2 => clause_keyword(arg, &["MONTH", "QUARTER", "YEAR"]),
@@ -337,7 +341,7 @@ impl<'a> Binder<'a> {
                 // names) takes a value, not an enumeration: a bare word there resolves as a
                 // name, so an undefined word reports "unknown name" instead of silently
                 // becoming text. Table, measure and variable names still bind normally.
-                _ => visual_keyword_name(spec.name, index, arg),
+                _ => visual_keyword_name(spec.name, call.args.len(), index, arg),
             };
             if let Some(keyword) = keyword {
                 args.push(BoundExpr::Keyword(keyword));
@@ -359,9 +363,9 @@ fn keyword_name(expr: &Expr) -> Option<String> {
 /// Bare identifiers that visual-calculation functions accept where their syntax documents an
 /// axis, an ORDERBY flag, a blank-ordering enumeration or a reset clause. These words are not
 /// names in the model, so they must become [`BoundExpr::Keyword`] instead of failing resolution.
-fn visual_keyword_name(function: &str, index: usize, arg: &Expr) -> Option<String> {
+fn visual_keyword_name(function: &str, arity: usize, index: usize, arg: &Expr) -> Option<String> {
     let word = keyword_name(arg)?;
-    is_visual_keyword(function, index, &word).then_some(word)
+    is_visual_keyword(function, arity, index, &word).then_some(word)
 }
 
 /// Whether `word` is a documented keyword at the 0-based `index` of a visual-calculation call.
@@ -369,15 +373,24 @@ fn visual_keyword_name(function: &str, index: usize, arg: &Expr) -> Option<Strin
 /// The positions mirror the Microsoft syntax for each function, e.g. `FIRST ( <column>[, <axis>]
 /// [, <orderBy>][, <blanks>][, reset] )` and `RANGE ( <step>[, <includeCurrent>][, <axis>]
 /// [, <orderBy>][, <blanks>][, <reset>] )`. `COLLAPSE`/`EXPAND` also have navigation-only forms
-/// whose first argument is the axis (`COLLAPSE ( <axis>[, N] )`).
-fn is_visual_keyword(function: &str, index: usize, word: &str) -> bool {
+/// whose first argument is the axis (`COLLAPSE ( <axis>[, N] )`). `COLLAPSEALL`/`EXPANDALL` take
+/// the axis at position 0 only in their one-argument navigation form; with two arguments the
+/// first is the expression, so a name there binds normally.
+fn is_visual_keyword(function: &str, arity: usize, index: usize, word: &str) -> bool {
     let axis = |positions: &[usize]| positions.contains(&index) && matches!(word.to_ascii_uppercase().as_str(), "ROWS" | "COLUMNS");
     let order_by = |positions: &[usize]| positions.contains(&index) && word.eq_ignore_ascii_case("KEEP");
     let blanks = |positions: &[usize]| positions.contains(&index) && matches!(word.to_ascii_uppercase().as_str(), "DEFAULT" | "FIRST" | "LAST");
     let reset =
         |positions: &[usize]| positions.contains(&index) && matches!(word.to_ascii_uppercase().as_str(), "NONE" | "LOWESTPARENT" | "HIGHESTPARENT");
     match function {
-        "COLLAPSE" | "EXPAND" | "COLLAPSEALL" | "EXPANDALL" => axis(&[0, 1]),
+        "COLLAPSEALL" | "EXPANDALL" => {
+            if arity == 1 {
+                axis(&[0])
+            } else {
+                axis(&[1])
+            }
+        }
+        "COLLAPSE" | "EXPAND" => axis(&[0, 1]),
         "FIRST" | "LAST" => axis(&[1]) || order_by(&[2]) || blanks(&[3]) || reset(&[4]),
         "PREVIOUS" | "NEXT" => axis(&[2]) || order_by(&[3]) || blanks(&[4]) || reset(&[5]),
         "MOVINGAVERAGE" => axis(&[3]) || order_by(&[4]) || blanks(&[5]) || reset(&[6]),

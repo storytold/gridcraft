@@ -504,3 +504,65 @@ fn rank_ties_and_blanks_bind_their_documented_words() {
     let expr = parse_expression("RANK ( DENSEX, Sales, ORDERBY ( Sales[Amount] ) )").expect("parses");
     assert!(Binder::new(&model).bind_expression(&expr).is_err());
 }
+
+#[test]
+fn dateadd_calendar_words_bind_by_slot() {
+    let model = sample_model();
+    // Extension and Truncation are two enumerations with different words: EXTENDING/PRECISE/
+    // ENDALIGNED say how a shorter selection grows into a longer period, BLANKS/ANCHORED how a
+    // longer one shrinks into a shorter one. Microsoft's DATEADD reference lists both slots.
+    for (formula, position, word) in [
+        ("DATEADD ( Date[Date], 1, MONTH, EXTENDING, ANCHORED )", 3, "EXTENDING"),
+        ("DATEADD ( Date[Date], 1, MONTH, EXTENDING, ANCHORED )", 4, "ANCHORED"),
+        ("DATEADD ( Date[Date], 1, MONTH, PRECISE, BLANKS )", 3, "PRECISE"),
+        ("DATEADD ( Date[Date], 1, MONTH, PRECISE, BLANKS )", 4, "BLANKS"),
+        ("DATEADD ( Date[Date], 1, MONTH, ENDALIGNED, ANCHORED )", 3, "ENDALIGNED"),
+        ("DATEADD ( Date[Date], 1, MONTH, ENDALIGNED )", 3, "ENDALIGNED"),
+    ] {
+        match bind(&model, formula) {
+            BoundExpr::Call { args, .. } => {
+                assert!(matches!(&args[position], BoundExpr::Keyword(found) if found == word), "{formula}: {:?}", args[position]);
+            }
+            other => panic!("{formula}: expected a call, got {other:?}"),
+        }
+    }
+    // A word from the other slot is not a documented keyword there, so it stays a name and is
+    // unknown instead of silently binding.
+    for formula in ["DATEADD ( Date[Date], 1, MONTH, BLANKS )", "DATEADD ( Date[Date], 1, MONTH, EXTENDING, PRECISE )"] {
+        let expr = parse_expression(formula).expect("parses");
+        let error = Binder::new(&model).bind_expression(&expr).expect_err("a word from the other slot is not a keyword");
+        assert!(error.message.contains("unknown name"), "{formula}: {error:?}");
+    }
+}
+
+#[test]
+fn collapseall_binds_an_expression_in_its_two_argument_form() {
+    let model = sample_model();
+    // `COLLAPSEALL ( <expression>, <axis> )`: only the second argument is the axis. A variable
+    // or measure in the expression position must bind as that name, not become the keyword.
+    let bound = bind(&model, "VAR ROWS = 7 RETURN COLLAPSEALL ( ROWS, COLUMNS )");
+    let body = match bound {
+        BoundExpr::VarReturn { body, .. } => *body,
+        other => panic!("expected a VAR block, got {other:?}"),
+    };
+    match body {
+        BoundExpr::Call { args, .. } => {
+            assert!(matches!(&args[0], BoundExpr::Variable { .. }), "the expression position binds the variable: {:?}", args[0]);
+            assert!(matches!(&args[1], BoundExpr::Keyword(word) if word == "COLUMNS"), "the axis stays a keyword: {:?}", args[1]);
+        }
+        other => panic!("expected a call, got {other:?}"),
+    }
+    // The one-argument navigation form keeps its axis at position 0.
+    for (formula, axis) in [("COLLAPSEALL ( ROWS )", "ROWS"), ("EXPANDALL ( COLUMNS )", "COLUMNS")] {
+        match bind(&model, formula) {
+            BoundExpr::Call { args, .. } => {
+                assert!(matches!(&args[0], BoundExpr::Keyword(word) if word == axis), "{formula}: {:?}", args[0]);
+            }
+            other => panic!("{formula}: expected a call, got {other:?}"),
+        }
+    }
+    // An undefined word in the expression position is an unknown name, not a silent keyword.
+    let expr = parse_expression("COLLAPSEALL ( ROWZ, COLUMNS )").expect("parses");
+    let error = Binder::new(&model).bind_expression(&expr).expect_err("an undefined expression is not an axis");
+    assert!(error.message.contains("unknown name `ROWZ`"), "{error:?}");
+}
