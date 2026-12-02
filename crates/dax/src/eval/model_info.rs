@@ -25,6 +25,7 @@ const MODEL_NAME: &str = "Model";
 /// `State` of ready model objects.
 const STATE_READY: usize = 1;
 
+/// Builds the column schema for the given documented column names.
 fn schema(columns: &[&str]) -> Vec<TableColumn> {
     columns.iter().map(|name| TableColumn { name: (*name).into() }).collect()
 }
@@ -39,22 +40,27 @@ fn empty(columns: &[&str]) -> TableValue {
     table(columns, Vec::new())
 }
 
+/// Wraps a string as a string scalar.
 fn text(value: impl Into<String>) -> Scalar {
     Scalar::String(value.into())
 }
 
+/// Wraps a 1-based position as an integer scalar.
 fn number(value: usize) -> Scalar {
     Scalar::Integer(value as i64)
 }
 
+/// Wraps a boolean as a boolean scalar.
 fn flag(value: bool) -> Scalar {
     Scalar::Boolean(value)
 }
 
+/// Returns the blank scalar used for columns the model cannot populate.
 fn blank() -> Scalar {
     Scalar::Blank
 }
 
+/// Maps an optional string to a string scalar, or to blank when it is absent.
 fn optional(value: &Option<String>) -> Scalar {
     value.as_deref().map_or(Scalar::Blank, text)
 }
@@ -80,10 +86,12 @@ fn column_ids(model: &DataModel) -> Vec<Vec<usize>> {
         .collect()
 }
 
+/// Returns the 1-based `TableID` of the named table, or blank when the model has no such table.
 fn table_id(model: &DataModel, name: &str) -> Scalar {
     model.table_index(name).map_or(Scalar::Blank, |index| number(index + 1))
 }
 
+/// Formats a relationship as `From[Column] -> To[Column]`.
 fn relationship_name(relationship: &Relationship) -> String {
     format!("{}[{}] -> {}[{}]", relationship.from_table, relationship.from_column, relationship.to_table, relationship.to_column)
 }
@@ -93,10 +101,12 @@ fn filtering_behavior(bidirectional: bool) -> usize {
     if bidirectional { 2 } else { 1 }
 }
 
+/// `CrossFilteringBehavior`/`SecurityFilteringBehavior` name: `BothDirections` or `OneDirection`.
 fn filtering_behavior_text(bidirectional: bool) -> &'static str {
     if bidirectional { "BothDirections" } else { "OneDirection" }
 }
 
+/// Builds the `INFO.TABLES` row set, one row per model table.
 fn tables(model: &DataModel) -> TableValue {
     let rows = model
         .tables
@@ -156,6 +166,7 @@ fn tables(model: &DataModel) -> TableValue {
     )
 }
 
+/// Builds the `INFO.COLUMNS` row set, one row per model column.
 fn columns(model: &DataModel) -> TableValue {
     let ids = column_ids(model);
     let mut rows = Vec::new();
@@ -255,6 +266,7 @@ fn columns(model: &DataModel) -> TableValue {
     )
 }
 
+/// Builds the `INFO.MEASURES` row set, one row per model measure.
 fn measures(model: &DataModel) -> TableValue {
     let rows = model
         .measures
@@ -311,6 +323,7 @@ fn measures(model: &DataModel) -> TableValue {
     )
 }
 
+/// Builds the `INFO.RELATIONSHIPS` row set, one row per model relationship.
 fn relationships(model: &DataModel) -> TableValue {
     let ids = column_ids(model);
     let rows = model
@@ -381,6 +394,7 @@ fn relationships(model: &DataModel) -> TableValue {
     )
 }
 
+/// Builds the `INFO.PARTITIONS` row set, one import partition per model table.
 fn partitions(model: &DataModel) -> TableValue {
     let rows = model
         .tables
@@ -448,6 +462,7 @@ fn partitions(model: &DataModel) -> TableValue {
     )
 }
 
+/// Builds the `INFO.EXPRESSIONS` row set from measure formulas.
 fn expressions(model: &DataModel) -> TableValue {
     let rows = model
         .measures
@@ -493,6 +508,7 @@ fn expressions(model: &DataModel) -> TableValue {
     )
 }
 
+/// Renders a function's parameters as a comma-separated list, bracketing optional ones.
 fn parameter_list(spec: &crate::functions::FunctionSpec) -> String {
     spec.params
         .iter()
@@ -501,6 +517,7 @@ fn parameter_list(spec: &crate::functions::FunctionSpec) -> String {
         .join(", ")
 }
 
+/// Builds the `INFO.FUNCTIONS` row set from the DAX function catalog.
 fn functions() -> TableValue {
     let rows = catalog()
         .iter()
@@ -546,6 +563,7 @@ fn functions() -> TableValue {
     )
 }
 
+/// Builds the single `INFO.MODEL` row describing the in-memory model.
 fn model_table() -> TableValue {
     let row = vec![
         number(1),
@@ -610,6 +628,7 @@ fn model_table() -> TableValue {
     )
 }
 
+/// Builds the `INFO.VIEW.COLUMNS` row set of name-based column references.
 fn view_columns(model: &DataModel) -> TableValue {
     let ids = column_ids(model);
     let mut rows = Vec::new();
@@ -674,6 +693,7 @@ fn view_columns(model: &DataModel) -> TableValue {
     )
 }
 
+/// Builds the `INFO.VIEW.MEASURES` row set of name-based measure references.
 fn view_measures(model: &DataModel) -> TableValue {
     let rows = model
         .measures
@@ -724,6 +744,7 @@ fn view_measures(model: &DataModel) -> TableValue {
     )
 }
 
+/// Builds the `INFO.VIEW.RELATIONSHIPS` row set of name-based relationship references.
 fn view_relationships(model: &DataModel) -> TableValue {
     let rows = model
         .relationships
@@ -772,6 +793,7 @@ fn view_relationships(model: &DataModel) -> TableValue {
     )
 }
 
+/// Builds the `INFO.VIEW.TABLES` row set of name-based table references.
 fn view_tables(model: &DataModel) -> TableValue {
     let rows = model
         .tables
@@ -815,10 +837,13 @@ fn view_tables(model: &DataModel) -> TableValue {
     )
 }
 
+/// Scalar evaluation hook for `INFO.*`; these are table functions only, so this always returns `None`.
 pub(crate) fn call(_ev: &Evaluator<'_>, _name: &str, _args: &[BoundExpr], _ctx: &mut Context) -> Option<Result<Scalar, EvalError>> {
     None
 }
 
+/// Dispatches `INFO.*` table functions, including the `INFO.VIEW.*` variants, and applies the
+/// name/value restriction pairs by keeping the rows whose named column equals the value.
 pub(crate) fn call_table(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Option<Result<TableValue, EvalError>> {
     let upper = name.to_ascii_uppercase();
     // `INFO.STORAGETABLES` belongs to the `other` module; leave it (and non-INFO names) alone.
