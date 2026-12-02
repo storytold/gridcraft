@@ -101,7 +101,15 @@ impl Page {
 
 /// What a print preview was built for: document, revision, scope, the selection when it is
 /// the scope, fit to page, and the requested page range.
-type PreviewKey = (u64, u64, PrintScope, String, bool, PageRange);
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreviewKey {
+    document: u64,
+    revision: u64,
+    scope: PrintScope,
+    selection: String,
+    fit_to_page: bool,
+    pages: PageRange,
+}
 
 /// What File › Print › Settings prints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
