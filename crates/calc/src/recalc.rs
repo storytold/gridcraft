@@ -560,7 +560,7 @@ impl Calc {
         if !full {
             self.standing = Standing::default();
         }
-        for _round in 0..8 {
+        for _ in 0..8 {
             if dirty.is_empty() {
                 break;
             }
@@ -594,20 +594,49 @@ impl Calc {
             let now = self.now();
             let mut rng = self.rng;
             let tp = prof_now();
-            let (results, spills, cycles) = {
-                let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python);
-                host.standing = Some(&self.standing);
-                host.iterate = wb.calc.iterative;
-                for k in &dirty {
-                    host.calculate(*k);
-                }
-                if host.iterate && !host.members.is_empty() {
-                    let passes = host.iterate_loops(&dirty, wb.calc.max_iterations, wb.calc.max_change);
-                    if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
-                        eprintln!("  iterative calculation: {} passes over {} formulas", passes, host.tainted.len());
+            let mut discovered_changes = Vec::new();
+            let standing = self.standing.clone();
+            let (results, spills, cycles, _, candidates) = {
+                let evaluate = |book: &Workbook, prior: Option<&SpillIndex>, rng: &mut u64| {
+                    let mut host = PassHost::new(book, &exprs, rng, now).with_python(python.clone());
+                    host.standing = Some(&standing);
+                    host.prior_spills = prior;
+                    host.iterate = book.calc.iterative;
+                    for k in &dirty {
+                        host.calculate(*k);
                     }
+                    if host.iterate && !host.members.is_empty() {
+                        let passes = host.iterate_loops(&dirty, book.calc.max_iterations, book.calc.max_change);
+                        if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
+                            eprintln!("  iterative calculation: {} passes over {} formulas", passes, host.tainted.len());
+                        }
+                    }
+                    (host.results, host.spills, host.cycles, host.lookup_needs_validation)
+                };
+                let before = rng;
+                let provisional = evaluate(wb, None, &mut rng);
+                if provisional.3 && !provisional.1.is_empty() {
+                    // Resolve candidate conflicts through the same layout operation that commits
+                    // spills: existing owners, then reading order. Never index a blocked loser.
+                    // Iteration must start from the original cached scalars and spill values,
+                    // not advance its allowance again from the discovery pass's results.
+                    let iteration_before = wb.calc.iterative.then(|| wb.clone());
+                    discovered_changes = self.write_back(wb, &dirty, provisional.0, &provisional.1);
+                    let mut current_spills = SpillIndex::default();
+                    let mut candidates = HashMap::default();
+                    for &anchor in provisional.1.keys() {
+                        if let Some(range) = wb.sheet(anchor.0).and_then(|sh| sh.spill_ranges.get(&anchor.1)).copied() {
+                            current_spills.insert_rect(anchor, range, false);
+                            candidates.insert(anchor, range);
+                        }
+                    }
+                    // The provisional pass discovers shapes; it must not consume randomness twice.
+                    rng = before;
+                    let validated = evaluate(iteration_before.as_ref().unwrap_or(wb), Some(&current_spills), &mut rng);
+                    (validated.0, validated.1, validated.2, validated.3, candidates)
+                } else {
+                    (provisional.0, provisional.1, provisional.2, provisional.3, HashMap::default())
                 }
-                (host.results, host.spills, host.cycles)
             };
             self.rng = rng;
             if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
@@ -622,6 +651,12 @@ impl Calc {
             }
             self.circular.extend(cycles);
             let mut spill_changes = self.write_back(wb, &dirty, results, &spills);
+            spill_changes.extend(discovered_changes);
+            // Validation can change a branch and discard an owner that a lookup already used.
+            // Retry all active readers even when a replacement spill's values stayed unchanged.
+            if candidates.iter().any(|(anchor, range)| wb.sheet(anchor.0).and_then(|sh| sh.spill_ranges.get(&anchor.1)) != Some(range)) {
+                spill_changes.extend(dirty.iter().copied());
+            }
             // Formulas with references only known while evaluating (INDIRECT, OFFSET) may have read
             // a spill area before it was laid out: they are evaluated once more.
             if dynamic_again && !spills.is_empty() {
@@ -1344,6 +1379,47 @@ pub(crate) mod tests {
         assert_eq!(host.results.get(&(0, CellRef::parse("A1").unwrap())), Some(&Value::Number(total + 63.0)));
         assert!(host.cycles.is_empty());
         assert!(host.suspensions <= 3, "{} suspensions", host.suspensions);
+    }
+
+    #[test]
+    fn lookup_child_reads_current_spill_before_anchor_error() {
+        use crate::spill_index::SpillIndex;
+        use gridcraft_core::{Array, CellError};
+        for error in [CellError::Calc, CellError::Circ] {
+            let wb = Workbook::new();
+            let anchor = CellRef::new(0, 0);
+            let child = CellRef::new(1, 0);
+            let exprs = HashMap::default();
+            let mut prior = SpillIndex::default();
+            prior.insert((0, anchor), 2, 1);
+            let array = Array::new(2, 1, vec![Value::Error(error), Value::Number(42.0)]).unwrap();
+            let python = [((0, anchor), Value::from(array))].into_iter().collect();
+            let mut rng = 1;
+            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0).with_python(python);
+            host.prior_spills = Some(&prior);
+            assert_eq!(host.lookup_result(0, child), Value::Number(42.0), "{error:?}");
+        }
+    }
+
+    /// A valid resized array leaves its former children blank even if its first value is an error.
+    #[test]
+    fn lookup_outside_resized_spill_ignores_anchor_element_error() {
+        use crate::spill_index::SpillIndex;
+        use gridcraft_core::{Array, CellError};
+        for error in [CellError::Calc, CellError::Circ] {
+            for child in [CellRef::new(1, 0), CellRef::new(0, 1)] {
+                let wb = Workbook::new();
+                let anchor = CellRef::new(0, 0);
+                let exprs = HashMap::default();
+                let mut prior = SpillIndex::default();
+                prior.insert((0, anchor), 2, 2);
+                let python = [((0, anchor), Value::from(Array::scalar(Value::Error(error))))].into_iter().collect();
+                let mut rng = 1;
+                let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0).with_python(python);
+                host.prior_spills = Some(&prior);
+                assert_eq!(host.lookup_result(0, child), Value::Empty, "{error:?}, {child:?}");
+            }
+        }
     }
 
     /// For tests of `PassHost::visit_range`, which can't be reached from outside this module: the
