@@ -357,7 +357,7 @@ fn parse_xml(xml: &str) -> Result<XmlNode> {
 }
 
 fn start_node(event: &BytesStart<'_>) -> Result<XmlNode> {
-    let name = event.name().to_string();
+    let name = event.name().as_ref().to_string();
     let mut attrs = Vec::new();
     for attribute in event.attributes().with_checks(false) {
         let attribute = attribute.map_err(xml_error)?;
