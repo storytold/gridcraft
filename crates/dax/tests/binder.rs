@@ -255,9 +255,34 @@ fn an_interval_keyword_is_not_shadowed_by_a_variable() {
         let debug = format!("{bound:?}");
         assert!(debug.contains(&format!("Keyword(\"{interval}\")")), "{formula}: {debug}");
     }
+    // `PARALLELPERIOD`'s third argument is the month-boundary enumeration: a variable holding
+    // `YEAR` must not turn `-1, MONTH` into a year shift.
+    for interval in ["MONTH", "QUARTER", "YEAR"] {
+        let formula = format!("VAR {interval} = \"YEAR\" RETURN PARALLELPERIOD ( Date[Date], -1, {interval} )");
+        let bound = bind(&model, &formula);
+        let debug = format!("{bound:?}");
+        assert!(debug.contains(&format!("Keyword(\"{interval}\")")), "{formula}: {debug}");
+    }
     // A variable still wins where the parameter is documented as text: RANKX's Ties argument.
     let bound = bind(&model, "VAR DENSE = 1 RETURN RANKX ( Sales, Sales[Amount], 42, DENSE )");
     assert!(format!("{bound:?}").contains("Variable"), "{bound:?}");
+}
+
+#[test]
+fn an_interval_keyword_is_not_shadowed_by_a_model_name() {
+    let mut model = sample_model();
+    model.tables.push(ModelTable {
+        name: "YEAR".into(),
+        columns: vec![ModelColumn { name: "Value".into(), data_type: Some("Int64".into()) }],
+        rows: vec![],
+    });
+    // A model table called `YEAR` is not the interval: `DATEADD` must still bind the keyword.
+    let bound = bind(&model, "DATEADD ( Sales[Amount], 1, YEAR )");
+    let debug = format!("{bound:?}");
+    assert!(debug.contains("Keyword(\"YEAR\")"), "{debug}");
+    // RANKX's Ties argument is a text position where a model name still wins.
+    let bound = bind(&model, "RANKX ( Sales, Sales[Amount], 42, YEAR )");
+    assert!(format!("{bound:?}").contains("Table"), "{bound:?}");
 }
 
 #[test]

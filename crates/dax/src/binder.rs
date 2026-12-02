@@ -326,17 +326,21 @@ impl<'a> Binder<'a> {
                     return true;
                 }
                 let named = self.model.table_index(keyword).is_some() || self.model.measure_index(keyword).is_some();
-                // `DATEADD`'s and `DATESINPERIOD`'s interval is catalogued as `Text` but is a
-                // documented enumeration, so a variable named `MONTH` must not turn
-                // `DATEADD(d, 1, MONTH)` or `DATESINPERIOD(d, s, -1, MONTH)` into a variable
-                // reference (whose value could even be a different interval). `WEEK` names an
-                // interval for `DATESINPERIOD` only.
+                // `DATEADD`'s, `DATESINPERIOD`'s and `PARALLELPERIOD`'s interval is catalogued as
+                // `Text` but is a documented enumeration, so neither a variable nor a model table
+                // or measure named `MONTH` may replace the written keyword: `DATEADD(d, 1, MONTH)`,
+                // `DATESINPERIOD(d, s, -1, MONTH)` and `PARALLELPERIOD(d, -1, MONTH)` shift by the
+                // written interval. `WEEK` and `DAY` are not every function's interval vocabulary.
                 let interval_keyword = match (spec.name, index) {
                     ("DATEADD", 2) => ["DAY", "MONTH", "QUARTER", "YEAR"].iter().any(|interval| keyword.eq_ignore_ascii_case(interval)),
                     ("DATESINPERIOD", 3) => ["DAY", "WEEK", "MONTH", "QUARTER", "YEAR"].iter().any(|interval| keyword.eq_ignore_ascii_case(interval)),
+                    ("PARALLELPERIOD", 2) => ["MONTH", "QUARTER", "YEAR"].iter().any(|interval| keyword.eq_ignore_ascii_case(interval)),
                     _ => false,
                 };
-                let variable = !interval_keyword && vars.iter().any(|var| var.eq_ignore_ascii_case(keyword));
+                if interval_keyword {
+                    return true;
+                }
+                let variable = vars.iter().any(|var| var.eq_ignore_ascii_case(keyword));
                 !named && !variable
             });
             if let Some(keyword) = keyword {
