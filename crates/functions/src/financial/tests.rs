@@ -374,6 +374,25 @@ fn coupons() {
     close(ev("COUPNCD", vec![d(2011, 3, 15), d(2011, 11, 30), n(2.0)]), serial_from_ymd(DateSystem::D1900, 2011, 5, 31).unwrap());
 }
 
+/// A settlement of serial 1 whose previous coupon date is 31 December 1899: that date is serial 0.
+/// Observed in Excel (#4070), with COUPNUM of the same arguments and settlement 365 as controls.
+#[test]
+fn coupons_from_the_first_day_of_1900() {
+    let at = |f: &str, s: f64| ev(f, vec![n(s), d(2025, 6, 30), n(2.0), n(0.0)]);
+    close(at("COUPDAYBS", 1.0), 1.0);
+    close(at("COUPDAYS", 1.0), 180.0);
+    close(at("COUPDAYSNC", 1.0), 179.0);
+    close(at("COUPNCD", 1.0), 182.0);
+    close(at("COUPPCD", 1.0), 0.0);
+    is_err(at("COUPNUM", 1.0), CellError::Num);
+    close(at("COUPDAYBS", 365.0), 180.0);
+    close(at("COUPDAYS", 365.0), 180.0);
+    close(at("COUPDAYSNC", 365.0), 0.0);
+    close(at("COUPNCD", 365.0), 366.0);
+    close(at("COUPPCD", 365.0), 182.0);
+    close(at("COUPNUM", 365.0), 250.0);
+}
+
 #[test]
 fn securities() {
     close_tol(ev("DISC", vec![d(2007, 1, 25), d(2007, 6, 15), n(97.975), n(100.0), n(1.0)]), 0.052420213, 1e-8);

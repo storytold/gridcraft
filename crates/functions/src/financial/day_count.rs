@@ -145,26 +145,46 @@ pub(super) struct Coupon {
 }
 
 pub(super) fn coupons(sys: DateSystem, settle: f64, mat: f64, freq: f64) -> R<Coupon> {
+    coupon_schedule(sys, settle, mat, freq, false)
+}
+
+/// The coupon period around `settle`. With `day_zero` and a settlement from serial 1, a coupon
+/// date of 31 December 1899 in the 1900 date system is serial 0 (the day before serial 1) instead
+/// of an error; settlement 0 is not covered and stays an error. Observed in Excel
+/// for COUPDAYBS, COUPDAYS, COUPDAYSNC, COUPNCD and COUPPCD: `COUPPCD(1,DATE(2025,6,30),2,0)` is 0
+/// and `COUPDAYBS(1,DATE(2025,6,30),2,0)` is 1, while COUPNUM of the same arguments is #NUM!.
+fn coupon_schedule(sys: DateSystem, settle: f64, mat: f64, freq: f64, day_zero: bool) -> R<Coupon> {
     if settle >= mat {
         return Err(CellError::Num);
     }
     let anchor = ymd(sys, mat)?;
     let eom = anchor.2 == days_in_month(anchor.0, anchor.1);
     let step = (12.0 / freq) as i64;
+    let back = |k: i64| match shift_months(sys, anchor, -k * step, eom) {
+        Err(_) if day_zero && sys == DateSystem::D1900 && settle >= 1.0 && is_1899_12_31(anchor, -k * step, eom) => Ok(0.0),
+        r => r,
+    };
     // Estimate the count from the span, then adjust.
     let mut k = (((mat - settle) / 365.25 * freq).floor() as i64).max(1);
-    while k > 1 && shift_months(sys, anchor, -(k - 1) * step, eom)? <= settle {
+    while k > 1 && back(k - 1)? <= settle {
         k -= 1;
     }
     let mut guard = 0;
-    while shift_months(sys, anchor, -k * step, eom)? > settle {
+    while back(k)? > settle {
         k += 1;
         guard += 1;
         if guard > 100_000 {
             return Err(CellError::Num);
         }
     }
-    Ok(Coupon { pcd: shift_months(sys, anchor, -k * step, eom)?, ncd: shift_months(sys, anchor, -(k - 1) * step, eom)?, num: k as f64 })
+    Ok(Coupon { pcd: back(k)?, ncd: back(k - 1)?, num: k as f64 })
+}
+
+/// Whether [`shift_months`] of these arguments falls on 31 December 1899.
+fn is_1899_12_31(anchor: (i32, u32, u32), months: i64, eom: bool) -> bool {
+    let (y, m, d) = anchor;
+    let total = y as i64 * 12 + (m as i64 - 1) + months;
+    total == 1899 * 12 + 11 && (eom || d >= 31)
 }
 
 pub(super) fn coup_days(c: &Coupon, freq: f64, basis: u32) -> f64 {
@@ -176,6 +196,11 @@ pub(super) fn coup_days(c: &Coupon, freq: f64, basis: u32) -> f64 {
 }
 
 pub(super) fn coup_daybs(sys: DateSystem, c: &Coupon, settle: f64, basis: u32) -> R<f64> {
+    if sys == DateSystem::D1900 && c.pcd == 0.0 {
+        // A previous coupon date of serial 0 ([`coupon_schedule`]) is 1900-01-00, one day before
+        // serial 1 under every basis, but [`ymd`] reads it as 1900-01-01.
+        return Ok(day_count(sys, 1.0, settle, basis)? + 1.0);
+    }
     day_count(sys, c.pcd, settle, basis)
 }
 
@@ -186,36 +211,37 @@ pub(super) fn coup_daysnc(sys: DateSystem, c: &Coupon, settle: f64, freq: f64, b
     }
 }
 
-/// settlement, maturity, frequency, basis at positions 0..=3 for the COUP* functions.
-fn coup_args(a: &[Arg], sys: DateSystem) -> R<(f64, f64, f64, u32, Coupon)> {
+/// settlement, maturity, frequency, basis at positions 0..=3 for the COUP* functions;
+/// `day_zero` as in [`coupon_schedule`].
+fn coup_args(a: &[Arg], sys: DateSystem, day_zero: bool) -> R<(f64, f64, f64, u32, Coupon)> {
     let (s, m, f, b) = (date(a, 0)?, date(a, 1)?, freq_arg(a, 2)?, basis_arg(a, 3)?);
-    let c = coupons(sys, s, m, f)?;
+    let c = coupon_schedule(sys, s, m, f, day_zero)?;
     Ok((s, m, f, b, c))
 }
 
 pub(super) fn coupdaybs(a: &[Arg], cx: &mut dyn Ctx) -> R<Value> {
-    let (s, _, _, b, c) = coup_args(a, cx.date_system())?;
+    let (s, _, _, b, c) = coup_args(a, cx.date_system(), true)?;
     num_val(coup_daybs(cx.date_system(), &c, s, b)?)
 }
 
 pub(super) fn coupdays(a: &[Arg], cx: &mut dyn Ctx) -> R<Value> {
-    let (_, _, f, b, c) = coup_args(a, cx.date_system())?;
+    let (_, _, f, b, c) = coup_args(a, cx.date_system(), true)?;
     num_val(coup_days(&c, f, b))
 }
 
 pub(super) fn coupdaysnc(a: &[Arg], cx: &mut dyn Ctx) -> R<Value> {
-    let (s, _, f, b, c) = coup_args(a, cx.date_system())?;
+    let (s, _, f, b, c) = coup_args(a, cx.date_system(), true)?;
     num_val(coup_daysnc(cx.date_system(), &c, s, f, b)?)
 }
 
 pub(super) fn coupncd(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
-    num_val(coup_args(a, c.date_system())?.4.ncd)
+    num_val(coup_args(a, c.date_system(), true)?.4.ncd)
 }
 
 pub(super) fn couppcd(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
-    num_val(coup_args(a, c.date_system())?.4.pcd)
+    num_val(coup_args(a, c.date_system(), true)?.4.pcd)
 }
 
 pub(super) fn coupnum(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
-    num_val(coup_args(a, c.date_system())?.4.num)
+    num_val(coup_args(a, c.date_system(), false)?.4.num)
 }
