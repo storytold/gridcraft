@@ -842,7 +842,10 @@ fn treatas_as_a_table_keeps_target_values_and_lineage() {
     // A value the target column never holds filters nothing, so the returned table has no rows,
     // and COUNTROWS of an empty table is BLANK (the same rule the direct table path applies).
     assert_eq!(eval("COUNTROWS(TREATAS({\"Missing\"}, Sales[Region]))"), Scalar::Blank);
-    assert_eq!(eval("COUNTROWS(TREATAS({10, 20, 40}, Sales[Amount]))"), Scalar::Integer(2));
+    // 40 never occurs in Sales[Amount], so only the 10 and 20 rows survive the mapping; the
+    // returned table carries the target's values, not the constructor's (which still holds 3).
+    assert_eq!(eval("COUNTROWS(TREATAS({\"East\"}, Sales[Region]))"), Scalar::Integer(1));
+    assert_eq!(eval("COUNTROWS(TREATAS({10.0, 20.0, 40.0}, Sales[Amount]))"), Scalar::Blank);
 }
 
 #[test]

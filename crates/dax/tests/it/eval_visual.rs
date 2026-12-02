@@ -150,6 +150,10 @@ mod inner {
         };
         assert_eq!(run("ADDCOLUMNS(Axis, \"R\", FIRST(Axis[Amount], ROWS))"), Scalar::Integer(10));
         assert_eq!(run("ADDCOLUMNS(Axis, \"R\", FIRST(Axis[Amount], ROWS, 0))"), Scalar::Integer(10), "reset 0 does not change the ordering");
+        // The trailing numeric reset applies to `LAST` through the same clause, so assert both
+        // sides: LAST reads the last axis row (90) with and without the no-op reset.
+        assert_eq!(run("ADDCOLUMNS(Axis, \"R\", LAST(Axis[Amount], ROWS))"), Scalar::Integer(90));
+        assert_eq!(run("ADDCOLUMNS(Axis, \"R\", LAST(Axis[Amount], ROWS, 0))"), Scalar::Integer(90), "reset 0 does not change the ordering");
         // A nonzero reset has no flat-axis meaning; rejecting it is deterministic instead of silently
         // taking the full-axis boundary.
         for reset in ["1", "-1", "0.5"] {
@@ -167,9 +171,11 @@ mod inner {
         // the clause is refused instead of ranking the whole axis and returning another partition's
         // boundary row.
         for reset in ["HIGHESTPARENT", "LOWESTPARENT"] {
-            let source = format!("ADDCOLUMNS(Sales, \"R\", FIRST(Sales[Amount], ROWS, ORDERBY(Sales[Amount]), DEFAULT, {reset}))");
-            let error = eval_table(&source).expect_err("a parent reset is unsupported");
-            assert!(error.contains("reset"), "{source}: {error}");
+            for name in ["FIRST", "LAST"] {
+                let source = format!("ADDCOLUMNS(Sales, \"R\", {name}(Sales[Amount], ROWS, ORDERBY(Sales[Amount]), DEFAULT, {reset}))");
+                let error = eval_table(&source).expect_err("a parent reset is unsupported");
+                assert!(error.contains("reset"), "{name} {reset}: {error}");
+            }
         }
     }
 
