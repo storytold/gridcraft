@@ -199,7 +199,15 @@ pub fn read(cx: &mut Ctx<'_>, workbook_rels: &[Rel]) -> Result<Vec<Option<RichVa
     // structure's keys again. Only local-image structures matter here.
     let layouts: Vec<Option<Layout>> = structures.iter().map(|s| Layout::of(s)).collect();
     let image_rel_list = match &image_rel_list {
-        Some(list) => entries(cx, list, "rel")?,
+        // Too many relationships drops the pictures, like a part too large, and keeps the errors.
+        Some(list) => match entries(cx, list, "rel") {
+            Ok(rels) => rels,
+            Err(IoError::TooLarge(reason)) => {
+                cx.warn(format!("cell-picture list is too large ({reason}); cell pictures were not loaded"));
+                vec![]
+            }
+            Err(error) => return Err(error),
+        },
         None => vec![],
     };
     // Relationships by id, a repeated id recorded as invalid (`None`), so a value's lookup is
