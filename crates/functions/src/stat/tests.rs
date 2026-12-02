@@ -830,9 +830,10 @@ fn hypgeom_dist_out_of_support_clamps() {
     // Controls inside the support (low = max(0, 1 - 3 + 1) = 0, high = 1).
     close(ev("HYPGEOM.DIST", vec![n(1.0), n(1.0), n(1.0), n(3.0), b(false)]), 1.0 / 3.0);
     close(ev("HYPGEOM.DIST", vec![n(1.0), n(1.0), n(1.0), n(3.0), b(true)]), 1.0);
-    // Below support: k=0, n=4, kk=8, nn=10 -> low = max(0, 4 - 10 + 8) = 2, so 0 is below.
-    assert_eq!(ev("HYPGEOM.DIST", vec![n(0.0), n(4.0), n(8.0), n(10.0), b(false)]), Value::Number(0.0));
-    assert_eq!(ev("HYPGEOM.DIST", vec![n(0.0), n(4.0), n(8.0), n(10.0), b(true)]), Value::Number(0.0));
+    // Below support stays #NUM!, as Excel documents: k=0, n=4, kk=8, nn=10
+    // -> low = max(0, 4 - 10 + 8) = 2, so 0 is below.
+    is_err(ev("HYPGEOM.DIST", vec![n(0.0), n(4.0), n(8.0), n(10.0), b(false)]), CellError::Num);
+    is_err(ev("HYPGEOM.DIST", vec![n(0.0), n(4.0), n(8.0), n(10.0), b(true)]), CellError::Num);
     // Legacy compatibility form stays strict outside the support.
     is_err(ev("HYPGEOMDIST", vec![n(5.0), n(4.0), n(8.0), n(20.0)]), CellError::Num);
     // Invalid population arguments stay #NUM! (number_sample > number_pop here).

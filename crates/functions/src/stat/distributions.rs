@@ -816,15 +816,14 @@ fn hypgeom_common(a: &[Arg], strict: bool) -> R<Value> {
     let lo = (n - nn + kk).max(0.0);
     let hi = n.min(kk);
     if k < lo || k > hi {
-        // Outside the support the mass is zero; the cumulative form is 0 below
-        // the support and 1 above it. The legacy compatibility form stays strict.
-        if strict {
+        // Above the support the mass is zero and the cumulative form is 1, as
+        // Excel returns (#4032). Below the support Excel returns #NUM!, so both
+        // forms stay strict there. The legacy compatibility form is strict on
+        // both sides.
+        if strict || k < lo {
             return Err(CellError::Num);
         }
-        if !cum {
-            return num_val(0.0);
-        }
-        return num_val(if k < lo { 0.0 } else { 1.0 });
+        return num_val(if cum { 1.0 } else { 0.0 });
     }
     let pmf = |i: f64| (ln_comb(kk, i) + ln_comb(nn - kk, n - i) - ln_comb(nn, n)).exp();
     if !cum {
