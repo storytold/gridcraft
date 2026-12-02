@@ -133,8 +133,9 @@ fn accrint_sums_quasi_coupon_periods() {
     close(value("ACCRINT(DATE(2007,3,1), DATE(2008,8,31), DATE(2008,5,1), 0.1, 1000, 2, 0)"), 116.944444444444, 1e-12);
     // The short-stub example accrues 60/180 of a 50 coupon.
     close(value("ACCRINT(DATE(2008,3,1), DATE(2008,8,31), DATE(2008,5,1), 0.1, 1000, 2, 0)"), 50.0 * 60.0 / 180.0, 1e-12);
-    // calc_method FALSE skips the first (issue) quasi period.
-    // Settlement is before first interest, so Calc_method changes nothing: both accrue from issue.
+    // calc_method FALSE excludes the first (issue) quasi period: one whole 50 coupon remains
+    // before settlement, plus the current 61/180 stub (50 * 61/180 = 16.944...), for 66.944....
+    // The exclusion applies even though settlement precedes first interest.
     close(value("ACCRINT(DATE(2007,3,1), DATE(2008,8,31), DATE(2008,5,1), 0.1, 1000, 2, 0, FALSE)"), 66.9444444444445, 1e-12);
     fails("ACCRINT(DATE(2008,5,1), DATE(2008,8,31), DATE(2008,5,1), 0.1, 1000, 2, 0)");
     fails("ACCRINT(DATE(2008,3,1), DATE(2008,8,31), DATE(2008,5,1), 0, 1000, 2, 0)");

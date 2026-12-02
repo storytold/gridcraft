@@ -585,3 +585,10 @@ fn general_date_uses_only_the_components_present() {
     assert_eq!(text(r#"FORMAT(DATE(2019,3,28), "General Date")"#), "3/28/2019");
     assert_eq!(text(r#"FORMAT(0.5, "General Date")"#), "12:00:00 PM");
 }
+
+#[test]
+fn fixed_keeps_significant_digits_below_the_former_clamp() {
+    // 1e-50 needs 64 fractional places to reach its 15 significant digits; the intermediate
+    // precision must not stop at 40 or the 60-decimal result would be zero.
+    assert_eq!(text("FIXED(1e-50, 60, TRUE)"), format!("0.{}1{}", "0".repeat(49), "0".repeat(10)));
+}

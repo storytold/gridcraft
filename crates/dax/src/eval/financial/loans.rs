@@ -198,7 +198,10 @@ fn nper(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     if ratio <= 0.0 || !ratio.is_finite() {
         return Err(invalid(name, "has no solution for these arguments"));
     }
-    decimal(name, ratio.ln() / rate.ln_1p())
+    // The two annuity terms are nearly equal at tiny rates; the difference is `-rate*(pv+fv)` for
+    // both timings, so divide it directly instead of rounding `numerator / denominator` to one.
+    let offset = (numerator - denominator) / denominator;
+    decimal(name, offset.ln_1p() / rate.ln_1p())
 }
 
 fn ipmt(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
@@ -301,7 +304,10 @@ fn arrear_interest_prefix(rate: f64, end: f64, pv: f64, pmt: f64) -> f64 {
         return 0.0;
     }
     let series = growth_minus_one(rate, end) / rate;
-    -(pv * rate + pmt) * series + end * pmt
+    // `series` is close to `end` at tiny rates, so the combined form subtracts two large values.
+    // Splitting it into `-pv*rate*series - pmt*(series - end)` keeps both terms small.
+    let tail = (growth_minus_one(rate, end) - end * rate) / rate;
+    -pv * rate * series - pmt * tail
 }
 
 /// Sum of `IPMT` for periods `1..=end` when payments are in advance.
@@ -309,8 +315,12 @@ fn advance_interest_prefix(rate: f64, end: f64, pv: f64, pmt: f64) -> f64 {
     if end <= 1.0 {
         return 0.0;
     }
-    let series = growth_minus_one(rate, end - 1.0) / rate;
-    -(pv * rate + pmt * (1.0 + rate)) * series + (end - 1.0) * pmt
+    let periods = end - 1.0;
+    let series = growth_minus_one(rate, periods) / rate;
+    // `(1+r)*series - periods = (series - periods) + ((1+r)^periods - 1)`; each part is small at
+    // tiny rates, while the combined form subtracts `end`-scale values.
+    let tail = (growth_minus_one(rate, periods) - periods * rate) / rate;
+    -pv * rate * series - pmt * (tail + growth_minus_one(rate, periods))
 }
 
 fn ispmt(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
@@ -426,7 +436,7 @@ fn rate_iteration(nper: f64, pmt: f64, mut pv: f64, mut fv: f64, advance: bool, 
 fn rate_residual(nper: f64, pmt: f64, pv: f64, fv: f64, advance: bool, rate: f64) -> Option<f64> {
     let factor = growth(rate, nper);
     let series = if rate == 0.0 { nper } else { growth_minus_one(rate, nper) / rate };
-    let pmt_term = if advance { pmt * (series + factor - 1.0) } else { pmt * series };
+    let pmt_term = if advance { pmt * (1.0 + rate) * series } else { pmt * series };
     let residual = fv + pv * factor + pmt_term;
     residual.is_finite().then_some(residual)
 }
@@ -450,7 +460,9 @@ fn rate_bracket(nper: f64, pmt: f64, pv: f64, fv: f64, advance: bool) -> Option<
             continue;
         }
         let Some(value) = rate_residual(nper, pmt, pv, fv, advance, rate) else { continue };
-        if rate_is_solution(nper, pmt, pv, fv, advance, rate) {
+        // A tiny residual at a sampled point is not a solution unless the equation is exactly
+        // zero there; otherwise a near-domain-edge sample would pass without a bracket.
+        if value == 0.0 && rate_is_solution(nper, pmt, pv, fv, advance, rate) {
             return Some(rate);
         }
         if let Some((previous_rate, previous_value)) = previous
@@ -488,9 +500,9 @@ fn rate_is_solution(nper: f64, pmt: f64, pv: f64, fv: f64, advance: bool, rate: 
     // so the scale must come from the terms themselves rather than the raw principal: at
     // `RATE(120, 0, 1000, 0, 0, -0.3)` the only term is 1000·0.7^120 ≈ 2.6e-16, which must not
     // pass just because the principal is 1000. An advance payment is one combined term
-    // `pmt·(series + factor - 1)`, not separate +1 and -1 terms that widen the tolerance.
+    // `pmt·(1 + rate)·series`, not separate +1 and -1 terms that widen the tolerance.
     let pv_term = pv * factor;
-    let pmt_term = if advance { pmt * (series + factor - 1.0) } else { pmt * series };
+    let pmt_term = if advance { pmt * (1.0 + rate) * series } else { pmt * series };
     // Normalize by the largest term first: their absolute sum can overflow to infinity even
     // though each term is finite, which would make the tolerance infinite and accept a stall.
     let max = pv_term.abs().max(pmt_term.abs()).max(fv.abs());
@@ -956,6 +968,25 @@ struct CashFlow {
     offset: f64,
 }
 
+/// Neumaier compensated summation: keeps a small payment when large values on the same date
+/// cancel, and when discounted terms of very different magnitudes are added.
+struct Sum {
+    total: f64,
+    compensation: f64,
+}
+
+impl Sum {
+    fn add(&mut self, value: f64) {
+        let next = self.total + value;
+        self.compensation += if self.total.abs() >= value.abs() { (self.total - next) + value } else { (value - next) + self.total };
+        self.total = next;
+    }
+
+    fn value(&self) -> f64 {
+        self.total + self.compensation
+    }
+}
+
 fn collect_cash_flows(
     ev: &Evaluator<'_>,
     name: &str,
@@ -1008,29 +1039,22 @@ fn collect_cash_flows(
     // summation keeps a small payment when large same-date payments cancel.
     let magnitude = flows.iter().map(|flow| flow.value.abs()).fold(0.0, f64::max);
     let scale = if magnitude > 0.0 && magnitude.is_finite() { magnitude } else { 1.0 };
-    struct Sum {
-        total: f64,
-        compensation: f64,
-    }
-    impl Sum {
-        fn add(&mut self, value: f64) {
-            let next = self.total + value;
-            self.compensation += if self.total.abs() >= value.abs() { (self.total - next) + value } else { (value - next) + self.total };
-            self.total = next;
-        }
-        fn value(&self) -> f64 {
-            self.total + self.compensation
-        }
-    }
     let mut consolidated: Vec<(f64, Sum)> = Vec::with_capacity(flows.len());
+    let mut index: std::collections::HashMap<u64, usize> = std::collections::HashMap::with_capacity(flows.len());
     for flow in flows {
         let value = flow.value / scale;
-        if let Some((_, sum)) = consolidated.iter_mut().find(|(date, _)| *date == flow.date) {
-            sum.add(value);
-        } else {
-            let mut sum = Sum { total: 0.0, compensation: 0.0 };
-            sum.add(value);
-            consolidated.push((flow.date, sum));
+        // `-0.0 == 0.0` and both are accepted dates, so normalize before hashing; this keeps the
+        // merge rule identical to the linear scan it replaces without rescanning for every flow.
+        let date = if flow.date == 0.0 { 0.0 } else { flow.date };
+        let key = date.to_bits();
+        match index.get(&key) {
+            Some(&position) => consolidated[position].1.add(value),
+            None => {
+                index.insert(key, consolidated.len());
+                let mut sum = Sum { total: 0.0, compensation: 0.0 };
+                sum.add(value);
+                consolidated.push((flow.date, sum));
+            }
         }
     }
     // A zero net payment does not change the equation; removing it keeps a far-future zero from
@@ -1042,6 +1066,17 @@ fn collect_cash_flows(
             (value != 0.0).then_some(CashFlow { value, date, offset: (date - anchor) / 365.0 })
         })
         .collect())
+}
+
+/// A payment discounted to the first date. The log domain keeps the quotient when the discount
+/// denominator itself overflows `f64` (a payment centuries out at a high rate still contributes a
+/// small nonzero term), and underflows to zero when the denominator is huge but finite.
+fn discounted_term(value: f64, offset: f64, rate: f64) -> Option<f64> {
+    if value == 0.0 {
+        return Some(0.0);
+    }
+    let magnitude = (value.abs().ln() - offset * rate.ln_1p()).exp();
+    if magnitude.is_finite() { Some(magnitude.copysign(value)) } else { None }
 }
 
 fn xnpv(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -1058,22 +1093,15 @@ fn xnpv(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     if !flows.iter().any(|flow| flow.value > 0.0) || !flows.iter().any(|flow| flow.value < 0.0) {
         return Err(invalid(name, "cash flows need both positive and negative values"));
     }
-    let mut total = 0.0;
+    let mut total = Sum { total: 0.0, compensation: 0.0 };
     for flow in &flows {
         if flow.value == 0.0 {
             continue;
         }
-        let factor = growth(rate, flow.offset);
-        if factor.is_infinite() {
-            // A nonzero payment discounted by an overflowing denominator rounds to zero.
-            continue;
-        }
-        if factor == 0.0 || !factor.is_finite() {
-            return Err(invalid(name, "rate produces an invalid discount factor"));
-        }
-        total += flow.value / factor;
+        let term = discounted_term(flow.value, flow.offset, rate).ok_or_else(|| invalid(name, "rate produces an invalid discount factor"))?;
+        total.add(term);
     }
-    decimal(name, total)
+    decimal(name, total.value())
 }
 
 fn xirr(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -1153,7 +1181,11 @@ fn solve_xirr(flows: &[CashFlow], guess: f64) -> Option<f64> {
             break;
         }
         if (next - value).abs() < 1e-14 {
-            return if xirr_is_solution(flows, next) { Some(next) } else { None };
+            if xirr_is_solution(flows, next) {
+                return Some(next);
+            }
+            // A stalled step that is not a root must not skip the bracketing fallback.
+            break;
         }
         value = next;
     }

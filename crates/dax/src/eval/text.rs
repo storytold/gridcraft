@@ -255,7 +255,10 @@ fn decimal_parts(magnitude: f64) -> (String, String) {
         return ("0".to_string(), "0".repeat(15));
     }
     let exponent = magnitude.log10().floor() as i32;
-    let places = (14 - exponent).clamp(0, 40) as usize;
+    // Enough significant digits for a subnormal value: the exponent can reach -324, so the
+    // 15-digit mantissa needs up to 338 fractional places. Clamping at 40 dropped digits below
+    // the fortieth decimal and made FIXED print zero for e.g. 1e-50 with 60 decimals.
+    let places = (14 - exponent).clamp(0, 340) as usize;
     let text = format!("{magnitude:.places$}");
     match text.split_once('.') {
         Some((integer, fraction)) => (integer.to_string(), fraction.to_string()),
@@ -1380,11 +1383,11 @@ fn push_csv_field(out: &mut String, text: &str, quoting: &CsvQuoting<'_>, adjace
     if out.len().saturating_add(reserved) > MAX_TEXT_LEN {
         return Err(EvalError::new("TOCSV result exceeds the maximum supported length"));
     }
-    push_checked(out, &csv_field(text, quoting, adjacent))
+    push_checked(out, &csv_field(text, quoting, needs_quotes))
 }
 
-fn csv_field(text: &str, quoting: &CsvQuoting<'_>, adjacent: bool) -> String {
-    if !quoting.needs_quotes(text, adjacent) {
+fn csv_field(text: &str, quoting: &CsvQuoting<'_>, needs_quotes: bool) -> String {
+    if !needs_quotes {
         return text.to_string();
     }
     let mut out = String::with_capacity(text.len() + 2);

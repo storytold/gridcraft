@@ -373,3 +373,60 @@ fn rate_rejects_one_period_zero_pv_with_a_constant_residual() {
 fn rate_brackets_after_newton_leaves_the_domain_with_an_explicit_guess() {
     assert_close(number("RATE(0.5, 0, 1, -0.1, 0, 0)"), -0.99, "bracketed RATE");
 }
+
+#[test]
+fn nper_keeps_the_period_count_at_a_tiny_rate() {
+    // pv and payment terms differ by 1e-15; dividing them rounds to 1.0000000000000002 and `ln`
+    // turns that into 22.2 periods. The difference must be taken from the terms directly.
+    assert_close(number("NPER(1e-17, -10, 100)"), 10.0, "NPER at a tiny rate");
+    assert_close(number("NPER(1e-17, -10, 100, 0, 1)"), 10.0, "advance NPER at a tiny rate");
+}
+
+#[test]
+fn cumulative_interest_prefix_does_not_cancel_at_a_tiny_rate() {
+    // Period 1 has interest -pv*rate; the combined prefix form would subtract two ~100 values and
+    // lose those digits.
+    let cumulative = number("CUMIPMT(1e-17, 10, 100, 1, 1, 0)");
+    let single = number("IPMT(1e-17, 1, 10, 100, 0, 0)");
+    assert!((cumulative - single).abs() < 1e-14, "CUMIPMT {cumulative} vs IPMT {single}");
+}
+
+#[test]
+fn rate_keeps_the_advance_payment_term_at_a_tiny_root() {
+    // The equation is `(1 + rate) - 2^-53 = 0`; `series + factor - 1` rounds the payment term to
+    // zero, while `pmt*(1+rate)*series` keeps it.
+    let expected = -1.0 + 2f64.powi(-53);
+    let actual = number("RATE(1, 1, 0, -1.1102230246251565e-16, 1, -0.9999999999999999)");
+    assert!((actual - expected).abs() < 1e-15, "RATE expected {expected}, got {actual}");
+}
+
+#[test]
+fn rate_bracket_requires_a_sign_change() {
+    // `1 + rate = 0` has no root above -1; a near-boundary sample with a tiny residual must not be
+    // accepted as an approximate solution.
+    assert_error("RATE(2, 1, 0, -1, 0, 0)");
+}
+
+#[test]
+fn xnpv_keeps_compensated_summation() {
+    // 1e20 and -1e20 cancel on the same date, but plain accumulation would drop the -100 between
+    // them; the discounted total must remain 100.
+    let source = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 1e20, 44927.0 }, { -100, 44927.0 }, { -1e20, 44927.0 }, { 200, 45292.0 } }), [Amount], [Date], 0)"#;
+    assert_close(number(source), 100.0, "compensated XNPV");
+}
+
+#[test]
+fn xnpv_discounts_a_payment_whose_denominator_overflows() {
+    // 2^1025 overflows f64, but 1e308/2^1025 is about 0.278, so the payment still contributes.
+    let source = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -1, 44927.0 }, { 1e308, 419052.0 } }), [Amount], [Date], 1)"#;
+    assert_close(number(source), -0.7218657676865742, "overflowing XNPV denominator");
+}
+
+#[test]
+fn xirr_brackets_after_a_stalled_candidate_fails_validation() {
+    // Newton stops one step after the initial guess, but that candidate is not a root; the
+    // bracketing fallback must still run instead of returning the alternate.
+    let source =
+        r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 200, 45292.0 } }), [Amount], [Date], -0.999999999999999, 42)"#;
+    assert_close(number(source), 1.0, "stalled XIRR candidate");
+}
