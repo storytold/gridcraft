@@ -15,7 +15,7 @@ fn chart(extra: &str) -> gridcraft_model::Chart {
         ser(0, "10"),
         ser(1, "30")
     );
-    read_chart(&parse(xml.as_bytes()).unwrap()).unwrap()
+    read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0
 }
 
 /// As Excel saves them (observed on a synthetic workbook): a gap width and empty `upBars` and
@@ -126,7 +126,7 @@ fn up_down_bars_on_a_secondary_group_are_left_out() {
         ser(1),
         ser(2)
     );
-    assert_eq!(read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().up_down_bars, None);
+    assert_eq!(read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0.up_down_bars, None);
 }
 
 /// A bar's outline and inner shadow, as in a workbook formatted in Excel: no `a:ln` keeps
