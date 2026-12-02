@@ -108,7 +108,7 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
     let wb = &d.wb;
     let sh = wb.sheet(si).ok_or(EngineError::NoDocument)?;
     let headers: Vec<String> =
-        (list.start.col..=list.end.col).map(|c| crate::display::cell_text(wb, sh, CellRef::new(list.start.row, c)).trim().to_lowercase()).collect();
+        (list.start.col..=list.end.col).map(|c| crate::display::cell_text(wb, sh, CellRef::new(list.start.row, c)).to_lowercase()).collect();
     let first_data = list.start.row + 1;
     // Criteria rows → conditions.
     let mut rows: Vec<Vec<Cond>> = Vec::new();
@@ -124,8 +124,15 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
                 if v.is_empty() && formula.is_none() {
                     continue;
                 }
-                let head = crate::display::cell_text(wb, csh, CellRef::new(crit.start.row, cc)).trim().to_lowercase();
-                match headers.iter().position(|h| !head.is_empty() && *h == head) {
+                let label = crate::display::cell_text(wb, csh, CellRef::new(crit.start.row, cc)).to_lowercase();
+                let head = label.trim();
+                // A label that matches a header exactly, spaces included, picks that column, as
+                // in Excel, where `Amount` and `Amount ` are two columns (#3940). Failing that,
+                // the label is matched with its spaces trimmed, as before; Excel's behaviour for a
+                // label no header matches exactly has not been measured.
+                let exact = headers.iter().position(|h| *h == label);
+                let trimmed = || headers.iter().position(|h| h.trim() == head);
+                match exact.or_else(trimmed).filter(|_| !head.is_empty()) {
                     Some(off) => conds.push(Cond::Compare(off as u32, v)),
                     None => match formula.and_then(|f| f.expr()) {
                         Some(e) => conds.push(Cond::Computed(e, at)),

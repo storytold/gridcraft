@@ -241,6 +241,36 @@ fn advanced_filter_copy_allows_output_above_source_when_only_old_clear_area_over
     assert_eq!(v(&s, "C2"), Value::Number(1.0));
 }
 
+/// #3940: a criteria label picks the list column whose header it matches exactly, spaces
+/// included, as in Excel; only a label no header matches exactly is matched trimmed.
+#[test]
+fn advanced_filter_criteria_label_prefers_the_exact_header() {
+    // (first header, second header, criteria label, the ID Excel copies for `=9`).
+    for (h1, h2, label, id) in [
+        ("Amount", "Amount ", "Amount ", 101),
+        ("Amount", " Amount", " Amount", 101),
+        ("Amount ", "Amount", "Amount", 101),
+        ("Amount", "Other", "Other", 101),
+        ("Amount", "Other", "Amount", 102),
+    ] {
+        let mut s = s();
+        s.execute("range.setValues", json!({"range": "A1", "values": [[h1, h2, "ID"], [1, 9, 101], [9, 1, 102]]})).unwrap();
+        s.execute("cell.set", json!({"cell": "D1", "input": label})).unwrap();
+        s.execute("cell.set", json!({"cell": "D2", "input": "'=9"})).unwrap();
+        let r = s.execute("data.advancedFilter", json!({"range": "A1:C3", "criteria": "D1:D2", "copyTo": "F1"})).unwrap();
+        assert_eq!(r["matched"], 1, "{h1:?} {h2:?} {label:?}");
+        assert_eq!(n(&s, "H2"), f64::from(id), "{h1:?} {h2:?} {label:?}");
+    }
+    // A label with spaces that no header has still finds its column trimmed.
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Amount", "ID"], [9, 101], [1, 102]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": " Amount "})).unwrap();
+    s.execute("cell.set", json!({"cell": "D2", "input": "'=9"})).unwrap();
+    let r = s.execute("data.advancedFilter", json!({"range": "A1:B3", "criteria": "D1:D2", "copyTo": "F1"})).unwrap();
+    assert_eq!(r["matched"], 1);
+    assert_eq!(n(&s, "G2"), 101.0);
+}
+
 #[test]
 fn advanced_filter_unique_without_criteria() {
     let mut s = s();
