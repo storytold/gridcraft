@@ -263,9 +263,14 @@ fn days(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     num_val((day_arg(a, 0, sys)? - day_arg(a, 1, sys)?) as f64)
 }
 
-/// Excel's last day of February. In the 1900 date system February 1900 carries the fictitious
-/// 29th (serial 60), so the 28th is not a month end and the 29th is (#4012).
 fn last_of_feb(d: &DateTime) -> bool {
+    d.month == 2 && d.day == days_in_month(d.year, 2)
+}
+
+/// Excel's last day of February for DAYS360: in the 1900 date system February 1900 carries the
+/// fictitious 29th (serial 60), so the 28th is not a month end and the 29th is (#4012). YEARFRAC
+/// basis 0 keeps [`last_of_feb`]'s real calendar; only DAYS360's US method was verified.
+fn last_of_feb_1900(d: &DateTime) -> bool {
     if d.month != 2 {
         return false;
     }
@@ -284,12 +289,16 @@ fn days360(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
 }
 
 fn days360_core(d1: &DateTime, d2: &DateTime, european: bool) -> i64 {
+    // The same date spans no days, before either month-end rule moves only one side.
+    if (d1.year, d1.month, d1.day) == (d2.year, d2.month, d2.day) {
+        return 0;
+    }
     let (mut a, mut b) = (d1.day as i64, d2.day as i64);
     if european {
         a = a.min(30);
         b = b.min(30);
     } else {
-        if a == 31 || last_of_feb(d1) {
+        if a == 31 || last_of_feb_1900(d1) {
             a = 30;
         }
         if b == 31 && a >= 30 {
@@ -805,6 +814,8 @@ mod tests {
         close(ev("DAYS360", vec![n(59.0), n(61.0), b(true)]), 3.0);
         close(ev("DAYS360", vec![n(60.0), n(61.0), b(true)]), 2.0);
         close(ev("DAYS360", vec![n(61.0), n(62.0)]), 1.0);
+        // The same date spans no days, including the fictitious 29 February.
+        close(ev("DAYS360", vec![n(60.0), n(60.0)]), 0.0);
     }
 
     #[test]
