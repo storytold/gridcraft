@@ -75,8 +75,8 @@ fn map_style_ids(data: &[u8], dxfs: &HashMap<u32, u32>, fmts: &HashMap<u32, u32>
     let mut writer = Writer::new(Vec::with_capacity(data.len()));
     let mut buf = vec![];
     let map = |e: &BytesStart<'_>| -> Option<BytesStart<'static>> {
-        // Own the name: the rewritten start tag outlives the reader's buffer.
-        let mut out = BytesStart::new(e.name().as_ref().to_string());
+        let name = e.name().as_ref().to_owned();
+        let mut out = BytesStart::new(name);
         for a in e.attributes().with_checks(false) {
             let a = a.ok()?;
             let k = a.key.local_name();
@@ -88,7 +88,7 @@ fn map_style_ids(data: &[u8], dxfs: &HashMap<u32, u32>, fmts: &HashMap<u32, u32>
             let new = table.and_then(|t| a.value.trim().parse::<u32>().ok().and_then(|id| t.get(&id)));
             match new {
                 Some(n) => out.push_attribute(Attribute { key: a.key, value: Cow::Owned(n.to_string()) }),
-                None => out.push_attribute(Attribute { key: a.key, value: a.value.clone() }),
+                None => out.push_attribute(Attribute { key: a.key, value: Cow::Owned(a.value.to_string()) }),
             }
         }
         Some(out)

@@ -614,7 +614,7 @@ fn attr_values(data: &[u8], local: &[&[u8]], mut f: impl FnMut(&[u8], &str)) -> 
                     let a = a.ok()?;
                     let k = a.key.local_name();
                     if let Some(name) = local.iter().find(|n| **n == k.as_ref().as_bytes()) {
-                        f(name, a.value.as_ref());
+                        f(name, &a.value);
                     }
                 }
             }
