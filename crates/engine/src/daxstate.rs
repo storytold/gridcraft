@@ -140,13 +140,7 @@ impl Writes {
     /// Puts `change`'s `before` value back, but only while its write is the write the entity
     /// holds: an edit another group made since stands, even one that left the same value
     /// (CodeRabbit, #3412).
-    pub(crate) fn revert(
-        &mut self,
-        change: &Change,
-        model: &mut Option<DataModel>,
-        metadata: &mut ModelMetadata,
-        view: &mut ModelView,
-    ) {
+    pub(crate) fn revert(&mut self, change: &Change, model: &mut Option<DataModel>, metadata: &mut ModelMetadata, view: &mut ModelView) {
         if self.current.get(&change.key).copied().unwrap_or(0) != change.write {
             // A later write holds the entity: this change waits for it and goes back with it.
             self.blocked.entry(change.write).or_insert_with(|| change.clone());

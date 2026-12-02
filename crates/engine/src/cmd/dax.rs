@@ -2040,15 +2040,7 @@ mod tests {
         s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
         let model_before = s.dax_model.clone();
         let formula = |s: &Session| {
-            s.dax_model
-                .as_ref()
-                .expect("model")
-                .measures
-                .iter()
-                .find(|measure| measure.name == "Total Sales")
-                .expect("measure")
-                .formula
-                .clone()
+            s.dax_model.as_ref().expect("model").measures.iter().find(|measure| measure.name == "Total Sales").expect("measure").formula.clone()
         };
 
         let first = s.group_begin("A").expect("group on the first document");
