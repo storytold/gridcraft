@@ -25,7 +25,8 @@ const TEMPLATES: &[&str] = &[
 pub(super) fn format_message(message: &str, language: super::Language) -> Option<String> {
     if let Some(detail) = message.strip_prefix("There's a problem with this formula: ") {
         let detail = language.translation(detail).map(str::to_owned).or_else(|| translate_template(detail, language))?;
-        return Some(format!("{} {detail}", language.translation("There's a problem with this formula:")?));
+        let prefix = language.translation("There's a problem with this formula:").unwrap_or("There's a problem with this formula:");
+        return Some(format!("{prefix} {detail}"));
     }
     translate_template(message, language)
 }
@@ -128,6 +129,19 @@ mod tests {
         let localized = format_message(&message, super::super::Language::Ru).unwrap();
         assert!(localized.ends_with(token), "{localized}");
         assert_ne!(localized, message);
+    }
+
+    #[test]
+    fn translated_formula_detail_keeps_english_prefix_when_untranslated() {
+        crate::i18n::set_test_catalog(&[("expected `,` or `)`, found {token}", "ожидались `,` или `)`, найдено {token}")]);
+        let message = "There's a problem with this formula: expected `,` or `)`, found CUSTOM_TOKEN_123";
+        assert_eq!(
+            format_message(message, super::super::Language::Ru),
+            Some("There's a problem with this formula: ожидались `,` или `)`, найдено CUSTOM_TOKEN_123".into())
+        );
+        let unknown = "There's a problem with this formula: unknown detail";
+        assert_eq!(format_message(unknown, super::super::Language::Ru), None);
+        assert_eq!(super::super::Language::Ru.tr_error(unknown), unknown);
     }
 }
 
