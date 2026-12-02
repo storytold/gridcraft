@@ -408,6 +408,38 @@ fn trim_collapses_internal_spaces_but_only_ascii_space() {
 }
 
 #[test]
+fn text_limits_apply_to_a_cell_over_one_mebibyte() {
+    // A text cell over the 1 MiB result limit must be rejected instead of cloned (FORMAT) or
+    // trimmed into a buffer larger than the limit (TRIM).
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "Big".into(),
+        columns: vec![ModelColumn { name: "Note".into(), data_type: Some("String".into()) }],
+        rows: vec![vec![Scalar::String("x".repeat(1_048_577))]],
+    });
+    model.tables.push(ModelTable {
+        name: "Spaced".into(),
+        columns: vec![ModelColumn { name: "Note".into(), data_type: Some("String".into()) }],
+        rows: vec![vec![Scalar::String(format!("{}x", " ".repeat(1_048_577)))]],
+    });
+    model.parse_formulas().expect("model formulas parse");
+
+    // The cell is read in a row context, so the text functions see the cell value itself.
+    let error = eval_with(&model, r#"CONCATENATEX(Big, FORMAT(Big[Note], ""))"#)
+        .expect_err("FORMAT rejects an oversized cell");
+    assert!(error.contains("FORMAT result exceeds the maximum supported length"), "{error}");
+    let error = eval_with(&model, "CONCATENATEX(Big, TRIM(Big[Note]))")
+        .expect_err("TRIM rejects an oversized result");
+    assert!(error.contains("TRIM result exceeds the maximum supported length"), "{error}");
+    // A long run of spaces still trims to a short result: the limit applies to the output, not
+    // to the input length.
+    assert_eq!(
+        eval_with(&model, "CONCATENATEX(Spaced, TRIM(Spaced[Note]))").expect("a long space run trims"),
+        Scalar::String("x".into())
+    );
+}
+
+#[test]
 fn format_dates_and_times() {
     // `FORMAT` is this family's; the only date/time function used here is `DATE`, which comes from
     // core. Time-of-day operands are written out as day fractions below, so `TIME` is not needed.
