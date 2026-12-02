@@ -49,7 +49,7 @@ impl TotalsFn {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TableColumn {
     pub name: String,
     pub totals: TotalsFn,
@@ -64,6 +64,25 @@ pub struct TableColumn {
     /// deleted; inserted columns are unmapped.
     #[serde(default)]
     pub xml: Option<XmlColumnPr>,
+    /// The `id` the file gave this column. GridCraft numbers the columns it writes 1..n, so kept
+    /// content that names columns by that id - the query table a table part owns - is rewritten
+    /// through it when saving, and the reference follows the column through an insert or a delete.
+    /// File provenance only: not in JSON, and not part of equality. A column GridCraft created, or
+    /// one from a file that did not number it, has none.
+    #[serde(skip)]
+    pub file_id: Option<u32>,
+}
+
+impl PartialEq for TableColumn {
+    /// The same column of the model; [`Self::file_id`] says only which part of a file it came from.
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.totals == other.totals
+            && self.totals_label == other.totals_label
+            && self.formula == other.formula
+            && self.unique_name == other.unique_name
+            && self.xml == other.xml
+    }
 }
 
 /// A table column's binding to an XML map (`<xmlColumnPr>`).

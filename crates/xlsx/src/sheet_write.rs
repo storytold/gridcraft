@@ -1,6 +1,6 @@
 //! Writing worksheet parts and the parts they own (tables, comments, drawings, charts).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use craft_xlsx::{
@@ -211,7 +211,11 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             // The table part's own kept graph: the query table it defines, written with the table
             // it belongs to (and dropped with it on unlink).
             if let Some(k) = &t.preserved {
-                let table_rels = crate::passthrough::write_table_rels(out, k);
+                let ids: HashMap<u32, u32> = t.columns.iter().enumerate().filter_map(|(i, c)| c.file_id.map(|f| (f, i as u32 + 1))).collect();
+                // Only when every column still carries the id the file gave it can the references
+                // be renumbered; otherwise the kept part is passed through as it was read.
+                let ids = (!t.columns.is_empty() && ids.len() == t.columns.len()).then_some(ids);
+                let table_rels = crate::passthrough::write_table_rels(out, k, ids.as_ref());
                 out.part(&format!("xl/tables/_rels/table{n}.xml.rels"), None, table_rels.into_bytes());
             }
             part.features.table_parts.push(rels.add("table", &format!("../tables/table{n}.xml")));

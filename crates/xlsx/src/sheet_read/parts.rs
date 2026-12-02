@@ -39,6 +39,8 @@ pub(super) fn from_craft_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table) -> Table
                 formula: c.calculated_formula.as_ref().map(|(f, _)| from_file(f.trim())),
                 unique_name: c.unique_name.clone(),
                 xml,
+                // The id the file numbered the column with, which its query table refers to it by.
+                file_id: c.id.filter(|i| *i != 0),
             }
         })
         .collect();

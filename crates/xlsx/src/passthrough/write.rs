@@ -198,9 +198,62 @@ fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap)
 
 /// Writes a kept part graph owned by a table (the `queryTable` part the table part defines) and
 /// returns the table part's relationships for its own `.rels` part.
-pub fn write_table_rels(out: &mut Out, p: &Preserved) -> String {
-    let names = write_parts(out, &p.parts);
+///
+/// `columns` maps the `id` each table column had in the file to the id the table is written with
+/// (GridCraft numbers them 1..n), so a query field keeps naming its own column after an insert, a
+/// delete or a reordering; a field whose column is gone is left naming none (`0`, the attribute's
+/// default). `None` when the table's columns do not all carry the id the file gave them, which
+/// leaves the part passed through as it was.
+pub fn write_table_rels(out: &mut Out, p: &Preserved, columns: Option<&HashMap<u32, u32>>) -> String {
+    let parts: Vec<PreservedPart> = p
+        .parts
+        .iter()
+        .map(|q| match columns {
+            Some(ids) if q.content_type.eq_ignore_ascii_case(CT_QUERY_TABLE) => match map_query_table_columns(&q.data, ids) {
+                Some(x) => PreservedPart { data: Arc::from(x), ..q.clone() },
+                None => q.clone(),
+            },
+            _ => q.clone(),
+        })
+        .collect();
+    let names = write_parts(out, &parts);
     part_rels_xml(&p.rels, &names)
+}
+
+/// Rewrites every `tableColumnId` attribute (any prefix) through `columns`, naming no column (`0`)
+/// where the column is gone. `None` when the XML is damaged, which leaves the kept part unchanged.
+fn map_query_table_columns(data: &[u8], columns: &HashMap<u32, u32>) -> Option<Vec<u8>> {
+    let mut reader = Reader::from_reader(data);
+    let mut writer = Writer::new(Vec::with_capacity(data.len()));
+    let mut buf = vec![];
+    let fix = |e: &BytesStart<'_>| -> Option<BytesStart<'static>> {
+        let name = e.name().as_ref().to_owned();
+        let mut out = BytesStart::new(name);
+        for a in e.attributes().with_checks(false) {
+            let a = a.ok()?;
+            let k = a.key.local_name();
+            let new = if k.as_ref().as_bytes() == b"tableColumnId" {
+                a.value.trim().parse::<u32>().ok().map(|id| *columns.get(&id).unwrap_or(&0))
+            } else {
+                None
+            };
+            match new {
+                Some(id) => out.push_attribute(Attribute { key: a.key, value: Cow::Owned(id.to_string()) }),
+                None => out.push_attribute(Attribute { key: a.key, value: Cow::Owned(a.value.to_string()) }),
+            }
+        }
+        Some(out)
+    };
+    loop {
+        match reader.read_event_into(&mut buf).ok()? {
+            Event::Eof => break,
+            Event::Start(e) => writer.write_event(Event::Start(fix(&e)?)).ok()?,
+            Event::Empty(e) => writer.write_event(Event::Empty(fix(&e)?)).ok()?,
+            ev => writer.write_event(ev).ok()?,
+        }
+        buf.clear();
+    }
+    Some(writer.into_inner())
 }
 
 /// Adds the owner's relationships; returns old id → new id.

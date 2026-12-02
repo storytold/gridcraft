@@ -621,9 +621,10 @@ fn a_query_table_keeps_its_type_and_connection() {
 }
 
 /// GridCraft writes a table's columns with ids 1..n, so the kept query table's
-/// `queryTableField/@tableColumnId` values are rewritten to the ids the table part is written with.
-/// A file whose column ids are not 1..n (Excel leaves gaps when a column is deleted in it) would
-/// otherwise save fields that name the wrong columns.
+/// `queryTableField/@tableColumnId` values are rewritten through the id each column carried: a file
+/// whose column ids are not 1..n (Excel leaves gaps when a column is deleted in it) would otherwise
+/// save fields that name the wrong columns, and deleting a column afterwards moves the references the
+/// way it moves the columns.
 #[test]
 fn a_query_table_follows_the_written_column_ids() {
     let workbook = format!(
@@ -662,13 +663,14 @@ fn a_query_table_follows_the_written_column_ids() {
         refs.kids("queryTableField").map(|q| (q.attr("name").unwrap_or("").to_string(), q.attr_u32("tableColumnId").unwrap_or(0))).collect()
     }
 
-    let (wb, rep) = read_xlsx(&package).unwrap();
+    let (mut wb, rep) = read_xlsx(&package).unwrap();
     assert!(!rep.warnings.iter().any(|w| w.contains("dropped")), "{:?}", rep.warnings);
-    let kept = wb.sheet(0).unwrap().tables[0].preserved.as_deref().expect("the query table is kept with the table");
+    let table = &wb.sheet(0).unwrap().tables[0];
+    let kept = table.preserved.as_deref().expect("the query table is kept with the table");
     assert_eq!((kept.rels.len(), kept.parts.len()), (1, 1));
-    // Item, Qty and Note are the written columns 1, 2 and 3; the field naming a column the table
-    // does not have keeps the id the file gave it.
-    assert_eq!(fields(&kept.parts[0].data), [("Note".to_string(), 3), ("Item".to_string(), 1), ("Qty".to_string(), 2), ("Dropped".to_string(), 7)]);
+    // The part is passed through as the file had it; the columns carry the ids to rewrite it by.
+    assert_eq!(fields(&kept.parts[0].data), [("Note".to_string(), 9), ("Item".to_string(), 5), ("Qty".to_string(), 2), ("Dropped".to_string(), 7)]);
+    assert_eq!(table.columns.iter().map(|c| c.file_id).collect::<Vec<_>>(), [Some(5), Some(2), Some(9)]);
 
     let u = Unpacked::new(&write_xlsx(&wb).unwrap());
     u.assert_valid();
@@ -682,13 +684,31 @@ fn a_query_table_follows_the_written_column_ids() {
         .collect();
     assert_eq!(ids, [("Item".to_string(), 1), ("Qty".to_string(), 2), ("Note".to_string(), 3)], "the table columns are written 1..n");
     let (_, query_part) = u.rels(&table_part).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/queryTable")).unwrap();
-    for (name, id) in fields(u.text(&query_part).as_bytes()) {
-        if name == "Dropped" {
-            assert_eq!(id, 7, "a field for a column the table no longer has keeps its id");
-        } else {
-            assert_eq!(ids.iter().find(|(n, _)| *n == name).map(|(_, i)| *i), Some(id), "{name} keeps pointing at its column");
-        }
-    }
+    assert_eq!(
+        fields(u.text(&query_part).as_bytes()),
+        [("Note".to_string(), 3), ("Item".to_string(), 1), ("Qty".to_string(), 2), ("Dropped".to_string(), 0)],
+        "each field names the column it belongs to, and one that never had a column names none"
+    );
+
+    // Deleting Qty moves Note to the second written column, and Qty's own field stops naming one.
+    std::sync::Arc::make_mut(&mut wb.sheets[0]).tables[0].columns.remove(1);
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    let (_, table_part) = u.rels(&sheet_part(&u, "Data")).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/table")).unwrap();
+    let written = xml::parse(u.text(&table_part).as_bytes()).unwrap();
+    let ids: Vec<(String, u32)> = written
+        .child("tableColumns")
+        .unwrap()
+        .kids("tableColumn")
+        .map(|c| (c.attr("name").unwrap_or("").to_string(), c.attr_u32("id").unwrap_or(0)))
+        .collect();
+    assert_eq!(ids, [("Item".to_string(), 1), ("Note".to_string(), 2)], "the deleted column is gone from the table");
+    let (_, query_part) = u.rels(&table_part).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/queryTable")).unwrap();
+    assert_eq!(
+        fields(u.text(&query_part).as_bytes()),
+        [("Note".to_string(), 2), ("Item".to_string(), 1), ("Qty".to_string(), 0), ("Dropped".to_string(), 0)],
+        "the surviving fields follow their columns"
+    );
 }
 
 /// A `queryTable` relationship on the sheet is an independent worksheet query: Excel hangs a

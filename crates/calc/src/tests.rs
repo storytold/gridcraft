@@ -1572,6 +1572,8 @@ fn subtotal_skips_filtered_rows() {
             formula: None,
             unique_name: None,
             xml: None,
+
+            file_id: None,
         }],
         style: String::new(),
         banded_rows: false,
