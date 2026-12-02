@@ -271,6 +271,8 @@ fn every_tool_and_effect_round_trips_through_gridcraft() {
                     texture_scale: 1.0,
                     key: Some(key),
                 }),
+
+                rotation: 0.0,
             });
             id += 1;
         }
@@ -301,7 +303,7 @@ fn a_second_save_is_byte_stable_for_ink_strokes() {
     let second = write_xlsx(&again).unwrap();
     let names = |b: &[u8]| -> Vec<String> {
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(b.to_vec())).unwrap();
-        (0..z.len()).map(|i| z.by_index(i).unwrap().name().to_string()).collect()
+        (0..z.len()).map(|i| z.by_index(i).unwrap().name().unwrap().to_string()).collect()
     };
     assert_eq!(names(&first), names(&second), "{:?}", report.warnings);
     let part = |b: &[u8], name: &str| -> Vec<u8> {
@@ -409,6 +411,8 @@ fn legacy_custgeom_ink_still_round_trips_without_an_ink_style() {
             format: Default::default(),
             math: Default::default(),
             ink: None,
+
+            rotation: 0.0,
         }],
         ..Sheet::new("Legacy")
     };
@@ -435,6 +439,7 @@ fn a_fountain_or_brush_pen_without_pressure_keeps_its_tool_and_an_empty_pressure
                 text: "0,0;30,20".into(),
                 format: Default::default(),
                 math: Default::default(),
+                rotation: 0.0,
                 ink: Some(InkStyle { tool, key: Some("{aaaaaaaa-1111-4111-8111-111111111111}".into()), ..InkStyle::default() }),
             }],
             ..Sheet::new("Pen")
@@ -461,6 +466,7 @@ fn the_fallback_picture_is_a_transparent_png_in_the_stroke_colour() {
             text: "10,10;80,35".into(),
             format: Default::default(),
             math: Default::default(),
+            rotation: 0.0,
             ink: Some(InkStyle { tool: InkTool::Pen, width_cm: 0.1, height_cm: 0.1, key: Some(GUIDE.into()), ..InkStyle::default() }),
         }],
         ..Sheet::new("Picture")
@@ -781,6 +787,7 @@ fn an_invalid_stored_key_is_replaced_before_it_is_written() {
             text: "0,0;30,20".into(),
             format: Default::default(),
             math: Default::default(),
+            rotation: 0.0,
             ink: Some(InkStyle { tool: InkTool::Pen, key: Some("{x}".into()), ..InkStyle::default() }),
         }],
         ..Sheet::new("Keys")
@@ -816,6 +823,7 @@ fn the_content_types_part_is_read_once_for_the_whole_workbook() {
         text: "0,0;30,20".into(),
         format: Default::default(),
         math: Default::default(),
+        rotation: 0.0,
         ink: Some(InkStyle { tool: InkTool::Pen, width_cm: 0.05, height_cm: 0.05, key: Some(GUIDE.into()), ..InkStyle::default() }),
     };
     let wb = Workbook {
@@ -869,6 +877,7 @@ fn a_fallback_picture_past_the_save_budget_is_a_placeholder() {
         text: "10,10;80,35".into(),
         format: Default::default(),
         math: Default::default(),
+        rotation: 0.0,
         ink: Some(InkStyle { tool: InkTool::Pen, width_cm: 0.1, height_cm: 0.1, key: Some(GUIDE.into()), ..InkStyle::default() }),
     };
     let mut budget = 0u64;

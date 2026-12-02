@@ -10,6 +10,7 @@ mod cellmap;
 pub mod features;
 pub mod ink;
 pub mod macros;
+pub mod paper;
 pub mod password;
 pub mod preserved;
 pub mod python;
@@ -23,7 +24,7 @@ pub use features::*;
 pub use ink::{InkTexture, MAX_INK_TEXTURE_BYTES, MAX_INK_TEXTURE_NAME_CHARS, MAX_INK_TEXTURE_PIXELS, MAX_INK_TEXTURE_SIDE, MAX_INK_TEXTURES};
 pub use macros::*;
 pub use password::PasswordHash;
-pub use preserved::{Preserved, PreservedPart, PreservedRel, PreservedSheet, PreservedXml};
+pub use preserved::{Preserved, PreservedChart, PreservedPart, PreservedRel, PreservedSheet, PreservedXml};
 pub use python::{PyCode, PyOutput};
 pub use sheet::{DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineIndex, Sheet, SheetUid, SheetViewMode, Visibility, points_to_chars};
 pub use store::CellStore;
@@ -33,7 +34,7 @@ pub use style::{
 };
 pub use workbook::{
     CalcMode, CalcSettings, DefinedName, DocProps, EQUATION_BUDGET_MESSAGE, MAX_EQUATION_LAYOUT_BYTES, PhoneticProps, PhoneticRun, PhoneticString,
-    ShowObjects, Workbook, WorkbookView,
+    RefHost, ScriptDefault, ShowObjects, TextDefaults, Workbook, WorkbookView, WriteReservation,
 };
 
 /// Font used for new workbooks. Only a name: renderers substitute an available open font

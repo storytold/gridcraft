@@ -874,6 +874,7 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
         line,
         text,
         format: Default::default(),
+        rotation: 0.0,
         ink: Some(InkStyle {
             tool,
             width_cm,

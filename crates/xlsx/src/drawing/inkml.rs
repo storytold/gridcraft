@@ -90,14 +90,14 @@ pub(super) fn ink_parts(cx: &mut Ctx<'_>) -> Arc<HashSet<String>> {
 /// markup cannot be used; the caller warns and falls back to the picture.
 pub(super) fn read(
     cx: &mut Ctx<'_>,
-    drawing: &El,
+    drawing_objects: &[El],
     rels: &[Rel],
     content_part: &El,
     sheet: &Sheet,
     anchor: gridcraft_model::Anchor,
     declared: &HashSet<String>,
 ) -> Vec<Shape> {
-    read_traces(cx, drawing, rels, content_part, sheet, anchor, declared).unwrap_or_default()
+    read_traces(cx, drawing_objects, rels, content_part, sheet, anchor, declared).unwrap_or_default()
 }
 
 /// Every trace below `el` in document order: a bare `<trace>` and the traces inside nested
@@ -136,7 +136,7 @@ fn traces(root: &El) -> Option<Vec<&El>> {
 /// part is missing, undeclared or unreadable, so the caller falls back to the picture.
 fn read_traces(
     cx: &mut Ctx<'_>,
-    drawing: &El,
+    drawing_objects: &[El],
     rels: &[Rel],
     content_part: &El,
     sheet: &Sheet,
@@ -169,7 +169,7 @@ fn read_traces(
     // this part's own GUID consumes its reservation but can never take a key an earlier stroke
     // already owns — that `insert` is false (a copied sheet, another tool's file), and this
     // part's first trace mints a free one instead.
-    reserve_other_part_guids(drawing, content_part, &mut cx.ink_reserved);
+    reserve_other_part_guids(drawing_objects, content_part, &mut cx.ink_reserved);
     let part_key = creation_id_of(content_part).filter(|key| {
         cx.ink_reserved.remove(key);
         cx.ink_keys.insert(key.clone())
@@ -206,6 +206,8 @@ fn read_traces(
             format: Default::default(),
             math: Default::default(),
             ink: Some(image),
+
+            rotation: 0.0,
         });
     }
     Some(shapes)
@@ -251,18 +253,16 @@ fn creation_id_of(content_part: &El) -> Option<String> {
 /// Parts are read in document order, but their GUIDs are all visible up front; the part's own
 /// GUID stays for the `insert` at the read site, which treats an already-held GUID (a copied
 /// sheet, another tool's file) as absent. Parts are matched by their relationship id.
-fn reserve_other_part_guids(drawing: &El, content_part: &El, reserved: &mut HashSet<String>) {
+fn reserve_other_part_guids(drawing_objects: &[El], content_part: &El, reserved: &mut HashSet<String>) {
     let here = content_part.attr("id");
-    for anchor in &drawing.children {
-        for obj in &anchor.children {
-            let Some(choice) = (obj.name == "AlternateContent").then(|| obj.child("Choice")).flatten() else { continue };
-            let Some(part) = choice.child("contentPart") else { continue };
-            if part.attr("id") == here {
-                continue;
-            }
-            if let Some(key) = creation_id_of(part) {
-                reserved.insert(key);
-            }
+    for obj in drawing_objects {
+        let Some(choice) = (obj.name == "AlternateContent").then(|| obj.child("Choice")).flatten() else { continue };
+        let Some(part) = choice.child("contentPart") else { continue };
+        if part.attr("id") == here {
+            continue;
+        }
+        if let Some(key) = creation_id_of(part) {
+            reserved.insert(key);
         }
     }
 }

@@ -175,6 +175,7 @@ fn ink_shape(id: u32, key: &str) -> Shape {
         text: "0,0;60,30;120,0".into(),
         format: Default::default(),
         math: Default::default(),
+        rotation: 0.0,
         ink: Some(InkStyle { key: Some(key.into()), texture: None, texture_scale: 1.0, ..InkStyle::default() }),
     }
 }

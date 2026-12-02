@@ -203,6 +203,7 @@ fn the_across_width_is_what_each_brush_paints() {
         text: "0,0;10,10".into(),
         format: Default::default(),
         math: Default::default(),
+        rotation: 0.0,
         ink: Some(InkStyle { tool, width_cm: w_cm, height_cm: h_cm, ..InkStyle::default() }),
     };
     assert_eq!(across_cm(InkTool::Pen, 0.6, 0.6), 0.6);
