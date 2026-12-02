@@ -1,7 +1,7 @@
 use super::layout::{DENSE_BLOCK, SheetLayout};
 use super::objects::{PicCache, draw_cell_picture};
 use super::text::{TextPlacement, draw_text};
-use gridcraft_model::{GradientFill, GradientKind, GradientStop, Theme};
+use gridcraft_model::{GradientFill, GradientKind, GradientStop};
 
 use super::{
     BorderLine, BorderStyle, Borders, CellRef, Color, Font, Page, PatternType, Point, RangeRef, Rgb, Sheet, Style, StyleId, Underline, Value,
@@ -261,12 +261,12 @@ fn gradient_tiles(len: f32) -> usize {
 /// Paints a gradient as a small grid of solid rectangles. PDF has real shading objects, but the
 /// writer's page model is deliberately simple, so the cell is tessellated at the grid renderer's
 /// resolution: a bounded number of tiles per axis, from the cell's size.
-fn fill_gradient(pg: &mut Page, x: f32, y: f32, w: f32, h: f32, g: &GradientFill, theme: &Theme, mirror_x: bool) {
+fn fill_gradient(pg: &mut Page, b: &Block, x: f32, y: f32, w: f32, h: f32, g: &GradientFill) {
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
         return;
     }
     // Resolve theme colours once per cell, not once per tile (`sample` would allocate per tile).
-    let stops = g.resolved_stops(theme);
+    let stops = g.resolved_stops(&b.wb.theme);
     let along = gradient_axis(g);
     let knots = |axis: GradientAxis| if along == Some(axis) { g.stops.as_slice() } else { &[] };
     let us = gradient_axis_samples(gradient_tiles(w), knots(GradientAxis::Horizontal));
@@ -275,7 +275,7 @@ fn fill_gradient(pg: &mut Page, x: f32, y: f32, w: f32, h: f32, g: &GradientFill
         let (y0, y1) = gradient_band(&vs, iy);
         for (ix, &u) in us.iter().enumerate() {
             let (x0, x1) = gradient_band(&us, ix);
-            let sample_u = if mirror_x { 1.0 - u } else { u };
+            let sample_u = if b.sh.right_to_left { 1.0 - u } else { u };
             if let Some(rgb) = g.sample_resolved(&stops, sample_u, v) {
                 // A hair of overlap hides seams between the rectangles.
                 pg.fill_rect(x + x0 as f32 * w, y + y0 as f32 * h, (x1 - x0) as f32 * w + 0.05, (y1 - y0) as f32 * h + 0.05, rgb);
@@ -484,7 +484,7 @@ pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut cra
             continue;
         }
         if let Some(g) = &l.gradient {
-            fill_gradient(pg, b.text_x(x, w), y, w, h, g, &b.wb.theme, b.sh.right_to_left);
+            fill_gradient(pg, b, b.text_x(x, w), y, w, h, g);
         } else if let Some(f) = l.fill {
             pg.fill_rect(b.text_x(x, w), y, w, h, f);
         } else if merged && gridlines {
