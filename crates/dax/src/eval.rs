@@ -220,14 +220,25 @@ impl FilterContext {
         self.filters.insert((table, column), merged);
     }
 
-    /// Replaces the filters a `CALCULATE` table filter overrides. Only the filters inherited from
-    /// the outer context give way: a tuple group a sibling argument installed survives, so the row
-    /// scan intersects the two filters instead of letting the later one delete the earlier one.
-    pub(crate) fn replace_table(&mut self, inherited: &FilterContext, table: usize) {
-        self.filters.retain(|(filter_table, column), _| *filter_table != table || !inherited.filters.contains_key(&(*filter_table, *column)));
+    /// Replaces the filters a `CALCULATE` table filter overrides, limited to the columns that
+    /// filter supplies. Only the filters inherited from the outer context give way, and only on
+    /// those columns: a filter on a column the argument omits keeps applying, and a tuple group a
+    /// sibling argument installed survives, so the row scan intersects the two filters instead of
+    /// letting the later one delete the earlier one.
+    pub(crate) fn replace_columns(&mut self, inherited: &FilterContext, table: usize, columns: &[usize]) {
+        for column in columns {
+            if inherited.filters.contains_key(&(table, *column)) {
+                self.filters.remove(&(table, *column));
+            }
+        }
         let Some(groups) = self.tuples.get_mut(&table) else { return };
         if let Some(inherited_groups) = inherited.tuples.get(&table) {
-            groups.retain(|group| !inherited_groups.contains(group));
+            let supplied: BTreeSet<usize> = columns.iter().copied().collect();
+            let replaced = |group: &RowTuples| {
+                let group_columns: BTreeSet<usize> = group.iter().flat_map(|(group_columns, _)| group_columns.iter().copied()).collect();
+                group_columns.is_subset(&supplied) && inherited_groups.contains(group)
+            };
+            groups.retain(|group| !replaced(group));
         }
         if groups.is_empty() {
             self.tuples.remove(&table);
@@ -1253,7 +1264,12 @@ impl<'a> Evaluator<'a> {
                     let key_col = self.model.column_index(frame_table, key_column).ok_or_else(|| EvalError::new("bad relationship"))?;
                     let row_col = self.model.column_index(lineage, row_column).ok_or_else(|| EvalError::new("bad relationship"))?;
                     let key = frame.get(key_col).cloned().ok_or_else(|| EvalError::new("row is out of range"))?;
-                    let rows = table.rows.iter().filter(|row| row.get(row_col).is_some_and(|value| value.strict_eq(&key))).cloned().collect();
+                    // The row scan uses the same relationship identity as the index: text folds to
+                    // the model collation and numeric variants share a key, so a model without a
+                    // faithful storage substrate answers the same rows.
+                    let lookup = relationship_key(&key);
+                    let rows =
+                        table.rows.iter().filter(|row| row.get(row_col).is_some_and(|value| relationship_key(value) == lookup)).cloned().collect();
                     return Ok(TableValue::new(table.columns, rows).with_lineage(lineage));
                 }
                 Err(EvalError::new("no active relationship for RELATEDTABLE"))
@@ -1757,13 +1773,26 @@ impl<'a> Evaluator<'a> {
                 if table.columns.len() != targets.len() {
                     return Err(EvalError::new("TREATAS needs one target column per table column"));
                 }
+                // Targets on one table are one tuple filter: two target columns describe row
+                // pairs, not two independent value sets (which would admit a cross-pair).
+                let mut by_table: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
                 for (index, column_expr) in targets.iter().enumerate() {
                     let Some((target_table, target_column)) = self.resolve_column(column_expr) else {
                         return Err(EvalError::new("TREATAS needs column references"));
                     };
-                    let position = index;
-                    let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-                    filters.set_argument(inherited, target_table, target_column, keys);
+                    by_table.entry(target_table).or_default().push((index, target_column));
+                }
+                for (target_table, targets) in by_table {
+                    if targets.len() > 1 {
+                        let columns: Vec<usize> = targets.iter().map(|(_, column)| *column).collect();
+                        filters.replace_columns(inherited, target_table, &columns);
+                        let rows =
+                            table.rows.iter().map(|row| targets.iter().filter_map(|(position, _)| row.get(*position)).map(distinct_key).collect());
+                        filters.push_tuples(target_table, columns, rows);
+                    } else if let Some((position, target_column)) = targets.first() {
+                        let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
+                        filters.set_argument(inherited, target_table, *target_column, keys);
+                    }
                 }
                 Ok(())
             }
@@ -1872,7 +1901,6 @@ impl<'a> Evaluator<'a> {
                 let Some(table_index) = table.lineage else {
                     return Err(EvalError::new("CALCULATE table filter has no source table"));
                 };
-                filters.replace_table(inherited, table_index);
                 let mut positions = Vec::new();
                 let mut columns = Vec::new();
                 for (position, column) in table.columns.iter().enumerate() {
@@ -1884,10 +1912,15 @@ impl<'a> Evaluator<'a> {
                 }
                 if columns.len() > 1 {
                     // A multi-column filter table is a set of rows, so its columns stay together:
-                    // `(A=1, B=1)` and `(A=2, B=2)` must not admit `(A=1, B=2)`.
+                    // `(A=1, B=1)` and `(A=2, B=2)` must not admit `(A=1, B=2)`. Only inherited
+                    // filters on the supplied columns give way; a filter on a column the table
+                    // does not expose keeps applying.
+                    filters.replace_columns(inherited, table_index, &columns);
                     let rows = table.rows.iter().map(|row| positions.iter().filter_map(|position| row.get(*position)).map(distinct_key).collect());
                     filters.push_tuples(table_index, columns, rows);
                 } else if let Some((position, model_column)) = positions.first().zip(columns.first()) {
+                    // `set_argument` replaces the filter this column inherited but keeps a
+                    // sibling argument's filter, and leaves every other column alone.
                     let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
                     filters.set_argument(inherited, table_index, *model_column, keys);
                 }
@@ -1998,12 +2031,17 @@ impl<'a> Evaluator<'a> {
                 let from_col = self.model.column_index(frame_table, &relationship.from_column).ok_or_else(|| EvalError::new("bad relationship"))?;
                 let to_col = self.model.column_index(*table, &relationship.to_column).ok_or_else(|| EvalError::new("bad relationship"))?;
                 let key = frame.get(from_col).cloned().ok_or_else(|| EvalError::new("row is out of range"))?;
-                let related = self.table(*table, &ctx.filters);
+                // `RELATED` reads the dimension row the current row's key names; a filter on the
+                // dimension table does not hide that row. The comparison folds text and numeric
+                // variants exactly like the relationship index, so both paths agree.
+                let lookup = relationship_key(&key);
+                let related = self.model.tables.get(*table).ok_or_else(|| EvalError::new("table is out of range"))?;
                 for row in &related.rows {
-                    if row.get(to_col).is_some_and(|value| value.strict_eq(&key)) {
+                    if row.get(to_col).is_some_and(|value| relationship_key(value) == lookup) {
                         return row.get(*column).cloned().ok_or_else(|| EvalError::new("column is out of range"));
                     }
                 }
+                return Ok(Scalar::Blank);
             }
         }
         Err(EvalError::new("no active relationship for RELATED"))

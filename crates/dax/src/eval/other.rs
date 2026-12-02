@@ -537,7 +537,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
             return Err(EvalError::new(format!("{name} could not resolve the relation table")));
         }
         relation_table = candidate;
-        table = ev.table(relation_table, &ctx.filters);
+        table = default_relation(ev, relation_table, &spec.order, &spec.partition, &ctx.filters);
     }
 
     let mut order = spec.order;
@@ -560,13 +560,17 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
         rows.push(WindowRow { index, keys: keys?, partition: partition? });
     }
 
-    let current = current_row_index(ev, &table, relation_table, &spec.match_by, &spec.partition, ctx)?;
-    let Some(current) = current else {
-        // "If a match cannot be found then the rank is blank" (RANK docs).
-        if rank {
-            return Ok(Scalar::Blank);
+    let current = match current_row_index(ev, &table, relation_table, &spec.match_by, &spec.partition, ctx)? {
+        // "If a match cannot be found then the rank is blank" (RANK docs). ROWNUMBER's unmatched
+        // row is documented as BLANK too: the current row is simply not part of the relation.
+        CurrentRow::Missing => return Ok(Scalar::Blank),
+        // A RANK tie is a set of rows with equal keys, so every one of them answers the same rank.
+        // ROWNUMBER numbers rows individually, so an identity that still matches several relation
+        // rows must not silently take the first one's number.
+        CurrentRow::Ambiguous(_) if !rank => {
+            return Err(EvalError::new(format!("{name} cannot identify the current row: more than one relation row matches")));
         }
-        return Err(EvalError::new(format!("{name} could not locate the current row in the relation")));
+        CurrentRow::Unique(index) | CurrentRow::Ambiguous(index) => index,
     };
 
     // Partition first, then the ordering keys; stable so equal rows keep the relation's order.
@@ -600,6 +604,70 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
         previous_keys = Some(&row.keys);
     }
     Err(EvalError::new(format!("{name} could not locate the current row in the relation")))
+}
+
+/// The default relation for `RANK`/`ROWNUMBER` without a `Relation` argument: `ALLSELECTED` of
+/// the `ORDERBY` and `PARTITIONBY` columns, so only those columns, with duplicate rows removed
+/// (learn.microsoft.com/dax/rank-function-dax). A key that is not a column of the relation table
+/// cannot be projected, and without an `ORDERBY` the default order needs the model columns, so
+/// those layouts keep the complete table.
+fn default_relation<'a>(
+    ev: &Evaluator<'_>,
+    relation_table: usize,
+    order: &[OrderKey<'a>],
+    partition: &[&'a BoundExpr],
+    filters: &FilterContext,
+) -> TableValue {
+    let mut projected: Vec<usize> = Vec::new();
+    for key in order {
+        let column = match key.source {
+            KeySource::Expr(expr) => match column_reference(expr) {
+                Some((table, column)) if table == relation_table => column,
+                _ => return ev.table(relation_table, filters),
+            },
+            KeySource::Column(column) => column,
+        };
+        if !projected.contains(&column) {
+            projected.push(column);
+        }
+    }
+    for expr in partition {
+        match column_reference(expr) {
+            Some((table, column)) if table == relation_table => {
+                if !projected.contains(&column) {
+                    projected.push(column);
+                }
+            }
+            _ => return ev.table(relation_table, filters),
+        }
+    }
+    if projected.is_empty() {
+        return ev.table(relation_table, filters);
+    }
+
+    let source = ev.table(relation_table, filters);
+    let mut columns = Vec::with_capacity(projected.len());
+    let mut positions = Vec::with_capacity(projected.len());
+    for column in projected {
+        let Some(name) = ev.model().tables.get(relation_table).and_then(|table| table.columns.get(column)).map(|column| column.name.clone()) else {
+            return source;
+        };
+        // The relation may narrow the table through a filter, so the model column is looked up by
+        // name in the materialized rows, the same way the current-row lookup translates it.
+        let Some(position) = source.column_index(&name) else { return source };
+        columns.push(TableColumn { name });
+        positions.push(position);
+    }
+    let mut seen = BTreeSet::new();
+    let mut rows = Vec::new();
+    for row in &source.rows {
+        let values: Vec<Scalar> = positions.iter().map(|position| row.get(*position).cloned().unwrap_or(Scalar::Blank)).collect();
+        let key: Vec<ScalarKey> = values.iter().map(|value| folded_key(&ScalarKey::from(value))).collect();
+        if seen.insert(key) {
+            rows.push(values);
+        }
+    }
+    TableValue::new(columns, rows).with_lineage(relation_table)
 }
 
 /// When `ORDERBY` is omitted, the relation is ordered by every model column that is not part of
@@ -643,6 +711,16 @@ fn evaluate_keys(ev: &Evaluator<'_>, keys: &[OrderKey<'_>], ctx: &mut Context) -
     Ok(values)
 }
 
+/// The relation row the current row context identifies.
+enum CurrentRow {
+    /// No key resolves to a relation row.
+    Missing,
+    /// Exactly one relation row matches.
+    Unique(usize),
+    /// Several relation rows match; the first is kept so `RANK` can use a tie.
+    Ambiguous(usize),
+}
+
 /// Identifies the current row by the innermost frame of the relation's table (or by a
 /// single-value filter context when there is no row context).
 fn current_row_index(
@@ -652,7 +730,7 @@ fn current_row_index(
     match_by: &[&BoundExpr],
     partition: &[&BoundExpr],
     ctx: &Context,
-) -> Result<Option<usize>, EvalError> {
+) -> Result<CurrentRow, EvalError> {
     let frame = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(relation_table));
     // Every identity column, `MATCHBY` and `PARTITIONBY` alike, keeps BLANK apart from zero; text
     // still matches case-insensitively under the model collation.
@@ -692,7 +770,7 @@ fn current_row_index(
         }
     }
     if wanted.is_empty() {
-        return Ok(None);
+        return Ok(CurrentRow::Missing);
     }
     // `wanted` holds model column indexes; the relation may be a projection of the model table
     // (`ALL(Sales[Region])`), so translate each to its position in the relation by name.
@@ -705,13 +783,16 @@ fn current_row_index(
         })
         .collect();
     if wanted.is_empty() {
-        return Ok(None);
+        return Ok(CurrentRow::Missing);
     }
-    table
+    let mut matches = table
         .rows
         .iter()
-        .position(|row| wanted.iter().all(|(column, value)| row.get(*column).is_some_and(|candidate| identity_match(candidate, value))))
-        .map_or(Ok(None), |index| Ok(Some(index)))
+        .enumerate()
+        .filter(|(_, row)| wanted.iter().all(|(column, value)| row.get(*column).is_some_and(|candidate| identity_match(candidate, value))))
+        .map(|(index, _)| index);
+    let Some(first) = matches.next() else { return Ok(CurrentRow::Missing) };
+    Ok(if matches.next().is_some() { CurrentRow::Ambiguous(first) } else { CurrentRow::Unique(first) })
 }
 
 /// Identity of a `MATCHBY`/`PARTITIONBY` value: the same exact folded key `compare_partition`

@@ -255,6 +255,12 @@ fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Cont
                 "DEFAULT" => blanks = BlanksOrder::Default,
                 "FIRST" => blanks = BlanksOrder::First,
                 "LAST" => blanks = BlanksOrder::Last,
+                // `HIGHESTPARENT`/`LOWESTPARENT` reset at a hierarchy level. A flat visual axis
+                // has no hierarchy to reset by, so the clause is reported instead of ranking the
+                // whole axis and returning a row from another partition.
+                "HIGHESTPARENT" | "LOWESTPARENT" => {
+                    return Err(EvalError::new(format!("{name} cannot apply reset {word}: the flat axis has no column hierarchy")));
+                }
                 _ => {
                     if let Some(direction) = direction_desc(word) {
                         match keys.last_mut() {

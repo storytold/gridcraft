@@ -417,7 +417,9 @@ fn window_boundary_types_are_independently_optional() {
 
 #[test]
 fn window_error_paths() {
-    let error = eval_table("WINDOW(-1, REL, 1, REL, Sales, ORDERBY(Sales[OrderKey]))").expect_err("REL without row context");
+    // A `Products` frame does not identify a `Sales` row, so a relative window has no anchor.
+    let error = eval_table("ADDCOLUMNS(Products, \"x\", COUNTROWS(WINDOW(-1, REL, 1, REL, Sales, ORDERBY(Sales[OrderKey]))))")
+        .expect_err("a frame of another table does not identify a Sales row");
     assert!(error.contains("row context"), "{error}");
 
     let error = eval_table("WINDOW(1, ABS, 1, WRONG, Sales)").expect_err("bad boundary type");
@@ -584,12 +586,11 @@ fn groupcrossapplytable_adds_table_expressions() {
 
 #[test]
 fn filtercluster_correlates_scans_with_groups() {
+    // The result is the grouped natural join: one row per group, no scan payload.
     let table = eval_table("FILTERCLUSTER(Sales[Region], ALL(Sales), \"\", VALUES(Sales[ProductKey]))").expect("FILTERCLUSTER");
-    assert_eq!(table.rows.len(), 4);
-    assert_eq!(
-        column(&table, "Region"),
-        vec![Scalar::String("East".into()), Scalar::String("East".into()), Scalar::String("West".into()), Scalar::String("West".into())]
-    );
+    assert_eq!(table.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["Region"]);
+    assert_eq!(table.rows.len(), 2);
+    assert_eq!(column(&table, "Region"), vec![Scalar::String("East".into()), Scalar::String("West".into())]);
 
     let error = eval_table("FILTERCLUSTER(Sales[Region], ALL(Sales), ALL(Sales), VALUES(Sales[ProductKey]))").expect_err("missing separator");
     assert!(error.contains("separator"), "{error}");
@@ -600,14 +601,19 @@ fn filtercluster_cross_joins_group_columns_from_different_tables() {
     // `Products[Category]` and `Sales[Region]` come from different tables: each table's domain is
     // built with same-table auto-exist, then the domains are cross-joined.
     let table = eval_table("FILTERCLUSTER(Products[Category], Sales[Region], \"\", VALUES(Sales[ProductKey]))").expect("cross-table cluster");
-    assert_eq!(table.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["Category", "Region", "ProductKey"]);
+    assert_eq!(table.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["Category", "Region"]);
     // (A, East) keeps ProductKeys 1 and 2, (A, West) keeps 1, (B, East) keeps none, (B, West)
-    // keeps 3: four rows over the four crossed groups.
-    assert_eq!(table.rows.len(), 4);
+    // keeps 3: three crossed groups have a matching scan row.
+    assert_eq!(table.rows.len(), 3);
     assert_eq!(
         column(&table, "Category"),
-        vec![Scalar::String("A".into()), Scalar::String("A".into()), Scalar::String("A".into()), Scalar::String("B".into()),],
+        vec![Scalar::String("A".into()), Scalar::String("A".into()), Scalar::String("B".into())],
         "the first table's domain is crossed with the second's"
+    );
+    assert_eq!(
+        column(&table, "Region"),
+        vec![Scalar::String("East".into()), Scalar::String("West".into()), Scalar::String("West".into())],
+        "the (B, East) group has no scan row"
     );
 }
 
@@ -617,8 +623,12 @@ fn apply_functions_reject_cross_joins_above_the_row_limit() {
     // row-generating table function enforces, so the scan is rejected instead of allocated.
     let cross_apply = "GROUPCROSSAPPLYTABLE(Sales[Region], ALL(Sales), \"\", GENERATESERIES(1, 101), \"\", \
                        GENERATESERIES(1, 101), \"\", GENERATESERIES(1, 101))";
-    let filter_cluster = "FILTERCLUSTER(Sales[Region], ALL(Sales), \"\", GENERATESERIES(1, 101), \
-                          GENERATESERIES(1, 101), GENERATESERIES(1, 101))";
+    // FILTERCLUSTER natural-joins scans on their common columns, so the scans carry distinct
+    // column names to keep them a cross join.
+    let filter_cluster = "FILTERCLUSTER(Sales[Region], ALL(Sales), \"\", \
+                          SELECTCOLUMNS(GENERATESERIES(1, 101), \"A\", [Value]), \
+                          SELECTCOLUMNS(GENERATESERIES(1, 101), \"B\", [Value]), \
+                          SELECTCOLUMNS(GENERATESERIES(1, 101), \"C\", [Value]))";
     for (function, expression) in [("GROUPCROSSAPPLYTABLE", cross_apply), ("FILTERCLUSTER", filter_cluster)] {
         let error = eval_table(expression).expect_err("oversized cross join");
         assert!(error.contains("too large"), "{function}: {error}");
@@ -631,7 +641,7 @@ fn filtercluster_keeps_the_scan_columns_without_groups() {
     // result keeps its columns (and no rows).
     let table = eval_table("FILTERCLUSTER(NoSales[Region], ALL(Sales), \"\", ROW(\"X\", 1))").expect("empty group domain");
     assert!(table.rows.is_empty());
-    assert_eq!(table.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["Region", "X"]);
+    assert_eq!(table.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["Region"]);
 }
 
 #[test]
@@ -1123,9 +1133,10 @@ fn offset_appends_relation_columns_to_a_nonunique_order_key() {
 }
 
 #[test]
-fn offset_indexes_the_relation_identity_once() {
-    // One thousand distinct identities: each parent combination resolves through the single index
-    // instead of rescanning the relation, and every row is emitted once.
+fn offset_emits_each_identity_once_for_a_large_relation() {
+    // One thousand distinct identities: every parent combination resolves to its own row and each
+    // is emitted once. The assertion guards the result (no row lost or duplicated at scale); the
+    // single index build is structural, so it is not measured by wall-clock time here.
     let rows: Vec<Vec<Scalar>> = (0..1_000).map(|id| vec![Scalar::Integer(id), Scalar::Integer(id * 2)]).collect();
     let mut model = DataModel {
         tables: vec![ModelTable {
@@ -1256,4 +1267,427 @@ fn relationship_filter_scans_fold_text_like_the_grouping_lookup() {
         Scalar::Decimal(10.0),
         "the case-different fact key still joins the filtered dimension row"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Default ordering, tie resolution, parent-context anchors and partitions
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn index_defaults_the_ordering_to_the_relation_columns() {
+    // T[K] is stored [2, 1]: an omitted ORDERBY sorts by every non-partition column of the
+    // relation, not by storage order (INDEX/OFFSET/WINDOW remarks).
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "T".into(),
+            columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+            rows: vec![vec![Scalar::Integer(2)], vec![Scalar::Integer(1)]],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate_table(&bound).map_err(|error| error.message)
+    };
+    let first = run("INDEX(1, T)").expect("INDEX without ORDERBY");
+    assert_eq!(column(&first, "K"), vec![Scalar::Integer(1)]);
+    let first_window = run("WINDOW(1, ABS, 1, ABS, T)").expect("WINDOW without ORDERBY");
+    assert_eq!(column(&first_window, "K"), vec![Scalar::Integer(1)]);
+    let second_window = run("WINDOW(2, ABS, 2, ABS, T)").expect("WINDOW second row without ORDERBY");
+    assert_eq!(column(&second_window, "K"), vec![Scalar::Integer(2)]);
+}
+
+#[test]
+fn index_resolves_order_ties_with_the_remaining_relation_columns() {
+    // (Seq, Id) = (1, 20), (1, 10): Seq alone ties, so Id is appended to the ordering and both
+    // INDEX and WINDOW sort every partition by Seq then Id.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "T".into(),
+            columns: vec![
+                ModelColumn { name: "Seq".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![vec![Scalar::Integer(1), Scalar::Integer(20)], vec![Scalar::Integer(1), Scalar::Integer(10)]],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate_table(&bound).map_err(|error| error.message)
+    };
+    let index = run("INDEX(1, T, ORDERBY(T[Seq]))").expect("INDEX tie");
+    assert_eq!(column(&index, "Id"), vec![Scalar::Integer(10)], "the storage order must not break the tie");
+    let window = run("WINDOW(1, ABS, 1, ABS, T, ORDERBY(T[Seq]))").expect("WINDOW tie");
+    assert_eq!(column(&window, "Id"), vec![Scalar::Integer(10)], "the storage order must not break the tie");
+}
+
+#[test]
+fn index_rejects_an_ordering_no_relation_column_can_disambiguate() {
+    // Two identical rows: no additional column can tell them apart, the documented error case.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Dup".into(),
+            columns: vec![
+                ModelColumn { name: "Seq".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(1), Scalar::Integer(10)]],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let expr = parse_expression("INDEX(1, Dup, ORDERBY(Dup[Seq]))").expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    let error = evaluator.evaluate_table(&bound).expect_err("identical rows cannot be identified");
+    assert!(error.message.contains("cannot identify"), "{error}");
+}
+
+#[test]
+fn window_relative_boundaries_union_each_parent_anchor() {
+    // No row frame and no pinned identity: every existing parent-context anchor is evaluated and
+    // the rows are unioned, so the [anchor-1, anchor+1] windows cover the whole relation.
+    let table = eval_table("WINDOW(-1, REL, 1, REL, Sales, ORDERBY(Sales[OrderKey]))").expect("every parent anchor");
+    assert_eq!(column(&table, "OrderKey"), vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(3), Scalar::Integer(4)]);
+
+    // A single pinned anchor keeps the single-anchor path: only orders 1..3 surround order 2.
+    let pinned =
+        eval("CALCULATE(COUNTROWS(WINDOW(-1, REL, 1, REL, ALL(Sales), ORDERBY(Sales[OrderKey]))), Sales[OrderKey] = 2)").expect("pinned anchor");
+    assert_eq!(pinned, Scalar::Integer(3));
+}
+
+#[test]
+fn index_uses_the_parent_context_for_open_partitions() {
+    // OrderKey = 1 exists only in the East partition, so the West partition is not enumerated even
+    // though `ALL(Sales)` holds it: the open Region column takes the parent context's values.
+    // `MAX` reads numbers only, so the probe is the first row's amount: 100 in East, 200 in West.
+    let index =
+        eval("CALCULATE(MAXX(INDEX(1, ALL(Sales), ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[Region])), Sales[Amount]), Sales[OrderKey] = 1)")
+            .expect("INDEX open partition");
+    assert_eq!(index, Scalar::Integer(100));
+    let window = eval(
+        "CALCULATE(MAXX(WINDOW(1, ABS, 1, ABS, ALL(Sales), ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[Region])), Sales[Amount]), Sales[OrderKey] = 1)",
+    )
+    .expect("WINDOW open partition");
+    assert_eq!(window, Scalar::Integer(100));
+
+    // Without the outer value both partitions stay.
+    let both = eval("COUNTROWS(INDEX(1, ALL(Sales), ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[Region])))").expect("both partitions");
+    assert_eq!(both, Scalar::Integer(2));
+}
+
+#[test]
+fn offset_returns_an_empty_table_when_the_outer_row_is_not_in_the_relation() {
+    // Every Sales frame anchors a row, but only order 1 exists in the filtered relation. The
+    // frames for orders 2..4 name no relation row: the documented result is an empty table, not a
+    // missing row-context error.
+    let table = eval_table("ADDCOLUMNS(Sales, \"Next\", COUNTROWS(OFFSET(1, FILTER(ALL(Sales), Sales[OrderKey] = 1), ORDERBY(Sales[OrderKey]))))")
+        .expect("a frame outside the relation is not a context error");
+    assert_eq!(column(&table, "Next"), vec![Scalar::Blank; 4]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// LOOKUP / LOOKUPVALUE coordinates
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn lookup_applies_the_outer_coordinates_to_direct_columns() {
+    // East is the current region: order 1 is visible (100), order 2 is a West row with no cell in
+    // the East coordinate combination.
+    assert_eq!(eval_east("LOOKUP(Sales[Amount], Sales[OrderKey], 1)"), Ok(Scalar::Integer(100)));
+    assert_eq!(eval_east("LOOKUP(Sales[Amount], Sales[OrderKey], 2)"), Ok(Scalar::Blank));
+}
+
+#[test]
+fn lookup_rejects_ambiguous_related_values() {
+    // A single order resolves one product; a region matches several orders whose related products
+    // differ, so the result is ambiguous instead of the first fact row's product.
+    assert_eq!(eval("LOOKUP(Products[Name], Sales[OrderKey], 3)"), Ok(Scalar::String("Gadget".into())));
+    let error = eval("LOOKUP(Products[Name], Sales[Region], \"West\")").expect_err("Widget and Doohickey");
+    assert!(error.contains("more than one row"), "{error}");
+}
+
+#[test]
+fn lookup_honours_a_userrelationship_override() {
+    // `DimAlt` is reachable only over the model-inactive AltKey edge, which `USERELATIONSHIP`
+    // activates for the calculation.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![
+                    ModelColumn { name: "DateKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "AltKey".into(), data_type: Some("Int64".into()) },
+                    number_column("Amount"),
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(10)],
+                    vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::Integer(20)],
+                ],
+            },
+            ModelTable {
+                name: "DimAlt".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Label".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("One".into())], vec![Scalar::Integer(2), Scalar::String("Two".into())]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Fact".into(),
+            from_column: "AltKey".into(),
+            to_table: "DimAlt".into(),
+            to_column: "Key".into(),
+            bidirectional: false,
+            inactive: true,
+        }],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate(&bound).map_err(|error| error.message)
+    };
+    assert_eq!(
+        run("CALCULATE(LOOKUP(DimAlt[Label], Fact[Amount], 10), USERELATIONSHIP(Fact[AltKey], DimAlt[Key]))")
+            .expect("the activated edge resolves Two"),
+        Scalar::String("Two".into())
+    );
+    let error = run("LOOKUP(DimAlt[Label], Fact[Amount], 10)").expect_err("the inactive edge stays excluded");
+    assert!(error.contains("active relationship"), "{error}");
+}
+
+#[test]
+fn lookupvalue_keeps_filters_that_propagate_from_other_tables() {
+    // A bidirectional relationship carries the Sales filter into Products: only Product 1 is
+    // visible, so Product 2 has no match and the alternate result applies. A direct filter on the
+    // result table is still cleared.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) }, number_column("Amount")],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(100)], vec![Scalar::Integer(2), Scalar::Integer(200)]],
+            },
+            ModelTable {
+                name: "Products".into(),
+                columns: vec![
+                    ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("Widget".into())], vec![Scalar::Integer(2), Scalar::String("Gadget".into())]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Sales".into(),
+            from_column: "ProductKey".into(),
+            to_table: "Products".into(),
+            to_column: "ProductKey".into(),
+            bidirectional: true,
+            inactive: false,
+        }],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let sales = model.table_index("Sales").expect("Sales");
+    let products = model.table_index("Products").expect("Products");
+    let key = model.column_index(sales, "ProductKey").expect("ProductKey");
+    let run = |filters: FilterContext, src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate_with(&bound, filters).map_err(|error| error.message)
+    };
+    let mut sales_only = FilterContext::default();
+    sales_only.set(sales, key, [ScalarKey::from(&Scalar::Integer(1))]);
+    assert_eq!(
+        run(sales_only.clone(), "LOOKUPVALUE(Products[Name], Products[ProductKey], 1)").expect("visible product"),
+        Scalar::String("Widget".into())
+    );
+    assert_eq!(
+        run(sales_only, "LOOKUPVALUE(Products[Name], Products[ProductKey], 2, \"Hidden\")").expect("propagated filter"),
+        Scalar::String("Hidden".into())
+    );
+
+    let mut products_only = FilterContext::default();
+    products_only.set(products, key, [ScalarKey::from(&Scalar::Integer(2))]);
+    assert_eq!(
+        run(products_only, "LOOKUPVALUE(Products[Name], Products[ProductKey], 2)").expect("result-table filters are cleared"),
+        Scalar::String("Gadget".into())
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Apply/cluster forms: filter tables, NONFILTER, cross-table groups, FILTERCLUSTER joins
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn groupcrossapplytable_applies_filter_tables_before_groups() {
+    let filtered = eval_table("GROUPCROSSAPPLYTABLE(Sales[Region], FILTER(ALL(Sales), Sales[Region] = \"East\"), \"\", ROW(\"X\", 1))")
+        .expect("filtered groups");
+    assert_eq!(column(&filtered, "Region"), vec![Scalar::String("East".into())]);
+    assert_eq!(filtered.rows.len(), 1);
+
+    let all = eval_table("GROUPCROSSAPPLYTABLE(Sales[Region], \"\", ROW(\"X\", 1))").expect("unfiltered groups");
+    assert_eq!(all.rows.len(), 2);
+}
+
+#[test]
+fn groupcrossapply_keeps_nonfilter_out_of_the_filter_context() {
+    // The unwrapped filter table restricts the group context; NONFILTER consumes the modifier and
+    // leaves the totals unrestricted.
+    let restricted =
+        eval_table("GROUPCROSSAPPLY(Sales[Region], FILTER(Sales, Sales[ProductKey] = 1), \"Amount\", [Total Amount])").expect("filter table applies");
+    assert_eq!(column(&restricted, "Amount"), vec![Scalar::Decimal(100.0), Scalar::Decimal(200.0)]);
+
+    let unmodified = eval_table("GROUPCROSSAPPLY(Sales[Region], NONFILTER(FILTER(Sales, Sales[ProductKey] = 1)), \"Amount\", [Total Amount])")
+        .expect("nonfilter hides the table");
+    assert_eq!(column(&unmodified, "Amount"), vec![Scalar::Decimal(400.0), Scalar::Decimal(600.0)]);
+}
+
+#[test]
+fn groupcrossapply_accepts_group_columns_from_different_tables() {
+    let summary = eval_table("GROUPCROSSAPPLY(Products[Category], Sales[Region], \"Mark\", 1)").expect("cross-table groups");
+    assert_eq!(summary.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["Category", "Region", "Mark"]);
+    assert_eq!(summary.rows.len(), 4);
+    assert_eq!(
+        column(&summary, "Category"),
+        vec![Scalar::String("A".into()), Scalar::String("A".into()), Scalar::String("B".into()), Scalar::String("B".into())]
+    );
+
+    let table =
+        eval_table("GROUPCROSSAPPLYTABLE(Products[Category], Sales[Region], \"\", ROW(\"Mark\", 1))").expect("cross-table groups in table form");
+    assert_eq!(table.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["Category", "Region", "Mark"]);
+    assert_eq!(table.rows.len(), 4);
+}
+
+#[test]
+fn filtercluster_returns_distinct_group_columns() {
+    // `Sales` as the only scan has two rows per region; the grouped natural join returns each
+    // group once and never exposes the scan payload.
+    let table = eval_table("FILTERCLUSTER(Sales[Region], ALL(Sales), \"\", Sales)").expect("grouped cluster");
+    assert_eq!(table.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["Region"]);
+    assert_eq!(column(&table, "Region"), vec![Scalar::String("East".into()), Scalar::String("West".into())]);
+}
+
+#[test]
+fn filtercluster_natural_joins_scans_on_common_columns() {
+    // Compatible projections of Sales share OrderKey while carrying different payload columns:
+    // the natural join pairs their rows instead of rejecting the schemas.
+    let joined = eval_table(
+        "FILTERCLUSTER(Sales[Region], \"\", SELECTCOLUMNS(Sales, \"OrderKey\", Sales[OrderKey], \"Amount\", Sales[Amount]), \
+         SELECTCOLUMNS(Sales, \"OrderKey\", Sales[OrderKey], \"Region\", Sales[Region]))",
+    )
+    .expect("different payload columns");
+    assert_eq!(column(&joined, "Region"), vec![Scalar::String("East".into()), Scalar::String("West".into())]);
+
+    // Disjoint common keys do not pair: neither group has a joined row, so the result is empty
+    // and keeps the group-only schema.
+    let disjoint = eval_table(
+        "FILTERCLUSTER(Sales[Region], \"\", SELECTCOLUMNS(FILTER(ALL(Sales), Sales[OrderKey] = 1), \"OrderKey\", Sales[OrderKey]), \
+         SELECTCOLUMNS(FILTER(ALL(Sales), Sales[OrderKey] = 3), \"OrderKey\", Sales[OrderKey]))",
+    )
+    .expect("disjoint keys");
+    assert!(disjoint.rows.is_empty());
+    assert_eq!(disjoint.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["Region"]);
+}
+
+#[test]
+fn filtercluster_restricts_the_outer_apply() {
+    // The cluster keeps only the East group; its restriction must restrict the outer apply's group
+    // domain instead of being ignored, so West is not emitted.
+    let table = eval_table(
+        "GROUPCROSSAPPLY(Sales[Region], FILTERCLUSTER(Sales[Region], ALL(Sales), \"\", FILTER(Sales, Sales[Region] = \"East\")), \"Amount\", [Total Amount])",
+    )
+    .expect("nested FILTERCLUSTER filter");
+    assert_eq!(column(&table, "Region"), vec![Scalar::String("East".into())]);
+    assert_eq!(column(&table, "Amount"), vec![Scalar::Decimal(400.0)]);
+}
+
+#[test]
+fn calculate_table_filter_keeps_filters_on_columns_it_does_not_supply() {
+    // `VALUES(T[A])` supplies only A, so the inherited B filter keeps applying. A full-table
+    // filter replaces the inherited filters on the columns it supplies (in a nested CALCULATE),
+    // while a sibling argument's filter is still ANDed with it.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "T".into(),
+            columns: vec![
+                ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(1), Scalar::Integer(2)]],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate(&bound).map_err(|error| error.message)
+    };
+    assert_eq!(
+        run("CALCULATE(COUNTROWS(T), T[B] = 1, VALUES(T[A]))").expect("the omitted column keeps its filter"),
+        Scalar::Integer(1),
+        "A is supplied, B is not: the inherited B filter still applies"
+    );
+    assert_eq!(
+        run("CALCULATE(COUNTROWS(T), T[B] = 1, VALUES(T))").expect("sibling filters still intersect"),
+        Scalar::Integer(1),
+        "the full-table filter replaces inherited filters, but a sibling argument's filter is ANDed"
+    );
+    assert_eq!(
+        run("CALCULATE(CALCULATE(COUNTROWS(T), ALL(T)), T[B] = 1)").expect("the supplied columns replace inherited filters"),
+        Scalar::Integer(2),
+        "the inner table filter replaces the outer inherited B filter with both of its rows"
+    );
+}
+
+#[test]
+fn treatas_keeps_multi_column_pairs_of_one_target_table() {
+    // Two target columns describe row pairs: `(1,1)` and `(2,2)` must not admit `(1,2)`.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Fact".into(),
+            columns: vec![
+                ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::Integer(1), Scalar::Integer(1)],
+                vec![Scalar::Integer(1), Scalar::Integer(2)],
+                vec![Scalar::Integer(2), Scalar::Integer(2)],
+            ],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate(&bound).map_err(|error| error.message)
+    };
+    assert_eq!(
+        run("CALCULATE(COUNTROWS(Fact), TREATAS(UNION(ROW(\"X\", 1, \"Y\", 1), ROW(\"X\", 2, \"Y\", 2)), Fact[A], Fact[B]))").expect("tuple filter"),
+        Scalar::Integer(2),
+        "the cross pair (1,2) is not in the source table"
+    );
+    assert_eq!(run("CALCULATE(COUNTROWS(Fact), TREATAS({1, 2}, Fact[A]))").expect("single-column filter"), Scalar::Integer(3));
 }

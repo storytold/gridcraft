@@ -240,8 +240,9 @@ fn large_shape_gamma_and_tail_inverses_converge() {
     assert!((median - 0.5).abs() < 1e-3, "large-shape median, got {median}");
 
     // The uniform beta's quantile equals the probability, including a probability 1e-100 away
-    // from the bracket start that 300 halvings of [0, 1] could not reach.
-    close(number("BETA.INV(1e-100, 1, 1)"), 1e-100);
+    // from the bracket start that 300 halvings of [0, 1] could not reach. Normalising by 1e-100
+    // keeps the check relative: an absolute 1e-21 tolerance would accept a result of zero.
+    close(number("BETA.INV(1e-100, 1, 1)") / 1e-100, 1.0);
     close(number("BETA.INV(1e-100, 1, 1, 0, 1e100)"), 1.0);
 }
 

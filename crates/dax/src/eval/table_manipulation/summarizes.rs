@@ -1261,17 +1261,13 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     // measure filters and the projections of its group values are looked up instead. Multi-table
     // layouts keep the per-combination scan: there a filter on one table can remove rows from
     // another over a relationship, which a per-table projection cannot model.
-    // Whether an expression decides visibility only depends on the IGNORE markers, so the answer
-    // is the same for every combination.
+    // Same-table auto-exist applies to the group columns before any extension is evaluated; the
+    // IGNORE markers only decide whether the nonblank test of the extensions runs afterwards.
     let auto_exist_only = parsed.expressions.iter().all(|(_, _, ignore)| *ignore);
-    let single_table = if auto_exist_only {
-        let mut tables = parsed.columns.iter().map(|column| column.table);
-        match tables.next() {
-            Some(first) if tables.all(|table| table == first) => Some(first),
-            _ => None,
-        }
-    } else {
-        None
+    let mut group_tables = parsed.columns.iter().map(|column| column.table);
+    let single_table = match group_tables.next() {
+        Some(first) if group_tables.all(|table| table == first) => Some(first),
+        _ => None,
     };
     let auto_exist_width = single_table.map(|table| ev.model().tables.get(table).map_or(0, |model_table| model_table.columns.len()));
 
@@ -1309,9 +1305,6 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 combinations = combinations.saturating_mul(values.len().max(1));
                 domains.push(values.into_iter().map(Some).collect());
             }
-        }
-        if combinations > MAX_GROUP_ROWS {
-            return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
         }
         let mut flags = Vec::new();
         for (dimension, depth) in parsed.dimensions.iter().zip(&selection) {
@@ -1356,56 +1349,76 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             }
             _ => None,
         };
-        let mut products: Vec<Vec<Option<Scalar>>> = vec![Vec::new()];
-        for domain in &domains {
-            if domain.is_empty() {
-                products.clear();
-                break;
-            }
-            let mut next = Vec::with_capacity(products.len() * domain.len());
-            for prefix in &products {
-                for value in domain {
-                    let mut values = prefix.clone();
-                    values.push(value.clone());
-                    next.push(values);
+        // The summary row cap counts the tuples this selection can actually emit. For a
+        // single-table layout those are the table's distinct projections, applied after
+        // same-table auto-exist: 501 existing diagonal pairs are within the cap even though their
+        // independent domains multiply to 251001. The cross product is only expanded for the
+        // multi-table (or ragged) layouts, where auto-exist cannot project.
+        let candidate_count = auto_exist.as_ref().map_or(combinations, |(_, projections)| projections.len());
+        if candidate_count > MAX_GROUP_ROWS {
+            return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
+        }
+        let mut products: Vec<Vec<Option<Scalar>>> = Vec::new();
+        if let Some((varying, projections)) = &auto_exist {
+            // Each projection is one existing tuple, so it is the candidate row. The projection
+            // key folds text to the model collation, while the output row keeps the spelling the
+            // column's domain retained as the representative of that folded value.
+            let representatives: Vec<BTreeMap<ScalarKey, Scalar>> = domains
+                .iter()
+                .map(|domain| domain.iter().flatten().map(|value| (folded_key(&ScalarKey::from(value)), value.clone())).collect())
+                .collect();
+            products.reserve(projections.len());
+            for key in projections {
+                let mut values = vec![None; parsed.columns.len()];
+                let mut resolved = true;
+                for (slot, &index) in varying.iter().enumerate() {
+                    let Some(value) = key.get(slot).and_then(|component| representatives[index].get(component)) else {
+                        // Every projection value comes from the same table and filters as the
+                        // domain, so a miss means the row cannot be emitted.
+                        resolved = false;
+                        break;
+                    };
+                    values[index] = Some(value.clone());
+                }
+                if resolved {
+                    products.push(values);
                 }
             }
-            products = next;
+        } else {
+            products.push(Vec::new());
+            for domain in &domains {
+                if domain.is_empty() {
+                    products.clear();
+                    break;
+                }
+                let mut next = Vec::with_capacity(products.len() * domain.len());
+                for prefix in &products {
+                    for value in domain {
+                        let mut values = prefix.clone();
+                        values.push(value.clone());
+                        next.push(values);
+                    }
+                }
+                products = next;
+            }
         }
         for combination in products {
-            // No measure decides visibility when every expression is IGNORE'd: the auto-exist rule
-            // keeps only combinations that exist in the data. The check runs before the
-            // expressions so an expression over a group the data does not hold cannot abort the
-            // query (the group is rejected, its expression never runs).
-            if auto_exist_only {
-                let exists = match &auto_exist {
-                    Some((varying, projections)) => {
-                        let key: Vec<ScalarKey> = varying
-                            .iter()
-                            .map(|&index| {
-                                combination
-                                    .get(index)
-                                    .and_then(|value| value.as_ref())
-                                    .map(|value| folded_key(&ScalarKey::from(value)))
-                                    .unwrap_or(ScalarKey::Blank)
-                            })
-                            .collect();
-                        projections.contains(&key)
+            // The existence check runs before the expressions so an expression over a group the
+            // data does not hold cannot abort the query (the group is rejected, its expression
+            // never runs). Same-table candidates already exist — they are the table's distinct
+            // projections — so only the layouts that could not project scan here; a single-table
+            // layout always checks, whether or not an extension decides visibility.
+            if auto_exist.is_none() && (single_table.is_some() || auto_exist_only) {
+                let tables: BTreeSet<usize> = parsed.columns.iter().map(|column| column.table).collect();
+                // Existence is a grouping question, so the check reads the level filters
+                // (a `NONVISUAL` level filter restricts the domain, not the measures).
+                let mut existence = level_filters.clone();
+                for (column, value) in parsed.columns.iter().zip(&combination) {
+                    if let Some(value) = value {
+                        existence.set(column.table, column.column, [ScalarKey::from(value)]);
                     }
-                    None => {
-                        let tables: BTreeSet<usize> = parsed.columns.iter().map(|column| column.table).collect();
-                        // Existence is a grouping question, so the check reads the level filters
-                        // (a `NONVISUAL` level filter restricts the domain, not the measures).
-                        let mut existence = level_filters.clone();
-                        for (column, value) in parsed.columns.iter().zip(&combination) {
-                            if let Some(value) = value {
-                                existence.set(column.table, column.column, [ScalarKey::from(value)]);
-                            }
-                        }
-                        tables.iter().all(|table| !ev.table(*table, &existence).rows.is_empty())
-                    }
-                };
-                if !exists {
+                }
+                if !tables.iter().all(|table| !ev.table(*table, &existence).rows.is_empty()) {
                     continue;
                 }
             }
@@ -1648,9 +1661,6 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
     let table = ev.eval_table(&args[2], ctx)?;
     let rows = if rows <= 0.0 { 0 } else { rows as usize };
     let skip = if skip <= 0.0 { 0 } else { skip as usize };
-    if skip > 0 && table.lineage.is_none() {
-        return Err(EvalError::new("TOPNSKIP with a non-zero skip needs a table with data lineage"));
-    }
     if rows == 0 {
         return Ok(TableValue::new(table.columns.clone(), Vec::new()).with_lineage_if(table.lineage));
     }

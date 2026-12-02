@@ -109,6 +109,13 @@ fn index_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     let first = args.first().ok_or_else(|| EvalError::new("INDEX needs a position"))?;
     let position = whole_number(ev.eval(first, ctx)?, "INDEX position")?;
     let (relation, clause) = relation_and_clause(ev, args, 1, ctx)?;
+    // An omitted ORDERBY already sorts by every non-partition column, which identifies the rows;
+    // an explicit ordering that cannot is extended with the least additional columns (INDEX
+    // remarks).
+    let clause = match clause.order.is_empty() {
+        true => clause,
+        false => disambiguated_clause(ev, &relation, clause)?,
+    };
     let entries = sorted_entries(ev, &relation, &clause, ctx)?;
     let ranges = partition_ranges(&entries);
     let mut rows = Vec::new();
@@ -128,18 +135,25 @@ fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     let first = args.first().ok_or_else(|| EvalError::new("OFFSET needs a delta"))?;
     let delta = whole_number(ev.eval(first, ctx)?, "OFFSET delta")?;
     let (relation, clause) = relation_and_clause(ev, args, 1, ctx)?;
-    // A plain-column ordering that does not uniquely identify every relation row gets the least
-    // additional relation columns appended, for both the sort and the identity (OFFSET remarks).
-    let clause = disambiguated_clause(ev, &relation, clause)?;
+    // An omitted ORDERBY already sorts by every non-partition column, which identifies the rows;
+    // an explicit plain-column ordering that does not gets the least additional relation columns
+    // appended, for both the sort and the identity (OFFSET remarks).
+    let clause = match clause.order.is_empty() {
+        true => clause,
+        false => disambiguated_clause(ev, &relation, clause)?,
+    };
     let entries = sorted_entries(ev, &relation, &clause, ctx)?;
     // Without a row frame the outer filter context names the current row. Columns it leaves open
     // take every existing combination in the parent context, and each evaluation contributes a
-    // row to the union; a frame that names no relation row keeps the row-context error.
+    // row to the union. A frame that names no relation row is an outer row outside `relation`, and
+    // the documented result is an empty table; only a context without a frame of the relation's
+    // own table is a missing row-context error.
     let positions: Vec<usize> = if ctx.rows.is_empty() {
-        offset_positions(ev, &relation, &clause, &entries, ctx)?
+        anchor_positions(ev, &relation, &clause, &entries, ctx)?
     } else {
         match current_entry(ev, &relation, &clause, &entries, ctx)? {
             Some(position) => vec![position],
+            None if frame_of_relation(&relation, ctx) => Vec::new(),
             None => return Err(EvalError::new("OFFSET needs a row context that identifies the current row")),
         }
     };
@@ -203,34 +217,59 @@ fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     };
     let relation_start = cursor;
     let (relation, clause) = relation_and_clause(ev, args, relation_start, ctx)?;
+    // Same ordering rules as INDEX/OFFSET: an omitted ORDERBY sorts by every non-partition
+    // column, and an explicit ordering that cannot identify the rows is extended.
+    let clause = match clause.order.is_empty() {
+        true => clause,
+        false => disambiguated_clause(ev, &relation, clause)?,
+    };
     let entries = sorted_entries(ev, &relation, &clause, ctx)?;
     let ranges = partition_ranges(&entries);
     let relative = from_type == BoundaryType::Rel || to_type == BoundaryType::Rel;
-    let anchored = if relative { current_entry(ev, &relation, &clause, &entries, ctx)? } else { None };
-    if relative && anchored.is_none() {
-        return Err(EvalError::new("WINDOW with REL boundaries needs a row context that identifies the current row"));
-    }
+    // A relative window is evaluated once per anchor. A row frame names the anchor directly;
+    // without one the outer filter context can name it, and its open identity columns contribute
+    // every existing combination in the parent context (the union of the results is the output).
+    let anchors: Vec<usize> = if !relative {
+        Vec::new()
+    } else if ctx.rows.is_empty() {
+        anchor_positions(ev, &relation, &clause, &entries, ctx)?
+    } else {
+        match current_entry(ev, &relation, &clause, &entries, ctx)? {
+            Some(anchor) => vec![anchor],
+            None => return Err(EvalError::new("WINDOW with REL boundaries needs a row context that identifies the current row")),
+        }
+    };
 
+    let mut emitted = BTreeSet::new();
     let mut rows = Vec::new();
-    for range in ranges {
-        if let Some(anchor) = anchored
-            && !(anchor >= range.start && anchor < range.end)
-        {
-            continue;
-        }
+    for range in &ranges {
         let length = (range.end - range.start) as i64;
-        let anchor_position = anchored.map(|anchor| (anchor - range.start) as i64);
-        let start = boundary_position(from_value, from_type, length, anchor_position);
-        let end = boundary_position(to_value, to_type, length, anchor_position);
-        // A window wholly outside the partition (or with its start after its end) is empty;
-        // otherwise the boundaries are clamped to the partition edges.
-        if length == 0 || start > length - 1 || end < 0 || start > end {
-            continue;
-        }
-        let start = start.max(0) as usize;
-        let end = end.min(length - 1) as usize;
-        for entry in &entries[range.start + start..=range.start + end] {
-            rows.push(entry.row.clone());
+        // An absolute window has no anchor; a relative one runs once per anchor of the partition.
+        let window_anchors: Vec<Option<i64>> = if relative {
+            anchors
+                .iter()
+                .filter(|anchor| **anchor >= range.start && **anchor < range.end)
+                .map(|anchor| Some((*anchor - range.start) as i64))
+                .collect()
+        } else {
+            vec![None]
+        };
+        for anchor_position in window_anchors {
+            let start = boundary_position(from_value, from_type, length, anchor_position);
+            let end = boundary_position(to_value, to_type, length, anchor_position);
+            // A window wholly outside the partition (or with its start after its end) is empty;
+            // otherwise the boundaries are clamped to the partition edges.
+            if length == 0 || start > length - 1 || end < 0 || start > end {
+                continue;
+            }
+            let start = start.max(0) as usize;
+            let end = end.min(length - 1) as usize;
+            // Parent combinations can share a row; the union emits it once.
+            for (position, entry) in entries.iter().enumerate().skip(range.start + start).take(end - start + 1) {
+                if emitted.insert(position) {
+                    rows.push(entry.row.clone());
+                }
+            }
         }
     }
     Ok(TableValue::new(relation.columns, rows).with_lineage_if(relation.lineage))
@@ -447,6 +486,11 @@ fn default_relation(ev: &Evaluator<'_>, clause: &WindowClause) -> Result<TableVa
 
 fn sorted_entries(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClause, ctx: &mut Context) -> Result<Vec<RowEntry>, EvalError> {
     let split = partition_values(clause, ctx);
+    let open_partitions: Vec<usize> = split.iter().enumerate().filter(|(_, value)| value.is_none()).map(|(index, _)| index).collect();
+    let allowed_partitions = parent_partitions(ev, relation, clause, &open_partitions, ctx);
+    // An omitted ORDERBY defaults to every relation column that is not a `PARTITIONBY` column.
+    let default_order = clause.order.is_empty().then(|| default_order_positions(ev, relation, clause));
+    let order_len = default_order.as_ref().map_or(clause.order.len(), Vec::len);
     let mut entries = Vec::with_capacity(relation.rows.len());
     for row in &relation.rows {
         ctx.rows.push(frame_for(ev, relation, row));
@@ -458,9 +502,18 @@ fn sorted_entries(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClau
                 // compared with below: fold text so "East" and "east" form one partition.
                 partition.push(folded_key(&ScalarKey::from(&value)));
             }
-            let mut order = Vec::with_capacity(clause.order.len());
-            for key in &clause.order {
-                order.push(ev.eval(&key.expr, ctx)?);
+            let mut order = Vec::with_capacity(order_len);
+            match &default_order {
+                Some(positions) => {
+                    for position in positions {
+                        order.push(row.get(*position).cloned().unwrap_or(Scalar::Blank));
+                    }
+                }
+                None => {
+                    for key in &clause.order {
+                        order.push(ev.eval(&key.expr, ctx)?);
+                    }
+                }
             }
             Ok((partition, order))
         })();
@@ -472,10 +525,70 @@ fn sorted_entries(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClau
         if split.iter().zip(&partition).any(|(outer, row)| outer.as_ref().is_some_and(|outer| folded_key(outer) != folded_key(row))) {
             continue;
         }
+        if let Some(allowed) = &allowed_partitions {
+            let key: Vec<ScalarKey> = open_partitions.iter().map(|index| partition[*index].clone()).collect();
+            if !allowed.contains(&key) {
+                continue;
+            }
+        }
         entries.push(RowEntry { row: row.clone(), partition, order });
     }
-    entries.sort_by(|left, right| left.partition.cmp(&right.partition).then_with(|| compare_orders(&left.order, &right.order, clause)));
+    entries.sort_by(|left, right| left.partition.cmp(&right.partition).then_with(|| compare_orders(&left.order, &right.order, order_len, clause)));
     Ok(entries)
+}
+
+/// Position of each `ORDERBY` key that an omitted clause defaults to: every relation column that
+/// is not a `PARTITIONBY` column, in relation order. Positions (not model columns) keep the
+/// default usable for a relation without lineage, whose columns are not model columns.
+fn default_order_positions(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClause) -> Vec<usize> {
+    relation
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, column)| {
+            let Some(lineage) = relation.lineage else { return true };
+            let Some(model_column) = ev.model().column_index(lineage, &column.name) else { return true };
+            !clause.partitions.contains(&(lineage, model_column))
+        })
+        .map(|(position, _)| position)
+        .collect()
+}
+
+/// The partition tuples the parent context holds for the `PARTITIONBY` columns without an outer
+/// value. Each such column is enumerated over the values that exist in the parent context, and
+/// only partition tuples that occur there stay eligible (INDEX/OFFSET/WINDOW remarks). `None`
+/// means every partition stays eligible: nothing is open, or the relation cannot be read from the
+/// parent context (a partition column of a related table).
+fn parent_partitions(
+    ev: &Evaluator<'_>,
+    relation: &TableValue,
+    clause: &WindowClause,
+    open: &[usize],
+    ctx: &Context,
+) -> Option<BTreeSet<Vec<ScalarKey>>> {
+    if open.is_empty() {
+        return None;
+    }
+    let lineage = relation.lineage?;
+    let mut columns = Vec::with_capacity(open.len());
+    for index in open {
+        let (table, column) = *clause.partitions.get(*index)?;
+        if table != lineage {
+            return None;
+        }
+        columns.push(column);
+    }
+    let source = ev.table(lineage, &ctx.filters);
+    let mut combinations = BTreeSet::new();
+    for row in &source.rows {
+        let mut key = Vec::with_capacity(columns.len());
+        for column in &columns {
+            let value = row.get(*column).cloned().unwrap_or(Scalar::Blank);
+            key.push(folded_key(&ScalarKey::from(&value)));
+        }
+        combinations.insert(key);
+    }
+    Some(combinations)
 }
 
 /// The partition selected by the outer filter context, when a `PARTITIONBY` column is filtered
@@ -498,9 +611,11 @@ fn partition_values(clause: &WindowClause, ctx: &Context) -> Vec<Option<ScalarKe
         .collect()
 }
 
-fn compare_orders(left: &[Scalar], right: &[Scalar], clause: &WindowClause) -> Ordering {
-    for (index, key) in clause.order.iter().enumerate() {
-        let ordering = compare_window_values(left.get(index), right.get(index), key.desc, clause.blanks);
+fn compare_orders(left: &[Scalar], right: &[Scalar], order_len: usize, clause: &WindowClause) -> Ordering {
+    for index in 0..order_len {
+        // Default keys (beyond `clause.order`) are ascending and use the clause's blank placement.
+        let desc = clause.order.get(index).is_some_and(|key| key.desc);
+        let ordering = compare_window_values(left.get(index), right.get(index), desc, clause.blanks);
         if ordering != Ordering::Equal {
             return ordering;
         }
@@ -737,7 +852,9 @@ fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: Windo
     let mut probe = positions.clone();
     probe.extend(chosen.iter().map(|(_, position)| *position));
     if !unique(&probe) {
-        return Err(EvalError::new("OFFSET cannot identify every relation row from its ORDERBY and PARTITIONBY columns; add a MATCHBY clause"));
+        return Err(EvalError::new(
+            "the window function cannot identify every relation row from its ORDERBY and PARTITIONBY columns; add a MATCHBY clause",
+        ));
     }
     let mut index = 0usize;
     while index < chosen.len() {
@@ -790,11 +907,11 @@ fn pinned_entry(
     entry_matches(entries, &pinned)
 }
 
-/// The entries that identify the current row when there is no row frame, for `OFFSET`. A column the
-/// outer context does not pin takes every combination of existing values the parent context holds,
-/// and `OFFSET` is evaluated for each combination and unions the rows (the documented behavior for
-/// a missing corresponding outer column).
-fn offset_positions(
+/// The entries that identify the current row when there is no row frame, for `OFFSET` and a
+/// relative `WINDOW`. A column the outer context does not pin takes every combination of existing
+/// values the parent context holds, and the function is evaluated for each combination and unions
+/// the results (the documented behavior for a missing corresponding outer column).
+fn anchor_positions(
     ev: &Evaluator<'_>,
     relation: &TableValue,
     clause: &WindowClause,
@@ -805,7 +922,7 @@ fn offset_positions(
     if columns.is_empty() {
         // The clause names no identity column: the whole relation row identifies it.
         let Some(lineage) = relation.lineage else {
-            return Err(EvalError::new("OFFSET needs a row context that identifies the current row"));
+            return Err(EvalError::new("the window function needs a row context that identifies the current row"));
         };
         columns.extend(
             relation.columns.iter().filter_map(|column| ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column))),
@@ -828,10 +945,10 @@ fn offset_positions(
         return Ok(indexed_match(&index, &identity)?.into_iter().collect());
     }
     let Some(lineage) = relation.lineage else {
-        return Err(EvalError::new("OFFSET needs a row context that identifies the current row"));
+        return Err(EvalError::new("the window function needs a row context that identifies the current row"));
     };
     if open.iter().any(|((table, _), _)| *table != lineage) {
-        return Err(EvalError::new("OFFSET needs a row context that identifies the current row"));
+        return Err(EvalError::new("the window function needs a row context that identifies the current row"));
     }
     // Every combination of the open columns' existing values in the parent context, with the
     // pinned columns fixed: a combination the parent context does not hold yields no row.
@@ -865,6 +982,15 @@ fn offset_positions(
         }
     }
     Ok(found)
+}
+
+/// Whether the row context holds a frame of the relation's own table, so an unresolved anchor
+/// means "the outer row is not part of this relation" rather than "no usable row context".
+fn frame_of_relation(relation: &TableValue, ctx: &Context) -> bool {
+    match relation.lineage {
+        Some(lineage) => ctx.rows.iter().any(|frame| frame.lineage == Some(lineage)),
+        None => ctx.rows.last().is_some(),
+    }
 }
 
 /// The single value an outer filter pins on a column; several values leave it open.
@@ -991,7 +1117,11 @@ fn lookup_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         Some(expr) if has_alternate => Some(ev.eval(expr, ctx)?),
         _ => None,
     };
-    let source = ev.table(result_table, &FilterContext::default());
+    // The result table's own filters are cleared, but a filter on another table still propagates
+    // through an active relationship: a lookup for a row the relationship excludes has no match.
+    let mut visible = ctx.filters.clone();
+    visible.remove_table(result_table);
+    let source = ev.table(result_table, &visible);
     let mut found: Option<Scalar> = None;
     for row in &source.rows {
         let matches = pairs.iter().all(|(column, needle)| row.get(*column).is_some_and(|value| values_equal(value, needle)));
@@ -1058,22 +1188,50 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
         .filter(|(_, row)| pairs.iter().all(|(_, column, needle)| row.get(*column).is_some_and(|value| values_equal(value, needle))))
         .map(|(index, _)| index)
         .collect();
-    let Some(&first_match) = matches.first() else {
+    if matches.is_empty() {
         return Err(EvalError::new(format!("{name} did not match any row")));
-    };
-    let row = source.rows.get(first_match).cloned().unwrap_or_default();
+    }
 
     let mut filters = if totals { FilterContext::default() } else { ctx.filters.clone() };
     for (_, column, value) in &pairs {
         filters.set(search_table, *column, [ScalarKey::from(value)]);
     }
+    // The visual coordinates are the search pairs plus every filter the call did not override, so
+    // the matched rows are resolved under those coordinates and not under the unfiltered source.
+    // A coordinate combination that excludes every matched row is a cell that does not exist in
+    // the matrix: the documented result is BLANK, not the value of an invisible row.
+    let visible = ev.table(search_table, &filters);
+    let visible_rows: Vec<&Vec<Scalar>> = visible
+        .rows
+        .iter()
+        .filter(|row| pairs.iter().all(|(_, column, needle)| row.get(*column).is_some_and(|value| values_equal(value, needle))))
+        .collect();
 
-    // A result column needs a single row; an aggregate/measure is evaluated with the search
-    // filters only, so its argument rows may be many (LOOKUP maps visual coordinates, not rows).
+    // A result column needs a single visible row; an aggregate/measure is evaluated with the
+    // search filters only, so its argument rows may be many (LOOKUP maps visual coordinates, not
+    // rows).
     match &args[0] {
-        BoundExpr::Column { table, column } if *table != search_table => related_lookup(ev, search_table, &row, *table, *column, &filters),
-        BoundExpr::Column { .. } if matches.len() > 1 => Err(EvalError::new(format!("{name} result column matches more than one row"))),
-        BoundExpr::Column { column, .. } => Ok(source.rows.get(first_match).and_then(|row| row.get(*column)).cloned().unwrap_or(Scalar::Blank)),
+        BoundExpr::Column { table, column } if *table != search_table => {
+            // Each visible fact row can reach a different related row; the result must be a single
+            // value, so distinct answers are ambiguous rather than first-row-wins.
+            let mut found: Option<Scalar> = None;
+            for row in visible_rows.iter().copied() {
+                let value = related_lookup(ev, search_table, row, *table, *column, &filters)?;
+                match &found {
+                    Some(previous) if !values_equal(previous, &value) => {
+                        return Err(EvalError::new(format!("{name} result column matches more than one row")));
+                    }
+                    Some(_) => {}
+                    None => found = Some(value),
+                }
+            }
+            Ok(found.unwrap_or(Scalar::Blank))
+        }
+        BoundExpr::Column { column, .. } => match visible_rows.as_slice() {
+            [row] => Ok(row.get(*column).cloned().unwrap_or(Scalar::Blank)),
+            [] => Ok(Scalar::Blank),
+            _ => Err(EvalError::new(format!("{name} result column matches more than one row"))),
+        },
         expression => eval_with(ev, expression, ctx, &filters),
     }
 }
@@ -1089,15 +1247,22 @@ fn related_lookup(
     filters: &FilterContext,
 ) -> Result<Scalar, EvalError> {
     let model = ev.model();
-    for relationship in &model.relationships {
-        if relationship.inactive {
+    for (index, relationship) in model.relationships.iter().enumerate() {
+        // The effective flow, not the model default: `USERELATIONSHIP` inside the surrounding
+        // CALCULATE can activate an inactive edge, and the edges it deactivates stay excluded.
+        let flow = filters
+            .relationships
+            .get(&index)
+            .copied()
+            .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+        if flow == RelationshipFlow::NONE {
             continue;
         }
         let from = model.table_index(&relationship.from_table);
         let to = model.table_index(&relationship.to_table);
         let (key_column, other, other_column) = if from == Some(search_table) && to == Some(target_table) {
             (&relationship.from_column, target_table, &relationship.to_column)
-        } else if relationship.bidirectional && to == Some(search_table) && from == Some(target_table) {
+        } else if flow.many_to_one && to == Some(search_table) && from == Some(target_table) {
             (&relationship.to_column, target_table, &relationship.from_column)
         } else {
             continue;
@@ -1204,14 +1369,7 @@ fn split_apply_args<'a>(args: &'a [BoundExpr]) -> Result<ApplyArgs<'a>, EvalErro
 fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, table_mode: bool) -> Result<TableValue, EvalError> {
     let name = if table_mode { "GROUPCROSSAPPLYTABLE" } else { "GROUPCROSSAPPLY" };
     let split = split_apply_args(args)?;
-    let group_table = split.groups[0].0;
-    if split.groups.iter().any(|(table, _)| *table != group_table) {
-        return Err(EvalError::new(format!("{name} group-by columns must belong to one table")));
-    }
-    let mut filter_tables = Vec::with_capacity(split.filters.len());
-    for expr in &split.filters {
-        filter_tables.push(support_eval_table(ev, expr, ctx)?);
-    }
+    let filter_tables = eval_filter_tables(ev, &split.filters, ctx)?;
 
     // Tail: either name/expression pairs (GROUPCROSSAPPLY) or a separator followed by table
     // expressions (GROUPCROSSAPPLYTABLE).
@@ -1241,20 +1399,24 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
         }
     }
 
-    let model = ev.model();
     let group_columns: Vec<TableColumn> = split
         .groups
         .iter()
-        .map(|(_, column)| {
-            model
+        .map(|(table, column)| {
+            ev.model()
                 .tables
-                .get(group_table)
+                .get(*table)
                 .and_then(|table| table.columns.get(*column))
                 .map(|column| TableColumn { name: column.name.clone() })
                 .ok_or_else(|| EvalError::new("group-by column is out of range"))
         })
         .collect::<Result<_, _>>()?;
-    let groups = distinct_group_values(ev, group_table, &split.groups)?;
+
+    // The filter tables are cross-joined first, and their values restrict the group domain before
+    // the cross-join/auto-exist (GROUPCROSSAPPLYTABLE remarks); the group pin then follows so an
+    // `ALL(Sales)` filter table cannot undo the grouping.
+    let base = filter_context(ev, ctx, &filter_tables);
+    let groups = group_domain(ev, &split.groups, &base, name)?;
 
     let mut columns = group_columns;
     let mut scan_columns: Vec<Vec<TableColumn>> = Vec::new();
@@ -1263,18 +1425,12 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
         // The group loop is the only place that collects scan headers, so an empty group domain
         // would return the group columns alone. Resolve the scan schema once from the outer
         // context so an empty result keeps the same columns as a non-empty one.
-        let filters = ctx.filters.clone();
         for expression in &scans {
-            scan_columns.push(eval_table_with(ev, expression, ctx, &filters)?.columns.clone());
+            scan_columns.push(eval_table_with(ev, expression, ctx, &base)?.columns.clone());
         }
     }
     for group in &groups {
-        let mut filters = ctx.filters.clone();
-        // The filter tables are cross-joined first; the group-by filter then pins the group's own
-        // columns, so `ALL(Sales)` in a filter table cannot undo the grouping.
-        for table in &filter_tables {
-            apply_table_filter(ev, table, &mut filters);
-        }
+        let mut filters = base.clone();
         for ((table, column), value) in split.groups.iter().zip(group) {
             filters.set(*table, *column, [ScalarKey::from(value)]);
         }
@@ -1335,17 +1491,103 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     Ok(TableValue::new(columns, rows))
 }
 
-fn distinct_group_values(ev: &Evaluator<'_>, table: usize, groups: &[(usize, usize)]) -> Result<Vec<Vec<Scalar>>, EvalError> {
-    let source = ev.table(table, &FilterContext::default());
+/// Evaluates the filter-table arguments of an apply call. A `NONFILTER` wrapper is consumed here:
+/// its table is still evaluated (an error inside it must not be swallowed) but never reaches the
+/// filter context, exactly as the modifier documents.
+fn eval_filter_tables(ev: &Evaluator<'_>, expressions: &[&BoundExpr], ctx: &mut Context) -> Result<Vec<TableValue>, EvalError> {
+    let mut tables = Vec::with_capacity(expressions.len());
+    for expression in expressions {
+        let table = support_eval_table(ev, expression, ctx)?;
+        if !is_nonfilter(expression) {
+            tables.push(table);
+        }
+    }
+    Ok(tables)
+}
+
+fn is_nonfilter(expr: &BoundExpr) -> bool {
+    matches!(expr, BoundExpr::Call { spec, .. } if spec.name.eq_ignore_ascii_case("NONFILTER"))
+}
+
+/// The outer context with every filter table cross-joined into it.
+fn filter_context(ev: &Evaluator<'_>, ctx: &Context, filter_tables: &[TableValue]) -> FilterContext {
+    let mut filters = ctx.filters.clone();
+    for table in filter_tables {
+        apply_table_filter(ev, table, &mut filters);
+    }
+    filters
+}
+
+/// The distinct group tuples of an apply call: each source table contributes its own domain
+/// (same-table auto-exist) and the domains are cross-joined, so group columns may come from
+/// different tables (both apply forms document base-table group columns).
+fn group_domain(ev: &Evaluator<'_>, groups: &[(usize, usize)], filters: &FilterContext, name: &str) -> Result<Vec<Vec<Scalar>>, EvalError> {
+    let (sources, positions) = group_sources(groups);
+    let mut domains: Vec<Vec<Vec<Scalar>>> = Vec::with_capacity(sources.len());
+    for (table, positions) in sources.iter().zip(&positions) {
+        let columns: Vec<(usize, usize)> = positions.iter().map(|&index| groups[index]).collect();
+        domains.push(distinct_group_values(ev, *table, &columns, filters)?);
+    }
+    // Check every product before reserving it: two large domains would otherwise be allocated
+    // (and the process exhausted) before the limit is noticed.
+    let mut rows: Vec<Vec<Scalar>> = vec![vec![Scalar::Blank; groups.len()]];
+    for (domain, positions) in domains.iter().zip(&positions) {
+        if domain.is_empty() {
+            rows.clear();
+            break;
+        }
+        let product = rows.len().saturating_mul(domain.len());
+        if product > MAX_APPLY_ROWS {
+            return Err(EvalError::new(format!("{name} result is too large")));
+        }
+        let mut next = Vec::with_capacity(product);
+        for prefix in &rows {
+            for values in domain {
+                let mut combined = prefix.clone();
+                for (position, value) in positions.iter().zip(values) {
+                    combined[*position] = value.clone();
+                }
+                next.push(combined);
+            }
+        }
+        rows = next;
+    }
+    Ok(rows)
+}
+
+/// The source tables of the group-by columns, with the positions of their columns in the group
+/// tuple, in first-use order.
+fn group_sources(groups: &[(usize, usize)]) -> (Vec<usize>, Vec<Vec<usize>>) {
+    let mut sources = Vec::new();
+    for (table, _) in groups {
+        if !sources.contains(table) {
+            sources.push(*table);
+        }
+    }
+    let positions = sources
+        .iter()
+        .map(|table| groups.iter().enumerate().filter(|(_, (candidate, _))| candidate == table).map(|(index, _)| index).collect())
+        .collect();
+    (sources, positions)
+}
+
+/// The distinct value tuples `columns` takes over the rows of `table` that survive `filters`.
+fn distinct_group_values(
+    ev: &Evaluator<'_>,
+    table: usize,
+    columns: &[(usize, usize)],
+    filters: &FilterContext,
+) -> Result<Vec<Vec<Scalar>>, EvalError> {
+    let source = ev.table(table, filters);
     let mut seen = BTreeSet::new();
     let mut values = Vec::new();
     for row in &source.rows {
-        let mut group = Vec::with_capacity(groups.len());
-        for (_, column) in groups {
+        let mut group = Vec::with_capacity(columns.len());
+        for (_, column) in columns {
             let Some(value) = row.get(*column) else { continue };
             group.push(value.clone());
         }
-        if group.len() != groups.len() {
+        if group.len() != columns.len() {
             continue;
         }
         let key: Vec<ScalarKey> = group.iter().map(|value| folded_key(&ScalarKey::from(value))).collect();
@@ -1362,21 +1604,17 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     if separator + 1 >= args.len() {
         return Err(EvalError::new("FILTERCLUSTER needs at least one table scan after the separator"));
     }
-    let mut filter_tables = Vec::with_capacity(split.filters.len());
-    for expr in &split.filters {
-        filter_tables.push(support_eval_table(ev, expr, ctx)?);
-    }
+    let filter_tables = eval_filter_tables(ev, &split.filters, ctx)?;
     let scans: Vec<BoundExpr> = args[separator + 1..].to_vec();
     if scans.iter().any(|scan| matches!(scan, BoundExpr::Literal(Literal::String(_)))) {
         return Err(EvalError::new("FILTERCLUSTER accepts table scans only after the separator"));
     }
 
-    let model = ev.model();
     let group_columns: Vec<TableColumn> = split
         .groups
         .iter()
         .map(|(table, column)| {
-            model
+            ev.model()
                 .tables
                 .get(*table)
                 .and_then(|table| table.columns.get(*column))
@@ -1384,139 +1622,111 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
                 .ok_or_else(|| EvalError::new("group-by column is out of range"))
         })
         .collect::<Result<_, _>>()?;
-    // Group columns from different tables are documented: build each table's own domain (with
-    // same-table auto-exist) and cross-join the per-table domains. The values are placed at the
-    // group positions of their table, so the row layout still follows `split.groups`.
-    let mut tables: Vec<usize> = Vec::new();
-    for (table, _) in &split.groups {
-        if !tables.contains(table) {
-            tables.push(*table);
-        }
-    }
-    let positions: Vec<Vec<usize>> = tables
-        .iter()
-        .map(|table| split.groups.iter().enumerate().filter(|(_, (candidate, _))| candidate == table).map(|(index, _)| index).collect())
-        .collect();
-    let mut domains: Vec<Vec<Vec<Scalar>>> = Vec::with_capacity(tables.len());
-    for (table, positions) in tables.iter().zip(&positions) {
-        let columns: Vec<(usize, usize)> = positions.iter().map(|&index| split.groups[index]).collect();
-        domains.push(distinct_group_values(ev, *table, &columns)?);
-    }
-    let mut groups: Vec<Vec<Scalar>> = vec![vec![Scalar::Blank; split.groups.len()]];
-    for (domain, positions) in domains.iter().zip(&positions) {
-        if domain.is_empty() {
-            groups.clear();
-            break;
-        }
-        // Check the product before reserving it: two large domains would otherwise be allocated
-        // (and the process exhausted) before the limit is noticed.
-        let product = groups.len().saturating_mul(domain.len());
-        if product > MAX_APPLY_ROWS {
-            return Err(EvalError::new("FILTERCLUSTER result is too large"));
-        }
-        let mut next = Vec::with_capacity(product);
-        for prefix in &groups {
-            for values in domain {
-                let mut combined = prefix.clone();
-                for (position, value) in positions.iter().zip(values) {
-                    combined[*position] = value.clone();
-                }
-                next.push(combined);
-            }
-        }
-        groups = next;
-    }
-
-    let mut columns = group_columns;
-    let mut scan_columns: Vec<Vec<TableColumn>> = Vec::new();
+    // The filter tables gate the group domain, and every scan runs in their context. The scans
+    // are then natural-joined and grouped, so a group is returned once when the join has a row,
+    // and the scan payload never reaches the result (FILTERCLUSTER return value).
+    let base = filter_context(ev, ctx, &filter_tables);
+    let groups = group_domain(ev, &split.groups, &base, "FILTERCLUSTER")?;
     let mut rows = Vec::new();
-    if groups.is_empty() {
-        // An empty group domain still evaluates each scan once under the context filters, so the
-        // result keeps its scan columns and headers (with no rows).
-        let mut filters = ctx.filters.clone();
-        for table in &filter_tables {
-            apply_table_filter(ev, table, &mut filters);
-        }
-        for scan in &scans {
-            let table = eval_table_with(ev, scan, ctx, &filters)?;
-            if let Some(first) = scan_columns.first()
-                && *first != table.columns
-            {
-                return Err(EvalError::new("FILTERCLUSTER table scans must have the same columns"));
-            }
-            if scan_columns.len() < scans.len() {
-                scan_columns.push(table.columns.clone());
-            }
-        }
-    }
     for group in &groups {
-        let mut filters = ctx.filters.clone();
-        for table in &filter_tables {
-            apply_table_filter(ev, table, &mut filters);
-        }
+        let mut filters = base.clone();
         for ((table, column), value) in split.groups.iter().zip(group) {
             filters.set(*table, *column, [ScalarKey::from(value)]);
         }
-        let mut combinations: Vec<Vec<Scalar>> = vec![Vec::new()];
-        for scan in &scans {
-            let table = eval_table_with(ev, scan, ctx, &filters)?;
-            if let Some(first) = scan_columns.first()
-                && *first != table.columns
-            {
-                return Err(EvalError::new("FILTERCLUSTER table scans must have the same columns"));
-            }
-            if scan_columns.len() < scans.len() {
-                scan_columns.push(table.columns.clone());
-            }
-            let size = combinations.len().saturating_mul(table.rows.len());
-            if size > MAX_APPLY_ROWS || rows.len().saturating_add(size) > MAX_APPLY_ROWS {
-                return Err(EvalError::new("FILTERCLUSTER result is too large"));
-            }
-            let mut next = Vec::with_capacity(size);
-            for prefix in &combinations {
-                for row in &table.rows {
-                    let mut combined = prefix.clone();
-                    combined.extend(row.clone());
-                    next.push(combined);
-                }
-            }
-            combinations = next;
-        }
-        for combination in combinations {
-            let mut row = group.clone();
-            row.extend(combination);
-            rows.push(row);
+        if !join_scans(ev, &scans, ctx, &filters)?.rows.is_empty() {
+            rows.push(group.clone());
         }
     }
-    for group in scan_columns {
-        columns.extend(group);
+    // Only the group columns are exposed, still attached to their model columns so a cluster
+    // passed to an enclosing apply restricts it instead of being ignored.
+    let origins: Vec<Option<(usize, usize)>> = split.groups.iter().map(|column| Some(*column)).collect();
+    let (sources, _) = group_sources(&split.groups);
+    let lineage = if sources.len() == 1 { sources.first().copied() } else { None };
+    Ok(TableValue::new(group_columns, rows).with_lineage_if(lineage).with_column_origins(origins))
+}
+
+/// Evaluates the FILTERCLUSTER scans under `filters` and natural-joins them: rows pair when every
+/// common column holds an equal value, and different payload columns are carried rather than
+/// rejected.
+fn join_scans(ev: &Evaluator<'_>, scans: &[BoundExpr], ctx: &mut Context, filters: &FilterContext) -> Result<TableValue, EvalError> {
+    let mut joined: Option<TableValue> = None;
+    for scan in scans {
+        let table = eval_table_with(ev, scan, ctx, filters)?;
+        joined = Some(match joined {
+            None => table,
+            Some(prefix) => natural_join(prefix, table)?,
+        });
+    }
+    Ok(joined.unwrap_or_else(|| TableValue::new(Vec::new(), Vec::new())))
+}
+
+/// Natural join of two scans: only the columns they share must agree, so compatible projections
+/// of the same rows pair while their different payload columns are both carried.
+fn natural_join(left: TableValue, right: TableValue) -> Result<TableValue, EvalError> {
+    let common: Vec<(usize, usize)> = left
+        .columns
+        .iter()
+        .enumerate()
+        .filter_map(|(left_index, column)| right.column_index(&column.name).map(|right_index| (left_index, right_index)))
+        .collect();
+    let extra: Vec<usize> = (0..right.columns.len()).filter(|right_index| !common.iter().any(|(_, index)| index == right_index)).collect();
+    let mut columns = left.columns.clone();
+    columns.extend(extra.iter().map(|index| right.columns[*index].clone()));
+    let mut rows = Vec::new();
+    for left_row in &left.rows {
+        for right_row in &right.rows {
+            let matches = common.iter().all(|(left_index, right_index)| {
+                left_row.get(*left_index).zip(right_row.get(*right_index)).is_some_and(|(left, right)| values_equal(left, right))
+            });
+            if !matches {
+                continue;
+            }
+            let mut row = left_row.clone();
+            row.extend(extra.iter().map(|index| right_row.get(*index).cloned().unwrap_or(Scalar::Blank)));
+            rows.push(row);
+            if rows.len() > MAX_APPLY_ROWS {
+                return Err(EvalError::new("FILTERCLUSTER result is too large"));
+            }
+        }
     }
     Ok(TableValue::new(columns, rows))
 }
 
-/// Applies a table expression as a CALCULATE filter: every column of its lineage is restricted to
-/// the values present in the table.
+/// Applies a table expression as a CALCULATE filter: every column it carries restricts the model
+/// column it came from. A base table maps its columns through its lineage and name (a table
+/// expression can expose a subset or a reordering: VALUES, DATESMTD, SELECTCOLUMNS); a derived
+/// table records each output column's model column in its origins and may mix tables (a
+/// FILTERCLUSTER over several sources), so each source table gets its own restriction.
 fn apply_table_filter(ev: &Evaluator<'_>, table: &TableValue, filters: &mut FilterContext) {
-    let Some(lineage) = table.lineage else {
-        return;
-    };
-    let mut positions = Vec::new();
-    let mut columns = Vec::new();
+    let mut resolved: Vec<(usize, usize, usize)> = Vec::new();
     for (position, column) in table.columns.iter().enumerate() {
-        // Map by name: a table expression can expose a subset or a reordering of the model
-        // columns (VALUES, DATESMTD, SELECTCOLUMNS).
-        let Some(model_column) = ev.model().column_index(lineage, &column.name) else { continue };
-        positions.push(position);
-        columns.push(model_column);
+        let origin = table.column_origin(position).or_else(|| {
+            let lineage = table.lineage?;
+            ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column))
+        });
+        if let Some((source, model_column)) = origin {
+            resolved.push((position, source, model_column));
+        }
     }
-    if columns.len() > 1 {
-        // A multi-column filter table is a set of rows: projecting it into independent column sets
-        // would admit combinations the table never held.
-        let rows = table.rows.iter().map(|row| positions.iter().filter_map(|position| row.get(*position)).map(distinct_key).collect());
-        filters.push_tuples(lineage, columns, rows);
-    } else if let Some((position, model_column)) = positions.first().zip(columns.first()) {
-        let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
-        filters.set(lineage, *model_column, keys);
+    let mut sources: Vec<usize> = Vec::new();
+    for (_, source, _) in &resolved {
+        if !sources.contains(source) {
+            sources.push(*source);
+        }
+    }
+    for source in sources {
+        let members: Vec<(usize, usize)> =
+            resolved.iter().filter(|(_, candidate, _)| *candidate == source).map(|(position, _, model_column)| (*position, *model_column)).collect();
+        if members.len() > 1 {
+            // A multi-column filter table is a set of rows: projecting it into independent column
+            // sets would admit combinations the table never held.
+            let columns: Vec<usize> = members.iter().map(|(_, model_column)| *model_column).collect();
+            let rows = table.rows.iter().map(|row| members.iter().filter_map(|(position, _)| row.get(*position)).map(distinct_key).collect());
+            filters.push_tuples(source, columns, rows);
+        } else if let Some((position, model_column)) = members.first() {
+            let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
+            filters.set(source, *model_column, keys);
+        }
     }
 }
 

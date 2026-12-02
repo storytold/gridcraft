@@ -646,3 +646,125 @@ fn a_blank_dimension_member_drops_orphan_fact_rows() {
     filters.set(1, 0, [gridcraft_dax::ScalarKey::String("A".into())]);
     assert_eq!(evaluator.evaluate_with(&bound, filters).expect("matched member"), Scalar::Decimal(10.0));
 }
+
+/// A fact keyed by text onto a one-side dimension, optionally with a ragged table that disables
+/// the faithful storage substrate so the evaluator answers through the row scan.
+fn keyed_text_model(ragged: bool) -> DataModel {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "V".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::String("east".into()), Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "Dim".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::String("East".into()), Scalar::Integer(10)]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Fact".into(),
+            from_column: "Key".into(),
+            to_table: "Dim".into(),
+            to_column: "Key".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: Vec::new(),
+    };
+    if ragged {
+        // A ragged row disables the faithful substrate, so relationship lookups use the row scan.
+        model.tables.push(ModelTable {
+            name: "Ragged".into(),
+            columns: vec![
+                ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![vec![Scalar::Integer(1)]],
+        });
+    }
+    model.parse_formulas().expect("model parses");
+    model
+}
+
+fn eval_keyed(ragged: bool, src: &str) -> Scalar {
+    let model = keyed_text_model(ragged);
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression(src).expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    evaluator.evaluate(&bound).expect("evaluate")
+}
+
+#[test]
+fn related_matches_text_keys_on_the_index_and_scan_paths() {
+    // The fact key `"east"` and the dimension key `"East"` are one value under the model
+    // collation, whichever path answers the lookup.
+    for ragged in [false, true] {
+        assert_eq!(eval_keyed(ragged, "SUMX(Fact, RELATED(Dim[Amount]))"), Scalar::Decimal(10.0), "ragged={ragged}");
+    }
+}
+
+#[test]
+fn relatedtable_matches_text_keys_on_the_index_and_scan_paths() {
+    for ragged in [false, true] {
+        assert_eq!(eval_keyed(ragged, "SUMX(Dim, COUNTROWS(RELATEDTABLE(Fact)))"), Scalar::Decimal(1.0), "ragged={ragged}");
+    }
+}
+
+#[test]
+fn related_returns_blank_for_an_orphan_key() {
+    let mut model = keyed_text_model(false);
+    model.tables[0].rows = vec![vec![Scalar::String("missing".into()), Scalar::Integer(1)]];
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("ADDCOLUMNS(Fact, \"R\", RELATED(Dim[Amount]))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let table = evaluator.evaluate_table(&bound).expect("evaluate");
+    let index = table.column_index("R").expect("R column");
+    assert_eq!(table.rows[0][index], Scalar::Blank);
+}
+
+#[test]
+fn related_reads_the_dimension_row_even_when_a_filter_excludes_it() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "Dim".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(20)]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Fact".into(),
+            from_column: "Key".into(),
+            to_table: "Dim".into(),
+            to_column: "Key".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    // `CROSSFILTER(..., NONE)` keeps the fact row visible while the dimension filter excludes its
+    // matching row; `RELATED` still reads that row for the fact key.
+    let src = "CALCULATE(SUMX(Fact, RELATED(Dim[Amount])), Dim[Key] = 1, CROSSFILTER(Dim[Key], Fact[Key], NONE))";
+    let expr = parse_expression(src).expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    assert_eq!(evaluator.evaluate(&bound).expect("evaluate"), Scalar::Decimal(20.0));
+}

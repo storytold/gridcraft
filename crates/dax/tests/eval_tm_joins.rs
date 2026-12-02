@@ -401,8 +401,11 @@ fn filters_returns_direct_filter_values() {
 
 #[test]
 fn filters_ignores_cross_filters() {
-    // Filtering Amount does not directly filter Region, so FILTERS still sees every region.
-    assert_eq!(eval("CALCULATE ( COUNTROWS ( FILTERS ( Sales[Region] ) ), Sales[Amount] <> 15 )"), Ok(Scalar::Integer(3)));
+    // A filter on Amount reaches Region only as a cross filter: it removes the other three rows,
+    // which VALUES reflects, but it is not a direct filter on Region, and FILTERS reports only
+    // direct filters. Amount <> 15 could not show this because every row satisfies it.
+    assert_eq!(eval("CALCULATE ( COUNTROWS ( FILTERS ( Sales[Region] ) ), Sales[Amount] = 40 )"), Ok(Scalar::Integer(3)));
+    assert_eq!(eval("CALCULATE ( COUNTROWS ( VALUES ( Sales[Region] ) ), Sales[Amount] = 40 )"), Ok(Scalar::Integer(1)));
 }
 
 #[test]

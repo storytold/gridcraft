@@ -217,6 +217,15 @@ fn rownumber_numbers_rows_in_order() {
     assert_eq!(scalar("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount])))"), Scalar::Decimal(15.0));
     assert_eq!(scalar("MAXX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount])))"), Scalar::Integer(5));
     assert_eq!(scalar("MINX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount])))"), Scalar::Integer(1));
+    // The tied Amount=20 rows must be numbered by their own row, so a unique secondary key pins
+    // the mapping: Quantity 5, 8, 2, 1, 4 orders within the fixture as 10 -> 1, 20/4 -> 2,
+    // 20/8 -> 3, 30 -> 4, 40 -> 5. A sum cannot see the two tied rows swapping numbers.
+    let numbered = eval_table("ADDCOLUMNS(Sales, \"N\", ROWNUMBER(Sales, ORDERBY(Sales[Amount], Sales[Quantity])))").expect("row numbers");
+    assert_eq!(
+        numbered.column(numbered.column_index("N").expect("number column")),
+        vec![Scalar::Integer(1), Scalar::Integer(4), Scalar::Integer(3), Scalar::Integer(5), Scalar::Integer(2)],
+        "each row keeps its own number: East 10 -> 1, West 30 -> 4, East 20/8 -> 3, North 40 -> 5, South 20/4 -> 2"
+    );
     // Descending order reverses the numbering: [5, 2, 3, 1, 4], so the weighted sum is
     // 10*5 + 30*2 + 20*3 + 40*1 + 20*4 = 290.
     assert_eq!(scalar("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount], DESC)) * Sales[Amount])"), Scalar::Decimal(290.0));
@@ -224,6 +233,52 @@ fn rownumber_numbers_rows_in_order() {
     // becoming an extra constant sort key.
     assert_eq!(scalar("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount], 0)) * Sales[Amount])"), Scalar::Decimal(290.0));
     assert_eq!(scalar("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount], 1)) * Sales[Amount])"), Scalar::Decimal(430.0));
+}
+
+#[test]
+fn rank_defaults_to_the_ordering_columns_not_the_whole_table() {
+    // Without a `Relation` argument the default relation is ALLSELECTED of the ORDERBY (and
+    // PARTITIONBY) columns, so the two Amount=20 rows share one relation row and both rank 2:
+    // [1, 3, 2, 4, 2]. The whole model table would number them 2 and 3 and skip to 4.
+    let ranked = eval_table("ADDCOLUMNS(Sales, \"R\", RANK(ORDERBY(Sales[Amount])))").expect("default relation");
+    assert_eq!(
+        ranked.column(ranked.column_index("R").expect("rank column")),
+        vec![Scalar::Integer(1), Scalar::Integer(3), Scalar::Integer(2), Scalar::Integer(4), Scalar::Integer(2)],
+        "the default relation holds distinct amounts only"
+    );
+}
+
+#[test]
+fn rownumber_rejects_an_identity_that_matches_several_rows() {
+    // Two identical rows cannot be told apart, and ROWNUMBER numbers rows individually: picking
+    // the first match would silently number both rows 1. RANK keeps the tie, where both rows rank
+    // the same, so only ROWNUMBER rejects the unresolved identity.
+    let scratch = ModelTable {
+        name: "Scratch".into(),
+        columns: vec![
+            ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+            ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+        ],
+        rows: vec![
+            vec![Scalar::String("East".into()), Scalar::Integer(10)],
+            vec![Scalar::String("East".into()), Scalar::Integer(10)],
+            vec![Scalar::String("West".into()), Scalar::Integer(20)],
+        ],
+    };
+    let mut model = model();
+    model.tables.push(scratch);
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate_table(&bound)
+    };
+    let error = run("ADDCOLUMNS(Scratch, \"N\", ROWNUMBER(Scratch, ORDERBY(Scratch[Amount])))").expect_err("ambiguous identity");
+    assert!(error.to_string().contains("more than one relation row"), "{error}");
+
+    let ranked = run("ADDCOLUMNS(Scratch, \"R\", RANK(Scratch, ORDERBY(Scratch[Amount])))").expect("a RANK tie is valid");
+    assert_eq!(ranked.column(ranked.column_index("R").expect("rank column")), vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(3)]);
 }
 
 #[test]
@@ -301,9 +356,9 @@ fn rank_partitions_text_case_insensitively() {
 
 #[test]
 fn rank_is_blank_when_the_current_row_is_not_in_the_relation() {
-    // "If a match cannot be found then the rank is blank" (RANK docs). The relation keeps only
-    // West rows, so the East/North/South rows have no rank; a surrounding ADDCOLUMNS must not
-    // abort.
+    // "If a match cannot be found then the rank is blank" (RANK docs), and ROWNUMBER's documented
+    // unmatched-row result is BLANK too. The relation keeps only West rows, so the
+    // East/North/South rows have no rank or number; a surrounding ADDCOLUMNS must not abort.
     let ranked = eval_table(
         "ADDCOLUMNS(Sales, \"R\", RANK(FILTER(Sales, Sales[Region] = \"West\"), ORDERBY(Sales[Amount]), MATCHBY(Sales[Amount], Sales[Region])))",
     )
@@ -311,6 +366,15 @@ fn rank_is_blank_when_the_current_row_is_not_in_the_relation() {
     assert_eq!(
         ranked.column(ranked.column_index("R").expect("rank column")),
         vec![Scalar::Blank, Scalar::Integer(1), Scalar::Blank, Scalar::Blank, Scalar::Blank]
+    );
+    let numbered = eval_table(
+        "ADDCOLUMNS(Sales, \"N\", ROWNUMBER(FILTER(Sales, Sales[Region] = \"West\"), ORDERBY(Sales[Amount]), MATCHBY(Sales[Amount], Sales[Region])))",
+    )
+    .expect("ROWNUMBER with an unmatched row");
+    assert_eq!(
+        numbered.column(numbered.column_index("N").expect("number column")),
+        vec![Scalar::Blank, Scalar::Integer(1), Scalar::Blank, Scalar::Blank, Scalar::Blank],
+        "an unmatched row is BLANK, not an error"
     );
 }
 
@@ -345,11 +409,10 @@ fn rank_matches_the_current_row_within_its_partition() {
 #[test]
 fn rank_is_blank_without_a_current_row() {
     // "RANK returns a blank value for total rows": outside a row context and without a
-    // single-value filter there is no row to rank.
+    // single-value filter there is no row to rank. ROWNUMBER's unmatched row is BLANK too.
     assert_eq!(eval("RANK(SKIP, Sales, ORDERBY(Sales[Amount]))"), Ok(Scalar::Blank));
     assert_eq!(eval("RANK(\"SKIP\", Sales, ORDERBY(Sales[Amount]))"), Ok(Scalar::Blank));
-    // ROWNUMBER has no blank contract: it needs the current row.
-    assert!(eval("ROWNUMBER(Sales, ORDERBY(Sales[Amount]))").is_err());
+    assert_eq!(eval("ROWNUMBER(Sales, ORDERBY(Sales[Amount]))"), Ok(Scalar::Blank));
 }
 
 #[test]

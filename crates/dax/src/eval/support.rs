@@ -437,15 +437,24 @@ pub(crate) fn lcm(a: i64, b: i64) -> Option<i64> {
 pub(crate) fn aggregate_values(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     // Plain aggregations take numeric values only: DAX specifies that SUM/AVERAGE/MIN/MAX/PRODUCT
     // ignore logicals and text instead of coercing them. The `*A` variants below keep their own
-    // coercion and read `values` directly.
-    let numbers: Vec<f64> = values
-        .iter()
-        .filter(|value| matches!(value, Scalar::Integer(_) | Scalar::Currency(_) | Scalar::Decimal(_) | Scalar::DateTime(_)))
-        .filter_map(Scalar::to_number)
-        .collect();
+    // coercion and read `values` directly. Only SUM, AVERAGE and PRODUCT need the `f64` projection;
+    // building it for COUNT/MIN/MAX/distinct counts would allocate and scan for nothing.
+    let numbers = || {
+        values
+            .iter()
+            .filter(|value| matches!(value, Scalar::Integer(_) | Scalar::Currency(_) | Scalar::Decimal(_) | Scalar::DateTime(_)))
+            .filter_map(Scalar::to_number)
+            .collect::<Vec<f64>>()
+    };
     match name.to_ascii_uppercase().as_str() {
-        "SUM" => Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().sum()) }),
-        "AVERAGE" => Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().sum::<f64>() / numbers.len() as f64) }),
+        "SUM" => {
+            let numbers = numbers();
+            Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().sum()) })
+        }
+        "AVERAGE" => {
+            let numbers = numbers();
+            Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().sum::<f64>() / numbers.len() as f64) })
+        }
         "AVERAGEA" => {
             // Every row counts: text (numeric or not) counts as 0, TRUE/FALSE as 1/0, and a BLANK
             // cell as 0, so it stays in the denominator — Microsoft's example averages 1, 20,
@@ -463,7 +472,10 @@ pub(crate) fn aggregate_values(name: &str, values: &[Scalar]) -> Result<Scalar, 
                 .sum();
             Ok(Scalar::Decimal(sum / values.len() as f64))
         }
-        "PRODUCT" => Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().product()) }),
+        "PRODUCT" => {
+            let numbers = numbers();
+            Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().product()) })
+        }
         "MIN" | "MAX" => {
             // The winner keeps its own type — a date column answers a DateTime and an integer
             // column an Integer — so this cannot read the `f64` projection the sum-like

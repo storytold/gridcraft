@@ -595,8 +595,13 @@ fn topnskip_returns_exactly_the_requested_rows() {
 }
 
 #[test]
-fn topnskip_requires_lineage_when_skipping() {
-    assert!(error("TOPNSKIP(1, 1, SUMMARIZE(Sales, Sales[Region]), Sales[Region], 0)").contains("lineage"));
+fn topnskip_skips_grouped_inputs_without_lineage() {
+    // `SUMMARIZE` records its column origins but no table-wide lineage. Skipping rows from a
+    // grouped result is still well-defined, and the extension `[Total]` is the documented sort
+    // key for such a table, so the skip must not be rejected for the missing lineage.
+    let table = eval_table("TOPNSKIP(1, 1, SUMMARIZE(Sales, Sales[Region], \"Total\", SUM(Sales[Amount])), [Total], 0)").expect("grouped topnskip");
+    assert_columns(&table, &["Region", "Total"]);
+    assert_eq!(table.rows, vec![vec![text("East"), money(45.0)]], "totals descending: 50 is skipped, then 45");
 }
 
 #[test]
@@ -637,6 +642,47 @@ fn summarize_columns_without_expressions_keeps_only_existing_combinations() {
     assert!(!table.rows.iter().any(|row| row == &vec![text("West"), text("Gadget")]), "no invented pair: {:?}", table.rows);
     assert!(table.rows.iter().any(|row| row == &vec![text("East"), text("Widget")]));
     assert_eq!(table.rows.len(), 5, "one row per existing pair: {:?}", table.rows);
+}
+
+#[test]
+fn summarize_columns_auto_exists_before_evaluating_extensions() {
+    // Grid holds only the diagonal pairs (1,1) and (2,2). Same-table auto-exist applies to the
+    // group columns before any extension, so the constant `N` must not keep the nonexistent
+    // (1,2) and (2,1) pairs that the cross product of the independent domains would produce.
+    let mut model = DataModel {
+        tables: vec![table("Grid", vec![column("A", "Int64"), column("B", "Int64")], vec![vec![int(1), int(1)], vec![int(2), int(2)]])],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expression = parse_expression("SUMMARIZECOLUMNS(Grid[A], Grid[B], \"N\", 1)").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expression).expect("bind");
+    let table = evaluator.evaluate_table(&bound).expect("summarize columns");
+    assert_eq!(
+        table.rows,
+        vec![vec![int(1), int(1), int(1)], vec![int(2), int(2), int(1)]],
+        "the constant extension cannot invent a pair the table does not hold"
+    );
+}
+
+#[test]
+fn summarize_columns_caps_existing_pairs_not_the_cross_product() {
+    // 501 diagonal (A,B) pairs: the independent domains multiply to 251001, over the 250000 row
+    // cap, while only 501 tuples exist. The cap must count the same-table auto-exist result.
+    let rows = (0..501).map(|value| vec![int(value), int(value)]).collect();
+    let mut model = DataModel {
+        tables: vec![table("Grid", vec![column("A", "Int64"), column("B", "Int64")], rows)],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expression = parse_expression("SUMMARIZECOLUMNS(Grid[A], Grid[B])").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expression).expect("bind");
+    let table = evaluator.evaluate_table(&bound).expect("summarize columns");
+    assert_eq!(table.rows.len(), 501, "one row per existing diagonal pair");
+    assert!(table.rows.iter().all(|row| row[0] == row[1]), "every emitted row is a real pair");
 }
 
 #[test]
@@ -893,9 +939,11 @@ fn issue_subtotal_marks_only_the_rolled_up_rows() {
     let table = eval_table("SUMMARIZE(Sales, ROLLUP(Sales[Region]), \"IsSubtotal\", ISSUBTOTAL(Sales[Region]))").expect("issue subtotal");
     assert_columns(&table, &["Region", "IsSubtotal"]);
     assert_eq!(table.rows.len(), 5, "four regions plus the grand total");
-    // Detail rows are FALSE; the blank-region grand total is the only subtotal row.
-    let flags: Vec<&Scalar> = table.rows.iter().map(|row| &row[1]).collect();
-    assert_eq!(flags.iter().filter(|flag| ***flag == Scalar::Boolean(true)).count(), 1);
+    // Detail rows are FALSE — not BLANK — including the real blank region; the blank-region
+    // grand total is the only subtotal row.
+    for detail in &table.rows[..table.rows.len() - 1] {
+        assert_eq!(detail[1], Scalar::Boolean(false), "a detail row must carry FALSE: {detail:?}");
+    }
     assert_eq!(table.rows.last().expect("grand total")[1], Scalar::Boolean(true));
 }
 

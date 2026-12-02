@@ -161,6 +161,18 @@ fn first_and_last_accept_reset_zero_and_reject_nonzero() {
 }
 
 #[test]
+fn first_and_last_reject_a_partition_reset() {
+    // `HIGHESTPARENT`/`LOWESTPARENT` reset at a hierarchy level. The flat axis has no hierarchy, so
+    // the clause is refused instead of ranking the whole axis and returning another partition's
+    // boundary row.
+    for reset in ["HIGHESTPARENT", "LOWESTPARENT"] {
+        let source = format!("ADDCOLUMNS(Sales, \"R\", FIRST(Sales[Amount], ROWS, ORDERBY(Sales[Amount]), DEFAULT, {reset}))");
+        let error = eval_table(&source).expect_err("a parent reset is unsupported");
+        assert!(error.contains("reset"), "{source}: {error}");
+    }
+}
+
+#[test]
 fn first_and_last_do_not_need_a_unique_current_row() {
     // Duplicate axis values only make the *position* ambiguous: FIRST/LAST need the ordered axis
     // alone, so an iterator over such a table still evaluates them.
@@ -446,6 +458,10 @@ fn first_and_last_apply_each_orderby_direction() {
     };
     assert_eq!(run("ADDCOLUMNS(Sales, \"R\", FIRST(Sales[V], ROWS, ORDERBY(Sales[G], ASC, Sales[V], DESC)))"), Scalar::Integer(2));
     assert_eq!(run("ADDCOLUMNS(Sales, \"R\", LAST(Sales[V], ROWS, ORDERBY(Sales[G], ASC, Sales[V], DESC)))"), Scalar::Integer(1));
+    // Read the first key itself: sorting by V alone would put a B row at each end, so these pin
+    // the G-ascending ordering instead of letting the duplicate V values stand in for it.
+    assert_eq!(run("ADDCOLUMNS(Sales, \"R\", FIRST(Sales[G], ROWS, ORDERBY(Sales[G], ASC, Sales[V], DESC)))"), Scalar::String("A".into()));
+    assert_eq!(run("ADDCOLUMNS(Sales, \"R\", LAST(Sales[G], ROWS, ORDERBY(Sales[G], ASC, Sales[V], DESC)))"), Scalar::String("B".into()));
     // A single key with its own direction, spelled with a keyword and with the documented `1`.
     assert_eq!(run("ADDCOLUMNS(Sales, \"R\", FIRST(Sales[V], ROWS, ORDERBY(Sales[V], DESC)))"), Scalar::Integer(2));
     assert_eq!(run("ADDCOLUMNS(Sales, \"R\", FIRST(Sales[V], ROWS, ORDERBY(Sales[V], 1)))"), Scalar::Integer(1));
