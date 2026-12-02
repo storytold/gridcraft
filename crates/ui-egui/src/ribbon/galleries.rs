@@ -107,6 +107,7 @@ pub(super) fn cell_style_gallery(app: &mut SheetApp, ui: &mut Ui) {
                 let label = app.ui.language.tr(n);
                 let st = gridcraft_engine::cmd::format::builtin_cell_style(n, &wb.theme).unwrap_or_default();
                 let (r, resp) = ui.allocate_exact_size(vec2(82.0, 24.0), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
                 let fill = st
                     .fill
                     .fg
@@ -152,6 +153,8 @@ mod tests {
     use super::cell_style_gallery;
     use crate::SheetApp;
     use crate::i18n::Language;
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    use serde_json::json;
 
     /// Every text a frame painted, at any depth.
     fn painted_text(shape: &egui::Shape, out: &mut Vec<String>) {
@@ -187,5 +190,28 @@ mod tests {
             assert!(texts.iter().any(|t| t == translated), "the gallery paints {translated:?}; painted: {texts:?}");
             assert!(!texts.iter().any(|t| t == english), "the gallery no longer paints {english:?}");
         }
+    }
+
+    /// Each swatch is a button named with its translated label, and activating it applies the
+    /// English built-in style (`home.cellStyle`'s key), not the painted translation (#4249).
+    #[test]
+    fn gallery_swatches_are_named_buttons_and_activate_their_builtin_style() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("app.language.set", json!({"language": "ja"})).unwrap();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 800.0))
+            .allow_missing_glyphs()
+            .build_ui_state(|ui, app: &mut SheetApp| cell_style_gallery(app, ui), app);
+        h.run_steps(2);
+        let label = Language::Ja.tr("Heading 1");
+        let swatch = h.get_by_label(label);
+        assert_eq!(swatch.accesskit_node().role(), egui::accesskit::Role::Button, "the swatch is a button");
+        swatch.click();
+        h.run_steps(2);
+        let cell = h.state_mut().session.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        assert_eq!(cell["style"]["font"]["size"], json!(15.0), "Heading 1's size");
+        assert_eq!(cell["style"]["font"]["bold"], json!(true), "Heading 1's weight");
     }
 }
