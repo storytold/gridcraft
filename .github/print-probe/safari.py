@@ -44,6 +44,38 @@ on run argv
                 end repeat
                 return "page-control-unavailable"
             end if
+            if actionName is "confirm-webpage" then
+                repeat with windowIndex from 1 to count of windows
+                    set browserWindow to window windowIndex
+                    if name of browserWindow is "Parent page control" then
+                        set pageControls to entire contents of browserWindow
+                        set confirmedPrompt to false
+                        repeat with controlItem in pageControls
+                            set targetControl to contents of controlItem
+                            if role of targetControl is "AXStaticText" then
+                                try
+                                    if (value of targetControl as text) begins with "This webpage is trying to print." then set confirmedPrompt to true
+                                end try
+                                try
+                                    if (name of targetControl as text) begins with "This webpage is trying to print." then set confirmedPrompt to true
+                                end try
+                            end if
+                        end repeat
+                        if confirmedPrompt then
+                            repeat with controlItem in pageControls
+                                set targetControl to contents of controlItem
+                                if role of targetControl is "AXButton" then
+                                    if name of targetControl is "Print" and enabled of targetControl then
+                                        click targetControl
+                                        return "confirmed-webpage"
+                                    end if
+                                end if
+                            end repeat
+                        end if
+                    end if
+                end repeat
+                return "no-webpage-confirmation"
+            end if
             set panel to missing value
             repeat with windowIndex from 1 to count of windows
                 set browserWindow to window windowIndex
@@ -96,11 +128,16 @@ def native_sheet(action):
 
 def wait_sheet(name, visible):
     deadline = time.monotonic() + 35
+    confirmed = False
     while time.monotonic() < deadline:
         state = native_sheet("inspect")
         if (state == "print-sheet") == visible:
             print(f"{name}: {state}", flush=True)
             return
+        if visible and not confirmed and name in COLORS:
+            confirmed = native_sheet("confirm-webpage") == "confirmed-webpage"
+            if confirmed:
+                print(f"{name}: accepted Safari's per-print webpage confirmation", flush=True)
         time.sleep(0.35)
     snapshot(RESULTS / f"{name}-timeout.png")
     raise TimeoutError(f"{name}: expected Safari sheet visible={visible}; observed {state}")
