@@ -122,11 +122,49 @@ fn language_reorders_only_the_han_faces() {
     let keys = |han| fallback_faces(han).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
     assert_eq!(
         keys(HanOrder::Japanese),
-        ["sys-cjk-han-ja", "sys-cjk-han-zh", "sys-cjk-hangul", "sys-thai", "sys-lao", "sys-hebrew", "sys-arabic", "sys-symbols", "sys-symbols-2"]
+        [
+            "sys-cjk-han-ja",
+            "sys-cjk-han-zh",
+            "sys-cjk-hangul",
+            "sys-thai",
+            "sys-lao",
+            "sys-hebrew",
+            "sys-arabic",
+            "sys-devanagari",
+            "sys-bengali",
+            "sys-gurmukhi",
+            "sys-gujarati",
+            "sys-odia",
+            "sys-tamil",
+            "sys-telugu",
+            "sys-kannada",
+            "sys-malayalam",
+            "sys-symbols",
+            "sys-symbols-2"
+        ]
     );
     assert_eq!(
         keys(HanOrder::Chinese),
-        ["sys-cjk-han-zh", "sys-cjk-han-ja", "sys-cjk-hangul", "sys-thai", "sys-lao", "sys-hebrew", "sys-arabic", "sys-symbols", "sys-symbols-2"]
+        [
+            "sys-cjk-han-zh",
+            "sys-cjk-han-ja",
+            "sys-cjk-hangul",
+            "sys-thai",
+            "sys-lao",
+            "sys-hebrew",
+            "sys-arabic",
+            "sys-devanagari",
+            "sys-bengali",
+            "sys-gurmukhi",
+            "sys-gujarati",
+            "sys-odia",
+            "sys-tamil",
+            "sys-telugu",
+            "sys-kannada",
+            "sys-malayalam",
+            "sys-symbols",
+            "sys-symbols-2"
+        ]
     );
     assert_eq!(HanOrder::of(Language::Ja), HanOrder::Japanese);
     for l in [Language::En, Language::Zh, Language::Ko, Language::Ru, Language::PtBr, Language::De, Language::Cs, Language::Fr, Language::Tr] {
@@ -185,7 +223,7 @@ fn fallback_covers_its_script() {
     // face or the optional craft-fonts input provides one; the printed skip is a recorded
     // gate, and a present face that is not wired in fails.
     type Case = (&'static str, Vec<(String, u32)>, &'static str);
-    let cases: [Case; 11] = [
+    let cases: [Case; 20] = [
         ("sys-cjk-han-ja", cjk_han_japanese(), "カテゴリ"),
         // Chinese uses a system Han face or the native-only permitted LXGW craft face; the
         // barred Noto CJK collection never supplies it.
@@ -195,6 +233,16 @@ fn fallback_covers_its_script() {
         ("sys-lao", lao(), "ພາສາລາວ"),
         ("sys-hebrew", hebrew(), "עברית"),
         ("sys-arabic", arabic(), "العربية١٢٣"),
+        // Indian scripts, each with a conjunct or a vowel sign the shaper has to place.
+        ("sys-devanagari", indic(Indic::Devanagari), "हिन्दी क्षेत्र"),
+        ("sys-bengali", indic(Indic::Bengali), "বাংলা ক্ষেত্র"),
+        ("sys-gurmukhi", indic(Indic::Gurmukhi), "ਪੰਜਾਬੀ"),
+        ("sys-gujarati", indic(Indic::Gujarati), "ગુજરાતી"),
+        ("sys-odia", indic(Indic::Odia), "ଓଡ଼ିଆ"),
+        ("sys-tamil", indic(Indic::Tamil), "தமிழ் கொண்டு"),
+        ("sys-telugu", indic(Indic::Telugu), "తెలుగు"),
+        ("sys-kannada", indic(Indic::Kannada), "ಕನ್ನಡ"),
+        ("sys-malayalam", indic(Indic::Malayalam), "മലയാളം"),
         ("craft-noto-sans-arabic", Vec::new(), "مرحبا"),
         ("craft-noto-sans-georgian", Vec::new(), "ქართული"),
         ("ui", candidates(UI), "Русский"),
@@ -529,5 +577,83 @@ fn cell_roles_carry_the_gap_of_the_face_they_draw_with() {
         let want = first.map_or(0.0, |fd| crate::theme::line_gap_share(fd)) * 10.0;
         let got = crate::fonts::line_gap(&egui::FontId::new(10.0, family));
         assert!((got - want).abs() < 1e-3, "{role}: {got} against {want}");
+    }
+}
+
+#[test]
+fn indic_text_is_shaped_not_drawn_letter_by_letter() {
+    // epaint shapes each run with harfrust, so with a face in the chain a conjunct is one glyph
+    // and a split vowel sign is drawn on both sides of its consonant. Drawn per character, क्ष
+    // would show three glyphs (क, a visible virama, ष) and கொ two.
+    let ctx = egui::Context::default();
+    ctx.set_fonts(font_definitions());
+    let mut out = ctx.run_ui(egui::RawInput::default(), |_ui| {});
+    out.textures_delta.clear(); // nothing consumes the atlas in a headless test
+    let drawn = |text: &str| {
+        let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), FontId::proportional(14.0), Color32::BLACK));
+        galley.rows.iter().flat_map(|r| r.glyphs.iter()).filter(|g| g.uv_rect.size.x > 0.0).count()
+    };
+    let has = |script| indic(script).iter().any(|(p, _)| std::path::Path::new(p).exists());
+    if has(Indic::Devanagari) {
+        assert_eq!(drawn("क्ष"), 1, "क + virama + ष forms the conjunct क्ष");
+    }
+    if has(Indic::Tamil) {
+        // Shaped, the split vowel sign is either drawn on both sides of க (3 glyphs) or ligated with
+        // it (1, Nirmala UI); one glyph per code point (2) means no shaping.
+        assert_ne!(drawn("கொ"), 2, "the vowel sign ொ is shaped around க");
+    }
+}
+
+#[test]
+fn indic_faces_are_regular_weight() {
+    // A family collection's face order is not alphabetical by weight (macOS's Kohinoor Gujarati
+    // starts with Bold, Noto Sans Kannada with Thin), so each candidate names its Regular face.
+    use skrifa::MetadataProvider;
+    let scripts = [
+        Indic::Devanagari,
+        Indic::Bengali,
+        Indic::Gurmukhi,
+        Indic::Gujarati,
+        Indic::Odia,
+        Indic::Tamil,
+        Indic::Telugu,
+        Indic::Kannada,
+        Indic::Malayalam,
+    ];
+    for script in scripts {
+        for (path, index) in indic(script) {
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let Ok(font) = skrifa::FontRef::from_index(&bytes, index) else { continue };
+            let weight = font.attributes().weight.value();
+            assert!((350.0..=500.0).contains(&weight), "{script:?}: {path} face {index} has weight {weight}");
+        }
+    }
+}
+
+#[test]
+fn indic_faces_reach_fedora_and_flatpak_layouts() {
+    // Fedora installs only the variable Noto Sans faces; a Flatpak sees the host's fonts under
+    // /run/host. Missing either leaves the interface in tofu boxes there.
+    let cases = [
+        (Indic::Devanagari, "Devanagari"),
+        (Indic::Bengali, "Bengali"),
+        (Indic::Gurmukhi, "Gurmukhi"),
+        (Indic::Gujarati, "Gujarati"),
+        (Indic::Odia, "Oriya"),
+        (Indic::Tamil, "Tamil"),
+        (Indic::Telugu, "Telugu"),
+        (Indic::Kannada, "Kannada"),
+        (Indic::Malayalam, "Malayalam"),
+    ];
+    for (script, noto) in cases {
+        let paths: Vec<String> = indic(script).into_iter().map(|(path, _)| path).collect();
+        for expected in [
+            format!("/usr/share/fonts/google-noto-vf/NotoSans{noto}[wght].ttf"),
+            format!("/run/host/fonts/google-noto-vf/NotoSans{noto}[wght].ttf"),
+            format!("/run/host/fonts/truetype/noto/NotoSans{noto}-Regular.ttf"),
+            format!("/run/host/local-fonts/noto/NotoSans{noto}-Regular.ttf"),
+        ] {
+            assert!(paths.contains(&expected), "{script:?} doesn't probe {expected}");
+        }
     }
 }
