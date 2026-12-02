@@ -109,17 +109,17 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
             let count = g.stops.len();
             let mut remove = None;
             let mut editing = false;
-            for i in 0..count {
+            for (i, stop) in g.stops.iter_mut().enumerate().take(count) {
                 ui.horizontal(|ui| {
                     // Each control names the stop it edits: "×" alone says nothing in a row of stops.
                     let stop_name = format!("{}{}", lang.tr("Gradient|Stop"), i + 1);
                     ui.label(stop_name.as_str());
-                    gradient_color_button(ui, &mut g.stops[i].color, theme, &format!("{} {}", stop_name, lang.tr("Fill Color")));
-                    let mut pct = g.stops[i].position * 100.0;
+                    gradient_color_button(ui, &mut stop.color, theme, &format!("{} {}", stop_name, lang.tr("Fill Color")));
+                    let mut pct = stop.position * 100.0;
                     let resp = ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%"));
                     ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(stop_name.clone()));
                     if resp.changed() {
-                        g.stops[i].position = pct / 100.0;
+                        stop.position = pct / 100.0;
                     }
                     // Keyboard changes set `changed` but not `dragged`; keep the row bound to
                     // the same stop while its slider still owns focus as well.
