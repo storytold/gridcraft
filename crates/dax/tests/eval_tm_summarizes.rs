@@ -412,7 +412,8 @@ fn groupby_aggregates_the_current_group() {
 fn summarize_columns_performs_context_transition() {
     // Inside the row context of Sales each row filters all its columns, so only its own product
     // remains in a nested SUMMARIZECOLUMNS. Without context transition every row would see two.
-    assert_eq!(eval("MAXX(Sales, COUNTROWS(SUMMARIZECOLUMNS(Sales[Product])))"), Ok(money(1.0)));
+    // MAX keeps the winning value's own type, so the row count answers as a whole number.
+    assert_eq!(eval("MAXX(Sales, COUNTROWS(SUMMARIZECOLUMNS(Sales[Product])))"), Ok(int(1)));
 }
 
 #[test]
