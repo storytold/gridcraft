@@ -175,8 +175,7 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             sh.controls.iter_mut().for_each(|o| o.id = fresh());
             // A stroke's `a16:creationId` names it in the saved file, so the copy's ink gets keys
             // free of every key the workbook holds and of the copies made here.
-            let mut held: std::collections::HashSet<String> =
-                cx.wb.sheets.iter().flat_map(|s| s.shapes.iter()).filter_map(|x| x.ink.as_ref()).filter_map(|i| i.key.clone()).collect();
+            let mut held = held_ink_keys(&cx.wb);
             for shape in sh.shapes.iter_mut() {
                 let Some(ink) = shape.ink.as_mut() else { continue };
                 let key = gridcraft_model::ink_creation_id_free(|k| held.contains(k));
@@ -295,4 +294,41 @@ pub(super) fn step_sheet(s: &mut Session, dir: isize) -> Result<Json> {
     }
     // No visible sheet in this direction: keep the current sheet and its selection.
     ok()
+}
+
+/// Creation ids as they are written to the file: lowercase GUIDs only, so a key restored from a
+/// hand-edited JSON workbook still collides with the key a copy would mint.
+fn held_ink_keys(wb: &gridcraft_model::Workbook) -> std::collections::HashSet<String> {
+    wb.sheets
+        .iter()
+        .flat_map(|s| s.shapes.iter())
+        .filter_map(|x| x.ink.as_ref())
+        .filter_map(|i| i.key.as_deref().and_then(gridcraft_model::ink_guid))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::held_ink_keys;
+    use gridcraft_model::{Anchor, Color, InkStyle, Shape, ShapeKind, Sheet, Workbook};
+
+    #[test]
+    fn an_uppercase_held_key_is_canonicalized_before_copying() {
+        const GUID: &str = "{AAAAAAAA-1111-4111-8111-111111111111}";
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::Ink,
+            anchor: Anchor::default(),
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: String::new(),
+            format: Default::default(),
+            rotation: 0.0,
+            math: Default::default(),
+            ink: Some(InkStyle { key: Some(GUID.into()), ..InkStyle::default() }),
+        });
+        let wb = Workbook { sheets: vec![std::sync::Arc::new(sheet)], ..Default::default() };
+        assert!(held_ink_keys(&wb).contains("{aaaaaaaa-1111-4111-8111-111111111111}"));
+    }
 }

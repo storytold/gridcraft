@@ -90,43 +90,43 @@ pub(super) fn ink_parts(cx: &mut Ctx<'_>) -> Arc<HashSet<String>> {
 /// markup cannot be used; the caller warns and falls back to the picture.
 pub(super) fn read(
     cx: &mut Ctx<'_>,
-    drawing_objects: &[El],
     rels: &[Rel],
     content_part: &El,
     sheet: &Sheet,
     anchor: gridcraft_model::Anchor,
     declared: &HashSet<String>,
 ) -> Vec<Shape> {
-    read_traces(cx, drawing_objects, rels, content_part, sheet, anchor, declared).unwrap_or_default()
+    read_traces(cx, rels, content_part, sheet, anchor, declared).unwrap_or_default()
 }
 
 /// Every trace below `el` in document order: a bare `<trace>` and the traces inside nested
-/// `<traceGroup>`s, to a bounded depth. False when the part holds too many traces or nests too
-/// deeply to be a mark.
-fn collect_traces<'a>(el: &'a El, depth: u8, out: &mut Vec<&'a El>) -> bool {
+/// `<traceGroup>`s, to a bounded depth. Each entry carries the `contextRef` in force at that
+/// trace: the group's when the trace names none, as InkML defines by inheritance. False when the
+/// part holds too many traces or nests too deeply to be a mark.
+fn collect_traces<'a>(el: &'a El, context: Option<&'a str>, depth: u8, out: &mut Vec<(&'a El, Option<&'a str>)>) -> bool {
     if depth > MAX_TRACE_DEPTH {
         return false;
     }
     for child in &el.children {
         match child.name.as_str() {
             "trace" => {
-                out.push(child);
+                out.push((child, child.attr("contextRef").or(context)));
                 if out.len() > MAX_TRACES {
                     return false;
                 }
             }
-            "traceGroup" if !collect_traces(child, depth + 1, out) => return false,
+            "traceGroup" if !collect_traces(child, child.attr("contextRef").or(context), depth + 1, out) => return false,
             _ => {}
         }
     }
     true
 }
 
-/// The traces of a part in document order. A part with more than [`MAX_TRACES`] strokes is
-/// refused: it is a drawing, not a mark.
-fn traces(root: &El) -> Option<Vec<&El>> {
+/// The traces of a part in document order, each with its effective `contextRef`. A part with more
+/// than [`MAX_TRACES`] strokes is refused: it is a drawing, not a mark.
+fn traces(root: &El) -> Option<Vec<(&El, Option<&str>)>> {
     let mut out = Vec::new();
-    if !collect_traces(root, 0, &mut out) || out.is_empty() {
+    if !collect_traces(root, None, 0, &mut out) || out.is_empty() {
         return None;
     }
     Some(out)
@@ -136,7 +136,6 @@ fn traces(root: &El) -> Option<Vec<&El>> {
 /// part is missing, undeclared or unreadable, so the caller falls back to the picture.
 fn read_traces(
     cx: &mut Ctx<'_>,
-    drawing_objects: &[El],
     rels: &[Rel],
     content_part: &El,
     sheet: &Sheet,
@@ -169,19 +168,24 @@ fn read_traces(
     // this part's own GUID consumes its reservation but can never take a key an earlier stroke
     // already owns — that `insert` is false (a copied sheet, another tool's file), and this
     // part's first trace mints a free one instead.
-    reserve_other_part_guids(drawing_objects, content_part, &mut cx.ink_reserved);
-    let part_key = creation_id_of(content_part).filter(|key| {
-        cx.ink_reserved.remove(key);
-        cx.ink_keys.insert(key.clone())
-    });
+    // Decode and validate the whole part before claiming its GUID: a part that fails on a later
+    // trace is discarded for its picture, and must not keep the id a readable part carries.
     let mut total = 0usize;
-    let mut shapes = Vec::new();
-    for (i, trace) in traces(&root)?.into_iter().enumerate() {
-        let (points, pressure) = decode(trace, definitions)?;
+    let mut decoded = Vec::new();
+    for (trace, context) in traces(&root)? {
+        let (points, pressure) = decode(trace, context, definitions)?;
         total = total.checked_add(points.len())?;
         if total > MAX_POINTS {
             return None;
         }
+        decoded.push((points, pressure));
+    }
+    let part_key = creation_id_of(content_part).filter(|key| {
+        cx.ink_reserved.remove(key);
+        cx.ink_keys.insert(key.clone())
+    });
+    let mut shapes = Vec::new();
+    for (i, (points, pressure)) in decoded.into_iter().enumerate() {
         let mut image = style.clone();
         // The part's GUID names the first stroke and is kept for the hidden sheet's extras lookup;
         // a part without a valid GUID, and every later trace in one part, gets a free key past
@@ -222,9 +226,15 @@ fn anchor_for(content_part: &El, base: gridcraft_model::Anchor, sheet: &Sheet) -
     let width = ext.map(|e| emu_px(e.attr_i64("cx"))).unwrap_or(0.0);
     let height = ext.map(|e| emu_px(e.attr_i64("cy"))).unwrap_or(0.0);
     let off = xf.child("off");
-    let x = off.map(|o| emu_px(o.attr_i64("x"))).unwrap_or(0.0);
-    let y = off.map(|o| emu_px(o.attr_i64("y"))).unwrap_or(0.0);
-    let (cell, dx, dy) = if x > 0.0 || y > 0.0 {
+    let raw_x = off.and_then(|o| o.attr_i64("x"));
+    let raw_y = off.and_then(|o| o.attr_i64("y"));
+    let x = emu_px(raw_x);
+    let y = emu_px(raw_y);
+    // `emu_px` clamps to ±10,000,000 px, so a clamp alone cannot tell a real offset from one past
+    // the cap. Letting the clamped value win would move a far-away stroke to the cap's cell on
+    // reopen; the raw EMU decides, and an out-of-range offset keeps the anchor's own position.
+    let out_of_range = [raw_x, raw_y].into_iter().flatten().any(|e| (e as f64 / EMU_PER_PX).abs() > 1e7);
+    let (cell, dx, dy) = if !out_of_range && (x > 0.0 || y > 0.0) {
         let (x, y) = (x.max(0.0) as f64, y.max(0.0) as f64);
         let (col, row) = (sheet.col_at(x), sheet.row_at(y));
         (gridcraft_core::CellRef::new(row, col), (x - sheet.col_left(col)) as f32, (y - sheet.row_top(row)) as f32)
@@ -248,40 +258,38 @@ fn creation_id_of(content_part: &El) -> Option<String> {
     gridcraft_model::ink_guid(id)
 }
 
-/// Reserves the GUIDs of the *other* parts in this drawing before any trace mints a key, so an
+/// Reserves the GUIDs of every ink part in one drawing before any trace mints a key, so an
 /// unkeyed trace in an earlier-read part cannot mint the GUID a later-read part already carries.
-/// Parts are read in document order, but their GUIDs are all visible up front; the part's own
-/// GUID stays for the `insert` at the read site, which treats an already-held GUID (a copied
-/// sheet, another tool's file) as absent. Parts are matched by their relationship id.
-fn reserve_other_part_guids(drawing_objects: &[El], content_part: &El, reserved: &mut HashSet<String>) {
-    let here = content_part.attr("id");
+/// Called once per drawing, not once per part: the parts are all visible up front, and a drawing
+/// with many strokes must not rebuild this set for each. Each part's own GUID is claimed only by
+/// its successful read (which removes the reservation), and an already-held GUID (a copied sheet,
+/// another tool's file) stays owned by the earlier stroke.
+pub(super) fn reserve_part_guids(drawing_objects: &[El], reserved: &mut HashSet<String>) {
     for obj in drawing_objects {
-        let Some(choice) = (obj.name == "AlternateContent").then(|| obj.child("Choice")).flatten() else { continue };
-        let Some(part) = choice.child("contentPart") else { continue };
-        if part.attr("id") == here {
-            continue;
-        }
-        if let Some(key) = creation_id_of(part) {
+        let part = if obj.name == "contentPart" { Some(obj) } else { obj.child("Choice").and_then(|c| c.child("contentPart")) };
+        if let Some(key) = part.and_then(creation_id_of) {
             reserved.insert(key);
         }
     }
 }
 
-/// One channel's difference-decoding state: its last value, its last first difference, and the
-/// difference order written for that value. A `*` stores nothing here: it repeats the value and
-/// changes no order.
+/// One channel's difference-decoding state: its last value, its last first difference, the last
+/// second difference written for it, and the difference order written for that value. An explicit
+/// `*` repeats the value; in a difference mode it continues integrating the stored differences.
 #[derive(Clone, Copy, Default)]
 struct Channel {
     value: i64,
     diff: i64,
+    accel: i64,
     prefix: Option<char>,
 }
 
 /// The decoded points (sheet points relative to the ink's origin) and pressure values, from the
-/// W3C InkML trace encoding: `!` explicit, `'` first difference, `"` second difference, `*` no
-/// change, and no prefix inheriting the previous prefix of that channel.
-fn decode(trace: &El, definitions: &El) -> Option<(Vec<[f64; 2]>, Vec<u16>)> {
-    let context = referenced(definitions, "context", trace.attr("contextRef"))?;
+/// W3C InkML trace encoding: `!` explicit, `'` first difference, `"` second difference, `*`
+/// continuing the channel's current integration, and no prefix inheriting the previous prefix of
+/// that channel.
+fn decode(trace: &El, context: Option<&str>, definitions: &El) -> Option<(Vec<[f64; 2]>, Vec<u16>)> {
+    let context = referenced(definitions, "context", context)?;
     let format = context.child("inkSource")?.child("traceFormat")?;
     let channels: Vec<&El> = format.kids("channel").collect();
     if channels.is_empty() || channels.len() > 16 {
@@ -322,14 +330,24 @@ fn decode(trace: &El, definitions: &El) -> Option<(Vec<[f64; 2]>, Vec<u16>)> {
             let (written, raw, tail) = scan_value(rest)?;
             rest = tail;
             if written == Some('*') {
-                // `*` repeats the value and leaves the channel's difference order as it was, so the
-                // first difference is nought from here on and a later unprefixed value still
-                // applies its own number to it.
-                st.diff = 0;
-                if st.value.unsigned_abs() > MAX_COORD as u64 {
+                // The W3C wildcard: explicit mode repeats the value; first-difference mode keeps
+                // adding the stored first difference; second-difference mode keeps adding the
+                // stored second difference to the first difference and that to the value. The
+                // order is unchanged, so a later unprefixed value still uses it.
+                let value = match st.prefix {
+                    Some('\'') => st.value.checked_add(st.diff)?,
+                    Some('"') => {
+                        let diff = st.diff.checked_add(st.accel)?;
+                        st.diff = diff;
+                        st.value.checked_add(diff)?
+                    }
+                    _ => st.value,
+                };
+                if value.unsigned_abs() > MAX_COORD as u64 {
                     return None;
                 }
-                values.push(st.value);
+                st.value = value;
+                values.push(value);
                 continue;
             }
             // A value with no prefix of its own carries the channel's previous difference order.
@@ -345,16 +363,16 @@ fn decode(trace: &El, definitions: &El) -> Option<(Vec<[f64; 2]>, Vec<u16>)> {
             if value.unsigned_abs() > MAX_COORD as u64 {
                 return None;
             }
-            let diff = match prefix {
+            let (diff, accel) = match prefix {
                 '!' => {
                     let d = value.checked_sub(st.value)?;
-                    if st.prefix.is_none() { 0 } else { d }
+                    (if st.prefix.is_none() { 0 } else { d }, 0)
                 }
-                '\'' => raw,
-                '"' => st.diff.checked_add(raw)?,
-                _ => st.diff,
+                '\'' => (raw, 0),
+                '"' => (st.diff.checked_add(raw)?, raw),
+                _ => return None,
             };
-            *st = Channel { value, diff, prefix: Some(prefix) };
+            *st = Channel { value, diff, accel, prefix: Some(prefix) };
             values.push(value);
         }
         if !rest.bytes().all(is_wsp) || points.len() == MAX_POINTS {
@@ -703,12 +721,40 @@ fn effect_name(e: InkEffect) -> &'static str {
     }
 }
 
+// Test-only queue of mint candidates: popping one before the real SHA-derived id lets a test make
+// the next mint collide with a held or reserved key and watch the loop skip past it.
+#[cfg(test)]
+std::thread_local! {
+    static MINT_CANDIDATES: std::cell::RefCell<std::collections::VecDeque<String>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+/// Preloads mint candidates for the current test thread, so the next mint tries them first.
+#[cfg(test)]
+pub(crate) fn push_mint_candidates(keys: impl IntoIterator<Item = String>) {
+    MINT_CANDIDATES.with(|q| q.borrow_mut().extend(keys));
+}
+
+/// The next id a new stroke may take: a test's preloaded candidate, else the model's next
+/// deterministic id.
+fn mint_candidate() -> String {
+    #[cfg(test)]
+    if let Some(key) = MINT_CANDIDATES.with(|q| q.borrow_mut().pop_front()) {
+        return key;
+    }
+    gridcraft_model::ink_creation_id(None)
+}
+
 /// A creation id no stroke this workbook already holds uses, past held keys and reservations for
 /// parts not yet read, reserved as it is minted.
 pub(crate) fn mint_ink_key(held: &mut HashSet<String>, reserved: &HashSet<String>) -> String {
-    let key = gridcraft_model::ink_creation_id_free(|k| held.contains(k) || reserved.contains(k));
-    held.insert(key.clone());
-    key
+    loop {
+        let key = mint_candidate();
+        if !held.contains(&key) && !reserved.contains(&key) {
+            held.insert(key.clone());
+            return key;
+        }
+    }
 }
 
 /// The stroke's `a16:creationId`: its stored key in canonical lowercase when it is an ST_Guid,
@@ -737,30 +783,41 @@ fn fallback_png(shape: &Shape, ink: &InkStyle, points: &[[i64; 2]], color: [u8; 
     if pixels > *budget {
         return Some(placeholder_png());
     }
-    *budget -= pixels;
     let mut rgba = vec![0u8; (pw as usize) * (ph as usize) * 4];
     let radius = (f64::from(ink.width_cm) * PX_PER_CM * scale / 2.0).clamp(0.5, 24.0);
     // Every stamp is charged the square it may touch to the same budget, so the raster work one
     // save can ask for is bounded whether it comes from many strokes or from one long one.
     let stamp_pixels = ((2.0 * radius + 3.0).powi(2)).ceil() as u64;
     let pts: Vec<[f64; 2]> = points.iter().map(|p| [p[0] as f64 / THOUSANDTHS_PER_PX * scale, p[1] as f64 / THOUSANDTHS_PER_PX * scale]).collect();
-    if pts.len() == 1 && stamp_pixels <= *budget {
-        *budget -= stamp_pixels;
-        stamp(&mut rgba, pw, ph, pts[0][0], pts[0][1], radius, color);
-    }
-    for pair in pts.windows(2) {
-        if *budget < stamp_pixels {
-            break;
-        }
+    // Charge the whole stroke before painting any of it: a picture the budget cannot cover becomes
+    // the placeholder, never a partial dab a reader would take for the stroke's real shape.
+    let steps_of = |pair: &[[f64; 2]]| {
         let (a, b) = (pair[0], pair[1]);
         let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
-        let steps = (len / 0.5).ceil().clamp(1.0, 512.0) as usize;
-        for i in 0..=steps {
-            if *budget < stamp_pixels {
-                break;
-            }
-            *budget -= stamp_pixels;
-            let t = i as f64 / steps as f64;
+        (len / 0.5).ceil().clamp(1.0, 512.0) as u64 + 1
+    };
+    let stamps: u64 = match pts.as_slice() {
+        [_] => 1,
+        [_, _, ..] => pts.windows(2).map(steps_of).sum(),
+        [] => 0,
+    };
+    // The canvas and every stamp are charged together, so a picture the budget cannot finish is
+    // the placeholder and spends nothing — the same contract every other placeholder path has.
+    let Some(stamps_cost) = stamps.checked_mul(stamp_pixels).and_then(|cost| cost.checked_add(pixels)) else {
+        return Some(placeholder_png());
+    };
+    if stamps_cost > *budget {
+        return Some(placeholder_png());
+    }
+    *budget -= stamps_cost;
+    if let [point] = pts.as_slice() {
+        stamp(&mut rgba, pw, ph, point[0], point[1], radius, color);
+    }
+    for pair in pts.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let steps = steps_of(pair);
+        for i in 0..steps {
+            let t = i as f64 / (steps - 1) as f64;
             stamp(&mut rgba, pw, ph, a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, radius, color);
         }
     }

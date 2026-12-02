@@ -305,12 +305,38 @@ fn upload(ctx: &egui::Context, image: &image::RgbaImage) -> TextureHandle {
 /// width) keeps a non-square image from stretching. `tint` multiplies the pattern, so the brush
 /// colour still colours a textured pen.
 pub(crate) fn stroke_mesh(pts: &[Pos2], width: f32, tint: Color32, tex_id: TextureId, tex_aspect: f32, tile: f32) -> egui::Mesh {
+    ribbon_mesh(pts, width, |_| width, tint, tex_id, tex_aspect, tile)
+}
+
+/// A [`stroke_mesh`] whose ribbon takes one width per point, for a Fountain or Brush Pen's
+/// pressure taper. `width` is the nominal width the texture repeats across; a missing entry
+/// falls back to it.
+pub(crate) fn tapered_stroke_mesh(
+    pts: &[Pos2],
+    width: f32,
+    widths: &[f32],
+    tint: Color32,
+    tex_id: TextureId,
+    tex_aspect: f32,
+    tile: f32,
+) -> egui::Mesh {
+    ribbon_mesh(pts, width, |i| widths.get(i).copied().unwrap_or(width), tint, tex_id, tex_aspect, tile)
+}
+
+fn ribbon_mesh(
+    pts: &[Pos2],
+    width: f32,
+    width_at: impl Fn(usize) -> f32,
+    tint: Color32,
+    tex_id: TextureId,
+    tex_aspect: f32,
+    tile: f32,
+) -> egui::Mesh {
     let mut mesh = egui::Mesh::with_texture(tex_id);
     if pts.len() < 2 || !width.is_finite() || width <= 0.0 || !tile.is_finite() || tile <= 0.0 {
         return mesh;
     }
     let aspect = if tex_aspect.is_finite() && tex_aspect > 0.0 { tex_aspect } else { 1.0 };
-    let half = width / 2.0;
     let across_repeats = width / (tile * aspect);
     // A normal per point: across the average of its neighbouring segments, so joins have no gap.
     // (The average direction is the tangent at the join; the ribbon is built perpendicular to it.)
@@ -340,7 +366,9 @@ pub(crate) fn stroke_mesh(pts: &[Pos2], width: f32, tint: Color32, tex_id: Textu
         let u1 = (along + len) / tile;
         along += len;
         let base = mesh.vertices.len() as u32;
-        for (p, n, u) in [(p0, normals[i], u0), (p1, normals[i + 1], u1)] {
+        for (p, n, u, k) in [(p0, normals[i], u0, i), (p1, normals[i + 1], u1, i + 1)] {
+            let point_width = width_at(k);
+            let half = if point_width.is_finite() && point_width > 0.0 { point_width / 2.0 } else { 0.0 };
             mesh.vertices.push(egui::epaint::Vertex { pos: p + n * half, uv: egui::pos2(u, 0.0), color: tint });
             mesh.vertices.push(egui::epaint::Vertex { pos: p - n * half, uv: egui::pos2(u, across_repeats), color: tint });
         }

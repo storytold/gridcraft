@@ -113,3 +113,48 @@ fn effect_bands_follow_the_brush_shape() {
         }
     }
 }
+
+/// A built-in effect keeps the brush's opacity: the Highlighter and Pencil overlays stay
+/// translucent like their base stroke, while a Pen's effect stays opaque.
+#[test]
+fn effect_bands_keep_the_brush_opacity() {
+    let palette = gridcraft_ui_egui::pen_icon::effect_colors("rainbow");
+    for (brush, translucent) in [("highlighter", true), ("pencil", true), ("pen", false)] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute(
+            "draw.stroke",
+            json!({"points": [[40, 80], [120, 80], [200, 80]], "color": "#1F5FC9", "width": 4.0, "brush": brush, "effect": "rainbow"}),
+        )
+        .unwrap();
+        let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+            |ui, app: &mut SheetApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            crate::common::app(s),
+        );
+        h.run_steps(4);
+        // The effect bands are the two-point horizontal paths painted in the palette's colours;
+        // the base stroke is one longer path and the ribbon's swatches are filled rects.
+        let mut found = 0;
+        for shape in &h.output().shapes {
+            if let Shape::Path(p) = &shape.shape
+                && p.points.len() == 2
+                && (p.points[0].y - p.points[1].y).abs() < 3.0
+                && p.stroke.width > 2.0
+                && let ColorMode::Solid(c) = p.stroke.color
+            {
+                // `Color32` stores premultiplied bytes, so undo the alpha before matching a palette
+                // colour; the round trip is within a couple of levels.
+                let [r, g, bl, a] = c.to_srgba_unmultiplied();
+                let near = |v: u8, w: u8| (i32::from(v) - i32::from(w)).abs() <= 4;
+                if palette.iter().any(|band| near(band.r(), r) && near(band.g(), g) && near(band.b(), bl)) {
+                    found += 1;
+                    assert_eq!(a < 255, translucent, "the {brush} effect keeps the brush opacity: {c:?}");
+                }
+            }
+        }
+        assert!(found > 0, "the {brush} effect paints palette bands");
+    }
+}

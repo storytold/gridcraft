@@ -380,7 +380,15 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                                     InkTool::Pencil => line.gamma_multiply(0.85),
                                     _ => line,
                                 };
-                                let mesh = crate::ink_textures::stroke_mesh(&pts, w, tint, handle.id(), aspect, w * scale);
+                                // A Fountain or Brush Pen is pressure-tapered: the mesh takes one
+                                // width per point, so the texture does not flatten the brush.
+                                let mesh = match ink.tool {
+                                    InkTool::FountainPen | InkTool::BrushPen => {
+                                        let widths = ink_pressure_widths(pts.len(), w, &ink.pressure);
+                                        crate::ink_textures::tapered_stroke_mesh(&pts, w, &widths, tint, handle.id(), aspect, w * scale)
+                                    }
+                                    _ => crate::ink_textures::stroke_mesh(&pts, w, tint, handle.id(), aspect, w * scale),
+                                };
                                 p.add(egui::Shape::mesh(mesh));
                             }
                             None => paint_ink(p, &pts, sp, ink, line, geo.z),
@@ -801,10 +809,31 @@ fn paint_ink(p: &Painter, pts: &[Pos2], sp: &gridcraft_engine::model::Shape, ink
         // past a Pencil body.
         match ink.tool {
             InkTool::FountainPen | InkTool::BrushPen => paint_tapered_texture(p, pts, width, &ink.pressure, effect, ink.anchor, z),
-            InkTool::Highlighter | InkTool::Pencil => paint_ink_texture(p, pts, across, effect, ink.anchor, z),
-            InkTool::Pen => paint_ink_texture(p, pts, width, effect, ink.anchor, z),
+            InkTool::Highlighter => paint_ink_texture(p, pts, across, effect, ink.anchor, z, 115),
+            InkTool::Pencil => paint_ink_texture(p, pts, across, effect, ink.anchor, z, 215),
+            InkTool::Pen => paint_ink_texture(p, pts, width, effect, ink.anchor, z, 255),
         }
     }
+}
+
+/// A point's pressure as a fraction of the brush width: recorded when the stroke has it, else
+/// the smooth swell a stroke without pressure gets. `point` indexes the recorded pressure, `k`
+/// the position among the painted points and `count` their number, so a decimated sample keeps
+/// the same swell shape.
+fn ink_pressure(pressure: &[u16], point: usize, k: usize, count: usize) -> f32 {
+    match pressure.get(point) {
+        Some(v) => (*v as f32 / 32767.0).clamp(0.05, 1.0),
+        None => {
+            let t = k as f32 / count.saturating_sub(1).max(1) as f32;
+            0.35 + 0.65 * (std::f32::consts::PI * t).sin()
+        }
+    }
+}
+
+/// One width per point for a pressure-tapered mesh: the same recorded pressure (or fallback
+/// swell) `paint_tapered` uses, with the one-pixel floor a painted segment has.
+fn ink_pressure_widths(count: usize, width: f32, pressure: &[u16]) -> Vec<f32> {
+    (0..count).map(|i| (width * ink_pressure(pressure, i, i, count)).max(1.0)).collect()
 }
 
 /// A pressure-tapered line: each point's pressure sets the segment's width, and a stroke without
@@ -816,15 +845,7 @@ fn paint_tapered(p: &Painter, pts: &[Pos2], width: f32, pressure: &[u16], color:
     let idx = sample_indices(pts.len(), MAX_PAINT_POINTS);
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     let n = pts.len();
-    let press = |k: usize| -> f32 {
-        match pressure.get(idx[k]) {
-            Some(v) => (*v as f32 / 32767.0).clamp(0.05, 1.0),
-            None => {
-                let t = k as f32 / (n - 1) as f32;
-                0.35 + 0.65 * (std::f32::consts::PI * t).sin()
-            }
-        }
-    };
+    let press = |k: usize| ink_pressure(pressure, idx[k], k, n);
     for (i, pair) in pts.windows(2).enumerate() {
         let w = width * (press(i) + press(i + 1)) / 2.0;
         p.line_segment([pair[0], pair[1]], Stroke::new(w.max(1.0), color));
@@ -848,15 +869,7 @@ fn paint_tapered_texture(
     let idx = sample_indices(pts.len(), MAX_PAINT_POINTS);
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     let n = pts.len();
-    let press = |k: usize| -> f32 {
-        match pressure.get(idx[k]) {
-            Some(v) => (*v as f32 / 32767.0).clamp(0.05, 1.0),
-            None => {
-                let t = k as f32 / (n - 1) as f32;
-                0.35 + 0.65 * (std::f32::consts::PI * t).sin()
-            }
-        }
-    };
+    let press = |k: usize| ink_pressure(pressure, idx[k], k, n);
     let period = (width.max(2.0) * 1.7).max(3.0);
     let phase = (anchor[0] + anchor[1]) * 0.05 * z;
     let mut travelled = phase;
@@ -871,13 +884,18 @@ fn paint_tapered_texture(
 }
 
 /// Lays an effect's palette along the stroke in bands: a deterministic texture whose phase comes
-/// from the stroke's InkML anchor (so it is a property of the ink, not of the frame).
-fn paint_ink_texture(p: &Painter, pts: &[Pos2], width: f32, effect: gridcraft_engine::model::InkEffect, anchor: [f32; 2], z: f32) {
+/// from the stroke's InkML anchor (so it is a property of the ink, not of the frame). `alpha` is
+/// the brush's own opacity, so a Highlighter or Pencil overlay stays translucent over the sheet.
+fn paint_ink_texture(p: &Painter, pts: &[Pos2], width: f32, effect: gridcraft_engine::model::InkEffect, anchor: [f32; 2], z: f32, alpha: u8) {
     let name = gridcraft_engine::cmd::draw::effect_name(effect);
     let bands = crate::pen_icon::effect_colors(name);
     if bands.is_empty() || pts.len() < 2 {
         return;
     }
+    let band = |i: usize| {
+        let c = bands.get(i).copied().unwrap_or(Color32::GRAY);
+        if alpha < 255 { Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha) } else { c }
+    };
     let pts = decimate(pts, MAX_PAINT_POINTS);
     let period = (width.max(2.0) * 1.7).max(3.0);
     let phase = (anchor[0] + anchor[1]) * 0.05 * z;
@@ -893,13 +911,13 @@ fn paint_ink_texture(p: &Painter, pts: &[Pos2], width: f32, effect: gridcraft_en
         if next == run_band {
             run.push(pair[1]);
         } else {
-            p.add(PathShape::line(std::mem::take(&mut run), PathStroke::new(width.max(1.0), bands.get(run_band).copied().unwrap_or(Color32::GRAY))));
+            p.add(PathShape::line(std::mem::take(&mut run), PathStroke::new(width.max(1.0), band(run_band))));
             run.push(pair[0]);
             run.push(pair[1]);
             run_band = next;
         }
     }
-    p.add(PathShape::line(run, PathStroke::new(width.max(1.0), bands.get(run_band).copied().unwrap_or(Color32::GRAY))));
+    p.add(PathShape::line(run, PathStroke::new(width.max(1.0), band(run_band))));
 }
 
 /// Turn everything painted on `p`'s layer since `start` by `deg` clockwise about `c`.

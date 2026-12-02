@@ -7,6 +7,7 @@ use gridcraft_model::ink::InkTexture;
 use gridcraft_model::{Anchor, AnchorMode, Color, InkStyle, InkTool, Shape, ShapeKind, Sheet, Visibility, Workbook};
 
 use crate::ink_sheet::{INK_SHEET_NAME, InkExtras, InkSheetData, build, is_ink_sheet, parse, unique_name};
+use crate::tests::make_zip;
 use crate::{read_xlsx, write_xlsx};
 
 /// A PNG header (magic and IHDR) claiming `w`×`h`, then `filler` trailing bytes of a repeating
@@ -112,7 +113,7 @@ fn hostile_rows_are_skipped_not_fatal() {
     // carry base64 that decodes and a header that parses: their id and size are the only faults.
     let rows: [(&str, String, &str, &str, String); 4] = [
         ("texture", "not-a-real-id".into(), "4", "2", valid(4, 2)),
-        ("texture", "cd".repeat(16), "9000", "1", valid(9000, 1)),
+        ("texture", InkTexture::id_for(&png_payload(0, 5000, 4000)), "5000", "4000", valid(5000, 4000)),
         ("texture", "ef".repeat(16), "4", "2", "!!!!".into()),
         ("ink", "{BAD}".into(), "", "", String::new()),
     ];
@@ -336,4 +337,97 @@ fn a_stroke_without_a_key_keeps_its_texture_by_its_emitted_id() {
     assert_eq!(ink.key.as_deref(), Some("{00000001-0000-4000-8000-000000000001}"), "the writer mints the id from the shape id");
     assert_eq!(ink.texture.as_deref(), Some(id.as_str()), "the texture association uses that same id");
     assert_eq!(ink.texture_scale, 2.5);
+}
+
+/// A workbook can hold more than one readable ink sheet (a merge, a copied sheet). Every one is
+/// removed from the model, so the later sheet's textures and stroke extras must be merged into the
+/// first's instead of disappearing with the sheet on open.
+#[test]
+fn later_readable_ink_sheets_are_merged_not_dropped() {
+    let first_key = "{11111111-2222-4333-8444-555555555555}";
+    let second_key = "{22222222-2222-4333-8444-555555555555}";
+    let first_texture = texture("a.png", 5, 2, 1);
+    let second_texture = texture("b.png", 900, 4, 3);
+    let (first_id, second_id) = (first_texture.id.clone(), second_texture.id.clone());
+    let mut wb = with_shape(ink_shape(1, first_key));
+    Arc::make_mut(&mut wb.sheets[0]).shapes.push(ink_shape(2, second_key));
+    let first = InkSheetData {
+        textures: vec![first_texture],
+        ink: [(first_key.to_string(), InkExtras { texture: Some(first_id.clone()), scale: Some(0.5), tool: None, order: None })].into(),
+    };
+    let second = InkSheetData {
+        textures: vec![second_texture],
+        ink: [(second_key.to_string(), InkExtras { texture: None, scale: None, tool: Some("brushPen".into()), order: Some(4) })].into(),
+    };
+    wb.sheets.push(Arc::new(build(INK_SHEET_NAME, &first)));
+    wb.sheets.push(Arc::new(build("GridCraft Ink 2", &second)));
+    let bytes = write_xlsx(&wb).expect("writes");
+    let (back, _) = read_xlsx(&bytes).expect("reads");
+    assert_eq!(back.sheets.len(), 1, "both readable ink sheets are consumed");
+    let ids: Vec<&str> = back.ink_textures.iter().map(|t| t.id.as_str()).collect();
+    assert!(ids.contains(&first_id.as_str()), "the first sheet's texture survives: {ids:?}");
+    assert!(ids.contains(&second_id.as_str()), "the later sheet's texture survives: {ids:?}");
+    let inks: Vec<&InkStyle> = back.sheets[0].shapes.iter().filter_map(|s| s.ink.as_ref()).collect();
+    let first_ink = inks.iter().find(|i| i.key.as_deref() == Some(first_key)).expect("the first stroke");
+    assert_eq!(first_ink.texture.as_deref(), Some(first_id.as_str()));
+    assert_eq!(first_ink.texture_scale, 0.5);
+    let second_ink = inks.iter().find(|i| i.key.as_deref() == Some(second_key)).expect("the second stroke");
+    assert_eq!(second_ink.tool, InkTool::BrushPen, "the later sheet's subtype is applied");
+    assert_eq!(second_ink.order, 4, "the later sheet's draw order is applied");
+}
+
+/// A `contentPart` placed directly under the anchor, outside `mc:AlternateContent`, is a native ink
+/// stroke too (Excel never writes this shape, so it has no fallback picture). It used to reach the
+/// ordinary object match, which has no `contentPart` arm, and vanish without a word.
+#[test]
+fn a_direct_content_part_anchor_is_read_as_ink() {
+    let bytes = direct_content_part_package();
+    let (wb, report) = read_xlsx(&bytes).expect("reads");
+    let shapes = &wb.sheets[0].shapes;
+    assert_eq!(shapes.len(), 1, "the direct contentPart becomes an ink shape: {:?}", report.warnings);
+    let shape = &shapes[0];
+    assert_eq!(shape.kind, ShapeKind::Ink);
+    let ink = shape.ink.as_ref().expect("an ink stroke");
+    assert_eq!(ink.key.as_deref(), Some("{01234567-89ab-4cde-8f01-23456789abcd}"));
+    assert!(!shape.text.is_empty(), "the trace becomes editable points");
+    assert!(!report.warnings.iter().any(|w| w.contains("ink part could not be read")), "{:?}", report.warnings);
+}
+
+/// A one-sheet package whose drawing puts the ink `contentPart` directly under the anchor.
+fn direct_content_part_package() -> Vec<u8> {
+    const NS_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+    const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    const XDR14: &str = "http://schemas.microsoft.com/office/excel/2010/spreadsheetDrawing";
+    let guid = "{01234567-89ab-4cde-8f01-23456789abcd}";
+    let ct = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/ink/ink1.xml" ContentType="application/inkml+xml"/></Types>"#;
+    let root_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+    let wb = r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+    let wb_rels = format!(
+        r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{NS_REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#
+    );
+    let sheet = format!(
+        r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="{NS_REL}"><sheetData/><drawing r:id="rId1"/></worksheet>"#
+    );
+    let sheet_rels = format!(
+        r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{NS_REL}/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#
+    );
+    let drawing_rels = format!(
+        r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{NS_REL}/customXml" Target="../ink/ink1.xml"/></Relationships>"#
+    );
+    let drawing = format!(
+        r#"<?xml version="1.0"?><xdr:wsDr xmlns:xdr="{XDR}" xmlns:a="{A}" xmlns:r="{NS_REL}"><xdr:twoCellAnchor editAs="oneCell"><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:contentPart xmlns:xdr14="{XDR14}" r:id="rId1"><xdr14:nvContentPartPr><xdr14:cNvPr id="3" name="Ink 3"><a:extLst><a:ext uri="{{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}}"><a16:creationId xmlns:a16="http://schemas.microsoft.com/office/drawing/2014/main" id="{guid}"/></a:ext></a:extLst></xdr14:cNvPr><xdr14:cNvContentPartPr/></xdr14:nvContentPartPr><xdr14:nvPr macro=""/><xdr14:xfrm><a:off x="0" y="0"/><a:ext cx="762000" cy="381000"/></xdr14:xfrm></xdr:contentPart><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>"#
+    );
+    let ink = r##"<?xml version="1.0" encoding="UTF-8"?><inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="ctx0"><inkml:inkSource xml:id="inkSrc0"><inkml:traceFormat><inkml:channel name="X" type="integer" min="-2.14748E9" max="2.14748E9" units="cm"/><inkml:channel name="Y" type="integer" min="-2.14748E9" max="2.14748E9" units="cm"/></inkml:traceFormat><inkml:channelProperties><inkml:channelProperty channel="X" name="resolution" value="1000" units="1/cm"/><inkml:channelProperty channel="Y" name="resolution" value="1000" units="1/cm"/></inkml:channelProperties></inkml:inkSource></inkml:context><inkml:brush xml:id="br0"><inkml:brushProperty name="width" value="0.05" units="cm"/><inkml:brushProperty name="color" value="#1F5FC9"/></inkml:brush></inkml:definitions><inkml:trace contextRef="#ctx0" brushRef="#br0">!0 !0,!1000 !1000</inkml:trace></inkml:ink>"##;
+    make_zip(&[
+        ("[Content_Types].xml", ct.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("xl/workbook.xml", wb.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_bytes()),
+        ("xl/drawings/drawing1.xml", drawing.as_bytes()),
+        ("xl/drawings/_rels/drawing1.xml.rels", drawing_rels.as_bytes()),
+        ("xl/ink/ink1.xml", ink.as_bytes()),
+    ])
 }

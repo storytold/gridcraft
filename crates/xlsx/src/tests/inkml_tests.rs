@@ -368,22 +368,24 @@ fn a_missing_or_undeclared_ink_part_falls_back_to_the_picture() {
     }
 }
 
-/// The `*` wildcard leaves the channel in difference order, so a later unprefixed value still applies to the next step.
+/// In first-difference mode the `*` wildcard keeps integrating the stored first difference, so the
+/// next point is a full step on, and a later unprefixed value still applies in that mode.
 #[test]
-fn a_wildcard_keeps_the_difference_order_for_a_later_unprefixed_value() {
-    // `*` repeats the value and leaves the channel in first-difference mode, so the next value
-    // written without a prefix (`1`, then `2`) still applies to a nought first difference.
+fn a_wildcard_continues_the_first_difference() {
+    // X: 0, 5, then `*` adds the stored first difference of 5 (X=10); the unprefixed `2` adds 2
+    // more (X=12). Y steps by its own written differences.
     let (wb, _) = read(&package("0 0,'5'3,*1,2 1", false, PEN_PROPS, true, true, true));
-    assert_eq!(thousandths(ink_shape(&wb)), vec![[0, 0], [5, 3], [5, 4], [7, 5]]);
+    assert_eq!(thousandths(ink_shape(&wb)), vec![[0, 0], [5, 3], [10, 4], [12, 5]]);
 }
 
-/// The `*` wildcard repeats a value and zeroes its first difference while second differences keep adding.
+/// In second-difference mode the `*` wildcard adds the stored second difference to the first
+/// difference and that to the value, as W3C InkML defines the wildcard.
 #[test]
-fn a_wildcard_keeps_the_second_difference_order_too() {
-    // Second differences 1 and 1 put X at 11 and Y at 7; `*` repeats X and zeroes its first
-    // difference, while Y keeps adding its written second differences.
+fn a_wildcard_continues_the_second_difference() {
+    // X is 11 with a first difference of 6 and a second of 1, so `*` gives 18 and the unprefixed
+    // `1` then gives 26; Y integrates its own differences the same way.
     let (wb, _) = read(&package("0 0,'5'3,\"1\"1,*2,1 1", false, PEN_PROPS, true, true, true));
-    assert_eq!(thousandths(ink_shape(&wb)), vec![[0, 0], [5, 3], [11, 7], [11, 13], [12, 20]]);
+    assert_eq!(thousandths(ink_shape(&wb)), vec![[0, 0], [5, 3], [11, 7], [18, 13], [26, 20]]);
 }
 
 /// A damaged ink entry is charged to its own allowance, so the fallback picture still opens.
@@ -689,9 +691,10 @@ fn a_repeated_part_guid_is_not_reused_for_a_second_stroke() {
 #[test]
 fn an_unkeyed_trace_never_mints_a_later_parts_guid() {
     // Two anchors in one drawing. The first part has no creation id, so its trace must mint; the
-    // second part carries GUIDE. Without the reservation the earlier trace mints exactly GUIDE
-    // (the deterministic counter starts each process at the same key) and both strokes share it.
+    // second part carries GUIDE. The next mint candidate is forced to GUIDE, so without the
+    // reservation the earlier trace would take it and the second part could not keep its own.
     let bytes = package_two_parts_with_guids("!0 !0,'100'100", "!400 !400,'500'500", None, Some(GUIDE));
+    crate::drawing::push_mint_candidates([GUIDE.to_string()]);
     let (wb, _) = read(&bytes);
     let keys: Vec<String> = wb.sheets[0].shapes.iter().filter_map(|s| s.ink.as_ref()?.key.clone()).collect();
     assert_eq!(keys.len(), 2, "{keys:?}");
@@ -762,7 +765,7 @@ fn drawing_two_anchors_with(first: Option<&str>, second: Option<&str>) -> String
             .map(|c| format!(r#"<a16:creationId xmlns:a16="http://schemas.microsoft.com/office/drawing/2014/main" id="{c}"/>"#))
             .unwrap_or_default();
         format!(
-            r#"<xdr:twoCellAnchor editAs="oneCell"><xdr:from><xdr:col>3</xdr:col><xdr:colOff>76200</xdr:colOff><xdr:row>5</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>4</xdr:col><xdr:colOff>228600</xdr:colOff><xdr:row>7</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><mc:AlternateContent xmlns:mc="{MC}"><mc:Choice xmlns:xdr14="{XDR14}" xmlns:aink="http://schemas.microsoft.com/office/drawing/2016/ink" Requires="xdr14 aink"><xdr:contentPart r:id="{rid}"><xdr14:nvContentPartPr><xdr14:cNvPr id="{id}" name="Ink {id}"><a:extLst><a:ext uri="{{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}}">{guid}</a:ext></a:extLst></xdr14:cNvPr><xdr14:cNvContentPartPr/></xdr14:nvContentPartPr><xdr14:nvPr macro=""/><xdr14:xfrm><a:off x="1905000" y="952500"/><a:ext cx="762000" cy="381000"/></a:xfrm></xdr:contentPart></mc:Choice><mc:Fallback><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="{id}" name="Ink {id}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId3"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="762000" cy="381000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></a:spPr></xdr:pic></mc:Fallback></mc:AlternateContent><xdr:clientData/></xdr:twoCellAnchor>"#,
+            r#"<xdr:twoCellAnchor editAs="oneCell"><xdr:from><xdr:col>3</xdr:col><xdr:colOff>76200</xdr:colOff><xdr:row>5</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>4</xdr:col><xdr:colOff>228600</xdr:colOff><xdr:row>7</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><mc:AlternateContent xmlns:mc="{MC}"><mc:Choice xmlns:xdr14="{XDR14}" xmlns:aink="http://schemas.microsoft.com/office/drawing/2016/ink" Requires="xdr14 aink"><xdr:contentPart r:id="{rid}"><xdr14:nvContentPartPr><xdr14:cNvPr id="{id}" name="Ink {id}"><a:extLst><a:ext uri="{{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}}">{guid}</a:ext></a:extLst></xdr14:cNvPr><xdr14:cNvContentPartPr/></xdr14:nvContentPartPr><xdr14:nvPr macro=""/><xdr14:xfrm><a:off x="1905000" y="952500"/><a:ext cx="762000" cy="381000"/></a:xfrm></xdr:contentPart></mc:Choice><mc:Fallback><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="{id}" name="Ink {id}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId3"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="762000" cy="381000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic></mc:Fallback></mc:AlternateContent><xdr:clientData/></xdr:twoCellAnchor>"#,
         )
     };
     format!(
@@ -886,4 +889,29 @@ fn a_fallback_picture_past_the_save_budget_is_a_placeholder() {
     let reader = png::Decoder::new(std::io::Cursor::new(parts.png)).read_info().expect("a valid PNG");
     assert_eq!((reader.info().width, reader.info().height), (1, 1), "the placeholder is one transparent pixel");
     assert_eq!(budget, 0, "a placeholder spends nothing");
+}
+
+/// A fallback whose budget covers the canvas but only part of the stroke is the placeholder, never
+/// a dab: a reader that needs the picture must not see a dot where the stroke was.
+#[test]
+fn a_partial_fallback_picture_is_the_placeholder() {
+    let shape = Shape {
+        id: 10,
+        kind: ShapeKind::Ink,
+        anchor: Anchor { cell: CellRef::parse("B2").unwrap(), dx: 0.0, dy: 0.0, width: 300.0, height: 200.0, mode: AnchorMode::Absolute },
+        fill: Color::Auto,
+        line: Color::rgb(0x1F, 0x5F, 0xC9),
+        text: "10,10;80,35".into(),
+        format: Default::default(),
+        math: Default::default(),
+        rotation: 0.0,
+        ink: Some(InkStyle { tool: InkTool::Pen, width_cm: 0.1, height_cm: 0.1, key: Some(GUIDE.into()), ..InkStyle::default() }),
+    };
+    // The 300x200 canvas plus two stamps fits, but the whole line needs far more.
+    let mut budget = 300 * 200 + 100;
+    let parts = crate::drawing::ink_parts(&shape, &gridcraft_model::Theme::default(), &mut budget).expect("the stroke is still native ink");
+    assert!(parts.xml.contains("<inkml:trace"), "the InkML part is written");
+    let reader = png::Decoder::new(std::io::Cursor::new(parts.png)).read_info().expect("a valid PNG");
+    assert_eq!((reader.info().width, reader.info().height), (1, 1), "a stroke the budget cannot paint whole is the placeholder");
+    assert_eq!(budget, 300 * 200 + 100, "a placeholder spends nothing");
 }

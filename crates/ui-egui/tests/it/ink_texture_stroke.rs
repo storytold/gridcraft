@@ -192,3 +192,56 @@ fn a_textured_pencil_commits_as_narrow_as_its_preview() {
     assert_eq!(extents.len(), 2, "both strokes are painted as textured meshes");
     assert!((extents[0] / extents[1] - 0.8).abs() < 0.01, "a pencil paints at 0.8 of the pen width: {extents:?}");
 }
+
+/// The stroke width at every mesh point: the two vertices of each pair are the two sides of the
+/// ribbon, so their distance is the width there.
+fn textured_mesh_point_widths(h: &egui_kittest::Harness<'static, SheetApp>) -> Vec<f32> {
+    h.output()
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() && mesh.vertices.len() >= 4 => {
+                Some(mesh.vertices.chunks_exact(2).map(|pair| (pair[0].pos - pair[1].pos).length()).collect())
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// An imported texture keeps a Fountain or Brush Pen's pressure taper, and the other brushes keep
+/// one width: only the tapered tools vary along the mesh.
+#[test]
+fn a_textured_tapered_pen_keeps_its_pressure_taper() {
+    for (brush, tapered) in [("fountainPen", true), ("brushPen", true), ("pen", false)] {
+        let mut h = harness();
+        let id = h
+            .state_mut()
+            .run("draw.textureImport", json!({"name": "tiles.png", "base64": gridcraft_engine::io::base64_encode(&png(16, 16))}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        h.state_mut()
+            .run(
+                "draw.stroke",
+                json!({
+                    "points": [[80, 80], [200, 80], [320, 80]],
+                    "texture": id,
+                    "width": 8,
+                    "brush": brush,
+                    "pressure": [2000, 32767, 2000]
+                }),
+            )
+            .unwrap();
+        h.run_steps(4);
+        let widths = textured_mesh_point_widths(&h);
+        assert!(widths.len() >= 4, "the {brush} stroke is painted as a textured mesh: {widths:?}");
+        let lo = widths.iter().copied().fold(f32::INFINITY, f32::min);
+        let hi = widths.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        if tapered {
+            assert!(hi / lo > 3.0, "a textured {brush} keeps its pressure taper: {widths:?}");
+        } else {
+            assert!(hi - lo < 0.05, "a textured {brush} keeps one width across the stroke: {widths:?}");
+        }
+    }
+}

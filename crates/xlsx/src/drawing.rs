@@ -21,9 +21,9 @@ mod ink;
 mod inkml;
 
 pub use inkml::creation_id;
-#[cfg(test)]
-pub(crate) use inkml::mint_ink_key;
 pub(crate) use inkml::{CT as CT_INKML, MAX_FALLBACK_PIXELS_PER_SAVE, Parts as InkParts};
+#[cfg(test)]
+pub(crate) use inkml::{mint_ink_key, push_mint_candidates};
 
 /// The InkML part and fallback picture for a native ink stroke (see [`inkml`]). `budget` is the
 /// save's remaining fallback-picture raster budget, spent as pictures are drawn.
@@ -187,6 +187,10 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
     // Each anchor's object, converted once: the loop below reads it, and the ink reader needs
     // every part in the drawing to reserve their GUIDs before the first trace mints a key.
     let objects: Vec<El> = anchors.iter().copied().chain(alt_anchors.iter()).map(|a| from_craft_el(&a.object)).collect();
+    // Every ink part's GUID is visible before the first part is read, so reserve them all once
+    // here: an unkeyed trace in an earlier part must not mint the GUID a later part carries, and
+    // a drawing with many parts must not rescan its objects for each one.
+    inkml::reserve_part_guids(&objects, &mut cx.ink_reserved);
     for (n, craft_a) in anchors.into_iter().chain(alt_anchors.iter()).enumerate() {
         let anchor = placement_to_anchor(&craft_a.placement, sheet);
         let n = n + 1;
@@ -211,6 +215,11 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                     objs.extend(c.children.iter());
                 }
             }
+        } else if obj_el.name == "contentPart" {
+            // A writer may put the ink part directly under the anchor, outside `mc:AlternateContent`
+            // (there is no fallback picture then). Read it with the same InkML reader; if it cannot
+            // be read the warning below names the part and anchor, so the stroke is not lost silently.
+            content_part = Some(obj_el);
         } else {
             objs.push(obj_el);
         }
@@ -218,7 +227,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
             // Ink parts are only trusted when `[Content_Types].xml` declares them as InkML; the
             // set is read once per package, and only by a drawing that actually has one.
             let parts = inkml::ink_parts(cx);
-            let strokes = inkml::read(cx, &objects, &rels, cp, sheet, anchor, &parts);
+            let strokes = inkml::read(cx, &rels, cp, sheet, anchor, &parts);
             if !strokes.is_empty() {
                 for s in strokes {
                     let id = cx.next_object_id();
