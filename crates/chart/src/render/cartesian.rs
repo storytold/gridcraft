@@ -633,8 +633,10 @@ fn draw_bar_series(
             let y = c + g.group_width / 2.0 - g.bw / 2.0 - opts.slot * g.separation * g.bw;
             let (x, color, align, valign) = match label.position {
                 Some("center") => (mid, on(fill), inside.0, inside.1),
-                Some("insideEnd") if !opts.stacked => (pt + (pb - pt) * 0.15, on(fill), inside.0, inside.1),
-                Some("insideBase") if !opts.stacked => (pb + (pt - pb) * 0.15, on(fill), inside.0, inside.1),
+                Some("insideEnd") => (pt + (pb - pt) * 0.15, on(fill), inside.0, inside.1),
+                Some("insideBase") => (pb + (pt - pb) * 0.15, on(fill), inside.0, inside.1),
+                Some("left") => (lo - 3.0, TEXT, HAlign::Right, VAlign::Middle),
+                Some("right") => (lo + len + 3.0, TEXT, HAlign::Left, VAlign::Middle),
                 _ if opts.stacked => (mid, on(fill), inside.0, inside.1),
                 _ if v >= 0.0 => (pb.max(pt) + 3.0, TEXT, HAlign::Left, VAlign::Middle),
                 _ => (lo - 3.0, TEXT, HAlign::Right, VAlign::Middle),
@@ -644,8 +646,8 @@ fn draw_bar_series(
             let x = c - g.group_width / 2.0 + g.bw / 2.0 + opts.slot * g.separation * g.bw;
             let (y, color, align, valign) = match label.position {
                 Some("center") => (mid, on(fill), inside.0, inside.1),
-                Some("insideEnd") if !opts.stacked => (pt + (pb - pt) * 0.15, on(fill), inside.0, inside.1),
-                Some("insideBase") if !opts.stacked => (pb + (pt - pb) * 0.15, on(fill), inside.0, inside.1),
+                Some("insideEnd") => (pt + (pb - pt) * 0.15, on(fill), inside.0, inside.1),
+                Some("insideBase") => (pb + (pt - pb) * 0.15, on(fill), inside.0, inside.1),
                 Some("left") => (mid, TEXT, HAlign::Right, VAlign::Middle),
                 Some("right") => (mid, TEXT, HAlign::Left, VAlign::Middle),
                 _ if opts.stacked => (mid, on(fill), inside.0, inside.1),
@@ -727,7 +729,7 @@ fn draw_line_series(
             {
                 let (x, y, align, valign) = match label.position {
                     Some("center") => (p[0], p[1], HAlign::Center, VAlign::Middle),
-                    Some("below") => (p[0], p[1] + 5.0, HAlign::Center, VAlign::Top),
+                    Some("below" | "bottom") => (p[0], p[1] + 5.0, HAlign::Center, VAlign::Top),
                     Some("left") => (p[0] - 5.0, p[1], HAlign::Right, VAlign::Middle),
                     Some("right") => (p[0] + 5.0, p[1], HAlign::Left, VAlign::Middle),
                     _ => (p[0], p[1] - 5.0, HAlign::Center, VAlign::Bottom),
@@ -986,7 +988,7 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                 {
                     let (dx, dy, align, valign) = match label.position {
                         Some("center") => (p[0], p[1], HAlign::Center, VAlign::Middle),
-                        Some("below") => (p[0], p[1] + 6.0, HAlign::Center, VAlign::Top),
+                        Some("below" | "bottom") => (p[0], p[1] + 6.0, HAlign::Center, VAlign::Top),
                         Some("left") => (p[0] - 6.0, p[1], HAlign::Right, VAlign::Middle),
                         Some("right") => (p[0] + 6.0, p[1], HAlign::Left, VAlign::Middle),
                         _ => (p[0], p[1] - 6.0, HAlign::Center, VAlign::Bottom),

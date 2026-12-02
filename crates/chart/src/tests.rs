@@ -8,6 +8,7 @@ use gridcraft_model::{
 use crate::*;
 
 mod budget;
+mod cartesian_review;
 mod data_table;
 mod effects;
 mod picture;
@@ -3321,6 +3322,8 @@ fn area_pattern_fragments_stay_inside_the_plot() {
     c.x_title = None;
     c.y_title = None;
     c.data_labels = false;
+    let plot_color = [1, 2, 3, 255];
+    c.format.plot_area.fill = Some(plot_color);
     c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { pattern: Some(pattern("diagCross")), ..Default::default() });
     let data = ChartData {
         categories: ["A", "B", "C", "D"].map(String::from).to_vec(),
@@ -3329,16 +3332,24 @@ fn area_pattern_fragments_stay_inside_the_plot() {
     };
     let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
     assert!(pattern_lines(&prims) + pattern_polygons(&prims) > 5, "the area is patterned");
+    let (px, py, pw, ph) = prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Rect { x, y, w, h, fill: Some(fill), .. } if *fill == plot_color => Some((*x, *y, *w, *h)),
+            _ => None,
+        })
+        .expect("plot bounds");
+    let inside = |q: &[f32; 2]| q[0] >= px - 0.5 && q[0] <= px + pw + 0.5 && q[1] >= py - 0.5 && q[1] <= py + ph + 0.5;
     for p in &prims {
         if let Prim::Line { color, pts, .. } = p
             && *color == [10, 20, 30, 255]
         {
-            assert!(pts.iter().all(|q| (0.0..=400.0).contains(&q[0]) && (0.0..=300.0).contains(&q[1])), "{q:?}", q = pts);
+            assert!(pts.iter().all(inside), "{q:?}", q = pts);
         }
         if let Prim::Polygon { fill, pts, .. } = p
             && *fill == [10, 20, 30, 255]
         {
-            assert!(pts.iter().all(|q| (0.0..=400.0).contains(&q[0]) && (0.0..=300.0).contains(&q[1])), "{q:?}", q = pts);
+            assert!(pts.iter().all(inside), "{q:?}", q = pts);
         }
     }
 }
@@ -3356,21 +3367,48 @@ fn pie_pattern_motifs_are_clipped_to_the_slice() {
         series: vec![series("S", &[1.0, 1.0], [20, 96, 130, 255], ChartKind::Pie)],
         ..Default::default()
     };
-    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { pattern: Some(pattern("diagCross")), ..Default::default() });
+    // The same layout without patterns gives each slice's centre, radii and angles.
+    let solid = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    let wedges: Vec<_> = solid
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Wedge { cx, cy, r_outer, r_inner, a0, a1, .. } => Some((*cx, *cy, *r_outer, *r_inner, *a0, *a1)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wedges.len(), 2, "two slices");
+    let colors = [[10, 20, 30, 255], [200, 30, 40, 255]];
+    for (j, color) in colors.iter().enumerate() {
+        c.format.point_mut(0, j as u16).pattern = Some(gridcraft_model::ChartPattern {
+            preset: "diagCross".into(),
+            foreground: *color,
+            background: [255, 255, 255, 255],
+        });
+    }
     let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
-    assert!(pattern_polygons(&prims) + pattern_lines(&prims) > 5, "the slices are patterned");
+    for color in colors {
+        let motifs = prims.iter().filter(|p| matches!(p, Prim::Line { color: actual, .. } | Prim::Polygon { fill: actual, .. } if *actual == color)).count();
+        assert!(motifs > 5, "{color:?} motifs: {motifs}");
+    }
     assert!(!prims.iter().any(|p| matches!(p, Prim::Wedge { fill, .. } if *fill == [20, 96, 130, 255])), "the palette wedge is replaced");
-    // The pie is centred in the padded area; every motif stays inside its radius.
-    let (cx, cy) = (200.0, 150.0);
-    let r = 128.0 + 3.0;
-    for p in &prims {
-        let pts: &[[f32; 2]] = match p {
-            Prim::Line { color, pts, .. } if *color == [10, 20, 30, 255] => pts,
-            Prim::Polygon { fill, pts, .. } if *fill == [10, 20, 30, 255] => pts,
-            _ => continue,
-        };
-        for q in pts {
-            assert!((q[0] - cx).powi(2) + (q[1] - cy).powi(2) <= r * r, "{q:?} is outside the pie");
+    // Each slice's motifs stay inside its own sector, never in the other slice.
+    for (j, color) in colors.iter().enumerate() {
+        let (cx, cy, r_outer, r_inner, a0, a1) = wedges[j];
+        for p in &prims {
+            let pts: &[[f32; 2]] = match p {
+                Prim::Line { color: actual, pts, .. } if actual == color => pts,
+                Prim::Polygon { fill: actual, pts, .. } if actual == color => pts,
+                _ => continue,
+            };
+            for q in pts {
+                let (dx, dy) = (q[0] - cx, q[1] - cy);
+                let radius = (dx * dx + dy * dy).sqrt();
+                assert!(radius <= r_outer + 0.5, "{q:?} is outside slice {j}'s radius");
+                assert!(radius >= r_inner - 0.5, "{q:?} is inside slice {j}'s hole");
+                let angle = dx.atan2(-dy).rem_euclid(std::f32::consts::TAU);
+                let on_slice = if a0 <= a1 { angle >= a0 - 0.01 && angle <= a1 + 0.01 } else { angle >= a0 - 0.01 || angle <= a1 + 0.01 };
+                assert!(on_slice, "{q:?} at {angle} is outside slice {j}'s sector {a0}..{a1}");
+            }
         }
     }
 }
@@ -3522,21 +3560,33 @@ fn pie_percentage_and_position_options_move_the_label() {
     let mut c = chart(ChartKind::Pie);
     c.title = None;
     c.legend = LegendPos::None;
-    c.format.data_label_options = Some(ChartDataLabels { show_percentage: true, position: Some("outsideEnd".into()), ..Default::default() });
     let data = ChartData {
         categories: ["A", "B"].map(String::from).to_vec(),
         series: vec![series("Share", &[50.0, 50.0], [20, 96, 130, 255], c.kind)],
         ..Default::default()
     };
-    let prims = render(&c, &data, 400.0, 400.0, &ApproxMeasure);
-    let labels: Vec<_> = prims
+    c.format.data_label_options = Some(ChartDataLabels { show_percentage: true, ..Default::default() });
+    let centered = render(&c, &data, 400.0, 400.0, &ApproxMeasure);
+    c.format.data_label_options = Some(ChartDataLabels { show_percentage: true, position: Some("outsideEnd".into()), ..Default::default() });
+    let outside = render(&c, &data, 400.0, 400.0, &ApproxMeasure);
+    let (cx, cy) = centered
         .iter()
-        .filter_map(|p| match p {
-            Prim::Text { text, role, .. } if role == "data_labels" => Some(text.as_str()),
+        .find_map(|p| match p {
+            Prim::Wedge { cx, cy, .. } => Some((*cx, *cy)),
             _ => None,
         })
-        .collect();
-    assert!(labels.iter().any(|t| t.contains("50.0%")), "{labels:?}");
+        .expect("pie centre");
+    let label_distance = |prims: &[Prim]| {
+        let p = prims
+            .iter()
+            .find(|p| matches!(p, Prim::Text { role, text, .. } if role == "data_labels" && text.contains("50.0%")))
+            .expect("percentage label");
+        let Prim::Text { x, y, .. } = p else { unreachable!() };
+        ((x - cx).powi(2) + (y - cy).powi(2)).sqrt()
+    };
+    let inner = label_distance(&centered);
+    let outer = label_distance(&outside);
+    assert!(outer > inner + 1.0, "outsideEnd moves the label away from the slice centre: {inner} -> {outer}");
 }
 
 #[test]
