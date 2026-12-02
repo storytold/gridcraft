@@ -459,6 +459,9 @@ fn addmissingitems_marks_rollup_subtotal_columns() {
             vec![text("West"), Scalar::Boolean(false), money(20.0)],
             vec![Scalar::Blank, Scalar::Boolean(true), money(35.0)],
             vec![text("North"), Scalar::Boolean(false), Scalar::Blank],
+            // The Widget measure removes the real blank-Region detail row; the flags in the key
+            // keep it distinct from the blank Region of the grand total, so it is restored.
+            vec![Scalar::Blank, Scalar::Boolean(false), Scalar::Blank],
         ]
     );
 }
@@ -644,4 +647,196 @@ fn issue_subtotal_marks_only_the_rolled_up_rows() {
     let flags: Vec<&Scalar> = table.rows.iter().map(|row| &row[1]).collect();
     assert_eq!(flags.iter().filter(|flag| ***flag == Scalar::Boolean(true)).count(), 1);
     assert_eq!(table.rows.last().expect("grand total")[1], Scalar::Boolean(true));
+}
+
+// --- Regression tests for the review findings on the grouping family ---
+
+#[test]
+fn summarize_related_join_matches_integer_and_decimal_keys() {
+    // `Scalar::strict_eq` joins `Integer(1)`, `Currency(1.0)` and `Decimal(1.0)`, so the related
+    // key index and its probe must share one rule: distinct key variants used to land in
+    // different buckets and the related column was reported as not available.
+    let mut model = DataModel {
+        tables: vec![
+            table(
+                "Sales",
+                vec![column("ProductKey", "Int64"), column("Amount", "Double")],
+                vec![vec![int(1), money(10.0)], vec![int(2), money(20.0)]],
+            ),
+            table("Purchases", vec![column("ProductKey", "Currency"), column("Amount", "Double")], vec![vec![Scalar::Currency(10_000), money(3.0)]]),
+            table(
+                "Products",
+                vec![column("ProductKey", "Double"), column("Category", "String")],
+                vec![vec![money(1.0), text("Audio")], vec![money(2.0), text("Video")]],
+            ),
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "ProductKey".into(),
+                to_table: "Products".into(),
+                to_column: "ProductKey".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Purchases".into(),
+                from_column: "ProductKey".into(),
+                to_table: "Products".into(),
+                to_column: "ProductKey".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    for (source, expected) in [
+        (
+            "SUMMARIZE(Sales, Products[Category], \"Amount\", SUM(Sales[Amount]))",
+            vec![vec![text("Audio"), money(10.0)], vec![text("Video"), money(20.0)]],
+        ),
+        ("SUMMARIZE(Purchases, Products[Category], \"Amount\", SUM(Purchases[Amount]))", vec![vec![text("Audio"), money(3.0)]]),
+    ] {
+        let expression = parse_expression(source).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expression).expect("bind");
+        let table = evaluator.evaluate_table(&bound).unwrap_or_else(|error| panic!("{source}: {error}"));
+        assert_columns(&table, &["Category", "Amount"]);
+        assert_eq!(table.rows, expected, "{source}");
+    }
+}
+
+#[test]
+fn isinscope_reads_the_current_rows_grouping_level() {
+    // The extension context carries the row's own grouping: a Region detail row is in scope, the
+    // grand total that rolls the column up is not.
+    let table = eval_table("SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Sales[Region], \"RegionTotal\"), \"InScope\", ISINSCOPE(Sales[Region]))")
+        .expect("isinscope per row");
+    assert_columns(&table, &["Region", "RegionTotal", "InScope"]);
+    assert_eq!(
+        table.rows,
+        vec![
+            vec![text("East"), Scalar::Boolean(false), Scalar::Boolean(true)],
+            vec![text("North"), Scalar::Boolean(false), Scalar::Boolean(true)],
+            vec![text("West"), Scalar::Boolean(false), Scalar::Boolean(true)],
+            vec![Scalar::Blank, Scalar::Boolean(false), Scalar::Boolean(true)],
+            vec![Scalar::Blank, Scalar::Boolean(true), Scalar::Boolean(false)],
+        ]
+    );
+
+    let rolled = eval_table("SUMMARIZE(Sales, ROLLUP(Sales[Region]), \"InScope\", ISINSCOPE(Sales[Region]))").expect("isinscope in summarize");
+    let detail_flags: Vec<Scalar> = rolled.rows[..4].iter().map(|row| row[1].clone()).collect();
+    assert!(detail_flags.iter().all(|flag| *flag == Scalar::Boolean(true)), "detail rows are in scope: {detail_flags:?}");
+    assert_eq!(rolled.rows.last().expect("grand total")[1], Scalar::Boolean(false), "the grand total is not");
+}
+
+#[test]
+fn groupby_extension_evaluates_the_guard_rows_without_implicit_filters() {
+    // The table argument is cross-column filtered, so the group's rows cannot be spelled as
+    // column filters. A GROUPBY extension applies no implicit CALCULATE: `SUMX(CURRENTGROUP(),
+    // ...)` must evaluate over the exact rows the guard owns instead of erroring.
+    let table =
+        eval_table("GROUPBY(FILTER(Sales, Sales[Amount] > Sales[Quantity] + 20), Sales[Region], \"Total\", SUMX(CURRENTGROUP(), Sales[Amount]))")
+            .expect("groupby over a cross-column filter");
+    assert_columns(&table, &["Region", "Total"]);
+    assert_eq!(table.rows, vec![vec![text("East"), money(30.0)], vec![text("North"), money(50.0)]]);
+}
+
+#[test]
+fn rollupaddissubtotal_filters_apply_at_their_levels() {
+    // The grand-total filter restricts the grand total only: the West and North detail rows
+    // survive, which the old whole-grouping application removed.
+    let grand_total = eval_table(
+        "SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(TREATAS({\"East\"}, Sales[Region]), Sales[Region], \"RegionTotal\"), \"Amount\", SUM(Sales[Amount]))",
+    )
+    .expect("grand-total filter");
+    assert_columns(&grand_total, &["Region", "RegionTotal", "Amount"]);
+    assert_eq!(
+        grand_total.rows,
+        vec![
+            vec![text("East"), Scalar::Boolean(false), money(45.0)],
+            vec![text("North"), Scalar::Boolean(false), money(50.0)],
+            vec![text("West"), Scalar::Boolean(false), money(20.0)],
+            vec![Scalar::Blank, Scalar::Boolean(false), money(7.0)],
+            vec![Scalar::Blank, Scalar::Boolean(true), money(45.0)],
+        ]
+    );
+
+    // A filter after a pair belongs to that pair's level: the product level's subtotals and the
+    // grand total are restricted to East, the detail rows are not.
+    let level = eval_table(
+        "SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Sales[Region], \"RegionTotal\", Sales[Product], \"ProductTotal\", TREATAS({\"East\"}, Sales[Region])), \
+         \"Amount\", SUM(Sales[Amount]))",
+    )
+    .expect("per-level filter");
+    assert!(level.rows.iter().any(|row| row[0] == text("West") && row[1] == text("Widget")), "detail rows stay whole: {:?}", level.rows);
+    let region_subtotals: Vec<&Scalar> = level
+        .rows
+        .iter()
+        .filter(|row| row[1] == Scalar::Blank && row[2] == Scalar::Boolean(false) && row[3] == Scalar::Boolean(true))
+        .map(|row| &row[0])
+        .collect();
+    assert_eq!(region_subtotals, vec![&text("East")], "only East has a region subtotal: {:?}", level.rows);
+    assert_eq!(level.rows.last().expect("grand total")[4], money(45.0), "the grand total is restricted to East");
+}
+
+#[test]
+fn keepfilters_intersects_with_filter_equality() {
+    // The folded intersection is the one CALCULATE uses: `"east"` must not empty out an
+    // `"East"` filter, while a different region still does.
+    let kept = eval_table(
+        "SUMMARIZECOLUMNS(Sales[Region], TREATAS({\"East\"}, Sales[Region]), KEEPFILTERS(TREATAS({\"east\"}, Sales[Region])), \"Amount\", SUM(Sales[Amount]))",
+    )
+    .expect("case-folded intersection");
+    assert_eq!(kept.rows, vec![vec![text("East"), money(45.0)]]);
+
+    let excluded = eval_table(
+        "SUMMARIZECOLUMNS(Sales[Region], TREATAS({\"East\"}, Sales[Region]), KEEPFILTERS(TREATAS({\"West\"}, Sales[Region])), \"Amount\", SUM(Sales[Amount]))",
+    )
+    .expect("disjoint intersection");
+    assert!(excluded.rows.is_empty(), "{:?}", excluded.rows);
+}
+
+#[test]
+fn addmissingitems_marks_a_generated_blank_detail_as_a_detail() {
+    // With no grand total at all (the measure answers BLANK everywhere), a generated blank
+    // detail must still carry a FALSE flag, not be marked as a subtotal.
+    let absent = eval_table(
+        "ADDMISSINGITEMS(Sales[Region], SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Sales[Region], \"IsRegionTotal\"), \"Amount\", \
+         CALCULATE(SUM(Sales[Amount]), Sales[Product] = \"Nothing\")), ROLLUPISSUBTOTAL(Sales[Region], [IsRegionTotal]))",
+    )
+    .expect("no grand total");
+    assert_eq!(
+        absent.rows,
+        vec![
+            vec![text("East"), Scalar::Boolean(false), Scalar::Blank],
+            vec![text("North"), Scalar::Boolean(false), Scalar::Blank],
+            vec![text("West"), Scalar::Boolean(false), Scalar::Blank],
+            vec![Scalar::Blank, Scalar::Boolean(false), Scalar::Blank],
+        ]
+    );
+}
+
+#[test]
+fn summarize_columns_caps_cumulative_expression_evaluations() {
+    // Each selection's own row and combination counts stay under the caps, but 500 x 499
+    // combinations x 5 expressions is 1,247,500 evaluations of an expression that only answers
+    // BLANK() — the cumulative budget must stop them.
+    let rows: Vec<Vec<Scalar>> = (0..500).map(|index| vec![int(index as i64), int((index % 499) as i64)]).collect();
+    let mut model = DataModel {
+        tables: vec![table("Wide", vec![column("A", "Int64"), column("B", "Int64")], rows)],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let source = "SUMMARIZECOLUMNS(Wide[A], Wide[B], \"X\", BLANK(), \"Y\", BLANK(), \"Z\", BLANK(), \"W\", BLANK(), \"V\", BLANK())";
+    let expression = parse_expression(source).expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expression).expect("bind");
+    let message = match evaluator.evaluate_table(&bound) {
+        Ok(table) => panic!("the evaluation budget should trip, returned {} rows", table.rows.len()),
+        Err(error) => error.to_string(),
+    };
+    assert!(message.contains("evaluation budget"), "{message}");
 }

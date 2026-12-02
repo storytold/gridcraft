@@ -528,6 +528,18 @@ impl<'a> Container<'a> {
                 return Err(ModelFileError::Corrupt(format!("file {} lies outside the data section", entry.path)));
             }
         }
+        // The files are stored serially inside the data section, so their ranges must be
+        // disjoint. Two entries pointing at the same bytes would both pass the bounds and CRC
+        // checks, and a repeated range can make the CRC work far larger than the input. The
+        // check is on sorted ranges: a valid directory may list its entries out of offset order.
+        let mut ranges: Vec<(usize, usize, usize)> =
+            entries.iter().enumerate().map(|(index, entry)| (entry.offset, entry.offset.saturating_add(entry.size), index)).collect();
+        ranges.sort_unstable();
+        for pair in ranges.windows(2) {
+            if pair[1].0 < pair[0].1 {
+                return Err(ModelFileError::Corrupt(format!("files {} and {} overlap", entries[pair[0].2].path, entries[pair[1].2].path)));
+            }
+        }
         let container = Self { header, entries, data };
         if container.header.error_code {
             // Validate every CRC once, including files this reader never decodes: a corrupt
@@ -604,8 +616,14 @@ impl<'a> Container<'a> {
         }
         for (index, entry) in self.entries.iter().enumerate() {
             if let Ok(content) = self.decode_entry(entry) {
+                // The scan must match an actual `MdxScript` element, not the name prefix: an
+                // earlier `<MdxScriptID>` would otherwise win, `read_measures` would return an
+                // empty list and `write_measures` would refuse the rewrite. Parsing also lets
+                // namespace-prefixed elements match, like the script reader does.
                 let text = content_text(&content);
-                if text.contains("<MdxScript") {
+                if let Ok(root) = parse_xml(&text)
+                    && root.find_descendant("MdxScript").is_some()
+                {
                     return Ok(Some(index));
                 }
             }
@@ -1042,8 +1060,10 @@ fn command_text(node: &XmlNode) -> &str {
 }
 
 fn is_measure_command(node: &XmlNode) -> bool {
-    let text = command_text(node).to_ascii_lowercase();
-    text.contains("create measure") || text.contains("powerpivot measures command")
+    // A command is a measure command when it holds actual `CREATE MEASURE` statements, not when
+    // its text merely contains the words: a `CALCULATE;` command with `// CREATE MEASURE` notes
+    // must survive a rewrite, and a substring match would delete it whole.
+    parse_measure_statements(command_text(node)).is_ok_and(|measures| !measures.is_empty())
 }
 
 fn ensure_child<'a>(parent: &'a mut XmlNode, name: &str) -> &'a mut XmlNode {
@@ -1511,5 +1531,152 @@ mod tests {
         assert_eq!(measure.name, "Semi");
         assert_eq!(measure.formula, "\"a;b\" & SUM(Sales[Amount])");
         Ok(())
+    }
+
+    /// Assembles a container whose data section places `blobs` at `offsets`, whatever the
+    /// directory claims: the tests for malformed directories need raw control over the layout.
+    fn assembled_container(header_xml: &str, entries: &[VdirEntry], blobs: &[Vec<u8>], offsets: &[usize]) -> Result<Vec<u8>> {
+        let vdir_xml = build_vdir(entries, blobs, offsets)?;
+        let vdir_bytes = encode_utf16(&vdir_xml);
+        let vdir_offset = align_up(offsets.iter().zip(blobs).map(|(offset, blob)| offset + blob.len()).max().unwrap_or(PAGE_SIZE), PAGE_SIZE)?;
+        let header_xml = replace_tag_text(header_xml, "Files", &entries.len().to_string())?;
+        let header_xml = replace_tag_text(&header_xml, "m_cbOffsetHeader", &vdir_offset.to_string())?;
+        let header_xml = replace_tag_text(&header_xml, "DataSize", &vdir_bytes.len().to_string())?;
+        let header_bytes = encode_utf16(&header_xml);
+        let mut output = Vec::new();
+        output.extend_from_slice(&[0xFF, 0xFE]);
+        output.extend_from_slice(&encode_utf16(SIGNATURE));
+        output.extend_from_slice(&header_bytes);
+        output.resize(PAGE_SIZE, 0);
+        for (offset, blob) in offsets.iter().zip(blobs) {
+            let end = offset.checked_add(blob.len()).ok_or_else(|| ModelFileError::Corrupt("offset overflow".into()))?;
+            if output.len() < end {
+                output.resize(end, 0);
+            }
+            output.get_mut(*offset..end).ok_or_else(|| ModelFileError::Corrupt("blob bounds".into()))?.copy_from_slice(blob);
+        }
+        output.resize(vdir_offset, 0);
+        output.extend_from_slice(&vdir_bytes);
+        output.resize(align_up(output.len(), PAGE_SIZE)?, 0);
+        Ok(output)
+    }
+
+    fn two_entry_header() -> String {
+        synthetic_header(2)
+    }
+
+    /// The `<BackupLog>` header `synthetic_container` builds, with a chosen file count.
+    fn synthetic_header(files: usize) -> String {
+        format!(
+            "<BackupLog><BackupRestoreSyncVersion>150</BackupRestoreSyncVersion><Fault>false</Fault><faultcode>43981</faultcode>\
+             <ErrorCode>true</ErrorCode><EncryptionFlag>false</EncryptionFlag><EncryptionKey>6</EncryptionKey>\
+             <ApplyCompression>true</ApplyCompression><m_cbOffsetHeader>4096</m_cbOffsetHeader><DataSize>0</DataSize>\
+             <Files>{files}</Files><ObjectID>00000000-0000-0000-0000-000000000000</ObjectID><m_cbOffsetData>4096</m_cbOffsetData></BackupLog>"
+        )
+    }
+
+    fn entry(path: &str) -> VdirEntry {
+        VdirEntry {
+            path: path.to_string(),
+            size: 0,
+            offset: PAGE_SIZE,
+            delete: "false".to_string(),
+            created: "0".to_string(),
+            access: "0".to_string(),
+            last_write: "0".to_string(),
+        }
+    }
+
+    #[test]
+    fn overlapping_file_ranges_are_rejected_before_the_crc_scan() -> Result<()> {
+        let blob = encode_file(b"payload", true, true)?;
+        let entries = vec![entry("A"), entry("B")];
+        let blobs = vec![blob.clone(), blob.clone()];
+        let container = assembled_container(&two_entry_header(), &entries, &blobs, &[PAGE_SIZE, PAGE_SIZE])?;
+        let error = match Container::parse(&container) {
+            Ok(_) => panic!("two files cannot share one range"),
+            Err(error) => error,
+        };
+        assert!(matches!(&error, ModelFileError::Corrupt(message) if message.contains("overlap")), "{error:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_directory_listed_out_of_offset_order_is_accepted() -> Result<()> {
+        let first = encode_file(b"first", true, true)?;
+        let second = encode_file(b"second-payload", true, true)?;
+        let entries = vec![entry("B"), entry("A")];
+        let blobs = vec![second.clone(), first.clone()];
+        let offsets = [PAGE_SIZE + first.len(), PAGE_SIZE];
+        let container = assembled_container(&two_entry_header(), &entries, &blobs, &offsets)?;
+        let parsed = Container::parse(&container)?;
+        assert_eq!(parsed.decode_entry(&parsed.entries[0])?, b"second-payload");
+        assert_eq!(parsed.decode_entry(&parsed.entries[1])?, b"first");
+        Ok(())
+    }
+
+    #[test]
+    fn the_fallback_scan_matches_the_mdxscript_element_not_its_prefix() -> Result<()> {
+        let decoy = encode_file("<Load><MdxScriptID>1</MdxScriptID></Load>".as_bytes(), true, true)?;
+        let script = encode_file(
+            "<Load><MdxScript><Commands><Command><Text>CALCULATE;</Text></Command></Commands></MdxScript></Load>".as_bytes(),
+            true,
+            true,
+        )?;
+        let entries = vec![entry("DECOY"), entry("SCRIPT")];
+        let blobs = vec![decoy, script];
+        let second = PAGE_SIZE + blobs[0].len();
+        let container = assembled_container(&two_entry_header(), &entries, &blobs, &[PAGE_SIZE, second])?;
+        // The decoy holds only an `MdxScriptID`; the real script must win the fallback scan.
+        assert!(read_measures(&container)?.is_empty());
+        let measure =
+            ModelMeasure { table: "Sales".to_string(), name: "Net".to_string(), formula: "SUM(Sales[Amount])".to_string(), format: String::new() };
+        let updated = write_measures(&container, std::slice::from_ref(&measure))?;
+        assert_eq!(read_measures(&updated)?, vec![measure], "the rewrite landed on the real script");
+        Ok(())
+    }
+
+    #[test]
+    fn the_fallback_scan_accepts_a_namespace_prefixed_script() -> Result<()> {
+        let script = encode_file(
+            "<Load xmlns:a=\"urn:example\"><a:MdxScript><Commands><Command><Text>CALCULATE;</Text></Command></Commands></a:MdxScript></Load>"
+                .as_bytes(),
+            true,
+            true,
+        )?;
+        let entries = vec![entry("SCRIPT")];
+        let blobs = vec![script];
+        let container = assembled_container(&synthetic_header(1), &entries, &blobs, &[PAGE_SIZE])?;
+        let measure =
+            ModelMeasure { table: "Sales".to_string(), name: "Net".to_string(), formula: "SUM(Sales[Amount])".to_string(), format: String::new() };
+        let updated = write_measures(&container, std::slice::from_ref(&measure))?;
+        assert_eq!(read_measures(&updated)?, vec![measure], "a namespaced MdxScript element is found");
+        Ok(())
+    }
+
+    #[test]
+    fn a_non_measure_command_survives_a_rewrite() -> Result<()> {
+        // The `// CREATE MEASURE` comment used to make the substring check delete this whole
+        // `CALCULATE;` command; only real measure statements may go.
+        let script = "<Load><MdxScript><Commands><Command><Text>// CREATE MEASURE notes\nCALCULATE;</Text></Command>\
+                      <Command><Text>CREATE MEASURE 'Sales'[Old] = 1;</Text></Command></Commands><CalculationProperties/></MdxScript></Load>";
+        let container = synthetic_container(script)?;
+        let measure =
+            ModelMeasure { table: "Sales".to_string(), name: "New".to_string(), formula: "SUM(Sales[Amount])".to_string(), format: String::new() };
+        let updated = write_measures(&container, std::slice::from_ref(&measure))?;
+        let text = script_text_of(&updated)?;
+        assert!(text.contains("// CREATE MEASURE notes"), "the commented CALCULATE command survives: {text}");
+        assert!(text.contains("CALCULATE;"), "{text}");
+        assert!(text.contains("[New]"), "the genuine measure command is replaced: {text}");
+        assert!(!text.contains("[Old]"), "the old measure command is gone: {text}");
+        Ok(())
+    }
+
+    /// Decodes the container's MDX script back to text.
+    fn script_text_of(data: &[u8]) -> Result<String> {
+        let container = Container::parse(data)?;
+        let index = container.measure_script_index()?.ok_or(ModelFileError::NoMeasureScript)?;
+        let content = container.decode_entry(&container.entries[index])?;
+        Ok(content_text(&content).into_owned())
     }
 }

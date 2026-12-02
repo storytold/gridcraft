@@ -21,11 +21,18 @@ use super::super::FilterContext;
 use super::super::support::{SubtotalGuard, frame_for};
 use super::*;
 use crate::ast::{BinaryOp, Literal};
-use crate::value::{Scalar, ScalarKey, TableColumn, TableValue};
+use crate::value::{Scalar, ScalarKey, TableColumn, TableValue, fold_intersect, relationship_key_of};
 
 /// Hard cap on the rows a grouping function materializes: group sets come from the model and the
 /// cartesian product of column domains is unbounded otherwise.
 const MAX_GROUP_ROWS: usize = 250_000;
+
+/// Hard cap on the expression evaluations `SUMMARIZECOLUMNS` performs across all of its rollup
+/// selections. Each selection's row and combination counts stay under [`MAX_GROUP_ROWS`], but
+/// their sum is what the wall clock sees: sixteen two-value `ROLLUP` dimensions with an
+/// expression that answers `BLANK()` would run 3^16 ≈ 43 million evaluations that produce no
+/// rows at all.
+const MAX_EXPRESSION_EVALS: usize = 1_000_000;
 
 thread_local! {
     /// Group rows pushed by `GROUPBY` while its added expressions are evaluated. `CURRENTGROUP()`
@@ -89,11 +96,32 @@ struct RollupDimension {
     flags: Vec<(usize, String)>,
 }
 
+/// Where inside a `ROLLUPADDISSUBTOTAL` a filter was written: before the column pairs it is the
+/// grand-total filter, after a pair it belongs to that pair's rollup level.
+#[derive(Clone, Copy, Debug)]
+enum RollupLevel {
+    GrandTotal,
+    /// The filter sits after the pair for `level` of `dimension`.
+    Level {
+        dimension: usize,
+        level: usize,
+    },
+}
+
+/// A filter written inside `ROLLUPADDISSUBTOTAL`: it applies only to the rollup selections at its
+/// level, never to the detail rows.
+struct RollupFilter<'a> {
+    expr: &'a BoundExpr,
+    level: RollupLevel,
+}
+
 struct SummarizeColumnsArgs<'a> {
     columns: Vec<ColumnRef>,
     dimensions: Vec<RollupDimension>,
     /// Filters with a `non_visual` marker: NONVISUAL filters restrict the grouping only.
     filters: Vec<(&'a BoundExpr, bool)>,
+    /// Filters written inside `ROLLUPADDISSUBTOTAL`, tagged with their level.
+    rollup_filters: Vec<RollupFilter<'a>>,
     /// Added expression columns with an `IGNORE` marker.
     expressions: Vec<(String, &'a BoundExpr, bool)>,
 }
@@ -277,14 +305,16 @@ fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_c
     links
 }
 
-/// The target key column of a relationship indexed by [`ScalarKey`]. The map is built once per
-/// relationship and reused for every source row and every projected column of the same table.
+/// The target key column of a relationship indexed by [`ScalarKey`] under the relationship key
+/// rule ([`relationship_key_of`]): `Integer(1)`, `Currency(1.0)` and `Decimal(1.0)` share a
+/// bucket, the same values [`Scalar::strict_eq`] joins. The map is built once per relationship
+/// and reused for every source row and every projected column of the same table.
 fn related_key_map(model: &crate::model::DataModel, link: &RelatedLink) -> RelatedKeyMap {
     let mut map: RelatedKeyMap = BTreeMap::new();
     let Some(target_table) = model.tables.get(link.target_table) else { return map };
     for (index, target_row) in target_table.rows.iter().enumerate() {
         if let Some(value) = target_row.get(link.target_key) {
-            map.entry(ScalarKey::from(value)).or_default().push(index);
+            map.entry(relationship_key_of(&ScalarKey::from(value))).or_default().push(index);
         }
     }
     map
@@ -308,14 +338,15 @@ fn group_value(ev: &Evaluator<'_>, row: &[Scalar], access: &ColumnAccess, cache:
 }
 
 /// Follows the resolved active relationships for one row, reusing the key map each relationship
-/// built on first use. The relationships are tried in model order and the map's bucket is
-/// re-checked with `strict_eq`, matching the original row-by-row linear scan.
+/// built on first use. The relationships are tried in model order, the probe key follows the same
+/// relationship rule as the map, and the bucket is re-checked with `strict_eq`, matching the
+/// original row-by-row linear scan.
 fn related_value(ev: &Evaluator<'_>, row: &[Scalar], links: &[RelatedLink], cache: &mut BTreeMap<usize, RelatedKeyMap>) -> Option<Scalar> {
     let model = ev.model();
     for link in links {
         let Some(key) = row.get(link.base_key) else { continue };
         let map = cache.entry(link.relationship).or_insert_with(|| related_key_map(model, link));
-        let Some(indices) = map.get(&ScalarKey::from(key)) else { continue };
+        let Some(indices) = map.get(&relationship_key_of(&ScalarKey::from(key))) else { continue };
         let Some(target_table) = model.tables.get(link.target_table) else { continue };
         for index in indices {
             let Some(target_row) = target_table.rows.get(*index) else { continue };
@@ -491,22 +522,30 @@ struct GroupContext<'a> {
     active: &'a [bool],
     source: &'a TableValue,
     rows: &'a [Vec<Scalar>],
+    /// `GROUPBY` evaluates its added expressions against the rows the [`CurrentGroupGuard`] owns:
+    /// DAX applies no implicit `CALCULATE` there, so no group filters are pushed and the exact
+    /// group rows are reachable only through `CURRENTGROUP()`.
+    current_group: bool,
 }
 
 fn eval_in_group(ev: &Evaluator<'_>, ctx: &Context, expression: &BoundExpr, group: &GroupContext<'_>, operation: &str) -> Result<Scalar, EvalError> {
     let mut filters = ctx.filters.clone();
     // The table argument's own rows bound the group: `SUMMARIZE(FILTER(...), ...)` must not see
     // rows the filter removed. Applying the group's rows as column filters keeps the lineage
-    // contract the evaluator already relies on.
-    if let Some(lineage) = group.source.lineage
-        && !group.rows.is_empty()
-    {
-        let rows = TableValue::new(group.source.columns.clone(), group.rows.to_vec()).with_lineage(lineage);
-        apply_table_values(ev, &rows, &mut filters);
-    }
-    for ((column, value), active) in group.columns.iter().zip(group.values).zip(group.active) {
-        if *active {
-            filters.set(column.table, column.column, [ScalarKey::from(value)]);
+    // contract the evaluator already relies on. A `GROUPBY` extension skips them: its rows are
+    // the guard's, and implicit filters would break `SUMX(CURRENTGROUP(), ...)` over a
+    // cross-column-filtered table argument.
+    if !group.current_group {
+        if let Some(lineage) = group.source.lineage
+            && !group.rows.is_empty()
+        {
+            let rows = TableValue::new(group.source.columns.clone(), group.rows.to_vec()).with_lineage(lineage);
+            apply_table_values(ev, &rows, &mut filters);
+        }
+        for ((column, value), active) in group.columns.iter().zip(group.values).zip(group.active) {
+            if *active {
+                filters.set(column.table, column.column, [ScalarKey::from(value)]);
+            }
         }
     }
     // One value set per column describes the group exactly only when the table argument's rows
@@ -518,7 +557,8 @@ fn eval_in_group(ev: &Evaluator<'_>, ctx: &Context, expression: &BoundExpr, grou
     // deduplicate while keeping the lineage (`VALUES`, `DISTINCT`, column-form `ALL`) legitimately
     // own fewer rows than the lineage has, so only a lineage row that projects to a column
     // combination the group does not own is a leak.
-    if let Some(lineage) = group.source.lineage
+    if !group.current_group
+        && let Some(lineage) = group.source.lineage
         && !group.rows.is_empty()
     {
         // The table argument may be a projection that reorders or drops columns, so its columns
@@ -549,7 +589,12 @@ fn eval_in_group(ev: &Evaluator<'_>, ctx: &Context, expression: &BoundExpr, grou
             }
         }
     }
-    let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
+    // The grouping scope is the current group, not the caller's: `ISINSCOPE(Sales[Region])` must
+    // read TRUE on a Region detail row and FALSE on its grand total. A group with no active
+    // columns (a fully rolled-up row) has no scope.
+    let scope: Vec<(usize, usize)> =
+        group.columns.iter().zip(group.active).filter(|(_, active)| **active).map(|(column, _)| (column.table, column.column)).collect();
+    let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: (!scope.is_empty()).then_some(scope) };
     ev.eval(expression, &mut inner)
 }
 
@@ -590,7 +635,14 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
                     ev,
                     ctx,
                     expression,
-                    &GroupContext { columns: &layout.columns, values: &values, active: &active, source: &table, rows: &group_rows },
+                    &GroupContext {
+                        columns: &layout.columns,
+                        values: &values,
+                        active: &active,
+                        source: &table,
+                        rows: &group_rows,
+                        current_group: false,
+                    },
                     "SUMMARIZE",
                 )?);
             }
@@ -639,7 +691,7 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
                     ev,
                     ctx,
                     expression,
-                    &GroupContext { columns: &columns, values, active: &active, source: &table, rows: group_rows },
+                    &GroupContext { columns: &columns, values, active: &active, source: &table, rows: group_rows, current_group: true },
                     "GROUPBY",
                 )?);
             }
@@ -653,6 +705,7 @@ fn parse_summarize_columns<'a>(ev: &Evaluator<'_>, args: &'a [BoundExpr]) -> Res
     let mut columns: Vec<ColumnRef> = Vec::new();
     let mut dimensions: Vec<RollupDimension> = Vec::new();
     let mut filters: Vec<(&BoundExpr, bool)> = Vec::new();
+    let mut rollup_filters: Vec<RollupFilter<'_>> = Vec::new();
     let mut expressions: Vec<(String, &BoundExpr, bool)> = Vec::new();
     let mut index = 0usize;
     while index < args.len() {
@@ -674,7 +727,8 @@ fn parse_summarize_columns<'a>(ev: &Evaluator<'_>, args: &'a [BoundExpr]) -> Res
         if let BoundExpr::Call { spec, args: inner } = arg {
             match spec.name {
                 "ROLLUPADDISSUBTOTAL" => {
-                    dimensions.push(parse_rollup_dimension(ev, inner, &mut columns, &mut filters)?);
+                    let dimension = dimensions.len();
+                    dimensions.push(parse_rollup_dimension(ev, inner, dimension, &mut columns, &mut rollup_filters)?);
                     index += 1;
                     continue;
                 }
@@ -719,14 +773,15 @@ fn parse_summarize_columns<'a>(ev: &Evaluator<'_>, args: &'a [BoundExpr]) -> Res
             return Err(EvalError::new(format!("column [{}] is specified more than once", column.name)));
         }
     }
-    Ok(SummarizeColumnsArgs { columns, dimensions, filters, expressions })
+    Ok(SummarizeColumnsArgs { columns, dimensions, filters, rollup_filters, expressions })
 }
 
 fn parse_rollup_dimension<'a>(
     ev: &Evaluator<'_>,
     args: &'a [BoundExpr],
+    dimension_index: usize,
     columns: &mut Vec<ColumnRef>,
-    filters: &mut Vec<(&'a BoundExpr, bool)>,
+    rollup_filters: &mut Vec<RollupFilter<'a>>,
 ) -> Result<RollupDimension, EvalError> {
     let mut dimension = RollupDimension { levels: Vec::new(), flags: Vec::new() };
     let mut index = 0usize;
@@ -739,10 +794,16 @@ fn parse_rollup_dimension<'a>(
                 }
                 inner.iter().map(|column| resolve_column(ev, column)).collect::<Result<Vec<_>, _>>()?
             }
-            // The grand-total filter before the pairs and the per-level filters between them both
-            // restrict the grouping; they are applied to the whole grouping (see module notes).
+            // A filter before the first pair is the grand-total filter; one after a pair belongs
+            // to that pair's rollup level. Both restrict only the selections at their level
+            // (see `summarize_columns`), so the detail rows stay whole.
             other => {
-                filters.push((other, false));
+                let level = if dimension.levels.is_empty() {
+                    RollupLevel::GrandTotal
+                } else {
+                    RollupLevel::Level { dimension: dimension_index, level: dimension.levels.len() - 1 }
+                };
+                rollup_filters.push(RollupFilter { expr: other, level });
                 index += 1;
                 continue;
             }
@@ -769,7 +830,7 @@ fn parse_rollup_dimension<'a>(
                 _ => true,
             };
             if is_filter {
-                filters.push((next, false));
+                rollup_filters.push(RollupFilter { expr: next, level: RollupLevel::Level { dimension: dimension_index, level } });
                 index += 1;
             }
         }
@@ -794,7 +855,10 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                 apply_filter_arg(ev, inner, &mut applied, ctx)?;
                 for (key, values) in applied.filters {
                     let merged = match filters.filters.get(&key) {
-                        Some(existing) => existing.intersection(&values).cloned().collect(),
+                        // The folded intersection is the one `CALCULATE` uses: values that
+                        // compare equal under the filter rule (`"East"`/`"east"`, `Integer(2)`/
+                        // `Decimal(2.0)`) must not produce an empty intersection.
+                        Some(existing) => fold_intersect(existing, &values),
                         None => values,
                     };
                     filters.filters.insert(key, merged);
@@ -873,16 +937,20 @@ fn rollup_selections(dimensions: &[RollupDimension]) -> Result<Vec<Vec<usize>>, 
     let mut selections: Vec<Vec<usize>> = vec![Vec::new()];
     for dimension in dimensions {
         let depths = dimension.levels.len() + 1;
-        let mut next = Vec::with_capacity(selections.len() * depths);
+        // Check the product before allocating it: sixteen one-level dimensions followed by a
+        // 32-level one would fill over two million entries before the old post-allocation check
+        // reported the size error, and an overflow must not wrap into a small reservation.
+        let next_len = selections.len().checked_mul(depths).ok_or_else(|| EvalError::new("SUMMARIZECOLUMNS has too many rollup combinations"))?;
+        if next_len > MAX_GROUP_ROWS {
+            return Err(EvalError::new("SUMMARIZECOLUMNS has too many rollup combinations"));
+        }
+        let mut next = Vec::with_capacity(next_len);
         for selection in &selections {
             for depth in 0..depths {
                 let mut extended = selection.clone();
                 extended.push(depth);
                 next.push(extended);
             }
-        }
-        if next.len() > MAX_GROUP_ROWS {
-            return Err(EvalError::new("SUMMARIZECOLUMNS has too many rollup combinations"));
         }
         selections = next;
     }
@@ -898,6 +966,61 @@ fn rolled_columns(dimensions: &[RollupDimension], selection: &[usize]) -> BTreeS
         }
     }
     rolled
+}
+
+/// Applies the `ROLLUPADDISSUBTOTAL` filters that apply at the selection's rollup level: the
+/// grand-total filter restricts the grand total, a per-level filter the subtotals that level's
+/// flag marks. Detail rows (and shallower subtotals) keep the unfiltered grouping, so a leading
+/// `TREATAS` does not remove them. The extended filter set is built once per selection, not per
+/// combination.
+fn apply_rollup_filters(
+    ev: &Evaluator<'_>,
+    rollup_filters: &[RollupFilter<'_>],
+    dimensions: &[RollupDimension],
+    column_count: usize,
+    selection: &[usize],
+    filters: (&mut FilterContext, &mut FilterContext),
+    ctx: &mut Context,
+) -> Result<(), EvalError> {
+    let rolled_count = rolled_columns(dimensions, selection).len();
+    let (group_filters, measure_filters) = filters;
+    for filter in rollup_filters {
+        let applies = match filter.level {
+            RollupLevel::GrandTotal => rolled_count == column_count,
+            RollupLevel::Level { dimension, level } => dimensions
+                .get(dimension)
+                .and_then(|rollup| selection.get(dimension).map(|depth| rollup.levels.len().saturating_sub(*depth) <= level))
+                .unwrap_or(false),
+        };
+        if !applies {
+            continue;
+        }
+        apply_filter_arg(ev, filter.expr, group_filters, ctx)?;
+        apply_filter_arg(ev, filter.expr, measure_filters, ctx)?;
+    }
+    Ok(())
+}
+
+/// The cartesian product of the selection's per-column domains, in domain order. An empty domain
+/// (a column whose table has no rows) yields no combinations at all.
+fn combination_products(domains: &[Vec<Option<Scalar>>]) -> Vec<Vec<Option<Scalar>>> {
+    let mut products: Vec<Vec<Option<Scalar>>> = vec![Vec::new()];
+    for domain in domains {
+        if domain.is_empty() {
+            products.clear();
+            break;
+        }
+        let mut next = Vec::with_capacity(products.len() * domain.len());
+        for prefix in &products {
+            for value in domain {
+                let mut values = prefix.clone();
+                values.push(value.clone());
+                next.push(values);
+            }
+        }
+        products = next;
+    }
+    products
 }
 
 fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -941,24 +1064,42 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     } else {
         None
     };
-    let auto_exist_rows = single_table.and_then(|table| {
-        let width = ev.model().tables.get(table).map_or(0, |model_table| model_table.columns.len());
-        let rows = ev.table(table, &measure_filters).rows;
-        // The row-scan filter treats a missing trailing cell as matching every filter, which a
-        // projection key cannot express; such (ragged) models keep the per-combination check.
-        rows.iter().all(|row| row.len() >= width).then_some(rows)
-    });
+    let auto_exist_rows = if parsed.rollup_filters.is_empty() {
+        single_table.and_then(|table| {
+            let width = ev.model().tables.get(table).map_or(0, |model_table| model_table.columns.len());
+            let rows = ev.table(table, &measure_filters).rows;
+            // The row-scan filter treats a missing trailing cell as matching every filter, which a
+            // projection key cannot express; such (ragged) models keep the per-combination check.
+            rows.iter().all(|row| row.len() >= width).then_some(rows)
+        })
+    } else {
+        None
+    };
 
     let mut rows: Vec<Vec<Scalar>> = Vec::new();
+    // Expression evaluations counted across every selection: the budget is cumulative, so
+    // selections that pass their own caps one by one cannot sum into unbounded work.
+    let mut evals = 0usize;
     for selection in rollup_selections(&parsed.dimensions)? {
         let rolled = rolled_columns(&parsed.dimensions, &selection);
+        let mut selection_group_filters = group_filters.clone();
+        let mut selection_measure_filters = measure_filters.clone();
+        apply_rollup_filters(
+            ev,
+            &parsed.rollup_filters,
+            &parsed.dimensions,
+            parsed.columns.len(),
+            &selection,
+            (&mut selection_group_filters, &mut selection_measure_filters),
+            ctx,
+        )?;
         let mut domains: Vec<Vec<Option<Scalar>>> = Vec::with_capacity(parsed.columns.len());
         let mut combinations = 1usize;
         for (index, column) in parsed.columns.iter().enumerate() {
             if rolled.contains(&index) {
                 domains.push(vec![None]);
             } else {
-                let values = column_domain(ev, column, &group_filters);
+                let values = column_domain(ev, column, &selection_group_filters);
                 combinations = combinations.saturating_mul(values.len().max(1));
                 domains.push(values.into_iter().map(Some).collect());
             }
@@ -989,32 +1130,31 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             }
             _ => None,
         };
-        let mut products: Vec<Vec<Option<Scalar>>> = vec![Vec::new()];
-        for domain in &domains {
-            if domain.is_empty() {
-                products.clear();
-                break;
-            }
-            let mut next = Vec::with_capacity(products.len() * domain.len());
-            for prefix in &products {
-                for value in domain {
-                    let mut values = prefix.clone();
-                    values.push(value.clone());
-                    next.push(values);
-                }
-            }
-            products = next;
-        }
+        let products = combination_products(&domains);
         for combination in products {
-            let mut filters = measure_filters.clone();
+            let mut filters = selection_measure_filters.clone();
             for (column, value) in parsed.columns.iter().zip(&combination) {
                 if let Some(value) = value {
                     filters.set(column.table, column.column, [ScalarKey::from(value)]);
                 }
             }
-            let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
+            // The grouping scope is this combination's active columns: rolled columns are not
+            // part of the row's grouping, so `ISINSCOPE` reads FALSE on them and on the grand
+            // total, TRUE on detail rows of the grouped columns.
+            let scope: Vec<(usize, usize)> = parsed
+                .columns
+                .iter()
+                .zip(&combination)
+                .filter(|(_, value)| value.is_some())
+                .map(|(column, _)| (column.table, column.column))
+                .collect();
+            let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: (!scope.is_empty()).then_some(scope) };
             let mut expression_values = Vec::with_capacity(parsed.expressions.len());
             for (_, expression, _) in &parsed.expressions {
+                if evals >= MAX_EXPRESSION_EVALS {
+                    return Err(EvalError::new("SUMMARIZECOLUMNS exceeded its expression evaluation budget"));
+                }
+                evals += 1;
                 expression_values.push(ev.eval(expression, &mut inner)?);
             }
             let judged: Vec<&Scalar> =
@@ -1146,11 +1286,19 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         return Err(EvalError::new("ADDMISSINGITEMS has too many missing items"));
     }
     let positions: Vec<Option<usize>> = show_all.iter().map(|column| table.column_index(&column.name)).collect();
-    let mut existing: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
+    let flag_positions: Vec<Option<usize>> = subtotal.iter().map(|(_, flag_name)| table.column_index(flag_name)).collect();
+    // A row is identified by its values *and* its row kind: the grand total shares the blank
+    // Region of the blank detail row it summarizes, so the flags must join the key or
+    // `ADDMISSINGITEMS` would treat the total as the missing detail and never restore it.
+    let mut existing: BTreeSet<(Vec<ScalarKey>, Vec<bool>)> = BTreeSet::new();
     for row in &table.rows {
-        existing.insert(
-            positions.iter().map(|position| position.and_then(|index| row.get(index)).map(ScalarKey::from).unwrap_or(ScalarKey::Blank)).collect(),
-        );
+        let values: Vec<ScalarKey> =
+            positions.iter().map(|position| position.and_then(|index| row.get(index)).map(ScalarKey::from).unwrap_or(ScalarKey::Blank)).collect();
+        let flags: Vec<bool> = flag_positions
+            .iter()
+            .map(|position| position.and_then(|index| row.get(index)).is_some_and(|value| matches!(value, Scalar::Boolean(true))))
+            .collect();
+        existing.insert((values, flags));
     }
     let mut products: Vec<Vec<Scalar>> = vec![Vec::new()];
     for domain in &domains {
@@ -1168,10 +1316,17 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         }
         products = next;
     }
+    // Every generated row is a detail row for the columns `ADDMISSINGITEMS` shows: even a
+    // blank-valued item is a real (blank) member, not a subtotal, so its flag is FALSE. A flag
+    // for a column outside `show_all` does not vary per item and stays a subtotal.
+    let flags: Vec<bool> = subtotal
+        .iter()
+        .map(|(column, _)| show_all.iter().position(|candidate| candidate.table == column.table && candidate.column == column.column).is_none())
+        .collect();
     let mut missing = Vec::new();
     for values in products {
         let key: Vec<ScalarKey> = values.iter().map(ScalarKey::from).collect();
-        if existing.contains(&key) {
+        if existing.contains(&(key, flags.clone())) {
             continue;
         }
         let mut row = vec![Scalar::Blank; table.columns.len()];
@@ -1182,15 +1337,10 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 *slot = value.clone();
             }
         }
-        for (column, flag_name) in &subtotal {
+        for ((_, flag_name), flag) in subtotal.iter().zip(&flags) {
             let Some(position) = table.column_index(flag_name) else { continue };
-            let show_all_position = show_all.iter().position(|candidate| candidate.table == column.table && candidate.column == column.column);
-            let blank = match show_all_position {
-                Some(index) => values.get(index).is_none_or(|value| value.is_blank()),
-                None => true,
-            };
             if let Some(slot) = row.get_mut(position) {
-                *slot = Scalar::Boolean(blank);
+                *slot = Scalar::Boolean(*flag);
             }
         }
         missing.push(row);
@@ -1472,5 +1622,26 @@ mod tests {
         // the per-combination implementation would serve REGIONS * PRODUCTS * ROWS rows instead.
         let stats = evaluator.storage_stats();
         assert!(stats.rows_from_storage < 6 * ROWS as u64, "auto-exist must not rescan the table per combination: {stats:?} for {ROWS} source rows");
+    }
+}
+
+#[cfg(test)]
+mod rollup_selection_tests {
+    use super::*;
+
+    #[test]
+    fn oversized_products_are_rejected_before_allocation() {
+        // Sixteen one-level dimensions: 2^16 selections fit. A 32-level next dimension would
+        // multiply them into 2,162,688 entries; the size error must come from the pre-allocation
+        // check instead of filling that Vec first.
+        let mut dimensions: Vec<RollupDimension> =
+            (0..16).map(|index| RollupDimension { levels: vec![vec![index]], flags: vec![(0, format!("Flag{index}"))] }).collect();
+        assert!(rollup_selections(&dimensions).is_ok(), "2^16 selections are within the cap");
+        dimensions.push(RollupDimension {
+            levels: (0..32).map(|level| vec![level]).collect(),
+            flags: (0..32).map(|level| (level, format!("F{level}"))).collect(),
+        });
+        let error = rollup_selections(&dimensions).expect_err("the product exceeds the cap");
+        assert!(error.message.contains("too many rollup combinations"), "{error:?}");
     }
 }
