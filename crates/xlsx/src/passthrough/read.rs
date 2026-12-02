@@ -226,13 +226,13 @@ impl KeptReader {
                 cx.warn(format!("{} part {} was dropped: {why}", kind(&r.rel_type), r.target));
             }
         }
-        // The Data Model is loaded through the workbook's connections: a model PivotTable must go
-        // with it when they are not kept. A workbook with model data but no model PivotTable still
-        // keeps the database on a plain save.
+        // The Data Model is loaded through the workbook's connections: a PivotTable on a model
+        // cache must go with it when they are not kept. A workbook with model data but no pivot
+        // caches still keeps the database on a plain save.
         let connections = p.rels.iter().any(|r| is_kind(r, &["connections"]));
-        let model_pivots = self.pivot_caches.iter().any(|(_, source)| matches!(source, KeptSource::DataModel));
+        let has_pivot_caches = wb_xml.child("pivotCaches").is_some_and(|c| c.kids("pivotCache").next().is_some());
         for r in wb_rels.iter().filter(|r| !r.external && is_kind(r, DATA_MODEL_GRAPH)).take(1) {
-            let kept = if connections || !model_pivots {
+            let kept = if connections || !has_pivot_caches {
                 self.keep_through(cx, &mut p, std::slice::from_ref(r), &mut seen, DATA_MODEL_GRAPH)
             } else {
                 Err("the workbook's data connections were not kept".into())
