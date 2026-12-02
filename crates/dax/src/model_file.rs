@@ -1292,7 +1292,10 @@ fn apply_script_edits(root: &mut XmlNode, measures: &[ModelMeasure]) -> Result<(
         // A retained measure keeps the property Excel wrote: only the format the caller supplied
         // is applied, so `DisplayFolder`, `Description`, `Translations` and the other fields
         // survive an edit of a different measure. A property that belongs to another calculation
-        // (a `CREATE MEMBER`, for example) is kept unless its measure was removed.
+        // (a `CREATE MEMBER`, for example) is kept unless its measure was removed. Whether one
+        // names a removed measure is decided by the same case-insensitive identity the engine
+        // applies (`validate_measures`): a script declaring `Net` whose property references
+        // `[NET]` loses the declaration and the property together.
         let mut retained: Vec<(String, XmlNode)> = Vec::new();
         let mut kept: Vec<XmlNode> = Vec::new();
         for child in properties.children.drain(..) {
@@ -1303,7 +1306,7 @@ fn apply_script_edits(root: &mut XmlNode, measures: &[ModelMeasure]) -> Result<(
             let reference = child.child("CalculationReference").map(|node| normalize_reference(&node.text)).unwrap_or_default();
             if measures.iter().any(|measure| measure.name == reference) {
                 retained.push((reference, child));
-            } else if !dropped.contains(&reference) {
+            } else if !dropped.iter().any(|name| name.to_lowercase() == reference.to_lowercase()) {
                 kept.push(child);
             }
         }
@@ -1894,6 +1897,27 @@ mod tests {
         assert!(!text.contains("<CalculationReference>[Old]</CalculationReference>"), "the removed measure's property is dropped: {text}");
         assert!(!text.contains("[Old]"), "the removed measure is gone: {text}");
         assert_eq!(read_measures(&updated)?, vec![measure]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_removed_measure_drops_its_property_whatever_the_case() -> Result<()> {
+        // Analysis Services matches member names case-insensitively, so `[NET]` is the property of
+        // the declared `Net`: removing the measure must remove the property even though the script
+        // spells them differently, while a property naming no removed measure survives.
+        let script = load(
+            "<ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands>\
+<Command><Text>CREATE MEASURE 'Sales'[Net]=1;\n</Text></Command></Commands>\
+<CalculationProperties>\
+<CalculationProperty><CalculationReference>[NET]</CalculationReference><FormatString>'0.0'</FormatString></CalculationProperty>\
+<CalculationProperty><CalculationReference>[Kept]</CalculationReference><FormatString>'0'</FormatString></CalculationProperty>\
+</CalculationProperties></MdxScript></ObjectDefinition>",
+        );
+        let container = synthetic_container(&script)?;
+        let updated = write_measures(&container, &[])?;
+        let text = script_text(&updated)?;
+        assert!(!text.contains("[NET]"), "the property of the removed measure is dropped whatever its case: {text}");
+        assert!(text.contains("<CalculationReference>[Kept]</CalculationReference>"), "a property that matches no removed measure survives: {text}");
         Ok(())
     }
 
