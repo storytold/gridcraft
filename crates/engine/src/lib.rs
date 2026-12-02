@@ -43,6 +43,7 @@ pub use gridcraft_calc as calc;
 pub use gridcraft_collab as collab_core;
 pub use gridcraft_core as core;
 pub use gridcraft_formula as formula;
+pub use gridcraft_functions as functions;
 pub use gridcraft_math as math;
 pub use gridcraft_model as model;
 pub use gridcraft_numfmt as numfmt;

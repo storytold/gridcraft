@@ -335,7 +335,7 @@ impl PassHost<'_> {
         let outer_blanks = crate::external::swap_blanks(false);
         let v = {
             let mut ev = Evaluator::new(self, k.0, k.1);
-            ev.value(&expr)
+            ev.value_root(&expr)
         };
         let blanks = crate::external::swap_blanks(outer_blanks);
         let out_of_stack = std::mem::replace(&mut self.out_of_stack, outer_out_of_stack);
