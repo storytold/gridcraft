@@ -770,6 +770,13 @@ fn normalize_reference(reference: &str) -> String {
     value.replace("]]", "]")
 }
 
+/// Whether two spellings name the same measure. Analysis Services resolves member names
+/// case-insensitively — the identity `validate_measures` enforces — so `Net` and `NET` are one
+/// member wherever a script declaration, a caller name and a property reference meet.
+fn same_measure_name(left: &str, right: &str) -> bool {
+    left.to_lowercase() == right.to_lowercase()
+}
+
 fn skip_ws(bytes: &[u8], mut index: usize) -> usize {
     while bytes.get(index).is_some_and(|byte| byte.is_ascii_whitespace()) {
         index += 1;
@@ -1014,7 +1021,7 @@ fn measures_from_script(xml: &str) -> Result<Vec<ModelMeasure>> {
             };
             let mut parsed = parse_measure_statements(text)?;
             for measure in &mut parsed {
-                if let Some((_, format)) = properties.iter().find(|(reference, _)| reference == &measure.name) {
+                if let Some((_, format)) = properties.iter().find(|(reference, _)| same_measure_name(reference, &measure.name)) {
                     measure.format = format.clone();
                 }
             }
@@ -1249,7 +1256,9 @@ fn apply_script_edits(root: &mut XmlNode, measures: &[ModelMeasure]) -> Result<(
                     Some(measured) => {
                         // The incoming list is authoritative: a statement the caller did not
                         // resubmit is dropped, a resubmitted one is replaced by its definition.
-                        let position = unplaced.iter().position(|index| measures.get(*index).is_some_and(|measure| measure.name == measured.name));
+                        let position = unplaced
+                            .iter()
+                            .position(|index| measures.get(*index).is_some_and(|measure| same_measure_name(&measure.name, &measured.name)));
                         if let Some(position) = position {
                             let index = unplaced.remove(position);
                             if let Some(measure) = measures.get(index) {
@@ -1292,10 +1301,11 @@ fn apply_script_edits(root: &mut XmlNode, measures: &[ModelMeasure]) -> Result<(
         // A retained measure keeps the property Excel wrote: only the format the caller supplied
         // is applied, so `DisplayFolder`, `Description`, `Translations` and the other fields
         // survive an edit of a different measure. A property that belongs to another calculation
-        // (a `CREATE MEMBER`, for example) is kept unless its measure was removed. Whether one
-        // names a removed measure is decided by the same case-insensitive identity the engine
-        // applies (`validate_measures`): a script declaring `Net` whose property references
-        // `[NET]` loses the declaration and the property together.
+        // (a `CREATE MEMBER`, for example) is kept unless its measure was removed. References are
+        // matched by the same case-insensitive identity the engine applies (`validate_measures`):
+        // a script declaring `Net` whose property says `[NET]` loses declaration and property
+        // together when the measure goes, and a measure resubmitted under another case keeps the
+        // property — and its fields — instead of getting a duplicate.
         let mut retained: Vec<(String, XmlNode)> = Vec::new();
         let mut kept: Vec<XmlNode> = Vec::new();
         for child in properties.children.drain(..) {
@@ -1304,15 +1314,15 @@ fn apply_script_edits(root: &mut XmlNode, measures: &[ModelMeasure]) -> Result<(
                 continue;
             }
             let reference = child.child("CalculationReference").map(|node| normalize_reference(&node.text)).unwrap_or_default();
-            if measures.iter().any(|measure| measure.name == reference) {
+            if measures.iter().any(|measure| same_measure_name(&measure.name, &reference)) {
                 retained.push((reference, child));
-            } else if !dropped.iter().any(|name| name.to_lowercase() == reference.to_lowercase()) {
+            } else if !dropped.iter().any(|name| same_measure_name(name, &reference)) {
                 kept.push(child);
             }
         }
         properties.children = kept;
         for measure in measures {
-            let position = retained.iter().position(|(reference, _)| reference == &measure.name);
+            let position = retained.iter().position(|(reference, _)| same_measure_name(reference, &measure.name));
             let mut property = match position {
                 Some(position) => {
                     let (_, mut property) = retained.remove(position);
@@ -1918,6 +1928,43 @@ mod tests {
         let text = script_text(&updated)?;
         assert!(!text.contains("[NET]"), "the property of the removed measure is dropped whatever its case: {text}");
         assert!(text.contains("<CalculationReference>[Kept]</CalculationReference>"), "a property that matches no removed measure survives: {text}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_case_only_rename_keeps_the_position_and_the_property() -> Result<()> {
+        // Analysis Services resolves member names case-insensitively, so resubmitting `Net` as
+        // `net` edits one measure, it does not remove and add one: the statement is replaced in
+        // place, and the calculation property keeps the fields the caller cannot express.
+        let script = load(
+            "<ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands>\
+<Command><Text>CREATE MEASURE 'Sales'[Net]=1;\nCREATE MEASURE 'Sales'[Later]=2;\n</Text></Command></Commands>\
+<CalculationProperties>\
+<CalculationProperty><CalculationReference>[NET]</CalculationReference><Description>the net</Description>\
+<DisplayFolder>Reporting</DisplayFolder><FormatString>'0.0'</FormatString></CalculationProperty>\
+</CalculationProperties></MdxScript></ObjectDefinition>",
+        );
+        let container = synthetic_container(&script)?;
+        let measures = vec![
+            ModelMeasure {
+                table: "Sales".to_string(),
+                name: "net".to_string(),
+                formula: "SUM(Sales[Amount])".to_string(),
+                format: "0.0".to_string(),
+            },
+            ModelMeasure { table: "Sales".to_string(), name: "Later".to_string(), formula: "3".to_string(), format: String::new() },
+        ];
+        let updated = write_measures(&container, &measures)?;
+        let text = script_text(&updated)?;
+        assert!(!text.contains("[Net]=1"), "the old spelling is replaced, not left behind: {text}");
+        let renamed = text.find("[net]=SUM(Sales[Amount])").expect("the resubmitted measure");
+        let later = text.find("[Later]=3").expect("the second measure");
+        assert!(renamed < later, "the rename keeps the execution position: {text}");
+        assert_eq!(text.matches("CREATE MEASURE").count(), 2, "one declaration per measure: {text}");
+        assert!(text.contains("<CalculationReference>[NET]</CalculationReference>"), "the property keeps its reference: {text}");
+        assert!(text.contains("<Description>the net</Description>"), "the property fields survive the rename: {text}");
+        assert!(text.contains("<DisplayFolder>Reporting</DisplayFolder>"), "{text}");
+        assert_eq!(read_measures(&updated)?, measures, "the format is read back through the case-mismatched reference");
         Ok(())
     }
 
