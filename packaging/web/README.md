@@ -89,9 +89,15 @@ downloading them. The two sides talk `postMessage` with plain window messages th
 |---|---|---|
 | `gridcraft:ready` | app → page | `version`, `appVersion`: the app is listening; send a file now |
 | `gridcraft:open` | page → app | `name`, `bytes` (an `ArrayBuffer` or `Uint8Array`): open like File › Open |
-| `gridcraft:save` | app → page | `name`, `bytes` (a transferred `ArrayBuffer`): every file the app would otherwise download (Save, Save As, Export as PDF). The page stores it and reports failures itself. |
+| `gridcraft:save` | app → page | `name` (output filename), `bytes` (an `ArrayBuffer`), `saveAs` (boolean, always `false`), and `export` (boolean). |
 | `gridcraft:dirty` | app → page | `dirty`: unsaved changes appeared or went away |
 | `gridcraft:failed` | app → page | `error`: the app couldn't start |
+
+The app puts the save buffer in the `postMessage` transfer list, giving ownership of the
+`ArrayBuffer` to the parent. Both Save and Save As send `saveAs: false`. Store the output as the
+editable workbook when `export` is `false` (an `.xlsx` filename, case-insensitive). When `export`
+is `true`, store the output as a separate file, such as a PDF, leaving the workbook in place.
+The host handles storage and reports storage errors to its user.
 
 In host mode the app starts with an empty workbook instead of a sample, so the framing page
 should guard leaving the page while changes are unsaved. `&author=` names the user for the
@@ -107,8 +113,9 @@ parent bridge, except the transport is DOM `CustomEvent`s on the canvas instead 
 `postMessage`: the app dispatches `gridcraft:ready`, `gridcraft:save`, `gridcraft:dirty` and
 `gridcraft:failed` on the canvas with the message fields above as the event's `detail`, and the
 page dispatches `gridcraft:open` on the canvas with `detail: { name, bytes }` to open a
-workbook. Events don't bubble, so two editors on one page can't hear each other; listen on the
-canvas itself.
+workbook. For `gridcraft:save`, the event name identifies the message and `detail` holds
+`{ name, bytes, saveAs, export }`. The listener receives the `ArrayBuffer` directly in
+`detail.bytes` without a transfer list. Events don't bubble, so listen on the canvas itself.
 
 ```html
 <canvas id="gridcraft_canvas" data-host="page" style="width: 100%; height: 600px; border: 0;"></canvas>
@@ -130,8 +137,12 @@ canvas.addEventListener("gridcraft:ready", async () => {
 
 // Every file GridCraft would otherwise download (Save, Save As, Export as PDF) arrives here.
 canvas.addEventListener("gridcraft:save", (event) => {
-  const { name, bytes } = event.detail; // bytes is an ArrayBuffer
-  storeFile(name, bytes);
+  const { name, bytes, export: isExport } = event.detail;
+  if (isExport) {
+    storeExport(name, bytes);
+  } else {
+    storeWorkbook(name, bytes);
+  }
 });
 
 canvas.addEventListener("gridcraft:dirty", (event) => {
@@ -149,7 +160,10 @@ As with the parent bridge, the app starts with an empty workbook instead of a sa
 must be exactly `page`; anything else is ignored, and the app runs as a standalone page with
 downloads.
 
-The messages and both transports are the shared contract of [`craft-web-host`](https://github.com/storytold/craft-libs/tree/main/crates/web-host) (storytold/craft-libs#420), the same for every Craft app: its README lists every message, including `saved`, with the compatibility notes. In `gridcraft:ready`, `version` is the contract's (`"1"`) and `appVersion` is this app's release. GridCraft reads bytes, so a host sends `bytes`, not a `File`.
+GridCraft uses the [`craft-web-host`](https://github.com/storytold/craft-libs/tree/main/crates/web-host)
+transports with the message fields described above. In `gridcraft:ready`, `version` is the
+contract's (`"1"`) and `appVersion` is this app's release. GridCraft reads bytes, so a host sends
+`bytes`, not a `File`.
 
 ### Trust and limits
 
