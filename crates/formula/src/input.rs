@@ -10,6 +10,7 @@ use gridcraft_core::CellError;
 use crate::{Expr, ParseError, parser, same_name};
 
 mod es;
+mod pl;
 
 /// Formula-entry syntax selected by the interface language. Interface languages without a
 /// formula table use [`FormulaLocale::En`].
@@ -18,6 +19,7 @@ pub enum FormulaLocale {
     #[default]
     En,
     Es,
+    Pl,
 }
 
 /// One formula language's words and separators.
@@ -30,6 +32,8 @@ pub(crate) struct Dialect {
     bool_false: &'static str,
     /// Every error literal, as this language spells it.
     errors: &'static [(CellError, &'static str)],
+    /// Further spellings accepted on entry only (Polish `#N/D!` next to `#N/D`).
+    error_aliases: &'static [(CellError, &'static str)],
     /// The local spellings of [`TABLE_ITEMS`], in the same order.
     table_items: [&'static str; 5],
     /// `(canonical, local)` for the functions spelled differently from English, sorted by the
@@ -41,13 +45,14 @@ pub(crate) struct Dialect {
 const TABLE_ITEMS: [&str; 5] = ["#All", "#Data", "#Headers", "#Totals", "#This Row"];
 
 impl FormulaLocale {
-    pub const ALL: [Self; 2] = [Self::En, Self::Es];
+    pub const ALL: [Self; 3] = [Self::En, Self::Es, Self::Pl];
 
     /// The language's table; `None` for English, which is the canonical syntax itself.
     fn dialect(self) -> Option<&'static Dialect> {
         match self {
             Self::En => None,
             Self::Es => Some(&es::DIALECT),
+            Self::Pl => Some(&pl::DIALECT),
         }
     }
 
@@ -81,8 +86,8 @@ impl FormulaLocale {
     }
 
     /// `(canonical, local)` for every function this language spells differently from English,
-    /// sorted by the canonical name.
-    pub fn translations(self) -> &'static [(&'static str, &'static str)] {
+    /// sorted by the canonical name; functions not listed keep their English name.
+    pub fn aliases(self) -> &'static [(&'static str, &'static str)] {
         self.dialect().map_or(&[], |d| d.functions)
     }
 
@@ -119,6 +124,7 @@ impl FormulaLocale {
         let d = self.dialect()?;
         d.errors
             .iter()
+            .chain(d.error_aliases)
             .filter(|(_, local)| starts_with_ignore_case(text, local))
             .map(|(e, local)| (*e, local.chars().count()))
             .max_by_key(|(_, len)| *len)

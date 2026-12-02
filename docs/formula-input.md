@@ -9,6 +9,7 @@ formulas.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | English | `SUM`, `IF`, `VLOOKUP` | — | `TRUE`, `FALSE` | `#VALUE!`, `#N/A` | `,` / `.` | `,` / `;` | `#Headers`, `#This Row` |
 | Español | `SUMA`, `SI`, `BUSCARV` | 15 | `VERDADERO`, `FALSO` | `#¡VALOR!`, `#N/D` | `;` / `,` | `\` / `;` | `#Encabezados`, `#Esta fila` |
+| Polski | `SUMA`, `JEŻELI`, `WYSZUKAJ.PIONOWO` | 434 | `PRAWDA`, `FAŁSZ` | `#ARG!`, `#N/D` | `;` / `,` | `\` / `;` | `#Nagłówki`, `#Ten wiersz` |
 
 The Spanish function names:
 
@@ -40,6 +41,14 @@ means adding that file with its `mod` line in `crates/formula/src/input.rs`, a `
 variant with its entry in `FormulaLocale::ALL` and its arm in `dialect()`, and the interface
 language's arm in `Language::formula_locale` (`crates/ui-egui/src/i18n.rs`). No parsing code
 changes: the lexer, parser and printer read every language through the same table.
+
+**Polish** (`FormulaLocale::Pl`, selected by the Polish interface language) follows Polish Excel:
+434 Polish function names (`SUMA`, `JEŻELI`, `WYSZUKAJ.PIONOWO`, `X.WYSZUKAJ`…; the other
+functions keep their English names there too, e.g. `MAX`, `COS`, `LET`), `PRAWDA`/`FAŁSZ`, the
+same separators as Spanish, Polish error values (`#DZIEL/0!`, `#N/D`, `#ARG!`, `#ROZLANIE!`…) and
+table specifiers with `;` between parts (`Tabela1[[#Nagłówki];[Kwota]]`). English names and
+error values typed in Polish mode are accepted. Cell values (`TRUE`, `#DIV/0!` in the grid) are
+still shown in English, as in Spanish.
 
 The cell editor, formula bar, Show Formulas, autocomplete, the Formula ribbon, Insert Function, and argument hints
 use the selected formula language. Common Spanish function help is translated; functions

@@ -90,7 +90,7 @@ fn functions_passed_by_name_are_spelled_in_the_language() {
 #[test]
 fn language_tables_are_sorted_unique_and_unambiguous() {
     for locale in localized() {
-        let table = locale.translations();
+        let table = locale.aliases();
         assert!(table.windows(2).all(|w| w[0].0 < w[1].0), "{locale:?}: not sorted by canonical name");
         let mut locals: Vec<String> = table.iter().map(|(_, local)| local.to_uppercase()).collect();
         locals.sort();
