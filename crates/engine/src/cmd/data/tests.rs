@@ -747,7 +747,9 @@ fn list_search_source_matches_list_items_within_budget() {
         let full = list_items(&wb, 0, at, dv);
         assert!(!full.is_empty(), "{cell}");
         let src = list_search_source(&wb, 0, at, dv, LIST_SOURCE_BUDGET);
-        assert_eq!(src, ListSource { items: full.clone(), truncated: false }, "{cell}");
+        assert_eq!(src.items, full, "{cell}");
+        assert!(!src.truncated, "{cell}");
+        assert_eq!(src.items.len(), src.values.len(), "{cell}");
         // A tiny budget keeps the beginning and says the rest was not read.
         let cut = list_search_source(&wb, 0, at, dv, 1);
         assert!(cut.truncated, "{cell}: {cut:?}");
@@ -755,4 +757,70 @@ fn list_search_source_matches_list_items_within_budget() {
     }
     // The spilled SEQUENCE is read cell by cell like stored values.
     assert_eq!(list_search_source(&wb, 0, CellRef::new(0, 2), &rules[1], 100).items, ["1", "2", "3", "4"]);
+}
+
+#[test]
+fn validation_list_choices_keep_formatted_labels_and_stored_values() {
+    let mut s = Session::new();
+    s.new_workbook();
+    for (cell, input, format) in [("K1", "2026-01-15", "mmm-yy"), ("K2", "1.5", "0%")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        s.execute("home.numberFormat", json!({"range": cell, "code": format})).unwrap();
+    }
+    s.execute("cell.set", json!({"cell": "K3", "input": "=NA()"})).unwrap();
+    s.execute("range.setValues", json!({"range": "K4", "parse": false, "values": [["#N/A"]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "K5", "input": "'=SUM(1)"})).unwrap();
+    s.execute("data.validation", json!({"range": "A1:A4", "type": "list", "formula1": "$K$1:$K$5"})).unwrap();
+
+    let wb = s.doc().unwrap().wb.clone();
+    let dv = &wb.active().unwrap().validations[0];
+    let source = list_search_source(&wb, 0, CellRef::parse("A1").unwrap(), dv, LIST_SOURCE_BUDGET);
+    assert_eq!(source.items, ["Jan-26", "150%", "#N/A", "#N/A", "=SUM(1)"]);
+    assert_eq!(source.values[0], wb.active().unwrap().value(CellRef::parse("K1").unwrap()));
+    assert_eq!(source.values[1], Value::Number(1.5));
+    assert!(matches!(source.values[2], Value::Error(_)));
+    assert_eq!(source.values[3], Value::text("#N/A"));
+    assert!(check_validation(&wb, 0, CellRef::parse("A1").unwrap(), "Jan-26").is_none());
+    assert!(check_validation(&wb, 0, CellRef::parse("A1").unwrap(), &source.values[0].display()).is_none());
+    assert!(check_validation(&wb, 0, CellRef::parse("A1").unwrap(), "#N/A").is_none());
+
+    s.execute("cell.set", json!({"cell": "A1", "input": {"error": "#N/A"}})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::parse("A1").unwrap()), Value::Error(gridcraft_core::CellError::NA));
+    s.execute("range.setValues", json!({"range": "A2", "parse": false, "values": [["#N/A"]]})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::parse("A2").unwrap()), Value::text("#N/A"));
+}
+
+#[test]
+fn validation_list_merges_stored_cells_and_spills_in_cell_order() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "K1", "input": "before"})).unwrap();
+    s.execute("cell.set", json!({"cell": "K2", "input": "=SEQUENCE(2)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "K4", "input": "after"})).unwrap();
+    s.execute("data.validation", json!({"range": "A1", "type": "list", "formula1": "$K$1:$K$4"})).unwrap();
+
+    let wb = s.doc().unwrap().wb.clone();
+    let dv = &wb.active().unwrap().validations[0];
+    assert_eq!(list_items(&wb, 0, CellRef::parse("A1").unwrap(), dv), ["before", "1", "2", "after"]);
+}
+
+#[test]
+fn validation_list_formats_named_and_table_sources() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "K1", "input": "2026-01-15"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "K1", "code": "mmm-yy"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "MonthRange", "refersTo": "=Sheet1!$K$1"})).unwrap();
+    s.execute("range.setValues", json!({"range": "M1", "values": [["Date"], ["2026-01-15"]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "M2", "code": "mmm-yy"})).unwrap();
+    s.execute("insert.table", json!({"range": "M1:M2", "header": true, "name": "MonthTable"})).unwrap();
+    s.execute("data.validation", json!({"range": "A1", "type": "list", "formula1": "MonthRange"})).unwrap();
+    s.execute("data.validation", json!({"range": "B1", "type": "list", "formula1": "MonthTable[Date]"})).unwrap();
+
+    let wb = s.doc().unwrap().wb.clone();
+    for cell in ["A1", "B1"] {
+        let at = CellRef::parse(cell).unwrap();
+        let dv = wb.active().unwrap().validations.iter().find(|dv| dv.ranges.iter().any(|r| r.contains(at))).unwrap();
+        assert_eq!(list_items(&wb, 0, at, dv), ["Jan-26"], "{cell}");
+    }
 }

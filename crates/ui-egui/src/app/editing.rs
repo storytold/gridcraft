@@ -160,6 +160,7 @@ impl SheetApp {
         }
         // Only an explicit acceptance takes the list's entry; a failed commit asks again.
         let accepted = std::mem::take(&mut ed.list_accept);
+        let choice_value = if accepted { ed.list_value_choice().cloned() } else { None };
         let text = match (ed.list_choice().filter(|_| accepted), &ed.completion) {
             // The searched validation list's highlighted entry, as the list spells it.
             (Some(choice), _) => choice.to_string(),
@@ -168,7 +169,7 @@ impl SheetApp {
             _ => ed.text.clone(),
         };
         // F2 then Enter (or a file command) on an untouched draft: nothing to write.
-        if !fill_selection && !array && ed.original.as_ref() == Some(&text) {
+        if !fill_selection && !array && choice_value.is_none() && ed.original.as_ref() == Some(&text) {
             if dr != 0 || dc != 0 {
                 self.move_after_enter(dr, dc);
             }
@@ -181,15 +182,19 @@ impl SheetApp {
             self.message = Some(("GridCraft".into(), m));
             return true;
         }
-        let text = match self.session.active().map(|d| formula_locale::canonical(&text, ed.locale, &d.wb, ed.sheet, ed.cell)) {
-            Some(Ok(text)) => text,
-            Some(Err(error)) => {
-                self.message = Some(("GridCraft".into(), error.to_string()));
-                self.editor = Some(ed);
-                self.session.mode = gridcraft_engine::Mode::Edit;
-                return false;
+        let text = if choice_value.is_some() {
+            text
+        } else {
+            match self.session.active().map(|d| formula_locale::canonical(&text, ed.locale, &d.wb, ed.sheet, ed.cell)) {
+                Some(Ok(text)) => text,
+                Some(Err(error)) => {
+                    self.message = Some(("GridCraft".into(), error.to_string()));
+                    self.editor = Some(ed);
+                    self.session.mode = gridcraft_engine::Mode::Edit;
+                    return false;
+                }
+                None => text,
             }
-            None => text,
         };
         // Data validation.
         if let Some(d) = self.session.active()
@@ -217,12 +222,43 @@ impl SheetApp {
         // already cleared the cell as its own step).
         let unchanged = !fill_selection
             && !array
-            && text.is_empty()
-            && self.session.active().and_then(|d| d.wb.sheet(ed.sheet)).is_some_and(|sh| {
-                sh.cell(ed.cell).is_none_or(|c| c.formula.is_none() && c.py.is_none() && c.value == gridcraft_engine::core::Value::Empty)
-            });
+            && match choice_value.as_ref() {
+                Some(value) => self.session.active().and_then(|d| d.wb.sheet(ed.sheet)).is_some_and(|sh| sh.value(ed.cell) == *value),
+                None => {
+                    text.is_empty()
+                        && self.session.active().and_then(|d| d.wb.sheet(ed.sheet)).is_some_and(|sh| {
+                            sh.cell(ed.cell).is_none_or(|c| c.formula.is_none() && c.py.is_none() && c.value == gridcraft_engine::core::Value::Empty)
+                        })
+                }
+            };
         let r = if unchanged {
             Ok(json!({}))
+        } else if let Some(value) = choice_value.filter(|_| !fill_selection && !array) {
+            match value {
+                gridcraft_engine::core::Value::Number(number) => {
+                    self.session.run("range.setValues", json!({"range": ed.cell.a1(), "values": [[number]]}))
+                }
+                gridcraft_engine::core::Value::Bool(boolean) => {
+                    self.session.run("range.setValues", json!({"range": ed.cell.a1(), "values": [[boolean]]}))
+                }
+                gridcraft_engine::core::Value::Error(error) => {
+                    self.session.run("cell.set", json!({"cell": ed.cell.a1(), "input": {"error": error.as_str()}}))
+                }
+                gridcraft_engine::core::Value::Text(source_text) if source_text.starts_with('=') => {
+                    let is_text = self
+                        .session
+                        .active()
+                        .is_some_and(|d| d.wb.sheet(ed.sheet).is_some_and(|sh| d.wb.styles.get(sh.style_id(ed.cell)).num_fmt.as_str() == "@"));
+                    let input = if is_text { source_text.to_string() } else { format!("'{source_text}") };
+                    self.session.run("cell.set", json!({"cell": ed.cell.a1(), "input": input}))
+                }
+                gridcraft_engine::core::Value::Text(source_text) => {
+                    self.session.run("range.setValues", json!({"range": ed.cell.a1(), "values": [[source_text]], "parse": false}))
+                }
+                gridcraft_engine::core::Value::Empty | gridcraft_engine::core::Value::Array(_) => {
+                    self.session.run("range.setValues", json!({"range": ed.cell.a1(), "values": [[text]], "parse": false}))
+                }
+            }
         } else if fill_selection {
             self.session.run("range.fill", json!({"input": text}))
         } else {

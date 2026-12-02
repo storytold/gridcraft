@@ -230,6 +230,75 @@ fn click_cell(h: &mut Harness, cell: &str) {
     h.run_steps(2);
 }
 
+fn open_picker(h: &mut Harness, cell: &str) {
+    let app = h.state();
+    let sh = app.session.active().unwrap().wb.active().unwrap();
+    let geo = grid::Geo::new(sh, app.grid.rect.unwrap(), app.view().scroll);
+    let pos = grid::validation_arrow(sh, &geo, CellRef::parse(cell).unwrap()).unwrap().center();
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+}
+
+#[test]
+fn clicking_formatted_date_choice_commits_the_source_serial() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("cell.set", json!({"cell": "K1", "input": "2026-01-15"})).unwrap();
+    session.execute("home.numberFormat", json!({"range": "K1", "code": "mmm-yy"})).unwrap();
+    session.execute("data.validation", json!({"range": "B2", "type": "list", "formula1": "=$K$1"})).unwrap();
+    session.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    let mut h = open(session);
+
+    open_picker(&mut h, "B2");
+    assert!(shown(&h, "Jan-26"));
+    h.get_by_label("Jan-26").click();
+    h.run_steps(3);
+
+    let doc = h.state().session.active().unwrap();
+    let sh = doc.wb.active().unwrap();
+    assert_eq!(sh.value(CellRef::parse("B2").unwrap()), sh.value(CellRef::parse("K1").unwrap()));
+}
+
+#[test]
+fn accepting_a_searched_date_choice_commits_the_source_serial() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("cell.set", json!({"cell": "K1", "input": "2026-01-15"})).unwrap();
+    session.execute("home.numberFormat", json!({"range": "K1", "code": "mmm-yy"})).unwrap();
+    session.execute("data.validation", json!({"range": "B2", "type": "list", "formula1": "=$K$1"})).unwrap();
+    session.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    let mut h = open(session);
+
+    text(&mut h, "Jan");
+    assert!(shown(&h, "Jan-26"));
+    key(&mut h, Key::Enter, Modifiers::NONE);
+
+    let doc = h.state().session.active().unwrap();
+    let sh = doc.wb.active().unwrap();
+    assert_eq!(sh.value(CellRef::parse("B2").unwrap()), sh.value(CellRef::parse("K1").unwrap()));
+}
+
+#[test]
+fn clicking_equals_text_in_a_text_formatted_cell_does_not_store_an_apostrophe() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("cell.set", json!({"cell": "K1", "input": "'=SUM(1)"})).unwrap();
+    session.execute("home.numberFormat", json!({"range": "B2", "code": "@"})).unwrap();
+    session.execute("data.validation", json!({"range": "B2", "type": "list", "formula1": "=$K$1"})).unwrap();
+    session.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    let mut h = open(session);
+
+    open_picker(&mut h, "B2");
+    assert!(shown(&h, "=SUM(1)"));
+    h.get_by_label("=SUM(1)").click();
+    h.run_steps(3);
+
+    assert_eq!(value(&h, "B2"), "=SUM(1)");
+    assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::parse("B2").unwrap()), Value::text("=SUM(1)"));
+}
+
 #[test]
 fn leaving_the_cell_without_accepting_keeps_the_typed_text() {
     // An Information rule lets the typed text in, so the commit itself succeeds.

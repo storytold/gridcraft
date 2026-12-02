@@ -229,11 +229,13 @@ pub(super) fn validation(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// Whether a list rule's source is a literal list (`"a,b"`, or `a,b` typed without quotes) rather
-/// than a reference or a name to evaluate.
+/// than a reference, name or structured table reference to evaluate.
 fn is_literal_list(f: &str) -> bool {
     f.starts_with('"')
         || (!f.contains('!')
-            && gridcraft_formula::parse(f).map(|e| !matches!(e, gridcraft_formula::Expr::Ref(_) | gridcraft_formula::Expr::Name(_))).unwrap_or(true))
+            && gridcraft_formula::parse(f)
+                .map(|e| !matches!(e, gridcraft_formula::Expr::Ref(_) | gridcraft_formula::Expr::Name(_) | gridcraft_formula::Expr::Struct(_)))
+                .unwrap_or(true))
 }
 
 /// A list rule's source as a file stores it. A literal list typed without quotes, as in Excel's
@@ -252,21 +254,7 @@ fn list_source(f: &str) -> String {
 /// source is written for the rule's top-left cell and read from `at`, as in Excel (`=$B1:$B3` on
 /// A1:A9 lists B5:B7 at A5).
 pub fn list_items(wb: &Workbook, sheet: usize, at: CellRef, dv: &Validation) -> Vec<String> {
-    let f = dv.f1.trim();
-    if is_literal_list(f) {
-        // A quoted list is a string literal: `""` inside stands for one `"`.
-        let items = match f.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
-            Some(body) => body.replace("\"\"", "\""),
-            None => f.trim_matches('"').to_string(),
-        };
-        return items.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
-    }
-    let first = RangeRef::top_left(&dv.ranges).unwrap_or(at);
-    match gridcraft_calc::evaluate(wb, sheet, at, &formula_at(f, first, at)) {
-        Value::Array(a) => a.data.iter().filter(|v| !v.is_empty()).map(Value::display).collect(),
-        v if !v.is_empty() && !v.is_error() => vec![v.display()],
-        _ => vec![],
-    }
+    list_search_source(wb, sheet, at, dv, usize::MAX).items
 }
 
 /// Most entries a searched validation list returns (lists can come from huge ranges).
@@ -278,25 +266,37 @@ pub const LIST_MATCH_CAP: usize = 10_000;
 pub const LIST_SOURCE_BUDGET: usize = 200_000;
 
 /// The entries of a list validation read for search, within a source-work budget.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ListSource {
     /// Nonempty entries in list order, up to where the budget ran out.
     pub items: Vec<String>,
+    /// The corresponding stored values, used when a dropdown choice is committed.
+    pub values: Vec<Value>,
     /// The budget ran out before the whole source was read: `items` is only its beginning.
     pub truncated: bool,
 }
 
 /// The entries of a list validation for the cell `at`, as [`list_items`] gives them, but reading at
-/// most `budget` units of the source (see [`LIST_SOURCE_BUDGET`]). A range source is walked cell by
-/// cell, within the sheet's used range, rather than evaluated into an array first.
+/// most `budget` units of the source (see [`LIST_SOURCE_BUDGET`]). Direct ranges visit stored cells
+/// and spill values in cell order rather than scanning blank addresses.
 pub fn list_search_source(wb: &Workbook, sheet: usize, at: CellRef, dv: &Validation, budget: usize) -> ListSource {
     let f = dv.f1.trim();
     if is_literal_list(f) {
         // A literal list is bounded by the rule's text; the budget still caps the entries kept.
-        let mut items = list_items(wb, sheet, at, dv);
-        let truncated = items.len() > budget;
-        items.truncate(budget);
-        return ListSource { items, truncated };
+        let body = match f.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
+            Some(body) => body.replace("\"\"", "\""),
+            None => f.trim_matches('"').to_string(),
+        };
+        let mut out = ListSource::default();
+        for item in body.split(',').map(str::trim).filter(|item| !item.is_empty()) {
+            if out.items.len() >= budget {
+                out.truncated = true;
+                break;
+            }
+            out.items.push(item.to_string());
+            out.values.push(Value::text(item));
+        }
+        return out;
     }
     let first = RangeRef::top_left(&dv.ranges).unwrap_or(at);
     let work = u64::try_from(budget).unwrap_or(u64::MAX);
@@ -315,48 +315,51 @@ pub fn list_search_source(wb: &Workbook, sheet: usize, at: CellRef, dv: &Validat
                 }
                 if !v.is_empty() {
                     out.items.push(v.display());
+                    out.values.push(v.clone());
                 }
             }
             out
         }
-        gridcraft_calc::Bounded::Value(v) if !v.is_empty() && !v.is_error() => ListSource { items: vec![v.display()], truncated: false },
+        gridcraft_calc::Bounded::Value(v) if !v.is_empty() && !v.is_error() => {
+            ListSource { items: vec![v.display()], values: vec![v.clone()], truncated: false }
+        }
         gridcraft_calc::Bounded::Value(_) => ListSource::default(),
-        gridcraft_calc::Bounded::Exhausted => ListSource { items: vec![], truncated: true },
+        gridcraft_calc::Bounded::Exhausted => ListSource { truncated: true, ..ListSource::default() },
     }
 }
 
-/// The nonempty values of `range` on `sheet`, row-major, reading at most `budget` cells. Without
-/// spilled values in the range only stored cells are visited; with them, every cell inside the
-/// sheet's used range (and the spills) is. Each visited cell counts against the budget.
+/// The nonempty values of `range` on `sheet`, row-major, reading at most `budget` stored cells
+/// and spill values. The two ordered sources are merged so spills keep their cell order.
 fn walk_area(wb: &Workbook, sheet: usize, range: RangeRef, budget: usize) -> ListSource {
     let mut out = ListSource::default();
     let Some(sh) = wb.sheet(sheet) else { return out };
-    let spilled = sh.spill_ranges.values().filter_map(|r| r.intersection(&range)).collect::<Vec<_>>();
+    let mut cells = sh.cells.iter_range(range).peekable();
+    let mut spills = sh.spill.range(range.start..=range.end).filter(|(c, _)| range.contains(**c)).peekable();
     let mut seen = 0usize;
-    let mut take = |v: &Value, out: &mut ListSource| {
+    loop {
+        let cell_ref = cells.peek().map(|(c, _)| *c);
+        let spill_ref = spills.peek().map(|(c, _)| **c);
+        let next = match (cell_ref, spill_ref) {
+            (None, None) => break,
+            (Some(c), None) => c,
+            (None, Some(c)) => c,
+            (Some(c), Some(s)) => c.min(s),
+        };
         if seen >= budget {
             out.truncated = true;
-            return false;
+            break;
         }
         seen += 1;
-        if !v.is_empty() {
-            out.items.push(v.display());
-        }
-        true
-    };
-    if spilled.is_empty() {
-        for (_, cell) in sh.cells.iter_range(range) {
-            if !take(&cell.value, &mut out) {
-                break;
-            }
-        }
-    } else {
-        let extent = spilled.iter().fold(sh.used_range(), |u, r| Some(u.map_or(*r, |u| u.union(r))));
-        let Some(range) = extent.and_then(|u| u.intersection(&range)) else { return out };
-        for c in range.iter() {
-            if !take(&sh.value(c), &mut out) {
-                break;
-            }
+
+        let cell = if cell_ref == Some(next) { cells.next().map(|(_, cell)| cell) } else { None };
+        let spill = if spill_ref == Some(next) { spills.next().map(|(_, value)| value) } else { None };
+        let value = match cell {
+            Some(cell) if !cell.value.is_empty() || cell.formula.is_some() => cell.value.clone(),
+            Some(_) | None => spill.cloned().unwrap_or(Value::Empty),
+        };
+        if !value.is_empty() {
+            out.items.push(crate::display::value_text(wb, sh, next));
+            out.values.push(value);
         }
     }
     out
@@ -479,7 +482,7 @@ pub(super) fn validation_list_cmd(s: &mut Session, p: &Json) -> Result<Json> {
         d.wb.sheet(sheet)
             .and_then(|sh| sh.validations.iter().find(|v| v.kind == ValidationKind::List && v.ranges.iter().any(|r| r.contains(at))))
             .ok_or_else(|| EngineError::Other(format!("{} has no list validation", at.a1())))?;
-    let ListSource { items, truncated: source_truncated } = list_search_source(&d.wb, sheet, at, dv, LIST_SOURCE_BUDGET);
+    let ListSource { items, truncated: source_truncated, .. } = list_search_source(&d.wb, sheet, at, dv, LIST_SOURCE_BUDGET);
     let picked: Vec<usize> = match str_param(p, "search") {
         Some(term) => filter_list_items(&items, term, LIST_MATCH_CAP.saturating_add(1)),
         None => (0..items.len().min(LIST_MATCH_CAP.saturating_add(1))).collect(),
@@ -521,7 +524,14 @@ pub fn check_validation(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -
     let ok = match dv.kind {
         // The list is the one the dropdown showed before the entry, as in Excel: a source that takes
         // in the cell itself (`=$A1:$A2` on A2:A3 is A2:A3 at A3) doesn't list the value being typed.
-        ValidationKind::List => list_items(original, sheet, at, dv).iter().any(|x| x.eq_ignore_ascii_case(input)),
+        ValidationKind::List => {
+            let entries = list_search_source(original, sheet, at, dv, usize::MAX);
+            entries.items.iter().zip(&entries.values).any(|(display, value)| {
+                display.eq_ignore_ascii_case(input)
+                    || value.display().eq_ignore_ascii_case(input)
+                    || (!value.is_empty() && !v.is_empty() && gridcraft_core::compare(value, &v) == std::cmp::Ordering::Equal)
+            })
+        }
         ValidationKind::Custom => eval(&dv.f1).to_bool().unwrap_or(false),
         ValidationKind::TextLength => {
             let n = input.chars().count() as f64;
