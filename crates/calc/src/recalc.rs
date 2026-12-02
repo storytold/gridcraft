@@ -915,6 +915,37 @@ pub(crate) mod tests {
         assert!(!index_spills(5_000, 5_000, [].iter()));
     }
 
+    #[test]
+    fn trim_references_skip_the_dense_grid_for_sparse_constants() {
+        use crate::eval::{Area, Ev, Evaluator};
+        use gridcraft_core::CellError;
+        use gridcraft_model::StyleId;
+
+        let mut wb = Workbook::new();
+        let sh = wb.sheet_mut(0).unwrap();
+        let at = |s: &str| CellRef::parse(s).unwrap();
+        sh.set_cell(at("C3"), Cell::value(Value::Number(0.0)));
+        sh.set_cell(at("N39999"), Cell::value(Value::text("")));
+        sh.set_cell(at("Q40001"), Cell::styled(Value::Empty, StyleId(1)));
+        // These cells keep the sheet's used extent wide and tall without being in the trim range.
+        sh.set_cell(at("Q1"), Cell::value(Value::Number(1.0)));
+        sh.set_cell(at("A40001"), Cell::value(Value::Number(1.0)));
+
+        let exprs = HashMap::default();
+        let mut rng = 1u64;
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        let mut ev = Evaluator::new(&mut host, 0, at("S1"));
+        for (src, expected) in [("B2.:.Q40001", "C3:N39999"), ("TRIMRANGE(B2:Q40001,1,2)", "B3:N40001")] {
+            let expr = gridcraft_formula::parse(src).unwrap();
+            let result = ev.eval(&expr);
+            let area = Area { sheet: 0, range: RangeRef::parse(expected).unwrap() };
+            assert!(matches!(&result, Ev::R(areas) if areas.as_slice() == [area]), "{src}: {result:?}");
+        }
+        let blank = gridcraft_formula::parse("TRIMRANGE(O2:Q40001)").unwrap();
+        assert!(matches!(ev.eval(&blank), Ev::V(Value::Error(CellError::Calc))));
+        assert_eq!(host.materialized_range_cells, 0, "bounds reads must not allocate a dense grid");
+    }
+
     /// A 1,000 x 1,000 Python result laid out from A1 in a pass, with the same values already
     /// spilled on the sheet from the last calculation, as a full recalculation finds them.
     fn big_python_spill() -> (Workbook, HashMap<Key, Value>) {

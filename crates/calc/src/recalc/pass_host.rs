@@ -57,6 +57,9 @@ pub(super) struct PassHost<'a> {
     /// looks at none of it).
     #[cfg(test)]
     pub(super) spill_visits: usize,
+    /// Number of value slots allocated by dense range reads.
+    #[cfg(test)]
+    pub(super) materialized_range_cells: usize,
     /// The formulas in `cycles`.
     cycle_seen: HashSet<Key>,
     /// Iterative calculation: a circular reference reads the cell's previous value instead of
@@ -114,6 +117,8 @@ impl<'a> PassHost<'a> {
             suspensions: 0,
             #[cfg(test)]
             spill_visits: 0,
+            #[cfg(test)]
+            materialized_range_cells: 0,
             cycle_seen: HashSet::default(),
             iterate: false,
             prev: HashMap::default(),
@@ -238,6 +243,25 @@ fn stored_spill_in<'s>(sheet: &'s gridcraft_model::Sheet, range: RangeRef, f: &m
 }
 
 impl PassHost<'_> {
+    fn range_has_spill(&mut self, sheet: usize, range: RangeRef) -> bool {
+        let mut arrays = Vec::new();
+        self.spill_index.meeting(sheet, range, &mut arrays);
+        if !arrays.is_empty() {
+            return true;
+        }
+        let Some(sh) = self.wb.sheet(sheet) else { return false };
+        let mut stored = false;
+        let _seen = stored_spill_in(sh, range, &mut |_, _| {
+            stored = true;
+            false
+        });
+        #[cfg(test)]
+        {
+            self.spill_visits += _seen;
+        }
+        stored
+    }
+
     /// Calculates `k` (and the formulas it reads) with bounded stack: when [`Self::compute`] would
     /// go deeper than [`MAX_NESTED`], it suspends what is in progress, the formula it needed is
     /// calculated from here, then the suspended ones again (reading the results kept so far).
@@ -609,6 +633,10 @@ impl Host for PassHost<'_> {
     }
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
         let (h, w) = (range.height() as usize, range.width() as usize);
+        #[cfg(test)]
+        {
+            self.materialized_range_cells += h * w;
+        }
         let mut out = vec![Value::Empty; h * w];
         let Some(sh) = self.wb.sheet(sheet) else { return out };
         // Sparse walk: only stored cells; formula and Python cells that are (or were) dirty go
@@ -698,18 +726,7 @@ impl Host for PassHost<'_> {
         }
         // Spilled values sit between the stored cells (and the formulas just calculated may have
         // produced some): leave such blocks to `range_values`.
-        let mut arrays = Vec::new();
-        self.spill_index.meeting(sheet, range, &mut arrays);
-        let mut stored = false;
-        let _seen = stored_spill_in(sh, range, &mut |_, _| {
-            stored = true;
-            false
-        });
-        #[cfg(test)]
-        {
-            self.spill_visits += _seen;
-        }
-        if !arrays.is_empty() || stored {
+        if self.range_has_spill(sheet, range) {
             return false;
         }
         for (c, cell) in sh.cells.iter_range(range) {
@@ -719,6 +736,25 @@ impl Host for PassHost<'_> {
             }
         }
         true
+    }
+    fn range_nonempty_bounds(&mut self, sheet: usize, range: RangeRef) -> Option<Option<RangeRef>> {
+        if self.iterate || self.range_has_spill(sheet, range) {
+            return None;
+        }
+        let sh = self.wb.sheet(sheet)?;
+        let mut bounds: Option<RangeRef> = None;
+        for (c, cell) in sh.cells.iter_range(range) {
+            // Evaluation can fill blank cells with a new spill. Leave the entire read to
+            // range_values so it evaluates these cells and applies spills in the usual order.
+            if cell.formula.is_some() || cell.py.is_some() {
+                return None;
+            }
+            if !cell.value.is_empty() {
+                let cell_range = RangeRef::cell(c);
+                bounds = Some(bounds.map_or(cell_range, |b| b.union(&cell_range)));
+            }
+        }
+        Some(bounds)
     }
     fn range_sum(&mut self, sheet: usize, range: RangeRef) -> Option<(f64, u64)> {
         // Constants can't change during a pass, so a block's result stays valid for it. Spills
