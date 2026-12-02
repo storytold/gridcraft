@@ -18,6 +18,8 @@ use super::{Prim, Rgba};
 
 /// Most motif primitives one pattern fill may emit, keeping dense presets bounded on huge shapes.
 const MAX_PATTERN_PRIMS: usize = 4096;
+/// Most piece tests one `motifs` call may make: the primitive budget bounds output, not work.
+const MAX_PATTERN_TESTS: usize = 4_000_000;
 /// Hard bound on visited tiles, even when a thin shape clips every motif away.
 const MAX_TILES: usize = 250_000;
 const EPS: f32 = 1e-4;
@@ -431,7 +433,12 @@ fn spec(preset: &str) -> Spec {
 }
 
 /// Tiles the pattern's motifs over `pieces`' bounding box, clipping each to the convex pieces.
+/// The primitive budget counts emitted prims only; a surface whose motifs would not fit is
+/// reduced to its uniform background rather than being drawn row by row down to the limit, and the
+/// number of piece tests is bounded separately so empty tiles cannot make the scan unbounded.
 fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>) {
+    let start = out.len();
+    let mut tests = 0usize;
     let Some(piece_bounds) = pieces.iter().map(|p| bounds(p)).collect::<Option<Vec<_>>>() else {
         return;
     };
@@ -455,7 +462,7 @@ fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>)
     if nx.saturating_mul(ny) > MAX_TILES {
         return;
     }
-    'tiles: for iy in 0..ny {
+    for iy in 0..ny {
         let ty = start_y + iy as f32 * spec.th;
         if ty > end_y {
             break;
@@ -471,6 +478,11 @@ fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>)
                         let (a, b) = translate_line(*a, *b, tx, ty);
                         let Some(mb) = line_bbox(a, b, *width) else { continue };
                         for (piece, pb) in pieces.iter().zip(&piece_bounds) {
+                            tests += 1;
+                            if tests > MAX_PATTERN_TESTS {
+                                out.truncate(start);
+                                return;
+                            }
                             if !mb.overlaps(*pb) {
                                 continue;
                             }
@@ -479,7 +491,8 @@ fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>)
                             {
                                 out.push(Prim::Line { pts: vec![p0, p1], color: pattern.foreground, width: *width, dash: false });
                                 if out.len() >= MAX_PATTERN_PRIMS {
-                                    break 'tiles;
+                                    out.truncate(start);
+                                    return;
                                 }
                             }
                         }
@@ -488,6 +501,11 @@ fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>)
                         let pts: Vec<[f32; 2]> = tile.iter().map(|p| translate(*p, tx, ty)).collect();
                         let Some(mb) = bounds(&pts) else { continue };
                         for (piece, pb) in pieces.iter().zip(&piece_bounds) {
+                            tests += 1;
+                            if tests > MAX_PATTERN_TESTS {
+                                out.truncate(start);
+                                return;
+                            }
                             if !mb.overlaps(*pb) {
                                 continue;
                             }
@@ -495,7 +513,8 @@ fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>)
                             if clipped.len() >= 3 {
                                 out.push(Prim::Polygon { pts: clipped, fill: pattern.foreground, stroke: None });
                                 if out.len() >= MAX_PATTERN_PRIMS {
-                                    break 'tiles;
+                                    out.truncate(start);
+                                    return;
                                 }
                             }
                         }
