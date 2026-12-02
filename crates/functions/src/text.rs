@@ -832,7 +832,7 @@ fn regexextract(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
             if all.is_empty() {
                 return Err(CellError::NA);
             }
-            array_val(all.len(), 1, all)
+            array_val(1, all.len(), all)
         }
         2 => {
             let caps = re.captures(&s).ok_or(CellError::NA)?;
@@ -1557,7 +1557,7 @@ mod tests {
         is_err(ev("REGEXTEST", vec![t("a"), t("(")]), CellError::Value);
         is_text(ev("REGEXEXTRACT", vec![t("tel 555-1234 or 555-9876"), t("[0-9]{3}-[0-9]{4}")]), "555-1234");
         let v = ev("REGEXEXTRACT", vec![t("tel 555-1234 or 555-9876"), t("[0-9]{3}-[0-9]{4}"), n(1.0)]);
-        assert_eq!(rows_of(&v), vec![vec![tv("555-1234")], vec![tv("555-9876")]]);
+        assert_eq!(rows_of(&v), vec![vec![tv("555-1234"), tv("555-9876")]]);
         let v = ev("REGEXEXTRACT", vec![t("John Smith"), t("(\\w+) (\\w+)"), n(2.0)]);
         assert_eq!(rows_of(&v), vec![vec![tv("John"), tv("Smith")]]);
         is_err(ev("REGEXEXTRACT", vec![t("abc"), t("z")]), CellError::NA);
