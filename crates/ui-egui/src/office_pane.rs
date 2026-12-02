@@ -318,7 +318,7 @@ fn event(app: &mut SheetApp, key: &str, msg: &Json) -> bool {
 
 /// Tells the ready pages that the selection changed (`Office.EventType.DocumentSelectionChanged`).
 fn selection_events(app: &mut SheetApp) {
-    let now = app.session.active().map(|d| (d.uid, d.wb.active_sheet, d.selection.clone()));
+    let now = app.session.active().map(|d| (d.uid, d.wb.active_sheet.get(), d.selection.clone()));
     if now == app.office.selection {
         return;
     }

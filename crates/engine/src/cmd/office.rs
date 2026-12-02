@@ -230,7 +230,7 @@ fn sheet_names(s: &Session) -> Vec<String> {
 }
 
 fn active_sheet(s: &Session) -> usize {
-    s.active().map(|d| d.wb.active_sheet).unwrap_or(0)
+    s.active().map(|d| d.wb.active_sheet.get()).unwrap_or(0)
 }
 
 fn arg_str(args: &[Json], i: usize) -> Option<&str> {
@@ -301,7 +301,7 @@ fn resolve(s: &Session, path: &[Step]) -> R<Obj> {
                 } else {
                     d.selection.ranges.last().copied().unwrap_or(RangeRef::cell(d.selection.active))
                 };
-                Obj::Range(d.wb.active_sheet, r)
+                Obj::Range(d.wb.active_sheet.get(), r)
             }
             (Obj::Worksheets, Step::Method { m, .. }) if m == "getActiveWorksheet" => Obj::Worksheet(active_sheet(s)),
             (Obj::Worksheets, Step::Method { m, a }) if m == "getAdded" => {
@@ -854,7 +854,7 @@ fn call(s: &mut Session, addin: &str, obj: &Obj, method: &str, args: &[Json]) ->
         (Obj::Worksheets, "add") => {
             // Excel adds the worksheet at the end and leaves the active one as it was; without a
             // name it is the next "SheetN".
-            let before = s.active().map(|d| (d.wb.active_sheet, d.selection.clone()));
+            let before = s.active().map(|d| (d.wb.active_sheet.get(), d.selection.clone()));
             let mut params = json!({"before": sheet_names(s).len()});
             if let Some(name) = arg_str(args, 0).filter(|n| !n.trim().is_empty()) {
                 params["name"] = json!(name);
@@ -875,7 +875,7 @@ fn call(s: &mut Session, addin: &str, obj: &Obj, method: &str, args: &[Json]) ->
         }
         (Obj::Document, "getSelectedData") => {
             let d = s.active().ok_or_else(|| OfficeError("GeneralException", "no workbook is open".into()))?;
-            let (sheet, r) = (d.wb.active_sheet, d.selection.ranges.last().copied().unwrap_or(RangeRef::cell(d.selection.active)));
+            let (sheet, r) = (d.wb.active_sheet.get(), d.selection.ranges.last().copied().unwrap_or(RangeRef::cell(d.selection.active)));
             let rows = read_rows(s, sheet, r, json!({"formatted": true}))?;
             match arg_str(args, 0).unwrap_or("text") {
                 "matrix" => read_rows(s, sheet, r, json!({})),

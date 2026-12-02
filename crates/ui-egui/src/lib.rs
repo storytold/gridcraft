@@ -247,6 +247,16 @@ pub struct Perf {
     last: f64,
 }
 
+/// A live session the hosting page runs (craft-live in Nextcloud): the session's popover shows
+/// its name for the transport and its lines, and has no Leave (the host owns the session).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HostSession {
+    /// In place of the transport's name ("Nextcloud").
+    pub label: String,
+    /// The file, the person, the saved state, the connection.
+    pub lines: Vec<String>,
+}
+
 pub struct SheetApp {
     pub session: Session,
     pub ui: UiState,

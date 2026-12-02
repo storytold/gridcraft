@@ -94,7 +94,7 @@ fn a_richer_ribbon_is_kept_unchanged_and_its_buttons_still_found() {
     let out = write_xlsx(&wb).unwrap();
     // Kept byte for byte (under whatever part name the writer gave it).
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(out.clone())).unwrap();
-    let names: Vec<String> = z.file_names().map(str::to_string).collect();
+    let names: Vec<String> = z.file_names().map(|n| n.unwrap().into_owned()).collect();
     let ui = names.iter().find(|n| n.to_ascii_lowercase().starts_with("customui/") && n.ends_with(".xml")).expect("kept");
     let mut kept = String::new();
     z.by_name(ui).unwrap().read_to_string(&mut kept).unwrap();

@@ -200,7 +200,7 @@ fn random_edit(rng: &mut Rng, wb: &mut Workbook, tag: &str) -> Vec<StructOp> {
         14 => {
             if wb.sheets.len() > 1 {
                 wb.sheets.remove(si);
-                wb.active_sheet = 0;
+                wb.active_sheet.set(0);
             }
         }
         _ => {

@@ -1,6 +1,6 @@
 use super::{
     INTERFACE_SCALE_MAX, INTERFACE_SCALE_MIN, Json, Notice, NoticeKind, SaveRequest, SheetApp, UiRequest, backstage, clamp_interface_scale,
-    clean_error, dialogs, formula_locale, i18n, json, now_ms, printing,
+    chat_ui, clean_error, developer_ui, dialogs, formula_locale, i18n, json, now_ms, office_pane, plugin_ui, printing,
 };
 
 impl SheetApp {
@@ -207,13 +207,16 @@ impl SheetApp {
         let r = match id {
             // A plugin command run from a button, a menu item or a plugin dialog: the interface opens
             // the file and shows the dialog its result asks for (programmatic callers get them back).
-            "plugins.run" => return Some(plugin_ui::run_command(self, params)),
+            "plugins.run" => {
+                plugin_ui::run_command(self, p.clone());
+                return Some(Ok(Json::Null));
+            }
             "view.chat" => {
                 if self.session.active().is_none() {
                     return Some(Err("no workbook open".into()));
                 }
                 let on = chat_ui::toggle(self, p.get("on").and_then(Json::as_bool));
-                Some(Ok(json!({"on": on})))
+                Ok(json!({"on": on}))
             }
             "ui.window.minimize" => {
                 self.viewport_commands.push(egui::ViewportCommand::Minimized(true));

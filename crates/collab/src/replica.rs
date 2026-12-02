@@ -1479,9 +1479,9 @@ impl Replica {
             }
             taken.insert(name.to_lowercase());
         }
-        let active_id = self.proj.get(cur.active_sheet).map(|p| p.id.clone());
+        let active_id = self.proj.get(cur.active_sheet.get()).map(|p| p.id.clone());
         wb.sheets = sheets;
-        wb.active_sheet = active_id.and_then(|a| proj.iter().position(|p| p.id == a)).unwrap_or(0).min(wb.sheets.len().saturating_sub(1));
+        wb.active_sheet.set(active_id.and_then(|a| proj.iter().position(|p| p.id == a)).unwrap_or(0).min(wb.sheets.len().saturating_sub(1)));
         for id in list {
             self.observe_sheet(&id);
         }
@@ -1548,9 +1548,9 @@ impl Replica {
             }
             taken.insert(name.to_lowercase());
         }
-        let active_id = self.proj.get(cur.active_sheet).map(|p| p.id.clone());
+        let active_id = self.proj.get(cur.active_sheet.get()).map(|p| p.id.clone());
         wb.sheets = sheets;
-        wb.active_sheet = active_id.and_then(|a| proj.iter().position(|p| p.id == a)).unwrap_or(0).min(wb.sheets.len().saturating_sub(1));
+        wb.active_sheet.set(active_id.and_then(|a| proj.iter().position(|p| p.id == a)).unwrap_or(0).min(wb.sheets.len().saturating_sub(1)));
         for id in &list {
             self.observe_sheet(id);
         }
@@ -1582,8 +1582,8 @@ impl Replica {
             None => StyleId::DEFAULT,
         };
         let mut cell = match input::decode(&input) {
-            Input::Value(v) => Cell { value: v, formula: None, style },
-            Input::Formula(f) => Cell { value: gridcraft_core::Value::Empty, formula: Some(Arc::new(Formula::new(&f))), style },
+            Input::Value(v) => Cell { value: v, formula: None, style, py: None },
+            Input::Formula(f) => Cell { value: gridcraft_core::Value::Empty, formula: Some(Arc::new(Formula::new(&f))), style, py: None },
         };
         if let Some(a) = out_str(m.get(txn, "array"))
             && let Some(f) = cell.formula.as_mut()

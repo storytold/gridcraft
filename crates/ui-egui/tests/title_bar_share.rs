@@ -67,7 +67,7 @@ fn session_with(n: usize, width: f32) -> (H, Vec<Session>) {
     // The second sheet has content (a peer's selection is placed by row and column ids, which an
     // empty sheet doesn't have yet).
     s.execute("cell.set", json!({"cell": "E42", "input": "Notes"})).unwrap();
-    let second = s.active().unwrap().wb.active_sheet;
+    let second = s.active().unwrap().wb.active_sheet.get();
     s.execute("sheet.activate", json!({"sheet": 1 - second})).unwrap();
     s.collab_join_in_memory(json!({"room": "q4", "mode": "share", "user": {"id": "u-ann", "name": "Ann Lee", "color": "#3B7DD8"}})).unwrap();
     let mut h = harness(s, width);
@@ -123,7 +123,7 @@ fn a_session_shows_its_state_and_people_with_overflow() {
                 != gridcraft_engine::core::Value::Empty
         })
         .unwrap();
-    assert_ne!(h.state().session.active().unwrap().wb.active_sheet, second);
+    assert_ne!(h.state().session.active().unwrap().wb.active_sheet.get(), second);
     peers[0].execute("sheet.activate", json!({"sheet": second})).unwrap();
     peers[0].execute("selection.set", json!({"range": "D40:E42"})).unwrap();
     peers[0].collab_poll(gridcraft_ui_egui::now_ms() as u64 + 1_000);
@@ -131,7 +131,7 @@ fn a_session_shows_its_state_and_people_with_overflow() {
     h.get_by_label("Bob Rossi").click();
     h.run_steps(2);
     let app = h.state();
-    assert_eq!(app.session.active().unwrap().wb.active_sheet, second, "switched to Bob's sheet");
+    assert_eq!(app.session.active().unwrap().wb.active_sheet.get(), second, "switched to Bob's sheet");
     let flash = app.collab_flash.as_ref().expect("Bob's selection flashes");
     assert_eq!((flash.sheet, flash.ranges[0].a1()), (second, "D40:E42".to_string()));
     assert!(app.grid.reveal.is_none(), "the grid scrolled to it");

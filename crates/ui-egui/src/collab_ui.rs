@@ -319,7 +319,7 @@ pub fn reveal(app: &mut SheetApp, p: &Person) {
     let Some(d) = app.session.active() else { return };
     let doc = d.uid;
     let target = if p.you {
-        Some((d.wb.active_sheet, d.selection.ranges.clone()))
+        Some((d.wb.active_sheet.get(), d.selection.ranges.clone()))
     } else {
         let Some(room) = app.session.active_room() else { return };
         room.peers().into_iter().find(|x| Some(x.client_id) == p.client).and_then(|peer| match (peer.selection, peer.cursor) {
@@ -332,7 +332,7 @@ pub fn reveal(app: &mut SheetApp, p: &Person) {
         app.status_message = Some((format!("{} hasn't selected anything yet", p.name), crate::now_ms()));
         return;
     };
-    if app.session.active().is_some_and(|d| d.wb.active_sheet != sheet) {
+    if app.session.active().is_some_and(|d| d.wb.active_sheet.get() != sheet) {
         app.run_or_alert("sheet.activate", json!({"sheet": sheet}));
     }
     if p.you {
@@ -484,7 +484,7 @@ fn session_popover(app: &mut SheetApp, ui: &mut Ui, state: ShareState) {
 /// Others' selections (outlined in their colours, with their names) and their recent edits.
 pub fn paint_remote(p: &Painter, geo: &Geo, sh: &Sheet, app: &SheetApp, rows: (u32, u32), cols: (u32, u32)) {
     let Some(d) = app.session.active() else { return };
-    let si = d.wb.active_sheet;
+    let si = d.wb.active_sheet.get();
     let visible = |r: &RangeRef| r.start.row <= rows.1 && r.end.row >= rows.0 && r.start.col <= cols.1 && r.end.col >= cols.0;
     let now = crate::now_ms();
     for (doc, sheet, cell, at) in &app.collab_highlights {
@@ -546,7 +546,7 @@ pub fn tag_alpha(since_move_ms: f64, hovered: bool) -> f32 {
 /// clip) as painted.
 pub fn paint_remote_tags(p: &Painter, geo: &Geo, sh: &Sheet, app: &SheetApp, quads: &[((u32, u32), (u32, u32), Rect)]) {
     let Some(d) = app.session.active() else { return };
-    let si = d.wb.active_sheet;
+    let si = d.wb.active_sheet.get();
     let Some(room) = app.session.active_room() else { return };
     let now = crate::now_ms();
     let pointer = p.ctx().pointer_hover_pos().map(|q| geo.mirror_pos(q)).filter(|q| geo.cells.contains(*q));

@@ -757,8 +757,8 @@ fn apply_refreshed(s: &mut Session, uid: u64, out: gridcraft_collab::Refreshed, 
 /// Keeps the selection on the sheet after others changed its shape.
 fn fix_selection(d: &mut DocState) {
     let n = d.wb.sheets.len();
-    if d.wb.active_sheet >= n {
-        Arc::make_mut(&mut d.wb).active_sheet = n.saturating_sub(1);
+    if d.wb.active_sheet.get() >= n {
+        Arc::make_mut(&mut d.wb).active_sheet.set(n.saturating_sub(1));
     }
     d.sheet_selections.truncate(n);
 }
@@ -955,7 +955,7 @@ fn send_awareness(s: &mut Session, force: bool) {
             continue;
         }
         let Some(d) = s.docs.iter().find(|d| d.uid == r.doc) else { continue };
-        let sheet = d.wb.active_sheet;
+        let sheet = d.wb.active_sheet.get();
         let selection = r.replica.selection_to_ids(sheet, &d.selection.ranges);
         let cursor = r.replica.selection_to_ids(sheet, &[RangeRef::cell(d.selection.active)]).and_then(|c| {
             let first = c.get("ranges")?.get(0)?;

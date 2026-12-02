@@ -364,6 +364,31 @@ impl DocState {
         if let Some(sh) = wb.active() {
             sel.expand_merges(sh);
         }
+        DocState {
+            saved: wb.clone(),
+            wb,
+            calc,
+            selection: sel,
+            undo: vec![],
+            redo: vec![],
+            path,
+            revision: 1,
+            uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            title,
+            sheet_selections: vec![],
+            unlocked_ranges: vec![],
+            content_kind: None,
+            read_only_source: None,
+            scripts_trusted,
+            trust,
+            touched: None,
+            edits: None,
+            go_to_recent: vec![],
+            distinct_disclosed: vec![],
+            macros_enabled: false,
+            struct_log: vec![],
+        }
+    }
 
     /// A document whose formulas aren't calculated yet: [`DocState::settle`] calculates them.
     /// Opening a file sends `documentOpened` in between (plugin protocol 2.2).
@@ -408,31 +433,6 @@ impl DocState {
     /// Runs `f` with this document as the workbook plugin functions are calculated for.
     pub fn with_calling<R>(&self, f: impl FnOnce() -> R) -> R {
         gridcraft_calc::external::with_document(Some(self.calling_document()), f)
-    }
-        DocState {
-            saved: wb.clone(),
-            wb,
-            calc,
-            selection: sel,
-            undo: vec![],
-            redo: vec![],
-            path,
-            revision: 1,
-            uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            title,
-            sheet_selections: vec![],
-            unlocked_ranges: vec![],
-            content_kind: None,
-            read_only_source: None,
-            scripts_trusted,
-            trust,
-            touched: None,
-            edits: None,
-            go_to_recent: vec![],
-            distinct_disclosed: vec![],
-            macros_enabled: false,
-            struct_log: vec![],
-        }
     }
     pub fn is_dirty(&self) -> bool {
         !Arc::ptr_eq(&self.wb, &self.saved)

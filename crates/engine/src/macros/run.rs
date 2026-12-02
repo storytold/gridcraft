@@ -853,6 +853,9 @@ impl Machine {
                 UiRequest::Dialog(name, _) => blocked = Some(format!("{id} would open the {name} dialog; give the step the parameters it needs.")),
                 UiRequest::OpenUrl(_) => blocked = Some(format!("{id} would open a web page, which macros don't do.")),
                 UiRequest::EditCell(_) | UiRequest::InsertName(_) => {}
+                UiRequest::OfficePane { .. } | UiRequest::OfficeFunction { .. } => {
+                    blocked = Some(format!("{id} would open an Office add-in, which macros don't do."));
+                }
                 m @ UiRequest::Message(_) => s.ui_requests.push(m),
             }
         }

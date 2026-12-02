@@ -14,6 +14,7 @@ fn control(h: &mut egui_kittest::Harness<'static, SheetApp>, method: &str, param
     match handle(h.state_mut(), &ctx, method, &params) {
         Outcome::Done(v) => v,
         Outcome::Screenshot { .. } => json!(null),
+        Outcome::OfficeEval { .. } => json!(null),
     }
 }
 

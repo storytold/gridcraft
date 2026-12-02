@@ -338,7 +338,7 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                                 );
                             }
                             let label = it.label.clone();
-                            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, &label));
+                            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &label));
                             if resp.double_clicked() && !multi {
                                 st.selected = vec![i];
                                 if let Some(run) = st.ok_run() {
@@ -380,7 +380,7 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                                     .id_salt(("plugin_dialog_multiline", i))
                                     .max_height(line_h * f32::from(f.rows) + 12.0)
                                     .show(ui, |ui| {
-                                        ui.add(edit).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, &label));
+                                        ui.add(edit).widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &label));
                                     });
                             }
                             Some(FieldValue::Text(text)) => {
@@ -389,7 +389,7 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                                     .char_limit(plugin::dialog::MAX_FIELD_TEXT)
                                     .password(f.kind == plugin::dialog::FieldKind::Secret);
                                 let label = f.label.clone();
-                                ui.add(edit).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, &label));
+                                ui.add(edit).widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &label));
                             }
                             Some(FieldValue::Check(b)) => {
                                 ui.checkbox(b, "");

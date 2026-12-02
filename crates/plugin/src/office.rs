@@ -171,9 +171,8 @@ impl Node {
     }
 }
 
-fn local(name: &[u8]) -> String {
-    let s = String::from_utf8_lossy(name);
-    s.rsplit(':').next().unwrap_or(&s).to_string()
+fn local(name: &str) -> String {
+    name.rsplit(':').next().unwrap_or(name).to_string()
 }
 
 fn parse_xml(text: &str) -> Result<Node, String> {
@@ -209,15 +208,14 @@ fn parse_xml(text: &str) -> Result<Node, String> {
                 }
             }
             Event::Text(t) => {
-                if let (Some(top), Ok(s)) = (stack.last_mut(), t.decode()) {
-                    top.text.push_str(&s);
+                if let Some(top) = stack.last_mut() {
+                    top.text.push_str(t.as_ref());
                 }
             }
             Event::GeneralRef(r) => {
                 // `&amp;` and friends inside text.
                 if let Some(top) = stack.last_mut() {
-                    let name = String::from_utf8_lossy(&r);
-                    top.text.push_str(match name.as_ref() {
+                    top.text.push_str(match r.as_ref() {
                         "amp" => "&",
                         "lt" => "<",
                         "gt" => ">",

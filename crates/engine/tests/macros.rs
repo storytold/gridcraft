@@ -175,7 +175,7 @@ fn modules_live_in_the_workbooks_vba_project() {
     let mut s = session();
     assert_eq!(s.execute("developer.modules", json!({})).unwrap()["modules"], json!([]));
     s.execute("developer.saveModule", json!({"name": "Module1", "source": "Sub Hello()\r\nEnd Sub"})).unwrap();
-    assert_eq!(s.active().unwrap().wb.vba_project.as_deref(), Some(&b"Sub Hello()\r\nEnd Sub"[..]));
+    assert_eq!(s.active().unwrap().wb.vba_project.as_deref().map(Vec::as_slice), Some(&b"Sub Hello()\r\nEnd Sub"[..]));
     assert_eq!(s.execute("developer.modules", json!({})).unwrap()["modules"][0]["source"], "Sub Hello()\r\nEnd Sub");
     // Saving a module is undoable, like any change to the workbook.
     s.execute("edit.undo", json!({})).unwrap();

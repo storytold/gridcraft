@@ -426,7 +426,7 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
                 .hint_text("Write a message…")
                 .font(theme::ui_font(13.0));
             let resp = ui.add(edit);
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Chat message"));
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Chat message"));
             resp.on_hover_text("Enter sends; Shift+Enter starts a new line");
             let label = if app.chat.editing.is_some() { "Save" } else { "Send" };
             let can = !app.chat.draft.trim().is_empty();
