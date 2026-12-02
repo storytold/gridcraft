@@ -1,0 +1,14 @@
+[package]
+name = "browser-print-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[workspace]
+
+[dependencies]
+craft-print = { path = "../../shared/crates/print" }
+wasm-bindgen = "=0.2.129"

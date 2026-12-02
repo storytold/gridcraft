@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Parent page control</title>
+<p>Parent page control only</p>
+<button id="control" onclick="window.print()">Print parent</button>
+<button id="first" disabled>Print first PDF</button>
+<button id="second" disabled>Print second PDF</button>
+<script type="module">
+  import init, { print_document } from "./pkg/browser_print_probe.js";
+  await init();
+  for (const id of ["first", "second"]) {
+    const pdf = new Uint8Array(await (await fetch("./" + id + ".pdf")).arrayBuffer());
+    const button = document.getElementById(id);
+    button.addEventListener("click", () => print_document(pdf));
+    button.disabled = false;
+  }
+</script>

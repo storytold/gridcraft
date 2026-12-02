@@ -1,0 +1,47 @@
+name: Verify browser print output
+on:
+  push:
+    branches: [verify/gridcraft-browser-output-4859]
+permissions:
+  contents: read
+jobs:
+  browser-print:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: e0646e91ad432c43358137d0d894877216fa91ed
+          path: shared
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@main
+        with:
+          packages: xvfb xauth poppler-utils python3-selenium python3-reportlab python3-pil
+      - name: Build the shared browser entry point as WebAssembly
+        working-directory: .github/print-probe
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          cp ../../shared/Cargo.lock Cargo.lock
+          cargo build --target wasm32-unknown-unknown
+          archive="$RUNNER_TEMP/wasm-bindgen.tar.gz"
+          curl --fail --location --silent --show-error https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.129/wasm-bindgen-0.2.129-x86_64-unknown-linux-musl.tar.gz -o "$archive"
+          echo "82d12bb940e2d4e72e0d5605387fc1b8ca179044e012b620f0ce4e7440e8320e  $archive" | sha256sum --check
+          tar -xf "$archive" -C "$RUNNER_TEMP" wasm-bindgen-0.2.129-x86_64-unknown-linux-musl/wasm-bindgen
+          "$RUNNER_TEMP/wasm-bindgen-0.2.129-x86_64-unknown-linux-musl/wasm-bindgen" --target web --out-dir pkg target/wasm32-unknown-unknown/debug/browser_print_probe.wasm
+      - name: Save and inspect two real browser print jobs
+        run: |
+          google-chrome --version
+          chromedriver --version
+          xvfb-run -a /usr/bin/python3 .github/print-probe/capture.py
+      - name: Preserve output and diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: chrome-print-output
+          path: browser-capture
+          if-no-files-found: warn
+          retention-days: 7
