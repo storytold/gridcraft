@@ -162,7 +162,7 @@ fn run(seed: u64, n: usize, steps: usize) -> Result<(), String> {
     let sample = *rng.pick(&["sales", "budget", "grades"]);
     let mut peers: Vec<Peer> = (0..n).map(|_| Peer { s: Session::new(), now: 1_000 }).collect();
     let wb = sample::build(sample).ok_or("no sample")?;
-    peers[0].s.add_document(DocState::new(wb, None, sample::title(sample)));
+    peers[0].s.add_document(DocState::new(wb, None, sample::title(sample), gridcraft_engine::Trust::Local));
     peers[0].s.collab_join_in_memory(json!({"room": "fuzz", "mode": "share"})).map_err(|e| e.to_string())?;
     for p in peers.iter_mut().skip(1) {
         p.s.collab_join_in_memory(json!({"room": "fuzz", "mode": "join"})).map_err(|e| e.to_string())?;

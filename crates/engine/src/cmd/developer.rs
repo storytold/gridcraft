@@ -154,7 +154,7 @@ pub fn host_call(s: &mut Session, plugin: &str, method: &str, params: &Json) -> 
             }
             let bytes = crate::io::base64_decode(b64).ok_or_else(|| fail("invalid base64".into()))?;
             let d = s.active_mut().ok_or_else(|| fail("no workbook is open".into()))?;
-            std::sync::Arc::make_mut(&mut d.wb).vba_project = Some(bytes);
+            std::sync::Arc::make_mut(&mut d.wb).vba_project = Some(std::sync::Arc::new(bytes));
             Ok(json!({}))
         }
         "host/message" => {
