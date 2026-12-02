@@ -768,6 +768,25 @@ mod tests {
         assert_eq!(dmy_datetime.value, Value::Number(46290.0 + 18.5 / 24.0));
         assert_eq!(dmy_datetime.format, Some("dd.mm.yyyy h:mm"));
 
+        // Dashed and dotted forms
+        assert_eq!(parse_input_with_order("25-09-2026", DateSystem::D1900, DateOrder::Dmy).value, Value::Number(46290.0));
+        assert_eq!(parse_input_with_order("25-09-2026", DateSystem::D1900, DateOrder::Dmy).format, Some("dd-mm-yyyy"));
+        assert_eq!(parse_input_with_order("25.09.2026", DateSystem::D1900, DateOrder::Dmy).value, Value::Number(46290.0));
+        assert_eq!(parse_input_with_order("25.09.2026", DateSystem::D1900, DateOrder::Dmy).format, Some("dd.mm.yyyy"));
+
+        // Two-part dates
+        let cur_y = current_year();
+        let s25_9 = serial_from_ymd(DateSystem::D1900, cur_y, 9, 25).unwrap_or(0.0);
+        let s_apr5 = serial_from_ymd(DateSystem::D1900, cur_y, 4, 5).unwrap_or(0.0);
+        let s_may4 = serial_from_ymd(DateSystem::D1900, cur_y, 5, 4).unwrap_or(0.0);
+        assert_eq!(parse_input_with_order("05/04", DateSystem::D1900, DateOrder::Dmy).value, Value::Number(s_apr5));
+        assert_eq!(parse_input_with_order("05/04", DateSystem::D1900, DateOrder::Mdy).value, Value::Number(s_may4));
+        assert_eq!(parse_input_with_order("25/09", DateSystem::D1900, DateOrder::Dmy).value, Value::Number(s25_9));
+        assert_eq!(parse_input_with_order("25/09", DateSystem::D1900, DateOrder::Mdy).value, Value::Number(s25_9));
+    }
+
+    #[test]
+    fn year_first_date_order_and_fallback_input() {
         let ymd = parse_input_with_order("26/04/05", DateSystem::D1900, DateOrder::Ymd);
         assert_eq!(ymd.value, Value::Number(46117.0));
         assert_eq!(ymd.format, Some("yyyy-mm-dd"));
@@ -796,21 +815,5 @@ mod tests {
         assert_eq!(ydm_fallback.value, Value::Number(apr5));
         assert_eq!(ydm_fallback.format, Some("m/d/yyyy"));
         assert_eq!(parse_number_text_with_order("4/5/2026", DateSystem::D1900, DateOrder::Ymd), None);
-
-        // Dashed and dotted forms
-        assert_eq!(parse_input_with_order("25-09-2026", DateSystem::D1900, DateOrder::Dmy).value, Value::Number(46290.0));
-        assert_eq!(parse_input_with_order("25-09-2026", DateSystem::D1900, DateOrder::Dmy).format, Some("dd-mm-yyyy"));
-        assert_eq!(parse_input_with_order("25.09.2026", DateSystem::D1900, DateOrder::Dmy).value, Value::Number(46290.0));
-        assert_eq!(parse_input_with_order("25.09.2026", DateSystem::D1900, DateOrder::Dmy).format, Some("dd.mm.yyyy"));
-
-        // Two-part dates
-        let cur_y = current_year();
-        let s25_9 = serial_from_ymd(DateSystem::D1900, cur_y, 9, 25).unwrap_or(0.0);
-        let s_apr5 = serial_from_ymd(DateSystem::D1900, cur_y, 4, 5).unwrap_or(0.0);
-        let s_may4 = serial_from_ymd(DateSystem::D1900, cur_y, 5, 4).unwrap_or(0.0);
-        assert_eq!(parse_input_with_order("05/04", DateSystem::D1900, DateOrder::Dmy).value, Value::Number(s_apr5));
-        assert_eq!(parse_input_with_order("05/04", DateSystem::D1900, DateOrder::Mdy).value, Value::Number(s_may4));
-        assert_eq!(parse_input_with_order("25/09", DateSystem::D1900, DateOrder::Dmy).value, Value::Number(s25_9));
-        assert_eq!(parse_input_with_order("25/09", DateSystem::D1900, DateOrder::Mdy).value, Value::Number(s25_9));
     }
 }
