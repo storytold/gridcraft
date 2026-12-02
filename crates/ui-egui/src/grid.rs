@@ -34,6 +34,7 @@ mod interact;
 mod keyboard;
 mod menus;
 mod quadrant;
+pub(crate) use quadrant::paint_checkbox;
 mod selection;
 mod show;
 mod tables;

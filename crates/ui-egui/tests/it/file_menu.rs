@@ -30,6 +30,55 @@ fn page(h: &egui_kittest::Harness<'static, SheetApp>) -> Option<&'static str> {
 }
 
 #[test]
+fn print_preview_draws_checkbox_cells_but_keeps_plain_booleans() {
+    use egui::{Color32, Shape};
+    use serde_json::json;
+
+    let mut h = harness(Services::default());
+    h.state_mut().run("insert.checkbox", json!({"range": "A1:A2"})).unwrap();
+    h.state_mut().run("cell.toggleCheckbox", json!({"cell": "A2"})).unwrap();
+    h.state_mut().run("insert.checkbox", json!({"range": "B1"})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "B1", "input": "=TRUE()"})).unwrap();
+    h.state_mut().run("insert.checkbox", json!({"range": "B2"})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "B2", "input": "17"})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "C1", "input": "TRUE"})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "C2", "input": "Text that must stop before the empty checkbox"})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "D1", "input": "Preview edge"})).unwrap();
+    h.state_mut().run("insert.checkbox", json!({"range": "D2"})).unwrap();
+    {
+        let doc = h.state_mut().session.active_mut().unwrap();
+        let wb = Arc::make_mut(&mut doc.wb);
+        let sheet = wb.sheet_mut(0).unwrap();
+        sheet.set_value(CellRef::parse("D2").unwrap(), Value::Empty);
+    }
+    h.state_mut().run("formulas.showFormulas", json!({"on": true})).unwrap();
+    h.state_mut().run("ui.backstage", json!({"page": "print"})).unwrap();
+    h.run_steps(3);
+    assert_eq!(page(&h), Some("print"));
+
+    let shapes = &h.output().shapes;
+    let text_count = |expected| shapes.iter().filter(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == expected)).count();
+    assert_eq!(text_count("TRUE"), 1, "only the unformatted boolean is text");
+    assert_eq!(text_count("FALSE"), 0, "the unchecked cell is a box");
+    assert_eq!(text_count("=TRUE()"), 1, "show formulas takes precedence over painting a box");
+    assert_eq!(text_count("17"), 1, "a number with checkbox formatting still prints as text");
+    let checked = shapes.iter().find_map(|s| match &s.shape {
+        Shape::Rect(r) if r.fill == Color32::from_rgb(0x10, 0x7C, 0x41) => Some(r.rect),
+        _ => None,
+    }).expect("A2 is painted as a checked box");
+    let unchecked = || shapes.iter().filter_map(|s| match &s.shape {
+        Shape::Rect(r) if r.stroke.color == Color32::from_gray(110) && (r.rect.width() - r.rect.height()).abs() < 0.01 => Some(r.rect),
+        _ => None,
+    });
+    assert!(unchecked().any(|r| (r.center().x - checked.center().x).abs() < 0.01 && r.bottom() < checked.top()));
+    let text = shapes.iter().find(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().starts_with("Text that must stop")))
+        .expect("C2 is painted as text");
+    let empty = unchecked().find(|r| (r.center().y - checked.center().y).abs() < 0.01 && r.left() > checked.right())
+        .expect("D2 is painted as an empty box");
+    assert!(text.clip_rect.right() <= empty.left());
+}
+
+#[test]
 fn new_and_open_from_the_file_tab_keep_the_ribbon_as_it_was() {
     let opened = Arc::new(Mutex::new(0));
     let capture = opened.clone();

@@ -155,14 +155,34 @@ fn paint_page(p: &egui::Painter, rect: Rect, paper_w: f32, page: &Json, wb: &gri
             }
             let cell = gridcraft_engine::core::CellRef::new(row, col);
             let text = gridcraft_engine::display::cell_text(wb, sh, cell);
-            if !text.is_empty() {
-                let numeric = sh.value(cell).as_f64().is_some();
+            let value = sh.value(cell);
+            let checkbox = match &value {
+                gridcraft_engine::core::Value::Bool(on) => Some(*on),
+                gridcraft_engine::core::Value::Empty => Some(false),
+                _ => None,
+            };
+            if let Some(on) = checkbox
+                && wb.styles.get(sh.style_id(cell)).num_fmt.as_str() == "checkbox"
+                && !text.starts_with('=')
+            {
+                let cell_rect = Rect::from_min_size(pos2(x, y), vec2(w, h));
+                let size = (13.2 * per_px).min(w).min(h);
+                crate::grid::paint_checkbox(&p.with_clip_rect(cell_rect.intersect(body)), cell_rect, size, on);
+            } else if !text.is_empty() {
+                let numeric = value.as_f64().is_some();
                 // Text runs on over empty neighbours, as on the sheet; numbers stay in their cell.
                 let mut span = w;
                 if !numeric {
                     let mut next = col.saturating_add(1);
-                    while next <= last_col && x + span < body.right() && sh.value(gridcraft_engine::core::CellRef::new(row, next)).is_empty() {
-                        span += sh.col_width(next) * per_px;
+                    while next <= last_col && x + span < body.right() {
+                        let neighbour = gridcraft_engine::core::CellRef::new(row, next);
+                        let next_width = sh.col_width(next);
+                        if !sh.value(neighbour).is_empty()
+                            || (next_width > 0.0 && wb.styles.get(sh.style_id(neighbour)).num_fmt.as_str() == "checkbox")
+                        {
+                            break;
+                        }
+                        span += next_width * per_px;
                         next = next.saturating_add(1);
                     }
                 }
