@@ -2312,6 +2312,7 @@ fn assert_same_bar_spacing(x: &Chart, y: &Chart) {
     if x.gap_width.is_some() {
         assert_eq!((y.gap_width, y.overlap), (x.gap_width, x.overlap));
         assert_eq!(y.series_lines, x.series_lines);
+    }
 }
 
 /// A password set in GridCraft (both forms) is written as its Excel form, which reads back and
