@@ -1,7 +1,9 @@
+use super::draw::cell_look;
 use super::header_footer::HF_FIXED_SIDE_MARGIN;
+use super::text::{PAD_PX, empty_for_overflow, font_for};
 use super::{
-    Anchor, CellRef, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PrintSettings, RangeRef, Result, Sheet, Visibility, Workbook, bad,
-    bool_param, split_sheet, str_param,
+    Anchor, CellRef, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PrintSettings, RangeRef, Result, Sheet, Value,
+    Visibility, Workbook, bad, bool_param, split_sheet, str_param,
 };
 
 /// Cells in a page block above which only stored cells are visited (not every grid position).
@@ -9,43 +11,10 @@ pub(super) const DENSE_BLOCK: u64 = 60_000;
 
 // ---------------------------------------------------------------- paper
 
-/// Paper size in points (portrait) for a paper name; unknown names fall back to Letter.
+/// Paper size in points, as named (see `gridcraft_model::paper`); unknown names, and the empty
+/// name of a file that stated no paper, fall back to Letter.
 pub fn paper_size(name: &str) -> (f32, f32) {
-    known_paper(name).unwrap_or((612.0, 792.0))
-}
-
-/// Paper sizes in points, portrait. `B4`/`B5`/`B6` are the **JIS** sizes Japanese Excel and its
-/// e-mail attachments use (257×364, 182×257 and 128×182 mm); the ISO B series stays reachable as
-/// `B4 (ISO)`/`B5 (ISO)`/`B6 (ISO)`. The Japanese postcards and envelopes are the JIS ones too.
-pub(super) fn known_paper(name: &str) -> Option<(f32, f32)> {
-    // Spaces, hyphens, underscores and parentheses don't matter: `B5 (JIS)`, `b5-jis` and `b5`
-    // are one name.
-    let n = name.trim().to_ascii_lowercase().replace([' ', '-', '_', '(', ')'], "");
-    Some(match n.as_str() {
-        "letter" | "usletter" => (612.0, 792.0),
-        "legal" | "uslegal" => (612.0, 1008.0),
-        "a4" => (595.28, 841.89),
-        "a3" => (841.89, 1190.55),
-        "a5" => (419.53, 595.28),
-        "a6" => (297.64, 419.53),
-        "tabloid" | "11x17" => (792.0, 1224.0),
-        "ledger" => (1224.0, 792.0),
-        "executive" => (522.0, 756.0),
-        "b4" | "b4jis" => (728.50, 1031.81),
-        "b5" | "b5jis" => (515.91, 728.50),
-        "b6" | "b6jis" => (362.83, 515.91),
-        "b4iso" => (708.66, 1000.63),
-        "b5iso" => (498.90, 708.66),
-        "b6iso" => (354.33, 498.90),
-        "japanesepostcard" | "postcard" => (283.46, 419.53),
-        "japanesedoublepostcard" | "doublepostcard" => (419.53, 566.93),
-        "japaneseenvelope#3" | "chou#3" => (340.16, 666.14),
-        // 長形4号 is 90×205 mm; 90×225 mm is 長形40号, a different envelope, so it stays out.
-        "japaneseenvelope#4" | "chou#4" => (255.12, 581.10),
-        "japaneseenvelopekaku#2" | "kaku#2" => (680.31, 941.10),
-        "japaneseenvelopekaku#3" | "kaku#3" => (612.28, 785.20),
-        _ => return None,
-    })
+    gridcraft_model::paper::size_pt(name).unwrap_or((612.0, 792.0))
 }
 
 // ---------------------------------------------------------------- layout
@@ -103,7 +72,8 @@ impl SheetLayout {
 #[derive(Clone, Debug, Default)]
 pub struct PrintOptions {
     pub all_sheets: bool,
-    pub range: Option<RangeRef>,
+    /// Areas of the active sheet to print instead of its print area, in order (Print Selection).
+    pub ranges: Vec<RangeRef>,
     pub fit_to_page: Option<bool>,
 }
 
@@ -114,12 +84,33 @@ impl PrintOptions {
             Some("all") | Some("workbook") => true,
             Some(other) => return Err(bad(cmd, format!("`sheets` must be active or all, not `{other}`"))),
         };
-        let range = match str_param(p, "range").map(str::trim).filter(|r| !r.is_empty()) {
-            Some(r) => Some(RangeRef::parse(split_sheet(r).1).ok_or_else(|| bad(cmd, format!("not a range: `{r}`")))?),
-            None => None,
-        };
-        Ok(PrintOptions { all_sheets, range, fit_to_page: bool_param(p, "fitToPage") })
+        let mut ranges = Vec::new();
+        if let Some(r) = str_param(p, "range").map(str::trim).filter(|r| !r.is_empty()) {
+            for part in split_areas(r) {
+                ranges.push(RangeRef::parse(split_sheet(part.trim()).1.trim()).ok_or_else(|| bad(cmd, format!("not a range: `{r}`")))?);
+            }
+        }
+        Ok(PrintOptions { all_sheets, ranges, fit_to_page: bool_param(p, "fitToPage") })
     }
+}
+
+/// Splits a multi-area reference at the commas outside quoted sheet names, so each area keeps
+/// its own optional `Sheet!` prefix.
+fn split_areas(r: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut start, mut quoted) = (0, false);
+    for (i, c) in r.char_indices() {
+        match c {
+            '\'' => quoted = !quoted,
+            ',' if !quoted => {
+                parts.push(&r[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&r[start..]);
+    parts
 }
 
 /// The range a sheet prints: its print area, else the used range grown to cover drawing
@@ -148,6 +139,60 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     // Printing starts at A1 like Excel when the data starts nearby? Excel prints from the first
     // used cell; keep the used range as is.
     r
+}
+
+/// Widens the used range to the right so that plain text overflowing past its last column is not clipped (#2333).
+/// A print area set by the user is kept as it is.
+fn grow_for_overflow(wb: &Workbook, si: usize, sh: &Sheet, r: RangeRef) -> RangeRef {
+    let last = r.end.col;
+    if sh.print.print_area.is_some() || sh.show_formulas || last + 1 >= MAX_COLS {
+        return r;
+    }
+    let mut cf = crate::cf::CfCache::new();
+    let mut extra = 0.0f32;
+    for (c, _) in sh.cells.iter_range(r) {
+        let v = sh.value(c);
+        // draw_block skips text whose cell has no width or height, so hidden rows and columns cannot widen the range.
+        if v.is_empty() || matches!(v, Value::Number(_)) || sh.row_height(c.row) <= 0.0 || sh.col_width(c.col) <= 0.0 {
+            continue;
+        }
+        // The look the cell is drawn with: table style and conditional formats can change the font.
+        let look = cell_look(wb, si, sh, c, &mut cf);
+        let st = &look.style;
+        let a = &st.align;
+        if a.wrap
+            || a.shrink
+            || a.rotation != 0
+            || matches!(a.h, HAlign::Right | HAlign::CenterAcross)
+            || look.cf.as_ref().is_some_and(|l| l.hide_value)
+            || sh.merges.iter().any(|m| m.contains(c))
+        {
+            continue;
+        }
+        let text = crate::display::value_text_as(wb, &v, st.num_fmt.as_str()).replace(['\n', '\r'], " ");
+        let tw = gridcraft_pdf::text_width(font_for(st), st.font.size.clamp(1.0, 409.0), &text) / PX_TO_PT;
+        let mut need = tw + 2.0 * PAD_PX + f32::from(a.indent) * 9.0 - sh.col_width(c.col);
+        let general_centered = a.h == HAlign::General && matches!(v, Value::Bool(_) | Value::Error(_));
+        if general_centered || matches!(a.h, HAlign::Center | HAlign::Distributed) {
+            need /= 2.0;
+        }
+        // Text stops at the first non-empty neighbour, as draw_text does.
+        let mut col = c.col;
+        while need > 0.0 && col < last {
+            col += 1;
+            if !empty_for_overflow(sh, CellRef::new(c.row, col), &sh.merges) {
+                need = 0.0;
+            }
+            need -= sh.col_width(col);
+        }
+        extra = extra.max(need);
+    }
+    let mut end = last;
+    while extra > 0.0 && end + 1 < MAX_COLS && end - last < 255 {
+        end += 1;
+        extra -= sh.col_width(end);
+    }
+    RangeRef::new(r.start, CellRef::new(r.end.row, end))
 }
 
 /// Whole rows/columns are trimmed to the used range.
@@ -222,8 +267,14 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
     }
     let area = match range_override {
         Some(r) => trim_full(sh, r),
-        None => print_range(sh).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
+        None => print_range(sh).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
     };
+    // A print area from a file or JSON can name coordinates past the grid; pagination walks every
+    // line of the area (zero-height rows never fill a band), so it is held to the grid first.
+    let area = RangeRef::new(
+        CellRef::new(area.start.row.min(MAX_ROWS - 1), area.start.col.min(MAX_COLS - 1)),
+        CellRef::new(area.end.row.min(MAX_ROWS - 1), area.end.col.min(MAX_COLS - 1)),
+    );
     let title_rows = title_span(st.title_rows, MAX_ROWS);
     let title_cols = title_span(st.title_cols, MAX_COLS);
     let digits = format!("{}", area.end.row + 1).len() as f32;
@@ -253,15 +304,7 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
     let paginate = |lay: &mut SheetLayout, manual: bool| {
         lay.manual_breaks = manual;
         (lay.row_bands, lay.col_bands) = split_bands(sh, lay, MAX_PAGES);
-        lay.pages.clear();
-        'outer: for ci in 0..lay.col_bands.len() {
-            for ri in 0..lay.row_bands.len() {
-                if lay.pages.len() >= MAX_PAGES {
-                    break 'outer;
-                }
-                lay.pages.push((ri, ci));
-            }
-        }
+        lay.pages = page_sequence(lay.row_bands.len(), lay.col_bands.len(), lay.settings.page_order, MAX_PAGES);
     };
     match fit {
         Some((fw, fh)) => {
@@ -288,6 +331,25 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
         None => paginate(&mut lay, true),
     }
     Some(lay)
+}
+
+/// The pages of a sheet `rows` pages tall and `cols` pages wide as (row band, column band), in
+/// print order, at most `cap` of them: down each column of pages, then over to the next (Excel's
+/// default), or over each row of pages, then down to the next.
+pub(crate) fn page_sequence(rows: usize, cols: usize, order: PageOrder, cap: usize) -> Vec<(usize, usize)> {
+    let (outer, inner) = match order {
+        PageOrder::DownThenOver => (cols, rows),
+        PageOrder::OverThenDown => (rows, cols),
+    };
+    (0..outer)
+        .flat_map(|o| {
+            (0..inner).map(move |i| match order {
+                PageOrder::DownThenOver => (i, o),
+                PageOrder::OverThenDown => (o, i),
+            })
+        })
+        .take(cap)
+        .collect()
 }
 
 /// Inclusive-start/end index spans of the pages along one axis.
@@ -329,26 +391,43 @@ pub fn layouts(wb: &Workbook, opts: &PrintOptions) -> Vec<SheetLayout> {
     let mut out = Vec::new();
     let mut pages = 0usize;
     let sheets: Vec<usize> = if opts.all_sheets {
-        (0..wb.sheets.len()).filter(|i| wb.sheet(*i).is_some_and(|s| s.visibility == Visibility::Visible)).collect()
+        let visible: Vec<usize> = (0..wb.sheets.len()).filter(|i| wb.sheet(*i).is_some_and(|s| s.visibility == Visibility::Visible)).collect();
+        // Sheets left out of workbook printing are skipped, unless that would leave none. A range
+        // given for the active sheet is asked for explicitly, so that sheet prints regardless.
+        if visible.iter().all(|i| wb.sheet(*i).is_some_and(|s| s.print.excluded)) {
+            visible
+        } else {
+            let keep = |i: usize| (i == wb.active_sheet() && !opts.ranges.is_empty()) || wb.sheet(i).is_some_and(|s| !s.print.excluded);
+            visible.into_iter().filter(|i| keep(*i)).collect()
+        }
     } else {
         vec![wb.active_sheet()]
     };
+    // When every sheet is empty, one blank page: the active sheet's if it would print, else the
+    // first sheet that would (never one left out of workbook printing).
+    let fallback = if sheets.contains(&wb.active_sheet()) { wb.active_sheet() } else { sheets.first().copied().unwrap_or(wb.active_sheet()) };
     for si in sheets {
         if pages >= MAX_PAGES {
             break;
         }
-        let ovr = if si == wb.active_sheet() { opts.range } else { None };
-        if opts.all_sheets && ovr.is_none() && wb.sheet(si).is_some_and(|s| print_range(s).is_none()) {
+        let areas: Vec<Option<RangeRef>> =
+            if si == wb.active_sheet() && !opts.ranges.is_empty() { opts.ranges.iter().copied().map(Some).collect() } else { vec![None] };
+        if opts.all_sheets && areas == [None] && wb.sheet(si).is_some_and(|s| print_range(s).is_none()) {
             continue;
         }
-        if let Some(mut l) = layout_sheet(wb, si, opts, ovr) {
-            l.pages.truncate(MAX_PAGES - pages);
-            pages += l.pages.len();
-            out.push(l);
+        for ovr in areas {
+            if pages >= MAX_PAGES {
+                break;
+            }
+            if let Some(mut l) = layout_sheet(wb, si, opts, ovr) {
+                l.pages.truncate(MAX_PAGES - pages);
+                pages += l.pages.len();
+                out.push(l);
+            }
         }
     }
     if out.is_empty() && opts.all_sheets {
-        out.extend(layout_sheet(wb, wb.active_sheet(), opts, None));
+        out.extend(layout_sheet(wb, fallback, opts, None));
     }
     out
 }
@@ -367,4 +446,20 @@ pub(super) fn segments(titles: Option<(u32, u32)>, band: (u32, u32)) -> Vec<(u32
 
 pub(super) fn seg_size(sh: &Sheet, seg: (u32, u32), rows: bool) -> f32 {
     if rows { (seg.0..=seg.1).map(|r| sh.row_height(r)).sum() } else { (seg.0..=seg.1).map(|c| sh.col_width(c)).sum() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_print_area_past_the_grid_is_held_to_the_grid() {
+        let mut wb = Workbook::new();
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.default_row_height = 0.0;
+        sh.print.print_area = Some(RangeRef { start: CellRef::new(0, 0), end: CellRef::new(u32::MAX, u32::MAX) });
+        let lay = layout_sheet(&wb, 0, &PrintOptions::default(), None).unwrap();
+        assert_eq!((lay.area.end.row, lay.area.end.col), (MAX_ROWS - 1, MAX_COLS - 1));
+        assert!(lay.pages.len() <= MAX_PAGES);
+    }
 }
