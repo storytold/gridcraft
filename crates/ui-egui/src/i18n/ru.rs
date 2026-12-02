@@ -433,6 +433,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Print Entire Workbook" => "Напечатать всю книгу",
         "Print Selection" => "Напечатать выделенный диапазон",
         "Fit Sheet on One Page" => "Вписать лист на одну страницу",
+        "Pages" => "Страницы",
+        "Print pages|to" => "по",
         "Page Setup…" => "Параметры страницы…",
         "Page {page} of {pages}" => "Страница {page} из {pages}",
         "Nothing to print." => "Нечего печатать.",

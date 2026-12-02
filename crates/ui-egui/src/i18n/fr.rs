@@ -434,6 +434,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Print Entire Workbook" => "Imprimer tout le classeur",
         "Print Selection" => "Imprimer la sélection",
         "Fit Sheet on One Page" => "Ajuster la feuille sur une page",
+        "Pages" => "Pages",
+        "Print pages|to" => "à",
         "Page Setup…" => "Mise en page…",
         "Page {page} of {pages}" => "Page {page} sur {pages}",
         "Nothing to print." => "Rien à imprimer.",

@@ -317,6 +317,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Print Entire Workbook" => "Εκτύπωση ολόκληρου βιβλίου εργασίας",
         "Print Selection" => "Εκτύπωση επιλογής",
         "Fit Sheet on One Page" => "Προσαρμογή φύλλου σε μία σελίδα",
+        "Pages" => "Σελίδες",
+        "Print pages|to" => "έως",
         "Page Setup…" => "Διαμόρφωση σελίδας…",
         "Page {page} of {pages}" => "Σελίδα {page} από {pages}",
         "Nothing to print." => "Δεν υπάρχει περιεχόμενο για εκτύπωση.",

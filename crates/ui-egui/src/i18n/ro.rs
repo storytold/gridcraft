@@ -418,6 +418,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Print Entire Workbook" => "Imprimare tot registrul",
         "Print Selection" => "Imprimare selecție",
         "Fit Sheet on One Page" => "Încadrare foaie pe o pagină",
+        "Pages" => "Pagini",
+        "Print pages|to" => "la",
         "Page Setup…" => "Configurare pagină…",
         "Page {page} of {pages}" => "Pagina {page} din {pages}",
         "Nothing to print." => "Nimic de imprimat.",

@@ -332,6 +332,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Print Entire Workbook" => "Tüm Çalışma Kitabını Yazdır",
         "Print Selection" => "Seçimi Yazdır",
         "Fit Sheet on One Page" => "Sayfayı Bir Sayfaya Sığdır",
+        "Pages" => "Sayfalar",
+        "Print pages|to" => "-",
         "Page Setup…" => "Sayfa Yapısı…",
         "Page {page} of {pages}" => "Sayfa {page} / {pages}",
         "Nothing to print." => "Yazdırılacak bir şey yok.",

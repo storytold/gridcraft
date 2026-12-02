@@ -421,6 +421,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Print Entire Workbook" => "In toàn bộ sổ làm việc",
         "Print Selection" => "In vùng chọn",
         "Fit Sheet on One Page" => "Vừa trang tính trên một trang in",
+        "Pages" => "Trang",
+        "Print pages|to" => "đến",
         "Page Setup…" => "Thiết lập trang…",
         "Page {page} of {pages}" => "Trang {page} trên {pages}",
         "Nothing to print." => "Không có nội dung để in.",

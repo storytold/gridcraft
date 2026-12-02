@@ -411,6 +411,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Print Entire Workbook" => "Drukuj cały skoroszyt",
         "Print Selection" => "Drukuj zaznaczenie",
         "Fit Sheet on One Page" => "Dopasuj arkusz do jednej strony",
+        "Pages" => "Strony",
+        "Print pages|to" => "do",
         "Page Setup…" => "Ustawienia strony…",
         "Page {page} of {pages}" => "Strona {page} z {pages}",
         "Nothing to print." => "Nie ma nic do wydrukowania.",

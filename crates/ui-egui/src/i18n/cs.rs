@@ -339,6 +339,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Print Entire Workbook" => "Vytisknout celý sešit",
         "Print Selection" => "Vytisknout výběr",
         "Fit Sheet on One Page" => "Přizpůsobit list na jednu stránku",
+        "Pages" => "Stránky",
+        "Print pages|to" => "až",
         "Page Setup…" => "Vzhled stránky…",
         "Page {page} of {pages}" => "Stránka {page} z {pages}",
         "Nothing to print." => "Není co tisknout.",

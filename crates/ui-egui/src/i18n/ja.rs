@@ -422,6 +422,8 @@ pub(super) const CORE: &[(&str, &str)] = &[
     ("Print Entire Workbook", "ブック全体を印刷"),
     ("Print Selection", "選択した部分を印刷"),
     ("Fit Sheet on One Page", "シートを 1 ページに印刷"),
+    ("Pages", "ページ指定"),
+    ("Print pages|to", "～"),
     ("Page Setup…", "ページ設定…"),
     ("Page {page} of {pages}", "{page} / {pages} ページ"),
     ("Nothing to print.", "印刷する内容がありません。"),
