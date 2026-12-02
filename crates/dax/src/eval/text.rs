@@ -1383,10 +1383,10 @@ fn push_csv_field(out: &mut String, text: &str, quoting: &CsvQuoting<'_>, adjace
     if out.len().saturating_add(reserved) > MAX_TEXT_LEN {
         return Err(EvalError::new("TOCSV result exceeds the maximum supported length"));
     }
-    push_checked(out, &csv_field(text, quoting, needs_quotes))
+    push_checked(out, &csv_field(text, needs_quotes))
 }
 
-fn csv_field(text: &str, quoting: &CsvQuoting<'_>, needs_quotes: bool) -> String {
+fn csv_field(text: &str, needs_quotes: bool) -> String {
     if !needs_quotes {
         return text.to_string();
     }

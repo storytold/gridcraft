@@ -198,9 +198,10 @@ fn nper(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     if ratio <= 0.0 || !ratio.is_finite() {
         return Err(invalid(name, "has no solution for these arguments"));
     }
-    // The two annuity terms are nearly equal at tiny rates; the difference is `-rate*(pv+fv)` for
-    // both timings, so divide it directly instead of rounding `numerator / denominator` to one.
-    let offset = (numerator - denominator) / denominator;
+    // The two annuity terms are nearly equal at tiny rates and `denominator` has already been
+    // rounded, so take the difference from the unrounded identity `numerator - denominator =
+    // -rate*(pv+fv)` instead of subtracting the two rounded terms.
+    let offset = -rate * (pv + fv) / denominator;
     decimal(name, offset.ln_1p() / rate.ln_1p())
 }
 
