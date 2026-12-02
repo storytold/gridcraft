@@ -311,10 +311,11 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     if let (Command::Run(run), Some(("run", sub))) = (&mut cli.command, matches.subcommand()) {
         run.check(sub);
     }
-    if let Command::SandboxCheck(check) = &cli.command {
-        if check.program.is_empty() && args.iter().any(|arg| arg == "--") {
-            return Err(Cli::command().error(clap::error::ErrorKind::InvalidValue, "sandbox-check: a program is required after `--`"));
-        }
+    if let Command::SandboxCheck(check) = &cli.command
+        && check.program.is_empty()
+        && args.iter().any(|arg| arg == "--")
+    {
+        return Err(Cli::command().error(clap::error::ErrorKind::InvalidValue, "sandbox-check: a program is required after `--`"));
     }
     Ok(cli)
 }
