@@ -246,6 +246,13 @@ fn xsearch(x: &Value, hay: &[Value], match_mode: i64, search_mode: i64) -> R<Opt
     }
     if search_mode.abs() == 2 {
         let desc = search_mode == -2;
+        // Blanks sort last, past the approximate probes, so a present exact blank must be found
+        // before the -1/+1 fallback; otherwise XMATCH(b1, b2, -1, 2) loses the match.
+        if matches!(x, Value::Empty)
+            && let Some(p) = bsearch_exact(x, hay, desc)
+        {
+            return Ok(Some(p));
+        }
         if match_mode == 2 {
             // Wildcards are not supported with binary search: Excel falls back to exact.
             return Ok(bsearch_exact(x, hay, desc));
@@ -802,6 +809,14 @@ mod tests {
             close(ev("XMATCH", vec![blank(), just_blank(), n(0.0), n(mode)]), 1.0);
             close(ev("XLOOKUP", vec![blank(), zero(), av(col(&[10.0])), n(999.0), n(0.0), n(mode)]), 999.0);
             close(ev("XLOOKUP", vec![blank(), just_blank(), av(col(&[10.0])), n(999.0), n(0.0), n(mode)]), 10.0);
+            // The approximate binary modes (-1 next smaller, 1 next larger) still take a present
+            // exact blank before their fallback, in both search directions.
+            for mm in [-1.0, 1.0] {
+                close(ev("XMATCH", vec![blank(), just_blank(), n(mm), n(mode)]), 1.0);
+                close(ev("XMATCH", vec![blank(), zero_then_blank(), n(mm), n(mode)]), 2.0);
+                close(ev("XLOOKUP", vec![blank(), just_blank(), av(col(&[10.0])), n(999.0), n(mm), n(mode)]), 10.0);
+                close(ev("XLOOKUP", vec![blank(), zero_then_blank(), av(col(&[10.0, 20.0])), n(999.0), n(mm), n(mode)]), 20.0);
+            }
         }
         // Controls: numeric zero is still a key, and a written blank stays zero.
         close(ev("XMATCH", vec![n(0.0), numbers()]), 1.0);
