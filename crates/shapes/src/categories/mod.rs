@@ -17,12 +17,12 @@ mod stars;
 
 /// The phase-0 fallback: a closed rectangle covering the whole box.
 fn fallback(w: f32, h: f32) -> Vec<Path> {
-    vec![Path { points: vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]], closed: true }]
+    vec![Path { points: vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]], closed: true, hole: false }]
 }
 
 /// A closed polygon from local coordinates.
 fn polygon(points: Vec<[f32; 2]>) -> Vec<Path> {
-    vec![Path { points, closed: true }]
+    vec![Path { points, closed: true, hole: false }]
 }
 
 pub(crate) fn geometry(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {

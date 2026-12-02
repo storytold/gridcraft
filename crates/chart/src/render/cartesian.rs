@@ -867,6 +867,7 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
             if pass == 0 {
                 style_series(ctx, style_start, chart.format.series.get(&i), s.color);
             }
+            ctx.mark_series(style_start, i);
         }
         for (x, y, label, valign, key) in area_labels.drain(..) {
             ctx.data_label_point(x, y, &label, LABEL_SIZE, TEXT, HAlign::Center, valign, key);
@@ -1014,6 +1015,7 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                 }
             }
         }
+        ctx.mark_series(style_start, i);
     }
     let mut trend_labels = Vec::new();
     for (s, pts) in data.series.iter().zip(&all) {

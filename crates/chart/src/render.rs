@@ -11,7 +11,7 @@ use gridcraft_model::{
 use crate::axis::{Fmt, Scale, clean, configured_scale, fixed_scale, nice_scale};
 use crate::resolve::{MAX_POINTS, MAX_SERIES, MAX_TRENDLINES, points_per_series, series_color};
 use crate::trend::{auto_name, fit_trendline, moving_average};
-use crate::{ChartData, HAlign, Measure, Prim, Rgba, SeriesData, VAlign};
+use crate::{ChartData, Drawing, HAlign, Measure, Prim, Rgba, SeriesData, VAlign};
 
 mod cartesian;
 mod effects;
@@ -194,6 +194,9 @@ struct Ctx<'a> {
     /// Index ranges of the primitives a pattern fill emitted. Their colours describe the pattern,
     /// not the series, so the series recolouring pass must leave them alone.
     pattern_ranges: Vec<(usize, usize)>,
+    /// Index ranges of the primitives one series emitted, as `(first, one past last, series)`:
+    /// what [`Drawing::owners`] is built from, so the UI selects a series by ownership.
+    series_ranges: Vec<(usize, usize, usize)>,
 }
 
 #[cfg(test)]
@@ -466,6 +469,13 @@ impl Ctx<'_> {
             self.out.push(Prim::Line { pts, color, width, dash: false });
         }
     }
+    /// Records that the primitives pushed since `from` are series `index`'s own geometry, so
+    /// selection can attribute them to it instead of matching colours (see [`Drawing::owners`]).
+    pub(crate) fn mark_series(&mut self, from: usize, index: usize) {
+        if self.out.len() > from {
+            self.series_ranges.push((from, self.out.len(), index));
+        }
+    }
     fn hline(&mut self, x0: f32, x1: f32, y: f32, color: Rgba, width: f32) {
         self.line(vec![[x0, y], [x1, y]], color, width);
     }
@@ -563,11 +573,17 @@ pub(crate) fn sanitized(d: &ChartData) -> Cow<'_, ChartData> {
 
 /// Lays out and draws a chart into a `w`×`h` box at the origin. Empty for a degenerate box.
 pub fn render(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure) -> Vec<Prim> {
+    render_drawing(chart, data, w, h, m).prims
+}
+
+/// [`render`], keeping the series that owns each primitive. Selection and hit testing need that
+/// ownership: colours alone cannot tell two series drawn in the same colour apart.
+pub fn render_drawing(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure) -> Drawing {
     if !(w.is_finite() && h.is_finite()) || w < 1.0 || h < 1.0 || w > 1e7 || h > 1e7 {
-        return vec![];
+        return Drawing::default();
     }
     let data = sanitized(data);
-    let mut ctx = Ctx { out: Vec::new(), m, format: &chart.format, size: [w, h], plot: None, pattern_ranges: Vec::new() };
+    let mut ctx = Ctx { out: Vec::new(), m, format: &chart.format, size: [w, h], plot: None, pattern_ranges: Vec::new(), series_ranges: Vec::new() };
     let area_style = &chart.format.chart_area;
     let border = area_style.border_width.or(chart.format.border_width).unwrap_or(1.0);
     let chart_fill = area_style
@@ -608,7 +624,21 @@ pub fn render(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure) 
         let position = chart.format.legend_position.unwrap_or([plot.right() / w, (plot.y + 4.0) / h]);
         place_group(&mut ctx, start, position, plot);
     }
-    finalize(ctx.out, w, h)
+    owned(ctx, w, h)
+}
+
+/// [`finalize`]'s primitives, each traced back to the series that emitted it.
+///
+/// `finalize` only drops or clamps primitives, never reorders them, so a kept primitive's position
+/// in the filtered list identifies its pre-filter index, and that index is inside exactly the
+/// series ranges it was drawn between.
+fn owned(ctx: Ctx, w: f32, h: f32) -> Drawing {
+    let (prims, kept) = finalize_mapped(ctx.out, w, h);
+    let owners = kept
+        .iter()
+        .map(|&before| ctx.series_ranges.iter().find(|&&(from, to, _)| before >= from && before < to).map(|&(_, _, series)| series))
+        .collect();
+    Drawing { prims, owners }
 }
 
 fn draw_kind(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
@@ -650,125 +680,134 @@ fn clamp_stroke(s: Option<(Rgba, f32)>) -> Option<(Rgba, f32)> {
 
 /// Drops non-finite primitives and clamps every coordinate into the `w`×`h` box.
 pub(crate) fn finalize(prims: Vec<Prim>, w: f32, h: f32) -> Vec<Prim> {
+    finalize_mapped(prims, w, h).0
+}
+
+/// [`finalize`], plus the index each kept primitive had in `prims` (order is preserved).
+fn finalize_mapped(prims: Vec<Prim>, w: f32, h: f32) -> (Vec<Prim>, Vec<usize>) {
     let cx = |v: f32| v.clamp(0.0, w);
     let cy = |v: f32| v.clamp(0.0, h);
     let pts_ok = |pts: &[[f32; 2]]| pts.iter().all(|p| fin(p[0]) && fin(p[1]));
     prims
         .into_iter()
-        .filter_map(|p| match p {
-            Prim::Rect { x, y, w: rw, h: rh, fill, stroke, radius } => {
-                if !(fin(x) && fin(y) && fin(rw) && fin(rh)) {
-                    return None;
-                }
-                let (x0, x1) = (cx(x.min(x + rw)), cx(x.max(x + rw)));
-                let (y0, y1) = (cy(y.min(y + rh)), cy(y.max(y + rh)));
-                if x1 - x0 <= 0.0 || y1 - y0 <= 0.0 {
-                    return None;
-                }
-                let radius = if fin(radius) { radius.clamp(0.0, (x1 - x0).min(y1 - y0) / 2.0) } else { 0.0 };
-                Some(Prim::Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0, fill, stroke: clamp_stroke(stroke), radius })
-            }
-            Prim::Line { pts, color, width, dash } => {
-                if !pts_ok(&pts) || pts.len() < 2 || !fin(width) {
-                    return None;
-                }
-                let pts = pts.into_iter().map(|p| [cx(p[0]), cy(p[1])]).collect();
-                Some(Prim::Line { pts, color, width: width.clamp(0.1, 50.0), dash })
-            }
-            Prim::Polygon { pts, fill, stroke } => {
-                if !pts_ok(&pts) || pts.len() < 3 {
-                    return None;
-                }
-                let pts = pts.into_iter().map(|p| [cx(p[0]), cy(p[1])]).collect();
-                Some(Prim::Polygon { pts, fill, stroke: clamp_stroke(stroke) })
-            }
-            Prim::Wedge { cx: x, cy: y, r_outer, r_inner, a0, a1, fill, stroke } => {
-                if ![x, y, r_outer, r_inner, a0, a1].iter().all(|v| fin(*v)) {
-                    return None;
-                }
-                let (x, y) = (cx(x), cy(y));
-                let maxr = x.min(w - x).min(y).min(h - y);
-                let ro = r_outer.min(maxr);
-                if ro <= 0.0 {
-                    return None;
-                }
-                Some(Prim::Wedge { cx: x, cy: y, r_outer: ro, r_inner: r_inner.clamp(0.0, ro), a0, a1, fill, stroke: clamp_stroke(stroke) })
-            }
-            Prim::Circle { cx: x, cy: y, r, fill, stroke } => {
-                if !(fin(x) && fin(y) && fin(r)) {
-                    return None;
-                }
-                let (x, y) = (cx(x), cy(y));
-                let r = r.min(x.min(w - x).min(y).min(h - y));
-                if r <= 0.0 {
-                    return None;
-                }
-                Some(Prim::Circle { cx: x, cy: y, r, fill, stroke: clamp_stroke(stroke) })
-            }
-            Prim::Image { x, y, w: iw, h: ih, data, mime, alpha, source, clip } => {
-                if !(fin(x) && fin(y) && fin(iw) && fin(ih)) || data.is_empty() || mime.is_empty() {
-                    return None;
-                }
-                let (x0, x1) = (cx(x.min(x + iw)), cx(x.max(x + iw)));
-                let (y0, y1) = (cy(y.min(y + ih)), cy(y.max(y + ih)));
-                if x1 - x0 <= 0.0 || y1 - y0 <= 0.0 {
-                    return None;
-                }
-                let mut source = source.and_then(|rect| {
-                    if !rect.iter().all(|v| fin(*v)) {
+        .enumerate()
+        .filter_map(|(before, p)| {
+            match p {
+                Prim::Rect { x, y, w: rw, h: rh, fill, stroke, radius } => {
+                    if !(fin(x) && fin(y) && fin(rw) && fin(rh)) {
                         return None;
                     }
-                    let rect = rect.map(|v| v.clamp(0.0, 1.0));
-                    (rect[2] > rect[0] && rect[3] > rect[1]).then_some(rect)
-                });
-                // Clipping trims the destination; the visible part must map to the matching part
-                // of the source instead of stretching the whole picture into the remainder.
-                let (ox0, ox1) = (x.min(x + iw), x.max(x + iw));
-                let (oy0, oy1) = (y.min(y + ih), y.max(y + ih));
-                if ox1 > ox0 && oy1 > oy0 {
-                    let base = source.unwrap_or([0.0, 0.0, 1.0, 1.0]);
-                    let (fx0, fx1) = ((x0 - ox0) / (ox1 - ox0), (x1 - ox0) / (ox1 - ox0));
-                    let (fy0, fy1) = ((y0 - oy0) / (oy1 - oy0), (y1 - oy0) / (oy1 - oy0));
-                    if fx0 > 0.0 || fx1 < 1.0 || fy0 > 0.0 || fy1 < 1.0 {
-                        let (dw, dh) = (base[2] - base[0], base[3] - base[1]);
-                        let rect = [base[0] + dw * fx0, base[1] + dh * fy0, base[0] + dw * fx1, base[1] + dh * fy1].map(|v| v.clamp(0.0, 1.0));
-                        if rect[2] > rect[0] && rect[3] > rect[1] {
-                            source = Some(rect);
+                    let (x0, x1) = (cx(x.min(x + rw)), cx(x.max(x + rw)));
+                    let (y0, y1) = (cy(y.min(y + rh)), cy(y.max(y + rh)));
+                    if x1 - x0 <= 0.0 || y1 - y0 <= 0.0 {
+                        return None;
+                    }
+                    let radius = if fin(radius) { radius.clamp(0.0, (x1 - x0).min(y1 - y0) / 2.0) } else { 0.0 };
+                    Some(Prim::Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0, fill, stroke: clamp_stroke(stroke), radius })
+                }
+                Prim::Line { pts, color, width, dash } => {
+                    if !pts_ok(&pts) || pts.len() < 2 || !fin(width) {
+                        return None;
+                    }
+                    let pts = pts.into_iter().map(|p| [cx(p[0]), cy(p[1])]).collect();
+                    Some(Prim::Line { pts, color, width: width.clamp(0.1, 50.0), dash })
+                }
+                Prim::Polygon { pts, fill, stroke } => {
+                    if !pts_ok(&pts) || pts.len() < 3 {
+                        return None;
+                    }
+                    let pts = pts.into_iter().map(|p| [cx(p[0]), cy(p[1])]).collect();
+                    Some(Prim::Polygon { pts, fill, stroke: clamp_stroke(stroke) })
+                }
+                Prim::Wedge { cx: x, cy: y, r_outer, r_inner, a0, a1, fill, stroke } => {
+                    if ![x, y, r_outer, r_inner, a0, a1].iter().all(|v| fin(*v)) {
+                        return None;
+                    }
+                    let (x, y) = (cx(x), cy(y));
+                    let maxr = x.min(w - x).min(y).min(h - y);
+                    let ro = r_outer.min(maxr);
+                    if ro <= 0.0 {
+                        return None;
+                    }
+                    Some(Prim::Wedge { cx: x, cy: y, r_outer: ro, r_inner: r_inner.clamp(0.0, ro), a0, a1, fill, stroke: clamp_stroke(stroke) })
+                }
+                Prim::Circle { cx: x, cy: y, r, fill, stroke } => {
+                    if !(fin(x) && fin(y) && fin(r)) {
+                        return None;
+                    }
+                    let (x, y) = (cx(x), cy(y));
+                    let r = r.min(x.min(w - x).min(y).min(h - y));
+                    if r <= 0.0 {
+                        return None;
+                    }
+                    Some(Prim::Circle { cx: x, cy: y, r, fill, stroke: clamp_stroke(stroke) })
+                }
+                Prim::Image { x, y, w: iw, h: ih, data, mime, alpha, source, clip } => {
+                    if !(fin(x) && fin(y) && fin(iw) && fin(ih)) || data.is_empty() || mime.is_empty() {
+                        return None;
+                    }
+                    let (x0, x1) = (cx(x.min(x + iw)), cx(x.max(x + iw)));
+                    let (y0, y1) = (cy(y.min(y + ih)), cy(y.max(y + ih)));
+                    if x1 - x0 <= 0.0 || y1 - y0 <= 0.0 {
+                        return None;
+                    }
+                    let mut source = source.and_then(|rect| {
+                        if !rect.iter().all(|v| fin(*v)) {
+                            return None;
+                        }
+                        let rect = rect.map(|v| v.clamp(0.0, 1.0));
+                        (rect[2] > rect[0] && rect[3] > rect[1]).then_some(rect)
+                    });
+                    // Clipping trims the destination; the visible part must map to the matching part
+                    // of the source instead of stretching the whole picture into the remainder.
+                    let (ox0, ox1) = (x.min(x + iw), x.max(x + iw));
+                    let (oy0, oy1) = (y.min(y + ih), y.max(y + ih));
+                    if ox1 > ox0 && oy1 > oy0 {
+                        let base = source.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+                        let (fx0, fx1) = ((x0 - ox0) / (ox1 - ox0), (x1 - ox0) / (ox1 - ox0));
+                        let (fy0, fy1) = ((y0 - oy0) / (oy1 - oy0), (y1 - oy0) / (oy1 - oy0));
+                        if fx0 > 0.0 || fx1 < 1.0 || fy0 > 0.0 || fy1 < 1.0 {
+                            let (dw, dh) = (base[2] - base[0], base[3] - base[1]);
+                            let rect = [base[0] + dw * fx0, base[1] + dh * fy0, base[0] + dw * fx1, base[1] + dh * fy1].map(|v| v.clamp(0.0, 1.0));
+                            if rect[2] > rect[0] && rect[3] > rect[1] {
+                                source = Some(rect);
+                            }
                         }
                     }
+                    // A clip polygon only ever hides pixels, so a degenerate one is dropped rather
+                    // than dropping the picture.
+                    let clip = clip.and_then(|pts| {
+                        if !pts_ok(&pts) {
+                            return None;
+                        }
+                        let mut pts: Vec<[f32; 2]> = pts.into_iter().map(|p| [cx(p[0]), cy(p[1])]).collect();
+                        if pts.first() == pts.last() {
+                            pts.pop();
+                        }
+                        (pts.len() >= 3).then_some(pts)
+                    });
+                    Some(Prim::Image {
+                        x: x0,
+                        y: y0,
+                        w: x1 - x0,
+                        h: y1 - y0,
+                        data,
+                        mime,
+                        alpha: if fin(alpha) { alpha.clamp(0.0, 1.0) } else { 0.0 },
+                        source,
+                        clip,
+                    })
                 }
-                // A clip polygon only ever hides pixels, so a degenerate one is dropped rather
-                // than dropping the picture.
-                let clip = clip.and_then(|pts| {
-                    if !pts_ok(&pts) {
+                Prim::Text { x, y, text, size, color, bold, align, valign, rotation, role, format } => {
+                    if !(fin(x) && fin(y) && fin(size) && fin(rotation)) || text.is_empty() {
                         return None;
                     }
-                    let mut pts: Vec<[f32; 2]> = pts.into_iter().map(|p| [cx(p[0]), cy(p[1])]).collect();
-                    if pts.first() == pts.last() {
-                        pts.pop();
-                    }
-                    (pts.len() >= 3).then_some(pts)
-                });
-                Some(Prim::Image {
-                    x: x0,
-                    y: y0,
-                    w: x1 - x0,
-                    h: y1 - y0,
-                    data,
-                    mime,
-                    alpha: if fin(alpha) { alpha.clamp(0.0, 1.0) } else { 0.0 },
-                    source,
-                    clip,
-                })
-            }
-            Prim::Text { x, y, text, size, color, bold, align, valign, rotation, role, format } => {
-                if !(fin(x) && fin(y) && fin(size) && fin(rotation)) || text.is_empty() {
-                    return None;
+                    Some(Prim::Text { x: cx(x), y: cy(y), text, size: size.clamp(1.0, 200.0), color, bold, align, valign, rotation, role, format })
                 }
-                Some(Prim::Text { x: cx(x), y: cy(y), text, size: size.clamp(1.0, 200.0), color, bold, align, valign, rotation, role, format })
             }
+            .map(|prim| (prim, before))
         })
-        .collect()
+        .unzip()
 }
 
 /// Places a legend or equation group using an origin normalized to chart dimensions.

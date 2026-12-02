@@ -36,7 +36,130 @@ pub fn triangle_indices(points: &[[f32; 2]]) -> Vec<[u32; 3]> {
     if area < 0.0 {
         poly.reverse();
     }
-    ear_clip(points, &poly, eps).unwrap_or_else(|| fan(&poly))
+    ear_clip(points, &poly, eps, false).unwrap_or_else(|| fan(&poly))
+}
+
+/// Triangulates the region inside `outer` and outside every contour in `holes`.
+///
+/// Indices address the caller's combined vertex list: `outer`'s points first, then each hole's
+/// points in the order given, so one mesh shares its vertices across all the contours (the same
+/// order a painter gets from iterating the outline and then the holes).
+///
+/// Each hole is stitched into the outer contour through its rightmost vertex: the joined outline
+/// visits that vertex twice over a zero-width slit, so the region it bounds is exactly the outline
+/// minus the holes. A hole with no clear line of sight to the outline is dropped (the outline
+/// fills whole), which is the same thing the pre-hole painters did.
+pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]> {
+    if holes.is_empty() {
+        return triangle_indices(outer);
+    }
+    let mut points: Vec<[f32; 2]> = outer.to_vec();
+    let mut rings: Vec<Vec<usize>> = Vec::with_capacity(holes.len());
+    for hole in holes {
+        if hole.len() < 3 {
+            continue;
+        }
+        let start = points.len();
+        points.extend_from_slice(hole);
+        rings.push((start..points.len()).collect());
+    }
+    let Some((mut outline, scale)) = clean(outer) else {
+        return Vec::new();
+    };
+    if outline.len() < 3 {
+        return Vec::new();
+    }
+    let eps = 1e-6 * scale * scale;
+    // One winding for the joined outline: counter-clockwise outside, clockwise for each hole, so
+    // the stitched contour keeps the filled region on the same side all the way around.
+    if signed_area(&points, &outline) < 0.0 {
+        outline.reverse();
+    }
+    for ring in &mut rings {
+        if signed_area(&points, ring) > 0.0 {
+            ring.reverse();
+        }
+    }
+    for ring in rings {
+        let hinge = rightmost(&points, &ring);
+        let Some(at) = bridge_target(&points, &outline, &ring, hinge, eps) else { continue };
+        let h = ring.iter().position(|&v| v == hinge).unwrap_or(0);
+        let back = outline[at];
+        // The ring walked from its hinge and back to it, then the slit back onto the outline vertex
+        // it started from: the joined outline bounds the ring on one side and nothing at all on the
+        // zero-width bridge.
+        let mut stitched = Vec::with_capacity(ring.len() + 2);
+        stitched.extend_from_slice(&ring[h..]);
+        stitched.extend_from_slice(&ring[..=h]);
+        stitched.push(back);
+        outline.splice(at + 1..at + 1, stitched);
+    }
+    ear_clip(&points, &outline, eps, true).unwrap_or_else(|| fan(&outline))
+}
+
+/// The outline position the hole `ring` is stitched to: the nearest vertex to the right of `hinge`
+/// with a clear line of sight, then (when none is to the right) the nearest one anywhere.
+fn bridge_target(points: &[[f32; 2]], outline: &[usize], ring: &[usize], hinge: usize, eps: f32) -> Option<usize> {
+    let from = points[hinge];
+    let mut candidates: Vec<(u8, f32, usize)> = outline
+        .iter()
+        .enumerate()
+        .map(|(at, &v)| {
+            let q = points[v];
+            let (dx, dy) = (q[0] - from[0], q[1] - from[1]);
+            (u8::from(dx <= 0.0), dx.hypot(dy), at)
+        })
+        .collect();
+    candidates.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    candidates.into_iter().find(|&(_, _, at)| visible(points, outline, ring, from, outline[at], eps)).map(|(_, _, at)| at)
+}
+
+/// The ring's rightmost vertex, uppermost on a tie: a slit from it to the right leaves the hole at
+/// once instead of running along its boundary.
+fn rightmost(points: &[[f32; 2]], ring: &[usize]) -> usize {
+    let mut best = ring[0];
+    for &v in ring {
+        let (b, c) = (points[best], points[v]);
+        if c[0] > b[0] || (c[0] == b[0] && c[1] < b[1]) {
+            best = v;
+        }
+    }
+    best
+}
+
+/// Whether the slit from `from` to the outline vertex `to` stays inside the region: its midpoint
+/// lies in filled area rather than outside the outline or inside the hole, and the segment crosses
+/// neither contour. Endpoints the two share never count as a crossing (the tests are strict).
+fn visible(points: &[[f32; 2]], outline: &[usize], ring: &[usize], from: [f32; 2], to: usize, eps: f32) -> bool {
+    let q = points[to];
+    if (q[0] - from[0]).abs() <= eps && (q[1] - from[1]).abs() <= eps {
+        return false;
+    }
+    let mid = [(from[0] + q[0]) * 0.5, (from[1] + q[1]) * 0.5];
+    if !inside(points, outline, mid) || inside(points, ring, mid) {
+        return false;
+    }
+    let clear = |contour: &[usize]| {
+        contour.iter().enumerate().all(|(i, &a)| {
+            let b = contour[(i + 1) % contour.len()];
+            let (a, b) = (points[a], points[b]);
+            !(cross(a, b, from) * cross(a, b, q) < -eps && cross(from, q, a) * cross(from, q, b) < -eps)
+        })
+    };
+    clear(outline) && clear(ring)
+}
+
+/// Even-odd membership of `p` in the polygon `points[index]`.
+fn inside(points: &[[f32; 2]], index: &[usize], p: [f32; 2]) -> bool {
+    let mut inside = false;
+    for i in 0..index.len() {
+        let a = points[index[i]];
+        let b = points[index[(i + 1) % index.len()]];
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+    }
+    inside
 }
 
 /// Signed area (shoelace) of the polygon `points[index]`. Positive is counter-clockwise.
@@ -107,7 +230,7 @@ fn clean(points: &[[f32; 2]]) -> Option<(Vec<usize>, f32)> {
     Some((poly, scale))
 }
 
-fn ear_clip(points: &[[f32; 2]], poly: &[usize], eps: f32) -> Option<Vec<[u32; 3]>> {
+fn ear_clip(points: &[[f32; 2]], poly: &[usize], eps: f32, strict: bool) -> Option<Vec<[u32; 3]>> {
     let mut remaining: Vec<usize> = poly.to_vec();
     let mut out = Vec::with_capacity(poly.len().saturating_sub(2));
     while remaining.len() > 3 {
@@ -117,7 +240,7 @@ fn ear_clip(points: &[[f32; 2]], poly: &[usize], eps: f32) -> Option<Vec<[u32; 3
             let a = remaining[(i + n - 1) % n];
             let b = remaining[i];
             let c = remaining[(i + 1) % n];
-            if is_ear(points, &remaining, (a, b, c), eps) {
+            if is_ear(points, &remaining, (a, b, c), eps, strict) {
                 found = Some((i, [a as u32, b as u32, c as u32]));
                 break;
             }
@@ -130,13 +253,23 @@ fn ear_clip(points: &[[f32; 2]], poly: &[usize], eps: f32) -> Option<Vec<[u32; 3
     Some(out)
 }
 
-fn is_ear(points: &[[f32; 2]], remaining: &[usize], (a, b, c): (usize, usize, usize), eps: f32) -> bool {
+fn is_ear(points: &[[f32; 2]], remaining: &[usize], (a, b, c): (usize, usize, usize), eps: f32, strict: bool) -> bool {
     let (pa, pb, pc) = (points[a], points[b], points[c]);
     // Reflex and collinear corners are never ears (the polygon was made counter-clockwise).
     if cross(pa, pb, pc) <= eps {
         return false;
     }
-    remaining.iter().all(|&j| j == a || j == b || j == c || !point_in_triangle(points[j], pa, pb, pc, eps))
+    let covers = |j: usize| {
+        let p = points[j];
+        if strict {
+            // A region outline walks a hole's hinge vertex twice, at one and the same point. Only
+            // a vertex strictly inside the ear can block it, so the coincident pair still clips.
+            cross(pa, pb, p) > eps && cross(pb, pc, p) > eps && cross(pc, pa, p) > eps
+        } else {
+            point_in_triangle(p, pa, pb, pc, eps)
+        }
+    };
+    remaining.iter().all(|&j| j == a || j == b || j == c || !covers(j))
 }
 
 fn point_in_triangle(p: [f32; 2], a: [f32; 2], b: [f32; 2], c: [f32; 2], eps: f32) -> bool {
@@ -227,5 +360,76 @@ mod tests {
         assert!(triangles(&[]).is_empty());
         assert!(triangles(&[[0.0, 0.0]]).is_empty());
         assert!(triangles(&[[0.0, 0.0], [1.0, 1.0]]).is_empty());
+    }
+
+    /// The combined vertex list a caller builds: the outline first, then the holes in order.
+    fn joined(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[f32; 2]> {
+        let mut points = outer.to_vec();
+        for hole in holes {
+            points.extend_from_slice(hole);
+        }
+        points
+    }
+
+    fn centroid(points: &[[f32; 2]], [a, b, c]: [u32; 3]) -> [f32; 2] {
+        let (a, b, c) = (points[a as usize], points[b as usize], points[c as usize]);
+        [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0]
+    }
+
+    fn area(points: &[[f32; 2]], tris: &[[u32; 3]]) -> f32 {
+        tris.iter()
+            .map(|&[a, b, c]| {
+                let (a, b, c) = (points[a as usize], points[b as usize], points[c as usize]);
+                cross(a, b, c).abs() / 2.0
+            })
+            .sum()
+    }
+
+    #[test]
+    fn a_region_tiles_the_outline_minus_its_hole() {
+        let outer = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+        let hole = [[25.0, 25.0], [75.0, 25.0], [75.0, 75.0], [25.0, 75.0]];
+        let holes = [&hole[..]];
+        let points = joined(&outer, &holes);
+        let tris = region_indices(&outer, &holes);
+        assert!(tris.iter().flatten().all(|&i| (i as usize) < points.len()), "indices stay in the joined list");
+        assert!((area(&points, &tris) - 7_500.0).abs() < 1e-3, "the ring covers 100x100 minus 50x50");
+        for &tri in &tris {
+            let p = centroid(&points, tri);
+            let in_hole = p[0] > 25.0 + 1e-3 && p[0] < 75.0 - 1e-3 && p[1] > 25.0 + 1e-3 && p[1] < 75.0 - 1e-3;
+            assert!(!in_hole, "triangle {tri:?} at {p:?} covers the hole");
+        }
+        // A region without holes is the plain polygon triangulation.
+        assert_eq!(region_indices(&outer, &[]), triangle_indices(&outer));
+    }
+
+    #[test]
+    fn every_preset_hole_stays_empty() {
+        for preset in [ShapePreset::Donut, ShapePreset::Frame, ShapePreset::NoSmoking] {
+            let paths = geometry(preset, 100.0, 100.0);
+            let outline = paths.iter().position(|p| p.closed && !p.hole).expect("a filled outline");
+            let holes = crate::holes(&paths, outline);
+            assert!(!holes.is_empty(), "{preset:?} keeps its hole contour");
+            let outer = paths[outline].points.as_slice();
+            let rings: Vec<&[[f32; 2]]> = holes.iter().map(|&j| paths[j].points.as_slice()).collect();
+            let tris = region_indices(outer, &rings);
+            let points = joined(outer, &rings);
+            let filled = area(&points, &tris);
+            let whole = ring_area(outer);
+            let cut: f32 = rings.iter().map(|r| ring_area(r)).sum();
+            assert!((filled - (whole - cut)).abs() <= 1e-3 * whole, "{preset:?}: filled {filled}, expected {}", whole - cut);
+            for ring in &rings {
+                let shape: Vec<usize> = (0..ring.len()).collect();
+                for &tri in &tris {
+                    let p = centroid(&points, tri);
+                    assert!(!inside(ring, &shape, p), "{preset:?}: the triangle {tri:?} at {p:?} covers its hole");
+                }
+            }
+        }
+    }
+
+    /// The area a closed contour bounds, in its own coordinates.
+    fn ring_area(points: &[[f32; 2]]) -> f32 {
+        signed_area(points, &(0..points.len()).collect::<Vec<_>>()).abs()
     }
 }

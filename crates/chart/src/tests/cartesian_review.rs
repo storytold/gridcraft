@@ -156,6 +156,22 @@ fn label_text<'a>(prims: &'a [Prim], role: &str) -> &'a Prim {
     prims.iter().find(|p| matches!(p, Prim::Text { role: r, .. } if r == role)).unwrap_or_else(|| panic!("missing {role} text"))
 }
 
+/// The effective text style `role`'s label was drawn with.
+fn label_format<'a>(prims: &'a [Prim], role: &str) -> Option<&'a gridcraft_model::ChartTextFormat> {
+    match label_text(prims, role) {
+        Prim::Text { format, .. } => Some(format),
+        _ => None,
+    }
+}
+
+/// The colour `role`'s label text was drawn in.
+fn label_color(prims: &[Prim], role: &str) -> Option<Rgba> {
+    match label_text(prims, role) {
+        Prim::Text { color, .. } => Some(*color),
+        _ => None,
+    }
+}
+
 #[test]
 fn bold_labels_size_their_backdrop_with_the_bold_width() {
     let kind = ChartKind::ColumnClustered;
@@ -199,13 +215,15 @@ fn label_typeface_prefers_the_option_and_inherits_the_role() {
     c.format.data_label_options =
         Some(ChartDataLabels { text: ChartTextFormat { name: Some("Aptos".into()), ..Default::default() }, ..Default::default() });
     let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
-    let Prim::Text { format, .. } = label_text(&prims, "data_labels") else { unreachable!() };
-    assert_eq!(format.name.as_deref(), Some("Aptos"));
+    assert_eq!(label_format(&prims, "data_labels").expect("a text style").name.as_deref(), Some("Aptos"));
 
     c.format.data_label_options = Some(ChartDataLabels::default());
     let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
-    let Prim::Text { format, .. } = label_text(&prims, "data_labels") else { unreachable!() };
-    assert_eq!(format.name.as_deref(), Some("Calibri"), "an unset option typeface inherits the role");
+    assert_eq!(
+        label_format(&prims, "data_labels").expect("a text style").name.as_deref(),
+        Some("Calibri"),
+        "an unset option typeface inherits the role"
+    );
 }
 
 #[test]
@@ -216,9 +234,9 @@ fn an_opaque_label_fill_chooses_a_readable_text_colour() {
     let fill = TEXT;
     c.format.data_label_options = Some(ChartDataLabels { fill: ChartSurface { fill: Some(fill), ..Default::default() }, ..Default::default() });
     let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
-    let Prim::Text { color, .. } = label_text(&prims, "data_labels") else { unreachable!() };
-    assert_ne!(*color, fill, "automatic text must contrast with the label fill");
-    assert_eq!(*color, WHITE);
+    let color = label_color(&prims, "data_labels").expect("a text colour");
+    assert_ne!(color, fill, "automatic text must contrast with the label fill");
+    assert_eq!(color, WHITE);
 }
 
 #[test]
@@ -273,8 +291,8 @@ fn a_filled_legend_uses_a_readable_automatic_text_colour() {
     c.title = None;
     c.format.legend.fill = Some([0, 0, 0, 255]);
     let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
-    let Prim::Text { color, .. } = label_text(&prims, "legend") else { unreachable!() };
-    assert_eq!(*color, WHITE, "black legend fill needs light text");
+    let color = label_color(&prims, "legend").expect("a text colour");
+    assert_eq!(color, WHITE, "black legend fill needs light text");
 }
 
 #[test]

@@ -260,8 +260,7 @@ fn raster_skips_pictures_in_formats_it_cannot_decode() {
 /// stretching the whole payload into the visible remainder.
 #[test]
 fn a_clipped_image_shows_the_matching_part_of_its_source() {
-    let left =
-        Prim::Image { x: -10.0, y: 0.0, w: 20.0, h: 10.0, data: red_png().into(), mime: "image/png".into(), alpha: 1.0, source: None, clip: None };
+    let left = Prim::Image { x: -10.0, y: 0.0, w: 20.0, h: 10.0, data: red_png(), mime: "image/png".into(), alpha: 1.0, source: None, clip: None };
     let clipped = crate::render::finalize(vec![left], 10.0, 10.0);
     let Prim::Image { source, w, .. } = &clipped[0] else { panic!("the image survives clipping: {:?}", clipped[0]) };
     let Some(source) = source else { panic!("the source rect follows the clip: {:?}", clipped[0]) };

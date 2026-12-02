@@ -99,6 +99,26 @@ fn geometry_stays_inside_the_bounding_box() {
 }
 
 #[test]
+fn only_the_holed_presets_mark_a_hole() {
+    for &(width, height) in &SIZES {
+        for &preset in &ShapePreset::ALL {
+            let paths = geometry(preset, width, height);
+            let holed: Vec<usize> = paths.iter().enumerate().filter(|(_, p)| p.hole).map(|(i, _)| i).collect();
+            for &i in &holes(&paths, 0) {
+                assert!(paths[i].closed, "{}: hole {i} is not a closed contour", preset.xml_name());
+            }
+            if matches!(preset, ShapePreset::Donut | ShapePreset::Frame | ShapePreset::NoSmoking) {
+                assert_eq!(holed, vec![1], "{}: the inner contour is the hole", preset.xml_name());
+                assert_eq!(holes(&paths, 0), vec![1], "{}: the hole belongs to the outline", preset.xml_name());
+            } else {
+                assert!(holed.is_empty(), "{} marks a hole {holed:?}", preset.xml_name());
+                assert!(holes(&paths, 0).is_empty(), "{}: no hole to group", preset.xml_name());
+            }
+        }
+    }
+}
+
+#[test]
 fn legacy_kinds_keep_their_geometry() {
     let line = geometry(ShapePreset::Line, 100.0, 50.0);
     assert!(!line[0].closed);

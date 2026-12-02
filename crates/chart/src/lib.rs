@@ -32,7 +32,7 @@ pub const MAX_PICTURE_DECODE_BYTES: u64 = 512 * 1024 * 1024;
 
 pub use axis::{Scale, format_number, nice_scale};
 pub use raster::rasterize;
-pub use render::{Swatch, legend_entries, render, supports_trendline};
+pub use render::{Swatch, legend_entries, render, render_drawing, supports_trendline};
 pub use resolve::{default_palette, has_volatile_series, resolve, series_color};
 pub use sparkline::render_sparkline;
 
@@ -133,6 +133,31 @@ pub enum Prim {
         valign: VAlign,
         rotation: f32,
     },
+}
+
+/// A rendered chart: its primitives and, for each one, the series whose geometry it is.
+///
+/// Selection needs ownership. Matching a primitive's colour against the series palette confuses two
+/// series drawn in the same colour, and a picture-filled bar has no series colour to match at all,
+/// so the UI cannot tell what it clicked from the primitives alone. The renderer records the series
+/// while it lays each one out; chart furniture (axes, gridlines, the legend, titles) has no owner.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Drawing {
+    pub prims: Vec<Prim>,
+    /// `owners[i]` is the index into [`crate::ChartData::series`] of the series that drew `prims[i]`.
+    pub owners: Vec<Option<usize>>,
+}
+
+impl Drawing {
+    /// A drawing in which no primitive belongs to a series.
+    pub fn unowned(prims: Vec<Prim>) -> Self {
+        Self { owners: vec![None; prims.len()], prims }
+    }
+
+    /// The series that owns `prims[index]`, if any.
+    pub fn owner(&self, index: usize) -> Option<usize> {
+        self.owners.get(index).copied().flatten()
+    }
 }
 
 /// Measures text width (the UI passes real font metrics; tests use a fixed-width approximation).

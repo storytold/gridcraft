@@ -197,6 +197,19 @@ fn preset_star_prints_its_shared_geometry() {
 }
 
 #[test]
+fn preset_donut_prints_one_compound_path() {
+    let mut s = s();
+    s.execute("insert.shape", json!({"preset": "donut", "at": "A1", "width": 120, "height": 120, "fill": "#FF0000", "line": "#0000FF"})).unwrap();
+    let page = pdf_pages(&mut s).remove(0);
+    // One even-odd path for both contours: the inner one leaves the page beneath the donut visible
+    // instead of being painted over with the fill.
+    let start = page.find("1 0 0 rg").expect("the shape's fill colour") + "1 0 0 rg".len();
+    let end = page[start..].find("B*").expect("an even-odd fill and stroke") + start;
+    assert_eq!(page[start..end].matches('h').count(), 2, "the outline and its hole share one path: {}", &page[start..end]);
+    assert_eq!(filled_path(&page, "1 0 0 rg").len(), 80, "both 40-vertex ellipses, in one path");
+}
+
+#[test]
 fn preset_flowchart_decision_prints_a_diamond() {
     let mut s = s();
     s.execute("insert.shape", json!({"preset": "flowChartDecision", "at": "B2", "width": 100, "height": 60, "fill": "#FF0000", "line": "#0000FF"}))

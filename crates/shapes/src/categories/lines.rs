@@ -16,7 +16,7 @@ const ARC_STEPS: usize = 72;
 
 /// Wraps open polyline points as a single stroke-only path.
 fn open(points: Vec<[f32; 2]>) -> Vec<Path> {
-    vec![Path { points, closed: false }]
+    vec![Path { points, closed: false, hole: false }]
 }
 
 /// Appends a cubic Bézier from `p0` (already present) to `p3`, excluding `p0`.

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use egui::epaint::{PathShape, PathStroke, Vertex};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle, pos2, vec2};
-use gridcraft_chart::{HAlign, Prim, VAlign};
+use gridcraft_chart::{Drawing, HAlign, Prim, VAlign};
 use gridcraft_engine::model::{Anchor, ObjKind, ObjRef, Shape, ShapeKind, Sheet, Workbook};
 
 use crate::SheetApp;
@@ -82,30 +82,71 @@ pub(crate) fn select_element(ctx: &egui::Context, id: u32, element: ChartElement
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("chart_element", id)), element));
 }
 
+/// The colours series `i` is drawn with: its palette colour plus any explicit formatting overrides.
+fn series_colors(chart: &gridcraft_engine::model::Chart, data: &gridcraft_chart::ChartData, i: usize) -> Vec<[u8; 4]> {
+    let mut colors = data.series.get(i).map(|s| vec![s.color]).unwrap_or_default();
+    if let Some(style) = chart.format.series.get(&i) {
+        colors.extend([style.fill_color, style.line_color, style.marker_fill, style.marker_border_color].into_iter().flatten());
+    }
+    colors
+}
+
+/// The box a drawable primitive covers, or `None` for text and a primitive with no extent.
+fn geometry_bounds(prim: &Prim) -> Option<Rect> {
+    match prim {
+        Prim::Rect { x, y, w, h, .. } => Some(Rect::from_min_size(pos2(*x, *y), vec2(*w, *h))),
+        Prim::Circle { cx, cy, r, .. } => Some(Rect::from_center_size(pos2(*cx, *cy), vec2(r * 2.0, r * 2.0))),
+        Prim::Wedge { cx, cy, r_outer, .. } => Some(Rect::from_center_size(pos2(*cx, *cy), vec2(r_outer * 2.0, r_outer * 2.0))),
+        Prim::Line { pts, .. } | Prim::Polygon { pts, .. } => Some(points_bounds(pts)),
+        Prim::Image { x, y, w, h, .. } => Some(Rect::from_min_size(pos2(*x, *y), vec2(*w, *h))),
+        _ => None,
+    }
+}
+
 /// Bounds from this frame's primitives, shared by hit testing and selection painting.
 fn element_bounds(
     painter: &Painter,
     chart: &gridcraft_engine::model::Chart,
     data: &gridcraft_chart::ChartData,
-    prims: &[Prim],
+    drawing: &Drawing,
     element: ChartElement,
     fallback: Rect,
 ) -> Rect {
-    if matches!(element, ChartElement::Series(_) | ChartElement::Gridlines) {
-        let colors = match element {
-            ChartElement::Series(i) => {
-                let mut colors = data.series.get(i).map(|s| vec![s.color]).unwrap_or_default();
-                if let Some(style) = chart.format.series.get(&i) {
-                    colors.extend([style.fill_color, style.line_color, style.marker_fill, style.marker_border_color].into_iter().flatten());
-                }
-                colors
+    let prims = &drawing.prims;
+    if let ChartElement::Series(i) = element {
+        // The renderer says which series drew each primitive, so a series' bounds are its own
+        // geometry even when a second series is drawn in the same colour.
+        let owned = drawing.prims.iter().enumerate().fold(Rect::NOTHING, |all, (index, primitive)| {
+            if drawing.owner(index) != Some(i) {
+                return all;
             }
-            _ => [Some([0xD9, 0xD9, 0xD9, 0xFF]), chart.format.horizontal_gridline.color, chart.format.vertical_gridline.color]
-                .into_iter()
-                .flatten()
-                .collect(),
-        };
-        prims.iter().fold(Rect::NOTHING, |all, primitive| {
+            geometry_bounds(primitive).map_or(all, |rect| all.union(rect))
+        });
+        if owned != Rect::NOTHING {
+            return owned;
+        }
+        // Nothing recorded an owner (a chart the renderer draws without series geometry): match the
+        // series' colours, which is what the pane did before primitives carried ownership.
+        let colors = series_colors(chart, data, i);
+        return drawing.prims.iter().fold(Rect::NOTHING, |all, primitive| {
+            let (color, rect) = match primitive {
+                Prim::Line { pts, color, .. } => (*color, points_bounds(pts)),
+                Prim::Polygon { pts, fill, stroke } => (if fill[3] == 0 { stroke.map(|s| s.0).unwrap_or(*fill) } else { *fill }, points_bounds(pts)),
+                Prim::Circle { cx, cy, r, fill, stroke } => {
+                    (fill.or_else(|| stroke.map(|s| s.0)).unwrap_or_default(), Rect::from_center_size(pos2(*cx, *cy), vec2(r * 2.0, r * 2.0)))
+                }
+                Prim::Rect { x, y, w, h, fill: Some(fill), .. } => (*fill, Rect::from_min_size(pos2(*x, *y), vec2(*w, *h))),
+                _ => return all,
+            };
+            if colors.iter().any(|c| c[..3] == color[..3]) { all.union(rect) } else { all }
+        });
+    }
+    if element == ChartElement::Gridlines {
+        let colors: Vec<[u8; 4]> = [Some([0xD9, 0xD9, 0xD9, 0xFF]), chart.format.horizontal_gridline.color, chart.format.vertical_gridline.color]
+            .into_iter()
+            .flatten()
+            .collect();
+        drawing.prims.iter().fold(Rect::NOTHING, |all, primitive| {
             let (color, rect) = match primitive {
                 Prim::Line { pts, color, .. } => (*color, points_bounds(pts)),
                 Prim::Polygon { pts, fill, stroke } => (if fill[3] == 0 { stroke.map(|s| s.0).unwrap_or(*fill) } else { *fill }, points_bounds(pts)),
@@ -205,11 +246,11 @@ fn refresh_element_bounds(
     painter: &Painter,
     chart: &gridcraft_engine::model::Chart,
     data: &gridcraft_chart::ChartData,
-    prims: &[Prim],
+    drawing: &Drawing,
     element: ChartElement,
     previous: Rect,
 ) -> Rect {
-    let bounds = element_bounds(painter, chart, data, prims, element, previous);
+    let bounds = element_bounds(painter, chart, data, drawing, element, previous);
     painter.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("chart_element_bounds", chart.id)), (element, bounds)));
     bounds
 }
@@ -220,7 +261,7 @@ fn selected_element_bounds(
     painter: &Painter,
     chart: &gridcraft_engine::model::Chart,
     data: &gridcraft_chart::ChartData,
-    prims: &[Prim],
+    drawing: &Drawing,
 ) -> Option<(ChartElement, Rect)> {
     let element = selected_element(painter.ctx(), chart.id);
     let id = egui::Id::unique(("chart_element_bounds", chart.id));
@@ -231,7 +272,7 @@ fn selected_element_bounds(
     if let Some(cached) = cached {
         return Some(cached);
     }
-    let bounds = element_bounds(painter, chart, data, prims, element, Rect::NOTHING);
+    let bounds = element_bounds(painter, chart, data, drawing, element, Rect::NOTHING);
     if !bounds.is_finite() {
         return None;
     }
@@ -243,7 +284,8 @@ fn selected_element_bounds(
 pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcraft_engine::model::Chart, rect: Rect, point: Pos2) -> ChartElement {
     let z = rect.width() / chart.anchor.width.max(1.0);
     let data = gridcraft_chart::resolve(wb, si, chart);
-    let prims = gridcraft_chart::render(chart, &data, chart.anchor.width, chart.anchor.height, &EguiMeasure { painter: ui.painter(), z });
+    let drawing = gridcraft_chart::render_drawing(chart, &data, chart.anchor.width, chart.anchor.height, &EguiMeasure { painter: ui.painter(), z });
+    let prims = &drawing.prims;
     let p = (point - rect.min) / z.max(0.01);
     let near = |pts: &[[f32; 2]]| {
         pts.windows(2).any(|w| {
@@ -263,7 +305,7 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
         }
         inside
     };
-    for prim in prims.iter().rev() {
+    for (index, prim) in prims.iter().enumerate().rev() {
         let bounds = match prim {
             Prim::Rect { x, y, w, h, .. } => Rect::from_min_size(pos2(*x, *y), vec2(*w, *h)),
             Prim::Circle { cx, cy, r, .. } => Rect::from_center_size(pos2(*cx, *cy), vec2(*r * 2.0, *r * 2.0)),
@@ -293,7 +335,7 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
             _ => Rect::NOTHING,
         };
         let remember = |element| {
-            let bounds = element_bounds(ui.painter(), chart, &data, &prims, element, bounds);
+            let bounds = element_bounds(ui.painter(), chart, &data, &drawing, element, bounds);
             select_element(ui.ctx(), chart.id, element);
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("chart_element_bounds", chart.id)), (element, bounds)));
             element
@@ -353,6 +395,14 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                     Some(*fill)
                 }
             }
+            // A picture-filled bar is an image rather than a coloured rect: it selects through the
+            // series that drew it. A background picture has no owner, so it stays the chart area's.
+            Prim::Image { .. } if bounds.contains(p.to_pos2()) => {
+                if let Some(i) = drawing.owner(index) {
+                    return remember(ChartElement::Series(i));
+                }
+                None
+            }
             Prim::Line { pts, color, .. } if near(pts) => {
                 if *color == [0xD9, 0xD9, 0xD9, 0xFF]
                     || [chart.format.horizontal_gridline.color, chart.format.vertical_gridline.color].contains(&Some(*color))
@@ -378,6 +428,13 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
             }
             _ => None,
         };
+        // Ownership first: two series drawn in the same colour still select apart. The colour match
+        // below only serves primitives the renderer left unbracketed (a legend swatch, a trendline).
+        if matches!(prim, Prim::Rect { .. } | Prim::Circle { .. } | Prim::Polygon { .. } | Prim::Line { .. })
+            && let Some(i) = drawing.owner(index)
+        {
+            return remember(ChartElement::Series(i));
+        }
         if let Some(color) = color
             && let Some(i) = data.series.iter().enumerate().rposition(|(i, s)| {
                 s.color[..3] == color[..3]
@@ -403,20 +460,30 @@ enum SeriesSelectionMark {
 }
 
 /// Returns per-datum geometry for the active series rather than one confusing frame around its
-/// entire plot-area extent. Chart primitives do not carry series IDs, so their rendered colors
-/// are matched against the series palette and any explicit formatting overrides.
-fn series_selection_marks(prims: &[Prim], colors: &[[u8; 4]]) -> Vec<SeriesSelectionMark> {
+/// entire plot-area extent: the primitives the renderer attributed to that series, so two series
+/// sharing a colour get different marks and a picture-filled bar gets its own. A series that owns
+/// nothing (nothing in the drawing records an owner) falls back to matching the series' colours.
+fn series_selection_marks(drawing: &Drawing, colors: &[[u8; 4]], series: usize) -> Vec<SeriesSelectionMark> {
+    let owned = drawing.prims.iter().enumerate().any(|(i, _)| drawing.owner(i) == Some(series));
+    let takes = |i: usize| !owned || drawing.owner(i) == Some(series);
     let matches = |color: [u8; 4]| colors.iter().any(|candidate| candidate[..3] == color[..3]);
     let mut marks = Vec::new();
-    for prim in prims {
+    let mut tiles = Vec::new();
+    for (i, prim) in drawing.prims.iter().enumerate() {
+        if !takes(i) {
+            continue;
+        }
         match prim {
-            Prim::Rect { x, y, w, h, fill: Some(fill), .. } if matches(*fill) => {
+            // Tiles of one picture fill abut each other: merged into the boxes they cover, so a
+            // tiled bar is marked once instead of with a frame per tile.
+            Prim::Image { x, y, w, h, .. } => tiles.push(Rect::from_min_size(pos2(*x, *y), vec2(*w, *h))),
+            Prim::Rect { x, y, w, h, fill: Some(fill), .. } if owned || matches(*fill) => {
                 marks.push(SeriesSelectionMark::Shape(Rect::from_min_size(pos2(*x, *y), vec2(*w, *h))));
             }
-            Prim::Circle { cx, cy, fill, stroke, .. } if fill.is_some_and(matches) || stroke.is_some_and(|(color, _)| matches(color)) => {
+            Prim::Circle { cx, cy, fill, stroke, .. } if owned || fill.is_some_and(matches) || stroke.is_some_and(|(color, _)| matches(color)) => {
                 marks.push(SeriesSelectionMark::Point(pos2(*cx, *cy)));
             }
-            Prim::Polygon { pts, fill, stroke } if matches(*fill) || stroke.is_some_and(|(color, _)| matches(color)) => {
+            Prim::Polygon { pts, fill, stroke } if owned || matches(*fill) || stroke.is_some_and(|(color, _)| matches(color)) => {
                 // Small polygons are marker glyphs (triangles/diamonds); large ones are filled
                 // series such as areas, whose smoothed paths can contain many interpolated points.
                 let bounds = points_bounds(pts);
@@ -427,7 +494,25 @@ fn series_selection_marks(prims: &[Prim], colors: &[[u8; 4]]) -> Vec<SeriesSelec
             _ => {}
         }
     }
+    marks.extend(merge_tiles(tiles).into_iter().map(SeriesSelectionMark::Shape));
     marks
+}
+
+/// Merged boxes of one picture's tiles: tiles that touch become one box, so a tiled fill is marked
+/// as the shape it covers rather than as a grid of frames.
+fn merge_tiles(mut tiles: Vec<Rect>) -> Vec<Rect> {
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in 0..tiles.len() {
+            let Some(j) = (i + 1..tiles.len()).find(|&j| tiles[i].expand(0.01).intersects(tiles[j])) else { continue };
+            tiles[i] = tiles[i].union(tiles[j]);
+            tiles.remove(j);
+            changed = true;
+            break;
+        }
+    }
+    tiles
 }
 
 fn paint_series_selection(p: &Painter, marks: &[SeriesSelectionMark], origin: Pos2, z: f32) {
@@ -506,11 +591,20 @@ struct ImageEntry {
 struct ImageCache {
     entries: HashMap<ImageKey, ImageEntry>,
     bytes: usize,
+    /// Payloads hashed and looked up, and textures uploaded; tests watch the per-paint work.
+    #[cfg(test)]
+    resolves: usize,
+    #[cfg(test)]
+    uploads: usize,
 }
 
 impl ImageCache {
-    fn texture(&mut self, ctx: &egui::Context, data: &[u8]) -> Option<TextureHandle> {
+    fn texture(&mut self, ctx: &egui::Context, max_side: usize, data: &[u8]) -> Option<TextureHandle> {
         let frame = ctx.cumulative_frame_nr();
+        #[cfg(test)]
+        {
+            self.resolves += 1;
+        }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         data.hash(&mut hasher);
         let key = ImageKey { hash: hasher.finish(), len: data.len() };
@@ -518,7 +612,7 @@ impl ImageCache {
             entry.used = frame;
             return entry.texture.clone();
         }
-        let decoded = decode_image(data);
+        let decoded = decode_image(data).and_then(|image| fit_texture(image, max_side));
         let bytes = decoded.as_ref().map_or(0, |image| image.pixels.len().saturating_mul(4));
         // Evict entries not painted this frame, so everything on screen survives the budget.
         while self.entries.len() >= MAX_IMAGE_CACHE_ITEMS || self.bytes.saturating_add(bytes) > MAX_IMAGE_CACHE_BYTES {
@@ -528,7 +622,13 @@ impl ImageCache {
                 self.bytes = self.bytes.saturating_sub(entry.bytes);
             }
         }
-        let texture = decoded.map(|image| ctx.load_texture(format!("chart image {:016x}", key.hash), image, egui::TextureOptions::LINEAR));
+        let texture = decoded.map(|image| {
+            #[cfg(test)]
+            {
+                self.uploads += 1;
+            }
+            ctx.load_texture(format!("chart image {:016x}", key.hash), image, egui::TextureOptions::LINEAR)
+        });
         // A frame with more images than the budget allows still gets its textures, but they are
         // not retained over it.
         if self.entries.len() < MAX_IMAGE_CACHE_ITEMS && self.bytes.saturating_add(bytes) <= MAX_IMAGE_CACHE_BYTES {
@@ -545,7 +645,50 @@ fn image_cache(ctx: &egui::Context) -> Arc<Mutex<ImageCache>> {
 }
 
 fn image_texture(ctx: &egui::Context, data: &[u8]) -> Option<TextureHandle> {
-    image_cache(ctx).lock().unwrap_or_else(std::sync::PoisonError::into_inner).texture(ctx, data)
+    // Read the backend's limit before taking the cache's lock, so no egui call runs under it.
+    let max_side = ctx.input(|input| input.max_texture_side).max(1);
+    image_cache(ctx).lock().unwrap_or_else(std::sync::PoisonError::into_inner).texture(ctx, max_side, data)
+}
+
+/// Textures resolved during one paint, keyed by the picture's allocation.
+///
+/// A tiled picture fill lays many prims over one shared `Arc`, so this keeps the payload hashed,
+/// decoded and uploaded once for the whole paint instead of once per tile, and every tile reuses
+/// that one texture even when the persistent cache declines to retain the picture (its byte budget
+/// is full, or the image is bigger than the budget). The prims hold their payloads for the duration
+/// of the paint, which is what makes an allocation address a safe key here.
+#[derive(Default)]
+struct PaintTextures {
+    painted: HashMap<usize, Option<TextureHandle>>,
+}
+
+impl PaintTextures {
+    fn texture(&mut self, ctx: &egui::Context, data: &std::sync::Arc<Vec<u8>>) -> Option<TextureHandle> {
+        let at = std::sync::Arc::as_ptr(data) as usize;
+        if let Some(found) = self.painted.get(&at) {
+            return found.clone();
+        }
+        let found = image_texture(ctx, data);
+        self.painted.insert(at, found.clone());
+        found
+    }
+}
+
+/// Shrinks a decoded picture to the largest size the active backend accepts as a texture.
+///
+/// `Context::load_texture` debug-asserts against this limit, and a backend with a smaller one than
+/// the picture has cannot upload it at all, so an oversized picture is fitted to it here. A picture
+/// already inside the limit is uploaded untouched.
+fn fit_texture(image: egui::ColorImage, max_side: usize) -> Option<egui::ColorImage> {
+    let (w, h) = (image.width(), image.height());
+    if w <= max_side && h <= max_side {
+        return Some(image);
+    }
+    let scale = (max_side as f32 / w as f32).min(max_side as f32 / h as f32);
+    let (tw, th) = (((w as f32 * scale).floor() as usize).max(1).min(max_side), ((h as f32 * scale).floor() as usize).max(1).min(max_side));
+    let source = image::RgbaImage::from_raw(w as u32, h as u32, image.as_raw().to_vec())?;
+    let resized = image::imageops::resize(&source, tw as u32, th as u32, image::imageops::FilterType::Triangle);
+    Some(egui::ColorImage::from_rgba_unmultiplied([tw, th], resized.as_raw()))
 }
 
 /// Decodes PNG or JPEG bytes into an egui image. Other formats (and images too large to hold)
@@ -587,6 +730,7 @@ fn image_uv(source: Option<[f32; 4]>) -> Rect {
 /// Paints chart primitives at `origin`, scaled by `z`.
 pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
     let pt = |x: f32, y: f32| pos2(origin.x + x * z, origin.y + y * z);
+    let mut textures = PaintTextures::default();
     for prim in prims {
         match prim {
             Prim::Rect { x, y, w, h, fill, stroke, radius } => {
@@ -665,7 +809,7 @@ pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
                 if *alpha <= 0.0 || *w <= 0.0 || *h <= 0.0 {
                     continue;
                 }
-                if let Some(texture) = image_texture(p.ctx(), data) {
+                if let Some(texture) = textures.texture(p.ctx(), data) {
                     // The tint is a colour multiplier: white at the fill's opacity fades it.
                     let tint = Color32::from_white_alpha((alpha.clamp(0.0, 1.0) * 255.0).round() as u8);
                     let uv = image_uv(*source);
@@ -767,35 +911,50 @@ fn area_mesh(v: &[Pos2], col: Color32) -> egui::Mesh {
     mesh
 }
 
+/// Fills one preset's outline minus its holes, as a single mesh.
+///
+/// `contours` is the outline first and then the contours cut out of it — the order
+/// [`gridcraft_shapes::triangulate::region_indices`] indexes — and `world` maps a preset point into
+/// the painter's space. Closed presets can be concave, so the fill is ear-clipped triangles: one
+/// mesh with shared vertices (not one AA polygon per triangle) keeps seams and feathering outside
+/// the outline out of the picture. With no holes this is the plain polygon triangulation.
+pub(crate) fn fill_preset(p: &Painter, contours: &[&[[f32; 2]]], world: impl Fn([f32; 2]) -> Pos2, fill: Color32) {
+    let Some((outline, holes)) = contours.split_first() else { return };
+    let indices = gridcraft_shapes::triangulate::region_indices(outline, holes);
+    if indices.is_empty() {
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(contours.iter().map(|contour| contour.len()).sum());
+    for point in contours.iter().flat_map(|contour| contour.iter()) {
+        mesh.colored_vertex(world(*point), fill);
+    }
+    for [a, b, c] in indices {
+        mesh.add_triangle(a, b, c);
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
 /// Paints `sp`'s outline inside `r` and returns whether its text label still has to be painted.
 ///
 /// A preset draws the shared ECMA-376 geometry (also used by the gallery and PDF output);
 /// `kind` stays the geometric fallback for shapes without a preset.
 fn paint_shape_geometry(p: &Painter, r: Rect, sp: &Shape, wb: &Workbook, z: f32, fill: Color32, line: Color32) -> bool {
     if let Some(preset) = sp.preset {
-        for path in gridcraft_shapes::geometry(preset, r.width(), r.height()) {
+        let paths = gridcraft_shapes::geometry(preset, r.width(), r.height());
+        for (i, path) in paths.iter().enumerate() {
             let pts: Vec<Pos2> = path.points.iter().map(|q| pos2(r.left() + q[0], r.top() + q[1])).collect();
             if pts.len() < 2 {
                 continue;
             }
             let stroke = PathStroke::new(1.0, line);
             if path.closed {
-                // Closed presets can be concave: egui fan-fills a `convex_polygon`, so fill the
-                // ear-clipped triangles. One mesh with shared vertices (not one AA polygon per
-                // triangle) keeps seams and feathering outside the outline out of the picture.
-                if fill != Color32::TRANSPARENT {
-                    let indices = gridcraft_shapes::triangulate::triangle_indices(&path.points);
-                    if !indices.is_empty() {
-                        let mut mesh = egui::Mesh::default();
-                        mesh.vertices.reserve(pts.len());
-                        for &point in &pts {
-                            mesh.colored_vertex(point, fill);
-                        }
-                        for [a, b, c] in indices {
-                            mesh.add_triangle(a, b, c);
-                        }
-                        p.add(egui::Shape::mesh(mesh));
-                    }
+                // A hole contour takes no fill of its own: it is cut out of the outline before it
+                // and only stroked here, so a donut's centre stays the sheet's colour.
+                if fill != Color32::TRANSPARENT && !path.hole {
+                    let mut contours: Vec<&[[f32; 2]]> = vec![path.points.as_slice()];
+                    contours.extend(gridcraft_shapes::holes(&paths, i).into_iter().map(|j| paths[j].points.as_slice()));
+                    fill_preset(p, &contours, |q| pos2(r.left() + q[0], r.top() + q[1]), fill);
                 }
                 p.add(PathShape::closed_line(pts, stroke));
             } else {
@@ -916,25 +1075,25 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
 }
 
 /// Resolves and renders `ch` (chart `ci` of sheet `si`), at zoom `z`.
-fn render_chart(p: &Painter, z: f32, wb: &Workbook, si: usize, ch: &gridcraft_engine::model::Chart) -> Vec<Prim> {
+fn render_chart(p: &Painter, z: f32, wb: &Workbook, si: usize, ch: &gridcraft_engine::model::Chart) -> Drawing {
     #[cfg(test)]
     tests::RENDERS.with(|c| c.set(c.get() + 1));
     let data = gridcraft_chart::resolve(wb, si, ch);
     let m = EguiMeasure { painter: p, z };
-    gridcraft_chart::render(ch, &data, ch.anchor.width, ch.anchor.height, &m)
+    gridcraft_chart::render_drawing(ch, &data, ch.anchor.width, ch.anchor.height, &m)
 }
 
 /// The primitives of chart `ci` of sheet `si`: from the frame cache when the workbook, zoom and
 /// screen scale are those it was rendered for, else rendered now (see [`crate::chartcache`]).
-fn chart_prims(app: &SheetApp, p: &Painter, z: f32, wb: &Arc<Workbook>, si: usize, ci: usize, ch: &gridcraft_engine::model::Chart) -> Arc<[Prim]> {
+fn chart_drawing(app: &SheetApp, p: &Painter, z: f32, wb: &Arc<Workbook>, si: usize, ci: usize, ch: &gridcraft_engine::model::Chart) -> Arc<Drawing> {
     // Only the active document's own workbook is cached: anything else cannot be tied to a uid.
     let Some(d) = app.session.active().filter(|d| Arc::ptr_eq(&d.wb, wb)) else {
-        return render_chart(p, z, wb, si, ch).into();
+        return Arc::new(render_chart(p, z, wb, si, ch));
     };
     // A series that calls NOW or RAND, directly or through a defined name, must be evaluated
     // again on every paint.
     if gridcraft_chart::has_volatile_series(wb, si, ch) {
-        return render_chart(p, z, wb, si, ch).into();
+        return Arc::new(render_chart(p, z, wb, si, ch));
     }
     let mut cache = app.chart_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     cache.get(d.uid, wb, si, ci, (z, p.ctx().pixels_per_point()), || render_chart(p, z, wb, si, ch))
@@ -1027,19 +1186,16 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         // Soft shadow + white card.
         p.rect_filled(r.translate(vec2(0.0, 1.5)), 2.0, Color32::from_black_alpha(18));
         // The renderer owns the area fill, including transparency.
-        let prims = chart_prims(app, p, geo.z, wb, si, ci, ch);
-        paint_prims(&p.with_clip_rect(r.intersect(p.clip_rect())), r.min, &prims, geo.z);
+        let drawing = chart_drawing(app, p, geo.z, wb, si, ci, ch);
+        paint_prims(&p.with_clip_rect(r.intersect(p.clip_rect())), r.min, &drawing.prims, geo.z);
         if app.selected_chart() == Some(ch.id) {
             let data = gridcraft_chart::resolve(wb, si, ch);
-            if let Some((element, bounds)) = selected_element_bounds(p, ch, &data, &prims) {
-                let bounds = refresh_element_bounds(p, ch, &data, &prims, element, bounds);
+            if let Some((element, bounds)) = selected_element_bounds(p, ch, &data, &drawing) {
+                let bounds = refresh_element_bounds(p, ch, &data, &drawing, element, bounds);
                 let overlay = p.with_clip_rect(r);
                 if let ChartElement::Series(index) = element {
-                    let mut colors = data.series.get(index).map(|series| vec![series.color]).unwrap_or_default();
-                    if let Some(format) = ch.format.series.get(&index) {
-                        colors.extend([format.fill_color, format.line_color, format.marker_fill, format.marker_border_color].into_iter().flatten());
-                    }
-                    let marks = series_selection_marks(&prims, &colors);
+                    let colors = series_colors(ch, &data, index);
+                    let marks = series_selection_marks(&drawing, &colors, index);
                     paint_series_selection(&overlay, &marks, r.min, geo.z);
                 } else {
                     let bounds = Rect::from_min_max(r.min + bounds.min.to_vec2() * geo.z, r.min + bounds.max.to_vec2() * geo.z).expand(3.0);
@@ -1452,7 +1608,41 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 mod selection_tests {
-    use super::{Prim, SeriesSelectionMark, series_selection_marks};
+    use super::{Drawing, Prim, Rect, SeriesSelectionMark, merge_tiles, pos2, series_selection_marks, vec2};
+    use std::sync::Arc;
+
+    fn bar(x: f32, color: [u8; 4]) -> Prim {
+        Prim::Rect { x, y: 3.0, w: 8.0, h: 12.0, fill: Some(color), stroke: None, radius: 0.0 }
+    }
+
+    fn tile(x: f32) -> Prim {
+        Prim::Image { x, y: 20.0, w: 6.0, h: 6.0, data: Arc::new(vec![1, 2, 3]), mime: "image/png".into(), alpha: 1.0, source: None, clip: None }
+    }
+
+    #[test]
+    fn marks_follow_ownership_when_two_series_share_a_colour() {
+        let color = [30, 100, 180, 255];
+        let drawing =
+            Drawing { prims: vec![bar(2.0, color), bar(14.0, color), tile(20.0), tile(26.0)], owners: vec![Some(0), Some(1), Some(1), Some(1)] };
+        let first = series_selection_marks(&drawing, &[color], 0);
+        assert_eq!(first.len(), 1, "series 0 is marked on its own bar only: {first:?}");
+        let second = series_selection_marks(&drawing, &[color], 1);
+        assert_eq!(second.len(), 2, "series 1 keeps its bar and its picture: {second:?}");
+        assert!(
+            second.iter().any(|m| matches!(m, SeriesSelectionMark::Shape(r) if *r == Rect::from_min_size(pos2(20.0, 20.0), vec2(12.0, 6.0)))),
+            "the abutting tiles of a picture fill mark the box they cover: {second:?}"
+        );
+    }
+
+    #[test]
+    fn touching_tiles_merge_into_the_boxes_they_cover() {
+        let a = Rect::from_min_size(pos2(0.0, 0.0), vec2(4.0, 4.0));
+        let b = Rect::from_min_size(pos2(4.0, 0.0), vec2(4.0, 4.0));
+        let far = Rect::from_min_size(pos2(40.0, 0.0), vec2(4.0, 4.0));
+        assert_eq!(merge_tiles(vec![a, b, far]), [a.union(b), far], "one box per tiled shape");
+        assert_eq!(merge_tiles(vec![a]), [a]);
+        assert!(merge_tiles(vec![]).is_empty());
+    }
 
     #[test]
     fn selected_legend_bounds_follow_overlay_layout_without_another_hit() {
@@ -1469,7 +1659,7 @@ mod selection_tests {
         let mut output = ctx.run_ui(Default::default(), |ui| {
             let data = gridcraft_chart::resolve(wb, 0, &chart);
             let render = |chart: &gridcraft_engine::model::Chart| {
-                gridcraft_chart::render(chart, &data, chart.anchor.width, chart.anchor.height, &EguiMeasure { painter: ui.painter(), z: 1.0 })
+                gridcraft_chart::render_drawing(chart, &data, chart.anchor.width, chart.anchor.height, &EguiMeasure { painter: ui.painter(), z: 1.0 })
             };
             let before = element_bounds(ui.painter(), &chart, &data, &render(&chart), ChartElement::Legend, Rect::NOTHING);
             assert!(before.is_finite());
@@ -1501,11 +1691,16 @@ mod selection_tests {
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(Default::default(), |ui| {
             let data = gridcraft_chart::resolve(wb, 0, chart);
-            let prims =
-                gridcraft_chart::render(chart, &data, chart.anchor.width, chart.anchor.height, &EguiMeasure { painter: ui.painter(), z: 1.0 });
+            let drawing = gridcraft_chart::render_drawing(
+                chart,
+                &data,
+                chart.anchor.width,
+                chart.anchor.height,
+                &EguiMeasure { painter: ui.painter(), z: 1.0 },
+            );
             select_element(&ctx, chart.id, ChartElement::Legend);
             assert!(ctx.data_mut(|d| d.get_temp::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", chart.id)))).is_none());
-            let (selected, bounds) = selected_element_bounds(ui.painter(), chart, &data, &prims).unwrap();
+            let (selected, bounds) = selected_element_bounds(ui.painter(), chart, &data, &drawing).unwrap();
             assert_eq!(selected, ChartElement::Legend);
             assert!(bounds.is_finite());
             assert_eq!(
@@ -1527,7 +1722,7 @@ mod selection_tests {
             Prim::Circle { cx: 20.0, cy: 25.0, r: 3.0, fill: Some(color), stroke: None },
         ];
 
-        let marks = series_selection_marks(&prims, &[color]);
+        let marks = series_selection_marks(&Drawing::unowned(prims.to_vec()), &[color], 0);
 
         assert_eq!(marks.len(), 4);
         assert!(matches!(marks[0], SeriesSelectionMark::Shape(_)));
@@ -1598,6 +1793,47 @@ mod shape_preset_paint_tests {
         assert_eq!(stroked.fill, Color32::TRANSPARENT);
         assert_eq!(stroked.stroke.color, egui::epaint::ColorMode::Solid(Color32::from_rgb(10, 20, 30)));
         assert_eq!(stroked.points, outline.iter().map(|q| pos2(10.0 + q[0], 20.0 + q[1])).collect::<Vec<_>>(),);
+    }
+
+    #[test]
+    fn donut_preset_leaves_its_hole_transparent() {
+        let (fill, line) = (Color::rgb(200, 30, 40), Color::rgb(10, 20, 30));
+        let painted = paint(Some(ShapePreset::Donut), ShapeKind::Rectangle, fill, line, false);
+        let paths = gridcraft_shapes::geometry(ShapePreset::Donut, 100.0, 60.0);
+        assert!(paths[0].closed && !paths[0].hole, "the outer ellipse is the filled contour");
+        assert!(paths[1].hole, "the inner ellipse is its hole");
+
+        let meshes: Vec<&egui::Mesh> = painted
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Mesh(m) => Some(&**m),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(meshes.len(), 1, "the ring is one region, not a fill per contour");
+        assert_eq!(meshes[0].vertices.len(), paths[0].points.len() + paths[1].points.len(), "outline then hole, shared in one mesh");
+
+        // Both contours keep their boundary, and nothing is painted where the hole is.
+        let stroked: Vec<&egui::epaint::PathShape> = painted
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Path(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stroked.len(), 2, "the hole is still stroked");
+        assert!(stroked.iter().all(|path| path.closed && path.fill == Color32::TRANSPARENT));
+        // The box is 100x60 at (10, 20): the ring is 15 points wide, so 42 points from the centre
+        // along x is filled and the centre itself is not.
+        let (centre, ring) = (pos2(60.0, 50.0), pos2(102.0, 50.0));
+        let v = |i: u32| meshes[0].vertices[i as usize].pos;
+        let covers = |p: Pos2, [a, b, c]: [u32; 3]| {
+            let side = |q: Pos2, r: Pos2| (r.x - q.x) * (p.y - q.y) - (r.y - q.y) * (p.x - q.x);
+            let (d1, d2, d3) = (side(v(a), v(b)), side(v(b), v(c)), side(v(c), v(a)));
+            !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
+        };
+        assert!(meshes[0].indices.chunks(3).any(|t| covers(ring, [t[0], t[1], t[2]])), "the ring itself is not filled");
+        assert!(!meshes[0].indices.chunks(3).any(|t| covers(centre, [t[0], t[1], t[2]])), "a triangle covers the donut's centre");
     }
 
     #[test]
@@ -1792,6 +2028,71 @@ mod chart_image_tests {
         let egui::Shape::Mesh(again) = &again[0] else { panic!("expected a textured mesh") };
         assert_eq!(again.texture_id, mesh.texture_id);
         assert_eq!(image_cache(&ctx).lock().unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn tiles_of_one_picture_are_resolved_once_per_paint() {
+        let data = png(2, 2, [0, 0, 255, 255]);
+        let prim = image_prim(&data, 1.0, None);
+        let ctx = egui::Context::default();
+        let tiles: Vec<Prim> = (0..8).map(|_| prim.clone()).collect();
+        let ids = mesh_textures(&paint(&ctx, &tiles));
+        assert!(ids.iter().all(|id| *id == ids[0]), "all eight tiles share one texture: {ids:?}");
+        let shared = image_cache(&ctx);
+        let cache = shared.lock().unwrap();
+        assert_eq!(cache.resolves, 1, "one hashed payload per paint, not one per tile");
+        assert_eq!(cache.uploads, 1, "one upload per paint");
+    }
+
+    #[test]
+    fn a_picture_the_cache_cannot_keep_is_still_uploaded_once_per_paint() {
+        let ctx = egui::Context::default();
+        // Fill the persistent cache's item budget, so the picture painted below is not retained.
+        for i in 0..super::MAX_IMAGE_CACHE_ITEMS {
+            image_texture(&ctx, &png(1, 1, [i as u8, (i / 256) as u8, 7, 255]));
+        }
+        {
+            let shared = image_cache(&ctx);
+            let mut cache = shared.lock().unwrap();
+            assert_eq!(cache.entries.len(), super::MAX_IMAGE_CACHE_ITEMS, "the budget is full");
+            (cache.resolves, cache.uploads) = (0, 0);
+        }
+        let data = png(3, 3, [9, 9, 9, 255]);
+        let prim = image_prim(&data, 1.0, None);
+        let ids = mesh_textures(&paint(&ctx, &[prim.clone(), prim]));
+        assert_eq!(ids[0], ids[1], "an unretained payload still reuses one texture across its tiles");
+        let shared = image_cache(&ctx);
+        let cache = shared.lock().unwrap();
+        assert_eq!((cache.resolves, cache.uploads), (1, 1), "one decode and one upload for the paint");
+    }
+
+    #[test]
+    fn fit_texture_shows_oversized_pictures_to_the_backend_limit() {
+        let wide = egui::ColorImage::filled([100, 10], Color32::RED);
+        let fitted = fit_texture(wide, 50).expect("a fitted picture");
+        assert_eq!([fitted.width(), fitted.height()], [50, 5], "the aspect ratio survives the fit");
+        let inside = egui::ColorImage::filled([40, 40], Color32::RED);
+        let untouched = fit_texture(inside, 50).expect("an in-bounds picture");
+        assert_eq!([untouched.width(), untouched.height()], [40, 40], "a picture within the limit is not resized");
+    }
+
+    #[test]
+    fn the_uploaded_texture_fits_the_active_texture_limit() {
+        // egui's own texture atlas needs a 1024-pixel side, so the limit under test is the smallest
+        // one a real context can report while still being smaller than the picture.
+        let data = png(1_300, 325, [3, 4, 5, 255]);
+        let prim = image_prim(&data, 1.0, None);
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { max_texture_side: Some(1024), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            paint_prims(ui.painter(), pos2(0.0, 0.0), std::slice::from_ref(&prim), 1.0);
+        });
+        out.textures_delta.clear();
+        let shared = image_cache(&ctx);
+        let cache = shared.lock().unwrap();
+        let texture = cache.entries.values().next().and_then(|e| e.texture.clone()).expect("the picture uploaded");
+        let size = texture.size_vec2();
+        assert_eq!([size.x as usize, size.y as usize], [1024, 256], "uploaded to the backend's limit, not beyond it");
     }
 
     #[test]

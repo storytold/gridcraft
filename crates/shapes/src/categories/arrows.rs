@@ -116,7 +116,10 @@ fn vertical_double_arrow(w: f32, h: f32) -> Vec<Path> {
 
 fn quad_arrow(w: f32, h: f32) -> Vec<Path> {
     let m = w.min(h);
-    let head = 0.3 * m;
+    // Shorter than a quarter of the short side: at `m / 4` one head's base corner lands on the
+    // neighbouring head's base line, and a longer head reaches past it, so the two shoulders
+    // cross. The sheet painter's ear clipper and the PDF outline both need a simple polygon.
+    let head = 0.24 * m;
     let half = 0.15 * m;
     let cx = w / 2.0;
     let cy = h / 2.0;
@@ -150,7 +153,10 @@ fn quad_arrow(w: f32, h: f32) -> Vec<Path> {
 
 fn left_right_up_arrow(w: f32, h: f32) -> Vec<Path> {
     let m = w.min(h);
-    let head = 0.28 * m;
+    // Below one quarter of the short side, as in [`quad_arrow`]: the vertical head's shoulder and
+    // the right head's shoulder cross once the head is longer than that (the left head has the
+    // same relation), and the ear clipper and the PDF outline need a simple polygon.
+    let head = 0.24 * m;
     let thickness = 0.12 * m;
     let cx = w / 2.0;
     let cy = h / 2.0;
@@ -288,7 +294,7 @@ fn striped_right_arrow(w: f32, h: f32) -> Vec<Path> {
     let tail = (w - head).max(1.0);
     for fraction in [0.18, 0.4] {
         let x = tail * fraction;
-        paths.push(Path { points: vec![[x, top], [x, bottom]], closed: false });
+        paths.push(Path { points: vec![[x, top], [x, bottom]], closed: false, hole: false });
     }
     paths
 }
@@ -435,5 +441,47 @@ mod tests {
         let paths = geometry(ShapePreset::RightArrow, 100.0, 50.0);
         assert!(paths[0].closed);
         assert!(paths[0].points.contains(&[100.0, 25.0]), "apex missing: {:?}", paths[0].points);
+    }
+
+    /// Proper crossings between non-adjacent edges of a closed outline. The sheet painter passes the
+    /// outline to an ear clipper and PDF receives it directly, so both need this to be zero.
+    fn crossings(points: &[[f32; 2]]) -> usize {
+        let side = |a: [f32; 2], b: [f32; 2], p: [f32; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+        let n = points.len();
+        (0..n)
+            .flat_map(|i| (i + 1..n).map(move |j| (i, j)))
+            .filter(|&(i, j)| j > i + 1 && !(i == 0 && j == n - 1))
+            .filter(|&(i, j)| {
+                let (a, b) = (points[i], points[(i + 1) % n]);
+                let (c, d) = (points[j], points[(j + 1) % n]);
+                side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
+            })
+            .count()
+    }
+
+    #[test]
+    fn compound_arrowheads_do_not_cross_their_neighbours() {
+        for preset in [ShapePreset::QuadArrow, ShapePreset::LeftRightUpArrow] {
+            for &(w, h) in &SIZES {
+                let paths = geometry(preset, w, h);
+                assert_eq!(crossings(&paths[0].points), 0, "{} at {w}x{h} outlines a self-crossing path", preset.xml_name());
+            }
+        }
+    }
+
+    #[test]
+    fn quad_arrow_still_reaches_all_four_apexes() {
+        let points = &geometry(ShapePreset::QuadArrow, 100.0, 100.0)[0].points;
+        for apex in [[50.0, 0.0], [100.0, 50.0], [50.0, 100.0], [0.0, 50.0]] {
+            assert!(points.contains(&apex), "{apex:?} missing from {points:?}");
+        }
+    }
+
+    #[test]
+    fn left_right_up_arrow_still_reaches_all_three_apexes() {
+        let points = &geometry(ShapePreset::LeftRightUpArrow, 100.0, 100.0)[0].points;
+        for apex in [[0.0, 50.0], [100.0, 50.0], [50.0, 0.0]] {
+            assert!(points.contains(&apex), "{apex:?} missing from {points:?}");
+        }
     }
 }

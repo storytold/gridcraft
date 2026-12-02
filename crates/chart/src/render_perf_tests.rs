@@ -102,7 +102,15 @@ fn corpus() -> Vec<String> {
 }
 
 fn run_fit(m: &dyn Measure) {
-    let ctx = Ctx { out: vec![], m, format: &gridcraft_model::ChartFormat::default(), size: [0.0, 0.0], plot: None, pattern_ranges: Vec::new() };
+    let ctx = Ctx {
+        out: vec![],
+        m,
+        format: &gridcraft_model::ChartFormat::default(),
+        size: [0.0, 0.0],
+        plot: None,
+        pattern_ranges: Vec::new(),
+        series_ranges: Vec::new(),
+    };
     for s in corpus() {
         for size in [9.0f32, 11.0, 40.0] {
             for maxw in [-5.0, 0.0, 0.4, 6.0, 25.0, 61.5, 120.0, 800.0, 1e6, f32::INFINITY, f32::NAN] {
@@ -130,6 +138,7 @@ fn a_multiline_label_keeps_its_fitting_prefix() {
         size: [0.0, 0.0],
         plot: None,
         pattern_ranges: Vec::new(),
+        series_ranges: Vec::new(),
     };
     let s = "iiii\nMM";
     let size = 10.0;
@@ -143,14 +152,29 @@ fn a_multiline_label_keeps_its_fitting_prefix() {
 fn fit_measures_logarithmically() {
     let long = "x".repeat(1000);
     let c = Counting(&ApproxMeasure, Cell::new(0));
-    let ctx = Ctx { out: vec![], m: &c, format: &gridcraft_model::ChartFormat::default(), size: [0.0, 0.0], plot: None, pattern_ranges: Vec::new() };
+    let ctx = Ctx {
+        out: vec![],
+        m: &c,
+        format: &gridcraft_model::ChartFormat::default(),
+        size: [0.0, 0.0],
+        plot: None,
+        pattern_ranges: Vec::new(),
+        series_ranges: Vec::new(),
+    };
     let r = ctx.fit(&long, 11.0, 60.0);
     assert!(r.ends_with('…') && r.chars().count() > 3);
     // 1 whole-string check + ceil(log2(399)) + 1 probes; the old scan needed ~390 here.
     assert!(c.1.get() <= 12, "{} Measure calls", c.1.get());
     let c2 = Counting(&ApproxMeasure, Cell::new(0));
-    let ctx2 =
-        Ctx { out: vec![], m: &c2, format: &gridcraft_model::ChartFormat::default(), size: [0.0, 0.0], plot: None, pattern_ranges: Vec::new() };
+    let ctx2 = Ctx {
+        out: vec![],
+        m: &c2,
+        format: &gridcraft_model::ChartFormat::default(),
+        size: [0.0, 0.0],
+        plot: None,
+        pattern_ranges: Vec::new(),
+        series_ranges: Vec::new(),
+    };
     assert_eq!(ctx2.fit("short", 11.0, 500.0), "short");
     assert_eq!(c2.1.get(), 1);
 }
@@ -184,7 +208,15 @@ fn test_chart() -> gridcraft_model::Chart {
 
 /// Colour column width as the old code computed it, from the returned remaining area.
 fn old_colw(m: &dyn Measure, entries: &[(String, Rgba, Swatch)], area: Bx) -> f32 {
-    let ctx = Ctx { out: vec![], m, format: &gridcraft_model::ChartFormat::default(), size: [0.0, 0.0], plot: None, pattern_ranges: Vec::new() };
+    let ctx = Ctx {
+        out: vec![],
+        m,
+        format: &gridcraft_model::ChartFormat::default(),
+        size: [0.0, 0.0],
+        plot: None,
+        pattern_ranges: Vec::new(),
+        series_ranges: Vec::new(),
+    };
     let size = LABEL_SIZE;
     let s = size * 0.8;
     entries.iter().map(|e| swatch_w(e.2, s) + 4.0 + ctx.tw(&e.0, size)).fold(0.0f32, f32::max).min(area.w * 0.35)
@@ -206,6 +238,7 @@ fn side_legend_matches_old_column_width_and_stops_measuring_at_the_cap() {
                     size: [0.0, 0.0],
                     plot: None,
                     pattern_ranges: Vec::new(),
+                    series_ranges: Vec::new(),
                 };
                 let chart = test_chart();
                 let rest = draw_legend(&mut ctx, &entries, pos, area, &chart, n);
@@ -218,8 +251,15 @@ fn side_legend_matches_old_column_width_and_stops_measuring_at_the_cap() {
     // plus the drawn rows, now only the first entry and the drawn rows are measured.
     let entries = legend_entries(20_000, &|i| if i == 0 { "w".repeat(200) } else { format!("e{i}") });
     let c = Counting(&ApproxMeasure, Cell::new(0));
-    let mut ctx =
-        Ctx { out: vec![], m: &c, format: &gridcraft_model::ChartFormat::default(), size: [0.0, 0.0], plot: None, pattern_ranges: Vec::new() };
+    let mut ctx = Ctx {
+        out: vec![],
+        m: &c,
+        format: &gridcraft_model::ChartFormat::default(),
+        size: [0.0, 0.0],
+        plot: None,
+        pattern_ranges: Vec::new(),
+        series_ranges: Vec::new(),
+    };
     let chart = test_chart();
     let _ = draw_legend(&mut ctx, &entries, LegendPos::Right, area, &chart, entries.len());
     let drawn = ctx.out.iter().filter(|p| matches!(p, Prim::Text { .. })).count();

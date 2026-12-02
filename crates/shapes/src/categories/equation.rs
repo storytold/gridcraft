@@ -105,9 +105,9 @@ fn math_divide(w: f32, h: f32) -> Vec<Path> {
     let bar_right = hc + w * BAR_HALF;
 
     vec![
-        Path { points: circle(hc, upper_centre, radius), closed: true },
-        Path { points: circle(hc, lower_centre, radius), closed: true },
-        Path { points: vec![[bar_left, bar_top], [bar_right, bar_top], [bar_right, bar_bottom], [bar_left, bar_bottom]], closed: true },
+        Path { points: circle(hc, upper_centre, radius), closed: true, hole: false },
+        Path { points: circle(hc, lower_centre, radius), closed: true, hole: false },
+        Path { points: vec![[bar_left, bar_top], [bar_right, bar_top], [bar_right, bar_bottom], [bar_left, bar_bottom]], closed: true, hole: false },
     ]
 }
 
@@ -124,8 +124,8 @@ fn math_equal(w: f32, h: f32) -> Vec<Path> {
     let lower_bottom = vc + offset + bar_thickness;
 
     vec![
-        Path { points: vec![[x1, upper_top], [x2, upper_top], [x2, upper_bottom], [x1, upper_bottom]], closed: true },
-        Path { points: vec![[x1, lower_top], [x2, lower_top], [x2, lower_bottom], [x1, lower_bottom]], closed: true },
+        Path { points: vec![[x1, upper_top], [x2, upper_top], [x2, upper_bottom], [x1, upper_bottom]], closed: true, hole: false },
+        Path { points: vec![[x1, lower_top], [x2, lower_top], [x2, lower_bottom], [x1, lower_bottom]], closed: true, hole: false },
     ]
 }
 
@@ -134,7 +134,7 @@ fn math_not_equal(w: f32, h: f32) -> Vec<Path> {
 
     // A full-height slash from bottom-left to top-right, wide enough to read as a stroke.
     let slash = vec![[w * 0.28, h], [w * 0.42, h], [w * 0.78, 0.0], [w * 0.64, 0.0]];
-    paths.push(Path { points: slash, closed: true });
+    paths.push(Path { points: slash, closed: true, hole: false });
     paths
 }
 

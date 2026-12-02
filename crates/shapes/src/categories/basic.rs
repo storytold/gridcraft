@@ -11,12 +11,17 @@ use crate::{Path, ShapePreset};
 
 /// A closed path from a point list.
 fn closed(points: Vec<[f32; 2]>) -> Path {
-    Path { points, closed: true }
+    Path { points, closed: true, hole: false }
+}
+
+/// A closed contour cut out of the filled contour before it (`donut`, `frame`, `noSmoking`).
+fn holed(points: Vec<[f32; 2]>) -> Path {
+    Path { points, closed: true, hole: true }
 }
 
 /// A stroked (unfilled) path from a point list.
 fn open(points: Vec<[f32; 2]>) -> Path {
-    Path { points, closed: false }
+    Path { points, closed: false, hole: false }
 }
 
 fn clamp_paths(mut paths: Vec<Path>, w: f32, h: f32) -> Vec<Path> {
@@ -207,7 +212,7 @@ fn teardrop(w: f32, h: f32) -> Vec<[f32; 2]> {
 
 fn frame(w: f32, h: f32) -> Vec<Path> {
     let t = 0.125 * w.min(h);
-    vec![closed(vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]), closed(vec![[t, t], [w - t, t], [w - t, h - t], [t, h - t]])]
+    vec![closed(vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]), holed(vec![[t, t], [w - t, t], [w - t, h - t], [t, h - t]])]
 }
 
 fn half_frame(w: f32, h: f32) -> Vec<Path> {
@@ -337,7 +342,7 @@ fn smiley_face(w: f32, h: f32) -> Vec<Path> {
 
 fn donut(w: f32, h: f32) -> Vec<Path> {
     let t = 0.25 * w.min(h);
-    vec![closed(ellipse_points(w / 2.0, h / 2.0, w / 2.0, h / 2.0, 40)), closed(ellipse_points(w / 2.0, h / 2.0, w / 2.0 - t, h / 2.0 - t, 40))]
+    vec![closed(ellipse_points(w / 2.0, h / 2.0, w / 2.0, h / 2.0, 40)), holed(ellipse_points(w / 2.0, h / 2.0, w / 2.0 - t, h / 2.0 - t, 40))]
 }
 
 fn no_smoking(w: f32, h: f32) -> Vec<Path> {
@@ -346,7 +351,7 @@ fn no_smoking(w: f32, h: f32) -> Vec<Path> {
     let (rx, ry) = (w / 2.0, h / 2.0);
     let t = 0.11 * ss;
     let outer = closed(ellipse_points(cx, cy, rx, ry, 40));
-    let inner = closed(ellipse_points(cx, cy, (rx - t).max(rx * 0.05), (ry - t).max(ry * 0.05), 40));
+    let inner = holed(ellipse_points(cx, cy, (rx - t).max(rx * 0.05), (ry - t).max(ry * 0.05), 40));
     let p0 = [cx - 0.62 * rx, cy - 0.62 * ry];
     let p1 = [cx + 0.62 * rx, cy + 0.62 * ry];
     let (dx, dy) = (p1[0] - p0[0], p1[1] - p0[1]);

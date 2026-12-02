@@ -57,6 +57,7 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         return;
     }
     let cw = plot.w / bins as f32;
+    let from = ctx.out.len();
     for (b, c) in counts.iter().enumerate() {
         let top = plot.bottom() - ys.frac(*c as f64) * plot.h;
         let x = plot.x + b as f32 * cw;
@@ -70,6 +71,7 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
             }
         }
     }
+    ctx.mark_series(from, 0);
 }
 
 // ---------------------------------------------------------------- waterfall
@@ -124,6 +126,7 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
     let cw = plot.w / ncat as f32;
     let bw = cw / 1.5;
     let vy = |v: f64| plot.bottom() - ys.frac(v) * plot.h;
+    let from = ctx.out.len();
     for (j, (b, t, kind)) in bars.iter().enumerate() {
         let color = match kind {
             1 => UP,
@@ -144,6 +147,7 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
             ctx.data_label_point(x + bw / 2.0, yb.min(yt) - 2.0, &label, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom, color);
         }
     }
+    ctx.mark_series(from, 0);
 }
 
 // ---------------------------------------------------------------- funnel
@@ -168,6 +172,7 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let slot = plot.h / n as f32;
     let bh = slot * 0.85;
     let show = slot >= LABEL_SIZE * 0.9;
+    let from = ctx.out.len();
     for (j, v) in vals.iter().enumerate() {
         let bw = (*v / max) as f32 * plot.w;
         let x = plot.x + (plot.w - bw) / 2.0;
@@ -188,6 +193,7 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             ctx.text_role("x_axis", plot.x - 6.0, yc, &l, LABEL_SIZE, TEXT, HAlign::Right, VAlign::Middle);
         }
     }
+    ctx.mark_series(from, 0);
 }
 
 // ---------------------------------------------------------------- pie, doughnut, sunburst
@@ -407,6 +413,7 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
     let fx = chart.format.series.get(&0).map(|f| &f.effects);
     let mut band_budget = MAX_GRADIENT_WEDGE_BANDS;
     let mut labels: Vec<(f32, f32, Option<PointLabel<'_>>, String, Rgba, Rgba)> = Vec::new();
+    let from = ctx.out.len();
     for (j, v) in vals.iter().enumerate() {
         let sweep = (*v / total) as f32 * TAU;
         if sweep > 1e-4 {
@@ -467,6 +474,8 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
             ctx.text_role("x_axis", x, y, &t, LABEL_SIZE, c, HAlign::Center, VAlign::Middle);
         }
     }
+    // A pie is one series: every slice, and the labels beside them, belong to series 0.
+    ctx.mark_series(from, 0);
 }
 
 /// Excel's doughnut: every series is one concentric ring, the first series innermost (measured in
@@ -509,6 +518,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
     let mut band_budget = MAX_GRADIENT_WEDGE_BANDS;
     let mut labels: Vec<(f32, f32, PointLabel<'_>, Rgba, Rgba)> = Vec::new();
     for (k, (si, s, outer, inner)) in rings.iter().enumerate() {
+        let from = ctx.out.len();
         // The white separator is 1.5 units wide, wider than a one-pixel band: on a thin ring it
         // would paint over the fill of this ring and its neighbour, so such rings keep only fill.
         let stroke = if outer - inner > 1.0 { Some((WHITE, 1.5)) } else { None };
@@ -568,6 +578,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
             }
             a += sweep;
         }
+        ctx.mark_series(from, *si);
     }
     for (x, y, label, c, key) in labels {
         ctx.data_label_point(x, y, &label, LABEL_SIZE, c, HAlign::Center, VAlign::Middle, key);
@@ -654,6 +665,7 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
     let mut items: Vec<(usize, f64)> =
         s.values.iter().take(MAX_MARKERS).enumerate().filter_map(|(j, v)| v.filter(|v| *v > 0.0).map(|v| (j, v))).collect();
     items.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let from = ctx.out.len();
     for (j, v, b) in squarify(&items, area) {
         let fill = point_color(data, j);
         ctx.rect(b.x, b.y, b.w, b.h, fill, Some((WHITE, 1.5)));
@@ -669,6 +681,7 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             }
         }
     }
+    ctx.mark_series(from, 0);
 }
 
 // ---------------------------------------------------------------- radar
@@ -732,6 +745,7 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         ctx.text_role("x_axis", p[0], p[1], &t, LABEL_SIZE, TEXT, align, valign);
     }
     for (si, s) in data.series.iter().enumerate() {
+        let from = ctx.out.len();
         let mut pts: Vec<[f32; 2]> = (0..ncat).map(|j| pt(ang(j), sc.frac(s.values.get(j).copied().flatten().unwrap_or(sc.min)) * r)).collect();
         if let Some(p) = pts.first().copied() {
             pts.push(p);
@@ -751,6 +765,7 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
                 points::draw_mark(ctx, *at, &m);
             }
         }
+        ctx.mark_series(from, si);
     }
 }
 
@@ -800,6 +815,7 @@ pub(super) fn box_whisker(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: 
             continue;
         }
         v.sort_by(f64::total_cmp);
+        let from = ctx.out.len();
         let method = chart.series.get(i).map(|s| s.quartiles).unwrap_or_default();
         let (q1, med, q3) = (quantile(&v, 0.25, method), quantile(&v, 0.5, method), quantile(&v, 0.75, method));
         let iqr = q3 - q1;
@@ -821,6 +837,7 @@ pub(super) fn box_whisker(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: 
         for o in v.iter().filter(|x| **x < flo || **x > fhi).take(MAX_MARKERS) {
             ctx.out.push(Prim::Circle { cx: c, cy: vy(*o), r: 2.5, fill: None, stroke: Some((s.color, 1.0)) });
         }
+        ctx.mark_series(from, i);
     }
 }
 

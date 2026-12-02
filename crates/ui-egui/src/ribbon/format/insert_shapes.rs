@@ -136,22 +136,35 @@ fn preset_tile(ui: &mut Ui, preset: ShapePreset, size: f32) -> Response {
 }
 
 /// Paints the preset's polylines inside `rect`, inset by 3 px, filled at 35% accent with an accent
-/// stroke. The geometry contract is the same one the sheet renderer consumes.
+/// stroke. The geometry contract is the same one the sheet renderer consumes, holes included.
 fn paint_preset(ui: &Ui, rect: Rect, preset: ShapePreset, accent: Color32) {
     let width = (rect.width() - 6.0).max(1.0);
     let height = (rect.height() - 6.0).max(1.0);
     let origin = rect.min + vec2(3.0, 3.0);
     let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 89);
     let stroke = Stroke::new(1.0, accent);
-    for path in geometry(preset, width, height) {
+    let paths = geometry(preset, width, height);
+    for (i, path) in paths.iter().enumerate() {
         let points: Vec<egui::Pos2> = path.points.iter().map(|point| origin + vec2(point[0], point[1])).collect();
         if points.len() < 2 {
             continue;
         }
-        if path.closed {
-            ui.painter().add(egui::Shape::Path(egui::epaint::PathShape { points, closed: true, fill, stroke: stroke.into() }));
-        } else {
+        if !path.closed {
             ui.painter().add(egui::Shape::line(points, stroke));
+            continue;
+        }
+        let outline = egui::epaint::PathShape { points, closed: true, fill: Color32::TRANSPARENT, stroke: stroke.into() };
+        let holes = gridcraft_shapes::holes(&paths, i);
+        if path.hole {
+            // Already cut out of the contour before it: only its boundary shows.
+            ui.painter().add(egui::Shape::Path(outline));
+        } else if holes.is_empty() {
+            ui.painter().add(egui::Shape::Path(egui::epaint::PathShape { fill, ..outline }));
+        } else {
+            let mut contours: Vec<&[[f32; 2]]> = vec![path.points.as_slice()];
+            contours.extend(holes.iter().map(|&j| paths[j].points.as_slice()));
+            crate::chartview::fill_preset(ui.painter(), &contours, |point| origin + vec2(point[0], point[1]), fill);
+            ui.painter().add(egui::Shape::Path(outline));
         }
     }
 }

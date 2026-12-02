@@ -11,6 +11,7 @@ mod budget;
 mod cartesian_review;
 mod data_table;
 mod effects;
+mod ownership;
 mod picture;
 
 const ALL_KINDS: [ChartKind; 28] = [
@@ -3691,11 +3692,13 @@ fn pie_percentage_and_position_options_move_the_label() {
         })
         .expect("pie centre");
     let label_distance = |prims: &[Prim]| {
-        let p = prims
+        let (x, y) = prims
             .iter()
-            .find(|p| matches!(p, Prim::Text { role, text, .. } if role == "data_labels" && text.contains("50.0%")))
+            .find_map(|p| match p {
+                Prim::Text { x, y, role, text, .. } if role == "data_labels" && text.contains("50.0%") => Some((*x, *y)),
+                _ => None,
+            })
             .expect("percentage label");
-        let Prim::Text { x, y, .. } = p else { unreachable!() };
         ((x - cx).powi(2) + (y - cy).powi(2)).sqrt()
     };
     let inner = label_distance(&centered);

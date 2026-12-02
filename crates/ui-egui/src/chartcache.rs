@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use gridcraft_chart::Prim;
+use gridcraft_chart::{Drawing, Prim};
 use gridcraft_engine::model::Workbook;
 
 /// Most charts kept, over all documents.
@@ -32,7 +32,9 @@ struct Entry {
     /// Zoom and pixels-per-point the primitives were measured for (`f32::to_bits`).
     z: u32,
     ppp: u32,
-    prims: Arc<[Prim]>,
+    /// The chart's primitives with the series each one belongs to: selection reads the owners, so
+    /// they are kept with the primitives they describe.
+    drawing: Arc<Drawing>,
     bytes: usize,
     /// Tick of the last use; the smallest is evicted first.
     used: u64,
@@ -84,7 +86,7 @@ fn entry_bytes(prims: &[Prim]) -> usize {
 }
 
 impl ChartCache {
-    /// The primitives of chart `index` of `sheet` in document `uid` whose workbook is `wb`, for
+    /// The rendered chart `index` of `sheet` in document `uid` whose workbook is `wb`, for
     /// zoom and pixels per point `(z, ppp)`. `build` renders the chart when there is no valid entry.
     pub(crate) fn get(
         &mut self,
@@ -93,8 +95,8 @@ impl ChartCache {
         sheet: usize,
         index: usize,
         (z, ppp): (f32, f32),
-        build: impl FnOnce() -> Vec<Prim>,
-    ) -> Arc<[Prim]> {
+        build: impl FnOnce() -> Drawing,
+    ) -> Arc<Drawing> {
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
         let doc = self.docs.entry(uid).or_insert_with(|| DocCharts { wb: Arc::downgrade(wb), charts: HashMap::new() });
@@ -112,25 +114,25 @@ impl ChartCache {
             && e.ppp == pb
         {
             e.used = tick;
-            return e.prims.clone();
+            return e.drawing.clone();
         }
         #[cfg(test)]
         {
             self.builds += 1;
         }
-        let prims: Arc<[Prim]> = build().into();
-        let bytes = entry_bytes(&prims);
-        let Some(doc) = self.docs.get_mut(&uid) else { return prims };
+        let drawing: Arc<Drawing> = Arc::new(build());
+        let bytes = entry_bytes(&drawing.prims);
+        let Some(doc) = self.docs.get_mut(&uid) else { return drawing };
         if let Some(old) = doc.charts.remove(&(sheet, index)) {
             self.bytes = self.bytes.saturating_sub(old.bytes);
         }
         // A chart that alone would fill a quarter of the budget is not worth keeping.
         if bytes <= MAX_BYTES / 4 {
-            doc.charts.insert((sheet, index), Entry { z: zb, ppp: pb, prims: prims.clone(), bytes, used: tick });
+            doc.charts.insert((sheet, index), Entry { z: zb, ppp: pb, drawing: drawing.clone(), bytes, used: tick });
             self.bytes = self.bytes.saturating_add(bytes);
             self.evict();
         }
-        prims
+        drawing
     }
 
     /// Drops least recently used entries until the caps hold.
@@ -194,12 +196,12 @@ mod tests {
         Arc::new(Workbook::new())
     }
 
-    fn rect_prim(w: f32) -> Vec<Prim> {
-        vec![Prim::Rect { x: 0.0, y: 0.0, w, h: 1.0, fill: None, stroke: None, radius: 0.0 }]
+    fn rect_prim(w: f32) -> Drawing {
+        Drawing::unowned(vec![Prim::Rect { x: 0.0, y: 0.0, w, h: 1.0, fill: None, stroke: None, radius: 0.0 }])
     }
 
-    fn line_prim(points: usize) -> Vec<Prim> {
-        vec![Prim::Line { pts: vec![[0.0, 0.0]; points], color: [0, 0, 0, 255], width: 1.0, dash: false }]
+    fn line_prim(points: usize) -> Drawing {
+        Drawing::unowned(vec![Prim::Line { pts: vec![[0.0, 0.0]; points], color: [0, 0, 0, 255], width: 1.0, dash: false }])
     }
 
     #[test]
@@ -273,7 +275,7 @@ mod tests {
         // One that would fill a quarter of the budget is not kept, and is still returned.
         let mut cache = ChartCache::default();
         let big = cache.get(1, &w, 0, 0, (1.0, 1.0), || line_prim(MAX_BYTES / 4 / std::mem::size_of::<[f32; 2]>() + 1000));
-        assert!(!big.is_empty());
+        assert!(!big.prims.is_empty());
         assert_eq!((cache.len(), cache.bytes), (0, 0));
     }
 
@@ -329,14 +331,14 @@ mod tests {
         for (i, ch) in sh.charts.iter().enumerate() {
             let fresh = || {
                 let data = gridcraft_chart::resolve(&d.wb, d.wb.active_sheet.get(), ch);
-                gridcraft_chart::render(ch, &data, ch.anchor.width, ch.anchor.height, &ApproxMeasure)
+                gridcraft_chart::render_drawing(ch, &data, ch.anchor.width, ch.anchor.height, &ApproxMeasure)
             };
             let expect = fresh();
-            assert!(expect.len() > 3, "{:?} renders something", ch.kind);
+            assert!(expect.prims.len() > 3, "{:?} renders something", ch.kind);
             let first = cache.get(d.uid, &d.wb, d.wb.active_sheet.get(), i, (1.0, 1.0), fresh);
             let second = cache.get(d.uid, &d.wb, d.wb.active_sheet.get(), i, (1.0, 1.0), || panic!("must be a hit"));
-            assert_eq!(&*first, &expect[..], "{:?}: built entry", ch.kind);
-            assert_eq!(&*second, &expect[..], "{:?}: cached entry", ch.kind);
+            assert_eq!(&first.prims, &expect.prims, "{:?}: built entry", ch.kind);
+            assert_eq!(&second.prims, &expect.prims, "{:?}: cached entry", ch.kind);
         }
         assert_eq!(cache.builds, 8);
     }

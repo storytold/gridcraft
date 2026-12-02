@@ -40,10 +40,31 @@ pub enum Category {
 /// `[0, width] x [0, height]`. `closed = false` means stroke only (line, connector, arc);
 /// `closed = true` means fill plus stroke. Shapes with holes or several strokes (`donut`,
 /// `frame`, `smileyFace`, ...) are several `Path` values.
+///
+/// A contour with `hole = true` is cut out of the filled outline immediately before it, so a
+/// donut's centre shows the sheet or page beneath instead of the shape's own fill. Painters fill
+/// the outline minus its holes and stroke every contour, holes included.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Path {
     pub points: Vec<[f32; 2]>,
     pub closed: bool,
+    /// `true` for a closed contour that subtracts from the outline before it.
+    pub hole: bool,
+}
+
+/// The indices of the contours cut out of `paths[outline]`: the run of `hole` contours after it.
+///
+/// `outline` is an index into the same slice [`geometry`] returned. A hole always follows the
+/// contour it is cut from, so the run stops at the first contour that is not a hole.
+pub fn holes(paths: &[Path], outline: usize) -> Vec<usize> {
+    let mut run = vec![];
+    for path in paths.iter().skip(outline + 1) {
+        if !(path.closed && path.hole) {
+            break;
+        }
+        run.push(run.len() + outline + 1);
+    }
+    run
 }
 
 macro_rules! presets {

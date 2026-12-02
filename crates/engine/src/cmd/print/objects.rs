@@ -279,12 +279,26 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     if let Some(preset) = shp.preset {
         // A preset's geometry is authored in the box's local frame, y down; the block's scale
         // and the shape's rotation are applied on the way to the page.
-        for path in gridcraft_shapes::geometry(preset, w, h) {
-            let pts: Vec<[f32; 2]> = path.points.iter().map(|&[px, py]| turn([x + px, y + py])).collect();
-            if path.closed {
-                pg.polygon(&pts, fill, line);
-            } else if let Some((c, width)) = line {
-                pg.polyline(&pts, width, c, &[]);
+        let paths = gridcraft_shapes::geometry(preset, w, h);
+        let turned: Vec<Vec<[f32; 2]>> = paths.iter().map(|path| path.points.iter().map(|&[px, py]| turn([x + px, y + py])).collect()).collect();
+        for (i, path) in paths.iter().enumerate() {
+            if !path.closed {
+                if let Some((c, width)) = line {
+                    pg.polyline(&turned[i], width, c, &[]);
+                }
+                continue;
+            }
+            let holes = gridcraft_shapes::holes(&paths, i);
+            if path.hole {
+                continue; // cut out of the outline before it, which strokes it
+            }
+            if holes.is_empty() {
+                pg.polygon(&turned[i], fill, line);
+            } else {
+                // One even-odd path: the inner contour leaves the page beneath the shape visible.
+                let mut contours: Vec<&[[f32; 2]]> = vec![turned[i].as_slice()];
+                contours.extend(holes.into_iter().map(|j| turned[j].as_slice()));
+                pg.compound(&contours, fill, line);
             }
         }
     } else {
