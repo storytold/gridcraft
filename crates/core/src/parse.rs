@@ -4,7 +4,7 @@
 //! fractions (`1 1/2`), dates (`3/4/2026`, `2026-03-04`, `4-Mar-2026`, `Mar 4, 2026`), times
 //! (`10:30`, `10:30:15 PM`) and date-times. Locale: en-US.
 
-use crate::date::{DateSystem, MONTHS, serial_from_ymd, time_fraction};
+use crate::date::{DateOrder, DateSystem, MONTHS, serial_from_ymd, time_fraction};
 use crate::value::{CellError, Value};
 
 /// A parsed entry: its value and the number format Excel would apply automatically.
@@ -15,8 +15,17 @@ pub struct Parsed {
 }
 
 /// Interprets typed cell input (not formulas). Text that isn't a number, date, boolean or error
-/// stays text. A leading apostrophe forces text.
+/// stays text. A leading apostrophe forces text. Defaults to `DateOrder::Mdy`.
 pub fn parse_input(s: &str, sys: DateSystem) -> Parsed {
+    parse_input_with_order(s, sys, DateOrder::Mdy)
+}
+
+/// Interprets typed cell input, using the given calendar date order (`Mdy`, `Dmy`, `Ymd`, `Ydm`).
+///
+/// When `order` is `Mdy`, unambiguous day-first dates (such as `25/09/2026`) still parse as dates
+/// so General cells accept them. When `order` is `Ymd` or `Ydm` and the primary order fails,
+/// month-first (`Mdy`) parsing is tried as a fallback (such as `4/5/2026` in a `yyyy-mm-dd` cell).
+pub fn parse_input_with_order(s: &str, sys: DateSystem, order: DateOrder) -> Parsed {
     if s.is_empty() {
         return Parsed { value: Value::Empty, format: None };
     }
@@ -33,7 +42,22 @@ pub fn parse_input(s: &str, sys: DateSystem) -> Parsed {
     if let Some(e) = CellError::parse(t) {
         return Parsed { value: Value::Error(e), format: None };
     }
-    if let Some((n, f)) = parse_numeric(t, sys) {
+    if let Some((n, f)) = parse_numeric(t, sys, order) {
+        return Parsed { value: Value::number(n), format: f };
+    }
+    // General cell entry accepts unambiguous DMY dates; numeric coercion does not.
+    if order == DateOrder::Mdy
+        && let Some((n, f)) = parse_numeric(t, sys, DateOrder::Dmy)
+        && f.is_some_and(|f| {
+            matches!(f, "dd/mm/yyyy" | "dd-mm-yyyy" | "dd.mm.yyyy" | "dd/mm/yyyy h:mm" | "dd-mm-yyyy h:mm" | "dd.mm.yyyy h:mm" | "d-mmm")
+        })
+    {
+        return Parsed { value: Value::number(n), format: f };
+    }
+    // Year-first cell formats still accept typed month-first dates such as `4/5/2026`.
+    if matches!(order, DateOrder::Ymd | DateOrder::Ydm)
+        && let Some((n, f)) = parse_numeric(t, sys, DateOrder::Mdy)
+    {
         return Parsed { value: Value::number(n), format: f };
     }
     Parsed { value: Value::text(s), format: None }
@@ -46,7 +70,15 @@ pub fn parse_number_text(s: &str) -> Option<f64> {
 
 /// Like [`parse_number_text`], with date text read in the given workbook date system.
 pub fn parse_number_text_in(s: &str, sys: DateSystem) -> Option<f64> {
-    parse_numeric(s.trim(), sys).map(|(n, _)| n)
+    parse_number_text_with_order(s, sys, DateOrder::Mdy)
+}
+
+/// Like [`parse_number_text_in`], with the given calendar date order.
+///
+/// Unlike [`parse_input_with_order`], this parses strictly using `order` with no cross-order
+/// fallbacks, preserving formula numeric-coercion semantics.
+pub fn parse_number_text_with_order(s: &str, sys: DateSystem, order: DateOrder) -> Option<f64> {
+    parse_numeric(s.trim(), sys, order).map(|(n, _)| n)
 }
 
 /// Whether typed cell input is meant as a formula: it starts with `=`, or, as Lotus 1-2-3 users
@@ -75,7 +107,7 @@ pub fn number_stored_as_text(s: &str) -> Option<f64> {
     }
 }
 
-fn parse_numeric(t: &str, sys: DateSystem) -> Option<(f64, Option<&'static str>)> {
+fn parse_numeric(t: &str, sys: DateSystem, order: DateOrder) -> Option<(f64, Option<&'static str>)> {
     // Parenthesised negatives: (100) = -100, and the accounting forms `$(100)` and `(5)%`.
     if let Some(inner) = parenthesized(t) {
         // Excel reads no sign and no nested parentheses inside: `(-5)`, `($-5)`, `((5))`.
@@ -85,10 +117,10 @@ fn parse_numeric(t: &str, sys: DateSystem) -> Option<(f64, Option<&'static str>)
         let r = parse_plain(&inner).or_else(|| parse_fraction(&inner).map(|n| (n, Some("# ?/?"))));
         return r.map(|(n, f)| (-n, f));
     }
-    parse_unparenthesised(t, sys)
+    parse_unparenthesised(t, sys, order)
 }
 
-fn parse_unparenthesised(t: &str, sys: DateSystem) -> Option<(f64, Option<&'static str>)> {
+fn parse_unparenthesised(t: &str, sys: DateSystem, order: DateOrder) -> Option<(f64, Option<&'static str>)> {
     if t.is_empty() {
         return None;
     }
@@ -98,7 +130,7 @@ fn parse_unparenthesised(t: &str, sys: DateSystem) -> Option<(f64, Option<&'stat
     if let Some(r) = parse_fraction(t) {
         return Some((r, Some("# ?/?")));
     }
-    if let Some(r) = parse_datetime(t, sys) {
+    if let Some(r) = parse_datetime(t, sys, order) {
         return Some(r);
     }
     None
@@ -279,7 +311,7 @@ fn parse_time(t: &str) -> Option<(f64, bool, bool)> {
     Some((time_fraction(h, m, s), parts.len() == 3, ampm.is_some()))
 }
 
-fn parse_date(t: &str, sys: DateSystem) -> Option<(f64, &'static str)> {
+fn parse_date(t: &str, sys: DateSystem, order: DateOrder) -> Option<(f64, &'static str)> {
     let t = t.trim().trim_end_matches(',');
     let num = |s: &str| {
         let s = s.trim();
@@ -288,59 +320,124 @@ fn parse_date(t: &str, sys: DateSystem) -> Option<(f64, &'static str)> {
         }
         s.parse::<i64>().ok()
     };
+    let expand_year = |w: &str, y: i64| if w.len() <= 2 { if y < 30 { 2000 + y } else { 1900 + y } } else { y };
     // ISO yyyy-mm-dd or yyyy/mm/dd
     let seps: &[char] = &['/', '-', '.'];
     let parts: Vec<&str> = t.split(seps).collect();
     if parts.len() == 3 {
-        let (a, b, c) = (parts[0].trim(), parts[1].trim(), parts[2].trim());
+        let a = parts.first()?.trim();
+        let b = parts.get(1)?.trim();
+        let c = parts.get(2)?.trim();
         if a.len() == 4
             && let (Some(y), Some(m), Some(d)) = (num(a), num(b), num(c))
         {
+            if order == DateOrder::Ydm {
+                return valid_ymd(sys, y, d, m).map(|s| (s, "yyyy-dd-mm"));
+            }
             return valid_ymd(sys, y, m, d).map(|s| (s, "yyyy-mm-dd"));
-        }
-        if let (Some(m), Some(d), Some(y)) = (num(a), num(b), num(c)) {
-            let y = if c.len() <= 2 { if y < 30 { 2000 + y } else { 1900 + y } } else { y };
-            return valid_ymd(sys, y, m, d).map(|s| (s, "m/d/yyyy"));
         }
         // 4-Mar-2026
         if let (Some(d), Some(m), Some(y)) = (num(a), month_from_name(b), num(c)) {
-            let y = if c.len() <= 2 { if y < 30 { 2000 + y } else { 1900 + y } } else { y };
+            let y = expand_year(c, y);
             return valid_ymd(sys, y, m as i64, d).map(|s| (s, "d-mmm-yy"));
+        }
+        // Mar-4-2026
+        if let (Some(m), Some(d), Some(y)) = (month_from_name(a), num(b), num(c)) {
+            let y = expand_year(c, y);
+            return valid_ymd(sys, y, m as i64, d).map(|s| (s, "d-mmm-yy"));
+        }
+        if let (Some(p0), Some(p1), Some(p2)) = (num(a), num(b), num(c)) {
+            match order {
+                DateOrder::Ymd => {
+                    let year = expand_year(a, p0);
+                    return valid_ymd(sys, year, p1, p2).map(|serial| (serial, "yyyy-mm-dd"));
+                }
+                DateOrder::Ydm => {
+                    let year = expand_year(a, p0);
+                    return valid_ymd(sys, year, p2, p1).map(|serial| (serial, "yyyy-dd-mm"));
+                }
+                DateOrder::Dmy => {
+                    let year = expand_year(c, p2);
+                    let separator = parts.first().and_then(|p| t.as_bytes().get(p.len())).copied();
+                    let fmt = match separator {
+                        Some(b'.') => "dd.mm.yyyy",
+                        Some(b'-') => "dd-mm-yyyy",
+                        _ => "dd/mm/yyyy",
+                    };
+                    return valid_ymd(sys, year, p1, p0).map(|serial| (serial, fmt));
+                }
+                DateOrder::Mdy => {
+                    let year = expand_year(c, p2);
+                    return valid_ymd(sys, year, p0, p1).map(|serial| (serial, "m/d/yyyy"));
+                }
+            }
         }
     }
     if parts.len() == 2 {
-        let (a, b) = (parts[0].trim(), parts[1].trim());
-        // m/d in the current year is ambiguous without a clock; use month/day of 2026? Excel uses
-        // the current year. We accept d-mmm / mmm-d only with month names, and m/d → current year.
-        if let (Some(m), Some(d)) = (num(a), num(b)) {
-            let y = current_year();
-            if (1..=12).contains(&m) && (1..=31).contains(&d) {
-                return valid_ymd(sys, y, m, d).map(|s| (s, "d-mmm"));
-            }
-            // m/yyyy
-            if (1..=12).contains(&m) && b.len() == 4 {
-                return valid_ymd(sys, d, m, 1).map(|s| (s, "mmm-yy"));
-            }
-        }
+        let a = parts.first()?.trim();
+        let b = parts.get(1)?.trim();
         if let (Some(d), Some(m)) = (num(a), month_from_name(b)) {
             return valid_ymd(sys, current_year(), m as i64, d).map(|s| (s, "d-mmm"));
         }
+        if let (Some(m), Some(d)) = (month_from_name(a), num(b)) {
+            return valid_ymd(sys, current_year(), m as i64, d).map(|s| (s, "d-mmm"));
+        }
         if let (Some(m), Some(y)) = (month_from_name(a), num(b)) {
-            let y = if b.len() <= 2 { if y < 30 { 2000 + y } else { 1900 + y } } else { y };
+            let y = expand_year(b, y);
             return valid_ymd(sys, y, m as i64, 1).map(|s| (s, "mmm-yy"));
+        }
+        if let (Some(x), Some(y_val)) = (num(a), num(b)) {
+            let y = current_year();
+            // m/yyyy
+            if b.len() == 4 && (1..=12).contains(&x) {
+                return valid_ymd(sys, y_val, x, 1).map(|s| (s, "mmm-yy"));
+            }
+            if order == DateOrder::Dmy {
+                // Primary: Day = x, Month = y_val
+                if (1..=12).contains(&y_val)
+                    && (1..=31).contains(&x)
+                    && let Some(s) = valid_ymd(sys, y, y_val, x)
+                {
+                    return Some((s, "d-mmm"));
+                }
+                // Fallback: Month = x, Day = y_val
+                if (1..=12).contains(&x)
+                    && (1..=31).contains(&y_val)
+                    && let Some(s) = valid_ymd(sys, y, x, y_val)
+                {
+                    return Some((s, "d-mmm"));
+                }
+            } else {
+                // Primary: Month = x, Day = y_val
+                if (1..=12).contains(&x)
+                    && (1..=31).contains(&y_val)
+                    && let Some(s) = valid_ymd(sys, y, x, y_val)
+                {
+                    return Some((s, "d-mmm"));
+                }
+                // Fallback: Day = x, Month = y_val (e.g. 25/9)
+                if (1..=12).contains(&y_val)
+                    && (1..=31).contains(&x)
+                    && let Some(s) = valid_ymd(sys, y, y_val, x)
+                {
+                    return Some((s, "d-mmm"));
+                }
+            }
         }
     }
     // "Mar 4, 2026" / "March 4 2026" / "4 March 2026"
     let words: Vec<&str> = t.split([' ', ',']).filter(|w| !w.is_empty()).collect();
     if words.len() == 3 {
-        // Two-digit years follow the same 2029 rule as the dashed forms above.
         let expand = |w: &str, y: i64| if w.len() <= 2 { if y < 30 { 2000 + y } else { 1900 + y } } else { y };
-        if let (Some(m), Some(d), Some(y)) = (month_from_name(words[0]), num(words[1]), num(words[2])) {
-            let y = expand(words[2], y);
+        let w0 = words.first()?;
+        let w1 = words.get(1)?;
+        let w2 = words.get(2)?;
+        if let (Some(m), Some(d), Some(y)) = (month_from_name(w0), num(w1), num(w2)) {
+            let y = expand(w2, y);
             return valid_ymd(sys, y, m as i64, d).map(|s| (s, "d-mmm-yy"));
         }
-        if let (Some(d), Some(m), Some(y)) = (num(words[0]), month_from_name(words[1]), num(words[2])) {
-            let y = expand(words[2], y);
+        if let (Some(d), Some(m), Some(y)) = (num(w0), month_from_name(w1), num(w2)) {
+            let y = expand(w2, y);
             return valid_ymd(sys, y, m as i64, d).map(|s| (s, "d-mmm-yy"));
         }
     }
@@ -369,7 +466,7 @@ pub fn current_year() -> i64 {
     2026
 }
 
-fn parse_datetime(t: &str, sys: DateSystem) -> Option<(f64, Option<&'static str>)> {
+fn parse_datetime(t: &str, sys: DateSystem, order: DateOrder) -> Option<(f64, Option<&'static str>)> {
     if let Some((tf, secs, ampm)) = parse_time(t) {
         let f = match (secs, ampm) {
             // 24 hours or more: elapsed hours, so 25:00 shows as 25:00:00, not 1:00.
@@ -381,7 +478,7 @@ fn parse_datetime(t: &str, sys: DateSystem) -> Option<(f64, Option<&'static str>
         };
         return Some((tf, Some(f)));
     }
-    if let Some((d, f)) = parse_date(t, sys) {
+    if let Some((d, f)) = parse_date(t, sys, order) {
         return Some((d, Some(f)));
     }
     // date + time: split at the last space(s) before a time-looking tail. Only splits where the
@@ -393,8 +490,16 @@ fn parse_datetime(t: &str, sys: DateSystem) -> Option<(f64, Option<&'static str>
         if b.len() > 36 || !bytes.first().is_some_and(u8::is_ascii_digit) || !b.contains(':') {
             continue;
         }
-        if let (Some((d, _)), Some((tf, _, _))) = (t.get(..i).and_then(|a| parse_date(a, sys)), parse_time(b)) {
-            return Some((d + tf, Some("m/d/yyyy h:mm")));
+        let parsed_date = t.get(..i).and_then(|a| parse_date(a, sys, order));
+        if let (Some((d, date_fmt)), Some((tf, _, _))) = (parsed_date, parse_time(b)) {
+            let fmt = match date_fmt {
+                "dd/mm/yyyy" => "dd/mm/yyyy h:mm",
+                "dd-mm-yyyy" => "dd-mm-yyyy h:mm",
+                "dd.mm.yyyy" => "dd.mm.yyyy h:mm",
+                _ if order == DateOrder::Dmy => "dd/mm/yyyy h:mm",
+                _ => "m/d/yyyy h:mm",
+            };
+            return Some((d + tf, Some(fmt)));
         }
     }
     None
@@ -658,5 +763,83 @@ mod tests {
         for text in ["3/4/2026", "10:30", "1 1/2", "abc", "12abc", "", "  ", "TRUE", "#N/A", "((1))", "(-5)", "$(5)%", "(1/2)"] {
             assert_eq!(number_stored_as_text(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn date_order_and_dd_mm_yyyy_input() {
+        // Issue #3085: dd/mm/yyyy input format support
+        // In DMY mode: 05/04/2026 is 5 April 2026 (serial 46117.0).
+        let dmy = parse_input_with_order("05/04/2026", DateSystem::D1900, DateOrder::Dmy);
+        assert_eq!(dmy.value, Value::Number(46117.0));
+        assert_eq!(dmy.format, Some("dd/mm/yyyy"));
+
+        // In MDY mode: 05/04/2026 is 4 May 2026 (serial 46146.0).
+        let mdy = parse_input_with_order("05/04/2026", DateSystem::D1900, DateOrder::Mdy);
+        assert_eq!(mdy.value, Value::Number(46146.0));
+        assert_eq!(mdy.format, Some("m/d/yyyy"));
+
+        // Unambiguous day > 12: 25/09/2026 is 25 September 2026 in both DMY and MDY (fallback).
+        let p_dmy_25 = parse_input_with_order("25/09/2026", DateSystem::D1900, DateOrder::Dmy);
+        assert_eq!(p_dmy_25.value, Value::Number(46290.0));
+        assert_eq!(p_dmy_25.format, Some("dd/mm/yyyy"));
+
+        let p_mdy_25 = parse_input_with_order("25/09/2026", DateSystem::D1900, DateOrder::Mdy);
+        assert_eq!(p_mdy_25.value, Value::Number(46290.0));
+        assert_eq!(p_mdy_25.format, Some("dd/mm/yyyy"));
+        assert_eq!(parse_number_text_in("25/09/2026", DateSystem::D1900), None);
+        assert_eq!(parse_number_text_in("05/04/2026", DateSystem::D1900), Some(46146.0));
+        assert_eq!(parse_number_text_in("25/09/2026 18:30", DateSystem::D1900), None);
+
+        let dmy_datetime = parse_input_with_order("25.09.2026 18:30", DateSystem::D1900, DateOrder::Mdy);
+        assert_eq!(dmy_datetime.value, Value::Number(46290.0 + 18.5 / 24.0));
+        assert_eq!(dmy_datetime.format, Some("dd.mm.yyyy h:mm"));
+
+        // Dashed and dotted forms
+        assert_eq!(parse_input_with_order("25-09-2026", DateSystem::D1900, DateOrder::Dmy).value, Value::Number(46290.0));
+        assert_eq!(parse_input_with_order("25-09-2026", DateSystem::D1900, DateOrder::Dmy).format, Some("dd-mm-yyyy"));
+        assert_eq!(parse_input_with_order("25.09.2026", DateSystem::D1900, DateOrder::Dmy).value, Value::Number(46290.0));
+        assert_eq!(parse_input_with_order("25.09.2026", DateSystem::D1900, DateOrder::Dmy).format, Some("dd.mm.yyyy"));
+
+        // Two-part dates
+        let cur_y = current_year();
+        let s25_9 = serial_from_ymd(DateSystem::D1900, cur_y, 9, 25).unwrap_or(0.0);
+        let s_apr5 = serial_from_ymd(DateSystem::D1900, cur_y, 4, 5).unwrap_or(0.0);
+        let s_may4 = serial_from_ymd(DateSystem::D1900, cur_y, 5, 4).unwrap_or(0.0);
+        assert_eq!(parse_input_with_order("05/04", DateSystem::D1900, DateOrder::Dmy).value, Value::Number(s_apr5));
+        assert_eq!(parse_input_with_order("05/04", DateSystem::D1900, DateOrder::Mdy).value, Value::Number(s_may4));
+        assert_eq!(parse_input_with_order("25/09", DateSystem::D1900, DateOrder::Dmy).value, Value::Number(s25_9));
+        assert_eq!(parse_input_with_order("25/09", DateSystem::D1900, DateOrder::Mdy).value, Value::Number(s25_9));
+    }
+
+    #[test]
+    fn year_first_date_order_and_fallback_input() {
+        let ymd = parse_input_with_order("26/04/05", DateSystem::D1900, DateOrder::Ymd);
+        assert_eq!(ymd.value, Value::Number(46117.0));
+        assert_eq!(ymd.format, Some("yyyy-mm-dd"));
+
+        let ydm = parse_input_with_order("2026/25/09", DateSystem::D1900, DateOrder::Ydm);
+        let sep25 = serial_from_ymd(DateSystem::D1900, 2026, 9, 25).unwrap_or(0.0);
+        assert_eq!(ydm.value, Value::Number(sep25));
+        assert_eq!(ydm.format, Some("yyyy-dd-mm"));
+
+        // Short-year YDM inputs: 26/05/09 -> 5 September 2026, 26/25/09 -> 25 September 2026.
+        let ydm_short = parse_input_with_order("26/05/09", DateSystem::D1900, DateOrder::Ydm);
+        let sep5 = serial_from_ymd(DateSystem::D1900, 2026, 9, 5).unwrap_or(0.0);
+        assert_eq!(ydm_short.value, Value::Number(sep5));
+        assert_eq!(ydm_short.format, Some("yyyy-dd-mm"));
+
+        let ydm_short_25 = parse_input_with_order("26/25/09", DateSystem::D1900, DateOrder::Ydm);
+        assert_eq!(ydm_short_25.value, Value::Number(sep25));
+        assert_eq!(ydm_short_25.format, Some("yyyy-dd-mm"));
+
+        // Year-first cells still accept typed month-first dates such as `4/5/2026` (5 April 2026).
+        let apr5 = serial_from_ymd(DateSystem::D1900, 2026, 4, 5).unwrap_or(0.0);
+        let ymd_fallback = parse_input_with_order("4/5/2026", DateSystem::D1900, DateOrder::Ymd);
+        assert_eq!(ymd_fallback.value, Value::Number(apr5));
+        assert_eq!(ymd_fallback.format, Some("m/d/yyyy"));
+        let ydm_fallback = parse_input_with_order("4/5/2026", DateSystem::D1900, DateOrder::Ydm);
+        assert_eq!(ydm_fallback.value, Value::Number(apr5));
+        assert_eq!(ydm_fallback.format, Some("m/d/yyyy"));
+        assert_eq!(parse_number_text_with_order("4/5/2026", DateSystem::D1900, DateOrder::Ymd), None);
     }
 }

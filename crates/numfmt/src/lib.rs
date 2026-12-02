@@ -200,6 +200,39 @@ impl NumberFormat {
         self.num_sections().iter().any(|s| s.kind == SecKind::Date)
     }
 
+    /// Calendar date order (MDY, DMY, YMD, YDM) if this format contains calendar date tokens.
+    pub fn date_order(&self) -> Option<gridcraft_core::DateOrder> {
+        let s = self.inner.sections.first().filter(|s| s.kind == SecKind::Date)?;
+        if !s.toks.iter().any(|t| matches!(t, Tok::Date(DatePart::Day(1 | 2) | DatePart::Year(_)))) {
+            return None;
+        }
+        let mut first = None;
+        let mut second = None;
+        for t in &s.toks {
+            if let Tok::Date(d) = t {
+                let part = match d {
+                    DatePart::Day(1 | 2) => 'd',
+                    DatePart::Month(_) => 'm',
+                    DatePart::Year(_) => 'y',
+                    _ => continue,
+                };
+                if first.is_none() {
+                    first = Some(part);
+                } else if second.is_none() && first != Some(part) {
+                    second = Some(part);
+                    break;
+                }
+            }
+        }
+        match (first, second) {
+            (Some('d'), _) => Some(gridcraft_core::DateOrder::Dmy),
+            (Some('m'), _) => Some(gridcraft_core::DateOrder::Mdy),
+            (Some('y'), Some('d')) => Some(gridcraft_core::DateOrder::Ydm),
+            (Some('y'), _) => Some(gridcraft_core::DateOrder::Ymd),
+            _ => None,
+        }
+    }
+
     /// For a date or time format, whether the section that formats `value` shows calendar parts (year, month,
     /// day) and whether it shows time parts, as `(date, time)`. `None` for any other format and for
     /// elapsed-time codes like `[h]:mm`, whose value is a duration, not a moment.

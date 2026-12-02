@@ -47,7 +47,7 @@ pub fn format(v: &Value, code: &str, wb: &Workbook) -> Formatted {
 /// as a number, boolean, error, date or formula, or lose a leading apostrophe). Such text is shown
 /// for editing with a leading `'`, as Excel does for text carrying a quote prefix, so that
 /// committing the editor unchanged keeps the cell as text.
-fn text_needs_quote_prefix(t: &str, sys: gridcraft_core::date::DateSystem) -> bool {
+fn text_needs_quote_prefix(t: &str, sys: gridcraft_core::date::DateSystem, order: gridcraft_core::DateOrder) -> bool {
     if t.is_empty() {
         return false;
     }
@@ -63,7 +63,7 @@ fn text_needs_quote_prefix(t: &str, sys: gridcraft_core::date::DateSystem) -> bo
     {
         return true;
     }
-    !matches!(gridcraft_core::parse::parse_input(t, sys).value, Value::Text(ref x) if x.as_ref() == t)
+    !matches!(gridcraft_core::parse::parse_input_with_order(t, sys, order).value, Value::Text(ref x) if x.as_ref() == t)
 }
 
 /// What the cell editor and the formula bar start from. Same as `Cell::input_text`, except that a
@@ -74,19 +74,26 @@ fn text_needs_quote_prefix(t: &str, sys: gridcraft_core::date::DateSystem) -> bo
 pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     let raw = sheet.input_text(c);
     let Some(cell) = sheet.cell(c) else { return raw };
-    if let Value::Text(t) = &cell.value
-        && cell.formula.is_none()
-        && wb.styles.get(cell.style).num_fmt.as_str() != "@"
-        && text_needs_quote_prefix(t, wb.date_system)
-    {
-        return format!("'{raw}");
-    }
-    let Value::Number(n) = &cell.value else { return raw };
     let code = wb.styles.get(cell.style).num_fmt.as_str();
-    if cell.formula.is_some() || !parsed(code).is_date() {
+    let Value::Number(n) = &cell.value else {
+        if let Value::Text(t) = &cell.value
+            && cell.formula.is_none()
+            && code != "@"
+        {
+            let order = parsed(code).date_order().unwrap_or(gridcraft_core::DateOrder::Mdy);
+            if text_needs_quote_prefix(t, wb.date_system, order) {
+                return format!("'{raw}");
+            }
+        }
+        return raw;
+    };
+    let numfmt = parsed(code);
+    if cell.formula.is_some() || !numfmt.is_date() {
         return raw;
     }
-    let reads_back = |s: &str| matches!(gridcraft_core::parse::parse_input(s, wb.date_system).value, Value::Number(m) if (m - n).abs() < 1e-9);
+    let order = numfmt.date_order().unwrap_or(gridcraft_core::DateOrder::Mdy);
+    let reads_back =
+        |s: &str| matches!(gridcraft_core::parse::parse_input_with_order(s, wb.date_system, order).value, Value::Number(m) if (m - n).abs() < 1e-9);
     let shown = format(&cell.value, code, wb).text;
     if reads_back(&shown) {
         return shown;
