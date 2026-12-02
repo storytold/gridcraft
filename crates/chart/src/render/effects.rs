@@ -820,10 +820,13 @@ mod tests {
                 ..Default::default()
             };
             let out = backdrop(&shape, [0, 0, 0, 255], &effects);
-            let ys: Vec<f32> = out.iter().flat_map(|p| match p {
-                Prim::Polygon { pts, .. } => pts.iter().map(|q| q[1]).collect::<Vec<_>>(),
-                _ => Vec::new(),
-            });
+            let ys: Vec<f32> = out
+                .iter()
+                .flat_map(|p| match p {
+                    Prim::Polygon { pts, .. } => pts.iter().map(|q| q[1]).collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                })
+                .collect();
             (out.len(), ys.iter().copied().fold(f32::NEG_INFINITY, f32::max))
         };
         let (near, near_bottom) = edges(1.0, 100.0);

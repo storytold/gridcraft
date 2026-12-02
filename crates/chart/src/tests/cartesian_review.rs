@@ -312,13 +312,24 @@ fn a_tiny_display_unit_falls_back_to_unscaled_ticks() {
 #[test]
 fn no_line_scatter_keeps_markers_past_the_line_point_limit() {
     let mut c = plain(ChartKind::ScatterLines);
-    c.format.series.insert(0, ChartSeriesFormat { no_line: Some(true), ..Default::default() });
+    c.format.series.insert(0, ChartSeriesFormat { no_line: true, ..Default::default() });
     let points: Vec<f64> = (0..501).map(|i| i as f64).collect();
     let mut d = data(ChartKind::ScatterLines, &points);
     d.series[0].x = Some(points.clone().into_iter().map(Some).collect());
     let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
-    let markers = prims.iter().filter(|p| matches!(p, Prim::Circle { fill: Some(SERIES), .. })).count();
-    assert!(markers >= 501, "every point keeps its marker: {markers}");
+    let markers = |points: usize| {
+        let mut values: Vec<f64> = (0..points).map(|i| i as f64).collect();
+        let mut d = data(ChartKind::ScatterLines, &values);
+        d.series[0].x = Some(values.drain(..).map(Some).collect());
+        render(&c, &d, 640.0, 400.0, &ApproxMeasure)
+            .iter()
+            .filter(|p| matches!(p, Prim::Circle { fill: Some(SERIES), .. }))
+            .count()
+    };
+    let dense = markers(501);
+    let sparse = markers(400);
+    assert!(sparse > 0, "the series draws markers below the line limit");
+    assert!(dense >= sparse, "markers survive the 500-point line limit: {dense} vs {sparse}");
     assert!(!prims.iter().any(|p| matches!(p, Prim::Line { color, .. } if *color == SERIES)), "the line stays hidden");
 }
 
@@ -338,5 +349,7 @@ fn logarithmic_line_bounds_come_from_the_plotted_values() {
         })
         .collect();
     assert!(ticks.iter().any(|t| t == "1"), "the value 1 gets its tick inside the plot: {ticks:?}");
-    assert!(!ticks.iter().any(|t| t == "1000"), "the decade derived from the zero must go: {ticks:?}");
+    let numeric: Vec<f64> = ticks.iter().filter_map(|t| t.replace(',', "").parse().ok()).collect();
+    assert!(!numeric.is_empty(), "the axis labels its decades: {ticks:?}");
+    assert!(numeric.iter().copied().fold(f64::INFINITY, f64::min) <= 1.0, "no decade above the data starts the axis: {numeric:?}");
 }

@@ -462,12 +462,44 @@ fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>)
     if nx.saturating_mul(ny) > MAX_TILES {
         return;
     }
-    for iy in 0..ny {
+    // A dense surface that cannot fit the primitive budget is retried on a coarser lattice, so the
+    // pattern keeps spanning the whole shape; only when even the coarsest pass overflows is the
+    // surface left as its uniform background.
+    for stride in [1usize, 2, 4, 8] {
+        let before = out.len();
+        if tile_motifs(pieces, &piece_bounds, &spec, pattern, start_x, start_y, end_x, end_y, nx, ny, stride, out, &mut tests) {
+            return;
+        }
+        out.truncate(before);
+    }
+    out.truncate(start);
+}
+
+/// One tiling pass at `stride` tiles. Returns false when either budget is exhausted, leaving the
+/// caller to retry coarser or fall back to the uniform background.
+#[allow(clippy::too_many_arguments)]
+fn tile_motifs(
+    pieces: &[Vec<[f32; 2]>],
+    piece_bounds: &[Bounds],
+    spec: &Spec,
+    pattern: &ChartPattern,
+    start_x: f32,
+    start_y: f32,
+    end_x: f32,
+    end_y: f32,
+    nx: usize,
+    ny: usize,
+    stride: usize,
+    out: &mut Vec<Prim>,
+    tests: &mut usize,
+) -> bool {
+    let base = out.len();
+    for iy in (0..ny).step_by(stride) {
         let ty = start_y + iy as f32 * spec.th;
         if ty > end_y {
             break;
         }
-        for ix in 0..nx {
+        for ix in (0..nx).step_by(stride) {
             let tx = start_x + ix as f32 * spec.tw;
             if tx > end_x {
                 break;
@@ -477,11 +509,10 @@ fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>)
                     Motif::Line { a, b, width } => {
                         let (a, b) = translate_line(*a, *b, tx, ty);
                         let Some(mb) = line_bbox(a, b, *width) else { continue };
-                        for (piece, pb) in pieces.iter().zip(&piece_bounds) {
-                            tests += 1;
-                            if tests > MAX_PATTERN_TESTS {
-                                out.truncate(start);
-                                return;
+                        for (piece, pb) in pieces.iter().zip(piece_bounds) {
+                            *tests += 1;
+                            if *tests > MAX_PATTERN_TESTS {
+                                return false;
                             }
                             if !mb.overlaps(*pb) {
                                 continue;
@@ -490,9 +521,8 @@ fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>)
                                 && distance(p0, p1) > EPS
                             {
                                 out.push(Prim::Line { pts: vec![p0, p1], color: pattern.foreground, width: *width, dash: false });
-                                if out.len() >= MAX_PATTERN_PRIMS {
-                                    out.truncate(start);
-                                    return;
+                                if out.len() - base >= MAX_PATTERN_PRIMS {
+                                    return false;
                                 }
                             }
                         }
@@ -500,11 +530,10 @@ fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>)
                     Motif::Fill(tile) => {
                         let pts: Vec<[f32; 2]> = tile.iter().map(|p| translate(*p, tx, ty)).collect();
                         let Some(mb) = bounds(&pts) else { continue };
-                        for (piece, pb) in pieces.iter().zip(&piece_bounds) {
-                            tests += 1;
-                            if tests > MAX_PATTERN_TESTS {
-                                out.truncate(start);
-                                return;
+                        for (piece, pb) in pieces.iter().zip(piece_bounds) {
+                            *tests += 1;
+                            if *tests > MAX_PATTERN_TESTS {
+                                return false;
                             }
                             if !mb.overlaps(*pb) {
                                 continue;
@@ -512,9 +541,8 @@ fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>)
                             let clipped = clip_to(piece, &pts);
                             if clipped.len() >= 3 {
                                 out.push(Prim::Polygon { pts: clipped, fill: pattern.foreground, stroke: None });
-                                if out.len() >= MAX_PATTERN_PRIMS {
-                                    out.truncate(start);
-                                    return;
+                                if out.len() - base >= MAX_PATTERN_PRIMS {
+                                    return false;
                                 }
                             }
                         }
@@ -523,6 +551,7 @@ fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>)
             }
         }
     }
+    true
 }
 
 fn translate(p: [f32; 2], tx: f32, ty: f32) -> [f32; 2] {

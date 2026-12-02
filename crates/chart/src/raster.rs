@@ -489,7 +489,7 @@ mod tests {
         // One 8x8 RGBA payload (256 bytes) fits: both tiles of the first picture draw, the second
         // picture is dropped instead of being decoded and retained.
         let pixels = rasterize_with_budget(&prims, 24, 8, [0, 0, 0, 255], 300);
-        let at = |x: usize| (x * 4);
+        let at = |x: usize| x * 4;
         assert_eq!(&pixels[at(2)..at(2) + 4], &[255, 0, 0, 255][..], "the first tile draws");
         assert_eq!(&pixels[at(10)..at(10) + 4], &[255, 0, 0, 255][..], "the shared payload draws again");
         assert_eq!(&pixels[at(18)..at(18) + 4], &[0, 0, 0, 255][..], "the second payload is dropped");

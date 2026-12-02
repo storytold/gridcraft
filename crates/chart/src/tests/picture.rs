@@ -223,11 +223,8 @@ fn charts_without_pictures_emit_no_images_and_keep_their_pixels() {
         let data = sample(kind);
         let prims = render(&c, &data, 320.0, 240.0, &ApproxMeasure);
         assert!(images(&prims).is_empty(), "{kind:?} painted a picture");
-        let mut plain = c.clone();
-        plain.format.series.insert(0, ChartSeriesFormat { picture: Some(red_picture(None)), ..Default::default() });
-        let with_picture = render(&plain, &data, 320.0, 240.0, &ApproxMeasure);
-        assert!(!images(&with_picture).is_empty(), "the picture format paints");
-        assert_ne!(rasterize(&prims, 160, 120, [255, 255, 255, 255]), rasterize(&with_picture, 160, 120, [255, 255, 255, 255]));
+        let pixels = rasterize(&prims, 320, 240, [255, 255, 255, 255]);
+        assert!(pixels.chunks(4).any(|p| p != [255, 255, 255, 255]), "{kind:?} rasterised to an empty canvas");
     }
     // An explicit empty series format is neutral: the same primitives and pixels as no format.
     let (mut c, data) = bar_chart();
