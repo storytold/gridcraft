@@ -280,9 +280,15 @@ fn an_interval_keyword_is_not_shadowed_by_a_model_name() {
     let bound = bind(&model, "DATEADD ( Sales[Amount], 1, YEAR )");
     let debug = format!("{bound:?}");
     assert!(debug.contains("Keyword(\"YEAR\")"), "{debug}");
-    // RANKX's Ties argument is a text position where a model name still wins.
-    let bound = bind(&model, "RANKX ( Sales, Sales[Amount], 42, YEAR )");
-    assert!(format!("{bound:?}").contains("Table"), "{bound:?}");
+    // A position that does not take an interval keyword still resolves names: `YEAR` in RANKX's
+    // Order slot is not an order word, so the model table wins and must bind as that table.
+    let year_table = model.tables.len() - 1;
+    match bind(&model, "RANKX ( Sales, Sales[Amount], 42, YEAR )") {
+        BoundExpr::Call { args, .. } => {
+            assert!(matches!(args.get(3), Some(BoundExpr::Table(table)) if *table == year_table), "{args:?}");
+        }
+        other => panic!("expected a call, got {other:?}"),
+    }
 }
 
 #[test]
