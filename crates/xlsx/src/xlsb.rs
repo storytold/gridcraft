@@ -303,6 +303,9 @@ pub(crate) fn remap_external_formula(text: &str, remap: &[Option<usize>]) -> Res
     let mut out: Option<String> = None;
     let mut copied = 0;
     for (span, old) in gridcraft_formula::workbook_reference_ordinals(text) {
+        if old == 0 {
+            continue;
+        }
         let Some(&Some(new_n)) = remap.get(old) else {
             return Err(());
         };

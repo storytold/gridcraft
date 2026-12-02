@@ -586,6 +586,17 @@ fn xlsb_external_book_formulas_and_names_decode_and_roundtrip_through_xlsx() {
 }
 
 #[test]
+fn xlsb_external_link_remapping_keeps_current_workbook_references() {
+    let remap = &[None, None, Some(1)];
+    assert_eq!(crate::xlsb::remap_external_formula("[0]Budget$!A1+[0]!Total", remap), Ok(None));
+    assert_eq!(
+        crate::xlsb::remap_external_formula("[0]Budget$!A1+[2]Budget$!B2+[0]!Total", remap),
+        Ok(Some("[0]Budget$!A1+[1]Budget$!B2+[0]!Total".into()))
+    );
+    assert_eq!(crate::xlsb::remap_external_formula("[0]Budget$!A1+[1]Budget$!B2", remap), Err(()));
+}
+
+#[test]
 fn xlsb_external_link_ordinals_preserve_missing_slots_on_xlsx_save() {
     let mut wb_records = record(131, &[]);
     let mut props = 0u32.to_le_bytes().to_vec();
