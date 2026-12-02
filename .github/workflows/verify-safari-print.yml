@@ -1,0 +1,72 @@
+name: Verify Safari print output
+on:
+  push:
+    branches: [verify/gridcraft-safari-output-4859]
+permissions:
+  contents: read
+jobs:
+  safari-print:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      CARGO_PROFILE_DEV_DEBUG: 0
+      PYTHONDONTWRITEBYTECODE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: e0646e91ad432c43358137d0d894877216fa91ed
+          path: shared
+      - name: Enable the documented Safari WebDriver mode
+        run: |
+          set -o pipefail
+          mkdir -p browser-capture
+          {
+            sw_vers
+            stat -f 'Console user: %Su' /dev/console
+            /usr/bin/safaridriver --version
+            python3 - <<'PY'
+          import subprocess
+
+          command = ["/usr/bin/safaridriver", "--enable"]
+          first = subprocess.run(command, timeout=30)
+          if first.returncode:
+              subprocess.run(["sudo", "-n", *command], timeout=30, check=True)
+          PY
+          } 2>&1 | tee browser-capture/safari-enablement.log
+      - name: Build the existing WebAssembly browser print probe
+        working-directory: .github/print-probe
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          cp ../../shared/Cargo.lock Cargo.lock
+          cargo build --target wasm32-unknown-unknown
+          case $(uname -m) in
+            arm64) host=aarch64-apple-darwin; checksum=81d4a23d56b3c3eb8187658329116d50e0b228a93b343825fb71f70179051cd1 ;;
+            x86_64) host=x86_64-apple-darwin; checksum=7e028879a68ec53dae14048b55cc5215f6df75b17a9c1426fac8fa086d3202fd ;;
+            *) exit 1 ;;
+          esac
+          directory="wasm-bindgen-0.2.129-$host"
+          archive="$RUNNER_TEMP/$directory.tar.gz"
+          curl --fail --location --silent --show-error "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.129/$directory.tar.gz" -o "$archive"
+          echo "$checksum  $archive" | shasum -a 256 -c
+          tar -xf "$archive" -C "$RUNNER_TEMP" "$directory/wasm-bindgen"
+          "$RUNNER_TEMP/$directory/wasm-bindgen" --target web --out-dir pkg target/wasm32-unknown-unknown/debug/browser_print_probe.wasm
+      - name: Verify the native Safari preview and capture its output
+        run: |
+          set -euo pipefail
+          brew install cups poppler
+          python3 -m venv "$RUNNER_TEMP/safari-probe-venv"
+          python="$RUNNER_TEMP/safari-probe-venv/bin/python"
+          "$python" -m pip install Pillow==12.0.0 reportlab==4.4.4 selenium==4.38.0
+          bash .github/print-probe/mac-safari-capture.sh "$python"
+      - name: Preserve output or the native-access diagnostic
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: safari-print-output
+          path: browser-capture
+          if-no-files-found: warn
+          retention-days: 7
