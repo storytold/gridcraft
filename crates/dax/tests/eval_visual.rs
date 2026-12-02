@@ -501,23 +501,3 @@ fn first_and_last_apply_the_blanks_policy_without_an_order_clause() {
     assert_eq!(run("ADDCOLUMNS(Sales, \"R\", FIRST(Sales[V], ROWS, \"LAST\"))"), Scalar::Integer(5));
     assert_eq!(run("ADDCOLUMNS(Sales, \"R\", FIRST(Sales[V], ROWS, \"FIRST\"))"), Scalar::Blank);
 }
-
-#[test]
-fn debug_bound_first_reset() {
-    let mut model = DataModel {
-        tables: vec![ModelTable {
-            name: "Axis".into(),
-            columns: vec![
-                ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
-                ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
-            ],
-            rows: vec![vec![Scalar::Integer(2), Scalar::Integer(90)]],
-        }],
-        relationships: vec![],
-        measures: vec![],
-    };
-    model.parse_formulas().expect("model parses");
-    let expr = parse_expression("ADDCOLUMNS(Axis, \"R\", FIRST(Axis[Amount], ROWS, 1))").expect("parses");
-    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
-    eprintln!("BOUND: {bound:?}");
-}
