@@ -284,11 +284,15 @@ fn xsearch(x: &Value, hay: &[Value], match_mode: i64, search_mode: i64) -> R<Opt
         return Ok(None);
     }
     // Best candidate: the largest value below (mode -1) or smallest above (mode 1).
+    // Entries of another type are skipped, except that every number sorts below text, so a text
+    // needle's next smaller entry can be a number. Observed in Excel: `XMATCH("z",{1,2,3},-1)` and
+    // `XMATCH("",{1,2,3},-1)` are 3, and `XLOOKUP("z",{1,2,3},{10,20,30},999,-1)` is 30.
+    let numbers_below = match_mode == -1 && search_mode == 1 && matches!(x, Value::Text(_));
     let order: Box<dyn Iterator<Item = usize>> = if reverse { Box::new((0..hay.len()).rev()) } else { Box::new(0..hay.len()) };
     let mut best: Option<usize> = None;
     for i in order {
         let Some(v) = hay.get(i) else { continue };
-        if !same_type(x, v) {
+        if !same_type(x, v) && !(numbers_below && matches!(v, Value::Number(_))) {
             continue;
         }
         let o = lookup_order(v, x);
@@ -827,6 +831,20 @@ mod tests {
         close(ev("XMATCH", vec![empty(), zero(), n(0.0), n(2.0)]), 1.0);
         close(ev("MATCH", vec![blank(), numbers(), n(0.0)]), 1.0);
         close(ev("XMATCH", vec![empty(), numbers()]), 1.0);
+    }
+
+    /// Next smaller match of a text needle over numbers: text sorts above every number, so the
+    /// largest number is the match. Observed in Excel (#4051); the same-type rows are controls.
+    #[test]
+    fn xmatch_next_smaller_text_over_numbers() {
+        let nums = || av(row(&[1.0, 2.0, 3.0]));
+        let vals = || av(row(&[10.0, 20.0, 30.0]));
+        close(ev("XMATCH", vec![t("z"), nums(), n(-1.0)]), 3.0);
+        close(ev("XMATCH", vec![t(""), nums(), n(-1.0)]), 3.0);
+        close(ev("XLOOKUP", vec![t("z"), nums(), vals(), n(999.0), n(-1.0)]), 30.0);
+        close(ev("XMATCH", vec![n(2.0), nums(), n(-1.0)]), 2.0);
+        close(ev("XLOOKUP", vec![n(2.0), nums(), vals(), n(999.0), n(-1.0)]), 20.0);
+        close(ev("XMATCH", vec![t("z"), av(arr(vec![vec![tv("a"), tv("b"), tv("c")]])), n(-1.0)]), 3.0);
     }
 
     /// Lookups compare numbers exactly, unlike `=` (15 significant digits). Observed in Excel 365.
