@@ -201,7 +201,7 @@ fn textured_mesh_point_widths(h: &egui_kittest::Harness<'static, SheetApp>) -> V
         .iter()
         .find_map(|s| match &s.shape {
             Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() && mesh.vertices.len() >= 4 => {
-                Some(mesh.vertices.chunks_exact(2).map(|pair| (pair[0].pos - pair[1].pos).length()).collect())
+                Some(mesh.vertices.as_chunks::<2>().0.iter().map(|pair| (pair[0].pos - pair[1].pos).length()).collect())
             }
             _ => None,
         })
