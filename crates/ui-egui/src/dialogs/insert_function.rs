@@ -115,10 +115,10 @@ pub(super) fn insert_function(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dia
             .active()
             .map(|doc| crate::formula_locale::completion_name(&f.name, locale, &doc.wb, doc.wb.active_sheet()))
             .unwrap_or(&f.name);
-        let cur = app.editor.as_ref().map(|e| e.text.clone());
+        let cur = app.editor.as_ref().filter(|e| e.is_formula()).map(|e| e.text.clone());
         let text = match cur {
-            Some(t) if t.starts_with('=') => format!("{t}{n}("),
-            _ => format!("={n}("),
+            Some(t) => format!("{t}{n}("),
+            None => format!("={n}("),
         };
         app.begin_edit(Some(text), false);
     }

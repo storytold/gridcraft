@@ -207,3 +207,53 @@ fn code_editor_indents_and_keeps_indentation() {
     h.run_steps(1);
     assert_eq!(h.state().text, "if x:\n    y = 1\n        z");
 }
+
+#[test]
+fn leading_plus_points_with_arrows_commits_canonical_formula_and_bare_plus_stays_text() {
+    let mut session = blank();
+    session.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    session.execute("cell.set", json!({"cell": "B1", "input": "20"})).unwrap();
+    session.execute("cell.set", json!({"cell": "C1", "input": "'+Total"})).unwrap();
+    session.execute("selection.set", json!({"cell": "C2"})).unwrap();
+    let mut h = harness(session);
+
+    // Typing bare `+` on C2 (below text "+Total") enters point mode without column AutoComplete,
+    // and pressing Enter commits literal `+` as text.
+    type_text(&mut h, "+");
+    assert!(h.state().editor.as_ref().is_some_and(|ed| ed.can_point() && ed.completion.is_none()));
+    h.input_mut().events.extend(key(Key::Enter, Modifiers::NONE));
+    h.run_steps(2);
+    let c2 = CellRef::parse("C2").unwrap();
+    let d = h.state().session.active().unwrap();
+    assert_eq!(d.wb.active().unwrap().value(c2), Value::text("+"));
+
+    // On C1, keypad-style `+`, ArrowLeft, ArrowLeft (A1), `+`, ArrowLeft (B1), Enter builds `+A1+B1`,
+    // commits canonical `=+A1+B1` evaluating to 30, and F2 prefills `=+A1+B1`.
+    h.state_mut().session.execute("selection.set", json!({"cell": "C1"})).unwrap();
+    h.run_steps(2);
+    type_text(&mut h, "+");
+    h.input_mut().events.extend(key(Key::ArrowLeft, Modifiers::NONE));
+    h.run_steps(2);
+    h.input_mut().events.extend(key(Key::ArrowLeft, Modifiers::NONE));
+    h.run_steps(2);
+    assert_eq!(h.state().editor.as_ref().map(|ed| ed.text.as_str()), Some("+A1"));
+    type_text(&mut h, "+");
+    h.input_mut().events.extend(key(Key::ArrowLeft, Modifiers::NONE));
+    h.run_steps(2);
+    assert_eq!(h.state().editor.as_ref().map(|ed| ed.text.as_str()), Some("+A1+B1"));
+    h.input_mut().events.extend(key(Key::Enter, Modifiers::NONE));
+    h.run_steps(2);
+
+    let c1 = CellRef::parse("C1").unwrap();
+    let d = h.state().session.active().unwrap();
+    let sh = d.wb.active().unwrap();
+    assert_eq!(sh.value(c1), Value::Number(30.0));
+    assert_eq!(sh.cell(c1).map(|c| c.input_text()).as_deref(), Some("=+A1+B1"));
+
+    // Selecting C1 and pressing F2 prefills the canonical `=`-prefixed formula.
+    h.state_mut().session.execute("selection.set", json!({"cell": "C1"})).unwrap();
+    h.run_steps(2);
+    h.input_mut().events.extend(key(Key::F2, Modifiers::NONE));
+    h.run_steps(2);
+    assert_eq!(h.state().editor.as_ref().map(|ed| ed.text.as_str()), Some("=+A1+B1"));
+}

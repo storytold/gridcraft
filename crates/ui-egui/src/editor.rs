@@ -301,11 +301,12 @@ impl EditState {
     }
 
     /// Whether the text is a formula (never in Python mode: there it is code).
+    ///
+    /// Uses the shared [`gridcraft_engine::core::parse::starts_formula`] rule, plus a bare `+` or
+    /// `-` while typing so point mode starts immediately on the first keypad press (as after `=`);
+    /// committing a bare `+` or `-` without pointing still enters text in the engine.
     pub fn is_formula(&self) -> bool {
-        !self.python
-            && (self.text.starts_with('=')
-                || (self.text.starts_with('+') && self.text.len() > 1)
-                || (self.text.starts_with('-') && self.text.len() > 1 && !self.text[1..].starts_with(|c: char| c.is_ascii_digit())))
+        !self.python && (self.text == "+" || self.text == "-" || gridcraft_engine::core::parse::starts_formula(&self.text))
     }
 
     fn byte_caret(&self) -> usize {
@@ -578,7 +579,7 @@ pub fn ref_is_on_sheet(ref_sheet: Option<&str>, origin: &str, shown: &str) -> bo
 /// Excel-style AutoComplete: the one distinct text entry in the same column (contiguous data
 /// above and below) that starts with `typed` (case-insensitive). `None` when ambiguous.
 pub fn column_completion(sheet: &gridcraft_engine::model::Sheet, at: CellRef, typed: &str) -> Option<String> {
-    if typed.is_empty() || typed.starts_with('=') || typed.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-') {
+    if typed.is_empty() || typed.starts_with(['=', '+']) || typed.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-') {
         return None;
     }
     let lower = typed.to_lowercase();
@@ -848,5 +849,37 @@ mod tests {
         assert_eq!(formula_refs(&edit.text).iter().map(|r| r.2.a1()).collect::<Vec<_>>(), ["C:C", "E:E"]);
         assert_eq!(edit.point, Some((9, 12)));
         assert!(edit.can_point());
+    }
+
+    #[test]
+    fn leading_plus_and_minus_enter_point_mode_immediately() {
+        // #4945: keypad entry starts with `+` and points to cells before any second character is typed.
+        let mut e = EditState::new(1, 0, CellRef::new(0, 2), "+".into(), true, false);
+        assert!(e.is_formula());
+        assert!(e.can_point());
+        e.insert_ref("A1");
+        assert_eq!(e.text, "+A1");
+        e.text.push('+');
+        e.caret += 1;
+        e.point = None;
+        assert!(e.can_point());
+        e.insert_ref("B1");
+        assert_eq!(e.text, "+A1+B1");
+        assert_eq!(formula_refs(&e.text).iter().map(|r| r.2.a1()).collect::<Vec<_>>(), ["A1", "B1"]);
+
+        // Bare `-` and signed-number expressions like `-5+` also point; standalone signed numbers do not.
+        let minus = EditState::new(1, 0, CellRef::new(0, 2), "-".into(), true, false);
+        assert!(minus.is_formula() && minus.can_point());
+        let neg_expr = EditState::new(1, 0, CellRef::new(0, 2), "-5+".into(), true, false);
+        assert!(neg_expr.is_formula() && neg_expr.can_point());
+        for num in ["+5", "-5"] {
+            let s = EditState::new(1, 0, CellRef::new(0, 2), num.into(), true, false);
+            assert!(!s.is_formula(), "{num}");
+            assert!(!s.can_point(), "{num}");
+        }
+        // Leading `+` never triggers column text AutoComplete.
+        let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
+        sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("+Total")));
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "+"), None);
     }
 }

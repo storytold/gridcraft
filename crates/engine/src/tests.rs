@@ -422,6 +422,78 @@ fn a_leading_plus_or_minus_starts_a_formula() {
 }
 
 #[test]
+fn leading_plus_formulas_match_equals_and_roundtrip() {
+    // #4945: `+A1+B1` evaluates identically to `=A1+B1`, shows canonical `=`-prefixed form in
+    // display/edit surfaces, covers unary chains / non-leading `+` / lone `+` / `+5`, and
+    // round-trips through XLSX and JSON as normal formulas.
+    let mut s = s();
+    let input = |s: &Session, a: &str| s.doc().unwrap().wb.active().unwrap().cell(CellRef::parse(a).unwrap()).map(|c| c.input_text());
+    let edit = |s: &Session, a: &str| {
+        let d = s.doc().unwrap();
+        crate::display::edit_text(&d.wb, d.wb.active().unwrap(), CellRef::parse(a).unwrap())
+    };
+    s.execute("cell.set", json!({"cell": "A1", "input": "12"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "30"})).unwrap();
+
+    // `+A1+B1` equals `=A1+B1` on the same sheet; unary chains match their `=` counterparts.
+    s.execute("cell.set", json!({"cell": "C1", "input": "+A1+B1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "=A1+B1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C2", "input": "++A1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D2", "input": "=++A1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C3", "input": "+-A1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D3", "input": "=+-A1"})).unwrap();
+    assert_eq!(v(&s, "C1"), v(&s, "D1"));
+    assert_eq!(v(&s, "C1"), Value::Number(42.0));
+    assert_eq!(v(&s, "C2"), v(&s, "D2"));
+    assert_eq!(v(&s, "C2"), Value::Number(12.0));
+    assert_eq!(v(&s, "C3"), v(&s, "D3"));
+    assert_eq!(v(&s, "C3"), Value::Number(-12.0));
+    for (cell, expected) in [("C1", "=+A1+B1"), ("C2", "=++A1"), ("C3", "=+-A1")] {
+        assert_eq!(input(&s, cell).as_deref(), Some(expected), "{cell} stored form");
+        assert_eq!(edit(&s, cell), expected, "{cell} edit prefill");
+    }
+
+    // Edge cases pinned to the existing `=` / `starts_formula` contract:
+    // `+5` is a signed numeric literal (5), lone `+` is text (whereas lone `=` errors), and text
+    // with `+` not at position 0 stays text unchanged.
+    s.execute("cell.set", json!({"cell": "E1", "input": "+5"})).unwrap();
+    assert_eq!(v(&s, "E1"), Value::Number(5.0));
+    assert!(!input(&s, "E1").is_some_and(|t| t.starts_with('=')));
+    s.execute("cell.set", json!({"cell": "E2", "input": "+"})).unwrap();
+    assert_eq!(v(&s, "E2"), Value::text("+"));
+    assert!(s.execute("cell.set", json!({"cell": "E2", "input": "="})).is_err());
+    for (cell, text) in [("E3", "a+b"), ("E4", "5+4"), ("E5", " +A1+B1")] {
+        s.execute("cell.set", json!({"cell": cell, "input": text})).unwrap();
+        assert_eq!(v(&s, cell), Value::text(text), "{text}");
+        assert!(!input(&s, cell).is_some_and(|t| t.starts_with('=')), "{text}");
+    }
+
+    // JSON workbook round-trip preserves canonical formula text and dynamic evaluation.
+    let json_saved = serde_json::to_string(&s.doc().unwrap().wb).unwrap();
+    let json_wb: gridcraft_model::Workbook = serde_json::from_str(&json_saved).unwrap();
+    let sh = json_wb.active().unwrap();
+    assert_eq!(sh.cell(CellRef::parse("C1").unwrap()).map(|c| c.input_text()).as_deref(), Some("=+A1+B1"));
+    assert_eq!(sh.cell(CellRef::parse("C2").unwrap()).map(|c| c.input_text()).as_deref(), Some("=++A1"));
+    assert_eq!(sh.cell(CellRef::parse("C3").unwrap()).map(|c| c.input_text()).as_deref(), Some("=+-A1"));
+
+    // XLSX round-trip preserves canonical formula form and recalculates after reload.
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    s.execute("file.open", json!({"name": "leading-plus.xlsx", "base64": saved["base64"]})).unwrap();
+    assert_eq!(input(&s, "C1").as_deref(), Some("=+A1+B1"));
+    assert_eq!(input(&s, "C2").as_deref(), Some("=++A1"));
+    assert_eq!(input(&s, "C3").as_deref(), Some("=+-A1"));
+    assert_eq!(v(&s, "C1"), Value::Number(42.0));
+    assert_eq!(v(&s, "C2"), Value::Number(12.0));
+    assert_eq!(v(&s, "C3"), Value::Number(-12.0));
+    // Updating A1 after reload proves the reloaded cell is a live formula, not a cached constant.
+    s.execute("cell.set", json!({"cell": "A1", "input": "100"})).unwrap();
+    assert_eq!(v(&s, "C1"), v(&s, "D1"));
+    assert_eq!(v(&s, "C1"), Value::Number(130.0));
+    assert_eq!(v(&s, "C2"), Value::Number(100.0));
+    assert_eq!(v(&s, "C3"), Value::Number(-100.0));
+}
+
+#[test]
 fn formulas_with_the_wrong_argument_count_are_refused_on_entry() {
     // #363: =DATEDIF(start, end) was stored and showed #VALUE!. Like Excel, entry refuses it and
     // the message gives the signature, so the missing unit argument is visible.
