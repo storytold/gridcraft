@@ -204,9 +204,13 @@ impl Writer {
         head
     }
 
-    /// Whether the run written last is the last thing in the output and has these properties.
+    /// Whether the run written last is the last thing in the output and has the same math properties. The fill is left
+    /// out: the shared reader does not tell runs apart by their DrawingML colour.
     fn follows_run_with(&self, head: &str) -> bool {
-        self.last.as_ref().is_some_and(|last| last.end == self.out.len() && self.out.get(last.start..last.text_at) == Some(head))
+        let math_properties = |head: &str| head.split("<a:rPr").next().map(str::to_owned);
+        self.last.as_ref().is_some_and(|last| {
+            last.end == self.out.len() && self.out.get(last.start..last.text_at).and_then(math_properties) == math_properties(head)
+        })
     }
 
     /// Writes a run. A function name (`separate` is set) that directly follows a run with the same
