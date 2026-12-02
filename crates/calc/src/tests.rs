@@ -3859,13 +3859,13 @@ fn deep_spill_owner_chain_suppressed_reader_settles_without_round_exhaustion() {
     for col in cols {
         t.set(&format!("{col}1"), "=SEQUENCE(3)");
     }
-    t.set("J1", "=SUM(I2:I3)");
+    t.set("J1", "=SUM(I2:I4)");
     assert_eq!(t.get("J1"), Value::Number(5.0));
 
-    for i in (0..cols.len()).rev() {
-        let cur = cols[i];
+    let mut changed = Vec::with_capacity(cols.len());
+    for (i, &cur) in cols.iter().enumerate() {
         let formula = if i == cols.len() - 1 {
-            "=IF(J1+SUM(H2:H3)>=0,SEQUENCE(3),1)".to_string()
+            "=IF(J1+SUM(H2:H3)>=0,SEQUENCE(4),1)".to_string()
         } else if i == 0 {
             "=IF(B1>=0,SEQUENCE(3),1)".to_string()
         } else {
@@ -3873,13 +3873,16 @@ fn deep_spill_owner_chain_suppressed_reader_settles_without_round_exhaustion() {
             let next = cols[i + 1];
             format!("=IF({next}1+SUM({prev}2:{prev}3)>=0,SEQUENCE(3),1)")
         };
-        t.set(&format!("{cur}1"), &formula);
+        t.wb.sheet_mut(0).unwrap().cells.set(c(&format!("{cur}1")), gridcraft_model::Cell::formula(gridcraft_model::Formula::new(&formula)));
+        changed.push((0, c(&format!("{cur}1"))));
     }
+    t.calc.cells_changed(&mut t.wb, &changed);
 
     let mut fresh = t.wb.clone();
     Calc::new().recalc_all(&mut fresh);
-    assert_eq!(t.get("J1"), Value::Number(5.0));
+    assert_eq!(t.get("J1"), Value::Number(9.0));
     assert_eq!(t.get("J1"), fresh.sheet(0).unwrap().value(c("J1")));
+    assert_eq!(t.wb.sheet(0).unwrap().spill_ranges.get(&c("I1")), fresh.sheet(0).unwrap().spill_ranges.get(&c("I1")));
 }
 
 #[test]
