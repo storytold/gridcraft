@@ -25,8 +25,33 @@ on run argv
     tell application "System Events"
         tell process "Safari"
             if not (exists window 1) then return "no-window"
-            if not (exists sheet 1 of window 1) then return "no-sheet"
-            set panel to sheet 1 of window 1
+            if actionName begins with "page:" then
+                set buttonName to text 6 thru -1 of actionName
+                repeat with browserWindow in windows
+                    if name of browserWindow is "Parent page control" then
+                        repeat with controlItem in entire contents of browserWindow
+                            if role of controlItem is "AXButton" then
+                                if name of controlItem is buttonName and enabled of controlItem then
+                                    click controlItem
+                                    return "clicked " & buttonName
+                                end if
+                            end if
+                        end repeat
+                    end if
+                end repeat
+                return "page-control-unavailable"
+            end if
+            set panel to missing value
+            repeat with browserWindow in windows
+                if exists sheet 1 of browserWindow then
+                    set panel to sheet 1 of browserWindow
+                    exit repeat
+                else if name of browserWindow is "Print" then
+                    set panel to browserWindow
+                    exit repeat
+                end if
+            end repeat
+            if panel is missing value then return "no-sheet"
             if actionName is "inspect" then return "print-sheet"
             set controls to entire contents of panel
             if actionName is "Print" then
@@ -71,16 +96,22 @@ def wait_sheet(name, visible):
             print(f"{name}: {state}", flush=True)
             return
         time.sleep(0.35)
+    snapshot(RESULTS / f"{name}-timeout.png")
     raise TimeoutError(f"{name}: expected Safari sheet visible={visible}; observed {state}")
+
+
+def snapshot(path):
+    result = subprocess.run(["/usr/sbin/screencapture", "-x", path], capture_output=True, text=True, timeout=10)
+    if result.returncode:
+        print(f"{path.name}: screen capture unavailable: {result.stderr.strip()}", flush=True)
+    return result.returncode == 0
 
 
 def preview(name, color):
     path = RESULTS / f"{name}.png"
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
-        result = subprocess.run(["/usr/sbin/screencapture", "-x", path], capture_output=True, text=True, timeout=10)
-        if result.returncode:
-            print(f"{name}: screen capture unavailable: {result.stderr.strip()}", flush=True)
+        if not snapshot(path):
             return
         with Image.open(path) as image:
             pixels = image.convert("RGB").resize((320, 240)).getdata()
@@ -96,6 +127,20 @@ def click_document(driver, name):
     WebDriverWait(driver, 30).until(EC.element_to_be_clickable((By.ID, name))).click()
     print(f"Safari WebDriver clicked {name}", flush=True)
     wait_sheet(name, True)
+
+
+def click_in_safari(name):
+    label = {"control": "Print parent", "first": "Print first PDF", "second": "Print second PDF"}[name]
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        state = native_sheet(f"page:{label}")
+        if state == f"clicked {label}":
+            print(f"Safari accessibility clicked {name}", flush=True)
+            wait_sheet(name, True)
+            return
+        time.sleep(0.35)
+    snapshot(RESULTS / f"{name}-control-timeout.png")
+    raise TimeoutError(f"regular Safari did not expose a clickable {label} control; observed {state}")
 
 
 def capture_output(spool, before):
@@ -115,6 +160,20 @@ def capture_output(spool, before):
     raise TimeoutError("the isolated IPP printer received no complete Safari PDF")
 
 
+def exercise(spool, click):
+    before = set(spool.glob("*.pdf"))
+    for name, color in [("control", (240, 185, 20)), ("first", COLORS["first"][0])]:
+        click(name)
+        preview(name, color)
+        assert native_sheet("Cancel") == "clicked Cancel"
+        wait_sheet(f"{name}-cancelled", False)
+        assert set(spool.glob("*.pdf")) == before, f"cancelling {name} created a PDF"
+    click("second")
+    preview("second", COLORS["second"][0])
+    assert native_sheet("Print") == "clicked Print"
+    capture_output(spool, before)
+
+
 def main():
     spool = Path(os.environ["SAFARI_IPP_SPOOL"])
     for name, colors in COLORS.items():
@@ -123,6 +182,11 @@ def main():
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{server.server_port}/"
+        if os.environ.get("SAFARI_MODE") == "regular":
+            print("Starting regular Safari through Launch Services", flush=True)
+            subprocess.run(["/usr/bin/open", "-a", "Safari", url], check=True, timeout=15)
+            exercise(spool, click_in_safari)
+            return
         with webdriver.Safari(service=Service(executable_path="/usr/bin/safaridriver")) as driver:
             print("Safari", driver.capabilities["browserVersion"], flush=True)
             driver.set_page_load_timeout(30)
@@ -130,17 +194,7 @@ def main():
             WebDriverWait(driver, 30).until(EC.element_to_be_clickable((By.ID, "first")))
             driver.save_screenshot(str(RESULTS / "safari-wasm-page.png"))
             print("Safari loaded the shared WebAssembly entry point and enabled both PDF controls", flush=True)
-            before = set(spool.glob("*.pdf"))
-            for name, color in [("control", (240, 185, 20)), ("first", COLORS["first"][0])]:
-                click_document(driver, name)
-                preview(name, color)
-                assert native_sheet("Cancel") == "clicked Cancel"
-                wait_sheet(f"{name}-cancelled", False)
-                assert set(spool.glob("*.pdf")) == before, f"cancelling {name} created a PDF"
-            click_document(driver, "second")
-            preview("second", COLORS["second"][0])
-            assert native_sheet("Print") == "clicked Print"
-            capture_output(spool, before)
+            exercise(spool, functools.partial(click_document, driver))
 
 
 if __name__ == "__main__":
