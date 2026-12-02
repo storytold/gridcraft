@@ -196,6 +196,13 @@ fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap)
     names
 }
 
+/// Writes a kept part graph owned by a table (the `queryTable` part the table part defines) and
+/// returns the table part's relationships for its own `.rels` part.
+pub fn write_table_rels(out: &mut Out, p: &Preserved) -> String {
+    let names = write_parts(out, &p.parts);
+    part_rels_xml(&p.rels, &names)
+}
+
 /// Adds the owner's relationships; returns old id → new id.
 pub(super) fn attach(rels: &mut Rels, list: &[PreservedRel], names: &NameMap) -> HashMap<String, String> {
     let mut ids = HashMap::new();

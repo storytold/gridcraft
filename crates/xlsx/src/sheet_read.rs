@@ -207,7 +207,7 @@ fn map_craft_error(e: craft_xlsx::CellError) -> CellError {
 
 /// Reads the sheet part `part`, with the VML shape numbers of the form controls read into the
 /// model (pass-through keeps the other controls).
-pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, crate::controls::ReadControls), IoError> {
+pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, crate::controls::ReadControls, Vec<String>), IoError> {
     if !cx.pkg.has(part) {
         return Err(IoError::Format(format!("missing part {part}")));
     }
@@ -246,7 +246,7 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     let total_cells: u64 = rows.iter().map(|r| r.cells.len() as u64).sum();
     if sheet_part.dropped_cells > 0 && sheet_part.dropped_cells.saturating_add(total_cells) > crate::xml::MAX_XML_NODES as u64 {
         cx.warn(format!("sheet \"{name}\" is damaged: more than {} cells", crate::xml::MAX_XML_NODES));
-        return Ok((Sheet::new(name), Default::default()));
+        return Ok((Sheet::new(name), Default::default(), Vec::new()));
     }
     let too_many_merges = sheet_part.merges.len() > crate::xml::MAX_XML_NODES;
     if too_many_merges {
@@ -265,8 +265,8 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     apply_craft_sheet_part(cx, &sheet_part, &rels, name, too_many_merges, &mut sheet)?;
     let root = from_craft_el(&sheet_part.root);
     let read_controls = read_form_controls(cx, &root, &rels, &mut sheet);
-    read_sheet_notes_and_tables(cx, &sheet_part, &rels, &mut sheet)?;
-    Ok((sheet, read_controls))
+    let table_parts = read_sheet_notes_and_tables(cx, &sheet_part, &rels, &mut sheet)?;
+    Ok((sheet, read_controls, table_parts))
 }
 
 fn apply_craft_sheet_part(
@@ -397,12 +397,14 @@ fn apply_craft_sheet_part(
     Ok(())
 }
 
-fn read_sheet_notes_and_tables(cx: &mut Ctx<'_>, sp: &CraftSheetPart, rels: &[Rel], sheet: &mut Sheet) -> Result<(), IoError> {
+fn read_sheet_notes_and_tables(cx: &mut Ctx<'_>, sp: &CraftSheetPart, rels: &[Rel], sheet: &mut Sheet) -> Result<Vec<String>, IoError> {
     let tables = cx.pkg.craft_mut().tables(sp).map_err(craft_error)?;
-    for (_, t) in tables {
+    let mut table_parts = Vec::with_capacity(tables.len());
+    for (part, t) in tables {
         let mut model = parts::from_craft_table(cx, &t);
         model.id = cx.next_object_id();
         sheet.tables.push(model);
+        table_parts.push(part);
     }
     if let Some(comments) = cx.pkg.craft_mut().comments(sp).map_err(craft_error)? {
         parts::apply_craft_comments(&comments, sheet);
@@ -418,7 +420,7 @@ fn read_sheet_notes_and_tables(cx: &mut Ctx<'_>, sp: &CraftSheetPart, rels: &[Re
             Err(e) => cx.warn(format!("sheet \"{}\": note drawing could not be read ({e})", sheet.name)),
         }
     }
-    Ok(())
+    Ok(table_parts)
 }
 
 struct RawCol {
@@ -1136,7 +1138,7 @@ mod tests {
         let pkg = crate::package::Package::open(&bytes).unwrap();
         let mut cx = ctx(pkg);
         cx.cells = MAX_CELLS - 2;
-        let (sheet, _) = read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data").unwrap();
+        let (sheet, _, _) = read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data").unwrap();
         assert_eq!(sheet.cells.len(), 2);
         assert!(matches!(read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data"), Err(IoError::TooLarge(_))));
     }
@@ -1149,7 +1151,7 @@ mod tests {
         let bytes = crate::tests::minimal(rows, &[], "", "");
         let pkg = crate::package::Package::open(&bytes).unwrap();
         let mut cx = ctx(pkg);
-        let (sheet, _) = read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data").unwrap();
+        let (sheet, _, _) = read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data").unwrap();
         assert!(sheet.cells.is_empty(), "both rows are dropped");
         assert_eq!(cx.cells, 3);
         cx.cells = MAX_CELLS - 2;

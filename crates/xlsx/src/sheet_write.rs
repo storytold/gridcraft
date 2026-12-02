@@ -208,6 +208,12 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             let filter = table_filter(sheet, t);
             let xml = table_xml(t, cols, &name, out.table_id, &filter, out);
             out.part(&format!("xl/tables/table{n}.xml"), Some(CT_TABLE), xml.into_bytes());
+            // The table part's own kept graph: the query table it defines, written with the table
+            // it belongs to (and dropped with it on unlink).
+            if let Some(k) = &t.preserved {
+                let table_rels = crate::passthrough::write_table_rels(out, k);
+                out.part(&format!("xl/tables/_rels/table{n}.xml.rels"), None, table_rels.into_bytes());
+            }
             part.features.table_parts.push(rels.add("table", &format!("../tables/table{n}.xml")));
         }
     }

@@ -30,6 +30,8 @@ fn table(range: &str, cols: &[&str]) -> Table {
         filter: vec![],
         table_type: None,
         connection_id: None,
+
+        preserved: None,
     }
 }
 

@@ -2528,75 +2528,75 @@ fn table_unlink_clears_a_lone_unique_name() {
     assert!(t.columns.iter().all(|c| c.unique_name.is_none()), "no uniqueName is written");
 }
 
-/// A query-table-backed table keeps its definition in a separate `queryTable` part, held as kept
-/// sheet content rather than in the table part the writer rewrites. Unlinking the table drops that
-/// part and its relationship in the same undo step, so a saved file keeps no binding; while another
-/// external table remains on the sheet, the kept parts stay because nothing links a part to one
-/// table.
+/// A query-table-backed table keeps its definition in a separate `queryTable` part, held with the
+/// table part it belongs to. Unlinking the table drops that part and its relationship in the same
+/// undo step, so a saved file keeps no binding, while another table's query table and an
+/// independent worksheet query (a `queryTable` relationship on the sheet) stay.
 #[test]
-fn table_unlink_drops_the_kept_query_table() {
+fn table_unlink_drops_the_tables_kept_query_table() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Item", "Qty"], ["x", 2]]})).unwrap();
     s.execute("insert.table", json!({"range": "A1:B2", "header": true, "name": "Data"})).unwrap();
-    let query_part = || {
+    s.execute("range.setValues", json!({"range": "D1:D2", "values": [["Other"], [1]]})).unwrap();
+    s.execute("insert.table", json!({"range": "D1:D2", "header": true, "name": "Other"})).unwrap();
+    let query_part = |n: u32| {
+        let xml = format!(
+            r#"<?xml version="1.0"?><queryTable xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="ExternalData_{n}" connectionId="{n}"/>"#
+        );
         gridcraft_model::PreservedPart {
-        name: "xl/queryTables/queryTable1.xml".into(),
-        content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.queryTable+xml".into(),
-        data: std::sync::Arc::from(
-            &br#"<?xml version="1.0"?><queryTable xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="ExternalData_1" connectionId="1"/>"#[..],
-        ),
-        rels: Vec::new(),
-        ..Default::default()
-    }
+            name: format!("xl/queryTables/queryTable{n}.xml"),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.queryTable+xml".into(),
+            data: std::sync::Arc::from(xml.into_bytes()),
+            rels: Vec::new(),
+            ..Default::default()
+        }
     };
-    let query_rel = gridcraft_model::PreservedRel {
+    let query_rel = |n: u32| gridcraft_model::PreservedRel {
         id: "rId1".into(),
         rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/queryTable".into(),
-        target: "xl/queryTables/queryTable1.xml".into(),
+        target: format!("xl/queryTables/queryTable{n}.xml"),
         external: false,
     };
+    let query =
+        |n: u32| Some(std::sync::Arc::new(gridcraft_model::Preserved { rels: vec![query_rel(n)], parts: vec![query_part(n)], ..Default::default() }));
     {
         let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
         let sh = wb.sheet_mut(0).unwrap();
-        sh.tables[0].table_type = Some("queryTable".into());
-        sh.tables[0].connection_id = Some(1);
-        sh.preserved =
-            Some(std::sync::Arc::new(gridcraft_model::Preserved { rels: vec![query_rel.clone()], parts: vec![query_part()], ..Default::default() }));
+        for (t, n) in sh.tables.iter_mut().zip([1u32, 2]) {
+            t.table_type = Some("queryTable".into());
+            t.connection_id = Some(n);
+            t.preserved = query(n);
+        }
+        // An independent query on a range: its `queryTable` relationship hangs off the sheet.
+        sh.preserved = query(3);
     }
 
-    // While a second external table remains, the kept parts stay: a part cannot be tied to one of
-    // two tables.
-    s.execute("range.setValues", json!({"range": "D1:D2", "values": [["Other"], [1]]})).unwrap();
-    s.execute("insert.table", json!({"range": "D1:D2", "header": true, "name": "Other"})).unwrap();
-    {
-        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
-        wb.sheet_mut(0).unwrap().tables[1].table_type = Some("queryTable".into());
-    }
     s.execute("table.unlink", json!({"table": "Data"})).unwrap();
-    assert!(s.doc().unwrap().wb.active().unwrap().preserved.is_some(), "another query table is still bound");
-
-    s.execute("table.unlink", json!({"table": "Other"})).unwrap();
-    assert!(s.doc().unwrap().wb.active().unwrap().preserved.is_none(), "no external table is left");
+    {
+        let d = s.doc().unwrap();
+        let sh = d.wb.active().unwrap();
+        assert!(!sh.tables[0].is_external());
+        assert!(sh.tables[0].preserved.is_none(), "the unlinked table's query table goes with its binding");
+        assert!(sh.tables[1].is_external() && sh.tables[1].preserved.is_some(), "the other table keeps its own query table");
+        let p = sh.preserved.as_deref().unwrap();
+        assert_eq!((p.rels.len(), p.parts.len()), (1, 1), "the independent worksheet query stays");
+    }
 
     let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
     let bytes = crate::io::base64_decode(r["base64"].as_str().unwrap()).unwrap();
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let names: Vec<String> = (0..zip.len()).filter_map(|i| zip.by_index(i).ok().and_then(|f| f.name().ok().map(|n| n.to_string()))).collect();
-    assert!(!names.iter().any(|n| n == "xl/queryTables/queryTable1.xml"), "the saved package keeps no query table: {names:?}");
+    assert!(!names.iter().any(|n| n == "xl/queryTables/queryTable1.xml"), "the unlinked table's query table is not written: {names:?}");
+    assert!(names.iter().any(|n| n == "xl/queryTables/queryTable2.xml"), "the other table's query table stays: {names:?}");
+    assert!(names.iter().any(|n| n == "xl/queryTables/queryTable3.xml"), "the independent worksheet query stays: {names:?}");
 
-    // Each unlink is one undo step: the second one brings back the other table's binding and the
-    // kept part, the first one brings back its own binding.
-    s.execute("edit.undo", json!({})).unwrap();
-    {
-        let d = s.doc().unwrap();
-        let sh = d.wb.active().unwrap();
-        assert!(sh.tables[1].is_external() && !sh.tables[0].is_external(), "one undo restores the second table");
-        let p = sh.preserved.as_deref().unwrap();
-        assert_eq!((p.rels.len(), p.parts.len()), (1, 1), "one undo restores the kept query table");
-    }
+    // The unlink is one undo step: it brings back the binding and its kept query table.
     s.execute("edit.undo", json!({})).unwrap();
     let d = s.doc().unwrap();
-    assert!(d.wb.active().unwrap().tables.iter().all(|t| t.is_external()), "the other undo restores the first table");
+    let sh = d.wb.active().unwrap();
+    assert!(sh.tables[0].is_external(), "undo restores the binding");
+    let p = sh.tables[0].preserved.as_deref().unwrap();
+    assert_eq!((p.rels.len(), p.parts.len()), (1, 1), "undo restores the kept query table");
 }
 
 #[test]

@@ -320,6 +320,16 @@ fn selected_workbook_view(workbook: &El) -> Option<&El> {
     views.kids("workbookView").find(|view| view.attr("visibility").unwrap_or("visible") == "visible").or_else(|| views.child("workbookView"))
 }
 
+/// A table part owns the query table it defines, so it is kept with the table rather than with the
+/// sheet, where an independent worksheet query's `queryTable` relationship stays.
+fn keep_table_queries(kept: &mut crate::passthrough::KeptReader, cx: &mut Ctx<'_>, sheet: &mut Sheet, table_parts: &[String]) {
+    for (i, part) in table_parts.iter().enumerate() {
+        if let Some(t) = sheet.tables.get_mut(i) {
+            t.preserved = kept.table(cx, part);
+        }
+    }
+}
+
 pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(Workbook, ReadReport), IoError> {
     let functions = opts.functions;
     let known_function = opts.known_function;
@@ -431,15 +441,16 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         }
         let name = names.unique(&name, i);
         cx.legacy_formulas.clear();
-        let (mut sheet, read_controls) = match crate::sheet_read::read_sheet(&mut cx, &rel.target, &name) {
+        let (mut sheet, read_controls, table_parts) = match crate::sheet_read::read_sheet(&mut cx, &rel.target, &name) {
             Ok(s) => s,
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
             Err(e) => {
                 cx.warn(format!("sheet \"{name}\" could not be read: {e}"));
                 cx.legacy_formulas.clear();
-                (Sheet::new(name.clone()), Default::default())
+                (Sheet::new(name.clone()), Default::default(), Vec::new())
             }
         };
+        keep_table_queries(&mut kept, &mut cx, &mut sheet, &table_parts);
         let mut external_pivots = vec![];
         legacy_formulas.push((wb.sheets.len(), std::mem::take(&mut cx.legacy_formulas)));
         match crate::pivot::read_pivots(&mut cx, &mut pivot_caches, &rel.target, &name) {

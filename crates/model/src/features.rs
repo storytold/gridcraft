@@ -103,6 +103,10 @@ pub struct Table {
     /// The connection (`xl/connections.xml`) an external table is bound through.
     #[serde(default)]
     pub connection_id: Option<u32>,
+    /// The table part's own kept relationships and parts: the `queryTable` part it defines, which
+    /// hangs off the table part rather than the sheet. Carried through unchanged; not in JSON.
+    #[serde(skip)]
+    pub preserved: Option<std::sync::Arc<crate::preserved::Preserved>>,
 }
 
 impl Table {

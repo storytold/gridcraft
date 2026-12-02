@@ -44,7 +44,8 @@ pub(super) fn from_craft_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table) -> Table
         .collect();
     // `tableType="worksheet"` declares an ordinary table; every other type (`xml`, `queryTable`)
     // says the table is bound to data outside the sheet. The `queryTable` part a query-table
-    // table points at is a sheet relationship, which the package keeps, so the binding round-trips.
+    // table points at is a relationship of the table part, kept with the table (`Table::preserved`)
+    // so the binding round-trips.
     let table_type = t.table_type.as_deref().filter(|ty| !ty.eq_ignore_ascii_case("worksheet")).map(str::to_string);
     let si = t.style.as_ref();
     let filter = t.auto_filter.as_ref().and_then(|af| read_autofilter(cx, &super::from_craft_el(af))).map(|af| af.criteria).unwrap_or_default();
@@ -64,6 +65,7 @@ pub(super) fn from_craft_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table) -> Table
         filter,
         table_type,
         connection_id: t.connection_id,
+        preserved: None,
     }
 }
 

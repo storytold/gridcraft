@@ -463,6 +463,7 @@ mod tests {
             filter: vec![],
             table_type: None,
             connection_id: None,
+            preserved: None,
         };
         let names = table_columns(&t);
         assert_eq!(names.len(), 10_000);
