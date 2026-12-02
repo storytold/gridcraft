@@ -373,7 +373,7 @@ fn slice_picture(chart: &Chart, si: usize, j: usize) -> Option<&gridcraft_model:
 
 /// One outline for a whole slice: the outer and inner arcs run through 12 o'clock, and the two
 /// radial edges at the slice's own start and end close the path.
-fn wedge_outline(cx: f32, cy: f32, outer: f32, inner: f32, a0: f32, a1: f32) -> Vec<[f32; 2]> {
+pub(crate) fn wedge_outline(cx: f32, cy: f32, outer: f32, inner: f32, a0: f32, a1: f32) -> Vec<[f32; 2]> {
     let arc = |r: f32, from: f32, to: f32| -> Vec<[f32; 2]> {
         let steps = ((r.abs() * (to - from).abs() / 2.0).ceil() as usize).clamp(4, 512);
         let at = |a: f32| [cx + r * a.sin(), cy - r * a.cos()];
@@ -414,15 +414,17 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
             let (fill, stroke) = points::point_fill(chart, 0, j, point_color(data, j), Some((WHITE, 1.5)));
             let picture = slice_picture(chart, 0, j);
             let pattern = slice_pattern(chart, 0, j);
-            let gradient = if picture.is_some() || pattern.is_some() {
-                None
-            } else {
-                wedge_gradient(points::point(chart, 0, j).and_then(|p| p.gradient.as_ref()), &mut band_budget)
+            let point_gradient = points::point(chart, 0, j).and_then(|p| p.gradient.as_ref()).filter(|g| fill::renderable(g));
+            let gradient = if picture.is_some() || pattern.is_some() { None } else { wedge_gradient(point_gradient, &mut band_budget) };
+            // Past the shared band budget the slice still keeps the gradient's midpoint colour.
+            let fill = match (gradient, point_gradient) {
+                (None, Some(g)) => fill::mid_color(g),
+                _ => fill,
             };
             let label_fill = pattern.and_then(pattern::mid_color).or_else(|| gradient.map(fill::mid_color)).unwrap_or(fill);
             wedge(ctx, &Ring { cx, cy, outer: r, inner: ri, stroke }, a, sweep, fill, picture, gradient, pattern, fx);
             if (chart.data_labels || names) && vals.len() <= MAX_LABELS {
-                let label = if names {
+                let mut label = if names {
                     None
                 } else {
                     let value = s.values.get(j).copied().flatten().unwrap_or(0.0);
@@ -441,7 +443,12 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                     let room = sweep * base;
                     let outside = !names && position == Some("outsideEnd");
                     let (t, x, y) = if outside {
-                        fit_outside_label(ctx, &t, (cx + rr * mid.sin(), cy - rr * mid.cos()), area)
+                        let (text, x, y) = fit_outside_label(ctx, &t, (cx + rr * mid.sin(), cy - rr * mid.cos()), area);
+                        // The label primitive renders `label.text`, not the measured copy.
+                        if let Some(label) = label.as_mut() {
+                            label.text = text.clone();
+                        }
+                        (text, x, y)
                     } else {
                         (t, cx + rr * mid.sin(), cy - rr * mid.cos())
                     };

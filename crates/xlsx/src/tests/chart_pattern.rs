@@ -218,3 +218,15 @@ fn chartex_series_patterns_round_trip() {
     assert_eq!(round.format.series.get(&0).and_then(|style| style.pattern.as_ref()), Some(&fill));
     assert_eq!(round.format.series.get(&0).and_then(|style| style.gradient.as_ref()), None);
 }
+
+/// A box-whisker series keeps its outline (`a:ln`) even when a custom fill is written.
+#[test]
+fn a_box_whisker_custom_fill_keeps_its_outline() {
+    let mut ch = chart();
+    ch.kind = ChartKind::BoxWhisker;
+    ch.format.series.insert(0, ChartSeriesFormat { fill_color: Some([255, 0, 0, 255]), ..Default::default() });
+
+    let xml = crate::chartex::write_chartex(&Workbook::default(), 0, &ch, &mut Vec::new());
+    let ser = xml.split("<cx:series").nth(1).unwrap_or(xml);
+    assert!(ser.contains("<a:ln"), "the series outline survives the custom fill: {xml}");
+}

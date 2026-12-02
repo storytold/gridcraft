@@ -3379,15 +3379,13 @@ fn pie_pattern_motifs_are_clipped_to_the_slice() {
     assert_eq!(wedges.len(), 2, "two slices");
     let colors = [[10, 20, 30, 255], [200, 30, 40, 255]];
     for (j, color) in colors.iter().enumerate() {
-        c.format.point_mut(0, j as u16).pattern = Some(gridcraft_model::ChartPattern {
-            preset: "diagCross".into(),
-            foreground: *color,
-            background: [255, 255, 255, 255],
-        });
+        c.format.point_mut(0, j as u16).pattern =
+            Some(gridcraft_model::ChartPattern { preset: "diagCross".into(), foreground: *color, background: [255, 255, 255, 255] });
     }
     let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
     for color in colors {
-        let motifs = prims.iter().filter(|p| matches!(p, Prim::Line { color: actual, .. } | Prim::Polygon { fill: actual, .. } if *actual == color)).count();
+        let motifs =
+            prims.iter().filter(|p| matches!(p, Prim::Line { color: actual, .. } | Prim::Polygon { fill: actual, .. } if *actual == color)).count();
         assert!(motifs > 5, "{color:?} motifs: {motifs}");
     }
     assert!(!prims.iter().any(|p| matches!(p, Prim::Wedge { fill, .. } if *fill == [20, 96, 130, 255])), "the palette wedge is replaced");
@@ -3406,7 +3404,15 @@ fn pie_pattern_motifs_are_clipped_to_the_slice() {
                 assert!(radius <= r_outer + 0.5, "{q:?} is outside slice {j}'s radius");
                 assert!(radius >= r_inner - 0.5, "{q:?} is inside slice {j}'s hole");
                 let angle = dx.atan2(-dy).rem_euclid(std::f32::consts::TAU);
-                let on_slice = if a0 <= a1 { angle >= a0 - 0.01 && angle <= a1 + 0.01 } else { angle >= a0 - 0.01 || angle <= a1 + 0.01 };
+                // A clipped motif can touch the shared radial edge exactly; that boundary belongs
+                // to both slices and is not a point inside the other slice.
+                let at_edge = |edge: f32| {
+                    let delta = (angle - edge).rem_euclid(std::f32::consts::TAU);
+                    delta.min(std::f32::consts::TAU - delta) < 0.02
+                };
+                let on_slice = (if a0 <= a1 { angle >= a0 - 0.01 && angle <= a1 + 0.01 } else { angle >= a0 - 0.01 || angle <= a1 + 0.01 })
+                    || at_edge(a0)
+                    || at_edge(a1);
                 assert!(on_slice, "{q:?} at {angle} is outside slice {j}'s sector {a0}..{a1}");
             }
         }
@@ -3566,9 +3572,9 @@ fn pie_percentage_and_position_options_move_the_label() {
         ..Default::default()
     };
     c.format.data_label_options = Some(ChartDataLabels { show_percentage: true, ..Default::default() });
-    let centered = render(&c, &data, 400.0, 400.0, &ApproxMeasure);
+    let centered = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
     c.format.data_label_options = Some(ChartDataLabels { show_percentage: true, position: Some("outsideEnd".into()), ..Default::default() });
-    let outside = render(&c, &data, 400.0, 400.0, &ApproxMeasure);
+    let outside = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
     let (cx, cy) = centered
         .iter()
         .find_map(|p| match p {

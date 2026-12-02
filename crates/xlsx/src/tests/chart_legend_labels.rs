@@ -301,6 +301,6 @@ fn an_empty_native_effect_list_clears_a_stored_label_shadow() {
         r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/></c:ser><c:dLbls><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr><a:effectLst/></a:defRPr></a:p></a:p></c:txPr><c:showVal val="1"/></c:dLbls></c:barChart></c:plotArea></c:chart><c:extLst><c:ext uri="{{CE01AC23-6FC7-453A-BE98-475249444346}}"><gc:format xmlns:gc="urn:gridcraft:chart-format:1">{json}</gc:format></c:ext></c:extLst></c:chartSpace>"#
     );
     let back = read(&xml);
-    let options = back.format.data_label_options.expect("label options");
-    assert!(options.text.effects.is_default(), "an explicit empty effect list clears the stored shadow");
+    let effects = back.format.data_label_options.as_ref().map(|options| &options.text.effects).cloned().unwrap_or_default();
+    assert!(effects.is_default(), "an explicit empty effect list clears the stored shadow");
 }

@@ -23,6 +23,13 @@ mod tests;
 pub use gridcraft_model::{Chart, ChartKind, LegendPos, SparklineKind, Trendline, TrendlineKind};
 use serde::{Deserialize, Serialize};
 
+/// Picture-fill decode limits, shared by every path that paints an embedded picture (the chart
+/// rasteriser, the UI texture cache and the PDF export) so a picture one path shows, another can
+/// too.
+pub const MAX_PICTURE_SIDE: u32 = 16_384;
+pub const MAX_PICTURE_PIXELS: u64 = 64_000_000;
+pub const MAX_PICTURE_DECODE_BYTES: u64 = 512 * 1024 * 1024;
+
 pub use axis::{Scale, format_number, nice_scale};
 pub use raster::rasterize;
 pub use render::{Swatch, legend_entries, render, supports_trendline};

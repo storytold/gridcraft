@@ -297,8 +297,23 @@ fn axis_scales(
             // Lines contribute only their top value, bars both ends (no per-point `Vec`).
             spans.get(*i).into_iter().flatten().flatten().flat_map(move |(b, t)| [*b, *t].into_iter().skip(usize::from(line)))
         }));
-        let (lo, hi) = range.unwrap_or((0.0, 0.0));
+        let (mut lo, hi) = range.unwrap_or((0.0, 0.0));
         let primary_options = if horizontal { &chart.format.x_axis } else { &chart.format.y_axis };
+        if !axis && primary_options.logarithmic {
+            // A zero endpoint must not force a logarithmic decade derived from hi / 1000: use
+            // the smallest positive plotted value, as the scatter path does.
+            if let Some(positive) = members
+                .iter()
+                .filter_map(|i| spans.get(*i))
+                .flatten()
+                .flatten()
+                .flat_map(|(b, t)| [*b, *t])
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .min_by(f64::total_cmp)
+            {
+                lo = positive;
+            }
+        }
         let (scale, fmt) = if all100 {
             (fixed_scale(if lo < -1e-9 { -1.0 } else { 0.0 }, if hi > 1e-9 || lo >= -1e-9 { 1.0 } else { 0.0 }, 0.2), Fmt::new("0%"))
         } else {
@@ -969,7 +984,7 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             if lines {
                 draw_clipped_runs(ctx, &px, s.color, plot, smooth);
             }
-            if !lines || px.len() <= 500 {
+            if !lines || spec.is_some_and(|s| s.no_line) || px.len() <= 500 {
                 draw_base_markers(ctx, chart, i, &px, 3.5, s.color, Some(plot));
             }
             style_series(ctx, style_start, spec, s.color);

@@ -61,11 +61,26 @@ fn prim_bytes(p: &Prim) -> usize {
         + match p {
             Prim::Line { pts, .. } | Prim::Polygon { pts, .. } => pts.len().saturating_mul(std::mem::size_of::<[f32; 2]>()),
             Prim::Text { text, .. } => text.len(),
-            // Picture fills keep their encoded bytes in the prim, so they count against the
-            // cache budget like points and text do.
-            Prim::Image { data, .. } => data.len(),
+            // Picture fills keep their encoded bytes in the prim. Tiles share one allocation, so
+            // the payload is charged once for the entry (see `entry_bytes`), never per tile.
+            Prim::Image { .. } => 0,
             _ => 0,
         }
+}
+
+/// The primitives of one chart plus their distinct picture payloads: a tiled fill lays out many
+/// prims over one `Arc`, and its bytes belong to the entry only once.
+fn entry_bytes(prims: &[Prim]) -> usize {
+    let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut shared = 0usize;
+    for p in prims {
+        if let Prim::Image { data, .. } = p
+            && seen.insert(std::sync::Arc::as_ptr(data) as usize)
+        {
+            shared = shared.saturating_add(data.len());
+        }
+    }
+    prims.iter().map(prim_bytes).fold(shared, usize::saturating_add)
 }
 
 impl ChartCache {

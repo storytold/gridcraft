@@ -219,7 +219,7 @@ fn crosses(tile: f32, width: f32) -> Spec {
 
 fn diagonal(tile: f32, width: f32, down: bool, dash: bool) -> Spec {
     let (a, b) = if down { ([0.0, 0.0], [tile, tile]) } else { ([0.0, tile], [tile, 0.0]) };
-    let b = if dash { [(a[0] + b[0]) * 0.55, (a[1] + b[1]) * 0.55] } else { b };
+    let b = if dash { [a[0] + (b[0] - a[0]) * 0.55, a[1] + (b[1] - a[1]) * 0.55] } else { b };
     Spec { tw: tile, th: tile, margin: tile + width, motifs: vec![line_motif(a, b, width)] }
 }
 

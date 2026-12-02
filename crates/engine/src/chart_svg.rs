@@ -54,7 +54,7 @@ fn shared_pictures(prims: &[Prim]) -> Vec<(&std::sync::Arc<Vec<u8>>, &str)> {
             && !data.is_empty()
             && alpha.is_finite()
             && *alpha > 0.0
-            && !pictures.iter().any(|(seen, seen_mime)| std::sync::Arc::ptr_eq(seen, data) && *seen_mime == mime.as_str())
+            && !pictures.iter().any(|(seen, seen_mime)| std::sync::Arc::ptr_eq(*seen, data) && *seen_mime == mime.as_str())
         {
             pictures.push((data, mime.as_str()));
         }
@@ -137,7 +137,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                     continue;
                 }
                 let Some(id) =
-                    pictures.iter().position(|(seen, seen_mime)| std::sync::Arc::ptr_eq(seen, data) && *seen_mime == mime.as_str()).map(|i| &ids[i])
+                    pictures.iter().position(|(seen, seen_mime)| std::sync::Arc::ptr_eq(*seen, data) && *seen_mime == mime.as_str()).map(|i| &ids[i])
                 else {
                     continue;
                 };

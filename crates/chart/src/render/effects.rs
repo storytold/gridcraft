@@ -419,8 +419,8 @@ fn reflection(shape: &Shape<'_>, fill: Rgba, reflection: &ChartReflection, out: 
             if pts.len() < 3 || height <= 0.0 || !height.is_finite() {
                 return;
             }
-            // Mirror across the bottom edge: y -> 2 * bottom - y.
-            let mirrored: Vec<[f32; 2]> = pts.iter().map(|p| [p[0], 2.0 * bottom - p[1]]).collect();
+            // Fill the reflected band: distance offsets it, size_y scales the mirrored extent.
+            let mirrored: Vec<[f32; 2]> = pts.iter().map(|p| [p[0], bottom + distance + (bottom - p[1]) * size_y]).collect();
             let slice = height / REFLECTION_SLICES as f32;
             for i in 0..REFLECTION_SLICES {
                 let band_top = bottom + distance + i as f32 * slice;
@@ -806,5 +806,31 @@ mod tests {
     fn blur_is_skipped() {
         let effects = ChartEffects { blur: Some(gridcraft_model::ChartBlur { radius: 5.0 }), ..Default::default() };
         assert!(prims(&effects).is_empty());
+    }
+
+    /// A polygon mirror only draws when the mapped points reach the fading bands: `distance`
+    /// offsets the copy and `size_y` scales it, exactly as the rectangle path already does.
+    #[test]
+    fn polygon_reflection_applies_distance_and_size() {
+        let pts = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let shape = Shape::Polygon(&pts);
+        let edges = |distance: f32, size_y: f32| {
+            let effects = ChartEffects {
+                reflection: Some(ChartReflection { distance: Some(distance), size_y: Some(size_y), ..Default::default() }),
+                ..Default::default()
+            };
+            let out = backdrop(&shape, [0, 0, 0, 255], &effects);
+            let ys: Vec<f32> = out.iter().flat_map(|p| match p {
+                Prim::Polygon { pts, .. } => pts.iter().map(|q| q[1]).collect::<Vec<_>>(),
+                _ => Vec::new(),
+            });
+            (out.len(), ys.iter().copied().fold(f32::NEG_INFINITY, f32::max))
+        };
+        let (near, near_bottom) = edges(1.0, 100.0);
+        assert!(near > 0, "a close reflection draws");
+        assert!((near_bottom - 21.0).abs() < 0.5, "full size mirrors the whole height: {near_bottom}");
+        let (far, far_bottom) = edges(30.0, 50.0);
+        assert!(far > 0, "a distant, halved reflection still draws: {far} strips");
+        assert!((far_bottom - 45.0).abs() < 0.5, "half the height below a 30pt gap: {far_bottom}");
     }
 }

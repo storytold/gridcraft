@@ -188,7 +188,12 @@ fn a_text_picture_paints_behind_its_text_role() {
     assert_eq!(found.len(), 1, "the title's picture covers its text box: {found:?}");
     let Prim::Image { w, h, alpha, .. } = found[0] else { return };
     assert!(*w > 0.0 && *h > 0.0 && *alpha == 1.0);
-    assert!(prims.iter().any(|p| matches!(p, Prim::Text { role, .. } if role == "title")), "the text stays on top");
+    let image_index = prims.iter().position(|p| matches!(p, Prim::Image { .. })).expect("the picture draws");
+    let title_index = prims
+        .iter()
+        .position(|p| matches!(p, Prim::Text { role, .. } if role == "title"))
+        .expect("the title text paints");
+    assert!(image_index < title_index, "the text paints after its picture");
 }
 
 #[test]
@@ -218,7 +223,11 @@ fn charts_without_pictures_emit_no_images_and_keep_their_pixels() {
         let data = sample(kind);
         let prims = render(&c, &data, 320.0, 240.0, &ApproxMeasure);
         assert!(images(&prims).is_empty(), "{kind:?} painted a picture");
-        assert_eq!(rasterize(&prims, 160, 120, [255, 255, 255, 255]), rasterize(&prims, 160, 120, [255, 255, 255, 255]));
+        let mut plain = c.clone();
+        plain.format.series.insert(0, ChartSeriesFormat { picture: Some(red_picture(None)), ..Default::default() });
+        let with_picture = render(&plain, &data, 320.0, 240.0, &ApproxMeasure);
+        assert!(!images(&with_picture).is_empty(), "the picture format paints");
+        assert_ne!(rasterize(&prims, 160, 120, [255, 255, 255, 255]), rasterize(&with_picture, 160, 120, [255, 255, 255, 255]));
     }
     // An explicit empty series format is neutral: the same primitives and pixels as no format.
     let (mut c, data) = bar_chart();
@@ -251,4 +260,16 @@ fn raster_skips_pictures_in_formats_it_cannot_decode() {
     let prim = Prim::Image { x: 0.0, y: 0.0, w: 2.0, h: 2.0, data: red_png(), mime: "image/x-emf".into(), alpha: 1.0, source: None, clip: None };
     let pixels = rasterize(&[prim], 2, 2, [7, 8, 9, 255]);
     assert!(pixels.chunks(4).all(|p| p == [7, 8, 9, 255]), "the background is untouched: {pixels:?}");
+}
+
+/// Clipping an image that crosses the chart boundary keeps the matching source region instead of
+/// stretching the whole payload into the visible remainder.
+#[test]
+fn a_clipped_image_shows_the_matching_part_of_its_source() {
+    let left = Prim::Image { x: -10.0, y: 0.0, w: 20.0, h: 10.0, data: red_png().into(), mime: "image/png".into(), alpha: 1.0, source: None, clip: None };
+    let clipped = crate::render::finalize(vec![left], 10.0, 10.0);
+    let Prim::Image { source, w, .. } = &clipped[0] else { panic!("the image survives clipping: {:?}", clipped[0]) };
+    let Some(source) = source else { panic!("the source rect follows the clip: {:?}", clipped[0]) };
+    assert!((source[2] - source[0]).abs() - 0.5 < 0.01, "only the visible half of the payload: {source:?}");
+    assert!(*w - 10.0 < 0.01, "the destination is the visible half: {w}");
 }

@@ -1,7 +1,11 @@
 //! Cartesian data-label placement regressions: stacked inside positions, imported `bottom`
 //! positions on line/scatter points, and left/right on horizontal bars.
 
-use gridcraft_model::ChartDataLabels;
+use gridcraft_model::{ChartDataLabels, ChartEffects, ChartGlow, ChartSeriesFormat, ChartSurface, ChartTextFormat};
+
+use crate::render::TEXT;
+
+const WHITE: Rgba = [0xFF, 0xFF, 0xFF, 0xFF];
 
 use super::{ApproxMeasure, Chart, ChartData, ChartKind, HAlign, LegendPos, Prim, Rgba, SeriesData, VAlign, chart, render};
 
@@ -19,11 +23,7 @@ fn series(values: &[f64], kind: ChartKind) -> SeriesData {
 }
 
 fn data(kind: ChartKind, values: &[f64]) -> ChartData {
-    ChartData {
-        categories: (0..values.len()).map(|i| format!("C{i}")).collect(),
-        series: vec![series(values, kind)],
-        ..ChartData::default()
-    }
+    ChartData { categories: (0..values.len()).map(|i| format!("C{i}")).collect(), series: vec![series(values, kind)], ..ChartData::default() }
 }
 
 fn plain(kind: ChartKind) -> Chart {
@@ -150,4 +150,193 @@ fn horizontal_bars_honor_left_and_right_positions() {
             close(x, expected, &format!("{position} label {text} x"));
         }
     }
+}
+
+fn label_text<'a>(prims: &'a [Prim], role: &str) -> &'a Prim {
+    prims.iter().find(|p| matches!(p, Prim::Text { role: r, .. } if r == role)).unwrap_or_else(|| panic!("missing {role} text"))
+}
+
+#[test]
+fn bold_labels_size_their_backdrop_with_the_bold_width() {
+    let kind = ChartKind::ColumnClustered;
+    let d = data(kind, &[10.0]);
+    let white = [255, 255, 255, 255];
+    let box_around = |prims: &[Prim], (lx, ly): (f32, f32)| {
+        prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Rect { x, y, w, h, fill: Some(fill), .. }
+                    if *fill == white && *w < 40.0 && *h < 20.0 && *x <= lx && lx <= *x + *w && *y <= ly && ly <= *y + *h =>
+                {
+                    Some(*w)
+                }
+                _ => None,
+            })
+            .expect("label backdrop")
+    };
+    let backdrop = |bold: bool| {
+        let mut c = plain(kind);
+        c.format.data_label_options = Some(ChartDataLabels {
+            fill: ChartSurface { fill: Some(white), ..Default::default() },
+            text: ChartTextFormat { bold: Some(bold), ..Default::default() },
+            ..Default::default()
+        });
+        let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+        let (x, y, _, _) = label_at(&prims, "10");
+        box_around(&prims, (x, y))
+    };
+    let normal = backdrop(false);
+    let bold = backdrop(true);
+    assert!(bold > normal + 0.5, "a bold label needs a wider backdrop: {normal} -> {bold}");
+}
+
+#[test]
+fn label_typeface_prefers_the_option_and_inherits_the_role() {
+    let kind = ChartKind::ColumnClustered;
+    let d = data(kind, &[10.0]);
+    let mut c = plain(kind);
+    c.format.text.insert("data_labels".into(), ChartTextFormat { name: Some("Calibri".into()), ..Default::default() });
+    c.format.data_label_options =
+        Some(ChartDataLabels { text: ChartTextFormat { name: Some("Aptos".into()), ..Default::default() }, ..Default::default() });
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let Prim::Text { format, .. } = label_text(&prims, "data_labels") else { unreachable!() };
+    assert_eq!(format.name.as_deref(), Some("Aptos"));
+
+    c.format.data_label_options = Some(ChartDataLabels::default());
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let Prim::Text { format, .. } = label_text(&prims, "data_labels") else { unreachable!() };
+    assert_eq!(format.name.as_deref(), Some("Calibri"), "an unset option typeface inherits the role");
+}
+
+#[test]
+fn an_opaque_label_fill_chooses_a_readable_text_colour() {
+    let kind = ChartKind::ColumnClustered;
+    let d = data(kind, &[10.0]);
+    let mut c = plain(kind);
+    let fill = TEXT;
+    c.format.data_label_options = Some(ChartDataLabels { fill: ChartSurface { fill: Some(fill), ..Default::default() }, ..Default::default() });
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let Prim::Text { color, .. } = label_text(&prims, "data_labels") else { unreachable!() };
+    assert_ne!(*color, fill, "automatic text must contrast with the label fill");
+    assert_eq!(*color, WHITE);
+}
+
+#[test]
+fn histogram_counts_ignore_the_observation_number_format() {
+    let kind = ChartKind::Histogram;
+    let mut d = data(kind, &[1.0, 1.0, 2.0, 3.0]);
+    d.series[0].number_format = "$#,##0".into();
+    let mut c = plain(kind);
+    c.format.data_label_options =
+        Some(ChartDataLabels { fill: ChartSurface { fill: Some([255, 255, 255, 255]), ..Default::default() }, ..Default::default() });
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let labels: Vec<_> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, role, .. } if role == "data_labels" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(!labels.is_empty(), "the histogram labels its counts");
+    assert!(labels.iter().all(|text| !text.contains('$')), "counts stay unformatted: {labels:?}");
+    let counted: usize = labels.iter().filter_map(|text| text.parse::<usize>().ok()).sum();
+    assert_eq!(counted, 4, "the bin counts add up to the observations: {labels:?}");
+}
+
+#[test]
+fn outside_pie_labels_stay_within_the_chart() {
+    let kind = ChartKind::Pie;
+    let mut d = data(kind, &[1.0, 1.0]);
+    d.series[0].name = "A very long series name that would overflow".into();
+    let mut c = plain(kind);
+    c.format.data_label_options = Some(ChartDataLabels { show_series_name: true, position: Some("outsideEnd".into()), ..Default::default() });
+    let prims = render(&c, &d, 400.0, 300.0, &ApproxMeasure);
+    let mut seen = 0;
+    for p in &prims {
+        if let Prim::Text { x, y, text, role, size, bold, .. } = p
+            && role == "data_labels"
+        {
+            seen += 1;
+            let half = text.chars().count() as f32 * 0.55 * size * if *bold { 1.1 } else { 1.0 } / 2.0;
+            assert!(x - half >= -1.0 && x + half <= 401.0, "{text:?} overflows horizontally at {x}");
+            assert!((0.0..=300.0).contains(y), "{text:?} overflows vertically at {y}");
+        }
+    }
+    assert!(seen >= 2, "both slices carry a label: {seen}");
+}
+
+#[test]
+fn a_filled_legend_uses_a_readable_automatic_text_colour() {
+    let kind = ChartKind::ColumnClustered;
+    let d = data(kind, &[10.0]);
+    let mut c = chart(kind);
+    c.title = None;
+    c.format.legend.fill = Some([0, 0, 0, 255]);
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let Prim::Text { color, .. } = label_text(&prims, "legend") else { unreachable!() };
+    assert_eq!(*color, WHITE, "black legend fill needs light text");
+}
+
+#[test]
+fn an_automatic_glow_on_an_unfilled_legend_draws() {
+    let kind = ChartKind::ColumnClustered;
+    let d = data(kind, &[10.0]);
+    let mut c = chart(kind);
+    c.title = None;
+    let plain_count = render(&c, &d, 640.0, 400.0, &ApproxMeasure).len();
+    c.format.legend.effects = ChartEffects { glow: Some(ChartGlow { color: None, alpha: Some(50), radius: Some(6.0) }), ..Default::default() };
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    assert!(prims.len() > plain_count, "the automatic glow emits outlines instead of vanishing");
+}
+
+#[test]
+fn a_tiny_display_unit_falls_back_to_unscaled_ticks() {
+    let kind = ChartKind::ColumnClustered;
+    let d = data(kind, &[10.0, 20.0, 30.0]);
+    let mut c = plain(kind);
+    c.format.y_axis.display_unit = Some(1e-310);
+    c.format.y_axis.display_unit_label = true;
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let ticks: Vec<_> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, role, .. } if role == "y_axis" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(!ticks.is_empty(), "the value axis still labels its ticks");
+    assert!(ticks.iter().any(|text| *text != "0"), "overflowing divisors must not flatten every tick to 0: {ticks:?}");
+}
+
+/// A `no_line` scatter series keeps its markers even when the point count would suppress a line.
+#[test]
+fn no_line_scatter_keeps_markers_past_the_line_point_limit() {
+    let mut c = plain(ChartKind::ScatterLines);
+    c.format.series.insert(0, ChartSeriesFormat { no_line: Some(true), ..Default::default() });
+    let points: Vec<f64> = (0..501).map(|i| i as f64).collect();
+    let mut d = data(ChartKind::ScatterLines, &points);
+    d.series[0].x = Some(points.clone().into_iter().map(Some).collect());
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let markers = prims.iter().filter(|p| matches!(p, Prim::Circle { fill: Some(SERIES), .. })).count();
+    assert!(markers >= 501, "every point keeps its marker: {markers}");
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Line { color, .. } if *color == SERIES)), "the line stays hidden");
+}
+
+/// A line series with a zero endpoint still places the smallest positive value inside a
+/// logarithmic axis instead of the decade the axis would derive from the zero.
+#[test]
+fn logarithmic_line_bounds_come_from_the_plotted_values() {
+    let mut c = plain(ChartKind::Line);
+    c.format.y_axis.logarithmic = true;
+    let d = data(ChartKind::Line, &[0.0, 1.0, 1e6]);
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let ticks: Vec<_> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, role, .. } if role == "y_axis" => Some(text.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(ticks.iter().any(|t| t == "1"), "the value 1 gets its tick inside the plot: {ticks:?}");
+    assert!(!ticks.iter().any(|t| t == "1000"), "the decade derived from the zero must go: {ticks:?}");
 }

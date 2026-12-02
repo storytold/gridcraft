@@ -6,6 +6,9 @@ use crate::{Prim, Rgba};
 
 /// Largest image we allocate (pixels).
 const MAX_PIXELS: u64 = 64 * 1024 * 1024;
+/// Aggregate decoded-image memory one rasterise call may retain. Work units only bound drawing,
+/// not distinct payloads, so many large pictures could otherwise allocate gigabytes.
+const MAX_DECODED_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
 const SUB: usize = 4;
 /// Scan-conversion work one [`rasterize`] call may do: edge tests (an active edge at one
 /// sub-sample) plus covered pixels blended. Edges are only tested on the rows they cross, but a
@@ -371,6 +374,11 @@ fn draw_picture(
 /// Rasterises primitives to straight RGBA8 (`w*h*4` bytes) over `background`. Empty for a zero
 /// or oversized image. Text primitives are skipped.
 pub fn rasterize(prims: &[Prim], w: u32, h: u32, background: Rgba) -> Vec<u8> {
+    rasterize_with_budget(prims, w, h, background, MAX_DECODED_IMAGE_BYTES)
+}
+
+/// `rasterize` with an explicit decoded-image allowance, so tests can drive the limit.
+fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image_budget: u64) -> Vec<u8> {
     let px = (w as u64).saturating_mul(h as u64);
     if w == 0 || h == 0 || px > MAX_PIXELS {
         return vec![];
@@ -382,6 +390,7 @@ pub fn rasterize(prims: &[Prim], w: u32, h: u32, background: Rgba) -> Vec<u8> {
     }
     let mut cv = Canvas { w, h, buf, acc: Vec::new(), work: MAX_SCAN_WORK };
     // Tiles of one picture share their encoded bytes; decode each payload once per call.
+    let mut retained: u64 = 0;
     let mut pictures: std::collections::HashMap<(usize, String), Option<image::RgbaImage>> = std::collections::HashMap::new();
     for p in prims {
         match p {
@@ -436,7 +445,17 @@ pub fn rasterize(prims: &[Prim], w: u32, h: u32, background: Rgba) -> Vec<u8> {
             }
             Prim::Image { x, y, w, h, data, mime, alpha, source, clip } => {
                 let key = (std::sync::Arc::as_ptr(data) as usize, mime.clone());
-                let decoded = pictures.entry(key).or_insert_with(|| decode_picture(data, mime));
+                let decoded = pictures.entry(key).or_insert_with(|| {
+                    let image = decode_picture(data, mime);
+                    if let Some(image) = &image {
+                        let bytes = (image.width() as u64).saturating_mul(image.height() as u64).saturating_mul(4);
+                        if retained.saturating_add(bytes) > image_budget {
+                            return None;
+                        }
+                        retained = retained.saturating_add(bytes);
+                    }
+                    image
+                });
                 if let Some(image) = decoded.as_ref() {
                     draw_picture(&mut cv, *x, *y, *w, *h, image, *alpha, *source, clip.as_deref());
                 }
@@ -450,6 +469,31 @@ pub fn rasterize(prims: &[Prim], w: u32, h: u32, background: Rgba) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Distinct decoded payloads share one allowance: once it is spent further payloads are not
+    /// retained, while tiles that share one payload keep drawing.
+    #[test]
+    fn decoded_images_share_one_aggregate_allowance() {
+        let png = |shade: u8| {
+            let image = image::RgbaImage::from_pixel(8, 8, image::Rgba([shade, 0, 0, 255]));
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(image).write_to(&mut bytes, image::ImageFormat::Png).ok();
+            std::sync::Arc::new(bytes.into_inner())
+        };
+        let prim = |data: &std::sync::Arc<Vec<u8>>, x: f32| {
+            Prim::Image { x, y: 0.0, w: 8.0, h: 8.0, data: data.clone(), mime: "image/png".into(), alpha: 1.0, source: None, clip: None }
+        };
+        let first = png(255);
+        let second = png(128);
+        let prims = vec![prim(&first, 0.0), prim(&first, 8.0), prim(&second, 16.0)];
+        // One 8x8 RGBA payload (256 bytes) fits: both tiles of the first picture draw, the second
+        // picture is dropped instead of being decoded and retained.
+        let pixels = rasterize_with_budget(&prims, 24, 8, [0, 0, 0, 255], 300);
+        let at = |x: usize| (x * 4);
+        assert_eq!(&pixels[at(2)..at(2) + 4], &[255, 0, 0, 255][..], "the first tile draws");
+        assert_eq!(&pixels[at(10)..at(10) + 4], &[255, 0, 0, 255][..], "the shared payload draws again");
+        assert_eq!(&pixels[at(18)..at(18) + 4], &[0, 0, 0, 255][..], "the second payload is dropped");
+    }
 
     /// Security: each row tests only the edges crossing it. A polygon of 100,000 tiny edges over
     /// 4,000 rows tested every edge at every sub-sample of every row (1.6 billion tests).

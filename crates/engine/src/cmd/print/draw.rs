@@ -192,9 +192,10 @@ fn decode_chart_picture(data: &[u8], mime: &str, format: Option<image::ImageForm
     }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), format);
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(64 * 1024 * 1024);
+    // The same bounds the chart view decodes with, so a picture the UI shows also reaches the PDF.
+    limits.max_image_width = Some(gridcraft_chart::MAX_PICTURE_SIDE);
+    limits.max_image_height = Some(gridcraft_chart::MAX_PICTURE_SIDE);
+    limits.max_alloc = Some(gridcraft_chart::MAX_PICTURE_DECODE_BYTES);
     reader.limits(limits);
     match reader.decode() {
         Ok(image) => Some(image.to_rgba8()),

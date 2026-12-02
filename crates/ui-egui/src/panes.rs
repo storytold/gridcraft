@@ -2245,7 +2245,8 @@ fn chart_pattern_color(color: [u8; 4]) -> Color32 {
 /// A preset swatch painted in the pattern's colours, with its DrawingML name as accessible label.
 fn chart_pattern_swatch(ui: &mut Ui, preset: &str, pattern: &ChartPattern) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), preset));
+    let selected = pattern.preset == preset;
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, preset));
     if ui.is_rect_visible(rect) {
         let tokens = Tokens::get(ui.ctx());
         let foreground = chart_pattern_color(pattern.foreground);
@@ -2253,7 +2254,6 @@ fn chart_pattern_swatch(ui: &mut Ui, preset: &str, pattern: &ChartPattern) -> eg
         let painter = ui.painter();
         painter.rect_filled(rect, 2.0, background);
         chart_pattern_preview(painter, rect.shrink(3.0), preset, foreground);
-        let selected = pattern.preset == preset;
         let stroke = egui::Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { tokens.accent } else { tokens.separator });
         painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
     }
@@ -2321,35 +2321,39 @@ fn chart_pattern_dots(painter: &egui::Painter, rect: egui::Rect, spacing: f32, r
     }
 }
 
-/// The preset's family determines the strokes drawn in the foreground colour.
+/// The preset's family determines the strokes drawn in the foreground colour. The painter is
+/// clipped to the swatch: diagonal endpoints deliberately reach past the rect, and strokes that
+/// escape would overlap neighbouring previews.
 fn chart_pattern_preview(painter: &egui::Painter, rect: egui::Rect, preset: &str, color: Color32) {
     let stroke = egui::Stroke::new(1.0, color);
+    let painter = painter.with_clip_rect(rect);
     if let Some(percent) = preset.strip_prefix("pct").and_then(|value| value.parse::<f32>().ok()) {
-        chart_pattern_dots(painter, rect, 2.0 + (1.0 - percent / 100.0) * 8.0, 0.9, color);
+        chart_pattern_dots(&painter, rect, 2.0 + (1.0 - percent / 100.0) * 8.0, 0.9, color);
     } else if preset.contains("Horz") || preset == "horz" {
-        chart_pattern_horizontal(painter, rect, preset_line_spacing(preset), preset.starts_with("dash"), stroke);
+        chart_pattern_horizontal(&painter, rect, preset_line_spacing(preset), preset.starts_with("dash"), stroke);
     } else if preset.contains("Vert") || preset == "vert" {
-        chart_pattern_vertical(painter, rect, preset_line_spacing(preset), preset.starts_with("dash"), stroke);
+        chart_pattern_vertical(&painter, rect, preset_line_spacing(preset), preset.starts_with("dash"), stroke);
     } else if preset == "cross" {
-        chart_pattern_horizontal(painter, rect, 4.5, false, stroke);
-        chart_pattern_vertical(painter, rect, 4.5, false, stroke);
+        chart_pattern_horizontal(&painter, rect, 4.5, false, stroke);
+        chart_pattern_vertical(&painter, rect, 4.5, false, stroke);
     } else if preset.contains("Diag") || preset.contains("diag") {
-        let down = !preset.contains("UpDiag");
-        chart_pattern_diagonals(painter, rect, down, if preset.starts_with("dash") { 6.0 } else { 4.0 }, stroke);
+        let up = preset.ends_with("UpDiag") || preset == "upDiag";
+        let down = !up;
+        chart_pattern_diagonals(&painter, rect, down, if preset.starts_with("dash") { 6.0 } else { 4.0 }, stroke);
         if preset == "diagCross" {
-            chart_pattern_diagonals(painter, rect, !down, 4.0, stroke);
+            chart_pattern_diagonals(&painter, rect, !down, 4.0, stroke);
         }
     } else if preset == "smGrid" || preset == "lgGrid" || preset == "dotGrid" {
         let spacing = if preset == "smGrid" { 3.5 } else { 5.0 };
-        chart_pattern_horizontal(painter, rect, spacing, false, stroke);
-        chart_pattern_vertical(painter, rect, spacing, false, stroke);
+        chart_pattern_horizontal(&painter, rect, spacing, false, stroke);
+        chart_pattern_vertical(&painter, rect, spacing, false, stroke);
     } else if preset.contains("Confetti") {
         let small = preset == "smConfetti";
-        chart_pattern_dots(painter, rect, if small { 3.5 } else { 5.0 }, if small { 0.6 } else { 1.1 }, color);
+        chart_pattern_dots(&painter, rect, if small { 3.5 } else { 5.0 }, if small { 0.6 } else { 1.1 }, color);
     } else if preset == "sphere" || preset == "divot" || preset == "shingle" {
-        chart_pattern_dots(painter, rect, 4.0, 1.2, color);
+        chart_pattern_dots(&painter, rect, 4.0, 1.2, color);
     } else {
-        chart_pattern_motif(painter, rect, preset, stroke, color);
+        chart_pattern_motif(&painter, rect, preset, stroke, color);
     }
 }
 
@@ -2394,7 +2398,8 @@ fn chart_pattern_motif(painter: &egui::Painter, rect: egui::Rect, preset: &str, 
         }
     } else if preset.contains("Dmnd") {
         for cy in [height * 0.5, 0.0, height] {
-            let cx = width * 0.5;
+            let cx = left + width * 0.5;
+            let cy = top + cy;
             painter.line_segment([egui::pos2(cx, cy - 2.0), egui::pos2(cx + 3.0, cy)], stroke);
             painter.line_segment([egui::pos2(cx + 3.0, cy), egui::pos2(cx, cy + 2.0)], stroke);
             painter.line_segment([egui::pos2(cx, cy + 2.0), egui::pos2(cx - 3.0, cy)], stroke);

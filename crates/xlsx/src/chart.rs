@@ -1563,6 +1563,9 @@ pub(crate) fn text_props_from_part_with(part: &El, pictures: PictureLookup<'_>) 
 
 /// Overlays a part's explicit native text properties over the extension's stored role.
 pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, native: &gridcraft_model::ChartTextFormat) {
+    if native.name.is_some() {
+        target.name = native.name.clone();
+    }
     if native.size.is_some() {
         target.size = native.size;
     }
@@ -1831,6 +1834,11 @@ fn effect_align(align: Option<&str>) -> Option<&str> {
     align.filter(|align| matches!(*align, "tl" | "t" | "tr" | "l" | "ctr" | "r" | "bl" | "b" | "br"))
 }
 
+/// The automatic colours the renderer's effects fall back to; a DrawingML `a:glow`/shadow element
+/// needs a colour child even when the model stores none.
+const DEFAULT_GLOW_COLOR: [u8; 4] = [89, 89, 89, 255];
+const DEFAULT_SHADOW_COLOR: [u8; 4] = [0, 0, 0, 255];
+
 /// An effect colour with its 0–100 opacity; a colour's own alpha is used when none is set.
 fn effect_color_xml(color: Option<[u8; 4]>, alpha: Option<u8>) -> String {
     let Some(color) = color else { return String::new() };
@@ -1861,8 +1869,9 @@ fn shadow_xml(tag: &str, shadow: &ChartShadow, outer: bool) -> String {
             let _ = write!(attrs, " rotWithShape=\"{}\"", u8::from(rotate));
         }
     }
-    let color = effect_color_xml(shadow.color, shadow.alpha);
-    if color.is_empty() { format!("<a:{tag}{attrs}/>") } else { format!("<a:{tag}{attrs}>{color}</a:{tag}>") }
+    // DrawingML requires a colour child; an automatic shadow keeps the renderer's default.
+    let color = effect_color_xml(Some(shadow.color.unwrap_or(DEFAULT_SHADOW_COLOR)), shadow.alpha);
+    format!("<a:{tag}{attrs}>{color}</a:{tag}>")
 }
 
 fn reflection_xml(reflection: &ChartReflection) -> String {
@@ -1906,12 +1915,9 @@ fn effects_xml(effects: &ChartEffects) -> String {
     }
     if let Some(glow) = &effects.glow {
         let rad = emu_xml(glow.radius).map(|rad| format!(" rad=\"{rad}\"")).unwrap_or_default();
-        let color = effect_color_xml(glow.color, glow.alpha);
-        if color.is_empty() {
-            let _ = write!(s, "<a:glow{rad}/>");
-        } else {
-            let _ = write!(s, "<a:glow{rad}>{color}</a:glow>");
-        }
+        // DrawingML requires a colour child; an automatic glow keeps the renderer's default.
+        let color = effect_color_xml(Some(glow.color.unwrap_or(DEFAULT_GLOW_COLOR)), glow.alpha);
+        let _ = write!(s, "<a:glow{rad}>{color}</a:glow>");
     }
     if let Some(shadow) = &effects.inner_shadow {
         s.push_str(&shadow_xml("innerShdw", shadow, false));

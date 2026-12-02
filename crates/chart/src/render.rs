@@ -26,7 +26,7 @@ mod table;
 mod trend;
 
 use cartesian::{cartesian, scatter};
-use frame::{Bx, axis_titles, chart_title};
+use frame::{Bx, axis_titles, chart_title, on};
 use kinds::{box_whisker, doughnut, funnel, histogram, pie, radar, stock, treemap, waterfall};
 use legend::draw_legend;
 pub use legend::{Swatch, legend_entries};
@@ -711,13 +711,30 @@ pub(crate) fn finalize(prims: Vec<Prim>, w: f32, h: f32) -> Vec<Prim> {
                 if x1 - x0 <= 0.0 || y1 - y0 <= 0.0 {
                     return None;
                 }
-                let source = source.and_then(|rect| {
+                let mut source = source.and_then(|rect| {
                     if !rect.iter().all(|v| fin(*v)) {
                         return None;
                     }
                     let rect = rect.map(|v| v.clamp(0.0, 1.0));
                     (rect[2] > rect[0] && rect[3] > rect[1]).then_some(rect)
                 });
+                // Clipping trims the destination; the visible part must map to the matching part
+                // of the source instead of stretching the whole picture into the remainder.
+                let (ox0, ox1) = (x.min(x + iw), x.max(x + iw));
+                let (oy0, oy1) = (y.min(y + ih), y.max(y + ih));
+                if ox1 > ox0 && oy1 > oy0 {
+                    let base = source.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+                    let (fx0, fx1) = ((x0 - ox0) / (ox1 - ox0), (x1 - ox0) / (ox1 - ox0));
+                    let (fy0, fy1) = ((y0 - oy0) / (oy1 - oy0), (y1 - oy0) / (oy1 - oy0));
+                    if fx0 > 0.0 || fx1 < 1.0 || fy0 > 0.0 || fy1 < 1.0 {
+                        let (dw, dh) = (base[2] - base[0], base[3] - base[1]);
+                        let rect =
+                            [base[0] + dw * fx0, base[1] + dh * fy0, base[0] + dw * fx1, base[1] + dh * fy1].map(|v| v.clamp(0.0, 1.0));
+                        if rect[2] > rect[0] && rect[3] > rect[1] {
+                            source = Some(rect);
+                        }
+                    }
+                }
                 // A clip polygon only ever hides pixels, so a degenerate one is dropped rather
                 // than dropping the picture.
                 let clip = clip.and_then(|pts| {

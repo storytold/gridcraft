@@ -480,9 +480,9 @@ pub fn paint_chart(p: &Painter, rect: Rect, wb: &Workbook, sheet: usize, chart: 
 // context-local cache keyed by payload content (hash + length) and bounded by bytes.
 
 /// Larger images are not decoded: the header is read before anything is allocated for them.
-const MAX_IMAGE_SIDE: u32 = 16_384;
-const MAX_IMAGE_PIXELS: u64 = 64_000_000;
-const MAX_IMAGE_DECODE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_IMAGE_SIDE: u32 = gridcraft_chart::MAX_PICTURE_SIDE;
+const MAX_IMAGE_PIXELS: u64 = gridcraft_chart::MAX_PICTURE_PIXELS;
+const MAX_IMAGE_DECODE_BYTES: u64 = gridcraft_chart::MAX_PICTURE_DECODE_BYTES;
 /// Textures kept across all chart images, dropping the least recently painted first.
 const MAX_IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_IMAGE_CACHE_ITEMS: usize = 2048;

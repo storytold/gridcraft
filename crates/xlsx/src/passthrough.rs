@@ -210,9 +210,15 @@ fn rewritten(r: &PreservedRel) -> bool {
     !r.external && REWRITTEN.contains(&kind(&r.rel_type).to_ascii_lowercase().as_str())
 }
 
-/// A chart without its id and position: what a kept chart is compared on.
+/// A chart without its id, position or drawing-frame alt text: what a kept chart is compared on.
+/// Alt text lives on the drawing frame, which the sheet writer emits itself, so an alt-only edit
+/// must not regenerate the chart part.
 fn unplaced(ch: &Chart) -> Chart {
-    Chart { id: 0, anchor: Anchor::default(), ..ch.clone() }
+    let mut format = ch.format.clone();
+    format.alt_title = None;
+    format.alt_description = None;
+    format.alt_decorative = false;
+    Chart { id: 0, anchor: Anchor::default(), format, ..ch.clone() }
 }
 
 fn rels_part_name(part: &str) -> String {

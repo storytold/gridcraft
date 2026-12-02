@@ -219,3 +219,24 @@ fn native_effects_override_the_extension() {
     assert_eq!(chart.format.series[&0].effects, stored.series[&0].effects);
     assert_eq!(chart.format.text["title"].effects, stored.text["title"].effects);
 }
+
+/// An automatic effect still exports the colour child DrawingML requires.
+#[test]
+fn an_automatic_effect_exports_its_required_colour_child() {
+    let mut c = chart();
+    c.format.chart_area.effects = ChartEffects {
+        outer_shadow: Some(ChartShadow { distance: Some(3.0), ..Default::default() }),
+        glow: Some(ChartGlow { radius: Some(6.0), ..Default::default() }),
+        ..Default::default()
+    };
+    let xml = write(&c);
+    let shadow = xml.split("<a:outerShdw").nth(1).expect("outer shadow");
+    assert!(shadow.contains("<a:srgbClr"), "a shadow without a colour is invalid: <a:outerShdw{shadow}");
+    let glow = xml.split("<a:glow").nth(1).expect("glow");
+    assert!(glow.contains("<a:srgbClr"), "a glow without a colour is invalid: <a:glow{glow}");
+    let back = read(&xml);
+    let shadow = back.format.chart_area.effects.outer_shadow.expect("round-tripped shadow");
+    assert_eq!(shadow.color.as_deref(), Some(&[0, 0, 0, 255]), "the automatic shadow keeps its default colour");
+    let glow = back.format.chart_area.effects.glow.expect("round-tripped glow");
+    assert_eq!(glow.color, Some([89, 89, 89, 255]), "the automatic glow keeps its default colour");
+}
