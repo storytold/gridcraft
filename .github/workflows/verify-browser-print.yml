@@ -32,16 +32,16 @@ jobs:
           echo "82d12bb940e2d4e72e0d5605387fc1b8ca179044e012b620f0ce4e7440e8320e  $archive" | sha256sum --check
           tar -xf "$archive" -C "$RUNNER_TEMP" wasm-bindgen-0.2.129-x86_64-unknown-linux-musl/wasm-bindgen
           "$RUNNER_TEMP/wasm-bindgen-0.2.129-x86_64-unknown-linux-musl/wasm-bindgen" --target web --out-dir pkg target/wasm32-unknown-unknown/debug/browser_print_probe.wasm
-      - name: Cancel a PDF preview and save the next document
+      - name: Verify the Firefox print dialog and inspect its output
         run: |
-          google-chrome --version
-          chromedriver --version
-          xvfb-run -a /usr/bin/python3 .github/print-probe/capture.py --cancel
+          firefox --version
+          geckodriver --version
+          xvfb-run -a /usr/bin/python3 .github/print-probe/capture.py --firefox
       - name: Preserve output and diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: chrome-print-output
+          name: firefox-print-output
           path: browser-capture
           if-no-files-found: warn
           retention-days: 7

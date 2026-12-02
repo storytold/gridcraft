@@ -1,8 +1,13 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>Parent page control</title>
+<style>
+  #control-marker { display: none; }
+  @media print { #control-marker { display: block; } }
+</style>
 <p>Parent page control only</p>
-<button id="control" onclick="window.print()">Print parent</button>
+<svg id="control-marker" width="360" height="340"><rect width="360" height="340" fill="rgb(240,185,20)"/></svg>
+<button id="control" onclick="setTimeout(() => window.print(), 0)">Print parent</button>
 <button id="first" disabled>Print first PDF</button>
 <button id="second" disabled>Print second PDF</button>
 <script type="module">

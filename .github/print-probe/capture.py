@@ -14,6 +14,7 @@ from PIL import Image, ImageGrab
 from reportlab.pdfgen import canvas
 from selenium import webdriver
 from selenium.webdriver.chrome.service import Service
+from selenium.webdriver.firefox.service import Service as FirefoxService
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
@@ -106,6 +107,24 @@ def cancel_then_save(driver):
     assert set(RESULTS.glob("*.pdf")) == before | {pdf}
 
 
+def firefox_probe(url):
+    options = webdriver.FirefoxOptions()
+    options.set_preference("print_printer", "Mozilla Save to PDF")
+    options.set_preference("print.save_print_settings", True)
+    with webdriver.Firefox(options=options, service=FirefoxService(shutil.which("geckodriver"))) as driver:
+        print("Firefox", driver.capabilities["browserVersion"], flush=True)
+        driver.get(url)
+        try:
+            driver.find_element(By.ID, "control").click()
+            yellow = (240, 185, 20)
+            wait_preview("firefox-parent-preview", yellow, True)
+            subprocess.run(["xdotool", "key", "Escape"], check=True)
+            wait_preview("firefox-parent-dismissed", yellow, False)
+            cancel_then_save(driver)
+        finally:
+            ImageGrab.grab().save(RESULTS / "firefox-last-screen.png")
+
+
 def main():
     RESULTS.mkdir()
     for name, colors in COLORS.items():
@@ -113,6 +132,12 @@ def main():
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=SITE)
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}/"
+        # This disposable browser cannot contact the system CUPS server.
+        os.environ["CUPS_SERVER"] = str(RESULTS / "absent-cups.sock")
+        if "--firefox" in sys.argv:
+            firefox_probe(url)
+            return
         options = webdriver.ChromeOptions()
         cancellation = "--cancel" in sys.argv
         if not cancellation:
@@ -127,11 +152,9 @@ def main():
             }),
         })
         options.set_capability("goog:loggingPrefs", {"browser": "ALL"})
-        # This disposable browser cannot contact the system CUPS server.
-        os.environ["CUPS_SERVER"] = str(RESULTS / "absent-cups.sock")
         with webdriver.Chrome(options=options, service=Service(shutil.which("chromedriver"))) as driver:
             print("Chrome", driver.capabilities["browserVersion"], flush=True)
-            driver.get(f"http://127.0.0.1:{server.server_port}/")
+            driver.get(url)
             try:
                 if cancellation:
                     cancel_then_save(driver)
