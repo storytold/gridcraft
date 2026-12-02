@@ -15,6 +15,9 @@ use serde_json::{Value as Json, json};
 /// Plugins are global: one test at a time loads them.
 static PLUGINS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// What the fake host answered: each `office.eval` call's number and its value or error.
+type Answers = std::sync::Arc<std::sync::Mutex<Vec<(u32, Result<String, String>)>>>;
+
 #[derive(Default)]
 struct Web {
     shown: Vec<String>,
@@ -245,7 +248,7 @@ fn hosts_without_scripts_or_web_views_answer_errors() {
 
 #[test]
 fn the_router_matches_answers_to_their_page_and_call() {
-    let answers: std::sync::Arc<std::sync::Mutex<Vec<(u32, Result<String, String>)>>> = Default::default();
+    let answers: Answers = Default::default();
     let to = |n: u32| -> EvalReply {
         let a = answers.clone();
         Box::new(move |r| a.lock().unwrap().push((n, r)))
