@@ -3350,6 +3350,38 @@ fn pct_presets_cover_the_surface_they_declare() {
     assert!(light < mid && mid < dense, "coverage rises with the preset: {light}, {mid}, {dense}");
 }
 
+/// A pattern whose background equals the series colour must survive the series recolouring pass:
+/// the fragments describe the pattern, not the solid fill that `fill_color` replaces.
+#[test]
+fn an_area_pattern_is_not_recoloured_by_the_series_fill() {
+    let mut c = chart(ChartKind::Area);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let series_color = [20, 96, 130, 255];
+    let mut fill = pattern("horz");
+    fill.background = series_color;
+    fill.foreground = [255, 255, 255, 255];
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { pattern: Some(fill), fill_color: Some([255, 0, 0, 255]), ..Default::default() });
+    let data = ChartData {
+        categories: ["A", "B", "C", "D"].map(String::from).to_vec(),
+        series: vec![series("S", &[10.0, 20.0, 30.0, 40.0], series_color, c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(prims.iter().any(|p| matches!(p, Prim::Line { color, .. } if *color == [255, 255, 255, 255])), "the pattern lines keep their colour");
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Polygon { fill, .. } if *fill == series_color)),
+        "the pattern background keeps the series colour it was painted with"
+    );
+    assert!(
+        !prims.iter().any(|p| matches!(p, Prim::Polygon { fill, .. } | Prim::Rect { fill: Some(fill), .. } if *fill == [255, 0, 0, 255])),
+        "the pattern wins over the fill colour"
+    );
+}
+
 #[test]
 fn pattern_beats_a_gradient_on_the_same_surface() {
     let (mut c, data) = plain_column();

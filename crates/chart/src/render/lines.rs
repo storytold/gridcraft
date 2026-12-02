@@ -308,9 +308,16 @@ pub(super) fn draw_clipped_runs(ctx: &mut Ctx, pts: &[Option<[f32; 2]>], color: 
 
 /// Applies series/marker overrides to the primitives emitted since `start`, including legend swatches.
 pub(super) fn style_series(ctx: &mut Ctx, start: usize, spec: Option<&gridcraft_model::ChartSeriesFormat>, color: Rgba) {
+    let protected = std::mem::take(&mut ctx.pattern_ranges);
     let Some(spec) = spec else { return };
     let prims: Vec<_> = ctx.out.drain(start..).collect();
-    for mut prim in prims {
+    for (i, mut prim) in prims.into_iter().enumerate() {
+        // Pattern fragments keep their own colours: a pattern whose background happens to equal
+        // the series colour is still the pattern, not the solid fill the style replaces.
+        if protected.iter().any(|(from, to)| (start + i) >= *from && (start + i) < *to) {
+            ctx.out.push(prim);
+            continue;
+        }
         match &mut prim {
             Prim::Line { color: c, width, dash, .. } if *c == color => {
                 if spec.no_line {
@@ -473,7 +480,14 @@ mod smooth_tests {
         let pts: Vec<Option<[f32; 2]>> =
             (0..100_000).map(|i| if i % 4 == 3 { None } else { Some([i as f32, if i % 2 == 0 { 20.0 } else { 80.0 }]) }).collect();
         let m = crate::ApproxMeasure;
-        let mut ctx = Ctx { out: Vec::new(), m: &m, format: &gridcraft_model::ChartFormat::default(), size: [0.0, 0.0], plot: None };
+        let mut ctx = Ctx {
+            out: Vec::new(),
+            m: &m,
+            format: &gridcraft_model::ChartFormat::default(),
+            size: [0.0, 0.0],
+            plot: None,
+            pattern_ranges: Vec::new(),
+        };
         draw_runs(&mut ctx, &pts, WHITE, 1.0, Some(plot));
         let total: usize = ctx.out.iter().map(|p| if let Prim::Line { pts, .. } = p { pts.len() } else { 0 }).sum();
         // 75,000 data points, plus at most the budget added by interpolation.

@@ -191,6 +191,9 @@ struct Ctx<'a> {
     format: &'a gridcraft_model::ChartFormat,
     size: [f32; 2],
     plot: Option<Bx>,
+    /// Index ranges of the primitives a pattern fill emitted. Their colours describe the pattern,
+    /// not the series, so the series recolouring pass must leave them alone.
+    pattern_ranges: Vec<(usize, usize)>,
 }
 
 #[cfg(test)]
@@ -564,7 +567,7 @@ pub fn render(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure) 
         return vec![];
     }
     let data = sanitized(data);
-    let mut ctx = Ctx { out: Vec::new(), m, format: &chart.format, size: [w, h], plot: None };
+    let mut ctx = Ctx { out: Vec::new(), m, format: &chart.format, size: [w, h], plot: None, pattern_ranges: Vec::new() };
     let area_style = &chart.format.chart_area;
     let border = area_style.border_width.or(chart.format.border_width).unwrap_or(1.0);
     let chart_fill = area_style

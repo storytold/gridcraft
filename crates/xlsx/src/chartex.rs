@@ -156,11 +156,18 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         crate::chart::merge_native_surface(&mut format.chart_area, root.child("spPr"));
         if let Some(plot) = root.path(&["chart", "plotArea"]) {
             crate::chart::merge_native_surface(&mut format.plot_area, plot.child("spPr"));
-            format.vertical_gridlines =
-                plot.kids("axis").find(|axis| axis.attr("id") == Some("0")).is_some_and(|axis| axis.child("majorGridlines").is_some());
-            format.horizontal_gridline = plot
-                .kids("axis")
-                .find(|axis| axis.attr("id") == Some("1"))
+            // ChartEx axis ids are unsigned identifiers, not role codes: pick the axes by their
+            // scaling element, as the title reader above does, and fall back to GridCraft's own
+            // ids 0 and 1 only when a role has no scaling child.
+            let role_axis = |val: bool| {
+                let scaling = if val { "valScaling" } else { "catScaling" };
+                let fallback = if val { "1" } else { "0" };
+                plot.kids("axis")
+                    .find(|axis| axis.child(scaling).is_some())
+                    .or_else(|| plot.kids("axis").find(|axis| axis.attr("id") == Some(fallback)))
+            };
+            format.vertical_gridlines = role_axis(false).is_some_and(|axis| axis.child("majorGridlines").is_some());
+            format.horizontal_gridline = role_axis(true)
                 .and_then(|axis| axis.child("majorGridlines"))
                 .map(|grid| {
                     let sp = grid.child("spPr");
@@ -257,7 +264,10 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
     // The horizontal gridlines are the value axis's `majorGridlines`, exactly what the writer
     // emitted; the parsed chart's default would otherwise turn them on after every save.
     let gridlines = match root.and_then(|r| r.path(&["chart", "plotArea"])) {
-        Some(plot) => plot.kids("axis").find(|axis| axis.attr("id") == Some("1")).is_some_and(|axis| axis.child("majorGridlines").is_some()),
+        Some(plot) => plot
+            .kids("axis")
+            .find(|axis| axis.child("valScaling").is_some() || axis.attr("id") == Some("1"))
+            .is_some_and(|axis| axis.child("majorGridlines").is_some()),
         None => dc.gridlines,
     };
     Some(Chart {
@@ -636,6 +646,18 @@ mod quartile_tests {
             assert_eq!(chart.format.plot_area.border_width, expected, "plot border: {width}");
             assert_eq!(chart.format.horizontal_gridline.width, expected, "gridlines: {width}");
         }
+    }
+
+    /// A native ChartEx file may number its axes arbitrarily; the roles come from `valScaling` and
+    /// `catScaling`, not from GridCraft's own ids 0 and 1.
+    #[test]
+    fn chartex_axes_are_read_by_role_not_by_id() {
+        let xml = r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker"/></cx:plotAreaRegion><cx:axis id="7"><cx:valScaling/><cx:majorGridlines><cx:spPr><a:ln w="25400"><a:solidFill><a:srgbClr val="010203"/></a:solidFill></a:ln></cx:spPr></cx:majorGridlines></cx:axis><cx:axis id="9"><cx:catScaling/><cx:majorGridlines/></cx:axis></cx:plotArea></cx:chart></cx:chartSpace>"#;
+        let chart = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+        assert!(chart.gridlines, "the value axis carries the horizontal gridlines");
+        assert!(chart.format.vertical_gridlines, "the category axis carries the vertical gridlines");
+        assert_eq!(chart.format.horizontal_gridline.width, Some(2.0), "and its stroke survives: {:?}", chart.format.horizontal_gridline);
+        assert_eq!(chart.format.horizontal_gridline.color, Some([1, 2, 3, 255]));
     }
 
     #[test]

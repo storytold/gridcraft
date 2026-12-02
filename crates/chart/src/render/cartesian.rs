@@ -484,7 +484,9 @@ fn draw_area_run_pattern(
         ctx.out.extend(effects::backdrop(&shape, fill, fx));
     }
     if let Some(prims) = pattern::area_prims(&top, &base, p) {
+        let from = ctx.out.len();
         ctx.out.extend(prims);
+        ctx.pattern_ranges.push((from, ctx.out.len()));
     } else if outline.len() >= 3 {
         ctx.out.push(Prim::Polygon { pts: outline.clone(), fill, stroke: None });
     }
