@@ -351,7 +351,6 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                         if ui.button(app.ui.language.tr("Select All Sheets")).clicked() {
                                             ui.close();
                                         }
-                                    });
                                         ui.separator();
                                         let plugin_items = crate::plugin_ui::menu_items(gridcraft_engine::plugin::MenuKind::SheetTab);
                                         for item in &plugin_items {
@@ -360,6 +359,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                                 ui.close();
                                             }
                                         }
+                                    });
                                 }
                             });
                         });
