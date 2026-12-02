@@ -1200,7 +1200,7 @@ impl Replica {
             }
         }
         // Row and column properties.
-        self.diff_line_props(txn, &root, bwb, cwb, before, after, structural, ops, &mut w);
+        self.diff_line_props(txn, &root, bwb, cwb, before, after, structural, ops, &old_ids, &mut w);
         // Merges: compared with the room's own entries.
         self.diff_merges(txn, &root, before, after, structural, &rows_arr, &cols_arr, &mut w);
         *ids = w.ids;
@@ -1218,6 +1218,7 @@ impl Replica {
         after: &Sheet,
         structural: bool,
         ops: &[&StructOp],
+        old_ids: &SheetIds,
         w: &mut SheetW,
     ) {
         let map_row = |p: u32| ops.iter().filter(|o| o.axis == Axis::Rows).try_fold(p, |p, o| o.map(p));
@@ -1235,7 +1236,7 @@ impl Replica {
                 let np = if rows { map_row(*p) } else { map_col(*p) };
                 if let Some(np) = np {
                     moved.insert(np, line_cmp(bwb, info));
-                } else if let Some(id) = (if rows { &w.ids.rows } else { &w.ids.cols }).id(*p) {
+                } else if let Some(id) = (if rows { &old_ids.rows } else { &old_ids.cols }).id(*p) {
                     target.remove(txn, id);
                 }
             }
