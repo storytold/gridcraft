@@ -1174,7 +1174,6 @@ fn keytip_nfpf_() {
     assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "NFPF must journal insert.picture");
 }
 
-/// `NH1` is a control keytip: it routes without an error box and clears the prefix.
 #[test]
 fn keytip_nh1_() {
     let mut h = harness(blank());
@@ -1198,7 +1197,6 @@ fn keytip_nhi_() {
     assert_eq!(h.state().keytips.prefix(), None);
 }
 
-/// `NHT` is the Text Box alias under the `NH` prefix: it journals `insert.textBox`.
 #[test]
 fn keytip_nht_() {
     let mut h = harness(blank());
@@ -1437,7 +1435,6 @@ fn keytip_nx_() {
     assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.textBox"), "NX must journal insert.textBox");
 }
 
-/// `NZH` is the Header & Footer alias under the `NZ` prefix: it routes without an error box.
 #[test]
 fn keytip_nzh_() {
     let mut h = harness(blank());
