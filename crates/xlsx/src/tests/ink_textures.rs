@@ -381,7 +381,7 @@ fn later_readable_ink_sheets_are_merged_not_dropped() {
 /// ordinary object match, which has no `contentPart` arm, and vanish without a word.
 #[test]
 fn a_direct_content_part_anchor_is_read_as_ink() {
-    let bytes = direct_content_part_package();
+    let bytes = direct_content_part_package(true);
     let (wb, report) = read_xlsx(&bytes).expect("reads");
     let shapes = &wb.sheets[0].shapes;
     assert_eq!(shapes.len(), 1, "the direct contentPart becomes an ink shape: {:?}", report.warnings);
@@ -394,7 +394,7 @@ fn a_direct_content_part_anchor_is_read_as_ink() {
 }
 
 /// A one-sheet package whose drawing puts the ink `contentPart` directly under the anchor.
-fn direct_content_part_package() -> Vec<u8> {
+fn direct_content_part_package(readable: bool) -> Vec<u8> {
     const NS_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     const XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
     const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -419,6 +419,7 @@ fn direct_content_part_package() -> Vec<u8> {
         r#"<?xml version="1.0"?><xdr:wsDr xmlns:xdr="{XDR}" xmlns:a="{A}" xmlns:r="{NS_REL}"><xdr:twoCellAnchor editAs="oneCell"><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:contentPart xmlns:xdr14="{XDR14}" r:id="rId1"><xdr14:nvContentPartPr><xdr14:cNvPr id="3" name="Ink 3"><a:extLst><a:ext uri="{{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}}"><a16:creationId xmlns:a16="http://schemas.microsoft.com/office/drawing/2014/main" id="{guid}"/></a:ext></a:extLst></xdr14:cNvPr><xdr14:cNvContentPartPr/></xdr14:nvContentPartPr><xdr14:nvPr macro=""/><xdr14:xfrm><a:off x="0" y="0"/><a:ext cx="762000" cy="381000"/></xdr14:xfrm></xdr:contentPart><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>"#
     );
     let ink = r##"<?xml version="1.0" encoding="UTF-8"?><inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="ctx0"><inkml:inkSource xml:id="inkSrc0"><inkml:traceFormat><inkml:channel name="X" type="integer" min="-2.14748E9" max="2.14748E9" units="cm"/><inkml:channel name="Y" type="integer" min="-2.14748E9" max="2.14748E9" units="cm"/></inkml:traceFormat><inkml:channelProperties><inkml:channelProperty channel="X" name="resolution" value="1000" units="1/cm"/><inkml:channelProperty channel="Y" name="resolution" value="1000" units="1/cm"/></inkml:channelProperties></inkml:inkSource></inkml:context><inkml:brush xml:id="br0"><inkml:brushProperty name="width" value="0.05" units="cm"/><inkml:brushProperty name="color" value="#1F5FC9"/></inkml:brush></inkml:definitions><inkml:trace contextRef="#ctx0" brushRef="#br0">!0 !0,!1000 !1000</inkml:trace></inkml:ink>"##;
+    let ink = if readable { ink } else { "not InkML" };
     make_zip(&[
         ("[Content_Types].xml", ct.as_bytes()),
         ("_rels/.rels", root_rels.as_bytes()),
@@ -430,4 +431,19 @@ fn direct_content_part_package() -> Vec<u8> {
         ("xl/drawings/_rels/drawing1.xml.rels", drawing_rels.as_bytes()),
         ("xl/ink/ink1.xml", ink.as_bytes()),
     ])
+}
+
+/// A direct ink object with no fallback reports that it was skipped, not that a fallback it
+/// never had was used.
+#[test]
+fn an_unreadable_direct_ink_object_reports_no_fallback() {
+    let bytes = direct_content_part_package(false);
+    let (wb, report) = read_xlsx(&bytes).expect("reads");
+    assert!(wb.sheets[0].shapes.is_empty(), "the unreadable ink object is skipped: {:?}", report.warnings);
+    assert!(
+        report.warnings.iter().any(|w| w.contains("ink part could not be read") && w.contains("no fallback was present") && w.contains("skipped")),
+        "the warning names the skip: {:?}",
+        report.warnings
+    );
+    assert!(!report.warnings.iter().any(|w| w.contains("its fallback was used")), "{:?}", report.warnings);
 }

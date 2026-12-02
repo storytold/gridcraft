@@ -235,10 +235,15 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                 }
                 continue;
             }
-            cx.warn(format!("an ink part could not be read, so its fallback was used ({part}, object {n})"));
-            objs.clear();
-            if let Some(fb) = obj_el.child("Fallback") {
-                objs.extend(fb.children.iter());
+            if let Some(fallback) = obj_el.child("Fallback") {
+                cx.warn(format!("an ink part could not be read, so its fallback was used ({part}, object {n})"));
+                objs.clear();
+                objs.extend(fallback.children.iter());
+            } else {
+                // A direct contentPart has no fallback: saying one was used would turn a lost
+                // stroke into a false recovery report.
+                cx.warn(format!("an ink part could not be read and no fallback was present, so the ink object was skipped ({part}, object {n})"));
+                objs.clear();
             }
         }
         for obj in objs {

@@ -136,7 +136,7 @@ fn effect_bands_keep_the_brush_opacity() {
         );
         h.run_steps(4);
         // The effect bands are the two-point horizontal paths painted in the palette's colours;
-        // the base stroke is one longer path and the ribbon's swatches are filled rects.
+        // Every painted path is an effect band; the ribbon's swatches are filled rects.
         let mut found = 0;
         for shape in &h.output().shapes {
             if let Shape::Path(p) = &shape.shape
@@ -156,5 +156,60 @@ fn effect_bands_keep_the_brush_opacity() {
             }
         }
         assert!(found > 0, "the {brush} effect paints palette bands");
+    }
+}
+
+/// The solid path colours of the horizontal ink stroke in a frame.
+fn solid_path_colors(h: &egui_kittest::Harness<'static, SheetApp>) -> Vec<egui::Color32> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Path(p) if p.points.len() >= 2 && p.stroke.width > 2.0 && (p.points[0].y - p.points[1].y).abs() < 3.0 => match p.stroke.color {
+                ColorMode::Solid(c) => Some(c),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// An effect paints the body, so a translucent Highlighter or Pencil must not also paint its
+/// plain base underneath: two alpha-115 layers read as about 178/255, not 115/255.
+#[test]
+fn an_effect_does_not_paint_a_second_translucent_body() {
+    for brush in ["highlighter", "pencil"] {
+        let frame = |kind: Option<&str>| {
+            let mut s = Session::new();
+            s.new_workbook();
+            if let Some(kind) = kind {
+                let mut p = json!({"points": [[40, 80], [120, 80], [200, 80]], "color": "#1F5FC9", "width": 4.0, "brush": brush});
+                if kind == "effect" {
+                    p["effect"] = json!("rainbow");
+                }
+                s.execute("draw.stroke", p).unwrap();
+            }
+            let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+                |ui, app: &mut SheetApp| {
+                    app.logic(&ui.ctx().clone());
+                    app.ui(ui);
+                },
+                crate::common::app(s),
+            );
+            h.run_steps(4);
+            h
+        };
+        // The ribbon paints some of the same palette colours regardless of the ink, so only a
+        // colour the plain stroke adds over a blank sheet identifies its base body.
+        let background = solid_path_colors(&frame(None));
+        let plain = solid_path_colors(&frame(Some("plain")));
+        let base: Vec<_> = plain.iter().copied().filter(|c| !background.contains(c)).collect();
+        assert!(!base.is_empty(), "the {brush} paints a plain body: {plain:?}");
+        let bands = solid_path_colors(&frame(Some("effect")));
+        assert!(!bands.is_empty(), "the {brush} effect paints bands");
+        assert!(
+            bands.iter().all(|c| !base.contains(c)),
+            "an effect replaces the body instead of compositing the translucent base twice: base {base:?}, bands {bands:?}"
+        );
     }
 }

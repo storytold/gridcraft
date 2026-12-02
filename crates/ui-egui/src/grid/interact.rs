@@ -274,10 +274,23 @@ fn handle_draw_tool(app: &mut SheetApp, input: &InteractionInput<'_>) -> bool {
                 // The line under the pointer is the ink the stroke will commit (#1786).
                 let theme = app.session.active().map(|d| d.wb.theme.clone()).unwrap_or_default();
                 let (color, width) = pen_ink(&app.session.draw_color, app.session.draw_width, &app.session.draw_brush, &theme);
+                // A Fountain or Brush Pen commits with a pressure taper even when the pointer
+                // records no pressure; preview the same swell so the mesh keeps its shape on
+                // release. Other brushes keep their constant-width preview.
+                use gridcraft_engine::model::InkTool;
+                let tapered =
+                    matches!(gridcraft_engine::cmd::draw::parse_tool(&app.session.draw_brush), Some(InkTool::FountainPen | InkTool::BrushPen));
                 match pen_texture(app, input.workbook).and_then(|(texture, scale)| {
                     let handle = crate::ink_textures::texture(&ctx, texture)?;
                     let aspect = texture.height.max(1) as f32 / texture.width.max(1) as f32;
-                    Some(crate::ink_textures::stroke_mesh(&pts, width * geo.z, color, handle.id(), aspect, width * geo.z * scale))
+                    let w = width * geo.z;
+                    let mesh = if tapered {
+                        let widths = crate::chartview::ink_pressure_widths(pts.len(), w, &[]);
+                        crate::ink_textures::tapered_stroke_mesh(&pts, w, &widths, color, handle.id(), aspect, w * scale)
+                    } else {
+                        crate::ink_textures::stroke_mesh(&pts, w, color, handle.id(), aspect, w * scale)
+                    };
+                    Some(mesh)
                 }) {
                     Some(mesh) => {
                         input.ui.painter().add(egui::Shape::mesh(mesh));

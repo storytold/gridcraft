@@ -245,3 +245,50 @@ fn a_textured_tapered_pen_keeps_its_pressure_taper() {
         }
     }
 }
+
+/// A textured Fountain or Brush Pen previews with the same pressure taper the committed stroke
+/// gets; without it the mesh narrows on release even though the pointer recorded no pressure.
+#[test]
+fn a_textured_fountain_preview_tapers_like_the_committed_stroke() {
+    use egui::{Event, Modifiers, PointerButton};
+    use gridcraft_engine::core::CellRef;
+    let mut s = crate::support::blank_session();
+    let id =
+        s.execute("draw.textureImport", json!({"name": "tiles.png", "base64": gridcraft_engine::io::base64_encode(&png(16, 16))})).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    s.execute("draw.pen", json!({"on": true, "brush": "fountainPen", "color": "#FFFFFF", "width": 8, "texture": id})).unwrap();
+    let mut h = crate::support::stepped_harness(s);
+    let centers: Vec<_> = ["B3", "C3", "D3", "E3"]
+        .iter()
+        .map(|a1| {
+            let sh = h.state().session.active().unwrap().wb.active().unwrap();
+            let geo = h.state().grid.geo.clone().unwrap();
+            geo.screen_cell_rect(sh, CellRef::parse(a1).unwrap()).center()
+        })
+        .collect();
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.input_mut().events.push(Event::PointerMoved(centers[0]));
+    h.run_steps(1);
+    h.input_mut().events.push(button(centers[0], true));
+    h.run_steps(2);
+    for p in &centers[1..] {
+        h.input_mut().events.push(Event::PointerMoved(*p));
+        h.run_steps(2);
+    }
+    let preview = textured_mesh_point_widths(&h);
+    assert!(preview.len() >= 4, "the drag previews a textured mesh: {preview:?}");
+    let spread = |w: &[f32]| w.iter().copied().fold(f32::NEG_INFINITY, f32::max) / w.iter().copied().fold(f32::INFINITY, f32::min);
+    let preview_spread = spread(&preview);
+    assert!(preview_spread > 1.5, "the preview tapers along the stroke: {preview:?}");
+
+    h.input_mut().events.push(button(centers[3], false));
+    h.run_steps(4);
+    let committed = textured_mesh_point_widths(&h);
+    assert!(committed.len() >= 4, "the release commits a textured mesh: {committed:?}");
+    assert!(
+        (spread(&committed) - preview_spread).abs() < 0.15,
+        "the committed taper matches the preview: preview {preview:?}, committed {committed:?}"
+    );
+}

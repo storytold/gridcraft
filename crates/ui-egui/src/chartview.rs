@@ -780,9 +780,9 @@ fn sample_indices(len: usize, max: usize) -> Vec<usize> {
 
 /// Paints an [`InkStyle`] stroke: a wide translucent band for a Highlighter, a slightly
 /// translucent flat line for a Pencil and a pressure-tapered stroke for the Fountain and Brush
-/// pens (recorded pressure when there is any, a smooth taper otherwise). A textured pen carries
-/// its effect's bands along the stroke, phased by the stroke's anchor, so it reads as textured
-/// and is stable from frame to frame.
+/// pens (recorded pressure when there is any, a smooth taper otherwise). A built-in effect paints
+/// the body in its own bands, so it replaces the base rather than compositing a second translucent
+/// layer over it; an imported texture wins over the effect entirely.
 fn paint_ink(p: &Painter, pts: &[Pos2], sp: &gridcraft_engine::model::Shape, ink: &gridcraft_engine::model::InkStyle, line: Color32, z: f32) {
     use gridcraft_engine::model::InkTool;
     let width = gridcraft_engine::cmd::draw::ink_width(sp) * z;
@@ -790,18 +790,20 @@ fn paint_ink(p: &Painter, pts: &[Pos2], sp: &gridcraft_engine::model::Shape, ink
     // live preview and a textured stroke use.
     let across = gridcraft_engine::cmd::draw::ink_across(sp) * z;
     let translucent = |c: Color32, a: u8| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a);
-    match ink.tool {
-        InkTool::Highlighter => {
-            p.add(PathShape::line(pts.to_vec(), PathStroke::new(across.max(2.0), translucent(line, 115))));
-        }
-        InkTool::Pencil => {
-            // Flat and a touch translucent, like graphite. One path, not one shape per segment:
-            // a long stroke would otherwise cost thousands of draw calls a frame.
-            p.add(PathShape::line(pts.to_vec(), PathStroke::new(across.max(1.0), translucent(line, 215))));
-        }
-        InkTool::FountainPen | InkTool::BrushPen => paint_tapered(p, pts, width, &ink.pressure, line),
-        InkTool::Pen => {
-            p.add(PathShape::line(pts.to_vec(), PathStroke::new(width.max(1.0), line)));
+    if ink.effect.is_none() {
+        match ink.tool {
+            InkTool::Highlighter => {
+                p.add(PathShape::line(pts.to_vec(), PathStroke::new(across.max(2.0), translucent(line, 115))));
+            }
+            InkTool::Pencil => {
+                // Flat and a touch translucent, like graphite. One path, not one shape per segment:
+                // a long stroke would otherwise cost thousands of draw calls a frame.
+                p.add(PathShape::line(pts.to_vec(), PathStroke::new(across.max(1.0), translucent(line, 215))));
+            }
+            InkTool::FountainPen | InkTool::BrushPen => paint_tapered(p, pts, width, &ink.pressure, line),
+            InkTool::Pen => {
+                p.add(PathShape::line(pts.to_vec(), PathStroke::new(width.max(1.0), line)));
+            }
         }
     }
     if let Some(effect) = ink.effect {
@@ -832,7 +834,7 @@ fn ink_pressure(pressure: &[u16], point: usize, k: usize, count: usize) -> f32 {
 
 /// One width per point for a pressure-tapered mesh: the same recorded pressure (or fallback
 /// swell) `paint_tapered` uses, with the one-pixel floor a painted segment has.
-fn ink_pressure_widths(count: usize, width: f32, pressure: &[u16]) -> Vec<f32> {
+pub(crate) fn ink_pressure_widths(count: usize, width: f32, pressure: &[u16]) -> Vec<f32> {
     (0..count).map(|i| (width * ink_pressure(pressure, i, i, count)).max(1.0)).collect()
 }
 
