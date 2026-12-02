@@ -55,14 +55,12 @@ fn bead_repro_filter_then_replace_on_the_sales_sample() {
 
 #[test]
 fn bead_repro_subtotal_then_filter_on_the_grades_sample() {
-    let s = session(
-        "grades",
-        &[
-            ("home.insertColumns", json!({})),
-            ("data.subtotal", json!({"columns":["G"],"function":"sum","groupBy":"J"})),
-            ("data.filterBy", json!({"column":"B","values":["x"]})),
-        ],
-    );
+    let mut s = session("grades", &[("home.insertColumns", json!({}))]);
+    // Grouped by Grade (H after the insert). A column outside the data is refused, as in Excel.
+    s.execute("data.subtotal", json!({"columns":["G"],"function":"sum","groupBy":"H"})).unwrap();
+    let subtotals = wb(&s).active().unwrap().cells.iter().filter(|(_, c)| c.formula.as_ref().is_some_and(|f| f.text.contains("SUBTOTAL("))).count();
+    assert!(subtotals > 1, "the subtotal step adds group and grand-total formulas");
+    let _ = s.execute("data.filterBy", json!({"column":"B","values":["x"]}));
     let sh = wb(&s).active().unwrap();
     assert!(sh.autofilter.as_ref().is_none_or(|af| !sh.tables.iter().any(|t| t.range.intersects(&af.range))));
     assert_values_survive(wb(&s));
