@@ -376,6 +376,28 @@ impl SheetApp {
                 self.notice = None;
                 Ok(Json::Null)
             }
+            "font.add" => {
+                let name = p.get("name").and_then(Json::as_str).unwrap_or("font.ttf");
+                let b64 = p.get("base64").and_then(Json::as_str).unwrap_or("");
+                let persist = p.get("persist").and_then(Json::as_bool).unwrap_or(true);
+                let Some(bytes) = gridcraft_engine::io::base64_decode(b64) else {
+                    return Some(Err("missing or invalid base64 font data".into()));
+                };
+                match self.install_runtime_font(name, bytes, persist) {
+                    Ok(info) => Ok(json!({"families": info.families, "faces": info.faces})),
+                    Err(crate::fonts::FontInstallError::AlreadyAvailable) => {
+                        Ok(json!({"families": Vec::<String>::new(), "faces": 0, "alreadyAvailable": true}))
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
+            }
+            "font.loadSystem" => match &self.services.load_system_fonts {
+                Some(load) => {
+                    load();
+                    Ok(json!({"started": true}))
+                }
+                None => Err("System font loading is not supported on this platform.".into()),
+            },
             _ => return None,
         };
         Some(r)

@@ -655,6 +655,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "浅红色填充",
         "Red Text" => "红色文本",
         "Red Border" => "红色边框",
+        "Fonts" => "字体",
+        "Load System Installed Fonts" => "加载系统已安装字体",
         _ => return None,
     })
 }

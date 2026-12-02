@@ -90,6 +90,13 @@ fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
             .response
             .labelled_by(label.id);
         ui.end_row();
+        if app.services.load_system_fonts.is_some() {
+            ui.label(lang.tr("Fonts"));
+            if ui.button(lang.tr("Load System Installed Fonts")).clicked() {
+                app.run_or_alert("font.loadSystem", json!({}));
+            }
+            ui.end_row();
+        }
     });
 }
 
