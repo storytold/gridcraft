@@ -23,10 +23,9 @@ fn a_filter_over_whole_columns_is_written_with_its_first_and_last_cell() {
     let xml = sheet_xml(&saved);
     let at = xml.find("<autoFilter ref=\"").expect("an auto filter") + "<autoFilter ref=\"".len();
     let range = &xml[at..at + xml[at..].find('"').unwrap()];
-    let corners: Vec<&str> = range.split(':').collect();
-    assert!(corners.len() == 2 && corners.iter().all(|c| c.chars().any(|d| d.is_ascii_digit())), "not a corner to corner range: {range}");
+    assert_eq!(range, "A1:C1048576");
     // It reads back as the same columns.
     let (back, _) = read_xlsx(&saved).unwrap();
     let kept = back.sheet(0).unwrap().autofilter.as_ref().unwrap().range;
-    assert_eq!((kept.start.col, kept.end.col), (0, 2));
+    assert_eq!(kept, RangeRef::cols(0, 2));
 }
