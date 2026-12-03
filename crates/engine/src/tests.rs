@@ -6366,8 +6366,10 @@ fn filtered_rows_with_links() -> Session {
     s.execute("range.setValues", json!({"range": "E1", "values": [["X"]]})).unwrap();
     let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
     for r in 2..=11u32 {
-        sh.hyperlinks
-            .insert(CellRef::new(r - 1, 0), gridcraft_model::Hyperlink { target: format!("https://example.com/{r}"), tooltip: None, external: true, auto_pasted: false });
+        sh.hyperlinks.insert(
+            CellRef::new(r - 1, 0),
+            gridcraft_model::Hyperlink { target: format!("https://example.com/{r}"), tooltip: None, external: true, auto_pasted: false },
+        );
     }
     s.execute("selection.set", json!({"range": "A1:B1"})).unwrap();
     s.execute("data.filter", json!({})).unwrap();
