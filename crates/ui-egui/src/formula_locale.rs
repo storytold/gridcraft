@@ -3,6 +3,15 @@ use crate::i18n::Language;
 use gridcraft_engine::formula::{self, FormulaLocale, ParseError};
 use gridcraft_engine::model::Workbook;
 
+impl crate::SheetApp {
+    /// The formula syntax typed entry follows: the interface language's, with the separators of
+    /// the active workbook's region.
+    pub(crate) fn formula_locale(&self) -> FormulaLocale {
+        let region = self.session.active().map_or_else(gridcraft_engine::core::region::default_region, |d| d.wb.region);
+        self.ui.language.formula_locale_in(region)
+    }
+}
+
 pub(crate) fn canonical(
     text: &str,
     locale: FormulaLocale,

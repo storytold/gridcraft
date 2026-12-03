@@ -3,14 +3,17 @@
 use crate::{Expr, ParseError, parser};
 use gridcraft_core::CellError;
 
-/// Formula-entry syntax selected by the interface language. Other interface languages
-/// currently use the canonical English function table until a translation table is supplied.
+/// Formula-entry syntax: the function names follow the interface language, and a language
+/// without a table of its own uses the canonical English function table.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FormulaLocale {
     #[default]
     En,
     Es,
     Pl,
+    /// English function names with the separators of a region that writes a decimal comma: `;`
+    /// between arguments, `,` as the decimal and `\` between array columns (`=SUM(1,5;2)`).
+    Semicolon,
 }
 
 const SPANISH: &[(&str, &str)] = &[
@@ -38,7 +41,7 @@ impl FormulaLocale {
     /// `(English, localized)` function names; functions not listed keep their English name.
     pub fn aliases(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::En => &[],
+            Self::En | Self::Semicolon => &[],
             Self::Es => SPANISH,
             Self::Pl => pl::FUNCTIONS,
         }
@@ -137,7 +140,7 @@ impl FormulaLocale {
     /// The localized spellings of TRUE and FALSE.
     fn boolean_names(self) -> (&'static str, &'static str) {
         match self {
-            Self::En => ("TRUE", "FALSE"),
+            Self::En | Self::Semicolon => ("TRUE", "FALSE"),
             Self::Es => ("VERDADERO", "FALSO"),
             Self::Pl => ("PRAWDA", "FAŁSZ"),
         }
