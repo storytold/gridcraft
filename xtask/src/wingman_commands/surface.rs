@@ -408,6 +408,12 @@ impl<'a> Visit<'a> for Surface<'_> {
         {
             self.index.add(&self.tab, &self.group, &label, &id);
         }
+        if cmd == "custom"
+            && matches!(c.func.as_ref(), Expr::Path(p) if p.path.segments.iter().rev().nth(1).is_some_and(|s| s.ident == "Dialog"))
+            && let (Some(id), Some(label)) = (c.args.first().and_then(literal), c.args.get(1).and_then(literal))
+        {
+            self.index.add("Dialogs", "Dialog titles", &label, &format!("dialog:{id}"));
+        }
         let i = match cmd.as_str() {
             "menu_items" => {
                 if let Some(items) = c.args.get(2) {

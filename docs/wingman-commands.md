@@ -15,7 +15,7 @@ A few controls share an engine command but have different routes:
 
 ## Coverage by section
 
-1924 entries in 25 sections. A command can appear in more than one menu.
+1959 entries in 25 sections. A command can appear in more than one menu.
 
 | Section | Direct | Equivalent | Inspect | Guide |
 |---|---:|---:|---:|---:|
@@ -24,7 +24,7 @@ A few controls share an engine command but have different routes:
 | Data | 20 | 10 | 2 | 56 |
 | Desktop | 0 | 0 | 0 | 26 |
 | Developer | 0 | 0 | 0 | 7 |
-| Dialogs | 0 | 3 | 2 | 134 |
+| Dialogs | 0 | 6 | 13 | 155 |
 | Draw | 2 | 5 | 2 | 2 |
 | Edit | 0 | 0 | 0 | 3 |
 | File | 0 | 0 | 0 | 43 |
@@ -329,6 +329,41 @@ A few controls share an engine command but have different routes:
 | Analysis Toolpak | Replace | — | guide | — |
 | Colour Scale Editor | 2-Color Scale | — | guide | — |
 | Colour Scale Editor | 3-Color Scale | — | guide | — |
+| Dialog titles | About GridCraft | `dialog:about` | guide | — |
+| Dialog titles | Accessibility | `dialog:accessibility` | guide | — |
+| Dialog titles | Action Journal | `dialog:journal` | guide | — |
+| Dialog titles | Agent Control | `dialog:agents` | guide | — |
+| Dialog titles | Button | `dialog:controlQuestion` | guide | — |
+| Dialog titles | Conditional Formatting Rules Manager | `dialog:manageRules` | inspect | `inspect_rules` |
+| Dialog titles | Data Analysis | `dialog:analysisToolPak` | guide | — |
+| Dialog titles | Edit Equation | `dialog:equation` | guide | — |
+| Dialog titles | Error Checking | `dialog:errorChecking` | guide | — |
+| Dialog titles | Evaluate Formula | `dialog:evaluateFormula` | inspect | `inspect_formula` |
+| Dialog titles | Find and Replace | `dialog:find` | inspect | `grep` |
+| Dialog titles | Format Cells | `dialog:formatCells` | equivalent | `format_range` |
+| Dialog titles | Function Arguments | `dialog:functionArguments` | inspect | `find_functions` |
+| Dialog titles | Go To | `dialog:goTo` | equivalent | `select_range` |
+| Dialog titles | Goal Seek | `dialog:goalSeek` | inspect | `preview_goal_seek` |
+| Dialog titles | GridCraft | `dialog:start` | guide | — |
+| Dialog titles | Insert Chart | `dialog:recommendedCharts` | inspect | `recommend_charts` |
+| Dialog titles | Insert Equation | `dialog:equation` | guide | — |
+| Dialog titles | Insert Function | `dialog:insertFunction` | inspect | `find_functions` |
+| Dialog titles | Macros | `dialog:macros` | inspect | `list_scripts` |
+| Dialog titles | Name Manager | `dialog:nameManager` | inspect | `list_objects` |
+| Dialog titles | Open Hyperlink | `dialog:openLink` | guide | — |
+| Dialog titles | Paste Name | `dialog:pasteName` | guide | — |
+| Dialog titles | Pick From List | `dialog:pickList` | guide | — |
+| Dialog titles | Record Macro | `dialog:recordMacro` | guide | — |
+| Dialog titles | Save Changes? | `dialog:saveChanges` | guide | — |
+| Dialog titles | Save Workbook | `dialog:saveLoss` | guide | — |
+| Dialog titles | Save a Copy | `dialog:saveCopy` | guide | — |
+| Dialog titles | Search Commands | `dialog:commandSearch` | inspect | `find_commands` |
+| Dialog titles | Select Data Source | `dialog:selectData` | inspect | `inspect_chart` |
+| Dialog titles | Solver Parameters | `dialog:solver` | guide | — |
+| Dialog titles | Solver Results | `dialog:solverResults` | guide | — |
+| Dialog titles | Sort | `dialog:sort` | equivalent | `sort_rows` |
+| Dialog titles | Spelling | `dialog:spelling` | guide | — |
+| Dialog titles | Workbook Statistics | `dialog:statistics` | guide | — |
 | Find | Find | — | guide | — |
 | Find | Find All | `edit.find` | inspect | `grep` |
 | Find | Find Next | `edit.find` | inspect | `grep` |

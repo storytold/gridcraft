@@ -66,7 +66,7 @@ pub fn route<'a>(id: &str, adapter: Option<&'a str>) -> (&'static str, Option<&'
             ("inspect", Some("inspect_formula"))
         }
         "formulas.errorChecking" => ("inspect", Some("formula_diagnostics")),
-        "formulas.insertFunction" | "dialog:insertFunction" => ("inspect", Some("find_functions")),
+        "formulas.insertFunction" | "dialog:insertFunction" | "dialog:functionArguments" => ("inspect", Some("find_functions")),
         "formulas.financial"
         | "formulas.logical"
         | "formulas.dateTime"
