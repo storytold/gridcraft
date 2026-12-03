@@ -127,6 +127,15 @@ pub(super) fn fallback_faces(han: HanOrder) -> Vec<(&'static str, Vec<(String, u
         ("sys-lao", lao()),
         ("sys-hebrew", hebrew()),
         ("sys-arabic", arabic()),
+        ("sys-devanagari", indic(Indic::Devanagari)),
+        ("sys-bengali", indic(Indic::Bengali)),
+        ("sys-gurmukhi", indic(Indic::Gurmukhi)),
+        ("sys-gujarati", indic(Indic::Gujarati)),
+        ("sys-odia", indic(Indic::Odia)),
+        ("sys-tamil", indic(Indic::Tamil)),
+        ("sys-telugu", indic(Indic::Telugu)),
+        ("sys-kannada", indic(Indic::Kannada)),
+        ("sys-malayalam", indic(Indic::Malayalam)),
         ("sys-symbols", symbols()),
         ("sys-symbols-2", symbols_more()),
     ]
@@ -326,6 +335,93 @@ pub(super) fn arabic() -> Vec<(String, u32)> {
     );
     for family in ["Noto Sans Arabic", "Noto Naskh Arabic", "Amiri"] {
         v.extend(crate::fonts::faces_of(family).into_iter().map(|face| (face.path.to_string_lossy().into_owned(), face.index)));
+    }
+    v
+}
+
+/// The Indian scripts with a fallback face. epaint shapes every run with harfrust, so a face with
+/// the script's OpenType tables is all conjuncts and reordered vowel signs need.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Indic {
+    Devanagari,
+    Bengali,
+    Gurmukhi,
+    Gujarati,
+    Odia,
+    Tamil,
+    Telugu,
+    Kannada,
+    Malayalam,
+}
+
+/// Indian-script faces. Windows' Nirmala UI covers all nine scripts (loaded once, see
+/// [`load_fallback`]), with the older per-script faces behind it; macOS ships Kohinoor, Noto and
+/// Sangam MN faces; Linux and the BSDs usually have Noto Sans or Lohit.
+/// A script's faces: Windows file, macOS files with the Regular face's index, Noto name, Lohit
+/// directory and file.
+#[cfg(not(target_arch = "wasm32"))]
+type IndicFaces = (&'static str, &'static [(&'static str, u32)], &'static str, (&'static str, &'static str));
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn indic(script: Indic) -> Vec<(String, u32)> {
+    let mac_sys = "/System/Library/Fonts";
+    let mac_sup = "/System/Library/Fonts/Supplemental";
+    let win = windows_fonts();
+    // (Windows face, macOS faces with the Regular face's index, Noto name, Lohit directory and file)
+    let (win_face, mac, noto, lohit): IndicFaces = match script {
+        Indic::Devanagari => (
+            "mangal.ttf",
+            &[("{sys}/Kohinoor.ttc", 0), ("{sup}/Devanagari Sangam MN.ttc", 0), ("{sup}/ITFDevanagari.ttc", 0)],
+            "Devanagari",
+            ("lohit-devanagari", "Lohit-Devanagari"),
+        ),
+        Indic::Bengali => {
+            ("vrinda.ttf", &[("{sys}/KohinoorBangla.ttc", 0), ("{sup}/Bangla Sangam MN.ttc", 0)], "Bengali", ("lohit-bengali", "Lohit-Bengali"))
+        }
+        Indic::Gurmukhi => {
+            ("raavi.ttf", &[("{sup}/Gurmukhi Sangam MN.ttc", 0), ("{sup}/Gurmukhi MN.ttc", 0)], "Gurmukhi", ("lohit-punjabi", "Lohit-Gurmukhi"))
+        }
+        Indic::Gujarati => (
+            "shruti.ttf",
+            &[("{sys}/KohinoorGujarati.ttc", 3), ("{sup}/Gujarati Sangam MN.ttc", 0)],
+            "Gujarati",
+            ("lohit-gujarati", "Lohit-Gujarati"),
+        ),
+        Indic::Odia => ("kalinga.ttf", &[("{sys}/NotoSansOriya.ttc", 0), ("{sup}/Oriya Sangam MN.ttc", 0)], "Oriya", ("lohit-oriya", "Lohit-Odia")),
+        Indic::Tamil => ("latha.ttf", &[("{sup}/Tamil Sangam MN.ttc", 0), ("{sup}/Tamil MN.ttc", 0)], "Tamil", ("lohit-tamil", "Lohit-Tamil")),
+        Indic::Telugu => {
+            ("gautami.ttf", &[("{sys}/KohinoorTelugu.ttc", 0), ("{sup}/Telugu Sangam MN.ttc", 0)], "Telugu", ("lohit-telugu", "Lohit-Telugu"))
+        }
+        Indic::Kannada => {
+            ("tunga.ttf", &[("{sys}/NotoSansKannada.ttc", 3), ("{sup}/Kannada Sangam MN.ttc", 0)], "Kannada", ("lohit-kannada", "Lohit-Kannada"))
+        }
+        Indic::Malayalam => (
+            "kartika.ttf",
+            &[("{sup}/Malayalam Sangam MN.ttc", 0), ("{sup}/Malayalam MN.ttc", 0)],
+            "Malayalam",
+            ("lohit-malayalam", "Lohit-Malayalam"),
+        ),
+    };
+    let mut v: Vec<(String, u32)> = vec![(format!("{win}\\Nirmala.ttc"), 0), (format!("{win}\\Nirmala.ttf"), 0), (format!("{win}\\{win_face}"), 0)];
+    v.extend(mac.iter().map(|(m, index)| (m.replace("{sys}", mac_sys).replace("{sup}", mac_sup), *index)));
+    let mut linux: Vec<String> = Vec::new();
+    for d in ["truetype/noto", "opentype/noto", "google-noto", "noto", "TTF"] {
+        linux.push(format!("{d}/NotoSans{noto}-Regular.ttf"));
+    }
+    // Fedora ships the variable Noto Sans faces; their default instance is Regular.
+    linux.push(format!("google-noto-vf/NotoSans{noto}[wght].ttf"));
+    let (dir, file) = lohit;
+    for d in ["truetype/", ""] {
+        linux.push(format!("{d}{dir}/{file}.ttf"));
+    }
+    // The system fonts, then the same layouts under a Flatpak sandbox's read-only host mounts.
+    for root in ["/usr/share/fonts", "/run/host/fonts"] {
+        v.extend(linux.iter().map(|f| (format!("{root}/{f}"), 0)));
+    }
+    for root in ["/usr/local/share/fonts", "/run/host/local-fonts"] {
+        v.push((format!("{root}/noto/NotoSans{noto}-Regular.ttf"), 0));
+        v.push((format!("{root}/{dir}/{file}.ttf"), 0));
     }
     v
 }
