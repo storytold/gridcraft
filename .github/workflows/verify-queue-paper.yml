@@ -10,6 +10,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   CRAFT_FONTS_REQUIRED: '1'
+  CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
 jobs:
   linux:
     runs-on: ubuntu-24.04
