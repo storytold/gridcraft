@@ -9,23 +9,25 @@ source "$RUNNER_TEMP/gridcraft-cups-setup.sh" "$1" "$PWD/gridcraft-print-output"
 
 timeout 20s lpadmin -h "$CUPS_SERVER" -d "$queue"
 test -z "$(timeout 10s lpstat -W all -o "$queue")"
-# Give the private printer two distinct named forms with the same Legal geometry.
+# Give the private printer distinct names with the same Legal geometry. The
+# size suffix lets the shared catalog interpret lpoptions on a private socket,
+# where it deliberately does not read the host system's PPD directory.
 awk '
   { print }
   /^\*(PageSize|PageRegion|ImageableArea|PaperDimension) Legal([/:])/ {
     left = right = $0
-    sub(/ Legal[^:]*:/, " CraftLegalLeft/Legal left feed:", left)
-    sub(/ Legal[^:]*:/, " CraftLegalRight/Legal right feed:", right)
+    sub(/ Legal[^:]*:/, " qa_left_8.5x14in/Legal left feed:", left)
+    sub(/ Legal[^:]*:/, " qa_right_8.5x14in/Legal right feed:", right)
     print left
     print right
   }
 ' "$work/capture.ppd" >"$work/equal-forms.ppd"
-for key in CraftLegalLeft CraftLegalRight; do
+for key in qa_left_8.5x14in qa_right_8.5x14in; do
     grep -Eq "^\*PaperDimension $key[/:]" "$work/equal-forms.ppd"
 done
 timeout 20s lpadmin -h "$CUPS_SERVER" -p "$queue" -P "$work/equal-forms.ppd"
 
-for key in CraftLegalLeft CraftLegalRight; do
+for key in qa_left_8.5x14in qa_right_8.5x14in; do
     case_dir="$results/$key"
     mkdir "$case_dir"
     sudo -n test ! -e "$capture"
@@ -47,7 +49,7 @@ for key in CraftLegalLeft CraftLegalRight; do
         sleep 1
     done
     tail -n "+$((offset + 1))" "$results/scheduler.log" >"$case_dir/ipp.log"
-    grep -Eq "cupsdProcessIPPRequest: media [^ ]+ '$key'" "$case_dir/ipp.log"
+    grep -F 'cupsdProcessIPPRequest: media ' "$case_dir/ipp.log" | grep -Fq "'$key'"
     pdfinfo "$case_dir/captured.pdf" >"$case_dir/captured.pdfinfo"
     pdftotext -layout "$case_dir/captured.pdf" "$case_dir/captured.txt"
     grep -Eq '^Pages: +1$' "$case_dir/captured.pdfinfo"

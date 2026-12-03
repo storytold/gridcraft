@@ -46,7 +46,15 @@ jobs:
           set -euo pipefail
           cargo test --locked -p gridcraft --bin gridcraft --no-run --message-format json > "$RUNNER_TEMP/gridcraft-build.jsonl"
           binary=$(jq -er 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "gridcraft" and .executable) | .executable' "$RUNNER_TEMP/gridcraft-build.jsonl")
+          echo "GRIDCRAFT_QA_BINARY=$binary" >> "$GITHUB_ENV"
           bash .github/qa/verify-queue-paper.sh "$binary"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure() && env.GRIDCRAFT_QA_BINARY != ''
+        with:
+          name: gridcraft-compiled-cups-test
+          path: ${{ env.GRIDCRAFT_QA_BINARY }}
+          retention-days: 3
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

@@ -162,8 +162,8 @@ mod cups_paper_qa {
             let settings = app.run("ui.printSettings", json!({})).unwrap();
             if settings["printer"] == queue && settings["papersLoading"] == false {
                 let papers = settings["papers"].as_array().unwrap();
-                let left = papers.iter().find(|paper| paper["id"] == "CraftLegalLeft").expect("left-feed form");
-                let right = papers.iter().find(|paper| paper["id"] == "CraftLegalRight").expect("right-feed form");
+                let left = papers.iter().find(|paper| paper["id"] == "qa_left_8.5x14in").expect("left-feed form");
+                let right = papers.iter().find(|paper| paper["id"] == "qa_right_8.5x14in").expect("right-feed form");
                 assert_ne!(left["name"], right["name"]);
                 for paper in [left, right] {
                     assert!((paper["width"].as_f64().unwrap() - 612.0).abs() < 1.0);
