@@ -1,6 +1,7 @@
 //! Localized aliases accepted at user-entry boundaries; file syntax stays English.
 
 use crate::{Expr, ParseError, parser};
+use gridcraft_core::CellError;
 
 /// Formula-entry syntax selected by the interface language. Other interface languages
 /// currently use the canonical English function table until a translation table is supplied.
@@ -10,6 +11,7 @@ pub enum FormulaLocale {
     En,
     Es,
     Ru,
+    Pl,
 }
 
 const SPANISH: &[(&str, &str)] = &[
@@ -471,30 +473,137 @@ pub(crate) const RUSSIAN: &[(&str, &str)] = &[
     ("Z.TEST", "Z.ТЕСТ"),
     ("ZTEST", "ЖТЕСТ"),
 ];
+mod pl;
 
 impl FormulaLocale {
+    /// `(English, localized)` function names; functions not listed keep their English name.
+    pub fn aliases(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::En => &[],
+            Self::Es => SPANISH,
+            Self::Ru => RUSSIAN,
+            Self::Pl => pl::FUNCTIONS,
+        }
+    }
+    /// Localized error values, shown and accepted (Spanish keeps the English spellings).
+    fn error_names(self) -> &'static [(CellError, &'static str)] {
+        if self == Self::Pl { pl::ERRORS } else { &[] }
+    }
+    fn table_items(self) -> &'static [(&'static str, &'static str)] {
+        if self == Self::Pl { pl::TABLE_ITEMS } else { &[] }
+    }
+    pub fn error_name(self, error: CellError) -> &'static str {
+        self.error_names().iter().find(|(e, _)| *e == error).map(|(_, local)| *local).unwrap_or(error.as_str())
+    }
+    /// The error literal `src` starts with in this locale and its length in chars. English
+    /// spellings stay accepted, as English function names do.
+    pub fn error_prefix(self, src: &str) -> Option<(CellError, usize)> {
+        let aliases = if self == Self::Pl { pl::ERROR_ALIASES } else { &[] };
+        let localized = aliases.iter().chain(self.error_names()).map(|(e, t)| (*e, *t));
+        localized.chain(CellError::ALL.iter().map(|e| (*e, e.as_str()))).find_map(|(e, t)| {
+            let len = t.chars().count();
+            let head: String = src.chars().take(len).collect();
+            crate::same_name(&head, t).then_some((e, len))
+        })
+    }
+    /// Converts the inside of a structured reference (`#Dane`, `[#Nagłówki];[Kol]`) to canonical
+    /// syntax (`display` false) or to this locale: the `#` specifiers and the separator between
+    /// bracketed parts. Column names are left alone.
+    pub fn table_reference(self, body: &str, display: bool) -> String {
+        let items = self.table_items();
+        if items.is_empty() {
+            return body.to_string();
+        }
+        let swap = |item: &str| -> Option<&'static str> {
+            let item = item.trim();
+            items
+                .iter()
+                .find(|(en, local)| crate::same_name(item, if display { en } else { local }))
+                .map(|(en, local)| if display { *local } else { *en })
+        };
+        if let Some(whole) = swap(body) {
+            return whole.to_string();
+        }
+        let (from, to) = if display { (',', self.list_separator()) } else { (self.list_separator(), ',') };
+        // A bare column holding the local separator (`[Kwota;netto]`) gets brackets, or entering
+        // it again would split it in two.
+        if display && !body.contains('[') && body.contains(to) {
+            return match body.strip_prefix('@') {
+                Some(column) => format!("@[{column}]"),
+                None => format!("[{body}]"),
+            };
+        }
+        let mut out = String::with_capacity(body.len());
+        let mut part = String::new();
+        let mut depth = 0usize;
+        let mut chars = body.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                // `'` escapes the next character in column names.
+                '\'' => {
+                    let target = if depth > 0 { &mut part } else { &mut out };
+                    target.push(c);
+                    if let Some(n) = chars.next() {
+                        target.push(n);
+                    }
+                }
+                '[' => {
+                    depth += 1;
+                    if depth == 1 {
+                        part.clear();
+                    } else {
+                        part.push(c);
+                    }
+                }
+                ']' if depth > 0 => {
+                    depth -= 1;
+                    if depth == 0 {
+                        out.push('[');
+                        out.push_str(swap(&part).unwrap_or(&part));
+                        out.push(']');
+                    } else {
+                        part.push(c);
+                    }
+                }
+                _ if depth > 0 => part.push(c),
+                c if c == from => out.push(to),
+                c => out.push(c),
+            }
+        }
+        if depth > 0 {
+            // Unbalanced: the parser reports it on the original text.
+            return body.to_string();
+        }
+        out
+    }
+    /// The localized spellings of TRUE and FALSE (Russian spelling is shared with the parser so
+    /// the two agree on one spelling; other locales compare caseless).
+    fn boolean_names(self) -> (&'static str, &'static str) {
+        match self {
+            Self::En => ("TRUE", "FALSE"),
+            Self::Es => ("VERDADERO", "FALSO"),
+            Self::Ru => (name_true(), name_false()),
+            Self::Pl => ("PRAWDA", "FAŁSZ"),
+        }
+    }
     pub fn list_separator(self) -> char {
-        if matches!(self, Self::Es | Self::Ru) { ';' } else { ',' }
+        if self == Self::En { ',' } else { ';' }
     }
     pub fn decimal_separator(self) -> char {
-        if self == Self::Es { ',' } else { '.' }
+        if matches!(self, Self::En | Self::Ru) { '.' } else { ',' }
     }
     pub fn array_column_separator(self) -> char {
-        if matches!(self, Self::Es | Self::Ru) { '\\' } else { ',' }
+        if self == Self::En { ',' } else { '\\' }
     }
     pub fn function_name(self, canonical: &str) -> &str {
-        match self {
-            Self::Es => SPANISH.iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, es)| *es).unwrap_or(canonical),
-            Self::Ru => RUSSIAN.iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, ru)| *ru).unwrap_or(canonical),
-            Self::En => canonical,
-        }
+        self.aliases().iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, local)| *local).unwrap_or(canonical)
     }
     pub fn canonical_name(self, localized: &str) -> &str {
-        match self {
-            Self::Es => SPANISH.iter().find(|(_, es)| es.eq_ignore_ascii_case(localized)).map(|(en, _)| *en).unwrap_or(localized),
-            Self::Ru => RUSSIAN.iter().find(|(_, ru)| eq_ignore_russian(ru, localized)).map(|(en, _)| *en).unwrap_or(localized),
-            Self::En => localized,
-        }
+        self.aliases()
+            .iter()
+            .find(|(_, local)| if self == Self::Ru { eq_ignore_russian(local, localized) } else { crate::same_name(local, localized) })
+            .map(|(en, _)| *en)
+            .unwrap_or(localized)
     }
 }
 
@@ -508,8 +617,7 @@ pub fn parse_input(src: &str, locale: FormulaLocale, known_name: impl Fn(&str) -
     // canonical text of an entry that holds none never outgrows what the parser accepted.
     let may_grow = locale == FormulaLocale::Ru && ru_text_can_grow(src);
     let mut expr = parser::parse_syntax(src, locale)?;
-    let typed_at_limit = src.strip_prefix('=').unwrap_or(src).chars().count() >= parser::MAX_FORMULA_LEN;
-    if matches!(locale, FormulaLocale::Es | FormulaLocale::Ru) {
+    if locale != FormulaLocale::En {
         normalize(&mut expr, locale, &known_name, &mut Bindings::default(), 0, false)?;
         // The alias pass rewrites localized names to canonical ones, which changes the text
         // length: short Russian names (СУММ -> SUM) make the canonical form shorter, long ones
@@ -523,6 +631,7 @@ pub fn parse_input(src: &str, locale: FormulaLocale, known_name: impl Fn(&str) -
         // canonicalize to ASCII past the same bound, which `may_grow` above catches. A typed
         // entry at the very limit re-measures too: `print` can rewrite a number to text longer
         // than it was typed, and only the printed text shows the real size.
+        let typed_at_limit = src.strip_prefix('=').unwrap_or(src).chars().count() >= parser::MAX_FORMULA_LEN;
         if canonical.len() > parser::MAX_FORMULA_LEN && (canonical.chars().count() > parser::MAX_FORMULA_LEN || may_grow || typed_at_limit) {
             return Err(ParseError { msg: format!("formula is longer than {} characters", parser::MAX_FORMULA_LEN), pos: 0 });
         }
@@ -949,6 +1058,12 @@ fn print_after_normalize(expr: &Expr, locale: FormulaLocale) -> String {
             }
             Tok::Number(_) => out.push_str(&text.replace('.', &locale.decimal_separator().to_string())),
             Tok::Comma => out.push(if array_depth > 0 { locale.array_column_separator() } else { locale.list_separator() }),
+            Tok::Error(e) => out.push_str(locale.error_name(e)),
+            Tok::Struct(body) => {
+                out.push('[');
+                out.push_str(&locale.table_reference(&body, true));
+                out.push(']');
+            }
             _ => out.push_str(text),
         }
     }
@@ -964,10 +1079,10 @@ fn eq_ignore_russian(a: &str, b: &str) -> bool {
 }
 
 /// Whether `name` spells the locale's `TRUE`/`FALSE` literal (Russian compares like Excel:
-/// caseless, `ё` as `е`).
+/// caseless, `ё` as `е`; other locales compare caseless).
 pub(crate) fn boolean_alias(name: &str, locale: FormulaLocale) -> Option<bool> {
     // The parser only routes non-English locales here; English spellings are lexed as Tok::Bool.
-    let (t, f) = locale.boolean_aliases();
+    let (t, f) = locale.boolean_names();
     if eq_ignore_russian(name, t) {
         Some(true)
     } else if eq_ignore_russian(name, f) {
@@ -978,13 +1093,10 @@ pub(crate) fn boolean_alias(name: &str, locale: FormulaLocale) -> Option<bool> {
 }
 
 impl FormulaLocale {
-    /// The locale's `TRUE`/`FALSE` literals, for displaying a boolean as a name.
+    /// The locale's `TRUE`/`FALSE` literals, for displaying a boolean as a name. Delegates to
+    /// [`Self::boolean_names`] so every locale (including Polish) is covered by one source.
     pub(crate) fn boolean_aliases(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Es => ("VERDADERO", "FALSO"),
-            Self::Ru => (name_true(), name_false()),
-            Self::En => ("TRUE", "FALSE"),
-        }
+        self.boolean_names()
     }
 }
 
@@ -1047,8 +1159,8 @@ fn normalize(
     let bound = |name: &str, bindings: &Bindings| bindings.contains(name) || known_name(name);
     match expr {
         Expr::Bool(value) if display => {
-            let (t, f) = locale.boolean_aliases();
-            let alias = if *value { t } else { f };
+            let (truth, falsity) = locale.boolean_names();
+            let alias = if *value { truth } else { falsity };
             if !bound(alias, bindings) {
                 *expr = Expr::Name(alias.into());
             }
