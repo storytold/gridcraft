@@ -223,6 +223,13 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
     if let Some(h) = s.default_row_height {
         sheet.default_row_height = pt_to_px(f64::from(h) / 20.0);
     }
+    // Before the columns: a column of the default width states no width of its own.
+    if let Some(w) = s.default_col_width {
+        let px = col_width_to_px(f64::from(w) / 256.0);
+        if px > 0.0 {
+            sheet.default_col_width = px;
+        }
+    }
     for (&col, c) in &s.columns {
         let px = col_width_to_px(f64::from(c.width) / 256.0);
         let info = LineInfo {
