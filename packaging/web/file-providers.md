@@ -68,6 +68,9 @@ Never reuse an account namespace for a different account.
 5. On failure call `saveResult(requestId, "failed", "")`, or use `cancel` for cancellation.
    `download` is a terminal fallback result that does not acknowledge provider persistence.
    These outcomes keep unsaved work open. A serialization/filename rejection emits `saveFailed`.
+   If the workbook has print exclusions that the user has yet to accept losing, the editor
+   rejects an XLSX or XLSM choice with `saveFailed` before delivering bytes to either destination.
+   Choose a GridCraft workbook (`.json`) to keep those exclusions.
 
 Drafts parked in another window of the workbook are committed before capture. If a command closed
 that window while the workbook remained open, its draft is retained and recovered in a separate

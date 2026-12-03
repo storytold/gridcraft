@@ -90,6 +90,13 @@ impl SheetApp {
                 if state.wb.vba_project.is_some() && extension == "xlsx" {
                     return Err("This workbook contains VBA. Choose .xlsm to preserve it.".into());
                 }
+                if matches!(extension.as_str(), "xlsx" | "xlsm") {
+                    let losses = gridcraft_engine::cmd::file::xlsx_workbook_save_losses(&state.wb);
+                    if !losses.is_empty() && self.accepted_losses.get(&doc) != Some(&losses) {
+                        // The host receives this message even when the save was for the device.
+                        return Err("This format cannot keep the sheets excluded from whole-workbook printing. Choose a GridCraft workbook (.json) to keep that setting.".into());
+                    }
+                }
                 let bytes = gridcraft_engine::io::save_bytes(&state.wb, &name).map_err(|error| error.to_string())?;
                 Ok((state.revision, bytes))
             });
@@ -203,6 +210,64 @@ mod tests {
         assert_eq!(app.session.documents().len(), 2);
         assert!(app.session.active().unwrap().path.is_none());
         assert!(app.ui.recent.is_empty());
+    }
+
+    #[test]
+    fn provider_save_rejects_unaccepted_print_loss_and_json_preserves_the_setting() {
+        let (mut app, host) = app();
+        let source = app.session.active().unwrap().uid;
+        let source_window = app.session.active_window().unwrap();
+        app.run("sheet.rename", json!({"name":"Private source name"})).unwrap();
+        app.run("pageLayout.pageSetup", json!({"excluded":true})).unwrap();
+        app.run("file.new", json!({})).unwrap();
+        let other_window = app.session.active_window().unwrap();
+        let downloads = std::rc::Rc::new(std::cell::Cell::new(0));
+        let calls = downloads.clone();
+        app.services.provider_download = Some(Box::new(move |_, _| {
+            calls.set(calls.get() + 1);
+            Ok(())
+        }));
+
+        for (destination, name) in [("provider", "Workbook.xlsx"), ("device", "Workbook.XLSM")] {
+            app.enter_window(source_window);
+            assert!(app.choose_provider_save(false));
+            let events = host.take_events();
+            assert_eq!(events[0].metadata["type"], "saveDialog");
+            let request = events[0].metadata["requestId"].as_str().unwrap();
+            host.resolve_dialog(request, destination, name).unwrap();
+            app.enter_window(other_window);
+            app.provider_tick();
+
+            let events = host.take_events();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].metadata["type"], "saveFailed");
+            assert_eq!(events[0].metadata["requestId"], request);
+            let message = events[0].metadata["error"].as_str().unwrap();
+            assert!(message.contains(".json"));
+            assert!(!message.contains("Private source name"));
+            assert!(events[0].bytes.is_none());
+            assert!(host.result(request.into(), "saved".into(), "excluded-book".into()).is_err());
+            assert!(!host.pending_for(source));
+            assert_eq!(app.session.active_window(), Some(other_window));
+        }
+        assert_eq!(downloads.get(), 0);
+
+        app.enter_window(source_window);
+        assert!(app.session.active().unwrap().is_dirty());
+        assert!(app.choose_provider_save(true));
+        let events = host.take_events();
+        assert_eq!(events[0].metadata["type"], "saveDialog");
+        let request = events[0].metadata["requestId"].as_str().unwrap();
+        host.resolve_dialog(request, "provider", "Workbook.json").unwrap();
+        app.provider_tick();
+        let events = host.take_events();
+        assert_eq!(events[0].metadata["type"], "save");
+        let (workbook, _) = gridcraft_engine::io::open_bytes("Workbook.json", events[0].bytes.as_ref().unwrap()).unwrap();
+        assert!(workbook.sheets[0].print.excluded);
+        assert!(app.session.active().unwrap().is_dirty());
+        host.result(request.into(), "saved".into(), "excluded-book".into()).unwrap();
+        app.provider_tick();
+        assert!(!app.session.active().unwrap().is_dirty());
     }
 
     #[test]
