@@ -261,6 +261,7 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
         sheet.right_to_left = v.right_to_left;
     }
     sheet.validations = s.validations.iter().filter_map(validation_of).collect();
+    print_of(&s.page, &mut sheet);
     if let Some(text) = &s.print_area {
         sheet.print.print_area = crate::read::parse_print_area(text);
     }
@@ -270,6 +271,32 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
         sheet.print.title_cols = cols;
     }
     sheet
+}
+
+/// Page setup, margins, centring, headers and footers, print options and page breaks. A paper the table does not name, and a
+/// sheet whose Setup record leaves the printer fields unset, keep the model's paper.
+fn print_of(p: &x::PageSetup, sheet: &mut Sheet) {
+    use gridcraft_model::{Orientation, PageOrder};
+    let pr = &mut sheet.print;
+    if let Some(name) = p.paper_size.and_then(|id| crate::tables::paper_name(u32::from(id))) {
+        pr.paper = name.to_string();
+    }
+    pr.orientation = if p.landscape { Orientation::Landscape } else { Orientation::Portrait };
+    pr.scale = p.scale;
+    pr.fit_to = p.fit_to_page.then_some((p.fit_width, p.fit_height));
+    pr.margins = [p.left as f32, p.right as f32, p.top as f32, p.bottom as f32, p.header_margin as f32, p.footer_margin as f32];
+    pr.center_h = p.center_h;
+    pr.center_v = p.center_v;
+    pr.gridlines = p.gridlines;
+    pr.headings = p.headings;
+    pr.header = p.header.chars().take(255).collect();
+    pr.footer = p.footer.chars().take(255).collect();
+    pr.row_breaks = p.row_breaks.iter().copied().filter(|&r| r > 0).collect();
+    pr.col_breaks = p.col_breaks.iter().copied().filter(|&c| c > 0).collect();
+    pr.first_page_number = p.first_page.map(u32::from);
+    if p.over_then_down {
+        pr.page_order = PageOrder::OverThenDown;
+    }
 }
 
 /// A data validation rule, as `sheet_read` maps a SpreadsheetML `dataValidation`: a list that
