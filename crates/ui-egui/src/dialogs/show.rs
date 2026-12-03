@@ -262,12 +262,15 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "macros" => crate::macro_ui::macros_dialog(app, ui, &mut d, &mut open),
                 "collabShare" => crate::collab_ui::share_dialog(app, ui, &mut d, &mut confirm, &mut open),
                 "addIns" => {
-                    let plugins = d.result.as_ref().and_then(Json::as_array).cloned().unwrap_or_default();
-                    if plugins.is_empty() {
+                    let plugins = d.result.as_ref().and_then(Json::as_array);
+                    if plugins.is_none_or(|plugins| plugins.is_empty()) {
                         ui.label("No add-ins are installed.");
                     }
+                    // The list is borrowed from d.result, so a click only copies the id;
+                    // the command fields are applied once the scroll area stops drawing.
+                    let mut unload_id: Option<String> = None;
                     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                        for plugin in &plugins {
+                        for plugin in plugins.into_iter().flatten() {
                             let name = plugin.get("name").and_then(Json::as_str).unwrap_or("Add-in");
                             let version = plugin.get("version").and_then(Json::as_str).unwrap_or("");
                             ui.horizontal(|ui| {
@@ -275,9 +278,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                                 if ui.button("Unload").clicked()
                                     && let Some(id) = plugin.get("id").and_then(Json::as_str)
                                 {
-                                    d.values.insert("id".into(), json!(id));
-                                    d.command = Some("plugins.unload");
-                                    confirm = true;
+                                    unload_id = Some(id.to_owned());
                                 }
                             });
                             if let Some(functions) = plugin.get("functions").and_then(Json::as_array) {
@@ -297,6 +298,11 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                             ui.separator();
                         }
                     });
+                    if let Some(id) = unload_id {
+                        d.values.insert("id".into(), json!(id));
+                        d.command = Some("plugins.unload");
+                        confirm = true;
+                    }
                 }
                 "recordMacro" => crate::macro_ui::record_dialog(app, ui, &mut d, &mut open),
                 "statistics" | "accessibility" | "errorChecking" | "evaluateFormula" | "comments" => {
