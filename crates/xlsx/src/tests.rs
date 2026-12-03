@@ -12,6 +12,7 @@ mod chart_ref_offsets;
 mod chart_style_roundtrip;
 mod controls_tests;
 mod csv_tests;
+mod dxf_auto_colour;
 mod encrypted_tests;
 mod equation_tests;
 mod extlist;
