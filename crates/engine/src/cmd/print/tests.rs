@@ -1619,3 +1619,25 @@ fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
     assert_eq!(pages, 1);
     assert!(contains(&pdf, "/MediaBox [0 0 498.9 708.66]"));
 }
+
+#[test]
+#[cfg(unix)]
+fn pdf_output_preserves_source_workbook_and_its_aliases() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-pdf-source-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("source.xlsx");
+    let link = dir.join("alias.pdf");
+    let mut session = s();
+    session.execute("file.save", json!({"path": source})).unwrap();
+    let original = std::fs::read(&source).unwrap();
+    std::fs::hard_link(&source, &link).unwrap();
+
+    for command in ["file.print", "file.exportPdf"] {
+        for path in [&source, &link] {
+            let error = session.execute(command, json!({"path": path})).unwrap_err();
+            assert!(error.to_string().contains("source workbook"), "{error}");
+            assert_eq!(std::fs::read(path).unwrap(), original);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
