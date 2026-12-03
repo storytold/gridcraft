@@ -363,7 +363,10 @@ fn print_area(s: &mut Session, p: &Json) -> Result<Json> {
     let r = target_range(s, p)?;
     edit(s, |cx| {
         let si = cx.sheet_index();
-        cx.sheet_mut(si)?.print.print_area = if clear { None } else { Some(r) };
+        let print = &mut cx.sheet_mut(si)?.print;
+        print.print_area = if clear { None } else { Some(r) };
+        // The area replaces all of them.
+        print.more_print_areas.clear();
         Ok(Json::Null)
     })
 }

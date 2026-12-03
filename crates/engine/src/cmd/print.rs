@@ -436,6 +436,7 @@ fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(a) = print_area {
             pr.print_area = a;
+            pr.more_print_areas.clear();
         }
         if let Some(t) = title_rows {
             pr.title_rows = t;

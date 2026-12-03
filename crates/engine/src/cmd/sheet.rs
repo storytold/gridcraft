@@ -211,6 +211,7 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
         sh.print.print_area = map_range(pa);
     }
     sh.print.more_print_areas = std::mem::take(&mut sh.print.more_print_areas).into_iter().filter_map(map_range).collect();
+    promote_print_area(sh);
     // PivotTables follow their report cells. A deleted anchor line collapses onto the line that
     // takes its place; a report deleted entirely has no last area until the next refresh.
     for pt in sh.pivots.iter_mut() {
@@ -874,6 +875,7 @@ pub(super) fn shift_cell_features(sh: &mut Sheet, e: &Edit) {
         sh.print.print_area = map_range(pa, e);
     }
     sh.print.more_print_areas = std::mem::take(&mut sh.print.more_print_areas).into_iter().filter_map(|a| map_range(a, e)).collect();
+    promote_print_area(sh);
 }
 
 /// Columns inserted inside a table become new table columns (with names no other column has);
@@ -942,4 +944,25 @@ pub(crate) fn check_table_shift(sh: &Sheet, e: &Edit) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// When an edit removed the whole primary print area, the first area left takes its place, so the file still writes them.
+fn promote_print_area(sh: &mut Sheet) {
+    if sh.print.print_area.is_none() && !sh.print.more_print_areas.is_empty() {
+        sh.print.print_area = Some(sh.print.more_print_areas.remove(0));
+    }
+}
+
+#[cfg(test)]
+mod print_area_tests {
+    use super::*;
+
+    #[test]
+    fn the_first_area_left_becomes_the_print_area() {
+        let mut sh = Sheet::new("S");
+        sh.print.more_print_areas = vec![RangeRef::cols(5, 6), RangeRef::cols(8, 9)];
+        promote_print_area(&mut sh);
+        assert_eq!(sh.print.print_area, Some(RangeRef::cols(5, 6)));
+        assert_eq!(sh.print.more_print_areas, vec![RangeRef::cols(8, 9)]);
+    }
 }
