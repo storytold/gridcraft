@@ -127,7 +127,7 @@ pub fn cell_link(wb: &Workbook, sheet: usize, at: CellRef) -> Option<Hyperlink> 
     let internal_name = wb.name(&target, sheet).is_some() || wb.table(&target).is_some();
     let target = if looks_like_web_address(&target) && !internal_name { format!("https://{target}") } else { target };
     let external = !matches!(classify(&target), LinkKind::Internal(_));
-    Some(Hyperlink { target, tooltip: None, external })
+    Some(Hyperlink { target, tooltip: None, external, auto_pasted: false })
 }
 
 fn looks_like_web_address(t: &str) -> bool {

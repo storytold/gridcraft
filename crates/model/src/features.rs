@@ -458,6 +458,9 @@ pub struct Hyperlink {
     /// the file, not a `location`. A bare file name can't be told from a defined name by its text.
     #[serde(default)]
     pub external: bool,
+    /// Created by pasting a bare address. Imported links without this provenance are explicit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_pasted: bool,
 }
 
 // ---------------------------------------------------------------- drawing objects

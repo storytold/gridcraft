@@ -630,7 +630,7 @@ fn push_hyperlink(cx: &mut Ctx<'_>, name: &str, h: RawHyperlink<'_>, rels: &Hash
     }
     let tooltip = h.tooltip.map(|t| truncate_chars(t, MAX_TOOLTIP_CHARS));
     let link_bytes = (target.len() + tooltip.as_ref().map_or(0, String::len)) as u64;
-    let link = Hyperlink { target, tooltip, external };
+    let link = Hyperlink { target, tooltip, external, auto_pasted: false };
     for c in h.range.iter() {
         if budget.cells >= MAX_HYPERLINK_CELLS {
             cx.warn(format!("sheet \"{name}\": hyperlinks past the first {MAX_HYPERLINK_CELLS} cells were dropped"));
