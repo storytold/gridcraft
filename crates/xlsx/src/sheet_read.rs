@@ -364,6 +364,14 @@ fn apply_craft_sheet_part(
             "protectedRanges" => read_protected_ranges(&from_craft_el(child), sheet),
             "autoFilter" => sheet.autofilter = read_autofilter(cx, &from_craft_el(child)),
             "extLst" => read_ext(cx, &from_craft_el(child), sheet, &mut cf_kept_cells),
+            // Settings the model has no field for, kept as the file wrote them (they hold no relationship ids).
+            "dataConsolidate" | "cellWatches" | "sheetCalcPr" | "phoneticPr" => {
+                let mut x = String::new();
+                crate::xml::el_xml(&from_craft_el(child), &mut x);
+                if x.len() <= 1 << 20 {
+                    cx.kept_elements.push(x);
+                }
+            }
             _ => {}
         }
     }
@@ -1117,6 +1125,7 @@ mod tests {
             cell_pictures: vec![],
             cf_ext_ids: vec![],
             sheet_exts: vec![],
+            kept_elements: vec![],
             sheet_exts_dropped: vec![],
             known_function: None,
             python: Default::default(),

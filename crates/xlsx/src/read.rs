@@ -42,6 +42,8 @@ pub struct Ctx<'a> {
     pub chart_budget: crate::chart::ChartReadBudget,
     /// Kept extensions of the current sheet's `<extLst>` (URI, rebuilt XML), until attached.
     pub sheet_exts: Vec<(String, String)>,
+    /// Worksheet elements kept as XML text (`dataConsolidate`, `cellWatches`, `sheetCalcPr`, `phoneticPr`), until attached.
+    pub kept_elements: Vec<String>,
     /// URIs of the current sheet's extensions that were dropped.
     pub sheet_exts_dropped: Vec<String>,
     /// Cells of the worksheet being read whose formulas lack dynamic-array metadata (legacy
@@ -342,6 +344,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         pivot_charts: vec![],
         chart_budget: crate::chart::ChartReadBudget::new(),
         sheet_exts: vec![],
+        kept_elements: vec![],
         sheet_exts_dropped: vec![],
         legacy_formulas: vec![],
         shared_formula_bytes: 0,

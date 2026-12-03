@@ -355,6 +355,25 @@ pub fn parse_streaming(xml: &[u8], split: &[&str], cb: &mut dyn FnMut(El) -> Res
 
 // ---------------------------------------------------------------- writing helpers
 
+/// An element and everything in it as XML text (local names, attributes in order): for the small property elements a sheet
+/// keeps as the file wrote them.
+pub(crate) fn el_xml(e: &El, out: &mut String) {
+    let _ = write!(out, "<{}", e.name);
+    for (k, v) in &e.attrs {
+        let _ = write!(out, " {k}=\"{}\"", esc_attr(v));
+    }
+    if e.children.is_empty() && e.text.is_empty() {
+        out.push_str("/>");
+        return;
+    }
+    out.push('>');
+    out.push_str(&esc(&e.text));
+    for c in &e.children {
+        el_xml(c, out);
+    }
+    let _ = write!(out, "</{}>", e.name);
+}
+
 // XML escaping and SpreadsheetML strings are shared; phonetic/model mapping stays here.
 pub use craft_xml::{esc, esc_attr};
 #[cfg(test)]

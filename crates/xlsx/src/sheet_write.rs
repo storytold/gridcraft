@@ -193,6 +193,10 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     let (rules_frag, x14_cf) = build_sheet_rules(sheet, &mut part.features, &mut rels, out);
     push_fragment_kids(&mut part.root, &rules_frag);
 
+    // Worksheet settings kept as read (the writer puts each element in schema order).
+    for e in sheet.preserved.iter().flat_map(|p| p.elements.iter()).filter(|e| e.slot == "element") {
+        push_fragment_kids(&mut part.root, &e.xml);
+    }
     let kept = build_sheet_printing(sheet, &mut part.features.print, &mut rels, out);
     part.features.drawing = write_sheet_drawing_rel(wb, si, sheet, &mut rels, out);
     let (legacy_rid, notes_frag) = write_sheet_notes_frag(sheet, si, &kept, &mut rels, out);

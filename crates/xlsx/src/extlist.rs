@@ -197,10 +197,12 @@ pub(crate) fn keep_sheet(cx: &mut Ctx<'_>, name: &str, preserved: Option<Arc<Pre
         }
     }
     warn_dropped(cx, &format!("sheet \"{name}\""), &lost);
-    if !keep || exts.is_empty() {
+    let elements = std::mem::take(&mut cx.kept_elements);
+    if !keep || (exts.is_empty() && elements.is_empty()) {
         return preserved;
     }
     let mut p = preserved.map(Arc::unwrap_or_clone).unwrap_or_default();
+    p.elements.extend(elements.into_iter().map(|xml| PreservedXml { slot: "element".into(), xml }));
     p.elements.extend(exts.into_iter().map(|(_, xml)| PreservedXml { slot: "ext".into(), xml }));
     Some(Arc::new(p))
 }
