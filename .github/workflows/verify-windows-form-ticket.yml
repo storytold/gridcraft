@@ -1,0 +1,27 @@
+name: Shared Windows form ticket regression
+on:
+  push:
+    branches: [verify/gridcraft-windows-form-identity-4859]
+    paths: ['.github/workflows/verify-windows-form-ticket.yml']
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  shared:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: 617ff564c7c0ea7fe9c6c8499b0a3d9a29b55f7b
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev libasound2-dev
+      - name: Check formatting and execute the shared ticket regressions
+        run: |
+          cargo fmt -p craft-print -- --check
+          cargo test --locked -p craft-print --lib ticket::tests
