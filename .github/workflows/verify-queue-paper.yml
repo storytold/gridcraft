@@ -1,0 +1,72 @@
+name: GridCraft queue paper and range
+on:
+  push:
+    branches: [verify/gridcraft-queue-paper-4859]
+permissions:
+  contents: read
+env:
+  GRID_FRAMEWORK: 6c4e8b36043e0d4005399de0d56bbf65ce3e16e5
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  CRAFT_FONTS_REQUIRED: '1'
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: fa63a22393bb03f40e33accbffa67c51465ee327
+          path: shared-print
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: >-
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+            libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers libgl1-mesa-dev libasound2-dev
+            xvfb xauth cups-daemon cups-client cups-filters poppler-utils
+      - name: Apply the exact app framework baseline plus the staged catalog and range code
+        run: bash .github/qa/queue-paper-overlay.sh
+      - name: Exercise the paper, preview, range and retry regressions
+        run: |
+          set -euo pipefail
+          cargo test --locked -p gridcraft-engine --lib job_paper_override
+          xvfb-run -a cargo test --locked -p gridcraft-ui-egui --test it --test print_selection -- queue_papers the_print_views_page_fields_set_the_range_and_the_preview_follows print_selection_previews refused_browser_handoff --test-threads=1
+      - name: Build the real native submit path and capture its output
+        run: |
+          set -euo pipefail
+          cargo test --locked -p gridcraft --bin gridcraft --no-run --message-format json > "$RUNNER_TEMP/gridcraft-build.jsonl"
+          binary=$(jq -er 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "gridcraft" and .executable) | .executable' "$RUNNER_TEMP/gridcraft-build.jsonl")
+          bash .github/qa/verify-queue-paper.sh "$binary"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: gridcraft-queue-paper-output
+          path: gridcraft-print-output/
+          if-no-files-found: warn
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - name: Apply the exact app framework baseline plus the staged catalog and range code
+        shell: bash
+        run: bash .github/qa/queue-paper-overlay.sh
+      - name: Check the real Windows adapter against the shared forms API
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo check --locked -p gridcraft --bin gridcraft

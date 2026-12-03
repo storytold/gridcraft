@@ -119,3 +119,72 @@ mod tests {
         assert!(JOBS.lock().unwrap().is_empty(), "workers were joined before shutdown returned");
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod cups_paper_qa {
+    use super::*;
+    use std::{
+        os::unix::fs::FileTypeExt as _,
+        path::PathBuf,
+        thread::sleep,
+        time::{Duration, Instant},
+    };
+
+    use gridcraft_ui_egui::{Services, SheetApp};
+    use serde_json::json;
+
+    #[test]
+    fn selected_queue_legal_paper_and_page_range_reach_the_private_cups_file() {
+        if std::env::var("GRIDCRAFT_PRIVATE_CUPS").as_deref() != Ok("1") {
+            return;
+        }
+        let socket = PathBuf::from(std::env::var_os("CUPS_SERVER").unwrap());
+        assert!(socket.starts_with("/run/cups") || socket.starts_with("/var/spool/cups"));
+        assert!(socket.ends_with("socket/cups.sock"));
+        assert!(socket.parent().unwrap().parent().unwrap().file_name().unwrap().to_string_lossy().starts_with("craft-print-acceptance."));
+        assert!(std::fs::metadata(socket).unwrap().file_type().is_socket());
+        let queue = "craft-print-capture";
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(
+            session,
+            Services { printers: Some(discover()), printer_papers: Some(discover_papers()), print_native: Some(submit()), ..Default::default() },
+        );
+        app.run("cell.set", json!({"cell":"A1","input":"Paper form first page"})).unwrap();
+        app.run("cell.set", json!({"cell":"A20","input":"Paper form selected page"})).unwrap();
+        app.run("pageLayout.pageSetup", json!({"paper":"Letter","rowBreaks":[10]})).unwrap();
+        app.run("ui.printSettings", json!({"refresh":true})).unwrap();
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let legal = loop {
+            app.poll_printing(&ctx);
+            let settings = app.run("ui.printSettings", json!({})).unwrap();
+            if settings["printer"] == queue
+                && let Some(paper) =
+                    settings["papers"].as_array().unwrap().iter().find(|paper| {
+                        (paper["width"].as_f64().unwrap() - 612.0).abs() < 1.0 && (paper["height"].as_f64().unwrap() - 1008.0).abs() < 1.0
+                    })
+            {
+                break paper["id"].as_str().unwrap().to_owned();
+            }
+            assert!(Instant::now() < deadline, "Legal was not discovered on the private queue: {settings}");
+            sleep(Duration::from_millis(40));
+        };
+        app.run("ui.printSettings", json!({"printer":queue,"paper":legal,"from":2,"to":2})).unwrap();
+        app.run("ui.printSubmit", json!({})).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            app.poll_printing(&ctx);
+            let settings = app.run("ui.printSettings", json!({})).unwrap();
+            if !app.printing.busy() {
+                assert_eq!(settings["status"], "submitted", "{settings}");
+                println!("GRIDCRAFT_RECEIPT={}", settings["detail"].as_str().unwrap());
+                break;
+            }
+            assert!(Instant::now() < deadline, "the print submission did not finish");
+            sleep(Duration::from_millis(40));
+        }
+        let preview = app.run("file.printPreview", json!({})).unwrap();
+        assert_eq!(preview["pageList"][0]["height"], 792.0);
+    }
+}
