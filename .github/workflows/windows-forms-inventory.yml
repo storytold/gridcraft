@@ -1,0 +1,24 @@
+name: Windows equal-size form inventory
+on:
+  push:
+    branches: [verify/gridcraft-windows-form-identity-4859]
+    paths: ['.github/qa/windows-forms-inventory.ps1', '.github/workflows/windows-forms-inventory.yml']
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Register synthetic forms and inspect inbox Windows drivers
+        shell: powershell
+        run: .github/qa/windows-forms-inventory.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-form-inventory
+          path: windows-form-inventory/
+          if-no-files-found: error
