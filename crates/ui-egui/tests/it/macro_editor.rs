@@ -952,7 +952,10 @@ fn a_different_close_during_the_editors_question_is_refused_until_it_is_answered
     // The Backstage Close (the whole workbook) while that question stands asks for more than
     // the question was asked for: refused with the reason; the question and the workbook stay.
     let e = h.state_mut().run("file.close", json!({"document": true})).unwrap_err();
-    assert!(e.contains("asking whether to save") && e.contains("its window closes"), "{e}");
+    assert!(
+        e.contains("macro step editor is waiting for a decision about unsaved changes") && e.contains("Answer it before closing anything else"),
+        "{e}"
+    );
     h.run_steps(2);
     assert_eq!(h.get_all_by_label_contains("Save changes to macro").count(), 1, "one question");
     assert!(is_open(&h, book));
@@ -974,7 +977,7 @@ fn a_different_close_during_the_editors_question_is_refused_until_it_is_answered
     h.run_steps(3);
     assert!(asks_about(&h, &name));
     let e = h.state_mut().run("window.close", json!({"window": other})).unwrap_err();
-    assert!(e.contains("the workbook closes"), "{e}");
+    assert!(e.contains("macro step editor is waiting for a decision about unsaved changes"), "{e}");
     // Cancel keeps the workbook, both windows and the draft.
     answer(&mut h, "Cancel");
     assert!(is_open(&h, book));

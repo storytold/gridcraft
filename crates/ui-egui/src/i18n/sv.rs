@@ -2113,6 +2113,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Recording" => "Spelar in",
         "Recording stopped" => "Inspelningen har stoppats",
         "Recording · {count}" => "Spelar in · {count}",
+        "Recording · {count} step" => "Spelar in · {count} steg",
+        "Recording · {count} steps" => "Spelar in · {count} steg",
         "Reference isn't valid." => "Referensen är ogiltig.",
         "Refresh All" => "Uppdatera alla",
         "Regional format" => "Regionalt format",
@@ -2537,7 +2539,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => {
             "`forecastStart` finns inte på tidslinjen (det är en historikpunkt före den sista punkten)"
         }
-        "`id` must be a text box id" => "`id` måste vara ett text­rute-id",
+        "`id` must be a text box id" => "`id` måste vara ett text\u{AD}rute-id",
         "`model` must be data.solver params" => "`model` måste vara data.solver-parametrar",
         "`name` must be 1 to 255 characters" => "`name` måste innehålla 1 till 255 tecken",
         "`numberFormat` is a format code or null" => "`numberFormat` måste vara en formatkod eller null",
@@ -2841,6 +2843,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "{id} can't run in a macro: {why}." => "{id} kan inte köras i ett makro: {why}.",
         "{id} {what}: the macro must list it in its permissions." => "{id} {what}: makrot måste ange det i sina behörigheter.",
         "{name}    (script, {count})" => "{name}    (skript, {count})",
+        "{name}    (script, {count} step)" => "{name}    (skript, {count} steg)",
+        "{name}    (script, {count} steps)" => "{name}    (skript, {count} steg)",
         "{number}. {kind}  applies to {ranges}" => "{number}. {kind}  gäller för {ranges}",
         "{n} cell(s) found" => "{n} cell(er) hittades",
         "{range} already holds data. Replace it with the model?" => "{range} innehåller redan data. Ersätta dem med modellen?",
@@ -3009,6 +3013,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "macros don't open, save, close or create workbooks" => "makron öppnar, sparar, stänger eller skapar inte arbetsböcker",
         "Nothing was changed." => "Ingenting ändrades.",
         "There is no name or table called '{name}'." => "Det finns inget namn eller någon tabell med namnet '{name}'.",
+        "There is no macro called '{name}'." => "Det finns inget makro med namnet ”{name}”.",
         "The workbook was put back; the file {file} wrote stays." => "Arbetsboken återställdes; den skrivna filen {file} finns kvar.",
         "The workbook was put back; the files {files} wrote stay." => "Arbetsboken återställdes; de skrivna filerna {files} finns kvar.",
         "macros don't press form controls" => "makron trycker inte på formulärkontroller",

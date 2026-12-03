@@ -167,6 +167,28 @@ fn cell_set_cuts_text_to_32767_characters() {
     assert_eq!(get(&mut s, "A2"), json!(32767.0));
     s.execute("cell.set", json!({"cell": "D1", "input": "😀".repeat(16_384)})).unwrap();
     assert_eq!(get(&mut s, "D1").as_str().map(|t| t.encode_utf16().count()), Some(32_766));
+
+    let long = "x".repeat(40_000);
+    s.execute("cell.set", json!({"cell":"E1","input":long,"literal":true})).unwrap();
+    s.execute("range.fill", json!({"range":"F1:F2","input":long,"literal":true})).unwrap();
+    for at in ["E1", "F1", "F2"] {
+        assert_eq!(get(&mut s, at).as_str().map(|t| t.chars().count()), Some(32_767), "{at}");
+    }
+    s.execute("data.validation", json!({"range":"G1:G2","type":"textLength","operator":"equal","formula1":"32767"})).unwrap();
+    let doc = s.doc().unwrap();
+    assert!(crate::cmd::data::check_literal_validation(&doc.wb, 0, CellRef::new(0, 6), &long).is_none());
+    assert!(crate::cmd::data::check_literal_fill_validation(&doc.wb, 0, &[RangeRef::parse("G1:G2").unwrap()], &long).is_none());
+}
+
+#[test]
+fn literal_array_entry_fills_text_without_parsing_it_as_a_formula() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("selection.set", json!({"range":"A1:B1","active":"A1"})).unwrap();
+    s.execute("cell.set", json!({"cell":"A1","input":"=1+1","array":true,"literal":true})).unwrap();
+    for cell in ["A1", "B1"] {
+        assert_eq!(s.execute("cell.get", json!({"cell":cell})).unwrap()["value"], json!("=1+1"), "{cell}");
+    }
 }
 
 #[test]

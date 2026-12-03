@@ -592,10 +592,12 @@ mod format_title_tests {
         let mut app = SheetApp::new(session, Default::default());
         let v = app.run("insert.button", json!({"at": "B2", "text": "Go"})).unwrap();
         let id = v["control"].as_u64().unwrap();
-        let name = control(&app, id as u32).unwrap().display_name();
+        let form_control = control(&app, id as u32).unwrap();
+        let name = form_control.display_name();
         assert_eq!(open_format(&app, &json!({"id": id})).unwrap().title, format!("Format Control: {name}"));
         app.ui.language = Language::It;
-        let want = Language::It.tr("Format Control: {name}").replace("{name}", &name);
+        let localized_name = localized_control_name(&form_control, Language::It);
+        let want = Language::It.tr("Format Control: {name}").replace("{name}", &localized_name);
         assert_eq!(open_format(&app, &json!({"id": id})).unwrap().title, want);
         assert!(!want.starts_with("Format Control"));
     }

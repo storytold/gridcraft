@@ -12,6 +12,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Right to left" => "De droite à gauche",
         "Nothing was changed." => "Aucune modification n’a été apportée.",
         "There is no name or table called '{name}'." => "Il n’existe aucun nom ni tableau appelé « {name} ».",
+        "There is no macro called '{name}'." => "Aucune macro ne porte le nom « {name} ».",
         "The workbook was put back; the file {file} wrote stays." => {
             "Le classeur a été restauré ; le fichier {file} dans lequel l’écriture a eu lieu reste en place."
         }
@@ -534,7 +535,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Collapse dialog" => "Réduire la boîte de dialogue",
         "Expand dialog" => "Développer la boîte de dialogue",
         "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
-            "Ce classeur contient un tableau croisé dynamique avec un champ de valeur « Nombre distinct ». Dans le fichier .xlsx, il est enregistré comme un simple Nombre, avec un marqueur que seul GridCraft lit ; À l’actualisation, il devient un simple nombre."
+            "Ce classeur contient un tableau croisé dynamique avec un champ de valeur « Nombre distinct ». Dans le fichier .xlsx, il est enregistré comme un simple Nombre, avec un marqueur que seul GridCraft lit ; à l’actualisation dans Excel, il devient un simple nombre."
         }
         "Distinct Count" => "Nombre distinct",
         "Summarize by Distinct Count" => "Synthétiser par nombre distinct",
@@ -2251,6 +2252,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Record your actions as a macro" => "Enregistrer vos actions sous forme de macro",
         "Recording · {count}" => "Enregistrement · {count}",
+        "Recording · {count} step" => "Enregistrement · {count} étape",
+        "Recording · {count} steps" => "Enregistrement · {count} étapes",
         "Reference isn't valid." => "La référence n’est pas valide.",
         "Refresh All" => "Tout actualiser",
         "Regional format" => "Format régional",
@@ -2969,6 +2972,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "{id} can't run in a macro: {why}." => "{id} ne peut pas être exécuté dans une macro : {why}.",
         "{id} {what}: the macro must list it in its permissions." => "{id} {what} : la macro doit l’ajouter à ses autorisations.",
         "{name}    (script, {count})" => "{name}    (script, {count})",
+        "{name}    (script, {count} step)" => "{name}    (script, {count} étape)",
+        "{name}    (script, {count} steps)" => "{name}    (script, {count} étapes)",
         "{number}. {kind}  applies to {ranges}" => "{number}. {kind}  s’applique à {ranges}",
         "{n} cell(s) found" => "{n} cellule(s) trouvée(s)",
         "{range} already holds data. Replace it with the model?" => "{range} contient déjà des données. Les remplacer par le modèle ?",

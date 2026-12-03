@@ -518,7 +518,8 @@ pub fn check_literal_array_validation(wb: &Workbook, sheet: usize, range: RangeR
             changed.push((sheet, at));
         }
     }
-    target.set_cell(range.start, Cell { value: Value::text(input), style: sh.style_id(range.start), ..Default::default() });
+    target
+        .set_cell(range.start, Cell { value: gridcraft_core::cap_value(Value::text(input)), style: sh.style_id(range.start), ..Default::default() });
     let mut calc = gridcraft_calc::Calc::new();
     calc.rebuild(&entered);
     calc.cells_changed(&mut entered, &changed);
@@ -575,7 +576,10 @@ pub fn check_literal_fill_validation(wb: &Workbook, sheet: usize, ranges: &[Rang
     for range in ranges {
         let filtered = crate::cmd::edit::filtered_rows(sh, *range);
         for at in range.iter().filter(|at| !filtered.contains(&at.row)) {
-            entered.sheet_mut(sheet)?.cells.set(at, Cell { value: Value::text(input), style: sh.style_id(at), ..Default::default() });
+            entered
+                .sheet_mut(sheet)?
+                .cells
+                .set(at, Cell { value: gridcraft_core::cap_value(Value::text(input)), style: sh.style_id(at), ..Default::default() });
             changed.push((sheet, at));
         }
     }
@@ -611,7 +615,8 @@ fn check_entry(
     if !literal && input.is_empty() && dv.allow_blank {
         return None;
     }
-    let v = if literal { Value::text(input) } else { gridcraft_core::parse::parse_input(input, wb.date_system).value };
+    let v = if literal { gridcraft_core::cap_value(Value::text(input)) } else { gridcraft_core::parse::parse_input(input, wb.date_system).value };
+    let text = if literal { v.as_text().unwrap_or(input) } else { input };
     // The formulas are written for the top-left cell of all the areas and see the value being entered,
     // as in Excel (a custom `=A1>10` on A1:A9 checks A5's new value at A5).
     let first = RangeRef::top_left(&dv.ranges).unwrap_or(at);
@@ -661,10 +666,10 @@ fn check_entry(
     let ok = match dv.kind {
         // The list is the one the dropdown showed before the entry, as in Excel: a source that takes
         // in the cell itself (`=$A1:$A2` on A2:A3 is A2:A3 at A3) doesn't list the value being typed.
-        ValidationKind::List => list_items(wb, sheet, at, dv).iter().any(|x| x.eq_ignore_ascii_case(input)),
+        ValidationKind::List => list_items(wb, sheet, at, dv).iter().any(|x| x.eq_ignore_ascii_case(text)),
         ValidationKind::Custom => eval(&dv.f1).to_bool().unwrap_or(false),
         ValidationKind::TextLength => {
-            let n = input.chars().count() as f64;
+            let n = text.chars().count() as f64;
             compare_op(dv.op, n, num(&dv.f1), dv.f2.as_deref().and_then(&mut num))
         }
         _ => match v.as_f64() {

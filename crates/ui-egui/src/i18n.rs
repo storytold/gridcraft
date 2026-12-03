@@ -371,10 +371,10 @@ impl Language {
         if let Some(translated) = error_templates::format_macro_message(&message, self) {
             return translated;
         }
-        if let Some((detail, rollback)) = error_templates::split_rollback(&message) {
-            if let Some(rollback) = error_templates::format_rollback(rollback, self) {
-                return format!("{} {rollback}", self.tr_error(detail));
-            }
+        if let Some((detail, rollback)) = error_templates::split_rollback(&message)
+            && let Some(rollback) = error_templates::format_rollback(rollback, self)
+        {
+            return format!("{} {rollback}", self.tr_error(detail));
         }
 
         // A hit in the catalog is the answer, even when the translation reads exactly like the
@@ -1220,6 +1220,7 @@ mod russian_tests {
     #[test]
     fn russian_error_messages_preserve_data_and_clean_command_wrappers() {
         let ru = Language::Ru;
+        assert_eq!(ru.tr_error("There is no macro called 'Кнопка1_Щелчок'."), "Нет макроса с названием «Кнопка1_Щелчок».");
         assert_eq!(ru.tr_error("Choose where to move or copy the sheet."), "Укажите, куда переместить или скопировать лист.");
         assert_eq!(ru.tr_error("We couldn't find what you were looking for: пп"), "Ничего не найдено по запросу: пп");
         assert_eq!(ru.tr_error("missing `values` (array of rows) Nothing was changed."), "Не указаны значения (массив строк). Ничего не изменилось.");

@@ -472,6 +472,9 @@ pub(super) const ERRORS: &[(CellError, &str)] = &[
     (CellError::Calc, "#OBL!"),
 ];
 
+/// An extra accepted spelling that is not used for display.
+pub(super) const ERROR_ALIASES: &[(CellError, &str)] = &[(CellError::NA, "#N/D!")];
+
 #[cfg(test)]
 mod tests {
     use crate::{FormulaLocale, parse_input, print, print_input};
@@ -489,6 +492,3 @@ mod tests {
         }
     }
 }
-
-/// An extra accepted spelling that is not used for display.
-pub(super) const ERROR_ALIASES: &[(CellError, &str)] = &[(CellError::NA, "#N/D!")];

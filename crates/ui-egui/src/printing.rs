@@ -2,17 +2,14 @@
 //! localized feedback.
 use std::sync::{Arc, OnceLock};
 
-use craft_ui::runtime::env::{with_env, Words, WordsOverride};
+use craft_ui::runtime::env::{Words, WordsOverride, with_env};
 
 pub use craft_print::ui::{Destination, Discover, Duplex, Feedback, Printer, Settings, State, Submit};
 
 fn words(language: crate::i18n::Language) -> Arc<Words> {
     static WORDS: OnceLock<Vec<Arc<Words>>> = OnceLock::new();
     let words = WORDS.get_or_init(|| {
-        crate::i18n::Language::ALL
-            .into_iter()
-            .map(|language| Arc::new(Words::new(move |word| Some(language.tr(word.english).to_owned()))))
-            .collect()
+        crate::i18n::Language::ALL.into_iter().map(|language| Arc::new(Words::new(move |word| Some(language.tr(word.english).to_owned())))).collect()
     });
     let index = crate::i18n::Language::ALL.iter().position(|candidate| *candidate == language).unwrap_or(0);
     Arc::clone(&words[index])

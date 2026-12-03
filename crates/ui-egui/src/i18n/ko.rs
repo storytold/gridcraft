@@ -5,6 +5,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
         "Nothing was changed." => "아무것도 변경되지 않았습니다.",
         "There is no name or table called '{name}'." => "'{name}'이라는 이름이나 표가 없습니다.",
+        "There is no macro called '{name}'." => "'{name}'이라는 매크로가 없습니다.",
         "The workbook was put back; the file {file} wrote stays." => "통합 문서는 복원되었지만, {file} 파일에 기록된 내용은 남아 있습니다.",
         "The workbook was put back; the files {files} wrote stay." => "통합 문서는 복원되었지만, {files} 파일에 기록된 내용은 남아 있습니다.",
         "Other" => "기타",
@@ -1807,6 +1808,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Record your actions as a macro" => "작업을 매크로로 기록",
         "Recording · {count}" => "기록 중 · {count}",
+        "Recording · {count} step" => "기록 중 · {count}단계",
+        "Recording · {count} steps" => "기록 중 · {count}단계",
         "Rectangle" => "직사각형",
         "Red" => "빨강",
         "Red - Yellow - Green" => "빨강 - 노랑 - 녹색",
@@ -2719,6 +2722,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "{id} can't run in a macro: {why}." => "매크로에서 {id}을(를) 실행할 수 없습니다: {why}.",
         "{id} {what}: the macro must list it in its permissions." => "{id} {what}: 매크로 권한에 이를 지정해야 합니다.",
         "{name}    (script, {count})" => "{name}    (스크립트, {count})",
+        "{name}    (script, {count} step)" => "{name}    (스크립트, {count}단계)",
+        "{name}    (script, {count} steps)" => "{name}    (스크립트, {count}단계)",
         "{number}. {kind}  applies to {ranges}" => "{number}. {kind}  적용 범위: {ranges}",
         "{n} cell(s) found" => "셀 {n}개를 찾았습니다",
         "{range} already holds data. Replace it with the model?" => "{range}에 이미 데이터가 있습니다. 모델로 바꾸시겠습니까?",

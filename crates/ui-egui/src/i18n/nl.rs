@@ -5,6 +5,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
         "Nothing was changed." => "Er is niets gewijzigd.",
         "There is no name or table called '{name}'." => "Er bestaat geen naam of tabel met de naam '{name}'.",
+        "There is no macro called '{name}'." => "Er bestaat geen macro met de naam '{name}'.",
         "The workbook was put back; the file {file} wrote stays." => "De werkmap is hersteld; de wijzigingen in het bestand {file} zijn behouden.",
         "The workbook was put back; the files {files} wrote stay." => "De werkmap is hersteld; de wijzigingen in de bestanden {files} zijn behouden.",
         "Other" => "Overig",
@@ -600,7 +601,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Collapse dialog" => "Dialoogvenster samenvouwen",
         "Expand dialog" => "Dialoogvenster uitvouwen",
         "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
-            "Deze werkmap bevat een draaitabel met een waardeveld ‘Uniek aantal’. In het .xlsx-bestand wordt het opgeslagen als een gewoon Aantal met een markering die alleen GridCraft leest; Bij vernieuwen wordt dit een gewoon aantal."
+            "Deze werkmap bevat een draaitabel met een waardeveld ‘Uniek aantal’. In het .xlsx-bestand wordt het opgeslagen als een gewoon Aantal met een markering die alleen GridCraft leest; bij vernieuwen in Excel wordt dit een gewoon aantal."
         }
         "Distinct Count" => "Uniek aantal",
         "Summarize by Distinct Count" => "Samenvatten op Uniek aantal",
@@ -1969,6 +1970,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Record your actions as a macro" => "Je acties als macro opnemen",
         "Recording · {count}" => "Opnemen · {count}",
+        "Recording · {count} step" => "Opnemen · {count} stap",
+        "Recording · {count} steps" => "Opnemen · {count} stappen",
         "Rectangle" => "Rechthoek",
         "Red" => "Rood",
         "Red - Yellow - Green" => "Rood - geel - groen",
@@ -2908,6 +2911,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "{id} can't run in a macro: {why}." => "{id} kan niet in een macro worden uitgevoerd: {why}.",
         "{id} {what}: the macro must list it in its permissions." => "{id} {what}: de macro moet dit opnemen in de machtigingen.",
         "{name}    (script, {count})" => "{name}    (script, {count})",
+        "{name}    (script, {count} step)" => "{name}    (script, {count} stap)",
+        "{name}    (script, {count} steps)" => "{name}    (script, {count} stappen)",
         "{number}. {kind}  applies to {ranges}" => "{number}. {kind}  is van toepassing op {ranges}",
         "{n} cell(s) found" => "{n} cel(len) gevonden",
         "{range} already holds data. Replace it with the model?" => "{range} bevat al gegevens. Vervangen door het model?",

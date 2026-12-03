@@ -37,6 +37,7 @@ pub type PaperCache = ((u64, u64, usize, usize), Arc<PageGrid>);
 #[derive(Clone, Debug)]
 pub struct HfEdit {
     pub sheet: usize,
+    language: crate::i18n::Language,
     /// Page (row band, column band) whose header/footer is shown in edit.
     pub page: (usize, usize),
     pub footer: bool,
@@ -407,6 +408,7 @@ pub fn begin(app: &mut SheetApp, sheet: usize, sh: &Sheet, page: (usize, usize),
     let prev_tab = if app.ui.ribbon_tab == TAB { "Home".to_string() } else { app.ui.ribbon_tab.clone() };
     app.grid.hf_edit = Some(HfEdit {
         sheet,
+        language: app.ui.language,
         page,
         footer: zone.footer,
         kind,
@@ -431,7 +433,7 @@ pub fn commit(app: &mut SheetApp) {
     if e.texts == e.original {
         return;
     }
-    let spec = print::join_header_footer(&e.texts.clone().map(|s| print::fields_to_codes(&canonical_hf_fields(&s, app.ui.language))));
+    let spec = print::join_header_footer(&e.texts.clone().map(|s| print::fields_to_codes(&canonical_hf_fields(&s, e.language))));
     let key = hf_key(e.kind, e.footer);
     app.run_or_alert("pageLayout.headerFooter", json!({"sheet": e.sheet, key: spec}));
 }
@@ -997,6 +999,20 @@ mod tests {
         let shown = localized_hf_fields("&[Pages]&[Page]&[Time]", language);
         assert_eq!(shown, "&[Число страниц]&[Страница]&[Текущее время]");
         assert_eq!(canonical_hf_fields(&shown, language), "&[Pages]&[Page]&[Time]");
+    }
+
+    #[test]
+    fn header_field_draft_keeps_its_language_until_commit() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.ui.language = crate::i18n::Language::Ru;
+        let sheet = app.session.active().unwrap().wb.active().unwrap().clone();
+        begin(&mut app, 0, &sheet, (0, 0), HfZone { footer: false, section: 0 });
+        app.grid.hf_edit.as_mut().unwrap().texts[0] = "&[Страница]".into();
+        app.ui.language = crate::i18n::Language::En;
+        commit(&mut app);
+        assert_eq!(app.session.active().unwrap().wb.active().unwrap().print.header, "&L&P");
     }
 
     #[test]

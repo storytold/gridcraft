@@ -12,11 +12,13 @@ pub(super) static DATA: super::LocaleData = super::LocaleData {
 const FUNCTIONS: &[(&str, &str)] = &[
     ("SUM", "SUMA"),
     ("AVERAGE", "PROMEDIO"),
+    ("AVERAGEIF", "PROMEDIO.SI"),
     ("IF", "SI"),
     ("COUNT", "CONTAR"),
     ("SUMIF", "SUMAR.SI"),
     ("COUNTIF", "CONTAR.SI"),
     ("VLOOKUP", "BUSCARV"),
+    ("XLOOKUP", "BUSCARX"),
     ("TODAY", "HOY"),
     // Financial block (#1986): the loan-schedule and investment staples.
     ("NPV", "VNA"),

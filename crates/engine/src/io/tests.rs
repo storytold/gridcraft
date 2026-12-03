@@ -596,6 +596,24 @@ fn csv_save_of_a_workbook_not_read_from_csv_uses_commas() {
 }
 
 #[test]
+fn csv_numeric_fields_reopen_under_a_comma_decimal_workbook_region() {
+    let mut wb = Workbook::new();
+    wb.region = gridcraft_core::region::lookup("de-DE");
+    let styled = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |s| s.num_fmt = gridcraft_model::NumFmt::new("0.00"));
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.set_value(CellRef::new(0, 0), gridcraft_core::Value::Number(1.5));
+    sh.set_value(CellRef::new(0, 1), gridcraft_core::Value::Number(1.5));
+    sh.set_style(CellRef::new(0, 1), styled);
+
+    let csv = save_bytes(&wb, "numbers.csv").unwrap();
+    assert_eq!(csv, b"1.5,1.50\r\n");
+    let (reopened, _) = open_bytes("numbers.csv", &csv).unwrap();
+    let sh = reopened.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), gridcraft_core::Value::Number(1.5));
+    assert_eq!(sh.value(CellRef::new(0, 1)), gridcraft_core::Value::Number(1.5));
+}
+
+#[test]
 fn encrypted_workbook_is_reported_not_misread() {
     let file = gridcraft_xlsx::testing::encrypt_workbook(b"package", "pw");
     let msg = open_bytes("secret.xlsx", &file).unwrap_err().to_string();

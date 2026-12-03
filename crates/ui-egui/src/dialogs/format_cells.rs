@@ -53,7 +53,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 let label = cols[1].label(lang.tr("Type (custom format code):"));
                 let mut shown = lang.format_locale().display(&code);
                 if cols[1].text_edit_singleline(&mut shown).labelled_by(label.id).changed() {
-                    code = lang.format_locale().canonical(&shown);
+                    code = lang.format_locale().canonical_edit(&shown, &code);
                 }
                 for c in [
                     "0",

@@ -328,6 +328,7 @@ const FUNCTIONS: &[(&str, &str)] = &[
     ("IPMT", "INTPER"),
     ("IRR", "TRI"),
     ("MDURATION", "DUREE.MODIFIEE"),
+    // Intentional French alias collision; the canonical TRIM remains spelled SUPPRESPACE.
     ("MIRR", "TRIM"),
     ("NOMINAL", "TAUX.NOMINAL"),
     ("NPER", "NPM"),

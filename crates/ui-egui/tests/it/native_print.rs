@@ -50,6 +50,7 @@ fn print_settings_are_visible_in_a_narrow_window() {
     let mut session = Session::new();
     session.new_workbook();
     let mut app = crate::common::prepare(SheetApp::new(session, Services::default()));
+    app.ui.language = gridcraft_ui_egui::i18n::Language::Ru;
     app.run("cell.set", json!({"cell":"A1", "input":"A sheet to print"})).unwrap();
     app.services.printers = Some(Box::new(|| {
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -70,9 +71,18 @@ fn print_settings_are_visible_in_a_narrow_window() {
         app,
     );
     harness.run_steps(5);
-    assert!(!harness.get_by_label("Refresh").accesskit_node().is_disabled());
-    assert!(!harness.get_by_label("Grayscale").accesskit_node().is_disabled());
-    harness.get_by_label("Grayscale").click();
+    assert!(!harness.get_by_label("Обновить").accesskit_node().is_disabled());
+    assert!(!harness.get_by_label("По копиям").accesskit_node().is_disabled());
+    assert!(!harness.get_by_label("Оттенки серого").accesskit_node().is_disabled());
+    let grayscale_bounds = harness.output().shapes.iter().find_map(|clipped| match &clipped.shape {
+        egui::epaint::Shape::Text(text) if text.galley.text() == "Оттенки серого" => {
+            Some((text.visual_bounding_rect(), clipped.clip_rect))
+        }
+        _ => None,
+    });
+    let (text, clip) = grayscale_bounds.expect("Russian grayscale label is rendered");
+    assert!(clip.contains_rect(text), "grayscale label clipped: text {text:?}, clip {clip:?}");
+    harness.get_by_label("Оттенки серого").click();
     harness.run_steps(2);
     assert!(harness.state().printing.settings.grayscale);
     assert!(harness.state().printing.ready());

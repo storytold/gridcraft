@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_model::{Sheet, Workbook};
-use gridcraft_numfmt::{Formatted, NumberFormat, format_value_full_with_region, format_value_with_region};
+use gridcraft_numfmt::{Formatted, NumberFormat, format_value_full, format_value_full_with_region, format_value_with_region};
 
 /// Parsed number formats are cached by code.
 pub(crate) fn parsed(code: &str) -> NumberFormat {
@@ -40,7 +40,7 @@ pub fn number_format(code: &str) -> NumberFormat {
 
 /// Formats a value with a format code.
 pub fn format(v: &Value, code: &str, wb: &Workbook) -> Formatted {
-    format_value_with_region(v, &parsed(code), wb.date_system, &wb.region)
+    format_value_with_region(v, &parsed(code), wb.date_system, wb.region)
 }
 
 /// Whether typing `t` back into a General cell would not give the text `t` again (it would parse
@@ -142,11 +142,17 @@ pub fn value_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     value_text_of(wb, sheet, c, &sheet.value(c))
 }
 
+/// CSV number text uses the parser's invariant decimal point so values reopen as numbers.
+pub(crate) fn csv_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
+    let style = wb.styles.get(sheet.style_id(c));
+    with_fill_space(format_value_full(&sheet.value(c), &parsed(style.num_fmt.as_str()), wb.date_system))
+}
+
 /// [`value_text`] of a value given apart from the cell (a formula's result not yet stored),
 /// through the cell's number format.
 pub(crate) fn value_text_of(wb: &Workbook, sheet: &Sheet, c: CellRef, v: &Value) -> String {
     let style = wb.styles.get(sheet.style_id(c));
-    with_fill_space(format_value_full_with_region(v, &parsed(style.num_fmt.as_str()), wb.date_system, &wb.region))
+    with_fill_space(format_value_full_with_region(v, &parsed(style.num_fmt.as_str()), wb.date_system, wb.region))
 }
 
 /// A cell's value through its number format, General at the 11-character cell width.

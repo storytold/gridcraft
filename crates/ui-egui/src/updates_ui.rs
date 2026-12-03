@@ -4,9 +4,9 @@
 //! [`DialogHost`](craft_ui::dialog::DialogHost).
 
 use craft_ui::dialog::DialogResult;
+use craft_ui::runtime::env::{Label, WordTemplate};
 use craft_update::stack_dialogs::{CheckChoice, UpdateCheckDialog, UpdateWords};
 use craft_update::updater::{Action, Status, Updater};
-use craft_ui::runtime::env::{Label, WordTemplate};
 
 use crate::{SheetApp, i18n::Language};
 
@@ -60,11 +60,21 @@ pub(crate) struct Runtime {
     startup: bool,
     /// Help ▸ Check for Updates… was chosen; the next `tick` starts it.
     manual: bool,
+    /// Language used to construct the open result dialog.
+    dialog_language: Option<Language>,
+    /// Ignore the cancel result generated when replacing that dialog after a language change.
+    replacing_dialog: bool,
 }
 
 impl Default for Runtime {
     fn default() -> Self {
-        Self { updater: Updater::new(&crate::UPDATE_APP, VERSION).with_translator(translate_update), startup: false, manual: false }
+        Self {
+            updater: Updater::new(&crate::UPDATE_APP, VERSION).with_translator(translate_update),
+            startup: false,
+            manual: false,
+            dialog_language: None,
+            replacing_dialog: false,
+        }
     }
 }
 
@@ -99,25 +109,36 @@ fn result_window_shows(status: &Status, prompt_open: bool) -> bool {
     !prompt_open && !matches!(status, Status::Idle)
 }
 
+fn result_dialog_needs_reopen(shows: bool, is_open: bool, dialog_language: Option<Language>, language: Language) -> bool {
+    shows && is_open && dialog_language != Some(language)
+}
+
 /// One frame of the update flow, before the dialog host runs: answers the result dialog closed in
 /// the last pass, drives the startup prompt, and keeps the result dialog open and current while the
 /// updater has something to report.
 pub(crate) fn show(app: &mut SheetApp, ctx: &egui::Context) {
-    let previous_language = UPDATE_LANGUAGE.with(|language| language.replace(app.ui.language));
+    // Framework-owned updater dialogs draw after this function returns. Keep the current
+    // language available to their translator until the next frame refreshes it.
+    UPDATE_LANGUAGE.set(app.ui.language);
     // The close for a ready update waits until no workbook holds unsaved work.
     let clean = !app.session.documents().iter().any(|d| d.is_dirty());
     // Answered before the dialog is kept open below, so a dismissed outcome does not open again at once.
-    match app.framework_dialogs.take::<UpdateCheckDialog>() {
-        Some(DialogResult::Ok(CheckChoice::CheckNow | CheckChoice::CheckAgain)) => app.updates_rt.manual = true,
-        // The next `run` asks the window to close once nothing is unsaved.
-        Some(DialogResult::Ok(CheckChoice::RestartToUpdate)) => app.updates_rt.updater.restart_to_update(),
-        Some(DialogResult::Ok(CheckChoice::Update)) => {
-            app.updates_rt.updater.request_install(clean);
+    let result = app.framework_dialogs.take::<UpdateCheckDialog>();
+    if std::mem::take(&mut app.updates_rt.replacing_dialog) {
+        // A language switch closed the old instance; updater status below repopulates the new one.
+    } else {
+        match result {
+            Some(DialogResult::Ok(CheckChoice::CheckNow | CheckChoice::CheckAgain)) => app.updates_rt.manual = true,
+            // The next `run` asks the window to close once nothing is unsaved.
+            Some(DialogResult::Ok(CheckChoice::RestartToUpdate)) => app.updates_rt.updater.restart_to_update(),
+            Some(DialogResult::Ok(CheckChoice::Update)) => {
+                app.updates_rt.updater.request_install(clean);
+            }
+            Some(DialogResult::Ok(CheckChoice::Download)) => open_url(app, &crate::UPDATE_APP.releases_url()),
+            // Closing the dialog dismisses the outcome it showed.
+            Some(_) => app.updates_rt.updater.dismiss_status(),
+            None => {}
         }
-        Some(DialogResult::Ok(CheckChoice::Download)) => open_url(app, &crate::UPDATE_APP.releases_url()),
-        // Closing the dialog dismisses the outcome it showed.
-        Some(_) => app.updates_rt.updater.dismiss_status(),
-        None => {}
     }
     match app.updates_rt.updater.run(&mut app.framework_dialogs, clean) {
         Action::OpenUrl(url) => open_url(app, &url),
@@ -129,17 +150,21 @@ pub(crate) fn show(app: &mut SheetApp, ctx: &egui::Context) {
     let shows = result_window_shows(updater.status(), updater.prompt_open());
     let (status, installing, message) = (updater.status().clone(), updater.is_installing(), updater.status_message());
     let dialogs = &mut app.framework_dialogs;
+    if result_dialog_needs_reopen(shows, dialogs.is_open::<UpdateCheckDialog>(), app.updates_rt.dialog_language, app.ui.language) {
+        app.updates_rt.replacing_dialog = dialogs.cancel::<UpdateCheckDialog>(ctx);
+    }
     if shows && !dialogs.is_open::<UpdateCheckDialog>() {
         dialogs.open(UpdateCheckDialog::new(VERSION).words(update_words(app.ui.language)));
+        app.updates_rt.dialog_language = Some(app.ui.language);
     } else if !shows && dialogs.is_open::<UpdateCheckDialog>() {
         dialogs.cancel::<UpdateCheckDialog>(ctx);
+        app.updates_rt.dialog_language = None;
     }
     if let Some(dialog) = dialogs.get_mut::<UpdateCheckDialog>() {
         dialog.set_status(status);
         dialog.set_installing(installing);
         dialog.set_message(message);
     }
-    UPDATE_LANGUAGE.set(previous_language);
 }
 
 fn open_url(app: &SheetApp, url: &str) {
@@ -169,5 +194,13 @@ mod tests {
             assert!(!result_window_shows(status, true), "{status:?} over the prompt");
         }
         assert!(!result_window_shows(&Status::Idle, false));
+    }
+
+    #[test]
+    fn open_result_dialog_reopens_when_the_interface_language_changes() {
+        assert!(result_dialog_needs_reopen(true, true, Some(Language::Ru), Language::En));
+        assert!(!result_dialog_needs_reopen(true, true, Some(Language::Ru), Language::Ru));
+        assert!(!result_dialog_needs_reopen(true, false, Some(Language::Ru), Language::En));
+        assert!(!result_dialog_needs_reopen(false, true, Some(Language::Ru), Language::En));
     }
 }

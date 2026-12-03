@@ -311,7 +311,11 @@ fn german_number_samples_match_the_grid_and_keep_canonical_output() {
             assert!(texts.contains(&expected), "{language}: the grid did not paint {expected}");
         }
         let wb = &h.state().session.active().unwrap().wb;
-        assert_eq!(gridcraft_engine::display::format(&gridcraft_engine::core::Value::Number(1234.5), "0.00", wb).text, "1234.50");
+        assert_eq!(gridcraft_engine::display::format(&gridcraft_engine::core::Value::Number(1234.5), "0.00", wb).text, "1234,50");
+        let sheet = wb.active().unwrap();
+        let cell = gridcraft_engine::core::CellRef::parse("A1").unwrap();
+        assert_eq!(sheet.value(cell), gridcraft_engine::core::Value::Number(1234.5));
+        assert_eq!(wb.styles.get(sheet.style_id(cell)).num_fmt.as_str(), "0.00");
         h.state_mut().open_dialog("formatCells", json!({}));
         h.run_steps(3);
         assert!(h.query_by_label(number).is_some(), "{language}: Format Cells sample differs from the grid");
@@ -397,9 +401,9 @@ fn numeric_filter_search_uses_regional_display_and_canonical_values() {
         let doc = h.state().session.active().unwrap();
         let entries = gridcraft_engine::cmd::data::filter_choices(&doc.wb, doc.wb.active_sheet(), 0);
         assert!(
-            entries
-                .iter()
-                .any(|entry| entry.label == caption && entry.value.as_deref() == Some(caption) && entry.identity.as_deref().is_some_and(|id| id.contains(canonical))),
+            entries.iter().any(|entry| entry.label == caption
+                && entry.value.as_deref() == Some(caption)
+                && entry.identity.as_deref().is_some_and(|id| id.contains(canonical))),
             "{code}: {entries:?}"
         );
         h.state_mut().run("selection.set", json!({"cell":"A1"})).unwrap();
@@ -419,7 +423,7 @@ fn numeric_filter_search_uses_regional_display_and_canonical_values() {
 }
 
 #[test]
-fn matching_localized_filter_captions_share_one_selection() {
+fn matching_localized_filter_captions_keep_distinct_value_types() {
     use egui::{Key, Modifiers, accesskit::Role};
     let mut h = harness();
     use_german_region(&mut h);
@@ -428,24 +432,28 @@ fn matching_localized_filter_captions_share_one_selection() {
     h.state_mut().run("selection.set", json!({"cell":"A1"})).unwrap();
     press(&mut h, Key::ArrowDown, Modifiers::ALT);
     h.run_steps(4);
-    assert_eq!(h.get_all_by_label("1,5").count(), 1);
-    h.get_by_role_and_label(Role::CheckBox, "1,5").click();
+    h.get_by_role_and_label(Role::CheckBox, "1,5 (Значение: 1.5)");
+    h.get_by_role_and_label(Role::CheckBox, "1,5 (Текстовый)");
+    h.get_by_role_and_label(Role::CheckBox, "1,5 (Значение: 1.5)").click();
     h.run_steps(3);
     press(&mut h, Key::Enter, Modifiers::NONE);
     h.run_steps(3);
     let sheet = h.state().session.active().unwrap().wb.active().unwrap();
     assert!(sheet.is_row_hidden(1));
-    assert!(sheet.is_row_hidden(2));
+    assert!(!sheet.is_row_hidden(2));
     assert!(!sheet.is_row_hidden(3));
 }
 
 #[test]
-fn filter_search_keeps_hidden_members_of_a_selected_component() {
+fn filter_search_keeps_values_hidden_by_other_columns_selected() {
     use egui::{Event, Key, Modifiers};
     let mut h = harness();
     use_german_region(&mut h);
-    h.state_mut().run("range.setValues", json!({"range":"A1","values":[["Header"],[1.5],["1.5"],["other"]],"parse":false})).unwrap();
-    h.state_mut().run("data.filter", json!({"range":"A1:A4"})).unwrap();
+    h.state_mut()
+        .run("range.setValues", json!({"range":"A1","values":[["Value","Group"],[1.5,"show"],[1.5,"hide"],["other","show"]],"parse":false}))
+        .unwrap();
+    h.state_mut().run("data.filter", json!({"range":"A1:B4"})).unwrap();
+    h.state_mut().run("data.filterBy", json!({"column":"B","values":["show"]})).unwrap();
     h.state_mut().run("selection.set", json!({"cell":"A1"})).unwrap();
     press(&mut h, Key::ArrowDown, Modifiers::ALT);
     h.run_steps(4);
@@ -453,6 +461,7 @@ fn filter_search_keeps_hidden_members_of_a_selected_component() {
     h.run_steps(3);
     press(&mut h, Key::Enter, Modifiers::NONE);
     h.run_steps(3);
+    h.state_mut().run("data.filterBy", json!({"column":"B","clear":true})).unwrap();
     let sheet = h.state().session.active().unwrap().wb.active().unwrap();
     assert!(!sheet.is_row_hidden(1));
     assert!(!sheet.is_row_hidden(2));
@@ -479,9 +488,9 @@ fn applying_an_unchanged_partial_filter_does_not_select_a_matching_caption() {
     }
 }
 
-/// Caption equality and case-insensitive command equality propagate transitively.
+/// Localized boolean captions stay distinct from literal text with the same spelling.
 #[test]
-fn connected_localized_filter_captions_stay_synchronized() {
+fn localized_filter_captions_keep_boolean_and_text_values_distinct() {
     use egui::{Key, Modifiers, accesskit::Role};
     let mut h = harness();
     h.state_mut().run("range.setValues", json!({"range":"A1","values":[["Header"],[true],["ИСТИНА"],["true"]],"parse":false})).unwrap();
@@ -489,16 +498,12 @@ fn connected_localized_filter_captions_stay_synchronized() {
     h.state_mut().run("selection.set", json!({"cell":"A1"})).unwrap();
     press(&mut h, Key::ArrowDown, Modifiers::ALT);
     h.run_steps(4);
-    h.get_by_role_and_label(Role::CheckBox, "ИСТИНА").click();
-    h.run_steps(3);
-    h.get_by_role_and_label(Role::CheckBox, "true").click();
-    h.run_steps(3);
-    h.get_by_role_and_label(Role::CheckBox, "ИСТИНА").click();
+    h.get_by_role_and_label(Role::CheckBox, "ИСТИНА (Логические)").click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::Button, "Применить").click();
     h.run_steps(3);
     let sheet = h.state().session.active().unwrap().wb.active().unwrap();
-    for row in 1..=3 {
-        assert!(sheet.is_row_hidden(row), "row {row}");
-    }
+    assert!(sheet.is_row_hidden(1), "the Boolean TRUE row was unchecked");
+    assert!(!sheet.is_row_hidden(2), "literal Russian text stays checked");
+    assert!(!sheet.is_row_hidden(3), "literal English text stays checked");
 }

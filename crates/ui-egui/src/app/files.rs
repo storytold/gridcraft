@@ -57,7 +57,11 @@ impl SheetApp {
             } else {
                 "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them."
             };
-            self.notice = Some(Notice { text: text.into(), kind: NoticeKind::Warning, action: Some(("What this means".into(), "macros".into())) });
+            self.notice = Some(Notice {
+                text: self.ui.language.tr(text).to_owned(),
+                kind: NoticeKind::Warning,
+                action: Some((self.ui.language.tr("What this means").to_owned(), "macros".into())),
+            });
         } else {
             let text = if msgs.len() == 1 {
                 self.ui.language.open_warning(msgs[0])
@@ -164,5 +168,21 @@ impl SheetApp {
     /// preferences, so it stays as the user left it across restarts (#1901).
     pub fn toggle_autosave(&mut self) {
         self.ui.autosave = !self.ui.autosave;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macro_open_warning_uses_the_selected_language() {
+        let mut app = SheetApp::new(gridcraft_engine::Session::new(), super::super::Services::default());
+        app.ui.language = crate::i18n::Language::Ru;
+        app.show_open_warnings(&json!({"warnings":["This workbook contains VBA project data."]}));
+
+        let notice = app.notice.unwrap();
+        assert_eq!(notice.text, "В этой книге есть макросы VBA. GridCraft сохраняет их при записи в файл .xlsm, но не выполняет.");
+        assert_eq!(notice.action.unwrap().0, "Что это означает");
     }
 }

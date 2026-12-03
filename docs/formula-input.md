@@ -25,6 +25,13 @@ and reference unions, and backslashes between array columns (`{1\2;3\4}`). For e
 `=SI(VERDADERO;SUMA(1,5;2,25);0)` evaluates to 3.75. English mode retains comma arguments,
 decimal points and comma array columns; it does not silently translate Spanish aliases.
 
+## French alias exception
+
+The French formula table intentionally maps `MIRR` to `TRIM`, even though `TRIM` is also a
+canonical function name. In French entry, use `TRIM` for `MIRR` and `SUPPRESPACE` for the
+canonical `TRIM`. When a name collision requires preserving the canonical function identity, the
+canonical spelling is qualified as `_xlfn.TRIM`.
+
 **Polish** (`FormulaLocale::Pl`, selected by the Polish interface language) follows Polish Excel:
 434 Polish function names (`SUMA`, `JEŻELI`, `WYSZUKAJ.PIONOWO`, `X.WYSZUKAJ`…; the other
 functions keep their English names there too, e.g. `MAX`, `COS`, `LET`), `PRAWDA`/`FAŁSZ`, the

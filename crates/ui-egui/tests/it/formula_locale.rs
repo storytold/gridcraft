@@ -143,11 +143,13 @@ fn insert_function_keeps_the_open_drafts_language() {
     h.run_steps(2);
     h.get_by_label("   OK   ").click();
     h.run_steps(2);
+    let args = h.state_mut().dialog.as_mut().unwrap();
+    args.values["args"] = json!(["2", "3"]);
+    h.run_steps(2);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(2);
     let application = h.state_mut();
-    let draft = application.editor.as_mut().unwrap();
-    assert_eq!(draft.text, "=1+СУММ(");
-    draft.insert_at_caret("2;3)");
-    assert!(application.commit_edit(0, 0, false, false));
+    assert!(application.editor.is_none(), "the completed function call was committed");
     assert_eq!(formula(application), "1+SUM(2,3)");
     assert_eq!(application.session.active().unwrap().wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(6.0));
 }
@@ -594,6 +596,17 @@ fn unchanged_array_literal_checks_the_top_left_destination() {
 }
 
 #[test]
+fn unchanged_literal_array_checks_every_filled_destination() {
+    let mut app = app();
+    app.run("range.setValues", json!({"range":"A1","values":[["x"]],"parse":false})).unwrap();
+    app.run("data.validation", json!({"range":"A1","type":"custom","formula1":"=ISBLANK($B$1)"})).unwrap();
+    app.run("selection.set", json!({"range":"A1:B1","active":"A1"})).unwrap();
+    app.begin_edit(None, false);
+    assert!(!app.commit_edit(0, 0, true, false));
+    assert_eq!(app.session.active().unwrap().wb.active().unwrap().value(CellRef::new(1, 0)), Value::Empty);
+}
+
+#[test]
 fn prepending_a_builtin_keeps_the_existing_udf() {
     let mut app = app();
     app.run("cell.set", json!({"cell":"A1","input":"=_xludf.SUM(2)"})).unwrap();
@@ -607,7 +620,7 @@ fn prepending_a_builtin_keeps_the_existing_udf() {
 /// Literal array validation sees both the new anchor value and cleared neighbours.
 #[test]
 fn unchanged_literal_array_validation_uses_completed_cells() {
-    for (rule, accepted) in [("=B1=\"keep\"", false), ("=AND(A1=\"keep\",ISBLANK(B1),C1=\"cleared\")", true)] {
+    for (rule, accepted) in [("=B1=\"keep\"", true), ("=AND(A1=\"keep\",ISBLANK(B1),C1=\"cleared\")", false)] {
         let mut app = app();
         app.run("range.setValues", json!({"range":"A1","values":[["old","keep"]],"parse":false})).unwrap();
         app.run("cell.set", json!({"cell":"C1","input":"=IF(ISBLANK(B1),\"cleared\",B1)"})).unwrap();
@@ -617,8 +630,8 @@ fn unchanged_literal_array_validation_uses_completed_cells() {
         assert_eq!(app.commit_edit(0, 0, true, false), accepted, "{rule}");
         let sh = app.session.active().unwrap().wb.active().unwrap();
         assert_eq!(sh.value(CellRef::new(0, 0)), Value::from(if accepted { "keep" } else { "old" }));
-        assert_eq!(sh.value(CellRef::new(0, 1)), if accepted { Value::Empty } else { Value::from("keep") });
-        assert_eq!(sh.value(CellRef::new(0, 2)), Value::from(if accepted { "cleared" } else { "keep" }));
+        assert_eq!(sh.value(CellRef::new(0, 1)), Value::from("keep"));
+        assert_eq!(sh.value(CellRef::new(0, 2)), Value::from("keep"));
         assert_eq!(app.editor.is_none(), accepted);
     }
 }

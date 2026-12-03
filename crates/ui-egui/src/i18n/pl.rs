@@ -3,6 +3,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
         "Nothing was changed." => "Nic nie zostało zmienione.",
         "There is no name or table called '{name}'." => "Nie ma nazwy ani tabeli o nazwie „{name}”.",
+        "There is no macro called '{name}'." => "Nie ma makra o nazwie „{name}”.",
         "The workbook was put back; the file {file} wrote stays." => "Skoroszyt został przywrócony; zmiany zapisane w pliku {file} pozostały.",
         "The workbook was put back; the files {files} wrote stay." => "Skoroszyt został przywrócony; zmiany zapisane w plikach {files} pozostały.",
         "Other" => "Inne",
@@ -2245,6 +2246,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Record your actions as a macro" => "Zapisz działania jako makro",
         "Recording · {count}" => "Nagrywanie · {count}",
+        "Recording · {count} step" => "Nagrywanie · krok: {count}",
+        "Recording · {count} steps" => "Nagrywanie · liczba kroków: {count}",
         "Reference isn't valid." => "Odwołanie jest nieprawidłowe.",
         "Refresh All" => "Odśwież wszystko",
         "Regional format" => "Format regionalny",
@@ -2901,6 +2904,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "{id} can't run in a macro: {why}." => "Nie można uruchomić {id} w makrze: {why}.",
         "{id} {what}: the macro must list it in its permissions." => "{id} {what}: makro musi uwzględniać to w swoich uprawnieniach.",
         "{name}    (script, {count})" => "{name}    (skrypt, {count})",
+        "{name}    (script, {count} step)" => "{name}    (skrypt, {count} krok)",
+        "{name}    (script, {count} steps)" => "{name}    (skrypt, liczba kroków: {count})",
         "{number}. {kind}  applies to {ranges}" => "{number}. {kind}  dotyczy zakresów {ranges}",
         "{n} cell(s) found" => "Znaleziono komórek: {n}",
         "{range} already holds data. Replace it with the model?" => "{range} zawiera już dane. Zastąpić je modelem?",

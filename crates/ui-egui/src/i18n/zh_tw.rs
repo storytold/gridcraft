@@ -2021,7 +2021,11 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Ran macro “{name}” ({count})" => "已執行巨集「{name}」（{count}）",
         "Macro “{name}” stopped: {message}" => "巨集「{name}」已停止：{message}",
         "Recording · {count}" => "正在錄製 · {count}",
+        "Recording · {count} step" => "正在錄製 · {count} 步",
+        "Recording · {count} steps" => "正在錄製 · {count} 步",
         "{name}    (script, {count})" => "{name}    （指令碼，{count}）",
+        "{name}    (script, {count} step)" => "{name}    （指令碼，{count} 步）",
+        "{name}    (script, {count} steps)" => "{name}    （指令碼，{count} 步）",
         "Macro: {name}" => "巨集：{name}",
         "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => {
             "此巨集位於「{title}」中。請切換回去再編輯、檢查或執行它。"
@@ -2892,6 +2896,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "macros don't open, save, close or create workbooks" => "巨集不會開啟、儲存、關閉或建立活頁簿",
         "Nothing was changed." => "未變更任何內容。",
         "There is no name or table called '{name}'." => "沒有名為 '{name}' 的名稱或表格。",
+        "There is no macro called '{name}'." => "沒有名為 '{name}' 的巨集。",
         "The workbook was put back; the file {file} wrote stays." => "活頁簿已還原；已寫入的檔案 {file} 仍保留。",
         "The workbook was put back; the files {files} wrote stay." => "活頁簿已還原；已寫入的檔案 {files} 仍保留。",
         "macros don't press form controls" => "巨集不會按下表單控制項",

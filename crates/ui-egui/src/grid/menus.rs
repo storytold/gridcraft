@@ -53,6 +53,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             ui.separator();
             ui.label(egui::RichText::new(lang.tr("Filter")).strong());
             let mut checks = app.grid.filter_checks.clone().unwrap_or_else(|| gridcraft_engine::cmd::data::filter_choices(&wb, si, col));
+            let labels = localized_filter_choice_labels(&checks, lang, &wb, si);
             // A search narrows the list; Select All and Apply then only cover the matches.
             let mut search = app.grid.filter_search.clone();
             let field = ui.add(egui::TextEdit::singleline(&mut search).hint_text(lang.tr("Search")).desired_width(f32::INFINITY));
@@ -61,19 +62,19 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             }
             let needle = search.trim().to_lowercase();
             let matches = |v: &str| needle.is_empty() || v.to_lowercase().contains(&needle);
-            let all = checks.iter().filter(|c| matches(&c.label)).all(|c| c.checked);
+            let all = checks.iter().zip(&labels).filter(|(_, label)| matches(label)).all(|(c, _)| c.checked);
             let mut all_new = all;
             let label = if needle.is_empty() { lang.tr("(Select All)") } else { lang.tr("(Select All Search Results)") };
             if ui.checkbox(&mut all_new, label).changed() {
-                for c in checks.iter_mut().filter(|c| matches(&c.label)) {
+                for (c, _) in checks.iter_mut().zip(&labels).filter(|(_, label)| matches(label)) {
                     c.checked = all_new;
                 }
             }
             // Full width: shrunk to the longest value, the scroll bar sat mid-menu and the wheel only
             // worked over the values themselves (#432).
             egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
-                for c in checks.iter_mut().filter(|c| matches(&c.label)) {
-                    ui.checkbox(&mut c.checked, c.label.as_str());
+                for (c, label) in checks.iter_mut().zip(&labels).filter(|(_, label)| matches(label)) {
+                    ui.checkbox(&mut c.checked, label.as_str());
                 }
             });
             app.grid.filter_checks = Some(checks.clone());
@@ -81,8 +82,9 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             let visible_checks: Vec<gridcraft_engine::cmd::data::FilterChoice> = checks
                 .iter()
                 .cloned()
-                .map(|mut c| {
-                    c.checked &= matches(&c.label);
+                .zip(&labels)
+                .map(|(mut c, label)| {
+                    c.checked &= matches(label);
                     c
                 })
                 .collect();
@@ -98,9 +100,12 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 let apply = ui.button(lang.tr("Apply"));
                 app.grid.filter_buttons = vec![ascending.id, descending.id, clear.id, apply.id];
                 if apply.clicked() || (enter && any) {
-                    let mut merged = gridcraft_engine::cmd::data::filter_choices_selection(&wb, si, col, &visible_checks);
-                    for c in &mut merged {
-                        c.checked &= matches(&c.label);
+                    let mut merged = gridcraft_engine::cmd::data::filter_choices_selection(&wb, si, col, &checks);
+                    if !needle.is_empty() {
+                        let labels = localized_filter_choice_labels(&merged, lang, &wb, si);
+                        for (choice, label) in merged.iter_mut().zip(labels) {
+                            choice.checked &= matches(&label);
+                        }
                     }
                     let active_checks: Vec<_> = merged.iter().map(|c| (c, c.checked)).collect();
                     let p = gridcraft_engine::cmd::data::filter_choices_params(&col_to_letters(col), &active_checks);
@@ -116,6 +121,75 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
         app.grid.filter_buttons.clear();
         app.grid.filter_menu = None;
     }
+}
+
+fn localized_filter_choice_labels(
+    choices: &[gridcraft_engine::cmd::data::FilterChoice],
+    language: crate::i18n::Language,
+    wb: &gridcraft_engine::model::Workbook,
+    sheet: usize,
+) -> Vec<String> {
+    use gridcraft_engine::core::{CellError, Value};
+
+    let labels: Vec<(String, Option<String>, Option<&str>, bool)> = choices
+        .iter()
+        .map(|choice| {
+            if choice.value.is_none() {
+                return (language.tr("(Blanks)").to_string(), None, None, false);
+            }
+            let identity_kind = choice.identity.as_deref().and_then(|id| id.split(':').nth(1));
+            let (label, qualifier, keep_qualifier) =
+                if let Some((label, raw)) = choice.label.strip_suffix(')').and_then(|s| s.rsplit_once(" (value: ")) {
+                    (label, Some(format!("{}: {raw}", language.tr("Value"))), true)
+                } else if let Some((label, kind)) = [(" (text)", "Text"), (" (number)", "Number"), (" (boolean)", "Logical"), (" (error)", "Error")]
+                    .iter()
+                    .find_map(|(suffix, kind)| choice.label.strip_suffix(suffix).map(|label| (label, *kind)))
+                {
+                    (label, Some(language.tr(kind).to_string()), false)
+                } else {
+                    (choice.label.as_str(), None, false)
+                };
+            let value = choice.value.as_deref().unwrap_or_default();
+            let typed = label
+                .starts_with(value)
+                .then(|| match (identity_kind, value) {
+                    (Some("b"), "TRUE") => Some(Value::Bool(true)),
+                    (Some("b"), "FALSE") => Some(Value::Bool(false)),
+                    (Some("e"), value) => CellError::parse(value).map(Value::Error),
+                    _ => None,
+                })
+                .flatten();
+            let label = if let Some(translated) = typed.and_then(|value| crate::formula_locale::localized_constant(&value, language.formula_locale()))
+            {
+                translated.to_string()
+            } else if label.starts_with('=') {
+                crate::formula_locale::display(label, language.formula_locale(), wb, sheet)
+            } else {
+                label.to_string()
+            };
+            (label, qualifier, identity_kind, keep_qualifier)
+        })
+        .collect();
+    let mut counts = std::collections::HashMap::new();
+    for (label, _, _, _) in &labels {
+        *counts.entry(label.to_lowercase()).or_insert(0usize) += 1;
+    }
+    labels
+        .into_iter()
+        .map(|(label, qualifier, identity_kind, keep_qualifier)| {
+            if counts.get(&label.to_lowercase()) == Some(&1) && !keep_qualifier {
+                return label;
+            }
+            let qualifier = qualifier.or_else(|| match identity_kind? {
+                "n" => Some(language.tr("Number").to_string()),
+                "t" => Some(language.tr("Text").to_string()),
+                "b" => Some(language.tr("Logical").to_string()),
+                "e" => Some(language.tr("Error").to_string()),
+                _ => None,
+            });
+            qualifier.map_or(label.clone(), |qualifier| format!("{label} ({qualifier})"))
+        })
+        .collect()
 }
 
 /// Draws and dispatches the cell context menu, including Show Details when offered, clipboard and insert/format actions; closes on Esc or an outside press.

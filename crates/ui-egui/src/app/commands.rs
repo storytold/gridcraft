@@ -155,9 +155,8 @@ impl SheetApp {
         if id == "file.exportPdf" && self.services.pick_save.is_some() && params.get("path").and_then(Json::as_str).is_none_or(str::is_empty) {
             return self.export_pdf_with_picker(params);
         }
-        // Menu-style AutoSum on one cell proposes its formula in the editor with the range
-        // pointed and selected, so a click, drag, arrow key or typing replaces it, as in Excel.
-        // Programmatic callers use `run` and get the total entered.
+        // AutoSum and Insert Function place the caret before the proposed call's closing `)`, so
+        // typing or choosing arguments fills the call instead of appending after it.
         if id == "formulas.autoSum"
             && params.get("range").and_then(Json::as_str).is_none()
             && self.session.active().is_some_and(|d| d.selection.current().is_single())

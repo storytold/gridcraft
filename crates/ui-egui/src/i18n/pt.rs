@@ -6,6 +6,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
         "Nothing was changed." => "Nada foi alterado.",
         "There is no name or table called '{name}'." => "Não existe um nome nem uma tabela com o nome '{name}'.",
+        "There is no macro called '{name}'." => "Não existe uma macro chamada '{name}'.",
         "The workbook was put back; the file {file} wrote stays." => {
             "A pasta de trabalho foi restaurada; as alterações gravadas no arquivo {file} foram mantidas."
         }
@@ -734,7 +735,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Fits inside the selected cell and moves with its content." => "Ajusta-se dentro da célula selecionada e move-se com o conteúdo dela.",
         "Choose a PNG or JPEG no larger than 16 MB." => "Escolha um PNG ou JPEG de no máximo 16 MB.",
         "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
-            "Esta pasta de trabalho tem uma tabela dinâmica com um campo de valor «Contagem distinta». No arquivo .xlsx ela é salva como uma contagem comum, com um marcador que só o GridCraft lê; ao atualizar, ela se transforma em uma contagem comum."
+            "Esta pasta de trabalho tem uma tabela dinâmica com um campo de valor «Contagem distinta». No arquivo .xlsx ela é salva como uma contagem comum, com um marcador que só o GridCraft lê; ao atualizar no Excel, ela se transforma em uma contagem comum."
         }
         "About" => "Sobre",
         "Contributors" => "Colaboradores",
@@ -2146,6 +2147,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Record your actions as a macro" => "Gravar suas ações como uma macro",
         "Recording · {count}" => "Gravando · {count}",
+        "Recording · {count} step" => "Gravando · {count} etapa",
+        "Recording · {count} steps" => "Gravando · {count} etapas",
         "Rectangle" => "Retângulo",
         "Red" => "Vermelho",
         "Red - Yellow - Green" => "Vermelho - Amarelo - Verde",
@@ -2916,6 +2919,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "{id} can't run in a macro: {why}." => "{id} não pode ser executado em uma macro: {why}.",
         "{id} {what}: the macro must list it in its permissions." => "{id} {what}: a macro deve incluí-lo nas permissões.",
         "{name}    (script, {count})" => "{name}    (script, {count})",
+        "{name}    (script, {count} step)" => "{name}    (script, {count} etapa)",
+        "{name}    (script, {count} steps)" => "{name}    (script, {count} etapas)",
         "{number}. {kind}  applies to {ranges}" => "{number}. {kind}  aplica-se a {ranges}",
         "{n} cell(s) found" => "{n} célula(s) encontrada(s)",
         "{range} already holds data. Replace it with the model?" => "{range} já contém dados. Substituí-los pelo modelo?",

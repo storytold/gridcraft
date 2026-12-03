@@ -13,6 +13,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Right to left" => "Rechts nach links",
         "Nothing was changed." => "Es wurde nichts geändert.",
         "There is no name or table called '{name}'." => "Es gibt weder einen Namen noch eine Tabelle mit der Bezeichnung „{name}“.",
+        "There is no macro called '{name}'." => "Es gibt kein Makro mit dem Namen „{name}“.",
         "The workbook was put back; the file {file} wrote stays." => {
             "Die Arbeitsmappe wurde wiederhergestellt; die beschriebene Datei {file} bleibt bestehen."
         }
@@ -2875,6 +2876,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Recommended PivotTables" => "Empfohlene PivotTables",
         "Recording · {count}" => "Aufzeichnung · {count}",
+        "Recording · {count} step" => "Aufzeichnung · {count} Schritt",
+        "Recording · {count} steps" => "Aufzeichnung · {count} Schritte",
         "Reference isn't valid." => "Der Bezug ist ungültig.",
         "Refresh All" => "Alle aktualisieren",
         "Regional format" => "Regionales Format",
@@ -2966,6 +2969,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "{id} can't run in a macro: {why}." => "{id} kann nicht in einem Makro ausgeführt werden: {why}.",
         "{id} {what}: the macro must list it in its permissions." => "{id} {what}: Das Makro muss dies in seinen Berechtigungen aufführen.",
         "{name}    (script, {count})" => "{name}    (Skript, {count})",
+        "{name}    (script, {count} step)" => "{name}    (Skript, {count} Schritt)",
+        "{name}    (script, {count} steps)" => "{name}    (Skript, {count} Schritte)",
         "{number}. {kind}  applies to {ranges}" => "{number}. {kind}  gilt für {ranges}",
         "{n} cell(s) found" => "{n} Zelle(n) gefunden",
         "{range} already holds data. Replace it with the model?" => "{range} enthält bereits Daten. Durch das Modell ersetzen?",

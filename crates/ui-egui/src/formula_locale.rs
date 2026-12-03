@@ -33,6 +33,15 @@ pub(crate) fn canonical(
         let expr = formula::parse_closing_parens(body, |text| formula::parse_input(text, locale, known));
         return Ok(format!("={}", formula::print(&expr?)));
     }
+    let trimmed = body.trim();
+    let leading = body.len() - body.trim_start().len();
+    let trailing = body.len() - body.trim_end().len();
+    if let Some(value) = localized_boolean(trimmed, locale) {
+        return Ok(format!("{}{}{}", &body[..leading], value, &body[body.len() - trailing..]));
+    }
+    if let Some(error) = locale.parse_error(trimmed) {
+        return Ok(format!("{}{}{}", &body[..leading], error.as_str(), &body[body.len() - trailing..]));
+    }
     if is_number {
         return Ok(normalized);
     }
@@ -230,6 +239,16 @@ mod tests {
         assert_eq!(entry("--").as_deref(), Some("'--"));
         assert_eq!(entry("+34 612 345 678").as_deref(), Some("'+34 612 345 678"));
         assert_eq!(entry("=--"), None);
+    }
+
+    #[test]
+    fn localized_boolean_and_error_constants_return_to_canonical_cell_values() {
+        let wb = Workbook::new();
+        let at = CellRef::parse("A1").unwrap();
+        for (shown, expected) in [("ИСТИНА", "TRUE"), ("ЛОЖЬ", "FALSE"), ("#ССЫЛКА!", "#REF!"), (" #ССЫЛКА! ", " #REF! ")] {
+            assert_eq!(canonical(shown, FormulaLocale::Ru, &wb, 0, at).unwrap(), expected);
+        }
+        assert_eq!(canonical("ИСТИНА", FormulaLocale::Ru, &wb, 0, at).unwrap(), "TRUE");
     }
 }
 

@@ -20,6 +20,7 @@ const TEMPLATES: &[&str] = &[
     "array constants may only contain constants, found {token}",
     "expected {expected}, found {actual}",
     "unexpected {token}",
+    "There is no macro called '{name}'.",
     "There is no name or table called '{name}'.",
 ];
 

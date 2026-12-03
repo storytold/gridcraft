@@ -16,8 +16,8 @@ fn format_colors_resolve_named_and_indexed_rgb_safely() {
 #[test]
 fn regional_general_and_full_width_formats_keep_the_region_separator() {
     let german = gridcraft_core::region::lookup("de-DE");
-    assert_eq!(format_value_with_region(&Value::Number(0.1 + 0.2), &NumberFormat::parse("General"), S, &german).text, "0,3");
-    assert_eq!(format_value_full_with_region(&Value::Number(124412140710.25), &NumberFormat::parse("General"), S, &german).text, "124412140710,25");
+    assert_eq!(format_value_with_region(&Value::Number(0.1 + 0.2), &NumberFormat::parse("General"), S, german).text, "0,3");
+    assert_eq!(format_value_full_with_region(&Value::Number(124412140710.25), &NumberFormat::parse("General"), S, german).text, "124412140710,25");
 }
 
 const S: DateSystem = DateSystem::D1900;

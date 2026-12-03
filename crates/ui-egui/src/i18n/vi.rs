@@ -778,7 +778,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Summarize by Distinct Count" => "Tóm tắt theo Đếm riêng biệt",
         "A calculated field can't use Distinct Count." => "Trường tính toán không thể dùng Đếm riêng biệt.",
         "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
-            "Sổ làm việc này có PivotTable với trường giá trị “Đếm riêng biệt”. Trong tệp .xlsx, trường này được lưu dưới dạng Đếm thông thường cùng một dấu hiệu mà chỉ GridCraft đọc, nên thao tác Làm mới sẽ biến nó thành đếm thông thường."
+            "Sổ làm việc này có PivotTable với trường giá trị “Đếm riêng biệt”. Trong tệp .xlsx, trường này được lưu dưới dạng Đếm thông thường cùng một dấu hiệu mà chỉ GridCraft đọc, nên thao tác Làm mới trong Excel sẽ biến nó thành đếm thông thường."
         }
         "Sort by" => "Sắp xếp theo",
         "Then by" => "Sau đó theo",
@@ -2301,6 +2301,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Record your actions as a macro" => "Ghi lại thao tác dưới dạng macro",
         "Recording · {count}" => "Đang ghi · {count}",
+        "Recording · {count} step" => "Đang ghi · {count} bước",
+        "Recording · {count} steps" => "Đang ghi · {count} bước",
         "Reference isn't valid." => "Tham chiếu không hợp lệ.",
         "Rel" => "Tương đối",
         "Relative: a token that follows the input the macro runs on" => "Tương đối: token đi theo dữ liệu đầu vào mà macro chạy trên đó",
@@ -2602,6 +2604,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "{id} can't run in a macro: {why}." => "Không thể chạy {id} trong macro: {why}.",
         "{id} {what}: the macro must list it in its permissions." => "{id} {what}: macro phải liệt kê mục này trong quyền của nó.",
         "{name}    (script, {count})" => "{name}    (tập lệnh, {count})",
+        "{name}    (script, {count} step)" => "{name}    (tập lệnh, {count} bước)",
+        "{name}    (script, {count} steps)" => "{name}    (tập lệnh, {count} bước)",
         "{number}. {kind}  applies to {ranges}" => "{number}. {kind}  áp dụng cho {ranges}",
         "{n} cell(s) found" => "Tìm thấy {n} ô",
         "{range} already holds data. Replace it with the model?" => "{range} đã chứa dữ liệu. Bạn có muốn thay thế bằng mô hình không?",
@@ -2983,6 +2987,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "macros don't open, save, close or create workbooks" => "macro không mở, lưu, đóng hoặc tạo sổ làm việc",
         "Nothing was changed." => "Không có gì thay đổi.",
         "There is no name or table called '{name}'." => "Không có tên hoặc bảng nào có tên '{name}'.",
+        "There is no macro called '{name}'." => "Không có macro nào tên là '{name}'.",
         "The workbook was put back; the file {file} wrote stays." => "Sổ làm việc đã được khôi phục; tệp đã ghi {file} vẫn còn.",
         "The workbook was put back; the files {files} wrote stay." => "Sổ làm việc đã được khôi phục; các tệp đã ghi {files} vẫn còn.",
         "macros don't press form controls" => "macro không nhấn các điều khiển biểu mẫu",

@@ -157,8 +157,8 @@ impl FormulaLocale {
         let aliases = if self == Self::Pl { pl::ERROR_ALIASES } else { &[] };
         let localized = aliases.iter().chain(self.data().errors).map(|(error, spelling)| (*error, *spelling));
         localized.chain(CellError::ALL.iter().map(|error| (*error, error.as_str()))).find_map(|(error, spelling)| {
-            let prefix = crate::lexer::spelling_prefix(src, spelling);
-            crate::same_name(prefix, spelling).then_some((error, prefix.chars().count()))
+            let prefix = crate::lexer::spelling_prefix(src, spelling, self);
+            (self.fold_alias(prefix) == self.fold_alias(spelling) || crate::same_name(prefix, spelling)).then_some((error, prefix.chars().count()))
         })
     }
 
@@ -503,5 +503,24 @@ mod case_rule_tests {
         assert_eq!(normalize_function_case("_xlfn.sum", str::to_lowercase), "SUM");
         assert_eq!(normalize_function_case("_XLUDF.sum", str::to_lowercase), "_xludf.SUM");
         assert_eq!(normalize_function_case("İNDİS", dotted_i_fold), "İNDİS");
+    }
+}
+
+#[cfg(test)]
+mod localized_error_input_tests {
+    use super::{FormulaLocale, parse_input};
+    use crate::Expr;
+    use gridcraft_core::CellError;
+
+    #[test]
+    fn localized_errors_use_locale_folding_and_full_unicode_prefixes() {
+        for text in ["=#sayı!", "=#SAYI!"] {
+            assert_eq!(FormulaLocale::Tr.fold_alias("#sayı!"), FormulaLocale::Tr.fold_alias("#SAYI!"));
+            assert_eq!(crate::lexer::spelling_prefix("#sayı!", "#SAYI!", FormulaLocale::Tr), "#sayı!");
+            assert_eq!(FormulaLocale::Tr.error_prefix(&text[1..]), Some((CellError::Num, 6)), "{text}");
+            assert_eq!(parse_input(text, FormulaLocale::Tr, |_| false).unwrap(), Expr::Error(CellError::Num), "{text}");
+        }
+        let decomposed = "=#veri\u{307}_aliniyor";
+        assert_eq!(parse_input(decomposed, FormulaLocale::Tr, |_| false).unwrap(), Expr::Error(CellError::GettingData), "{decomposed}");
     }
 }

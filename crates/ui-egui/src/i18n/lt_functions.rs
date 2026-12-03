@@ -897,7 +897,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("pmt", "periodinė_įmoka"),
     ("population_s", "sėkmės_populiacijoje"),
     ("power", "laipsnis"),
-    ("pr", "dabartinė_vertė"),
+    ("pr", "kaina"),
     ("principal", "pagrindinė_suma"),
     ("prob_range", "tikimybės_intervalas"),
     ("probability", "tikimybė"),

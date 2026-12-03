@@ -580,10 +580,13 @@ fn at_home(app: &mut SheetApp, ed: &Editor, title: &str) -> bool {
         return true;
     }
     let book = home_title(app, ed);
-    app.message = Some((app.ui.language.tr(title).into(), app.ui.language.tr_fill(
-        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro.",
-        &[("name", &ed.draft.name), ("book", &book)],
-    )));
+    app.message = Some((
+        app.ui.language.tr(title).into(),
+        app.ui.language.tr_fill(
+            "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro.",
+            &[("name", &ed.draft.name), ("book", &book)],
+        ),
+    ));
     false
 }
 
@@ -694,9 +697,11 @@ pub fn ask_before_closing(app: &mut SheetApp, id: &str, params: &Json) -> Option
     match &ed.then_close {
         Some(pending) if pending.whole == whole => {}
         Some(_) => {
-            return Some(Err(app.ui.language.tr(
-                "The macro step editor is waiting for a decision about unsaved changes. Answer it before closing anything else.",
-            ).into()));
+            return Some(Err(app
+                .ui
+                .language
+                .tr("The macro step editor is waiting for a decision about unsaved changes. Answer it before closing anything else.")
+                .into()));
         }
         None => {
             ed.then_close = Some(PendingClose { window: home, whole, id: id.to_string(), params: params.clone() });
@@ -871,9 +876,7 @@ pub fn apply_debug(language: crate::i18n::Language, ed: &mut Editor, v: &Json) {
             ed.debug = None;
             let executed = v["executed"].as_u64().unwrap_or(0);
             ed.outcome = Some(match state {
-                "finished" => {
-                    language.tr_fill("Finished: {count} ran, one undo step.", &[("count", &executed.to_string())])
-                }
+                "finished" => language.tr_fill("Finished: {count} ran, one undo step.", &[("count", &executed.to_string())]),
                 "failed" => {
                     if let Some(step) = v["error"]["step"].as_str() {
                         let msg = v["error"]["message"].as_str().unwrap_or("").to_string();
@@ -882,9 +885,7 @@ pub fn apply_debug(language: crate::i18n::Language, ed: &mut Editor, v: &Json) {
                     }
                     language.tr_error(v["message"].as_str().unwrap_or("The macro failed; nothing was changed."))
                 }
-                _ if v["kept"] == true => {
-                    language.tr_fill("Stopped after {count}; the changes were kept.", &[("count", &executed.to_string())])
-                }
+                _ if v["kept"] == true => language.tr_fill("Stopped after {count}; the changes were kept.", &[("count", &executed.to_string())]),
                 _ => match v["stopped"].as_str() {
                     Some(msg) => language.tr_fill("Stopped: {message}", &[("message", msg)]),
                     None => language.tr("Stopped; the changes were undone.").into(),
@@ -945,8 +946,12 @@ pub fn window(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mu
             if !home {
                 let t = Tokens::get(ui.ctx());
                 ui.label(
-                    egui::RichText::new(app.ui.language.tr_fill("This macro is in “{title}”. Switch back to it to edit, check or run the macro.", &[("title", &home_title)]))
-                        .color(t.danger),
+                    egui::RichText::new(
+                        app.ui
+                            .language
+                            .tr_fill("This macro is in “{title}”. Switch back to it to edit, check or run the macro.", &[("title", &home_title)]),
+                    )
+                    .color(t.danger),
                 );
             }
             ui.add_enabled_ui(home, |ui| {
@@ -1001,7 +1006,10 @@ pub fn window(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mu
                 app.enter_window(close.window);
                 app.run_or_alert(&close.id, close.params);
             } else {
-                app.message = Some((app.ui.language.tr("Close").into(), app.ui.language.tr("The window that was closing has closed already; nothing else was closed.").into()));
+                app.message = Some((
+                    app.ui.language.tr("Close").into(),
+                    app.ui.language.tr("The window that was closing has closed already; nothing else was closed.").into(),
+                ));
             }
         }
     }
@@ -1414,8 +1422,20 @@ fn step_list(app: &mut SheetApp, ui: &mut Ui, ed: &mut Editor, debugging: bool) 
             }
             let indent = row.depth as f32 * 16.0;
             if let Some(label) = row.branch {
-                p.text(pos2(rect.left() + 58.0 + indent, rect.center().y), egui::Align2::LEFT_CENTER, language.tr(label), theme::ui_bold(12.0), t.text_dim);
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, language.tr_fill("{branch} branch {step}", &[("branch", language.tr(label)), ("step", &row.parent)])));
+                p.text(
+                    pos2(rect.left() + 58.0 + indent, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    language.tr(label),
+                    theme::ui_bold(12.0),
+                    t.text_dim,
+                );
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        language.tr_fill("{branch} branch {step}", &[("branch", language.tr(label)), ("step", &row.parent)]),
+                    )
+                });
                 continue;
             }
             let Some(st) = step_at(&ed.draft.steps, &row.key) else { continue };
@@ -1431,7 +1451,9 @@ fn step_list(app: &mut SheetApp, ui: &mut Ui, ed: &mut Editor, debugging: bool) 
                 let c = pos2(gutter.right() + 1.0, gutter.center().y);
                 p.add(egui::Shape::convex_polygon(vec![c + vec2(-6.0, -5.0), c + vec2(1.0, 0.0), c + vec2(-6.0, 5.0)], t.accent, Stroke::NONE));
             }
-            g.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, st.breakpoint, language.tr_fill("Breakpoint {step}", &[("step", &row.key)])));
+            g.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::CheckBox, true, st.breakpoint, language.tr_fill("Breakpoint {step}", &[("step", &row.key)]))
+            });
             if g.on_hover_text(crate::i18n::current(ui.ctx()).tr("Breakpoint: the debugger stops before this step")).clicked()
                 && let Some(s) = step_mut(&mut ed.draft.steps, &row.key)
             {
@@ -1826,7 +1848,9 @@ fn ref_field(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor, (
         if !current.trim().is_empty() && resolve::is_token(&current, &env) && !current.starts_with("Row") && !current.starts_with("Output") {
             let t = Tokens::get(ui.ctx());
             match resolve::resolve_ref(&current, &env) {
-                Ok(p) => ui.label(egui::RichText::new(language.tr_fill("= {ref} on the example", &[("ref", &resolve::a1(p, &env))])).small().color(t.text_dim)),
+                Ok(p) => ui.label(
+                    egui::RichText::new(language.tr_fill("= {ref} on the example", &[("ref", &resolve::a1(p, &env))])).small().color(t.text_dim),
+                ),
                 Err(e) => ui.label(egui::RichText::new(language.tr_error(e.message())).small().color(t.danger)),
             };
         }
@@ -2185,7 +2209,11 @@ fn inputs_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) 
         let headers = if k == 0 { example_headers(app, &ed.example, i.header) } else { vec![] };
         egui::Grid::new("me_types").num_columns(2).show(ui, |ui| {
             for c in 0..ncols {
-                let label = headers.get(c).filter(|h| !h.is_empty()).cloned().unwrap_or_else(|| crate::i18n::current(ui.ctx()).tr_fill("Column {number}", &[("number", &(c + 1).to_string())]));
+                let label = headers
+                    .get(c)
+                    .filter(|h| !h.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| crate::i18n::current(ui.ctx()).tr_fill("Column {number}", &[("number", &(c + 1).to_string())]));
                 ui.label(label);
                 let mut ty = i.col_types.get(c).copied().unwrap_or(ColType::Any);
                 let before_ty = ty;
@@ -2601,14 +2629,18 @@ mod tests {
         assert!(
             static_error(crate::i18n::Language::En, &m, &Step::command("file.save", json!({}))).is_some_and(|e| e.contains("can't run in a macro"))
         );
-        assert!(static_error(crate::i18n::Language::Ru, &m, &Step::command("file.save", json!({})))
-            .is_some_and(|e| e.contains("макросы не открывают, не сохраняют")));
+        assert!(
+            static_error(crate::i18n::Language::Ru, &m, &Step::command("file.save", json!({})))
+                .is_some_and(|e| e.contains("макросы не открывают, не сохраняют"))
+        );
         assert!(
             static_error(crate::i18n::Language::En, &m, &Step::command("data.getData", json!({"path": "/tmp/x.csv"})))
                 .is_some_and(|e| e.contains("permissions"))
         );
-        assert!(static_error(crate::i18n::Language::Ru, &m, &Step::command("data.getData", json!({"path": "/tmp/x.csv"})))
-            .is_some_and(|e| e.contains("читает файл")));
+        assert!(
+            static_error(crate::i18n::Language::Ru, &m, &Step::command("data.getData", json!({"path": "/tmp/x.csv"})))
+                .is_some_and(|e| e.contains("читает файл"))
+        );
         assert_eq!(static_error(crate::i18n::Language::En, &m, &Step::command("cell.set", json!({"cell": "A1"}))), None);
     }
 

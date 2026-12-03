@@ -141,10 +141,9 @@ fn approval_details(language: crate::i18n::Language, details: &str) -> String {
     if details == "came with a workbook you opened" {
         return language.tr(details).into();
     }
-    for (suffix, template) in [
-        (", which reads a file", "runs {command}, which reads a file"),
-        (", which writes a file", "runs {command}, which writes a file"),
-    ] {
+    for (suffix, template) in
+        [(", which reads a file", "runs {command}, which reads a file"), (", which writes a file", "runs {command}, which writes a file")]
+    {
         if let Some(command) = details.strip_prefix("runs ").and_then(|s| s.strip_suffix(suffix)) {
             return language.tr_fill(template, &[("command", command)]);
         }
@@ -169,11 +168,14 @@ pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) ->
         if id.starts_with("macro.") {
             // The engine's hint for programs ("run again with onConflict …") becomes the buttons.
             let text = lang.tr("There's already data here. Do you want to replace it?").into();
-            (text, vec![
-                ("Overwrite".into(), json!({"onConflict": "overwrite"})),
-                ("Shift Down".into(), json!({"onConflict": "shiftDown"})),
-                ("Shift Right".into(), json!({"onConflict": "shiftRight"})),
-            ])
+            (
+                text,
+                vec![
+                    ("Overwrite".into(), json!({"onConflict": "overwrite"})),
+                    ("Shift Down".into(), json!({"onConflict": "shiftDown"})),
+                    ("Shift Right".into(), json!({"onConflict": "shiftRight"})),
+                ],
+            )
         } else {
             (lang.tr_error(&q), vec![("OK".into(), json!({"overwrite": true}))])
         }
@@ -237,7 +239,7 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
     egui::Modal::new(egui::Id::unique("gridcraft.macro_question")).show(ctx, |ui| {
         ui.set_width(400.0);
         ui.label(egui::RichText::new(app.ui.language.tr(&q.title)).strong());
-        ui.add(egui::Label::new(app.ui.language.tr(&q.text)).wrap());
+        ui.add(egui::Label::new(q.text.clone()).wrap());
         ui.add_space(8.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button(app.ui.language.tr("Cancel")).clicked() || crate::framework::escape_pressed(ui.ctx()) {
@@ -261,7 +263,9 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
             let book = app.session.documents().iter().find(|d| d.uid == q.doc).map(|d| d.display_title()).unwrap_or_default();
             app.message = Some((
                 app.ui.language.tr(&q.title).into(),
-                app.ui.language.tr_fill("The question was about “{book}”, which is no longer the active workbook, so nothing was done.", &[("book", &book)]),
+                app.ui
+                    .language
+                    .tr_fill("The question was about “{book}”, which is no longer the active workbook, so nothing was done.", &[("book", &book)]),
             ));
         }
         Some(Some(extra)) => {
@@ -299,7 +303,7 @@ pub fn status(app: &mut SheetApp, ui: &mut Ui) {
     ui.add_space(12.0);
     let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
     ui.painter().circle_filled(r.center(), 4.5, t.recording);
-    let text = app.ui.language.tr_fill("Recording · {count}", &[("count", &n.to_string())]);
+    let text = app.ui.language.tr_fill(if n == 1 { "Recording · {count} step" } else { "Recording · {count} steps" }, &[("count", &n.to_string())]);
     ui.label(egui::RichText::new(text).font(theme::ui_font(12.5)).color(t.text));
     let stop = ui.add(egui::Button::new(egui::RichText::new(app.ui.language.tr("Stop")).font(theme::ui_font(12.0))).min_size(vec2(40.0, 18.0)));
     if stop.on_hover_text(crate::i18n::current(ui.ctx()).tr("Stop recording and save the macro")).clicked() {
@@ -466,7 +470,10 @@ pub fn macros_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
                         let label = match (e.kind, &e.shortcut) {
                             (Kind::Macro, Some(k)) => format!("{}    {k}", e.name),
                             (Kind::Macro, None) => e.name.clone(),
-                            (Kind::Script, _) => app.ui.language.tr_fill("{name}    (script, {count})", &[("name", &e.name), ("count", &e.steps.to_string())]),
+                            (Kind::Script, _) => app.ui.language.tr_fill(
+                                if e.steps == 1 { "{name}    (script, {count} step)" } else { "{name}    (script, {count} steps)" },
+                                &[("name", &e.name), ("count", &e.steps.to_string())],
+                            ),
                         };
                         let selected = e.kind == kind && e.name.eq_ignore_ascii_case(name.trim());
                         let r = ui.add(egui::Button::selectable(selected, label).min_size(vec2(322.0, 20.0)));

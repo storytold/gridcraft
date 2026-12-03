@@ -158,7 +158,12 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             // the cell; a cell elsewhere (or on another sheet) gets a one-cell array.
             let selected = cx.sel.current();
             let range = if sheet == active_sheet && selected.contains(at) { selected } else { RangeRef::cell(at) };
-            let mut cell = input_to_cell(&input, sheet, range.start, &mut cx.wb)?.unwrap_or_default();
+            let mut cell = if literal {
+                Some(literal_cell(&input, sheet, range.start, &mut cx.wb))
+            } else {
+                input_to_cell(&input, sheet, range.start, &mut cx.wb)?
+            }
+            .unwrap_or_default();
             // Excel forms no array from a constant: every cell of the selection takes the value.
             if cell.formula.is_none() && !range.is_single() {
                 if range.count() > crate::fill::MAX_FILL_CELLS {
@@ -170,7 +175,8 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
                     let filled = match by_style.get(&style) {
                         Some(filled) => filled.clone(),
                         None => {
-                            let filled = input_to_cell(&input, sheet, c, &mut cx.wb)?;
+                            let filled =
+                                if literal { Some(literal_cell(&input, sheet, c, &mut cx.wb)) } else { input_to_cell(&input, sheet, c, &mut cx.wb)? };
                             by_style.insert(style, filled.clone());
                             filled
                         }
@@ -240,7 +246,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
 fn literal_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gridcraft_model::Workbook) -> Cell {
     let style = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
     let style = if input.contains('\n') && !wb.styles.get(style).align.wrap { wb.styles.derive(style, |s| s.align.wrap = true) } else { style };
-    Cell { value: Value::text(input), formula: None, style, py: None }
+    Cell { value: gridcraft_core::cap_value(Value::text(input)), formula: None, style, py: None }
 }
 
 pub(crate) fn json_to_input(v: &Json) -> String {
@@ -417,7 +423,7 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
                             } else {
                                 style
                             };
-                            Some(Cell { value: Value::text(input.as_str()), formula: None, style, py: None })
+                            Some(Cell { value: gridcraft_core::cap_value(Value::text(input.as_str())), formula: None, style, py: None })
                         } else {
                             input_to_cell(&input, sheet, at, &mut cx.wb)?
                         };

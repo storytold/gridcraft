@@ -878,7 +878,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("percent", "procent"),
     ("period", "period"),
     ("pivot_table", "pivottabell"),
-    ("places", "decimaler"),
+    ("places", "antal_utdatasiffror"),
     ("pmt", "betalning"),
     ("population_s", "antal_lyckade_i_populationen"),
     ("power", "exponent"),

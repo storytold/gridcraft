@@ -1222,7 +1222,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Print Settings…" => "Параметры печати…",
         "set in Print Settings…" => "задаётся в параметрах печати…",
         "Setup…" => "Настройка…",
-        "Collate" => "Разобрать по копиям",
+        "Collate" => "По копиям",
         "Save as PDF" => "Сохранить в PDF",
         "(default)" => "(по умолчанию)",
         "Search printers" => "Поиск принтеров",
@@ -2365,6 +2365,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Record your actions as a macro" => "Записать действия как макрос",
         "Recording · {count}" => "Идёт запись · {count}",
+        "Recording · {count} step" => "Идёт запись · {count} шаг.",
+        "Recording · {count} steps" => "Идёт запись · {count} шаг.",
         "Reference isn't valid." => "Недопустимая ссылка.",
         "Refresh All" => "Обновить всё",
         "Regional format" => "Региональный формат",
@@ -2953,6 +2955,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "{id} can't run in a macro: {why}." => "Нельзя выполнить {id} в макросе: {why}.",
         "{id} {what}: the macro must list it in its permissions." => "{id} {what}: макрос должен включить это в список разрешений.",
         "{name}    (script, {count})" => "{name}    (скрипт, {count})",
+        "{name}    (script, {count} step)" => "{name}    (скрипт, {count} шаг.)",
+        "{name}    (script, {count} steps)" => "{name}    (скрипт, {count} шаг.)",
         "{number}. {kind}  applies to {ranges}" => "{number}. {kind}  применяется к {ranges}",
         "{n} cell(s) found" => "Найдено ячеек: {n}",
         "{range} already holds data. Replace it with the model?" => "В {range} уже есть данные. Заменить их моделью?",
@@ -3018,6 +3022,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "Окно, которое закрывалось, уже закрыто; больше ничего не закрыто."
         }
         "There's already data here. Do you want to replace it?" => "Здесь уже есть данные. Заменить их?",
+        "There is no macro called '{name}'." => "Нет макроса с названием «{name}».",
         "There is no name or table called '{name}'." => "Нет имени или таблицы с названием «{name}».",
         "The workbook was put back; the file {file} wrote stays." => "Книга восстановлена; файл {file}, записанный макросом, остался.",
         "The workbook was put back; the files {files} wrote stay." => "Книга восстановлена; файлы {files}, записанные макросом, остались.",

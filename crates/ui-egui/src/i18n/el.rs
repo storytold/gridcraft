@@ -14,6 +14,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Right to left" => "Από δεξιά προς τα αριστερά",
         "Nothing was changed." => "Δεν έγινε καμία αλλαγή.",
         "There is no name or table called '{name}'." => "Δεν υπάρχει όνομα ή πίνακας με την ονομασία «{name}».",
+        "There is no macro called '{name}'." => "Δεν υπάρχει μακροεντολή με το όνομα «{name}».",
         "The workbook was put back; the file {file} wrote stays." => {
             "Το βιβλίο εργασίας επανήλθε· το αρχείο {file} στο οποίο έγινε εγγραφή παραμένει."
         }
@@ -1872,7 +1873,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Inspect Workbook" => "Επιθεώρηση βιβλίου εργασίας",
         "Integer Optimality (%):" => "Ακέραια βελτιστότητα (%):",
         "Integer and binary constraints must be on variable cells." => "Οι ακέραιοι και δυαδικοί περιορισμοί πρέπει να αφορούν κελιά μεταβλητών.",
-        "Integral" => "Ακέραιος",
+        "Integral" => "Ολοκλήρωμα",
         "Interface Language" => "Γλώσσα περιβάλλοντος εργασίας",
         "Interface Language: English" => "Γλώσσα περιβάλλοντος εργασίας: Αγγλικά",
         "Interface Language: Japanese" => "Γλώσσα περιβάλλοντος εργασίας: Ιαπωνικά",
@@ -2156,6 +2157,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Record your actions as a macro" => "Καταγραφή των ενεργειών σας ως μακροεντολή",
         "Recording · {count}" => "Καταγραφή · {count}",
+        "Recording · {count} step" => "Καταγραφή · {count} βήμα",
+        "Recording · {count} steps" => "Καταγραφή · {count} βήματα",
         "Rectangle" => "Ορθογώνιο",
         "Red" => "Κόκκινο",
         "Red - Yellow - Green" => "Κόκκινο - Κίτρινο - Πράσινο",
@@ -2948,6 +2951,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "{id} can't run in a macro: {why}." => "Το {id} δεν μπορεί να εκτελεστεί σε μακροεντολή: {why}.",
         "{id} {what}: the macro must list it in its permissions." => "{id} {what}: η μακροεντολή πρέπει να το περιλαμβάνει στα δικαιώματά της.",
         "{name}    (script, {count})" => "{name}    (σενάριο, {count})",
+        "{name}    (script, {count} step)" => "{name}    (σενάριο, {count} βήμα)",
+        "{name}    (script, {count} steps)" => "{name}    (σενάριο, {count} βήματα)",
         "{number}. {kind}  applies to {ranges}" => "{number}. Το {kind} εφαρμόζεται στις {ranges}",
         "{n} cell(s) found" => "Βρέθηκαν {n} κελί(ά)",
         "{range} already holds data. Replace it with the model?" => "Η περιοχή {range} περιέχει ήδη δεδομένα. Να αντικατασταθούν από το μοντέλο;",

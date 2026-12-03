@@ -257,8 +257,9 @@ pub(crate) fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
 }
 /// Validates common generated-name limits; sheet prefixes also reject a leading quote.
 pub(crate) fn check_generated_prefix(command: &str, prefix: &str, sheet: bool) -> Result<()> {
+    let max_chars = if sheet { 28 } else { 31 };
     if prefix.trim().is_empty()
-        || prefix.chars().count() > 16
+        || prefix.chars().count() > max_chars
         || prefix.chars().any(|c| c.is_control() || "[]:*?/\\".contains(c))
         || (sheet && prefix.starts_with('\''))
     {

@@ -124,10 +124,21 @@ fn quoted(src: &str, chars: &[(usize, char)], i: usize, start: usize, out: &mut 
     Ok(j + 1)
 }
 
-/// Case variants can have different UTF-8 byte lengths, so compare character-aligned prefixes.
-pub(crate) fn spelling_prefix<'a>(source: &'a str, spelling: &str) -> &'a str {
-    let end = source.char_indices().nth(spelling.chars().count()).map_or(source.len(), |(byte, _)| byte);
-    source.get(..end).unwrap_or("")
+/// Finds an equivalent source prefix when case folding changes its character count.
+pub(crate) fn spelling_prefix<'a>(source: &'a str, spelling: &str, locale: crate::FormulaLocale) -> &'a str {
+    let expected = (locale.fold_alias(spelling), crate::fold_name(spelling));
+    for (byte, ch) in source.char_indices() {
+        let end = byte + ch.len_utf8();
+        let prefix = &source[..end];
+        let folded = (locale.fold_alias(prefix), crate::fold_name(prefix));
+        if folded.0 == expected.0 || folded.1 == expected.1 {
+            return prefix;
+        }
+        if !expected.0.starts_with(&folded.0) && !expected.1.starts_with(&folded.1) {
+            break;
+        }
+    }
+    ""
 }
 
 fn error_literal(
@@ -415,7 +426,6 @@ mod error_prefix_tests {
     /// Checks error-token spans when equivalent case variants occupy different UTF-8 byte lengths.
     #[test]
     fn literal_prefixes_do_not_assume_equal_utf8_case_lengths() {
-        assert_eq!(super::spelling_prefix("#id!+1", "#İD!"), "#id!");
-        assert_eq!(super::spelling_prefix("#İD!+1", "#id!"), "#İD!");
+        assert_eq!(super::spelling_prefix("#veri\u{307}_aliniyor+1", "#VERİ_ALINIYOR", crate::FormulaLocale::Tr), "#veri\u{307}_aliniyor");
     }
 }

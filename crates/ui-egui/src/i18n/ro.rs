@@ -10,6 +10,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
         "Nothing was changed." => "Nu s-a schimbat nimic.",
         "There is no name or table called '{name}'." => "Nu există niciun nume sau tabel cu numele „{name}”.",
+        "There is no macro called '{name}'." => "Nu există nicio macrocomandă cu numele „{name}”.",
         "The workbook was put back; the file {file} wrote stays." => {
             "Registrul de lucru a fost restaurat; modificările scrise în fișierul {file} au rămas."
         }
@@ -2153,6 +2154,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Record your actions as a macro" => "Înregistrează acțiunile ca macrocomandă",
         "Recording · {count}" => "Înregistrare · {count}",
+        "Recording · {count} step" => "Înregistrare · {count} pas",
+        "Recording · {count} steps" => "Înregistrare · pași: {count}",
         "Rectangle" => "Dreptunghi",
         "Red" => "Roșu",
         "Red - Yellow - Green" => "Roșu - Galben - Verde",
@@ -2524,7 +2527,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Titles and Headings" => "Titluri și antete",
         "To do this, all the merged cells need to be the same size." => "Pentru aceasta, toate celulele îmbinate trebuie să aibă aceeași dimensiune.",
         "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => {
-            "Pentru a preveni posibila pierdere a datelor, celulele necompletate nu pot fi deplasate în afara foii de lucru."
+            "Pentru a preveni posibila pierdere a datelor, celulele care conțin date nu pot fi deplasate în afara foii de lucru."
         }
         "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => {
             "Pentru a preveni posibila pierdere a datelor, celulele nu pot fi deplasate în afara marginilor foii de lucru."
@@ -2923,6 +2926,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "{id} {what}: macrocomanda trebuie să includă acest element în permisiunile sale."
         }
         "{name}    (script, {count})" => "{name}    (script, {count})",
+        "{name}    (script, {count} step)" => "{name}    (script, {count} pas)",
+        "{name}    (script, {count} steps)" => "{name}    (script, pași: {count})",
         "{number}. {kind}  applies to {ranges}" => "{number}. {kind}  se aplică la {ranges}",
         "{n} cell(s) found" => "{n} celulă/celule găsite",
         "{range} already holds data. Replace it with the model?" => "{range} conține deja date. Doriți să le înlocuiți cu modelul?",
