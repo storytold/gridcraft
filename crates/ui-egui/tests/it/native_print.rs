@@ -156,11 +156,14 @@ fn queue_papers_ignore_late_answers_and_are_used_only_for_the_selected_queue() {
     app.poll_printing(&ctx);
     app.run("ui.printSettings", json!({"printer":"Office queue"})).unwrap();
     app.poll_printing(&ctx);
-    let office = Paper { id: "Legal".into(), name: "Office Legal".into(), width: 612.0, height: 1008.0, cups_media: Some("Legal".into()) };
+    let office =
+        Paper { id: "Legal".into(), name: "Office Legal".into(), width: 612.0, height: 1008.0, cups_media: Some("Legal".into()), windows_form: None };
     let side_feed =
         Paper { id: "LegalSideFeed".into(), name: "Office Legal Side Feed".into(), cups_media: Some("LegalSideFeed".into()), ..office.clone() };
     office_send.send(vec![office.clone(), side_feed.clone()]).unwrap();
-    label_send.send(vec![Paper { id: "Label".into(), name: "Label".into(), width: 144.0, height: 216.0, cups_media: None }]).unwrap();
+    label_send
+        .send(vec![Paper { id: "Label".into(), name: "Label".into(), width: 144.0, height: 216.0, cups_media: None, windows_form: None }])
+        .unwrap();
     app.poll_printing(&ctx);
     assert!(app.run("ui.printSettings", json!({"paper":"Label"})).is_err());
     let configured = app.run("ui.printSettings", json!({"paper":"Legal"})).unwrap();

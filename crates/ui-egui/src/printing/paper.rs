@@ -12,6 +12,8 @@ pub struct Paper {
     pub height: f64,
     /// The exact CUPS choice, where the spooler takes one independently of the PDF geometry.
     pub cups_media: Option<String>,
+    /// The exact form that the selected Windows driver offered.
+    pub windows_form: Option<craft_print::WindowsPaperForm>,
 }
 
 impl Paper {
