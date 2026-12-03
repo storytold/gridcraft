@@ -1964,8 +1964,11 @@ fn datatable_cell_is_constant(expr: &BoundExpr) -> bool {
         BoundExpr::Call { spec, args } => {
             matches!(spec.name, "BLANK" | "DATE" | "TIME" | "DATEVALUE" | "TIMEVALUE") && args.iter().all(datatable_cell_is_constant)
         }
-        BoundExpr::Unary { expr, .. } => datatable_cell_is_constant(expr),
-        BoundExpr::Binary { left, right, .. } => datatable_cell_is_constant(left) && datatable_cell_is_constant(right),
+        // A sign on a numeric literal is still a literal, not a computed expression.
+        BoundExpr::Unary { op: UnaryOp::Plus | UnaryOp::Neg, expr } => {
+            matches!(expr.as_ref(), BoundExpr::Literal(Literal::Integer(_) | Literal::Decimal(_)))
+        }
+        BoundExpr::Unary { .. } | BoundExpr::Binary { .. } => false,
         BoundExpr::Column { .. }
         | BoundExpr::UnqualifiedColumn { .. }
         | BoundExpr::Table(_)

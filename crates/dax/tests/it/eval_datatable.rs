@@ -50,8 +50,14 @@ fn a_cell_that_names_model_data_is_rejected() {
 fn a_cell_that_computes_a_value_is_rejected() {
     // A model-free computed expression is not a data value: the cell must name a constant, so
     // a table expression evaluated inside a cell is rejected as well.
-    let error = eval_table(r#"DATATABLE("Q", INTEGER, {{COUNTROWS(ROW("X", 1))}})"#).expect_err("a computed cell is rejected");
-    assert!(error.contains("constant"), "{error}");
+    for source in [
+        r#"DATATABLE("Q", INTEGER, {{COUNTROWS(ROW("X", 1))}})"#,
+        r#"DATATABLE("Q", INTEGER, {{1 + 1}})"#,
+        r#"DATATABLE("Q", BOOLEAN, {{NOT TRUE}})"#,
+    ] {
+        let error = eval_table(source).expect_err("a computed cell is rejected");
+        assert!(error.contains("constant"), "{source}: {error}");
+    }
 }
 
 #[test]
@@ -61,6 +67,9 @@ fn constant_cells_are_accepted() {
     assert_eq!(table.rows.len(), 2);
     assert_eq!(table.rows[0][0], Scalar::String("Small".into()));
     assert_eq!(table.rows[0][1], Scalar::Integer(1));
+    // A sign on a numeric literal is still a literal.
+    let table = eval_table(r#"DATATABLE("N", INTEGER, {{-1}, {+2}})"#).expect("signed literal cells");
+    assert_eq!(table.rows, vec![vec![Scalar::Integer(-1)], vec![Scalar::Integer(2)]]);
     // A constant expression such as DATE(...) is a constant too.
     let table = eval_table(r#"DATATABLE("Day", DATETIME, {{DATE(2024, 1, 2)}}) "#).expect("a DATE cell");
     assert_eq!(table.rows.len(), 1);
