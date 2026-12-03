@@ -983,8 +983,18 @@ fn swap_to_locale(canonical: &str, locale: FormulaLocale) -> String {
                 i += 1;
             }
             '.' => {
+                // Inside a structured reference a period is part of the column name (e.g.
+                // `Table1[rate1.2]`), not the decimal point, so it stays verbatim there too,
+                // matching the `,` branch: only a digit-separator outside brackets is respelled
+                // to the locale's decimal separator.
                 let between = i > 0 && i + 1 < chars.len() && chars[i - 1].is_ascii_digit() && chars[i + 1].is_ascii_digit();
-                out.push(if between { decimal } else { c });
+                out.push(if brackets > 0 {
+                    c
+                } else if between {
+                    decimal
+                } else {
+                    c
+                });
                 i += 1;
             }
             _ => {
@@ -1372,6 +1382,23 @@ mod limit_tests {
         // a prefix), so it is not rewritten to something longer and stays inside the limit.
         let not_a_name = format!("{}МЕТР1", ru("SUM"));
         assert!(parse_input(&not_a_name, FormulaLocale::Ru, |_| false).is_ok());
+    }
+
+    #[test]
+    fn locale_fallback_keeps_structured_reference_parts_verbatim() {
+        // The fallback respells separators in the canonical text, but never ones that belong to
+        // a structured reference (a `Table1[...]` column). A column name that holds a
+        // digit-period (`Table1[rate1.2]`) must keep its `.` even in the decimal-comma locales,
+        // and a column-separator comma inside `[[...],[...]]` is not an argument comma. (CR:
+        // the `,` branch was already guarded; the `.` branch used to swap the period to the
+        // locale decimal `,`, naming a different column.)
+        assert_eq!(swap_to_locale("Table1[rate1.2]", FormulaLocale::Es), "Table1[rate1.2]");
+        assert_eq!(swap_to_locale("Table1[[#Headers],[Qty]]", FormulaLocale::Es), "Table1[[#Headers],[Qty]]");
+        assert_eq!(swap_to_locale("Table1[[#Headers],[Qty]]", FormulaLocale::Pl), "Table1[[#Headers],[Qty]]");
+        // Argument separators and numbers outside brackets still swap for the locale.
+        assert_eq!(swap_to_locale("SUM(1.5,2.25)", FormulaLocale::Es), "SUM(1,5;2,25)");
+        // Russian keeps '.' for decimals, so dots never swap, and brackets stay whole.
+        assert_eq!(swap_to_locale("Table1[[#Headers],[Qty]]", FormulaLocale::Ru), "Table1[[#Headers],[Qty]]");
     }
 
     #[test]
