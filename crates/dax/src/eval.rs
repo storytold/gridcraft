@@ -1955,7 +1955,7 @@ fn is_removal_modifier(expr: &BoundExpr) -> bool {
 /// relationships, or anything else". A cell naming model data reads the model or the row
 /// context, so the table would depend on where it is evaluated, and a cell that calls a
 /// function computes a value instead of naming one. The accepted forms are a literal, a
-/// blank, a date or a time built from constant arguments, and arithmetic over constants.
+/// blank, a date or a time built from constant arguments, or a signed numeric literal.
 fn datatable_cell_is_constant(expr: &BoundExpr) -> bool {
     match expr {
         BoundExpr::Literal(_) => true,
