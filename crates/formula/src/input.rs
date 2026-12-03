@@ -983,18 +983,24 @@ fn swap_to_locale(canonical: &str, locale: FormulaLocale) -> String {
                 i += 1;
             }
             '.' => {
-                // Inside a structured reference a period is part of the column name (e.g.
-                // `Table1[rate1.2]`), not the decimal point, so it stays verbatim there too,
-                // matching the `,` branch: only a digit-separator outside brackets is respelled
-                // to the locale's decimal separator.
+                // A period is respelled to the locale decimal only inside a bare number. It is not
+                // a decimal when it belongs to a name — `rate1.2` or `ИМЯ1.2` — because swapping
+                // would respell the name to a different one on re-entry. So besides sitting between
+                // two digits, the whole word around it must be digits and dots only (no letter).
+                // Inside a structured reference brackets already keep the period verbatim.
                 let between = i > 0 && i + 1 < chars.len() && chars[i - 1].is_ascii_digit() && chars[i + 1].is_ascii_digit();
-                out.push(if brackets > 0 {
-                    c
-                } else if between {
-                    decimal
-                } else {
-                    c
-                });
+                let word_is_number = {
+                    let mut lo = i;
+                    while lo > 0 && (chars[lo - 1].is_alphanumeric() || chars[lo - 1] == '_') {
+                        lo -= 1;
+                    }
+                    let mut hi = i;
+                    while hi + 1 < chars.len() && (chars[hi + 1].is_alphanumeric() || chars[hi + 1] == '_') {
+                        hi += 1;
+                    }
+                    chars[lo..=hi].iter().all(|c| c.is_ascii_digit() || *c == '.')
+                };
+                out.push(if brackets > 0 || !(between && word_is_number) { c } else { decimal });
                 i += 1;
             }
             _ => {
@@ -1397,6 +1403,12 @@ mod limit_tests {
         assert_eq!(swap_to_locale("Table1[[#Headers],[Qty]]", FormulaLocale::Pl), "Table1[[#Headers],[Qty]]");
         // Argument separators and numbers outside brackets still swap for the locale.
         assert_eq!(swap_to_locale("SUM(1.5,2.25)", FormulaLocale::Es), "SUM(1,5;2,25)");
+        // A defined name whose spelling holds a digit-period (`rate1.2`) is not a number either:
+        // its period is respelled only when the whole word is a numeric literal. Cyrillic names
+        // (`ДАННЫЕ1.2`) behave the same.
+        assert_eq!(swap_to_locale("SUM(rate1.2,1.5)", FormulaLocale::Es), "SUM(rate1.2;1,5)");
+        // A Cyrillic name with a digit-period is protected the same way in a decimal-comma locale.
+        assert_eq!(swap_to_locale("SUM(ДАННЫЕ1.2,1.5)", FormulaLocale::Es), "SUM(ДАННЫЕ1.2;1,5)");
         // Russian keeps '.' for decimals, so dots never swap, and brackets stay whole.
         assert_eq!(swap_to_locale("Table1[[#Headers],[Qty]]", FormulaLocale::Ru), "Table1[[#Headers],[Qty]]");
     }
