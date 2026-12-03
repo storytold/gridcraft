@@ -4,7 +4,15 @@ set -euo pipefail
 shared=shared-print/crates/print/examples/print_acceptance/cups_capture.sh
 anchor='timeout 20s "$harness" list | tee "$results/discovery.log"'
 grep -Fxq "$anchor" "$shared"
-awk -v anchor="$anchor" '$0 == anchor { exit } { print }' "$shared" >"$RUNNER_TEMP/gridcraft-cups-setup.sh"
+# libcups fetches the queue's advertised PPD from localhost:631. Give it
+# that endpoint on the same disposable scheduler, alongside the private socket.
+sudo -n systemctl stop cups.service cups.socket cups.path
+test -z "$(ss -ltn 'sport = :631' | tail -n +2)"
+awk -v anchor="$anchor" '
+  $0 == anchor { exit }
+  { print }
+  /^Listen \$CUPS_SERVER$/ { print "Listen localhost:631" }
+' "$shared" >"$RUNNER_TEMP/gridcraft-cups-setup.sh"
 source "$RUNNER_TEMP/gridcraft-cups-setup.sh" "$1" "$PWD/gridcraft-print-output"
 
 timeout 20s lpadmin -h "$CUPS_SERVER" -d "$queue"
@@ -26,6 +34,10 @@ for key in qa_left_8.5x14in qa_right_8.5x14in; do
     grep -Eq "^\*PaperDimension $key[/:]" "$work/equal-forms.ppd"
 done
 timeout 20s lpadmin -h "$CUPS_SERVER" -p "$queue" -P "$work/equal-forms.ppd"
+timeout 20s lpoptions -p "$queue" -l | tee "$results/client-options.log"
+for key in qa_left_8.5x14in qa_right_8.5x14in; do
+    grep -Fq "$key" "$results/client-options.log"
+done
 
 for key in qa_left_8.5x14in qa_right_8.5x14in; do
     case_dir="$results/$key"
