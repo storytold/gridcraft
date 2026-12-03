@@ -1,0 +1,88 @@
+name: Immutable upstream winprint verification
+on:
+  push:
+    branches: [verify/print-backend-winprint-pin-4859]
+permissions:
+  contents: read
+env:
+  WINPRINT_REV: 0de575427923fa9b98c8924d59d59ca8950aafe1
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: f36d4b9013aaadd1ac42da76778848836514c7f1
+          path: shared
+          persist-credentials: false
+      - name: Check that the locked Windows graph uses the immutable upstream release commit
+        shell: pwsh
+        working-directory: shared
+        run: |
+          $graph = cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $winprint = @($graph.packages | Where-Object name -eq 'winprint')
+          $rev = $env:WINPRINT_REV
+          $source = "git+https://github.com/ArcticLampyrid/winprint.rs?rev=$rev#$rev"
+          if ($winprint.Count -ne 1 -or $winprint[0].version -ne '0.3.1' -or $winprint[0].source -ne $source) {
+            throw "Unexpected locked winprint source: $winprint"
+          }
+          $source
+      - name: Run existing spool rendering tests and build the native verification example
+        shell: bash
+        working-directory: shared
+        run: |
+          set -euo pipefail
+          cargo test --locked -p craft-print --lib spool_render
+          mkdir -p crates/print/examples
+          cp ../.github/qa/print_backend_pin.rs crates/print/examples/
+          cargo build --locked -p craft-print --example print_backend_pin
+      - name: Verify native progress, successful output, and cancellation on a private file port
+        shell: pwsh
+        run: .github/qa/verify-print-backend-pin.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: winprint-pin-output
+          path: winprint-pin-output/
+          if-no-files-found: warn
+  verify:
+    needs: windows
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: winprint-pin-output
+          path: capture
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: poppler-utils
+      - name: Verify both native pages and the resolution sample
+        run: |
+          set -euo pipefail
+          pdfinfo capture/submitted.pdf | tee capture/output.info
+          grep -Eq '^Pages: +2$' capture/output.info
+          grep -Eq '^Page size: +612 x 792 pts' capture/output.info
+          for pair in '1 FIRST' '2 SECOND'; do
+              read -r page label <<<"$pair"
+              pdftotext -f "$page" -l "$page" capture/submitted.pdf - | grep -Fx "WINPRINT $label SHEET"
+          done
+          pdfimages -list capture/submitted.pdf | tee capture/images.txt
+          awk '$1 == 1 && $3 == "image" && $4 >= 180 && $5 >= 180 { found=1 } END { exit !found }' capture/images.txt
+          for page in 0 1 2; do grep -F "page $page/2 accepted by Direct2D" capture/submit.log; done
+          grep -F 'reported the package complete' capture/submit.log
+          grep -F 'returned Canceled' capture/cancel.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: winprint-pin-verified
+          path: capture/
+          if-no-files-found: error
