@@ -32,6 +32,7 @@ mod richdata;
 mod sheet_read;
 mod sheet_write;
 mod styles;
+mod table_styles;
 mod tables;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;

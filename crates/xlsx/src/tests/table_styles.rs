@@ -1,0 +1,108 @@
+use gridcraft_core::{CellRef, Value};
+use gridcraft_model::{Color, Fill};
+
+use crate::{package::Package, read_xlsx, write_xlsx};
+
+const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+fn table(id: u32, name: &str, range: &str, style: &str) -> String {
+    format!(
+        r#"<table xmlns="{MAIN}" id="{id}" name="{name}" displayName="{name}" ref="{range}">
+        <autoFilter ref="{range}"/><tableColumns count="1"><tableColumn id="1" name="Amount"/></tableColumns>
+        <tableStyleInfo name="{style}" showFirstColumn="0" showLastColumn="0" showRowStripes="1" showColumnStripes="0"/>
+        </table>"#
+    )
+}
+
+#[test]
+fn named_table_style_and_its_formats_survive_an_xlsx_save() {
+    let styles = format!(
+        r#"<styleSheet xmlns="{MAIN}">
+        <numFmts count="2"><numFmt numFmtId="177" formatCode="0.000"/><numFmt numFmtId="178" formatCode="0.00000"/></numFmts>
+        <fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
+          <fill><patternFill patternType="solid"><fgColor rgb="FF445566"/></patternFill></fill></fills>
+        <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
+          <xf numFmtId="178" fontId="0" fillId="2" borderId="0" applyNumberFormat="1" applyFill="1"/></cellXfs>
+        <dxfs count="3">
+          <dxf><fill><patternFill><bgColor rgb="FFAA2233"/></patternFill></fill></dxf>
+          <dxf><numFmt numFmtId="177"/><fill><gradientFill degree="45">
+            <stop position="0"><color rgb="FF111111"/></stop><stop position="1"><color rgb="FF222222"/></stop>
+          </gradientFill></fill></dxf>
+          <dxf><fill><patternFill><bgColor rgb="FF239AC1"/></patternFill></fill></dxf>
+        </dxfs>
+        <tableStyles count="1" defaultTableStyle="HuntAccent" defaultPivotStyle="PivotStyleLight16">
+          <tableStyle name="HuntAccent" table="1" pivot="0" count="2">
+            <tableStyleElement type="wholeTable" dxfId="2"/>
+            <tableStyleElement type="firstRowStripe" size="2" dxfId="1"/>
+          </tableStyle>
+        </tableStyles></styleSheet>"#
+    );
+    let sheet_rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="{REL}/table" Target="../tables/table1.xml"/>
+        <Relationship Id="rId2" Type="{REL}/table" Target="../tables/table2.xml"/></Relationships>"#
+    );
+    let custom = table(1, "CustomTable", "B1:B2", "HuntAccent");
+    let builtin = table(2, "BuiltinTable", "D1:D2", "TableStyleMedium9");
+    let input = super::minimal(
+        r#"<sheetData>
+          <row r="1"><c r="B1" t="inlineStr"><is><t>Amount</t></is></c><c r="D1" t="inlineStr"><is><t>Amount</t></is></c></row>
+          <row r="2"><c r="B2"><v>17</v></c><c r="D2"><v>23</v></c><c r="F2" s="1"><v>11.5</v></c></row>
+        </sheetData>
+        <conditionalFormatting sqref="F2"><cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>5</formula></cfRule></conditionalFormatting>
+        <tableParts count="2"><tablePart r:id="rId1"/><tablePart r:id="rId2"/></tableParts>"#,
+        &[
+            ("xl/styles.xml", &styles),
+            ("xl/worksheets/_rels/sheet1.xml.rels", &sheet_rels),
+            ("xl/tables/table1.xml", &custom),
+            ("xl/tables/table2.xml", &builtin),
+        ],
+        &format!(r#"<Relationship Id="rId2" Type="{REL}/styles" Target="styles.xml"/>"#),
+        "",
+    );
+
+    let (book, _) = read_xlsx(&input).unwrap();
+    let saved = write_xlsx(&book).unwrap();
+    let (reopened, _) = read_xlsx(&saved).unwrap();
+    let sheet = reopened.sheet(0).unwrap();
+    assert_eq!(sheet.tables.iter().map(|table| table.style.as_str()).collect::<Vec<_>>(), ["HuntAccent", "TableStyleMedium9"]);
+    assert_eq!(sheet.value(CellRef::new(1, 1)), Value::Number(17.0));
+    assert_eq!(sheet.value(CellRef::new(1, 3)), Value::Number(23.0));
+    let cell = sheet.cell(CellRef::new(1, 5)).unwrap();
+    let cell_style = reopened.styles.get(cell.style);
+    assert_eq!(cell_style.fill, Fill::solid(Color::Rgb(0x445566)));
+    assert_eq!(cell_style.num_fmt.as_str(), "0.00000");
+
+    let mut package = Package::open(&saved).unwrap();
+    let sheet_xml = package.read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
+    let styles = package.read_xml("xl/styles.xml").unwrap().unwrap();
+    let dxfs: Vec<_> = styles.child("dxfs").unwrap().kids("dxf").collect();
+    let collection = styles.child("tableStyles").unwrap();
+    assert_eq!(collection.attr("defaultTableStyle"), Some("HuntAccent"));
+    assert_eq!(collection.attr_u32("count"), Some(1));
+    let style = collection.child("tableStyle").unwrap();
+    assert_eq!(style.attr("name"), Some("HuntAccent"));
+    assert_eq!((style.attr_bool("table"), style.attr_bool("pivot")), (Some(true), Some(false)));
+    let dxf = |region| {
+        let element = style.kids("tableStyleElement").find(|element| element.attr("type") == Some(region)).unwrap();
+        (element, dxfs[element.attr_u32("dxfId").unwrap() as usize])
+    };
+    let (_, whole_table) = dxf("wholeTable");
+    assert_eq!(whole_table.path(&["fill", "patternFill", "bgColor"]).unwrap().attr("rgb"), Some("FF239AC1"));
+
+    let (stripe, stripe_format) = dxf("firstRowStripe");
+    assert_eq!(stripe.attr_u32("size"), Some(2));
+    let gradient = stripe_format.path(&["fill", "gradientFill"]).unwrap();
+    let stops: Vec<_> = gradient.kids("stop").map(|stop| stop.child("color").unwrap().attr("rgb").unwrap()).collect();
+    assert_eq!(stops, ["FF111111", "FF222222"]);
+    assert_eq!(gradient.attr("degree"), Some("45"));
+    let num_fmt = stripe_format.child("numFmt").unwrap();
+    let fmt_id = num_fmt.attr_u32("numFmtId").unwrap();
+    let global_fmt = styles.child("numFmts").unwrap().kids("numFmt").find(|fmt| fmt.attr_u32("numFmtId") == Some(fmt_id)).unwrap();
+    assert_eq!(global_fmt.attr("formatCode"), Some("0.000"));
+
+    let rule = sheet_xml.path(&["conditionalFormatting", "cfRule"]).unwrap();
+    let cf_dxf = dxfs[rule.attr_u32("dxfId").unwrap() as usize];
+    assert_eq!(cf_dxf.path(&["fill", "patternFill", "bgColor"]).unwrap().attr("rgb"), Some("FFAA2233"));
+}
