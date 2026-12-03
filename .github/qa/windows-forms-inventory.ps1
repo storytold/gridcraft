@@ -35,7 +35,8 @@ public static class CraftTestForms {
 
     public static void Register(string queue, string name, int width, int height) {
         var defaults = new PrinterDefaults { DesiredAccess = 4 };
-        if (!OpenPrinter(queue, out var printer, ref defaults)) {
+        IntPtr printer;
+        if (!OpenPrinter(queue, out printer, ref defaults)) {
             throw new Win32Exception(Marshal.GetLastWin32Error());
         }
         try {
@@ -46,7 +47,8 @@ public static class CraftTestForms {
 
     public static void Unregister(string queue, string name) {
         var defaults = new PrinterDefaults { DesiredAccess = 4 };
-        if (!OpenPrinter(queue, out var printer, ref defaults)) {
+        IntPtr printer;
+        if (!OpenPrinter(queue, out printer, ref defaults)) {
             throw new Win32Exception(Marshal.GetLastWin32Error());
         }
         try {
