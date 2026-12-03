@@ -724,7 +724,7 @@ mod tests {
                     name: "customXml/recovery.xml".into(),
                     content_type: "application/xml".into(),
                     data: Arc::from(b"<recovery>original synthetic resource</recovery>".as_slice()),
-                    rels: Vec::new(),
+                    ..Default::default()
                 }],
                 ..Default::default()
             }));
