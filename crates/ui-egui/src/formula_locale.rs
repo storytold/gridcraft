@@ -3,6 +3,11 @@ use crate::i18n::Language;
 use gridcraft_engine::formula::{self, FormulaLocale, ParseError};
 use gridcraft_engine::model::Workbook;
 
+/// The error an edit that would fold a stored boolean-spelled name into a literal reports. Kept
+/// a single string so the leading-sign path can recognise and propagate it instead of turning a
+/// genuine formula edit into text on a generic failure.
+const BOOLEAN_CONFLICT_MSG: &str = "a name spelled as this locale's boolean is not bound; define the name or spell it differently";
+
 pub(crate) fn canonical(
     text: &str,
     locale: FormulaLocale,
@@ -31,7 +36,14 @@ pub(crate) fn canonical(
     // in this locale (`-1,5`) is a number. The apostrophe keeps the engine from reading such text
     // again in English syntax.
     if !body.starts_with('=') && !is_number && gridcraft_engine::core::parse::starts_formula(body) {
-        return Ok(canonical(&format!("={body}"), locale, wb, sheet, cell).unwrap_or_else(|_| format!("'{body}")));
+        return match canonical(&format!("={body}"), locale, wb, sheet, cell) {
+            // The stored cell references a name spelled as this locale's boolean and this
+            // leading-sign entry would fold it into a literal: refuse the edit exactly as the
+            // `=` path does, instead of hurrying it to text.
+            Err(e) if e.msg == BOOLEAN_CONFLICT_MSG => Err(e),
+            // An entry that only reads as a formula but does not parse (e.g. `--`) is text.
+            other => Ok(other.unwrap_or_else(|_| format!("'{body}"))),
+        };
     }
     if body.starts_with('=') {
         let known = |name: &str| wb.name(name, sheet).is_some() || wb.table(name).is_some();
@@ -50,10 +62,7 @@ pub(crate) fn canonical(
                 && formula::parse(&f.text).ok().is_some_and(|expr| formula::expr_holds_unbound_boolean_alias(&expr, locale, known))
         });
         if stored_conflict && formula::folds_unbound_boolean_alias(body, locale, known) {
-            return Err(formula::ParseError {
-                msg: "a name spelled as this locale's boolean is not bound; define the name or spell it differently".into(),
-                pos: 1,
-            });
+            return Err(formula::ParseError { msg: BOOLEAN_CONFLICT_MSG.into(), pos: 1 });
         }
 
         // Match the engine's existing convenience for missing closing parentheses.
@@ -218,6 +227,11 @@ mod tests {
         let edited = canonical("=ИСТИНА+2", FormulaLocale::Ru, &wb, 0, at);
         assert!(edited.is_err(), "{edited:?}");
         assert!(edited.unwrap_err().msg.contains("not bound"));
+        // A leading-sign entry (Lotus `+`) reads as the same formula and must refuse the fold
+        // too, instead of the non-`=` handler hurrying it to the text `'+ИСТИНА+2`.
+        let plus = canonical("+ИСТИНА+2", FormulaLocale::Ru, &wb, 0, at);
+        assert!(plus.is_err(), "{plus:?}");
+        assert!(plus.unwrap_err().msg.contains("not bound"));
         // The workbook defining the name keeps the spelling a safe reference.
         wb.names.push(DefinedName { name: "ИСТИНА".into(), scope: None, formula: "1".into(), comment: String::new(), hidden: false });
         assert_eq!(canonical("=ИСТИНА+2", FormulaLocale::Ru, &wb, 0, at).ok().as_deref(), Some("=ИСТИНА+2"));

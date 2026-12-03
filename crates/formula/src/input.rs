@@ -610,12 +610,6 @@ impl FormulaLocale {
 /// Parses UI input using the selected function table and separators. Existing names and
 /// LET/LAMBDA bindings take precedence over aliases. File and API syntax uses [`crate::parse`].
 pub fn parse_input(src: &str, locale: FormulaLocale, known_name: impl Fn(&str) -> bool) -> Result<Expr, ParseError> {
-    // A Russian formula shorter than the limit can still canonicalize past it (СЧЁТ is shorter
-    // than COUNT), and the parser bounds bytes while Cyrillic text holds three bytes per letter:
-    // its own check can pass while the canonical ASCII text outgrows the same bound. When the
-    // text holds an alias that grows, the canonical length is measured after the pass; the
-    // canonical text of an entry that holds none never outgrows what the parser accepted.
-    let may_grow = locale == FormulaLocale::Ru && ru_text_can_grow(src);
     let mut expr = parser::parse_syntax(src, locale)?;
     if locale != FormulaLocale::En {
         normalize(&mut expr, locale, &known_name, &mut Bindings::default(), 0, false)?;
@@ -624,74 +618,16 @@ pub fn parse_input(src: &str, locale: FormulaLocale, known_name: impl Fn(&str) -
         // (СЧЁТ -> COUNT, 4 -> 5 characters) make it longer. What the engine stores and bounds
         // by MAX_FORMULA_LEN is the canonical text, so a localized formula inside the limit can
         // still canonicalize past it; Excel reports such an entry as too long rather than
-        // storing a formula the evaluator would reject as a name error.
+        // storing a formula the evaluator would reject as a name error. The re-measure is on
+        // characters, the same contract the parser, the error message and `crate::parse` use, so
+        // a canonical text inside the character limit is always accepted regardless of byte size
+        // or of how it was typed.
         let canonical = crate::print(&expr);
-        // The evaluator stores bytes (as does every length check in the crate), so bytes are
-        // the bound; an alias that grows can pass the parser's bound on multibyte input and
-        // canonicalize to ASCII past the same bound, which `may_grow` above catches. A typed
-        // entry at the very limit re-measures too: `print` can rewrite a number to text longer
-        // than it was typed, and only the printed text shows the real size.
-        let typed_at_limit = src.strip_prefix('=').unwrap_or(src).chars().count() >= parser::MAX_FORMULA_LEN;
-        if canonical.len() > parser::MAX_FORMULA_LEN && (canonical.chars().count() > parser::MAX_FORMULA_LEN || may_grow || typed_at_limit) {
+        if canonical.chars().count() > parser::MAX_FORMULA_LEN {
             return Err(ParseError { msg: format!("formula is longer than {} characters", parser::MAX_FORMULA_LEN), pos: 0 });
         }
     }
     Ok(expr)
-}
-
-/// Whether the canonical text of `text` can exceed the parser's own bound on `text`: a Russian
-/// alias that grows when canonicalized (the Russian spelling is shorter — СЧЁТ→COUNT takes
-/// 8,184 typed characters to 8,999 canonical ones inside the parser's byte bound), or a trailing
-/// digit — `print` renders numbers in their own spelling, which can take more characters than
-/// was typed: a positive exponent gains its sign (`1E307` prints as `1E+307`), and the plain
-/// decimal of a very large or very small value spells out digits scientific form keeps compact.
-/// A false positive only makes the caller re-check a length that fits; a false negative would
-/// store a formula the evaluator rejects. `СУММЕТР` is not a name and prints back as typed, so
-/// the scan matches the alias spellings only; quoted identifiers (`'СУММ'!A1`) and structured
-/// columns (`T[ИСТИНА]`) hold text, not aliases, and are skipped.
-pub(crate) fn ru_text_can_grow(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    if matches!(chars.last(), Some(c) if c.is_ascii_digit()) {
-        return true;
-    }
-    const SHORT: &[&str] = &["ЧИСЛ", "ИСТИНА", "ЛОЖЬ", "СЕГОДНЯ", "ПИ"];
-    let aliases: Vec<Vec<char>> = SHORT.iter().map(|alias| alias.chars().collect()).collect();
-    let starts: Vec<char> = aliases.iter().map(|alias| alias[0]).collect();
-    for (start, first) in chars.iter().enumerate() {
-        if !starts.contains(first) {
-            continue;
-        }
-        for alias in &aliases {
-            if chars.get(start..start + alias.len()) != Some(&alias[..]) {
-                continue;
-            }
-            if start > 0 {
-                let prev = chars[start - 1];
-                // A sheet-qualified name (`СУММ!A1`) holds the name, not the alias, and a
-                // structured reference (`Table1[ИСТИНА]`) holds a column, not the literal.
-                if prev == '!' || prev == '[' {
-                    continue;
-                }
-                // Inside a quoted identifier or string (`'СУММ'!A1`, `"…ИСТИНА…"`), text wins.
-                let mut quoted = false;
-                for k in (0..start).rev() {
-                    match chars[k] {
-                        '\'' | '"' => {
-                            quoted = true;
-                            break;
-                        }
-                        '!' | ']' => break,
-                        _ => {}
-                    }
-                }
-                if quoted {
-                    continue;
-                }
-            }
-            return true;
-        }
-    }
-    false
 }
 
 /// Prints canonical expressions for editing. Name collisions retain the canonical spelling
@@ -778,9 +714,10 @@ pub fn folds_unbound_boolean_alias(text: &str, locale: FormulaLocale, known_name
 fn entry_holds_unbound_boolean_alias(expr: &Expr, t: &str, f: &str, bindings: &mut Vec<String>, known_name: &impl Fn(&str) -> bool) -> bool {
     let bound = |name: &str| bindings.iter().any(|b| eq_ignore_russian(b, name)) || known_name(name);
     let is_alias_ref = |n: &str| {
-        // A sheet-qualified `Sheet!ИСТИНА` names the reference after the last `!`.
-        let name = n.rsplit_once('!').map_or(n, |(_, r)| r);
-        (eq_ignore_russian(name, t) || eq_ignore_russian(name, f)) && !bound(name)
+        // A sheet-qualified `Sheet!ИСТИНА` is the name `Sheet!ИСТИНА`, not the literal: like
+        // `normalize` and `boolean_alias` (which compare the full name), the `!` keeps it a name,
+        // so editing a stored `=Sheet1!ИСТИНА+1` to `=Sheet1!ИСТИНА+2` stays permitted.
+        (eq_ignore_russian(n, t) || eq_ignore_russian(n, f)) && !bound(n)
     };
     match expr {
         Expr::Name(n) => is_alias_ref(n),
@@ -980,6 +917,11 @@ fn swap_to_locale(canonical: &str, locale: FormulaLocale) -> String {
     let mut out = String::with_capacity(canonical.len());
     let mut i = 0usize;
     let mut array = false;
+    // A structured reference (`Table1[[#Headers],[Qty]]`) spells its column separator with `,`
+    // in the canonical text regardless of the locale (RU has no table-item catalog, so the
+    // localized path also leaves the bracketed body untouched). Track the bracket depth so a
+    // comma inside one is not mistaken for an argument separator here.
+    let mut brackets = 0usize;
     while i < chars.len() {
         let c = chars[i];
         match c {
@@ -1008,6 +950,16 @@ fn swap_to_locale(canonical: &str, locale: FormulaLocale) -> String {
                     }
                 }
             }
+            '[' => {
+                brackets += 1;
+                out.push(c);
+                i += 1;
+            }
+            ']' => {
+                brackets = brackets.saturating_sub(1);
+                out.push(c);
+                i += 1;
+            }
             '{' => {
                 array = true;
                 out.push(c);
@@ -1019,7 +971,15 @@ fn swap_to_locale(canonical: &str, locale: FormulaLocale) -> String {
                 i += 1;
             }
             ',' => {
-                out.push(if array { column } else { list });
+                // Inside a structured reference the comma is a column separator, which the
+                // locale does not respell; only an argument or an array-column comma is swapped.
+                out.push(if brackets > 0 {
+                    c
+                } else if array {
+                    column
+                } else {
+                    list
+                });
                 i += 1;
             }
             '.' => {
@@ -1408,12 +1368,27 @@ mod limit_tests {
         // The same chain with a tail that prints back as typed parses.
         let inside = "1+".repeat((parser::MAX_FORMULA_LEN - 5) / 2) + "1+1";
         assert!(parse_input(&inside, FormulaLocale::Ru, |_| false).is_ok());
-        // A name the table does not hold prints back as typed: the scan flags it because a
-        // trailing digit always makes it worth the re-measure, and the entry inside the
-        // limit still parses. `СУМММЕТР` holds the alias `СУММ` as a prefix.
+        // A name the table does not hold prints back as typed (`СУМММЕТР` keeps `СУММ` only as
+        // a prefix), so it is not rewritten to something longer and stays inside the limit.
         let not_a_name = format!("{}МЕТР1", ru("SUM"));
-        assert!(ru_text_can_grow(&not_a_name));
         assert!(parse_input(&not_a_name, FormulaLocale::Ru, |_| false).is_ok());
+    }
+
+    #[test]
+    fn canonical_character_bound_does_not_depend_on_a_trailing_digit() {
+        // A canonical text under the character limit is accepted even when its byte size is
+        // over `MAX_FORMULA_LEN` and it ends in a digit. The stored text is bounded by
+        // characters (the parser's, the error's and `crate::parse`'s contract); whether the
+        // entry happens to end in a digit must not change the outcome. This is the regression
+        // CR found: the old rule keyed the re-measure off a trailing digit, so a 4,109-character
+        // formula (8,209 bytes) ending in `1` was rejected while the same text without the digit
+        // passed. `ПРИВЕТ1` is a name the catalog does not hold, so it prints back as typed.
+        let known = format!("=ПРИВЕТ1{}", "+ПРИВЕТ1".repeat(600));
+        assert!(known.chars().count() < parser::MAX_FORMULA_LEN, "{} chars", known.chars().count());
+        assert!(known.len() > parser::MAX_FORMULA_LEN, "{} bytes", known.len());
+        assert!(known.ends_with('1'));
+        let parsed = parse_input(&known, FormulaLocale::Ru, |_| false).unwrap();
+        assert_eq!(crate::print(&parsed), known.trim_start_matches('='));
     }
 
     #[test]
@@ -1515,9 +1490,11 @@ mod limit_tests {
         assert!(!ru("=ИСТИНА(2)"));
         // Text holds the same letters without being the literal.
         assert!(!ru("=\"ИСТИНА\""));
-        // A sheet-qualified alias names the sheet, and a reference to a name no sheet
-        // defines is unbound: the guard reads it the same way as a plain name.
-        assert!(ru("=ИСТИНА!ИСТИНА"));
+        // A sheet-qualified alias names the sheet, not the literal: the full name `Sheet!ИСТИНА`
+        // is a name reference (the parser merges `Sheet!` into the name), so editing a stored
+        // `=Sheet1!ИСТИНА+1` to `=Sheet1!ИСТИНА+2` stays permitted and is not folded.
+        assert!(!ru("=ИСТИНА!ИСТИНА"));
+        assert!(!ru("=Sheet1!ИСТИНА+1"));
         // English has no alias to fold.
         assert!(!folds_unbound_boolean_alias("=TRUE+1", FormulaLocale::En, |_| false));
         // The canonical side of the guard (stored-formula check) keeps the same scope over a
