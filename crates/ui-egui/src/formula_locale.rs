@@ -252,6 +252,10 @@ mod tests {
         wb.sheets[0] = std::sync::Arc::new(letreflect);
         let edlet = canonical("=LET(x;ИСТИНА;x+2)", FormulaLocale::Ru, &wb, 0, at);
         assert!(edlet.is_err(), "{edlet:?}");
+        // CR: the same edit with the closing parenthesis missing is completed by the commit
+        // path, so it must refuse too rather than committing =LET(x,TRUE,x+2).
+        let edlet_open = canonical("=LET(x;ИСТИНА;x+2", FormulaLocale::Ru, &wb, 0, at);
+        assert!(edlet_open.is_err(), "{edlet_open:?}");
         // The workbook defining the name keeps it a safe reference in a LET value too.
         wb.names.push(DefinedName { name: "ИСТИНА".into(), scope: None, formula: "1".into(), comment: String::new(), hidden: false });
         assert_eq!(canonical("=LET(x;ИСТИНА;x+2)", FormulaLocale::Ru, &wb, 0, at).ok().as_deref(), Some("=LET(x,ИСТИНА,x+2)"));

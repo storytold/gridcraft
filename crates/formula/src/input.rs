@@ -654,9 +654,11 @@ pub fn folds_unbound_boolean_alias(text: &str, locale: FormulaLocale, known_name
         return false;
     }
     // Parse the entry in the locale's syntax and walk the expression with `LET`/`LAMBDA` scope:
-    // a parameter or a defined name binds, a declaration whose value is the bare alias declares
-    // the boolean it spells, and a `LAMBDA` body holds an unbound alias just like a bare name.
-    let Ok(expr) = parser::parse_syntax(text.strip_prefix("=").unwrap_or(text), locale) else { return false };
+    // a parameter or a defined name binds, and a `LAMBDA` body or a `LET` value holds an unbound
+    // alias just like a bare name. Missing closing parentheses are completed as the commit path
+    // reparses them (`parse_closing_parens`), so an unbalanced edit cannot dodge the fold check.
+    let body = text.strip_prefix("=").unwrap_or(text);
+    let Ok(expr) = parser::parse_closing_parens(body, |t| parser::parse_syntax(t, locale)) else { return false };
     entry_holds_unbound_boolean_alias(&expr, t, f, &mut Vec::new(), &known_name)
 }
 
@@ -1393,6 +1395,9 @@ mod limit_tests {
         // a bare name (in a stored canonical formula it was never the TRUE literal).
         assert!(!ru("=LET(ИСТИНА;1;ИСТИНА+2)"));
         assert!(ru("=LET(x;ИСТИНА;x+1)"));
+        // CR: an unbalanced edit (missing closing parenthesis) is completed the same way the
+        // commit path reparses it, so it cannot dodge the fold check.
+        assert!(ru("=LET(x;ИСТИНА;x+2"));
         assert!(!ru("=LAMBDA(ИСТИНА;1;ИСТИНА+2)"));
         // A call whose name is the alias lexes as a function, not a name.
         assert!(!ru("=ИСТИНА(2)"));
