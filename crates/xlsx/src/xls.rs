@@ -261,6 +261,8 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
         sheet.right_to_left = v.right_to_left;
     }
     sheet.validations = s.validations.iter().filter_map(validation_of).collect();
+    sheet.summary_below = !s.summary_rows_above;
+    sheet.summary_right = !s.summary_cols_left;
     if let Some(text) = &s.print_area {
         sheet.print.print_area = crate::read::parse_print_area(text);
     }
