@@ -190,11 +190,15 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
 
     let rows = build_craft_rows(SheetCellData { workbook: wb, index: si, sheet, overrides: &overrides, extra: &extra, dynamic: &dynamic }, &sid, out);
 
+    // Worksheet settings kept as read. `sheetCalcPr` comes before the sheet protection and the other rules in the schema,
+    // the rest after them.
+    let kept_elements = || sheet.preserved.iter().flat_map(|p| p.elements.iter()).filter(|e| e.slot == "element");
+    for e in kept_elements().filter(|e| e.xml.starts_with("<sheetCalcPr")) {
+        push_fragment_kids(&mut part.root, &e.xml);
+    }
     let (rules_frag, x14_cf) = build_sheet_rules(sheet, &mut part.features, &mut rels, out);
     push_fragment_kids(&mut part.root, &rules_frag);
-
-    // Worksheet settings kept as read (the writer puts each element in schema order).
-    for e in sheet.preserved.iter().flat_map(|p| p.elements.iter()).filter(|e| e.slot == "element") {
+    for e in kept_elements().filter(|e| !e.xml.starts_with("<sheetCalcPr")) {
         push_fragment_kids(&mut part.root, &e.xml);
     }
     let kept = build_sheet_printing(sheet, &mut part.features.print, &mut rels, out);

@@ -53,3 +53,21 @@ fn a_sheet_without_them_gets_none() {
     let out = sheet_after_roundtrip(r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>"#);
     assert!(!["sheetCalcPr", "dataConsolidate", "phoneticPr", "cellWatches"].iter().any(|t| out.contains(t)), "{out}");
 }
+
+#[test]
+fn the_calculation_settings_come_before_the_sheet_protection() {
+    let body = r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><sheetCalcPr fullCalcOnLoad="1"/><sheetProtection sheet="1"/>"#;
+    let out = sheet_after_roundtrip(body);
+    let (calc, protection) = (out.find("<sheetCalcPr"), out.find("<sheetProtection"));
+    assert!(calc.is_some() && protection.is_some() && calc < protection, "{out}");
+}
+
+#[test]
+fn a_consolidation_from_another_workbook_is_not_written_without_its_relationship() {
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let source = format!("<dataRef ref=\"A1:B2\" xmlns:r=\"{rel}\" r:id=\"rId9\"/>");
+    let consolidate = el("dataConsolidate", " function=\"sum\"", &el("dataRefs", " count=\"1\"", &source));
+    let body = format!(r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>{consolidate}"#);
+    let out = sheet_after_roundtrip(&body);
+    assert!(!out.contains("<dataRef ref=\"A1:B2\" id="), "{out}");
+}

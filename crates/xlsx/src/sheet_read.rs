@@ -368,7 +368,9 @@ fn apply_craft_sheet_part(
             "dataConsolidate" | "cellWatches" | "sheetCalcPr" | "phoneticPr" => {
                 let mut x = String::new();
                 crate::xml::el_xml(&from_craft_el(child), &mut x);
-                if x.len() <= 1 << 20 {
+                // A consolidation source in another workbook names it by relationship id, which this text no longer says.
+                let external = child.name == "dataConsolidate" && x.contains(" id=\"");
+                if x.len() <= 1 << 20 && !external {
                     cx.kept_elements.push(x);
                 }
             }
