@@ -144,6 +144,7 @@ mod cups_paper_qa {
         assert!(socket.parent().unwrap().parent().unwrap().file_name().unwrap().to_string_lossy().starts_with("craft-print-acceptance."));
         assert!(std::fs::metadata(socket).unwrap().file_type().is_socket());
         let queue = "craft-print-capture";
+        let requested_paper = std::env::var("GRIDCRAFT_TEST_PAPER").unwrap();
         let mut session = gridcraft_engine::Session::new();
         session.new_workbook();
         let mut app = SheetApp::new(
@@ -156,21 +157,25 @@ mod cups_paper_qa {
         app.run("ui.printSettings", json!({"refresh":true})).unwrap();
         let ctx = egui::Context::default();
         let deadline = Instant::now() + Duration::from_secs(30);
-        let legal = loop {
+        loop {
             app.poll_printing(&ctx);
             let settings = app.run("ui.printSettings", json!({})).unwrap();
-            if settings["printer"] == queue
-                && let Some(paper) =
-                    settings["papers"].as_array().unwrap().iter().find(|paper| {
-                        (paper["width"].as_f64().unwrap() - 612.0).abs() < 1.0 && (paper["height"].as_f64().unwrap() - 1008.0).abs() < 1.0
-                    })
-            {
-                break paper["id"].as_str().unwrap().to_owned();
+            if settings["printer"] == queue && settings["papersLoading"] == false {
+                let papers = settings["papers"].as_array().unwrap();
+                let left = papers.iter().find(|paper| paper["id"] == "CraftLegalLeft").expect("left-feed form");
+                let right = papers.iter().find(|paper| paper["id"] == "CraftLegalRight").expect("right-feed form");
+                assert_ne!(left["name"], right["name"]);
+                for paper in [left, right] {
+                    assert!((paper["width"].as_f64().unwrap() - 612.0).abs() < 1.0);
+                    assert!((paper["height"].as_f64().unwrap() - 1008.0).abs() < 1.0);
+                }
+                break;
             }
             assert!(Instant::now() < deadline, "Legal was not discovered on the private queue: {settings}");
             sleep(Duration::from_millis(40));
-        };
-        app.run("ui.printSettings", json!({"printer":queue,"paper":legal,"from":2,"to":2})).unwrap();
+        }
+        let picked = app.run("ui.printSettings", json!({"printer":queue,"paper":requested_paper,"from":2,"to":2})).unwrap();
+        assert_eq!(picked["paper"], requested_paper);
         app.run("ui.printSubmit", json!({})).unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
