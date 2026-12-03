@@ -42,6 +42,9 @@ pub struct Ctx<'a> {
     pub chart_budget: crate::chart::ChartReadBudget,
     /// Kept extensions of the current sheet's `<extLst>` (URI, rebuilt XML), until attached.
     pub sheet_exts: Vec<(String, String)>,
+    /// Elements the current sheet's file does not have (`pageMargins`, `sheetFormatPr`): GridCraft writes those from the
+    /// model, and an element the file left out is one the viewer fills in its own way.
+    pub absent: Vec<&'static str>,
     /// URIs of the current sheet's extensions that were dropped.
     pub sheet_exts_dropped: Vec<String>,
     /// Cells of the worksheet being read whose formulas lack dynamic-array metadata (legacy
@@ -342,6 +345,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         pivot_charts: vec![],
         chart_budget: crate::chart::ChartReadBudget::new(),
         sheet_exts: vec![],
+        absent: vec![],
         sheet_exts_dropped: vec![],
         legacy_formulas: vec![],
         shared_formula_bytes: 0,

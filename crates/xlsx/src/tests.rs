@@ -1,5 +1,6 @@
 //! Integration-style tests: round trips, hand-written fixtures, hostile input and CSV.
 
+mod absent_elements;
 mod array_export;
 mod cellmetadata;
 mod chart_book_names;

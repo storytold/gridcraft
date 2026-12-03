@@ -174,7 +174,13 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
 
     let max_row_outline = sheet.rows.values().map(|r| r.outline).max().unwrap_or(0);
     let max_col_outline = sheet.cols.values().map(|r| r.outline).max().unwrap_or(0);
-    part.features.format = Some(CraftSheetFormat {
+    let file_lacked = |name: &str| sheet.preserved.iter().flat_map(|p| p.elements.iter()).any(|e| e.slot == "absent" && e.xml == name);
+    let plain_format = sheet.default_row_height == gridcraft_model::DEFAULT_ROW_HEIGHT
+        && sheet.default_col_width == gridcraft_model::DEFAULT_COL_WIDTH
+        && max_row_outline == 0
+        && max_col_outline == 0;
+    // No `<sheetFormatPr>` in the file and nothing set: none written (a viewer sizes its default rows itself).
+    part.features.format = (!(plain_format && file_lacked("sheetFormatPr"))).then_some(CraftSheetFormat {
         default_col_width: ((sheet.default_col_width - gridcraft_model::DEFAULT_COL_WIDTH).abs() > 0.01)
             .then(|| px_to_col_width(sheet.default_col_width)),
         default_row_height: Some(px_to_pt(sheet.default_row_height)),
@@ -501,7 +507,11 @@ fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut
         let inches = p.margins.get(i).copied().unwrap_or(0.75);
         inches.to_string().parse::<f64>().unwrap_or(f64::from(inches))
     };
-    print.margins = Some(CraftMargins {
+    // No `<pageMargins>` in the file and still the defaults: none written (a viewer's own margins apply, as they did).
+    let default_margins = p.margins == gridcraft_model::PrintSettings::default().margins;
+    let margins_stated =
+        !(default_margins && sheet.preserved.iter().flat_map(|q| q.elements.iter()).any(|e| e.slot == "absent" && e.xml == "pageMargins"));
+    print.margins = margins_stated.then_some(CraftMargins {
         left: Some(m(0)),
         right: Some(m(1)),
         top: Some(m(2)),

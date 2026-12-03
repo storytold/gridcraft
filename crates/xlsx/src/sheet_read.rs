@@ -388,6 +388,12 @@ fn apply_craft_sheet_part(
         read_craft_hyperlinks(cx, name, &sp.features.hyperlinks, &rel_by_id, sheet, &mut link_budget);
     }
     apply_craft_print(&sp.features.print, fit_to_page, sheet);
+    if sp.features.print.margins.is_none() {
+        cx.absent.push("pageMargins");
+    }
+    if sp.features.format.is_none() {
+        cx.absent.push("sheetFormatPr");
+    }
     if let Some(id) = &sp.features.drawing
         && let Some(rel) = rel_by_id.get(id.as_str()).copied()
     {
@@ -1117,6 +1123,7 @@ mod tests {
             cell_pictures: vec![],
             cf_ext_ids: vec![],
             sheet_exts: vec![],
+            absent: vec![],
             sheet_exts_dropped: vec![],
             known_function: None,
             python: Default::default(),
