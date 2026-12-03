@@ -48,9 +48,9 @@ fn sums() {
 
 /// Sums that cancel show 0, as Excel does: `=0.1+0.2-0.3` displays 0 there, not
 /// 5.551115123125783E-17, and a finance column that cancels shows 0, not -2.2737E-13 (#3141).
-/// The bound is the additions' own: `n` addends no larger than `m` can wander `n · ε · m`, so a
-/// sum that close to zero is binary noise. Real small differences — 1E-7 between numbers in the
-/// ten thousands, or genuinely tiny addends — sit far above it and survive.
+/// SUM's arithmetic is `sum_snapped`: the additions run left to right and the last one snaps a
+/// near-cancellation to zero, so a cancelling column lands on 0 while real small differences —
+/// 1E-7 between numbers in the ten thousands — and genuinely tiny addends survive.
 #[test]
 fn sums_cancel_to_zero() {
     // 17 × 1234.57 − 20987.69: exact decimal 0, double sum 2.2737367544323206E-13
@@ -65,7 +65,7 @@ fn sums_cancel_to_zero() {
     close_tol(ev("SUM", vec![n(10000.0), n(-9999.9999999)]), 1.00000761449337E-7, 0.0);
     // Genuinely small addends keep their value: nothing larger to hide behind
     close_tol(ev("SUM", vec![n(1E-7), n(1E-7)]), 2E-7, 0.0);
-    // SUMIF and SUMIFS go through the same bound
+    // SUMIF and SUMIFS go through the same snap
     let mut col_v = vec![1234.57; 17];
     col_v.push(-20987.69);
     let names = arr(vec![vec![tv("a")]; 18]);
@@ -254,6 +254,20 @@ fn combinatorics() {
     close(ev2("LCM", 5.0, 0.0), 0.0);
     close(ev("MULTINOMIAL", vec![n(2.0), n(3.0), n(4.0)]), 1260.0);
     is_err(ev("MULTINOMIAL", vec![n(-1.0), n(2.0)]), Num);
+}
+
+#[test]
+fn gcd_and_lcm_reject_negative_fractions_before_truncation() {
+    for name in ["GCD", "LCM"] {
+        for x in [-0.1, -0.5, -0.999] {
+            is_err(ev2(name, x, 2.0), Num);
+            is_err(ev(name, vec![rf(row(&[2.0, x]))]), Num);
+            // A zero elsewhere must not hide an invalid negative argument.
+            is_err(ev2(name, 0.0, x), Num);
+        }
+        close(ev2(name, -0.0, 2.0), if name == "GCD" { 2.0 } else { 0.0 });
+        close(ev2(name, 12.9, 18.9), if name == "GCD" { 6.0 } else { 36.0 });
+    }
 }
 
 #[test]

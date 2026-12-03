@@ -47,7 +47,7 @@ pub fn tooltip_shortcut(tip: &str, mac: bool) -> Option<&'static str> {
 fn tip_text(ui: &Ui, tip: &str) -> String {
     // A name shared with a two-line ribbon label (Czech "Automatický\nsoučet") reads as one line.
     let name = tr(ui, tip).replace('\n', " ");
-    let text = match tooltip_shortcut(tip, cfg!(target_os = "macos")) {
+    let text = match tooltip_shortcut(tip, ui.ctx().os() == egui::os::OperatingSystem::Mac) {
         Some(keys) => format!("{name} ({keys})"),
         None => name,
     };
@@ -303,7 +303,7 @@ pub fn committed_text(ui: &mut Ui, id: egui::Id, current: &str, width: Option<f3
     let r = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(width));
     if r.lost_focus() {
         ui.data_mut(|d| d.remove::<String>(draft));
-        return (!ui.input(|i| i.key_pressed(egui::Key::Escape))).then_some(text);
+        return (!crate::framework::escape_pressed(ui.ctx())).then_some(text);
     }
     if r.has_focus() {
         ui.data_mut(|d| d.insert_temp(draft, text));
@@ -583,7 +583,28 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
     let Some((title, msg)) = app.message.clone() else { return };
     let title = app.ui.language.tr(&title).to_owned();
     let msg = app.ui.language.tr_error(&msg);
-    let mut close = false;
+    // Dismissal keys belong to this message, not `Modal` or the dialog underneath; key-repeat and modified
+    // Enter/Escape events are drained up front without dismissing the alert or closing the open dialog.
+    let (enter, escape) = ctx.input_mut(|i| {
+        let (mut enter, mut escape) = (false, false);
+        i.events.retain(|e| match e {
+            egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat, modifiers, .. } => {
+                if !*repeat && modifiers.is_none() {
+                    enter = true;
+                }
+                false
+            }
+            egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat, modifiers, .. } => {
+                if !*repeat && modifiers.is_none() {
+                    escape = true;
+                }
+                false
+            }
+            _ => true,
+        });
+        (enter, escape)
+    });
+    let mut close = enter || escape || crate::framework::take_window_cancel(ctx);
     egui::Modal::new(egui::Id::unique("message_box")).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.horizontal(|ui| {
@@ -598,7 +619,7 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
         });
         ui.add_space(8.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("  OK  ").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) {
+            if ui.button("  OK  ").clicked() {
                 close = true;
             }
         });
@@ -752,6 +773,25 @@ mod tooltip_shortcut_tests {
         for (name, mac, other) in super::TOOLTIP_SHORTCUTS {
             assert!(!other.contains(['⌘', '⇧', '⌥']), "{name}: {other}");
             assert!(mac.starts_with('⌘') || mac.starts_with('⌃'), "{name}: {mac}");
+        }
+    }
+
+    #[test]
+    fn ribbon_tip_text_obeys_runtime_os() {
+        use egui::os::OperatingSystem;
+
+        for (os, expected) in [(OperatingSystem::Windows, "Flash Fill (Ctrl+E)"), (OperatingSystem::Mac, "Flash Fill (⌘E)")] {
+            let ctx = egui::Context::default();
+            ctx.set_os(os);
+
+            let mut actual = String::new();
+
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                actual = super::tip_text(ui, "Flash Fill");
+            });
+            output.textures_delta.clear();
+
+            assert_eq!(actual, expected, "{os:?}");
         }
     }
 }

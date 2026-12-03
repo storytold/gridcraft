@@ -60,8 +60,7 @@ fn ifs_numbers(a: &[Arg]) -> R<Vec<f64>> {
 }
 
 pub(super) fn sumifs(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let v = ifs_numbers(a)?;
-    num_val(super::sum_dropping_noise(&v))
+    num_val(gridcraft_core::arith::sum_snapped(&ifs_numbers(a)?))
 }
 
 pub(super) fn averageifs(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
@@ -117,8 +116,7 @@ fn if_numbers(a: &[Arg]) -> R<Vec<f64>> {
 }
 
 pub(super) fn sumif(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let v = if_numbers(a)?;
-    num_val(super::sum_dropping_noise(&v))
+    num_val(gridcraft_core::arith::sum_snapped(&if_numbers(a)?))
 }
 
 pub(super) fn averageif(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
