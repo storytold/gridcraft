@@ -17,6 +17,8 @@ for case, width, height, expected in (
     assert size, info
     actual_width, actual_height = map(float, size.groups())
     assert abs(actual_width - width) < 1 and abs(actual_height - height) < 1, info
+    text_layer = subprocess.check_output(["pdftotext", "-layout", str(pdf), "-"], text=True)
+    assert " ".join(text_layer.split()) == expected, (case, text_layer)
     prefix = root / case
     subprocess.run(["pdftoppm", "-r", "300", "-gray", "-singlefile", "-png", str(pdf), str(prefix)], check=True)
     text = subprocess.check_output(["tesseract", f"{prefix}.png", "stdout", "--psm", "6"], text=True)

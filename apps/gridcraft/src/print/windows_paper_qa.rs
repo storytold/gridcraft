@@ -41,6 +41,10 @@ fn file_print_switches_windows_stock_and_only_prints_the_visible_worksheet_selec
     for (cell, text) in [("A1", "AUTUMN LANTERN"), ("D4", "WINTER ANCHOR"), ("H20", "EXCLUDED ORCHARD")] {
         app.run("cell.set", json!({"cell": cell, "input": text})).unwrap();
     }
+    // Keep each marker inside its own cell. A print selection clips text at its range boundary.
+    for column in ["A:A", "D:D", "H:H"] {
+        app.run("home.columnWidth", json!({"cols":column,"width":200})).unwrap();
+    }
     app.run("pageLayout.pageSetup", json!({"paper":"Letter","printArea":"F10:H20"})).unwrap();
     app.run("ui.backstage", json!({"page":"print"})).unwrap();
     app.run("ui.printSettings", json!({"refresh":true})).unwrap();
