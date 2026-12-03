@@ -2444,6 +2444,7 @@ fn keytip_rnn_() {
     sequence(&mut h, "RNN", false);
     assert!(h.state().message.is_none() && h.state().toast.is_none(), "RNN must route to its control without an error box");
     assert_eq!(h.state().keytips.prefix(), None);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.title.as_str()), Some("New Note"), "RNN must open the New Note dialog");
 }
 
 #[test]
@@ -2519,6 +2520,7 @@ fn keytip_rtn_() {
     sequence(&mut h, "RTN", false);
     assert!(h.state().message.is_none() && h.state().toast.is_none(), "RTN must route to its control without an error box");
     assert_eq!(h.state().keytips.prefix(), None);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.title.as_str()), Some("New Note"), "RTN must open the New Note dialog");
 }
 
 #[test]
