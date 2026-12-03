@@ -151,13 +151,15 @@ fn fractions() {
     assert_eq!(f("# ?/?", 2.0), "2    ");
     assert_eq!(f("# ?/?", 0.0), "0    ");
     assert_eq!(f("# ?/?", -1.5), "-1 1/2");
-    assert_eq!(f("# ??/??", std::f64::consts::PI), "3 14/99");
+    assert_eq!(f("# ??/??", std::f64::consts::PI), "3  1/7 ");
     assert_eq!(f("# ??/??", 1.0 / 3.0), "  1/3 ");
     assert_eq!(f("?/8", 0.5), "4/8");
     assert_eq!(f("# ?/8", 2.125), "2 1/8");
     assert_eq!(f("?/?", 1.5), "3/2");
     assert_eq!(f("# ?/?", 0.99), "1    ");
-    assert_eq!(f("# ???/???", 0.123), " 100/813");
+    assert_eq!(f("# ???/???", 0.123), "  23/187");
+    assert_eq!(f("?/?", 0.1), "0/1");
+    assert_eq!(f("?/?", 0.7), "2/3");
     assert_eq!(f("# ???/???", 0.5), "   1/2  ");
 }
 
@@ -1246,4 +1248,53 @@ fn round_as_displayed_matches_excel() {
     assert_eq!(r("0%%%%%%%%%%%%%%%%%%%%%%%%", f64::MAX), f64::MAX);
     assert_eq!(r("0", f64::MAX), f64::MAX);
     assert_eq!(r("0.0E+0", f64::MIN_POSITIVE), 2.2e-308);
+}
+
+#[test]
+fn fractions_take_the_last_convergent_that_fits() {
+    // Never a closer semiconvergent: 0.951 is 39/41 (58/61 is closer), pi is 3 1/7 (14/99 is
+    // closer), 0.7 is 2/3 (5/7 is closer), 0.33 under `# ??/??` is 1/3 (32/97 is closer).
+    assert_eq!(f("??/??", 0.951), "39/41");
+    assert_eq!(f("# ??/??", std::f64::consts::PI), "3  1/7 ");
+    assert_eq!(f("???/???", 0.1415926), " 16/113");
+    assert_eq!(f("# ?/?", 0.7), " 2/3");
+    assert_eq!(f("# ??/??", 0.33), "  1/3 ");
+    assert_eq!(f("# ?/?", 45293.54321), "45293 1/2");
+    assert_eq!(NumberFormat::parse("# ?/?").round_as_displayed(45293.54321), 45293.5);
+    // The continued fraction runs in floating point: 0.3's second term is 2.9999999999999987, so
+    // 2/7 is a convergent of 0.3 but not of 0.30000000000000004.
+    assert_eq!(f("?/?", 0.3), "2/7");
+    assert_eq!(f("?/?", 0.30000000000000004), "1/3");
+    assert_eq!(f("?/?", 1.2349999999999997), "5/4");
+    assert_eq!(f("# ?/?", 1.2349999999999997), "1 1/4");
+    // Nothing fits: zero.
+    assert_eq!(f("?/?", 0.0865), "0/1");
+    assert_eq!(f("# ?/?", 0.0865), "0    ");
+    assert_eq!(f("# #/#", 0.0865), "0");
+    assert_eq!(f("# 0/0", 0.0865), "0/1");
+}
+
+#[test]
+fn a_fixed_denominator_rounds_the_whole_value() {
+    // In f64, 2.675 * 100.0 rounds up to 267.5 (matching `??/100` -> 268/100), whereas
+    // (2.675 - 2.0) * 100.0 is 67.49999999999999.
+    assert_eq!(f("# ??/100", 2.675), "2 68/100");
+    assert_eq!(f("# ??/100", 1.2349999999999997), "1 23/100");
+    assert_eq!(NumberFormat::parse("# ??/100").round_as_displayed(2.675), 2.68);
+    // Above 2^52 / d, x * d loses sub-integer precision, so fractional rounding is preserved.
+    assert_eq!(f("# ??/100", 1e14 + 0.125), "100000000000000 13/100");
+    let big = 1e15 + 0.875;
+    assert_eq!(f("# ??/100", big), "1000000000000000 88/100");
+    assert_eq!(NumberFormat::parse("# ??/100").round_as_displayed(big), 1e15 + 1.0);
+}
+
+#[test]
+fn a_negative_fraction_shown_as_zero() {
+    // With no whole part the minus sign goes; with one it stays.
+    assert_eq!(f("?/?", -0.004), "0/1");
+    assert_eq!(f("#?/12", -0.004), "0/12");
+    assert_eq!(f("# 0/0", -0.004), "-0/1");
+    assert_eq!(f("# ??/??", -0.0051), "-0      ");
+    assert_eq!(f("# ?/?", -0.1), "-0    ");
+    assert_eq!(f("?/?", -0.1), "0/1");
 }
