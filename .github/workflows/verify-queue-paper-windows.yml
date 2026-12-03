@@ -1,7 +1,8 @@
 name: GridCraft Windows queue paper capture
 on:
   push:
-    branches: [verify/gridcraft-windows-queue-paper-4859]
+    branches: [verify/gridcraft-windows-form-identity-4859]
+    paths: ['apps/gridcraft/src/print/**', '.github/workflows/verify-queue-paper-windows.yml']
   workflow_dispatch:
     inputs:
       build_run:
@@ -14,7 +15,7 @@ permissions:
   actions: read
   contents: read
 env:
-  GRID_FRAMEWORK: 6992dba3069ff7342bb81efb40d657e81ee37ca8
+  GRID_FRAMEWORK: a6eb01c9967706211c68659d413e575237000f19
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
@@ -37,6 +38,9 @@ jobs:
       - name: Apply exact app framework baseline plus catalog and range code
         shell: bash
         run: bash .github/qa/queue-paper-overlay.sh
+      - name: Enable the QA trace of the Windows ticket's validated form
+        shell: bash
+        run: python .github/qa/trace-validated-form.py "$RUNNER_TEMP/gridcraft-queue-paper-graph.json"
       - name: Build the GridCraft Windows binary with the real File Print test
         id: binary
         shell: pwsh
@@ -83,11 +87,16 @@ jobs:
             throw 'The downloaded test binary does not match the recorded SHA-256.'
           }
           .github/qa/verify-queue-paper-windows.ps1 -Binary $binary
+      - name: Submit two same-size named forms from the same private PostScript queue
+        shell: powershell
+        run: .github/qa/windows-named-forms-capture.ps1 -Binary native-test/gridcraft-paper-test.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: gridcraft-windows-paper-capture
-          path: gridcraft-windows-paper-output/
+          path: |
+            gridcraft-windows-paper-output/
+            gridcraft-windows-named-forms-output/
           if-no-files-found: warn
   verify:
     needs: capture
@@ -100,15 +109,17 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: gridcraft-windows-paper-capture
-          path: gridcraft-windows-paper-output
+          path: capture
       - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
         with:
-          packages: poppler-utils tesseract-ocr
+          packages: ghostscript poppler-utils tesseract-ocr
       - name: Independently measure and render the Windows output
-        run: python3 .github/qa/verify-queue-paper-windows.py gridcraft-windows-paper-output
+        run: |
+          python3 .github/qa/verify-queue-paper-windows.py capture/gridcraft-windows-paper-output
+          python3 .github/qa/verify-windows-named-forms.py capture/gridcraft-windows-named-forms-output
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: gridcraft-windows-paper-verified
-          path: gridcraft-windows-paper-output/
+          path: capture/
           if-no-files-found: error

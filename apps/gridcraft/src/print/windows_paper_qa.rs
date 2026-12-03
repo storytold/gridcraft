@@ -4,6 +4,7 @@ use egui_kittest::{Harness, kittest::Queryable as _};
 use gridcraft_engine::Session;
 use gridcraft_ui_egui::{Services, SheetApp};
 use serde_json::{Value, json};
+use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,21 @@ fn until(harness: &mut Harness<'_, SheetApp>, ready: impl Fn(&Value) -> bool) ->
         }
         assert!(Instant::now() < deadline, "Print did not reach the expected state: {settings}");
         sleep(Duration::from_millis(40));
+    }
+}
+
+fn take_postscript_capture(incoming: &Path, case: &str) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Ok(bytes) = std::fs::read(incoming) {
+            if bytes.starts_with(b"%!PS") && bytes.windows(5).rev().take(100).any(|end| end == b"%%EOF") {
+                if std::fs::rename(incoming, incoming.with_file_name(format!("{case}.ps"))).is_ok() {
+                    return;
+                }
+            }
+        }
+        assert!(Instant::now() < deadline, "did not receive complete PostScript for {case}");
+        sleep(Duration::from_millis(100));
     }
 }
 
@@ -63,18 +79,33 @@ fn file_print_switches_windows_stock_and_only_prints_the_visible_worksheet_selec
     harness.get_by_label("Print Selection").click();
     harness.run_steps(4);
 
-    for (case, width, height, range) in [("a4", 595.28, 841.89, "A1:B2"), ("legal", 612.0, 1008.0, "D4:E5")] {
-        let queue = format!("GridCraft QA {tag} {case}");
-        until(&mut harness, |settings| settings["printers"].as_array().unwrap().iter().any(|printer| printer["name"] == queue));
-        let reset = harness.state_mut().run("ui.printSettings", json!({"printer":queue})).unwrap();
-        assert!(reset["paper"].is_null(), "switching queues resets the previous paper: {reset}");
+    let capture = std::env::var_os("GRIDCRAFT_WINDOWS_NAMED_FORM_CAPTURE");
+    let form_cases = [("left", 552.76, 751.18, "A1:B2"), ("right", 552.76, 751.18, "D4:E5")];
+    let size_cases = [("a4", 595.28, 841.89, "A1:B2"), ("legal", 612.0, 1008.0, "D4:E5")];
+    let mut previous_form = None;
+    for (case, width, height, range) in if capture.is_some() { form_cases } else { size_cases } {
+        let queue = if capture.is_some() { format!("GridCraft QA {tag} custom") } else { format!("GridCraft QA {tag} {case}") };
+        let settings = until(&mut harness, |settings| settings["printers"].as_array().unwrap().iter().any(|printer| printer["name"] == queue));
+        if settings["printer"] != queue {
+            let reset = harness.state_mut().run("ui.printSettings", json!({"printer":queue})).unwrap();
+            assert!(reset["paper"].is_null(), "switching queues resets the previous paper: {reset}");
+        }
         let catalog = until(&mut harness, |settings| settings["papersLoading"] == false && !settings["papers"].as_array().unwrap().is_empty());
         let paper = catalog["papers"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|paper| (paper["width"].as_f64().unwrap() - width).abs() < 1.0 && (paper["height"].as_f64().unwrap() - height).abs() < 1.0)
+            .find(|paper| {
+                let expected_name = if case == "left" { "Left" } else { "Right" };
+                let named = capture.is_none() || paper["name"] == format!("Craft {expected_name} {}", &tag[..8]);
+                named && (paper["width"].as_f64().unwrap() - width).abs() < 1.0 && (paper["height"].as_f64().unwrap() - height).abs() < 1.0
+            })
             .expect("the private queue must advertise the stock in real PrintCapabilities");
+        if capture.is_some() {
+            assert!(paper["id"].as_str().unwrap().starts_with("form:"));
+            assert_ne!(previous_form.as_ref(), Some(&paper["id"]), "equal geometry must keep independent form keys");
+            previous_form = Some(paper["id"].clone());
+        }
         let picked = harness.state_mut().run("ui.printSettings", json!({"paper":paper["id"]})).unwrap();
         assert_eq!(picked["paper"], paper["id"]);
         harness.state_mut().run("selection.set", json!({"range":range})).unwrap();
@@ -86,6 +117,9 @@ fn file_print_switches_windows_stock_and_only_prints_the_visible_worksheet_selec
         assert_eq!(result["status"], "submitted", "{case}: {result}");
         assert_eq!(result["detail"], "spooled 1 sheet(s)", "{case}: {result}");
         println!("WINDOWS_GRIDCRAFT_RECEIPT {case} {paper} {}", result["detail"].as_str().unwrap());
+        if let Some(path) = &capture {
+            take_postscript_capture(Path::new(path), case);
+        }
     }
     let preview = harness.state_mut().run("file.printPreview", json!({})).unwrap();
     assert_eq!(preview["pageList"][0]["height"], 792.0, "the print overrides left the workbook's saved Letter stock intact");

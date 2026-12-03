@@ -1,3 +1,5 @@
+param([switch]$DefineOnly)
+
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
     throw 'The test adds private queues and temporary forms on a disposable hosted Windows machine.'
@@ -69,6 +71,8 @@ function Save-Capabilities($Server, $QueueName, $Path) {
         } finally { $source.Dispose() }
     } finally { $queue.Dispose() }
 }
+
+if ($DefineOnly) { return }
 
 $out = New-Item -ItemType Directory -Path (Join-Path $PWD 'windows-form-inventory')
 $tag = [Guid]::NewGuid().ToString('N').Substring(0, 8)
