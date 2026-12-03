@@ -1,0 +1,35 @@
+name: Diagnose the captured Windows named forms
+on:
+  push:
+    branches: [verify/gridcraft-windows-form-identity-4859]
+    paths: ['.github/workflows/replay-windows-named-form-captures.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: gridcraft-windows-paper-capture
+          path: capture
+          github-token: ${{ github.token }}
+          run-id: 47024913458
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: ghostscript poppler-utils tesseract-ocr python3-pil
+      - name: Verify the two identities and diagnose the raw driver orientation
+        run: |
+          python3 .github/qa/verify-queue-paper-windows.py capture/gridcraft-windows-paper-output
+          /usr/bin/python3 .github/qa/verify-windows-named-forms.py capture/gridcraft-windows-named-forms-output --diagnose-driver-orientation
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-named-form-orientation-diagnostic
+          path: capture/
+          if-no-files-found: error

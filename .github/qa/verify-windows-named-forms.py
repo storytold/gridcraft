@@ -7,6 +7,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 root = pathlib.Path(sys.argv[1])
+diagnose_orientation = "--diagnose-driver-orientation" in sys.argv[2:]
 registration = json.loads((root / "registration.json").read_text(encoding="utf-8-sig"))
 names = registration["Names"]
 capabilities = root / "capabilities.xml"
@@ -43,10 +44,34 @@ for case, label, expected in zip(("left", "right"), names, ("AUTUMN LANTERN", "W
     size = re.search(r"^Page size:\s+([0-9.]+) x ([0-9.]+) pts", info, re.M)
     assert size, info
     actual_width, actual_height = map(float, size.groups())
-    assert abs(actual_width - paper["width"]) < 1 and abs(actual_height - paper["height"]) < 1, info
+    expected_width, expected_height = paper["width"], paper["height"]
+    if diagnose_orientation:
+        # Keep the original assertion for acceptance runs. This mode records a contradictory
+        # PScript custom-page request and checks the content independently of its rotation.
+        assert b"%%Orientation: Portrait" in raw
+        bounds = re.search(rb"^%%PageBoundingBox: 0 0 (\d+) (\d+)", raw, re.M)
+        assert bounds, case
+        bounds_width, bounds_height = map(int, bounds.groups())
+        assert abs(bounds_width - expected_width) < 1 and abs(bounds_height - expected_height) < 1, case
+        physical = re.search(rb"(?m)^(\d+) (\d+) 0 0 0 exch pop statusdict /setpageparams get exec", raw)
+        assert physical, case
+        assert list(map(int, physical.groups())) == [bounds_height, bounds_width]
+        assert abs(actual_width - expected_height) < 1 and abs(actual_height - expected_width) < 1, info
+        content = subprocess.check_output(["pdftotext", "-raw", str(pdf), "-"], text=True)
+        assert "".join(content.split()) == expected.replace(" ", ""), (case, content)
+        print(f"{label}: validated {driver_forms[label]}, DSC requests portrait {bounds_width} x {bounds_height} pt, but emitted page setup reverses the dimensions")
+    else:
+        assert abs(actual_width - expected_width) < 1 and abs(actual_height - expected_height) < 1, info
     prefix = root / case
     subprocess.run(["pdftoppm", "-r", "300", "-gray", "-singlefile", "-png", str(pdf), str(prefix)], check=True)
-    text = subprocess.check_output(["tesseract", f"{prefix}.png", "stdout", "--psm", "6"], text=True)
+    render = f"{prefix}.png"
+    if diagnose_orientation:
+        from PIL import Image
+        orientated = f"{prefix}.rotated-for-diagnostic.png"
+        with Image.open(render) as image:
+            image.transpose(Image.Transpose.ROTATE_270).save(orientated)
+        render = orientated
+    text = subprocess.check_output(["tesseract", render, "stdout", "--psm", "6"], text=True)
     (root / f"{case}.ocr.txt").write_text(text, encoding="utf-8")
     assert " ".join(text.upper().split()) == expected, (case, text)
     print(f"{label}: {driver_forms[label]}, one {actual_width:g} x {actual_height:g} pt sheet with {expected!r}")
