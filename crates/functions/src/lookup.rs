@@ -246,12 +246,11 @@ fn xsearch(x: &Value, hay: &[Value], match_mode: i64, search_mode: i64) -> R<Opt
     }
     if search_mode.abs() == 2 {
         let desc = search_mode == -2;
-        // Blanks sort last, past the approximate probes, so a present exact blank must be found
-        // before the -1/+1 fallback; otherwise XMATCH(b1, b2, -1, 2) loses the match.
-        if matches!(x, Value::Empty)
-            && let Some(p) = bsearch_exact(x, hay, desc)
-        {
-            return Ok(Some(p));
+        // A blank needle only matches a blank entry. The coercing comparison would read it as
+        // numeric zero, so the exact result stands even when it finds nothing: the approximate
+        // probes must not fall through to a zero (#4044).
+        if matches!(x, Value::Empty) {
+            return Ok(bsearch_exact(x, hay, desc));
         }
         if match_mode == 2 {
             // Wildcards are not supported with binary search: Excel falls back to exact.
@@ -816,6 +815,9 @@ mod tests {
                 close(ev("XMATCH", vec![blank(), zero_then_blank(), n(mm), n(mode)]), 2.0);
                 close(ev("XLOOKUP", vec![blank(), just_blank(), av(col(&[10.0])), n(999.0), n(mm), n(mode)]), 10.0);
                 close(ev("XLOOKUP", vec![blank(), zero_then_blank(), av(col(&[10.0, 20.0])), n(999.0), n(mm), n(mode)]), 20.0);
+                // Without a blank entry the approximate probes must not read the blank as zero.
+                is_err(ev("XMATCH", vec![blank(), zero(), n(mm), n(mode)]), CellError::NA);
+                close(ev("XLOOKUP", vec![blank(), zero(), av(col(&[10.0])), n(999.0), n(mm), n(mode)]), 999.0);
             }
         }
         // Controls: numeric zero is still a key, and a written blank stays zero.
