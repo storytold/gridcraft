@@ -21,6 +21,9 @@ log = { workspace = true }
 image = { workspace = true }
 chrono = { workspace = true }
 
+[dev-dependencies]
+egui_kittest = { workspace = true }
+
 [build-dependencies]
 # Icon + VERSIONINFO for gridcraft.exe; build.rs only uses it when the target is Windows.
 winresource = "0.1"

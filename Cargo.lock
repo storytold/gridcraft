@@ -2876,6 +2876,7 @@ dependencies = [
  "craft-update",
  "eframe",
  "egui",
+ "egui_kittest",
  "fmv-macos-events",
  "getrandom 0.4.3",
  "gridcraft-engine",
