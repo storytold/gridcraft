@@ -60,7 +60,8 @@ const GC_FILTER_EXT_URI: &str = "{D7C4E9A1-2943-4B8E-9A11-6F8B2C4D5E01}";
 const GC_FILTER_NS: &str = "https://gridcraft.app/ns/spreadsheetml/2026/filter";
 
 pub(super) fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)], out: &mut Out) -> String {
-    let mut s = format!("<autoFilter ref=\"{}\"", range.a1());
+    // Corner to corner: a range of whole columns is not written as `A:K`, which is not a cell range.
+    let mut s = format!("<autoFilter ref=\"{}:{}\"", range.start.a1(), range.end.a1());
     if criteria.is_empty() {
         s.push_str("/>");
         return s;
