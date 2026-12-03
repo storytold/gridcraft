@@ -4036,6 +4036,51 @@ fn chart_data(s: &mut Session) {
 }
 
 #[test]
+fn new_charts_paint_theme_colors_and_keep_explicit_series_colors_after_saving() {
+    use gridcraft_chart::{ApproxMeasure, Prim, Rgba, render, resolve, series_color};
+    use gridcraft_model::{Chart, Color, Workbook};
+
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Month", "Plan", "Actual"], ["Jan", 4, 7], ["Feb", 6, 3]]})).unwrap();
+    s.execute("insert.chart", json!({"type": "column", "range": "A1:C3"})).unwrap();
+
+    let assert_fills = |wb: &Workbook, chart: &Chart, expected: [Rgba; 2]| {
+        let data = resolve(wb, wb.active_sheet(), chart);
+        assert_eq!(data.series.iter().map(|s| s.color).collect::<Vec<_>>(), expected);
+        let prims = render(chart, &data, 400.0, 300.0, &ApproxMeasure);
+        for color in expected {
+            assert!(prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == color)), "{color:?} was not painted");
+        }
+    };
+
+    let wb = &s.doc().unwrap().wb;
+    let chart = &wb.active().unwrap().charts[0];
+    let theme_colors = [series_color(&wb.theme, 0), series_color(&wb.theme, 1)];
+    assert_ne!(theme_colors[0], theme_colors[1]);
+    assert_fills(wb, chart, theme_colors);
+
+    // An explicitly selected grayscale style must still keep its own palette.
+    let mut grayscale = chart.clone();
+    grayscale.style = 1;
+    let gray = resolve(wb, wb.active_sheet(), &grayscale);
+    assert!(gray.series.iter().all(|s| s.color[0] == s.color[1] && s.color[1] == s.color[2]));
+
+    let custom = "#B12769";
+    let expected = [[0xB1, 0x27, 0x69, 0xFF], theme_colors[1]];
+    s.execute("chart.formatSelection", json!({"series": 0, "color": custom})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    let chart = &wb.active().unwrap().charts[0];
+    assert_eq!(chart.series[0].color, Color::from_hex(custom));
+    assert_fills(wb, chart, expected);
+
+    reopen(&mut s);
+    let wb = &s.doc().unwrap().wb;
+    let chart = &wb.active().unwrap().charts[0];
+    assert_eq!(chart.series[0].color, Color::from_hex(custom));
+    assert_fills(wb, chart, expected);
+}
+
+#[test]
 fn every_chart_kind_survives_xlsx() {
     use gridcraft_model::ChartKind;
     let kinds = [
