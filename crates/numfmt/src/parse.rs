@@ -284,6 +284,10 @@ struct Raw {
     prefix: Option<char>,
     /// An unquoted `B` and digit that is not a calendar prefix: Excel rejects the code.
     invalid: bool,
+    /// A bracket other than a colour or a condition (a locale tag, `[DBNum1]`…).
+    other_tag: bool,
+    /// Anything written outside brackets, even an empty `""`.
+    text: bool,
 }
 
 /// Where a section's body starts: after its leading `[...]` tags, read as `tokenize` reads them.
@@ -305,7 +309,17 @@ fn after_leading_brackets(cs: &[char]) -> (usize, bool) {
 
 fn tokenize(src: &str) -> Raw {
     let cs: Vec<char> = src.chars().collect();
-    let mut raw = Raw { toks: Vec::new(), color: None, cond: None, currency: false, calendar: Calendar::Gregorian, prefix: None, invalid: false };
+    let mut raw = Raw {
+        toks: Vec::new(),
+        color: None,
+        cond: None,
+        currency: false,
+        calendar: Calendar::Gregorian,
+        prefix: None,
+        invalid: false,
+        other_tag: false,
+        text: false,
+    };
     let toks = &mut raw.toks;
     // With no `]` at or after a `[`, that `[` is a literal; checking this once keeps the scan linear.
     let last_close = cs.iter().rposition(|&c| c == ']');
@@ -314,6 +328,9 @@ fn tokenize(src: &str) -> Raw {
     let mut prefix_at = body_start;
     let mut i = 0usize;
     while let Some(&c) = cs.get(i) {
+        if c != '[' {
+            raw.text = true;
+        }
         match c {
             // A calendar prefix, never shown: `B1` or `B2`, any case, which Excel accepts repeated
             // (`B2B2`) but not mixed (`B2B1`) or with more digits (`B12`, `B02`).
@@ -378,9 +395,10 @@ fn tokenize(src: &str) -> Raw {
                 let close = if last_close.is_some_and(|l| l > i) { cs.get(i + 1..).and_then(|r| r.iter().position(|&d| d == ']')) } else { None };
                 if let Some(p) = close {
                     let content: String = cs.get(i + 1..i + 1 + p).unwrap_or(&[]).iter().collect();
-                    bracket(&mut raw_parts(toks, &mut raw.color, &mut raw.cond, &mut raw.currency), &content);
+                    bracket(&mut raw_parts(toks, &mut raw.color, &mut raw.cond, &mut raw.currency, &mut raw.other_tag), &content);
                     i += p + 2;
                 } else {
+                    raw.text = true;
                     push_lit(toks, "[");
                     i += 1;
                 }
@@ -468,10 +486,17 @@ struct RawParts<'a> {
     color: &'a mut Option<FormatColor>,
     cond: &'a mut Option<Cond>,
     currency: &'a mut bool,
+    other_tag: &'a mut bool,
 }
 
-fn raw_parts<'a>(toks: &'a mut Vec<Tok>, color: &'a mut Option<FormatColor>, cond: &'a mut Option<Cond>, currency: &'a mut bool) -> RawParts<'a> {
-    RawParts { toks, color, cond, currency }
+fn raw_parts<'a>(
+    toks: &'a mut Vec<Tok>,
+    color: &'a mut Option<FormatColor>,
+    cond: &'a mut Option<Cond>,
+    currency: &'a mut bool,
+    other_tag: &'a mut bool,
+) -> RawParts<'a> {
+    RawParts { toks, color, cond, currency, other_tag }
 }
 
 /// Handles the content of a `[...]` tag.
@@ -484,9 +509,12 @@ fn bracket(p: &mut RawParts<'_>, content: &str) {
     if lc.starts_with(['<', '>', '=']) {
         if let Some(c) = parse_cond(&lc) {
             *p.cond = Some(c);
+        } else {
+            *p.other_tag = true;
         }
         return;
     }
+    *p.other_tag = true;
     if let Some(body) = content.strip_prefix('$') {
         let sym = body.split('-').next().unwrap_or("");
         if !sym.is_empty() {
@@ -515,7 +543,7 @@ fn date_part(t: &Tok) -> Option<DatePart> {
 }
 
 fn analyze(raw: Raw) -> Section {
-    let Raw { toks, color, cond, currency, calendar, prefix, invalid } = raw;
+    let Raw { toks, color, cond, currency, calendar, prefix, invalid, .. } = raw;
     let is_date = toks.iter().any(|t| matches!(t, Tok::Date(_)));
     let has_general = toks.iter().any(|t| matches!(t, Tok::General));
     let mut sec = Section {
@@ -738,8 +766,21 @@ fn analyze_number(mut toks: Vec<Tok>, mut sec: Section) -> Section {
 }
 
 /// Parses a whole format code into its sections.
+///
+/// A section of only a colour and/or a condition (`[Blue]`, the `[Red]` of `0.00;[Red]`,
+/// `[>100]`) shows the number as General, while one with any other tag (`[$-409]`) or any text
+/// (`[=0]""`) does not.
 pub(crate) fn parse_sections(code: &str) -> Vec<Section> {
-    split_sections(code).iter().map(|s| analyze(tokenize(s))).collect()
+    split_sections(code)
+        .iter()
+        .map(|s| {
+            let mut raw = tokenize(s);
+            if !raw.text && (raw.color.is_some() || raw.cond.is_some()) && !raw.other_tag {
+                raw.toks.push(Tok::General);
+            }
+            analyze(raw)
+        })
+        .collect()
 }
 
 #[cfg(test)]
