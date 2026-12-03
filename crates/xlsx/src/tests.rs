@@ -40,6 +40,7 @@ mod trendline_roundtrip;
 mod xls_dv_tests;
 mod xls_style_tests;
 mod xls_tests;
+mod xls_view_tests;
 mod xlsb_tests;
 mod zip_order;
 
