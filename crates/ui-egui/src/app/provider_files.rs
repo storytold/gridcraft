@@ -14,7 +14,7 @@ impl SheetApp {
     pub(crate) fn choose_provider_save(&mut self, save_as: bool) -> bool {
         let Some(host) = self.services.file_providers.clone().filter(|host| host.enabled()) else { return false };
         if let Err(error) = self.settle_drafts() {
-            if !self.message.as_ref().is_some_and(|(_, message)| *message == error) {
+            if self.message.as_ref().is_none_or(|(_, message)| *message != error) {
                 self.alert(error);
             }
             return true;
@@ -71,7 +71,7 @@ impl SheetApp {
         let Command::Save { request, doc, destination, name, save_as } = command else { return };
         if let Err(error) = self.settle_provider_drafts(doc) {
             host.failed(&request, &error);
-            if !self.message.as_ref().is_some_and(|(_, message)| *message == error) {
+            if self.message.as_ref().is_none_or(|(_, message)| *message != error) {
                 self.alert(error);
             }
             return;

@@ -168,7 +168,7 @@ impl SheetApp {
         let recovered = self.session.new_window().map_err(|error| error.to_string());
         let recovered = recovered.and_then(|recovered| {
             if let Some(sheet) = sheet {
-                if !self.session.active().is_some_and(|doc| doc.wb.sheet(sheet).is_some()) {
+                if self.session.active().is_none_or(|doc| doc.wb.sheet(sheet).is_none()) {
                     self.session.close_window(recovered);
                     return Err("The draft's worksheet is no longer available".into());
                 }
