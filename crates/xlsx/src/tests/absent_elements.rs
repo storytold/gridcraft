@@ -12,13 +12,16 @@ const RELS: &str = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.
 const SHEET_DATA: &str = r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>"#;
 
 fn package(format_pr: &str, margins: &str) -> Vec<u8> {
-    let sheet = format!(
-        r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">{format_pr}{SHEET_DATA}{margins}</worksheet>"#
-    );
+    package_in(format_pr, margins, "http://schemas.openxmlformats.org/spreadsheetml/2006/main")
+}
+
+/// The package with its workbook and worksheet in the main namespace `ns`.
+fn package_in(format_pr: &str, margins: &str, ns: &str) -> Vec<u8> {
+    let sheet = format!(r#"<?xml version="1.0"?><worksheet xmlns="{ns}">{format_pr}{SHEET_DATA}{margins}</worksheet>"#);
     make_zip(&[
         ("[Content_Types].xml", super::CT.as_bytes()),
         ("_rels/.rels", super::ROOT_RELS.as_bytes()),
-        ("xl/workbook.xml", WORKBOOK.as_bytes()),
+        ("xl/workbook.xml", WORKBOOK.replace("http://schemas.openxmlformats.org/spreadsheetml/2006/main", ns).as_bytes()),
         ("xl/_rels/workbook.xml.rels", RELS.as_bytes()),
         ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
     ])
@@ -57,4 +60,11 @@ fn a_change_after_reading_is_written_whether_the_file_had_the_element_or_not() {
     sheet.default_row_height += 10.0;
     let xml = sheet_xml(&write_xlsx(&wb).unwrap());
     assert!(xml.contains("<pageMargins") && xml.contains("<sheetFormatPr"), "{xml}");
+}
+
+#[test]
+fn a_strict_file_lacking_them_stays_without_them_too() {
+    let (wb, _) = read_xlsx(&package_in("", "", &["http:/", "/purl.oclc.org/ooxml/spreadsheetml/main"].concat())).unwrap();
+    let xml = sheet_xml(&write_xlsx(&wb).unwrap());
+    assert!(!xml.contains("<pageMargins") && !xml.contains("<sheetFormatPr"), "{xml}");
 }
