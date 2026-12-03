@@ -17,6 +17,7 @@ use gridcraft_model::{
     HAlign, LineInfo, NumFmt, PatternType, Sheet, Style, StyleId, StyleTable, Underline, VAlign, Validation, ValidationKind, VertAlign, Visibility,
     Workbook,
 };
+use gridcraft_model::{AutoFilter, FilterCriterion};
 
 use crate::tables::{col_width_to_px, pt_to_px};
 use crate::{FunctionInfo, IoError, ReadReport};
@@ -261,6 +262,10 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
         sheet.right_to_left = v.right_to_left;
     }
     sheet.validations = s.validations.iter().filter_map(validation_of).collect();
+    if let Some(r) = s.autofilter {
+        let criteria = s.filter_columns.iter().map(|f| (u32::from(f.column), filter_criterion(&f.criteria))).collect();
+        sheet.autofilter = Some(AutoFilter { range: range(r), criteria });
+    }
     if let Some(text) = &s.print_area {
         sheet.print.print_area = crate::read::parse_print_area(text);
     }
@@ -270,6 +275,33 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
         sheet.print.title_cols = cols;
     }
     sheet
+}
+
+/// The criterion of one filtered column: a comparison as its operator and operand text (`>=`, `5`), "blanks" as `=` with no
+/// operand and "non-blanks" as `<>` with none.
+fn filter_criterion(c: &x::FilterCriteria) -> FilterCriterion {
+    let cond = |c: &x::FilterCondition| {
+        let op = match c.op {
+            x::Operator::Less => "<",
+            x::Operator::LessOrEqual => "<=",
+            x::Operator::Greater => ">",
+            x::Operator::NotEqual | x::Operator::NotBetween => "<>",
+            x::Operator::GreaterOrEqual => ">=",
+            _ => "=",
+        };
+        let operand = match &c.value {
+            x::FilterValue::Number(n) => n.to_string(),
+            x::FilterValue::Text(t) => t.clone(),
+            x::FilterValue::Bool(b) => b.to_string().to_uppercase(),
+            x::FilterValue::Error(e) => e.as_str().to_string(),
+            _ => String::new(),
+        };
+        (op.to_string(), operand)
+    };
+    match c {
+        x::FilterCriteria::Top10 { top, percent, count } => FilterCriterion::Top10 { bottom: !top, percent: *percent, count: u32::from(*count) },
+        x::FilterCriteria::Compare { first, second, or } => FilterCriterion::Custom { a: cond(first), b: second.as_ref().map(cond), and: !or },
+    }
 }
 
 /// A data validation rule, as `sheet_read` maps a SpreadsheetML `dataValidation`: a list that
