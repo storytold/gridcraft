@@ -62,7 +62,7 @@ fn exchange(reader: &mut impl BufRead, writer: &mut impl Write, line: &str) -> R
 pub struct Remote {
     addr: String,
     token: String,
-    conn: Option<(BufReader<TcpStream>, TcpStream)>,
+    initial_connection: Option<(BufReader<TcpStream>, TcpStream)>,
     next_id: u64,
 }
 
@@ -76,17 +76,16 @@ impl Remote {
 
     /// Like [`Remote::connect`] with a token the caller already has.
     pub fn connect_with_token(addr: &str, token: String) -> std::io::Result<Self> {
-        let mut r = Self { addr: addr.to_string(), token, conn: None, next_id: 1 };
-        r.reconnect()?;
-        Ok(r)
+        let mut remote = Self { addr: addr.to_string(), token, initial_connection: None, next_id: 1 };
+        remote.initial_connection = Some(remote.open_connection()?);
+        Ok(remote)
     }
 
     pub fn addr(&self) -> &str {
         &self.addr
     }
 
-    fn reconnect(&mut self) -> std::io::Result<()> {
-        self.conn = None;
+    fn open_connection(&self) -> std::io::Result<(BufReader<TcpStream>, TcpStream)> {
         let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, format!("cannot resolve {}", self.addr));
         for sa in self.addr.to_socket_addrs()? {
             // The token goes over plain TCP, so only to this machine: a network peer could read it,
@@ -106,8 +105,7 @@ impl Remote {
                     let read = s.try_clone()?;
                     let mut conn = (BufReader::new(read), s);
                     Self::authenticate(&mut conn, &self.token)?;
-                    self.conn = Some(conn);
-                    return Ok(());
+                    return Ok(conn);
                 }
                 Err(e) => last = e,
             }
@@ -135,13 +133,13 @@ impl Remote {
     }
 
     fn roundtrip(&mut self, line: &str) -> Result<String, AttemptError> {
-        if self.conn.is_none() {
-            self.reconnect().map_err(AttemptError::Unsent)?;
-        }
-        let Some((reader, writer)) = self.conn.as_mut() else {
-            return Err(AttemptError::Unsent(io::ErrorKind::NotConnected.into()));
+        // The server can close after replying. Use each authenticated socket for one
+        // request so a later call cannot start writing to a connection that's closing.
+        let (mut reader, mut writer) = match self.initial_connection.take() {
+            Some(conn) => conn,
+            None => self.open_connection().map_err(AttemptError::Unsent)?,
         };
-        exchange(reader, writer, line)
+        exchange(&mut reader, &mut writer, line)
     }
 }
 
@@ -150,21 +148,14 @@ impl Backend for Remote {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         let line = json!({"id": id, "method": method, "params": params}).to_string();
-        let reply = retry_unsent(|| {
-            self.roundtrip(&line).inspect_err(|_| {
-                self.conn = None;
-            })
-        })
-        .map_err(|e| match e {
+        let reply = retry_unsent(|| self.roundtrip(&line)).map_err(|e| match e {
             AttemptError::Unsent(e) => format!("GridCraft app at {} is not reachable: {e}", self.addr),
             AttemptError::OutcomeUnknown(e) => {
                 format!("GridCraft did not confirm the request: {e}. It may have been applied. Check the workbook before retrying.")
             }
         })?;
-        let v: Value = serde_json::from_str(reply.trim()).map_err(|e| {
-            self.conn = None;
-            format!("Bad reply from GridCraft: {e}. The request may have been applied. Check the workbook before retrying.")
-        })?;
+        let v: Value = serde_json::from_str(reply.trim())
+            .map_err(|e| format!("Bad reply from GridCraft: {e}. The request may have been applied. Check the workbook before retrying."))?;
         if v.get("ok").and_then(Value::as_bool) == Some(true) {
             Ok(v.get("result").cloned().unwrap_or(Value::Null))
         } else {
@@ -230,7 +221,7 @@ mod tests {
 
     #[test]
     fn does_not_retry_after_a_partial_write_or_incomplete_reply() {
-        for mut writer in [LimitedWriter(2), LimitedWriter(64)] {
+        for mut writer in [LimitedWriter(2), LimitedWriter("request".len()), LimitedWriter(64)] {
             let mut attempts = 0;
             let result = retry_unsent(|| {
                 attempts += 1;
