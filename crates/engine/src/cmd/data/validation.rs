@@ -502,11 +502,21 @@ pub fn check_literal_validation(wb: &Workbook, sheet: usize, at: CellRef, input:
 /// Checks the array anchor against the completed write, including the cells the command clears.
 /// List validation still reads its choices from the original workbook, as for ordinary entries.
 pub fn check_literal_array_validation(wb: &Workbook, sheet: usize, range: RangeRef, input: &str) -> Option<(Validation, String)> {
-    check_literal_fill_validation(wb, sheet, &[range], input)
+    check_literal_validation_for_ranges(wb, sheet, &[range], input, false)
 }
 
 /// Checks a literal fill against the original sheet, reusing one scratch workbook for formulas.
 pub fn check_literal_fill_validation(wb: &Workbook, sheet: usize, ranges: &[RangeRef], input: &str) -> Option<(Validation, String)> {
+    check_literal_validation_for_ranges(wb, sheet, ranges, input, true)
+}
+
+fn check_literal_validation_for_ranges(
+    wb: &Workbook,
+    sheet: usize,
+    ranges: &[RangeRef],
+    input: &str,
+    skip_filtered_rows: bool,
+) -> Option<(Validation, String)> {
     if ranges.iter().any(|range| range.count() > 2_000_000) || wb.sheet(sheet)?.validations.is_empty() {
         return None;
     }
@@ -523,7 +533,7 @@ pub fn check_literal_fill_validation(wb: &Workbook, sheet: usize, ranges: &[Rang
     let mut dependent = Vec::new();
     for range in ranges {
         let filtered = crate::cmd::edit::filtered_rows(sh, *range);
-        for at in range.iter().filter(|at| !filtered.contains(&at.row)) {
+        for at in range.iter().filter(|at| !skip_filtered_rows || !filtered.contains(&at.row)) {
             let Some(dv) = sh.validations.iter().find(|dv| dv.ranges.iter().any(|r| r.contains(at))) else { continue };
             if dv.kind == ValidationKind::Any || !dv.show_error {
                 continue;
@@ -554,7 +564,7 @@ pub fn check_literal_fill_validation(wb: &Workbook, sheet: usize, ranges: &[Rang
     let mut changed = Vec::new();
     for range in ranges {
         let filtered = crate::cmd::edit::filtered_rows(sh, *range);
-        for at in range.iter().filter(|at| !filtered.contains(&at.row)) {
+        for at in range.iter().filter(|at| !skip_filtered_rows || !filtered.contains(&at.row)) {
             entered
                 .sheet_mut(sheet)?
                 .cells

@@ -232,7 +232,7 @@ impl SheetApp {
                     };
                     if array {
                         let range = if selected.contains(ed.cell) { selected } else { gridcraft_engine::core::RangeRef::cell(ed.cell) };
-                        gridcraft_engine::cmd::data::check_literal_fill_validation(&d.wb, ed.sheet, &[range], &text)
+                        gridcraft_engine::cmd::data::check_literal_array_validation(&d.wb, ed.sheet, range, &text)
                     } else {
                         gridcraft_engine::cmd::data::check_literal_validation(&d.wb, ed.sheet, ed.cell, &text)
                     }

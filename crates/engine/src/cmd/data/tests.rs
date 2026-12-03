@@ -147,6 +147,24 @@ fn array_constant_validates_every_destination_against_completed_write() {
 }
 
 #[test]
+fn array_constant_validates_filtered_destinations_but_fill_skips_them() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"], ["b"]]})).unwrap();
+    s.execute("data.filter", json!({"range": "A1:A3"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["a"]})).unwrap();
+    s.execute("data.validation", json!({"range": "A3", "type": "custom", "formula1": "=FALSE"})).unwrap();
+
+    let wb = &s.doc().unwrap().wb;
+    let range = RangeRef::parse("A2:A3").unwrap();
+    assert!(check_literal_array_validation(wb, 0, range, "x").is_some(), "array constants write to filtered rows");
+    assert!(check_literal_fill_validation(wb, 0, &[range], "x").is_none(), "ordinary fills skip filtered rows");
+
+    s.execute("data.validation", json!({"range": "A2", "type": "custom", "formula1": "=FALSE"})).unwrap();
+    assert!(check_literal_fill_validation(&s.doc().unwrap().wb, 0, &[range], "x").is_some(), "visible Stop rules still block fills");
+}
+
+#[test]
 fn partial_validation_edits_keep_the_rest_of_the_old_rule() {
     let mut s = Session::new();
     s.new_workbook();
