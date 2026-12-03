@@ -1,4 +1,21 @@
 // Generated Turkish Excel function name mapping.
+use gridcraft_core::CellError;
+
+/// Cell error values as Turkish Excel shows them.
+pub const ERRORS: &[(CellError, &str)] = &[
+    (CellError::Null, "#BOŞ!"),
+    (CellError::Div0, "#SAYI/0!"),
+    (CellError::Value, "#DEĞER!"),
+    (CellError::Ref, "#BAŞV!"),
+    (CellError::Name, "#AD?"),
+    (CellError::Num, "#SAYI!"),
+    (CellError::NA, "#YOK"),
+    (CellError::GettingData, "#VERİ_ALINIYOR"),
+    (CellError::Spill, "#TAŞMA!"),
+    (CellError::Calc, "#HESAP!"),
+    (CellError::Circ, "#DÖNGÜ!"),
+];
+
 pub const TURKISH: &[(&str, &str)] = &[
     ("ABS", "MUTLAK"),
     ("ACCRINT", "GERÇEKFAİZ"),

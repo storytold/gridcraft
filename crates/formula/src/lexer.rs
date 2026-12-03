@@ -6,7 +6,10 @@ use gridcraft_core::CellError;
 
 use crate::ast::TrimMode;
 
+/// A formula token. More kinds may be added (another syntax's tokenizer can need one), so a
+/// match outside this crate keeps a catch-all arm.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Tok {
     Number(f64),
     Text(String),
@@ -31,6 +34,9 @@ pub enum Tok {
     Colon,
     /// Trim reference range operator `.:`, `:.` or `.:.`.
     Trim(TrimMode),
+    /// A reference another syntax's tokenizer has already read (OpenFormula's `[.A1:.B2]`). The
+    /// A1 tokenizer never produces it.
+    Ref(crate::ast::Reference),
     Space,
     Eof,
 }
@@ -127,36 +133,20 @@ fn error_literal(
     out: &mut Vec<Token>,
 ) -> Result<usize, LexError> {
     let rest = src.get(start..).unwrap_or("");
-    let mut found = None;
-    for e in CellError::ALL.iter().chain([CellError::Circ].iter()) {
-        let canonical = e.as_str();
-        let localized = locale.error_name(*e);
-        if rest.len() >= canonical.len() && rest.get(..canonical.len()).is_some_and(|p| p.eq_ignore_ascii_case(canonical)) {
-            found = Some((*e, canonical.chars().count()));
-            break;
-        }
-        let char_len = localized.chars().count();
-        let byte_len: usize = rest.chars().take(char_len).map(char::len_utf8).sum();
-        if rest.chars().take(char_len).count() == char_len
-            && rest.get(..byte_len).is_some_and(|p| {
-                if locale == crate::FormulaLocale::Tr {
-                    crate::input::tr::turkish_eq_ignore_case(localized, p)
-                } else {
-                    p.eq_ignore_ascii_case(localized)
-                }
-            })
-        {
-            found = Some((*e, char_len));
-            break;
-        }
-    }
-    let (error, char_len) = found.ok_or_else(|| LexError { msg: "unknown error literal".into(), pos: start })?;
-    let end = i + char_len;
+    let (error, len) = locale.error_prefix(rest).ok_or_else(|| LexError { msg: "unknown error literal".into(), pos: start })?;
+    let end = i + len;
     emit(src, chars, out, Tok::Error(error), start, end);
     Ok(end)
 }
 
-fn structured_ref(src: &str, chars: &[(usize, char)], i: usize, start: usize, out: &mut Vec<Token>) -> Result<usize, LexError> {
+fn structured_ref(
+    src: &str,
+    chars: &[(usize, char)],
+    locale: crate::FormulaLocale,
+    i: usize,
+    start: usize,
+    out: &mut Vec<Token>,
+) -> Result<usize, LexError> {
     let mut depth = 0;
     let mut j = i;
     loop {
@@ -177,8 +167,8 @@ fn structured_ref(src: &str, chars: &[(usize, char)], i: usize, start: usize, ou
             Some(_) => j += 1,
         }
     }
-    let inner = src.get(byte_pos(src, chars, i + 1)..byte_pos(src, chars, j.saturating_sub(1))).unwrap_or("").to_string();
-    emit(src, chars, out, Tok::Struct(inner), start, j);
+    let inner = src.get(byte_pos(src, chars, i + 1)..byte_pos(src, chars, j.saturating_sub(1))).unwrap_or("");
+    emit(src, chars, out, Tok::Struct(locale.table_reference(inner, false)), start, j);
     Ok(j)
 }
 
@@ -240,8 +230,7 @@ fn number(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, i: u
 fn word(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, array_depth: usize, i: usize, start: usize, out: &mut Vec<Token>) -> usize {
     let ch = |index| char_at(chars, index);
     let mut j = i;
-    while ch(j).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && (c == locale.array_column_separator() || c == locale.array_row_separator())))
-    {
+    while ch(j).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && (c == locale.array_column_separator() || c == locale.array_row_separator()))) {
         j += 1;
     }
     let value: String = chars.get(i..j).map(|s| s.iter().map(|c| c.1).collect()).unwrap_or_default();
@@ -250,9 +239,7 @@ fn word(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, array_
         j + 1
     } else if ch(j) == Some(':') && sheet_range_end(chars, locale, array_depth, &value, j, out) {
         let mut end = j + 1;
-        while ch(end)
-            .is_some_and(|c| is_word_char(c) && !(array_depth > 0 && (c == locale.array_column_separator() || c == locale.array_row_separator())))
-        {
+        while ch(end).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && (c == locale.array_column_separator() || c == locale.array_row_separator()))) {
             end += 1;
         }
         let last: String = chars.get(j + 1..end).map(|s| s.iter().map(|c| c.1).collect()).unwrap_or_default();
@@ -279,9 +266,7 @@ fn word(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, array_
 fn sheet_range_end(chars: &[(usize, char)], locale: crate::FormulaLocale, array_depth: usize, value: &str, colon: usize, out: &[Token]) -> bool {
     let ch = |index| char_at(chars, index);
     let mut end = colon + 1;
-    while ch(end)
-        .is_some_and(|c| is_word_char(c) && !(array_depth > 0 && (c == locale.array_column_separator() || c == locale.array_row_separator())))
-    {
+    while ch(end).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && (c == locale.array_column_separator() || c == locale.array_row_separator()))) {
         end += 1;
     }
     let repeats_sheet = is_range_end(value)
@@ -327,7 +312,7 @@ pub fn tokenize_locale(src: &str, locale: crate::FormulaLocale) -> Result<Vec<To
                 i = error_literal(src, &chars, locale, i, start, &mut out)?;
             }
             '[' => {
-                i = structured_ref(src, &chars, i, start, &mut out)?;
+                i = structured_ref(src, &chars, locale, i, start, &mut out)?;
             }
             '.' if ch(i + 1) == Some(':') => {
                 // Trim reference `A1.:E10` / `A1.:.E10` (the word before stopped at the dot).
