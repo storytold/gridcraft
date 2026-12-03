@@ -219,6 +219,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Solver" => "Solver",
         "What-If\nAnalysis" => "Analisi di\nsimulazione",
         "Data Table…" => "Tabella dati…",
+        "Data Table: With Legend Keys" => "Tabella dati: con indicatori legenda",
+        "Data Table: No Legend Keys" => "Tabella dati: senza indicatori legenda",
+        "Data Table: None" => "Tabella dati: nessuna",
         "Scenario Manager…" => "Gestione scenari…",
         "Goal Seek…" => "Ricerca obiettivo…",
         "Forecast\nSheet" => "Foglio\nprevisione",
@@ -1713,6 +1716,10 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "Fai clic una volta per seguire. Fai clic e tieni premuto per selezionare questa cella."
         }
         "Click to copy" => "Fai clic per copiare",
+        "Showing color values in 0-255 gamma space" => "Visualizzazione dei valori dei colori nello spazio gamma da 0 a 255",
+        "Showing color values in 0-1 linear space" => "Visualizzazione dei valori dei colori nello spazio lineare da 0 a 1",
+        "Click to copy color values" => "Fai clic per copiare i valori dei colori",
+        "Hue" => "Tonalità",
         "Clipboard" => "Appunti",
         "Close Window" => "Chiudi finestra",
         "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {

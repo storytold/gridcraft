@@ -2407,8 +2407,9 @@ fn tables_and_structured_refs() {
     s.execute("insert.table", json!({"range": "A1:B3"})).unwrap();
     s.execute("cell.set", json!({"cell": "D1", "input": "=SUM(Table1[Qty])"})).unwrap();
     assert_eq!(v(&s, "D1"), Value::Number(7.0));
-    s.execute("table.totalRow", json!({"on": true, "table": "Table1"})).unwrap();
+    s.execute("table.totalRow", json!({"on": true, "table": "Table1", "totalLabel": "Итого"})).unwrap();
     assert_eq!(v(&s, "B4"), Value::Number(7.0));
+    assert_eq!(v(&s, "A4"), Value::text("Итого"));
 }
 
 #[test]

@@ -234,6 +234,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Data Labels: Show" => "Duomenų etiketės: rodyti",
         "Data Range:" => "Duomenų diapazonas:",
         "Data Table…" => "Duomenų lentelė…",
+        "Data Table: With Legend Keys" => "Duomenų lentelė: su legendos žymenimis",
+        "Data Table: No Legend Keys" => "Duomenų lentelė: be legendos žymenų",
+        "Data Table: None" => "Duomenų lentelė: nerodyti",
         "Data Validation" => "Duomenų tikrinimas",
         "Data Validation…" => "Duomenų tikrinimas…",
         "Data validation" => "Duomenų tikrinimas",
@@ -1492,6 +1495,10 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "Spustelėkite vieną kartą, kad atidarytumėte. Spustelėkite ir palaikykite, kad pasirinktumėte šį langelį."
         }
         "Click to copy" => "Spustelėkite, kad nukopijuotumėte",
+        "Showing color values in 0-255 gamma space" => "Spalvų reikšmės rodomos 0–255 gama erdvėje",
+        "Showing color values in 0-1 linear space" => "Spalvų reikšmės rodomos 0–1 tiesinėje erdvėje",
+        "Click to copy color values" => "Spustelėkite, kad nukopijuotumėte spalvų reikšmes",
+        "Hue" => "Atspalvis",
         "Clipboard" => "Iškarpinė",
         "Close Window" => "Uždaryti langą",
         "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {

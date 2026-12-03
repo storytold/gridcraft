@@ -856,6 +856,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Superscript" => "Superscript",
         "Subscript" => "Subscript",
         "Color:" => "Color:",
+        "Hue" => "Відтінок",
         "Outline" => "Outline",
         "Diagonal ↘" => "Diagonal ↘",
         "Diagonal ↗" => "Diagonal ↗",
@@ -1542,6 +1543,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "Клацніть один раз, щоб стежити. Клацніть і утримуйте, щоб вибрати цю клітинку."
         }
         "Click to copy" => "Клацніть, щоб скопіювати",
+        "Click to copy color values" => "Клацніть, щоб скопіювати значення кольорів",
+        "Showing color values in 0-255 gamma space" => "Відображення значень кольорів у гамма-просторі 0–255",
+        "Showing color values in 0-1 linear space" => "Відображення значень кольорів у лінійному просторі 0–1",
         "Clipboard" => "Буфер обміну",
         "Close Window" => "Закрити вікно",
         "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
@@ -2251,6 +2255,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show All" => "Показати все",
         "Show Comments" => "Показати примітки",
         "Show Data Table" => "Показати таблицю даних",
+        "Data Table: With Legend Keys" => "Таблиця даних із ключами легенди",
+        "Data Table: No Legend Keys" => "Таблиця даних без ключів легенди",
+        "Data Table: None" => "Без таблиці даних",
         "Show Details" => "Показати подробиці",
         "Show Legend Keys" => "Показати ключі легенди",
         "Show Objects" => "Показати об’єкти",

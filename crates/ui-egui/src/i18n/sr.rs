@@ -1124,6 +1124,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "Kliknite jednom da biste pratili. Kliknite i zadržite da biste izabrali ovu ćeliju."
         }
         "Click to copy" => "Kliknite da biste kopirali",
+        "Click to copy color values" => "Kliknite da biste kopirali vrednosti boja",
+        "Showing color values in 0-255 gamma space" => "Prikaz vrednosti boja u gama prostoru 0–255",
+        "Showing color values in 0-1 linear space" => "Prikaz vrednosti boja u linearnom prostoru 0–1",
         "Clipboard" => "Ostava",
         "Close Window" => "Zatvori prozor",
         "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
@@ -1134,6 +1137,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Code Editor" => "Uređivač koda",
         "Collapse Ribbon" => "Skupi traku",
         "Color:" => "Boja:",
+        "Hue" => "Nijansa",
         "Colorful" => "Šareno",
         "Colors" => "Boje",
         "Colors & Layout" => "Boje i raspored",
@@ -2125,6 +2129,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show All" => "Prikaži sve",
         "Show Comments" => "Prikaži komentare",
         "Show Data Table" => "Prikaži tabelu podataka",
+        "Data Table: With Legend Keys" => "Tabela podataka sa oznakama legende",
+        "Data Table: No Legend Keys" => "Tabela podataka bez oznaka legende",
+        "Data Table: None" => "Nema tabele podataka",
         "Show Details" => "Prikaži detalje",
         "Show Formulas (⌃`)" => "Prikaži formule (⌃`)",
         "Show Legend Keys" => "Prikaži oznake legende",

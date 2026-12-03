@@ -781,6 +781,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clustered Bar" => "Kümelenmiş Çubuk",
         "Clustered Column" => "Kümelenmiş Sütun",
         "Color:" => "Renk:",
+        "Hue" => "Renk tonu",
         "Column" => "Sütun",
         "Column Width" => "Sütun Genişliği",
         "Column chart" => "Sütun grafiği",
@@ -2105,6 +2106,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "Bağlantıyı açmak için bir kez tıklayın. Bu hücreyi seçmek için tıklayıp basılı tutun."
         }
         "Click to copy" => "Kopyalamak için tıklayın",
+        "Click to copy color values" => "Renk değerlerini kopyalamak için tıklayın",
+        "Showing color values in 0-255 gamma space" => "Renk değerlerini 0-255 gama renk uzayında gösterme",
+        "Showing color values in 0-1 linear space" => "Renk değerlerini 0-1 doğrusal renk uzayında gösterme",
         "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
             "Önce makro adımı düzenleyicisini kapatın: adımlar ve hata ayıklama çalıştırması kaybolmasın diye pencereyi kendisi kapanana kadar açık tutar."
         }
@@ -2440,6 +2444,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Shift Right" => "Sağa Kaydır",
         "Show All" => "Tümünü Göster",
         "Show Data Table" => "Veri Tablosunu Göster",
+        "Data Table: With Legend Keys" => "Gösterge anahtarlarıyla veri tablosu",
+        "Data Table: No Legend Keys" => "Gösterge anahtarları olmadan veri tablosu",
+        "Data Table: None" => "Veri tablosu yok",
         "Show Legend Keys" => "Gösterge Anahtarlarını Göster",
         "Show horizontal scroll bar" => "Yatay kaydırma çubuğunu göster",
         "Show or hide the formula bar used to view and edit the active cell." => {

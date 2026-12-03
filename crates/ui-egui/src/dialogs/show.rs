@@ -660,6 +660,9 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                             .get(key)
                             .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() }))
                             .unwrap_or_default();
+                        if d.name == "forecastSheet" && key == "seasonality" && s.eq_ignore_ascii_case("auto") {
+                            s = lang.tr("Auto").to_owned();
+                        }
                         let multiline = key == "text";
                         let r = if multiline {
                             ui.add(egui::TextEdit::multiline(&mut s).desired_rows(4).desired_width(320.0)).labelled_by(label.id)
@@ -668,7 +671,12 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                         };
                         take_first_focus(d, &r);
                         if r.changed() {
-                            d.set_value(key, json!(s));
+                            let value = if d.name == "forecastSheet" && key == "seasonality" && s.trim().eq_ignore_ascii_case(lang.tr("Auto")) {
+                                "auto"
+                            } else {
+                                &s
+                            };
+                            d.set_value(key, json!(value));
                         }
                         if let Some(pick) = d.pick.as_mut().filter(|pick| pick.key == key) {
                             track_pick(pick, &r, r.changed());

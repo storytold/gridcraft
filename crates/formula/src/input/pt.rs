@@ -436,6 +436,9 @@ const FUNCTIONS: &[(&str, &str)] = &[
     ("YIELDMAT", "LUCROVENC"),
     ("Z.TEST", "TESTE.Z"),
     ("ZTEST", "TESTEZ"),
+    ("GETPIVOTDATA", "INFODADOSTABELADINÂMICA"),
+    ("MAP", "MAPA"),
+    ("EUROCONVERT", "CONVERTEREURO"),
 ];
 
 const ERRORS: &[(CellError, &str)] = &[
@@ -454,6 +457,8 @@ mod tests {
     #[test]
     fn aliases_round_trip() {
         let locale = FormulaLocale::PtBr;
+        assert_eq!(locale.function_name("MAP"), "MAPA");
+        assert_eq!(locale.function_name("EUROCONVERT"), "CONVERTEREURO");
         for &(canonical, local) in super::FUNCTIONS {
             assert_eq!(locale.canonical_name(local), canonical, "{local}");
             let input = format!("{local}(1,25;2)");

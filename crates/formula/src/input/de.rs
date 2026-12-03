@@ -132,7 +132,6 @@ pub(crate) const GERMAN: &[(&str, &str)] = &[
     ("DEC2OCT", "DEZINOKT"),
     ("DECIMAL", "DEZIMAL"),
     ("DEGREES", "GRAD"),
-    ("DETECTLANGUAGE", "SPRACHEERKENNEN"),
     ("DEVSQ", "SUMQUADABW"),
     ("DGET", "DBAUSZUG"),
     ("DISC", "DISAGIO"),
@@ -208,7 +207,6 @@ pub(crate) const GERMAN: &[(&str, &str)] = &[
     ("IFERROR", "WENNFEHLER"),
     ("IFNA", "WENNNV"),
     ("IFS", "WENNS"),
-    ("IMAGE", "BILD"),
     ("IMAGINARY", "IMAGINÄRTEIL"),
     ("IMCONJUGATE", "IMKONJUGIERTE"),
     ("IMCOSH", "IMCOSHYP"),
@@ -257,6 +255,7 @@ pub(crate) const GERMAN: &[(&str, &str)] = &[
     ("MAKEARRAY", "MATRIXERSTELLEN"),
     ("MATCH", "VERGLEICH"),
     ("MAXIFS", "MAXWENNS"),
+    ("MAP", "KARTE"),
     ("MDETERM", "MDET"),
     ("MID", "TEIL"),
     ("MIDB", "TEILB"),
@@ -305,6 +304,7 @@ pub(crate) const GERMAN: &[(&str, &str)] = &[
     ("PERCENTRANK.INC", "QUANTILSRANG.INKL"),
     ("PERMUT", "VARIATIONEN"),
     ("PERMUTATIONA", "VARIATIONEN2"),
+    ("PHONETIC", "PHONETISCH"),
     ("PIVOTBY", "PIVOTMIT"),
     ("PMT", "RMZ"),
     ("POISSON.DIST", "POISSON.VERT"),
@@ -387,7 +387,6 @@ pub(crate) const GERMAN: &[(&str, &str)] = &[
     ("T.DIST.2T", "T.VERT.2S"),
     ("T.DIST.RT", "T.VERT.RE"),
     ("T.INV.2T", "T.INV.2S"),
-    ("TABLE", "MEHRFACHOPERATION"),
     ("TAKE", "ÜBERNEHMEN"),
     ("TANH", "TANHYP"),
     ("TBILLEQ", "TBILLÄQUIV"),
@@ -403,7 +402,6 @@ pub(crate) const GERMAN: &[(&str, &str)] = &[
     ("TOCOL", "ZUSPALTE"),
     ("TODAY", "HEUTE"),
     ("TOROW", "ZUZEILE"),
-    ("TRANSLATE", "ÜBERSETZEN"),
     ("TRANSPOSE", "MTRANS"),
     ("TRIM", "GLÄTTEN"),
     ("TRIMMEAN", "GESTUTZTMITTEL"),
@@ -462,6 +460,10 @@ mod tests {
     #[test]
     fn german_formula_syntax_round_trips() {
         let locale = FormulaLocale::De;
+        assert_eq!(locale.function_name("PHONETIC"), "PHONETISCH");
+        assert_eq!(locale.canonical_name("PHONETISCH"), "PHONETIC");
+        assert_eq!(locale.function_name("MAP"), "KARTE");
+        assert_eq!(locale.canonical_name("KARTE"), "MAP");
         for &(canonical, local) in super::GERMAN {
             let input = format!("{local}(1,25;2)");
             let expr = parse_input(&input, locale, |_| false).unwrap();

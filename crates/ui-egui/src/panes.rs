@@ -96,7 +96,7 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
                         if ui.small_button(crate::i18n::current(ui.ctx()).tr("Delete")).clicked() {
                             app.run_or_alert("review.deleteComment", json!({"cell": cell}));
                         }
-                        if ui.small_button(if c.resolved { "Reopen" } else { "Resolve" }).clicked() {
+                        if ui.small_button(crate::i18n::current(ui.ctx()).tr(if c.resolved { "Reopen" } else { "Resolve" })).clicked() {
                             app.run_or_alert("review.resolveComment", json!({"cell": cell, "resolved": !c.resolved}));
                         }
                         let send = ui.small_button(crate::i18n::current(ui.ctx()).tr("Send")).clicked();
@@ -321,14 +321,19 @@ fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
     ui.collapsing(crate::i18n::current(ui.ctx()).tr("Colors & Layout"), |ui| {
         ui.horizontal_wrapped(|ui| {
             for p in ["colorful", "monochrome", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"] {
-                if ui.button(p).clicked() {
+                let label = match p {
+                    "colorful" => lang.tr("Colorful").to_owned(),
+                    "monochrome" => lang.tr("Monochrome").to_owned(),
+                    _ => lang.tr(&format!("Accent {}", &p[6..])).to_owned(),
+                };
+                if ui.button(label).clicked() {
                     app.run_or_alert("chart.changeColors", json!({"chart": id, "palette": p}));
                 }
             }
         });
         ui.horizontal(|ui| {
             for n in 1..=6 {
-                if ui.button(format!("Layout {n}")).clicked() {
+                if ui.button(crate::i18n::fill(lang.tr("Layout {n}"), &[("n", &n.to_string())])).clicked() {
                     app.run_or_alert("chart.quickLayout", json!({"chart": id, "layout": n}));
                 }
             }
@@ -342,8 +347,8 @@ fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
         // A file can make a chart larger than the 4,000 points a field otherwise reaches. The
         // range keeps such a size, so the field shows it instead of clamping it to 4,000.
         let range = |v: f32| 40.0..=v.max(4000.0);
-        let a = ui.add(egui::DragValue::new(&mut w).prefix("Width ").range(range(current.0)));
-        let b = ui.add(egui::DragValue::new(&mut h).prefix("Height ").range(range(current.1)));
+        let a = ui.add(egui::DragValue::new(&mut w).prefix(lang.tr("Width ")).range(range(current.0)));
+        let b = ui.add(egui::DragValue::new(&mut h).prefix(lang.tr("Height ")).range(range(current.1)));
         if a.drag_stopped() || a.lost_focus() || b.drag_stopped() || b.lost_focus() {
             ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
             if !crate::framework::escape_pressed(ui.ctx()) {

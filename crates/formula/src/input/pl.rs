@@ -456,6 +456,8 @@ pub(super) const FUNCTIONS: &[(&str, &str)] = &[
     ("YIELDDISC", "RENT.DYSK"),
     ("YIELDMAT", "RENT.WYKUP"),
     ("ZTEST", "TEST.Z"),
+    ("GETPIVOTDATA", "WEŹDANETABELI"),
+    ("MAP", "MAPA"),
 ];
 
 /// Preferred error spellings in the Polish editor.
@@ -483,6 +485,8 @@ mod tests {
     #[test]
     fn every_polish_name_round_trips() {
         let locale = FormulaLocale::Pl;
+        assert_eq!(locale.function_name("MAP"), "MAPA");
+        assert_eq!(locale.function_name("SEC"), "SEC");
         for &(canonical, local) in super::FUNCTIONS {
             assert_eq!(locale.canonical_name(local), canonical, "{local}");
             let input = format!("{local}(1,25;2)");

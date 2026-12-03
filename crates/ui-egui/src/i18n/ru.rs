@@ -269,6 +269,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Select\nData" => "Выбрать\nданные",
         "Data Labels: None" => "Подписи данных: нет",
         "Data Labels: Show" => "Подписи данных: показать",
+        "Data Table: None" => "Таблица данных: нет",
+        "Data Table: No Legend Keys" => "Таблица данных: без ключей легенды",
+        "Data Table: With Legend Keys" => "Таблица данных: с ключами легенды",
         "Legend: None" => "Легенда: нет",
         "Legend: Bottom" => "Легенда: снизу",
         "Legend: Top" => "Легенда: сверху",
@@ -689,6 +692,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Horizontal (Category) Axis Labels:" => "Подписи горизонтальной оси (категории):",
         "Horizontal axis title:" => "Название горизонтальной оси:",
         "Household Budget" => "Семейный бюджет",
+        "Hue" => "Оттенок",
         "How agents drive GridCraft (MCP / control channel)" => "Как агенты управляют GridCraft (MCP / канал управления)",
         "Hypothesized Mean Difference:" => "Предполагаемая разность средних:",
         "Ignore Once" => "Пропустить один раз",
@@ -1264,7 +1268,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Top and Double Bottom Border" => "Верхняя и двойная нижняя границы",
         "Top and Thick Bottom Border" => "Верхняя и толстая нижняя границы",
         "Top/Bottom Rules" => "Правила отбора первых и последних значений",
-        "Total" => "Итог",
+        "Total" => "Итого",
         "Treemap" => "Древовидная карта",
         "Triangle" => "Треугольник",
         "Two-sided printing" => "Двусторонняя печать",
@@ -1336,10 +1340,10 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Check for\nUpdates…" => "Проверить\nобновления…",
         "Check for Updates…" => "Проверить обновления…",
         "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => {
-            "Недопустимая ссылка. Выделите ячейку в диапазоне данных с заголовками столбцов или укажите диапазон в параметре `source`."
+            "Недопустимая ссылка. Выделите ячейку в диапазоне данных с заголовками столбцов или укажите диапазон данных."
         }
         "Select data for the chart first." => "Сначала выделите данные для диаграммы.",
-        "Select a cell inside a table first, or pass `table`." => "Выделите ячейку внутри таблицы или укажите таблицу в параметре `table`.",
+        "Select a cell inside a table first, or pass `table`." => "Выделите ячейку внутри таблицы или выберите таблицу.",
         "no ink stroke to convert" => "Нет рукописного штриха для преобразования",
         "A table can't overlap another table." => "Таблица не может перекрывать другую таблицу.",
         "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => {
@@ -2100,6 +2104,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "Щёлкните, чтобы перейти по ссылке. Нажмите и удерживайте, чтобы выделить эту ячейку."
         }
         "Click to copy" => "Нажмите, чтобы скопировать",
+        "Click to copy color values" => "Нажмите, чтобы скопировать значения цвета",
+        "Showing color values in 0-255 gamma space" => "Отображение значений цветов в гамма-пространстве 0–255",
+        "Showing color values in 0-1 linear space" => "Отображение значений цветов в линейном пространстве 0–1",
         "Clipboard" => "Буфер обмена",
         "Close Window" => "Закрыть окно",
         "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {

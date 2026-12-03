@@ -538,7 +538,7 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
         let mut done = false;
         // The saturation / value area with its hue bar and egui's red-green-blue boxes, then the hex
         // box with the new colour beside it.
-        if egui::color_picker::color_picker_hsva_2d(ui, &mut m.hsva, egui::color_picker::Alpha::Opaque) {
+        if color_picker_hsva_2d_localized(ui, &mut m.hsva) {
             m.hex = hex_of(m.hsva.to_srgb());
         }
         ui.horizontal(|ui| {
@@ -576,6 +576,126 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
     ui.data_mut(|d| d.insert_temp(more_id, more));
     ui.data_mut(|d| d.insert_temp(pal_id, cur));
     picked
+}
+
+fn color_picker_hsva_2d_localized(ui: &mut Ui, hsva: &mut egui::ecolor::Hsva) -> bool {
+    use egui::ecolor::{Hsva, HsvaGamma};
+    use egui::{epaint::Mesh, style::NumericColorSpace};
+
+    let lang = i18n::current(ui.ctx());
+    let before = *hsva;
+    let mut color = *hsva;
+    let mut space = ui.global_style().visuals.numeric_color_space;
+    ui.horizontal(|ui| {
+        let tip = match space {
+            NumericColorSpace::GammaByte => "Showing color values in 0-255 gamma space",
+            NumericColorSpace::Linear => "Showing color values in 0-1 linear space",
+        };
+        if ui.button(space.to_string()).on_hover_text(lang.tr(tip)).clicked() {
+            space = match space {
+                NumericColorSpace::GammaByte => NumericColorSpace::Linear,
+                NumericColorSpace::Linear => NumericColorSpace::GammaByte,
+            };
+            ui.ctx().all_styles_mut(|style| style.visuals.numeric_color_space = space);
+        }
+        if ui.button("📋").on_hover_text(lang.tr("Click to copy color values")).clicked() {
+            if space == NumericColorSpace::GammaByte {
+                let [r, g, b, _] = color.to_srgba_unmultiplied();
+                ui.ctx().copy_text(format!("{r}, {g}, {b}"));
+            } else {
+                let [r, g, b, _] = color.to_rgba_unmultiplied();
+                ui.ctx().copy_text(format!("{r:.03}, {g:.03}, {b:.03}"));
+            }
+        }
+        match space {
+            NumericColorSpace::GammaByte => {
+                let mut rgba = color.to_srgba_unmultiplied();
+                let changed = (0..3).fold(false, |changed, i| {
+                    ui.add(egui::DragValue::new(&mut rgba[i]).speed(0.5).prefix(["R ", "G ", "B "][i])).changed() | changed
+                });
+                if changed {
+                    color = Hsva::from_srgba_unmultiplied(rgba);
+                }
+            }
+            NumericColorSpace::Linear => {
+                let mut rgba = color.to_rgba_unmultiplied();
+                let changed = (0..3).fold(false, |changed, i| {
+                    ui.add(
+                        egui::DragValue::new(&mut rgba[i])
+                            .speed(0.003)
+                            .range(0.0..=1.0)
+                            .custom_formatter(|n, _| format!("{n:.03}"))
+                            .prefix(["R ", "G ", "B "][i]),
+                    )
+                    .changed()
+                        | changed
+                });
+                if changed {
+                    color = Hsva::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]);
+                }
+            }
+        }
+    });
+
+    let mut hsvag = HsvaGamma::from(color);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.spacing().slider_width, ui.spacing().slider_width), Sense::click_and_drag());
+    if let Some(pointer) = response.interact_pointer_pos() {
+        hsvag.s = ((pointer.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+        hsvag.v = ((rect.bottom() - pointer.y) / rect.height()).clamp(0.0, 1.0);
+    }
+    if ui.is_rect_visible(rect) {
+        const STEPS: usize = 24;
+        let mut mesh = Mesh::default();
+        for y in 0..=STEPS {
+            let v = 1.0 - y as f32 / STEPS as f32;
+            for x in 0..=STEPS {
+                let s = x as f32 / STEPS as f32;
+                let color = Color32::from(HsvaGamma { h: hsvag.h, s, v, a: 1.0 });
+                mesh.colored_vertex(pos2(rect.left() + rect.width() * s, rect.top() + rect.height() * y as f32 / STEPS as f32), color);
+            }
+        }
+        for y in 0..STEPS {
+            for x in 0..STEPS {
+                let i = (y * (STEPS + 1) + x) as u32;
+                mesh.add_triangle(i, i + 1, i + (STEPS + 1) as u32);
+                mesh.add_triangle(i + 1, i + (STEPS + 2) as u32, i + (STEPS + 1) as u32);
+            }
+        }
+        ui.painter().with_clip_rect(rect).add(egui::Shape::mesh(mesh));
+        ui.painter().rect_stroke(rect, 0.0, ui.visuals().widgets.noninteractive.bg_stroke, StrokeKind::Inside);
+        let marker = pos2(rect.left() + hsvag.s * rect.width(), rect.bottom() - hsvag.v * rect.height());
+        ui.painter().circle_stroke(marker, 7.0, Stroke::new(1.5, Color32::WHITE));
+        ui.painter().circle_stroke(marker, 8.5, Stroke::new(1.0, Color32::BLACK));
+    }
+    ui.label(lang.tr("Hue"));
+    let (hue_rect, hue_response) = ui.allocate_exact_size(vec2(ui.spacing().slider_width, ui.spacing().interact_size.y), Sense::click_and_drag());
+    if let Some(pointer) = hue_response.interact_pointer_pos() {
+        hsvag.h = ((pointer.x - hue_rect.left()) / hue_rect.width()).clamp(0.0, 1.0);
+    }
+    if ui.is_rect_visible(hue_rect) {
+        const HUE_STEPS: usize = 24;
+        let mut mesh = Mesh::default();
+        for i in 0..=HUE_STEPS {
+            let h = i as f32 / HUE_STEPS as f32;
+            let color = Color32::from(HsvaGamma { h, s: 1.0, v: 1.0, a: 1.0 });
+            let x = hue_rect.left() + hue_rect.width() * h;
+            mesh.colored_vertex(pos2(x, hue_rect.top()), color);
+            mesh.colored_vertex(pos2(x, hue_rect.bottom()), color);
+            if i < HUE_STEPS {
+                let n = (i * 2) as u32;
+                mesh.add_triangle(n, n + 1, n + 2);
+                mesh.add_triangle(n + 1, n + 3, n + 2);
+            }
+        }
+        ui.painter().with_clip_rect(hue_rect).add(egui::Shape::mesh(mesh));
+        let x = hue_rect.left() + hsvag.h * hue_rect.width();
+        let marker = pos2(x, hue_rect.center().y);
+        ui.painter().circle_stroke(marker, 5.0, Stroke::new(1.5, Color32::WHITE));
+        ui.painter().circle_stroke(marker, 6.5, Stroke::new(1.0, Color32::BLACK));
+    }
+    hue_response.on_hover_text(lang.tr("Hue"));
+    *hsva = Hsva::from(hsvag);
+    before != *hsva
 }
 
 /// Draws the modal warning/error message; OK, Enter or Esc clears it and restores editor focus when an edit exists.

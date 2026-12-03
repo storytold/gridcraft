@@ -143,7 +143,7 @@ fn not_grouping(s: &Session) -> std::result::Result<(), String> {
 }
 pub fn has_clipboard(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    if s.clipboard.is_some() { Ok(()) } else { Err("the clipboard is empty".into()) }
+    if s.clipboard.is_some() { Ok(()) } else { Err("Nothing to paste.".into()) }
 }
 
 macro_rules! cmd {

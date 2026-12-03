@@ -178,6 +178,7 @@ const FUNCTIONS: &[(&str, &str)] = &[
     ("GESTEP", "BESINIR"),
     ("GETPIVOTDATA", "ÖZETVERİAL"),
     ("GROWTH", "BÜYÜME"),
+    ("GROUPBY", "GRUPLAÖLÇÜT"),
     ("HARMEAN", "HARORT"),
     ("HLOOKUP", "YATAYARA"),
     ("HOUR", "SAAT"),
@@ -253,6 +254,7 @@ const FUNCTIONS: &[(&str, &str)] = &[
     ("MAX", "MAK"),
     ("MAXA", "MAKA"),
     ("MAXIFS", "ÇOKEĞERMAK"),
+    ("MAP", "EŞLE"),
     ("MDETERM", "DETERMİNANT"),
     ("MDURATION", "MSÜRE"),
     ("MEDIAN", "ORTANCA"),
@@ -402,6 +404,7 @@ const FUNCTIONS: &[(&str, &str)] = &[
     ("TREND", "EĞİLİM"),
     ("TRIM", "KIRP"),
     ("TRIMMEAN", "KIRPORTALAMA"),
+    ("TRIMRANGE", "KIRPARALIĞI"),
     ("TRUE", "DOĞRU"),
     ("TRUNC", "NSAT"),
     ("TYPE", "TÜR"),
@@ -434,6 +437,37 @@ const FUNCTIONS: &[(&str, &str)] = &[
     ("YIELD", "ÖDEME"),
     ("YIELDDISC", "ÖDEMEİND"),
     ("YIELDMAT", "ÖDEMEVADE"),
+    ("FDIST", "FDAĞ"),
+    ("FINV", "FTERS"),
+    ("BETAINV", "BETATERS"),
+    ("BETADIST", "BETADAĞ"),
+    ("BINOMDIST", "BİNOMDAĞ"),
+    ("GAMMAINV", "GAMATERS"),
+    ("GAMMADIST", "GAMADAĞ"),
+    ("HYPGEOMDIST", "HİPERGEOMDAĞ"),
+    ("INTRATE", "FAİZORANI"),
+    ("QUARTILE", "DÖRTTEBİRLİK"),
+    ("COVAR", "KOVARYANS"),
+    ("LOGINV", "LOGTERS"),
+    ("LOGNORMDIST", "LOGNORMDAĞ"),
+    ("MODE", "ENÇOK_OLAN"),
+    ("NORMINV", "NORMTERS"),
+    ("NORMDIST", "NORMDAĞ"),
+    ("TEXTJOIN", "METİNBİRLEŞTİR"),
+    ("CEILING", "TAVANAYUVARLA"),
+    ("FLOOR", "TABANAYUVARLA"),
+    ("NEGBINOMDIST", "NEGBİNOMDAĞ"),
+    ("PERCENTILE", "YÜZDEBİRLİK"),
+    ("PIVOTBY", "ÖZETDEĞER"),
+    ("PERCENTRANK", "YÜZDERANK"),
+    ("STDEV", "STDSAPMA"),
+    ("STDEVP", "STDSAPMAS"),
+    ("TDIST", "TDAĞ"),
+    ("TINV", "TTERS"),
+    ("CHIINV", "KİKARETERS"),
+    ("CHIDIST", "KİKAREDAĞ"),
+    ("CHITEST", "KİKARETEST"),
+    ("EXPONDIST", "ÜSTELDAĞ"),
 ];
 
 const ERRORS: &[(CellError, &str)] = &[
@@ -458,6 +492,16 @@ mod tests {
     #[test]
     fn every_turkish_alias_round_trips() {
         let locale = FormulaLocale::Tr;
+        assert_eq!(locale.canonical_name("SANTOPLA"), "IMSUB");
+        assert_eq!(locale.canonical_name("SANÇIKAR"), "IMSUM");
+        assert_eq!(locale.function_name("MAP"), "EŞLE");
+        assert_eq!(locale.canonical_name("EŞLE"), "MAP");
+        assert_eq!(locale.function_name("GROUPBY"), "GRUPLAÖLÇÜT");
+        assert_eq!(locale.canonical_name("GRUPLAÖLÇÜT"), "GROUPBY");
+        assert_eq!(locale.function_name("PIVOTBY"), "ÖZETDEĞER");
+        assert_eq!(locale.canonical_name("ÖZETDEĞER"), "PIVOTBY");
+        assert_eq!(locale.function_name("TRIMRANGE"), "KIRPARALIĞI");
+        assert_eq!(locale.canonical_name("KIRPARALIĞI"), "TRIMRANGE");
         for &(canonical, local) in super::FUNCTIONS {
             assert_eq!(locale.canonical_name(local), canonical, "{local}");
             let input = format!("{local}(1,25;2)");

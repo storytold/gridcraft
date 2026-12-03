@@ -135,6 +135,19 @@ fn list_validation_without_formula1_is_an_error() {
 }
 
 #[test]
+fn array_constant_validates_every_destination_against_completed_write() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("data.validation", json!({"range": "A1", "type": "custom", "formula1": "=ISBLANK($B$1)"})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    let range = RangeRef::parse("A1:B1").unwrap();
+
+    // The legacy-array helper clears B1, so it misses the rule violation caused by filling it.
+    assert!(check_literal_array_validation(wb, 0, range, "x").is_none());
+    assert!(check_literal_fill_validation(wb, 0, &[range], "x").is_some());
+}
+
+#[test]
 fn partial_validation_edits_keep_the_rest_of_the_old_rule() {
     let mut s = Session::new();
     s.new_workbook();

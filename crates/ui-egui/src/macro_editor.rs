@@ -533,7 +533,7 @@ pub fn open(app: &mut SheetApp, params: &Json) -> Option<Dialog> {
                 .map(str::trim)
                 .filter(|n| !n.is_empty())
                 .map(|n| gridcraft_engine::macros::unique_name(wb, n))
-                .unwrap_or_else(|| gridcraft_engine::macros::next_name(wb));
+                .unwrap_or_else(|| gridcraft_engine::macros::next_name_with_prefix(wb, app.ui.language.tr("Macro")));
             (Macro { name, inputs: vec![NamedInput::default()], ..Default::default() }, None)
         }
     };

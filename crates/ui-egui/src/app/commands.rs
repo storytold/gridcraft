@@ -124,6 +124,7 @@ impl SheetApp {
             && let Some(object) = params.as_object_mut()
         {
             object.entry("columnPrefix").or_insert_with(|| json!(self.ui.language.tr("Generated|Column")));
+            object.entry("namePrefix").or_insert_with(|| json!(self.ui.language.tr("Table")));
         }
         if id == "edit.clearContents"
             && let Some(object) = params.as_object_mut()

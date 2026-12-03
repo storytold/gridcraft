@@ -419,7 +419,7 @@ pub(crate) fn update_data_table(c: &mut Chart, p: &Json, on: Option<bool>) -> Re
     let fields = ["dataTableKeys", "dataTableHorizontalBorder", "dataTableVerticalBorder", "dataTableOutline"];
     if on == Some(true) || fields.iter().any(|k| p.get(k).is_some()) {
         if !c.supports_data_table() {
-            return Err(bad("chart", "data tables need a column, bar, line, area or compatible combo chart"));
+            return Err(bad("chart", "Available for column, bar, line, area and compatible combo charts."));
         }
         let table = c.data_table.get_or_insert_with(Default::default);
         for (key, value) in

@@ -82,8 +82,12 @@ fn russian_formula_failure_keeps_the_typed_error() {
 /// The function help's search field and cancellation keep their localized accessible controls in every language.
 #[test]
 fn function_dialog_controls_follow_each_interface_language() {
+    let mut h = crate::common::harness_with(
+        crate::common::builder().allow_missing_glyphs().with_size(egui::vec2(1200.0, 800.0)),
+        crate::common::app(crate::support::blank_session()),
+        4,
+    );
     for language in Language::ALL {
-        let mut h = harness();
         h.state_mut().ui.language = language;
         h.state_mut().open_dialog("insertFunction", json!({"category":"Financial"}));
         h.run_steps(4);

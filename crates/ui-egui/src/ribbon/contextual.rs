@@ -49,7 +49,11 @@ pub(super) fn table_design(app: &mut SheetApp, ui: &mut Ui) {
         ] {
             let mut on = v;
             if ui.checkbox(&mut on, label).changed() {
-                act(app, cmd, json!({"table": tname, "on": on}));
+                let mut params = json!({"table": tname, "on": on});
+                if cmd == "table.totalRow" && on {
+                    params["totalLabel"] = json!(app.ui.language.tr("Total"));
+                }
+                act(app, cmd, params);
             }
         }
     });
@@ -76,6 +80,7 @@ const RIBBON_TABLE_STYLES: [&str; 7] =
 
 fn table_style_strip(app: &mut SheetApp, ui: &mut Ui, tname: &str, current: &str) {
     let t = Tokens::get(ui.ctx());
+    let lang = app.ui.language;
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
@@ -93,7 +98,13 @@ fn table_style_strip(app: &mut SheetApp, ui: &mut Ui, tname: &str, current: &str
                 if resp.hovered() {
                     ui.painter().rect_stroke(r.expand(1.0), 2.0, Stroke::new(2.0, Color32::from_rgb(0xE8, 0x7D, 0x2B)), StrokeKind::Outside);
                 }
-                if resp.on_hover_text(name).clicked() {
+                if resp
+                    .on_hover_text(crate::i18n::fill(
+                        lang.tr("{family} table style {number}"),
+                        &[("family", lang.tr("Light")), ("number", &name["TableStyleLight".len()..])],
+                    ))
+                    .clicked()
+                {
                     clicked = Some(name);
                 }
             }
@@ -164,7 +175,7 @@ pub(super) fn chart_design(app: &mut SheetApp, ui: &mut Ui) {
             ("Funnel", "funnel", ""),
             ("Treemap", "treemap", ""),
         ] {
-            if ui.button(label).clicked() {
+            if ui.button(app.ui.language.tr(label)).clicked() {
                 act(app, "chart.set", json!({"chart": id, "type": k, "subtype": s}));
             }
         }

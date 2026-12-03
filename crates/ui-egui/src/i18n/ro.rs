@@ -741,6 +741,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Superscript" => "Exponent",
         "Subscript" => "Indice",
         "Color:" => "Culoare:",
+        "Hue" => "Nuanță",
         "Outline" => "Contur",
         "Diagonal ↘" => "Diagonal ↘",
         "Diagonal ↗" => "Diagonal ↗",
@@ -1609,6 +1610,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "Faceți clic o dată pentru urmărire. Faceți clic și țineți apăsat pentru a selecta această celulă."
         }
         "Click to copy" => "Faceți clic pentru a copia",
+        "Click to copy color values" => "Faceți clic pentru a copia valorile culorilor",
+        "Showing color values in 0-255 gamma space" => "Afișarea valorilor culorilor în spațiul gamma 0–255",
+        "Showing color values in 0-1 linear space" => "Afișarea valorilor culorilor în spațiul liniar 0–1",
         "Clipboard" => "Clipboard",
         "Close Window" => "Închide fereastra",
         "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
@@ -2289,6 +2293,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show All" => "Afișează tot",
         "Show Comments" => "Afișează comentariile",
         "Show Data Table" => "Afișează tabelul de date",
+        "Data Table: With Legend Keys" => "Tabel de date cu cheile legendei",
+        "Data Table: No Legend Keys" => "Tabel de date fără cheile legendei",
+        "Data Table: None" => "Fără tabel de date",
         "Show Details" => "Afișează detaliile",
         "Show Legend Keys" => "Afișează cheile legendei",
         "Show Objects" => "Afișează obiectele",

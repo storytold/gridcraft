@@ -860,6 +860,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Superscript" => "Εκθέτης",
         "Subscript" => "Δείκτης",
         "Color:" => "Χρώμα:",
+        "Hue" => "Απόχρωση",
         "Diagonal ↘" => "Διαγώνιος ↘",
         "Diagonal ↗" => "Διαγώνιος ↗",
         "none" => "κανένα",
@@ -1574,6 +1575,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "Κάντε ένα κλικ για παρακολούθηση. Κάντε κλικ και κρατήστε πατημένο για να επιλέξετε αυτό το κελί."
         }
         "Click to copy" => "Κάντε κλικ για αντιγραφή",
+        "Click to copy color values" => "Κάντε κλικ για αντιγραφή των τιμών χρώματος",
+        "Showing color values in 0-255 gamma space" => "Εμφάνιση τιμών χρώματος στον χώρο γάμμα 0–255",
+        "Showing color values in 0-1 linear space" => "Εμφάνιση τιμών χρώματος στον γραμμικό χώρο 0–1",
         "Clipboard" => "Πρόχειρο",
         "Close Window" => "Κλείσιμο παραθύρου",
         "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
@@ -2295,6 +2299,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show All" => "Εμφάνιση όλων",
         "Show Comments" => "Εμφάνιση σχολίων",
         "Show Data Table" => "Εμφάνιση πίνακα δεδομένων",
+        "Data Table: With Legend Keys" => "Πίνακας δεδομένων με δείκτες υπομνήματος",
+        "Data Table: No Legend Keys" => "Πίνακας δεδομένων χωρίς δείκτες υπομνήματος",
+        "Data Table: None" => "Χωρίς πίνακα δεδομένων",
         "Show Details" => "Εμφάνιση λεπτομερειών",
         "Show Legend Keys" => "Εμφάνιση δεικτών υπομνήματος",
         "Show Objects" => "Εμφάνιση αντικειμένων",

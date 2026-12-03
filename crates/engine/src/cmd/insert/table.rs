@@ -19,6 +19,13 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
         }
         _ => return Err(bad("insert.table", "columnPrefix must be a nonempty string of at most 64 characters")),
     };
+    let name_prefix = match p.get("namePrefix") {
+        None => "Table",
+        Some(Json::String(value)) if !value.trim().is_empty() && value.chars().count() < 255 && valid_table_name(&format!("{value}1")) => {
+            value.as_str()
+        }
+        _ => return Err(bad("insert.table", "namePrefix must be a valid table-name prefix")),
+    };
     let r = block(s, p)?;
     let sheet = target_sheet(s, p)?;
     let d = s.doc()?;
@@ -40,7 +47,7 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
     });
     let name = str_param(p, "name")
         .map(str::to_string)
-        .unwrap_or_else(|| (1..).map(|n| format!("Table{n}")).find(|n| d.wb.table(n).is_none()).unwrap_or_else(|| "Table".into()));
+        .unwrap_or_else(|| (1..).map(|n| format!("{name_prefix}{n}")).find(|n| d.wb.table(n).is_none()).unwrap_or_else(|| name_prefix.into()));
     if !valid_table_name(&name) {
         return Err(EngineError::Other("The name that you entered is not valid.".into()));
     }
@@ -184,7 +191,7 @@ pub(super) fn table_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json>
                     if v {
                         t.range.end.row += 1;
                         if let Some(first) = t.columns.first_mut() {
-                            first.totals_label = Some("Total".into());
+                            first.totals_label = Some(str_param(p, "totalLabel").unwrap_or("Total").to_owned());
                         }
                         if t.columns.len() > 1
                             && let Some(last) = t.columns.last_mut()

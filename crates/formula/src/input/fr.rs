@@ -428,6 +428,7 @@ const FUNCTIONS: &[(&str, &str)] = &[
     ("ENCODEURL", "URLENCODAGE"),
     ("FILTERXML", "FILTRE.XML"),
     ("WEBSERVICE", "SERVICEWEB"),
+    ("GETPIVOTDATA", "LIREDONNEESTABCROISDYNAMIQUE"),
 ];
 
 const ERRORS: &[(CellError, &str)] = &[
@@ -451,6 +452,8 @@ mod tests {
     #[test]
     fn aliases_round_trip() {
         let locale = FormulaLocale::Fr;
+        assert_eq!(locale.function_name("LEFTB"), "GAUCHEB");
+        assert_eq!(locale.canonical_name("GAUCHEB"), "LEFTB");
         for &(canonical, local) in super::FUNCTIONS {
             assert_eq!(locale.canonical_name(local), canonical, "{local}");
             let input = format!("{local}(1,25;2)");

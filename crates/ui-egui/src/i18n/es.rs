@@ -195,6 +195,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Subtotal" => "Subtotal",
         "What-If\nAnalysis" => "Análisis de\nhipótesis",
         "Data Table…" => "Tabla de datos…",
+        "Data Table: With Legend Keys" => "Tabla de datos: con claves de leyenda",
+        "Data Table: No Legend Keys" => "Tabla de datos: sin claves de leyenda",
+        "Data Table: None" => "Tabla de datos: ninguna",
         "Scenario Manager…" => "Administrador de escenarios…",
         "Goal Seek…" => "Buscar objetivo…",
         "Spelling" => "Ortografía",
@@ -2767,6 +2770,10 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "Comprobar las entradas y mostrar en la cuadrícula qué cambiaría la macro"
         }
         "Click to copy" => "Haz clic para copiar",
+        "Showing color values in 0-255 gamma space" => "Los valores de color se muestran en el espacio gamma de 0 a 255",
+        "Showing color values in 0-1 linear space" => "Los valores de color se muestran en el espacio lineal de 0 a 1",
+        "Click to copy color values" => "Haz clic para copiar los valores de color",
+        "Hue" => "Matiz",
         "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
             "Primero cierra el editor de pasos de la macro: su ventana debe cerrarse por sí sola para no perder sus pasos ni la ejecución de depuración."
         }

@@ -1086,6 +1086,127 @@ mod tests {
     use super::*;
 
     #[test]
+    fn russian_formula_names_cover_the_supported_catalog() {
+        use gridcraft_formula::FormulaLocale;
+        use std::collections::HashSet;
+
+        let aliases: HashSet<_> = FormulaLocale::Ru.aliases().iter().map(|(canonical, _)| *canonical).collect();
+        let unchanged = [
+            "ABS",
+            "ACOS",
+            "ACOSH",
+            "ACOT",
+            "ACOTH",
+            "ASC",
+            "ASIN",
+            "ASINH",
+            "ATAN",
+            "ATAN2",
+            "ATANH",
+            "BYCOL",
+            "BYROW",
+            "COS",
+            "COSH",
+            "COT",
+            "COTH",
+            "CSC",
+            "CSCH",
+            "DBCS",
+            "EUROCONVERT",
+            "EXP",
+            "ISOMITTED",
+            "JIS",
+            "LAMBDA",
+            "LET",
+            "LN",
+            "LOG",
+            "LOG10",
+            "MAKEARRAY",
+            "MAP",
+            "PEARSON",
+            "PHONETIC",
+            "REDUCE",
+            "SCAN",
+            "SEC",
+            "SECH",
+            "SIN",
+            "SINH",
+            "TAN",
+            "TANH",
+            "TRIMRANGE",
+        ];
+        let unchanged: HashSet<_> = unchanged.into_iter().collect();
+        let formulas = function_list();
+        let names: HashSet<_> = formulas.iter().filter_map(|row| row["name"].as_str()).collect();
+        for &name in &names {
+            assert!(aliases.contains(name) || unchanged.contains(name), "Russian formula name is unclassified: {name}");
+        }
+        for &name in &aliases {
+            assert!(names.contains(name), "Russian alias refers to an unsupported formula: {name}");
+        }
+        for &name in &unchanged {
+            assert!(!aliases.contains(name), "canonical spelling also has a Russian alias: {name}");
+        }
+    }
+
+    #[test]
+    fn spanish_formula_names_cover_the_supported_catalog() {
+        use gridcraft_formula::FormulaLocale;
+        use std::collections::{HashMap, HashSet};
+
+        let locale = FormulaLocale::Es;
+        let aliases: HashMap<_, _> = locale.aliases().iter().map(|(canonical, local)| (*canonical, *local)).collect();
+        assert_eq!(aliases.len(), locale.aliases().len(), "Spanish alias canonical names must be unique");
+
+        let formulas = function_list();
+        let names: HashSet<_> = formulas.iter().filter_map(|row| row["name"].as_str()).collect();
+        assert_eq!(names.len(), formulas.len(), "formula catalog contains duplicate or missing names");
+
+        for &name in &names {
+            match aliases.get(name) {
+                Some(&local) => {
+                    assert_eq!(locale.function_name(name), local, "{name}");
+                    assert_eq!(locale.canonical_name(local), name, "{name} = {local}");
+                }
+                None => {
+                    assert_eq!(locale.function_name(name), name, "unmapped Spanish formula must keep canonical name: {name}");
+                    assert_eq!(locale.canonical_name(name), name, "unmapped canonical spelling must remain recognized: {name}");
+                }
+            }
+        }
+        for &name in aliases.keys() {
+            assert!(names.contains(name), "Spanish alias refers to unsupported formula: {name}");
+        }
+    }
+
+    #[test]
+    fn localized_formula_aliases_target_supported_functions() {
+        use gridcraft_formula::FormulaLocale;
+        use std::collections::HashSet;
+
+        let formulas = function_list();
+        let names: HashSet<_> = formulas.iter().filter_map(|row| row["name"].as_str()).collect();
+        let locales = [
+            FormulaLocale::De,
+            FormulaLocale::Es,
+            FormulaLocale::Fr,
+            FormulaLocale::It,
+            FormulaLocale::Pl,
+            FormulaLocale::PtBr,
+            FormulaLocale::Ru,
+            FormulaLocale::Tr,
+        ];
+        let mut unsupported = Vec::new();
+        for &locale in &locales {
+            unsupported.extend(locale.aliases().iter().filter_map(|(canonical, _)| (!names.contains(canonical)).then_some((locale, *canonical))));
+            for &(canonical, localized) in locale.aliases() {
+                assert_eq!(locale.canonical_name(localized), canonical, "{locale:?} alias {localized}");
+            }
+        }
+        assert!(unsupported.is_empty(), "localized aliases target unsupported formulas: {unsupported:?}");
+    }
+
+    #[test]
     fn names_with_relative_references() {
         let mut s = Session::new();
         s.new_workbook();

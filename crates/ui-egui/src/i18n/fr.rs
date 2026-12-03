@@ -790,6 +790,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Paste formulas that refer to the copied cells" => "Coller des formules qui font référence aux cellules copiées",
         "OK" => "OK",
         "Data Table" => "Table de données",
+        "Data Table: With Legend Keys" => "Table de données avec symboles de légende",
+        "Data Table: No Legend Keys" => "Table de données sans symboles de légende",
+        "Data Table: None" => "Aucune table de données",
         "Show Data Table" => "Afficher la table de données",
         "Show Legend Keys" => "Afficher les symboles de légende",
         "Horizontal Borders" => "Bordures horizontales",
@@ -909,6 +912,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clustered Bar" => "Barres groupées",
         "Clustered Column" => "Histogramme groupé",
         "Color:" => "Couleur :",
+        "Hue" => "Teinte",
         "Column" => "Histogramme",
         "Column Width" => "Largeur de colonne",
         "Column chart" => "Histogramme",
@@ -1801,6 +1805,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "Cliquez une fois pour suivre. Cliquez et maintenez pour sélectionner cette cellule."
         }
         "Click to copy" => "Cliquez pour copier",
+        "Click to copy color values" => "Cliquez pour copier les valeurs de couleur",
+        "Showing color values in 0-255 gamma space" => "Affichage des valeurs de couleur dans l’espace gamma 0–255",
+        "Showing color values in 0-1 linear space" => "Affichage des valeurs de couleur dans l’espace linéaire 0–1",
         "Clipboard" => "Presse-papiers",
         "Close Window" => "Fermer la fenêtre",
         "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
