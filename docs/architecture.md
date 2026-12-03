@@ -18,7 +18,7 @@ including tests, 2026-10-10.
 | L1 | `functions` | ~13.4k | The function library: `FnSpec` registry (name, arity, category, scalar args, signature, description) and pure implementations; automatic array lifting |
 | L1 | `math` | ~1.1k | Equations: LaTeX laid out by RaTeX (MIT, pinned) into plain glyph, rule and path data, and LaTeX to Office Math; every entry point capped and panic-guarded |
 | L2 | `model` | ~2.2k | Workbook, sheets, copy-on-write cell store (64-row bands behind `Arc`), interned styles, names, tables, CF, validation, comments, charts, shapes, images, sparklines, print settings (paper names and sizes in `paper`, the one table file formats and print layout read), protection |
-| L2 | `calc` | ~2.9k | Evaluator (references, names, tables, LET/LAMBDA, special forms like OFFSET/INDIRECT/SUBTOTAL) and dependency-graph recalculation with dynamic arrays, spills and cycle detection; single-threaded |
+| L2 | `calc` | ~2.9k | Evaluator (references, names, tables, LET/LAMBDA, special forms like OFFSET/INDIRECT/SUBTOTAL) and dependency-graph recalculation with dynamic arrays, spills and cycle detection. Native builds schedule recalc by dependency level (`Graph::levels`); parallel levels use every processor by default (count 0), clamped at 64, via `formulas.calculationOptions` (`multiThreaded`, `threads`, stored as `concurrentCalc` / `concurrentManualCount`). Levels under 512 formulas, `RAND` / `RANDBETWEEN` / `RANDARRAY`, iterative calculation, cycles and WASM stay on one thread |
 | L2 | `xlsx` | ~10.7k | XLSX read/write (transitional and strict read), CSV/TSV, XLSB and ODS data import, PivotTable caches, DrawingML charts and drawings; byte slices only (WASM-safe); lenient reader that reports warnings |
 | L2 | `pdf` | ~1k | Small PDF 1.7 writer (14 standard fonts, vectors, images) for print and export |
 | L3 | `chart` | ~2.9k | Toolkit-free chart layout to drawing primitives, a rasterizer, sparklines |
@@ -26,7 +26,7 @@ including tests, 2026-10-10.
 | L6 | `ui-egui` | ~11.6k | Excel-style UI (title bar, QAT, ribbon, formula bar, virtualised grid, editor, tabs, status bar, dialogs, task panes, chart view) and the control channel |
 | L6 | `mcp` | ~1.4k | MCP server over stdio (hand-written JSON-RPC), headless or bridged to a running app |
 | L7 | `apps/gridcraft`, `apps/gridcraft-cli`, `apps/gridcraft-web` | ~2.2k | Desktop (eframe/wgpu), CLI (`info`, `convert`, `eval`, `cat`, `run`, `commands`, `functions`, `mcp`, `send`), web (WASM via trunk) |
-| — | `xtask` | — | `ci`, `parity`, `assets`, `layers`, `wasm`, `version`, `stats` |
+| — | `xtask` | — | `ci`, `bench`, `parity`, `assets`, `layers`, `wasm`, `version`, `stats` |
 
 ## Data flow
 
@@ -43,8 +43,11 @@ including tests, 2026-10-10.
    exceeds 128 MiB. The newest step remains undoable even if that step alone exceeds the budget.
    The estimate is a history policy, not a measure or hard cap of process memory.
 3. **Recalc** marks dependents of changed cells dirty through the dependency graph (with range
-   nodes for range dependents), evaluates in topological order, spills dynamic arrays and reports
-   `#SPILL!`/cycles. Volatile functions are always dirty.
+   nodes for range dependents). On native builds, dirty formulas are scheduled by dependency
+   level and a level runs on `std::thread::scope`, using every processor by default (count 0),
+   clamped at 64. A level under 512 formulas stays on one thread. `RAND`, `RANDBETWEEN`,
+   `RANDARRAY`, iterative calculation, cycles, `INDIRECT`, `OFFSET` and WASM stay on the caller.
+   Spills, `#SPILL!` and cycles are reported as before. Volatile functions are always dirty.
 4. **Rendering**: the egui grid reads display values (number formats applied in `engine/display.rs`)
    for the visible window only; charts render through `crates/chart` primitives.
 5. **Files**: `engine/io.rs` sniffs content (XLSX, XLSB, ODS) before trusting the extension and
@@ -263,15 +266,16 @@ rpm, tarball), FreeBSD, and web (WASM; WebGPU or WebGL2). Release workflows in
 
 ## Known architectural gaps
 
-- No threading in calc (see [hardware-parity.md](hardware-parity.md)).
+- Calc schedules dirty formulas in dependency levels on native builds. Every processor is used by default (thread count 0), clamped at 64, stored in the workbook as `concurrentCalc` / `concurrentManualCount` and set through `formulas.calculationOptions` (`multiThreaded`, `threads`). Formulas in a level that do not read each other statically run together; a level under 512 formulas stays on one thread. `RAND`, `RANDBETWEEN` and `RANDARRAY` stay on the main thread; iterative calculation, cycles and WASM stay on one thread (see [hardware-parity.md](hardware-parity.md)). Historical release bench on an Intel Xeon E5-2680 v3 @ 2.50GHz (8-thread cap at the time): median 46.373 ms for 100,000 independent dependents and 61.866 ms for 100,000 same-row SUMs. A 100,000-step serial chain took 230.038 ms and is recorded only.
 - No string catalog or text shaping (see [localization-parity.md](localization-parity.md)).
-- XLSX reader builds the whole workbook in memory; no streaming (#175).
+- Shared-string parts are parsed from the zip inflate and are not kept as a second buffer. Duplicate shared strings share one allocation. Worksheet rows go through `craft-xlsx`, which still inflates the part and stops at 512 MB, so a worksheet of about 612 MB (#175) does not open. Other parts stay fully buffered (512 MB each, 1 GB kept per package). Streamed shared-string parts are capped at 2 GB each and 4 GB streamed per package. A styles part of at least 100 MiB opens through `read_xlsx` (still buffered; a pivot cache of that size was not measured). A kept part past 512 MB, and a streamed shared-string part past 2 GB, are refused. A workbook past 16 million stored cells is refused.
 - Unmodelled XLSX parts are not carried through a save.
 
 ## Revision history
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-03 | minor | Large workbooks: shared strings stream up to 2 GB (`parse_xml_streaming`, 4,000,000 strings); worksheet parts stay on `craft-xlsx` and stop at 512 MB (#175). Native recalc schedules dependency levels on `std::thread::scope`, clamped at 64 |
 | 2026-11-13 | minor | Paper sizes: `model::paper` (`canonical`, `size_pt`, `for_size`) replaces the engine's `known_paper` and the XLSX alias list; an empty `PrintSettings::paper` means no paper is stated (no reader sets it yet); `for_size` picks the nearest paper; Statement, Envelope #10 and Envelope DL are accepted by Page Setup and Size |
 | 2026-11-13 | minor | Reference rewriting: `Workbook::rewrite_references` as the one walker for every reference-moving edit; rule formulas re-hosted by how their ranges moved and moved with a cut |
 | 2026-11-13 | minor | Formula printer dialects: a `Dialect` trait states how another syntax spells references, names, functions, booleans, separators and operators, and `print_with` prints through it (`print`/`print_r1c1` are the A1 and R1C1 dialects, output unchanged); `parse_tokens` builds an `Expr` from another tokenizer's tokens, with `Tok::Ref` for a reference it has already read (every accepted tree prints as text that parses back to it: refused off the grid, for a negative or non-finite number, a sheet name empty or holding `:`, a word or function name the A1 tokenizer would not read as one, a word before `(`, a trim operator, tokens after `Eof`, or any other tree whose printed text reads back differently (numbers compared as printed); spaces only intersect between operands; text and nesting bounded as formula text is; `Tok` is `#[non_exhaustive]`) |
@@ -286,4 +290,7 @@ rpm, tarball), FreeBSD, and web (WASM; WebGPU or WebGL2). Release workflows in
 | 2026-10-24 | minor | Macro engine on the building blocks (`macros/`, `cmd/macros.rs`) |
 | 2026-10-24 | minor | Engine building blocks for multi-command actions: undo groups, recording buffer, document trust, chunked hidden-name storage |
 | 2026-10-14 | minor | Document Undo's retained-cell-storage budget and latest-step guarantee |
+| 2026-10-21 | minor | Later the same day, no hot-path change: release bench on the same Intel Xeon E5-2680 v3 @ 2.50GHz, cap 8, median 48.043 ms and 71.120 ms. Serial chain 265.927 ms, recorded only. The 46.373 ms and 61.866 ms line stands |
+| 2026-10-21 | minor | Native parallel recalc used a fixed 8-thread cap at the time. Release bench on an Intel Xeon E5-2680 v3 @ 2.50GHz: median 46.373 ms and 61.866 ms. A styles part of at least 100 MiB opens; it stays buffered. A pivot cache of that size was not measured |
+| 2026-10-21 | minor | Native calc runs independent formula waves on up to 8 threads. Worksheet and shared-string XML stream from the zip. Dynamic formulas, iterative calculation, cycles and WASM stay single-threaded. Kept parts remain buffered |
 | 2026-10-10 | major | Created from the code on main: crates, layers, data flow, agent control, known gaps |
