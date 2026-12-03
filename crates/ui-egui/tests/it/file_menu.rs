@@ -164,7 +164,7 @@ fn save_actions_include_the_cell_draft_and_close_keeps_the_unsaved_prompt() {
     choose(&mut h, "Close");
     assert!(h.state().backstage.is_none());
     assert_eq!(h.state().session.documents().len(), 1);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+    assert!(h.state().framework_dialogs.is_open::<craft_ui::dialog::UnsavedChangesDialog>());
     assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(123.0));
 }
 
@@ -357,21 +357,40 @@ fn closing_the_window_asks_about_every_unsaved_workbook() {
 
     let sent = request_window_close(&mut h);
     assert!(sent.contains(&egui::ViewportCommand::CancelClose), "unsaved changes hold the window open: {sent:?}");
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+    assert!(h.state().framework_dialogs.is_open::<craft_ui::dialog::UnsavedChangesDialog>());
     let sent = click_commands(&mut h, "Cancel");
     assert!(!sent.contains(&egui::ViewportCommand::Close), "Cancel keeps the app open");
-    assert!(h.state().dialog.is_none());
+    assert!(!h.state().framework_dialogs.is_open::<craft_ui::dialog::UnsavedChangesDialog>());
     assert_eq!(h.state().session.documents().len(), 2, "Cancel keeps both workbooks");
 
     request_window_close(&mut h);
     let sent = click_commands(&mut h, "Don't Save");
     assert!(!sent.contains(&egui::ViewportCommand::Close), "the other workbook is still unsaved");
     assert_eq!(h.state().session.documents().len(), 1);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveChanges"), "then it asks about the next one");
+    assert!(h.state().framework_dialogs.is_open::<craft_ui::dialog::UnsavedChangesDialog>(), "then it asks about the next one");
     let sent = click_commands(&mut h, "Don't Save");
     assert!(sent.contains(&egui::ViewportCommand::Close), "once every workbook is answered the window closes: {sent:?}");
     let sent = request_window_close(&mut h);
     assert!(!sent.contains(&egui::ViewportCommand::CancelClose), "the close that follows is let through");
+}
+
+#[test]
+fn close_question_names_the_actions_in_the_platform_order() {
+    let mut h = harness(Services::default());
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+    h.state_mut().run("file.close", serde_json::json!({})).unwrap();
+    h.run_steps(2);
+    assert!(h.state().framework_dialogs.is_open::<craft_ui::dialog::UnsavedChangesDialog>());
+    let dont_save = h.get_by_role_and_label(egui::accesskit::Role::Button, "Don't Save").rect();
+    let cancel = h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").rect();
+    let save = h.get_by_role_and_label(egui::accesskit::Role::Button, "Save").rect();
+    // The order every Craft dialog uses on the platform: Save first on Windows; Don't Save, Cancel, Save elsewhere.
+    let platform_order = if cfg!(windows) {
+        save.min.x < dont_save.min.x && dont_save.min.x < cancel.min.x
+    } else {
+        dont_save.min.x < cancel.min.x && cancel.min.x < save.min.x
+    };
+    assert!(platform_order, "Don't Save {dont_save:?}, Cancel {cancel:?}, Save {save:?}");
 }
 
 #[test]
@@ -408,7 +427,7 @@ fn quitting_with_one_of_two_workbooks_unsaved_asks_once() {
 
     let sent = request_window_close(&mut h);
     assert!(sent.contains(&egui::ViewportCommand::CancelClose), "{sent:?}");
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+    assert!(h.state().framework_dialogs.is_open::<craft_ui::dialog::UnsavedChangesDialog>());
     assert_eq!(h.state().session.active_index(), 0, "the unsaved workbook comes forward");
     let sent = click_commands(&mut h, "Cancel");
     assert!(!sent.contains(&egui::ViewportCommand::Close), "Cancel stops the quit");
@@ -417,7 +436,7 @@ fn quitting_with_one_of_two_workbooks_unsaved_asks_once() {
     request_window_close(&mut h);
     let sent = click_commands(&mut h, "Don't Save");
     assert!(sent.contains(&egui::ViewportCommand::Close), "the saved workbook isn't asked about: {sent:?}");
-    assert!(h.state().dialog.is_none());
+    assert!(!h.state().framework_dialogs.is_open::<craft_ui::dialog::UnsavedChangesDialog>());
 }
 
 /// Book1 has a cell being typed when File › New runs (the macOS menu runs the command directly).

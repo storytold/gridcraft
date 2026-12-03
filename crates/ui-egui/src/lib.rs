@@ -362,9 +362,11 @@ pub struct SheetApp {
     /// The update check, the startup prompt and a running self-update (desktop only).
     #[cfg(not(target_arch = "wasm32"))]
     updates_rt: updates_ui::Runtime,
-    /// The framework dialogs GridCraft keeps as values (the update dialogs), run once per frame
-    /// after GridCraft's own UI in the root window's pass.
+    /// The framework dialogs GridCraft keeps as values (the update dialogs and the unsaved-changes
+    /// prompt), run once per frame after GridCraft's own UI in the root window's pass.
     pub framework_dialogs: craft_ui::dialog::DialogHost,
+    /// Which workbook and window the open `UnsavedChangesDialog` is asking about.
+    pub unsaved_prompt: Option<state::UnsavedPrompt>,
     /// Who GridCraft is to the framework's dialogs.
     framework_host: std::sync::Arc<craft_host::Host>,
 }

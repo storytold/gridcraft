@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 
+use craft_ui::dialog::UnsavedChangesDialog;
 use egui::{Context, RawInput, ViewportCommand, ViewportEvent, ViewportId, ViewportInfo};
 use gridcraft_engine::{Session, core::CellRef, core::Value};
 use gridcraft_ui_egui::doc_windows::DocWindows;
@@ -18,8 +19,8 @@ thread_local! {
     static INFOS: RefCell<egui::ViewportIdMap<ViewportInfo>> = RefCell::new(egui::ViewportIdMap::default());
     /// The viewport commands the app sent this frame.
     static SENT: RefCell<Vec<(ViewportId, ViewportCommand)>> = const { RefCell::new(Vec::new()) };
-    /// Input events for the root window's next frame (a key pressed in it).
-    static EVENTS: RefCell<Vec<egui::Event>> = const { RefCell::new(Vec::new()) };
+    /// Each viewport's input events for its next pass (a key pressed in that window).
+    static EVENTS: RefCell<egui::ViewportIdMap<Vec<egui::Event>>> = RefCell::new(egui::ViewportIdMap::default());
 }
 
 fn record(mut out: egui::FullOutput) {
@@ -30,6 +31,17 @@ fn record(mut out: egui::FullOutput) {
             s.extend(v.commands.iter().map(|c| (*id, c.clone())));
         }
     });
+}
+
+/// The events waiting for viewport `id`'s next pass.
+fn take_events(id: ViewportId) -> Vec<egui::Event> {
+    EVENTS.with(|e| e.borrow_mut().remove(&id).unwrap_or_default())
+}
+
+/// Presses `key` with `modifiers` in viewport `id`'s next pass.
+fn press(id: ViewportId, key: egui::Key, modifiers: egui::Modifiers) {
+    let event = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+    EVENTS.with(|e| e.borrow_mut().entry(id).or_default().push(event));
 }
 
 struct Desk {
@@ -49,6 +61,7 @@ impl Desk {
             let mut input = RawInput { viewport_id: id, ..RawInput::default() };
             input.viewports = INFOS.with(|i| i.borrow().clone());
             input.viewports.entry(id).or_default().parent = Some(viewport.ids.parent);
+            input.events = take_events(id);
             let mut cb = viewport.viewport_ui_cb;
             record(ctx.run_ui(input, |ui| cb(ui)));
         });
@@ -68,7 +81,7 @@ impl Desk {
         let mut input = RawInput { viewport_id: ViewportId::ROOT, ..RawInput::default() };
         input.viewports = INFOS.with(|i| i.borrow().clone());
         input.viewports.entry(ViewportId::ROOT).or_default();
-        input.events = EVENTS.with(|e| std::mem::take(&mut *e.borrow_mut()));
+        input.events = take_events(ViewportId::ROOT);
         let Desk { ctx, app, windows } = self;
         let mut act = Some(act);
         let out = ctx.clone().run_ui(input, |ui| {
@@ -104,15 +117,19 @@ impl Desk {
         sent
     }
 
-    /// Answers the Save Changes question showing in the active window, as its button does.
+    /// Answers the Save Changes question with its key (Enter Save, Escape Cancel, Cmd+D Don't
+    /// Save), pressed in the window of the workbook it asks about: the question shows there.
     fn answer(&mut self, answer: SaveAnswer) -> Vec<(ViewportId, ViewportCommand)> {
-        let mut sent = self.frame_with(|app, ctx| {
-            let d = app.dialog.take().unwrap_or_else(|| panic!("no question is showing"));
-            assert_eq!(d.name(), "saveChanges");
-            let quitting = d.values.get("quit").and_then(serde_json::Value::as_bool) == Some(true);
-            app.answer_save_changes(answer, quitting, ctx);
-        });
-        sent.extend(self.frames(2));
+        assert!(self.app.framework_dialogs.is_open::<UnsavedChangesDialog>(), "no question is showing");
+        let w = self.app.unsaved_prompt.as_ref().and_then(|p| p.window).expect("the question names its window");
+        let (key, modifiers) = match answer {
+            SaveAnswer::Save => (egui::Key::Enter, egui::Modifiers::NONE),
+            SaveAnswer::Cancel => (egui::Key::Escape, egui::Modifiers::NONE),
+            SaveAnswer::DontSave => (egui::Key::D, egui::Modifiers::COMMAND),
+        };
+        press(self.viewport(w), key, modifiers);
+        let sent = self.frames(3);
+        assert!(self.app.unsaved_prompt.as_ref().is_none_or(|p| p.window != Some(w)), "the question in window {w} was answered");
         sent
     }
 
@@ -123,9 +140,7 @@ impl Desk {
 
     /// The user presses `key` in the root window.
     fn key(&mut self, key: egui::Key) -> Vec<(ViewportId, ViewportCommand)> {
-        EVENTS.with(|e| {
-            e.borrow_mut().push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE })
-        });
+        press(ViewportId::ROOT, key, egui::Modifiers::NONE);
         let mut sent = self.frame_with(|_, _| {});
         sent.extend(self.frames(2));
         sent
@@ -202,7 +217,7 @@ fn closing_the_last_window_of_an_unsaved_workbook_asks_and_the_app_quits_after()
     let w = desk.window_of(0);
     let sent = desk.close(w);
     assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::CancelClose), "the window stays open to ask: {sent:?}");
-    assert_eq!(desk.app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+    assert!(desk.app.framework_dialogs.is_open::<UnsavedChangesDialog>());
     assert_eq!(desk.app.session.documents().len(), 1);
 
     let sent = desk.answer(SaveAnswer::Cancel);
@@ -244,17 +259,17 @@ fn quit_asks_about_each_unsaved_workbook_in_its_window_and_cancel_stops() {
     let sent = desk.frame_with(|app, ctx| app.request_quit(ctx));
     assert_eq!(desk.app.session.active_window(), Some(w1), "Book1's window comes forward to ask");
     assert!(sent_to(&sent, desk.viewport(w1), &ViewportCommand::Focus), "{sent:?}");
-    assert_eq!(desk.app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+    assert!(desk.app.framework_dialogs.is_open::<UnsavedChangesDialog>());
     let sent = desk.answer(SaveAnswer::Cancel);
     assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close), "Cancel stops the quit: {sent:?}");
     assert_eq!(desk.app.session.documents().len(), 2);
-    assert!(desk.app.dialog.is_none());
+    assert!(!desk.app.framework_dialogs.is_open::<UnsavedChangesDialog>());
 
     desk.frame_with(|app, ctx| app.request_quit(ctx));
     let sent = desk.answer(SaveAnswer::DontSave);
     assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close), "Book2 is still unsaved: {sent:?}");
     assert_eq!(desk.app.session.active_window(), Some(w2), "then Book2's window asks");
-    assert_eq!(desk.app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+    assert!(desk.app.framework_dialogs.is_open::<UnsavedChangesDialog>());
     let sent = desk.answer(SaveAnswer::DontSave);
     assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close), "both answered: the app quits: {sent:?}");
 }
@@ -268,7 +283,7 @@ fn a_quit_question_brings_its_window_to_the_front_from_the_background() {
     let w = desk.window_of(0);
 
     let sent = desk.frame_with(|app, ctx| app.request_quit(ctx));
-    assert_eq!(desk.app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+    assert!(desk.app.framework_dialogs.is_open::<UnsavedChangesDialog>());
     for cmd in [ViewportCommand::Visible(true), ViewportCommand::Minimized(false), ViewportCommand::Focus] {
         assert!(sent_to(&sent, desk.viewport(w), &cmd), "{cmd:?} missing: {sent:?}");
     }
@@ -517,9 +532,8 @@ fn quit_takes_over_a_workbook_close_waiting_on_the_macro_editor() {
     assert!(desk.app.macros.editor.is_none());
     // The quit asks about Book2 in its window, as the quit's question, not as a File › Close.
     assert_eq!(desk.app.session.active_window(), Some(w2));
-    let d = desk.app.dialog.as_ref().expect("Book2 is asked about");
-    assert_eq!(d.name(), "saveChanges");
-    assert_eq!(d.values.get("quit"), Some(&json!(true)), "{:?}", d.values);
+    assert!(desk.app.framework_dialogs.is_open::<UnsavedChangesDialog>(), "Book2 is asked about");
+    assert!(desk.app.unsaved_prompt.as_ref().is_some_and(|p| p.quitting));
     assert_eq!(desk.app.session.documents().len(), 2, "nothing closed before the answer");
 }
 
@@ -551,10 +565,8 @@ fn quit_with_a_draft_in_one_window_and_unsaved_cells_in_another_asks_in_order_an
     assert!(desk.app.macros.editor.is_none());
     // Book2 is asked about next, in its window, as the quit's question.
     assert_eq!(desk.app.session.active_window(), Some(w2), "the unsaved workbook's window comes forward");
-    let d = desk.app.dialog.as_ref().expect("Book2 is asked about");
-    assert_eq!(d.name(), "saveChanges");
-    assert_eq!(d.values.get("title").and_then(serde_json::Value::as_str), Some("Book2"));
-    assert_eq!(d.values.get("quit"), Some(&json!(true)), "{:?}", d.values);
+    assert!(desk.app.framework_dialogs.is_open::<UnsavedChangesDialog>(), "Book2 is asked about");
+    assert!(desk.app.unsaved_prompt.as_ref().is_some_and(|p| p.quitting));
     assert_eq!(desk.app.session.documents().len(), 2, "nothing closed before the answer");
     // Cancel: the quit stops with both windows and workbooks open; the discarded draft stays
     // discarded.

@@ -462,7 +462,6 @@ pub(super) const CORE: &[(&str, &str)] = &[
 pub(super) const DIALOGS: &[(&str, &str)] = &[
     ("OK", "OK"),
     ("Cancel", "キャンセル"),
-    ("Don't Save", "保存しない"),
     ("Open…", "開く…"),
     ("Show password", "パスワードの表示"),
     ("Start a new workbook", "新しいブックの作成"),
@@ -471,7 +470,6 @@ pub(super) const DIALOGS: &[(&str, &str)] = &[
     ("Gradebook", "成績表"),
     ("this workbook", "このブック"),
     ("This workbook", "このブック"),
-    ("Do you want to save the changes you made to {title}?", "{title} への変更を保存しますか?"),
     ("Save a copy as .{format}", ".{format} としてコピーを保存"),
     ("Select a chart first.", "先にグラフを選択してください。"),
     ("Text Box", "テキスト ボックス"),
@@ -522,7 +520,6 @@ pub(super) const DIALOGS: &[(&str, &str)] = &[
     ("Place Picture over Cells", "セルの上に画像を配置"),
     ("Pick From List", "リストから選択"),
     ("Save a Copy", "コピーを保存"),
-    ("Save Changes?", "変更を保存しますか?"),
     ("Shift cells right", "セルを右に移動"),
     ("Shift cells down", "セルを下に移動"),
     ("Shift cells left", "セルを左に移動"),

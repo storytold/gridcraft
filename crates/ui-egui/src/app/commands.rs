@@ -335,7 +335,7 @@ impl SheetApp {
             "ui.dialog" => {
                 let name = p.get("name").and_then(Json::as_str).unwrap_or("");
                 self.open_dialog(name, p.clone());
-                Ok(json!({"dialog": self.dialog.as_ref().map(|d| d.name())}))
+                Ok(json!({"dialog": self.open_dialog_name()}))
             }
             "ui.selectionMode" => {
                 // `{"mode": "extend"}` (F8), `"add"` (Shift+F8) or `"off"`; `{}` reports the mode.
@@ -481,6 +481,7 @@ impl SheetApp {
             }
             // The notice AutoSave holds back with: Save asks what the notice says.
             "saveLoss" => self.run_or_alert("file.save", json!({})),
+            "saveChanges" => self.open_unsaved_changes(&params),
             // File › Options (`file.options`) and the File tab itself open the Backstage view.
             "options" => self.open_backstage(backstage::Page::Options),
             "backstage" => {

@@ -19,6 +19,15 @@ pub enum SaveAnswer {
     Cancel,
 }
 
+/// Which workbook and window an open [`craft_ui::dialog::UnsavedChangesDialog`] is asking about,
+/// and whether answering it goes on to quit.
+#[derive(Clone, Debug)]
+pub struct UnsavedPrompt {
+    pub doc: u64,
+    pub window: Option<u64>,
+    pub quitting: bool,
+}
+
 /// How a save held back for an answer goes on.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SaveRequest {

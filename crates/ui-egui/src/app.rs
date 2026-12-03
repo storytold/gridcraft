@@ -93,6 +93,7 @@ impl SheetApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: Default::default(),
             framework_dialogs: Default::default(),
+            unsaved_prompt: None,
             framework_host: crate::framework::host(),
         }
     }
@@ -267,10 +268,13 @@ impl SheetApp {
         widgets::toast(self, &ctx);
         // Last, so its resize cursors win over the widgets under the window edges.
         ribbon::window_frame(self, &ctx);
-        // The update flow and the framework dialogs run once per frame, in the root window.
+        // The update flow runs once per frame, in the root window; the framework dialogs too, unless
+        // the unsaved-changes question asks about a workbook in another window: they show there.
+        #[cfg(not(target_arch = "wasm32"))]
         if ctx.viewport_id() == egui::ViewportId::ROOT {
-            #[cfg(not(target_arch = "wasm32"))]
             updates_ui::show(self, &ctx);
+        }
+        if self.framework_dialogs_here(&ctx) {
             self.run_framework_dialogs(ui);
         }
         self.flush_viewport_commands(&ctx);
@@ -300,6 +304,18 @@ impl SheetApp {
             self.synthetic_pending = false;
             self.synthetic_injected_at_pass = None;
         }
+    }
+
+    /// Whether a modal question is up and owns the keyboard: a GridCraft dialog or the shared
+    /// unsaved-changes question.
+    pub fn modal_open(&self) -> bool {
+        self.dialog.is_some() || self.unsaved_prompt.is_some()
+    }
+
+    /// The name of the open dialog, for automation: a GridCraft dialog's, or `saveChanges` while
+    /// the shared unsaved-changes question is up.
+    pub fn open_dialog_name(&self) -> Option<&str> {
+        self.dialog.as_ref().map(|d| d.name()).or_else(|| self.unsaved_prompt.as_ref().map(|_| "saveChanges"))
     }
 
     /// Current selection's top-left cell text as A1 (for the Name Box).

@@ -450,7 +450,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         // Dialogs, menus, context menus and tooltips.
         "OK" => "OK",
         "Cancel" => "Hủy",
-        "Don't Save" => "Không lưu",
         "Open…" => "Mở…",
         "Show password" => "Hiện mật khẩu",
         "Start a new workbook" => "Bắt đầu sổ làm việc mới",
@@ -459,7 +458,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Gradebook" => "Sổ điểm",
         "this workbook" => "sổ làm việc này",
         "This workbook" => "Sổ làm việc này",
-        "Do you want to save the changes you made to {title}?" => "Bạn có muốn lưu các thay đổi đã thực hiện cho {title} không?",
         "Save a copy as .{format}" => "Lưu bản sao dưới dạng .{format}",
         "Select a chart first." => "Hãy chọn một biểu đồ trước.",
         "Text Box" => "Hộp văn bản",
@@ -510,7 +508,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Place Picture over Cells" => "Đặt ảnh đè lên các ô",
         "Pick From List" => "Chọn từ danh sách",
         "Save a Copy" => "Lưu bản sao",
-        "Save Changes?" => "Lưu thay đổi?",
         "Shift cells right" => "Dịch các ô sang phải",
         "Shift cells down" => "Dịch các ô xuống dưới",
         "Shift cells left" => "Dịch các ô sang trái",

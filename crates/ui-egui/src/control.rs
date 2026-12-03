@@ -147,7 +147,8 @@ pub fn inspect(app: &SheetApp, ctx: &egui::Context) -> Json {
         "grid": app.grid.cells_rect.map(|c| json!([c.left(), c.top(), c.width(), c.height()])),
         "scroll": [v.scroll.x, v.scroll.y],
         "editor": app.editor.as_ref().map(|e| editor_json(app, e)),
-        "dialog": app.dialog.as_ref().map(|d| json!({"name": d.name, "title": d.title, "values": d.values, "tab": d.tab})),
+        "dialog": app.dialog.as_ref().map(|d| json!({"name": d.name, "title": d.title, "values": d.values, "tab": d.tab}))
+            .or_else(|| app.unsaved_prompt.as_ref().map(|p| json!({"name": "saveChanges", "values": {"quit": p.quitting}}))),
         "backstage": app.backstage.as_ref().map(|b| b.page.id()),
         "message": app.message.as_ref().map(|(t, m)| json!({"title": t, "text": m})),
         "selectedObject": app.selected_object,
@@ -339,7 +340,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
         }
         "ui.dialog" => {
             app.open_dialog(s("name").unwrap_or(""), p.clone());
-            ok(json!({"dialog": app.dialog.as_ref().map(|d| d.name.clone())}))
+            ok(json!({"dialog": app.open_dialog_name()}))
         }
         "ui.dialog.set" => match app.dialog.as_mut() {
             Some(d) => {
