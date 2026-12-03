@@ -1,6 +1,7 @@
 //! Shared dynamic UI error messages, translated by any language catalog. Captured workbook data is not translated or reinterpreted as a template.
 
 const TEMPLATES: &[&str] = &[
+    "We couldn't find what you were looking for: {what}",
     "{function} has too few arguments. Use {signature}",
     "{function} has too many arguments. Use {signature}",
     "no sheet named `{sheet}`",
@@ -96,6 +97,10 @@ mod tests {
         assert_eq!(format_message("prefix: bad number `abc`", super::super::Language::Ru), None);
         assert_eq!(format_message("bad number `abc` suffix", super::super::Language::Ru), None);
         assert_eq!(format_message("Printer Office: permission denied", super::super::Language::Ru), None);
+        assert_eq!(
+            format_message("We couldn't find what you were looking for: пп", super::super::Language::Ru),
+            Some("Ничего не найдено по запросу: пп".into())
+        );
     }
 
     /// A captured value that repeats the template's own backticks cannot be told from the

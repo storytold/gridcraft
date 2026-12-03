@@ -770,7 +770,8 @@ pub(crate) fn paint_overlays(input: OverlayInput<'_>) {
             |ui| {
                 egui::Frame::popup(ui.style()).fill(if cm.threaded { Color32::WHITE } else { Color32::from_rgb(0xFF, 0xFF, 0xE1) }).show(ui, |ui| {
                     ui.set_max_width(240.0);
-                    ui.label(egui::RichText::new(format!("{}:", cm.author)).strong().color(Color32::BLACK));
+                    let author = if cm.author == "GridCraft User" { app.ui.language.tr("GridCraft User") } else { &cm.author };
+                    ui.label(egui::RichText::new(format!("{author}:")).strong().color(Color32::BLACK));
                     ui.label(egui::RichText::new(&cm.text).color(Color32::BLACK));
                     for (a, t) in &cm.replies {
                         ui.separator();
@@ -784,7 +785,10 @@ pub(crate) fn paint_overlays(input: OverlayInput<'_>) {
     if let Some(h) = hover.and_then(|c| gridcraft_engine::links::cell_link(wb, si, c))
         && app.editor.is_none()
     {
-        let tip = h.tooltip.clone().unwrap_or_else(|| format!("{}\nClick once to follow. Click and hold to select this cell.", h.target));
+        let tip = h
+            .tooltip
+            .clone()
+            .unwrap_or_else(|| format!("{}\n{}", h.target, app.ui.language.tr("Click once to follow. Click and hold to select this cell.")));
         egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::unique("link_tip"), egui::PopupAnchor::Pointer).show(|ui| {
             ui.label(tip);
         });

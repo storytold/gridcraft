@@ -285,20 +285,21 @@ fn short(v: &Json) -> String {
 }
 
 /// The label of command `id` (`Set Cell`), or the id when it isn't a command.
-pub fn command_label(id: &str) -> String {
-    gridcraft_engine::find_command(id).map(|c| c.label.to_string()).unwrap_or_else(|| id.to_string())
+pub fn command_label(language: crate::i18n::Language, id: &str) -> String {
+    let label = gridcraft_engine::find_command(id).map(|c| c.label.to_string()).unwrap_or_else(|| id.to_string());
+    language.tr(&label).to_owned()
 }
 
 /// A step in one line: "Set D2 to =B2*C2", "Repeat for each row of Input.data".
-pub fn summary(st: &Step) -> String {
+pub fn summary(language: crate::i18n::Language, st: &Step) -> String {
     match &st.kind {
         StepKind::Command { id, params } => {
             let p = |k: &str| params.get(k).map(short);
             match (id.as_str(), p("cell"), p("input"), p("range")) {
-                ("cell.set", Some(c), Some(i), _) => format!("Set {c} to {i}"),
-                ("selection.set", _, _, Some(r)) => format!("Select {r}"),
+                ("cell.set", Some(c), Some(i), _) => language.tr_fill("Set {cell} to {input}", &[("cell", &c), ("input", &i)]),
+                ("selection.set", _, _, Some(r)) => language.tr_fill("Select {range}", &[("range", &r)]),
                 _ => {
-                    let label = command_label(id);
+                    let label = command_label(language, id);
                     let args: Vec<String> =
                         params.as_object().map(|o| o.iter().take(3).map(|(k, v)| format!("{k}: {}", short(v))).collect()).unwrap_or_default();
                     if args.is_empty() { label } else { format!("{label} · {}", args.join(", ")) }
@@ -306,7 +307,9 @@ pub fn summary(st: &Step) -> String {
             }
         }
         StepKind::Repeat { over, of, .. } => {
-            format!("Repeat for each {} of {}", if *of == RepeatOf::Rows { "row" } else { "column" }, if over.is_empty() { "…" } else { over })
+            let what = language.tr(if *of == RepeatOf::Rows { "row" } else { "column" });
+            let over = if over.is_empty() { "…" } else { over };
+            language.tr_fill("Repeat for each {what} of {over}", &[("what", what), ("over", over)])
         }
         StepKind::If { cell, op, value, .. } => {
             let op = match op {
@@ -316,17 +319,18 @@ pub fn summary(st: &Step) -> String {
                 CompareOp::Ge => "≥",
                 CompareOp::Lt => "<",
                 CompareOp::Le => "≤",
-                CompareOp::Empty => return format!("If {cell} is empty"),
-                CompareOp::NotEmpty => return format!("If {cell} isn't empty"),
-                CompareOp::Contains => "contains",
+                CompareOp::Empty => return language.tr_fill("If {cell} is empty", &[("cell", cell)]),
+                CompareOp::NotEmpty => return language.tr_fill("If {cell} isn't empty", &[("cell", cell)]),
+                CompareOp::Contains => language.tr("contains"),
             };
-            format!("If {cell} {op} {}", short(value))
+            let value = short(value);
+            language.tr_fill("If {cell} {op} {value}", &[("cell", cell), ("op", op), ("value", &value)])
         }
         StepKind::Stop { message, .. } => {
             if message.is_empty() {
-                "Stop".into()
+                language.tr("Stop").to_owned()
             } else {
-                format!("Stop: {message}")
+                language.tr_fill("Stop: {message}", &[("message", message)])
             }
         }
     }
@@ -356,22 +360,22 @@ pub fn category(st: &Step) -> (Icon, Cat) {
 
 /// Problems the editor can see without running: an unknown command, one a macro may not run,
 /// one that needs a permission the macro doesn't list, a Repeat or If with nothing to work on.
-pub fn static_error(m: &Macro, st: &Step) -> Option<String> {
+pub fn static_error(language: crate::i18n::Language, m: &Macro, st: &Step) -> Option<String> {
     match &st.kind {
         StepKind::Command { id, params } => {
             if gridcraft_engine::find_command(id).is_none() {
-                return Some(format!("There is no command “{id}”."));
+                return Some(language.tr_fill("There is no command “{id}”.", &[("id", id)]));
             }
             match macro_policy(id, params, gridcraft_engine::Trust::Local) {
-                Policy::Deny(why) => Some(format!("{id} can't run in a macro: {why}.")),
+                Policy::Deny(why) => Some(language.tr_fill("{id} can't run in a macro: {why}.", &[("id", id), ("why", language.tr(&why))])),
                 Policy::NeedsPermission(what) if !m.permissions.iter().any(|p| p == id) => {
-                    Some(format!("{id} {what}: the macro must list it in its permissions."))
+                    Some(language.tr_fill("{id} {what}: the macro must list it in its permissions.", &[("id", id), ("what", language.tr(&what))]))
                 }
                 _ => None,
             }
         }
-        StepKind::Repeat { over, .. } if over.trim().is_empty() => Some("Choose the range to repeat over.".into()),
-        StepKind::If { cell, .. } if cell.trim().is_empty() => Some("Choose the cell to test.".into()),
+        StepKind::Repeat { over, .. } if over.trim().is_empty() => Some(language.tr("Choose the range to repeat over.").into()),
+        StepKind::If { cell, .. } if cell.trim().is_empty() => Some(language.tr("Choose the cell to test.").into()),
         _ => None,
     }
 }
@@ -1110,7 +1114,7 @@ fn prompts(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor, open: &mut 
             ui.label(crate::i18n::current(ui.ctx()).tr("Keep the changes the macro has made so far? They are one undo step either way."));
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Cancel").clicked() || crate::framework::escape_pressed(ui.ctx()) {
+                if ui.button(crate::i18n::current(ui.ctx()).tr("Cancel")).clicked() || crate::framework::escape_pressed(ui.ctx()) {
                     answer = Some(None);
                 }
                 if ui.button(crate::i18n::current(ui.ctx()).tr("Undo Changes")).clicked() {
@@ -1144,10 +1148,11 @@ fn prompts(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor, open: &mut 
         let mut answer: Option<Option<bool>> = None;
         egui::Modal::new(Id::unique("gridcraft.macro_editor.close")).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(egui::RichText::new(format!("Save changes to macro “{}”?", ed.draft.name)).strong());
+            let language = crate::i18n::current(ui.ctx());
+            ui.label(egui::RichText::new(language.tr_fill("Save changes to macro “{name}”?", &[("name", &ed.draft.name)])).strong());
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Cancel").clicked() || crate::framework::escape_pressed(ui.ctx()) {
+                if ui.button(crate::i18n::current(ui.ctx()).tr("Cancel")).clicked() || crate::framework::escape_pressed(ui.ctx()) {
                     answer = Some(None);
                 }
                 if ui.button(crate::i18n::current(ui.ctx()).tr("Don't Save")).clicked() {
@@ -1290,36 +1295,36 @@ fn sep(ui: &mut Ui, t: &Tokens) {
 /// Where the run is (while debugging) or what the last check, run or debug session said, with
 /// the overlay legend.
 fn status_line(app: &SheetApp, ui: &mut Ui, ed: &Editor, t: &Tokens) {
+    let language = crate::i18n::current(ui.ctx());
     if let Some(st) = &ed.debug {
         let cur = &st["current"];
         let step = cur["step"].as_str().unwrap_or("");
         let what = match cur["kind"].as_str() {
-            Some("command") => command_label(cur["command"].as_str().unwrap_or("")),
-            Some(k) => k.to_string(),
+            Some("command") => command_label(language, cur["command"].as_str().unwrap_or("")),
+            Some(k) => language.tr(k).to_owned(),
             None => String::new(),
         };
-        let mut head = format!("Paused before step {step} · {what}");
+        let mut head = language.tr_fill("Paused before step {step} · {what}", &[("step", step), ("what", &what)]);
         if let (Some(at), Some(of)) = (cur["iteration"]["at"].as_u64(), cur["iteration"]["of"].as_u64()) {
-            head.push_str(&format!(" · pass {at} of {of}"));
+            let (at, of) = (at.to_string(), of.to_string());
+            head.push_str(&language.tr_fill(" · pass {at} of {of}", &[("at", &at), ("of", &of)]));
         }
         if st["atBreakpoint"] == true {
-            head.push_str(" · at a breakpoint");
+            head.push_str(language.tr(" · at a breakpoint"));
         }
         ui.label(egui::RichText::new(head).strong().color(t.text));
         let resolved = cur.get("params").or(cur.get("over")).or(cur.get("cell")).map(|p| p.to_string());
         if let Some(p) = resolved {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(crate::i18n::current(ui.ctx()).tr("Runs with:")).color(t.text_dim));
+                ui.label(egui::RichText::new(language.tr("Runs with:")).color(t.text_dim));
                 ui.add(egui::Label::new(egui::RichText::new(p).monospace().color(t.text)).truncate());
             });
         } else if let Some(e) = cur["paramsError"].as_str() {
             ui.label(egui::RichText::new(e).color(t.danger));
         }
         let changed: Vec<&str> = st["changed"].as_array().into_iter().flatten().filter_map(Json::as_str).take(6).collect();
-        ui.label(
-            egui::RichText::new(format!("Changed so far: {}", if changed.is_empty() { "nothing".into() } else { changed.join(", ") }))
-                .color(t.text_dim),
-        );
+        let cells = if changed.is_empty() { language.tr("nothing").to_owned() } else { changed.join(", ") };
+        ui.label(egui::RichText::new(language.tr_fill("Changed so far: {cells}", &[("cells", &cells)])).color(t.text_dim));
     } else if let Some(text) = &ed.outcome {
         let bad = !ed.errors.is_empty() || ed.check.as_ref().is_some_and(|c| c["ok"] == false);
         ui.add(egui::Label::new(egui::RichText::new(text).color(if bad { t.danger } else { t.text })).wrap());
@@ -1362,6 +1367,7 @@ struct StepDrag {
 /// Draws ordered macro steps and their selection, breakpoint and execution-state controls.
 fn step_list(app: &mut SheetApp, ui: &mut Ui, ed: &mut Editor, debugging: bool) {
     let t = Tokens::get(ui.ctx());
+    let language = crate::i18n::current(ui.ctx());
     let mut list = Vec::new();
     rows(&ed.draft.steps, "", 0, &mut list);
     if list.is_empty() {
@@ -1427,14 +1433,16 @@ fn step_list(app: &mut SheetApp, ui: &mut Ui, ed: &mut Editor, debugging: bool) 
             p.text(pos2(rect.left() + 48.0, rect.center().y), egui::Align2::RIGHT_CENTER, &row.key, theme::ui_font(11.5), t.text_dim);
             let (icon, cat) = category(&st);
             icons::paint(p, Rect::from_center_size(pos2(rect.left() + 62.0 + indent, rect.center().y), vec2(16.0, 16.0)), icon, t.cat(cat));
-            let text = summary(&st);
+            let text = summary(language, &st);
             let text_color = if st.enabled { t.text } else { t.text_disabled };
             let text_left = rect.left() + 76.0 + indent;
             let text_clip = Rect::from_min_max(pos2(text_left, rect.top()), pos2(rect.right() - 46.0, rect.bottom()));
             p.with_clip_rect(text_clip).text(pos2(text_left, rect.center().y), egui::Align2::LEFT_CENTER, &text, theme::ui_font(12.5), text_color);
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Step {}: {text}", row.key)));
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, language.tr_fill("Step {step}: {text}", &[("step", &row.key), ("text", &text)]))
+            });
             // Error marker.
-            let error = ed.errors.get(&row.key).cloned().or_else(|| static_error(&ed.draft, &st));
+            let error = ed.errors.get(&row.key).map(|e| language.tr_error(e)).or_else(|| static_error(language, &ed.draft, &st));
             if let Some(err) = error {
                 let c = pos2(rect.right() - 36.0, rect.center().y);
                 p.circle_filled(c, 7.0, t.danger);
@@ -1654,9 +1662,10 @@ fn picker(ui: &mut Ui, ed: &mut Editor) {
 
 /// Draws the selected step inspector and switches between details, inputs and output.
 fn inspector(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor, debugging: bool) {
+    let language = crate::i18n::current(ui.ctx());
     ui.horizontal_wrapped(|ui| {
         for (tab, label) in [(Tab::Step, "Details"), (Tab::Inputs, "Inputs"), (Tab::Output, "Output")] {
-            if ui.selectable_label(ed.tab == tab, app.ui.language.tr(label)).clicked() {
+            if ui.selectable_label(ed.tab == tab, language.tr(label)).clicked() {
                 ed.tab = tab;
             }
         }
@@ -1808,17 +1817,16 @@ fn ref_field(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor, (
 /// Edits the selected draft step according to its command or control-flow kind.
 fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
     let t = Tokens::get(ui.ctx());
+    let language = crate::i18n::current(ui.ctx());
     let Some(path) = ed.selected.clone() else {
         ui.label(egui::RichText::new(crate::i18n::current(ui.ctx()).tr("Select a step to see its settings.")).color(t.text_dim));
         return;
     };
     let Some(st) = step_at(&ed.draft.steps, &path) else {
+        let cond = language.tr(if path.ends_with("then") { "true" } else { "false" });
         ui.label(
-            egui::RichText::new(format!(
-                "Steps here run when the If is {}. Add Step puts a step in this branch.",
-                if path.ends_with("then") { "true" } else { "false" }
-            ))
-            .color(t.text_dim),
+            egui::RichText::new(language.tr_fill("Steps here run when the If is {cond}. Add Step puts a step in this branch.", &[("cond", cond)]))
+                .color(t.text_dim),
         );
         return;
     };
@@ -1828,12 +1836,12 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
         let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
         icons::paint(ui.painter(), r, icon, t.cat(cat));
         let title = match &st.kind {
-            StepKind::Command { id, .. } => command_label(id),
-            StepKind::Repeat { .. } => "Repeat".into(),
-            StepKind::If { .. } => "If".into(),
-            StepKind::Stop { .. } => "Stop".into(),
+            StepKind::Command { id, .. } => command_label(language, id),
+            StepKind::Repeat { .. } => language.tr("Repeat").into(),
+            StepKind::If { .. } => language.tr("If").into(),
+            StepKind::Stop { .. } => language.tr("Stop").into(),
         };
-        ui.label(egui::RichText::new(format!("Step {path} · {title}")).strong());
+        ui.label(egui::RichText::new(language.tr_fill("Step {path} · {title}", &[("path", &path), ("title", &title)])).strong());
         if let StepKind::Command { id, .. } = &st.kind {
             ui.label(egui::RichText::new(id).monospace().color(t.text_dim));
             if ui.small_button(crate::i18n::current(ui.ctx()).tr("Change…")).clicked() {
@@ -1844,8 +1852,8 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
     let mut enabled = st.enabled;
     let mut bp = st.breakpoint;
     ui.horizontal(|ui| {
-        let a = ui.checkbox(&mut enabled, "Enabled").changed();
-        let b = ui.checkbox(&mut bp, "Breakpoint").changed();
+        let a = ui.checkbox(&mut enabled, language.tr("Enabled")).changed();
+        let b = ui.checkbox(&mut bp, language.tr("Breakpoint")).changed();
         if (a || b)
             && let Some(s) = step_mut(&mut ed.draft.steps, &path)
         {
@@ -1854,24 +1862,24 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
             ed.dirty = true;
         }
     });
-    if let Some(e) = ed.errors.get(&path).cloned().or_else(|| static_error(&ed.draft, &st)) {
+    if let Some(e) = ed.errors.get(&path).map(|e| language.tr_error(e)).or_else(|| static_error(language, &ed.draft, &st)) {
         ui.label(egui::RichText::new(e).color(t.danger));
     }
     ui.add_space(4.0);
     match st.kind.clone() {
         StepKind::Command { id, params } => command_fields(app, ui, d, ed, &path, &id, &params, in_repeat),
         StepKind::Repeat { over, of, max, .. } => {
-            ui.label(crate::i18n::current(ui.ctx()).tr("For each"));
+            ui.label(language.tr("For each"));
             let mut of2 = of;
             ui.horizontal(|ui| {
-                ui.radio_value(&mut of2, RepeatOf::Rows, "row");
-                ui.radio_value(&mut of2, RepeatOf::Columns, "column");
-                ui.label(crate::i18n::current(ui.ctx()).tr("of:"));
+                ui.radio_value(&mut of2, RepeatOf::Rows, language.tr("row"));
+                ui.radio_value(&mut of2, RepeatOf::Columns, language.tr("column"));
+                ui.label(language.tr("of:"));
             });
             ref_field(app, ui, d, ed, (&path, "over"), &over, in_repeat);
             let mut max2 = max;
             ui.horizontal(|ui| {
-                ui.label(crate::i18n::current(ui.ctx()).tr("At most"));
+                ui.label(language.tr("At most"));
                 ui.add(egui::DragValue::new(&mut max2).range(1..=100_000));
                 ui.label(crate::i18n::current(ui.ctx()).tr("times"));
             });
@@ -1883,13 +1891,11 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
                 ed.dirty = true;
             }
             ui.label(
-                egui::RichText::new(crate::i18n::current(ui.ctx()).tr("Inside, Row (or Column) stands for the current one, e.g. Row.right."))
-                    .small()
-                    .color(t.text_dim),
+                egui::RichText::new(language.tr("Inside, Row (or Column) stands for the current one, e.g. Row.right.")).small().color(t.text_dim),
             );
         }
         StepKind::If { cell, op, value, .. } => {
-            ui.label(crate::i18n::current(ui.ctx()).tr("If cell"));
+            ui.label(language.tr("If cell"));
             ref_field(app, ui, d, ed, (&path, "cell"), &cell, in_repeat);
             let mut op2 = op;
             let ops = [
@@ -1934,7 +1940,7 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
             let (mut m, mut rb) = (message.clone(), rollback);
             ui.label(crate::i18n::current(ui.ctx()).tr("Message:"));
             let a = ui.add(egui::TextEdit::singleline(&mut m).desired_width(f32::INFINITY).id_salt(("me_stop", &path))).changed();
-            let b = ui.checkbox(&mut rb, "Undo what the macro did before stopping").changed();
+            let b = ui.checkbox(&mut rb, language.tr("Undo what the macro did before stopping")).changed();
             if (a || b)
                 && let Some(StepKind::Stop { message, rollback }) = step_mut(&mut ed.draft.steps, &path).map(|s| &mut s.kind)
             {
@@ -2556,22 +2562,30 @@ mod tests {
     #[test]
     fn summaries_and_categories() {
         let s = steps();
-        assert_eq!(summary(&s[0]), "Set A1 to x");
-        assert_eq!(summary(&s[1]), "Repeat for each row of Input");
-        assert_eq!(summary(&s[2]), "If B1 is empty");
+        assert_eq!(summary(crate::i18n::Language::En, &s[0]), "Set A1 to x");
+        assert_eq!(summary(crate::i18n::Language::En, &s[1]), "Repeat for each row of Input");
+        assert_eq!(summary(crate::i18n::Language::En, &s[2]), "If B1 is empty");
+        assert_eq!(summary(crate::i18n::Language::Ru, &s[0]), "Задать для A1 значение x");
+        assert_eq!(summary(crate::i18n::Language::Ru, &s[1]), "Повторять для каждого элемента диапазона Input (тип: строка)");
+        assert_eq!(summary(crate::i18n::Language::Ru, &s[2]), "Если ячейка B1 пуста");
         assert_eq!(category(&s[0]), (Icon::Sheet, Cat::Blue));
         assert_eq!(category(&s[1]).1, Cat::Purple);
         let long = Step::command("home.bold", json!({"range": "A1:B2"}));
-        assert!(summary(&long).contains("range: A1:B2"), "{}", summary(&long));
+        assert!(summary(crate::i18n::Language::En, &long).contains("range: A1:B2"));
     }
 
     #[test]
     fn static_errors_flag_unknown_and_denied_commands() {
         let m = Macro::default();
-        assert!(static_error(&m, &Step::command("no.such", json!({}))).is_some_and(|e| e.contains("no command")));
-        assert!(static_error(&m, &Step::command("file.save", json!({}))).is_some_and(|e| e.contains("can't run in a macro")));
-        assert!(static_error(&m, &Step::command("data.getData", json!({"path": "/tmp/x.csv"}))).is_some_and(|e| e.contains("permissions")));
-        assert_eq!(static_error(&m, &Step::command("cell.set", json!({"cell": "A1"}))), None);
+        assert!(static_error(crate::i18n::Language::En, &m, &Step::command("no.such", json!({}))).is_some_and(|e| e.contains("no command")));
+        assert!(
+            static_error(crate::i18n::Language::En, &m, &Step::command("file.save", json!({}))).is_some_and(|e| e.contains("can't run in a macro"))
+        );
+        assert!(
+            static_error(crate::i18n::Language::En, &m, &Step::command("data.getData", json!({"path": "/tmp/x.csv"})))
+                .is_some_and(|e| e.contains("permissions"))
+        );
+        assert_eq!(static_error(crate::i18n::Language::En, &m, &Step::command("cell.set", json!({"cell": "A1"}))), None);
     }
 
     #[test]

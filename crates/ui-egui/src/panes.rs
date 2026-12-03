@@ -77,7 +77,8 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
                         let _ = app.run("selection.set", json!({"cell": cell}));
                         app.grid.ensure_visible = true;
                     }
-                    ui.label(egui::RichText::new(&c.author).color(t.text_dim));
+                    let author = if c.author == "GridCraft User" { crate::i18n::current(ui.ctx()).tr("GridCraft User") } else { &c.author };
+                    ui.label(egui::RichText::new(author).color(t.text_dim));
                     if c.resolved {
                         ui.label(egui::RichText::new(crate::i18n::current(ui.ctx()).tr("Resolved")).small().color(t.accent));
                     }

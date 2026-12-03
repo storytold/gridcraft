@@ -221,8 +221,9 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
             }
         }
         ui.separator();
-        ui.label("Sort");
-        egui::ComboBox::from_id_salt("credits_sort").selected_text(v.key.label().0).show_ui(ui, |ui| {
+        let language = crate::i18n::current(ui.ctx());
+        ui.label(language.tr("Sort"));
+        egui::ComboBox::from_id_salt("credits_sort").selected_text(language.tr(v.key.label().0)).show_ui(ui, |ui| {
             for k in SortKey::ALL {
                 if ui.selectable_label(v.key == k, crate::i18n::current(ui.ctx()).tr(k.label().0)).clicked() {
                     v.key = k;

@@ -372,6 +372,9 @@ impl Language {
         if let Some(translated) = self.translation(&message) {
             return translated.to_owned();
         }
+        if message.starts_with("missing `") && message.ends_with('`') {
+            return self.tr("A required field is missing.").to_owned();
+        }
         error_templates::format_message(&message, self).unwrap_or_else(|| original_parameters.map_or(message, str::to_owned))
     }
 
@@ -1198,13 +1201,16 @@ mod russian_tests {
             assert_eq!(language.tr_error("command `data.showLevels`: Untranslated outline failure {value}"), "Untranslated outline failure {value}");
         }
         assert_eq!(Language::Ru.tr_error("invalid parameters for `chart`: Select a chart first."), Language::Ru.tr("Select a chart first."));
-        assert_eq!(Language::Ru.tr_error("invalid parameters for `cell.set`: missing `cell`"), "Не указан параметр `cell`");
+        assert_eq!(Language::Ru.tr_error("invalid parameters for `cell.set`: missing `cell`"), "Не указана ячейка.");
     }
 
     /// Checks Russian diagnostics remove command wrappers while preserving captured names and unknown messages.
     #[test]
     fn russian_error_messages_preserve_data_and_clean_command_wrappers() {
         let ru = Language::Ru;
+        assert_eq!(ru.tr_error("Choose where to move or copy the sheet."), "Укажите, куда переместить или скопировать лист.");
+        assert_eq!(ru.tr_error("We couldn't find what you were looking for: пп"), "Ничего не найдено по запросу: пп");
+        assert_eq!(ru.tr_error("invalid parameters for `misc.command`: missing `mysteryField`"), "Не заполнено обязательное поле.");
         let syntax = ru.tr_error("There's a problem with this formula: expected `,` or `)`, found Semicolon");
         assert!(syntax.starts_with("Ошибка в формуле:"));
         assert!(!syntax.contains("Semicolon"));
@@ -1219,6 +1225,8 @@ mod russian_tests {
         assert_eq!(ru.tr_error("Sheet|Unknown failure"), "Sheet|Unknown failure");
         let mut session = gridcraft_engine::Session::new();
         session.new_workbook();
+        let move_error = session.execute("sheet.move", serde_json::json!({})).unwrap_err().to_string();
+        assert_eq!(ru.tr_error(&move_error), "Укажите, куда переместить или скопировать лист.");
         let error = session.execute("cell.set", serde_json::json!({"cell":"A1","input":"=SUM()"})).unwrap_err().to_string();
         let translated = ru.tr_error(&error);
         assert!(translated.contains(ru.formula_locale().function_name("SUM")), "{translated}");

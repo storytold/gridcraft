@@ -715,7 +715,7 @@ fn number_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
 /// Builds the conditional-formatting menu and dispatches its selected rule command.
 fn cf_menu(app: &mut SheetApp, ui: &mut Ui) {
     let lang = app.ui.language;
-    ui.menu_button("Highlight Cells Rules", |ui| {
+    ui.menu_button(lang.tr("Highlight Cells Rules"), |ui| {
         for (label, op) in [("Greater Than…", "greater"), ("Less Than…", "less"), ("Between…", "between"), ("Equal To…", "equal")] {
             if ui.button(lang.tr(label)).clicked() {
                 app.open_dialog("cfQuick", json!({"type": "cellIs", "operator": op, "title": label}));
@@ -787,7 +787,7 @@ fn cf_menu(app: &mut SheetApp, ui: &mut Ui) {
         }
     });
     ui.separator();
-    if ui.button("New Rule…").clicked() {
+    if ui.button(lang.tr("New Rule…")).clicked() {
         app.open_dialog("newFormattingRule", json!({}));
     }
     ui.menu_button(lang.tr("Clear Rules"), |ui| {

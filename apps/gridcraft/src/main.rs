@@ -266,6 +266,16 @@ fn icon() -> Option<egui::IconData> {
     Some(egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() })
 }
 
+/// Creates the desktop's initial blank book after preferences load; supplied documents are kept.
+fn ensure_startup_workbook(app: &mut SheetApp) {
+    let language = app.ui.language;
+    if app.session.documents().is_empty()
+        && let Err(error) = app.run("file.new", json!({"bookPrefix": language.tr("Book"), "sheetPrefix": language.tr("Sheet")}))
+    {
+        log::warn!("new workbook: {error}");
+    }
+}
+
 fn initialize_nightly_process_identity() -> Result<(), process_identity::IdentityError> {
     process_identity::initialize(
         build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1,
@@ -737,5 +747,28 @@ mod launch_separator_tests {
         assert!(!refusal_dialog(BuildFlavor::NightlyV1, true, true), "macOS has no run loop yet: the modal would hang");
         assert!(!refusal_dialog(BuildFlavor::NightlyV1, false, false), "a headless session has no box");
         assert!(!refusal_dialog(BuildFlavor::Stable, true, false), "only a nightly refusal explains itself in a box");
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    /// Saved interface language applies on launch, while existing documents are never renamed or replaced.
+    #[test]
+    fn startup_workbook_uses_loaded_language_and_keeps_existing_documents() {
+        let mut app = gridcraft_ui_egui::SheetApp::new(gridcraft_engine::Session::new(), Default::default());
+        app.ui.language = gridcraft_ui_egui::i18n::Language::Ru;
+        super::ensure_startup_workbook(&mut app);
+        assert_eq!(app.session.active().unwrap().title, "Книга1");
+        assert_eq!(app.session.active().unwrap().wb.active().unwrap().name, "Лист1");
+        super::ensure_startup_workbook(&mut app);
+        assert_eq!(app.session.documents().len(), 1);
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook_named("Existing", "Data");
+        let mut app = gridcraft_ui_egui::SheetApp::new(session, Default::default());
+        app.ui.language = gridcraft_ui_egui::i18n::Language::Ru;
+        super::ensure_startup_workbook(&mut app);
+        assert_eq!(app.session.documents().len(), 1);
+        assert_eq!(app.session.active().unwrap().title, "Existing1");
+        assert_eq!(app.session.active().unwrap().wb.active().unwrap().name, "Data1");
     }
 }

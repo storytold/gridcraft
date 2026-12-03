@@ -887,12 +887,12 @@ pub fn ribbon_tab(app: &mut SheetApp, ui: &mut egui::Ui) {
         egui::Popup::menu(&r).show(|ui| {
             let presets: [(String, &str); 7] = [
                 (tr(app, "(none)").to_string(), ""),
-                ("Page 1".into(), "&CPage &P"),
-                ("Page 1 of ?".into(), "&CPage &P of &N"),
+                (tr(app, "Page 1").to_string(), "&CPage &P"),
+                (tr(app, "Page 1 of ?").to_string(), "&CPage &P of &N"),
                 (sheet_name.clone(), "&C&A"),
                 (file.clone(), "&C&F"),
-                (format!("{sheet_name}, Page 1"), "&C&A, Page &P"),
-                (format!("{file}, Page 1"), "&C&F, Page &P"),
+                (app.ui.language.tr_fill("{sheet}, Page 1", &[("sheet", &sheet_name)]), "&C&A, Page &P"),
+                (app.ui.language.tr_fill("{file}, Page 1", &[("file", &file)]), "&C&F, Page &P"),
             ];
             for (text, spec) in presets {
                 if ui.button(text).clicked() {
@@ -930,23 +930,25 @@ pub fn ribbon_tab(app: &mut SheetApp, ui: &mut egui::Ui) {
         app.session.active().and_then(|d| d.wb.sheet(app.grid.hf_edit.as_ref().map_or(0, |e| e.sheet))).map_or((false, false, true, true), |s| {
             (s.print.different_first, s.print.different_odd_even, s.print.hf_scale_with_doc, s.print.hf_align_with_margins)
         });
-    ui.vertical(|ui| {
-        let (mut f, mut o) = (first, odd_even);
-        if ui.checkbox(&mut f, tr(app, "Different First Page")).changed() {
-            set_option(app, "differentFirst", f);
-        }
-        if ui.checkbox(&mut o, tr(app, "Different Odd & Even Pages")).changed() {
-            set_option(app, "differentOddEven", o);
-        }
-    });
-    ui.vertical(|ui| {
-        let (mut sd, mut am) = (scale_doc, align);
-        if ui.checkbox(&mut sd, tr(app, "Scale with Document")).changed() {
-            set_option(app, "scaleWithDoc", sd);
-        }
-        if ui.checkbox(&mut am, tr(app, "Align with Page Margins")).changed() {
-            set_option(app, "alignWithMargins", am);
-        }
+    ui.horizontal_wrapped(|ui| {
+        ui.vertical(|ui| {
+            let (mut f, mut o) = (first, odd_even);
+            if ui.checkbox(&mut f, tr(app, "Different First Page")).changed() {
+                set_option(app, "differentFirst", f);
+            }
+            if ui.checkbox(&mut o, tr(app, "Different Odd & Even Pages")).changed() {
+                set_option(app, "differentOddEven", o);
+            }
+        });
+        ui.vertical(|ui| {
+            let (mut sd, mut am) = (scale_doc, align);
+            if ui.checkbox(&mut sd, tr(app, "Scale with Document")).changed() {
+                set_option(app, "scaleWithDoc", sd);
+            }
+            if ui.checkbox(&mut am, tr(app, "Align with Page Margins")).changed() {
+                set_option(app, "alignWithMargins", am);
+            }
+        });
     });
 }
 

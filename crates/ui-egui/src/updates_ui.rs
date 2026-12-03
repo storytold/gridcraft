@@ -4,8 +4,9 @@
 //! [`DialogHost`](craft_ui::dialog::DialogHost).
 
 use craft_ui::dialog::DialogResult;
-use craft_update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
+use craft_update::stack_dialogs::{CheckChoice, UpdateCheckDialog, UpdateWords};
 use craft_update::updater::{Action, Status, Updater};
+use craft_ui::runtime::env::{Label, WordTemplate};
 
 use crate::{SheetApp, i18n::Language};
 
@@ -16,6 +17,39 @@ thread_local! {
 /// Translates the shared updater UI using the language of the window drawing it.
 fn translate_update(text: &str, args: &[(&str, &str)]) -> String {
     UPDATE_LANGUAGE.with(|language| craft_update::translate::fill(language.get().tr(text), args))
+}
+
+fn update_words(language: Language) -> UpdateWords {
+    let mut words = UpdateWords::default();
+    words.available_title = Label::Static(language.tr("Update available"));
+    words.available_message = WordTemplate::new(language.tr("{app} {version} is available. You have {running}."));
+    words.update_and_restart = Label::Static(language.tr("Update and Restart"));
+    words.restart_to_update = Label::Static(language.tr("Restart to Update"));
+    words.save_and_update = Label::Static(language.tr("Save and Update"));
+    words.saving = Label::Static(language.tr("Saving your work…"));
+    words.download = Label::Static(language.tr("Download"));
+    words.later = Label::Static(language.tr("Later"));
+    words.whats_new = Label::Static(language.tr("What's New"));
+    words.releases_listed = Label::Static(language.tr("All releases are listed at"));
+    words.version_line = WordTemplate::new(language.tr("v{running} - {version}"));
+    words.by_developer = WordTemplate::new(language.tr("by {developer}"));
+    words.installing = Label::Static(language.tr("Installing…"));
+    words.check_title = Label::Static(language.tr("Check for Updates"));
+    words.checking = Label::Static(language.tr("Checking for updates…"));
+    words.up_to_date = WordTemplate::new(language.tr("{app} {running} is the newest version."));
+    words.failed = Label::Static(language.tr("The update check failed."));
+    words.rate_limited = Label::Static(language.tr("GitHub's request limit was reached. Try again later."));
+    words.check_again = Label::Static(language.tr("Check Again"));
+    words.check_now = Label::Static(language.tr("Check Now"));
+    words.not_checked = Label::Static(language.tr("Updates have not been checked yet."));
+    words.cannot_auto_update = Label::Static(language.tr("Cannot auto-update this installation type. Please download manually."));
+    words.release_notes = Label::Static(language.tr("Release Notes"));
+    words.ready_after_exit = WordTemplate::new(language.tr("Update ready. Close {app} to install it."));
+    words.ready_installed = WordTemplate::new(language.tr("The update is installed. Close {app} to finish; it restarts by itself."));
+    words.managed = WordTemplate::new(language.tr("{app} follows the version chosen in the launcher, so it does not update itself."));
+    words.updated = WordTemplate::new(language.tr("{app} updated to {version}."));
+    words.install_failed = WordTemplate::new(language.tr("The update could not be installed: {reason}"));
+    words
 }
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -96,7 +130,7 @@ pub(crate) fn show(app: &mut SheetApp, ctx: &egui::Context) {
     let (status, installing, message) = (updater.status().clone(), updater.is_installing(), updater.status_message());
     let dialogs = &mut app.framework_dialogs;
     if shows && !dialogs.is_open::<UpdateCheckDialog>() {
-        dialogs.open(UpdateCheckDialog::new(VERSION));
+        dialogs.open(UpdateCheckDialog::new(VERSION).words(update_words(app.ui.language)));
     } else if !shows && dialogs.is_open::<UpdateCheckDialog>() {
         dialogs.cancel::<UpdateCheckDialog>(ctx);
     }

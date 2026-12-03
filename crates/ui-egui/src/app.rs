@@ -170,7 +170,7 @@ impl SheetApp {
             return;
         }
         let Some(d) = self.session.active() else { return };
-        let title = format!("{}{}", d.display_title(), if d.is_dirty() { " — Edited" } else { "" });
+        let title = format!("{}{}", d.display_title(), if d.is_dirty() { self.ui.language.tr(" — Edited") } else { "" });
         let title = crate::channel::window_title(&title);
         if self.grid.last_title.as_deref() != Some(title.as_str()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -351,6 +351,23 @@ mod lifecycle_tests {
         let mut session = Session::new();
         session.new_workbook();
         SheetApp::new(session, Services::default())
+    }
+
+    #[test]
+    fn menu_commands_use_localized_generated_names() {
+        let mut app = SheetApp::new(Session::new(), Services::default());
+        app.ui.language = crate::i18n::Language::Ru;
+        app.run_or_alert("file.new", json!({}));
+        let doc = app.session.active().unwrap();
+        assert_eq!(doc.display_title(), "Книга1");
+        assert_eq!(doc.wb.active().unwrap().name, "Лист1");
+
+        app.run_or_alert("insert.table", json!({"range": "A1:A2", "header": true}));
+        let col = CellRef::parse("A1").unwrap();
+        assert_eq!(app.session.active().unwrap().wb.active().unwrap().value(col).display(), "Столбец1");
+
+        app.run_or_alert("home.insertSheet", json!({}));
+        assert_eq!(app.session.active().unwrap().wb.active().unwrap().name, "Лист2");
     }
 
     /// One headless pass; a test has no renderer for the texture atlas delta (0.37 panics when it

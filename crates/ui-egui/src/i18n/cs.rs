@@ -2873,6 +2873,20 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Which row to return, counting from 1; 0 returns the whole column." => "Který řádek vrátit, počítáno od 1; hodnota 0 vrátí celý sloupec.",
         "Which value to return, counting from 1." => "Kterou hodnotu vrátit, počítáno od 1.",
+        "Needs approval before it can run: it {what}" => "Před spuštěním je nutné schválení: {what}",
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => "Sešit žádá o otevření níže uvedené adresy. Odkazy mohou vést na nebezpečné stránky nebo spouštět jiné programy. Otevřete ji, jen pokud tomuto sešitu důvěřujete.\n",
+        "{cell} for {key} names a sheet other than the one this command works on" => "Buňka {cell} pro {key} odkazuje na jiný list, než se kterým tento příkaz pracuje.",
+        "From Clipboard…" => "Ze schránky…",
+        "From Text/CSV…" => "Z textu/CSV…",
+        "Paste Data…" => "Vložit data…",
+        "Quick Analysis (Ctrl+Q)" => "Rychlá analýza (Ctrl+Q)",
+        "Switch" => "Přepnout",
+        "There's no text on the clipboard to import." => "Ve schránce není žádný text k importu.",
+        "function" => "funkce",
+        "signature" => "signatura",
+        "Choose where to move or copy the sheet." => "Zvolte, kam list přesunout nebo zkopírovat.",
+        "We couldn't find what you were looking for: {what}" => "Nenašli jsme, co jste hledali: {what}",
+        "A required field is missing." => "Chybí povinné pole.",
         _ => return None,
     })
 }
