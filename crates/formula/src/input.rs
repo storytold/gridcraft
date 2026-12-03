@@ -983,22 +983,41 @@ fn swap_to_locale(canonical: &str, locale: FormulaLocale) -> String {
                 i += 1;
             }
             '.' => {
-                // A period is respelled to the locale decimal only inside a bare number. It is not
-                // a decimal when it belongs to a name — `rate1.2` or `ИМЯ1.2` — because swapping
-                // would respell the name to a different one on re-entry. So besides sitting between
-                // two digits, the whole word around it must be digits and dots only (no letter).
-                // Inside a structured reference brackets already keep the period verbatim.
+                // A period is respelled to the locale decimal only inside a real numeric literal,
+                // which may carry an exponent (`1.5E-10`). It is not a decimal inside a name:
+                // `rate1.2` and `ДАННЫЕ1.2` have a letter before the digits, so their period stays.
+                // Walk the literal as digits, optional exponent (e/E, optional sign, digits), and
+                // require token boundaries on both sides so `1.2A` never reads as a number. Inside
+                // a structured reference brackets already keep the period verbatim.
                 let between = i > 0 && i + 1 < chars.len() && chars[i - 1].is_ascii_digit() && chars[i + 1].is_ascii_digit();
                 let word_is_number = {
-                    let mut lo = i;
-                    while lo > 0 && (chars[lo - 1].is_alphanumeric() || chars[lo - 1] == '_') {
+                    let mut lo = i; // the digits to the left of the period
+                    while lo > 0 && chars[lo - 1].is_ascii_digit() {
                         lo -= 1;
                     }
-                    let mut hi = i;
-                    while hi + 1 < chars.len() && (chars[hi + 1].is_alphanumeric() || chars[hi + 1] == '_') {
-                        hi += 1;
+                    let left_bound = lo == 0 || !(chars[lo - 1].is_alphanumeric() || chars[lo - 1] == '_');
+                    let mut ok = left_bound && lo < i;
+                    let mut j = i + 1; // digits to the right, then an optional exponent
+                    while j < chars.len() && chars[j].is_ascii_digit() {
+                        j += 1;
                     }
-                    chars[lo..=hi].iter().all(|c| c.is_ascii_digit() || *c == '.')
+                    if ok && j < chars.len() && (chars[j] == 'e' || chars[j] == 'E') {
+                        let mut m = j + 1;
+                        if m < chars.len() && (chars[m] == '+' || chars[m] == '-') {
+                            m += 1;
+                        }
+                        let d0 = m;
+                        while m < chars.len() && chars[m].is_ascii_digit() {
+                            m += 1;
+                        }
+                        if m == d0 {
+                            ok = false;
+                        } else {
+                            j = m;
+                        }
+                    }
+                    let right_bound = j >= chars.len() || !(chars[j].is_alphanumeric() || chars[j] == '_');
+                    ok && right_bound && j > i + 1
                 };
                 out.push(if brackets > 0 || !(between && word_is_number) { c } else { decimal });
                 i += 1;
@@ -1401,8 +1420,10 @@ mod limit_tests {
         assert_eq!(swap_to_locale("Table1[rate1.2]", FormulaLocale::Es), "Table1[rate1.2]");
         assert_eq!(swap_to_locale("Table1[[#Headers],[Qty]]", FormulaLocale::Es), "Table1[[#Headers],[Qty]]");
         assert_eq!(swap_to_locale("Table1[[#Headers],[Qty]]", FormulaLocale::Pl), "Table1[[#Headers],[Qty]]");
-        // Argument separators and numbers outside brackets still swap for the locale.
+        // Argument separators and numbers outside brackets still swap for the locale, including
+        // exponent form (`1.5E-10` -> `1,5E-10`), which the lexer reads as the same number.
         assert_eq!(swap_to_locale("SUM(1.5,2.25)", FormulaLocale::Es), "SUM(1,5;2,25)");
+        assert_eq!(swap_to_locale("SUM(1.5E-10,2)", FormulaLocale::Es), "SUM(1,5E-10;2)");
         // A defined name whose spelling holds a digit-period (`rate1.2`) is not a number either:
         // its period is respelled only when the whole word is a numeric literal. Cyrillic names
         // (`ДАННЫЕ1.2`) behave the same.
