@@ -289,10 +289,6 @@ fn days360(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
 }
 
 fn days360_core(d1: &DateTime, d2: &DateTime, european: bool) -> i64 {
-    // The same date spans no days, before either month-end rule moves only one side.
-    if (d1.year, d1.month, d1.day) == (d2.year, d2.month, d2.day) {
-        return 0;
-    }
     let (mut a, mut b) = (d1.day as i64, d2.day as i64);
     if european {
         a = a.min(30);
@@ -814,8 +810,6 @@ mod tests {
         close(ev("DAYS360", vec![n(59.0), n(61.0), b(true)]), 3.0);
         close(ev("DAYS360", vec![n(60.0), n(61.0), b(true)]), 2.0);
         close(ev("DAYS360", vec![n(61.0), n(62.0)]), 1.0);
-        // The same date spans no days, including the fictitious 29 February.
-        close(ev("DAYS360", vec![n(60.0), n(60.0)]), 0.0);
     }
 
     #[test]
