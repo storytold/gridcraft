@@ -264,6 +264,11 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                 ("ui.chooseProviderSave", "Choose Provider Save Destination", "{saveAs?: bool} → {handled}; false keeps the local fallback"),
                 ("ui.ribbonTab", "Ribbon Tab", ""),
                 ("app.checkForUpdates", "Check for Updates…", ""),
+                (
+                    "data.fromClipboard",
+                    "From Clipboard",
+                    "{delimiter?, at?} → as data.fromTextCsv {text, delimiter?, at?} with the text on the system clipboard: into a new sheet, or at the cell `at`",
+                ),
                 ("view.collapseRibbon", "Collapse Ribbon", ""),
                 (
                     "view.expandFormulaBar",
@@ -282,6 +287,11 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                 ("ui.window.close", "Close Window", ""),
                 ("ui.window.beginResize", "Resize Window", "{direction: north|south|east|west|northeast|northwest|southeast|southwest}"),
                 ("ui.dialog", "Open Dialog", ""),
+                (
+                    "ui.selectionMode",
+                    "Extend or Add to Selection",
+                    "{mode?: \"extend\" (F8) | \"add\" (Shift+F8) | \"off\"} → {mode}; {} reports the mode",
+                ),
                 ("ui.backstage", "File (Backstage view)", "{page?: home|new|open|info|saveAs|print|export|options|account|close}"),
                 (
                     "ui.printSettings",
