@@ -223,7 +223,13 @@ impl SheetApp {
                 Ok(Json::Null)
             }
             "data.fromClipboard" => self.import_clipboard_text(p),
-            "ui.printSettings" => printing::settings(&mut self.printing, p, self.services.printers.as_ref()),
+            "ui.printSettings" => printing::settings(
+                &mut self.printing,
+                &mut self.print_paper,
+                p,
+                self.services.printers.as_ref(),
+                self.services.printer_papers.is_some(),
+            ),
             "ui.printSubmit" => self.submit_print(p.clone()),
             "ui.ribbonTab" => {
                 self.ui.ribbon_tab = p.get("tab").and_then(Json::as_str).unwrap_or("Home").to_string();

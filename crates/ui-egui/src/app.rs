@@ -42,6 +42,7 @@ impl SheetApp {
             notice: None,
             services,
             printing: Default::default(),
+            print_paper: Default::default(),
             print_feedback_seen: None,
             synthetic: Default::default(),
             ctrl_wheel: false,
@@ -579,7 +580,7 @@ mod lifecycle_tests {
         let mut app = app();
         app.printing.printers.push(crate::printing::Printer::new("Queue").is_default(true));
         app.run("ui.printSettings", serde_json::json!({"printer": "Queue"})).unwrap();
-        app.services.print_native = Some(Box::new(|_, _| {
+        app.services.print_native = Some(Box::new(|_, _, _| {
             let (sender, receiver) = std::sync::mpsc::channel();
             sender.send(Err("printer is offline".into())).unwrap();
             receiver
