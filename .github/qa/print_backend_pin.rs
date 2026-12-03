@@ -1,4 +1,4 @@
-use craft_print::Backend as _;
+use craft_print::backends::Backend as _;
 use std::{error::Error, ops::ControlFlow, path::Path};
 use winprint::{
     printer::{FilePrinter as _, PrintOutcome, PrinterDevice, WinPdfPrinter},
