@@ -101,7 +101,7 @@ impl Page {
 
 /// What a print preview was built for: document, revision, scope, the selection when it is
 /// the scope, fit to page, and the requested page range.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct PreviewKey {
     document: u64,
     revision: u64,
@@ -109,6 +109,7 @@ struct PreviewKey {
     selection: String,
     fit_to_page: bool,
     pages: PageRange,
+    paper: Option<crate::printing::Paper>,
 }
 
 /// What File › Print › Settings prints.

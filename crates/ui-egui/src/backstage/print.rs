@@ -24,9 +24,14 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
         params["fitToPage"] = json!(true);
     }
     app.print_pages.apply(&mut params);
-    let key = PreviewKey { document: uid, revision, scope: bs.print_scope, selection, fit_to_page: bs.fit_to_page, pages: app.print_pages };
+    let queue = crate::printing::printer_name(&app.printing.settings);
+    let paper = app.print_paper.selected(queue).cloned();
+    if let Some(paper) = &paper {
+        paper.apply(&mut params);
+    }
+    let key = PreviewKey { document: uid, revision, scope: bs.print_scope, selection, fit_to_page: bs.fit_to_page, pages: app.print_pages, paper };
     if bs.preview.as_ref().is_none_or(|(k, _)| *k != key) {
-        if bs.preview.as_ref().is_some_and(|(k, _)| k.pages != key.pages) {
+        if bs.preview.as_ref().is_some_and(|(k, _)| k.pages != key.pages || k.paper != key.paper) {
             bs.preview_page = 0;
         }
         // A range that starts after the last page is an error: nothing to print.
@@ -42,6 +47,11 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
             ui.set_width(340.0);
             if let Some(discover) = &app.services.printers {
                 crate::printing::show(&mut app.printing, ui, discover, |label| lang.tr(label).to_owned());
+            }
+            if let Some(discover) = &app.services.printer_papers {
+                let queue = crate::printing::printer_name(&app.printing.settings);
+                app.print_paper.poll(queue, discover, ui.ctx());
+                app.print_paper.show(ui, queue, lang, !app.printing.busy());
             }
             let can_print = (app.services.print_native.is_none() || app.printing.ready()) && !pages.is_empty();
             if ui.add_enabled_ui(can_print, |ui| square_button(ui, Icon::Print, lang.tr("Print"))).inner.clicked()

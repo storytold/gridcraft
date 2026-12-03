@@ -1013,6 +1013,26 @@ fn page_setup_paper_sizes_reach_the_pdf_page() {
     assert!(s.execute("pageLayout.pageSetup", json!({"paper": "Napkin"})).is_err());
 }
 
+#[test]
+fn job_paper_override_reflows_the_preview_and_keeps_saved_orientation() {
+    let mut s = s();
+    let rows: Vec<_> = (0..60).map(|row| [row]).collect();
+    s.execute("range.setValues", json!({"range":"A1:A60","values":rows})).unwrap();
+    s.execute("pageLayout.pageSetup", json!({"paper":"A4","orientation":"landscape"})).unwrap();
+    let original = s.execute("file.printPreview", json!({})).unwrap();
+    let params = json!({"paperOverride":{"name":"Short Form","width":288.0,"height":432.0}});
+    let show = s.execute("file.printPreview", params.clone()).unwrap();
+    assert_eq!(show["pageList"][0]["paper"], "Short Form");
+    assert_eq!(show["pageList"][0]["width"], 432.0);
+    assert_eq!(show["pageList"][0]["height"], 288.0);
+    assert!(show["pages"].as_u64().unwrap() > original["pages"].as_u64().unwrap());
+    let (pdf, pages) = pdf_of(&mut s, params);
+    assert_eq!(pages as u64, show["pages"].as_u64().unwrap());
+    assert!(contains(&pdf, "/MediaBox [0 0 432 288]"));
+    assert_eq!(s.execute("file.printPreview", json!({})).unwrap(), original);
+    assert!(s.execute("file.print", json!({"paperOverride":{"name":"Bad","width":0,"height":432}})).is_err());
+}
+
 /// An empty paper name means no paper is stated; it prints on Letter.
 #[test]
 fn an_unstated_paper_prints_on_letter() {

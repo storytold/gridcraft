@@ -19,6 +19,7 @@ pub struct WindowUi {
     backstage: Option<backstage::Backstage>,
     /// File › Print's page range: each window prints its own workbook's pages.
     print_pages: printing::PageRange,
+    print_paper: printing::PaperSelection,
     message: Option<(String, String)>,
     toast: Option<(String, f64)>,
     notice: Option<Notice>,
@@ -64,6 +65,7 @@ impl SheetApp {
             dialog,
             backstage,
             print_pages,
+            print_paper,
             message,
             toast,
             notice,
@@ -82,6 +84,7 @@ impl SheetApp {
         std::mem::swap(&mut self.dialog, dialog);
         std::mem::swap(&mut self.backstage, backstage);
         std::mem::swap(&mut self.print_pages, print_pages);
+        std::mem::swap(&mut self.print_paper, print_paper);
         std::mem::swap(&mut self.message, message);
         std::mem::swap(&mut self.toast, toast);
         std::mem::swap(&mut self.notice, notice);

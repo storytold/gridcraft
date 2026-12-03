@@ -1,5 +1,5 @@
 //! Desktop spooler adapter. Discovery and submission never run on the UI thread.
-use gridcraft_ui_egui::printing::{Destination, Discover, Duplex, Printer, Settings, Submit};
+use gridcraft_ui_egui::printing::{Destination, Discover, DiscoverPapers, Duplex, Paper, Printer, Settings, Submit};
 
 /// Returns a printer-discovery closure that enumerates `craft_print::printers()` on a named background thread and sends the mapped list through a channel.
 pub fn discover() -> Discover {
@@ -11,6 +11,45 @@ pub fn discover() -> Discover {
         });
         receiver
     })
+}
+
+pub fn discover_papers() -> DiscoverPapers {
+    Box::new(|queue| {
+        let queue = queue.to_owned();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let _ = std::thread::Builder::new().name("print-paper-discovery".into()).spawn(move || {
+            let _ = sender.send(papers(&queue));
+        });
+        receiver
+    })
+}
+
+#[cfg(windows)]
+fn papers(queue: &str) -> Vec<Paper> {
+    craft_print::printer_papers(queue)
+        .into_iter()
+        .map(|form| Paper {
+            id: format!("{}x{}:{}", form.width, form.height, form.name),
+            name: form.name,
+            width: form.width,
+            height: form.height,
+            cups_media: None,
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn papers(queue: &str) -> Vec<Paper> {
+    craft_print::cups::media_catalog(queue)
+        .sizes
+        .into_iter()
+        .map(|size| Paper { id: size.key.clone(), name: size.label, width: size.width, height: size.height, cups_media: Some(size.key) })
+        .collect()
+}
+
+#[cfg(not(any(windows, unix)))]
+fn papers(_queue: &str) -> Vec<Paper> {
+    Vec::new()
 }
 
 // Keep submission workers reachable until normal app shutdown; dropping a JoinHandle would
@@ -27,7 +66,7 @@ pub fn finish_pending_jobs() {
 }
 
 pub fn submit() -> Submit {
-    Box::new(|bytes, settings: Settings| {
+    Box::new(|bytes, settings: Settings, paper| {
         let (sender, receiver) = std::sync::mpsc::channel();
         let worker = std::thread::Builder::new().name("print-submit".into()).spawn(move || {
             let job = craft_print::Job {
@@ -44,7 +83,8 @@ pub fn submit() -> Submit {
                     _ => None,
                 }),
                 grayscale: settings.grayscale,
-                scaling: craft_print::Scaling::ShrinkToFit,
+                scaling: if paper.is_some() { craft_print::Scaling::Exact } else { craft_print::Scaling::ShrinkToFit },
+                options: paper.and_then(|choice| choice.cups_media).into_iter().map(|key| ("media".into(), key)).collect(),
                 title: "GridCraft document".into(),
                 ..Default::default()
             };

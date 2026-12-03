@@ -223,7 +223,14 @@ impl SheetApp {
                 Ok(Json::Null)
             }
             "data.fromClipboard" => self.import_clipboard_text(p),
-            "ui.printSettings" => printing::settings(&mut self.printing, &mut self.print_pages, p, self.services.printers.as_ref()),
+            "ui.printSettings" => printing::settings(
+                &mut self.printing,
+                &mut self.print_paper,
+                &mut self.print_pages,
+                p,
+                self.services.printers.as_ref(),
+                self.services.printer_papers.is_some(),
+            ),
             "ui.printSubmit" => {
                 // The Print view's page range applies unless the call names its own.
                 let mut params = p.clone();
