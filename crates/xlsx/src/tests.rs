@@ -23,6 +23,7 @@ mod locale_numfmt;
 mod malformed;
 mod multilevel_category_roundtrip;
 mod note_box;
+mod odf_kind;
 mod ods_tests;
 mod page_order;
 mod passthrough_tests;

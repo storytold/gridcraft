@@ -257,7 +257,13 @@ fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<El, IoError> {
             if pkg.has("xl/workbook.xml") && part != "xl/workbook.xml" {
                 pkg.read_xml("xl/workbook.xml")?.ok_or_else(|| IoError::Format("no workbook part".into()))?
             } else if pkg.has("content.xml") {
-                return Err(IoError::Format("this is an OpenDocument file, not XLSX".into()));
+                // A document or presentation with a spreadsheet's extension says what it is.
+                let kind = pkg.read_limited("mimetype", 256).ok().flatten().map(|m| String::from_utf8_lossy(&m).into_owned()).unwrap_or_default();
+                return Err(IoError::Format(match kind.strip_prefix("application/vnd.oasis.opendocument.") {
+                    Some("text") => "this file is an OpenDocument text document (.odt), which is no workbook".into(),
+                    Some("presentation") => "this file is an OpenDocument presentation (.odp), which is no workbook".into(),
+                    _ => "this is an OpenDocument file, not XLSX".into(),
+                }));
             } else {
                 return Err(IoError::Format("no workbook part".into()));
             }
