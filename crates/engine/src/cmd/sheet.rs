@@ -210,6 +210,7 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
     if let Some(pa) = sh.print.print_area {
         sh.print.print_area = map_range(pa);
     }
+    sh.print.more_print_areas = std::mem::take(&mut sh.print.more_print_areas).into_iter().filter_map(map_range).collect();
     // PivotTables follow their report cells. A deleted anchor line collapses onto the line that
     // takes its place; a report deleted entirely has no last area until the next refresh.
     for pt in sh.pivots.iter_mut() {
@@ -872,6 +873,7 @@ pub(super) fn shift_cell_features(sh: &mut Sheet, e: &Edit) {
     if let Some(pa) = sh.print.print_area {
         sh.print.print_area = map_range(pa, e);
     }
+    sh.print.more_print_areas = std::mem::take(&mut sh.print.more_print_areas).into_iter().filter_map(|a| map_range(a, e)).collect();
 }
 
 /// Columns inserted inside a table become new table columns (with names no other column has);

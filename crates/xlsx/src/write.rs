@@ -642,7 +642,7 @@ fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, c
                 "<definedName name=\"_xlnm.Print_Area\" localSheetId=\"{}\">{}!{}</definedName>",
                 kept.file_index(i),
                 esc(&q),
-                abs_range(pa)
+                std::iter::once(pa).chain(&sheet.print.more_print_areas).map(abs_range).collect::<Vec<_>>().join(&format!(",{}!", esc(&q)))
             );
         }
         let mut titles = vec![];

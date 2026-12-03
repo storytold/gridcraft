@@ -496,7 +496,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
                     && let Some(sheet) = wb.sheet_mut(si)
                 {
                     if lname == "_xlnm.print_area" {
-                        sheet.print.print_area = parse_print_area(text);
+                        let mut areas = parse_print_areas(text).into_iter();
+                        sheet.print.print_area = areas.next();
+                        sheet.print.more_print_areas = areas.collect();
                     } else {
                         let (rows, cols) = parse_print_titles(text);
                         sheet.print.title_rows = rows;
@@ -584,9 +586,13 @@ fn strip_sheet(s: &str) -> &str {
 }
 
 pub fn parse_print_area(text: &str) -> Option<RangeRef> {
-    let first = text.split(',').next()?;
-    let r = strip_sheet(first.trim()).replace('$', "");
-    RangeRef::parse(&r)
+    parse_print_areas(text).into_iter().next()
+}
+
+/// Every area of a print-area name (`Sheet1!$A$1:$C$9,Sheet1!$F$1:$H$9`), in order. A comma in a quoted sheet name does
+/// not split.
+pub fn parse_print_areas(text: &str) -> Vec<RangeRef> {
+    gridcraft_core::split_areas(text).into_iter().filter_map(|part| RangeRef::parse(&strip_sheet(part.trim()).replace('$', ""))).collect()
 }
 
 /// A print-titles span: the first and last row (or column) repeated on each page.

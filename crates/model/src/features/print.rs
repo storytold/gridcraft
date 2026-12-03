@@ -19,6 +19,10 @@ pub struct PrintSettings {
     /// Margins in inches: left, right, top, bottom, header, footer.
     pub margins: [f32; 6],
     pub print_area: Option<RangeRef>,
+    /// The print area's further areas, when it has several (`A1:C9,F1:H9`): each prints on its own
+    /// pages after `print_area`. Kept so the file's names are written back whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_print_areas: Vec<RangeRef>,
     pub title_rows: Option<(u32, u32)>,
     pub title_cols: Option<(u32, u32)>,
     /// Percent scale, or fit to pages (wide, tall).
@@ -178,6 +182,7 @@ impl Default for PrintSettings {
             paper: "Letter".into(),
             margins: [0.7, 0.7, 0.75, 0.75, 0.3, 0.3],
             print_area: None,
+            more_print_areas: vec![],
             title_rows: None,
             title_cols: None,
             scale: 100,
