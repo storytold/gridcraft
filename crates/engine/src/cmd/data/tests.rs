@@ -142,8 +142,7 @@ fn array_constant_validates_every_destination_against_completed_write() {
     let wb = &s.doc().unwrap().wb;
     let range = RangeRef::parse("A1:B1").unwrap();
 
-    // The legacy-array helper clears B1, so it misses the rule violation caused by filling it.
-    assert!(check_literal_array_validation(wb, 0, range, "x").is_none());
+    assert!(check_literal_array_validation(wb, 0, range, "x").is_some());
     assert!(check_literal_fill_validation(wb, 0, &[range], "x").is_some());
 }
 
