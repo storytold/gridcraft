@@ -3,6 +3,15 @@
 /// Returns the Dutch translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
+        "Nothing was changed." => "Er is niets gewijzigd.",
+        "There is no name or table called '{name}'." => "Er bestaat geen naam of tabel met de naam '{name}'.",
+        "The workbook was put back; the file {file} wrote stays." => "De werkmap is hersteld; de wijzigingen in het bestand {file} zijn behouden.",
+        "The workbook was put back; the files {files} wrote stay." => "De werkmap is hersteld; de wijzigingen in de bestanden {files} zijn behouden.",
+        "Other" => "Overig",
+        "Reading direction" => "Tekstrichting",
+        "Context" => "Context",
+        "Left to right" => "Van links naar rechts",
+        "Right to left" => "Van rechts naar links",
         "Linear Trend" => "Lineaire trend",
         "Growth Trend" => "Groeitrend",
         "Diagram" => "Diagram",
@@ -960,10 +969,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "60% - Accent5" => "60% - Accent5",
         "60% - Accent6" => "60% - Accent6",
         "= {ref} on the example" => "= {ref} op het voorbeeld",
-        "@{login}: {prs} PRs, {commits} commits, +{added} / −{deleted} lines (Δ {delta}), +{binary_added} / −{binary_deleted} binary assets, {first} – {last}" => "@{login}: {prs} PR’s, {commits} commits, +{added} / −{deleted} regels (Δ {delta}), +{binary_added} / −{binary_deleted} binaire bestanden, {first} – {last}",
+        "@{login}: {prs} PRs, {commits} commits, +{added} / −{deleted} lines (Δ {delta}), +{binary_added} / −{binary_deleted} binary assets, {first} – {last}" => {
+            "@{login}: {prs} PR’s, {commits} commits, +{added} / −{deleted} regels (Δ {delta}), +{binary_added} / −{binary_deleted} binaire bestanden, {first} – {last}"
+        }
         "A Date Occurring" => "Een datum die voorkomt",
         "A Date Occurring…" => "Een datum die voorkomt…",
-        "A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft." => "Een onafhankelijk ontwikkelde, open-source spreadsheet in Rust. Onderdeel van ArtCraft.",
+        "A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft." => {
+            "Een onafhankelijk ontwikkelde, open-source spreadsheet in Rust. Onderdeel van ArtCraft."
+        }
         "A print job is already being submitted." => "Er wordt al een afdruktaak verzonden.",
         "A table can't overlap another table." => "Een tabel mag geen overlap hebben met een andere tabel.",
         "A workbook must contain at least one visible worksheet." => "Een werkmap moet minstens één zichtbaar werkblad bevatten.",
@@ -1007,7 +1020,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Advanced…" => "Geavanceerd…",
         "Agent Control" => "Agentbesturing",
         "Agent Control (MCP)…" => "Agentbesturing (MCP)…",
-        "Agents and other programs that run the macro get an error instead of the question." => "Agents en andere programma’s die de macro uitvoeren, krijgen een foutmelding in plaats van de vraag.",
+        "Agents and other programs that run the macro get an error instead of the question." => {
+            "Agents en andere programma’s die de macro uitvoeren, krijgen een foutmelding in plaats van de vraag."
+        }
         "Aggregate duplicates using" => "Dubbele waarden samenvoegen met",
         "Align" => "Uitlijnen",
         "Alignment" => "Uitlijning",
@@ -1044,15 +1059,21 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "At most" => "Hoogstens",
         "AutoFill" => "Automatisch vullen",
         "AutoSave" => "Automatisch opslaan",
-        "AutoSave: save after every change (workbooks saved to a file)" => "Automatisch opslaan: na elke wijziging opslaan (werkboeken die in een bestand zijn opgeslagen)",
+        "AutoSave: save after every change (workbooks saved to a file)" => {
+            "Automatisch opslaan: na elke wijziging opslaan (werkboeken die in een bestand zijn opgeslagen)"
+        }
         "AutoSum (⌘⇧T)" => "AutoSom (⌘⇧T)",
         "AutoSum|AVERAGE" => "AutoSom|GEMIDDELDE",
         "AutoSum|COUNT" => "AutoSom|AANTAL",
         "AutoSum|MAX" => "AutoSom|MAX",
         "AutoSum|MIN" => "AutoSom|MIN",
         "AutoSum|SUM" => "AutoSom|SOM",
-        "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => "Automatisering in deze werkmap. GridCraft voert eigen scripts uit; het VBA-project van een bestand blijft behouden, maar wordt niet uitgevoerd.",
-        "Available for column, bar, line, area and compatible combo charts." => "Beschikbaar voor kolom-, staaf-, lijn- en vlakgrafieken en compatibele combinatiediagrammen.",
+        "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => {
+            "Automatisering in deze werkmap. GridCraft voert eigen scripts uit; het VBA-project van een bestand blijft behouden, maar wordt niet uitgevoerd."
+        }
+        "Available for column, bar, line, area and compatible combo charts." => {
+            "Beschikbaar voor kolom-, staaf-, lijn- en vlakgrafieken en compatibele combinatiediagrammen."
+        }
         "Average: {n}" => "Gemiddelde: {n}",
         "Average: {value}" => "Gemiddelde: {value}",
         " without {key}: another macro took it while recording" => " zonder {key}: een andere macro heeft het tijdens de opname overgenomen",
@@ -1099,7 +1120,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Calculations" => "Berekeningen",
         "Can't Undo" => "Ongedaan maken niet mogelijk",
         "Cancel Copy" => "Kopiëren annuleren",
-        "Cannot auto-update this installation type. Please download manually." => "Dit installatietype kan niet automatisch worden bijgewerkt. Download de update handmatig.",
+        "Cannot auto-update this installation type. Please download manually." => {
+            "Dit installatietype kan niet automatisch worden bijgewerkt. Download de update handmatig."
+        }
         "Cascade" => "Trapsgewijs",
         "Category:" => "Categorie:",
         "Cell" => "Cel",
@@ -1134,11 +1157,17 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Check Value Against Validation" => "Waarde toetsen aan validatie",
         "Check for\nUpdates…" => "Controleren op\nupdates…",
         "Check passed: writes {cells}" => "Controle geslaagd: schrijft {cells}",
-        "Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint." => "De controle toont op het raster wat de macro leest en schrijft. Klik in de marge van een stap om een onderbrekingspunt in te stellen.",
-        "Check the inputs and show on the grid what the macro would change" => "Controleer de invoer en bekijk op het raster wat de macro zou wijzigen",
+        "Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint." => {
+            "De controle toont op het raster wat de macro leest en schrijft. Klik in de marge van een stap om een onderbrekingspunt in te stellen."
+        }
+        "Check the inputs and show on the grid what the macro would change" => {
+            "Controleer de invoer en bekijk op het raster wat de macro zou wijzigen"
+        }
         "Choose a PNG or JPEG no larger than 16 MB." => "Kies een PNG- of JPEG-bestand van maximaal 16 MB.",
         "Choose a command." => "Kies een opdracht.",
-        "Choose a light or dark appearance, or follow your system's theme." => "Kies een lichte of donkere weergave, of volg het thema van je systeem.",
+        "Choose a light or dark appearance, or follow your system's theme." => {
+            "Kies een lichte of donkere weergave, of volg het thema van je systeem."
+        }
         "Choose fields to add to report:" => "Kies velden om aan het rapport toe te voegen:",
         "Choose the cell to test." => "Kies de cel die moet worden getest.",
         "Choose the language used by the interface." => "Kies de taal van de interface.",
@@ -1151,7 +1180,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Click to copy" => "Klik om te kopiëren",
         "Clipboard" => "Klembord",
         "Close Window" => "Venster sluiten",
-        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => "Sluit eerst de macrostapeditor. Het venster blijft open totdat de editor het zelf sluit, zodat de stappen en de foutopsporingssessie behouden blijven.",
+        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
+            "Sluit eerst de macrostapeditor. Het venster blijft open totdat de editor het zelf sluit, zodat de stappen en de foutopsporingssessie behouden blijven."
+        }
         "Clustered Bar" => "Gegroepeerde staaf",
         "Clustered Column" => "Gegroepeerde kolom",
         "Code Editor" => "Code-editor",
@@ -1182,7 +1213,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Commits" => "Commits",
         "Compact" => "Compact",
         "Compatibility" => "Compatibiliteit",
-        "Complete text from a matching value in the same column while typing in a cell." => "Vul tijdens het typen in een cel tekst aan op basis van een overeenkomende waarde in dezelfde kolom.",
+        "Complete text from a matching value in the same column while typing in a cell." => {
+            "Vul tijdens het typen in een cel tekst aan op basis van een overeenkomende waarde in dezelfde kolom."
+        }
         "Conditional Formatting Rules Manager" => "Regels voor voorwaardelijke opmaak beheren",
         "Conditional Formatting…" => "Voorwaardelijke opmaak…",
         "Conditional formats" => "Voorwaardelijke opmaak",
@@ -1249,7 +1282,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Debugging “{name}”" => "Foutopsporing “{name}”",
         "Decimal" => "Decimaal",
         "Default sheet name" => "Standaardbladnaam",
-        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => "Stel updates van afhankelijke formules uit tot Nu berekenen of Blad berekenen. Formules die je bewerkt, worden nog steeds direct berekend.",
+        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => {
+            "Stel updates van afhankelijke formules uit tot Nu berekenen of Blad berekenen. Formules die je bewerkt, worden nog steeds direct berekend."
+        }
         "Defined Names" => "Gedefinieerde namen",
         "Delete Chart" => "Grafiek verwijderen",
         "Delete Columns" => "Kolommen verwijderen",
@@ -1288,7 +1323,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Doughnut" => "Ringdiagram",
         "Down, then over" => "Omlaag, dan naar rechts",
         "Downloading and installing update…" => "Update downloaden en installeren…",
-        "Drag to fill cells. Drag from inside a cell to select a range." => "Sleep om cellen te vullen. Sleep vanuit een cel om een bereik te selecteren.",
+        "Drag to fill cells. Drag from inside a cell to select a range." => {
+            "Sleep om cellen te vullen. Sleep vanuit een cel om een bereik te selecteren."
+        }
         "Draw Border" => "Rand tekenen",
         "Duplicate" => "Dupliceren",
         "Duplicate Values" => "Dubbele waarden",
@@ -1330,9 +1367,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Evaluate Formula…" => "Formule evalueren…",
         "Every cell must hold something" => "Elke cel moet een waarde bevatten",
         "Evolutionary" => "Evolutionair",
-        "Evolutionary: a genetic search for models that aren't smooth; every variable cell needs bounds." => "Evolutionair: een genetische zoekmethode voor modellen die niet glad zijn; voor elke variabele cel zijn grenzen nodig.",
+        "Evolutionary: a genetic search for models that aren't smooth; every variable cell needs bounds." => {
+            "Evolutionair: een genetische zoekmethode voor modellen die niet glad zijn; voor elke variabele cel zijn grenzen nodig."
+        }
         "Example (what Check, Run and Debug use here):" => "Voorbeeld (wat Controleren, Uitvoeren en Foutopsporing hier gebruiken):",
-        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => "Bestanden uit 1997–2003 (.xls) kunnen alleen worden geïmporteerd. Sla op als .xlsx of in een andere ondersteunde exportindeling.",
+        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => {
+            "Bestanden uit 1997–2003 (.xls) kunnen alleen worden geïmporteerd. Sla op als .xlsx of in een andere ondersteunde exportindeling."
+        }
         "Executive" => "Executive",
         "Expand Formula Bar" => "Formulebalk uitvouwen",
         "Expand/Collapse Field" => "Veld uit-/invouwen",
@@ -1343,7 +1384,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Export as PDF" => "Exporteren als PDF",
         "Export as PDF…" => "Exporteren als PDF…",
         "Export as Web Page (.html)…" => "Exporteren als webpagina (.html)…",
-        "Exporting needs a file picker, which this window doesn't have." => "Voor exporteren is een bestandskiezer nodig, maar dit venster heeft die niet.",
+        "Exporting needs a file picker, which this window doesn't have." => {
+            "Voor exporteren is een bestandskiezer nodig, maar dit venster heeft die niet."
+        }
         "Expression" => "Expressie",
         "F-Test Two-Sample for Variances" => "F-toets: twee steekproeven voor varianties",
         "Field List" => "Veldlijst",
@@ -1381,7 +1424,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "For each" => "Voor elk",
         "Forecast" => "Prognose",
         "Forecast end (date or number; blank: a third of the history):" => "Prognose-einde (datum of getal; leeg: een derde van de historie):",
-        "Forecast start (a date or number in the history; blank: after the last point):" => "Prognosebegin (een datum of getal in de historie; leeg: na het laatste punt):",
+        "Forecast start (a date or number in the history; blank: after the last point):" => {
+            "Prognosebegin (een datum of getal in de historie; leeg: na het laatste punt):"
+        }
         "Format Cells" => "Cellen opmaken",
         "Format Cells|Fill" => "Cellen opmaken|Opvulling",
         "Format Chart Area" => "Grafiekgebied opmaken",
@@ -1408,7 +1453,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Function…" => "Functie…",
         "Funnel" => "Trechter",
         "GRG Nonlinear" => "GRG niet-lineair",
-        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => "GRG niet-lineair: zoekt vanaf de huidige waarden naar een lokaal optimum van een glad model.",
+        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => {
+            "GRG niet-lineair: zoekt vanaf de huidige waarden naar een lokaal optimum van een glad model."
+        }
         "Get & Transform Data" => "Gegevens ophalen en transformeren",
         "Get Cell" => "Cel ophalen",
         "Get Data" => "Gegevens ophalen",
@@ -1429,7 +1476,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Green - White - Red" => "Groen - wit - rood",
         "Green - Yellow - Red" => "Groen - geel - rood",
         "GridCraft User" => "GridCraft-gebruiker",
-        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => "Agents kunnen GridCraft volledig bedienen. Elk menu-item, elke knop en elk gebaar is een opdracht:",
+        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => {
+            "Agents kunnen GridCraft volledig bedienen. Elk menu-item, elke knop en elk gebaar is een opdracht:"
+        }
         "GridCraft on getartcraft.com" => "GridCraft op getartcraft.com",
         "GridCraft {version} is the newest version available." => "GridCraft {version} is de nieuwste beschikbare versie.",
         "GridCraft {version} is up to date." => "GridCraft {version} is bijgewerkt.",
@@ -1439,7 +1488,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Group by Years" => "Groeperen op jaren",
         "Grouped By:" => "Gegroepeerd op:",
         "Growth" => "Groei",
-        "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" => "Koptekst (&L links, &C midden, &R rechts; &P pagina, &N pagina’s, &D datum, &A werkblad):",
+        "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" => {
+            "Koptekst (&L links, &C midden, &R rechts; &P pagina, &N pagina’s, &D datum, &A werkblad):"
+        }
         "Header (in):" => "Koptekst (in):",
         "Header Row" => "Koptekstrij",
         "Heading 1" => "Kop 1",
@@ -1528,7 +1579,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Insert Calculated Field" => "Berekend veld invoegen",
         "Insert Chart" => "Grafiek invoegen",
         "Insert Columns" => "Kolommen invoegen",
-        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => "Geknipte cellen invoegen werkt alleen met hele rijen of kolommen. Knip hele rijen of kolommen, of gebruik Plakken.",
+        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => {
+            "Geknipte cellen invoegen werkt alleen met hele rijen of kolommen. Knip hele rijen of kolommen, of gebruik Plakken."
+        }
         "Insert Hyperlink" => "Hyperlink invoegen",
         "Insert Link (⌘K)" => "Koppeling invoegen (⌘K)",
         "Insert a chart to format it." => "Voeg een grafiek in om deze op te maken.",
@@ -1536,10 +1589,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Insert rows" => "Rijen invoegen",
         "Insert {ch}" => "{ch} invoegen",
         "Inside Borders" => "Binnenranden",
-        "Inside, Row (or Column) stands for the current one, e.g. Row.right." => "Binnenin; Row (of Column) verwijst naar de huidige rij (of kolom), bijvoorbeeld Row.right.",
+        "Inside, Row (or Column) stands for the current one, e.g. Row.right." => {
+            "Binnenin; Row (of Column) verwijst naar de huidige rij (of kolom), bijvoorbeeld Row.right."
+        }
         "Inspect Workbook" => "Werkmap inspecteren",
         "Integer Optimality (%):" => "Gehele-getaloptimaliteit (%):",
-        "Integer and binary constraints must be on variable cells." => "Gehele-getal- en binaire beperkingen moeten op variabele cellen worden toegepast.",
+        "Integer and binary constraints must be on variable cells." => {
+            "Gehele-getal- en binaire beperkingen moeten op variabele cellen worden toegepast."
+        }
         "Integral" => "Integraal",
         "Interface Language" => "Interfacetaal",
         "Interface Language: English" => "Interfacetaal: Engels",
@@ -1562,7 +1619,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Keep" => "Behouden",
         "Keep Changes" => "Wijzigingen behouden",
         "Keep Solver Solution" => "Oplossing van Solver behouden",
-        "Keep the changes the macro has made so far? They are one undo step either way." => "De wijzigingen behouden die de macro tot nu toe heeft gemaakt? In beide gevallen vormen ze één stap voor ongedaan maken.",
+        "Keep the changes the macro has made so far? They are one undo step either way." => {
+            "De wijzigingen behouden die de macro tot nu toe heeft gemaakt? In beide gevallen vormen ze één stap voor ongedaan maken."
+        }
         "Kth Largest (blank for none):" => "K-de grootste (leeg voor geen):",
         "Kth Smallest (blank for none):" => "K-de kleinste (leeg voor geen):",
         "LaTeX:" => "LaTeX:",
@@ -1578,7 +1637,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Layout" => "Indeling",
         "Layout {number}" => "Indeling {number}",
         "Layout {n}" => "Indeling {n}",
-        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => "Laat dit leeg als geen stap Output gebruikt. Een token zoals Input.right houdt het bij de gegevens.",
+        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => {
+            "Laat dit leeg als geen stap Output gebruikt. Een token zoals Input.right houdt het bij de gegevens."
+        }
         "Left Border" => "Linkerrand",
         "Left margin (in):" => "Linkermarge (in):",
         "Legal" => "Legal",
@@ -1615,7 +1676,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Location Range:" => "Locatiebereik:",
         "Locked" => "Vergrendeld",
         "Locked (when the sheet is protected)" => "Vergrendeld (wanneer het werkblad is beveiligd)",
-        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => "Cellen vergrendelen of formules verbergen heeft pas effect nadat je het werkblad beveiligt (Controleren › Werkblad beveiligen).",
+        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => {
+            "Cellen vergrendelen of formules verbergen heeft pas effect nadat je het werkblad beveiligt (Controleren › Werkblad beveiligen)."
+        }
         "Look for a newer GridCraft release" => "Zoeken naar een nieuwere versie van GridCraft",
         "Lookup" => "Zoeken",
         "Lookup &\nReference" => "Zoeken en\nverwijzen",
@@ -1638,7 +1701,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximum Change must be a number of 0 or more." => "Maximale verandering moet een getal van 0 of hoger zijn.",
         "Maximum Change:" => "Maximale verandering:",
         "Maximum Generations without Improvement:" => "Maximaal aantal generaties zonder verbetering:",
-        "Maximum Iterations must be a whole number from 1 to 32767." => "Het maximumaantal iteraties moet een geheel getal van 1 tot en met 32767 zijn.",
+        "Maximum Iterations must be a whole number from 1 to 32767." => {
+            "Het maximumaantal iteraties moet een geheel getal van 1 tot en met 32767 zijn."
+        }
         "Maximum Iterations:" => "Maximumaantal iteraties:",
         "Maximum value:" => "Maximumwaarde:",
         "Maximum:" => "Maximum:",
@@ -1693,8 +1758,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Name:" => "Naam:",
         "Names" => "Namen",
         "Name…" => "Naam…",
-        "Needs Simplex LP or GRG Nonlinear, a Max or Min objective and no integer constraints." => "Vereist Simplex LP of GRG niet-lineair, een maximalisatie- of minimalisatiedoel en geen beperkingen voor gehele getallen.",
-        "Needs an optimal or converged solution: Solver stopped before reaching one." => "Vereist een optimale of geconvergeerde oplossing: Solver is gestopt voordat die was bereikt.",
+        "Needs Simplex LP or GRG Nonlinear, a Max or Min objective and no integer constraints." => {
+            "Vereist Simplex LP of GRG niet-lineair, een maximalisatie- of minimalisatiedoel en geen beperkingen voor gehele getallen."
+        }
+        "Needs an optimal or converged solution: Solver stopped before reaching one." => {
+            "Vereist een optimale of geconvergeerde oplossing: Solver is gestopt voordat die was bereikt."
+        }
         "Needs approval before it can run: it {what}." => "Moet worden goedgekeurd voordat het kan worden uitgevoerd: {what}.",
         "Neutral" => "Neutraal",
         "New\nWindow" => "Nieuw\nvenster",
@@ -1721,10 +1790,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "No cells found." => "Geen cellen gevonden.",
         "No chart selected." => "Geen grafiek geselecteerd.",
         "No command matches." => "Geen overeenkomende opdracht.",
-        "No comments on this sheet yet. Select a cell and choose New Comment." => "Er staan nog geen opmerkingen op dit werkblad. Selecteer een cel en kies Nieuwe opmerking.",
+        "No comments on this sheet yet. Select a cell and choose New Comment." => {
+            "Er staan nog geen opmerkingen op dit werkblad. Selecteer een cel en kies Nieuwe opmerking."
+        }
         "No contributor data was built into this copy." => "Er zijn geen gegevens over bijdragers opgenomen in deze kopie.",
         "No dependent cells." => "Geen afhankelijke cellen.",
-        "No dictionary is available on this system (GridCraft uses the system word list)." => "Er is geen woordenlijst beschikbaar op dit systeem (GridCraft gebruikt de systeemwoordenlijst).",
+        "No dictionary is available on this system (GridCraft uses the system word list)." => {
+            "Er is geen woordenlijst beschikbaar op dit systeem (GridCraft gebruikt de systeemwoordenlijst)."
+        }
         "No functions match." => "Geen overeenkomende functies.",
         "No inputs: the macro works on fixed cells only." => "Geen invoer: de macro werkt alleen met vaste cellen.",
         "No macros in this workbook" => "Geen macro’s in deze werkmap",
@@ -1732,10 +1805,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "No names defined" => "Geen namen gedefinieerd",
         "No picture selected" => "Geen afbeelding geselecteerd",
         "No precedent cells." => "Geen precedentcellen.",
-        "No printers found. Configure a system printer or export a PDF." => "Geen printers gevonden. Configureer een systeemprinter of exporteer een PDF.",
+        "No printers found. Configure a system printer or export a PDF." => {
+            "Geen printers gevonden. Configureer een systeemprinter of exporteer een PDF."
+        }
         "No ranges yet." => "Nog geen bereiken.",
         "No sheets are hidden." => "Er zijn geen verborgen werkbladen.",
-        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => "Nog geen stappen. Met Stap toevoegen kies je een opdracht, of neem je er een op via Automatiseren › Macro opnemen.",
+        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => {
+            "Nog geen stappen. Met Stap toevoegen kies je een opdracht, of neem je er een op via Automatiseren › Macro opnemen."
+        }
         "None" => "Geen",
         "Normal Probability" => "Normale kansverdeling",
         "Not equal to" => "Is niet gelijk aan",
@@ -1749,7 +1826,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Numbers" => "Getallen",
         "Numerical Count: {n}" => "Aantal numerieke waarden: {n}",
         "Numerical Count: {value}" => "Aantal numerieke waarden: {value}",
-        "ODS is supported for data import only. Save as .xlsx or another supported export format." => "ODS-bestanden worden alleen ondersteund voor het importeren van gegevens. Sla op als .xlsx of een andere ondersteunde exportindeling.",
+        "ODS is supported for data import only. Save as .xlsx or another supported export format." => {
+            "ODS-bestanden worden alleen ondersteund voor het importeren van gegevens. Sla op als .xlsx of een andere ondersteunde exportindeling."
+        }
         "OK" => "OK",
         "Object" => "Object",
         "Object Properties" => "Objecteigenschappen",
@@ -1849,7 +1928,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Properties…" => "Eigenschappen…",
         "Protect" => "Beveiligen",
         "Protect Structure and Windows" => "Structuur en vensters beveiligen",
-        "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => "Werkmap beveiligen tegen: structuur (werkbladen kunnen niet worden toegevoegd, verplaatst, hernoemd, verborgen of verwijderd).",
+        "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => {
+            "Werkmap beveiligen tegen: structuur (werkbladen kunnen niet worden toegevoegd, verplaatst, hernoemd, verborgen of verwijderd)."
+        }
         "Protection" => "Beveiliging",
         "Purple" => "Paars",
         "Pythagoras" => "Pythagoras",
@@ -1867,17 +1948,25 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Range password:" => "Wachtwoord voor bereik:",
         "Range:" => "Bereik:",
         "Ranges that stay editable when the sheet is protected:" => "Bereiken die bewerkbaar blijven wanneer het werkblad is beveiligd:",
-        "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => "Bereiken die bewerkbaar blijven wanneer het werkblad is beveiligd:\nNog geen bereiken.",
+        "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => {
+            "Bereiken die bewerkbaar blijven wanneer het werkblad is beveiligd:\nNog geen bereiken."
+        }
         "Rank and Percentile" => "Rang en percentiel",
         "Read Range" => "Bereik lezen",
         "Real name" => "Echte naam",
-        "Recalculate formulas automatically when workbook values or formulas change." => "Formules automatisch opnieuw berekenen wanneer waarden of formules in de werkmap wijzigen.",
-        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => "Formules automatisch opnieuw berekenen. Gegevenstabellen voor wat-als-analyses zijn momenteel momentopnamen; voer Gegevenstabel opnieuw uit om ze bij te werken.",
+        "Recalculate formulas automatically when workbook values or formulas change." => {
+            "Formules automatisch opnieuw berekenen wanneer waarden of formules in de werkmap wijzigen."
+        }
+        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => {
+            "Formules automatisch opnieuw berekenen. Gegevenstabellen voor wat-als-analyses zijn momenteel momentopnamen; voer Gegevenstabel opnieuw uit om ze bij te werken."
+        }
         "Recent Colors" => "Recente kleuren",
         "Recently Used" => "Onlangs gebruikt",
         "Recommended PivotTables" => "Aanbevolen draaitabellen",
         "Record Actions" => "Acties opnemen",
-        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => "Stappen relatief aan de geselecteerde cellen opnemen, zodat de macro ook met andere gegevens werkt",
+        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => {
+            "Stappen relatief aan de geselecteerde cellen opnemen, zodat de macro ook met andere gegevens werkt"
+        }
         "Record your actions as a macro" => "Je acties als macro opnemen",
         "Recording · {count}" => "Opnemen · {count}",
         "Rectangle" => "Rechthoek",
@@ -1895,7 +1984,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Regional format" => "Regionale notatie",
         "Regression" => "Regressie",
         "Rel" => "Rel.",
-        "Relative: a token that follows the input the macro runs on" => "Relatief: een token dat meebeweegt met de invoer waarop de macro wordt uitgevoerd",
+        "Relative: a token that follows the input the macro runs on" => {
+            "Relatief: een token dat meebeweegt met de invoer waarop de macro wordt uitgevoerd"
+        }
         "Remove" => "Verwijderen",
         "Remove Duplicates…" => "Dubbele waarden verwijderen…",
         "Remove Field" => "Veld verwijderen",
@@ -1907,7 +1998,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Rename Sheet…" => "Werkblad hernoemen…",
         "Reopen" => "Opnieuw openen",
         "Repeat for each {what} of {over}" => "Herhalen voor elke {what} van {over}",
-        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => "Cirkelverwijzingen herhaaldelijk berekenen totdat de resultaten convergeren of de iteratielimiet is bereikt. Alleen inschakelen voor opzettelijke cirkelverwijzingen.",
+        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => {
+            "Cirkelverwijzingen herhaaldelijk berekenen totdat de resultaten convergeren of de iteratielimiet is bereikt. Alleen inschakelen voor opzettelijke cirkelverwijzingen."
+        }
         "Replace" => "Vervangen",
         "Replace All" => "Alles vervangen",
         "Replace with:" => "Vervangen door:",
@@ -1927,7 +2020,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Resolved" => "Opgelost",
         "Restore Original Values" => "Oorspronkelijke waarden herstellen",
         "Result" => "Resultaat",
-        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => "Ga terug naar het oorspronkelijke werkblad om deze afbeelding in te voegen, of annuleer en kies een andere cel.",
+        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => {
+            "Ga terug naar het oorspronkelijke werkblad om deze afbeelding in te voegen, of annuleer en kies een andere cel."
+        }
         "Reverse the order" => "Volgorde omkeren",
         "Ribbon Tab" => "Linttabblad",
         "Right Border" => "Rechterrand",
@@ -1967,7 +2062,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save a copy as .{format}" => "Een kopie opslaan als .{format}",
         "Save as Web Page" => "Opslaan als webpagina",
         "Save as Web Page…" => "Opslaan als webpagina…",
-        "Save changes automatically to .xlsx workbooks that already have a file path." => "Wijzigingen automatisch opslaan in .xlsx-werkmappen die al een bestandspad hebben.",
+        "Save changes automatically to .xlsx workbooks that already have a file path." => {
+            "Wijzigingen automatisch opslaan in .xlsx-werkmappen die al een bestandspad hebben."
+        }
         "Save changes to macro “{name}”?" => "Wijzigingen in macro “{name}” opslaan?",
         "Save or close your open work first; the update restarts the app." => "Sla je werk op of sluit het eerst; de update start de app opnieuw.",
         "Saved macro “{name}” ({count})" => "Macro “{name}” opgeslagen ({count})",
@@ -2007,7 +2104,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Select a printer" => "Een printer selecteren",
         "Select a step to see its settings." => "Selecteer een stap om de instellingen ervan te bekijken.",
         "Select a timeline column and a values column for the forecast." => "Selecteer voor de prognose een tijdlijnkolom en een waardekolom.",
-        "Select an available printer in File > Print before submitting." => "Selecteer vóór het verzenden een beschikbare printer via Bestand > Afdrukken.",
+        "Select an available printer in File > Print before submitting." => {
+            "Selecteer vóór het verzenden een beschikbare printer via Bestand > Afdrukken."
+        }
         "Select data for the chart first." => "Selecteer eerst gegevens voor de grafiek.",
         "Select locked cells" => "Vergrendelde cellen selecteren",
         "Select unlocked cells" => "Ontgrendelde cellen selecteren",
@@ -2059,14 +2158,18 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show as Running Total" => "Weergeven als lopend totaal",
         "Show horizontal scroll bar" => "Horizontale schuifbalk weergeven",
         "Show matching rows in place" => "Overeenkomende rijen op hun plaats weergeven",
-        "Show or hide the formula bar used to view and edit the active cell." => "De formulebalk voor het bekijken en bewerken van de actieve cel weergeven of verbergen.",
+        "Show or hide the formula bar used to view and edit the active cell." => {
+            "De formulebalk voor het bekijken en bewerken van de actieve cel weergeven of verbergen."
+        }
         "Show password" => "Wachtwoord weergeven",
         "Show sheet tabs" => "Werkbladtabs weergeven",
         "Show vertical scroll bar" => "Verticale schuifbalk weergeven",
         "Shrink to Fit" => "Passend verkleinen",
         "Shrink to fit" => "Passend verkleinen",
         "Simplex LP" => "Simplex LP",
-        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => "Simplex LP: voor lineaire modellen; beperkingen voor gehele getallen en binaire variabelen via branch-and-bound.",
+        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => {
+            "Simplex LP: voor lineaire modellen; beperkingen voor gehele getallen en binaire variabelen via branch-and-bound."
+        }
         "Single" => "Enkel",
         "Single Accounting" => "Enkel boekhoudkundig",
         "Skip blanks" => "Lege cellen overslaan",
@@ -2113,7 +2216,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Step value:" => "Stapwaarde:",
         "Step {path} · {title}" => "Stap {path} · {title}",
         "Steps" => "Stappen",
-        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => "Stappen hier worden uitgevoerd wanneer If {cond} is. Met Stap toevoegen voeg je een stap aan deze vertakking toe.",
+        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => {
+            "Stappen hier worden uitgevoerd wanneer If {cond} is. Met Stap toevoegen voeg je een stap aan deze vertakking toe."
+        }
         "Stock" => "Aandelen",
         "Stop Action" => "Actie stoppen",
         "Stop debugging" => "Foutopsporing stoppen",
@@ -2170,44 +2275,74 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Text to Columns…" => "Tekst naar kolommen…",
         "Text:" => "Tekst:",
         "That undo group has already ended." => "Die groep voor ongedaan maken is al beëindigd.",
-        "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => "De evolutionaire methode vereist voor elke variabele cel een onder- en bovengrens (beperkingen zoals \"A1:A3 <= 10\") of requireBounds: false.",
-        "The Limits report doesn't apply to models with integer or binary constraints." => "Het rapport Grenzen is niet van toepassing op modellen met beperkingen voor gehele getallen of binaire variabelen.",
-        "The Limits report is available for Simplex LP and GRG Nonlinear." => "Het rapport Grenzen is beschikbaar voor Simplex LP en GRG niet-lineair.",
-        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => "De veldnaam van de draaitabel is ongeldig. Gebruik gegevens die zijn ingedeeld als een lijst met kolomkoppen om een draaitabel te maken.",
+        "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => {
+            "De evolutionaire methode vereist voor elke variabele cel een onder- en bovengrens (beperkingen zoals \"A1:A3 <= 10\") of requireBounds: false."
+        }
+        "The Limits report doesn't apply to models with integer or binary constraints." => {
+            "Het rapport Grenzen is niet van toepassing op modellen met beperkingen voor gehele getallen of binaire variabelen."
+        }
+        "The Limits report is available for Simplex LP and GRG Nonlinear." => {
+            "Het rapport Grenzen is beschikbaar voor Simplex LP en GRG niet-lineair."
+        }
+        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => {
+            "De veldnaam van de draaitabel is ongeldig. Gebruik gegevens die zijn ingedeeld als een lijst met kolomkoppen om een draaitabel te maken."
+        }
         "The PivotTable report is out of date. Refresh it first." => "Het draaitabelrapport is verouderd. Vernieuw het eerst.",
         "The PivotTable report is too large." => "Het draaitabelrapport is te groot.",
         "The PivotTable report will not fit on the sheet." => "Het draaitabelrapport past niet op het werkblad.",
-        "The X variables are collinear; the regression can't be computed." => "De X-variabelen zijn collineair; de regressie kan niet worden berekend.",
+        "The X variables are collinear; the regression can't be computed." => {
+            "De X-variabelen zijn collineair; de regressie kan niet worden berekend."
+        }
         "The bin range holds no numbers." => "Het klassebereik bevat geen getallen.",
         "The cell being edited can't be entered." => "De bewerkte cel kan niet worden ingevoerd.",
         "The cell has no formula." => "De cel bevat geen formule.",
-        "The cell or chart you're trying to change is on a protected sheet." => "De cel of grafiek die je probeert te wijzigen, staat op een beveiligd werkblad.",
-        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => "De cel die je probeert te wijzigen, staat op een beveiligd werkblad waarop selecteren niet is toegestaan.",
+        "The cell or chart you're trying to change is on a protected sheet." => {
+            "De cel of grafiek die je probeert te wijzigen, staat op een beveiligd werkblad."
+        }
+        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => {
+            "De cel die je probeert te wijzigen, staat op een beveiligd werkblad waarop selecteren niet is toegestaan."
+        }
         "The cell you're trying to change is on a protected sheet." => "De cel die je probeert te wijzigen, staat op een beveiligd werkblad.",
         "The chart no longer exists." => "De grafiek bestaat niet meer.",
-        "The consolidated data doesn't fit below and right of the destination." => "De geconsolideerde gegevens passen niet onder en rechts van de bestemming.",
-        "The constraint's two sides must be the same size (or the right side one cell)." => "Beide zijden van de beperking moeten even groot zijn (of de rechterzijde moet één cel zijn).",
+        "The consolidated data doesn't fit below and right of the destination." => {
+            "De geconsolideerde gegevens passen niet onder en rechts van de bestemming."
+        }
+        "The constraint's two sides must be the same size (or the right side one cell)." => {
+            "Beide zijden van de beperking moeten even groot zijn (of de rechterzijde moet één cel zijn)."
+        }
         "The control is gone." => "Het besturingselement bestaat niet meer.",
         "The copied cells don't fit on the sheet at this position." => "De gekopieerde cellen passen op deze positie niet op het werkblad.",
         "The copied sheet no longer exists." => "Het gekopieerde werkblad bestaat niet meer.",
-        "The copy area is the whole sheet; there is no room to insert it." => "Het kopieergebied beslaat het hele werkblad; er is geen ruimte om het in te voegen.",
+        "The copy area is the whole sheet; there is no room to insert it." => {
+            "Het kopieergebied beslaat het hele werkblad; er is geen ruimte om het in te voegen."
+        }
         "The cut area doesn't fit at this position; nothing was moved." => "Het geknipte gebied past niet op deze positie; er is niets verplaatst.",
         "The cut rows or columns can't be inserted inside themselves." => "De geknipte rijen of kolommen kunnen niet in zichzelf worden ingevoegd.",
         "The damping factor must be between 0 and 1." => "De dempingsfactor moet tussen 0 en 1 liggen.",
         "The extract range can't overlap the list range." => "Het extractiebereik mag het lijstbereik niet overlappen.",
         "The file is empty." => "Het bestand is leeg.",
         "The fill is too large." => "Het vulgebied is te groot.",
-        "The forecast end must be after the last point of the timeline." => "Het einde van de prognose moet na het laatste punt van de tijdlijn liggen.",
-        "The forecast start needs at least two values before it to fit the forecast." => "Vóór het begin van de prognose zijn minstens twee waarden nodig om de prognose te berekenen.",
+        "The forecast end must be after the last point of the timeline." => {
+            "Het einde van de prognose moet na het laatste punt van de tijdlijn liggen."
+        }
+        "The forecast start needs at least two values before it to fit the forecast." => {
+            "Vóór het begin van de prognose zijn minstens twee waarden nodig om de prognose te berekenen."
+        }
         "The formula has an unterminated field name." => "De formule bevat een niet-afgesloten veldnaam.",
         "The formula has an unterminated text value." => "De formule bevat een niet-afgesloten tekstwaarde.",
         "The formula is empty." => "De formule is leeg.",
         "The formula is too long." => "De formule is te lang.",
-        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => "De kopteksten moeten in dezelfde rij blijven en het resulterende tabelbereik moet het oorspronkelijke tabelbereik overlappen.",
+        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => {
+            "De kopteksten moeten in dezelfde rij blijven en het resulterende tabelbereik moet het oorspronkelijke tabelbereik overlappen."
+        }
         "The input range holds no numbers." => "Het invoerbereik bevat geen getallen.",
-        "The interval must be a whole number from 1 to the number of data points." => "Het interval moet een geheel getal zijn van 1 tot en met het aantal gegevenspunten.",
+        "The interval must be a whole number from 1 to the number of data points." => {
+            "Het interval moet een geheel getal zijn van 1 tot en met het aantal gegevenspunten."
+        }
         "The macro failed; nothing was changed." => "De macro is mislukt; er is niets gewijzigd.",
-        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => "De macro “{name}” staat in “{book}”. Ga daarnaartoe om de macro op te slaan, te controleren of uit te voeren.",
+        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => {
+            "De macro “{name}” staat in “{book}”. Ga daarnaartoe om de macro op te slaan, te controleren of uit te voeren."
+        }
         "The model was loaded." => "Het model is geladen.",
         "The name entered already exists. Enter a unique name." => "De ingevoerde naam bestaat al. Voer een unieke naam in.",
         "The name that you entered is not valid." => "De ingevoerde naam is ongeldig.",
@@ -2215,19 +2350,35 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The objective cell must contain a formula." => "De doelcel moet een formule bevatten.",
         "The objective must be a single cell." => "Het doel moet één cel zijn.",
         "The output range already holds data. Replace it with the report?" => "Het uitvoerbereik bevat al gegevens. Vervangen door het rapport?",
-        "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => "De parameters moeten een JSON-object zijn, zoals {\"range\": \"A1:B2\"}.",
+        "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => {
+            "De parameters moeten een JSON-object zijn, zoals {\"range\": \"A1:B2\"}."
+        }
         "The password you supplied is not correct." => "Het opgegeven wachtwoord is onjuist.",
         "The print command did not produce a PDF." => "De afdrukopdracht heeft geen PDF opgeleverd.",
-        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => "De vraag ging over “{book}”, maar die werkmap is niet meer actief. Er is niets gedaan.",
-        "The ranges the macro works on. Each is checked before the macro runs." => "De bereiken waarop de macro werkt. Elk bereik wordt gecontroleerd voordat de macro wordt uitgevoerd.",
-        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => "De verwijzing is ongeldig. Selecteer een cel in een bereik met kolomkoppen of geef `source` op.",
-        "The report doesn't fit on the sheet below and right of the output cell." => "Het rapport past niet op het werkblad onder en rechts van de uitvoercel.",
+        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => {
+            "De vraag ging over “{book}”, maar die werkmap is niet meer actief. Er is niets gedaan."
+        }
+        "The ranges the macro works on. Each is checked before the macro runs." => {
+            "De bereiken waarop de macro werkt. Elk bereik wordt gecontroleerd voordat de macro wordt uitgevoerd."
+        }
+        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => {
+            "De verwijzing is ongeldig. Selecteer een cel in een bereik met kolomkoppen of geef `source` op."
+        }
+        "The report doesn't fit on the sheet below and right of the output cell." => {
+            "Het rapport past niet op het werkblad onder en rechts van de uitvoercel."
+        }
         "The selection when the button is pressed" => "De selectie op het moment dat de knop wordt ingedrukt",
-        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => "Het werkblad is beveiligd met een wachtwoord. Hef de beveiliging eerst op (Controleren › Werkbladbeveiliging opheffen).",
+        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => {
+            "Het werkblad is beveiligd met een wachtwoord. Hef de beveiliging eerst op (Controleren › Werkbladbeveiliging opheffen)."
+        }
         "The spelling check is complete for the entire sheet." => "De spellingcontrole van het hele werkblad is voltooid.",
         "The text box's worksheet is no longer active." => "Het werkblad van het tekstvak is niet meer actief.",
-        "The timeline needs at least two points a constant step apart." => "De tijdlijn moet minstens twee punten bevatten met een constante tussenstap.",
-        "The update is installed. Close {app} to finish; it restarts by itself." => "De update is geïnstalleerd. Sluit {app} om af te ronden; de app wordt vanzelf opnieuw gestart.",
+        "The timeline needs at least two points a constant step apart." => {
+            "De tijdlijn moet minstens twee punten bevatten met een constante tussenstap."
+        }
+        "The update is installed. Close {app} to finish; it restarts by itself." => {
+            "De update is geïnstalleerd. Sluit {app} om af te ronden; de app wordt vanzelf opnieuw gestart."
+        }
         "The variable cells must be a reference like B2:B4." => "De variabele cellen moeten een verwijzing zijn, zoals B2:B4.",
         "The variable cells must be on the objective cell's sheet." => "De variabele cellen moeten op hetzelfde werkblad staan als de doelcel.",
         "The web version is always the latest release." => "De webversie is altijd de nieuwste versie.",
@@ -2254,20 +2405,34 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Thick Bottom Border" => "Dikke onderrand",
         "Thick Outside Borders" => "Dikke buitenranden",
         "This action won't work on multiple selections." => "Deze actie werkt niet met meerdere selecties.",
-        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => "Deze macro staat in “{title}”. Ga daarnaartoe om de macro te bewerken, te controleren of uit te voeren.",
+        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => {
+            "Deze macro staat in “{title}”. Ga daarnaartoe om de macro te bewerken, te controleren of uit te voeren."
+        }
         "This month" => "Deze maand",
-        "This operation isn't allowed: it would shift cells in a table on your worksheet." => "Deze bewerking is niet toegestaan: hierdoor zouden cellen in een tabel op het werkblad verschuiven.",
+        "This operation isn't allowed: it would shift cells in a table on your worksheet." => {
+            "Deze bewerking is niet toegestaan: hierdoor zouden cellen in een tabel op het werkblad verschuiven."
+        }
         "This sheet" => "Dit werkblad",
         "This sheet has no saved Solver model." => "Dit werkblad bevat geen opgeslagen Solver-model.",
         "This week" => "Deze week",
         "This workbook" => "Deze werkmap",
-        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => "Deze werkmap bevat ook een VBA-project. GridCraft bewaart dit bij het opslaan, maar voert het niet uit.",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => "Deze werkmap vraagt om het onderstaande adres te openen. Koppelingen kunnen naar schadelijke websites leiden of andere programma’s starten. Open het adres alleen als je de werkmap vertrouwt.",
-        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => "Deze werkmap bevat VBA-macro’s. GridCraft bewaart ze ongewijzigd bij het opslaan, maar voert ze niet uit.",
-        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => "Deze werkmap bevat VBA-macro’s. GridCraft bewaart ze wanneer je opslaat als .xlsm, maar voert ze niet uit.",
+        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => {
+            "Deze werkmap bevat ook een VBA-project. GridCraft bewaart dit bij het opslaan, maar voert het niet uit."
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => {
+            "Deze werkmap vraagt om het onderstaande adres te openen. Koppelingen kunnen naar schadelijke websites leiden of andere programma’s starten. Open het adres alleen als je de werkmap vertrouwt."
+        }
+        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => {
+            "Deze werkmap bevat VBA-macro’s. GridCraft bewaart ze ongewijzigd bij het opslaan, maar voert ze niet uit."
+        }
+        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => {
+            "Deze werkmap bevat VBA-macro’s. GridCraft bewaart ze wanneer je opslaat als .xlsm, maar voert ze niet uit."
+        }
         "This workbook has no macros yet." => "Deze werkmap bevat nog geen macro’s.",
         "This workbook has no names to paste." => "Deze werkmap bevat geen namen om te plakken.",
-        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => "De VBA-macro’s van deze werkmap konden niet worden geladen en zijn verwijderd. Ze staan dus niet in het opgeslagen bestand. Bewaar het oorspronkelijke bestand.",
+        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => {
+            "De VBA-macro’s van deze werkmap konden niet worden geladen en zijn verwijderd. Ze staan dus niet in het opgeslagen bestand. Bewaar het oorspronkelijke bestand."
+        }
         "Tiled" => "Naast elkaar",
         "Time:" => "Tijd:",
         "Timeline range (blank: first column of the selection):" => "Tijdlijnbereik (leeg: eerste kolom van de selectie):",
@@ -2275,9 +2440,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Title:" => "Titel:",
         "Titles and Headings" => "Titels en kopteksten",
         "To do this, all the merged cells need to be the same size." => "Hiervoor moeten alle samengevoegde cellen even groot zijn.",
-        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => "Om mogelijk gegevensverlies te voorkomen, kunnen niet-lege cellen niet van het werkblad worden geschoven.",
-        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => "Om mogelijk gegevensverlies te voorkomen, kunnen cellen niet voorbij het einde van het werkblad worden geschoven.",
-        "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => "Om mogelijk gegevensverlies te voorkomen, kunnen kolommen niet van het werkblad worden geschoven.",
+        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => {
+            "Om mogelijk gegevensverlies te voorkomen, kunnen niet-lege cellen niet van het werkblad worden geschoven."
+        }
+        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => {
+            "Om mogelijk gegevensverlies te voorkomen, kunnen cellen niet voorbij het einde van het werkblad worden geschoven."
+        }
+        "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => {
+            "Om mogelijk gegevensverlies te voorkomen, kunnen kolommen niet van het werkblad worden geschoven."
+        }
         "To value:" => "Tot waarde:",
         "To:" => "Aan:",
         "Today" => "Vandaag",
@@ -2306,7 +2477,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Two-sided printing" => "Dubbelzijdig afdrukken",
         "Two-sided: long edge" => "Dubbelzijdig: lange zijde",
         "Two-sided: short edge" => "Dubbelzijdig: korte zijde",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => "Deze werkmap vraagt om het onderstaande adres te openen. Koppelingen kunnen naar schadelijke websites leiden of andere programma’s starten. Open het adres alleen als je de werkmap vertrouwt.\n\n",
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => {
+            "Deze werkmap vraagt om het onderstaande adres te openen. Koppelingen kunnen naar schadelijke websites leiden of andere programma’s starten. Open het adres alleen als je de werkmap vertrouwt.\n\n"
+        }
         "Type" => "Type",
         "Type (custom format code):" => "Type (aangepaste notatiecode):",
         "Type a command, e.g. freeze, chart, bold…" => "Typ een opdracht, bijvoorbeeld bevriezen, grafiek, vet…",
@@ -2329,7 +2502,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Unprotect Sheet…" => "Werkbladbeveiliging opheffen…",
         "Unprotect Workbook" => "Werkmapbeveiliging opheffen",
         "Unprotect the sheet to change its edit ranges." => "Hef de werkbladbeveiliging op om de bewerkingsbereiken te wijzigen.",
-        "Unsupported XLSB future-record and alternate-content blocks were skipped." => "Niet-ondersteunde XLSB-future-records en blokken met alternatieve inhoud zijn overgeslagen.",
+        "Unsupported XLSB future-record and alternate-content blocks were skipped." => {
+            "Niet-ondersteunde XLSB-future-records en blokken met alternatieve inhoud zijn overgeslagen."
+        }
         "Update" => "Bijwerken",
         "Update and Restart" => "Bijwerken en opnieuw starten",
         "Use AutoFilter" => "Automatisch filter gebruiken",
@@ -2358,7 +2533,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Warning" => "Waarschuwing",
         "Warning Text" => "Waarschuwingstekst",
         "Waterfall" => "Watervalgrafiek",
-        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => "We hebben alle gegevens naast je selectie bekeken, maar geen patroon gevonden om waarden voor je aan te vullen.",
+        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => {
+            "We hebben alle gegevens naast je selectie bekeken, maar geen patroon gevonden om waarden voor je aan te vullen."
+        }
         "Web" => "Web",
         "Weekday" => "Weekdag",
         "What this means" => "Wat dit betekent",
@@ -2380,8 +2557,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Wrap text" => "Tekstterugloop",
         "Write a macro step by step" => "Een macro stap voor stap schrijven",
         "Write a new macro with this name" => "Een nieuwe macro met deze naam schrijven",
-        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => "XLSB-import van alleen gegevens: formules worden vervangen door hun opgeslagen resultaten en worden niet opnieuw berekend. Opmaak, grafieken, afbeeldingen, macro’s en andere functies worden niet geïmporteerd; datums, valuta en percentages kunnen als getallen worden weergegeven. Sla op in een nieuw .xlsx-bestand; opslaan als XLSB wordt niet ondersteund.",
-        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => "XLSB wordt alleen ondersteund voor het importeren van gegevens. Sla op als .xlsx of in een andere ondersteunde exportindeling.",
+        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => {
+            "XLSB-import van alleen gegevens: formules worden vervangen door hun opgeslagen resultaten en worden niet opnieuw berekend. Opmaak, grafieken, afbeeldingen, macro’s en andere functies worden niet geïmporteerd; datums, valuta en percentages kunnen als getallen worden weergegeven. Sla op in een nieuw .xlsx-bestand; opslaan als XLSB wordt niet ondersteund."
+        }
+        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => {
+            "XLSB wordt alleen ondersteund voor het importeren van gegevens. Sla op als .xlsx of in een andere ondersteunde exportindeling."
+        }
         "XLSB module sheets were skipped." => "XLSB-modulesheets zijn overgeslagen.",
         "XLSB non-worksheet sheets were skipped." => "Niet-werkbladsheets in XLSB zijn overgeslagen.",
         "Year" => "Jaar",
@@ -2395,7 +2576,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`enableShowDetails` must be true or false" => "`enableShowDetails` moet true of false zijn",
         "`end` is not on the timeline" => "`end` staat niet op de tijdlijn",
         "`flip` is not supported: shapes have no flip state" => "`flip` wordt niet ondersteund: vormen hebben geen spiegelstatus",
-        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => "`forecastStart` staat niet op de tijdlijn (het is een punt in de historie, vóór het laatste punt)",
+        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => {
+            "`forecastStart` staat niet op de tijdlijn (het is een punt in de historie, vóór het laatste punt)"
+        }
         "`id` must be a text box id" => "`id` moet een tekstvak-id zijn",
         "`model` must be data.solver params" => "`model` moet de parameters van data.solver bevatten",
         "`name` must be 1 to 255 characters" => "`name` moet 1 tot 255 tekens bevatten",
@@ -2403,14 +2586,18 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`printArea` must be a range like \"A1:F50\"" => "`printArea` moet een bereik zijn, zoals \"A1:F50\"",
         "`reports` is empty (answer, limits)" => "`reports` is leeg (answer, limits)",
         "`reports` must be an array of answer and limits" => "`reports` moet een array van answer en limits zijn",
-        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => "`seasonality` moet \"auto\", 0 (geen) of een seizoenslengte van 2 tot en met 8.760 zijn",
+        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => {
+            "`seasonality` moet \"auto\", 0 (geen) of een seizoenslengte van 2 tot en met 8.760 zijn"
+        }
         "`selected` is a list of item labels or null" => "`selected` moet een lijst met itemlabels of null zijn",
         "`text` is longer than 32,767 characters" => "`text` is langer dan 32.767 tekens",
         "`text` must be a string" => "`text` moet een tekenreeks zijn",
         "`to` must be a number" => "`to` moet een getal zijn",
         "`trusted` must be true or false" => "`trusted` moet true of false zijn",
         "a field object needs `field`" => "een veldobject vereist `field`",
-        "a histogram, waterfall, treemap… chart without its chart part was skipped" => "een histogram-, waterval- of boomstructuurgrafiek zonder grafiekgegevens is overgeslagen",
+        "a histogram, waterfall, treemap… chart without its chart part was skipped" => {
+            "een histogram-, waterval- of boomstructuurgrafiek zonder grafiekgegevens is overgeslagen"
+        }
         "a linked (not embedded) picture was skipped" => "een gekoppelde (niet-ingesloten) afbeelding is overgeslagen",
         "a list validation needs `formula1`" => "een lijstvalidatie vereist `formula1`",
         "a stroke needs at least two points" => "een lijnstreek moet minstens twee punten bevatten",
@@ -2439,7 +2626,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "by {developer}" => "door {developer}",
         "calculator" => "rekenmachine",
         "cell" => "cel",
-        "cell pictures are limited to 8192 pixels per side and 16 million pixels" => "afbeeldingen in cellen mogen maximaal 8192 pixels per zijde en 16 miljoen pixels bevatten",
+        "cell pictures are limited to 8192 pixels per side and 16 million pixels" => {
+            "afbeeldingen in cellen mogen maximaal 8192 pixels per zijde en 16 miljoen pixels bevatten"
+        }
         "cell pictures must be at most 16 MiB" => "afbeeldingen in cellen mogen maximaal 16 MiB groot zijn",
         "cell pictures support PNG and JPEG" => "afbeeldingen in cellen ondersteunen PNG en JPEG",
         "cells" => "cellen",
@@ -2465,7 +2654,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "chart {target} has no supported plot and was skipped" => "grafiek {target} heeft geen ondersteunde grafiekweergave en is overgeslagen",
         "check" => "controleren",
         "choose a valid PNG or JPEG picture" => "kies een geldige PNG- of JPEG-afbeelding",
-        "choose at least one of summary, confidence, kthLargest or kthSmallest" => "kies minstens één van summary, confidence, kthLargest of kthSmallest",
+        "choose at least one of summary, confidence, kthLargest or kthSmallest" => {
+            "kies minstens één van summary, confidence, kthLargest of kthSmallest"
+        }
         "close" => "sluiten",
         "colorful" => "kleurrijk",
         "column" => "kolom",
@@ -2536,8 +2727,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "missing `location`" => "`location` ontbreekt",
         "missing `name`" => "`name` ontbreekt",
         "missing `output` (the output range)" => "`output` (het uitvoerbereik) ontbreekt",
-        "{cell} for {key} names a sheet other than the one this command works on" => "{cell} voor {key} verwijst naar een ander werkblad dan het blad waarop deze opdracht werkt",
-        "`{cell}` for `{key}` names a sheet other than the one this command works on" => "`{cell}` voor `{key}` verwijst naar een ander werkblad dan waarop deze opdracht werkt",
+        "{cell} for {key} names a sheet other than the one this command works on" => {
+            "{cell} voor {key} verwijst naar een ander werkblad dan het blad waarop deze opdracht werkt"
+        }
+        "`{cell}` for `{key}` names a sheet other than the one this command works on" => {
+            "`{cell}` voor `{key}` verwijst naar een ander werkblad dan waarop deze opdracht werkt"
+        }
         "missing `path`" => "`path` ontbreekt",
         "missing `percent`" => "`percent` ontbreekt",
         "missing `range`" => "`range` ontbreekt",
@@ -2563,7 +2758,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "missing the constraint's right side" => "de rechterzijde van de beperking ontbreekt",
         "mode must be moveAndSize, moveOnly or absolute" => "`mode` moet moveAndSize, moveOnly of absolute zijn",
         "monochrome" => "monochroom",
-        "multi-area charts require a text category column followed by equal-height series columns" => "grafieken met meerdere bereiken vereisen een tekstkolom met categorieën, gevolgd door reeks kolommen van gelijke hoogte",
+        "multi-area charts require a text category column followed by equal-height series columns" => {
+            "grafieken met meerdere bereiken vereisen een tekstkolom met categorieën, gevolgd door reeks kolommen van gelijke hoogte"
+        }
         "multi-area series columns require headers" => "reeks kolommen voor meerdere bereiken moeten kopteksten hebben",
         "new workbook|Book" => "Werkmap",
         "new workbook|Sheet" => "Werkblad",
@@ -2621,7 +2818,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "save" => "opslaan",
         "scatter" => "spreidingsdiagram",
         "script" => "script",
-        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => "scripts in deze werkmap komen uit een bestand en zijn uitgeschakeld. Vertrouw de werkmap eerst (Scripts vertrouwen via Weergave › Macro’s, Alt+F8, `automate.trustScripts` of `trusted: true`)",
+        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => {
+            "scripts in deze werkmap komen uit een bestand en zijn uitgeschakeld. Vertrouw de werkmap eerst (Scripts vertrouwen via Weergave › Macro’s, Alt+F8, `automate.trustScripts` of `trusted: true`)"
+        }
         "search" => "zoeken",
         "select a cell in a table" => "selecteer een cel in een tabel",
         "selection too large" => "selectie is te groot",
@@ -2654,7 +2853,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "the report is too large" => "het rapport is te groot",
         "the shape is not a text box" => "de vorm is geen tekstvak",
         "the sources are too large" => "de bronnen zijn te groot",
-        "the symbol can't contain a quote, a backslash or a control character" => "het symbool mag geen aanhalingsteken, backslash of besturingsteken bevatten",
+        "the symbol can't contain a quote, a backslash or a control character" => {
+            "het symbool mag geen aanhalingsteken, backslash of besturingsteken bevatten"
+        }
         "the table has no columns" => "de tabel bevat geen kolommen",
         "the table needs at least two rows and two columns" => "de tabel moet minstens twee rijen en twee kolommen bevatten",
         "the target must contain the source in one of its corners" => "het doelbereik moet de bron in een van de hoeken bevatten",
@@ -2674,7 +2875,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "too many sort levels (64 max)" => "te veel sorteerniveaus (maximaal 64)",
         "too many sources (255 max)" => "te veel bronnen (maximaal 255)",
         "trace" => "traceren",
-        "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => "trendlijnen vereisen een 2D-reeks van het type kolom, staaf, lijn, vlak, spreiding of bubbel",
+        "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => {
+            "trendlijnen vereisen een 2D-reeks van het type kolom, staaf, lijn, vlak, spreiding of bubbel"
+        }
         "true" => "waar",
         "unbalanced [" => "niet-afgesloten [",
         "unexpected character `{character}`" => "onverwacht teken `{character}`",
@@ -2686,12 +2889,18 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "value" => "waarde",
         "value is not in the column" => "waarde staat niet in de kolom",
         "v{from} to {to}" => "v{from} tot v{to}",
-        "{app} {version} is available with the latest features and bug fixes." => "{app} {version} is beschikbaar met de nieuwste functies en foutoplossingen.",
+        "{app} {version} is available with the latest features and bug fixes." => {
+            "{app} {version} is beschikbaar met de nieuwste functies en foutoplossingen."
+        }
         "{asked} already holds data. Replace it with the model?" => "{asked} bevat al gegevens. Vervangen door het model?",
         "{contributors} contributors · {commits} commits" => "{contributors} bijdragers · {commits} commits",
         "{count} cell(s) found" => "{count} cel(len) gevonden",
-        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => "Er zijn {count} engine-opdrachten beschikbaar. Zie docs/mcp.md en docs/control-protocol.md.",
-        "{count} items in this file were handled differently. First: {warning}" => "{count} items in dit bestand zijn anders verwerkt. Eerste melding: {warning}",
+        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => {
+            "Er zijn {count} engine-opdrachten beschikbaar. Zie docs/mcp.md en docs/control-protocol.md."
+        }
+        "{count} items in this file were handled differently. First: {warning}" => {
+            "{count} items in dit bestand zijn anders verwerkt. Eerste melding: {warning}"
+        }
         "{family} table style {number}" => "Tabelstijl {family} {number}",
         "{file}, Page 1" => "{file}, pagina 1",
         "{function} has too few arguments. Use {signature}" => "{function} heeft te weinig argumenten. Gebruik {signature}",
@@ -2726,7 +2935,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "100% Stacked Line" => "100% gestapelde lijn",
         "100% Stacked Line with Markers" => "100% gestapelde lijn met markeringen",
         "Needs approval before it can run: it {what}" => "Moet worden goedgekeurd voordat het kan worden uitgevoerd: {what}",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => "Deze werkmap vraagt om het onderstaande adres te openen. Koppelingen kunnen naar schadelijke websites leiden of andere programma’s starten. Open het adres alleen als je de werkmap vertrouwt.\n",
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => {
+            "Deze werkmap vraagt om het onderstaande adres te openen. Koppelingen kunnen naar schadelijke websites leiden of andere programma’s starten. Open het adres alleen als je de werkmap vertrouwt.\n"
+        }
         "From Clipboard…" => "Van klembord…",
         "From Text/CSV…" => "Van tekst/CSV…",
         "Paste Data…" => "Gegevens plakken…",
@@ -2738,6 +2949,104 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Choose where to move or copy the sheet." => "Kies waar het werkblad naartoe moet worden verplaatst of gekopieerd.",
         "We couldn't find what you were looking for: {what}" => "We konden niet vinden wat je zocht: {what}",
         "A required field is missing." => "Een verplicht veld ontbreekt.",
+        "Update available" => "Update beschikbaar",
+        "{app} {version} is available. You have {running}." => "Versie {version} van {app} is beschikbaar. Je gebruikt nu {running}.",
+        "Restart to Update" => "Opnieuw starten om bij te werken",
+        "Save and Update" => "Opslaan en bijwerken",
+        "Saving your work…" => "Bezig met opslaan…",
+        "All releases are listed at" => "Alle releases staan op",
+        "v{running} - {version}" => "v{running} - {version}",
+        "Installing…" => "Installeren…",
+        "Check for Updates" => "Controleren op updates",
+        "{app} {running} is the newest version." => "{app} {running} is de nieuwste versie.",
+        "The update check failed." => "Controleren op updates is mislukt.",
+        "GitHub's request limit was reached. Try again later." => "De aanvraaglimiet van GitHub is bereikt. Probeer het later opnieuw.",
+        "Check Now" => "Nu controleren",
+        "Updates have not been checked yet." => "Er is nog niet op updates gecontroleerd.",
+        "Release Notes" => "Releaseopmerkingen",
+        "Update ready. Close {app} to install it." => "Update gereed. Sluit {app} om deze te installeren.",
+        "{app} follows the version chosen in the launcher, so it does not update itself." => {
+            "{app} gebruikt de versie die in de launcher is gekozen en werkt zichzelf daarom niet bij."
+        }
+        "{app} updated to {version}." => "{app} is bijgewerkt naar {version}.",
+        "The update could not be installed: {reason}" => "De update kon niet worden geïnstalleerd: {reason}",
+        "Paste Data" => "Gegevens plakken",
+        "Import from Clipboard" => "Importeren vanaf klembord",
+        "The columns replace what is there." => "De kolommen vervangen de bestaande inhoud.",
+        "Paste at:" => "Plakken vanaf:",
+        "Separator" => "Scheidingsteken",
+        "Other separator:" => "Ander scheidingsteken:",
+        "Two-sided" => "Dubbelzijdig",
+        "Long edge" => "Lange zijde",
+        "Short edge" => "Korte zijde",
+        "Print in grayscale" => "Afdrukken in grijstinten",
+        "Print Settings…" => "Afdrukinstellingen…",
+        "set in Print Settings…" => "instellen bij Afdrukinstellingen…",
+        "Setup…" => "Instellen…",
+        "Collate" => "Sorteren",
+        "Save as PDF" => "Opslaan als PDF",
+        "(default)" => "(standaard)",
+        "Search printers" => "Printers zoeken",
+        "No printers match." => "Geen overeenkomende printers.",
+        "No matches" => "Geen resultaten",
+        "Run macro '{name}'? It {details}." => "Macro '{name}' uitvoeren? Deze macro {details}.",
+        "Macro Options" => "Macroopties",
+        "There's already data here. Do you want to replace it?" => "Hier staan al gegevens. Wilt u deze vervangen?",
+        "Use a letter from A to Z." => "Gebruik een letter van A tot Z.",
+        "Use a letter from A to Z for the shortcut." => "Gebruik voor de sneltoets een letter van A tot Z.",
+        "A macro is being debugged: stop it first (macro.debug {\"action\": \"stop\"})." => {
+            "Er wordt een macro gedebugd: stop deze eerst (macro.debug {\"action\": \"stop\"})."
+        }
+        "Add a step" => "Een stap toevoegen",
+        "any" => "willekeurig",
+        "Ask (overwrite, shift down or shift right)" => "Vragen (overschrijven, omlaag of naar rechts verschuiven)",
+        "at least " => "ten minste ",
+        "at most " => "ten hoogste ",
+        "Breakpoint {step}" => "Onderbrekingspunt {step}",
+        "Change the command" => "De opdracht wijzigen",
+        "Control: end the run with a message" => "Besturing: de uitvoering beëindigen met een bericht",
+        "Control: run steps once per row of a range" => "Besturing: stappen eenmaal per rij van een bereik uitvoeren",
+        "Control: run steps when a cell meets a condition" => "Besturing: stappen uitvoeren wanneer een cel aan een voorwaarde voldoet",
+        "Don't run" => "Niet uitvoeren",
+        "doesn't equal" => "is niet gelijk aan",
+        "equals" => "is gelijk aan",
+        "If" => "Als",
+        "is at least" => "is ten minste",
+        "is at most" => "is ten hoogste",
+        "is empty" => "is leeg",
+        "is greater than" => "is groter dan",
+        "is less than" => "is kleiner dan",
+        "isn't empty" => "is niet leeg",
+        "Overwrite the data" => "De gegevens overschrijven",
+        "Repeat" => "Herhalen",
+        "Repeat for each row" => "Voor elke rij herhalen",
+        "runs {command}, which reads a file" => "voert {command} uit, dat een bestand leest",
+        "runs {command}, which writes a file" => "voert {command} uit, dat een bestand schrijft",
+        "Shift the data down" => "De gegevens omlaag verschuiven",
+        "Shift the data right" => "De gegevens naar rechts verschuiven",
+        "Step {step}: {text}" => "Stap {step}: {text}",
+        "Stop with message" => "Stoppen met een bericht",
+        "The macro step editor is waiting for a decision about unsaved changes. Answer it before closing anything else." => {
+            "De macrostappeneditor wacht op een beslissing over niet-opgeslagen wijzigingen. Beantwoord dit voordat u iets anders sluit."
+        }
+        "The macro step editor has unsaved steps: save them or close the editor in its window." => {
+            "De macrostappeneditor bevat niet-opgeslagen stappen: sla ze op of sluit de editor in het eigen venster."
+        }
+        "The window that was closing has closed already; nothing else was closed." => {
+            "Het venster dat werd gesloten, is al gesloten; er is niets anders gesloten."
+        }
+        "came with a workbook you opened" => "kwam mee met een werkmap die u hebt geopend",
+        "{branch} branch {step}" => "{branch}-vertakking {step}",
+        "a macro is undone as one step after it runs" => "na uitvoering wordt een macro in één stap ongedaan gemaakt",
+        "macros don't change the app" => "macro's wijzigen de app niet",
+        "macros don't open, hide or show windows" => "macro's openen, verbergen of tonen geen vensters",
+        "macros don't open, save, close or create workbooks" => "macro's openen, bewaren, sluiten of maken geen werkmappen",
+        "macros don't press form controls" => "macro's bedienen geen formulierbesturingselementen",
+        "macros don't record or run scripts or other macros" => "macro's nemen geen scripts of andere macro's op en voeren deze niet uit",
+        "macros don't switch windows" => "macro's schakelen niet tussen vensters",
+        "reads a file" => "leest een bestand",
+        "writes a file" => "schrijft een bestand",
+        "Print settings" => "Afdrukinstellingen",
         _ => return None,
     })
 }

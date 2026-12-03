@@ -1446,7 +1446,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Assign Action: {control}" => "Призначити дію: {control}",
         "At most" => "Не більше ніж",
         "AutoFill" => "Автозаповнення",
-        "AutoSave: save after every change (workbooks saved to a file)" => "Автозбереження: зберігати після кожної зміни (для книг, збережених у файлі)",
+        "AutoSave: save after every change (workbooks saved to a file)" => {
+            "Автозбереження: зберігати після кожної зміни (для книг, збережених у файлі)"
+        }
         "AutoSum (⌘⇧T)" => "Автосума (⌘⇧T)",
         "AutoSum|AVERAGE" => "Автосума|СЕРЕДНЄ",
         "AutoSum|COUNT" => "Автосума|КІЛЬКІСТЬ",
@@ -1493,7 +1495,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Calculations" => "Обчислення",
         "Can't Undo" => "Неможливо скасувати",
         "Cancel Copy" => "Скасувати копіювання",
-        "Cannot auto-update this installation type. Please download manually." => "Цей тип інсталяції не можна оновити автоматично. Завантажте оновлення вручну.",
+        "Cannot auto-update this installation type. Please download manually." => {
+            "Цей тип інсталяції не можна оновити автоматично. Завантажте оновлення вручну."
+        }
         "Cascade" => "Каскадом",
         "Cell" => "Клітинка",
         "Cell Controls" => "Елементи керування клітинкою",
@@ -1521,7 +1525,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Check Value Against Validation" => "Перевірити значення за правилом перевірки",
         "Check for\nUpdates…" => "Перевірити\nоновлення…",
         "Check passed: writes {cells}" => "Перевірку пройдено: буде записано {cells}",
-        "Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint." => "Перевірка показує на сітці, що макрос читає та записує. Клацніть на полі кроку, щоб встановити точку зупинки.",
+        "Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint." => {
+            "Перевірка показує на сітці, що макрос читає та записує. Клацніть на полі кроку, щоб встановити точку зупинки."
+        }
         "Check the inputs and show on the grid what the macro would change" => "Перевірити вхідні дані й показати на сітці, що змінив би макрос",
         "Choose a command." => "Виберіть команду.",
         "Choose a light or dark appearance, or follow your system's theme." => "Виберіть світлий або темний вигляд чи використовуйте тему системи.",
@@ -1532,11 +1538,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Circular References: {range}" => "Циклічні посилання: {range}",
         "Clear Rules" => "Очистити правила",
         "Clear Slicer Filter" => "Очистити фільтр зрізу",
-        "Click once to follow. Click and hold to select this cell." => "Клацніть один раз, щоб стежити. Клацніть і утримуйте, щоб вибрати цю клітинку.",
+        "Click once to follow. Click and hold to select this cell." => {
+            "Клацніть один раз, щоб стежити. Клацніть і утримуйте, щоб вибрати цю клітинку."
+        }
         "Click to copy" => "Клацніть, щоб скопіювати",
         "Clipboard" => "Буфер обміну",
         "Close Window" => "Закрити вікно",
-        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => "Спершу закрийте редактор кроків макросу: його вікно залишатиметься відкритим, доки він сам його не закриє, щоб кроки й налагоджувальний запуск не втратилися.",
+        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
+            "Спершу закрийте редактор кроків макросу: його вікно залишатиметься відкритим, доки він сам його не закриє, щоб кроки й налагоджувальний запуск не втратилися."
+        }
         "Code Editor" => "Редактор коду",
         "Collapse Ribbon" => "Згорнути стрічку",
         "Colorful" => "Барвистий",
@@ -1552,7 +1562,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Command Palette…" => "Палітра команд…",
         "Command:" => "Команда:",
         "Commits" => "Коміти",
-        "Complete text from a matching value in the same column while typing in a cell." => "Доповнювати текст значенням, що збігається в тому самому стовпці, під час введення в клітинку.",
+        "Complete text from a matching value in the same column while typing in a cell." => {
+            "Доповнювати текст значенням, що збігається в тому самому стовпці, під час введення в клітинку."
+        }
         "Conditional Formatting…" => "Умовне форматування…",
         "Consolidate…" => "Консолідувати…",
         "Constraint Cell Reference" => "Посилання на клітинку обмеження",
@@ -1593,7 +1605,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Date:" => "Дата:",
         "Debugging “{name}”" => "Налагодження «{name}»",
         "Default sheet name" => "Ім’я аркуша за замовчуванням",
-        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => "Відкладати оновлення залежних формул до команд «Обчислити зараз» або «Обчислити аркуш». Формули, які ви редагуєте, обчислюються одразу.",
+        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => {
+            "Відкладати оновлення залежних формул до команд «Обчислити зараз» або «Обчислити аркуш». Формули, які ви редагуєте, обчислюються одразу."
+        }
         "Defined Names" => "Визначені імена",
         "Delete Chart" => "Видалити діаграму",
         "Delete Columns" => "Видалити стовпці",
@@ -1617,7 +1631,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Does Not Contain Text" => "Не містить текст",
         "Don't Replace" => "Не замінювати",
         "Downloading and installing update…" => "Завантаження й установлення оновлення…",
-        "Drag to fill cells. Drag from inside a cell to select a range." => "Перетягніть, щоб заповнити клітинки. Перетягніть із клітинки, щоб вибрати діапазон.",
+        "Drag to fill cells. Drag from inside a cell to select a range." => {
+            "Перетягніть, щоб заповнити клітинки. Перетягніть із клітинки, щоб вибрати діапазон."
+        }
         "Draw Border" => "Намалювати межу",
         "Duplicate" => "Дублювати",
         "Duplicate Values" => "Повторювані значення",
@@ -1651,9 +1667,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Evaluate Formula…" => "Обчислити формулу…",
         "Every cell must hold something" => "Кожна клітинка має містити значення",
         "Evolutionary" => "Еволюційний",
-        "Evolutionary: a genetic search for models that aren't smooth; every variable cell needs bounds." => "Еволюційний: генетичний пошук для негладких моделей; для кожної змінної клітинки потрібно задати межі.",
+        "Evolutionary: a genetic search for models that aren't smooth; every variable cell needs bounds." => {
+            "Еволюційний: генетичний пошук для негладких моделей; для кожної змінної клітинки потрібно задати межі."
+        }
         "Example (what Check, Run and Debug use here):" => "Приклад (його використовують команди Перевірити, Запустити й Налагодити):",
-        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => "Формат .xls версій 97–2003 підтримується лише для імпорту. Збережіть як .xlsx або в іншому підтримуваному форматі експорту.",
+        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => {
+            "Формат .xls версій 97–2003 підтримується лише для імпорту. Збережіть як .xlsx або в іншому підтримуваному форматі експорту."
+        }
         "Executive" => "Виконавчий",
         "Expand Formula Bar" => "Розгорнути рядок формул",
         "Expand/Collapse Field" => "Розгорнути/згорнути поле",
@@ -1689,7 +1709,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Fonts" => "Шрифти",
         "For each" => "Для кожного",
         "Forecast" => "Прогноз",
-        "Forecast start (a date or number in the history; blank: after the last point):" => "Початок прогнозу (дата або число в історії; порожньо — після останньої точки):",
+        "Forecast start (a date or number in the history; blank: after the last point):" => {
+            "Початок прогнозу (дата або число в історії; порожньо — після останньої точки):"
+        }
         "Format Chart Area" => "Форматувати область діаграми",
         "Format Chart Area…" => "Форматувати область діаграми…",
         "Format Control: {control}" => "Форматувати елемент керування: {control}",
@@ -1702,7 +1724,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "From Text/CSV" => "З тексту/CSV",
         "Function Library" => "Бібліотека функцій",
         "Function…" => "Функція…",
-        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => "GRG нелінійний: локальний оптимум гладкої моделі, починаючи з поточних значень.",
+        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => {
+            "GRG нелінійний: локальний оптимум гладкої моделі, починаючи з поточних значень."
+        }
         "Get & Transform Data" => "Отримати й перетворити дані",
         "Get Cell" => "Отримати клітинку",
         "Get Data" => "Отримати дані",
@@ -1719,12 +1743,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Green - White - Red" => "Зелений - білий - червоний",
         "Green - Yellow - Red" => "Зелений - жовтий - червоний",
         "GridCraft User" => "Користувач GridCraft",
-        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => "Агенти можуть повністю керувати GridCraft. Кожен пункт меню, кнопка й жест є командою:",
+        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => {
+            "Агенти можуть повністю керувати GridCraft. Кожен пункт меню, кнопка й жест є командою:"
+        }
         "GridCraft on getartcraft.com" => "GridCraft на getartcraft.com",
         "GridCraft {version} is the newest version available." => "GridCraft {version} — найновіша доступна версія.",
         "GridCraft {version} is up to date." => "GridCraft {version} оновлено.",
         "Group Field" => "Групувати поле",
-        "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" => "Колонтитул (&L ліворуч, &C по центру, &R праворуч; &P сторінка, &N сторінки, &D дата, &A аркуш):",
+        "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" => {
+            "Колонтитул (&L ліворуч, &C по центру, &R праворуч; &P сторінка, &N сторінки, &D дата, &A аркуш):"
+        }
         "Header Row" => "Рядок заголовка",
         "Heading 1" => "Заголовок 1",
         "Heading 2" => "Заголовок 2",
@@ -1793,13 +1821,17 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Input ranges must have the same number of values." => "Вхідні діапазони мають містити однакову кількість значень.",
         "Inputs" => "Вхідні дані",
         "Insert Columns" => "Вставити стовпці",
-        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => "Вставлення вирізаних клітинок працює з цілими рядками або стовпцями; вирізайте цілі рядки чи стовпці або скористайтеся командою «Вставити».",
+        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => {
+            "Вставлення вирізаних клітинок працює з цілими рядками або стовпцями; вирізайте цілі рядки чи стовпці або скористайтеся командою «Вставити»."
+        }
         "Insert Link (⌘K)" => "Вставити посилання (⌘K)",
         "Insert a chart to format it." => "Вставте діаграму, щоб відформатувати її.",
         "Insert columns" => "Вставити стовпці",
         "Insert {ch}" => "Вставити {ch}",
         "Inside Borders" => "Внутрішні межі",
-        "Inside, Row (or Column) stands for the current one, e.g. Row.right." => "Inside, Row (або Column) позначає поточний рядок (або стовпець), наприклад Row.right.",
+        "Inside, Row (or Column) stands for the current one, e.g. Row.right." => {
+            "Inside, Row (або Column) позначає поточний рядок (або стовпець), наприклад Row.right."
+        }
         "Inspect Workbook" => "Перевірити книгу",
         "Integer Optimality (%):" => "Цілочислова оптимальність (%):",
         "Integer and binary constraints must be on variable cells." => "Цілочислові та бінарні обмеження мають застосовуватися до клітинок змінних.",
@@ -1819,7 +1851,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Japanese Postcard" => "Японська листівка",
         "Join the ArtCraft Discord…" => "Приєднатися до ArtCraft у Discord…",
         "Keep Changes" => "Зберегти зміни",
-        "Keep the changes the macro has made so far? They are one undo step either way." => "Зберегти зміни, внесені макросом? У будь-якому разі вони становлять одну дію скасування.",
+        "Keep the changes the macro has made so far? They are one undo step either way." => {
+            "Зберегти зміни, внесені макросом? У будь-якому разі вони становлять одну дію скасування."
+        }
         "LaTeX:" => "LaTeX:",
         "Lasso Select" => "Вибрати ласо",
         "Last" => "Останній",
@@ -1829,7 +1863,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Layout" => "Макет",
         "Layout {number}" => "Макет {number}",
         "Layout {n}" => "Макет {n}",
-        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => "Залиште порожнім, якщо жоден крок не використовує Output. Токен на кшталт Input.right залишає його поруч із даними.",
+        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => {
+            "Залиште порожнім, якщо жоден крок не використовує Output. Токен на кшталт Input.right залишає його поруч із даними."
+        }
         "Left Border" => "Ліва межа",
         "Legal" => "Юридичний",
         "Legend" => "Легенда",
@@ -1856,7 +1892,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Load Model" => "Завантажити модель",
         "Load/Save" => "Завантажити/зберегти",
         "Locked (when the sheet is protected)" => "Заблоковано (коли аркуш захищено)",
-        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => "Блокування клітинок або приховування формул не діє, доки ви не захистите аркуш (Рецензування › Захистити аркуш).",
+        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => {
+            "Блокування клітинок або приховування формул не діє, доки ви не захистите аркуш (Рецензування › Захистити аркуш)."
+        }
         "Look for a newer GridCraft release" => "Перевірити наявність новішої версії GridCraft",
         "Lookup" => "Пошук",
         "Lookup &\nReference" => "Пошук і\nпосилання",
@@ -1911,8 +1949,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Name (A–Z)" => "Назва (А–Я)",
         "Names" => "Імена",
         "Name…" => "Ім’я…",
-        "Needs Simplex LP or GRG Nonlinear, a Max or Min objective and no integer constraints." => "Потрібен метод Simplex LP або GRG Nonlinear, ціль «Максимум» чи «Мінімум» і відсутність цілочислових обмежень.",
-        "Needs an optimal or converged solution: Solver stopped before reaching one." => "Потрібен оптимальний або збіжний розв’язок: Solver зупинився, не знайшовши його.",
+        "Needs Simplex LP or GRG Nonlinear, a Max or Min objective and no integer constraints." => {
+            "Потрібен метод Simplex LP або GRG Nonlinear, ціль «Максимум» чи «Мінімум» і відсутність цілочислових обмежень."
+        }
+        "Needs an optimal or converged solution: Solver stopped before reaching one." => {
+            "Потрібен оптимальний або збіжний розв’язок: Solver зупинився, не знайшовши його."
+        }
         "Needs approval before it can run: it {what}" => "Потрібне підтвердження перед запуском: {what}",
         "Needs approval before it can run: it {what}." => "Потрібне підтвердження перед запуском: {what}.",
         "Neutral" => "Нейтральний",
@@ -1934,18 +1976,26 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "No cells found." => "Клітинок не знайдено.",
         "No chart selected." => "Діаграму не вибрано.",
         "No command matches." => "Відповідних команд не знайдено.",
-        "No comments on this sheet yet. Select a cell and choose New Comment." => "На цьому аркуші ще немає приміток. Виберіть клітинку й натисніть «Нова примітка».",
+        "No comments on this sheet yet. Select a cell and choose New Comment." => {
+            "На цьому аркуші ще немає приміток. Виберіть клітинку й натисніть «Нова примітка»."
+        }
         "No contributor data was built into this copy." => "До цієї копії не включено дані про учасників.",
         "No dependent cells." => "Залежних клітинок немає.",
-        "No dictionary is available on this system (GridCraft uses the system word list)." => "У системі немає доступного словника (GridCraft використовує системний список слів).",
+        "No dictionary is available on this system (GridCraft uses the system word list)." => {
+            "У системі немає доступного словника (GridCraft використовує системний список слів)."
+        }
         "No functions match." => "Відповідних функцій не знайдено.",
         "No inputs: the macro works on fixed cells only." => "Немає вхідних даних: макрос працює лише з фіксованими клітинками.",
         "No macros in this workbook" => "У цій книзі немає макросів",
         "No model credits were built into this copy." => "До цієї копії не включено відомості про авторство моделі.",
         "No precedent cells." => "Попередніх клітинок немає.",
-        "No printers found. Configure a system printer or export a PDF." => "Принтерів не знайдено. Налаштуйте системний принтер або експортуйте PDF.",
+        "No printers found. Configure a system printer or export a PDF." => {
+            "Принтерів не знайдено. Налаштуйте системний принтер або експортуйте PDF."
+        }
         "No sheets are hidden." => "Прихованих аркушів немає.",
-        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => "Кроків поки немає. «Додати крок» дає змогу вибрати команду або записати її через Автоматизація › Записати макрос.",
+        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => {
+            "Кроків поки немає. «Додати крок» дає змогу вибрати команду або записати її через Автоматизація › Записати макрос."
+        }
         "Not equal to" => "Не дорівнює",
         "Not in Dictionary" => "Немає у словнику",
         "Note" => "Примітка",
@@ -1954,7 +2004,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Number Stored as Text" => "Число збережено як текст",
         "Numerical Count: {n}" => "Кількість числових значень: {n}",
         "Numerical Count: {value}" => "Кількість числових значень: {value}",
-        "ODS is supported for data import only. Save as .xlsx or another supported export format." => "ODS підтримується лише для імпорту даних. Збережіть як .xlsx або в іншому підтримуваному форматі експорту.",
+        "ODS is supported for data import only. Save as .xlsx or another supported export format." => {
+            "ODS підтримується лише для імпорту даних. Збережіть як .xlsx або в іншому підтримуваному форматі експорту."
+        }
         "Object" => "Об’єкт",
         "Object Properties" => "Властивості об’єкта",
         "Ocean" => "Океан",
@@ -2028,7 +2080,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Proofing" => "Правопис",
         "Properties…" => "Властивості…",
         "Protect" => "Захистити",
-        "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => "Захистити книгу: структуру (аркуші не можна додавати, переміщувати, перейменовувати, приховувати чи видаляти).",
+        "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => {
+            "Захистити книгу: структуру (аркуші не можна додавати, переміщувати, перейменовувати, приховувати чи видаляти)."
+        }
         "Purple" => "Фіолетовий",
         "Pythagoras" => "Піфагор",
         "Python Output" => "Вивід Python",
@@ -2041,16 +2095,24 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Ran {count}." => "Виконано: {count}.",
         "Random Seed:" => "Початкове значення генератора випадкових чисел:",
         "Range:" => "Діапазон:",
-        "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => "Діапазони, доступні для редагування на захищеному аркуші:\nДіапазонів поки немає.",
+        "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => {
+            "Діапазони, доступні для редагування на захищеному аркуші:\nДіапазонів поки немає."
+        }
         "Read Range" => "Прочитати діапазон",
         "Real name" => "Справжнє ім’я",
-        "Recalculate formulas automatically when workbook values or formulas change." => "Автоматично перераховувати формули, коли змінюються значення або формули в книзі.",
-        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => "Автоматично перераховувати формули. Таблиці даних для аналізу сценаріїв зараз є знімками; запустіть «Таблиця даних» ще раз, щоб оновити їх.",
+        "Recalculate formulas automatically when workbook values or formulas change." => {
+            "Автоматично перераховувати формули, коли змінюються значення або формули в книзі."
+        }
+        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => {
+            "Автоматично перераховувати формули. Таблиці даних для аналізу сценаріїв зараз є знімками; запустіть «Таблиця даних» ще раз, щоб оновити їх."
+        }
         "Recent Colors" => "Нещодавні кольори",
         "Recently Used" => "Нещодавно використані",
         "Recommended PivotTables" => "Рекомендовані зведені таблиці",
         "Record Actions" => "Записати дії",
-        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => "Записувати кроки відносно клітинок, вибраних на початку запису, щоб макрос працював з іншими даними",
+        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => {
+            "Записувати кроки відносно клітинок, вибраних на початку запису, щоб макрос працював з іншими даними"
+        }
         "Record your actions as a macro" => "Записати дії як макрос",
         "Recording · {count}" => "Запис · {count}",
         "Rectangle" => "Прямокутник",
@@ -2062,7 +2124,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Refresh printers" => "Оновити список принтерів",
         "Regional format" => "Регіональний формат",
         "Rel" => "Відносне",
-        "Relative: a token that follows the input the macro runs on" => "Відносний: токен переміщується разом із вхідним діапазоном, для якого виконується макрос",
+        "Relative: a token that follows the input the macro runs on" => {
+            "Відносний: токен переміщується разом із вхідним діапазоном, для якого виконується макрос"
+        }
         "Remove Duplicates…" => "Вилучити дублікати…",
         "Remove Hyperlink" => "Вилучити гіперпосилання",
         "Remove level" => "Вилучити рівень",
@@ -2071,7 +2135,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Rename Sheet…" => "Перейменувати аркуш…",
         "Reopen" => "Відкрити знову",
         "Repeat for each {what} of {over}" => "Повторити для кожного {what} у {over}",
-        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => "Повторювати обчислення циклічних посилань, доки результати не збіжаться або не буде досягнуто межі ітерацій. Умикайте лише для навмисно циклічних формул.",
+        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => {
+            "Повторювати обчислення циклічних посилань, доки результати не збіжаться або не буде досягнуто межі ітерацій. Умикайте лише для навмисно циклічних формул."
+        }
         "Reply" => "Відповісти",
         "Reply…" => "Відповісти…",
         "Reports:" => "Звіти:",
@@ -2084,7 +2150,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Resolve Thread" => "Вирішити обговорення",
         "Resolved" => "Вирішено",
         "Result" => "Результат",
-        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => "Поверніться до вихідного аркуша, щоб вставити це зображення, або скасуйте й виберіть іншу клітинку.",
+        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => {
+            "Поверніться до вихідного аркуша, щоб вставити це зображення, або скасуйте й виберіть іншу клітинку."
+        }
         "Reverse the order" => "Змінити порядок на зворотний",
         "Ribbon Tab" => "Вкладка стрічки",
         "Right Border" => "Права межа",
@@ -2116,9 +2184,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save a copy as" => "Зберегти копію як",
         "Save as Web Page" => "Зберегти як вебсторінку",
         "Save as Web Page…" => "Зберегти як вебсторінку…",
-        "Save changes automatically to .xlsx workbooks that already have a file path." => "Автоматично зберігати зміни у книгах .xlsx, для яких уже вказано шлях до файлу.",
+        "Save changes automatically to .xlsx workbooks that already have a file path." => {
+            "Автоматично зберігати зміни у книгах .xlsx, для яких уже вказано шлях до файлу."
+        }
         "Save changes to macro “{name}”?" => "Зберегти зміни макросу «{name}»?",
-        "Save or close your open work first; the update restarts the app." => "Спершу збережіть або закрийте відкриту роботу; оновлення перезапустить програму.",
+        "Save or close your open work first; the update restarts the app." => {
+            "Спершу збережіть або закрийте відкриту роботу; оновлення перезапустить програму."
+        }
         "Saved macro “{name}” ({count})" => "Макрос «{name}» збережено ({count})",
         "Scale to Fit" => "Масштабувати за розміром",
         "Scenario Summary" => "Підсумок сценарію",
@@ -2145,7 +2217,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Select a printer" => "Вибрати принтер",
         "Select a step to see its settings." => "Виберіть крок, щоб переглянути його параметри.",
         "Select a timeline column and a values column for the forecast." => "Виберіть стовпець часової шкали й стовпець значень для прогнозу.",
-        "Select an available printer in File > Print before submitting." => "Перш ніж надсилати завдання, виберіть доступний принтер у меню Файл > Друк.",
+        "Select an available printer in File > Print before submitting." => {
+            "Перш ніж надсилати завдання, виберіть доступний принтер у меню Файл > Друк."
+        }
         "Select data for the chart first." => "Спершу виберіть дані для діаграми.",
         "Select locked cells" => "Вибрати заблоковані клітинки",
         "Select unlocked cells" => "Вибрати розблоковані клітинки",
@@ -2184,12 +2258,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show Zeros" => "Показати нулі",
         "Show horizontal scroll bar" => "Показати горизонтальну смугу прокручування",
         "Show matching rows in place" => "Показати відповідні рядки на місці",
-        "Show or hide the formula bar used to view and edit the active cell." => "Показати або приховати рядок формул для перегляду й редагування активної клітинки.",
+        "Show or hide the formula bar used to view and edit the active cell." => {
+            "Показати або приховати рядок формул для перегляду й редагування активної клітинки."
+        }
         "Show sheet tabs" => "Показати вкладки аркушів",
         "Show vertical scroll bar" => "Показати вертикальну смугу прокручування",
         "Shrink to Fit" => "Зменшити до розміру",
         "Simplex LP" => "Симплекс LP",
-        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => "Симплекс LP: для лінійних моделей; цілочислові та бінарні обмеження розв’язуються методом гілок і меж.",
+        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => {
+            "Симплекс LP: для лінійних моделей; цілочислові та бінарні обмеження розв’язуються методом гілок і меж."
+        }
         "Slate" => "Сланець",
         "Solver Reports" => "Звіти Solver",
         "Solver|To:" => "Solver|До:",
@@ -2216,7 +2294,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Step Into" => "Увійти в крок",
         "Step {path} · {title}" => "Крок {path} · {title}",
         "Steps" => "Кроки",
-        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => "Кроки тут виконуються, коли умова If має значення {cond}. «Додати крок» додає крок до цієї гілки.",
+        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => {
+            "Кроки тут виконуються, коли умова If має значення {cond}. «Додати крок» додає крок до цієї гілки."
+        }
         "Stock" => "Біржова",
         "Stop Action" => "Зупинити дію",
         "Stop debugging" => "Зупинити налагодження",
@@ -2256,10 +2336,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Text to Columns…" => "Текст за стовпцями…",
         "Text:" => "Текст:",
         "That undo group has already ended." => "Цю групу скасування вже завершено.",
-        "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => "Еволюційний метод потребує нижньої та верхньої межі для кожної клітинки змінної (обмеження на кшталт \"A1:A3 <= 10\") або requireBounds: false.",
-        "The Limits report doesn't apply to models with integer or binary constraints." => "Звіт «Межі» не застосовується до моделей із цілочисловими або бінарними обмеженнями.",
+        "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => {
+            "Еволюційний метод потребує нижньої та верхньої межі для кожної клітинки змінної (обмеження на кшталт \"A1:A3 <= 10\") або requireBounds: false."
+        }
+        "The Limits report doesn't apply to models with integer or binary constraints." => {
+            "Звіт «Межі» не застосовується до моделей із цілочисловими або бінарними обмеженнями."
+        }
         "The Limits report is available for Simplex LP and GRG Nonlinear." => "Звіт «Межі» доступний для методів Simplex LP і GRG Nonlinear.",
-        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => "Назва поля зведеної таблиці недійсна. Щоб створити зведену таблицю, організуйте дані як список із підписаними стовпцями.",
+        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => {
+            "Назва поля зведеної таблиці недійсна. Щоб створити зведену таблицю, організуйте дані як список із підписаними стовпцями."
+        }
         "The PivotTable report is out of date. Refresh it first." => "Звіт зведеної таблиці застарів. Спершу оновіть його.",
         "The PivotTable report is too large." => "Звіт зведеної таблиці завеликий.",
         "The PivotTable report will not fit on the sheet." => "Звіт зведеної таблиці не вміститься на аркуші.",
@@ -2267,12 +2353,20 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The bin range holds no numbers." => "Діапазон меж інтервалів не містить чисел.",
         "The cell being edited can't be entered." => "Неможливо ввести дані в клітинку, що редагується.",
         "The cell has no formula." => "У клітинці немає формули.",
-        "The cell or chart you're trying to change is on a protected sheet." => "Клітинка або діаграма, яку ви намагаєтеся змінити, розташована на захищеному аркуші.",
-        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => "Клітинка, яку ви намагаєтеся змінити, розташована на захищеному аркуші, де її не можна вибрати.",
+        "The cell or chart you're trying to change is on a protected sheet." => {
+            "Клітинка або діаграма, яку ви намагаєтеся змінити, розташована на захищеному аркуші."
+        }
+        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => {
+            "Клітинка, яку ви намагаєтеся змінити, розташована на захищеному аркуші, де її не можна вибрати."
+        }
         "The cell you're trying to change is on a protected sheet." => "Клітинка, яку ви намагаєтеся змінити, розташована на захищеному аркуші.",
         "The chart no longer exists." => "Діаграми більше не існує.",
-        "The consolidated data doesn't fit below and right of the destination." => "Консолідовані дані не вміщуються нижче та праворуч від місця призначення.",
-        "The constraint's two sides must be the same size (or the right side one cell)." => "Обидві частини обмеження мають бути однакового розміру (або права частина має складатися з однієї клітинки).",
+        "The consolidated data doesn't fit below and right of the destination." => {
+            "Консолідовані дані не вміщуються нижче та праворуч від місця призначення."
+        }
+        "The constraint's two sides must be the same size (or the right side one cell)." => {
+            "Обидві частини обмеження мають бути однакового розміру (або права частина має складатися з однієї клітинки)."
+        }
         "The control is gone." => "Елемент керування більше не існує.",
         "The copied cells don't fit on the sheet at this position." => "Скопійовані клітинки не вміщуються на аркуші в цій позиції.",
         "The copied sheet no longer exists." => "Скопійованого аркуша більше не існує.",
@@ -2284,34 +2378,56 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The file is empty." => "Файл порожній.",
         "The fill is too large." => "Діапазон заповнення завеликий.",
         "The forecast end must be after the last point of the timeline." => "Кінець прогнозу має бути пізніше за останню точку часової шкали.",
-        "The forecast start needs at least two values before it to fit the forecast." => "Для побудови прогнозу перед його початком мають бути щонайменше два значення.",
+        "The forecast start needs at least two values before it to fit the forecast." => {
+            "Для побудови прогнозу перед його початком мають бути щонайменше два значення."
+        }
         "The formula has an unterminated field name." => "Назву поля у формулі не закрито.",
         "The formula has an unterminated text value." => "Текстове значення у формулі не закрито.",
         "The formula is empty." => "Формула порожня.",
         "The formula is too long." => "Формула задовга.",
-        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => "Заголовки мають залишитися в тому самому рядку, а кінцевий діапазон таблиці має перекривати початковий.",
+        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => {
+            "Заголовки мають залишитися в тому самому рядку, а кінцевий діапазон таблиці має перекривати початковий."
+        }
         "The input range holds no numbers." => "Вхідний діапазон не містить чисел.",
-        "The interval must be a whole number from 1 to the number of data points." => "Інтервал має бути цілим числом від 1 до кількості точок даних.",
+        "The interval must be a whole number from 1 to the number of data points." => {
+            "Інтервал має бути цілим числом від 1 до кількості точок даних."
+        }
         "The macro failed; nothing was changed." => "Не вдалося виконати макрос; змін не внесено.",
-        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => "Макрос «{name}» міститься в книзі «{book}». Поверніться до неї, щоб зберегти, перевірити або запустити макрос.",
+        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => {
+            "Макрос «{name}» міститься в книзі «{book}». Поверніться до неї, щоб зберегти, перевірити або запустити макрос."
+        }
         "The model was loaded." => "Модель завантажено.",
         "The name entered already exists. Enter a unique name." => "Введене ім’я вже існує. Введіть унікальне ім’я.",
         "The name that you entered is not valid." => "Введене ім’я недійсне.",
         "The number must be between 1 and 409." => "Число має бути від 1 до 409.",
         "The objective cell must contain a formula." => "Клітинка цілі має містити формулу.",
         "The objective must be a single cell." => "Ціль має складатися з однієї клітинки.",
-        "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => "Параметри мають бути об’єктом JSON, наприклад {\"range\": \"A1:B2\"}.",
+        "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => {
+            "Параметри мають бути об’єктом JSON, наприклад {\"range\": \"A1:B2\"}."
+        }
         "The password you supplied is not correct." => "Введено неправильний пароль.",
         "The print command did not produce a PDF." => "Команда друку не створила PDF.",
-        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => "Запит стосувався книги «{book}», яка вже не є активною, тому нічого не зроблено.",
-        "The ranges the macro works on. Each is checked before the macro runs." => "Діапазони, з якими працює макрос. Кожен перевіряється перед запуском макросу.",
-        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => "Посилання недійсне. Виберіть клітинку в діапазоні з підписаними стовпцями або передайте `source`.",
-        "The report doesn't fit on the sheet below and right of the output cell." => "Звіт не вміщується на аркуші нижче та праворуч від вихідної клітинки.",
+        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => {
+            "Запит стосувався книги «{book}», яка вже не є активною, тому нічого не зроблено."
+        }
+        "The ranges the macro works on. Each is checked before the macro runs." => {
+            "Діапазони, з якими працює макрос. Кожен перевіряється перед запуском макросу."
+        }
+        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => {
+            "Посилання недійсне. Виберіть клітинку в діапазоні з підписаними стовпцями або передайте `source`."
+        }
+        "The report doesn't fit on the sheet below and right of the output cell." => {
+            "Звіт не вміщується на аркуші нижче та праворуч від вихідної клітинки."
+        }
         "The selection when the button is pressed" => "Вибраний діапазон на момент натискання кнопки",
-        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => "Аркуш захищено паролем. Спершу зніміть захист (Рецензування › Зняти захист аркуша).",
+        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => {
+            "Аркуш захищено паролем. Спершу зніміть захист (Рецензування › Зняти захист аркуша)."
+        }
         "The text box's worksheet is no longer active." => "Аркуш текстового поля більше не активний.",
         "The timeline needs at least two points a constant step apart." => "Часова шкала має містити принаймні дві точки з однаковим кроком.",
-        "The update is installed. Close {app} to finish; it restarts by itself." => "Оновлення встановлено. Закрийте {app}, щоб завершити; програма перезапуститься автоматично.",
+        "The update is installed. Close {app} to finish; it restarts by itself." => {
+            "Оновлення встановлено. Закрийте {app}, щоб завершити; програма перезапуститься автоматично."
+        }
         "The variable cells must be a reference like B2:B4." => "Клітинки змінних мають бути задані посиланням на кшталт B2:B4.",
         "The variable cells must be on the objective cell's sheet." => "Клітинки змінних мають бути на аркуші клітинки цілі.",
         "The web version is always the latest release." => "Вебверсія завжди містить найновіший випуск.",
@@ -2337,27 +2453,51 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Thick Bottom Border" => "Товста нижня межа",
         "Thick Outside Borders" => "Товсті зовнішні межі",
         "This action won't work on multiple selections." => "Ця дія не працює з кількома виділеними діапазонами.",
-        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => "Цей макрос міститься в «{title}». Поверніться до нього, щоб редагувати, перевірити або запустити макрос.",
-        "This operation isn't allowed: it would shift cells in a table on your worksheet." => "Ця операція заборонена: вона зсунула б клітинки в таблиці на аркуші.",
+        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => {
+            "Цей макрос міститься в «{title}». Поверніться до нього, щоб редагувати, перевірити або запустити макрос."
+        }
+        "This operation isn't allowed: it would shift cells in a table on your worksheet." => {
+            "Ця операція заборонена: вона зсунула б клітинки в таблиці на аркуші."
+        }
         "This sheet" => "Цей аркуш",
         "This sheet has no saved Solver model." => "На цьому аркуші немає збереженої моделі Solver.",
-        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => "Ця книга також містить проєкт VBA. GridCraft зберігає його під час збереження, але не запускає.",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => "Ця книга просить відкрити адресу нижче. Посилання можуть вести на небезпечні сайти або запускати інші програми: відкривайте адресу, лише якщо довіряєте книзі.",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => "Ця книга просить відкрити адресу нижче. Посилання можуть вести на небезпечні сайти або запускати інші програми: відкривайте адресу, лише якщо довіряєте книзі.\n",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => "Ця книга просить відкрити адресу нижче. Посилання можуть вести на небезпечні сайти або запускати інші програми: відкривайте адресу, лише якщо довіряєте книзі.\n\n",
-        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => "Ця книга містить макроси VBA. GridCraft зберігає їх без змін, але не запускає.",
-        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => "Ця книга містить макроси VBA. GridCraft зберігає їх під час збереження у форматі .xlsm, але не запускає.",
+        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => {
+            "Ця книга також містить проєкт VBA. GridCraft зберігає його під час збереження, але не запускає."
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => {
+            "Ця книга просить відкрити адресу нижче. Посилання можуть вести на небезпечні сайти або запускати інші програми: відкривайте адресу, лише якщо довіряєте книзі."
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => {
+            "Ця книга просить відкрити адресу нижче. Посилання можуть вести на небезпечні сайти або запускати інші програми: відкривайте адресу, лише якщо довіряєте книзі.\n"
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => {
+            "Ця книга просить відкрити адресу нижче. Посилання можуть вести на небезпечні сайти або запускати інші програми: відкривайте адресу, лише якщо довіряєте книзі.\n\n"
+        }
+        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => {
+            "Ця книга містить макроси VBA. GridCraft зберігає їх без змін, але не запускає."
+        }
+        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => {
+            "Ця книга містить макроси VBA. GridCraft зберігає їх під час збереження у форматі .xlsm, але не запускає."
+        }
         "This workbook has no macros yet." => "У цій книзі ще немає макросів.",
         "This workbook has no names to paste." => "У цій книзі немає імен для вставлення.",
-        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => "Не вдалося завантажити макроси VBA з цієї книги, їх вилучено, тому їх не буде в збереженому файлі. Збережіть оригінальний файл.",
+        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => {
+            "Не вдалося завантажити макроси VBA з цієї книги, їх вилучено, тому їх не буде в збереженому файлі. Збережіть оригінальний файл."
+        }
         "Tiled" => "Плитками",
         "Time:" => "Час:",
         "Times" => "Часи",
         "Titles and Headings" => "Назви й заголовки",
         "To do this, all the merged cells need to be the same size." => "Для цього всі об’єднані клітинки мають бути однакового розміру.",
-        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => "Щоб запобігти втраті даних, неможливо перемістити непорожні клітинки за межі аркуша.",
-        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => "Щоб запобігти втраті даних, клітинки не можна зсувати за край аркуша.",
-        "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => "Щоб запобігти втраті даних, стовпці не можна зсувати за межі аркуша.",
+        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => {
+            "Щоб запобігти втраті даних, неможливо перемістити непорожні клітинки за межі аркуша."
+        }
+        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => {
+            "Щоб запобігти втраті даних, клітинки не можна зсувати за край аркуша."
+        }
+        "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => {
+            "Щоб запобігти втраті даних, стовпці не можна зсувати за межі аркуша."
+        }
         "Toggle Checkbox" => "Перемкнути прапорець",
         "Toggle Slicer Value" => "Перемкнути значення зрізу",
         "Tokens" => "Токени",
@@ -2393,7 +2533,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Unique rows only" => "Лише унікальні рядки",
         "Unprotect Sheet…" => "Зняти захист аркуша…",
         "Unprotect the sheet to change its edit ranges." => "Зніміть захист аркуша, щоб змінити діапазони редагування.",
-        "Unsupported XLSB future-record and alternate-content blocks were skipped." => "Непідтримувані блоки майбутніх записів і альтернативного вмісту XLSB пропущено.",
+        "Unsupported XLSB future-record and alternate-content blocks were skipped." => {
+            "Непідтримувані блоки майбутніх записів і альтернативного вмісту XLSB пропущено."
+        }
         "Update" => "Оновити",
         "Update and Restart" => "Оновити й перезапустити",
         "Use current selection as example" => "Використати поточний вибір як приклад",
@@ -2404,7 +2546,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Version" => "Версія",
         "Vertical Borders" => "Вертикальні межі",
         "Warning Text" => "Текст попередження",
-        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => "Ми перевірили всі дані поруч із вибраним діапазоном, але не знайшли закономірності для заповнення значень.",
+        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => {
+            "Ми перевірили всі дані поруч із вибраним діапазоном, але не знайшли закономірності для заповнення значень."
+        }
         "What this means" => "Що це означає",
         "What's new" => "Що нового",
         "When results would land on cells that hold data:" => "Якщо результати потраплять у клітинки, що містять дані:",
@@ -2420,8 +2564,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Workbook Views" => "Подання книги",
         "Write a macro step by step" => "Створити макрос крок за кроком",
         "Write a new macro with this name" => "Створити макрос із цією назвою",
-        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => "Імпорт XLSB лише з даними: формули замінюються збереженими результатами й не перераховуються. Форматування, діаграми, зображення, макроси та інші функції не імпортуються; дати, валюти й відсотки можуть відображатися як числа. Збережіть новий файл .xlsx; збереження у XLSB не підтримується.",
-        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => "XLSB підтримується лише для імпорту даних. Збережіть як .xlsx або в іншому підтримуваному форматі експорту.",
+        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => {
+            "Імпорт XLSB лише з даними: формули замінюються збереженими результатами й не перераховуються. Форматування, діаграми, зображення, макроси та інші функції не імпортуються; дати, валюти й відсотки можуть відображатися як числа. Збережіть новий файл .xlsx; збереження у XLSB не підтримується."
+        }
+        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => {
+            "XLSB підтримується лише для імпорту даних. Збережіть як .xlsx або в іншому підтримуваному форматі експорту."
+        }
         "XLSB module sheets were skipped." => "Аркуші модулів XLSB пропущено.",
         "XLSB non-worksheet sheets were skipped." => "Неаркушеві сторінки XLSB пропущено.",
         "You can't change part of an array." => "Не можна змінювати частину масиву.",
@@ -2433,7 +2581,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`enableShowDetails` must be true or false" => "`enableShowDetails` має бути true або false",
         "`end` is not on the timeline" => "`end` не належить часовій шкалі",
         "`flip` is not supported: shapes have no flip state" => "`flip` не підтримується: фігури не мають стану віддзеркалення",
-        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => "`forecastStart` не належить часовій шкалі (це точка історії до її останньої точки)",
+        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => {
+            "`forecastStart` не належить часовій шкалі (це точка історії до її останньої точки)"
+        }
         "`id` must be a text box id" => "`id` має бути ідентифікатором текстового поля",
         "`model` must be data.solver params" => "`model` має містити параметри data.solver",
         "`name` must be 1 to 255 characters" => "`name` має містити від 1 до 255 символів",
@@ -2441,15 +2591,21 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`printArea` must be a range like \"A1:F50\"" => "`printArea` має бути діапазоном на кшталт \"A1:F50\"",
         "`reports` is empty (answer, limits)" => "`reports` порожній (answer, limits)",
         "`reports` must be an array of answer and limits" => "`reports` має бути масивом answer і limits",
-        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => "`seasonality` має бути \"auto\", 0 (без сезонності) або довжиною сезону від 2 до 8760",
+        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => {
+            "`seasonality` має бути \"auto\", 0 (без сезонності) або довжиною сезону від 2 до 8760"
+        }
         "`selected` is a list of item labels or null" => "`selected` має бути списком міток елементів або null",
         "`text` is longer than 32,767 characters" => "`text` містить понад 32 767 символів",
         "`text` must be a string" => "`text` має бути рядком",
         "`to` must be a number" => "`to` має бути числом",
         "`trusted` must be true or false" => "`trusted` має бути true або false",
-        "`{cell}` for `{key}` names a sheet other than the one this command works on" => "`{cell}` для `{key}` вказує на інший аркуш, а не той, з яким працює ця команда",
+        "`{cell}` for `{key}` names a sheet other than the one this command works on" => {
+            "`{cell}` для `{key}` вказує на інший аркуш, а не той, з яким працює ця команда"
+        }
         "a field object needs `field`" => "об’єкту поля потрібен `field`",
-        "a histogram, waterfall, treemap… chart without its chart part was skipped" => "діаграму типу гістограма, водоспад, деревоподібна карта… без її частини діаграми пропущено",
+        "a histogram, waterfall, treemap… chart without its chart part was skipped" => {
+            "діаграму типу гістограма, водоспад, деревоподібна карта… без її частини діаграми пропущено"
+        }
         "a linked (not embedded) picture was skipped" => "зв’язане (не вбудоване) зображення пропущено",
         "a list validation needs `formula1`" => "для перевірки списку потрібен `formula1`",
         "a stroke needs at least two points" => "штрих має містити щонайменше дві точки",
@@ -2475,7 +2631,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "by {developer}" => "від {developer}",
         "calculator" => "калькулятор",
         "cell" => "клітинка",
-        "cell pictures are limited to 8192 pixels per side and 16 million pixels" => "зображення в клітинках обмежені розміром 8192 пікселі на сторону та 16 мільйонами пікселів загалом",
+        "cell pictures are limited to 8192 pixels per side and 16 million pixels" => {
+            "зображення в клітинках обмежені розміром 8192 пікселі на сторону та 16 мільйонами пікселів загалом"
+        }
         "cell pictures must be at most 16 MiB" => "розмір зображень у клітинках має бути не більше 16 МіБ",
         "cell pictures support PNG and JPEG" => "зображення в клітинках підтримують PNG і JPEG",
         "cells" => "клітинки",
@@ -2501,7 +2659,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "chart {target} has no supported plot and was skipped" => "діаграму {target} пропущено: вона не містить підтримуваного графіка",
         "check" => "перевірити",
         "choose a valid PNG or JPEG picture" => "виберіть дійсне зображення PNG або JPEG",
-        "choose at least one of summary, confidence, kthLargest or kthSmallest" => "виберіть принаймні один параметр: summary, confidence, kthLargest або kthSmallest",
+        "choose at least one of summary, confidence, kthLargest or kthSmallest" => {
+            "виберіть принаймні один параметр: summary, confidence, kthLargest або kthSmallest"
+        }
         "close" => "закрити",
         "colorful" => "барвистий",
         "column" => "стовпець",
@@ -2570,7 +2730,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "missing `range`: the selection is on the active sheet" => "бракує `range`: вибраний діапазон розташований на активному аркуші",
         "missing `reference`" => "бракує `reference`",
         "missing `reports` (answer, limits)" => "бракує `reports` (answer, limits)",
-        "missing `rows` or `cols`: the selection is on the active sheet" => "бракує `rows` або `cols`: вибраний діапазон розташований на активному аркуші",
+        "missing `rows` or `cols`: the selection is on the active sheet" => {
+            "бракує `rows` або `cols`: вибраний діапазон розташований на активному аркуші"
+        }
         "missing `size`" => "бракує `size`",
         "missing `source`" => "бракує `source`",
         "missing `target`" => "бракує `target`",
@@ -2588,7 +2750,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "missing the constraint's right side" => "бракує правої частини обмеження",
         "mode must be moveAndSize, moveOnly or absolute" => "mode має бути moveAndSize, moveOnly або absolute",
         "monochrome" => "монохромний",
-        "multi-area charts require a text category column followed by equal-height series columns" => "діаграми з кількома областями потребують текстового стовпця категорій, за яким ідуть стовпці рядів однакової висоти",
+        "multi-area charts require a text category column followed by equal-height series columns" => {
+            "діаграми з кількома областями потребують текстового стовпця категорій, за яким ідуть стовпці рядів однакової висоти"
+        }
         "multi-area series columns require headers" => "стовпці рядів із кількома областями мають містити заголовки",
         "new workbook|Book" => "нова книга|Книга",
         "new workbook|Sheet" => "нова книга|Аркуш",
@@ -2643,7 +2807,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "save" => "зберегти",
         "scatter" => "точкова діаграма",
         "script" => "сценарій",
-        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => "сценарії в цій книзі походять із файлу й вимкнені; спершу довірте книгу (Довіряти сценаріям у меню Подання › Макроси, Alt+F8; `automate.trustScripts`; або `trusted: true`)",
+        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => {
+            "сценарії в цій книзі походять із файлу й вимкнені; спершу довірте книгу (Довіряти сценаріям у меню Подання › Макроси, Alt+F8; `automate.trustScripts`; або `trusted: true`)"
+        }
         "search" => "пошук",
         "select a cell in a table" => "виберіть клітинку в таблиці",
         "selection too large" => "вибраний діапазон завеликий",
@@ -2673,7 +2839,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "the report is too large" => "звіт завеликий",
         "the shape is not a text box" => "фігура не є текстовим полем",
         "the sources are too large" => "джерела завеликі",
-        "the symbol can't contain a quote, a backslash or a control character" => "символ не може містити лапку, зворотну скісну риску або керівний символ",
+        "the symbol can't contain a quote, a backslash or a control character" => {
+            "символ не може містити лапку, зворотну скісну риску або керівний символ"
+        }
         "the table has no columns" => "у таблиці немає стовпців",
         "the table needs at least two rows and two columns" => "таблиця має містити щонайменше два рядки й два стовпці",
         "the target must contain the source in one of its corners" => "цільовий діапазон має охоплювати вихідний в одному зі своїх кутів",
@@ -2690,7 +2858,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "too many sort levels (64 max)" => "забагато рівнів сортування (максимум 64)",
         "too many sources (255 max)" => "забагато джерел (максимум 255)",
         "trace" => "трасування",
-        "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => "лінії тренду потребують двовимірного ряду типу стовпчаста, смугова, лінійна, пелюсткова, точкова або бульбашкова діаграма",
+        "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => {
+            "лінії тренду потребують двовимірного ряду типу стовпчаста, смугова, лінійна, пелюсткова, точкова або бульбашкова діаграма"
+        }
         "true" => "true",
         "unbalanced [" => "незакрита [",
         "unexpected character `{character}`" => "неочікуваний символ `{character}`",
@@ -2702,12 +2872,20 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "value" => "значення",
         "value is not in the column" => "значення немає у стовпці",
         "v{from} to {to}" => "v{from} до {to}",
-        "{app} {version} is available with the latest features and bug fixes." => "Доступна версія {app} {version} з найновішими функціями та виправленнями помилок.",
+        "{app} {version} is available with the latest features and bug fixes." => {
+            "Доступна версія {app} {version} з найновішими функціями та виправленнями помилок."
+        }
         "{asked} already holds data. Replace it with the model?" => "{asked} уже містить дані. Замінити їх моделлю?",
-        "{cell} for {key} names a sheet other than the one this command works on" => "`{cell}` для `{key}` вказує на інший аркуш, а не той, з яким працює ця команда",
+        "{cell} for {key} names a sheet other than the one this command works on" => {
+            "`{cell}` для `{key}` вказує на інший аркуш, а не той, з яким працює ця команда"
+        }
         "{contributors} contributors · {commits} commits" => "Учасників: {contributors} · комітів: {commits}",
-        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => "Доступно команд рушія: {count}. Див. docs/mcp.md і docs/control-protocol.md.",
-        "{count} items in this file were handled differently. First: {warning}" => "Елементів у цьому файлі оброблено інакше: {count}. Перший: {warning}",
+        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => {
+            "Доступно команд рушія: {count}. Див. docs/mcp.md і docs/control-protocol.md."
+        }
+        "{count} items in this file were handled differently. First: {warning}" => {
+            "Елементів у цьому файлі оброблено інакше: {count}. Перший: {warning}"
+        }
         "{family} table style {number}" => "Стиль таблиці {family} {number}",
         "{file}, Page 1" => "{file}, сторінка 1",
         "{function} has too few arguments. Use {signature}" => "У функції {function} замало аргументів. Використайте {signature}",
@@ -2747,6 +2925,113 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Choose where to move or copy the sheet." => "Укажіть, куди перемістити або скопіювати аркуш.",
         "We couldn't find what you were looking for: {what}" => "Не вдалося знайти потрібне: {what}",
         "A required field is missing." => "Не заповнено обов’язкове поле.",
+        "Update available" => "Доступне оновлення",
+        "{app} {version} is available. You have {running}." => "Доступна версія {version} програми {app}. Поточна версія: {running}.",
+        "Restart to Update" => "Перезапустити й оновити",
+        "Save and Update" => "Зберегти й оновити",
+        "Saving your work…" => "Збереження роботи…",
+        "All releases are listed at" => "Усі випуски наведено за адресою",
+        "v{running} - {version}" => "v{running} – {version}",
+        "Installing…" => "Установлення…",
+        "Check for Updates" => "Перевірити наявність оновлень",
+        "{app} {running} is the newest version." => "{app} {running} — найновіша версія.",
+        "The update check failed." => "Не вдалося перевірити наявність оновлень.",
+        "GitHub's request limit was reached. Try again later." => "Досягнуто ліміту запитів GitHub. Спробуйте ще раз пізніше.",
+        "Check Now" => "Перевірити зараз",
+        "Updates have not been checked yet." => "Оновлення ще не перевірялися.",
+        "Release Notes" => "Примітки до випуску",
+        "Update ready. Close {app} to install it." => "Оновлення готове. Закрийте {app}, щоб його встановити.",
+        "{app} follows the version chosen in the launcher, so it does not update itself." => {
+            "{app} використовує версію, вибрану в програмі запуску, тому не оновлюється автоматично."
+        }
+        "{app} updated to {version}." => "{app} оновлено до версії {version}.",
+        "The update could not be installed: {reason}" => "Не вдалося встановити оновлення: {reason}",
+        "Paste Data" => "Вставити дані",
+        "Import from Clipboard" => "Імпортувати з буфера обміну",
+        "The columns replace what is there." => "Вставлені стовпці замінять наявний вміст.",
+        "Paste at:" => "Вставити в:",
+        "Other" => "Інше",
+        "Reading direction" => "Напрямок читання",
+        "Context" => "За контекстом",
+        "Left to right" => "Зліва направо",
+        "Right to left" => "Справа наліво",
+        "Separator" => "Роздільник",
+        "Other separator:" => "Інший роздільник:",
+        "Two-sided" => "Двосторонній друк",
+        "Long edge" => "Перегортати по довгому краю",
+        "Short edge" => "Перегортати по короткому краю",
+        "Print in grayscale" => "Друкувати у відтінках сірого",
+        "Print Settings…" => "Параметри друку…",
+        "Print settings" => "Параметри друку",
+        "set in Print Settings…" => "укажіть у «Параметрах друку»…",
+        "Setup…" => "Налаштування…",
+        "Collate" => "Упорядкувати копії",
+        "Save as PDF" => "Зберегти як PDF",
+        "(default)" => "(за замовчуванням)",
+        "Search printers" => "Пошук принтерів",
+        "No printers match." => "Відповідних принтерів не знайдено.",
+        "No matches" => "Збігів не знайдено",
+        "A macro is being debugged: stop it first (macro.debug {\"action\": \"stop\"})." => {
+            "Макрос налагоджується; спершу зупиніть його (macro.debug {\"action\": \"stop\"})."
+        }
+        "Add a step" => "Додати крок",
+        "any" => "без обмежень",
+        "Ask (overwrite, shift down or shift right)" => "Запитати (замінити, перемістити вниз або праворуч)",
+        "at least " => "щонайменше ",
+        "at most " => "не більше ніж ",
+        "Breakpoint {step}" => "Точка зупинки {step}",
+        "Change the command" => "Змінити команду",
+        "Control: end the run with a message" => "Керування: завершити виконання з повідомленням",
+        "Control: run steps once per row of a range" => "Керування: виконувати кроки для кожного рядка діапазону",
+        "Control: run steps when a cell meets a condition" => "Керування: виконувати кроки, якщо клітинка відповідає умові",
+        "Don't run" => "Не запускати",
+        "doesn't equal" => "не дорівнює",
+        "equals" => "дорівнює",
+        "If" => "Якщо",
+        "is at least" => "не менше ніж",
+        "is at most" => "не більше ніж",
+        "is empty" => "порожня",
+        "is greater than" => "більше ніж",
+        "is less than" => "менше ніж",
+        "isn't empty" => "не порожня",
+        "Overwrite the data" => "Замінити дані",
+        "Repeat" => "Повторити",
+        "Repeat for each row" => "Повторити для кожного рядка",
+        "runs {command}, which reads a file" => "запускає {command}, що зчитує файл",
+        "runs {command}, which writes a file" => "запускає {command}, що записує файл",
+        "Shift the data down" => "Перемістити дані вниз",
+        "Shift the data right" => "Перемістити дані праворуч",
+        "Step {step}: {text}" => "Крок {step}: {text}",
+        "Stop with message" => "Зупинити з повідомленням",
+        "The macro step editor is waiting for a decision about unsaved changes. Answer it before closing anything else." => {
+            "Редактор кроків макросу очікує на рішення щодо незбережених змін. Дайте відповідь, перш ніж закривати щось іще."
+        }
+        "The macro step editor has unsaved steps: save them or close the editor in its window." => {
+            "У редакторі кроків макросу є незбережені кроки: збережіть їх або закрийте редактор у його вікні."
+        }
+        "The window that was closing has closed already; nothing else was closed." => {
+            "Вікно, яке закривалося, уже закрите; інші вікна не закривалися."
+        }
+        "came with a workbook you opened" => "надійшов разом із відкритою вами книгою",
+        "{branch} branch {step}" => "гілка {branch} {step}",
+        "Run macro '{name}'? It {details}." => "Запустити макрос «{name}»? Він {details}.",
+        "Macro Options" => "Параметри макросу",
+        "There's already data here. Do you want to replace it?" => "Тут уже є дані. Замінити їх?",
+        "Use a letter from A to Z." => "Використайте літеру від A до Z.",
+        "Use a letter from A to Z for the shortcut." => "Для сполучення клавіш використайте літеру від A до Z.",
+        "a macro is undone as one step after it runs" => "макрос можна скасувати одним кроком після виконання",
+        "macros don't change the app" => "макроси не змінюють програму",
+        "macros don't open, hide or show windows" => "макроси не відкривають, не приховують і не показують вікна",
+        "macros don't open, save, close or create workbooks" => "макроси не відкривають, не зберігають, не закривають і не створюють книги",
+        "Nothing was changed." => "Нічого не змінено.",
+        "There is no name or table called '{name}'." => "Немає імені або таблиці з назвою '{name}'.",
+        "The workbook was put back; the file {file} wrote stays." => "Книгу відновлено; записаний файл {file} залишився.",
+        "The workbook was put back; the files {files} wrote stay." => "Книгу відновлено; записані файли {files} залишилися.",
+        "macros don't press form controls" => "макроси не натискають елементи керування форми",
+        "macros don't record or run scripts or other macros" => "макроси не записують і не запускають сценарії чи інші макроси",
+        "macros don't switch windows" => "макроси не перемикають вікна",
+        "reads a file" => "читає файл",
+        "writes a file" => "записує файл",
         _ => return None,
     })
 }

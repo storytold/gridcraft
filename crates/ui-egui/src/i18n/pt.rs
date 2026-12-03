@@ -4,6 +4,19 @@
 /// Returns the Portuguese translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
+        "Nothing was changed." => "Nada foi alterado.",
+        "There is no name or table called '{name}'." => "Não existe um nome nem uma tabela com o nome '{name}'.",
+        "The workbook was put back; the file {file} wrote stays." => {
+            "A pasta de trabalho foi restaurada; as alterações gravadas no arquivo {file} foram mantidas."
+        }
+        "The workbook was put back; the files {files} wrote stay." => {
+            "A pasta de trabalho foi restaurada; as alterações gravadas nos arquivos {files} foram mantidas."
+        }
+        "Other" => "Outro",
+        "Reading direction" => "Direção do texto",
+        "Context" => "Contextual",
+        "Left to right" => "Da esquerda para a direita",
+        "Right to left" => "Da direita para a esquerda",
         "Linear Trend" => "Tendência Linear",
         "Growth Trend" => "Tendência de Crescimento",
         "Diagram" => "Diagrama",
@@ -2932,6 +2945,104 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Choose where to move or copy the sheet." => "Escolha para onde mover ou copiar a planilha.",
         "We couldn't find what you were looking for: {what}" => "Não foi possível encontrar o que você procurava: {what}",
         "A required field is missing." => "Está faltando um campo obrigatório.",
+        "Update available" => "Atualização disponível",
+        "{app} {version} is available. You have {running}." => "A versão {version} de {app} está disponível. Você está usando a versão {running}.",
+        "Restart to Update" => "Reiniciar para atualizar",
+        "Save and Update" => "Salvar e atualizar",
+        "Saving your work…" => "Salvando seu trabalho…",
+        "All releases are listed at" => "Todas as versões estão listadas em",
+        "v{running} - {version}" => "v{running} – {version}",
+        "Installing…" => "Instalando…",
+        "Check for Updates" => "Verificar atualizações",
+        "{app} {running} is the newest version." => "{app} {running} é a versão mais recente.",
+        "The update check failed." => "Não foi possível verificar se há atualizações.",
+        "GitHub's request limit was reached. Try again later." => "O limite de solicitações do GitHub foi atingido. Tente novamente mais tarde.",
+        "Check Now" => "Verificar agora",
+        "Updates have not been checked yet." => "As atualizações ainda não foram verificadas.",
+        "Release Notes" => "Notas da versão",
+        "Update ready. Close {app} to install it." => "A atualização está pronta. Feche {app} para instalá-la.",
+        "{app} follows the version chosen in the launcher, so it does not update itself." => {
+            "{app} usa a versão escolhida no inicializador e, por isso, não se atualiza automaticamente."
+        }
+        "{app} updated to {version}." => "{app} foi atualizado para a versão {version}.",
+        "The update could not be installed: {reason}" => "Não foi possível instalar a atualização: {reason}",
+        "Paste Data" => "Colar dados",
+        "Import from Clipboard" => "Importar da área de transferência",
+        "The columns replace what is there." => "As colunas coladas substituem o conteúdo existente.",
+        "Paste at:" => "Colar em:",
+        "Separator" => "Separador",
+        "Other separator:" => "Outro separador:",
+        "Two-sided" => "Impressão frente e verso",
+        "Long edge" => "Virar na borda longa",
+        "Short edge" => "Virar na borda curta",
+        "Print in grayscale" => "Imprimir em tons de cinza",
+        "Print Settings…" => "Configurações de impressão…",
+        "Print settings" => "Configurações de impressão",
+        "set in Print Settings…" => "definido nas Configurações de impressão…",
+        "Setup…" => "Configurar…",
+        "Collate" => "Agrupar cópias",
+        "Save as PDF" => "Salvar como PDF",
+        "(default)" => "(padrão)",
+        "Search printers" => "Pesquisar impressoras",
+        "No printers match." => "Nenhuma impressora corresponde à pesquisa.",
+        "No matches" => "Nenhum resultado",
+        "A macro is being debugged: stop it first (macro.debug {\"action\": \"stop\"})." => {
+            "Uma macro está em depuração; pare-a primeiro (macro.debug {\"action\": \"stop\"})."
+        }
+        "Add a step" => "Adicionar uma etapa",
+        "any" => "sem limite",
+        "Ask (overwrite, shift down or shift right)" => "Perguntar (substituir, deslocar para baixo ou para a direita)",
+        "at least " => "pelo menos ",
+        "at most " => "no máximo ",
+        "Breakpoint {step}" => "Ponto de interrupção {step}",
+        "Change the command" => "Alterar o comando",
+        "Control: end the run with a message" => "Controle: encerrar a execução com uma mensagem",
+        "Control: run steps once per row of a range" => "Controle: executar as etapas uma vez por linha de um intervalo",
+        "Control: run steps when a cell meets a condition" => "Controle: executar as etapas quando uma célula atender a uma condição",
+        "Don't run" => "Não executar",
+        "doesn't equal" => "é diferente de",
+        "equals" => "é igual a",
+        "If" => "Se",
+        "is at least" => "é pelo menos",
+        "is at most" => "é no máximo",
+        "is empty" => "está vazia",
+        "is greater than" => "é maior que",
+        "is less than" => "é menor que",
+        "isn't empty" => "não está vazia",
+        "Overwrite the data" => "Substituir os dados",
+        "Repeat" => "Repetir",
+        "Repeat for each row" => "Repetir para cada linha",
+        "runs {command}, which reads a file" => "executa {command}, que lê um arquivo",
+        "runs {command}, which writes a file" => "executa {command}, que grava um arquivo",
+        "Shift the data down" => "Deslocar os dados para baixo",
+        "Shift the data right" => "Deslocar os dados para a direita",
+        "Step {step}: {text}" => "Etapa {step}: {text}",
+        "Stop with message" => "Parar com uma mensagem",
+        "The macro step editor is waiting for a decision about unsaved changes. Answer it before closing anything else." => {
+            "O editor de etapas da macro aguarda uma decisão sobre as alterações não salvas. Responda antes de fechar qualquer outra coisa."
+        }
+        "The macro step editor has unsaved steps: save them or close the editor in its window." => {
+            "O editor de etapas da macro tem etapas não salvas: salve-as ou feche o editor na janela dele."
+        }
+        "The window that was closing has closed already; nothing else was closed." => {
+            "A janela que estava sendo fechada já foi fechada; nenhuma outra janela foi fechada."
+        }
+        "came with a workbook you opened" => "veio com uma pasta de trabalho que você abriu",
+        "{branch} branch {step}" => "{branch} — ramo {step}",
+        "Run macro '{name}'? It {details}." => "Executar a macro '{name}'? Ela {details}.",
+        "Macro Options" => "Opções da macro",
+        "There's already data here. Do you want to replace it?" => "Já existem dados aqui. Quer substituí-los?",
+        "Use a letter from A to Z." => "Use uma letra de A a Z.",
+        "Use a letter from A to Z for the shortcut." => "Use uma letra de A a Z para o atalho.",
+        "a macro is undone as one step after it runs" => "uma macro é desfeita em uma única etapa depois de ser executada",
+        "macros don't change the app" => "as macros não alteram o aplicativo",
+        "macros don't open, hide or show windows" => "as macros não abrem, ocultam nem exibem janelas",
+        "macros don't open, save, close or create workbooks" => "as macros não abrem, salvam, fecham nem criam pastas de trabalho",
+        "macros don't press form controls" => "as macros não acionam controles de formulário",
+        "macros don't record or run scripts or other macros" => "as macros não gravam nem executam scripts ou outras macros",
+        "macros don't switch windows" => "as macros não alternam entre janelas",
+        "reads a file" => "lê um arquivo",
+        "writes a file" => "grava em um arquivo",
         _ => return None,
     })
 }

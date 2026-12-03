@@ -362,7 +362,7 @@ pub(crate) fn sync_headers(cx: &mut crate::cmd::Ctx) {
         if taken.get(&old.to_lowercase()) == Some(&col) {
             taken.remove(&old.to_lowercase());
         }
-        let base = if text.trim().is_empty() { format!("Column{}", col + 1) } else { text.clone() };
+        let base = if text.trim().is_empty() { format!("{}{}", cx.column_prefix.as_deref().unwrap_or("Column"), col + 1) } else { text.clone() };
         let k = next.entry(base.to_lowercase()).or_insert(2);
         let mut name = base.clone();
         while taken.contains_key(&name.to_lowercase()) {
@@ -762,6 +762,19 @@ mod tests {
         let names: Vec<&str> = sh.tables[0].columns.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["x", "x2", "5"]);
         assert_eq!(sh.value(gridcraft_core::CellRef::new(0, 2)), Value::from("5"));
+    }
+
+    #[test]
+    fn clearing_a_generated_header_keeps_its_localized_prefix() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Столбец1"], [1]]})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:A2", "header": true, "columnPrefix": "Столбец"})).unwrap();
+        s.execute("edit.clearContents", json!({"range": "A1", "columnPrefix": "Столбец"})).unwrap();
+
+        let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+        assert_eq!(sh.tables[0].columns[0].name, "Столбец1");
+        assert_eq!(sh.value(CellRef::new(0, 0)), Value::text("Столбец1"));
     }
 
     #[test]

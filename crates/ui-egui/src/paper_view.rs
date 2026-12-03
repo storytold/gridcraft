@@ -402,7 +402,7 @@ pub fn begin(app: &mut SheetApp, sheet: usize, sh: &Sheet, page: (usize, usize),
         Some((_, pg)) => page_kind(sh, pg, page),
         None => sh.print.hf_page(page == (0, 0), 1),
     };
-    let texts = print::split_header_footer(sh.print.hf(kind, zone.footer)).map(|s| print::codes_to_fields(&s));
+    let texts = print::split_header_footer(sh.print.hf(kind, zone.footer)).map(|s| localized_hf_fields(&print::codes_to_fields(&s), app.ui.language));
     let caret = texts.get(zone.section).map_or(0, |t| t.chars().count());
     let prev_tab = if app.ui.ribbon_tab == TAB { "Home".to_string() } else { app.ui.ribbon_tab.clone() };
     app.grid.hf_edit = Some(HfEdit {
@@ -431,7 +431,7 @@ pub fn commit(app: &mut SheetApp) {
     if e.texts == e.original {
         return;
     }
-    let spec = print::join_header_footer(&e.texts.clone().map(|s| print::fields_to_codes(&s)));
+    let spec = print::join_header_footer(&e.texts.clone().map(|s| print::fields_to_codes(&canonical_hf_fields(&s, app.ui.language))));
     let key = hf_key(e.kind, e.footer);
     app.run_or_alert("pageLayout.headerFooter", json!({"sheet": e.sheet, key: spec}));
 }
@@ -445,12 +445,41 @@ pub fn cancel(app: &mut SheetApp) {
     }
 }
 
+fn localized_hf_fields(text: &str, language: crate::i18n::Language) -> String {
+    [
+        ("&[Page]", "Page"),
+        ("&[Pages]", "Number of Pages"),
+        ("&[Date]", "Current Date"),
+        ("&[Time]", "Current Time"),
+        ("&[Path]", "File Path"),
+        ("&[File]", "File Name"),
+        ("&[Tab]", "Sheet Name"),
+    ]
+    .into_iter()
+    .fold(text.to_string(), |text, (field, key)| text.replace(field, &format!("&[{}]", language.tr(key))))
+}
+
+fn canonical_hf_fields(text: &str, language: crate::i18n::Language) -> String {
+    [
+        ("&[Page]", "Page"),
+        ("&[Pages]", "Number of Pages"),
+        ("&[Date]", "Current Date"),
+        ("&[Time]", "Current Time"),
+        ("&[Path]", "File Path"),
+        ("&[File]", "File Name"),
+        ("&[Tab]", "Sheet Name"),
+    ]
+    .into_iter()
+    .fold(text.to_string(), |text, (field, key)| text.replace(&format!("&[{}]", language.tr(key)), field))
+}
+
 /// Inserts a field (`&[Page]`…) at the caret of the section being edited.
 pub fn insert_field(app: &mut SheetApp, field: &str) {
+    let field = localized_hf_fields(field, app.ui.language);
     let Some(e) = app.grid.hf_edit.as_mut() else { return };
     let Some(text) = e.texts.get_mut(e.section) else { return };
     let at = text.char_indices().nth(e.caret).map_or(text.len(), |(b, _)| b);
-    text.insert_str(at, field);
+    text.insert_str(at, &field);
     e.caret += field.chars().count();
     e.set_caret = Some(e.caret);
     e.request_focus = true;
@@ -930,25 +959,23 @@ pub fn ribbon_tab(app: &mut SheetApp, ui: &mut egui::Ui) {
         app.session.active().and_then(|d| d.wb.sheet(app.grid.hf_edit.as_ref().map_or(0, |e| e.sheet))).map_or((false, false, true, true), |s| {
             (s.print.different_first, s.print.different_odd_even, s.print.hf_scale_with_doc, s.print.hf_align_with_margins)
         });
-    ui.horizontal_wrapped(|ui| {
-        ui.vertical(|ui| {
-            let (mut f, mut o) = (first, odd_even);
-            if ui.checkbox(&mut f, tr(app, "Different First Page")).changed() {
-                set_option(app, "differentFirst", f);
-            }
-            if ui.checkbox(&mut o, tr(app, "Different Odd & Even Pages")).changed() {
-                set_option(app, "differentOddEven", o);
-            }
-        });
-        ui.vertical(|ui| {
-            let (mut sd, mut am) = (scale_doc, align);
-            if ui.checkbox(&mut sd, tr(app, "Scale with Document")).changed() {
-                set_option(app, "scaleWithDoc", sd);
-            }
-            if ui.checkbox(&mut am, tr(app, "Align with Page Margins")).changed() {
-                set_option(app, "alignWithMargins", am);
-            }
-        });
+    ui.vertical(|ui| {
+        let (mut f, mut o) = (first, odd_even);
+        if ui.checkbox(&mut f, tr(app, "Different First Page")).changed() {
+            set_option(app, "differentFirst", f);
+        }
+        if ui.checkbox(&mut o, tr(app, "Different Odd & Even Pages")).changed() {
+            set_option(app, "differentOddEven", o);
+        }
+    });
+    ui.vertical(|ui| {
+        let (mut sd, mut am) = (scale_doc, align);
+        if ui.checkbox(&mut sd, tr(app, "Scale with Document")).changed() {
+            set_option(app, "scaleWithDoc", sd);
+        }
+        if ui.checkbox(&mut am, tr(app, "Align with Page Margins")).changed() {
+            set_option(app, "alignWithMargins", am);
+        }
     });
 }
 
@@ -963,6 +990,14 @@ mod tests {
     use super::*;
 
     const A4: (f32, f32) = (595.0, 842.0);
+
+    #[test]
+    fn localized_header_field_names_roundtrip_to_codes() {
+        let language = crate::i18n::Language::Ru;
+        let shown = localized_hf_fields("&[Pages]&[Page]&[Time]", language);
+        assert_eq!(shown, "&[Число страниц]&[Страница]&[Текущее время]");
+        assert_eq!(canonical_hf_fields(&shown, language), "&[Pages]&[Page]&[Time]");
+    }
 
     #[test]
     fn drag_maps_to_margins_and_clamps_inside_the_page() {

@@ -297,7 +297,11 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
             }
         }
     }
+    let column_prefix = str_param(p, "columnPrefix").map(str::to_owned);
     edit(s, |cx| {
+        if what == "contents" {
+            cx.column_prefix = column_prefix;
+        }
         for &whole in &ranges {
             // Cells are only stored inside the used range. Notes and links are kept apart from
             // them, so they are cleared over the whole range: one from a file can sit on a cell

@@ -1633,7 +1633,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "100% Stacked Line with Markers" => "带数据标记的百分比堆积折线图",
         "2×2 matrix" => "2×2 矩阵",
         "= {ref} on the example" => "= 示例中的 {ref}",
-        "@{login}: {prs} PRs, {commits} commits, +{added} / −{deleted} lines (Δ {delta}), +{binary_added} / −{binary_deleted} binary assets, {first} – {last}" => "@{login}：{prs} 个 PR，{commits} 次提交，+{added} / −{deleted} 行 (Δ {delta})，+{binary_added} / −{binary_deleted} 个二进制资源，{first} – {last}",
+        "@{login}: {prs} PRs, {commits} commits, +{added} / −{deleted} lines (Δ {delta}), +{binary_added} / −{binary_deleted} binary assets, {first} – {last}" => {
+            "@{login}：{prs} 个 PR，{commits} 次提交，+{added} / −{deleted} 行 (Δ {delta})，+{binary_added} / −{binary_deleted} 个二进制资源，{first} – {last}"
+        }
         "A Date Occurring" => "发生日期",
         "A print job is already being submitted." => "正在提交另一个打印任务。",
         "A table can't overlap another table." => "表格不能与其他表格重叠。",
@@ -1678,7 +1680,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "AutoSum|MAX" => "自动求和|最大值",
         "AutoSum|MIN" => "自动求和|最小值",
         "AutoSum|SUM" => "自动求和|求和",
-        "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => "此工作簿中的自动化。GridCraft 运行自己的脚本；文件中的 VBA 项目会保留，但不会执行。",
+        "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => {
+            "此工作簿中的自动化。GridCraft 运行自己的脚本；文件中的 VBA 项目会保留，但不会执行。"
+        }
         "Average: {n}" => "平均值：{n}",
         "Average: {value}" => "平均值：{value}",
         "B4 (ISO)" => "B4 (ISO)",
@@ -1724,7 +1728,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Check Macro" => "检查宏",
         "Check Value Against Validation" => "检查值是否符合验证规则",
         "Check passed: writes {cells}" => "检查通过：将写入 {cells}",
-        "Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint." => "检查会在网格上显示宏读取和写入的内容。单击步骤旁边的空白栏可设置断点。",
+        "Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint." => {
+            "检查会在网格上显示宏读取和写入的内容。单击步骤旁边的空白栏可设置断点。"
+        }
         "Check the inputs and show on the grid what the macro would change" => "检查输入，并在网格上显示宏将要更改的内容",
         "Choose a command." => "选择命令。",
         "Choose a light or dark appearance, or follow your system's theme." => "选择浅色或深色外观，或跟随系统主题。",
@@ -1738,7 +1744,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Click to copy" => "单击以复制",
         "Clipboard" => "剪贴板",
         "Close Window" => "关闭窗口",
-        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => "请先关闭宏步骤编辑器：它会保留窗口直至自行关闭，以免丢失步骤和调试运行状态。",
+        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
+            "请先关闭宏步骤编辑器：它会保留窗口直至自行关闭，以免丢失步骤和调试运行状态。"
+        }
         "Code Editor" => "代码编辑器",
         "Colorful" => "多彩",
         "Colors" => "颜色",
@@ -1777,7 +1785,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Date:" => "日期：",
         "Debugging “{name}”" => "正在调试“{name}”",
         "Default sheet name" => "默认工作表名称",
-        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => "将相关公式的更新延迟到“立即计算”或“计算工作表”时进行。您编辑的公式仍会立即计算。",
+        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => {
+            "将相关公式的更新延迟到“立即计算”或“计算工作表”时进行。您编辑的公式仍会立即计算。"
+        }
         "Defined Names" => "定义的名称",
         "Delete Chart" => "删除图表",
         "Delete Columns" => "删除列",
@@ -1823,7 +1833,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Every cell must hold something" => "每个单元格都必须有内容",
         "Evolutionary" => "进化算法",
         "Example (what Check, Run and Debug use here):" => "示例 (检查、运行和调试在此使用)：",
-        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => "仅支持导入 97-2003 (.xls) 文件。请另存为 .xlsx 或其他受支持的导出格式。",
+        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => {
+            "仅支持导入 97-2003 (.xls) 文件。请另存为 .xlsx 或其他受支持的导出格式。"
+        }
         "Executive" => "行政用纸",
         "Expand Formula Bar" => "展开公式栏",
         "Expand/Collapse Field" => "展开/折叠字段",
@@ -1925,7 +1937,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Input ranges must have the same number of values." => "输入区域中的值数量必须相同。",
         "Inputs" => "输入",
         "Insert Columns" => "插入列",
-        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => "“插入剪切的单元格”仅适用于整行或整列；请剪切整行或整列，或使用“粘贴”。",
+        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => {
+            "“插入剪切的单元格”仅适用于整行或整列；请剪切整行或整列，或使用“粘贴”。"
+        }
         "Insert a chart to format it." => "插入图表后即可设置其格式。",
         "Insert {ch}" => "插入 {ch}",
         "Inside, Row (or Column) stands for the current one, e.g. Row.right." => "在公式内部，Row (或 Column) 表示当前行 (或列)，例如 Row.right。",
@@ -1946,7 +1960,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Japanese Postcard" => "日本明信片",
         "Join the ArtCraft Discord…" => "加入 ArtCraft Discord…",
         "Keep Changes" => "保留更改",
-        "Keep the changes the macro has made so far? They are one undo step either way." => "保留宏目前所做的更改吗？无论选择哪项，这些更改都作为一个撤销步骤。",
+        "Keep the changes the macro has made so far? They are one undo step either way." => {
+            "保留宏目前所做的更改吗？无论选择哪项，这些更改都作为一个撤销步骤。"
+        }
         "LaTeX:" => "LaTeX：",
         "Lasso Select" => "套索选择",
         "Last" => "最后一项",
@@ -1954,7 +1970,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Layout" => "布局",
         "Layout {number}" => "布局 {number}",
         "Layout {n}" => "布局 {n}",
-        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => "如果没有步骤使用 Output，请留空。像 Input.right 这样的标记会将其放在数据旁边。",
+        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => {
+            "如果没有步骤使用 Output，请留空。像 Input.right 这样的标记会将其放在数据旁边。"
+        }
         "Legal" => "法律用纸",
         "Legend|None" => "图例|无",
         "Less than or equal to" => "小于或等于",
@@ -2033,13 +2051,17 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "No macros in this workbook" => "此工作簿中没有宏",
         "No precedent cells." => "没有引用单元格。",
         "No sheets are hidden." => "没有隐藏的工作表。",
-        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => "尚无步骤。使用“添加步骤”选择命令，或通过“自动化 › 录制宏”录制操作。",
+        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => {
+            "尚无步骤。使用“添加步骤”选择命令，或通过“自动化 › 录制宏”录制操作。"
+        }
         "Not equal to" => "不等于",
         "Not in Dictionary" => "不在词典中",
         "Nothing to import." => "没有可导入的内容。",
         "Numerical Count: {n}" => "数值计数：{n}",
         "Numerical Count: {value}" => "数值计数：{value}",
-        "ODS is supported for data import only. Save as .xlsx or another supported export format." => "仅支持导入 ODS 数据。请另存为 .xlsx 或其他受支持的导出格式。",
+        "ODS is supported for data import only. Save as .xlsx or another supported export format." => {
+            "仅支持导入 ODS 数据。请另存为 .xlsx 或其他受支持的导出格式。"
+        }
         "Object" => "对象",
         "Object Properties" => "对象属性",
         "Ocean" => "海洋",
@@ -2098,10 +2120,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => "工作表受保护时仍可编辑的区域：\n尚无区域。",
         "Read Range" => "读取区域",
         "Recalculate formulas automatically when workbook values or formulas change." => "工作簿中的值或公式更改时自动重新计算公式。",
-        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => "自动重新计算公式。目前假设分析数据表是快照；请再次运行“数据表”以更新。",
+        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => {
+            "自动重新计算公式。目前假设分析数据表是快照；请再次运行“数据表”以更新。"
+        }
         "Recommended PivotTables" => "推荐的数据透视表",
         "Record Actions" => "录制操作",
-        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => "根据开始录制时所选单元格记录相对步骤，以便宏可用于其他数据",
+        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => {
+            "根据开始录制时所选单元格记录相对步骤，以便宏可用于其他数据"
+        }
         "Record your actions as a macro" => "将操作录制为宏",
         "Recording · {count}" => "正在录制 · {count}",
         "Reference isn't valid." => "引用无效。",
@@ -2115,7 +2141,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Rename Sheet…" => "重命名工作表…",
         "Reopen" => "重新打开",
         "Repeat for each {what} of {over}" => "对 {over} 中的每个 {what} 重复执行",
-        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => "重复计算循环引用，直至结果收敛或达到迭代次数上限。仅在有意使用循环公式时启用。",
+        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => {
+            "重复计算循环引用，直至结果收敛或达到迭代次数上限。仅在有意使用循环公式时启用。"
+        }
         "Reply" => "回复",
         "Reply…" => "回复…",
         "Report Layout|Outline" => "报表布局|大纲形式",
@@ -2124,7 +2152,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Resolve" => "解决",
         "Resolve Thread" => "解决对话串",
         "Result" => "结果",
-        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => "返回原工作表插入此图片，或取消并选择其他单元格。",
+        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => {
+            "返回原工作表插入此图片，或取消并选择其他单元格。"
+        }
         "Ribbon Tab" => "功能区选项卡",
         "Rotate" => "旋转",
         "Row" => "行",
@@ -2219,7 +2249,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Step Into" => "单步进入",
         "Step {path} · {title}" => "步骤 {path} · {title}",
         "Steps" => "步骤",
-        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => "当 If 条件为 {cond} 时运行此处的步骤。“添加步骤”会在此分支中插入步骤。",
+        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => {
+            "当 If 条件为 {cond} 时运行此处的步骤。“添加步骤”会在此分支中插入步骤。"
+        }
         "Stop Action" => "停止操作",
         "Stop debugging" => "停止调试",
         "Stop recording and save the macro" => "停止录制并保存宏",
@@ -2249,10 +2281,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Text to Columns…" => "分列…",
         "Text:" => "文本：",
         "That undo group has already ended." => "该撤销组已结束。",
-        "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => "进化算法要求每个变量单元格都设定下限和上限 (例如约束 \"A1:A3 <= 10\")，或者设置 requireBounds: false。",
+        "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => {
+            "进化算法要求每个变量单元格都设定下限和上限 (例如约束 \"A1:A3 <= 10\")，或者设置 requireBounds: false。"
+        }
         "The Limits report doesn't apply to models with integer or binary constraints." => "限制报告不适用于含整数或二进制约束的模型。",
         "The Limits report is available for Simplex LP and GRG Nonlinear." => "限制报告适用于单纯形 LP 和 GRG 非线性方法。",
-        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => "数据透视表字段名称无效。要创建数据透视表，数据必须整理为列带有标题的列表。",
+        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => {
+            "数据透视表字段名称无效。要创建数据透视表，数据必须整理为列带有标题的列表。"
+        }
         "The PivotTable report is out of date. Refresh it first." => "数据透视表报告已过期。请先刷新。",
         "The PivotTable report is too large." => "数据透视表报告太大。",
         "The PivotTable report will not fit on the sheet." => "数据透视表报告无法容纳在工作表中。",
@@ -2260,7 +2296,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The bin range holds no numbers." => "分箱区域中没有数字。",
         "The cell being edited can't be entered." => "无法输入正在编辑的单元格。",
         "The cell has no formula." => "此单元格没有公式。",
-        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => "要更改单元格所在的工作表已受保护，且不允许选择该单元格。",
+        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => {
+            "要更改单元格所在的工作表已受保护，且不允许选择该单元格。"
+        }
         "The cell you're trying to change is on a protected sheet." => "要更改的单元格位于受保护的工作表中。",
         "The consolidated data doesn't fit below and right of the destination." => "合并后的数据无法放入目标区域下方和右侧。",
         "The constraint's two sides must be the same size (or the right side one cell)." => "约束两侧的大小必须相同 (或右侧为单个单元格)。",
@@ -2280,11 +2318,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The formula has an unterminated text value." => "公式中的文本值未正确结束。",
         "The formula is empty." => "公式为空。",
         "The formula is too long." => "公式太长。",
-        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => "标题必须保留在同一行，生成的表格区域必须与原表格区域重叠。",
+        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => {
+            "标题必须保留在同一行，生成的表格区域必须与原表格区域重叠。"
+        }
         "The input range holds no numbers." => "输入区域中没有数字。",
         "The interval must be a whole number from 1 to the number of data points." => "间隔必须是从 1 到数据点数量之间的整数。",
         "The macro failed; nothing was changed." => "宏运行失败；未更改任何内容。",
-        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => "宏“{name}”位于“{book}”中。请切换回该工作簿以保存、检查或运行宏。",
+        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => {
+            "宏“{name}”位于“{book}”中。请切换回该工作簿以保存、检查或运行宏。"
+        }
         "The model was loaded." => "模型已加载。",
         "The name entered already exists. Enter a unique name." => "输入的名称已存在。请输入唯一名称。",
         "The name that you entered is not valid." => "输入的名称无效。",
@@ -2294,12 +2336,18 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => "参数必须是 JSON 对象，例如 {\"range\": \"A1:B2\"}。",
         "The password you supplied is not correct." => "提供的密码不正确。",
         "The print command did not produce a PDF." => "打印命令未生成 PDF。",
-        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => "此问题原本针对“{book}”，但它已不再是当前工作簿，因此未执行任何操作。",
+        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => {
+            "此问题原本针对“{book}”，但它已不再是当前工作簿，因此未执行任何操作。"
+        }
         "The ranges the macro works on. Each is checked before the macro runs." => "宏要处理的区域。运行宏前会逐一检查。",
-        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => "引用无效。请选择包含带标题列的区域中的单元格，或传入 `source`。",
+        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => {
+            "引用无效。请选择包含带标题列的区域中的单元格，或传入 `source`。"
+        }
         "The report doesn't fit on the sheet below and right of the output cell." => "报表无法放入输出单元格下方和右侧的工作表区域。",
         "The selection when the button is pressed" => "按下按钮时的选区",
-        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => "工作表受密码保护。请先取消保护 (审阅 › 取消工作表保护)。",
+        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => {
+            "工作表受密码保护。请先取消保护 (审阅 › 取消工作表保护)。"
+        }
         "The text box's worksheet is no longer active." => "文本框所在的工作表已不再是当前工作表。",
         "The timeline needs at least two points a constant step apart." => "时间线至少需要两个间隔固定的数据点。",
         "The update is installed. Close {app} to finish; it restarts by itself." => "更新已安装。关闭 {app} 即可完成；应用会自动重新启动。",
@@ -2323,25 +2371,45 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "There's no room to the right of the selection for the total." => "选区右侧没有足够空间显示汇总结果。",
         "Thesaurus" => "同义词库",
         "This action won't work on multiple selections." => "此操作不适用于多个选区。",
-        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => "此宏位于“{title}”中。请切换回该工作簿以编辑、检查或运行宏。",
+        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => {
+            "此宏位于“{title}”中。请切换回该工作簿以编辑、检查或运行宏。"
+        }
         "This operation isn't allowed: it would shift cells in a table on your worksheet." => "不允许此操作：这会移动工作表中表格内的单元格。",
         "This sheet" => "此工作表",
         "This sheet has no saved Solver model." => "此工作表没有已保存的规划求解模型。",
-        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => "此工作簿还包含 VBA 项目。GridCraft 会在保存时保留该项目，但不会运行。",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => "此工作簿请求打开以下地址。链接可能指向有害网站或启动其他程序：仅在信任此工作簿时打开。",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => "此工作簿请求打开以下地址。链接可能指向有害网站或启动其他程序：仅在信任此工作簿时打开。\n",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => "此工作簿请求打开以下地址。链接可能指向有害网站或启动其他程序：仅在信任此工作簿时打开。\n\n",
-        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => "此工作簿包含宏。GridCraft 会在保存时保留宏，但不会运行。",
-        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => "此工作簿包含宏。另存为 .xlsm 时，GridCraft 会保留宏，但不会运行。",
+        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => {
+            "此工作簿还包含 VBA 项目。GridCraft 会在保存时保留该项目，但不会运行。"
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => {
+            "此工作簿请求打开以下地址。链接可能指向有害网站或启动其他程序：仅在信任此工作簿时打开。"
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => {
+            "此工作簿请求打开以下地址。链接可能指向有害网站或启动其他程序：仅在信任此工作簿时打开。\n"
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => {
+            "此工作簿请求打开以下地址。链接可能指向有害网站或启动其他程序：仅在信任此工作簿时打开。\n\n"
+        }
+        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => {
+            "此工作簿包含宏。GridCraft 会在保存时保留宏，但不会运行。"
+        }
+        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => {
+            "此工作簿包含宏。另存为 .xlsm 时，GridCraft 会保留宏，但不会运行。"
+        }
         "This workbook has no macros yet." => "此工作簿尚无宏。",
         "This workbook has no names to paste." => "此工作簿没有可粘贴的名称。",
-        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => "无法加载此工作簿中的宏，因此已将其移除，保存后的文件将不包含这些宏。请保留原始文件。",
+        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => {
+            "无法加载此工作簿中的宏，因此已将其移除，保存后的文件将不包含这些宏。请保留原始文件。"
+        }
         "Tiled" => "平铺",
         "Time:" => "时间：",
         "Times" => "乘法",
         "To do this, all the merged cells need to be the same size." => "要执行此操作，所有合并单元格的大小必须相同。",
-        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => "为防止可能的数据丢失，无法将非空单元格移出工作表。",
-        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => "为防止可能的数据丢失，不能将单元格推到工作表末尾之外。",
+        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => {
+            "为防止可能的数据丢失，无法将非空单元格移出工作表。"
+        }
+        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => {
+            "为防止可能的数据丢失，不能将单元格推到工作表末尾之外。"
+        }
         "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => "为防止可能的数据丢失，不能将列移出工作表。",
         "Toggle Checkbox" => "切换复选框",
         "Toggle Slicer Value" => "切换切片器值",
@@ -2366,7 +2434,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Value Field Settings" => "值字段设置",
         "Value:" => "值：",
         "Variable cells must hold constants, not formulas." => "变量单元格必须包含常量，不能包含公式。",
-        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => "我们检查了选区旁边的所有数据，但未发现可用于自动填充值的模式。",
+        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => {
+            "我们检查了选区旁边的所有数据，但未发现可用于自动填充值的模式。"
+        }
         "What this means" => "含义",
         "What's new" => "新增功能",
         "When results would land on cells that hold data:" => "当结果将写入已有数据的单元格时：",
@@ -2379,7 +2449,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Workbook Views" => "工作簿视图",
         "Write a macro step by step" => "逐步编写宏",
         "Write a new macro with this name" => "使用此名称编写新宏",
-        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => "XLSB 仅支持导入数据。请另存为 .xlsx 或其他受支持的导出格式。",
+        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => {
+            "XLSB 仅支持导入数据。请另存为 .xlsx 或其他受支持的导出格式。"
+        }
         "You can't change part of an array." => "不能更改单元格数组的一部分。",
         "`categories` is not a range" => "`categories` 不是区域",
         "`columns` must name at least one column of the range" => "`columns` 必须指定该区域中的至少一列",
@@ -2389,7 +2461,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`enableShowDetails` must be true or false" => "`enableShowDetails` 必须为 true 或 false",
         "`end` is not on the timeline" => "`end` 不在时间线上",
         "`flip` is not supported: shapes have no flip state" => "不支持 `flip`：形状没有翻转状态",
-        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => "`forecastStart` 不在时间线上 (它是历史数据中最后一个点之前的点)",
+        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => {
+            "`forecastStart` 不在时间线上 (它是历史数据中最后一个点之前的点)"
+        }
         "`id` must be a text box id" => "`id` 必须是文本框 ID",
         "`model` must be data.solver params" => "`model` 必须是 data.solver 参数",
         "`name` must be 1 to 255 characters" => "`name` 必须为 1 到 255 个字符",
@@ -2397,7 +2471,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`printArea` must be a range like \"A1:F50\"" => "`printArea` 必须是类似 \"A1:F50\" 的区域",
         "`reports` is empty (answer, limits)" => "`reports` 为空 (answer, limits)",
         "`reports` must be an array of answer and limits" => "`reports` 必须是由 answer 和 limits 组成的数组",
-        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => "`seasonality` 必须为 \"auto\"、0 (无) 或 2 到 8,760 之间的季节长度",
+        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => {
+            "`seasonality` 必须为 \"auto\"、0 (无) 或 2 到 8,760 之间的季节长度"
+        }
         "`selected` is a list of item labels or null" => "`selected` 必须是项目标签列表或 null",
         "`text` is longer than 32,767 characters" => "`text` 超过 32,767 个字符",
         "`text` must be a string" => "`text` 必须是字符串",
@@ -2452,7 +2528,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "chart" => "图表",
         "check" => "检查",
         "choose a valid PNG or JPEG picture" => "请选择有效的 PNG 或 JPEG 图片",
-        "choose at least one of summary, confidence, kthLargest or kthSmallest" => "请至少选择 summary、confidence、kthLargest 或 kthSmallest 中的一项",
+        "choose at least one of summary, confidence, kthLargest or kthSmallest" => {
+            "请至少选择 summary、confidence、kthLargest 或 kthSmallest 中的一项"
+        }
         "close" => "关闭",
         "colorful" => "多彩",
         "column" => "列",
@@ -2537,7 +2615,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "missing the constraint's right side" => "缺少约束条件的右侧",
         "mode must be moveAndSize, moveOnly or absolute" => "mode 必须是 moveAndSize、moveOnly 或 absolute",
         "monochrome" => "单色",
-        "multi-area charts require a text category column followed by equal-height series columns" => "多区域图表需要一个文本类别列，后接高度相同的系列列",
+        "multi-area charts require a text category column followed by equal-height series columns" => {
+            "多区域图表需要一个文本类别列，后接高度相同的系列列"
+        }
         "multi-area series columns require headers" => "多区域系列列必须有标题",
         "new workbook|Book" => "新建工作簿|工作簿",
         "new workbook|Sheet" => "新建工作簿|工作表",
@@ -2591,7 +2671,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "save" => "保存",
         "scatter" => "散点图",
         "script" => "脚本",
-        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => "此工作簿中的脚本来自文件，目前已禁用。请先信任此工作簿 (在“视图 › 宏”中选择“信任脚本”，按 Alt+F8，设置 `automate.trustScripts`，或使用 `trusted: true`)。",
+        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => {
+            "此工作簿中的脚本来自文件，目前已禁用。请先信任此工作簿 (在“视图 › 宏”中选择“信任脚本”，按 Alt+F8，设置 `automate.trustScripts`，或使用 `trusted: true`)。"
+        }
         "search" => "搜索",
         "select a cell in a table" => "选择表格中的单元格",
         "selection too large" => "选区过大",
@@ -2654,7 +2736,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "{asked} already holds data. Replace it with the model?" => "{asked} 中已有数据。要用模型替换吗？",
         "{cell} for {key} names a sheet other than the one this command works on" => "{key} 的 {cell} 指定了此命令操作对象以外的工作表",
         "{contributors} contributors · {commits} commits" => "{contributors} 位贡献者 · {commits} 次提交",
-        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => "可用的引擎命令有 {count} 个。请参阅 docs/mcp.md 和 docs/control-protocol.md。",
+        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => {
+            "可用的引擎命令有 {count} 个。请参阅 docs/mcp.md 和 docs/control-protocol.md。"
+        }
         "{family} table style {number}" => "{family} 表格样式 {number}",
         "{file}, Page 1" => "{file}，第 1 页",
         "{function} has too few arguments. Use {signature}" => "{function} 的参数太少。请使用 {signature}",
@@ -2694,6 +2778,109 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Choose where to move or copy the sheet." => "选择工作表移动或复制到的位置。",
         "We couldn't find what you were looking for: {what}" => "找不到要查找的内容：{what}",
         "A required field is missing." => "缺少必填字段。",
+        "Update available" => "有可用更新",
+        "{app} {version} is available. You have {running}." => "{app} {version} 现已可用。当前版本为 {running}。",
+        "Restart to Update" => "重启以更新",
+        "Save and Update" => "保存并更新",
+        "Saving your work…" => "正在保存工作…",
+        "All releases are listed at" => "所有版本发布信息见",
+        "v{running} - {version}" => "v{running} – {version}",
+        "Installing…" => "正在安装…",
+        "Check for Updates" => "检查更新",
+        "{app} {running} is the newest version." => "{app} {running} 已是最新版本。",
+        "The update check failed." => "无法检查更新。",
+        "GitHub's request limit was reached. Try again later." => "GitHub 请求次数已达上限，请稍后重试。",
+        "Check Now" => "立即检查",
+        "Updates have not been checked yet." => "尚未检查更新。",
+        "Release Notes" => "发行说明",
+        "Update ready. Close {app} to install it." => "更新已就绪。关闭 {app} 以安装。",
+        "{app} follows the version chosen in the launcher, so it does not update itself." => "{app} 使用启动器中选择的版本，因此不会自行更新。",
+        "{app} updated to {version}." => "{app} 已更新至 {version}。",
+        "The update could not be installed: {reason}" => "无法安装更新：{reason}",
+        "Paste Data" => "粘贴数据",
+        "Import from Clipboard" => "从剪贴板导入",
+        "The columns replace what is there." => "粘贴的列将替换现有内容。",
+        "Paste at:" => "粘贴到：",
+        "Other" => "其他",
+        "Reading direction" => "阅读方向",
+        "Context" => "上下文",
+        "Left to right" => "从左到右",
+        "Right to left" => "从右到左",
+        "Separator" => "分隔符",
+        "Other separator:" => "其他分隔符：",
+        "Two-sided" => "双面打印",
+        "Long edge" => "长边翻转",
+        "Short edge" => "短边翻转",
+        "Print in grayscale" => "灰度打印",
+        "Print Settings…" => "打印设置…",
+        "Print settings" => "打印设置",
+        "set in Print Settings…" => "在“打印设置…”中设置",
+        "Setup…" => "设置…",
+        "Collate" => "逐份打印",
+        "Save as PDF" => "另存为 PDF",
+        "(default)" => "(默认)",
+        "Search printers" => "搜索打印机",
+        "No printers match." => "没有匹配的打印机。",
+        "No matches" => "没有匹配项",
+        "A macro is being debugged: stop it first (macro.debug {\"action\": \"stop\"})." => {
+            "宏正在调试，请先停止它 (macro.debug {\"action\": \"stop\"}）。"
+        }
+        "Add a step" => "添加步骤",
+        "any" => "不限",
+        "Ask (overwrite, shift down or shift right)" => "询问（覆盖、下移或右移）",
+        "at least " => "至少 ",
+        "at most " => "至多 ",
+        "Breakpoint {step}" => "断点 {step}",
+        "Change the command" => "更改命令",
+        "Control: end the run with a message" => "控制：以消息结束运行",
+        "Control: run steps once per row of a range" => "控制：对区域中的每一行运行一次步骤",
+        "Control: run steps when a cell meets a condition" => "控制：当单元格满足条件时运行步骤",
+        "Don't run" => "不运行",
+        "doesn't equal" => "不等于",
+        "equals" => "等于",
+        "If" => "如果",
+        "is at least" => "大于或等于",
+        "is at most" => "小于或等于",
+        "is empty" => "为空",
+        "is greater than" => "大于",
+        "is less than" => "小于",
+        "isn't empty" => "不为空",
+        "Overwrite the data" => "覆盖数据",
+        "Repeat" => "重复",
+        "Repeat for each row" => "逐行重复",
+        "runs {command}, which reads a file" => "运行 {command}，此命令会读取文件",
+        "runs {command}, which writes a file" => "运行 {command}，此命令会写入文件",
+        "Shift the data down" => "下移数据",
+        "Shift the data right" => "右移数据",
+        "Step {step}: {text}" => "步骤 {step}：{text}",
+        "Stop with message" => "停止并显示消息",
+        "The macro step editor is waiting for a decision about unsaved changes. Answer it before closing anything else." => {
+            "宏步骤编辑器正在等待你决定如何处理未保存的更改。请先作出选择，再关闭其他内容。"
+        }
+        "The macro step editor has unsaved steps: save them or close the editor in its window." => {
+            "宏步骤编辑器中有未保存的步骤：请保存，或在其窗口中关闭编辑器。"
+        }
+        "The window that was closing has closed already; nothing else was closed." => "正在关闭的窗口已经关闭；没有关闭其他窗口。",
+        "came with a workbook you opened" => "随你打开的工作簿一起提供",
+        "{branch} branch {step}" => "{branch}分支 {step}",
+        "Run macro '{name}'? It {details}." => "要运行宏“{name}”吗？它{details}。",
+        "Macro Options" => "宏选项",
+        "There's already data here. Do you want to replace it?" => "这里已有数据。要替换吗？",
+        "Use a letter from A to Z." => "请使用 A 到 Z 之间的字母。",
+        "Use a letter from A to Z for the shortcut." => "快捷键请使用 A 到 Z 之间的字母。",
+        "a macro is undone as one step after it runs" => "宏运行后可作为一个步骤撤销",
+        "macros don't change the app" => "宏不会更改应用",
+        "macros don't open, hide or show windows" => "宏不会打开、隐藏或显示窗口",
+        "macros don't open, save, close or create workbooks" => "宏不会打开、保存、关闭或创建工作簿",
+        "Nothing was changed." => "未更改任何内容。",
+        "There is no name or table called '{name}'." => "没有名为 '{name}' 的名称或表格。",
+        "The workbook was put back; the file {file} wrote stays." => "工作簿已还原；已写入的文件 {file} 仍保留。",
+        "The workbook was put back; the files {files} wrote stay." => "工作簿已还原；已写入的文件 {files} 仍保留。",
+        "macros don't press form controls" => "宏不会按下窗体控件",
+        "macros don't record or run scripts or other macros" => "宏不会录制或运行脚本及其他宏",
+        "macros don't switch windows" => "宏不会切换窗口",
+        "reads a file" => "读取文件",
+        "writes a file" => "写入文件",
         _ => return None,
     })
 }

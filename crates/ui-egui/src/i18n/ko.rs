@@ -3,6 +3,15 @@
 /// Returns the Korean translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
+        "Nothing was changed." => "아무것도 변경되지 않았습니다.",
+        "There is no name or table called '{name}'." => "'{name}'이라는 이름이나 표가 없습니다.",
+        "The workbook was put back; the file {file} wrote stays." => "통합 문서는 복원되었지만, {file} 파일에 기록된 내용은 남아 있습니다.",
+        "The workbook was put back; the files {files} wrote stay." => "통합 문서는 복원되었지만, {files} 파일에 기록된 내용은 남아 있습니다.",
+        "Other" => "기타",
+        "Reading direction" => "텍스트 방향",
+        "Context" => "문맥",
+        "Left to right" => "왼쪽에서 오른쪽으로",
+        "Right to left" => "오른쪽에서 왼쪽으로",
         "Linear Trend" => "선형 추세",
         "Growth Trend" => "지수 추세",
         "Diagram" => "다이어그램",
@@ -911,7 +920,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "A Date Occurring" => "기간 내 날짜",
         "A Date Occurring…" => "기간 내 날짜…",
-        "A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft." => "클린룸 방식으로 개발된 Rust 기반 오픈 소스 스프레드시트입니다. ArtCraft의 일부입니다.",
+        "A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft." => {
+            "클린룸 방식으로 개발된 Rust 기반 오픈 소스 스프레드시트입니다. ArtCraft의 일부입니다."
+        }
         "A print job is already being submitted." => "인쇄 작업을 이미 제출하고 있습니다.",
         "A table can't overlap another table." => "표는 다른 표와 겹칠 수 없습니다.",
         "A workbook must contain at least one visible worksheet." => "통합 문서에는 표시되는 워크시트가 하나 이상 있어야 합니다.",
@@ -954,7 +965,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Advanced…" => "고급…",
         "Agent Control" => "에이전트 제어",
         "Agent Control (MCP)…" => "에이전트 제어 (MCP)…",
-        "Agents and other programs that run the macro get an error instead of the question." => "매크로를 실행하는 에이전트와 다른 프로그램에는 질문 대신 오류가 반환됩니다.",
+        "Agents and other programs that run the macro get an error instead of the question." => {
+            "매크로를 실행하는 에이전트와 다른 프로그램에는 질문 대신 오류가 반환됩니다."
+        }
         "Aggregate duplicates using" => "중복 항목의 집계 방법",
         "Align" => "맞춤",
         "Align Left" => "왼쪽 맞춤",
@@ -974,7 +987,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Always this range:" => "항상 이 범위:",
         "Analysis" => "분석",
         "Analysis Tools" => "분석 도구",
-        "Anova needs at least two groups, each with at least one number." => "분산 분석에는 두 개 이상의 그룹이 필요하며 각 그룹에 숫자가 하나 이상 있어야 합니다.",
+        "Anova needs at least two groups, each with at least one number." => {
+            "분산 분석에는 두 개 이상의 그룹이 필요하며 각 그룹에 숫자가 하나 이상 있어야 합니다."
+        }
         "Anova: Single Factor" => "분산 분석: 일원 배치",
         "Answer" => "답변",
         "Any value" => "모든 값",
@@ -999,7 +1014,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => {
             "이 통합 문서의 자동화입니다. GridCraft는 자체 스크립트를 실행합니다. 파일의 매크로 프로젝트는 보존되지만 실행되지 않습니다."
         }
-        "Available for column, bar, line, area and compatible combo charts." => "세로 막대형, 가로 막대형, 꺾은선형, 영역형 및 호환되는 콤보 차트에서 사용할 수 있습니다.",
+        "Available for column, bar, line, area and compatible combo charts." => {
+            "세로 막대형, 가로 막대형, 꺾은선형, 영역형 및 호환되는 콤보 차트에서 사용할 수 있습니다."
+        }
         "Average: {n}" => "평균: {n}",
         "Average: {value}" => "평균: {value}",
         "B4 (ISO)" => "B4 (ISO)",
@@ -1048,7 +1065,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Calculations" => "계산",
         "Can't Undo" => "실행 취소할 수 없음",
         "Cancel Copy" => "복사 취소",
-        "Cannot auto-update this installation type. Please download manually." => "이 설치 유형은 자동 업데이트할 수 없습니다. 수동으로 다운로드하세요.",
+        "Cannot auto-update this installation type. Please download manually." => {
+            "이 설치 유형은 자동 업데이트할 수 없습니다. 수동으로 다운로드하세요."
+        }
         "Cascade" => "계단식",
         "Category:" => "범주:",
         "Cell" => "셀",
@@ -1141,7 +1160,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Commits" => "커밋",
         "Compact" => "간결하게",
         "Compatibility" => "호환성",
-        "Complete text from a matching value in the same column while typing in a cell." => "셀에 입력하는 동안 같은 열의 일치하는 값으로 텍스트를 자동 완성합니다.",
+        "Complete text from a matching value in the same column while typing in a cell." => {
+            "셀에 입력하는 동안 같은 열의 일치하는 값으로 텍스트를 자동 완성합니다."
+        }
         "Conditional Formatting…" => "조건부 서식…",
         "Conditional formats" => "조건부 서식",
         "Confidence Level (%):" => "신뢰 수준 (%):",
@@ -1175,9 +1196,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Count: {n}" => "개수: {n}",
         "Count: {value}" => "개수: {value}",
         "Evolutionary" => "진화적",
-        "Evolutionary: a genetic search for models that aren't smooth; every variable cell needs bounds." => "진화 알고리즘: 매끄럽지 않은 모델을 유전적으로 탐색합니다. 각 변수 셀에 상한과 하한을 지정해야 합니다.",
+        "Evolutionary: a genetic search for models that aren't smooth; every variable cell needs bounds." => {
+            "진화 알고리즘: 매끄럽지 않은 모델을 유전적으로 탐색합니다. 각 변수 셀에 상한과 하한을 지정해야 합니다."
+        }
         "Example (what Check, Run and Debug use here):" => "예시 (여기서 검사, 실행, 디버그에 사용):",
-        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => "97-2003 형식 (.xls)은 가져오기만 지원합니다. .xlsx 또는 지원되는 다른 형식으로 저장하세요.",
+        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => {
+            "97-2003 형식 (.xls)은 가져오기만 지원합니다. .xlsx 또는 지원되는 다른 형식으로 저장하세요."
+        }
         "Executive" => "임원",
         "Expand Formula Bar" => "수식 입력줄 확장",
         "Expand formula bar" => "수식 입력줄 확장",
@@ -1229,7 +1254,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Forecast" => "예측",
         "Forecast Sheet" => "예측 시트",
         "Forecast end (date or number; blank: a third of the history):" => "예측 종료 (날짜 또는 숫자, 비우면 이력의 3분의 1):",
-        "Forecast start (a date or number in the history; blank: after the last point):" => "예측 시작 (이력의 날짜 또는 숫자, 비우면 마지막 지점 다음):",
+        "Forecast start (a date or number in the history; blank: after the last point):" => {
+            "예측 시작 (이력의 날짜 또는 숫자, 비우면 마지막 지점 다음):"
+        }
         "Format Cells" => "셀 서식",
         "Format Cells|Fill" => "셀 서식|채우기",
         "Format Chart Area" => "차트 영역 서식",
@@ -1257,7 +1284,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Function…" => "함수…",
         "Funnel" => "깔때기형",
         "GRG Nonlinear" => "GRG 비선형",
-        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => "GRG 비선형: 매끄러운 모델의 국소 최적값을 현재 값에서 탐색합니다.",
+        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => {
+            "GRG 비선형: 매끄러운 모델의 국소 최적값을 현재 값에서 탐색합니다."
+        }
         "Get & Transform Data" => "데이터 가져오기 및 변환",
         "Get Cell" => "셀 가져오기",
         "Get Data" => "데이터 가져오기",
@@ -1278,7 +1307,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Green - White - Red" => "녹색 - 흰색 - 빨강",
         "Green - Yellow - Red" => "녹색 - 노랑 - 빨강",
         "GridCraft User" => "GridCraft 사용자",
-        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => "에이전트가 GridCraft의 모든 기능을 조작할 수 있습니다. 모든 메뉴 항목, 버튼, 제스처가 명령입니다:",
+        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => {
+            "에이전트가 GridCraft의 모든 기능을 조작할 수 있습니다. 모든 메뉴 항목, 버튼, 제스처가 명령입니다:"
+        }
         "GridCraft on getartcraft.com" => "getartcraft.com의 GridCraft",
         "GridCraft {version} is the newest version available." => "GridCraft {version}은(는) 현재 제공되는 최신 버전입니다.",
         "GridCraft {version} is up to date." => "GridCraft {version}은(는) 최신 버전입니다.",
@@ -1383,7 +1414,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Insert Calculated Field" => "계산 필드 삽입",
         "Insert Chart" => "차트 삽입",
         "Insert Columns" => "열 삽입",
-        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => "잘라낸 셀 삽입은 행 전체 또는 열 전체에서만 작동합니다. 행이나 열 전체를 잘라내거나 붙여넣기를 사용하세요.",
+        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => {
+            "잘라낸 셀 삽입은 행 전체 또는 열 전체에서만 작동합니다. 행이나 열 전체를 잘라내거나 붙여넣기를 사용하세요."
+        }
         "Insert Function (⇧F3)" => "함수 삽입 (⇧F3)",
         "Insert Hyperlink" => "하이퍼링크 삽입",
         "Insert Link" => "링크 삽입",
@@ -1398,7 +1431,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Insert {ch}" => "{ch} 삽입",
         "Insert…" => "삽입…",
         "Inside Borders" => "안쪽 테두리",
-        "Inside, Row (or Column) stands for the current one, e.g. Row.right." => "반복 구역에서 Row (또는 Column)는 현재 행 (또는 열)을 나타냅니다. 예: Row.right.",
+        "Inside, Row (or Column) stands for the current one, e.g. Row.right." => {
+            "반복 구역에서 Row (또는 Column)는 현재 행 (또는 열)을 나타냅니다. 예: Row.right."
+        }
         "Inspect Workbook" => "통합 문서 검사",
         "Integer Optimality (%):" => "정수 최적성 (%):",
         "Integer and binary constraints must be on variable cells." => "정수 및 이진 제약 조건은 변수 셀에 지정해야 합니다.",
@@ -1423,7 +1458,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Keep" => "유지",
         "Keep Changes" => "변경 내용 유지",
         "Keep Solver Solution" => "솔버 해답 유지",
-        "Keep the changes the macro has made so far? They are one undo step either way." => "매크로가 지금까지 변경한 내용을 유지하시겠습니까? 어느 쪽을 선택해도 한 번에 실행 취소할 수 있습니다.",
+        "Keep the changes the macro has made so far? They are one undo step either way." => {
+            "매크로가 지금까지 변경한 내용을 유지하시겠습니까? 어느 쪽을 선택해도 한 번에 실행 취소할 수 있습니다."
+        }
         "Kth Largest (blank for none):" => "K번째로 큰 값 (없으면 비워 둠):",
         "Kth Smallest (blank for none):" => "K번째로 작은 값 (없으면 비워 둠):",
         "LaTeX:" => "LaTeX:",
@@ -1437,7 +1474,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Layout" => "레이아웃",
         "Layout {number}" => "레이아웃 {number}",
         "Layout {n}" => "레이아웃 {n}",
-        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => "Output을 사용하는 단계가 없으면 비워 두세요. Input.right와 같은 토큰은 데이터를 옆에 유지합니다.",
+        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => {
+            "Output을 사용하는 단계가 없으면 비워 두세요. Input.right와 같은 토큰은 데이터를 옆에 유지합니다."
+        }
         "Left Border" => "왼쪽 테두리",
         "Left margin (in):" => "왼쪽 여백 (인치):",
         "Legal" => "법률 정보",
@@ -1475,7 +1514,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Location Range:" => "위치 범위:",
         "Locked" => "잠김",
         "Locked (when the sheet is protected)" => "잠김 (시트 보호 시)",
-        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => "워크시트를 보호하기 전에는 셀 잠금이나 수식 숨기기가 적용되지 않습니다 (검토 › 시트 보호).",
+        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => {
+            "워크시트를 보호하기 전에는 셀 잠금이나 수식 숨기기가 적용되지 않습니다 (검토 › 시트 보호)."
+        }
         "Look for a newer GridCraft release" => "새 GridCraft 릴리스 확인",
         "Lookup" => "조회",
         "Lookup &\nReference" => "조회 및\n참조",
@@ -1552,8 +1593,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Name:" => "이름:",
         "Names" => "이름",
         "Name…" => "이름…",
-        "Needs Simplex LP or GRG Nonlinear, a Max or Min objective and no integer constraints." => "Simplex LP 또는 GRG 비선형을 선택하고 목표를 최대화 또는 최소화로 설정해야 합니다. 정수 제약 조건은 사용할 수 없습니다.",
-        "Needs an optimal or converged solution: Solver stopped before reaching one." => "최적해 또는 수렴된 해가 필요합니다. 솔버가 해에 도달하기 전에 중지되었습니다.",
+        "Needs Simplex LP or GRG Nonlinear, a Max or Min objective and no integer constraints." => {
+            "Simplex LP 또는 GRG 비선형을 선택하고 목표를 최대화 또는 최소화로 설정해야 합니다. 정수 제약 조건은 사용할 수 없습니다."
+        }
+        "Needs an optimal or converged solution: Solver stopped before reaching one." => {
+            "최적해 또는 수렴된 해가 필요합니다. 솔버가 해에 도달하기 전에 중지되었습니다."
+        }
         "Needs approval before it can run: it {what}" => "실행 전에 승인이 필요합니다: {what}",
         "Needs approval before it can run: it {what}." => "실행 전에 승인이 필요합니다: {what}.",
         "Neutral" => "중립",
@@ -1577,10 +1622,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "No cells found." => "셀을 찾을 수 없습니다.",
         "No chart selected." => "차트가 선택되지 않았습니다.",
         "No command matches." => "일치하는 명령이 없습니다.",
-        "No comments on this sheet yet. Select a cell and choose New Comment." => "이 시트에는 아직 주석이 없습니다. 셀을 선택하고 [새 주석]을 선택하세요.",
+        "No comments on this sheet yet. Select a cell and choose New Comment." => {
+            "이 시트에는 아직 주석이 없습니다. 셀을 선택하고 [새 주석]을 선택하세요."
+        }
         "No contributor data was built into this copy." => "이 복사본에는 기여자 데이터가 포함되지 않았습니다.",
         "No dependent cells." => "종속 셀이 없습니다.",
-        "No dictionary is available on this system (GridCraft uses the system word list)." => "이 시스템에서 사전을 사용할 수 없습니다 (GridCraft는 시스템 단어 목록을 사용합니다).",
+        "No dictionary is available on this system (GridCraft uses the system word list)." => {
+            "이 시스템에서 사전을 사용할 수 없습니다 (GridCraft는 시스템 단어 목록을 사용합니다)."
+        }
         "No functions match." => "일치하는 함수가 없습니다.",
         "No inputs: the macro works on fixed cells only." => "입력이 없습니다. 매크로는 고정된 셀에서만 작동합니다.",
         "No macros in this workbook" => "이 통합 문서에 매크로가 없습니다",
@@ -1591,7 +1640,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "No printers found. Configure a system printer or export a PDF." => "프린터를 찾을 수 없습니다. 시스템 프린터를 설정하거나 PDF로 내보내세요.",
         "No ranges yet." => "아직 범위가 없습니다.",
         "No sheets are hidden." => "숨겨진 시트가 없습니다.",
-        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => "아직 단계가 없습니다. [단계 추가]에서 명령을 선택하거나 [자동화] › [매크로 기록]으로 작업을 기록하세요.",
+        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => {
+            "아직 단계가 없습니다. [단계 추가]에서 명령을 선택하거나 [자동화] › [매크로 기록]으로 작업을 기록하세요."
+        }
         "None" => "없음",
         "Normal Probability" => "정규 확률",
         "Not equal to" => "같지 않음",
@@ -1605,7 +1656,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Numbers" => "숫자",
         "Numerical Count: {n}" => "숫자 개수: {n}",
         "Numerical Count: {value}" => "숫자 개수: {value}",
-        "ODS is supported for data import only. Save as .xlsx or another supported export format." => "ODS는 데이터 가져오기만 지원합니다. .xlsx 또는 지원되는 다른 형식으로 저장하세요.",
+        "ODS is supported for data import only. Save as .xlsx or another supported export format." => {
+            "ODS는 데이터 가져오기만 지원합니다. .xlsx 또는 지원되는 다른 형식으로 저장하세요."
+        }
         "Object" => "개체",
         "Object Properties" => "개체 속성",
         "Ocean" => "바다",
@@ -1713,7 +1766,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Protect Sheet" => "시트 보호",
         "Protect Structure and Windows" => "구조 및 창 보호",
         "Protect Workbook structure" => "통합 문서 구조 보호",
-        "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => "통합 문서 보호 대상: 구조 (시트 추가, 이동, 이름 변경, 숨기기 또는 삭제 금지)",
+        "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => {
+            "통합 문서 보호 대상: 구조 (시트 추가, 이동, 이름 변경, 숨기기 또는 삭제 금지)"
+        }
         "Protection" => "보호",
         "Purple" => "보라색",
         "Pythagoras" => "피타고라스",
@@ -1731,17 +1786,25 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Range password:" => "범위 암호:",
         "Range:" => "범위:",
         "Ranges that stay editable when the sheet is protected:" => "시트가 보호된 상태에서도 편집할 수 있는 범위:",
-        "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => "시트가 보호된 상태에서도 편집할 수 있는 범위:\n아직 범위가 없습니다.",
+        "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => {
+            "시트가 보호된 상태에서도 편집할 수 있는 범위:\n아직 범위가 없습니다."
+        }
         "Rank and Percentile" => "순위 및 백분위수",
         "Read Range" => "범위 읽기",
         "Real name" => "실명",
-        "Recalculate formulas automatically when workbook values or formulas change." => "통합 문서의 값이나 수식이 변경될 때 수식을 자동으로 다시 계산합니다.",
-        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => "수식을 자동으로 다시 계산합니다. What-if 데이터 표는 현재 스냅샷입니다. 업데이트하려면 데이터 표를 다시 실행하세요.",
+        "Recalculate formulas automatically when workbook values or formulas change." => {
+            "통합 문서의 값이나 수식이 변경될 때 수식을 자동으로 다시 계산합니다."
+        }
+        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => {
+            "수식을 자동으로 다시 계산합니다. What-if 데이터 표는 현재 스냅샷입니다. 업데이트하려면 데이터 표를 다시 실행하세요."
+        }
         "Recent Colors" => "최근 색",
         "Recommended Charts" => "추천 차트",
         "Recommended PivotTables" => "추천 피벗 테이블",
         "Record Actions" => "작업 기록",
-        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => "기록을 시작할 때 선택한 셀을 기준으로 단계를 기록하여 다른 데이터에서도 매크로가 작동하도록 합니다",
+        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => {
+            "기록을 시작할 때 선택한 셀을 기준으로 단계를 기록하여 다른 데이터에서도 매크로가 작동하도록 합니다"
+        }
         "Record your actions as a macro" => "작업을 매크로로 기록",
         "Recording · {count}" => "기록 중 · {count}",
         "Rectangle" => "직사각형",
@@ -1772,7 +1835,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Rename Sheet…" => "시트 이름 바꾸기…",
         "Reopen" => "다시 열기",
         "Repeat for each {what} of {over}" => "{over}의 각 {what}마다 반복",
-        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => "결과가 수렴하거나 반복 한도에 도달할 때까지 순환 참조를 반복 계산합니다. 의도적인 순환 수식에만 사용하세요.",
+        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => {
+            "결과가 수렴하거나 반복 한도에 도달할 때까지 순환 참조를 반복 계산합니다. 의도적인 순환 수식에만 사용하세요."
+        }
         "Replace" => "바꾸기",
         "Replace All" => "모두 바꾸기",
         "Replace with:" => "바꿀 내용:",
@@ -1791,7 +1856,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Resolved" => "해결됨",
         "Restore Original Values" => "원래 값 복원",
         "Result" => "결과",
-        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => "이 그림을 삽입하려면 원래 워크시트로 돌아가세요. 또는 취소하고 다른 셀을 선택하세요.",
+        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => {
+            "이 그림을 삽입하려면 원래 워크시트로 돌아가세요. 또는 취소하고 다른 셀을 선택하세요."
+        }
         "Reverse the order" => "순서 반대로",
         "Ribbon Tab" => "리본 탭",
         "Right Border" => "오른쪽 테두리",
@@ -1831,9 +1898,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save a copy as .{format}" => ".{format} 형식으로 사본 저장",
         "Save as Web Page" => "웹 페이지로 저장",
         "Save as Web Page…" => "웹 페이지로 저장…",
-        "Save changes automatically to .xlsx workbooks that already have a file path." => "파일 경로가 있는 .xlsx 통합 문서에 변경 내용을 자동 저장합니다.",
+        "Save changes automatically to .xlsx workbooks that already have a file path." => {
+            "파일 경로가 있는 .xlsx 통합 문서에 변경 내용을 자동 저장합니다."
+        }
         "Save changes to macro “{name}”?" => "매크로 “{name}”의 변경 내용을 저장하시겠습니까?",
-        "Save or close your open work first; the update restarts the app." => "먼저 작업 중인 내용을 저장하거나 닫으세요. 업데이트 후 앱이 다시 시작됩니다.",
+        "Save or close your open work first; the update restarts the app." => {
+            "먼저 작업 중인 내용을 저장하거나 닫으세요. 업데이트 후 앱이 다시 시작됩니다."
+        }
         "Saved macro “{name}” ({count})" => "매크로 “{name}” 저장됨 ({count})",
         "Scale to Fit" => "맞춤 크기 조정",
         "Scatter" => "분산형",
@@ -1845,7 +1916,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Scope:" => "범위:",
         "ScreenTip:" => "화면 설명:",
         "Scripting Tools" => "스크립트 도구",
-        "Scripts in this workbook came from a file and are disabled." => "이 통합 문서의 스크립트는 파일에서 가져왔기 때문에 사용하지 않도록 설정되었습니다.",
+        "Scripts in this workbook came from a file and are disabled." => {
+            "이 통합 문서의 스크립트는 파일에서 가져왔기 때문에 사용하지 않도록 설정되었습니다."
+        }
         "Scroll ribbon left" => "리본 왼쪽으로 스크롤",
         "Scroll ribbon right" => "리본 오른쪽으로 스크롤",
         "Search" => "검색",
@@ -1853,7 +1926,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Search and run any command" => "명령을 검색하고 실행",
         "Search commands" => "명령 검색",
         "Search commands (⌘⇧Space)" => "명령 검색 (⌘⇧Space)",
-        "Search commands, e.g. bold, sort, set…" => "명령 검색 (예: 굵게, 정렬, 설정…)" ,
+        "Search commands, e.g. bold, sort, set…" => "명령 검색 (예: 굵게, 정렬, 설정…)",
         "Seasonality (auto, 0 for none, or a season length):" => "계절성 (자동, 없음은 0, 또는 계절 주기):",
         "Select" => "선택",
         "Select All" => "모두 선택",
@@ -1928,12 +2001,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show as Rank" => "순위로 표시",
         "Show as Running Total" => "누계로 표시",
         "Show matching rows in place" => "일치하는 행을 현재 위치에 표시",
-        "Show or hide the formula bar used to view and edit the active cell." => "활성 셀을 보고 편집하는 데 사용하는 수식 입력줄을 표시하거나 숨깁니다.",
+        "Show or hide the formula bar used to view and edit the active cell." => {
+            "활성 셀을 보고 편집하는 데 사용하는 수식 입력줄을 표시하거나 숨깁니다."
+        }
         "Show password" => "암호 표시",
         "Shrink to Fit" => "맞춤 축소",
         "Shrink to fit" => "맞춤 축소",
         "Simplex LP" => "심플렉스 LP",
-        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => "심플렉스 LP: 선형 모델용입니다. 정수 및 이진 제약 조건은 분기 한정법으로 처리합니다.",
+        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => {
+            "심플렉스 LP: 선형 모델용입니다. 정수 및 이진 제약 조건은 분기 한정법으로 처리합니다."
+        }
         "Single" => "단일",
         "Single Accounting" => "회계 단일선",
         "Skip blanks" => "빈 셀 건너뛰기",
@@ -1984,7 +2061,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Step value:" => "단계 값:",
         "Step {path} · {title}" => "단계 {path} · {title}",
         "Steps" => "단계",
-        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => "여기의 단계는 If가 {cond}일 때 실행됩니다. [단계 추가]로 이 분기에 단계를 넣으세요.",
+        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => {
+            "여기의 단계는 If가 {cond}일 때 실행됩니다. [단계 추가]로 이 분기에 단계를 넣으세요."
+        }
         "Stock" => "주식",
         "Stop Action" => "작업 중지",
         "Stop debugging" => "디버깅 중지",
@@ -2046,9 +2125,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => {
             "진화 알고리즘에는 모든 변수 셀의 상한과 하한이 필요합니다 (예: \"A1:A3 <= 10\" 제약 조건). 또는 requireBounds: false를 지정하세요."
         }
-        "The Limits report doesn't apply to models with integer or binary constraints." => "정수 또는 이진 제약 조건이 있는 모델에는 제한 보고서를 적용할 수 없습니다.",
+        "The Limits report doesn't apply to models with integer or binary constraints." => {
+            "정수 또는 이진 제약 조건이 있는 모델에는 제한 보고서를 적용할 수 없습니다."
+        }
         "The Limits report is available for Simplex LP and GRG Nonlinear." => "제한 보고서는 심플렉스 LP 및 GRG 비선형에서 사용할 수 있습니다.",
-        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => "피벗 테이블 필드 이름이 올바르지 않습니다. 피벗 테이블을 만들려면 열 레이블이 있는 목록 형식의 데이터를 사용해야 합니다.",
+        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => {
+            "피벗 테이블 필드 이름이 올바르지 않습니다. 피벗 테이블을 만들려면 열 레이블이 있는 목록 형식의 데이터를 사용해야 합니다."
+        }
         "The PivotTable report is out of date. Refresh it first." => "피벗 테이블 보고서가 오래되었습니다. 먼저 새로 고침하세요.",
         "The PivotTable report is too large." => "피벗 테이블 보고서가 너무 큽니다.",
         "The PivotTable report will not fit on the sheet." => "피벗 테이블 보고서가 시트에 들어가지 않습니다.",
@@ -2057,11 +2140,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The cell being edited can't be entered." => "편집 중인 셀에는 입력할 수 없습니다.",
         "The cell has no formula." => "셀에 수식이 없습니다.",
         "The cell or chart you're trying to change is on a protected sheet." => "변경하려는 셀 또는 차트가 보호된 시트에 있습니다.",
-        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => "변경하려는 셀은 선택이 허용되지 않는 보호된 시트에 있습니다.",
+        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => {
+            "변경하려는 셀은 선택이 허용되지 않는 보호된 시트에 있습니다."
+        }
         "The cell you're trying to change is on a protected sheet." => "변경하려는 셀이 보호된 시트에 있습니다.",
         "The chart no longer exists." => "차트가 더 이상 존재하지 않습니다.",
         "The consolidated data doesn't fit below and right of the destination." => "통합된 데이터가 대상의 오른쪽 아래에 들어가지 않습니다.",
-        "The constraint's two sides must be the same size (or the right side one cell)." => "제약 조건의 양쪽 크기가 같아야 합니다 (오른쪽은 한 셀이어도 됩니다).",
+        "The constraint's two sides must be the same size (or the right side one cell)." => {
+            "제약 조건의 양쪽 크기가 같아야 합니다 (오른쪽은 한 셀이어도 됩니다)."
+        }
         "The control is gone." => "컨트롤이 사라졌습니다.",
         "The copied cells don't fit on the sheet at this position." => "복사한 셀이 이 위치의 시트에 들어가지 않습니다.",
         "The copied sheet no longer exists." => "복사된 시트가 더 이상 존재하지 않습니다.",
@@ -2073,16 +2160,22 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The file is empty." => "파일이 비어 있습니다.",
         "The fill is too large." => "채우기 범위가 너무 큽니다.",
         "The forecast end must be after the last point of the timeline." => "예측 종료는 타임라인의 마지막 지점 이후여야 합니다.",
-        "The forecast start needs at least two values before it to fit the forecast." => "예측 시작점 앞에 예측을 맞추기 위한 값이 두 개 이상 필요합니다.",
+        "The forecast start needs at least two values before it to fit the forecast." => {
+            "예측 시작점 앞에 예측을 맞추기 위한 값이 두 개 이상 필요합니다."
+        }
         "The formula has an unterminated field name." => "수식의 필드 이름이 닫히지 않았습니다.",
         "The formula has an unterminated text value." => "수식의 텍스트 값이 닫히지 않았습니다.",
         "The formula is empty." => "수식이 비어 있습니다.",
         "The formula is too long." => "수식이 너무 깁니다.",
-        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => "머리글은 같은 행에 있어야 하며 결과 표 범위가 원래 표 범위와 겹쳐야 합니다.",
+        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => {
+            "머리글은 같은 행에 있어야 하며 결과 표 범위가 원래 표 범위와 겹쳐야 합니다."
+        }
         "The input range holds no numbers." => "입력 범위에 숫자가 없습니다.",
         "The interval must be a whole number from 1 to the number of data points." => "간격은 1부터 데이터 지점 수까지의 정수여야 합니다.",
         "The macro failed; nothing was changed." => "매크로가 실패하여 변경된 내용이 없습니다.",
-        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => "매크로 “{name}”은(는) “{book}”에 있습니다. 해당 통합 문서로 돌아가 매크로를 저장, 검사 또는 실행하세요.",
+        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => {
+            "매크로 “{name}”은(는) “{book}”에 있습니다. 해당 통합 문서로 돌아가 매크로를 저장, 검사 또는 실행하세요."
+        }
         "The model was loaded." => "모델을 불러왔습니다.",
         "The name entered already exists. Enter a unique name." => "입력한 이름이 이미 있습니다. 고유한 이름을 입력하세요.",
         "The name that you entered is not valid." => "입력한 이름이 올바르지 않습니다.",
@@ -2093,16 +2186,24 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => "매개 변수는 {\"range\": \"A1:B2\"}와 같은 JSON 개체여야 합니다.",
         "The password you supplied is not correct." => "입력한 암호가 올바르지 않습니다.",
         "The print command did not produce a PDF." => "인쇄 명령으로 PDF를 만들지 못했습니다.",
-        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => "질문 대상인 “{book}”이(가) 더 이상 활성 통합 문서가 아니므로 아무 작업도 수행되지 않았습니다.",
+        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => {
+            "질문 대상인 “{book}”이(가) 더 이상 활성 통합 문서가 아니므로 아무 작업도 수행되지 않았습니다."
+        }
         "The ranges the macro works on. Each is checked before the macro runs." => "매크로가 작업할 범위입니다. 실행 전에 각 범위를 확인합니다.",
-        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => "참조가 올바르지 않습니다. 열 레이블이 있는 범위의 셀을 선택하거나 `source`를 전달하세요.",
+        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => {
+            "참조가 올바르지 않습니다. 열 레이블이 있는 범위의 셀을 선택하거나 `source`를 전달하세요."
+        }
         "The report doesn't fit on the sheet below and right of the output cell." => "보고서가 출력 셀의 오른쪽 아래에 시트에 들어가지 않습니다.",
         "The selection when the button is pressed" => "버튼을 눌렀을 때의 선택 영역",
-        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => "시트가 암호로 보호되어 있습니다. 먼저 보호를 해제하세요 (검토 › 시트 보호 해제).",
+        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => {
+            "시트가 암호로 보호되어 있습니다. 먼저 보호를 해제하세요 (검토 › 시트 보호 해제)."
+        }
         "The spelling check is complete for the entire sheet." => "시트 전체의 맞춤법 검사가 완료되었습니다.",
         "The text box's worksheet is no longer active." => "텍스트 상자의 워크시트가 더 이상 활성 상태가 아닙니다.",
         "The timeline needs at least two points a constant step apart." => "타임라인에는 일정한 간격을 둔 지점이 두 개 이상 필요합니다.",
-        "The update is installed. Close {app} to finish; it restarts by itself." => "업데이트가 설치되었습니다. 완료하려면 {app}을(를) 닫으세요. 앱이 자동으로 다시 시작됩니다.",
+        "The update is installed. Close {app} to finish; it restarts by itself." => {
+            "업데이트가 설치되었습니다. 완료하려면 {app}을(를) 닫으세요. 앱이 자동으로 다시 시작됩니다."
+        }
         "The variable cells must be a reference like B2:B4." => "변수 셀은 B2:B4와 같은 참조여야 합니다.",
         "The variable cells must be on the objective cell's sheet." => "변수 셀은 목표 셀과 같은 시트에 있어야 합니다.",
         "The web version is always the latest release." => "웹 버전은 항상 최신 릴리스입니다.",
@@ -2128,20 +2229,38 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Thick Bottom Border" => "굵은 아래쪽 테두리",
         "Thick Outside Borders" => "굵은 바깥쪽 테두리",
         "This action won't work on multiple selections." => "이 작업은 여러 선택 영역에서 사용할 수 없습니다.",
-        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => "이 매크로는 “{title}”에 있습니다. 해당 통합 문서로 돌아가 매크로를 편집, 검사 또는 실행하세요.",
-        "This operation isn't allowed: it would shift cells in a table on your worksheet." => "이 작업은 허용되지 않습니다. 워크시트의 표에서 셀이 이동하기 때문입니다.",
+        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => {
+            "이 매크로는 “{title}”에 있습니다. 해당 통합 문서로 돌아가 매크로를 편집, 검사 또는 실행하세요."
+        }
+        "This operation isn't allowed: it would shift cells in a table on your worksheet." => {
+            "이 작업은 허용되지 않습니다. 워크시트의 표에서 셀이 이동하기 때문입니다."
+        }
         "This sheet" => "이 시트",
         "This sheet has no saved Solver model." => "이 시트에 저장된 솔버 모델이 없습니다.",
         "This workbook" => "이 통합 문서",
-        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => "이 통합 문서에는 매크로 프로젝트도 있습니다. 저장할 때 보존하지만 실행하지는 않습니다.",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => "이 통합 문서가 아래 주소를 열려고 합니다. 링크는 유해한 사이트로 연결되거나 다른 프로그램을 시작할 수 있습니다. 통합 문서를 신뢰하는 경우에만 여세요.",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => "이 통합 문서가 아래 주소를 열려고 합니다. 링크는 유해한 사이트로 연결되거나 다른 프로그램을 시작할 수 있습니다. 통합 문서를 신뢰하는 경우에만 여세요.\n",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => "이 통합 문서가 아래 주소를 열려고 합니다. 링크는 유해한 사이트로 연결되거나 다른 프로그램을 시작할 수 있습니다. 통합 문서를 신뢰하는 경우에만 여세요.\n\n",
-        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => "이 통합 문서의 매크로는 저장할 때 그대로 보존되지만 실행되지는 않습니다.",
-        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => "이 통합 문서의 매크로는 .xlsm으로 저장할 때 보존되지만 실행되지는 않습니다.",
+        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => {
+            "이 통합 문서에는 매크로 프로젝트도 있습니다. 저장할 때 보존하지만 실행하지는 않습니다."
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => {
+            "이 통합 문서가 아래 주소를 열려고 합니다. 링크는 유해한 사이트로 연결되거나 다른 프로그램을 시작할 수 있습니다. 통합 문서를 신뢰하는 경우에만 여세요."
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => {
+            "이 통합 문서가 아래 주소를 열려고 합니다. 링크는 유해한 사이트로 연결되거나 다른 프로그램을 시작할 수 있습니다. 통합 문서를 신뢰하는 경우에만 여세요.\n"
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => {
+            "이 통합 문서가 아래 주소를 열려고 합니다. 링크는 유해한 사이트로 연결되거나 다른 프로그램을 시작할 수 있습니다. 통합 문서를 신뢰하는 경우에만 여세요.\n\n"
+        }
+        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => {
+            "이 통합 문서의 매크로는 저장할 때 그대로 보존되지만 실행되지는 않습니다."
+        }
+        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => {
+            "이 통합 문서의 매크로는 .xlsm으로 저장할 때 보존되지만 실행되지는 않습니다."
+        }
         "This workbook has no macros yet." => "이 통합 문서에는 아직 매크로가 없습니다.",
         "This workbook has no names to paste." => "이 통합 문서에 붙여넣을 이름이 없습니다.",
-        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => "이 통합 문서의 매크로를 불러오지 못해 제거했습니다. 저장한 파일에는 매크로가 포함되지 않습니다. 원본 파일을 보관하세요.",
+        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => {
+            "이 통합 문서의 매크로를 불러오지 못해 제거했습니다. 저장한 파일에는 매크로가 포함되지 않습니다. 원본 파일을 보관하세요."
+        }
         "Tiled" => "바둑판식",
         "Time:" => "시간:",
         "Timeline range (blank: first column of the selection):" => "타임라인 범위 (비우면 선택 영역의 첫 번째 열):",
@@ -2149,9 +2268,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Title:" => "제목:",
         "Titles and Headings" => "제목 및 머리글",
         "To do this, all the merged cells need to be the same size." => "이 작업을 하려면 병합된 모든 셀의 크기가 같아야 합니다.",
-        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => "데이터 손실을 방지하기 위해 비어 있지 않은 셀을 워크시트 밖으로 이동할 수 없습니다.",
-        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => "데이터 손실을 방지하기 위해 셀을 워크시트 끝 밖으로 밀어낼 수 없습니다.",
-        "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => "데이터 손실을 방지하기 위해 열을 워크시트 밖으로 이동할 수 없습니다.",
+        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => {
+            "데이터 손실을 방지하기 위해 비어 있지 않은 셀을 워크시트 밖으로 이동할 수 없습니다."
+        }
+        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => {
+            "데이터 손실을 방지하기 위해 셀을 워크시트 끝 밖으로 밀어낼 수 없습니다."
+        }
+        "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => {
+            "데이터 손실을 방지하기 위해 열을 워크시트 밖으로 이동할 수 없습니다."
+        }
         "To value:" => "목표값:",
         "To:" => "받는 사람:",
         "Toggle Checkbox" => "확인란 전환",
@@ -2231,7 +2356,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Warning Text" => "경고 텍스트",
         "Watch\nWindow" => "감시\n창",
         "Waterfall" => "폭포형",
-        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => "선택 영역 옆의 데이터를 모두 확인했지만 값을 채울 패턴을 찾지 못했습니다.",
+        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => {
+            "선택 영역 옆의 데이터를 모두 확인했지만 값을 채울 패턴을 찾지 못했습니다."
+        }
         "Web" => "웹",
         "Weekday" => "요일",
         "What this means" => "의미",
@@ -2256,7 +2383,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Wrap text" => "텍스트 줄 바꿈",
         "Write a macro step by step" => "단계별로 매크로 작성",
         "Write a new macro with this name" => "이 이름으로 새 매크로 작성",
-        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => "XLSB 파일은 데이터 가져오기만 지원합니다. .xlsx 또는 지원되는 다른 형식으로 저장하세요.",
+        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => {
+            "XLSB 파일은 데이터 가져오기만 지원합니다. .xlsx 또는 지원되는 다른 형식으로 저장하세요."
+        }
         "Year" => "연도",
         "You can't change part of an array." => "배열의 일부만 변경할 수 없습니다.",
         "Zeros" => "0 값",
@@ -2273,7 +2402,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`enableShowDetails` must be true or false" => "`enableShowDetails`는 true 또는 false여야 합니다",
         "`end` is not on the timeline" => "`end`가 타임라인에 없습니다",
         "`flip` is not supported: shapes have no flip state" => "`flip`은 지원되지 않습니다. 도형에는 뒤집기 상태가 없습니다",
-        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => "`forecastStart`가 타임라인에 없습니다(기록의 마지막 지점 이전에 있는 지점입니다)",
+        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => {
+            "`forecastStart`가 타임라인에 없습니다(기록의 마지막 지점 이전에 있는 지점입니다)"
+        }
         "`id` must be a text box id" => "`id`는 텍스트 상자 ID여야 합니다",
         "`model` must be data.solver params" => "`model`은 data.solver 매개변수여야 합니다",
         "`name` must be 1 to 255 characters" => "`name`은 1~255자여야 합니다",
@@ -2281,13 +2412,17 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`printArea` must be a range like \"A1:F50\"" => "`printArea`는 \"A1:F50\"과 같은 범위여야 합니다",
         "`reports` is empty (answer, limits)" => "`reports`가 비어 있습니다(answer, limits)",
         "`reports` must be an array of answer and limits" => "`reports`는 answer와 limits의 배열이어야 합니다",
-        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => "`seasonality`는 \"auto\", 0(없음) 또는 2~8,760의 계절 길이여야 합니다",
+        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => {
+            "`seasonality`는 \"auto\", 0(없음) 또는 2~8,760의 계절 길이여야 합니다"
+        }
         "`selected` is a list of item labels or null" => "`selected`는 항목 레이블 목록 또는 null이어야 합니다",
         "`text` is longer than 32,767 characters" => "`text`가 32,767자를 초과합니다",
         "`text` must be a string" => "`text`는 문자열이어야 합니다",
         "`to` must be a number" => "`to`는 숫자여야 합니다",
         "`trusted` must be true or false" => "`trusted`는 true 또는 false여야 합니다",
-        "`{cell}` for `{key}` names a sheet other than the one this command works on" => "`{key}`의 `{cell}`은 이 명령이 작업하는 시트가 아닌 다른 시트를 지정합니다",
+        "`{cell}` for `{key}` names a sheet other than the one this command works on" => {
+            "`{key}`의 `{cell}`은 이 명령이 작업하는 시트가 아닌 다른 시트를 지정합니다"
+        }
         "a field object needs `field`" => "필드 개체에 `field`가 필요합니다",
         "a list validation needs `formula1`" => "목록 유효성 검사에 `formula1`이 필요합니다",
         "a stroke needs at least two points" => "획에는 점이 두 개 이상 필요합니다",
@@ -2381,7 +2516,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "true" => "참",
         "validation" => "유효성 검사",
         "value" => "값",
-        "cell pictures are limited to 8192 pixels per side and 16 million pixels" => "셀 그림은 한 변이 8192픽셀, 전체 1,600만 픽셀을 초과할 수 없습니다",
+        "cell pictures are limited to 8192 pixels per side and 16 million pixels" => {
+            "셀 그림은 한 변이 8192픽셀, 전체 1,600만 픽셀을 초과할 수 없습니다"
+        }
         "cell pictures must be at most 16 MiB" => "셀 그림은 최대 16MiB여야 합니다",
         "cf|AboveAverage" => "cf|평균 초과",
         "cf|BeginsWith" => "cf|다음으로 시작",
@@ -2402,7 +2539,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "cf|Top10" => "cf|상위 10개",
         "cf|Unique" => "cf|고유 값",
         "choose a valid PNG or JPEG picture" => "유효한 PNG 또는 JPEG 그림을 선택하세요",
-        "choose at least one of summary, confidence, kthLargest or kthSmallest" => "summary, confidence, kthLargest 또는 kthSmallest 중 하나 이상을 선택하세요",
+        "choose at least one of summary, confidence, kthLargest or kthSmallest" => {
+            "summary, confidence, kthLargest 또는 kthSmallest 중 하나 이상을 선택하세요"
+        }
         "column outside the filter range" => "열이 필터 범위를 벗어났습니다",
         "destination columns are outside the worksheet" => "대상 열이 워크시트 범위를 벗어났습니다",
         "empty input Y range" => "입력 Y 범위가 비어 있습니다",
@@ -2471,7 +2610,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "missing the constraint's right side" => "제약 조건의 우변이 없습니다",
         "mode must be moveAndSize, moveOnly or absolute" => "mode는 moveAndSize, moveOnly 또는 absolute여야 합니다",
         "monochrome" => "흑백",
-        "multi-area charts require a text category column followed by equal-height series columns" => "다중 영역 차트에는 텍스트 범주 열 뒤에 높이가 같은 계열 열이 있어야 합니다",
+        "multi-area charts require a text category column followed by equal-height series columns" => {
+            "다중 영역 차트에는 텍스트 범주 열 뒤에 높이가 같은 계열 열이 있어야 합니다"
+        }
         "multi-area series columns require headers" => "다중 영역 계열 열에는 머리글이 필요합니다",
         "new workbook|Book" => "새 통합 문서|통합 문서",
         "new workbook|Sheet" => "새 통합 문서|시트",
@@ -2509,7 +2650,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "range too large" => "범위가 너무 큽니다",
         "range too large for a chart" => "차트에 비해 범위가 너무 큽니다",
         "result cells must be on the scenarios' sheet" => "결과 셀은 시나리오가 있는 시트에 있어야 합니다",
-        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => "이 통합 문서의 스크립트는 파일에서 가져와 비활성화되었습니다. 먼저 통합 문서를 신뢰하세요(View › 매크로의 스크립트 신뢰, Alt+F8, `automate.trustScripts` 또는 `trusted: true`).",
+        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => {
+            "이 통합 문서의 스크립트는 파일에서 가져와 비활성화되었습니다. 먼저 통합 문서를 신뢰하세요(View › 매크로의 스크립트 신뢰, Alt+F8, `automate.trustScripts` 또는 `trusted: true`)."
+        }
         "select a cell in a table" => "표 안의 셀을 선택하세요",
         "selection too large" => "선택 영역이 너무 큽니다",
         "selection too large to format cell by cell" => "선택 영역이 너무 커서 셀별로 서식을 지정할 수 없습니다",
@@ -2546,7 +2689,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "too many sort levels (64 max)" => "정렬 수준이 너무 많습니다(최대 64개)",
         "too many sources (255 max)" => "원본이 너무 많습니다(최대 255개)",
         "trace" => "추적",
-        "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => "추세선에는 2차원 세로 막대형, 가로 막대형, 꺾은선형, 영역형, 분산형 또는 거품형 계열이 필요합니다",
+        "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => {
+            "추세선에는 2차원 세로 막대형, 가로 막대형, 꺾은선형, 영역형, 분산형 또는 거품형 계열이 필요합니다"
+        }
         "unbalanced [" => "대괄호 [의 짝이 맞지 않습니다",
         "unexpected character `{character}`" => "예기치 않은 문자 `{character}`",
         "unexpected end of formula" => "수식이 예기치 않게 끝났습니다",
@@ -2555,12 +2700,18 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "unknown error literal" => "알 수 없는 오류 리터럴",
         "value is not in the column" => "값이 열에 없습니다",
         "v{from} to {to}" => "v{from}~{to}",
-        "{app} {version} is available with the latest features and bug fixes." => "최신 기능과 버그 수정이 포함된 {app} {version}을(를) 사용할 수 있습니다.",
+        "{app} {version} is available with the latest features and bug fixes." => {
+            "최신 기능과 버그 수정이 포함된 {app} {version}을(를) 사용할 수 있습니다."
+        }
         "{asked} already holds data. Replace it with the model?" => "{asked}에 이미 데이터가 있습니다. 모델로 바꾸시겠습니까?",
-        "{cell} for {key} names a sheet other than the one this command works on" => "{key}의 {cell}이(가) 이 명령이 작업하는 시트가 아닌 다른 시트를 지정합니다",
+        "{cell} for {key} names a sheet other than the one this command works on" => {
+            "{key}의 {cell}이(가) 이 명령이 작업하는 시트가 아닌 다른 시트를 지정합니다"
+        }
         "{contributors} contributors · {commits} commits" => "기여자 {contributors}명 · 커밋 {commits}개",
         "{count} cell(s) found" => "셀 {count}개를 찾았습니다",
-        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => "엔진 명령 {count}개를 사용할 수 있습니다. docs/mcp.md 및 docs/control-protocol.md를 참조하세요.",
+        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => {
+            "엔진 명령 {count}개를 사용할 수 있습니다. docs/mcp.md 및 docs/control-protocol.md를 참조하세요."
+        }
         "{family} table style {number}" => "{family} 표 스타일 {number}",
         "{file}, Page 1" => "{file}, 1페이지",
         "{function} has too few arguments. Use {signature}" => "{function}의 인수가 너무 적습니다. {signature}을(를) 사용하세요",
@@ -2728,6 +2879,102 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Choose where to move or copy the sheet." => "시트를 이동하거나 복사할 위치를 선택하세요.",
         "We couldn't find what you were looking for: {what}" => "찾을 내용을 찾을 수 없습니다: {what}",
         "A required field is missing." => "필수 항목이 누락되었습니다.",
+        "Update available" => "업데이트를 사용할 수 있습니다",
+        "{app} {version} is available. You have {running}." => "{app} {version} 업데이트를 사용할 수 있습니다. 현재 버전은 {running}입니다.",
+        "Restart to Update" => "업데이트하려면 다시 시작",
+        "Save and Update" => "저장 후 업데이트",
+        "Saving your work…" => "작업 내용을 저장하는 중…",
+        "All releases are listed at" => "전체 릴리스 목록:",
+        "v{running} - {version}" => "v{running} - {version}",
+        "Installing…" => "설치 중…",
+        "Check for Updates" => "업데이트 확인",
+        "{app} {running} is the newest version." => "{app} {running}이(가) 최신 버전입니다.",
+        "The update check failed." => "업데이트 확인에 실패했습니다.",
+        "GitHub's request limit was reached. Try again later." => "GitHub 요청 한도에 도달했습니다. 나중에 다시 시도하세요.",
+        "Check Now" => "지금 확인",
+        "Updates have not been checked yet." => "아직 업데이트를 확인하지 않았습니다.",
+        "Release Notes" => "릴리스 노트",
+        "Update ready. Close {app} to install it." => "업데이트가 준비되었습니다. 설치하려면 {app}을(를) 닫으세요.",
+        "{app} follows the version chosen in the launcher, so it does not update itself." => {
+            "{app}은(는) 런처에서 선택한 버전을 사용하므로 자동으로 업데이트되지 않습니다."
+        }
+        "{app} updated to {version}." => "{app}이(가) {version}으로 업데이트되었습니다.",
+        "The update could not be installed: {reason}" => "업데이트를 설치할 수 없습니다: {reason}",
+        "Paste Data" => "데이터 붙여넣기",
+        "Import from Clipboard" => "클립보드에서 가져오기",
+        "The columns replace what is there." => "열이 기존 내용을 대체합니다.",
+        "Paste at:" => "붙여넣을 위치:",
+        "Separator" => "구분 기호",
+        "Other separator:" => "기타 구분 기호:",
+        "Two-sided" => "양면 인쇄",
+        "Long edge" => "긴 쪽으로 넘기기",
+        "Short edge" => "짧은 쪽으로 넘기기",
+        "Print in grayscale" => "회색조로 인쇄",
+        "Print Settings…" => "인쇄 설정…",
+        "set in Print Settings…" => "인쇄 설정에서 지정…",
+        "Setup…" => "설정…",
+        "Collate" => "한 부씩 인쇄",
+        "Save as PDF" => "PDF로 저장",
+        "(default)" => "(기본값)",
+        "Search printers" => "프린터 검색",
+        "No printers match." => "일치하는 프린터가 없습니다.",
+        "No matches" => "일치하는 항목이 없습니다.",
+        "Run macro '{name}'? It {details}." => "매크로 '{name}'을(를) 실행할까요? 이 매크로는 {details}.",
+        "Macro Options" => "매크로 옵션",
+        "There's already data here. Do you want to replace it?" => "이미 데이터가 있습니다. 바꾸시겠습니까?",
+        "Use a letter from A to Z." => "A부터 Z까지의 문자를 사용하세요.",
+        "Use a letter from A to Z for the shortcut." => "바로 가기에는 A부터 Z까지의 문자를 사용하세요.",
+        "A macro is being debugged: stop it first (macro.debug {\"action\": \"stop\"})." => {
+            "매크로를 디버깅 중입니다. 먼저 중지하세요(macro.debug {\"action\": \"stop\"})."
+        }
+        "Add a step" => "단계 추가",
+        "any" => "임의",
+        "Ask (overwrite, shift down or shift right)" => "확인(덮어쓰기, 아래로 이동 또는 오른쪽으로 이동)",
+        "at least " => "이상 ",
+        "at most " => "이하 ",
+        "Breakpoint {step}" => "중단점 {step}",
+        "Change the command" => "명령 변경",
+        "Control: end the run with a message" => "제어: 메시지를 표시하고 실행 종료",
+        "Control: run steps once per row of a range" => "제어: 범위의 각 행마다 한 번씩 단계 실행",
+        "Control: run steps when a cell meets a condition" => "제어: 셀이 조건을 충족하면 단계 실행",
+        "Don't run" => "실행 안 함",
+        "doesn't equal" => "같지 않음",
+        "equals" => "같음",
+        "If" => "조건",
+        "is at least" => "이상임",
+        "is at most" => "이하임",
+        "is empty" => "비어 있음",
+        "is greater than" => "보다 큼",
+        "is less than" => "보다 작음",
+        "isn't empty" => "비어 있지 않음",
+        "Overwrite the data" => "데이터 덮어쓰기",
+        "Repeat" => "반복",
+        "Repeat for each row" => "각 행마다 반복",
+        "runs {command}, which reads a file" => "파일을 읽는 {command} 실행",
+        "runs {command}, which writes a file" => "파일을 쓰는 {command} 실행",
+        "Shift the data down" => "데이터를 아래로 이동",
+        "Shift the data right" => "데이터를 오른쪽으로 이동",
+        "Step {step}: {text}" => "단계 {step}: {text}",
+        "Stop with message" => "메시지를 표시하고 중지",
+        "The macro step editor is waiting for a decision about unsaved changes. Answer it before closing anything else." => {
+            "매크로 단계 편집기에서 저장하지 않은 변경 사항에 대한 결정을 기다리고 있습니다. 다른 창을 닫기 전에 결정하세요."
+        }
+        "The macro step editor has unsaved steps: save them or close the editor in its window." => {
+            "매크로 단계 편집기에 저장하지 않은 단계가 있습니다. 저장하거나 해당 창에서 편집기를 닫으세요."
+        }
+        "The window that was closing has closed already; nothing else was closed." => "닫으려던 창은 이미 닫혔습니다. 다른 창은 닫히지 않았습니다.",
+        "came with a workbook you opened" => "열어 둔 통합 문서와 함께 제공됨",
+        "{branch} branch {step}" => "{branch} 분기 {step}",
+        "a macro is undone as one step after it runs" => "매크로 실행 후에는 매크로 전체를 한 단계로 실행 취소할 수 있습니다",
+        "macros don't change the app" => "매크로는 앱을 변경하지 않습니다",
+        "macros don't open, hide or show windows" => "매크로는 창을 열거나 숨기거나 표시하지 않습니다",
+        "macros don't open, save, close or create workbooks" => "매크로는 통합 문서를 열거나 저장하거나 닫거나 만들지 않습니다",
+        "macros don't press form controls" => "매크로는 양식 컨트롤을 누르지 않습니다",
+        "macros don't record or run scripts or other macros" => "매크로는 스크립트나 다른 매크로를 기록하거나 실행하지 않습니다",
+        "macros don't switch windows" => "매크로는 창을 전환하지 않습니다",
+        "reads a file" => "파일을 읽습니다",
+        "writes a file" => "파일을 씁니다",
+        "Print settings" => "인쇄 설정",
         _ => return None,
     })
 }

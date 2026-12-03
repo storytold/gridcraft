@@ -7,6 +7,19 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
         "Linear Trend" => "Γραμμική τάση",
         "Growth Trend" => "Εκθετική τάση",
+        "Other" => "Άλλο",
+        "Reading direction" => "Κατεύθυνση ανάγνωσης",
+        "Context" => "Περιβάλλον",
+        "Left to right" => "Από αριστερά προς τα δεξιά",
+        "Right to left" => "Από δεξιά προς τα αριστερά",
+        "Nothing was changed." => "Δεν έγινε καμία αλλαγή.",
+        "There is no name or table called '{name}'." => "Δεν υπάρχει όνομα ή πίνακας με την ονομασία «{name}».",
+        "The workbook was put back; the file {file} wrote stays." => {
+            "Το βιβλίο εργασίας επανήλθε· το αρχείο {file} στο οποίο έγινε εγγραφή παραμένει."
+        }
+        "The workbook was put back; the files {files} wrote stay." => {
+            "Το βιβλίο εργασίας επανήλθε· τα αρχεία {files} στα οποία έγινε εγγραφή παραμένουν."
+        }
         "Diagram" => "Διάγραμμα",
         "Decorative Text" => "Διακοσμητικό κείμενο",
         "Paste" => "Επικόλληση",
@@ -1462,7 +1475,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Assign Action: {control}" => "Ανάθεση ενέργειας: {control}",
         "At most" => "Το πολύ",
         "AutoFill" => "Αυτόματη συμπλήρωση",
-        "AutoSave: save after every change (workbooks saved to a file)" => "Αυτόματη αποθήκευση: αποθήκευση μετά από κάθε αλλαγή (για βιβλία εργασίας που έχουν αποθηκευτεί σε αρχείο)",
+        "AutoSave: save after every change (workbooks saved to a file)" => {
+            "Αυτόματη αποθήκευση: αποθήκευση μετά από κάθε αλλαγή (για βιβλία εργασίας που έχουν αποθηκευτεί σε αρχείο)"
+        }
         "AutoSum (⌘⇧T)" => "Αυτόματο άθροισμα (⌘⇧T)",
         "AutoSum|AVERAGE" => "Αυτόματο άθροισμα|ΜΕΣΟΣ ΟΡΟΣ",
         "AutoSum|COUNT" => "Αυτόματο άθροισμα|ΠΛΗΘΟΣ",
@@ -1509,7 +1524,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Calculations" => "Υπολογισμοί",
         "Can't Undo" => "Δεν είναι δυνατή η αναίρεση",
         "Cancel Copy" => "Ακύρωση αντιγραφής",
-        "Cannot auto-update this installation type. Please download manually." => "Δεν είναι δυνατή η αυτόματη ενημέρωση αυτού του τύπου εγκατάστασης. Κάντε λήψη της ενημέρωσης χειροκίνητα.",
+        "Cannot auto-update this installation type. Please download manually." => {
+            "Δεν είναι δυνατή η αυτόματη ενημέρωση αυτού του τύπου εγκατάστασης. Κάντε λήψη της ενημέρωσης χειροκίνητα."
+        }
         "Cascade" => "Καταρράκτης",
         "Cell" => "Κελί",
         "Cell Controls" => "Στοιχεία ελέγχου κελιού",
@@ -1537,10 +1554,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Check Value Against Validation" => "Έλεγχος τιμής βάσει επικύρωσης",
         "Check for\nUpdates…" => "Έλεγχος για\nενημερώσεις…",
         "Check passed: writes {cells}" => "Ο έλεγχος ολοκληρώθηκε: θα εγγραφούν {cells}",
-        "Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint." => "Ο έλεγχος εμφανίζει στο πλέγμα τι διαβάζει και γράφει η μακροεντολή. Κάντε κλικ στο περιθώριο ενός βήματος για να ορίσετε σημείο διακοπής.",
+        "Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint." => {
+            "Ο έλεγχος εμφανίζει στο πλέγμα τι διαβάζει και γράφει η μακροεντολή. Κάντε κλικ στο περιθώριο ενός βήματος για να ορίσετε σημείο διακοπής."
+        }
         "Check the inputs and show on the grid what the macro would change" => "Ελέγξτε τις εισόδους και δείτε στο πλέγμα τι θα άλλαζε η μακροεντολή",
         "Choose a command." => "Επιλέξτε μια εντολή.",
-        "Choose a light or dark appearance, or follow your system's theme." => "Επιλέξτε ανοιχτόχρωμη ή σκοτεινή εμφάνιση ή ακολουθήστε το θέμα του συστήματος.",
+        "Choose a light or dark appearance, or follow your system's theme." => {
+            "Επιλέξτε ανοιχτόχρωμη ή σκοτεινή εμφάνιση ή ακολουθήστε το θέμα του συστήματος."
+        }
         "Choose the cell to test." => "Επιλέξτε το κελί για δοκιμή.",
         "Choose the language used by the interface." => "Επιλέξτε τη γλώσσα του περιβάλλοντος εργασίας.",
         "Choose the range to repeat over." => "Επιλέξτε την περιοχή επανάληψης.",
@@ -1548,11 +1569,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Circular References: {range}" => "Κυκλικές αναφορές: {range}",
         "Clear Rules" => "Εκκαθάριση κανόνων",
         "Clear Slicer Filter" => "Εκκαθάριση φίλτρου αναλυτή",
-        "Click once to follow. Click and hold to select this cell." => "Κάντε ένα κλικ για παρακολούθηση. Κάντε κλικ και κρατήστε πατημένο για να επιλέξετε αυτό το κελί.",
+        "Click once to follow. Click and hold to select this cell." => {
+            "Κάντε ένα κλικ για παρακολούθηση. Κάντε κλικ και κρατήστε πατημένο για να επιλέξετε αυτό το κελί."
+        }
         "Click to copy" => "Κάντε κλικ για αντιγραφή",
         "Clipboard" => "Πρόχειρο",
         "Close Window" => "Κλείσιμο παραθύρου",
-        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => "Κλείστε πρώτα το πρόγραμμα επεξεργασίας βημάτων μακροεντολής: το παράθυρό του παραμένει ανοιχτό μέχρι να κλείσει μόνο του, ώστε να μη χαθούν τα βήματα και η εκτέλεση εντοπισμού σφαλμάτων.",
+        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
+            "Κλείστε πρώτα το πρόγραμμα επεξεργασίας βημάτων μακροεντολής: το παράθυρό του παραμένει ανοιχτό μέχρι να κλείσει μόνο του, ώστε να μη χαθούν τα βήματα και η εκτέλεση εντοπισμού σφαλμάτων."
+        }
         "Code Editor" => "Επεξεργαστής κώδικα",
         "Collapse Ribbon" => "Σύμπτυξη κορδέλας",
         "Colorful" => "Πολύχρωμο",
@@ -1568,7 +1593,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Command Palette…" => "Παλέτα εντολών…",
         "Command:" => "Εντολή:",
         "Commits" => "Commit",
-        "Complete text from a matching value in the same column while typing in a cell." => "Συμπλήρωση κειμένου από τιμή που ταιριάζει στην ίδια στήλη κατά την πληκτρολόγηση σε κελί.",
+        "Complete text from a matching value in the same column while typing in a cell." => {
+            "Συμπλήρωση κειμένου από τιμή που ταιριάζει στην ίδια στήλη κατά την πληκτρολόγηση σε κελί."
+        }
         "Conditional Formatting…" => "Μορφοποίηση υπό όρους…",
         "Consolidate…" => "Ενοποίηση…",
         "Constraint Cell Reference" => "Αναφορά κελιού περιορισμού",
@@ -1609,7 +1636,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Date:" => "Ημερομηνία:",
         "Debugging “{name}”" => "Εντοπισμός σφαλμάτων «{name}»",
         "Default sheet name" => "Προεπιλεγμένο όνομα φύλλου",
-        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => "Αναβολή ενημέρωσης εξαρτώμενων τύπων μέχρι την επιλογή «Υπολογισμός τώρα» ή «Υπολογισμός φύλλου». Οι τύποι που επεξεργάζεστε εξακολουθούν να υπολογίζονται αμέσως.",
+        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => {
+            "Αναβολή ενημέρωσης εξαρτώμενων τύπων μέχρι την επιλογή «Υπολογισμός τώρα» ή «Υπολογισμός φύλλου». Οι τύποι που επεξεργάζεστε εξακολουθούν να υπολογίζονται αμέσως."
+        }
         "Defined Names" => "Καθορισμένα ονόματα",
         "Delete Chart" => "Διαγραφή γραφήματος",
         "Delete Columns" => "Διαγραφή στηλών",
@@ -1633,7 +1662,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Does Not Contain Text" => "Δεν περιέχει κείμενο",
         "Don't Replace" => "Να μη γίνει αντικατάσταση",
         "Downloading and installing update…" => "Λήψη και εγκατάσταση ενημέρωσης…",
-        "Drag to fill cells. Drag from inside a cell to select a range." => "Σύρετε για να συμπληρώσετε κελιά. Σύρετε από το εσωτερικό ενός κελιού για να επιλέξετε περιοχή.",
+        "Drag to fill cells. Drag from inside a cell to select a range." => {
+            "Σύρετε για να συμπληρώσετε κελιά. Σύρετε από το εσωτερικό ενός κελιού για να επιλέξετε περιοχή."
+        }
         "Draw Border" => "Σχεδίαση περιγράμματος",
         "Duplicate" => "Διπλότυπο",
         "Duplicate Values" => "Διπλότυπες τιμές",
@@ -1667,9 +1698,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Evaluate Formula…" => "Αποτίμηση τύπου…",
         "Every cell must hold something" => "Κάθε κελί πρέπει να περιέχει κάτι",
         "Evolutionary" => "Εξελικτική",
-        "Evolutionary: a genetic search for models that aren't smooth; every variable cell needs bounds." => "Εξελικτική: γενετική αναζήτηση για μη ομαλά μοντέλα· κάθε κελί μεταβλητής χρειάζεται όρια.",
-        "Example (what Check, Run and Debug use here):" => "Παράδειγμα (χρησιμοποιείται εδώ από τις επιλογές Έλεγχος, Εκτέλεση και Εντοπισμός σφαλμάτων):",
-        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => "Η μορφή .xls των εκδόσεων 97–2003 υποστηρίζεται μόνο για εισαγωγή. Αποθηκεύστε ως .xlsx ή σε άλλη υποστηριζόμενη μορφή εξαγωγής.",
+        "Evolutionary: a genetic search for models that aren't smooth; every variable cell needs bounds." => {
+            "Εξελικτική: γενετική αναζήτηση για μη ομαλά μοντέλα· κάθε κελί μεταβλητής χρειάζεται όρια."
+        }
+        "Example (what Check, Run and Debug use here):" => {
+            "Παράδειγμα (χρησιμοποιείται εδώ από τις επιλογές Έλεγχος, Εκτέλεση και Εντοπισμός σφαλμάτων):"
+        }
+        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => {
+            "Η μορφή .xls των εκδόσεων 97–2003 υποστηρίζεται μόνο για εισαγωγή. Αποθηκεύστε ως .xlsx ή σε άλλη υποστηριζόμενη μορφή εξαγωγής."
+        }
         "Executive" => "Εκτελεστικό",
         "Expand Formula Bar" => "Ανάπτυξη γραμμής τύπων",
         "Expand/Collapse Field" => "Ανάπτυξη/σύμπτυξη πεδίου",
@@ -1679,7 +1716,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Export as PDF" => "Εξαγωγή ως PDF",
         "Export as PDF…" => "Εξαγωγή ως PDF…",
         "Export as Web Page (.html)…" => "Εξαγωγή ως ιστοσελίδα (.html)…",
-        "Exporting needs a file picker, which this window doesn't have." => "Για την εξαγωγή απαιτείται επιλογέας αρχείου, ο οποίος δεν είναι διαθέσιμος σε αυτό το παράθυρο.",
+        "Exporting needs a file picker, which this window doesn't have." => {
+            "Για την εξαγωγή απαιτείται επιλογέας αρχείου, ο οποίος δεν είναι διαθέσιμος σε αυτό το παράθυρο."
+        }
         "Expression" => "Έκφραση",
         "Extend Selection" => "Επέκταση επιλογής",
         "Field List" => "Λίστα πεδίων",
@@ -1705,7 +1744,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Fonts" => "Γραμματοσειρές",
         "For each" => "Για κάθε",
         "Forecast" => "Πρόβλεψη",
-        "Forecast start (a date or number in the history; blank: after the last point):" => "Έναρξη πρόβλεψης (ημερομηνία ή αριθμός στο ιστορικό· κενό: μετά το τελευταίο σημείο):",
+        "Forecast start (a date or number in the history; blank: after the last point):" => {
+            "Έναρξη πρόβλεψης (ημερομηνία ή αριθμός στο ιστορικό· κενό: μετά το τελευταίο σημείο):"
+        }
         "Format Chart Area" => "Μορφοποίηση περιοχής γραφήματος",
         "Format Chart Area…" => "Μορφοποίηση περιοχής γραφήματος…",
         "Format Control: {control}" => "Μορφοποίηση στοιχείου ελέγχου: {control}",
@@ -1718,7 +1759,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "From Text/CSV" => "Από κείμενο/CSV",
         "Function Library" => "Βιβλιοθήκη συναρτήσεων",
         "Function…" => "Συνάρτηση…",
-        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => "GRG μη γραμμική: τοπικό βέλτιστο ενός ομαλού μοντέλου, με αφετηρία τις τρέχουσες τιμές.",
+        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => {
+            "GRG μη γραμμική: τοπικό βέλτιστο ενός ομαλού μοντέλου, με αφετηρία τις τρέχουσες τιμές."
+        }
         "Get & Transform Data" => "Λήψη και μετασχηματισμός δεδομένων",
         "Get Cell" => "Λήψη κελιού",
         "Get Data" => "Λήψη δεδομένων",
@@ -1735,12 +1778,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Green - White - Red" => "Πράσινο - Λευκό - Κόκκινο",
         "Green - Yellow - Red" => "Πράσινο - Κίτρινο - Κόκκινο",
         "GridCraft User" => "Χρήστης GridCraft",
-        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => "Οι πράκτορες μπορούν να χειρίζονται πλήρως το GridCraft. Κάθε στοιχείο μενού, κουμπί και χειρονομία είναι εντολή:",
+        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => {
+            "Οι πράκτορες μπορούν να χειρίζονται πλήρως το GridCraft. Κάθε στοιχείο μενού, κουμπί και χειρονομία είναι εντολή:"
+        }
         "GridCraft on getartcraft.com" => "GridCraft στο getartcraft.com",
         "GridCraft {version} is the newest version available." => "Το GridCraft {version} είναι η νεότερη διαθέσιμη έκδοση.",
         "GridCraft {version} is up to date." => "Το GridCraft {version} είναι ενημερωμένο.",
         "Group Field" => "Ομαδοποίηση πεδίου",
-        "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" => "Κεφαλίδα (&L αριστερά, &C στο κέντρο, &R δεξιά· &P σελίδα, &N σελίδες, &D ημερομηνία, &A φύλλο):",
+        "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" => {
+            "Κεφαλίδα (&L αριστερά, &C στο κέντρο, &R δεξιά· &P σελίδα, &N σελίδες, &D ημερομηνία, &A φύλλο):"
+        }
         "Header Row" => "Γραμμή κεφαλίδας",
         "Heading 1" => "Επικεφαλίδα 1",
         "Heading 2" => "Επικεφαλίδα 2",
@@ -1801,7 +1848,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Ink Stroke" => "Μολυβιά",
         "Ink to Shape" => "Μετατροπή μολυβιάς σε σχήμα",
         "Input" => "Είσοδος",
-        "Input Y range and input X range must have the same number of rows." => "Οι περιοχές εισόδου Y και X πρέπει να έχουν τον ίδιο αριθμό γραμμών.",
+        "Input Y range and input X range must have the same number of rows." => {
+            "Οι περιοχές εισόδου Y και X πρέπει να έχουν τον ίδιο αριθμό γραμμών."
+        }
         "Input Y range must be a single column." => "Η περιοχή εισόδου Y πρέπει να είναι μία στήλη.",
         "Input cell reference is not valid." => "Η αναφορά κελιού εισόδου δεν είναι έγκυρη.",
         "Input range contains non-numeric data." => "Η περιοχή εισόδου περιέχει μη αριθμητικά δεδομένα.",
@@ -1809,13 +1858,17 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Input ranges must have the same number of values." => "Οι περιοχές εισόδου πρέπει να έχουν τον ίδιο αριθμό τιμών.",
         "Inputs" => "Είσοδοι",
         "Insert Columns" => "Εισαγωγή στηλών",
-        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => "Η εισαγωγή αποκομμένων κελιών λειτουργεί με ολόκληρες γραμμές ή στήλες· αποκόψτε ολόκληρες γραμμές ή στήλες ή χρησιμοποιήστε την Επικόλληση.",
+        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => {
+            "Η εισαγωγή αποκομμένων κελιών λειτουργεί με ολόκληρες γραμμές ή στήλες· αποκόψτε ολόκληρες γραμμές ή στήλες ή χρησιμοποιήστε την Επικόλληση."
+        }
         "Insert Link (⌘K)" => "Εισαγωγή συνδέσμου (⌘K)",
         "Insert a chart to format it." => "Εισαγάγετε ένα γράφημα για να το μορφοποιήσετε.",
         "Insert columns" => "Εισαγωγή στηλών",
         "Insert {ch}" => "Εισαγωγή {ch}",
         "Inside Borders" => "Εσωτερικά περιγράμματα",
-        "Inside, Row (or Column) stands for the current one, e.g. Row.right." => "Τα Inside, Row (ή Column) αντιστοιχούν στο τρέχον στοιχείο, π.χ. Row.right.",
+        "Inside, Row (or Column) stands for the current one, e.g. Row.right." => {
+            "Τα Inside, Row (ή Column) αντιστοιχούν στο τρέχον στοιχείο, π.χ. Row.right."
+        }
         "Inspect Workbook" => "Επιθεώρηση βιβλίου εργασίας",
         "Integer Optimality (%):" => "Ακέραια βελτιστότητα (%):",
         "Integer and binary constraints must be on variable cells." => "Οι ακέραιοι και δυαδικοί περιορισμοί πρέπει να αφορούν κελιά μεταβλητών.",
@@ -1835,7 +1888,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Japanese Postcard" => "Ιαπωνική καρτ ποστάλ",
         "Join the ArtCraft Discord…" => "Συμμετοχή στο Discord του ArtCraft…",
         "Keep Changes" => "Διατήρηση αλλαγών",
-        "Keep the changes the macro has made so far? They are one undo step either way." => "Να διατηρηθούν οι αλλαγές που έκανε μέχρι τώρα η μακροεντολή; Σε κάθε περίπτωση αποτελούν μία ενέργεια αναίρεσης.",
+        "Keep the changes the macro has made so far? They are one undo step either way." => {
+            "Να διατηρηθούν οι αλλαγές που έκανε μέχρι τώρα η μακροεντολή; Σε κάθε περίπτωση αποτελούν μία ενέργεια αναίρεσης."
+        }
         "LaTeX:" => "LaTeX:",
         "Lasso Select" => "Επιλογή με λάσο",
         "Last" => "Τελευταίο",
@@ -1845,14 +1900,18 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Layout" => "Διάταξη",
         "Layout {number}" => "Διάταξη {number}",
         "Layout {n}" => "Διάταξη {n}",
-        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => "Αφήστε το κενό αν κανένα βήμα δεν χρησιμοποιεί Output. Ένα token όπως Input.right το διατηρεί δίπλα στα δεδομένα.",
+        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => {
+            "Αφήστε το κενό αν κανένα βήμα δεν χρησιμοποιεί Output. Ένα token όπως Input.right το διατηρεί δίπλα στα δεδομένα."
+        }
         "Left Border" => "Αριστερό περίγραμμα",
         "Legal" => "Νομικό",
         "Legend" => "Υπόμνημα",
         "Legend|None" => "Υπόμνημα|Κανένα",
         "Less Than…" => "Μικρότερο από…",
         "Less than or equal to" => "Μικρότερο ή ίσο με",
-        "Let this workbook's scripts run for the rest of this session" => "Να επιτρέπεται η εκτέλεση των σεναρίων αυτού του βιβλίου εργασίας για το υπόλοιπο της συνεδρίας",
+        "Let this workbook's scripts run for the rest of this session" => {
+            "Να επιτρέπεται η εκτέλεση των σεναρίων αυτού του βιβλίου εργασίας για το υπόλοιπο της συνεδρίας"
+        }
         "Letter" => "Letter",
         "Licence" => "Άδεια χρήσης",
         "Light Blue" => "Ανοιχτό μπλε",
@@ -1872,7 +1931,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Load Model" => "Φόρτωση μοντέλου",
         "Load/Save" => "Φόρτωση/Αποθήκευση",
         "Locked (when the sheet is protected)" => "Κλειδωμένο (όταν το φύλλο είναι προστατευμένο)",
-        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => "Το κλείδωμα κελιών ή η απόκρυψη τύπων δεν έχει αποτέλεσμα μέχρι να προστατεύσετε το φύλλο εργασίας (Αναθεώρηση › Προστασία φύλλου).",
+        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => {
+            "Το κλείδωμα κελιών ή η απόκρυψη τύπων δεν έχει αποτέλεσμα μέχρι να προστατεύσετε το φύλλο εργασίας (Αναθεώρηση › Προστασία φύλλου)."
+        }
         "Look for a newer GridCraft release" => "Έλεγχος για νεότερη έκδοση του GridCraft",
         "Lookup" => "Αναζήτηση",
         "Lookup &\nReference" => "Αναζήτηση και\nαναφορά",
@@ -1927,8 +1988,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Name (A–Z)" => "Όνομα (Α–Ω)",
         "Names" => "Ονόματα",
         "Name…" => "Όνομα…",
-        "Needs Simplex LP or GRG Nonlinear, a Max or Min objective and no integer constraints." => "Απαιτείται Simplex LP ή GRG Nonlinear, στόχος μεγιστοποίησης ή ελαχιστοποίησης και κανένας ακέραιος περιορισμός.",
-        "Needs an optimal or converged solution: Solver stopped before reaching one." => "Απαιτείται βέλτιστη ή συγκλίνουσα λύση: ο Solver σταμάτησε πριν την επιτύχει.",
+        "Needs Simplex LP or GRG Nonlinear, a Max or Min objective and no integer constraints." => {
+            "Απαιτείται Simplex LP ή GRG Nonlinear, στόχος μεγιστοποίησης ή ελαχιστοποίησης και κανένας ακέραιος περιορισμός."
+        }
+        "Needs an optimal or converged solution: Solver stopped before reaching one." => {
+            "Απαιτείται βέλτιστη ή συγκλίνουσα λύση: ο Solver σταμάτησε πριν την επιτύχει."
+        }
         "Needs approval before it can run: it {what}" => "Απαιτείται έγκριση πριν από την εκτέλεση: {what}",
         "Needs approval before it can run: it {what}." => "Απαιτείται έγκριση πριν από την εκτέλεση: {what}.",
         "Neutral" => "Ουδέτερο",
@@ -1950,18 +2015,26 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "No cells found." => "Δεν βρέθηκαν κελιά.",
         "No chart selected." => "Δεν έχει επιλεγεί γράφημα.",
         "No command matches." => "Δεν υπάρχει αντίστοιχη εντολή.",
-        "No comments on this sheet yet. Select a cell and choose New Comment." => "Δεν υπάρχουν ακόμη σχόλια σε αυτό το φύλλο. Επιλέξτε ένα κελί και κατόπιν Νέο σχόλιο.",
+        "No comments on this sheet yet. Select a cell and choose New Comment." => {
+            "Δεν υπάρχουν ακόμη σχόλια σε αυτό το φύλλο. Επιλέξτε ένα κελί και κατόπιν Νέο σχόλιο."
+        }
         "No contributor data was built into this copy." => "Δεν έχουν ενσωματωθεί δεδομένα συντελεστών σε αυτό το αντίγραφο.",
         "No dependent cells." => "Δεν υπάρχουν εξαρτημένα κελιά.",
-        "No dictionary is available on this system (GridCraft uses the system word list)." => "Δεν υπάρχει διαθέσιμο λεξικό σε αυτό το σύστημα (το GridCraft χρησιμοποιεί τη λίστα λέξεων του συστήματος).",
+        "No dictionary is available on this system (GridCraft uses the system word list)." => {
+            "Δεν υπάρχει διαθέσιμο λεξικό σε αυτό το σύστημα (το GridCraft χρησιμοποιεί τη λίστα λέξεων του συστήματος)."
+        }
         "No functions match." => "Δεν βρέθηκαν αντίστοιχες συναρτήσεις.",
         "No inputs: the macro works on fixed cells only." => "Δεν υπάρχουν είσοδοι: η μακροεντολή λειτουργεί μόνο με σταθερά κελιά.",
         "No macros in this workbook" => "Δεν υπάρχουν μακροεντολές σε αυτό το βιβλίο εργασίας",
         "No model credits were built into this copy." => "Δεν έχουν ενσωματωθεί πιστώσεις μοντέλου σε αυτό το αντίγραφο.",
         "No precedent cells." => "Δεν υπάρχουν προηγούμενα κελιά.",
-        "No printers found. Configure a system printer or export a PDF." => "Δεν βρέθηκαν εκτυπωτές. Ρυθμίστε έναν εκτυπωτή συστήματος ή εξαγάγετε σε PDF.",
+        "No printers found. Configure a system printer or export a PDF." => {
+            "Δεν βρέθηκαν εκτυπωτές. Ρυθμίστε έναν εκτυπωτή συστήματος ή εξαγάγετε σε PDF."
+        }
         "No sheets are hidden." => "Δεν υπάρχουν κρυφά φύλλα.",
-        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => "Δεν υπάρχουν ακόμη βήματα. Η επιλογή Προσθήκη βήματος προσθέτει μια εντολή ή καταγράψτε μία με Αυτοματοποίηση › Καταγραφή μακροεντολής.",
+        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => {
+            "Δεν υπάρχουν ακόμη βήματα. Η επιλογή Προσθήκη βήματος προσθέτει μια εντολή ή καταγράψτε μία με Αυτοματοποίηση › Καταγραφή μακροεντολής."
+        }
         "Not equal to" => "Διάφορο από",
         "Not in Dictionary" => "Δεν υπάρχει στο λεξικό",
         "Note" => "Σημείωση",
@@ -1970,7 +2043,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Number Stored as Text" => "Αριθμός αποθηκευμένος ως κείμενο",
         "Numerical Count: {n}" => "Πλήθος αριθμητικών τιμών: {n}",
         "Numerical Count: {value}" => "Πλήθος αριθμητικών τιμών: {value}",
-        "ODS is supported for data import only. Save as .xlsx or another supported export format." => "Η μορφή ODS υποστηρίζεται μόνο για εισαγωγή δεδομένων. Αποθηκεύστε ως .xlsx ή σε άλλη υποστηριζόμενη μορφή εξαγωγής.",
+        "ODS is supported for data import only. Save as .xlsx or another supported export format." => {
+            "Η μορφή ODS υποστηρίζεται μόνο για εισαγωγή δεδομένων. Αποθηκεύστε ως .xlsx ή σε άλλη υποστηριζόμενη μορφή εξαγωγής."
+        }
         "Object" => "Αντικείμενο",
         "Object Properties" => "Ιδιότητες αντικειμένου",
         "Ocean" => "Ωκεανός",
@@ -1978,7 +2053,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Open Dialog" => "Άνοιγμα διαλόγου",
         "Open Hyperlink" => "Άνοιγμα υπερσύνδεσης",
         "Open the macro in the step editor" => "Άνοιγμα της μακροεντολής στο πρόγραμμα επεξεργασίας βημάτων",
-        "Open the macro in the step editor and stop before its first step" => "Άνοιγμα της μακροεντολής στο πρόγραμμα επεξεργασίας βημάτων και διακοπή πριν από το πρώτο βήμα",
+        "Open the macro in the step editor and stop before its first step" => {
+            "Άνοιγμα της μακροεντολής στο πρόγραμμα επεξεργασίας βημάτων και διακοπή πριν από το πρώτο βήμα"
+        }
         "Options…" => "Επιλογές…",
         "Orange" => "Πορτοκαλί",
         "Orchid" => "Ορχιδέα",
@@ -2044,7 +2121,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Proofing" => "Διόρθωση",
         "Properties…" => "Ιδιότητες…",
         "Protect" => "Προστασία",
-        "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => "Προστασία δομής βιβλίου εργασίας (δεν επιτρέπεται η προσθήκη, μετακίνηση, μετονομασία, απόκρυψη ή διαγραφή φύλλων).",
+        "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => {
+            "Προστασία δομής βιβλίου εργασίας (δεν επιτρέπεται η προσθήκη, μετακίνηση, μετονομασία, απόκρυψη ή διαγραφή φύλλων)."
+        }
         "Purple" => "Μωβ",
         "Pythagoras" => "Πυθαγόρας",
         "Python Output" => "Έξοδος Python",
@@ -2057,16 +2136,24 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Ran {count}." => "Εκτελέστηκαν {count}.",
         "Random Seed:" => "Τυχαίος σπόρος:",
         "Range:" => "Περιοχή:",
-        "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => "Περιοχές που παραμένουν επεξεργάσιμες όταν το φύλλο προστατεύεται:\nΔεν υπάρχουν ακόμη περιοχές.",
+        "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => {
+            "Περιοχές που παραμένουν επεξεργάσιμες όταν το φύλλο προστατεύεται:\nΔεν υπάρχουν ακόμη περιοχές."
+        }
         "Read Range" => "Ανάγνωση περιοχής",
         "Real name" => "Πραγματικό όνομα",
-        "Recalculate formulas automatically when workbook values or formulas change." => "Αυτόματος επανυπολογισμός τύπων όταν αλλάζουν οι τιμές ή οι τύποι του βιβλίου εργασίας.",
-        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => "Αυτόματος επανυπολογισμός τύπων. Οι πίνακες δεδομένων ανάλυσης υποθέσεων είναι προς το παρόν στιγμιότυπα· εκτελέστε ξανά τον Πίνακα δεδομένων για να ενημερωθούν.",
+        "Recalculate formulas automatically when workbook values or formulas change." => {
+            "Αυτόματος επανυπολογισμός τύπων όταν αλλάζουν οι τιμές ή οι τύποι του βιβλίου εργασίας."
+        }
+        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => {
+            "Αυτόματος επανυπολογισμός τύπων. Οι πίνακες δεδομένων ανάλυσης υποθέσεων είναι προς το παρόν στιγμιότυπα· εκτελέστε ξανά τον Πίνακα δεδομένων για να ενημερωθούν."
+        }
         "Recent Colors" => "Πρόσφατα χρώματα",
         "Recently Used" => "Πρόσφατα χρησιμοποιημένα",
         "Recommended PivotTables" => "Προτεινόμενοι συγκεντρωτικοί πίνακες",
         "Record Actions" => "Καταγραφή ενεργειών",
-        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => "Καταγραφή βημάτων σε σχέση με τα κελιά που είναι επιλεγμένα κατά την έναρξη, ώστε η μακροεντολή να λειτουργεί και σε άλλα δεδομένα",
+        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => {
+            "Καταγραφή βημάτων σε σχέση με τα κελιά που είναι επιλεγμένα κατά την έναρξη, ώστε η μακροεντολή να λειτουργεί και σε άλλα δεδομένα"
+        }
         "Record your actions as a macro" => "Καταγραφή των ενεργειών σας ως μακροεντολή",
         "Recording · {count}" => "Καταγραφή · {count}",
         "Rectangle" => "Ορθογώνιο",
@@ -2078,7 +2165,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Refresh printers" => "Ανανέωση εκτυπωτών",
         "Regional format" => "Τοπική μορφή",
         "Rel" => "Σχετ.",
-        "Relative: a token that follows the input the macro runs on" => "Σχετικό: διακριτικό που ακολουθεί την είσοδο στην οποία εκτελείται η μακροεντολή",
+        "Relative: a token that follows the input the macro runs on" => {
+            "Σχετικό: διακριτικό που ακολουθεί την είσοδο στην οποία εκτελείται η μακροεντολή"
+        }
         "Remove Duplicates…" => "Κατάργηση διπλοτύπων…",
         "Remove Hyperlink" => "Κατάργηση υπερσύνδεσης",
         "Remove level" => "Κατάργηση επιπέδου",
@@ -2087,7 +2176,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Rename Sheet…" => "Μετονομασία φύλλου…",
         "Reopen" => "Εκ νέου άνοιγμα",
         "Repeat for each {what} of {over}" => "Επανάληψη για κάθε {what} του {over}",
-        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => "Επαναλαμβανόμενος υπολογισμός κυκλικών αναφορών μέχρι να συγκλίνουν τα αποτελέσματα ή να επιτευχθεί το όριο επαναλήψεων. Ενεργοποιήστε το μόνο για σκόπιμους κυκλικούς τύπους.",
+        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => {
+            "Επαναλαμβανόμενος υπολογισμός κυκλικών αναφορών μέχρι να συγκλίνουν τα αποτελέσματα ή να επιτευχθεί το όριο επαναλήψεων. Ενεργοποιήστε το μόνο για σκόπιμους κυκλικούς τύπους."
+        }
         "Reply" => "Απάντηση",
         "Reply…" => "Απάντηση…",
         "Reports:" => "Αναφορές:",
@@ -2100,7 +2191,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Resolve Thread" => "Επίλυση νήματος",
         "Resolved" => "Επιλύθηκε",
         "Result" => "Αποτέλεσμα",
-        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => "Επιστρέψτε στο αρχικό φύλλο εργασίας για να εισαγάγετε αυτή την εικόνα ή ακυρώστε και επιλέξτε άλλο κελί.",
+        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => {
+            "Επιστρέψτε στο αρχικό φύλλο εργασίας για να εισαγάγετε αυτή την εικόνα ή ακυρώστε και επιλέξτε άλλο κελί."
+        }
         "Reverse the order" => "Αντιστροφή σειράς",
         "Ribbon Tab" => "Καρτέλα κορδέλας",
         "Right Border" => "Δεξί περίγραμμα",
@@ -2132,15 +2225,21 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save a copy as" => "Αποθήκευση αντιγράφου ως",
         "Save as Web Page" => "Αποθήκευση ως ιστοσελίδα",
         "Save as Web Page…" => "Αποθήκευση ως ιστοσελίδα…",
-        "Save changes automatically to .xlsx workbooks that already have a file path." => "Αυτόματη αποθήκευση αλλαγών σε βιβλία εργασίας .xlsx που έχουν ήδη διαδρομή αρχείου.",
+        "Save changes automatically to .xlsx workbooks that already have a file path." => {
+            "Αυτόματη αποθήκευση αλλαγών σε βιβλία εργασίας .xlsx που έχουν ήδη διαδρομή αρχείου."
+        }
         "Save changes to macro “{name}”?" => "Να αποθηκευτούν οι αλλαγές στη μακροεντολή «{name}»;",
-        "Save or close your open work first; the update restarts the app." => "Αποθηκεύστε ή κλείστε πρώτα την εργασία που έχετε ανοιχτή· η ενημέρωση θα επανεκκινήσει την εφαρμογή.",
+        "Save or close your open work first; the update restarts the app." => {
+            "Αποθηκεύστε ή κλείστε πρώτα την εργασία που έχετε ανοιχτή· η ενημέρωση θα επανεκκινήσει την εφαρμογή."
+        }
         "Saved macro “{name}” ({count})" => "Αποθηκεύτηκε η μακροεντολή «{name}» ({count})",
         "Scale to Fit" => "Προσαρμογή στο μέγεθος",
         "Scenario Summary" => "Σύνοψη σεναρίου",
         "Scope:" => "Εμβέλεια:",
         "Scripting Tools" => "Εργαλεία σεναρίων",
-        "Scripts in this workbook came from a file and are disabled." => "Τα σενάρια σε αυτό το βιβλίο εργασίας προέρχονται από αρχείο και είναι απενεργοποιημένα.",
+        "Scripts in this workbook came from a file and are disabled." => {
+            "Τα σενάρια σε αυτό το βιβλίο εργασίας προέρχονται από αρχείο και είναι απενεργοποιημένα."
+        }
         "Scroll ribbon left" => "Κύλιση της κορδέλας αριστερά",
         "Scroll ribbon right" => "Κύλιση της κορδέλας δεξιά",
         "Search" => "Αναζήτηση",
@@ -2161,7 +2260,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Select a printer" => "Επιλογή εκτυπωτή",
         "Select a step to see its settings." => "Επιλέξτε ένα βήμα για να δείτε τις ρυθμίσεις του.",
         "Select a timeline column and a values column for the forecast." => "Επιλέξτε μια στήλη χρονολογίου και μια στήλη τιμών για την πρόβλεψη.",
-        "Select an available printer in File > Print before submitting." => "Επιλέξτε έναν διαθέσιμο εκτυπωτή από Αρχείο > Εκτύπωση πριν από την υποβολή.",
+        "Select an available printer in File > Print before submitting." => {
+            "Επιλέξτε έναν διαθέσιμο εκτυπωτή από Αρχείο > Εκτύπωση πριν από την υποβολή."
+        }
         "Select data for the chart first." => "Επιλέξτε πρώτα δεδομένα για το γράφημα.",
         "Select locked cells" => "Επιλογή κλειδωμένων κελιών",
         "Select unlocked cells" => "Επιλογή μη κλειδωμένων κελιών",
@@ -2200,12 +2301,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show Zeros" => "Εμφάνιση μηδενικών",
         "Show horizontal scroll bar" => "Εμφάνιση οριζόντιας γραμμής κύλισης",
         "Show matching rows in place" => "Εμφάνιση των γραμμών που ταιριάζουν στην τρέχουσα θέση",
-        "Show or hide the formula bar used to view and edit the active cell." => "Εμφάνιση ή απόκρυψη της γραμμής τύπων για προβολή και επεξεργασία του ενεργού κελιού.",
+        "Show or hide the formula bar used to view and edit the active cell." => {
+            "Εμφάνιση ή απόκρυψη της γραμμής τύπων για προβολή και επεξεργασία του ενεργού κελιού."
+        }
         "Show sheet tabs" => "Εμφάνιση καρτελών φύλλων",
         "Show vertical scroll bar" => "Εμφάνιση κατακόρυφης γραμμής κύλισης",
         "Shrink to Fit" => "Σμίκρυνση για προσαρμογή",
         "Simplex LP" => "Simplex LP",
-        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => "Simplex LP: για γραμμικά μοντέλα· ακέραιοι και δυαδικοί περιορισμοί επιλύονται με διακλάδωση και οριοθέτηση.",
+        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => {
+            "Simplex LP: για γραμμικά μοντέλα· ακέραιοι και δυαδικοί περιορισμοί επιλύονται με διακλάδωση και οριοθέτηση."
+        }
         "Slate" => "Γκριζογάλαζο",
         "Solver Reports" => "Αναφορές Solver",
         "Solver|To:" => "Solver|Προς:",
@@ -2232,7 +2337,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Step Into" => "Είσοδος στο βήμα",
         "Step {path} · {title}" => "Βήμα {path} · {title}",
         "Steps" => "Βήματα",
-        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => "Τα βήματα εδώ εκτελούνται όταν το If είναι {cond}. Η επιλογή Προσθήκη βήματος προσθέτει ένα βήμα σε αυτόν τον κλάδο.",
+        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => {
+            "Τα βήματα εδώ εκτελούνται όταν το If είναι {cond}. Η επιλογή Προσθήκη βήματος προσθέτει ένα βήμα σε αυτόν τον κλάδο."
+        }
         "Stock" => "Μετοχή",
         "Stop Action" => "Διακοπή ενέργειας",
         "Stop debugging" => "Διακοπή αποσφαλμάτωσης",
@@ -2272,62 +2379,108 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Text to Columns…" => "Κείμενο σε στήλες…",
         "Text:" => "Κείμενο:",
         "That undo group has already ended." => "Αυτή η ομάδα αναίρεσης έχει ήδη ολοκληρωθεί.",
-        "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => "Η εξελικτική μέθοδος απαιτεί κατώτερο και ανώτερο όριο για κάθε κελί μεταβλητής (περιορισμούς όπως \"A1:A3 <= 10\") ή requireBounds: false.",
-        "The Limits report doesn't apply to models with integer or binary constraints." => "Η αναφορά ορίων δεν εφαρμόζεται σε μοντέλα με ακέραιους ή δυαδικούς περιορισμούς.",
+        "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => {
+            "Η εξελικτική μέθοδος απαιτεί κατώτερο και ανώτερο όριο για κάθε κελί μεταβλητής (περιορισμούς όπως \"A1:A3 <= 10\") ή requireBounds: false."
+        }
+        "The Limits report doesn't apply to models with integer or binary constraints." => {
+            "Η αναφορά ορίων δεν εφαρμόζεται σε μοντέλα με ακέραιους ή δυαδικούς περιορισμούς."
+        }
         "The Limits report is available for Simplex LP and GRG Nonlinear." => "Η αναφορά ορίων είναι διαθέσιμη για Simplex LP και GRG Nonlinear.",
-        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => "Το όνομα πεδίου του συγκεντρωτικού πίνακα δεν είναι έγκυρο. Για να δημιουργήσετε συγκεντρωτικό πίνακα, τα δεδομένα πρέπει να είναι οργανωμένα σε λίστα με ονομασμένες στήλες.",
+        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => {
+            "Το όνομα πεδίου του συγκεντρωτικού πίνακα δεν είναι έγκυρο. Για να δημιουργήσετε συγκεντρωτικό πίνακα, τα δεδομένα πρέπει να είναι οργανωμένα σε λίστα με ονομασμένες στήλες."
+        }
         "The PivotTable report is out of date. Refresh it first." => "Η αναφορά συγκεντρωτικού πίνακα δεν είναι ενημερωμένη. Κάντε πρώτα ανανέωση.",
         "The PivotTable report is too large." => "Η αναφορά συγκεντρωτικού πίνακα είναι πολύ μεγάλη.",
         "The PivotTable report will not fit on the sheet." => "Η αναφορά συγκεντρωτικού πίνακα δεν χωρά στο φύλλο.",
-        "The X variables are collinear; the regression can't be computed." => "Οι μεταβλητές X είναι συγγραμμικές· δεν είναι δυνατός ο υπολογισμός της παλινδρόμησης.",
+        "The X variables are collinear; the regression can't be computed." => {
+            "Οι μεταβλητές X είναι συγγραμμικές· δεν είναι δυνατός ο υπολογισμός της παλινδρόμησης."
+        }
         "The bin range holds no numbers." => "Η περιοχή κλάσεων δεν περιέχει αριθμούς.",
         "The cell being edited can't be entered." => "Δεν είναι δυνατή η εισαγωγή στο κελί που επεξεργάζεται.",
         "The cell has no formula." => "Το κελί δεν περιέχει τύπο.",
-        "The cell or chart you're trying to change is on a protected sheet." => "Το κελί ή το γράφημα που προσπαθείτε να αλλάξετε βρίσκεται σε προστατευμένο φύλλο.",
-        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => "Το κελί που προσπαθείτε να αλλάξετε βρίσκεται σε προστατευμένο φύλλο που δεν επιτρέπει την επιλογή του.",
+        "The cell or chart you're trying to change is on a protected sheet." => {
+            "Το κελί ή το γράφημα που προσπαθείτε να αλλάξετε βρίσκεται σε προστατευμένο φύλλο."
+        }
+        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => {
+            "Το κελί που προσπαθείτε να αλλάξετε βρίσκεται σε προστατευμένο φύλλο που δεν επιτρέπει την επιλογή του."
+        }
         "The cell you're trying to change is on a protected sheet." => "Το κελί που προσπαθείτε να αλλάξετε βρίσκεται σε προστατευμένο φύλλο.",
         "The chart no longer exists." => "Το γράφημα δεν υπάρχει πλέον.",
-        "The consolidated data doesn't fit below and right of the destination." => "Τα ενοποιημένα δεδομένα δεν χωρούν κάτω και δεξιά από τον προορισμό.",
-        "The constraint's two sides must be the same size (or the right side one cell)." => "Οι δύο πλευρές του περιορισμού πρέπει να έχουν το ίδιο μέγεθος (ή η δεξιά πλευρά να είναι ένα κελί).",
+        "The consolidated data doesn't fit below and right of the destination." => {
+            "Τα ενοποιημένα δεδομένα δεν χωρούν κάτω και δεξιά από τον προορισμό."
+        }
+        "The constraint's two sides must be the same size (or the right side one cell)." => {
+            "Οι δύο πλευρές του περιορισμού πρέπει να έχουν το ίδιο μέγεθος (ή η δεξιά πλευρά να είναι ένα κελί)."
+        }
         "The control is gone." => "Το στοιχείο ελέγχου δεν υπάρχει πλέον.",
         "The copied cells don't fit on the sheet at this position." => "Τα αντιγραμμένα κελιά δεν χωρούν στο φύλλο σε αυτή τη θέση.",
         "The copied sheet no longer exists." => "Το αντιγραμμένο φύλλο δεν υπάρχει πλέον.",
-        "The copy area is the whole sheet; there is no room to insert it." => "Η περιοχή αντιγραφής είναι ολόκληρο το φύλλο· δεν υπάρχει χώρος για εισαγωγή.",
+        "The copy area is the whole sheet; there is no room to insert it." => {
+            "Η περιοχή αντιγραφής είναι ολόκληρο το φύλλο· δεν υπάρχει χώρος για εισαγωγή."
+        }
         "The cut area doesn't fit at this position; nothing was moved." => "Η αποκομμένη περιοχή δεν χωρά σε αυτή τη θέση· δεν μετακινήθηκε τίποτα.",
-        "The cut rows or columns can't be inserted inside themselves." => "Οι αποκομμένες γραμμές ή στήλες δεν μπορούν να εισαχθούν μέσα στον εαυτό τους.",
+        "The cut rows or columns can't be inserted inside themselves." => {
+            "Οι αποκομμένες γραμμές ή στήλες δεν μπορούν να εισαχθούν μέσα στον εαυτό τους."
+        }
         "The damping factor must be between 0 and 1." => "Ο συντελεστής απόσβεσης πρέπει να είναι από 0 έως 1.",
         "The extract range can't overlap the list range." => "Η περιοχή εξαγωγής δεν μπορεί να επικαλύπτει την περιοχή λίστας.",
         "The file is empty." => "Το αρχείο είναι κενό.",
         "The fill is too large." => "Το γέμισμα είναι πολύ μεγάλο.",
-        "The forecast end must be after the last point of the timeline." => "Το τέλος της πρόβλεψης πρέπει να είναι μετά το τελευταίο σημείο του χρονολογίου.",
-        "The forecast start needs at least two values before it to fit the forecast." => "Για την προσαρμογή της πρόβλεψης, πριν από την έναρξή της απαιτούνται τουλάχιστον δύο τιμές.",
+        "The forecast end must be after the last point of the timeline." => {
+            "Το τέλος της πρόβλεψης πρέπει να είναι μετά το τελευταίο σημείο του χρονολογίου."
+        }
+        "The forecast start needs at least two values before it to fit the forecast." => {
+            "Για την προσαρμογή της πρόβλεψης, πριν από την έναρξή της απαιτούνται τουλάχιστον δύο τιμές."
+        }
         "The formula has an unterminated field name." => "Ο τύπος περιέχει όνομα πεδίου χωρίς κλείσιμο.",
         "The formula has an unterminated text value." => "Ο τύπος περιέχει τιμή κειμένου χωρίς κλείσιμο.",
         "The formula is empty." => "Ο τύπος είναι κενός.",
         "The formula is too long." => "Ο τύπος είναι πολύ μεγάλος.",
-        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => "Οι κεφαλίδες πρέπει να παραμείνουν στην ίδια γραμμή και η νέα περιοχή πίνακα πρέπει να επικαλύπτει την αρχική.",
+        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => {
+            "Οι κεφαλίδες πρέπει να παραμείνουν στην ίδια γραμμή και η νέα περιοχή πίνακα πρέπει να επικαλύπτει την αρχική."
+        }
         "The input range holds no numbers." => "Η περιοχή εισόδου δεν περιέχει αριθμούς.",
-        "The interval must be a whole number from 1 to the number of data points." => "Το διάστημα πρέπει να είναι ακέραιος από 1 έως το πλήθος των σημείων δεδομένων.",
+        "The interval must be a whole number from 1 to the number of data points." => {
+            "Το διάστημα πρέπει να είναι ακέραιος από 1 έως το πλήθος των σημείων δεδομένων."
+        }
         "The macro failed; nothing was changed." => "Η μακροεντολή απέτυχε· δεν έγινε καμία αλλαγή.",
-        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => "Η μακροεντολή «{name}» βρίσκεται στο «{book}». Επιστρέψτε σε αυτό για να αποθηκεύσετε, να ελέγξετε ή να εκτελέσετε τη μακροεντολή.",
+        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => {
+            "Η μακροεντολή «{name}» βρίσκεται στο «{book}». Επιστρέψτε σε αυτό για να αποθηκεύσετε, να ελέγξετε ή να εκτελέσετε τη μακροεντολή."
+        }
         "The model was loaded." => "Το μοντέλο φορτώθηκε.",
         "The name entered already exists. Enter a unique name." => "Το όνομα που εισαγάγατε υπάρχει ήδη. Εισαγάγετε ένα μοναδικό όνομα.",
         "The name that you entered is not valid." => "Το όνομα που εισαγάγατε δεν είναι έγκυρο.",
         "The number must be between 1 and 409." => "Ο αριθμός πρέπει να είναι από 1 έως 409.",
         "The objective cell must contain a formula." => "Το κελί στόχου πρέπει να περιέχει τύπο.",
         "The objective must be a single cell." => "Ο στόχος πρέπει να είναι ένα μόνο κελί.",
-        "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => "Οι παράμετροι πρέπει να είναι αντικείμενο JSON, όπως {\"range\": \"A1:B2\"}.",
+        "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => {
+            "Οι παράμετροι πρέπει να είναι αντικείμενο JSON, όπως {\"range\": \"A1:B2\"}."
+        }
         "The password you supplied is not correct." => "Ο κωδικός πρόσβασης που δώσατε δεν είναι σωστός.",
         "The print command did not produce a PDF." => "Η εντολή εκτύπωσης δεν δημιούργησε PDF.",
-        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => "Η ερώτηση αφορούσε το «{book}», το οποίο δεν είναι πλέον το ενεργό βιβλίο εργασίας, επομένως δεν έγινε τίποτα.",
-        "The ranges the macro works on. Each is checked before the macro runs." => "Οι περιοχές στις οποίες λειτουργεί η μακροεντολή. Καθεμία ελέγχεται πριν από την εκτέλεση.",
-        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => "Η αναφορά δεν είναι έγκυρη. Επιλέξτε ένα κελί σε περιοχή με ονομασμένες στήλες ή δώστε `source`.",
-        "The report doesn't fit on the sheet below and right of the output cell." => "Η αναφορά δεν χωρά στο φύλλο κάτω και δεξιά από το κελί εξόδου.",
+        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => {
+            "Η ερώτηση αφορούσε το «{book}», το οποίο δεν είναι πλέον το ενεργό βιβλίο εργασίας, επομένως δεν έγινε τίποτα."
+        }
+        "The ranges the macro works on. Each is checked before the macro runs." => {
+            "Οι περιοχές στις οποίες λειτουργεί η μακροεντολή. Καθεμία ελέγχεται πριν από την εκτέλεση."
+        }
+        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => {
+            "Η αναφορά δεν είναι έγκυρη. Επιλέξτε ένα κελί σε περιοχή με ονομασμένες στήλες ή δώστε `source`."
+        }
+        "The report doesn't fit on the sheet below and right of the output cell." => {
+            "Η αναφορά δεν χωρά στο φύλλο κάτω και δεξιά από το κελί εξόδου."
+        }
         "The selection when the button is pressed" => "Η επιλογή κατά το πάτημα του κουμπιού",
-        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => "Το φύλλο προστατεύεται με κωδικό πρόσβασης. Καταργήστε πρώτα την προστασία (Αναθεώρηση › Κατάργηση προστασίας φύλλου).",
+        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => {
+            "Το φύλλο προστατεύεται με κωδικό πρόσβασης. Καταργήστε πρώτα την προστασία (Αναθεώρηση › Κατάργηση προστασίας φύλλου)."
+        }
         "The text box's worksheet is no longer active." => "Το φύλλο εργασίας του πλαισίου κειμένου δεν είναι πλέον ενεργό.",
-        "The timeline needs at least two points a constant step apart." => "Το χρονολόγιο χρειάζεται τουλάχιστον δύο σημεία με σταθερό βήμα μεταξύ τους.",
-        "The update is installed. Close {app} to finish; it restarts by itself." => "Η ενημέρωση εγκαταστάθηκε. Κλείστε το {app} για να ολοκληρωθεί· η εφαρμογή θα επανεκκινηθεί αυτόματα.",
+        "The timeline needs at least two points a constant step apart." => {
+            "Το χρονολόγιο χρειάζεται τουλάχιστον δύο σημεία με σταθερό βήμα μεταξύ τους."
+        }
+        "The update is installed. Close {app} to finish; it restarts by itself." => {
+            "Η ενημέρωση εγκαταστάθηκε. Κλείστε το {app} για να ολοκληρωθεί· η εφαρμογή θα επανεκκινηθεί αυτόματα."
+        }
         "The variable cells must be a reference like B2:B4." => "Τα κελιά μεταβλητών πρέπει να καθορίζονται ως αναφορά, όπως B2:B4.",
         "The variable cells must be on the objective cell's sheet." => "Τα κελιά μεταβλητών πρέπει να βρίσκονται στο φύλλο του κελιού στόχου.",
         "The web version is always the latest release." => "Η έκδοση ιστού είναι πάντα η πιο πρόσφατη έκδοση.",
@@ -2353,27 +2506,53 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Thick Bottom Border" => "Παχύ κάτω περίγραμμα",
         "Thick Outside Borders" => "Παχιά εξωτερικά περιγράμματα",
         "This action won't work on multiple selections." => "Αυτή η ενέργεια δεν λειτουργεί με πολλαπλές επιλογές.",
-        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => "Αυτή η μακροεντολή βρίσκεται στο «{title}». Επιστρέψτε σε αυτό για να επεξεργαστείτε, να ελέγξετε ή να εκτελέσετε τη μακροεντολή.",
-        "This operation isn't allowed: it would shift cells in a table on your worksheet." => "Αυτή η ενέργεια δεν επιτρέπεται: θα μετατόπιζε κελιά σε πίνακα του φύλλου εργασίας.",
+        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => {
+            "Αυτή η μακροεντολή βρίσκεται στο «{title}». Επιστρέψτε σε αυτό για να επεξεργαστείτε, να ελέγξετε ή να εκτελέσετε τη μακροεντολή."
+        }
+        "This operation isn't allowed: it would shift cells in a table on your worksheet." => {
+            "Αυτή η ενέργεια δεν επιτρέπεται: θα μετατόπιζε κελιά σε πίνακα του φύλλου εργασίας."
+        }
         "This sheet" => "Αυτό το φύλλο",
         "This sheet has no saved Solver model." => "Αυτό το φύλλο δεν έχει αποθηκευμένο μοντέλο Solver.",
-        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => "Αυτό το βιβλίο εργασίας περιέχει επίσης έργο VBA. Το GridCraft το διατηρεί κατά την αποθήκευση, αλλά δεν το εκτελεί.",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => "Αυτό το βιβλίο εργασίας ζητά να ανοίξει την παρακάτω διεύθυνση. Οι σύνδεσμοι μπορεί να οδηγούν σε επικίνδυνους ιστότοπους ή να εκκινούν άλλα προγράμματα: ανοίξτε τη μόνο αν εμπιστεύεστε το βιβλίο εργασίας.",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => "Αυτό το βιβλίο εργασίας ζητά να ανοίξει την παρακάτω διεύθυνση. Οι σύνδεσμοι μπορεί να οδηγούν σε επικίνδυνους ιστότοπους ή να εκκινούν άλλα προγράμματα: ανοίξτε τη μόνο αν εμπιστεύεστε το βιβλίο εργασίας.\n",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => "Αυτό το βιβλίο εργασίας ζητά να ανοίξει την παρακάτω διεύθυνση. Οι σύνδεσμοι μπορεί να οδηγούν σε επικίνδυνους ιστότοπους ή να εκκινούν άλλα προγράμματα: ανοίξτε τη μόνο αν εμπιστεύεστε το βιβλίο εργασίας.\n\n",
-        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => "Αυτό το βιβλίο εργασίας περιέχει μακροεντολές VBA. Το GridCraft τις διατηρεί κατά την αποθήκευση, αλλά δεν τις εκτελεί.",
-        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => "Αυτό το βιβλίο εργασίας περιέχει μακροεντολές VBA. Το GridCraft τις διατηρεί κατά την αποθήκευση ως .xlsm, αλλά δεν τις εκτελεί.",
+        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => {
+            "Αυτό το βιβλίο εργασίας περιέχει επίσης έργο VBA. Το GridCraft το διατηρεί κατά την αποθήκευση, αλλά δεν το εκτελεί."
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => {
+            "Αυτό το βιβλίο εργασίας ζητά να ανοίξει την παρακάτω διεύθυνση. Οι σύνδεσμοι μπορεί να οδηγούν σε επικίνδυνους ιστότοπους ή να εκκινούν άλλα προγράμματα: ανοίξτε τη μόνο αν εμπιστεύεστε το βιβλίο εργασίας."
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => {
+            "Αυτό το βιβλίο εργασίας ζητά να ανοίξει την παρακάτω διεύθυνση. Οι σύνδεσμοι μπορεί να οδηγούν σε επικίνδυνους ιστότοπους ή να εκκινούν άλλα προγράμματα: ανοίξτε τη μόνο αν εμπιστεύεστε το βιβλίο εργασίας.\n"
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => {
+            "Αυτό το βιβλίο εργασίας ζητά να ανοίξει την παρακάτω διεύθυνση. Οι σύνδεσμοι μπορεί να οδηγούν σε επικίνδυνους ιστότοπους ή να εκκινούν άλλα προγράμματα: ανοίξτε τη μόνο αν εμπιστεύεστε το βιβλίο εργασίας.\n\n"
+        }
+        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => {
+            "Αυτό το βιβλίο εργασίας περιέχει μακροεντολές VBA. Το GridCraft τις διατηρεί κατά την αποθήκευση, αλλά δεν τις εκτελεί."
+        }
+        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => {
+            "Αυτό το βιβλίο εργασίας περιέχει μακροεντολές VBA. Το GridCraft τις διατηρεί κατά την αποθήκευση ως .xlsm, αλλά δεν τις εκτελεί."
+        }
         "This workbook has no macros yet." => "Αυτό το βιβλίο εργασίας δεν έχει ακόμη μακροεντολές.",
         "This workbook has no names to paste." => "Αυτό το βιβλίο εργασίας δεν έχει ονόματα για επικόλληση.",
-        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => "Δεν ήταν δυνατή η φόρτωση των μακροεντολών VBA αυτού του βιβλίου εργασίας και αφαιρέθηκαν, επομένως δεν θα συμπεριληφθούν στο αποθηκευμένο αρχείο. Διατηρήστε το αρχικό αρχείο.",
+        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => {
+            "Δεν ήταν δυνατή η φόρτωση των μακροεντολών VBA αυτού του βιβλίου εργασίας και αφαιρέθηκαν, επομένως δεν θα συμπεριληφθούν στο αποθηκευμένο αρχείο. Διατηρήστε το αρχικό αρχείο."
+        }
         "Tiled" => "Σε παράθεση",
         "Time:" => "Ώρα:",
         "Times" => "Πολλαπλασιασμός",
         "Titles and Headings" => "Τίτλοι και επικεφαλίδες",
-        "To do this, all the merged cells need to be the same size." => "Για να γίνει αυτό, όλα τα συγχωνευμένα κελιά πρέπει να έχουν το ίδιο μέγεθος.",
-        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => "Για να αποφευχθεί πιθανή απώλεια δεδομένων, δεν είναι δυνατή η μετατόπιση μη κενών κελιών έξω από το φύλλο εργασίας.",
-        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => "Για να αποφευχθεί πιθανή απώλεια δεδομένων, τα κελιά δεν μπορούν να μετατοπιστούν πέρα από το τέλος του φύλλου εργασίας.",
-        "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => "Για να αποφευχθεί πιθανή απώλεια δεδομένων, οι στήλες δεν μπορούν να μετατοπιστούν έξω από το φύλλο εργασίας.",
+        "To do this, all the merged cells need to be the same size." => {
+            "Για να γίνει αυτό, όλα τα συγχωνευμένα κελιά πρέπει να έχουν το ίδιο μέγεθος."
+        }
+        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => {
+            "Για να αποφευχθεί πιθανή απώλεια δεδομένων, δεν είναι δυνατή η μετατόπιση μη κενών κελιών έξω από το φύλλο εργασίας."
+        }
+        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => {
+            "Για να αποφευχθεί πιθανή απώλεια δεδομένων, τα κελιά δεν μπορούν να μετατοπιστούν πέρα από το τέλος του φύλλου εργασίας."
+        }
+        "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => {
+            "Για να αποφευχθεί πιθανή απώλεια δεδομένων, οι στήλες δεν μπορούν να μετατοπιστούν έξω από το φύλλο εργασίας."
+        }
         "Toggle Checkbox" => "Εναλλαγή πλαισίου ελέγχου",
         "Toggle Slicer Value" => "Εναλλαγή τιμής αναλυτή",
         "Tokens" => "Διακριτικά",
@@ -2409,7 +2588,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Unique rows only" => "Μόνο μοναδικές γραμμές",
         "Unprotect Sheet…" => "Κατάργηση προστασίας φύλλου…",
         "Unprotect the sheet to change its edit ranges." => "Καταργήστε την προστασία του φύλλου για να αλλάξετε τις περιοχές επεξεργασίας.",
-        "Unsupported XLSB future-record and alternate-content blocks were skipped." => "Παραλείφθηκαν μη υποστηριζόμενες μελλοντικές εγγραφές και μπλοκ εναλλακτικού περιεχομένου XLSB.",
+        "Unsupported XLSB future-record and alternate-content blocks were skipped." => {
+            "Παραλείφθηκαν μη υποστηριζόμενες μελλοντικές εγγραφές και μπλοκ εναλλακτικού περιεχομένου XLSB."
+        }
         "Update" => "Ενημέρωση",
         "Update and Restart" => "Ενημέρωση και επανεκκίνηση",
         "Use current selection as example" => "Χρήση της τρέχουσας επιλογής ως παραδείγματος",
@@ -2420,7 +2601,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Version" => "Έκδοση",
         "Vertical Borders" => "Κατακόρυφα περιγράμματα",
         "Warning Text" => "Κείμενο προειδοποίησης",
-        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => "Εξετάσαμε όλα τα δεδομένα δίπλα στην επιλογή σας, αλλά δεν βρήκαμε μοτίβο για να συμπληρώσουμε τιμές.",
+        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => {
+            "Εξετάσαμε όλα τα δεδομένα δίπλα στην επιλογή σας, αλλά δεν βρήκαμε μοτίβο για να συμπληρώσουμε τιμές."
+        }
         "What this means" => "Τι σημαίνει αυτό",
         "What's new" => "Τι νέο υπάρχει",
         "When results would land on cells that hold data:" => "Όταν τα αποτελέσματα θα καταλήξουν σε κελιά που περιέχουν δεδομένα:",
@@ -2436,8 +2619,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Workbook Views" => "Προβολές βιβλίου εργασίας",
         "Write a macro step by step" => "Δημιουργία μακροεντολής βήμα προς βήμα",
         "Write a new macro with this name" => "Δημιουργία νέας μακροεντολής με αυτό το όνομα",
-        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => "Εισαγωγή μόνο δεδομένων XLSB: οι τύποι μετατρέπονται στα αποθηκευμένα αποτελέσματά τους και δεν επανυπολογίζονται. Δεν εισάγονται μορφοποίηση, γραφήματα, εικόνες, μακροεντολές και άλλες δυνατότητες· οι ημερομηνίες, τα νομίσματα και τα ποσοστά ενδέχεται να εμφανίζονται ως αριθμοί. Αποθηκεύστε νέο αρχείο .xlsx· η αποθήκευση σε XLSB δεν υποστηρίζεται.",
-        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => "Το XLSB υποστηρίζεται μόνο για εισαγωγή δεδομένων. Αποθηκεύστε ως .xlsx ή σε άλλη υποστηριζόμενη μορφή εξαγωγής.",
+        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => {
+            "Εισαγωγή μόνο δεδομένων XLSB: οι τύποι μετατρέπονται στα αποθηκευμένα αποτελέσματά τους και δεν επανυπολογίζονται. Δεν εισάγονται μορφοποίηση, γραφήματα, εικόνες, μακροεντολές και άλλες δυνατότητες· οι ημερομηνίες, τα νομίσματα και τα ποσοστά ενδέχεται να εμφανίζονται ως αριθμοί. Αποθηκεύστε νέο αρχείο .xlsx· η αποθήκευση σε XLSB δεν υποστηρίζεται."
+        }
+        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => {
+            "Το XLSB υποστηρίζεται μόνο για εισαγωγή δεδομένων. Αποθηκεύστε ως .xlsx ή σε άλλη υποστηριζόμενη μορφή εξαγωγής."
+        }
         "XLSB module sheets were skipped." => "Παραλείφθηκαν φύλλα λειτουργικών μονάδων XLSB.",
         "XLSB non-worksheet sheets were skipped." => "Παραλείφθηκαν φύλλα XLSB που δεν είναι φύλλα εργασίας.",
         "You can't change part of an array." => "Δεν μπορείτε να αλλάξετε μέρος ενός πίνακα.",
@@ -2449,7 +2636,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`enableShowDetails` must be true or false" => "Το `enableShowDetails` πρέπει να είναι true ή false",
         "`end` is not on the timeline" => "Το `end` δεν βρίσκεται στο χρονολόγιο",
         "`flip` is not supported: shapes have no flip state" => "Το `flip` δεν υποστηρίζεται: τα σχήματα δεν έχουν κατάσταση αναστροφής",
-        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => "Το `forecastStart` δεν βρίσκεται στο χρονολόγιο (είναι σημείο του ιστορικού πριν από το τελευταίο σημείο του)",
+        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => {
+            "Το `forecastStart` δεν βρίσκεται στο χρονολόγιο (είναι σημείο του ιστορικού πριν από το τελευταίο σημείο του)"
+        }
         "`id` must be a text box id" => "Το `id` πρέπει να είναι αναγνωριστικό πλαισίου κειμένου",
         "`model` must be data.solver params" => "Το `model` πρέπει να είναι παράμετροι data.solver",
         "`name` must be 1 to 255 characters" => "Το `name` πρέπει να έχει από 1 έως 255 χαρακτήρες",
@@ -2457,15 +2646,21 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`printArea` must be a range like \"A1:F50\"" => "Το `printArea` πρέπει να είναι περιοχή όπως \"A1:F50\"",
         "`reports` is empty (answer, limits)" => "Το `reports` είναι κενό (answer, limits)",
         "`reports` must be an array of answer and limits" => "Το `reports` πρέπει να είναι πίνακας με answer και limits",
-        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => "Το `seasonality` είναι \"auto\", 0 (καμία) ή διάρκεια εποχικότητας από 2 έως 8.760",
+        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => {
+            "Το `seasonality` είναι \"auto\", 0 (καμία) ή διάρκεια εποχικότητας από 2 έως 8.760"
+        }
         "`selected` is a list of item labels or null" => "Το `selected` είναι λίστα ετικετών στοιχείων ή null",
         "`text` is longer than 32,767 characters" => "Το `text` υπερβαίνει τους 32.767 χαρακτήρες",
         "`text` must be a string" => "Το `text` πρέπει να είναι συμβολοσειρά",
         "`to` must be a number" => "Το `to` πρέπει να είναι αριθμός",
         "`trusted` must be true or false" => "Το `trusted` πρέπει να είναι true ή false",
-        "`{cell}` for `{key}` names a sheet other than the one this command works on" => "Το `{cell}` για το `{key}` ονομάζει διαφορετικό φύλλο από εκείνο στο οποίο λειτουργεί αυτή η εντολή",
+        "`{cell}` for `{key}` names a sheet other than the one this command works on" => {
+            "Το `{cell}` για το `{key}` ονομάζει διαφορετικό φύλλο από εκείνο στο οποίο λειτουργεί αυτή η εντολή"
+        }
         "a field object needs `field`" => "Ένα αντικείμενο πεδίου χρειάζεται `field`",
-        "a histogram, waterfall, treemap… chart without its chart part was skipped" => "Παραλείφθηκε γράφημα ιστογράμματος, καταρράκτη, ιεραρχικό… χωρίς το αντίστοιχο μέρος γραφήματος",
+        "a histogram, waterfall, treemap… chart without its chart part was skipped" => {
+            "Παραλείφθηκε γράφημα ιστογράμματος, καταρράκτη, ιεραρχικό… χωρίς το αντίστοιχο μέρος γραφήματος"
+        }
         "a linked (not embedded) picture was skipped" => "Παραλείφθηκε συνδεδεμένη (όχι ενσωματωμένη) εικόνα",
         "a list validation needs `formula1`" => "Η επικύρωση λίστας χρειάζεται `formula1`",
         "a stroke needs at least two points" => "Μια πινελιά χρειάζεται τουλάχιστον δύο σημεία",
@@ -2491,7 +2686,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "by {developer}" => "από {developer}",
         "calculator" => "αριθμομηχανή",
         "cell" => "κελί",
-        "cell pictures are limited to 8192 pixels per side and 16 million pixels" => "Οι εικόνες κελιού περιορίζονται σε 8192 pixel ανά πλευρά και 16 εκατομμύρια pixel συνολικά",
+        "cell pictures are limited to 8192 pixels per side and 16 million pixels" => {
+            "Οι εικόνες κελιού περιορίζονται σε 8192 pixel ανά πλευρά και 16 εκατομμύρια pixel συνολικά"
+        }
         "cell pictures must be at most 16 MiB" => "Οι εικόνες κελιού πρέπει να είναι έως 16 MiB",
         "cell pictures support PNG and JPEG" => "Οι εικόνες κελιού υποστηρίζουν PNG και JPEG",
         "cells" => "κελιά",
@@ -2517,7 +2714,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "chart {target} has no supported plot and was skipped" => "Το γράφημα {target} δεν έχει υποστηριζόμενη περιοχή σχεδίασης και παραλείφθηκε",
         "check" => "έλεγχος",
         "choose a valid PNG or JPEG picture" => "επιλέξτε έγκυρη εικόνα PNG ή JPEG",
-        "choose at least one of summary, confidence, kthLargest or kthSmallest" => "επιλέξτε τουλάχιστον ένα από τα summary, confidence, kthLargest ή kthSmallest",
+        "choose at least one of summary, confidence, kthLargest or kthSmallest" => {
+            "επιλέξτε τουλάχιστον ένα από τα summary, confidence, kthLargest ή kthSmallest"
+        }
         "close" => "κλείσιμο",
         "colorful" => "πολύχρωμο",
         "column" => "στήλη",
@@ -2604,7 +2803,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "missing the constraint's right side" => "λείπει η δεξιά πλευρά του περιορισμού",
         "mode must be moveAndSize, moveOnly or absolute" => "το mode πρέπει να είναι moveAndSize, moveOnly ή absolute",
         "monochrome" => "μονόχρωμο",
-        "multi-area charts require a text category column followed by equal-height series columns" => "Τα γραφήματα πολλών περιοχών απαιτούν στήλη κατηγοριών κειμένου και έπειτα στήλες σειρών ίδιου ύψους",
+        "multi-area charts require a text category column followed by equal-height series columns" => {
+            "Τα γραφήματα πολλών περιοχών απαιτούν στήλη κατηγοριών κειμένου και έπειτα στήλες σειρών ίδιου ύψους"
+        }
         "multi-area series columns require headers" => "Οι στήλες σειρών πολλών περιοχών απαιτούν κεφαλίδες",
         "new workbook|Book" => "νέο βιβλίο εργασίας|Βιβλίο",
         "new workbook|Sheet" => "νέο βιβλίο εργασίας|Φύλλο",
@@ -2659,7 +2860,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "save" => "αποθήκευση",
         "scatter" => "διασπορά",
         "script" => "σενάριο",
-        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => "τα σενάρια σε αυτό το βιβλίο εργασίας προέρχονται από αρχείο και είναι απενεργοποιημένα· πρώτα ορίστε το βιβλίο ως έμπιστο (Έμπιστα σενάρια στην Προβολή › Μακροεντολές, Alt+F8· `automate.trustScripts` ή `trusted: true`)",
+        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => {
+            "τα σενάρια σε αυτό το βιβλίο εργασίας προέρχονται από αρχείο και είναι απενεργοποιημένα· πρώτα ορίστε το βιβλίο ως έμπιστο (Έμπιστα σενάρια στην Προβολή › Μακροεντολές, Alt+F8· `automate.trustScripts` ή `trusted: true`)"
+        }
         "search" => "αναζήτηση",
         "select a cell in a table" => "επιλέξτε ένα κελί σε πίνακα",
         "selection too large" => "η επιλογή είναι πολύ μεγάλη",
@@ -2682,14 +2885,18 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "the criteria range is too large" => "η περιοχή κριτηρίων είναι πολύ μεγάλη",
         "the extract range exceeds the worksheet" => "η περιοχή εξαγωγής υπερβαίνει τα όρια του φύλλου εργασίας",
         "the forecast runs past the last date" => "η πρόβλεψη υπερβαίνει την τελευταία ημερομηνία",
-        "the inserted lines would extend past the end of the worksheet" => "οι γραμμές που θα εισαχθούν θα εκτείνονταν πέρα από το τέλος του φύλλου εργασίας",
+        "the inserted lines would extend past the end of the worksheet" => {
+            "οι γραμμές που θα εισαχθούν θα εκτείνονταν πέρα από το τέλος του φύλλου εργασίας"
+        }
         "the list range is too large" => "η περιοχή λίστας είναι πολύ μεγάλη",
         "the move is too close to the worksheet boundary" => "η μετακίνηση βρίσκεται πολύ κοντά στο όριο του φύλλου εργασίας",
         "the name is too long (255 characters max)" => "το όνομα είναι πολύ μεγάλο (έως 255 χαρακτήρες)",
         "the report is too large" => "η αναφορά είναι πολύ μεγάλη",
         "the shape is not a text box" => "το σχήμα δεν είναι πλαίσιο κειμένου",
         "the sources are too large" => "οι περιοχές προέλευσης είναι πολύ μεγάλες",
-        "the symbol can't contain a quote, a backslash or a control character" => "το σύμβολο δεν μπορεί να περιέχει εισαγωγικά, ανάστροφη κάθετο ή χαρακτήρα ελέγχου",
+        "the symbol can't contain a quote, a backslash or a control character" => {
+            "το σύμβολο δεν μπορεί να περιέχει εισαγωγικά, ανάστροφη κάθετο ή χαρακτήρα ελέγχου"
+        }
         "the table has no columns" => "ο πίνακας δεν έχει στήλες",
         "the table needs at least two rows and two columns" => "ο πίνακας χρειάζεται τουλάχιστον δύο γραμμές και δύο στήλες",
         "the target must contain the source in one of its corners" => "ο προορισμός πρέπει να περιέχει την προέλευση σε μία από τις γωνίες του",
@@ -2706,7 +2913,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "too many sort levels (64 max)" => "πάρα πολλά επίπεδα ταξινόμησης (έως 64)",
         "too many sources (255 max)" => "πάρα πολλές περιοχές προέλευσης (έως 255)",
         "trace" => "ανίχνευση",
-        "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => "Οι γραμμές τάσης απαιτούν σειρά 2Δ τύπου στήλης, ράβδων, γραμμής, περιοχής, διασποράς ή φυσαλίδων",
+        "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => {
+            "Οι γραμμές τάσης απαιτούν σειρά 2Δ τύπου στήλης, ράβδων, γραμμής, περιοχής, διασποράς ή φυσαλίδων"
+        }
         "true" => "true",
         "unbalanced [" => "μη ισορροπημένο [",
         "unexpected character `{character}`" => "μη αναμενόμενος χαρακτήρας `{character}`",
@@ -2718,12 +2927,20 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "value" => "τιμή",
         "value is not in the column" => "η τιμή δεν βρίσκεται στη στήλη",
         "v{from} to {to}" => "v{from} έως {to}",
-        "{app} {version} is available with the latest features and bug fixes." => "Η έκδοση {app} {version} με τις πιο πρόσφατες δυνατότητες και διορθώσεις σφαλμάτων είναι διαθέσιμη.",
+        "{app} {version} is available with the latest features and bug fixes." => {
+            "Η έκδοση {app} {version} με τις πιο πρόσφατες δυνατότητες και διορθώσεις σφαλμάτων είναι διαθέσιμη."
+        }
         "{asked} already holds data. Replace it with the model?" => "Το {asked} περιέχει ήδη δεδομένα. Να αντικατασταθούν από το μοντέλο;",
-        "{cell} for {key} names a sheet other than the one this command works on" => "Το {cell} για το {key} ονομάζει διαφορετικό φύλλο από εκείνο στο οποίο λειτουργεί αυτή η εντολή",
+        "{cell} for {key} names a sheet other than the one this command works on" => {
+            "Το {cell} για το {key} ονομάζει διαφορετικό φύλλο από εκείνο στο οποίο λειτουργεί αυτή η εντολή"
+        }
         "{contributors} contributors · {commits} commits" => "{contributors} συντελεστές · {commits} commit",
-        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => "Υπάρχουν διαθέσιμες {count} εντολές μηχανισμού. Δείτε τα docs/mcp.md και docs/control-protocol.md.",
-        "{count} items in this file were handled differently. First: {warning}" => "Ο χειρισμός {count} στοιχείων σε αυτό το αρχείο έγινε διαφορετικά. Πρώτο: {warning}",
+        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => {
+            "Υπάρχουν διαθέσιμες {count} εντολές μηχανισμού. Δείτε τα docs/mcp.md και docs/control-protocol.md."
+        }
+        "{count} items in this file were handled differently. First: {warning}" => {
+            "Ο χειρισμός {count} στοιχείων σε αυτό το αρχείο έγινε διαφορετικά. Πρώτο: {warning}"
+        }
         "{family} table style {number}" => "Στυλ πίνακα {family} {number}",
         "{file}, Page 1" => "{file}, Σελίδα 1",
         "{function} has too few arguments. Use {signature}" => "Η συνάρτηση {function} έχει πολύ λίγα ορίσματα. Χρησιμοποιήστε {signature}",
@@ -2763,6 +2980,104 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Choose where to move or copy the sheet." => "Επιλέξτε πού θα μετακινηθεί ή θα αντιγραφεί το φύλλο.",
         "We couldn't find what you were looking for: {what}" => "Δεν βρέθηκε αυτό που αναζητήσατε: {what}",
         "A required field is missing." => "Λείπει ένα υποχρεωτικό πεδίο.",
+        "Update available" => "Υπάρχει διαθέσιμη ενημέρωση",
+        "{app} {version} is available. You have {running}." => "Το {app} {version} είναι διαθέσιμο. Η τρέχουσα έκδοση είναι {running}.",
+        "Restart to Update" => "Επανεκκίνηση για ενημέρωση",
+        "Save and Update" => "Αποθήκευση και ενημέρωση",
+        "Saving your work…" => "Αποθήκευση της εργασίας σας…",
+        "All releases are listed at" => "Όλες οι εκδόσεις αναφέρονται στη διεύθυνση",
+        "v{running} - {version}" => "v{running} - {version}",
+        "Installing…" => "Εγκατάσταση…",
+        "Check for Updates" => "Έλεγχος για ενημερώσεις",
+        "{app} {running} is the newest version." => "Το {app} {running} είναι η πιο πρόσφατη έκδοση.",
+        "The update check failed." => "Αποτυχία ελέγχου για ενημερώσεις.",
+        "GitHub's request limit was reached. Try again later." => "Έχει συμπληρωθεί το όριο αιτημάτων του GitHub. Δοκιμάστε ξανά αργότερα.",
+        "Check Now" => "Έλεγχος τώρα",
+        "Updates have not been checked yet." => "Δεν έχει γίνει ακόμη έλεγχος για ενημερώσεις.",
+        "Release Notes" => "Σημειώσεις έκδοσης",
+        "Update ready. Close {app} to install it." => "Η ενημέρωση είναι έτοιμη. Κλείστε το {app} για να εγκατασταθεί.",
+        "{app} follows the version chosen in the launcher, so it does not update itself." => {
+            "Το {app} ακολουθεί την έκδοση που έχει επιλεγεί στον εκκινητή και δεν ενημερώνεται αυτόματα."
+        }
+        "{app} updated to {version}." => "Το {app} ενημερώθηκε στην έκδοση {version}.",
+        "The update could not be installed: {reason}" => "Δεν ήταν δυνατή η εγκατάσταση της ενημέρωσης: {reason}",
+        "Paste Data" => "Επικόλληση δεδομένων",
+        "Import from Clipboard" => "Εισαγωγή από το πρόχειρο",
+        "The columns replace what is there." => "Οι στήλες αντικαθιστούν το υπάρχον περιεχόμενο.",
+        "Paste at:" => "Επικόλληση στη:",
+        "Separator" => "Διαχωριστικό",
+        "Other separator:" => "Άλλο διαχωριστικό:",
+        "Two-sided" => "Διπλής όψης",
+        "Long edge" => "Μεγάλη πλευρά",
+        "Short edge" => "Μικρή πλευρά",
+        "Print in grayscale" => "Εκτύπωση σε κλίμακα του γκρι",
+        "Print Settings…" => "Ρυθμίσεις εκτύπωσης…",
+        "Print settings" => "Ρυθμίσεις εκτύπωσης",
+        "set in Print Settings…" => "ρύθμιση στις Ρυθμίσεις εκτύπωσης…",
+        "Setup…" => "Ρύθμιση…",
+        "Collate" => "Ταξινόμηση",
+        "Save as PDF" => "Αποθήκευση ως PDF",
+        "(default)" => "(προεπιλογή)",
+        "Search printers" => "Αναζήτηση εκτυπωτών",
+        "No printers match." => "Δεν υπάρχουν αντίστοιχοι εκτυπωτές.",
+        "No matches" => "Δεν υπάρχουν αποτελέσματα",
+        "Run macro '{name}'? It {details}." => "Να εκτελεστεί η μακροεντολή «{name}»; {details}.",
+        "There's already data here. Do you want to replace it?" => "Υπάρχουν ήδη δεδομένα εδώ. Θέλετε να τα αντικαταστήσετε;",
+        "Macro Options" => "Επιλογές μακροεντολής",
+        "Use a letter from A to Z." => "Χρησιμοποιήστε ένα γράμμα από το A έως το Z.",
+        "Use a letter from A to Z for the shortcut." => "Χρησιμοποιήστε ένα γράμμα από το A έως το Z για τη συντόμευση.",
+        "A macro is being debugged: stop it first (macro.debug {\"action\": \"stop\"})." => {
+            "Γίνεται αποσφαλμάτωση μιας μακροεντολής: σταματήστε την πρώτα (macro.debug {\"action\": \"stop\"})."
+        }
+        "Add a step" => "Προσθήκη βήματος",
+        "any" => "οποιοδήποτε",
+        "Ask (overwrite, shift down or shift right)" => "Ερώτηση (αντικατάσταση, μετακίνηση προς τα κάτω ή δεξιά)",
+        "at least " => "τουλάχιστον ",
+        "at most " => "το πολύ ",
+        "Breakpoint {step}" => "Σημείο διακοπής {step}",
+        "Change the command" => "Αλλαγή εντολής",
+        "Control: end the run with a message" => "Έλεγχος: τερματισμός εκτέλεσης με μήνυμα",
+        "Control: run steps once per row of a range" => "Έλεγχος: εκτέλεση βημάτων μία φορά για κάθε γραμμή μιας περιοχής",
+        "Control: run steps when a cell meets a condition" => "Έλεγχος: εκτέλεση βημάτων όταν ένα κελί πληροί μια συνθήκη",
+        "Don't run" => "Να μην εκτελεστεί",
+        "doesn't equal" => "δεν ισούται με",
+        "equals" => "ισούται με",
+        "If" => "Αν",
+        "is at least" => "είναι τουλάχιστον",
+        "is at most" => "είναι το πολύ",
+        "is empty" => "είναι κενό",
+        "is greater than" => "είναι μεγαλύτερο από",
+        "is less than" => "είναι μικρότερο από",
+        "isn't empty" => "δεν είναι κενό",
+        "Overwrite the data" => "Αντικατάσταση δεδομένων",
+        "Repeat" => "Επανάληψη",
+        "Repeat for each row" => "Επανάληψη για κάθε γραμμή",
+        "runs {command}, which reads a file" => "εκτελεί την εντολή {command}, η οποία διαβάζει ένα αρχείο",
+        "runs {command}, which writes a file" => "εκτελεί την εντολή {command}, η οποία γράφει σε ένα αρχείο",
+        "Shift the data down" => "Μετακίνηση δεδομένων προς τα κάτω",
+        "Shift the data right" => "Μετακίνηση δεδομένων προς τα δεξιά",
+        "Step {step}: {text}" => "Βήμα {step}: {text}",
+        "Stop with message" => "Διακοπή με μήνυμα",
+        "The macro step editor is waiting for a decision about unsaved changes. Answer it before closing anything else." => {
+            "Το πρόγραμμα επεξεργασίας βημάτων μακροεντολής περιμένει απόφαση για τις μη αποθηκευμένες αλλαγές. Απαντήστε πριν κλείσετε οτιδήποτε άλλο."
+        }
+        "The macro step editor has unsaved steps: save them or close the editor in its window." => {
+            "Το πρόγραμμα επεξεργασίας βημάτων μακροεντολής έχει μη αποθηκευμένα βήματα: αποθηκεύστε τα ή κλείστε το πρόγραμμα επεξεργασίας στο παράθυρό του."
+        }
+        "The window that was closing has closed already; nothing else was closed." => {
+            "Το παράθυρο που έκλεινε έχει ήδη κλείσει· δεν έκλεισε τίποτε άλλο."
+        }
+        "came with a workbook you opened" => "περιλαμβανόταν σε ένα βιβλίο εργασίας που ανοίξατε",
+        "{branch} branch {step}" => "κλάδος {branch} {step}",
+        "a macro is undone as one step after it runs" => "μια μακροεντολή αναιρείται ως ένα βήμα μετά την εκτέλεσή της",
+        "macros don't change the app" => "οι μακροεντολές δεν αλλάζουν την εφαρμογή",
+        "macros don't open, hide or show windows" => "οι μακροεντολές δεν ανοίγουν, αποκρύπτουν ή εμφανίζουν παράθυρα",
+        "macros don't open, save, close or create workbooks" => "οι μακροεντολές δεν ανοίγουν, αποθηκεύουν, κλείνουν ή δημιουργούν βιβλία εργασίας",
+        "macros don't press form controls" => "οι μακροεντολές δεν πατούν στοιχεία ελέγχου φόρμας",
+        "macros don't record or run scripts or other macros" => "οι μακροεντολές δεν καταγράφουν ή εκτελούν δέσμες ενεργειών ή άλλες μακροεντολές",
+        "macros don't switch windows" => "οι μακροεντολές δεν εναλλάσσονται μεταξύ παραθύρων",
+        "reads a file" => "διαβάζει ένα αρχείο",
+        "writes a file" => "γράφει σε ένα αρχείο",
         _ => return None,
     })
 }

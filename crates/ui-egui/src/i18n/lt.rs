@@ -7,6 +7,15 @@
 
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
+        "Nothing was changed." => "Nieko nepakeista.",
+        "There is no name or table called '{name}'." => "Nėra pavadinimo ar lentelės „{name}“.",
+        "The workbook was put back; the file {file} wrote stays." => "Darbo knyga atkurta; į failą {file} įrašyti pakeitimai išliko.",
+        "The workbook was put back; the files {files} wrote stay." => "Darbo knyga atkurta; į failus {files} įrašyti pakeitimai išliko.",
+        "Other" => "Kita",
+        "Reading direction" => "Teksto kryptis",
+        "Context" => "Kontekstinė",
+        "Left to right" => "Iš kairės į dešinę",
+        "Right to left" => "Iš dešinės į kairę",
         " (password)" => " (slaptažodis)",
         " (password, unlocked)" => " (slaptažodis, atrakinta)",
         "$ English (United States)" => "$ Anglų (Jungtinės Valstijos)",
@@ -1307,11 +1316,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "60% - Accent5" => "60 % – akcentas 5",
         "60% - Accent6" => "60 % – akcentas 6",
         "= {ref} on the example" => "= {ref} pavyzdyje",
-        "@{login}: {prs} PRs, {commits} commits, +{added} / −{deleted} lines (Δ {delta}), +{binary_added} / −{binary_deleted} binary assets, {first} – {last}" => "@{login}: {prs} PR, {commits} commit, +{added} / −{deleted} eil. (Δ {delta}), +{binary_added} / −{binary_deleted} dvejetainiai ištekliai, {first} – {last}",
+        "@{login}: {prs} PRs, {commits} commits, +{added} / −{deleted} lines (Δ {delta}), +{binary_added} / −{binary_deleted} binary assets, {first} – {last}" => {
+            "@{login}: {prs} PR, {commits} commit, +{added} / −{deleted} eil. (Δ {delta}), +{binary_added} / −{binary_deleted} dvejetainiai ištekliai, {first} – {last}"
+        }
         "A Date Occurring" => "Data patenka į",
         "A Date Occurring…" => "Data patenka į…",
         "A calculated field can't use Distinct Count." => "Apskaičiuojamame lauke negalima naudoti skirtingų reikšmių skaičiaus.",
-        "A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft." => "Nepriklausomai sukurta atvirojo kodo skaičiuoklė, parašyta Rust kalba. „ArtCraft“ dalis.",
+        "A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft." => {
+            "Nepriklausomai sukurta atvirojo kodo skaičiuoklė, parašyta Rust kalba. „ArtCraft“ dalis."
+        }
         "A print job is already being submitted." => "Spausdinimo užduotis jau siunčiama.",
         "A table can't overlap another table." => "Lentelė negali persidengti su kita lentele.",
         "A workbook must contain at least one visible worksheet." => "Darbaknygėje turi būti bent vienas matomas darbalapis.",
@@ -1346,7 +1359,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Advanced Filter" => "Išplėstinis filtras",
         "Advanced…" => "Išsamiau…",
         "Agent Control (MCP)…" => "Agento valdymas (MCP)…",
-        "Agents and other programs that run the macro get an error instead of the question." => "Agentai ir kitos programos, vykdančios makrokomandą, vietoj klausimo gauna klaidą.",
+        "Agents and other programs that run the macro get an error instead of the question." => {
+            "Agentai ir kitos programos, vykdančios makrokomandą, vietoj klausimo gauna klaidą."
+        }
         "Align" => "Lygiuoti",
         "Align with Page Margins" => "Lygiuoti pagal puslapio paraštes",
         "All Borders" => "Visi kraštai",
@@ -1357,7 +1372,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Always run on this range" => "Visada vykdyti šiame diapazone",
         "Always this range:" => "Visada šis diapazonas:",
         "Analysis" => "Analizė",
-        "Anova needs at least two groups, each with at least one number." => "ANOVA reikia bent dviejų grupių, kiekvienoje turi būti bent po vieną skaičių.",
+        "Anova needs at least two groups, each with at least one number." => {
+            "ANOVA reikia bent dviejų grupių, kiekvienoje turi būti bent po vieną skaičių."
+        }
         "Answer" => "Atsakymas",
         "Applies to" => "Taikoma šiems duomenims",
         "Apply" => "Taikyti",
@@ -1371,14 +1388,20 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Assign Action…" => "Priskirti veiksmą…",
         "At most" => "Daugiausia",
         "AutoFill" => "Automatinis užpildymas",
-        "AutoSave: save after every change (workbooks saved to a file)" => "Automatinis įrašymas: išsaugoti po kiekvieno pakeitimo (į failą įrašytose darbaknygėse)",
+        "AutoSave: save after every change (workbooks saved to a file)" => {
+            "Automatinis įrašymas: išsaugoti po kiekvieno pakeitimo (į failą įrašytose darbaknygėse)"
+        }
         "AutoSum|AVERAGE" => "VIDURKIS",
         "AutoSum|COUNT" => "SKAIČIUOTI",
         "AutoSum|MAX" => "MAKS",
         "AutoSum|MIN" => "MIN",
         "AutoSum|SUM" => "SUMA",
-        "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => "Šios darbaknygės automatizavimas. GridCraft vykdo savo scenarijus; faile esantis VBA projektas išsaugomas, bet nevykdomas.",
-        "Available for column, bar, line, area and compatible combo charts." => "Galima naudoti stulpelinėse, juostinėse, linijinėse, plotinėse ir suderinamose kombinuotose diagramose.",
+        "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => {
+            "Šios darbaknygės automatizavimas. GridCraft vykdo savo scenarijus; faile esantis VBA projektas išsaugomas, bet nevykdomas."
+        }
+        "Available for column, bar, line, area and compatible combo charts." => {
+            "Galima naudoti stulpelinėse, juostinėse, linijinėse, plotinėse ir suderinamose kombinuotose diagramose."
+        }
         "Average: {n}" => "Vidurkis: {n}",
         "Average: {value}" => "Vidurkis: {value}",
         "B4 (ISO)" => "B4 (ISO)",
@@ -1414,7 +1437,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Calculations" => "Skaičiavimai",
         "Can't Undo" => "Negalima anuliuoti",
         "Cancel Copy" => "Atšaukti kopijavimą",
-        "Cannot auto-update this installation type. Please download manually." => "Šio tipo diegimo negalima atnaujinti automatiškai. Atsisiųskite atnaujinimą rankiniu būdu.",
+        "Cannot auto-update this installation type. Please download manually." => {
+            "Šio tipo diegimo negalima atnaujinti automatiškai. Atsisiųskite atnaujinimą rankiniu būdu."
+        }
         "Cascade" => "Kaskadinė",
         "Cell" => "Langelis",
         "Cell Controls" => "Langelio valdikliai",
@@ -1444,11 +1469,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Check for\nUpdates…" => "Tikrinti, ar yra\nnaujinimų…",
         "Check for Updates…" => "Tikrinti, ar yra naujinimų…",
         "Check passed: writes {cells}" => "Tikrinimas sėkmingas: bus įrašyta {cells}",
-        "Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint." => "Tikrinimas tinklelyje parodo, ką makrokomanda skaito ir įrašo. Spustelėkite veiksmo paraštę, kad nustatytumėte stabdymo tašką.",
+        "Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint." => {
+            "Tikrinimas tinklelyje parodo, ką makrokomanda skaito ir įrašo. Spustelėkite veiksmo paraštę, kad nustatytumėte stabdymo tašką."
+        }
         "Check the inputs and show on the grid what the macro would change" => "Patikrinti įvestis ir tinklelyje parodyti, ką makrokomanda pakeistų",
         "Checking for updates…" => "Ieškoma naujinimų…",
         "Choose a command." => "Pasirinkite komandą.",
-        "Choose a light or dark appearance, or follow your system's theme." => "Pasirinkite šviesią arba tamsią išvaizdą arba naudokite sistemos temą.",
+        "Choose a light or dark appearance, or follow your system's theme." => {
+            "Pasirinkite šviesią arba tamsią išvaizdą arba naudokite sistemos temą."
+        }
         "Choose the cell to test." => "Pasirinkite tikrintiną langelį.",
         "Choose the language used by the interface." => "Pasirinkite sąsajos kalbą.",
         "Choose the range to repeat over." => "Pasirinkite diapazoną, kurį reikia kartoti.",
@@ -1458,11 +1487,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Circular References: {range}" => "Žiedinės nuorodos: {range}",
         "Clear Rules" => "Išvalyti taisykles",
         "Clear Slicer Filter" => "Išvalyti duomenų filtrą",
-        "Click once to follow. Click and hold to select this cell." => "Spustelėkite vieną kartą, kad atidarytumėte. Spustelėkite ir palaikykite, kad pasirinktumėte šį langelį.",
+        "Click once to follow. Click and hold to select this cell." => {
+            "Spustelėkite vieną kartą, kad atidarytumėte. Spustelėkite ir palaikykite, kad pasirinktumėte šį langelį."
+        }
         "Click to copy" => "Spustelėkite, kad nukopijuotumėte",
         "Clipboard" => "Iškarpinė",
         "Close Window" => "Uždaryti langą",
-        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => "Pirmiausia uždarykite makrokomandos veiksmų rengyklę: jos langas lieka atvertas, kol ji užsidaro pati, kad nebūtų prarasti veiksmai ir derinimo eiga.",
+        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
+            "Pirmiausia uždarykite makrokomandos veiksmų rengyklę: jos langas lieka atvertas, kol ji užsidaro pati, kad nebūtų prarasti veiksmai ir derinimo eiga."
+        }
         "Code Editor" => "Kodo rengyklė",
         "Collapse Ribbon" => "Sutraukti juostą",
         "Collapse dialog" => "Sutraukti dialogo langą",
@@ -1479,7 +1512,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Command Palette…" => "Komandų paletė…",
         "Command:" => "Komanda:",
         "Commits" => "Pakeitimų įrašai",
-        "Complete text from a matching value in the same column while typing in a cell." => "Rašant langelyje, užbaigti tekstą pagal tame pačiame stulpelyje esančią atitinkančią reikšmę.",
+        "Complete text from a matching value in the same column while typing in a cell." => {
+            "Rašant langelyje, užbaigti tekstą pagal tame pačiame stulpelyje esančią atitinkančią reikšmę."
+        }
         "Conditional Formatting…" => "Sąlyginis formatavimas…",
         "Consolidate…" => "Apibendrinti…",
         "Constraint Cell Reference" => "Apribojimo langelio nuoroda",
@@ -1519,7 +1554,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Date:" => "Data:",
         "Debugging “{name}”" => "Derinama „{name}“",
         "Default sheet name" => "Numatytasis darbalapio pavadinimas",
-        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => "Atidėti priklausomų formulių atnaujinimą iki komandų Skaičiuoti dabar arba Skaičiuoti darbalapį. Redaguojamos formulės vis tiek apskaičiuojamos iš karto.",
+        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => {
+            "Atidėti priklausomų formulių atnaujinimą iki komandų Skaičiuoti dabar arba Skaičiuoti darbalapį. Redaguojamos formulės vis tiek apskaičiuojamos iš karto."
+        }
         "Defined Names" => "Apibrėžti pavadinimai",
         "Delete Chart" => "Naikinti diagramą",
         "Delete Columns" => "Naikinti stulpelius",
@@ -1546,11 +1583,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Don't Replace" => "Nekeisti",
         "Doughnut hole size" => "Žiedo skylės dydis",
         "Downloading and installing update…" => "Atsisiunčiamas ir diegiamas naujinimas…",
-        "Drag to fill cells. Drag from inside a cell to select a range." => "Vilkite, kad užpildytumėte langelius. Vilkite iš langelio vidaus, kad pasirinktumėte diapazoną.",
+        "Drag to fill cells. Drag from inside a cell to select a range." => {
+            "Vilkite, kad užpildytumėte langelius. Vilkite iš langelio vidaus, kad pasirinktumėte diapazoną."
+        }
         "Draw Border" => "Brėžti kraštinę",
         "Draw a button that runs a macro or a command" => "Nubrėžti mygtuką, kuris paleidžia makrokomandą arba komandą",
         "Draw a slider that sets a whole number in a linked cell" => "Nubrėžti slankiklį, kuris susietame langelyje nustato sveikąjį skaičių",
-        "Draw a spin button that steps a whole number in a linked cell" => "Nubrėžti sukamąjį mygtuką, kuris keičia sveikąjį skaičių susietame langelyje",
+        "Draw a spin button that steps a whole number in a linked cell" => {
+            "Nubrėžti sukamąjį mygtuką, kuris keičia sveikąjį skaičių susietame langelyje"
+        }
         "Duplicate" => "Dubliuoti",
         "Duplicate Values" => "Pasikartojančios reikšmės",
         "Duplicate Values…" => "Pasikartojančios reikšmės…",
@@ -1589,9 +1630,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Choose where to move or copy the sheet." => "Pasirinkite, kur perkelti arba kopijuoti darbalapį.",
         "Every cell must hold something" => "Kiekviename langelyje turi būti reikšmė",
         "Evolutionary" => "Evoliucinis",
-        "Evolutionary: a genetic search for models that aren't smooth; every variable cell needs bounds." => "Evoliucinis: genetinė paieška modeliams, kurių funkcijos nėra tolydžios; kiekvienam kintamajam langeliui reikia apibrėžti ribas.",
+        "Evolutionary: a genetic search for models that aren't smooth; every variable cell needs bounds." => {
+            "Evoliucinis: genetinė paieška modeliams, kurių funkcijos nėra tolydžios; kiekvienam kintamajam langeliui reikia apibrėžti ribas."
+        }
         "Example (what Check, Run and Debug use here):" => "Pavyzdys (ką čia naudoja Tikrinti, Vykdyti ir Derinti):",
-        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => "Failo formatas .xls palaikomas tik importuoti. Išsaugokite kaip .xlsx arba kitu palaikomu eksportavimo formatu.",
+        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => {
+            "Failo formatas .xls palaikomas tik importuoti. Išsaugokite kaip .xlsx arba kitu palaikomu eksportavimo formatu."
+        }
         "Executive" => "Vykdomasis",
         "Expand Formula Bar" => "Išplėsti formulių juostą",
         "Expand dialog" => "Išplėsti dialogo langą",
@@ -1627,7 +1672,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Fonts" => "Šriftai",
         "For each" => "Kiekvienam",
         "Forecast" => "Prognozė",
-        "Forecast start (a date or number in the history; blank: after the last point):" => "Prognozės pradžia (data arba skaičius istorijoje; jei tuščia – po paskutinio taško):",
+        "Forecast start (a date or number in the history; blank: after the last point):" => {
+            "Prognozės pradžia (data arba skaičius istorijoje; jei tuščia – po paskutinio taško):"
+        }
         "Format Chart Area" => "Formatuoti diagramos sritį",
         "Format Chart Area…" => "Formatuoti diagramos sritį…",
         "Format Control: {control}" => "Formatuoti valdiklį: {control}",
@@ -1649,7 +1696,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "From Text/CSV…" => "Iš teksto/CSV…",
         "Function Library" => "Funkcijų biblioteka",
         "Function…" => "Funkcija…",
-        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => "GRG nelinijinis: tolydaus modelio lokalusis optimumas, pradedant dabartinėmis reikšmėmis.",
+        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => {
+            "GRG nelinijinis: tolydaus modelio lokalusis optimumas, pradedant dabartinėmis reikšmėmis."
+        }
         "Get & Transform Data" => "Gauti ir transformuoti duomenis",
         "Get Cell" => "Gauti langelį",
         "Get Data" => "Gauti duomenis",
@@ -1666,12 +1715,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Green - White - Red" => "Žalia – balta – raudona",
         "Green - Yellow - Red" => "Žalia – geltona – raudona",
         "GridCraft User" => "GridCraft naudotojas",
-        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => "Agentai gali visiškai valdyti GridCraft. Kiekvienas meniu elementas, mygtukas ir gestas yra komanda:",
+        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => {
+            "Agentai gali visiškai valdyti GridCraft. Kiekvienas meniu elementas, mygtukas ir gestas yra komanda:"
+        }
         "GridCraft on getartcraft.com" => "GridCraft svetainėje getartcraft.com",
         "GridCraft {version} is the newest version available." => "GridCraft {version} yra naujausia prieinama versija.",
         "GridCraft {version} is up to date." => "GridCraft {version} yra naujausia versija.",
         "Group Field" => "Grupuoti lauką",
-        "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" => "Antraštė (&L kairėje, &C centre, &R dešinėje; &P puslapis, &N puslapių, &D data, &A darbalapis):",
+        "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" => {
+            "Antraštė (&L kairėje, &C centre, &R dešinėje; &P puslapis, &N puslapių, &D data, &A darbalapis):"
+        }
         "Header Row" => "Antraštės eilutė",
         "Heading 1" => "1 antraštė",
         "Heading 2" => "2 antraštė",
@@ -1741,7 +1794,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Input ranges must have the same number of values." => "Įvesties diapazonuose turi būti tiek pat reikšmių.",
         "Inputs" => "Įvestys",
         "Insert Columns" => "Įterpti stulpelius",
-        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => "Iškirptų langelių įterpimas veikia tik su ištisomis eilutėmis arba stulpeliais; iškirpkite visą eilutę ar stulpelį arba naudokite komandą Įklijuoti.",
+        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => {
+            "Iškirptų langelių įterpimas veikia tik su ištisomis eilutėmis arba stulpeliais; iškirpkite visą eilutę ar stulpelį arba naudokite komandą Įklijuoti."
+        }
         "Insert Function…" => "Įterpti funkciją…",
         "Insert Link" => "Įterpti saitą",
         "Insert New Equation..." => "Įterpti naują lygtį...",
@@ -1749,10 +1804,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Insert columns" => "Įterpti stulpelius",
         "Insert {ch}" => "Įterpti {ch}",
         "Inside Borders" => "Vidinės kraštinės",
-        "Inside, Row (or Column) stands for the current one, e.g. Row.right." => "Viduje Row (arba Column) reiškia dabartinę eilutę (arba stulpelį), pvz., Row.right.",
+        "Inside, Row (or Column) stands for the current one, e.g. Row.right." => {
+            "Viduje Row (arba Column) reiškia dabartinę eilutę (arba stulpelį), pvz., Row.right."
+        }
         "Inspect Workbook" => "Tikrinti darbaknygę",
         "Integer Optimality (%):" => "Sveikųjų skaičių optimalumas (%):",
-        "Integer and binary constraints must be on variable cells." => "Sveikųjų skaičių ir dvejetainiai apribojimai turi būti taikomi kintamųjų langeliams.",
+        "Integer and binary constraints must be on variable cells." => {
+            "Sveikųjų skaičių ir dvejetainiai apribojimai turi būti taikomi kintamųjų langeliams."
+        }
         "Integral" => "Sveikasis skaičius",
         "Interface Language" => "Sąsajos kalba",
         "Interface Language: English" => "Sąsajos kalba: anglų",
@@ -1768,7 +1827,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Japanese Postcard" => "Japoniškas atvirukas",
         "Join the ArtCraft Discord…" => "Prisijungti prie „ArtCraft“ Discord…",
         "Keep Changes" => "Palikti pakeitimus",
-        "Keep the changes the macro has made so far? They are one undo step either way." => "Ar palikti iki šiol makrokomandos atliktus pakeitimus? Bet kuriuo atveju jie bus vienas anuliavimo veiksmas.",
+        "Keep the changes the macro has made so far? They are one undo step either way." => {
+            "Ar palikti iki šiol makrokomandos atliktus pakeitimus? Bet kuriuo atveju jie bus vienas anuliavimo veiksmas."
+        }
         "LaTeX:" => "LaTeX:",
         "Lasso Select" => "Pasirinkti lasso įrankiu",
         "Last" => "Paskutinis",
@@ -1778,7 +1839,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Layout" => "Maketas",
         "Layout {number}" => "Maketas {number}",
         "Layout {n}" => "Maketas {n}",
-        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => "Palikite tuščią, jei nė vienas veiksmas nenaudoja Output. Toks tokenas kaip Input.right išlaiko jį greta duomenų.",
+        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => {
+            "Palikite tuščią, jei nė vienas veiksmas nenaudoja Output. Toks tokenas kaip Input.right išlaiko jį greta duomenų."
+        }
         "Left Border" => "Kairioji kraštinė",
         "Legal" => "Legal",
         "Legend" => "Legenda",
@@ -1824,7 +1887,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximum Change must be a number of 0 or more." => "Didžiausias pokytis turi būti 0 arba didesnis skaičius.",
         "Maximum Change:" => "Didžiausias pokytis:",
         "Maximum Generations without Improvement:" => "Didžiausias kartų skaičius be pagerėjimo:",
-        "Maximum Iterations must be a whole number from 1 to 32767." => "Didžiausias iteracijų skaičius turi būti sveikasis skaičius nuo 1 iki 32767.",
+        "Maximum Iterations must be a whole number from 1 to 32767." => {
+            "Didžiausias iteracijų skaičius turi būti sveikasis skaičius nuo 1 iki 32767."
+        }
         "Maximum Iterations:" => "Didžiausias iteracijų skaičius:",
         "Maximum value:" => "Didžiausia reikšmė:",
         "Maximum: {n}" => "Didžiausia: {n}",
@@ -1866,8 +1931,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Name (A–Z)" => "Pavadinimas (A–Ž)",
         "Names" => "Pavadinimai",
         "Name…" => "Pavadinimas…",
-        "Needs Simplex LP or GRG Nonlinear, a Max or Min objective and no integer constraints." => "Reikia Simplex LP arba GRG nelinijinio metodo, maksimizavimo arba minimizavimo tikslo ir negali būti sveikųjų skaičių apribojimų.",
-        "Needs an optimal or converged solution: Solver stopped before reaching one." => "Reikalingas optimalus arba konvergavęs sprendinys: Solver sustojo jo nepasiekęs.",
+        "Needs Simplex LP or GRG Nonlinear, a Max or Min objective and no integer constraints." => {
+            "Reikia Simplex LP arba GRG nelinijinio metodo, maksimizavimo arba minimizavimo tikslo ir negali būti sveikųjų skaičių apribojimų."
+        }
+        "Needs an optimal or converged solution: Solver stopped before reaching one." => {
+            "Reikalingas optimalus arba konvergavęs sprendinys: Solver sustojo jo nepasiekęs."
+        }
         "Needs approval before it can run: it {what}" => "Prieš paleidžiant reikia patvirtinti: {what}",
         "Needs approval before it can run: it {what}." => "Prieš paleidžiant reikia patvirtinti: {what}.",
         "Neutral" => "Neutralus",
@@ -1891,18 +1960,26 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "No cells were found." => "Langelių nerasta.",
         "No chart selected." => "Diagrama nepasirinkta.",
         "No command matches." => "Atitinkančios komandos nėra.",
-        "No comments on this sheet yet. Select a cell and choose New Comment." => "Šiame darbalapyje komentarų dar nėra. Pasirinkite langelį ir pasirinkite Naujas komentaras.",
+        "No comments on this sheet yet. Select a cell and choose New Comment." => {
+            "Šiame darbalapyje komentarų dar nėra. Pasirinkite langelį ir pasirinkite Naujas komentaras."
+        }
         "No contributor data was built into this copy." => "Šioje kopijoje nėra įtrauktų bendraautorių duomenų.",
         "No dependent cells." => "Priklausomų langelių nėra.",
-        "No dictionary is available on this system (GridCraft uses the system word list)." => "Šioje sistemoje žodyno nėra („GridCraft“ naudoja sistemos žodžių sąrašą).",
+        "No dictionary is available on this system (GridCraft uses the system word list)." => {
+            "Šioje sistemoje žodyno nėra („GridCraft“ naudoja sistemos žodžių sąrašą)."
+        }
         "No functions match." => "Atitinkančių funkcijų nėra.",
         "No inputs: the macro works on fixed cells only." => "Įvesčių nėra: makrokomanda veikia tik su fiksuotais langeliais.",
         "No macros in this workbook" => "Šioje darbaknygėje makrokomandų nėra",
         "No model credits were built into this copy." => "Šioje kopijoje nėra įtrauktos modelio autorių informacijos.",
         "No precedent cells." => "Pirminių langelių nėra.",
-        "No printers found. Configure a system printer or export a PDF." => "Spausdintuvų nerasta. Nustatykite sistemos spausdintuvą arba eksportuokite PDF.",
+        "No printers found. Configure a system printer or export a PDF." => {
+            "Spausdintuvų nerasta. Nustatykite sistemos spausdintuvą arba eksportuokite PDF."
+        }
         "No sheets are hidden." => "Paslėptų darbalapių nėra.",
-        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => "Veiksmų dar nėra. Pridėti veiksmą leidžia pasirinkti komandą arba įrašyti ją per Automatizavimas › Įrašyti makrokomandą.",
+        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => {
+            "Veiksmų dar nėra. Pridėti veiksmą leidžia pasirinkti komandą arba įrašyti ją per Automatizavimas › Įrašyti makrokomandą."
+        }
         "Not equal to" => "Nelygu",
         "Not in Dictionary" => "Žodyne nėra",
         "Note" => "Pastaba",
@@ -1913,7 +1990,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Numerical Count" => "Skaitinių reikšmių skaičius",
         "Numerical Count: {n}" => "Skaitinių reikšmių skaičius: {n}",
         "Numerical Count: {value}" => "Skaitinių reikšmių skaičius: {value}",
-        "ODS is supported for data import only. Save as .xlsx or another supported export format." => "ODS palaikomas tik duomenims importuoti. Išsaugokite kaip .xlsx arba kitu palaikomu eksportavimo formatu.",
+        "ODS is supported for data import only. Save as .xlsx or another supported export format." => {
+            "ODS palaikomas tik duomenims importuoti. Išsaugokite kaip .xlsx arba kitu palaikomu eksportavimo formatu."
+        }
         "Object" => "Objektas",
         "Object Properties" => "Objekto ypatybės",
         "Ocean" => "Vandenynas",
@@ -1921,7 +2000,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Open Dialog" => "Atverti dialogo langą",
         "Open Hyperlink" => "Atverti hipersaitą",
         "Open the macro in the step editor" => "Atverti makrokomandą veiksmų rengyklėje",
-        "Open the macro in the step editor and stop before its first step" => "Atverti makrokomandą veiksmų rengyklėje ir sustoti prieš pirmąjį veiksmą",
+        "Open the macro in the step editor and stop before its first step" => {
+            "Atverti makrokomandą veiksmų rengyklėje ir sustoti prieš pirmąjį veiksmą"
+        }
         "Options|Editing" => "Redagavimas",
         "Options…" => "Parinktys…",
         "Or select a category:" => "Arba pasirinkite kategoriją:",
@@ -1996,7 +2077,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Proofing" => "Teksto tikrinimas",
         "Properties…" => "Ypatybės…",
         "Protect" => "Apsaugoti",
-        "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => "Apsaugoti darbaknygės struktūrą (negalima pridėti, perkelti, pervadinti, slėpti ar naikinti darbalapių).",
+        "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => {
+            "Apsaugoti darbaknygės struktūrą (negalima pridėti, perkelti, pervadinti, slėpti ar naikinti darbalapių)."
+        }
         "Purple" => "Violetinė",
         "Pythagoras" => "Pitagoras",
         "Python Mode" => "Python režimas",
@@ -2011,17 +2094,25 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Ran {count}." => "Paleista: {count}.",
         "Random Seed:" => "Atsitiktinių skaičių pradinis skaičius:",
         "Range:" => "Diapazonas:",
-        "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => "Diapazonai, kuriuos galima redaguoti apsaugojus darbalapį:\nDiapazonų dar nėra.",
+        "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => {
+            "Diapazonai, kuriuos galima redaguoti apsaugojus darbalapį:\nDiapazonų dar nėra."
+        }
         "Read Range" => "Skaityti diapazoną",
         "Real name" => "Tikrasis vardas",
-        "Recalculate formulas automatically when workbook values or formulas change." => "Automatiškai perskaičiuoti formules, kai pasikeičia darbaknygės reikšmės arba formulės.",
-        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => "Automatiškai perskaičiuoti formules. Kas būtų, jeigu analizės duomenų lentelės šiuo metu yra momentinės kopijos; paleiskite Duomenų lentelę dar kartą, kad jas atnaujintumėte.",
+        "Recalculate formulas automatically when workbook values or formulas change." => {
+            "Automatiškai perskaičiuoti formules, kai pasikeičia darbaknygės reikšmės arba formulės."
+        }
+        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => {
+            "Automatiškai perskaičiuoti formules. Kas būtų, jeigu analizės duomenų lentelės šiuo metu yra momentinės kopijos; paleiskite Duomenų lentelę dar kartą, kad jas atnaujintumėte."
+        }
         "Recent Colors" => "Neseniai naudotos spalvos",
         "Recently Used" => "Neseniai naudota",
         "Recommended PivotTables" => "Rekomenduojamos suvestinės lentelės",
         "Record Actions" => "Įrašyti veiksmus",
         "Record Macro" => "Įrašyti makrokomandą",
-        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => "Įrašyti veiksmus pagal langelius, pasirinktus įrašymo pradžioje, kad makrokomanda veiktų su kitais duomenimis",
+        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => {
+            "Įrašyti veiksmus pagal langelius, pasirinktus įrašymo pradžioje, kad makrokomanda veiktų su kitais duomenimis"
+        }
         "Record your actions as a macro" => "Įrašyti veiksmus kaip makrokomandą",
         "Recording" => "Įrašymas",
         "Recording stopped" => "Įrašymas sustabdytas",
@@ -2044,7 +2135,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Rename Sheet…" => "Pervadinti darbalapį…",
         "Reopen" => "Atverti iš naujo",
         "Repeat for each {what} of {over}" => "Kartoti kiekvienam {what} iš {over}",
-        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => "Kartotinai skaičiuoti žiedines nuorodas, kol rezultatai konverguos arba bus pasiekta iteracijų riba. Įjunkite tik sąmoningai naudodami žiedines formules.",
+        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => {
+            "Kartotinai skaičiuoti žiedines nuorodas, kol rezultatai konverguos arba bus pasiekta iteracijų riba. Įjunkite tik sąmoningai naudodami žiedines formules."
+        }
         "Reply" => "Atsakyti",
         "Reply…" => "Atsakyti…",
         "Report Layout|Outline" => "Kontūras",
@@ -2058,7 +2151,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Resolve Thread" => "Išspręsti giją",
         "Resolved" => "Išspręsta",
         "Result" => "Rezultatas",
-        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => "Grįžkite į pradinį darbalapį, kad įterptumėte šį paveikslėlį, arba atšaukite ir pasirinkite kitą langelį.",
+        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => {
+            "Grįžkite į pradinį darbalapį, kad įterptumėte šį paveikslėlį, arba atšaukite ir pasirinkite kitą langelį."
+        }
         "Reverse the order" => "Apversti tvarką",
         "Ribbon Tab" => "Juostos skirtukas",
         "Right Border" => "Dešinioji kraštinė",
@@ -2090,9 +2185,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save a copy as" => "Įrašyti kopiją kaip",
         "Save as Web Page" => "Įrašyti kaip tinklalapį",
         "Save as Web Page…" => "Įrašyti kaip tinklalapį…",
-        "Save changes automatically to .xlsx workbooks that already have a file path." => "Automatiškai įrašyti pakeitimus į .xlsx darbaknyges, kurios jau turi failo kelią.",
+        "Save changes automatically to .xlsx workbooks that already have a file path." => {
+            "Automatiškai įrašyti pakeitimus į .xlsx darbaknyges, kurios jau turi failo kelią."
+        }
         "Save changes to macro “{name}”?" => "Įrašyti makrokomandos „{name}“ pakeitimus?",
-        "Save or close your open work first; the update restarts the app." => "Pirmiausia įrašykite arba uždarykite atvertus failus; naujinimas iš naujo paleis programą.",
+        "Save or close your open work first; the update restarts the app." => {
+            "Pirmiausia įrašykite arba uždarykite atvertus failus; naujinimas iš naujo paleis programą."
+        }
         "Saved macro “{name}” ({count})" => "Įrašyta makrokomanda „{name}“ ({count})",
         "Scale to Fit" => "Pritaikyti mastelį",
         "Scale with Document" => "Keisti mastelį kartu su dokumentu",
@@ -2120,8 +2219,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Select a chart to format it." => "Pasirinkite diagramą, kurią norite formatuoti.",
         "Select a printer" => "Pasirinkti spausdintuvą",
         "Select a step to see its settings." => "Pasirinkite veiksmą, kad pamatytumėte jo parametrus.",
-        "Select a timeline column and a values column for the forecast." => "Pasirinkite laiko juostos stulpelį ir reikšmių stulpelį prognozei sudaryti.",
-        "Select an available printer in File > Print before submitting." => "Prieš siųsdami užduotį pasirinkite galimą spausdintuvą meniu Failas > Spausdinti.",
+        "Select a timeline column and a values column for the forecast." => {
+            "Pasirinkite laiko juostos stulpelį ir reikšmių stulpelį prognozei sudaryti."
+        }
+        "Select an available printer in File > Print before submitting." => {
+            "Prieš siųsdami užduotį pasirinkite galimą spausdintuvą meniu Failas > Spausdinti."
+        }
         "Select data for the chart first." => "Pirmiausia pasirinkite diagramos duomenis.",
         "Select locked cells" => "Pasirinkti užrakintus langelius",
         "Select unlocked cells" => "Pasirinkti atrakintus langelius",
@@ -2162,12 +2265,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show Zeros" => "Rodyti nulius",
         "Show horizontal scroll bar" => "Rodyti horizontalią slinkties juostą",
         "Show matching rows in place" => "Rodyti atitinkančias eilutes jų vietoje",
-        "Show or hide the formula bar used to view and edit the active cell." => "Rodyti arba slėpti formulių juostą, skirtą aktyvaus langelio peržiūrai ir redagavimui.",
+        "Show or hide the formula bar used to view and edit the active cell." => {
+            "Rodyti arba slėpti formulių juostą, skirtą aktyvaus langelio peržiūrai ir redagavimui."
+        }
         "Show sheet tabs" => "Rodyti darbalapių skirtukus",
         "Show vertical scroll bar" => "Rodyti vertikalią slinkties juostą",
         "Shrink to Fit" => "Sutraukti, kad tilptų",
         "Simplex LP" => "Simplex LP",
-        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => "Simplex LP: tiesiniams modeliams; sveikųjų skaičių ir dvejetainiai apribojimai sprendžiami šakų ir ribų metodu.",
+        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => {
+            "Simplex LP: tiesiniams modeliams; sveikųjų skaičių ir dvejetainiai apribojimai sprendžiami šakų ir ribų metodu."
+        }
         "Slate" => "Šiferio pilka",
         "Slider" => "Slankiklis",
         "Solver Reports" => "Solver ataskaitos",
@@ -2196,7 +2303,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Step Into" => "Žingsnis į vidų",
         "Step {path} · {title}" => "Veiksmas {path} · {title}",
         "Steps" => "Veiksmai",
-        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => "Šie veiksmai vykdomi, kai If sąlyga yra {cond}. Pridėti veiksmą įterpia veiksmą į šią šaką.",
+        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => {
+            "Šie veiksmai vykdomi, kai If sąlyga yra {cond}. Pridėti veiksmą įterpia veiksmą į šią šaką."
+        }
         "Stock" => "Akcijų diagrama",
         "Stop Action" => "Stabdyti veiksmą",
         "Stop Recording" => "Stabdyti įrašymą",
@@ -2238,10 +2347,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Text to Columns…" => "Tekstą į stulpelius…",
         "Text:" => "Tekstas:",
         "That undo group has already ended." => "Ši anuliavimo grupė jau baigėsi.",
-        "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => "Evoliuciniam metodui reikia nustatyti kiekvieno kintamojo langelio apatinę ir viršutinę ribas (pvz., apribojimą \"A1:A3 <= 10\") arba nurodyti requireBounds: false.",
-        "The Limits report doesn't apply to models with integer or binary constraints." => "Ribų ataskaita netaikoma modeliams su sveikųjų skaičių arba dvejetainiais apribojimais.",
+        "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => {
+            "Evoliuciniam metodui reikia nustatyti kiekvieno kintamojo langelio apatinę ir viršutinę ribas (pvz., apribojimą \"A1:A3 <= 10\") arba nurodyti requireBounds: false."
+        }
+        "The Limits report doesn't apply to models with integer or binary constraints." => {
+            "Ribų ataskaita netaikoma modeliams su sveikųjų skaičių arba dvejetainiais apribojimais."
+        }
         "The Limits report is available for Simplex LP and GRG Nonlinear." => "Ribų ataskaita galima naudojant Simplex LP ir GRG nelinijinį metodą.",
-        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => "Suvestinės lentelės lauko pavadinimas netinkamas. Norint ją sukurti, duomenys turi būti pateikti kaip sąrašas su pavadintais stulpeliais.",
+        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => {
+            "Suvestinės lentelės lauko pavadinimas netinkamas. Norint ją sukurti, duomenys turi būti pateikti kaip sąrašas su pavadintais stulpeliais."
+        }
         "The PivotTable report is out of date. Refresh it first." => "Suvestinės lentelės ataskaita pasenusi. Pirmiausia ją atnaujinkite.",
         "The PivotTable report is too large." => "Suvestinės lentelės ataskaita per didelė.",
         "The PivotTable report will not fit on the sheet." => "Suvestinės lentelės ataskaita netilps darbalapyje.",
@@ -2271,7 +2386,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "chart {target} has no supported plot and was skipped" => "Diagrama {target} neturi palaikomo grafiko ir buvo praleista",
         "check" => "pažymėti",
         "choose a valid PNG or JPEG picture" => "Pasirinkite tinkamą PNG arba JPEG paveikslėlį",
-        "choose at least one of summary, confidence, kthLargest or kthSmallest" => "Pasirinkite bent vieną: suvestinę, patikimumą, k-tąją didžiausią arba k-tąją mažiausią reikšmę",
+        "choose at least one of summary, confidence, kthLargest or kthSmallest" => {
+            "Pasirinkite bent vieną: suvestinę, patikimumą, k-tąją didžiausią arba k-tąją mažiausią reikšmę"
+        }
         "close" => "uždaryti",
         "colorful" => "spalvota",
         "column" => "stulpelis",
@@ -2359,7 +2476,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "missing the constraint's right side" => "Nenurodyta dešinioji apribojimo pusė",
         "mode must be moveAndSize, moveOnly or absolute" => "Režimas turi būti moveAndSize, moveOnly arba absolute",
         "monochrome" => "vienspalvis",
-        "multi-area charts require a text category column followed by equal-height series columns" => "Kelių sričių diagramoms reikia tekstinio kategorijų stulpelio, po kurio eina vienodo aukščio duomenų sekų stulpeliai",
+        "multi-area charts require a text category column followed by equal-height series columns" => {
+            "Kelių sričių diagramoms reikia tekstinio kategorijų stulpelio, po kurio eina vienodo aukščio duomenų sekų stulpeliai"
+        }
         "multi-area series columns require headers" => "Kelių sričių duomenų sekų stulpeliams būtinos antraštės",
         "new workbook|Book" => "Nauja darbaknygė|Darbaknygė",
         "new workbook|Sheet" => "Nauja darbaknygė|Lapas",
@@ -2414,7 +2533,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "save" => "įrašyti",
         "scatter" => "sklaidos diagrama",
         "script" => "scenarijus",
-        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => "Šios darbaknygės scenarijai gauti iš failo ir yra išjungti; pirmiausia patvirtinkite darbaknygę (View › Macros pasirinkite Trust Scripts, Alt+F8; `automate.trustScripts` arba `trusted: true`)",
+        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => {
+            "Šios darbaknygės scenarijai gauti iš failo ir yra išjungti; pirmiausia patvirtinkite darbaknygę (View › Macros pasirinkite Trust Scripts, Alt+F8; `automate.trustScripts` arba `trusted: true`)"
+        }
         "search" => "ieškoti",
         "select a cell in a table" => "Pasirinkite lentelės langelį",
         "selection too large" => "Pažymėta sritis per didelė",
@@ -2445,7 +2566,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "the report is too large" => "Ataskaita per didelė",
         "the shape is not a text box" => "Ši figūra nėra teksto laukelis",
         "the sources are too large" => "Šaltiniai per dideli",
-        "the symbol can't contain a quote, a backslash or a control character" => "Simbolyje negali būti kabutės, pasvirkščiojo brūkšnio ar valdymo simbolio",
+        "the symbol can't contain a quote, a backslash or a control character" => {
+            "Simbolyje negali būti kabutės, pasvirkščiojo brūkšnio ar valdymo simbolio"
+        }
         "the table has no columns" => "Lentelėje nėra stulpelių",
         "the table needs at least two rows and two columns" => "Lentelei reikia bent dviejų eilučių ir dviejų stulpelių",
         "the target must contain the source in one of its corners" => "Tikslas turi apimti šaltinį viename iš savo kampų",
@@ -2462,7 +2585,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "too many sort levels (64 max)" => "Per daug rikiavimo lygių (daugiausia 64)",
         "too many sources (255 max)" => "Per daug šaltinių (daugiausia 255)",
         "trace" => "sekti",
-        "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => "Tendencijų linijoms reikia 2D stulpelinės, juostinės, linijinės, sritinės, sklaidos arba burbulinės diagramos duomenų sekos",
+        "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => {
+            "Tendencijų linijoms reikia 2D stulpelinės, juostinės, linijinės, sritinės, sklaidos arba burbulinės diagramos duomenų sekos"
+        }
         "true" => "teisinga",
         "unbalanced [" => "Nesuderinta [",
         "unexpected character `{character}`" => "Netikėtas simbolis `{character}`",
@@ -2474,12 +2599,20 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "value" => "reikšmė",
         "value is not in the column" => "Reikšmės nėra stulpelyje",
         "v{from} to {to}" => "v{from}–{to}",
-        "{app} {version} is available with the latest features and bug fixes." => "Yra prieinama {app} {version} versija su naujausiomis funkcijomis ir klaidų pataisymais.",
+        "{app} {version} is available with the latest features and bug fixes." => {
+            "Yra prieinama {app} {version} versija su naujausiomis funkcijomis ir klaidų pataisymais."
+        }
         "{asked} already holds data. Replace it with the model?" => "{asked} jau yra duomenų. Pakeisti juos modeliu?",
-        "{cell} for {key} names a sheet other than the one this command works on" => "{key} nurodytas {cell} priklauso kitam lapui nei tas, su kuriuo veikia ši komanda",
+        "{cell} for {key} names a sheet other than the one this command works on" => {
+            "{key} nurodytas {cell} priklauso kitam lapui nei tas, su kuriuo veikia ši komanda"
+        }
         "{contributors} contributors · {commits} commits" => "Bendraautorių: {contributors} · Pakeitimų: {commits}",
-        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => "Prieinamos {count} sistemos komandos. Žr. docs/mcp.md ir docs/control-protocol.md.",
-        "{count} items in this file were handled differently. First: {warning}" => "Šiame faile kitaip apdorota elementų: {count}. Pirmasis įspėjimas: {warning}",
+        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => {
+            "Prieinamos {count} sistemos komandos. Žr. docs/mcp.md ir docs/control-protocol.md."
+        }
+        "{count} items in this file were handled differently. First: {warning}" => {
+            "Šiame faile kitaip apdorota elementų: {count}. Pirmasis įspėjimas: {warning}"
+        }
         "{family} table style {number}" => "{family} lentelės stilius {number}",
         "{file}, Page 1" => "{file}, 1 puslapis",
         "{function} has too few arguments. Use {signature}" => "Funkcijai {function} pateikta per mažai argumentų. Naudokite {signature}",
@@ -2512,15 +2645,23 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The cell being edited can't be entered." => "Negalima įrašyti redaguojamame langelyje.",
         "The cell has no formula." => "Langelyje nėra formulės.",
         "The cell or chart you're trying to change is on a protected sheet." => "Keičiamas langelis arba diagrama yra apsaugotame darbalapyje.",
-        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => "Keičiamas langelis yra apsaugotame darbalapyje, kuriame jo pasirinkti neleidžiama.",
+        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => {
+            "Keičiamas langelis yra apsaugotame darbalapyje, kuriame jo pasirinkti neleidžiama."
+        }
         "The cell you're trying to change is on a protected sheet." => "Keičiamas langelis yra apsaugotame darbalapyje.",
         "The chart no longer exists." => "Diagrama nebeegzistuoja.",
-        "The consolidated data doesn't fit below and right of the destination." => "Apibendrinti duomenys netelpa žemiau ir dešinėje nuo paskirties vietos.",
-        "The constraint's two sides must be the same size (or the right side one cell)." => "Abi apribojimo pusės turi būti vienodo dydžio (arba dešinę pusę turi sudaryti vienas langelis).",
+        "The consolidated data doesn't fit below and right of the destination." => {
+            "Apibendrinti duomenys netelpa žemiau ir dešinėje nuo paskirties vietos."
+        }
+        "The constraint's two sides must be the same size (or the right side one cell)." => {
+            "Abi apribojimo pusės turi būti vienodo dydžio (arba dešinę pusę turi sudaryti vienas langelis)."
+        }
         "The control is gone." => "Valdiklio nebėra.",
         "The copied cells don't fit on the sheet at this position." => "Nukopijuoti langeliai šioje vietoje netelpa darbalapyje.",
         "The copied sheet no longer exists." => "Nukopijuotas darbalapis nebeegzistuoja.",
-        "The copy area is the whole sheet; there is no room to insert it." => "Kopijavimo sritis apima visą darbalapį, todėl nėra vietos jai įterpti.",
+        "The copy area is the whole sheet; there is no room to insert it." => {
+            "Kopijavimo sritis apima visą darbalapį, todėl nėra vietos jai įterpti."
+        }
         "The cut area doesn't fit at this position; nothing was moved." => "Iškirpta sritis šioje vietoje netelpa; niekas neperkelta.",
         "The cut rows or columns can't be inserted inside themselves." => "Iškirptų eilučių arba stulpelių negalima įterpti į juos pačius.",
         "The damping factor must be between 0 and 1." => "Slopinimo koeficientas turi būti nuo 0 iki 1.",
@@ -2528,34 +2669,56 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The file is empty." => "Failas tuščias.",
         "The fill is too large." => "Užpildymo sritis per didelė.",
         "The forecast end must be after the last point of the timeline." => "Prognozės pabaiga turi būti vėlesnė už paskutinį laiko juostos tašką.",
-        "The forecast start needs at least two values before it to fit the forecast." => "Prieš prognozės pradžią turi būti bent dvi reikšmės, kad būtų galima sudaryti prognozę.",
+        "The forecast start needs at least two values before it to fit the forecast." => {
+            "Prieš prognozės pradžią turi būti bent dvi reikšmės, kad būtų galima sudaryti prognozę."
+        }
         "The formula has an unterminated field name." => "Formulės lauko pavadinimas neužbaigtas.",
         "The formula has an unterminated text value." => "Formulės teksto reikšmė neužbaigta.",
         "The formula is empty." => "Formulė tuščia.",
         "The formula is too long." => "Formulė per ilga.",
-        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => "Antraštės turi likti toje pačioje eilutėje, o galutinis lentelės diapazonas turi persidengti su pradiniu.",
+        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => {
+            "Antraštės turi likti toje pačioje eilutėje, o galutinis lentelės diapazonas turi persidengti su pradiniu."
+        }
         "The input range holds no numbers." => "Įvesties diapazone nėra skaičių.",
-        "The interval must be a whole number from 1 to the number of data points." => "Intervalas turi būti sveikasis skaičius nuo 1 iki duomenų taškų skaičiaus.",
+        "The interval must be a whole number from 1 to the number of data points." => {
+            "Intervalas turi būti sveikasis skaičius nuo 1 iki duomenų taškų skaičiaus."
+        }
         "The macro failed; nothing was changed." => "Makrokomanda nepavyko; niekas nepakeista.",
-        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => "Makrokomanda „{name}“ yra darbaknygėje „{book}“. Grįžkite į ją, kad galėtumėte įrašyti, tikrinti arba vykdyti makrokomandą.",
+        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => {
+            "Makrokomanda „{name}“ yra darbaknygėje „{book}“. Grįžkite į ją, kad galėtumėte įrašyti, tikrinti arba vykdyti makrokomandą."
+        }
         "The model was loaded." => "Modelis įkeltas.",
         "The name entered already exists. Enter a unique name." => "Įvestas pavadinimas jau naudojamas. Įveskite unikalų pavadinimą.",
         "The name that you entered is not valid." => "Įvestas pavadinimas netinkamas.",
         "The number must be between 1 and 409." => "Skaičius turi būti nuo 1 iki 409.",
         "The objective cell must contain a formula." => "Tikslo langelyje turi būti formulė.",
         "The objective must be a single cell." => "Tikslas turi būti vienas langelis.",
-        "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => "Parametrai turi būti JSON objektas, pvz., {\"range\": \"A1:B2\"}.",
+        "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => {
+            "Parametrai turi būti JSON objektas, pvz., {\"range\": \"A1:B2\"}."
+        }
         "The password you supplied is not correct." => "Įvestas slaptažodis neteisingas.",
         "The print command did not produce a PDF." => "Spausdinimo komanda nesukūrė PDF failo.",
-        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => "Klausimas buvo apie „{book}“, tačiau ši darbaknygė nebėra aktyvi, todėl nieko nebuvo atlikta.",
-        "The ranges the macro works on. Each is checked before the macro runs." => "Diapazonai, su kuriais veikia makrokomanda. Kiekvienas jų patikrinamas prieš vykdant makrokomandą.",
-        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => "Nuoroda netinkama. Pasirinkite langelį diapazone su pavadintais stulpeliais arba perduokite `source`.",
-        "The report doesn't fit on the sheet below and right of the output cell." => "Ataskaita netelpa darbalapyje žemiau ir dešinėje nuo išvesties langelio.",
+        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => {
+            "Klausimas buvo apie „{book}“, tačiau ši darbaknygė nebėra aktyvi, todėl nieko nebuvo atlikta."
+        }
+        "The ranges the macro works on. Each is checked before the macro runs." => {
+            "Diapazonai, su kuriais veikia makrokomanda. Kiekvienas jų patikrinamas prieš vykdant makrokomandą."
+        }
+        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => {
+            "Nuoroda netinkama. Pasirinkite langelį diapazone su pavadintais stulpeliais arba perduokite `source`."
+        }
+        "The report doesn't fit on the sheet below and right of the output cell." => {
+            "Ataskaita netelpa darbalapyje žemiau ir dešinėje nuo išvesties langelio."
+        }
         "The selection when the button is pressed" => "Pasirinkimas mygtuko paspaudimo metu",
-        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => "Darbalapis apsaugotas slaptažodžiu. Pirmiausia panaikinkite apsaugą (Peržiūra › Panaikinti darbalapio apsaugą).",
+        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => {
+            "Darbalapis apsaugotas slaptažodžiu. Pirmiausia panaikinkite apsaugą (Peržiūra › Panaikinti darbalapio apsaugą)."
+        }
         "The text box's worksheet is no longer active." => "Teksto lauko darbalapis nebėra aktyvus.",
         "The timeline needs at least two points a constant step apart." => "Laiko juostai reikia bent dviejų taškų, išdėstytų vienodais intervalais.",
-        "The update is installed. Close {app} to finish; it restarts by itself." => "Naujinimas įdiegtas. Uždarykite {app}, kad užbaigtumėte; programa pati pasileis iš naujo.",
+        "The update is installed. Close {app} to finish; it restarts by itself." => {
+            "Naujinimas įdiegtas. Uždarykite {app}, kad užbaigtumėte; programa pati pasileis iš naujo."
+        }
         "The variable cells must be a reference like B2:B4." => "Kintamųjų langeliai turi būti nurodyti nuoroda, pvz., B2:B4.",
         "The variable cells must be on the objective cell's sheet." => "Kintamųjų langeliai turi būti tame pačiame darbalapyje kaip tikslo langelis.",
         "The web version is always the latest release." => "Žiniatinklio versija visada yra naujausia.",
@@ -2582,29 +2745,55 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Thick Bottom Border" => "Stora apatinė kraštinė",
         "Thick Outside Borders" => "Storos išorinės kraštinės",
         "This action won't work on multiple selections." => "Šis veiksmas neveikia pasirinkus kelis diapazonus.",
-        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => "Ši makrokomanda yra „{title}“. Grįžkite į ją, kad galėtumėte redaguoti, tikrinti arba vykdyti makrokomandą.",
-        "This operation isn't allowed: it would shift cells in a table on your worksheet." => "Ši operacija neleidžiama: ji perkeltų langelius darbalapio lentelėje.",
+        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => {
+            "Ši makrokomanda yra „{title}“. Grįžkite į ją, kad galėtumėte redaguoti, tikrinti arba vykdyti makrokomandą."
+        }
+        "This operation isn't allowed: it would shift cells in a table on your worksheet." => {
+            "Ši operacija neleidžiama: ji perkeltų langelius darbalapio lentelėje."
+        }
         "This rule type isn't available yet." => "Šio tipo taisyklė dar nepasiekiama.",
         "This sheet" => "Šis darbalapis",
         "This sheet has no saved Solver model." => "Šiame darbalapyje nėra įrašyto Solver modelio.",
-        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => "Šioje darbaknygėje taip pat yra VBA projektas. GridCraft jį išsaugo, bet nevykdo.",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => "Ši darbaknygė prašo atverti toliau nurodytą adresą. Saitai gali nukreipti į pavojingas svetaines arba paleisti kitas programas; atverkite adresą tik jei pasitikite darbaknyge.",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => "Ši darbaknygė prašo atverti toliau nurodytą adresą. Saitai gali nukreipti į pavojingas svetaines arba paleisti kitas programas; atverkite adresą tik jei pasitikite darbaknyge.\n",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => "Ši darbaknygė prašo atverti toliau nurodytą adresą. Saitai gali nukreipti į pavojingas svetaines arba paleisti kitas programas; atverkite adresą tik jei pasitikite darbaknyge.\n\n",
-        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => "Šioje darbaknygėje yra VBA makrokomandų. GridCraft jas išsaugo nepakeistas, bet nevykdo.",
-        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => "Šioje darbaknygėje yra VBA makrokomandų. Išsaugant kaip .xlsm, GridCraft jas išsaugo, bet nevykdo.",
-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => "Šioje darbaknygėje yra suvestinė lentelė su skirtingų reikšmių skaičiavimo lauku. .xlsx faile jis saugomas kaip įprastas skaičiavimas su žyma, kurią perskaito tik GridCraft; atnaujinus lentelę kitoje programoje, laukas tampa įprastu skaičiavimu.",
+        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => {
+            "Šioje darbaknygėje taip pat yra VBA projektas. GridCraft jį išsaugo, bet nevykdo."
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => {
+            "Ši darbaknygė prašo atverti toliau nurodytą adresą. Saitai gali nukreipti į pavojingas svetaines arba paleisti kitas programas; atverkite adresą tik jei pasitikite darbaknyge."
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => {
+            "Ši darbaknygė prašo atverti toliau nurodytą adresą. Saitai gali nukreipti į pavojingas svetaines arba paleisti kitas programas; atverkite adresą tik jei pasitikite darbaknyge.\n"
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => {
+            "Ši darbaknygė prašo atverti toliau nurodytą adresą. Saitai gali nukreipti į pavojingas svetaines arba paleisti kitas programas; atverkite adresą tik jei pasitikite darbaknyge.\n\n"
+        }
+        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => {
+            "Šioje darbaknygėje yra VBA makrokomandų. GridCraft jas išsaugo nepakeistas, bet nevykdo."
+        }
+        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => {
+            "Šioje darbaknygėje yra VBA makrokomandų. Išsaugant kaip .xlsm, GridCraft jas išsaugo, bet nevykdo."
+        }
+        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+            "Šioje darbaknygėje yra suvestinė lentelė su skirtingų reikšmių skaičiavimo lauku. .xlsx faile jis saugomas kaip įprastas skaičiavimas su žyma, kurią perskaito tik GridCraft; atnaujinus lentelę kitoje programoje, laukas tampa įprastu skaičiavimu."
+        }
         "This workbook has no macros yet." => "Šioje darbaknygėje dar nėra makrokomandų.",
         "This workbook has no names to paste." => "Šioje darbaknygėje nėra įklijuotinų pavadinimų.",
-        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => "Nepavyko įkelti šios darbaknygės VBA makrokomandų, todėl jos pašalintos ir nebus įrašytame faile. Išsaugokite pradinį failą.",
+        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => {
+            "Nepavyko įkelti šios darbaknygės VBA makrokomandų, todėl jos pašalintos ir nebus įrašytame faile. Išsaugokite pradinį failą."
+        }
         "Tiled" => "Išklotinėmis",
         "Time:" => "Laikas:",
         "Times" => "Laikai",
         "Titles and Headings" => "Pavadinimai ir antraštės",
         "To do this, all the merged cells need to be the same size." => "Norint tai atlikti, visi sujungti langeliai turi būti vienodo dydžio.",
-        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => "Siekiant išvengti duomenų praradimo, užpildytų langelių negalima perkelti už darbalapio ribų.",
-        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => "Siekiant išvengti duomenų praradimo, langelių negalima perkelti už darbalapio ribų.",
-        "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => "Siekiant išvengti duomenų praradimo, stulpelių negalima perkelti už darbalapio ribų.",
+        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => {
+            "Siekiant išvengti duomenų praradimo, užpildytų langelių negalima perkelti už darbalapio ribų."
+        }
+        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => {
+            "Siekiant išvengti duomenų praradimo, langelių negalima perkelti už darbalapio ribų."
+        }
+        "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => {
+            "Siekiant išvengti duomenų praradimo, stulpelių negalima perkelti už darbalapio ribų."
+        }
         "Toggle Checkbox" => "Perjungti žymimąjį langelį",
         "Toggle Slicer Value" => "Perjungti duomenų filtro reikšmę",
         "Tokens" => "Tokenai",
@@ -2641,7 +2830,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Unique rows only" => "Tik unikalios eilutės",
         "Unprotect Sheet…" => "Panaikinti darbalapio apsaugą…",
         "Unprotect the sheet to change its edit ranges." => "Panaikinkite darbalapio apsaugą, kad galėtumėte keisti redaguojamus diapazonus.",
-        "Unsupported XLSB future-record and alternate-content blocks were skipped." => "Nepaisoma nepalaikomų būsimų XLSB įrašų ir alternatyvaus turinio blokų.",
+        "Unsupported XLSB future-record and alternate-content blocks were skipped." => {
+            "Nepaisoma nepalaikomų būsimų XLSB įrašų ir alternatyvaus turinio blokų."
+        }
         "Update" => "Atnaujinti",
         "Update and Restart" => "Atnaujinti ir paleisti iš naujo",
         "Use Relative References" => "Naudoti santykines nuorodas",
@@ -2655,7 +2846,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Vertical Borders" => "Vertikaliosios kraštinės",
         "Warning Text" => "Įspėjimo tekstas",
         "We couldn't find what you were looking for: {what}" => "Nepavyko rasti ieškoto elemento: {what}",
-        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => "Peržiūrėjome visus šalia pasirinkimo esančius duomenis, bet neradome šablono, pagal kurį būtų galima automatiškai užpildyti reikšmes.",
+        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => {
+            "Peržiūrėjome visus šalia pasirinkimo esančius duomenis, bet neradome šablono, pagal kurį būtų galima automatiškai užpildyti reikšmes."
+        }
         "What this means" => "Ką tai reiškia",
         "What's new" => "Kas naujo",
         "When results would land on cells that hold data:" => "Kai rezultatai būtų įrašyti į duomenų turinčius langelius:",
@@ -2671,8 +2864,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Workbook Views" => "Darbaknygės rodiniai",
         "Write a macro step by step" => "Kurti makrokomandą žingsnis po žingsnio",
         "Write a new macro with this name" => "Sukurti naują makrokomandą šiuo pavadinimu",
-        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => "Importuojami tik XLSB duomenys: formulės pakeičiamos išsaugotais rezultatais ir neperskaičiuojamos. Formatai, diagramos, paveikslėliai, makrokomandos ir kitos funkcijos neimportuojamos; datos, valiutos ir procentai gali būti rodomi kaip skaičiai. Įrašykite naują .xlsx failą; XLSB įrašyti negalima.",
-        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => "XLSB palaikomas tik duomenims importuoti. Įrašykite kaip .xlsx arba kitu palaikomu eksporto formatu.",
+        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => {
+            "Importuojami tik XLSB duomenys: formulės pakeičiamos išsaugotais rezultatais ir neperskaičiuojamos. Formatai, diagramos, paveikslėliai, makrokomandos ir kitos funkcijos neimportuojamos; datos, valiutos ir procentai gali būti rodomi kaip skaičiai. Įrašykite naują .xlsx failą; XLSB įrašyti negalima."
+        }
+        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => {
+            "XLSB palaikomas tik duomenims importuoti. Įrašykite kaip .xlsx arba kitu palaikomu eksporto formatu."
+        }
         "XLSB module sheets were skipped." => "Nepaisoma XLSB modulių darbalapių.",
         "XLSB non-worksheet sheets were skipped." => "Nepaisoma XLSB lapų, kurie nėra darbalapiai.",
         "You can't change part of an array." => "Negalima keisti tik dalies masyvo.",
@@ -2684,7 +2881,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`enableShowDetails` must be true or false" => "`enableShowDetails` turi būti true arba false",
         "`end` is not on the timeline" => "`end` nėra laiko juostoje",
         "`flip` is not supported: shapes have no flip state" => "`flip` nepalaikomas: figūros neturi apvertimo būsenos",
-        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => "`forecastStart` nėra laiko juostoje (tai istorijos taškas prieš paskutinį tašką)",
+        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => {
+            "`forecastStart` nėra laiko juostoje (tai istorijos taškas prieš paskutinį tašką)"
+        }
         "`id` must be a text box id" => "`id` turi būti teksto lauko ID",
         "`model` must be data.solver params" => "`model` turi būti data.solver parametrai",
         "`name` must be 1 to 255 characters" => "`name` turi būti nuo 1 iki 255 simbolių",
@@ -2692,15 +2891,21 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`printArea` must be a range like \"A1:F50\"" => "`printArea` turi būti diapazonas, pvz., \"A1:F50\"",
         "`reports` is empty (answer, limits)" => "`reports` tuščias (answer, limits)",
         "`reports` must be an array of answer and limits" => "`reports` turi būti answer ir limits masyvas",
-        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => "`seasonality` turi būti \"auto\", 0 (nėra) arba sezono trukmė nuo 2 iki 8 760",
+        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => {
+            "`seasonality` turi būti \"auto\", 0 (nėra) arba sezono trukmė nuo 2 iki 8 760"
+        }
         "`selected` is a list of item labels or null" => "`selected` turi būti elementų pavadinimų sąrašas arba null",
         "`text` is longer than 32,767 characters" => "`text` ilgesnis nei 32 767 simboliai",
         "`text` must be a string" => "`text` turi būti eilutė",
         "`to` must be a number" => "`to` turi būti skaičius",
         "`trusted` must be true or false" => "`trusted` turi būti true arba false",
-        "`{cell}` for `{key}` names a sheet other than the one this command works on" => "`{cell}` reikšmė, skirta `{key}`, nurodo kitą darbalapį nei tas, kuriame veikia ši komanda",
+        "`{cell}` for `{key}` names a sheet other than the one this command works on" => {
+            "`{cell}` reikšmė, skirta `{key}`, nurodo kitą darbalapį nei tas, kuriame veikia ši komanda"
+        }
         "a field object needs `field`" => "Lauko objektui reikia `field`",
-        "a histogram, waterfall, treemap… chart without its chart part was skipped" => "Nepaisoma histogramos, krioklio, medžio žemėlapio ar kitos diagramos, kurios diagramos dalies nėra.",
+        "a histogram, waterfall, treemap… chart without its chart part was skipped" => {
+            "Nepaisoma histogramos, krioklio, medžio žemėlapio ar kitos diagramos, kurios diagramos dalies nėra."
+        }
         "a linked (not embedded) picture was skipped" => "Nepaisoma susieto (neįdėto) paveikslėlio.",
         "a list validation needs `formula1`" => "Sąrašo tikrinimui reikia `formula1`",
         "a stroke needs at least two points" => "Linijai reikia bent dviejų taškų",
@@ -2726,8 +2931,108 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "by {developer}" => "pagal {developer}",
         "calculator" => "skaičiuotuvas",
         "cell" => "langelis",
-        "cell pictures are limited to 8192 pixels per side and 16 million pixels" => "Langelių paveikslėliai negali viršyti 8192 pikselių kiekvienoje kraštinėje ir 16 milijonų pikselių iš viso",
+        "cell pictures are limited to 8192 pixels per side and 16 million pixels" => {
+            "Langelių paveikslėliai negali viršyti 8192 pikselių kiekvienoje kraštinėje ir 16 milijonų pikselių iš viso"
+        }
         "cell pictures must be at most 16 MiB" => "Langelių paveikslėliai negali būti didesni nei 16 MiB",
+        "Update available" => "Yra naujinys",
+        "{app} {version} is available. You have {running}." => "Pasiekiama {app} {version} versija. Dabar naudojate {running}.",
+        "Restart to Update" => "Paleiskite iš naujo, kad atnaujintumėte",
+        "Save and Update" => "Įrašyti ir atnaujinti",
+        "Saving your work…" => "Įrašomas jūsų darbas…",
+        "All releases are listed at" => "Visi leidimai pateikti adresu",
+        "v{running} - {version}" => "v{running} - {version}",
+        "Installing…" => "Diegiama…",
+        "Check for Updates" => "Tikrinti, ar yra naujinimų",
+        "{app} {running} is the newest version." => "{app} {running} yra naujausia versija.",
+        "The update check failed." => "Nepavyko patikrinti, ar yra naujinimų.",
+        "GitHub's request limit was reached. Try again later." => "Pasiektas „GitHub“ užklausų limitas. Bandykite vėliau.",
+        "Check Now" => "Tikrinti dabar",
+        "Updates have not been checked yet." => "Naujinimai dar netikrinti.",
+        "Release Notes" => "Leidimo informacija",
+        "Update ready. Close {app} to install it." => "Naujinys paruoštas. Uždarykite {app}, kad jį įdiegtumėte.",
+        "{app} follows the version chosen in the launcher, so it does not update itself." => {
+            "{app} naudoja paleidimo priemonėje pasirinktą versiją, todėl pats neatnaujinamas."
+        }
+        "{app} updated to {version}." => "Programa „{app}“ atnaujinta į versiją {version}.",
+        "The update could not be installed: {reason}" => "Nepavyko įdiegti naujinio: {reason}",
+        "Paste Data" => "Įklijuoti duomenis",
+        "Import from Clipboard" => "Importuoti iš iškarpinės",
+        "The columns replace what is there." => "Stulpeliai pakeis esamą turinį.",
+        "Paste at:" => "Įklijuoti į:",
+        "Separator" => "Skyriklis",
+        "Other separator:" => "Kitas skyriklis:",
+        "Two-sided" => "Dvipusis",
+        "Long edge" => "Ilgoji kraštinė",
+        "Short edge" => "Trumpoji kraštinė",
+        "Print in grayscale" => "Spausdinti pilkumo atspalviais",
+        "Print Settings…" => "Spausdinimo parametrai…",
+        "set in Print Settings…" => "nustatyti spausdinimo parametruose…",
+        "Setup…" => "Sąranka…",
+        "Collate" => "Rikiuoti į komplektus",
+        "Save as PDF" => "Įrašyti kaip PDF",
+        "(default)" => "(numatytoji)",
+        "Search printers" => "Ieškoti spausdintuvų",
+        "No printers match." => "Nerasta tinkamų spausdintuvų.",
+        "No matches" => "Atitikmenų nėra",
+        "Run macro '{name}'? It {details}." => "Paleisti makrokomandą „{name}“? Ji {details}.",
+        "Macro Options" => "Makrokomandos parinktys",
+        "There's already data here. Do you want to replace it?" => "Čia jau yra duomenų. Ar norite juos pakeisti?",
+        "Use a letter from A to Z." => "Naudokite raidę nuo A iki Z.",
+        "Use a letter from A to Z for the shortcut." => "Spartiesiems klavišams naudokite raidę nuo A iki Z.",
+        "A macro is being debugged: stop it first (macro.debug {\"action\": \"stop\"})." => {
+            "Derinama makrokomanda: pirmiausia ją sustabdykite (macro.debug {\"action\": \"stop\"})."
+        }
+        "Add a step" => "Pridėti veiksmą",
+        "any" => "bet kuris",
+        "Ask (overwrite, shift down or shift right)" => "Klausti (perrašyti, perkelti žemyn arba į dešinę)",
+        "at least " => "mažiausiai ",
+        "at most " => "daugiausia ",
+        "Breakpoint {step}" => "Stabdymo taškas {step}",
+        "Change the command" => "Keisti komandą",
+        "Control: end the run with a message" => "Valdymas: baigti vykdymą pranešimu",
+        "Control: run steps once per row of a range" => "Valdymas: vykdyti veiksmus po kartą kiekvienai intervalo eilutei",
+        "Control: run steps when a cell meets a condition" => "Valdymas: vykdyti veiksmus, kai langelis atitinka sąlygą",
+        "Don't run" => "Nevykdyti",
+        "doesn't equal" => "nelygu",
+        "equals" => "lygu",
+        "If" => "Jei",
+        "is at least" => "yra ne mažiau kaip",
+        "is at most" => "yra ne daugiau kaip",
+        "is empty" => "yra tuščias",
+        "is greater than" => "yra daugiau už",
+        "is less than" => "yra mažiau už",
+        "isn't empty" => "nėra tuščias",
+        "Overwrite the data" => "Perrašyti duomenis",
+        "Repeat" => "Kartoti",
+        "Repeat for each row" => "Kartoti kiekvienai eilutei",
+        "runs {command}, which reads a file" => "paleidžia {command}, kuris skaito failą",
+        "runs {command}, which writes a file" => "paleidžia {command}, kuris įrašo failą",
+        "Shift the data down" => "Perkelti duomenis žemyn",
+        "Shift the data right" => "Perkelti duomenis į dešinę",
+        "Step {step}: {text}" => "Veiksmas {step}: {text}",
+        "Stop with message" => "Sustabdyti ir parodyti pranešimą",
+        "The macro step editor is waiting for a decision about unsaved changes. Answer it before closing anything else." => {
+            "Makrokomandos veiksmų rengyklė laukia sprendimo dėl neįrašytų pakeitimų. Atsakykite prieš uždarydami ką nors kita."
+        }
+        "The macro step editor has unsaved steps: save them or close the editor in its window." => {
+            "Makrokomandos veiksmų rengyklėje yra neįrašytų veiksmų: įrašykite juos arba uždarykite rengyklę jos lange."
+        }
+        "The window that was closing has closed already; nothing else was closed." => {
+            "Uždaromas langas jau uždarytas; daugiau niekas nebuvo uždaryta."
+        }
+        "came with a workbook you opened" => "buvo pateikta su jūsų atverta darbaknyge",
+        "{branch} branch {step}" => "{branch} šaka {step}",
+        "a macro is undone as one step after it runs" => "paleidus makrokomandą, ją galima atšaukti kaip vieną veiksmą",
+        "macros don't change the app" => "makrokomandos nekeičia programos",
+        "macros don't open, hide or show windows" => "makrokomandos neatidaro, neslepia ir nerodo langų",
+        "macros don't open, save, close or create workbooks" => "makrokomandos neatidaro, neįrašo, neuždaro ir nesukuria darbaknygių",
+        "macros don't press form controls" => "makrokomandos nespaudžia formų valdiklių",
+        "macros don't record or run scripts or other macros" => "makrokomandos neįrašo ir nevykdo scenarijų ar kitų makrokomandų",
+        "macros don't switch windows" => "makrokomandos nepersijungia tarp langų",
+        "reads a file" => "skaito failą",
+        "writes a file" => "įrašo failą",
+        "Print settings" => "Spausdinimo parametrai",
         _ => return None,
     })
 }

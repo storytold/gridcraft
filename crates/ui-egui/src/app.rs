@@ -365,6 +365,8 @@ mod lifecycle_tests {
         app.run_or_alert("insert.table", json!({"range": "A1:A2", "header": true}));
         let col = CellRef::parse("A1").unwrap();
         assert_eq!(app.session.active().unwrap().wb.active().unwrap().value(col).display(), "Столбец1");
+        app.run_or_alert("edit.clearContents", json!({"range": "A1"}));
+        assert_eq!(app.session.active().unwrap().wb.active().unwrap().value(col).display(), "Столбец1");
 
         app.run_or_alert("home.insertSheet", json!({}));
         assert_eq!(app.session.active().unwrap().wb.active().unwrap().name, "Лист2");

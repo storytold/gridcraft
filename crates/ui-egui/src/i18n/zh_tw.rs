@@ -2367,7 +2367,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "100% Stacked Line with Markers" => "100% 堆疊折線圖含資料標記",
         "2-Color Scale" => "雙色刻度",
         "3-Color Scale" => "三色刻度",
-        "@{login}: {prs} PRs, {commits} commits, +{added} / −{deleted} lines (Δ {delta}), +{binary_added} / −{binary_deleted} binary assets, {first} – {last}" => "@{login}：{prs} 個 PR、{commits} 次提交、+{added} / −{deleted} 行 (Δ {delta})、+{binary_added} / −{binary_deleted} 個二進位資產，{first} – {last}",
+        "@{login}: {prs} PRs, {commits} commits, +{added} / −{deleted} lines (Δ {delta}), +{binary_added} / −{binary_deleted} binary assets, {first} – {last}" => {
+            "@{login}：{prs} 個 PR、{commits} 次提交、+{added} / −{deleted} 行 (Δ {delta})、+{binary_added} / −{binary_deleted} 個二進位資產，{first} – {last}"
+        }
         "A calculated field can't use Distinct Count." => "計算欄位不能使用「相異計數」。",
         "Above/Below Average" => "高於/低於平均值",
         "Abs" => "絕對值",
@@ -2405,7 +2407,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Circular References:" => "循環參照：",
         "Circular References: {cell}" => "循環參照：{cell}",
         "Click once to follow. Click and hold to select this cell." => "按一下即可追蹤。按住即可選取此儲存格。",
-        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => "請先關閉巨集步驟編輯器：它會保留視窗直到自行關閉，以免遺失步驟和偵錯執行狀態。",
+        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
+            "請先關閉巨集步驟編輯器：它會保留視窗直到自行關閉，以免遺失步驟和偵錯執行狀態。"
+        }
         "Code Editor" => "程式碼編輯器",
         "Collapse Ribbon" => "摺疊功能區",
         "Column {number}" => "欄 {number}",
@@ -2422,7 +2426,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Count Numbers" => "計算數字個數",
         "Count: {n}" => "計數：{n}",
         "Current value:" => "目前值：",
-        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => "將相依公式的更新延後至「立即計算」或「計算工作表」。您編輯的公式仍會立即計算。",
+        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => {
+            "將相依公式的更新延後至「立即計算」或「計算工作表」。您編輯的公式仍會立即計算。"
+        }
         "Delete Columns" => "刪除欄",
         "Delete the selected step" => "刪除選取的步驟",
         "Delta" => "差異",
@@ -2576,14 +2582,18 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Quit GridCraft" => "結束 GridCraft",
         "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => "工作表受保護時仍可編輯的範圍：\n尚無範圍。",
         "Recalculate formulas automatically when workbook values or formulas change." => "活頁簿中的值或公式變更時，自動重新計算公式。",
-        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => "自動重新計算公式。目前「假設分析」資料表是快照；請再次執行「資料表」以更新。",
+        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => {
+            "自動重新計算公式。目前「假設分析」資料表是快照；請再次執行「資料表」以更新。"
+        }
         "Regional format" => "地區格式",
         "Rel" => "相對參照",
         "Remove Duplicates…" => "移除重複項目…",
         "Remove Hyperlink" => "移除超連結",
         "Remove level" => "移除層級",
         "Rename Sheet…" => "重新命名工作表…",
-        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => "重複計算循環參照，直到結果收斂或達到反覆運算上限。僅在刻意使用循環公式時啟用。",
+        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => {
+            "重複計算循環參照，直到結果收斂或達到反覆運算上限。僅在刻意使用循環公式時啟用。"
+        }
         "Report Layout|Outline" => "報表版面配置|大綱格式",
         "Require Bounds on Variables" => "變數必須設定界限",
         "Resize formula bar" => "調整公式列大小",
@@ -2629,7 +2639,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "TRUE or FALSE" => "TRUE 或 FALSE",
         "Text to Columns…" => "文字分欄…",
         "Text:" => "文字：",
-        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => "樞紐分析表欄位名稱無效。若要建立樞紐分析表，資料必須以清單方式整理，且各欄均有標籤。",
+        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => {
+            "樞紐分析表欄位名稱無效。若要建立樞紐分析表，資料必須以清單方式整理，且各欄均有標籤。"
+        }
         "The PivotTable report is out of date. Refresh it first." => "樞紐分析表報表已過期。請先重新整理。",
         "The PivotTable report is too large." => "樞紐分析表報表太大。",
         "The PivotTable report will not fit on the sheet." => "樞紐分析表報表無法容納於工作表中。",
@@ -2641,16 +2653,26 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The formula is too long." => "公式太長。",
         "The model was loaded." => "已載入模型。",
         "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => "參數必須是 JSON 物件，例如 {\"range\": \"A1:B2\"}。",
-        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => "參照無效。請選取含有標籤欄的範圍內儲存格，或傳入 `source`。",
+        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => {
+            "參照無效。請選取含有標籤欄的範圍內儲存格，或傳入 `source`。"
+        }
         "The selection when the button is pressed" => "按下按鈕時的選取範圍",
         "The update is installed. Close {app} to finish; it restarts by itself." => "更新已安裝。請關閉 {app} 以完成更新；應用程式會自行重新啟動。",
         "The web version is always the latest release." => "網頁版一律是最新版本。",
         "There's a problem with this formula:" => "此公式有問題：",
         "This rule type isn't available yet." => "此規則類型尚未提供。",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => "此活頁簿要求開啟下方網址。連結可能導向有害網站或啟動其他程式：只有在信任此活頁簿時才開啟。\n",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => "此活頁簿要求開啟下方網址。連結可能導向有害網站或啟動其他程式：只有在信任此活頁簿時才開啟。\n\n",
-        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => "此活頁簿包含巨集。GridCraft 儲存時會保留巨集，但不會執行。",
-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => "此活頁簿的樞紐分析表包含「相異計數」值欄位。在 .xlsx 檔案中，它會儲存為一般計數並附帶只有 GridCraft 能讀取的標記，因此重新整理時會將其轉為一般計數。",
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => {
+            "此活頁簿要求開啟下方網址。連結可能導向有害網站或啟動其他程式：只有在信任此活頁簿時才開啟。\n"
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => {
+            "此活頁簿要求開啟下方網址。連結可能導向有害網站或啟動其他程式：只有在信任此活頁簿時才開啟。\n\n"
+        }
+        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => {
+            "此活頁簿包含巨集。GridCraft 儲存時會保留巨集，但不會執行。"
+        }
+        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+            "此活頁簿的樞紐分析表包含「相異計數」值欄位。在 .xlsx 檔案中，它會儲存為一般計數並附帶只有 GridCraft 能讀取的標記，因此重新整理時會將其轉為一般計數。"
+        }
         "This workbook has no macros yet." => "此活頁簿尚無巨集。",
         "Type an equation in LaTeX, such as x^2 + y^2 = r^2" => "以 LaTeX 輸入方程式，例如 x^2 + y^2 = r^2",
         "Type or choose a macro name." => "輸入或選擇巨集名稱。",
@@ -2665,7 +2687,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "What's new" => "最新消息",
         "Width " => "寬度 ",
         "Width: {size} ({px} pixels)" => "寬度：{size} ({px} 像素)",
-        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => "僅匯入 XLSB 資料：公式會轉為已儲存的結果，且不會重新計算。格式、圖表、圖片、巨集及其他功能不會匯入；日期、貨幣和百分比可能會以數字顯示。請另存為新的 .xlsx 檔案；不支援儲存為 XLSB。",
+        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => {
+            "僅匯入 XLSB 資料：公式會轉為已儲存的結果，且不會重新計算。格式、圖表、圖片、巨集及其他功能不會匯入；日期、貨幣和百分比可能會以數字顯示。請另存為新的 .xlsx 檔案；不支援儲存為 XLSB。"
+        }
         "XLSB module sheets were skipped." => "已略過 XLSB 模組工作表。",
         "XLSB non-worksheet sheets were skipped." => "已略過 XLSB 非工作表類型的工作表。",
         "`{cell}` for `{key}` names a sheet other than the one this command works on" => "`{key}` 的 `{cell}` 指定了此命令操作對象以外的工作表",
@@ -2772,6 +2796,109 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Choose where to move or copy the sheet." => "選擇要移動或複製工作表的位置。",
         "We couldn't find what you were looking for: {what}" => "找不到您要尋找的內容：{what}",
         "A required field is missing." => "缺少必要欄位。",
+        "Update available" => "有可用的更新",
+        "{app} {version} is available. You have {running}." => "{app} {version} 已推出。目前使用的版本是 {running}。",
+        "Restart to Update" => "重新啟動以更新",
+        "Save and Update" => "儲存並更新",
+        "Saving your work…" => "正在儲存工作…",
+        "All releases are listed at" => "所有版本皆列於",
+        "v{running} - {version}" => "v{running} – {version}",
+        "Installing…" => "正在安裝…",
+        "Check for Updates" => "檢查更新",
+        "{app} {running} is the newest version." => "{app} {running} 已是最新版本。",
+        "The update check failed." => "無法檢查更新。",
+        "GitHub's request limit was reached. Try again later." => "已達 GitHub 要求次數上限，請稍後再試。",
+        "Check Now" => "立即檢查",
+        "Updates have not been checked yet." => "尚未檢查更新。",
+        "Release Notes" => "版本說明",
+        "Update ready. Close {app} to install it." => "更新已就緒。請關閉 {app} 以安裝。",
+        "{app} follows the version chosen in the launcher, so it does not update itself." => "{app} 使用啟動器中選取的版本，因此不會自行更新。",
+        "{app} updated to {version}." => "{app} 已更新至 {version}。",
+        "The update could not be installed: {reason}" => "無法安裝更新：{reason}",
+        "Paste Data" => "貼上資料",
+        "Import from Clipboard" => "從剪貼簿匯入",
+        "The columns replace what is there." => "貼上的欄將取代現有內容。",
+        "Paste at:" => "貼上至：",
+        "Other" => "其他",
+        "Reading direction" => "閱讀方向",
+        "Context" => "依上下文",
+        "Left to right" => "由左至右",
+        "Right to left" => "由右至左",
+        "Separator" => "分隔符號",
+        "Other separator:" => "其他分隔符號：",
+        "Two-sided" => "雙面列印",
+        "Long edge" => "沿長邊翻轉",
+        "Short edge" => "沿短邊翻轉",
+        "Print in grayscale" => "以灰階列印",
+        "Print Settings…" => "列印設定…",
+        "Print settings" => "列印設定",
+        "set in Print Settings…" => "請在「列印設定…」中設定",
+        "Setup…" => "設定…",
+        "Collate" => "逐份列印",
+        "Save as PDF" => "另存為 PDF",
+        "(default)" => "(預設)",
+        "Search printers" => "搜尋印表機",
+        "No printers match." => "找不到符合條件的印表機。",
+        "No matches" => "沒有相符項目",
+        "A macro is being debugged: stop it first (macro.debug {\"action\": \"stop\"})." => {
+            "巨集正在偵錯，請先停止它 (macro.debug {\"action\": \"stop\"}）。"
+        }
+        "Add a step" => "新增步驟",
+        "any" => "不限",
+        "Ask (overwrite, shift down or shift right)" => "詢問（覆寫、下移或右移）",
+        "at least " => "至少 ",
+        "at most " => "至多 ",
+        "Breakpoint {step}" => "中斷點 {step}",
+        "Change the command" => "變更命令",
+        "Control: end the run with a message" => "控制：以訊息結束執行",
+        "Control: run steps once per row of a range" => "控制：針對範圍中的每一列執行一次步驟",
+        "Control: run steps when a cell meets a condition" => "控制：儲存格符合條件時執行步驟",
+        "Don't run" => "不要執行",
+        "doesn't equal" => "不等於",
+        "equals" => "等於",
+        "If" => "如果",
+        "is at least" => "大於或等於",
+        "is at most" => "小於或等於",
+        "is empty" => "為空白",
+        "is greater than" => "大於",
+        "is less than" => "小於",
+        "isn't empty" => "不為空白",
+        "Overwrite the data" => "覆寫資料",
+        "Repeat" => "重複",
+        "Repeat for each row" => "逐列重複",
+        "runs {command}, which reads a file" => "執行 {command}，此命令會讀取檔案",
+        "runs {command}, which writes a file" => "執行 {command}，此命令會寫入檔案",
+        "Shift the data down" => "將資料下移",
+        "Shift the data right" => "將資料右移",
+        "Step {step}: {text}" => "步驟 {step}：{text}",
+        "Stop with message" => "停止並顯示訊息",
+        "The macro step editor is waiting for a decision about unsaved changes. Answer it before closing anything else." => {
+            "巨集步驟編輯器正在等待你決定如何處理未儲存的變更。請先作出選擇，再關閉其他項目。"
+        }
+        "The macro step editor has unsaved steps: save them or close the editor in its window." => {
+            "巨集步驟編輯器有未儲存的步驟：請儲存，或在其視窗中關閉編輯器。"
+        }
+        "The window that was closing has closed already; nothing else was closed." => "正在關閉的視窗已經關閉；沒有關閉其他視窗。",
+        "came with a workbook you opened" => "隨你開啟的活頁簿一同提供",
+        "{branch} branch {step}" => "{branch}分支 {step}",
+        "Run macro '{name}'? It {details}." => "要執行巨集「{name}」嗎？它會{details}。",
+        "Macro Options" => "巨集選項",
+        "There's already data here. Do you want to replace it?" => "這裡已有資料。要取代它嗎？",
+        "Use a letter from A to Z." => "請使用 A 到 Z 的字母。",
+        "Use a letter from A to Z for the shortcut." => "快速鍵請使用 A 到 Z 的字母。",
+        "a macro is undone as one step after it runs" => "巨集執行後可作為一個步驟復原",
+        "macros don't change the app" => "巨集不會變更應用程式",
+        "macros don't open, hide or show windows" => "巨集不會開啟、隱藏或顯示視窗",
+        "macros don't open, save, close or create workbooks" => "巨集不會開啟、儲存、關閉或建立活頁簿",
+        "Nothing was changed." => "未變更任何內容。",
+        "There is no name or table called '{name}'." => "沒有名為 '{name}' 的名稱或表格。",
+        "The workbook was put back; the file {file} wrote stays." => "活頁簿已還原；已寫入的檔案 {file} 仍保留。",
+        "The workbook was put back; the files {files} wrote stay." => "活頁簿已還原；已寫入的檔案 {files} 仍保留。",
+        "macros don't press form controls" => "巨集不會按下表單控制項",
+        "macros don't record or run scripts or other macros" => "巨集不會錄製或執行指令碼或其他巨集",
+        "macros don't switch windows" => "巨集不會切換視窗",
+        "reads a file" => "讀取檔案",
+        "writes a file" => "寫入檔案",
         _ => return None,
     })
 }

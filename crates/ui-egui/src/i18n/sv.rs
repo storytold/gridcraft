@@ -1468,9 +1468,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         ". Later steps can't be previewed." => ". Senare steg kan inte förhandsvisas.",
         "2×2 matrix" => "2×2-matris",
         "= {ref} on the example" => "= {ref} i exemplet",
-        "@{login}: {prs} PRs, {commits} commits, +{added} / −{deleted} lines (Δ {delta}), +{binary_added} / −{binary_deleted} binary assets, {first} – {last}" => "@{login}: {prs} PR:er, {commits} incheckningar, +{added} / −{deleted} rader (Δ {delta}), +{binary_added} / −{binary_deleted} binära tillgångar, {first} – {last}",
+        "@{login}: {prs} PRs, {commits} commits, +{added} / −{deleted} lines (Δ {delta}), +{binary_added} / −{binary_deleted} binary assets, {first} – {last}" => {
+            "@{login}: {prs} PR:er, {commits} incheckningar, +{added} / −{deleted} rader (Δ {delta}), +{binary_added} / −{binary_deleted} binära tillgångar, {first} – {last}"
+        }
         "A Date Occurring" => "Ett datum som infaller",
-        "A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft." => "Ett oberoende utvecklat kalkylblad med öppen källkod, byggt i Rust. En del av ArtCraft.",
+        "A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft." => {
+            "Ett oberoende utvecklat kalkylblad med öppen källkod, byggt i Rust. En del av ArtCraft."
+        }
         "A print job is already being submitted." => "Ett utskriftsjobb skickas redan.",
         "A table can't overlap another table." => "En tabell får inte överlappa en annan tabell.",
         "A workbook must contain at least one visible worksheet." => "En arbetsbok måste innehålla minst ett synligt kalkylblad.",
@@ -1497,7 +1501,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Advanced Filter" => "Avancerat filter",
         "Advanced…" => "Avancerat…",
         "Agent Control (MCP)…" => "Agentkontroll (MCP)…",
-        "Agents and other programs that run the macro get an error instead of the question." => "Agenter och andra program som kör makrot får ett fel i stället för frågan.",
+        "Agents and other programs that run the macro get an error instead of the question." => {
+            "Agenter och andra program som kör makrot får ett fel i stället för frågan."
+        }
         "Align" => "Justera",
         "All Methods" => "Alla metoder",
         "All Scripts" => "Alla skript",
@@ -1522,8 +1528,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "AutoSum|MAX" => "MAX",
         "AutoSum|MIN" => "MIN",
         "AutoSum|SUM" => "SUMMA",
-        "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => "Automatisering i den här arbetsboken. GridCraft kör sina egna skript; en fils VBA-projekt bevaras men körs inte.",
-        "Available for column, bar, line, area and compatible combo charts." => "Tillgängligt för kolumn-, stapel-, linje- och områdesdiagram samt kompatibla kombinationsdiagram.",
+        "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => {
+            "Automatisering i den här arbetsboken. GridCraft kör sina egna skript; en fils VBA-projekt bevaras men körs inte."
+        }
+        "Available for column, bar, line, area and compatible combo charts." => {
+            "Tillgängligt för kolumn-, stapel-, linje- och områdesdiagram samt kompatibla kombinationsdiagram."
+        }
         "Average: {n}" => "Medelvärde: {n}",
         "Average: {value}" => "Medelvärde: {value}",
         "B4 (ISO)" => "B4 (ISO)",
@@ -1549,7 +1559,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Calculations" => "Beräkningar",
         "Can't Undo" => "Kan inte ångra",
         "Cancel Copy" => "Avbryt kopiering",
-        "Cannot auto-update this installation type. Please download manually." => "Den här installationstypen kan inte uppdateras automatiskt. Hämta uppdateringen manuellt.",
+        "Cannot auto-update this installation type. Please download manually." => {
+            "Den här installationstypen kan inte uppdateras automatiskt. Hämta uppdateringen manuellt."
+        }
         "Cascade" => "Överlappande",
         "Cell" => "Cell",
         "Cell Controls" => "Cellkontroller",
@@ -1578,7 +1590,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Check for\nUpdates…" => "Sök efter\nuppdateringar…",
         "Check for Updates…" => "Sök efter uppdateringar…",
         "Check passed: writes {cells}" => "Kontrollen godkänd: skriver {cells} celler",
-        "Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint." => "Kontrollen visar i rutnätet vad makrot läser och skriver. Klicka i marginalen vid ett steg för att sätta en brytpunkt.",
+        "Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint." => {
+            "Kontrollen visar i rutnätet vad makrot läser och skriver. Klicka i marginalen vid ett steg för att sätta en brytpunkt."
+        }
         "Check the inputs and show on the grid what the macro would change" => "Kontrollera indata och visa i rutnätet vad makrot skulle ändra",
         "Checking for updates…" => "Söker efter uppdateringar…",
         "Choose a command." => "Välj ett kommando.",
@@ -1594,7 +1608,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Click to copy" => "Klicka för att kopiera",
         "Clipboard" => "Urklipp",
         "Close Window" => "Stäng fönstret",
-        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => "Stäng makrots stegredigerare först. Fönstret hålls öppet tills det stängs av sig självt, så att stegen och felsökningskörningen inte går förlorade.",
+        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
+            "Stäng makrots stegredigerare först. Fönstret hålls öppet tills det stängs av sig självt, så att stegen och felsökningskörningen inte går förlorade."
+        }
         "Code Editor" => "Kodredigerare",
         "Collapse Ribbon" => "Dölj menyfliksområdet",
         "Collapse dialog" => "Fäll ihop dialogrutan",
@@ -1609,7 +1625,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Command Palette…" => "Kommandopalett…",
         "Command:" => "Kommando:",
         "Commits" => "Incheckningar",
-        "Complete text from a matching value in the same column while typing in a cell." => "Fyll i text automatiskt från ett matchande värde i samma kolumn medan du skriver i en cell.",
+        "Complete text from a matching value in the same column while typing in a cell." => {
+            "Fyll i text automatiskt från ett matchande värde i samma kolumn medan du skriver i en cell."
+        }
         "Conditional Formatting…" => "Villkorsstyrd formatering…",
         "Consolidate…" => "Konsolidera…",
         "Constraint Cell Reference" => "Villkorscellreferens",
@@ -1645,7 +1663,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Date:" => "Datum:",
         "Debugging “{name}”" => "Felsöker ”{name}”",
         "Default sheet name" => "Standardnamn för blad",
-        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => "Skjut upp uppdateringen av beroende formler tills du väljer Beräkna nu eller Beräkna blad. Formler som du redigerar beräknas fortfarande direkt.",
+        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => {
+            "Skjut upp uppdateringen av beroende formler tills du väljer Beräkna nu eller Beräkna blad. Formler som du redigerar beräknas fortfarande direkt."
+        }
         "Defined Names" => "Definierade namn",
         "Delete Chart" => "Ta bort diagram",
         "Delete Columns" => "Ta bort kolumner",
@@ -1705,9 +1725,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Evaluate Formula…" => "Utvärdera formel…",
         "Every cell must hold something" => "Varje cell måste innehålla ett värde",
         "Evolutionary" => "Evolutionär",
-        "Evolutionary: a genetic search for models that aren't smooth; every variable cell needs bounds." => "Evolutionär: en genetisk sökning efter modeller som inte är släta; varje variabelcell måste ha gränsvärden.",
+        "Evolutionary: a genetic search for models that aren't smooth; every variable cell needs bounds." => {
+            "Evolutionär: en genetisk sökning efter modeller som inte är släta; varje variabelcell måste ha gränsvärden."
+        }
         "Example (what Check, Run and Debug use here):" => "Exempel (som Kontrollera, Kör och Felsök använder här):",
-        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => "Formatet .xls från 1997–2003 stöds endast för import. Spara som .xlsx eller i ett annat exportformat som stöds.",
+        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => {
+            "Formatet .xls från 1997–2003 stöds endast för import. Spara som .xlsx eller i ett annat exportformat som stöds."
+        }
         "Executive" => "Executive",
         "Expand Formula Bar" => "Expandera formelfältet",
         "Expand dialog" => "Expandera dialogrutan",
@@ -1748,7 +1772,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "From Text/CSV" => "Från text/CSV",
         "Function Library" => "Funktionsbibliotek",
         "Function…" => "Funktion…",
-        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => "GRG icke-linjär: lokalt optimum för en slät modell, med de aktuella värdena som startvärden.",
+        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => {
+            "GRG icke-linjär: lokalt optimum för en slät modell, med de aktuella värdena som startvärden."
+        }
         "Get & Transform Data" => "Hämta och omvandla data",
         "Get Cell" => "Hämta cell",
         "Get Data" => "Hämta data",
@@ -1758,7 +1784,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Graphite" => "Grafit",
         "Greater than or equal to" => "Större än eller lika med",
         "GridCraft User" => "GridCraft-användare",
-        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => "GridCraft kan styras helt av agenter. Varje menyalternativ, knapp och gest är ett kommando:",
+        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => {
+            "GridCraft kan styras helt av agenter. Varje menyalternativ, knapp och gest är ett kommando:"
+        }
         "GridCraft on getartcraft.com" => "GridCraft på getartcraft.com",
         "GridCraft {version} is the newest version available." => "GridCraft {version} är den senaste tillgängliga versionen.",
         "GridCraft {version} is up to date." => "GridCraft {version} är uppdaterat.",
@@ -1816,7 +1844,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Infinity" => "Oändlighet",
         "Ink Stroke" => "Bläckstreck",
         "Ink to Shape" => "Omvandla bläckstreck till form",
-        "Input Y range and input X range must have the same number of rows." => "Indataområdet för Y och indataområdet för X måste ha lika många rader.",
+        "Input Y range and input X range must have the same number of rows." => {
+            "Indataområdet för Y och indataområdet för X måste ha lika många rader."
+        }
         "Input Y range must be a single column." => "Indataområdet för Y måste bestå av en enda kolumn.",
         "Input cell reference is not valid." => "Cellreferensen i indata är ogiltig.",
         "Input range contains non-numeric data." => "Indataområdet innehåller icke-numeriska data.",
@@ -1824,13 +1854,17 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Input ranges must have the same number of values." => "Indataområdena måste innehålla lika många värden.",
         "Inputs" => "Indata",
         "Insert Columns" => "Infoga kolumner",
-        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => "Infoga urklippta celler fungerar bara för hela rader eller kolumner; klipp ut hela rader eller kolumner, eller använd Klistra in.",
+        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => {
+            "Infoga urklippta celler fungerar bara för hela rader eller kolumner; klipp ut hela rader eller kolumner, eller använd Klistra in."
+        }
         "Insert Function…" => "Infoga funktion…",
         "Insert New Equation..." => "Infoga ny ekvation...",
         "Insert a chart to format it." => "Infoga ett diagram för att formatera det.",
         "Insert columns" => "Infoga kolumner",
         "Insert {ch}" => "Infoga {ch}",
-        "Inside, Row (or Column) stands for the current one, e.g. Row.right." => "Inuti en loop står Row (eller Column) för den aktuella raden (eller kolumnen), till exempel Row.right.",
+        "Inside, Row (or Column) stands for the current one, e.g. Row.right." => {
+            "Inuti en loop står Row (eller Column) för den aktuella raden (eller kolumnen), till exempel Row.right."
+        }
         "Inspect Workbook" => "Granska arbetsbok",
         "Integer Optimality (%):" => "Heltalsoptimalitet (%):",
         "Integer and binary constraints must be on variable cells." => "Heltals- och binära villkor måste gälla variabelceller.",
@@ -1849,7 +1883,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Japanese Postcard" => "Japanskt vykort",
         "Join the ArtCraft Discord…" => "Gå med i ArtCrafts Discord…",
         "Keep Changes" => "Behåll ändringarna",
-        "Keep the changes the macro has made so far? They are one undo step either way." => "Behåll ändringarna som makrot har gjort hittills? De blir ett enda ångersteg oavsett vad du väljer.",
+        "Keep the changes the macro has made so far? They are one undo step either way." => {
+            "Behåll ändringarna som makrot har gjort hittills? De blir ett enda ångersteg oavsett vad du väljer."
+        }
         "LaTeX:" => "LaTeX:",
         "Lasso Select" => "Lassomarkering",
         "Last" => "Senaste",
@@ -1859,7 +1895,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Layout" => "Layout",
         "Layout {number}" => "Layout {number}",
         "Layout {n}" => "Layout {n}",
-        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => "Lämna tomt om inget steg använder Output. En token som Input.right behåller den bredvid data.",
+        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => {
+            "Lämna tomt om inget steg använder Output. En token som Input.right behåller den bredvid data."
+        }
         "Legal" => "Legal",
         "Legend" => "Förklaring",
         "Legend|None" => "Förklaring|Ingen",
@@ -1881,7 +1919,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Load Model" => "Läs in modell",
         "Load/Save" => "Läs in/spara",
         "Locked (when the sheet is protected)" => "Låst (när bladet är skyddat)",
-        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => "Att låsa celler eller dölja formler får ingen effekt förrän du skyddar bladet (Granska › Skydda blad).",
+        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => {
+            "Att låsa celler eller dölja formler får ingen effekt förrän du skyddar bladet (Granska › Skydda blad)."
+        }
         "Look for a newer GridCraft release" => "Sök efter en nyare version av GridCraft",
         "Lookup" => "Sökning",
         "Macro" => "Makro",
@@ -1931,8 +1971,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Name (A–Z)" => "Namn (A–Ö)",
         "Names" => "Namn",
         "Name…" => "Namn…",
-        "Needs Simplex LP or GRG Nonlinear, a Max or Min objective and no integer constraints." => "Kräver Simplex LP eller GRG icke-linjär, ett maximerings- eller minimeringsmål och inga heltalsvillkor.",
-        "Needs an optimal or converged solution: Solver stopped before reaching one." => "En optimal eller konvergerad lösning krävs: lösaren stoppade innan den nåddes.",
+        "Needs Simplex LP or GRG Nonlinear, a Max or Min objective and no integer constraints." => {
+            "Kräver Simplex LP eller GRG icke-linjär, ett maximerings- eller minimeringsmål och inga heltalsvillkor."
+        }
+        "Needs an optimal or converged solution: Solver stopped before reaching one." => {
+            "En optimal eller konvergerad lösning krävs: lösaren stoppade innan den nåddes."
+        }
         "Needs approval before it can run: it {what}." => "Godkännande krävs innan körning: {what}.",
         "New\nWindow" => "Nytt\nfönster",
         "New Cell Style…" => "Ny cellstil…",
@@ -1950,17 +1994,23 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "No cells were found." => "Inga celler hittades.",
         "No chart selected." => "Inget diagram har valts.",
         "No command matches." => "Inget kommando matchar.",
-        "No comments on this sheet yet. Select a cell and choose New Comment." => "Det finns inga kommentarer på det här bladet än. Markera en cell och välj Ny kommentar.",
+        "No comments on this sheet yet. Select a cell and choose New Comment." => {
+            "Det finns inga kommentarer på det här bladet än. Markera en cell och välj Ny kommentar."
+        }
         "No contributor data was built into this copy." => "Inga bidragsgivardata finns i den här versionen.",
         "No dependent cells." => "Inga beroende celler.",
-        "No dictionary is available on this system (GridCraft uses the system word list)." => "Ingen ordlista är tillgänglig på systemet (GridCraft använder systemets ordlista).",
+        "No dictionary is available on this system (GridCraft uses the system word list)." => {
+            "Ingen ordlista är tillgänglig på systemet (GridCraft använder systemets ordlista)."
+        }
         "No functions match." => "Inga funktioner matchar.",
         "No inputs: the macro works on fixed cells only." => "Inga indata: makrot arbetar bara med fasta celler.",
         "No macros in this workbook" => "Inga makron i den här arbetsboken",
         "No model credits were built into this copy." => "Inga modelluppgifter finns i den här versionen.",
         "No precedent cells." => "Inga föregående celler.",
         "No sheets are hidden." => "Inga blad är dolda.",
-        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => "Inga steg ännu. Lägg till steg för att välja ett kommando, eller spela in ett med Automatisera › Spela in makro.",
+        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => {
+            "Inga steg ännu. Lägg till steg för att välja ett kommando, eller spela in ett med Automatisera › Spela in makro."
+        }
         "Not equal to" => "Inte lika med",
         "Not in Dictionary" => "Finns inte i ordlistan",
         "Nothing to import." => "Inget att importera.",
@@ -1968,7 +2018,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Numerical Count" => "Antal numeriska värden",
         "Numerical Count: {n}" => "Antal numeriska värden: {n}",
         "Numerical Count: {value}" => "Antal numeriska värden: {value}",
-        "ODS is supported for data import only. Save as .xlsx or another supported export format." => "ODS stöds endast för dataimport. Spara som .xlsx eller i ett annat exportformat som stöds.",
+        "ODS is supported for data import only. Save as .xlsx or another supported export format." => {
+            "ODS stöds endast för dataimport. Spara som .xlsx eller i ett annat exportformat som stöds."
+        }
         "Object" => "Objekt",
         "Object Properties" => "Objektegenskaper",
         "Ocean" => "Hav",
@@ -2039,16 +2091,24 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Ran {count}." => "Körde {count}.",
         "Random Seed:" => "Slumptalsfrö:",
         "Range:" => "Område:",
-        "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => "Områden som förblir redigerbara när bladet är skyddat:\nInga områden ännu.",
+        "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => {
+            "Områden som förblir redigerbara när bladet är skyddat:\nInga områden ännu."
+        }
         "Read Range" => "Läs område",
         "Real name" => "Verkligt namn",
-        "Recalculate formulas automatically when workbook values or formulas change." => "Beräkna om formler automatiskt när arbetsbokens värden eller formler ändras.",
-        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => "Beräkna om formler automatiskt. Tänk om-datatabeller är för närvarande ögonblicksbilder; kör Datatabell igen för att uppdatera dem.",
+        "Recalculate formulas automatically when workbook values or formulas change." => {
+            "Beräkna om formler automatiskt när arbetsbokens värden eller formler ändras."
+        }
+        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => {
+            "Beräkna om formler automatiskt. Tänk om-datatabeller är för närvarande ögonblicksbilder; kör Datatabell igen för att uppdatera dem."
+        }
         "Recently Used" => "Nyligen använda",
         "Recommended PivotTables" => "Rekommenderade pivottabeller",
         "Record Actions" => "Spela in åtgärder",
         "Record Macro" => "Spela in makro",
-        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => "Spela in steg relativt cellerna som är markerade när inspelningen börjar, så att makrot fungerar med andra data",
+        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => {
+            "Spela in steg relativt cellerna som är markerade när inspelningen börjar, så att makrot fungerar med andra data"
+        }
         "Record your actions as a macro" => "Spela in dina åtgärder som ett makro",
         "Recording" => "Spelar in",
         "Recording stopped" => "Inspelningen har stoppats",
@@ -2065,7 +2125,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Rename Sheet…" => "Byt namn på blad…",
         "Reopen" => "Öppna igen",
         "Repeat for each {what} of {over}" => "Upprepa för varje {what} i {over}",
-        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => "Beräkna cirkulära referenser upprepade gånger tills resultaten konvergerar eller iterationsgränsen nås. Aktivera endast för avsiktligt cirkulära formler.",
+        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => {
+            "Beräkna cirkulära referenser upprepade gånger tills resultaten konvergerar eller iterationsgränsen nås. Aktivera endast för avsiktligt cirkulära formler."
+        }
         "Reply" => "Svara",
         "Reply…" => "Svara…",
         "Report Layout|Outline" => "Rapportlayout|Disposition",
@@ -2079,7 +2141,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Resolve Thread" => "Lös tråd",
         "Resolved" => "Löst",
         "Result" => "Resultat",
-        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => "Gå tillbaka till det ursprungliga bladet för att infoga bilden, eller avbryt och välj en annan cell.",
+        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => {
+            "Gå tillbaka till det ursprungliga bladet för att infoga bilden, eller avbryt och välj en annan cell."
+        }
         "Reverse the order" => "Vänd ordningen",
         "Ribbon Tab" => "Flik i menyfliksområdet",
         "Rotate" => "Rotera",
@@ -2107,9 +2171,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save a copy as" => "Spara en kopia som",
         "Save as Web Page" => "Spara som webbsida",
         "Save as Web Page…" => "Spara som webbsida…",
-        "Save changes automatically to .xlsx workbooks that already have a file path." => "Spara ändringar automatiskt i .xlsx-arbetsböcker som redan har en filsökväg.",
+        "Save changes automatically to .xlsx workbooks that already have a file path." => {
+            "Spara ändringar automatiskt i .xlsx-arbetsböcker som redan har en filsökväg."
+        }
         "Save changes to macro “{name}”?" => "Spara ändringarna i makrot ”{name}”?",
-        "Save or close your open work first; the update restarts the app." => "Spara eller stäng ditt öppna arbete först; uppdateringen startar om appen.",
+        "Save or close your open work first; the update restarts the app." => {
+            "Spara eller stäng ditt öppna arbete först; uppdateringen startar om appen."
+        }
         "Saved macro “{name}” ({count})" => "Sparade makrot ”{name}” ({count})",
         "Scale to Fit" => "Skala för att passa",
         "Scenario Summary" => "Scenariosammanfattning",
@@ -2131,7 +2199,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Select a chart to format it." => "Markera ett diagram för att formatera det.",
         "Select a step to see its settings." => "Markera ett steg för att visa dess inställningar.",
         "Select a timeline column and a values column for the forecast." => "Välj en tidslinjekolumn och en värdekolumn för prognosen.",
-        "Select an available printer in File > Print before submitting." => "Välj en tillgänglig skrivare under Arkiv > Skriv ut innan du skickar utskriften.",
+        "Select an available printer in File > Print before submitting." => {
+            "Välj en tillgänglig skrivare under Arkiv > Skriv ut innan du skickar utskriften."
+        }
         "Select data for the chart first." => "Markera först data för diagrammet.",
         "Select locked cells" => "Markera låsta celler",
         "Select unlocked cells" => "Markera olåsta celler",
@@ -2172,12 +2242,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show Zeros" => "Visa nollor",
         "Show horizontal scroll bar" => "Visa vågrät rullningslist",
         "Show matching rows in place" => "Visa matchande rader på plats",
-        "Show or hide the formula bar used to view and edit the active cell." => "Visa eller dölj formelfältet där den aktiva cellen visas och redigeras.",
+        "Show or hide the formula bar used to view and edit the active cell." => {
+            "Visa eller dölj formelfältet där den aktiva cellen visas och redigeras."
+        }
         "Show sheet tabs" => "Visa bladflikar",
         "Show vertical scroll bar" => "Visa lodrät rullningslist",
         "Shrink to Fit" => "Förminska så att det passar",
         "Simplex LP" => "Simplex LP",
-        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => "Simplex LP: för linjära modeller; heltals- och binära villkor löses med grengränsmetoden.",
+        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => {
+            "Simplex LP: för linjära modeller; heltals- och binära villkor löses med grengränsmetoden."
+        }
         "Slate" => "Skiffer",
         "Slider" => "Skjutreglage",
         "Solver Reports" => "Lösarrapporter",
@@ -2202,7 +2276,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Step Into" => "Stega in",
         "Step {path} · {title}" => "Steg {path} · {title}",
         "Steps" => "Steg",
-        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => "Stegen här körs när If är {cond}. Lägg till steg placerar ett steg i den här grenen.",
+        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => {
+            "Stegen här körs när If är {cond}. Lägg till steg placerar ett steg i den här grenen."
+        }
         "Stop Action" => "Stoppa åtgärd",
         "Stop Recording" => "Stoppa inspelning",
         "Stop debugging" => "Stoppa felsökning",
@@ -2237,10 +2313,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Text to Columns…" => "Text till kolumner…",
         "Text:" => "Text:",
         "That undo group has already ended." => "Den ångergruppen har redan avslutats.",
-        "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => "Den evolutionära metoden kräver en undre och en övre gräns för varje variabelcell (villkor som \"A1:A3 <= 10\") eller requireBounds: false.",
-        "The Limits report doesn't apply to models with integer or binary constraints." => "Gränsrapporten gäller inte modeller med heltals- eller binära villkor.",
+        "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => {
+            "Den evolutionära metoden kräver en undre och en övre gräns för varje variabelcell (villkor som \"A1:A3 <= 10\") eller requireBounds: false."
+        }
+        "The Limits report doesn't apply to models with integer or binary constraints." => {
+            "Gränsrapporten gäller inte modeller med heltals- eller binära villkor."
+        }
         "The Limits report is available for Simplex LP and GRG Nonlinear." => "Gränsrapporten är tillgänglig för Simplex LP och GRG icke-linjär.",
-        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => "Pivottabellens fältnamn är ogiltigt. För att skapa en pivottabell måste data vara ordnade som en lista med namngivna kolumner.",
+        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => {
+            "Pivottabellens fältnamn är ogiltigt. För att skapa en pivottabell måste data vara ordnade som en lista med namngivna kolumner."
+        }
         "The PivotTable report is out of date. Refresh it first." => "Pivottabellrapporten är inaktuell. Uppdatera den först.",
         "The PivotTable report is too large." => "Pivottabellrapporten är för stor.",
         "The PivotTable report will not fit on the sheet." => "Pivottabellrapporten får inte plats på bladet.",
@@ -2248,16 +2330,26 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The bin range holds no numbers." => "Klassintervallet innehåller inga tal.",
         "The cell being edited can't be entered." => "Det går inte att bekräfta inmatningen i cellen som redigeras.",
         "The cell has no formula." => "Cellen innehåller ingen formel.",
-        "The cell or chart you're trying to change is on a protected sheet." => "Cellen eller diagrammet som du försöker ändra finns på ett skyddat blad.",
-        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => "Cellen du försöker ändra finns på ett skyddat blad där den inte får markeras.",
+        "The cell or chart you're trying to change is on a protected sheet." => {
+            "Cellen eller diagrammet som du försöker ändra finns på ett skyddat blad."
+        }
+        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => {
+            "Cellen du försöker ändra finns på ett skyddat blad där den inte får markeras."
+        }
         "The cell you're trying to change is on a protected sheet." => "Cellen du försöker ändra finns på ett skyddat blad.",
         "The chart no longer exists." => "Diagrammet finns inte längre.",
-        "The consolidated data doesn't fit below and right of the destination." => "De konsoliderade data får inte plats nedanför och till höger om målet.",
-        "The constraint's two sides must be the same size (or the right side one cell)." => "Villkorets båda sidor måste ha samma storlek (eller så måste högersidan bestå av en cell).",
+        "The consolidated data doesn't fit below and right of the destination." => {
+            "De konsoliderade data får inte plats nedanför och till höger om målet."
+        }
+        "The constraint's two sides must be the same size (or the right side one cell)." => {
+            "Villkorets båda sidor måste ha samma storlek (eller så måste högersidan bestå av en cell)."
+        }
         "The control is gone." => "Kontrollen finns inte längre.",
         "The copied cells don't fit on the sheet at this position." => "De kopierade cellerna får inte plats på bladet vid den här positionen.",
         "The copied sheet no longer exists." => "Det kopierade bladet finns inte längre.",
-        "The copy area is the whole sheet; there is no room to insert it." => "Kopieringsområdet omfattar hela bladet; det finns inget utrymme att infoga det.",
+        "The copy area is the whole sheet; there is no room to insert it." => {
+            "Kopieringsområdet omfattar hela bladet; det finns inget utrymme att infoga det."
+        }
         "The cut area doesn't fit at this position; nothing was moved." => "Det utklippta området får inte plats här; inget flyttades.",
         "The cut rows or columns can't be inserted inside themselves." => "De utklippta raderna eller kolumnerna kan inte infogas i sig själva.",
         "The damping factor must be between 0 and 1." => "Dämpningsfaktorn måste vara mellan 0 och 1.",
@@ -2265,34 +2357,56 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The file is empty." => "Filen är tom.",
         "The fill is too large." => "Fyllningen är för stor.",
         "The forecast end must be after the last point of the timeline." => "Prognosens slut måste ligga efter tidslinjens sista punkt.",
-        "The forecast start needs at least two values before it to fit the forecast." => "Det måste finnas minst två värden före prognosens start för att kunna anpassa prognosen.",
+        "The forecast start needs at least two values before it to fit the forecast." => {
+            "Det måste finnas minst två värden före prognosens start för att kunna anpassa prognosen."
+        }
         "The formula has an unterminated field name." => "Formeln innehåller ett fältnamn utan avslutande avgränsare.",
         "The formula has an unterminated text value." => "Formeln innehåller ett textvärde utan avslutande citationstecken.",
         "The formula is empty." => "Formeln är tom.",
         "The formula is too long." => "Formeln är för lång.",
-        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => "Rubrikerna måste vara kvar på samma rad, och det resulterande tabellområdet måste överlappa det ursprungliga tabellområdet.",
+        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => {
+            "Rubrikerna måste vara kvar på samma rad, och det resulterande tabellområdet måste överlappa det ursprungliga tabellområdet."
+        }
         "The input range holds no numbers." => "Indataområdet innehåller inga tal.",
-        "The interval must be a whole number from 1 to the number of data points." => "Intervallet måste vara ett heltal från 1 till antalet datapunkter.",
+        "The interval must be a whole number from 1 to the number of data points." => {
+            "Intervallet måste vara ett heltal från 1 till antalet datapunkter."
+        }
         "The macro failed; nothing was changed." => "Makrot misslyckades; inget ändrades.",
-        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => "Makrot ”{name}” finns i ”{book}”. Gå tillbaka till det för att spara, kontrollera eller köra makrot.",
+        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => {
+            "Makrot ”{name}” finns i ”{book}”. Gå tillbaka till det för att spara, kontrollera eller köra makrot."
+        }
         "The model was loaded." => "Modellen har lästs in.",
         "The name entered already exists. Enter a unique name." => "Namnet du angav finns redan. Ange ett unikt namn.",
         "The name that you entered is not valid." => "Namnet du angav är ogiltigt.",
         "The number must be between 1 and 409." => "Talet måste vara mellan 1 och 409.",
         "The objective cell must contain a formula." => "Målcellen måste innehålla en formel.",
         "The objective must be a single cell." => "Målet måste vara en enda cell.",
-        "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => "Parametrarna måste vara ett JSON-objekt, till exempel {\"range\": \"A1:B2\"}.",
+        "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => {
+            "Parametrarna måste vara ett JSON-objekt, till exempel {\"range\": \"A1:B2\"}."
+        }
         "The password you supplied is not correct." => "Lösenordet du angav är fel.",
         "The print command did not produce a PDF." => "Utskriftskommandot skapade ingen PDF.",
-        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => "Frågan gällde ”{book}”, som inte längre är den aktiva arbetsboken, så inget gjordes.",
-        "The ranges the macro works on. Each is checked before the macro runs." => "Områdena som makrot arbetar med. Varje område kontrolleras innan makrot körs.",
-        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => "Referensen är ogiltig. Markera en cell i ett område med namngivna kolumner eller ange `source`.",
-        "The report doesn't fit on the sheet below and right of the output cell." => "Rapporten får inte plats på bladet nedanför och till höger om utdatalogen.",
+        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => {
+            "Frågan gällde ”{book}”, som inte längre är den aktiva arbetsboken, så inget gjordes."
+        }
+        "The ranges the macro works on. Each is checked before the macro runs." => {
+            "Områdena som makrot arbetar med. Varje område kontrolleras innan makrot körs."
+        }
+        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => {
+            "Referensen är ogiltig. Markera en cell i ett område med namngivna kolumner eller ange `source`."
+        }
+        "The report doesn't fit on the sheet below and right of the output cell." => {
+            "Rapporten får inte plats på bladet nedanför och till höger om utdatalogen."
+        }
         "The selection when the button is pressed" => "Markeringen när knappen trycks ned",
-        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => "Bladet är lösenordsskyddat. Ta bort skyddet först (Granska › Ta bort bladskydd).",
+        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => {
+            "Bladet är lösenordsskyddat. Ta bort skyddet först (Granska › Ta bort bladskydd)."
+        }
         "The text box's worksheet is no longer active." => "Textrutans kalkylblad är inte längre aktivt.",
         "The timeline needs at least two points a constant step apart." => "Tidslinjen behöver minst två punkter med ett konstant intervall.",
-        "The update is installed. Close {app} to finish; it restarts by itself." => "Uppdateringen är installerad. Stäng {app} för att slutföra; appen startar om automatiskt.",
+        "The update is installed. Close {app} to finish; it restarts by itself." => {
+            "Uppdateringen är installerad. Stäng {app} för att slutföra; appen startar om automatiskt."
+        }
         "The variable cells must be a reference like B2:B4." => "Variabelcellerna måste anges som en referens, till exempel B2:B4.",
         "The variable cells must be on the objective cell's sheet." => "Variabelcellerna måste finnas på samma blad som målcellen.",
         "The web version is always the latest release." => "Webbversionen är alltid den senaste utgåvan.",
@@ -2314,25 +2428,47 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "There's no room to the right of the selection for the total." => "Det finns inte plats för summan till höger om markeringen.",
         "Thesaurus" => "Synonymordbok",
         "This action won't work on multiple selections." => "Den här åtgärden fungerar inte med flera markeringar.",
-        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => "Det här makrot finns i ”{title}”. Gå tillbaka till det för att redigera, kontrollera eller köra makrot.",
-        "This operation isn't allowed: it would shift cells in a table on your worksheet." => "Åtgärden tillåts inte: den skulle flytta celler i en tabell på bladet.",
+        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => {
+            "Det här makrot finns i ”{title}”. Gå tillbaka till det för att redigera, kontrollera eller köra makrot."
+        }
+        "This operation isn't allowed: it would shift cells in a table on your worksheet." => {
+            "Åtgärden tillåts inte: den skulle flytta celler i en tabell på bladet."
+        }
         "This sheet" => "Det här bladet",
         "This sheet has no saved Solver model." => "Det finns ingen sparad lösarmodell på det här bladet.",
-        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => "Den här arbetsboken innehåller också ett VBA-projekt. GridCraft bevarar det när du sparar men kör det inte.",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => "Den här arbetsboken ber om att få öppna adressen nedan. Länkar kan leda till skadliga webbplatser eller starta andra program: öppna adressen endast om du litar på arbetsboken.",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => "Den här arbetsboken ber om att få öppna adressen nedan. Länkar kan leda till skadliga webbplatser eller starta andra program: öppna adressen endast om du litar på arbetsboken.\n\n",
-        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => "Den här arbetsboken innehåller VBA-makron. GridCraft bevarar dem när du sparar, men kör dem inte.",
-        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => "Den här arbetsboken innehåller VBA-makron. GridCraft bevarar dem om du sparar som .xlsm, men kör dem inte.",
+        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => {
+            "Den här arbetsboken innehåller också ett VBA-projekt. GridCraft bevarar det när du sparar men kör det inte."
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => {
+            "Den här arbetsboken ber om att få öppna adressen nedan. Länkar kan leda till skadliga webbplatser eller starta andra program: öppna adressen endast om du litar på arbetsboken."
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => {
+            "Den här arbetsboken ber om att få öppna adressen nedan. Länkar kan leda till skadliga webbplatser eller starta andra program: öppna adressen endast om du litar på arbetsboken.\n\n"
+        }
+        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => {
+            "Den här arbetsboken innehåller VBA-makron. GridCraft bevarar dem när du sparar, men kör dem inte."
+        }
+        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => {
+            "Den här arbetsboken innehåller VBA-makron. GridCraft bevarar dem om du sparar som .xlsm, men kör dem inte."
+        }
         "This workbook has no macros yet." => "Den här arbetsboken innehåller inga makron ännu.",
         "This workbook has no names to paste." => "Den här arbetsboken har inga namn att klistra in.",
-        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => "Det gick inte att läsa in arbetsbokens VBA-makron. De togs bort och kommer inte med i den sparade filen. Behåll originalfilen.",
+        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => {
+            "Det gick inte att läsa in arbetsbokens VBA-makron. De togs bort och kommer inte med i den sparade filen. Behåll originalfilen."
+        }
         "Tiled" => "Sida vid sida",
         "Time:" => "Tid:",
         "Times" => "Gånger",
         "To do this, all the merged cells need to be the same size." => "För att göra detta måste alla sammanslagna celler vara lika stora.",
-        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => "För att förhindra dataförlust går det inte att flytta ifyllda celler utanför bladet.",
-        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => "För att förhindra dataförlust får celler inte skjutas utanför bladets slut.",
-        "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => "För att förhindra dataförlust får kolumner inte flyttas utanför bladet.",
+        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => {
+            "För att förhindra dataförlust går det inte att flytta ifyllda celler utanför bladet."
+        }
+        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => {
+            "För att förhindra dataförlust får celler inte skjutas utanför bladets slut."
+        }
+        "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => {
+            "För att förhindra dataförlust får kolumner inte flyttas utanför bladet."
+        }
         "Toggle Checkbox" => "Växla kryssruta",
         "Toggle Slicer Value" => "Växla utsnittsvärde",
         "Tokens" => "Tokenar",
@@ -2354,7 +2490,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Unique Values" => "Unika värden",
         "Unique rows only" => "Endast unika rader",
         "Unprotect the sheet to change its edit ranges." => "Ta bort bladskyddet för att ändra redigeringsområdena.",
-        "Unsupported XLSB future-record and alternate-content blocks were skipped." => "XLSB-block med framtida poster och alternativt innehåll som inte stöds hoppades över.",
+        "Unsupported XLSB future-record and alternate-content blocks were skipped." => {
+            "XLSB-block med framtida poster och alternativt innehåll som inte stöds hoppades över."
+        }
         "Update" => "Uppdatera",
         "Update and Restart" => "Uppdatera och starta om",
         "Use Relative References" => "Använd relativa referenser",
@@ -2364,7 +2502,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Value:" => "Värde:",
         "Variable cells must hold constants, not formulas." => "Variabelceller måste innehålla konstanter, inte formler.",
         "Vertical Borders" => "Lodräta kantlinjer",
-        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => "Vi granskade data intill markeringen men hittade inget mönster för att fylla i värden.",
+        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => {
+            "Vi granskade data intill markeringen men hittade inget mönster för att fylla i värden."
+        }
         "What this means" => "Vad det här innebär",
         "What's new" => "Nyheter",
         "When results would land on cells that hold data:" => "Om resultaten hamnar i celler som innehåller data:",
@@ -2377,8 +2517,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Workbook Views" => "Arbetsboksvyer",
         "Write a macro step by step" => "Skriv ett makro steg för steg",
         "Write a new macro with this name" => "Skriv ett nytt makro med det här namnet",
-        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => "XLSB importerar endast data: formler ersätts med sina sparade resultat och beräknas inte om. Formatering, diagram, bilder, makron och andra funktioner importeras inte; datum, valuta och procenttal kan visas som tal. Spara en ny .xlsx-fil; det går inte att spara i XLSB-format.",
-        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => "XLSB stöds endast för dataimport. Spara som .xlsx eller i ett annat exportformat som stöds.",
+        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => {
+            "XLSB importerar endast data: formler ersätts med sina sparade resultat och beräknas inte om. Formatering, diagram, bilder, makron och andra funktioner importeras inte; datum, valuta och procenttal kan visas som tal. Spara en ny .xlsx-fil; det går inte att spara i XLSB-format."
+        }
+        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => {
+            "XLSB stöds endast för dataimport. Spara som .xlsx eller i ett annat exportformat som stöds."
+        }
         "XLSB module sheets were skipped." => "XLSB-modulblad hoppades över.",
         "XLSB non-worksheet sheets were skipped." => "XLSB-blad som inte är kalkylblad hoppades över.",
         "You can't change part of an array." => "Du kan inte ändra en del av en matris.",
@@ -2390,7 +2534,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`enableShowDetails` must be true or false" => "`enableShowDetails` måste vara true eller false",
         "`end` is not on the timeline" => "`end` finns inte på tidslinjen",
         "`flip` is not supported: shapes have no flip state" => "`flip` stöds inte: former har inget vändläge",
-        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => "`forecastStart` finns inte på tidslinjen (det är en historikpunkt före den sista punkten)",
+        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => {
+            "`forecastStart` finns inte på tidslinjen (det är en historikpunkt före den sista punkten)"
+        }
         "`id` must be a text box id" => "`id` måste vara ett text­rute-id",
         "`model` must be data.solver params" => "`model` måste vara data.solver-parametrar",
         "`name` must be 1 to 255 characters" => "`name` måste innehålla 1 till 255 tecken",
@@ -2398,15 +2544,21 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`printArea` must be a range like \"A1:F50\"" => "`printArea` måste vara ett område, till exempel \"A1:F50\"",
         "`reports` is empty (answer, limits)" => "`reports` är tom (answer, limits)",
         "`reports` must be an array of answer and limits" => "`reports` måste vara en matris med answer och limits",
-        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => "`seasonality` måste vara \"auto\", 0 (ingen) eller en säsongslängd från 2 till 8 760",
+        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => {
+            "`seasonality` måste vara \"auto\", 0 (ingen) eller en säsongslängd från 2 till 8 760"
+        }
         "`selected` is a list of item labels or null" => "`selected` måste vara en lista med objektnamn eller null",
         "`text` is longer than 32,767 characters" => "`text` är längre än 32 767 tecken",
         "`text` must be a string" => "`text` måste vara en textsträng",
         "`to` must be a number" => "`to` måste vara ett tal",
         "`trusted` must be true or false" => "`trusted` måste vara true eller false",
-        "`{cell}` for `{key}` names a sheet other than the one this command works on" => "`{cell}` för `{key}` anger ett annat blad än det som kommandot arbetar på",
+        "`{cell}` for `{key}` names a sheet other than the one this command works on" => {
+            "`{cell}` för `{key}` anger ett annat blad än det som kommandot arbetar på"
+        }
         "a field object needs `field`" => "Ett fältobjekt måste innehålla `field`",
-        "a histogram, waterfall, treemap… chart without its chart part was skipped" => "Ett histogram, vattenfalls- eller trädkartediagram… där diagramdelen saknades hoppades över",
+        "a histogram, waterfall, treemap… chart without its chart part was skipped" => {
+            "Ett histogram, vattenfalls- eller trädkartediagram… där diagramdelen saknades hoppades över"
+        }
         "a linked (not embedded) picture was skipped" => "En länkad (inte inbäddad) bild hoppades över",
         "a list validation needs `formula1`" => "En listverifiering kräver `formula1`",
         "a stroke needs at least two points" => "Ett streck måste bestå av minst två punkter",
@@ -2432,7 +2584,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "by {developer}" => "av {developer}",
         "calculator" => "kalkylator",
         "cell" => "cell",
-        "cell pictures are limited to 8192 pixels per side and 16 million pixels" => "Bilder i celler får vara högst 8192 pixlar per sida och totalt 16 miljoner pixlar",
+        "cell pictures are limited to 8192 pixels per side and 16 million pixels" => {
+            "Bilder i celler får vara högst 8192 pixlar per sida och totalt 16 miljoner pixlar"
+        }
         "cell pictures must be at most 16 MiB" => "Bilder i celler får vara högst 16 MiB",
         "cell pictures support PNG and JPEG" => "Bilder i celler stöder PNG och JPEG",
         "cells" => "celler",
@@ -2458,7 +2612,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "chart {target} has no supported plot and was skipped" => "diagrammet {target} saknar en diagramtyp som stöds och hoppades över",
         "check" => "kontrollera",
         "choose a valid PNG or JPEG picture" => "välj en giltig PNG- eller JPEG-bild",
-        "choose at least one of summary, confidence, kthLargest or kthSmallest" => "välj minst ett av summary, confidence, kthLargest eller kthSmallest",
+        "choose at least one of summary, confidence, kthLargest or kthSmallest" => {
+            "välj minst ett av summary, confidence, kthLargest eller kthSmallest"
+        }
         "close" => "stäng",
         "colorful" => "färgstarkt",
         "column" => "kolumn",
@@ -2545,7 +2701,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "missing the constraint's right side" => "villkorets högersida saknas",
         "mode must be moveAndSize, moveOnly or absolute" => "`mode` måste vara moveAndSize, moveOnly eller absolute",
         "monochrome" => "monokrom",
-        "multi-area charts require a text category column followed by equal-height series columns" => "Diagram med flera områden kräver en textkolumn för kategorier följd av seriekolumner med samma höjd",
+        "multi-area charts require a text category column followed by equal-height series columns" => {
+            "Diagram med flera områden kräver en textkolumn för kategorier följd av seriekolumner med samma höjd"
+        }
         "multi-area series columns require headers" => "Seriekolumner i diagram med flera områden måste ha rubriker",
         "new workbook|Book" => "Arbetsbok",
         "new workbook|Sheet" => "Blad",
@@ -2600,7 +2758,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "save" => "spara",
         "scatter" => "punktdiagram",
         "script" => "skript",
-        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => "skript i den här arbetsboken kommer från en fil och är inaktiverade. Betro arbetsboken först (Trust Scripts under View › Macros, Alt+F8, `automate.trustScripts` eller `trusted: true`)",
+        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => {
+            "skript i den här arbetsboken kommer från en fil och är inaktiverade. Betro arbetsboken först (Trust Scripts under View › Macros, Alt+F8, `automate.trustScripts` eller `trusted: true`)"
+        }
         "search" => "sök",
         "select a cell in a table" => "markera en cell i en tabell",
         "selection too large" => "markeringen är för stor",
@@ -2630,7 +2790,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "the report is too large" => "rapporten är för stor",
         "the shape is not a text box" => "formen är inte en textruta",
         "the sources are too large" => "källorna är för stora",
-        "the symbol can't contain a quote, a backslash or a control character" => "symbolen får inte innehålla citattecken, omvänt snedstreck eller styrtecken",
+        "the symbol can't contain a quote, a backslash or a control character" => {
+            "symbolen får inte innehålla citattecken, omvänt snedstreck eller styrtecken"
+        }
         "the table has no columns" => "tabellen saknar kolumner",
         "the table needs at least two rows and two columns" => "tabellen måste ha minst två rader och två kolumner",
         "the target must contain the source in one of its corners" => "målet måste innehålla källan i ett av sina hörn",
@@ -2647,7 +2809,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "too many sort levels (64 max)" => "för många sorteringsnivåer (högst 64)",
         "too many sources (255 max)" => "för många källor (högst 255)",
         "trace" => "spåra",
-        "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => "trendlinjer kräver en 2D-serie av typen kolumn, stapel, linje, yta, punkt eller bubbla",
+        "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => {
+            "trendlinjer kräver en 2D-serie av typen kolumn, stapel, linje, yta, punkt eller bubbla"
+        }
         "true" => "sant",
         "unbalanced [" => "obalanserad [",
         "unexpected character `{character}`" => "oväntat tecken `{character}`",
@@ -2659,11 +2823,17 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "value" => "värde",
         "value is not in the column" => "värdet finns inte i kolumnen",
         "v{from} to {to}" => "v{from} till {to}",
-        "{app} {version} is available with the latest features and bug fixes." => "{app} {version} finns tillgängligt med de senaste funktionerna och felkorrigeringarna.",
+        "{app} {version} is available with the latest features and bug fixes." => {
+            "{app} {version} finns tillgängligt med de senaste funktionerna och felkorrigeringarna."
+        }
         "{asked} already holds data. Replace it with the model?" => "{asked} innehåller redan data. Ersätta dem med modellen?",
         "{contributors} contributors · {commits} commits" => "{contributors} bidragsgivare · {commits} incheckningar",
-        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => "{count} motorkommandon är tillgängliga. Se docs/mcp.md och docs/control-protocol.md.",
-        "{count} items in this file were handled differently. First: {warning}" => "{count} objekt i den här filen hanterades på ett annat sätt. Först: {warning}",
+        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => {
+            "{count} motorkommandon är tillgängliga. Se docs/mcp.md och docs/control-protocol.md."
+        }
+        "{count} items in this file were handled differently. First: {warning}" => {
+            "{count} objekt i den här filen hanterades på ett annat sätt. Först: {warning}"
+        }
         "{family} table style {number}" => "{family} tabellformat {number}",
         "{file}, Page 1" => "{file}, sida 1",
         "{function} has too few arguments. Use {signature}" => "{function} har för få argument. Använd {signature}",
@@ -2718,10 +2888,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Select a Rule Type" => "Välj regeltyp",
         "Summarize by Distinct Count" => "Sammanfatta efter Unikt antal",
         "This rule type isn't available yet." => "Den här regeltypen är inte tillgänglig ännu.",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => "Den här arbetsboken begär att adressen nedan ska öppnas. Länkar kan leda till skadliga webbplatser eller starta andra program. Öppna den bara om du litar på arbetsboken.\n",
-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => "Den här arbetsboken innehåller en pivottabell med värdefältet Unikt antal. I .xlsx-filen lagras det som en vanlig räkning tillsammans med en markering som bara GridCraft läser. När rapporten uppdateras blir den en vanlig räkning.",
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => {
+            "Den här arbetsboken begär att adressen nedan ska öppnas. Länkar kan leda till skadliga webbplatser eller starta andra program. Öppna den bara om du litar på arbetsboken.\n"
+        }
+        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+            "Den här arbetsboken innehåller en pivottabell med värdefältet Unikt antal. I .xlsx-filen lagras det som en vanlig räkning tillsammans med en markering som bara GridCraft läser. När rapporten uppdateras blir den en vanlig räkning."
+        }
         "Use a formula to determine which cells to format" => "Använd en formel för att avgöra vilka celler som ska formateras",
-        "{cell} for {key} names a sheet other than the one this command works on" => "{cell} för {key} anger ett annat blad än det som kommandot används på",
+        "{cell} for {key} names a sheet other than the one this command works on" => {
+            "{cell} för {key} anger ett annat blad än det som kommandot används på"
+        }
         "From Clipboard…" => "Från urklipp…",
         "From Text/CSV…" => "Från text/CSV…",
         "Paste Data…" => "Klistra in data…",
@@ -2733,6 +2909,113 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Choose where to move or copy the sheet." => "Välj vart kalkylbladet ska flyttas eller kopieras.",
         "We couldn't find what you were looking for: {what}" => "Det gick inte att hitta det du sökte efter: {what}",
         "A required field is missing." => "Ett obligatoriskt fält saknas.",
+        "Update available" => "Uppdatering tillgänglig",
+        "{app} {version} is available. You have {running}." => "{version} av {app} är tillgänglig. Du använder {running}.",
+        "Restart to Update" => "Starta om för att uppdatera",
+        "Save and Update" => "Spara och uppdatera",
+        "Saving your work…" => "Sparar ditt arbete…",
+        "All releases are listed at" => "Alla versioner finns på",
+        "v{running} - {version}" => "v{running} – {version}",
+        "Installing…" => "Installerar…",
+        "Check for Updates" => "Sök efter uppdateringar",
+        "{app} {running} is the newest version." => "{app} {running} är den senaste versionen.",
+        "The update check failed." => "Det gick inte att söka efter uppdateringar.",
+        "GitHub's request limit was reached. Try again later." => "Gränsen för GitHub-förfrågningar har nåtts. Försök igen senare.",
+        "Check Now" => "Sök nu",
+        "Updates have not been checked yet." => "Uppdateringar har inte sökts efter än.",
+        "Release Notes" => "Versionsinformation",
+        "Update ready. Close {app} to install it." => "Uppdateringen är klar. Stäng {app} för att installera den.",
+        "{app} follows the version chosen in the launcher, so it does not update itself." => {
+            "{app} använder versionen som valts i startprogrammet och uppdateras därför inte automatiskt."
+        }
+        "{app} updated to {version}." => "{app} har uppdaterats till {version}.",
+        "The update could not be installed: {reason}" => "Det gick inte att installera uppdateringen: {reason}",
+        "Paste Data" => "Klistra in data",
+        "Import from Clipboard" => "Importera från urklipp",
+        "The columns replace what is there." => "De inklistrade kolumnerna ersätter det befintliga innehållet.",
+        "Paste at:" => "Klistra in vid:",
+        "Other" => "Annat",
+        "Reading direction" => "Läsriktning",
+        "Context" => "Kontext",
+        "Left to right" => "Vänster till höger",
+        "Right to left" => "Höger till vänster",
+        "Separator" => "Avgränsare",
+        "Other separator:" => "Annan avgränsare:",
+        "Two-sided" => "Dubbelsidig utskrift",
+        "Long edge" => "Vänd längs långsidan",
+        "Short edge" => "Vänd längs kortsidan",
+        "Print in grayscale" => "Skriv ut i gråskala",
+        "Print Settings…" => "Utskriftsinställningar…",
+        "Print settings" => "Utskriftsinställningar",
+        "set in Print Settings…" => "ställ in i Utskriftsinställningar…",
+        "Setup…" => "Konfigurera…",
+        "Collate" => "Sortera kopior",
+        "Save as PDF" => "Spara som PDF",
+        "(default)" => "(standard)",
+        "Search printers" => "Sök efter skrivare",
+        "No printers match." => "Inga skrivare matchar sökningen.",
+        "No matches" => "Inga träffar",
+        "A macro is being debugged: stop it first (macro.debug {\"action\": \"stop\"})." => {
+            "Ett makro felsöks just nu. Stoppa det först (macro.debug {\"action\": \"stop\"})."
+        }
+        "Add a step" => "Lägg till ett steg",
+        "any" => "obegränsat",
+        "Ask (overwrite, shift down or shift right)" => "Fråga (skriv över, flytta nedåt eller åt höger)",
+        "at least " => "minst ",
+        "at most " => "högst ",
+        "Breakpoint {step}" => "Brytpunkt {step}",
+        "Change the command" => "Ändra kommandot",
+        "Control: end the run with a message" => "Styrning: avsluta körningen med ett meddelande",
+        "Control: run steps once per row of a range" => "Styrning: kör stegen en gång per rad i ett område",
+        "Control: run steps when a cell meets a condition" => "Styrning: kör stegen när en cell uppfyller ett villkor",
+        "Don't run" => "Kör inte",
+        "doesn't equal" => "är inte lika med",
+        "equals" => "är lika med",
+        "If" => "Om",
+        "is at least" => "är minst",
+        "is at most" => "är högst",
+        "is empty" => "är tom",
+        "is greater than" => "är större än",
+        "is less than" => "är mindre än",
+        "isn't empty" => "är inte tom",
+        "Overwrite the data" => "Skriv över data",
+        "Repeat" => "Upprepa",
+        "Repeat for each row" => "Upprepa för varje rad",
+        "runs {command}, which reads a file" => "kör {command}, som läser en fil",
+        "runs {command}, which writes a file" => "kör {command}, som skriver till en fil",
+        "Shift the data down" => "Flytta data nedåt",
+        "Shift the data right" => "Flytta data åt höger",
+        "Step {step}: {text}" => "Steg {step}: {text}",
+        "Stop with message" => "Stoppa med ett meddelande",
+        "The macro step editor is waiting for a decision about unsaved changes. Answer it before closing anything else." => {
+            "Makroredigeraren väntar på ett beslut om osparade ändringar. Svara innan du stänger något annat."
+        }
+        "The macro step editor has unsaved steps: save them or close the editor in its window." => {
+            "Makroredigeraren har osparade steg. Spara dem eller stäng redigeraren i dess fönster."
+        }
+        "The window that was closing has closed already; nothing else was closed." => {
+            "Fönstret som höll på att stängas är redan stängt. Inget annat fönster stängdes."
+        }
+        "came with a workbook you opened" => "följde med en arbetsbok som du öppnade",
+        "{branch} branch {step}" => "{branch}-gren {step}",
+        "Run macro '{name}'? It {details}." => "Köra makrot ”{name}”? Det {details}.",
+        "Macro Options" => "Makroalternativ",
+        "There's already data here. Do you want to replace it?" => "Det finns redan data här. Vill du ersätta den?",
+        "Use a letter from A to Z." => "Använd en bokstav från A till Z.",
+        "Use a letter from A to Z for the shortcut." => "Använd en bokstav från A till Z för genvägen.",
+        "a macro is undone as one step after it runs" => "ett makro kan ångras i ett steg efter körningen",
+        "macros don't change the app" => "makron ändrar inte appen",
+        "macros don't open, hide or show windows" => "makron öppnar, döljer eller visar inte fönster",
+        "macros don't open, save, close or create workbooks" => "makron öppnar, sparar, stänger eller skapar inte arbetsböcker",
+        "Nothing was changed." => "Ingenting ändrades.",
+        "There is no name or table called '{name}'." => "Det finns inget namn eller någon tabell med namnet '{name}'.",
+        "The workbook was put back; the file {file} wrote stays." => "Arbetsboken återställdes; den skrivna filen {file} finns kvar.",
+        "The workbook was put back; the files {files} wrote stay." => "Arbetsboken återställdes; de skrivna filerna {files} finns kvar.",
+        "macros don't press form controls" => "makron trycker inte på formulärkontroller",
+        "macros don't record or run scripts or other macros" => "makron spelar inte in eller kör skript eller andra makron",
+        "macros don't switch windows" => "makron växlar inte mellan fönster",
+        "reads a file" => "läser en fil",
+        "writes a file" => "skriver till en fil",
         _ => return None,
     })
 }

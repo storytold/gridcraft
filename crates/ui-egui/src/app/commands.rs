@@ -125,6 +125,11 @@ impl SheetApp {
         {
             object.entry("columnPrefix").or_insert_with(|| json!(self.ui.language.tr("Generated|Column")));
         }
+        if id == "edit.clearContents"
+            && let Some(object) = params.as_object_mut()
+        {
+            object.entry("columnPrefix").or_insert_with(|| json!(self.ui.language.tr("Generated|Column")));
+        }
         if let Some(object) = params.as_object_mut() {
             if id == "file.new" {
                 object.entry("bookPrefix").or_insert_with(|| json!(self.ui.language.tr("Book")));

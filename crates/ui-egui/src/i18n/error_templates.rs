@@ -20,6 +20,7 @@ const TEMPLATES: &[&str] = &[
     "array constants may only contain constants, found {token}",
     "expected {expected}, found {actual}",
     "unexpected {token}",
+    "There is no name or table called '{name}'.",
 ];
 
 /// Matches an entire known message. Unknown messages remain untouched by the caller.
@@ -29,6 +30,46 @@ pub(super) fn format_message(message: &str, language: super::Language) -> Option
         return Some(format!("{} {detail}", language.translation("There's a problem with this formula:")?));
     }
     translate_template(message, language)
+}
+
+pub(super) fn format_macro_message(message: &str, language: super::Language) -> Option<String> {
+    let rest = message.strip_prefix("Macro '")?;
+    let (name, rest) = rest.split_once("' stopped")?;
+    let rest = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(": "))?;
+    let (detail, rollback) = split_rollback(rest)?;
+    let detail = if let Some(step) = detail.strip_prefix("Step ") {
+        let (step, text) = step.split_once(": ")?;
+        language.tr_fill("Step {step}: {text}", &[("step", step), ("text", &language.tr_error(text))])
+    } else {
+        language.tr_error(detail)
+    };
+    let rollback = format_rollback(rollback, language)?;
+    Some(language.tr_fill("Macro “{name}” stopped: {message}", &[("name", name), ("message", &format!("{detail} {rollback}"))]))
+}
+
+pub(super) fn split_rollback(message: &str) -> Option<(&str, &str)> {
+    for marker in [" Nothing was changed.", " The workbook was put back; the file ", " The workbook was put back; the files "] {
+        if let Some(at) = message.rfind(marker) {
+            let rollback = message.get(at + 1..)?;
+            if !message[..at].trim_end().is_empty() && format_rollback(rollback, super::Language::En).is_some() {
+                return Some((message[..at].trim_end(), rollback));
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn format_rollback(rollback: &str, language: super::Language) -> Option<String> {
+    if rollback == "Nothing was changed." {
+        return Some(language.tr(rollback).to_owned());
+    }
+    if let Some(file) = rollback.strip_prefix("The workbook was put back; the file ").and_then(|s| s.strip_suffix(" wrote stays.")) {
+        return Some(language.tr_fill("The workbook was put back; the file {file} wrote stays.", &[("file", file)]));
+    }
+    if let Some(files) = rollback.strip_prefix("The workbook was put back; the files ").and_then(|s| s.strip_suffix(" wrote stay.")) {
+        return Some(language.tr_fill("The workbook was put back; the files {files} wrote stay.", &[("files", files)]));
+    }
+    None
 }
 
 /// Tries translated templates in order and returns the first whole-message match.

@@ -8,6 +8,19 @@
 /// Returns the Romanian translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
+        "Nothing was changed." => "Nu s-a schimbat nimic.",
+        "There is no name or table called '{name}'." => "Nu există niciun nume sau tabel cu numele „{name}”.",
+        "The workbook was put back; the file {file} wrote stays." => {
+            "Registrul de lucru a fost restaurat; modificările scrise în fișierul {file} au rămas."
+        }
+        "The workbook was put back; the files {files} wrote stay." => {
+            "Registrul de lucru a fost restaurat; modificările scrise în fișierele {files} au rămas."
+        }
+        "Other" => "Altele",
+        "Reading direction" => "Direcția textului",
+        "Context" => "Contextual",
+        "Left to right" => "De la stânga la dreapta",
+        "Right to left" => "De la dreapta la stânga",
         "Linear Trend" => "Tendință liniară",
         "Growth Trend" => "Tendință de creștere",
         "Diagram" => "Schemă",
@@ -1487,9 +1500,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Always run on this range" => "Rulează întotdeauna în acest interval",
         "Always this range:" => "Întotdeauna acest interval:",
         "Analysis" => "Analiză",
-        "Anova needs at least two groups, each with at least one number." => {
-            "ANOVA necesită cel puțin două grupuri, fiecare cu cel puțin un număr."
-        }
+        "Anova needs at least two groups, each with at least one number." => "ANOVA necesită cel puțin două grupuri, fiecare cu cel puțin un număr.",
         "Answer" => "Răspuns",
         "Applies to" => "Se aplică la",
         "Apply" => "Aplică",
@@ -1548,7 +1559,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Calculations" => "Calcule",
         "Can't Undo" => "Anularea nu este posibilă",
         "Cancel Copy" => "Anulează copierea",
-        "Cannot auto-update this installation type. Please download manually." => "Acest tip de instalare nu poate fi actualizat automat. Descărcați manual actualizarea.",
+        "Cannot auto-update this installation type. Please download manually." => {
+            "Acest tip de instalare nu poate fi actualizat automat. Descărcați manual actualizarea."
+        }
         "Cascade" => "Cascadă",
         "Cell" => "Celulă",
         "Cell Controls" => "Controale de celulă",
@@ -1576,8 +1589,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Check Value Against Validation" => "Verifică valoarea în raport cu validarea",
         "Check for\nUpdates…" => "Verifică\nactualizările…",
         "Check passed: writes {cells}" => "Verificarea a reușit: scrie {cells}",
-        "Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint." => "Verificarea arată în grilă ce citește și scrie macrocomanda. Faceți clic pe marginea unui pas pentru a seta un punct de întrerupere.",
-        "Check the inputs and show on the grid what the macro would change" => "Verifică datele de intrare și arată în grilă ce ar modifica macrocomanda",
+        "Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint." => {
+            "Verificarea arată în grilă ce citește și scrie macrocomanda. Faceți clic pe marginea unui pas pentru a seta un punct de întrerupere."
+        }
+        "Check the inputs and show on the grid what the macro would change" => {
+            "Verifică datele de intrare și arată în grilă ce ar modifica macrocomanda"
+        }
         "Choose a command." => "Alegeți o comandă.",
         "Choose a light or dark appearance, or follow your system's theme." => "Alegeți aspectul luminos sau întunecat ori folosiți tema sistemului.",
         "Choose the cell to test." => "Alegeți celula de testat.",
@@ -1587,11 +1604,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Circular References: {range}" => "Referințe circulare: {range}",
         "Clear Rules" => "Șterge regulile",
         "Clear Slicer Filter" => "Șterge filtrul segmentatorului",
-        "Click once to follow. Click and hold to select this cell." => "Faceți clic o dată pentru urmărire. Faceți clic și țineți apăsat pentru a selecta această celulă.",
+        "Click once to follow. Click and hold to select this cell." => {
+            "Faceți clic o dată pentru urmărire. Faceți clic și țineți apăsat pentru a selecta această celulă."
+        }
         "Click to copy" => "Faceți clic pentru a copia",
         "Clipboard" => "Clipboard",
         "Close Window" => "Închide fereastra",
-        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => "Închideți mai întâi editorul de pași ai macrocomenzii: fereastra rămâne deschisă până se închide singură, astfel încât pașii și sesiunea de depanare să nu se piardă.",
+        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
+            "Închideți mai întâi editorul de pași ai macrocomenzii: fereastra rămâne deschisă până se închide singură, astfel încât pașii și sesiunea de depanare să nu se piardă."
+        }
         "Code Editor" => "Editor de cod",
         "Collapse Ribbon" => "Restrânge panglica",
         "Colorful" => "Colorat",
@@ -1607,7 +1628,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Command Palette…" => "Paletă de comenzi…",
         "Command:" => "Comandă:",
         "Commits" => "Commit-uri",
-        "Complete text from a matching value in the same column while typing in a cell." => "Completează textul pe baza unei valori corespunzătoare din aceeași coloană, în timp ce tastezi într-o celulă.",
+        "Complete text from a matching value in the same column while typing in a cell." => {
+            "Completează textul pe baza unei valori corespunzătoare din aceeași coloană, în timp ce tastezi într-o celulă."
+        }
         "Conditional Formatting…" => "Formatare condiționată…",
         "Consolidate…" => "Consolidează…",
         "Constraint Cell Reference" => "Referință celulă de constrângere",
@@ -1646,7 +1669,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Date:" => "Dată:",
         "Debugging “{name}”" => "Depanare „{name}”",
         "Default sheet name" => "Nume implicit pentru foaie",
-        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => "Amână actualizarea formulelor dependente până la „Calculează acum” sau „Calculează foaia”. Formulele editate se calculează în continuare imediat.",
+        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => {
+            "Amână actualizarea formulelor dependente până la „Calculează acum” sau „Calculează foaia”. Formulele editate se calculează în continuare imediat."
+        }
         "Defined Names" => "Nume definite",
         "Delete Chart" => "Șterge diagrama",
         "Delete Columns" => "Șterge coloanele",
@@ -1670,7 +1695,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Does Not Contain Text" => "Nu conține text",
         "Don't Replace" => "Nu înlocui",
         "Downloading and installing update…" => "Se descarcă și se instalează actualizarea…",
-        "Drag to fill cells. Drag from inside a cell to select a range." => "Trageți pentru a completa celulele. Trageți din interiorul unei celule pentru a selecta un interval.",
+        "Drag to fill cells. Drag from inside a cell to select a range." => {
+            "Trageți pentru a completa celulele. Trageți din interiorul unei celule pentru a selecta un interval."
+        }
         "Draw Border" => "Desenează bordura",
         "Duplicate Values" => "Valori duplicate",
         "Duplicate Values…" => "Valori duplicate…",
@@ -1701,9 +1728,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Evaluate Formula…" => "Evaluează formula…",
         "Every cell must hold something" => "Fiecare celulă trebuie să conțină ceva",
         "Evolutionary" => "Evolutiv",
-        "Evolutionary: a genetic search for models that aren't smooth; every variable cell needs bounds." => "Evolutiv: o căutare genetică pentru modele care nu sunt netede; fiecare celulă variabilă trebuie să aibă limite.",
+        "Evolutionary: a genetic search for models that aren't smooth; every variable cell needs bounds." => {
+            "Evolutiv: o căutare genetică pentru modele care nu sunt netede; fiecare celulă variabilă trebuie să aibă limite."
+        }
         "Example (what Check, Run and Debug use here):" => "Exemplu (folosit aici de Verifică, Rulează și Depanează):",
-        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => "Formatul .xls din 1997–2003 este acceptat doar pentru import. Salvați ca .xlsx sau într-un alt format de export acceptat.",
+        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => {
+            "Formatul .xls din 1997–2003 este acceptat doar pentru import. Salvați ca .xlsx sau într-un alt format de export acceptat."
+        }
         "Executive" => "Executiv",
         "Expand Formula Bar" => "Extinde bara de formule",
         "Expand/Collapse Field" => "Extinde/Restrânge câmpul",
@@ -1713,7 +1744,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Export as PDF" => "Exportă ca PDF",
         "Export as PDF…" => "Exportă ca PDF…",
         "Export as Web Page (.html)…" => "Exportă ca pagină web (.html)…",
-        "Exporting needs a file picker, which this window doesn't have." => "Exportul necesită un selector de fișiere, care nu este disponibil în această fereastră.",
+        "Exporting needs a file picker, which this window doesn't have." => {
+            "Exportul necesită un selector de fișiere, care nu este disponibil în această fereastră."
+        }
         "Expression" => "Expresie",
         "Extend Selection" => "Extinde selecția",
         "Field List" => "Listă de câmpuri",
@@ -1748,7 +1781,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "From Text/CSV" => "Din text/CSV",
         "Function Library" => "Bibliotecă de funcții",
         "Function…" => "Funcție…",
-        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => "GRG neliniar: un optim local al unui model neted, pornind de la valorile curente.",
+        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => {
+            "GRG neliniar: un optim local al unui model neted, pornind de la valorile curente."
+        }
         "Get & Transform Data" => "Obține și transformă date",
         "Get Cell" => "Obține celula",
         "Get Data" => "Obține date",
@@ -1764,7 +1799,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Green - White - Red" => "Verde - Alb - Roșu",
         "Green - Yellow - Red" => "Verde - Galben - Roșu",
         "GridCraft User" => "Utilizator GridCraft",
-        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => "Agenții pot controla complet GridCraft. Fiecare element de meniu, buton și gest este o comandă:",
+        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => {
+            "Agenții pot controla complet GridCraft. Fiecare element de meniu, buton și gest este o comandă:"
+        }
         "GridCraft on getartcraft.com" => "GridCraft pe getartcraft.com",
         "GridCraft {version} is the newest version available." => "GridCraft {version} este cea mai nouă versiune disponibilă.",
         "GridCraft {version} is up to date." => "GridCraft {version} este actualizat.",
@@ -1829,7 +1866,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Ink Stroke" => "Trasare cu cerneală",
         "Ink to Shape" => "Trasare în formă",
         "Input" => "Intrare",
-        "Input Y range and input X range must have the same number of rows." => "Intervalele de intrare Y și X trebuie să aibă același număr de rânduri.",
+        "Input Y range and input X range must have the same number of rows." => {
+            "Intervalele de intrare Y și X trebuie să aibă același număr de rânduri."
+        }
         "Input Y range must be a single column." => "Intervalul de intrare Y trebuie să fie o singură coloană.",
         "Input cell reference is not valid." => "Referința celulei de intrare nu este validă.",
         "Input range contains non-numeric data." => "Intervalul de intrare conține date nenumerice.",
@@ -1837,13 +1876,17 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Input ranges must have the same number of values." => "Intervalele de intrare trebuie să aibă același număr de valori.",
         "Inputs" => "Date de intrare",
         "Insert Columns" => "Inserează coloane",
-        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => "Inserarea celulelor decupate funcționează cu rânduri sau coloane întregi; decupați rânduri ori coloane întregi sau folosiți Lipire.",
+        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => {
+            "Inserarea celulelor decupate funcționează cu rânduri sau coloane întregi; decupați rânduri ori coloane întregi sau folosiți Lipire."
+        }
         "Insert Link (⌘K)" => "Inserează legătură (⌘K)",
         "Insert a chart to format it." => "Inserați o diagramă pentru a o formata.",
         "Insert columns" => "Inserează coloane",
         "Insert {ch}" => "Inserează {ch}",
         "Inside Borders" => "Borduri interioare",
-        "Inside, Row (or Column) stands for the current one, e.g. Row.right." => "Inside, Row (sau Column) reprezintă rândul (sau coloana) curentă, de exemplu Row.right.",
+        "Inside, Row (or Column) stands for the current one, e.g. Row.right." => {
+            "Inside, Row (sau Column) reprezintă rândul (sau coloana) curentă, de exemplu Row.right."
+        }
         "Inspect Workbook" => "Inspectează registrul de lucru",
         "Integer Optimality (%):" => "Optimalitate întreagă (%):",
         "Integer and binary constraints must be on variable cells." => "Constrângerile întregi și binare trebuie aplicate celulelor variabile.",
@@ -1863,7 +1906,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Japanese Postcard" => "Carte poștală japoneză",
         "Join the ArtCraft Discord…" => "Alătură-te comunității ArtCraft pe Discord…",
         "Keep Changes" => "Păstrează modificările",
-        "Keep the changes the macro has made so far? They are one undo step either way." => "Păstrați modificările făcute până acum de macrocomandă? În ambele cazuri, ele reprezintă o singură acțiune de anulare.",
+        "Keep the changes the macro has made so far? They are one undo step either way." => {
+            "Păstrați modificările făcute până acum de macrocomandă? În ambele cazuri, ele reprezintă o singură acțiune de anulare."
+        }
         "LaTeX:" => "LaTeX:",
         "Lasso Select" => "Selecție cu lasou",
         "Last" => "Ultimul",
@@ -1873,14 +1918,18 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Layout" => "Aspect",
         "Layout {number}" => "Aspect {number}",
         "Layout {n}" => "Aspect {n}",
-        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => "Lăsați gol dacă niciun pas nu folosește Output. Un token precum Input.right îl păstrează lângă date.",
+        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => {
+            "Lăsați gol dacă niciun pas nu folosește Output. Un token precum Input.right îl păstrează lângă date."
+        }
         "Left Border" => "Bordură stânga",
         "Legal" => "Legal",
         "Legend" => "Legendă",
         "Legend|None" => "Legendă|Fără",
         "Less Than…" => "Mai mic decât…",
         "Less than or equal to" => "Mai mic sau egal cu",
-        "Let this workbook's scripts run for the rest of this session" => "Permite rularea scripturilor acestui registru de lucru până la sfârșitul sesiunii",
+        "Let this workbook's scripts run for the rest of this session" => {
+            "Permite rularea scripturilor acestui registru de lucru până la sfârșitul sesiunii"
+        }
         "Letter" => "Letter",
         "Light Blue" => "Albastru deschis",
         "Limit" => "Limită",
@@ -1899,7 +1948,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Load Model" => "Încarcă modelul",
         "Load/Save" => "Încarcă/Salvează",
         "Locked (when the sheet is protected)" => "Blocat (când foaia este protejată)",
-        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => "Blocarea celulelor sau ascunderea formulelor nu are efect până când protejați foaia de lucru (Revizuire › Protejează foaia).",
+        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => {
+            "Blocarea celulelor sau ascunderea formulelor nu are efect până când protejați foaia de lucru (Revizuire › Protejează foaia)."
+        }
         "Look for a newer GridCraft release" => "Caută o versiune GridCraft mai nouă",
         "Lookup" => "Căutare",
         "Lookup &\nReference" => "Căutare și\nreferință",
@@ -1953,8 +2004,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Name (A–Z)" => "Nume (A–Z)",
         "Names" => "Nume",
         "Name…" => "Nume…",
-        "Needs Simplex LP or GRG Nonlinear, a Max or Min objective and no integer constraints." => "Necesită Simplex LP sau GRG neliniar, un obiectiv Max sau Min și nicio constrângere întreagă.",
-        "Needs an optimal or converged solution: Solver stopped before reaching one." => "Este necesară o soluție optimă sau convergentă: Solver s-a oprit înainte de a o găsi.",
+        "Needs Simplex LP or GRG Nonlinear, a Max or Min objective and no integer constraints." => {
+            "Necesită Simplex LP sau GRG neliniar, un obiectiv Max sau Min și nicio constrângere întreagă."
+        }
+        "Needs an optimal or converged solution: Solver stopped before reaching one." => {
+            "Este necesară o soluție optimă sau convergentă: Solver s-a oprit înainte de a o găsi."
+        }
         "Needs approval before it can run: it {what}" => "Necesită aprobare înainte de rulare: {what}",
         "Needs approval before it can run: it {what}." => "Necesită aprobare înainte de rulare: {what}.",
         "Neutral" => "Neutru",
@@ -1975,17 +2030,23 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "No cells found." => "Nu a fost găsită nicio celulă.",
         "No chart selected." => "Nu este selectată nicio diagramă.",
         "No command matches." => "Nicio comandă nu corespunde.",
-        "No comments on this sheet yet. Select a cell and choose New Comment." => "Nu există încă niciun comentariu pe această foaie. Selectați o celulă și alegeți Comentariu nou.",
+        "No comments on this sheet yet. Select a cell and choose New Comment." => {
+            "Nu există încă niciun comentariu pe această foaie. Selectați o celulă și alegeți Comentariu nou."
+        }
         "No contributor data was built into this copy." => "Această copie nu include date despre contribuitori.",
         "No dependent cells." => "Nu există celule dependente.",
-        "No dictionary is available on this system (GridCraft uses the system word list)." => "Nu este disponibil niciun dicționar pe acest sistem (GridCraft folosește lista de cuvinte a sistemului).",
+        "No dictionary is available on this system (GridCraft uses the system word list)." => {
+            "Nu este disponibil niciun dicționar pe acest sistem (GridCraft folosește lista de cuvinte a sistemului)."
+        }
         "No functions match." => "Nicio funcție nu corespunde.",
         "No inputs: the macro works on fixed cells only." => "Nu există date de intrare: macrocomanda funcționează doar cu celule fixe.",
         "No macros in this workbook" => "Nu există macrocomenzi în acest registru de lucru",
         "No model credits were built into this copy." => "Această copie nu include informații despre autorii modelului.",
         "No precedent cells." => "Nu există celule precedente.",
         "No sheets are hidden." => "Nu există foi ascunse.",
-        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => "Încă nu există pași. „Adaugă pas” selectează o comandă sau înregistrează una prin Automatizare › Înregistrează macrocomanda.",
+        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => {
+            "Încă nu există pași. „Adaugă pas” selectează o comandă sau înregistrează una prin Automatizare › Înregistrează macrocomanda."
+        }
         "Not equal to" => "Diferit de",
         "Not in Dictionary" => "Nu este în dicționar",
         "Note" => "Notă",
@@ -1993,14 +2054,18 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Number Format" => "Format numeric",
         "Numerical Count: {n}" => "Număr de valori numerice: {n}",
         "Numerical Count: {value}" => "Număr de valori numerice: {value}",
-        "ODS is supported for data import only. Save as .xlsx or another supported export format." => "ODS este acceptat doar pentru importul datelor. Salvați ca .xlsx sau într-un alt format de export acceptat.",
+        "ODS is supported for data import only. Save as .xlsx or another supported export format." => {
+            "ODS este acceptat doar pentru importul datelor. Salvați ca .xlsx sau într-un alt format de export acceptat."
+        }
         "Object" => "Obiect",
         "Object Properties" => "Proprietăți obiect",
         "Ocean" => "Ocean",
         "Open Dialog" => "Deschide dialogul",
         "Open Hyperlink" => "Deschide hyperlinkul",
         "Open the macro in the step editor" => "Deschide macrocomanda în editorul de pași",
-        "Open the macro in the step editor and stop before its first step" => "Deschide macrocomanda în editorul de pași și oprește-te înainte de primul pas",
+        "Open the macro in the step editor and stop before its first step" => {
+            "Deschide macrocomanda în editorul de pași și oprește-te înainte de primul pas"
+        }
         "Options…" => "Opțiuni…",
         "Orange" => "Portocaliu",
         "Orchid" => "Orhidee",
@@ -2068,16 +2133,24 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Ran {count}." => "Executate: {count}.",
         "Random Seed:" => "Sămânță aleatoare:",
         "Range:" => "Interval:",
-        "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => "Intervale care rămân editabile când foaia este protejată:\nNu există încă intervale.",
+        "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => {
+            "Intervale care rămân editabile când foaia este protejată:\nNu există încă intervale."
+        }
         "Read Range" => "Citește intervalul",
         "Real name" => "Nume real",
-        "Recalculate formulas automatically when workbook values or formulas change." => "Recalculează automat formulele când se schimbă valorile sau formulele din registrul de lucru.",
-        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => "Recalculează automat formulele. Tabelele de date pentru analiza scenariilor sunt momentan instantanee; executați din nou Tabel de date pentru a le actualiza.",
+        "Recalculate formulas automatically when workbook values or formulas change." => {
+            "Recalculează automat formulele când se schimbă valorile sau formulele din registrul de lucru."
+        }
+        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => {
+            "Recalculează automat formulele. Tabelele de date pentru analiza scenariilor sunt momentan instantanee; executați din nou Tabel de date pentru a le actualiza."
+        }
         "Recent Colors" => "Culori recente",
         "Recently Used" => "Utilizate recent",
         "Recommended PivotTables" => "Tabele pivot recomandate",
         "Record Actions" => "Înregistrează acțiunile",
-        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => "Înregistrează pașii relativ la celulele selectate la începutul înregistrării, astfel încât macrocomanda să funcționeze și cu alte date",
+        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => {
+            "Înregistrează pașii relativ la celulele selectate la începutul înregistrării, astfel încât macrocomanda să funcționeze și cu alte date"
+        }
         "Record your actions as a macro" => "Înregistrează acțiunile ca macrocomandă",
         "Recording · {count}" => "Înregistrare · {count}",
         "Rectangle" => "Dreptunghi",
@@ -2088,7 +2161,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Refresh All" => "Reîmprospătează tot",
         "Regional format" => "Format regional",
         "Rel" => "Relativ",
-        "Relative: a token that follows the input the macro runs on" => "Relativ: un token care urmează datele de intrare asupra cărora rulează macrocomanda",
+        "Relative: a token that follows the input the macro runs on" => {
+            "Relativ: un token care urmează datele de intrare asupra cărora rulează macrocomanda"
+        }
         "Remove Duplicates…" => "Elimină duplicatele…",
         "Remove Hyperlink" => "Elimină hyperlinkul",
         "Remove level" => "Elimină nivelul",
@@ -2096,7 +2171,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Rename Sheet…" => "Redenumește foaia…",
         "Reopen" => "Redeschide",
         "Repeat for each {what} of {over}" => "Repetă pentru fiecare {what} din {over}",
-        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => "Calculează repetat referințele circulare până când rezultatele converg sau se atinge limita de iterații. Activați doar pentru formule circulare intenționate.",
+        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => {
+            "Calculează repetat referințele circulare până când rezultatele converg sau se atinge limita de iterații. Activați doar pentru formule circulare intenționate."
+        }
         "Reply" => "Răspunde",
         "Reply…" => "Răspunde…",
         "Reports:" => "Rapoarte:",
@@ -2109,7 +2186,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Resolve Thread" => "Rezolvă firul",
         "Resolved" => "Rezolvat",
         "Result" => "Rezultat",
-        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => "Reveniți la foaia de lucru inițială pentru a insera imaginea sau anulați și alegeți altă celulă.",
+        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => {
+            "Reveniți la foaia de lucru inițială pentru a insera imaginea sau anulați și alegeți altă celulă."
+        }
         "Reverse the order" => "Inversează ordinea",
         "Ribbon Tab" => "Filă de panglică",
         "Right Border" => "Bordură dreapta",
@@ -2141,15 +2220,21 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save a copy as" => "Salvează o copie ca",
         "Save as Web Page" => "Salvează ca pagină web",
         "Save as Web Page…" => "Salvează ca pagină web…",
-        "Save changes automatically to .xlsx workbooks that already have a file path." => "Salvează automat modificările în registrele .xlsx care au deja o cale de fișier.",
+        "Save changes automatically to .xlsx workbooks that already have a file path." => {
+            "Salvează automat modificările în registrele .xlsx care au deja o cale de fișier."
+        }
         "Save changes to macro “{name}”?" => "Salvați modificările macrocomenzii „{name}”?",
-        "Save or close your open work first; the update restarts the app." => "Salvați sau închideți mai întâi lucrul deschis; actualizarea repornește aplicația.",
+        "Save or close your open work first; the update restarts the app." => {
+            "Salvați sau închideți mai întâi lucrul deschis; actualizarea repornește aplicația."
+        }
         "Saved macro “{name}” ({count})" => "Macrocomanda „{name}” a fost salvată ({count})",
         "Scale to Fit" => "Scalează pentru încadrare",
         "Scenario Summary" => "Rezumat scenariu",
         "Scope:" => "Domeniu:",
         "Scripting Tools" => "Instrumente de scriptare",
-        "Scripts in this workbook came from a file and are disabled." => "Scripturile din acest registru de lucru provin dintr-un fișier și sunt dezactivate.",
+        "Scripts in this workbook came from a file and are disabled." => {
+            "Scripturile din acest registru de lucru provin dintr-un fișier și sunt dezactivate."
+        }
         "Scroll ribbon left" => "Derulează panglica la stânga",
         "Scroll ribbon right" => "Derulează panglica la dreapta",
         "Search" => "Caută",
@@ -2166,8 +2251,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Select a cell inside a table first, or pass `table`." => "Selectați mai întâi o celulă dintr-un tabel sau transmiteți `table`.",
         "Select a chart to format it." => "Selectați o diagramă pentru a o formata.",
         "Select a step to see its settings." => "Selectați un pas pentru a-i vedea setările.",
-        "Select a timeline column and a values column for the forecast." => "Selectați o coloană cu cronologia și o coloană cu valori pentru prognoză.",
-        "Select an available printer in File > Print before submitting." => "Selectați o imprimantă disponibilă din Fișier > Imprimare înainte de trimitere.",
+        "Select a timeline column and a values column for the forecast." => {
+            "Selectați o coloană cu cronologia și o coloană cu valori pentru prognoză."
+        }
+        "Select an available printer in File > Print before submitting." => {
+            "Selectați o imprimantă disponibilă din Fișier > Imprimare înainte de trimitere."
+        }
         "Select data for the chart first." => "Selectați mai întâi datele pentru diagramă.",
         "Select locked cells" => "Selectează celulele blocate",
         "Select unlocked cells" => "Selectează celulele deblocate",
@@ -2206,12 +2295,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show Zeros" => "Afișează zerourile",
         "Show horizontal scroll bar" => "Afișează bara de derulare orizontală",
         "Show matching rows in place" => "Afișează rândurile corespunzătoare la locul lor",
-        "Show or hide the formula bar used to view and edit the active cell." => "Afișează sau ascunde bara de formule folosită pentru vizualizarea și editarea celulei active.",
+        "Show or hide the formula bar used to view and edit the active cell." => {
+            "Afișează sau ascunde bara de formule folosită pentru vizualizarea și editarea celulei active."
+        }
         "Show sheet tabs" => "Afișează filele foilor",
         "Show vertical scroll bar" => "Afișează bara de derulare verticală",
         "Shrink to Fit" => "Micșorează pentru a se potrivi",
         "Simplex LP" => "Simplex LP",
-        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => "Simplex LP: pentru modele liniare; constrângerile întregi și binare sunt rezolvate prin ramificare și limitare.",
+        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => {
+            "Simplex LP: pentru modele liniare; constrângerile întregi și binare sunt rezolvate prin ramificare și limitare."
+        }
         "Slate" => "Ardezie",
         "Solver Reports" => "Rapoarte Solver",
         "Solver|To:" => "Solver|La:",
@@ -2237,7 +2330,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Step Into" => "Intră în pas",
         "Step {path} · {title}" => "Pasul {path} · {title}",
         "Steps" => "Pași",
-        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => "Pașii de aici rulează când condiția If este {cond}. „Adaugă pas” adaugă un pas în această ramură.",
+        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => {
+            "Pașii de aici rulează când condiția If este {cond}. „Adaugă pas” adaugă un pas în această ramură."
+        }
         "Stock" => "Bursier",
         "Stop Action" => "Oprește acțiunea",
         "Stop debugging" => "Oprește depanarea",
@@ -2275,10 +2370,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Text to Columns…" => "Text în coloane…",
         "Text:" => "Text:",
         "That undo group has already ended." => "Grupul de anulare s-a încheiat deja.",
-        "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => "Metoda evolutivă necesită o limită inferioară și una superioară pentru fiecare celulă variabilă (constrângeri precum \"A1:A3 <= 10\") sau requireBounds: false.",
-        "The Limits report doesn't apply to models with integer or binary constraints." => "Raportul Limite nu se aplică modelelor cu constrângeri întregi sau binare.",
+        "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => {
+            "Metoda evolutivă necesită o limită inferioară și una superioară pentru fiecare celulă variabilă (constrângeri precum \"A1:A3 <= 10\") sau requireBounds: false."
+        }
+        "The Limits report doesn't apply to models with integer or binary constraints." => {
+            "Raportul Limite nu se aplică modelelor cu constrângeri întregi sau binare."
+        }
         "The Limits report is available for Simplex LP and GRG Nonlinear." => "Raportul Limite este disponibil pentru Simplex LP și GRG neliniar.",
-        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => "Numele câmpului din tabelul pivot nu este valid. Pentru a crea un tabel pivot, datele trebuie organizate ca o listă cu coloane etichetate.",
+        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => {
+            "Numele câmpului din tabelul pivot nu este valid. Pentru a crea un tabel pivot, datele trebuie organizate ca o listă cu coloane etichetate."
+        }
         "The PivotTable report is out of date. Refresh it first." => "Raportul tabelului pivot nu este actualizat. Reîmprospătați-l mai întâi.",
         "The PivotTable report is too large." => "Raportul tabelului pivot este prea mare.",
         "The PivotTable report will not fit on the sheet." => "Raportul tabelului pivot nu va încăpea pe foaie.",
@@ -2286,16 +2387,24 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The bin range holds no numbers." => "Intervalul de grupare nu conține numere.",
         "The cell being edited can't be entered." => "Nu se poate introduce valoarea în celula aflată în curs de editare.",
         "The cell has no formula." => "Celula nu conține nicio formulă.",
-        "The cell or chart you're trying to change is on a protected sheet." => "Celula sau diagrama pe care încercați să o modificați se află pe o foaie protejată.",
-        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => "Celula pe care încercați să o modificați se află pe o foaie protejată care nu permite selectarea ei.",
+        "The cell or chart you're trying to change is on a protected sheet." => {
+            "Celula sau diagrama pe care încercați să o modificați se află pe o foaie protejată."
+        }
+        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => {
+            "Celula pe care încercați să o modificați se află pe o foaie protejată care nu permite selectarea ei."
+        }
         "The cell you're trying to change is on a protected sheet." => "Celula pe care încercați să o modificați se află pe o foaie protejată.",
         "The chart no longer exists." => "Diagrama nu mai există.",
         "The consolidated data doesn't fit below and right of the destination." => "Datele consolidate nu încap sub și la dreapta destinației.",
-        "The constraint's two sides must be the same size (or the right side one cell)." => "Cele două părți ale constrângerii trebuie să aibă aceeași dimensiune (sau partea dreaptă să fie o singură celulă).",
+        "The constraint's two sides must be the same size (or the right side one cell)." => {
+            "Cele două părți ale constrângerii trebuie să aibă aceeași dimensiune (sau partea dreaptă să fie o singură celulă)."
+        }
         "The control is gone." => "Controlul nu mai există.",
         "The copied cells don't fit on the sheet at this position." => "Celulele copiate nu încap pe foaie în această poziție.",
         "The copied sheet no longer exists." => "Foaia copiată nu mai există.",
-        "The copy area is the whole sheet; there is no room to insert it." => "Zona de copiere este întreaga foaie; nu există spațiu pentru inserare.",
+        "The copy area is the whole sheet; there is no room to insert it." => {
+            "Zona de copiere este întreaga foaie; nu există spațiu pentru inserare."
+        }
         "The cut area doesn't fit at this position; nothing was moved." => "Zona decupată nu încape în această poziție; nimic nu a fost mutat.",
         "The cut rows or columns can't be inserted inside themselves." => "Rândurile sau coloanele decupate nu pot fi inserate în interiorul lor.",
         "The damping factor must be between 0 and 1." => "Factorul de amortizare trebuie să fie între 0 și 1.",
@@ -2303,34 +2412,56 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The file is empty." => "Fișierul este gol.",
         "The fill is too large." => "Zona de completare este prea mare.",
         "The forecast end must be after the last point of the timeline." => "Sfârșitul prognozei trebuie să fie după ultimul punct al cronologiei.",
-        "The forecast start needs at least two values before it to fit the forecast." => "Înainte de începutul prognozei trebuie să existe cel puțin două valori pentru ajustarea prognozei.",
+        "The forecast start needs at least two values before it to fit the forecast." => {
+            "Înainte de începutul prognozei trebuie să existe cel puțin două valori pentru ajustarea prognozei."
+        }
         "The formula has an unterminated field name." => "Numele câmpului din formulă nu este închis.",
         "The formula has an unterminated text value." => "Valoarea text din formulă nu este închisă.",
         "The formula is empty." => "Formula este goală.",
         "The formula is too long." => "Formula este prea lungă.",
-        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => "Antetele trebuie să rămână pe același rând, iar intervalul rezultat al tabelului trebuie să se suprapună cu intervalul inițial al tabelului.",
+        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => {
+            "Antetele trebuie să rămână pe același rând, iar intervalul rezultat al tabelului trebuie să se suprapună cu intervalul inițial al tabelului."
+        }
         "The input range holds no numbers." => "Intervalul de intrare nu conține numere.",
-        "The interval must be a whole number from 1 to the number of data points." => "Intervalul trebuie să fie un număr întreg între 1 și numărul punctelor de date.",
+        "The interval must be a whole number from 1 to the number of data points." => {
+            "Intervalul trebuie să fie un număr întreg între 1 și numărul punctelor de date."
+        }
         "The macro failed; nothing was changed." => "Macrocomanda a eșuat; nimic nu a fost modificat.",
-        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => "Macrocomanda „{name}” se află în „{book}”. Reveniți la acel registru pentru a o salva, verifica sau rula.",
+        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => {
+            "Macrocomanda „{name}” se află în „{book}”. Reveniți la acel registru pentru a o salva, verifica sau rula."
+        }
         "The model was loaded." => "Modelul a fost încărcat.",
         "The name entered already exists. Enter a unique name." => "Numele introdus există deja. Introduceți un nume unic.",
         "The name that you entered is not valid." => "Numele introdus nu este valid.",
         "The number must be between 1 and 409." => "Numărul trebuie să fie între 1 și 409.",
         "The objective cell must contain a formula." => "Celula obiectiv trebuie să conțină o formulă.",
         "The objective must be a single cell." => "Obiectivul trebuie să fie o singură celulă.",
-        "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => "Parametrii trebuie să fie un obiect JSON, de exemplu {\"range\": \"A1:B2\"}.",
+        "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => {
+            "Parametrii trebuie să fie un obiect JSON, de exemplu {\"range\": \"A1:B2\"}."
+        }
         "The password you supplied is not correct." => "Parola furnizată nu este corectă.",
         "The print command did not produce a PDF." => "Comanda de imprimare nu a produs un PDF.",
-        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => "Întrebarea se referea la „{book}”, care nu mai este registrul de lucru activ, așa că nu s-a făcut nimic.",
-        "The ranges the macro works on. Each is checked before the macro runs." => "Intervalele asupra cărora lucrează macrocomanda. Fiecare este verificat înainte de rularea macrocomenzii.",
-        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => "Referința nu este validă. Selectați o celulă dintr-un interval cu coloane etichetate sau transmiteți `source`.",
-        "The report doesn't fit on the sheet below and right of the output cell." => "Raportul nu încape pe foaie sub și la dreapta celulei de ieșire.",
+        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => {
+            "Întrebarea se referea la „{book}”, care nu mai este registrul de lucru activ, așa că nu s-a făcut nimic."
+        }
+        "The ranges the macro works on. Each is checked before the macro runs." => {
+            "Intervalele asupra cărora lucrează macrocomanda. Fiecare este verificat înainte de rularea macrocomenzii."
+        }
+        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => {
+            "Referința nu este validă. Selectați o celulă dintr-un interval cu coloane etichetate sau transmiteți `source`."
+        }
+        "The report doesn't fit on the sheet below and right of the output cell." => {
+            "Raportul nu încape pe foaie sub și la dreapta celulei de ieșire."
+        }
         "The selection when the button is pressed" => "Selecția din momentul apăsării butonului",
-        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => "Foaia este protejată cu parolă. Eliminați mai întâi protecția (Revizuire › Anulează protecția foii).",
+        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => {
+            "Foaia este protejată cu parolă. Eliminați mai întâi protecția (Revizuire › Anulează protecția foii)."
+        }
         "The text box's worksheet is no longer active." => "Foaia casetei text nu mai este activă.",
         "The timeline needs at least two points a constant step apart." => "Cronologia trebuie să aibă cel puțin două puncte la distanță egală.",
-        "The update is installed. Close {app} to finish; it restarts by itself." => "Actualizarea este instalată. Închideți {app} pentru a finaliza; aplicația repornește automat.",
+        "The update is installed. Close {app} to finish; it restarts by itself." => {
+            "Actualizarea este instalată. Închideți {app} pentru a finaliza; aplicația repornește automat."
+        }
         "The variable cells must be a reference like B2:B4." => "Celulele variabile trebuie indicate printr-o referință precum B2:B4.",
         "The variable cells must be on the objective cell's sheet." => "Celulele variabile trebuie să fie pe foaia celulei obiectiv.",
         "The web version is always the latest release." => "Versiunea web este întotdeauna cea mai recentă versiune lansată.",
@@ -2356,27 +2487,51 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Thick Bottom Border" => "Bordură groasă jos",
         "Thick Outside Borders" => "Borduri exterioare groase",
         "This action won't work on multiple selections." => "Această acțiune nu funcționează cu selecții multiple.",
-        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => "Această macrocomandă se află în „{title}”. Reveniți la acel registru pentru a o edita, verifica sau rula.",
-        "This operation isn't allowed: it would shift cells in a table on your worksheet." => "Această operație nu este permisă: ar deplasa celule într-un tabel de pe foaia de lucru.",
+        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => {
+            "Această macrocomandă se află în „{title}”. Reveniți la acel registru pentru a o edita, verifica sau rula."
+        }
+        "This operation isn't allowed: it would shift cells in a table on your worksheet." => {
+            "Această operație nu este permisă: ar deplasa celule într-un tabel de pe foaia de lucru."
+        }
         "This sheet" => "Această foaie",
         "This sheet has no saved Solver model." => "Această foaie nu are niciun model Solver salvat.",
-        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => "Acest registru de lucru conține și un proiect VBA. GridCraft îl păstrează la salvare, dar nu îl execută.",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => "Acest registru de lucru solicită deschiderea adresei de mai jos. Legăturile pot duce la site-uri dăunătoare sau pot porni alte programe: deschideți adresa numai dacă aveți încredere în registrul de lucru.",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => "Acest registru de lucru solicită deschiderea adresei de mai jos. Legăturile pot duce la site-uri dăunătoare sau pot porni alte programe: deschideți adresa numai dacă aveți încredere în registrul de lucru.\n",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => "Acest registru de lucru solicită deschiderea adresei de mai jos. Legăturile pot duce la site-uri dăunătoare sau pot porni alte programe: deschideți adresa numai dacă aveți încredere în registrul de lucru.\n\n",
-        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => "Acest registru de lucru conține macrocomenzi VBA. GridCraft le păstrează intacte la salvare, dar nu le execută.",
-        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => "Acest registru de lucru conține macrocomenzi VBA. GridCraft le păstrează când salvați ca .xlsm, dar nu le execută.",
+        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => {
+            "Acest registru de lucru conține și un proiect VBA. GridCraft îl păstrează la salvare, dar nu îl execută."
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => {
+            "Acest registru de lucru solicită deschiderea adresei de mai jos. Legăturile pot duce la site-uri dăunătoare sau pot porni alte programe: deschideți adresa numai dacă aveți încredere în registrul de lucru."
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => {
+            "Acest registru de lucru solicită deschiderea adresei de mai jos. Legăturile pot duce la site-uri dăunătoare sau pot porni alte programe: deschideți adresa numai dacă aveți încredere în registrul de lucru.\n"
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => {
+            "Acest registru de lucru solicită deschiderea adresei de mai jos. Legăturile pot duce la site-uri dăunătoare sau pot porni alte programe: deschideți adresa numai dacă aveți încredere în registrul de lucru.\n\n"
+        }
+        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => {
+            "Acest registru de lucru conține macrocomenzi VBA. GridCraft le păstrează intacte la salvare, dar nu le execută."
+        }
+        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => {
+            "Acest registru de lucru conține macrocomenzi VBA. GridCraft le păstrează când salvați ca .xlsm, dar nu le execută."
+        }
         "This workbook has no macros yet." => "Acest registru de lucru nu are încă macrocomenzi.",
         "This workbook has no names to paste." => "Acest registru de lucru nu conține nume de lipit.",
-        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => "Macrocomenzile VBA din acest registru nu au putut fi încărcate și au fost eliminate, deci nu vor apărea în fișierul salvat. Păstrați fișierul original.",
+        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => {
+            "Macrocomenzile VBA din acest registru nu au putut fi încărcate și au fost eliminate, deci nu vor apărea în fișierul salvat. Păstrați fișierul original."
+        }
         "Tiled" => "Mozaic",
         "Time:" => "Oră:",
         "Times" => "Ore",
         "Titles and Headings" => "Titluri și antete",
         "To do this, all the merged cells need to be the same size." => "Pentru aceasta, toate celulele îmbinate trebuie să aibă aceeași dimensiune.",
-        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => "Pentru a preveni posibila pierdere a datelor, celulele necompletate nu pot fi deplasate în afara foii de lucru.",
-        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => "Pentru a preveni posibila pierdere a datelor, celulele nu pot fi deplasate în afara marginilor foii de lucru.",
-        "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => "Pentru a preveni posibila pierdere a datelor, coloanele nu pot fi deplasate în afara foii de lucru.",
+        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => {
+            "Pentru a preveni posibila pierdere a datelor, celulele necompletate nu pot fi deplasate în afara foii de lucru."
+        }
+        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => {
+            "Pentru a preveni posibila pierdere a datelor, celulele nu pot fi deplasate în afara marginilor foii de lucru."
+        }
+        "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => {
+            "Pentru a preveni posibila pierdere a datelor, coloanele nu pot fi deplasate în afara foii de lucru."
+        }
         "Toggle Checkbox" => "Comută caseta de selectare",
         "Toggle Slicer Value" => "Comută valoarea segmentatorului",
         "Tokens" => "Tokenuri",
@@ -2407,7 +2562,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Unique Values" => "Valori unice",
         "Unique rows only" => "Doar rânduri unice",
         "Unprotect the sheet to change its edit ranges." => "Eliminați protecția foii pentru a-i modifica intervalele editabile.",
-        "Unsupported XLSB future-record and alternate-content blocks were skipped." => "Blocurile XLSB cu înregistrări viitoare sau conținut alternativ nesuportate au fost omise.",
+        "Unsupported XLSB future-record and alternate-content blocks were skipped." => {
+            "Blocurile XLSB cu înregistrări viitoare sau conținut alternativ nesuportate au fost omise."
+        }
         "Update" => "Actualizează",
         "Update and Restart" => "Actualizează și repornește",
         "Use current selection as example" => "Folosește selecția curentă ca exemplu",
@@ -2417,7 +2574,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Variable cells must hold constants, not formulas." => "Celulele variabile trebuie să conțină constante, nu formule.",
         "Vertical Borders" => "Borduri verticale",
         "Warning Text" => "Text de avertizare",
-        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => "Am analizat toate datele de lângă selecție, dar nu am găsit un model pentru completarea valorilor.",
+        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => {
+            "Am analizat toate datele de lângă selecție, dar nu am găsit un model pentru completarea valorilor."
+        }
         "What this means" => "Ce înseamnă acest lucru",
         "What's new" => "Noutăți",
         "When results would land on cells that hold data:" => "Când rezultatele ar ajunge în celule care conțin date:",
@@ -2433,8 +2592,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Workbook Views" => "Vizualizări registru de lucru",
         "Write a macro step by step" => "Scrie o macrocomandă pas cu pas",
         "Write a new macro with this name" => "Scrie o macrocomandă nouă cu acest nume",
-        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => "Import XLSB doar cu date: formulele devin rezultatele salvate și nu vor fi recalculate. Formatarea, diagramele, imaginile, macrocomenzile și alte funcții nu sunt importate; datele calendaristice, valorile monetare și procentele pot fi afișate ca numere. Salvați un fișier .xlsx nou; salvarea XLSB nu este acceptată.",
-        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => "XLSB este acceptat doar pentru importul datelor. Salvați ca .xlsx sau într-un alt format de export acceptat.",
+        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => {
+            "Import XLSB doar cu date: formulele devin rezultatele salvate și nu vor fi recalculate. Formatarea, diagramele, imaginile, macrocomenzile și alte funcții nu sunt importate; datele calendaristice, valorile monetare și procentele pot fi afișate ca numere. Salvați un fișier .xlsx nou; salvarea XLSB nu este acceptată."
+        }
+        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => {
+            "XLSB este acceptat doar pentru importul datelor. Salvați ca .xlsx sau într-un alt format de export acceptat."
+        }
         "XLSB module sheets were skipped." => "Foile de module XLSB au fost omise.",
         "XLSB non-worksheet sheets were skipped." => "Foile XLSB care nu sunt foi de lucru au fost omise.",
         "You can't change part of an array." => "Nu puteți modifica o parte a unei matrice.",
@@ -2446,7 +2609,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`enableShowDetails` must be true or false" => "`enableShowDetails` trebuie să fie true sau false",
         "`end` is not on the timeline" => "`end` nu se află pe cronologie",
         "`flip` is not supported: shapes have no flip state" => "`flip` nu este acceptat: formele nu au stare de răsturnare",
-        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => "`forecastStart` nu se află pe cronologie (trebuie să fie un punct din istoricul anterior ultimului punct)",
+        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => {
+            "`forecastStart` nu se află pe cronologie (trebuie să fie un punct din istoricul anterior ultimului punct)"
+        }
         "`id` must be a text box id" => "`id` trebuie să fie identificatorul unei casete text",
         "`model` must be data.solver params" => "`model` trebuie să fie parametrii data.solver",
         "`name` must be 1 to 255 characters" => "`name` trebuie să aibă între 1 și 255 de caractere",
@@ -2454,15 +2619,21 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`printArea` must be a range like \"A1:F50\"" => "`printArea` trebuie să fie un interval precum \"A1:F50\"",
         "`reports` is empty (answer, limits)" => "`reports` este gol (answer, limits)",
         "`reports` must be an array of answer and limits" => "`reports` trebuie să fie o matrice cu answer și limits",
-        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => "`seasonality` trebuie să fie \"auto\", 0 (fără sezonalitate) sau o lungime a sezonului între 2 și 8.760",
+        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => {
+            "`seasonality` trebuie să fie \"auto\", 0 (fără sezonalitate) sau o lungime a sezonului între 2 și 8.760"
+        }
         "`selected` is a list of item labels or null" => "`selected` trebuie să fie o listă de etichete de elemente sau null",
         "`text` is longer than 32,767 characters" => "`text` depășește 32.767 de caractere",
         "`text` must be a string" => "`text` trebuie să fie un șir de caractere",
         "`to` must be a number" => "`to` trebuie să fie un număr",
         "`trusted` must be true or false" => "`trusted` trebuie să fie true sau false",
-        "`{cell}` for `{key}` names a sheet other than the one this command works on" => "`{cell}` pentru `{key}` indică o altă foaie decât cea pe care lucrează această comandă",
+        "`{cell}` for `{key}` names a sheet other than the one this command works on" => {
+            "`{cell}` pentru `{key}` indică o altă foaie decât cea pe care lucrează această comandă"
+        }
         "a field object needs `field`" => "un obiect de câmp necesită `field`",
-        "a histogram, waterfall, treemap… chart without its chart part was skipped" => "o diagramă histogramă, cascadă, hartă arborescentă… fără componenta de diagramă a fost omisă",
+        "a histogram, waterfall, treemap… chart without its chart part was skipped" => {
+            "o diagramă histogramă, cascadă, hartă arborescentă… fără componenta de diagramă a fost omisă"
+        }
         "a linked (not embedded) picture was skipped" => "o imagine legată (nu încorporată) a fost omisă",
         "a list validation needs `formula1`" => "validarea unei liste necesită `formula1`",
         "a stroke needs at least two points" => "o trasare trebuie să aibă cel puțin două puncte",
@@ -2488,7 +2659,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "by {developer}" => "de {developer}",
         "calculator" => "calculator",
         "cell" => "celulă",
-        "cell pictures are limited to 8192 pixels per side and 16 million pixels" => "imaginile din celule sunt limitate la 8192 de pixeli pe latură și 16 milioane de pixeli în total",
+        "cell pictures are limited to 8192 pixels per side and 16 million pixels" => {
+            "imaginile din celule sunt limitate la 8192 de pixeli pe latură și 16 milioane de pixeli în total"
+        }
         "cell pictures must be at most 16 MiB" => "imaginile din celule trebuie să aibă cel mult 16 MiB",
         "cell pictures support PNG and JPEG" => "imaginile din celule acceptă formatele PNG și JPEG",
         "cells" => "celule",
@@ -2514,7 +2687,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "chart {target} has no supported plot and was skipped" => "diagrama {target} nu are niciun grafic acceptat și a fost omisă",
         "check" => "verifică",
         "choose a valid PNG or JPEG picture" => "alegeți o imagine PNG sau JPEG validă",
-        "choose at least one of summary, confidence, kthLargest or kthSmallest" => "alegeți cel puțin una dintre opțiuni: summary, confidence, kthLargest sau kthSmallest",
+        "choose at least one of summary, confidence, kthLargest or kthSmallest" => {
+            "alegeți cel puțin una dintre opțiuni: summary, confidence, kthLargest sau kthSmallest"
+        }
         "close" => "închide",
         "colorful" => "colorat",
         "column" => "coloană",
@@ -2601,7 +2776,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "missing the constraint's right side" => "lipsește partea dreaptă a constrângerii",
         "mode must be moveAndSize, moveOnly or absolute" => "mode trebuie să fie moveAndSize, moveOnly sau absolute",
         "monochrome" => "monocrom",
-        "multi-area charts require a text category column followed by equal-height series columns" => "diagramele cu mai multe zone necesită o coloană text de categorii, urmată de coloane de serii cu aceeași înălțime",
+        "multi-area charts require a text category column followed by equal-height series columns" => {
+            "diagramele cu mai multe zone necesită o coloană text de categorii, urmată de coloane de serii cu aceeași înălțime"
+        }
         "multi-area series columns require headers" => "coloanele seriilor cu mai multe zone necesită antete",
         "new workbook|Book" => "registru de lucru nou|Registru",
         "new workbook|Sheet" => "registru de lucru nou|Foaie",
@@ -2656,7 +2833,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "save" => "salvează",
         "scatter" => "diagramă de dispersie",
         "script" => "script",
-        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => "scripturile din acest registru provin dintr-un fișier și sunt dezactivate; acordați mai întâi încredere registrului (Acordă încredere scripturilor din Vizualizare › Macrocomenzi, Alt+F8; `automate.trustScripts`; sau `trusted: true`)",
+        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => {
+            "scripturile din acest registru provin dintr-un fișier și sunt dezactivate; acordați mai întâi încredere registrului (Acordă încredere scripturilor din Vizualizare › Macrocomenzi, Alt+F8; `automate.trustScripts`; sau `trusted: true`)"
+        }
         "search" => "căutare",
         "select a cell in a table" => "selectați o celulă dintr-un tabel",
         "selection too large" => "selecția este prea mare",
@@ -2686,11 +2865,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "the report is too large" => "raportul este prea mare",
         "the shape is not a text box" => "forma nu este o casetă text",
         "the sources are too large" => "sursele sunt prea mari",
-        "the symbol can't contain a quote, a backslash or a control character" => "simbolul nu poate conține ghilimele, bară oblică inversă sau caracter de control",
+        "the symbol can't contain a quote, a backslash or a control character" => {
+            "simbolul nu poate conține ghilimele, bară oblică inversă sau caracter de control"
+        }
         "the table has no columns" => "tabelul nu are coloane",
         "the table needs at least two rows and two columns" => "tabelul trebuie să aibă cel puțin două rânduri și două coloane",
         "the target must contain the source in one of its corners" => "destinația trebuie să includă sursa într-unul dintre colțurile sale",
-        "the timeline and the values are each one row or one column" => "cronologia și valorile trebuie să fie fiecare pe un singur rând sau pe o singură coloană",
+        "the timeline and the values are each one row or one column" => {
+            "cronologia și valorile trebuie să fie fiecare pe un singur rând sau pe o singură coloană"
+        }
         "the timeline and the values must be on one sheet" => "cronologia și valorile trebuie să fie pe aceeași foaie",
         "the timeline and the values need the same number of cells" => "cronologia și valorile trebuie să aibă același număr de celule",
         "theme" => "temă",
@@ -2703,7 +2886,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "too many sort levels (64 max)" => "prea multe niveluri de sortare (maximum 64)",
         "too many sources (255 max)" => "prea multe surse (maximum 255)",
         "trace" => "urmărire",
-        "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => "liniile de tendință necesită o serie 2D de tip coloană, bară, linie, suprafață, dispersie sau bule",
+        "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => {
+            "liniile de tendință necesită o serie 2D de tip coloană, bară, linie, suprafață, dispersie sau bule"
+        }
         "true" => "true",
         "unbalanced [" => "[ neechilibrat",
         "unexpected character `{character}`" => "caracter neașteptat `{character}`",
@@ -2715,18 +2900,28 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "value" => "valoare",
         "value is not in the column" => "valoarea nu se află în coloană",
         "v{from} to {to}" => "v{from} până la {to}",
-        "{app} {version} is available with the latest features and bug fixes." => "{app} {version} este disponibil cu cele mai recente funcții și remedieri de erori.",
+        "{app} {version} is available with the latest features and bug fixes." => {
+            "{app} {version} este disponibil cu cele mai recente funcții și remedieri de erori."
+        }
         "{asked} already holds data. Replace it with the model?" => "{asked} conține deja date. Doriți să le înlocuiți cu modelul?",
-        "{cell} for {key} names a sheet other than the one this command works on" => "{cell} pentru {key} indică o altă foaie decât cea pe care lucrează această comandă",
+        "{cell} for {key} names a sheet other than the one this command works on" => {
+            "{cell} pentru {key} indică o altă foaie decât cea pe care lucrează această comandă"
+        }
         "{contributors} contributors · {commits} commits" => "{contributors} contributori · {commits} commit-uri",
-        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => "Sunt disponibile {count} comenzi ale motorului. Consultați docs/mcp.md și docs/control-protocol.md.",
-        "{count} items in this file were handled differently. First: {warning}" => "{count} elemente din acest fișier au fost tratate diferit. Primul: {warning}",
+        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => {
+            "Sunt disponibile {count} comenzi ale motorului. Consultați docs/mcp.md și docs/control-protocol.md."
+        }
+        "{count} items in this file were handled differently. First: {warning}" => {
+            "{count} elemente din acest fișier au fost tratate diferit. Primul: {warning}"
+        }
         "{family} table style {number}" => "Stil de tabel {family} {number}",
         "{file}, Page 1" => "{file}, pagina 1",
         "{function} has too few arguments. Use {signature}" => "Funcția {function} are prea puține argumente. Folosiți {signature}",
         "{function} has too many arguments. Use {signature}" => "Funcția {function} are prea multe argumente. Folosiți {signature}",
         "{id} can't run in a macro: {why}." => "{id} nu poate rula într-o macrocomandă: {why}.",
-        "{id} {what}: the macro must list it in its permissions." => "{id} {what}: macrocomanda trebuie să includă acest element în permisiunile sale.",
+        "{id} {what}: the macro must list it in its permissions." => {
+            "{id} {what}: macrocomanda trebuie să includă acest element în permisiunile sale."
+        }
         "{name}    (script, {count})" => "{name}    (script, {count})",
         "{number}. {kind}  applies to {ranges}" => "{number}. {kind}  se aplică la {ranges}",
         "{n} cell(s) found" => "{n} celulă/celule găsite",
@@ -2760,6 +2955,106 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Choose where to move or copy the sheet." => "Alegeți unde să mutați sau să copiați foaia.",
         "We couldn't find what you were looking for: {what}" => "Nu s-a găsit ceea ce căutați: {what}",
         "A required field is missing." => "Lipsește un câmp obligatoriu.",
+        "Update available" => "Actualizare disponibilă",
+        "{app} {version} is available. You have {running}." => {
+            "Versiunea {version} a aplicației {app} este disponibilă. Folosiți versiunea {running}."
+        }
+        "Restart to Update" => "Reporniți pentru actualizare",
+        "Save and Update" => "Salvează și actualizează",
+        "Saving your work…" => "Se salvează lucrul…",
+        "All releases are listed at" => "Toate versiunile sunt listate la",
+        "v{running} - {version}" => "v{running} – {version}",
+        "Installing…" => "Se instalează…",
+        "Check for Updates" => "Verificați dacă există actualizări",
+        "{app} {running} is the newest version." => "{app} {running} este cea mai recentă versiune.",
+        "The update check failed." => "Verificarea actualizărilor a eșuat.",
+        "GitHub's request limit was reached. Try again later." => "A fost atinsă limita de solicitări GitHub. Încercați din nou mai târziu.",
+        "Check Now" => "Verificați acum",
+        "Updates have not been checked yet." => "Actualizările nu au fost verificate încă.",
+        "Release Notes" => "Note de lansare",
+        "Update ready. Close {app} to install it." => "Actualizarea este gata. Închideți {app} pentru a o instala.",
+        "{app} follows the version chosen in the launcher, so it does not update itself." => {
+            "{app} folosește versiunea aleasă în lansator, așa că nu se actualizează automat."
+        }
+        "{app} updated to {version}." => "{app} a fost actualizat la versiunea {version}.",
+        "The update could not be installed: {reason}" => "Actualizarea nu a putut fi instalată: {reason}",
+        "Paste Data" => "Lipiți datele",
+        "Import from Clipboard" => "Importă din clipboard",
+        "The columns replace what is there." => "Coloanele lipite înlocuiesc conținutul existent.",
+        "Paste at:" => "Lipiți în:",
+        "Separator" => "Separator",
+        "Other separator:" => "Alt separator:",
+        "Two-sided" => "Imprimare față-verso",
+        "Long edge" => "Răsfoire pe muchia lungă",
+        "Short edge" => "Răsfoire pe muchia scurtă",
+        "Print in grayscale" => "Imprimă în tonuri de gri",
+        "Print Settings…" => "Setări de imprimare…",
+        "Print settings" => "Setări de imprimare",
+        "set in Print Settings…" => "setat în Setări de imprimare…",
+        "Setup…" => "Configurare…",
+        "Collate" => "Grupează copiile",
+        "Save as PDF" => "Salvează ca PDF",
+        "(default)" => "(implicit)",
+        "Search printers" => "Caută imprimante",
+        "No printers match." => "Nicio imprimantă nu corespunde căutării.",
+        "No matches" => "Niciun rezultat",
+        "A macro is being debugged: stop it first (macro.debug {\"action\": \"stop\"})." => {
+            "O macrocomandă este în curs de depanare; oprește-o mai întâi (macro.debug {\"action\": \"stop\"})."
+        }
+        "Add a step" => "Adaugă un pas",
+        "any" => "fără limită",
+        "Ask (overwrite, shift down or shift right)" => "Întreabă (înlocuiește, deplasează în jos sau la dreapta)",
+        "at least " => "cel puțin ",
+        "at most " => "cel mult ",
+        "Breakpoint {step}" => "Punct de întrerupere {step}",
+        "Change the command" => "Schimbă comanda",
+        "Control: end the run with a message" => "Control: încheie rularea cu un mesaj",
+        "Control: run steps once per row of a range" => "Control: execută pașii o dată pentru fiecare rând al unui interval",
+        "Control: run steps when a cell meets a condition" => "Control: execută pașii când o celulă îndeplinește o condiție",
+        "Don't run" => "Nu rula",
+        "doesn't equal" => "nu este egal cu",
+        "equals" => "este egal cu",
+        "If" => "Dacă",
+        "is at least" => "este cel puțin",
+        "is at most" => "este cel mult",
+        "is empty" => "este goală",
+        "is greater than" => "este mai mare decât",
+        "is less than" => "este mai mic decât",
+        "isn't empty" => "nu este goală",
+        "Overwrite the data" => "Suprascrie datele",
+        "Repeat" => "Repetă",
+        "Repeat for each row" => "Repetă pentru fiecare rând",
+        "runs {command}, which reads a file" => "rulează {command}, care citește un fișier",
+        "runs {command}, which writes a file" => "rulează {command}, care scrie într-un fișier",
+        "Shift the data down" => "Deplasează datele în jos",
+        "Shift the data right" => "Deplasează datele la dreapta",
+        "Step {step}: {text}" => "Pasul {step}: {text}",
+        "Stop with message" => "Oprește cu un mesaj",
+        "The macro step editor is waiting for a decision about unsaved changes. Answer it before closing anything else." => {
+            "Editorul de pași ai macrocomenzii așteaptă o decizie privind modificările nesalvate. Răspunde înainte de a închide altceva."
+        }
+        "The macro step editor has unsaved steps: save them or close the editor in its window." => {
+            "Editorul de pași ai macrocomenzii are pași nesalvați: salvează-i sau închide editorul în fereastra sa."
+        }
+        "The window that was closing has closed already; nothing else was closed." => {
+            "Fereastra care urma să se închidă este deja închisă; nicio altă fereastră nu a fost închisă."
+        }
+        "came with a workbook you opened" => "a venit odată cu un registru de lucru pe care l-ai deschis",
+        "{branch} branch {step}" => "ramura {branch} {step}",
+        "Run macro '{name}'? It {details}." => "Rulezi macrocomanda „{name}”? Aceasta {details}.",
+        "Macro Options" => "Opțiuni macrocomandă",
+        "There's already data here. Do you want to replace it?" => "Există deja date aici. Vrei să le înlocuiești?",
+        "Use a letter from A to Z." => "Folosește o literă de la A la Z.",
+        "Use a letter from A to Z for the shortcut." => "Folosește o literă de la A la Z pentru scurtătură.",
+        "a macro is undone as one step after it runs" => "un macro se anulează într-un singur pas după rulare",
+        "macros don't change the app" => "macrocomenzile nu modifică aplicația",
+        "macros don't open, hide or show windows" => "macrocomenzile nu deschid, nu ascund și nu afișează ferestre",
+        "macros don't open, save, close or create workbooks" => "macrocomenzile nu deschid, nu salvează, nu închid și nu creează registre de lucru",
+        "macros don't press form controls" => "macrocomenzile nu apasă controalele formularului",
+        "macros don't record or run scripts or other macros" => "macrocomenzile nu înregistrează și nu rulează scripturi sau alte macrocomenzi",
+        "macros don't switch windows" => "macrocomenzile nu comută între ferestre",
+        "reads a file" => "citește un fișier",
+        "writes a file" => "scrie într-un fișier",
         _ => return None,
     })
 }

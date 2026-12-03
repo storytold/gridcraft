@@ -272,7 +272,7 @@ pub fn open_assign(app: &SheetApp, params: &Json) -> Option<Dialog> {
             v["macro"] = json!(macros(app).first().map(|m| m.0.clone()).unwrap_or_default());
         }
     }
-    Some(Dialog::custom("assignAction", &format!("Assign Action: {}", c.display_name()), v))
+    Some(Dialog::custom("assignAction", &format!("Assign Action: {}", localized_control_name(&c, app.ui.language)), v))
 }
 
 /// The `control.assign` params the dialog describes, or why it can't yet.
@@ -455,7 +455,11 @@ pub fn open_format(app: &SheetApp, params: &Json) -> Option<Dialog> {
         "print": c.print,
         "locked": c.locked,
     });
-    let title = if text_only { "Edit Text".to_string() } else { app.ui.language.tr_fill("Format Control: {name}", &[("name", &c.display_name())]) };
+    let title = if text_only {
+        "Edit Text".to_string()
+    } else {
+        app.ui.language.tr_fill("Format Control: {name}", &[("name", &localized_control_name(&c, app.ui.language))])
+    };
     Some(Dialog::custom("formatControl", &title, v))
 }
 
@@ -505,6 +509,7 @@ pub fn format_params(app: &SheetApp, d: &Dialog) -> Result<Json, String> {
 
 pub fn format_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut bool) {
     let t = Tokens::get(ui.ctx());
+    let language = crate::i18n::current(ui.ctx());
     let Some(c) = d.values.get("id").and_then(Json::as_u64).and_then(|i| u32::try_from(i).ok()).and_then(|id| control(app, id)) else {
         *open = false;
         return;
@@ -512,7 +517,7 @@ pub fn format_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
     let text_only = d.values.get("textOnly").and_then(Json::as_bool) == Some(true);
     if c.kind == ControlKind::Button {
         let mut text = val(d, "text");
-        ui.label("Text:");
+        ui.label(language.tr("Text:"));
         ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).desired_width(f32::INFINITY).id_salt("control_text"));
         d.values.insert("text".into(), json!(text));
     } else {
@@ -523,7 +528,7 @@ pub fn format_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
             }
             fields.push(("link", "Cell link:"));
             for (key, label) in fields {
-                ui.label(label);
+                ui.label(language.tr(label));
                 text_field(ui, d, key, if key == "link" { 160.0 } else { 90.0 });
                 ui.end_row();
             }
@@ -531,9 +536,9 @@ pub fn format_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
         if c.kind == ControlKind::Slider {
             let mut h = d.values.get("horizontal").and_then(Json::as_bool).unwrap_or(true);
             ui.horizontal(|ui| {
-                ui.label("Orientation:");
-                ui.radio_value(&mut h, true, "Horizontal");
-                ui.radio_value(&mut h, false, "Vertical");
+                ui.label(language.tr("Orientation:"));
+                ui.radio_value(&mut h, true, language.tr("Horizontal"));
+                ui.radio_value(&mut h, false, language.tr("Vertical"));
             });
             d.values.insert("horizontal".into(), json!(h));
         }
@@ -541,14 +546,16 @@ pub fn format_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
     if !text_only {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label("Name:");
+            ui.label(language.tr("Name:"));
             let mut name = val(d, "name");
-            ui.add(egui::TextEdit::singleline(&mut name).hint_text(c.display_name()).desired_width(200.0).id_salt("control_name"));
+            ui.add(
+                egui::TextEdit::singleline(&mut name).hint_text(localized_control_name(&c, language)).desired_width(200.0).id_salt("control_name"),
+            );
             d.values.insert("name".into(), json!(name));
         });
         for (key, label) in [("locked", "Locked (when the sheet is protected)"), ("print", "Print object")] {
             let mut on = d.values.get(key).and_then(Json::as_bool).unwrap_or(true);
-            ui.checkbox(&mut on, label);
+            ui.checkbox(&mut on, language.tr(label));
             d.values.insert(key.into(), json!(on));
         }
     }
@@ -566,6 +573,10 @@ pub fn format_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
             Err(e) => app.message = Some(("Format Control".into(), crate::clean_error(&e))),
         }
     }
+}
+
+fn localized_control_name(c: &gridcraft_engine::model::FormControl, language: crate::i18n::Language) -> String {
+    if c.name.trim().is_empty() { format!("{} {}", language.tr(c.kind.label()), c.id) } else { c.name.clone() }
 }
 
 #[cfg(test)]

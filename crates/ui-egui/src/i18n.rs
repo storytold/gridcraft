@@ -281,7 +281,10 @@ impl Language {
     /// A label that needs two translations (Home's text "Orientation" vs Page Layout's print
     /// "Orientation") is keyed `context|label`: English shows only the part after the `|`.
     pub fn tr(self, text: &str) -> &str {
-        self.translation(text).unwrap_or_else(|| text.rsplit_once('|').map_or(text, |(_, label)| label))
+        self.translation(text).map_or_else(
+            || text.rsplit_once('|').map_or(text, |(_, label)| label),
+            |translated| if text.contains('|') { translated.rsplit_once('|').map_or(translated, |(_, label)| label) } else { translated },
+        )
     }
 
     /// The catalog entry for `text`, if this language has one.
@@ -364,6 +367,15 @@ impl Language {
         } else {
             message.to_owned()
         };
+
+        if let Some(translated) = error_templates::format_macro_message(&message, self) {
+            return translated;
+        }
+        if let Some((detail, rollback)) = error_templates::split_rollback(&message) {
+            if let Some(rollback) = error_templates::format_rollback(rollback, self) {
+                return format!("{} {rollback}", self.tr_error(detail));
+            }
+        }
 
         // A hit in the catalog is the answer, even when the translation reads exactly like the
         // English: a shared word (`Maximum`), or a `context|label` key whose translation is the
@@ -1210,6 +1222,11 @@ mod russian_tests {
         let ru = Language::Ru;
         assert_eq!(ru.tr_error("Choose where to move or copy the sheet."), "Укажите, куда переместить или скопировать лист.");
         assert_eq!(ru.tr_error("We couldn't find what you were looking for: пп"), "Ничего не найдено по запросу: пп");
+        assert_eq!(ru.tr_error("missing `values` (array of rows) Nothing was changed."), "Не указаны значения (массив строк). Ничего не изменилось.");
+        assert_eq!(
+            ru.tr_error("Macro '123' stopped. Step 1: There is no name or table called '1'. Nothing was changed."),
+            "Макрос «123» остановлен: Шаг 1: Нет имени или таблицы с названием «1». Ничего не изменилось."
+        );
         assert_eq!(ru.tr_error("invalid parameters for `misc.command`: missing `mysteryField`"), "Не заполнено обязательное поле.");
         let syntax = ru.tr_error("There's a problem with this formula: expected `,` or `)`, found Semicolon");
         assert!(syntax.starts_with("Ошибка в формуле:"));

@@ -1,6 +1,22 @@
 //! The print page's printer controls (craft-print's `PrintPanel` over its `State`) and their
-//! localized feedback. The panel's own words come from the framework host.
+//! localized feedback.
+use std::sync::{Arc, OnceLock};
+
+use craft_ui::runtime::env::{with_env, Words, WordsOverride};
+
 pub use craft_print::ui::{Destination, Discover, Duplex, Feedback, Printer, Settings, State, Submit};
+
+fn words(language: crate::i18n::Language) -> Arc<Words> {
+    static WORDS: OnceLock<Vec<Arc<Words>>> = OnceLock::new();
+    let words = WORDS.get_or_init(|| {
+        crate::i18n::Language::ALL
+            .into_iter()
+            .map(|language| Arc::new(Words::new(move |word| Some(language.tr(word.english).to_owned()))))
+            .collect()
+    });
+    let index = crate::i18n::Language::ALL.iter().position(|candidate| *candidate == language).unwrap_or(0);
+    Arc::clone(&words[index])
+}
 
 /// Draws the shared print controls and the feedback of the last discovery or job.
 ///
@@ -8,7 +24,12 @@ pub use craft_print::ui::{Destination, Discover, Duplex, Feedback, Printer, Sett
 /// That poll is idempotent (it only drains worker messages into the same state), and the
 /// logic-side poll is what lets a hidden window and a logic-only frame see completion, so it stays.
 pub fn show(state: &mut State, ui: &mut egui::Ui, discover: &Discover, translate: impl Fn(&str) -> String) {
-    ui.push_id("gridcraft_print_settings", |ui| state.run(ui, discover));
+    let words = words(crate::i18n::current(ui.ctx()));
+    with_env(
+        ui,
+        |overrides| overrides.words = Some(WordsOverride::Replace(words)),
+        |ui| ui.push_id("gridcraft_print_settings", |ui| state.run(ui, discover)),
+    );
     if let Some(message) = &state.message {
         ui.label(feedback(message, crate::i18n::current(ui.ctx()), translate));
     }
@@ -97,5 +118,23 @@ pub fn feedback(message: &Feedback, language: crate::i18n::Language, translate: 
         Feedback::Failed(error) => translate("Print failed: {error}").replace("{error}", &language.tr_error(error)),
         Feedback::WorkerStopped => translate("Print failed: the printing worker stopped."),
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::words;
+    use crate::i18n::Language;
+    use craft_ui::runtime::env::Word;
+
+    #[test]
+    fn panel_words_use_and_cache_the_selected_language() {
+        let printer = Word::plain("Printer");
+        let russian = words(Language::Ru);
+        assert_eq!(russian.get(printer), "Принтер");
+        assert!(Arc::ptr_eq(&russian, &words(Language::Ru)));
+        assert_eq!(words(Language::En).get(printer), "Printer");
     }
 }

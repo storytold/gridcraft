@@ -3,6 +3,15 @@
 /// Returns the Serbian translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
+        "Nothing was changed." => "Ništa nije promenjeno.",
+        "There is no name or table called '{name}'." => "Ne postoji naziv ni tabela pod imenom „{name}”.",
+        "The workbook was put back; the file {file} wrote stays." => "Radna sveska je vraćena; izmene upisane u datoteku {file} su sačuvane.",
+        "The workbook was put back; the files {files} wrote stay." => "Radna sveska je vraćena; izmene upisane u datoteke {files} su sačuvane.",
+        "Other" => "Ostalo",
+        "Reading direction" => "Smer teksta",
+        "Context" => "Kontekstualno",
+        "Left to right" => "S leva na desno",
+        "Right to left" => "S desna na levo",
         "Linear Trend" => "Linearni trend",
         "Growth Trend" => "Eksponencijalni trend",
         "Diagram" => "Dijagram",
@@ -1054,7 +1063,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Calculations" => "Izračunavanja",
         "Can't Undo" => "Opozivanje nije moguće",
         "Cancel Copy" => "Otkaži kopiranje",
-        "Cannot auto-update this installation type. Please download manually." => "Ovaj tip instalacije ne može automatski da se ažurira. Preuzmite ažuriranje ručno.",
+        "Cannot auto-update this installation type. Please download manually." => {
+            "Ovaj tip instalacije ne može automatski da se ažurira. Preuzmite ažuriranje ručno."
+        }
         "Cascade" => "Stepenasto",
         "Category:" => "Kategorija:",
         "Cell" => "Ćelija",
@@ -1092,7 +1103,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Check Value Against Validation" => "Proveri vrednost prema pravilima provere",
         "Check for\nUpdates…" => "Proveri\nima li ažuriranja…",
         "Check passed: writes {cells}" => "Provera je prošla: zapisuje {cells}",
-        "Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint." => "Provera prikazuje na mreži šta makro čita i upisuje. Kliknite na marginu koraka da biste postavili tačku prekida.",
+        "Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint." => {
+            "Provera prikazuje na mreži šta makro čita i upisuje. Kliknite na marginu koraka da biste postavili tačku prekida."
+        }
         "Check the inputs and show on the grid what the macro would change" => "Proveri ulazne podatke i prikaži na mreži šta bi makro promenio",
         "Choose a PNG or JPEG no larger than 16 MB." => "Izaberite PNG ili JPEG datoteku veličine do 16 MB.",
         "Choose a command." => "Izaberite komandu.",
@@ -1106,11 +1119,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clear Filter" => "Ukloni filter",
         "Clear Rules" => "Ukloni pravila",
         "Clear Slicer Filter" => "Ukloni filter segmentatora",
-        "Click once to follow. Click and hold to select this cell." => "Kliknite jednom da biste pratili. Kliknite i zadržite da biste izabrali ovu ćeliju.",
+        "Click once to follow. Click and hold to select this cell." => {
+            "Kliknite jednom da biste pratili. Kliknite i zadržite da biste izabrali ovu ćeliju."
+        }
         "Click to copy" => "Kliknite da biste kopirali",
         "Clipboard" => "Ostava",
         "Close Window" => "Zatvori prozor",
-        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => "Najpre zatvorite uređivač koraka makroa: njegov prozor ostaje otvoren dok se sam ne zatvori, kako se koraci i otklanjanje grešaka ne bi izgubili.",
+        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
+            "Najpre zatvorite uređivač koraka makroa: njegov prozor ostaje otvoren dok se sam ne zatvori, kako se koraci i otklanjanje grešaka ne bi izgubili."
+        }
         "Clustered Bar" => "Grupisani trakasti",
         "Clustered Column" => "Grupisani stubičasti",
         "Code Editor" => "Uređivač koda",
@@ -1143,7 +1160,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Commits" => "Komitovi",
         "Compact" => "Kompaktno",
         "Compatibility" => "Kompatibilnost",
-        "Complete text from a matching value in the same column while typing in a cell." => "Dok kucate u ćeliju, dopunjava tekst na osnovu podudarne vrednosti u istoj koloni.",
+        "Complete text from a matching value in the same column while typing in a cell." => {
+            "Dok kucate u ćeliju, dopunjava tekst na osnovu podudarne vrednosti u istoj koloni."
+        }
         "Conditional Formatting…" => "Uslovno oblikovanje…",
         "Conditional formats" => "Uslovni formati",
         "Confidence Level (%):" => "Nivo pouzdanosti (%):",
@@ -1212,7 +1231,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Debugging “{name}”" => "Otklanjanje grešaka u „{name}”",
         "Decimal" => "Decimalni broj",
         "Default sheet name" => "Podrazumevani naziv radnog lista",
-        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => "Odloži ažuriranje zavisnih formula do komande „Izračunaj sada” ili „Izračunaj radni list”. Formule koje uređujete i dalje se izračunavaju odmah.",
+        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => {
+            "Odloži ažuriranje zavisnih formula do komande „Izračunaj sada” ili „Izračunaj radni list”. Formule koje uređujete i dalje se izračunavaju odmah."
+        }
         "Define Name…" => "Definiši ime…",
         "Defined Names" => "Definisana imena",
         "Delete Chart" => "Izbriši grafikon",
@@ -1257,7 +1278,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Doughnut" => "Prstenasti",
         "Down, then over" => "Nadole, pa udesno",
         "Downloading and installing update…" => "Preuzimanje i instaliranje ažuriranja…",
-        "Drag to fill cells. Drag from inside a cell to select a range." => "Prevucite da biste popunili ćelije. Prevucite iz unutrašnjosti ćelije da biste izabrali opseg.",
+        "Drag to fill cells. Drag from inside a cell to select a range." => {
+            "Prevucite da biste popunili ćelije. Prevucite iz unutrašnjosti ćelije da biste izabrali opseg."
+        }
         "Draw Border" => "Nacrtaj ivicu",
         "Duplicate Values" => "Duplirane vrednosti",
         "Duplicate Values…" => "Duplirane vrednosti…",
@@ -1300,9 +1323,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Every cell must hold something" => "Svaka ćelija mora da sadrži neku vrednost",
         "Every command run in this session (replayable)" => "Sve komande izvršene u ovoj sesiji (mogu ponovo da se pokrenu)",
         "Evolutionary" => "Evolutivni",
-        "Evolutionary: a genetic search for models that aren't smooth; every variable cell needs bounds." => "Evolutivni: genetska pretraga modela koji nisu glatki; za svaku promenljivu ćeliju moraju biti zadate granice.",
+        "Evolutionary: a genetic search for models that aren't smooth; every variable cell needs bounds." => {
+            "Evolutivni: genetska pretraga modela koji nisu glatki; za svaku promenljivu ćeliju moraju biti zadate granice."
+        }
         "Example (what Check, Run and Debug use here):" => "Primer (koriste ga Proveri, Pokreni i Otkloni greške):",
-        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => "Format .xls iz perioda 1997–2003 podržan je samo za uvoz. Sačuvajte datoteku kao .xlsx ili u drugom podržanom formatu za izvoz.",
+        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => {
+            "Format .xls iz perioda 1997–2003 podržan je samo za uvoz. Sačuvajte datoteku kao .xlsx ili u drugom podržanom formatu za izvoz."
+        }
         "Executive" => "Izvršni",
         "Expand Formula Bar" => "Proširi traku formule",
         "Expand formula bar" => "Proširi traku formule",
@@ -1354,7 +1381,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Forecast" => "Prognoza",
         "Forecast Sheet" => "Radni list prognoze",
         "Forecast end (date or number; blank: a third of the history):" => "Kraj prognoze (datum ili broj; prazno: trećina istorijskih podataka):",
-        "Forecast start (a date or number in the history; blank: after the last point):" => "Početak prognoze (datum ili broj iz istorijskih podataka; prazno: posle poslednje tačke):",
+        "Forecast start (a date or number in the history; blank: after the last point):" => {
+            "Početak prognoze (datum ili broj iz istorijskih podataka; prazno: posle poslednje tačke):"
+        }
         "Format Cells" => "Oblikuj ćelije",
         "Format Cells|Fill" => "Oblikuj ćelije|Ispuna",
         "Format Chart Area" => "Oblikuj oblast grafikona",
@@ -1382,7 +1411,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Function…" => "Funkcija…",
         "Funnel" => "Levak",
         "GRG Nonlinear" => "GRG nelinearni",
-        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => "GRG nelinearni: lokalni optimum glatkog modela, polazeći od trenutnih vrednosti.",
+        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => {
+            "GRG nelinearni: lokalni optimum glatkog modela, polazeći od trenutnih vrednosti."
+        }
         "Get & Transform Data" => "Preuzmi i transformiši podatke",
         "Get Cell" => "Preuzmi ćeliju",
         "Get Data" => "Preuzmi podatke",
@@ -1403,7 +1434,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Green - White - Red" => "Zelena - bela - crvena",
         "Green - Yellow - Red" => "Zelena - žuta - crvena",
         "GridCraft User" => "Korisnik GridCraft-a",
-        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => "Agenti mogu potpuno da upravljaju aplikacijom GridCraft. Svaka stavka menija, dugme i gest predstavljaju komandu:",
+        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => {
+            "Agenti mogu potpuno da upravljaju aplikacijom GridCraft. Svaka stavka menija, dugme i gest predstavljaju komandu:"
+        }
         "GridCraft on getartcraft.com" => "GridCraft na sajtu getartcraft.com",
         "GridCraft {version} is the newest version available." => "GridCraft {version} je najnovija dostupna verzija.",
         "GridCraft {version} is up to date." => "GridCraft {version} je ažuriran.",
@@ -1413,7 +1446,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Group by Years" => "Grupiši po godinama",
         "Grouped By:" => "Grupisano po:",
         "Growth" => "Rast",
-        "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" => "Zaglavlje (&L levo, &C centar, &R desno; &P stranica, &N stranice, &D datum, &A radni list):",
+        "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" => {
+            "Zaglavlje (&L levo, &C centar, &R desno; &P stranica, &N stranice, &D datum, &A radni list):"
+        }
         "Header (in):" => "Gornja margina (in):",
         "Header Row" => "Red zaglavlja",
         "Heading 1" => "Naslov 1",
@@ -1507,7 +1542,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Insert Calculated Field" => "Umetni izračunato polje",
         "Insert Chart" => "Umetni grafikon",
         "Insert Columns" => "Umetni kolone",
-        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => "Umetanje isečenih ćelija radi sa celim redovima ili kolonama; isecite cele redove ili kolone ili koristite komandu Nalepi.",
+        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => {
+            "Umetanje isečenih ćelija radi sa celim redovima ili kolonama; isecite cele redove ili kolone ili koristite komandu Nalepi."
+        }
         "Insert Function (⇧F3)" => "Umetni funkciju (⇧F3)",
         "Insert Hyperlink" => "Umetni hipervezu",
         "Insert Link" => "Umetni vezu",
@@ -1522,7 +1559,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Insert {ch}" => "Umetni {ch}",
         "Insert…" => "Umetni…",
         "Inside Borders" => "Unutrašnje ivice",
-        "Inside, Row (or Column) stands for the current one, e.g. Row.right." => "Inside, Row (ili Column) označava trenutni red (ili kolonu), npr. Row.right.",
+        "Inside, Row (or Column) stands for the current one, e.g. Row.right." => {
+            "Inside, Row (ili Column) označava trenutni red (ili kolonu), npr. Row.right."
+        }
         "Inspect Workbook" => "Pregledaj radnu svesku",
         "Integer Optimality (%):" => "Optimalnost celobrojnog rešenja (%):",
         "Integer and binary constraints must be on variable cells." => "Celobrojna i binarna ograničenja mogu se zadati samo za ćelije promenljivih.",
@@ -1547,7 +1586,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Keep" => "Zadrži",
         "Keep Changes" => "Zadrži izmene",
         "Keep Solver Solution" => "Zadrži rešenje optimizatora",
-        "Keep the changes the macro has made so far? They are one undo step either way." => "Da li želite da zadržite dosadašnje izmene koje je napravio makro? U oba slučaja one čine jednu radnju za opozivanje.",
+        "Keep the changes the macro has made so far? They are one undo step either way." => {
+            "Da li želite da zadržite dosadašnje izmene koje je napravio makro? U oba slučaja one čine jednu radnju za opozivanje."
+        }
         "Kth Largest (blank for none):" => "K-ta najveća vrednost (prazno za nijednu):",
         "Kth Smallest (blank for none):" => "K-ta najmanja vrednost (prazno za nijednu):",
         "LaTeX:" => "LaTeX:",
@@ -1561,7 +1602,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Layout" => "Raspored",
         "Layout {number}" => "Raspored {number}",
         "Layout {n}" => "Raspored {n}",
-        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => "Ostavite prazno ako nijedan korak ne koristi Output. Token kao što je Input.right zadržava ga pored podataka.",
+        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => {
+            "Ostavite prazno ako nijedan korak ne koristi Output. Token kao što je Input.right zadržava ga pored podataka."
+        }
         "Left Border" => "Leva ivica",
         "Left margin (in):" => "Leva margina (in):",
         "Legal" => "Pravni format",
@@ -1599,7 +1642,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Location Range:" => "Opseg lokacija:",
         "Locked" => "Zaključano",
         "Locked (when the sheet is protected)" => "Zaključano (kada je radni list zaštićen)",
-        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => "Zaključavanje ćelija ili skrivanje formula nema efekta dok ne zaštitite radni list (Pregled › Zaštiti radni list).",
+        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => {
+            "Zaključavanje ćelija ili skrivanje formula nema efekta dok ne zaštitite radni list (Pregled › Zaštiti radni list)."
+        }
         "Look for a newer GridCraft release" => "Potraži noviju verziju aplikacije GridCraft",
         "Lookup" => "Pretraga",
         "Lookup &\nReference" => "Pretraga i\nreference",
@@ -1676,8 +1721,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Name:" => "Ime:",
         "Names" => "Imena",
         "Name…" => "Ime…",
-        "Needs Simplex LP or GRG Nonlinear, a Max or Min objective and no integer constraints." => "Zahteva metod Simplex LP ili GRG nelinearni, cilj Maksimum ili Minimum i odsustvo celobrojnih ograničenja.",
-        "Needs an optimal or converged solution: Solver stopped before reaching one." => "Potrebno je optimalno ili konvergirano rešenje: optimizator je stao pre nego što ga je pronašao.",
+        "Needs Simplex LP or GRG Nonlinear, a Max or Min objective and no integer constraints." => {
+            "Zahteva metod Simplex LP ili GRG nelinearni, cilj Maksimum ili Minimum i odsustvo celobrojnih ograničenja."
+        }
+        "Needs an optimal or converged solution: Solver stopped before reaching one." => {
+            "Potrebno je optimalno ili konvergirano rešenje: optimizator je stao pre nego što ga je pronašao."
+        }
         "Needs approval before it can run: it {what}" => "Potrebno je odobrenje za pokretanje: {what}",
         "Needs approval before it can run: it {what}." => "Potrebno je odobrenje za pokretanje: {what}.",
         "Neutral" => "Neutralno",
@@ -1701,10 +1750,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "No cells found." => "Nijedna ćelija nije pronađena.",
         "No chart selected." => "Nijedan grafikon nije izabran.",
         "No command matches." => "Nema odgovarajuće komande.",
-        "No comments on this sheet yet. Select a cell and choose New Comment." => "Na ovom radnom listu još nema komentara. Izaberite ćeliju i odaberite „Novi komentar”.",
+        "No comments on this sheet yet. Select a cell and choose New Comment." => {
+            "Na ovom radnom listu još nema komentara. Izaberite ćeliju i odaberite „Novi komentar”."
+        }
         "No contributor data was built into this copy." => "Podaci o saradnicima nisu uključeni u ovu kopiju.",
         "No dependent cells." => "Nema zavisnih ćelija.",
-        "No dictionary is available on this system (GridCraft uses the system word list)." => "Na ovom sistemu nije dostupan rečnik (GridCraft koristi sistemsku listu reči).",
+        "No dictionary is available on this system (GridCraft uses the system word list)." => {
+            "Na ovom sistemu nije dostupan rečnik (GridCraft koristi sistemsku listu reči)."
+        }
         "No functions match." => "Nema odgovarajućih funkcija.",
         "No inputs: the macro works on fixed cells only." => "Nema ulaznih podataka: makro radi samo sa unapred određenim ćelijama.",
         "No macros in this workbook" => "U ovoj radnoj svesci nema makroa",
@@ -1712,10 +1765,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "No names defined" => "Nijedno ime nije definisano",
         "No picture selected" => "Nijedna slika nije izabrana",
         "No precedent cells." => "Nema prethodnih ćelija.",
-        "No printers found. Configure a system printer or export a PDF." => "Nije pronađen nijedan štampač. Podesite sistemski štampač ili izvezite PDF.",
+        "No printers found. Configure a system printer or export a PDF." => {
+            "Nije pronađen nijedan štampač. Podesite sistemski štampač ili izvezite PDF."
+        }
         "No ranges yet." => "Još nema opsega.",
         "No sheets are hidden." => "Nijedan radni list nije skriven.",
-        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => "Još nema koraka. Komanda „Dodaj korak” omogućava izbor komande, a možete snimiti i makro preko „Automatizacija › Snimi makro”.",
+        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => {
+            "Još nema koraka. Komanda „Dodaj korak” omogućava izbor komande, a možete snimiti i makro preko „Automatizacija › Snimi makro”."
+        }
         "None" => "Nijedno",
         "Normal Probability" => "Normalna verovatnoća",
         "Not equal to" => "Nije jednako",
@@ -1729,7 +1786,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Numbers" => "Brojevi",
         "Numerical Count: {n}" => "Broj numeričkih vrednosti: {n}",
         "Numerical Count: {value}" => "Broj numeričkih vrednosti: {value}",
-        "ODS is supported for data import only. Save as .xlsx or another supported export format." => "ODS je podržan samo za uvoz podataka. Sačuvajte datoteku kao .xlsx ili u drugom podržanom formatu za izvoz.",
+        "ODS is supported for data import only. Save as .xlsx or another supported export format." => {
+            "ODS je podržan samo za uvoz podataka. Sačuvajte datoteku kao .xlsx ili u drugom podržanom formatu za izvoz."
+        }
         "Object" => "Objekat",
         "Object Properties" => "Svojstva objekta",
         "Ocean" => "Okean",
@@ -1838,7 +1897,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Protect Sheet" => "Zaštiti radni list",
         "Protect Structure and Windows" => "Zaštiti strukturu i prozore",
         "Protect Workbook structure" => "Zaštiti strukturu radne sveske",
-        "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => "Zaštiti strukturu radne sveske (radni listovi se ne mogu dodavati, premeštati, preimenovati, sakrivati ni brisati).",
+        "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => {
+            "Zaštiti strukturu radne sveske (radni listovi se ne mogu dodavati, premeštati, preimenovati, sakrivati ni brisati)."
+        }
         "Protection" => "Zaštita",
         "Purple" => "Ljubičasta",
         "Pythagoras" => "Pitagora",
@@ -1856,18 +1917,26 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Range password:" => "Lozinka opsega:",
         "Range:" => "Opseg:",
         "Ranges that stay editable when the sheet is protected:" => "Opsezi koji ostaju dostupni za uređivanje kada je radni list zaštićen:",
-        "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => "Opsezi koji ostaju dostupni za uređivanje kada je radni list zaštićen:\nJoš nema opsega.",
+        "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => {
+            "Opsezi koji ostaju dostupni za uređivanje kada je radni list zaštićen:\nJoš nema opsega."
+        }
         "Rank and Percentile" => "Rang i percentil",
         "Read Range" => "Pročitaj opseg",
         "Real name" => "Pravo ime",
-        "Recalculate formulas automatically when workbook values or formulas change." => "Automatski ponovo izračunaj formule kada se promene vrednosti ili formule u radnoj svesci.",
-        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => "Automatski ponovo izračunaj formule. Tabele podataka za analizu scenarija trenutno su snimci stanja; ponovo pokrenite „Tabela podataka” da biste ih ažurirali.",
+        "Recalculate formulas automatically when workbook values or formulas change." => {
+            "Automatski ponovo izračunaj formule kada se promene vrednosti ili formule u radnoj svesci."
+        }
+        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => {
+            "Automatski ponovo izračunaj formule. Tabele podataka za analizu scenarija trenutno su snimci stanja; ponovo pokrenite „Tabela podataka” da biste ih ažurirali."
+        }
         "Recent Colors" => "Nedavne boje",
         "Recently Used" => "Nedavno korišćeno",
         "Recommended Charts" => "Preporučeni grafikoni",
         "Recommended PivotTables" => "Preporučene pivot tabele",
         "Record Actions" => "Snimi radnje",
-        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => "Snimaj korake relativno u odnosu na ćelije izabrane na početku snimanja, tako da makro radi i sa drugim podacima",
+        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => {
+            "Snimaj korake relativno u odnosu na ćelije izabrane na početku snimanja, tako da makro radi i sa drugim podacima"
+        }
         "Record your actions as a macro" => "Snimi svoje radnje kao makro",
         "Recording · {count}" => "Snimanje · {count}",
         "Rectangle" => "Pravougaonik",
@@ -1886,7 +1955,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Regional format" => "Regionalni format",
         "Regression" => "Regresija",
         "Rel" => "Relativno",
-        "Relative: a token that follows the input the macro runs on" => "Relativno: token koji se pomera zajedno sa ulaznim opsegom nad kojim se makro izvršava",
+        "Relative: a token that follows the input the macro runs on" => {
+            "Relativno: token koji se pomera zajedno sa ulaznim opsegom nad kojim se makro izvršava"
+        }
         "Remove" => "Ukloni",
         "Remove Duplicates" => "Ukloni duplikate",
         "Remove Duplicates…" => "Ukloni duplikate…",
@@ -1899,7 +1970,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Rename Sheet…" => "Preimenuj radni list…",
         "Reopen" => "Ponovo otvori",
         "Repeat for each {what} of {over}" => "Ponovi za svaki {what} u {over}",
-        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => "Ponavljaj izračunavanje cirkularnih referenci dok se rezultati ne ustale ili dok se ne dostigne ograničenje broja iteracija. Uključite samo za namerne cirkularne formule.",
+        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => {
+            "Ponavljaj izračunavanje cirkularnih referenci dok se rezultati ne ustale ili dok se ne dostigne ograničenje broja iteracija. Uključite samo za namerne cirkularne formule."
+        }
         "Replace" => "Zameni",
         "Replace All" => "Zameni sve",
         "Replace with:" => "Zameni sa:",
@@ -1919,7 +1992,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Resolved" => "Rešeno",
         "Restore Original Values" => "Vrati prvobitne vrednosti",
         "Result" => "Rezultat",
-        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => "Vratite se na prvobitni radni list da biste umetnuli ovu sliku ili otkažite i izaberite drugu ćeliju.",
+        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => {
+            "Vratite se na prvobitni radni list da biste umetnuli ovu sliku ili otkažite i izaberite drugu ćeliju."
+        }
         "Reverse the order" => "Obrni redosled",
         "Ribbon Tab" => "Kartica trake",
         "Right Border" => "Desna ivica",
@@ -1959,9 +2034,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save a copy as .{format}" => "Sačuvaj kopiju kao .{format}",
         "Save as Web Page" => "Sačuvaj kao veb stranicu",
         "Save as Web Page…" => "Sačuvaj kao veb stranicu…",
-        "Save changes automatically to .xlsx workbooks that already have a file path." => "Automatski čuvaj izmene u radnim sveskama .xlsx koje već imaju putanju do datoteke.",
+        "Save changes automatically to .xlsx workbooks that already have a file path." => {
+            "Automatski čuvaj izmene u radnim sveskama .xlsx koje već imaju putanju do datoteke."
+        }
         "Save changes to macro “{name}”?" => "Sačuvati izmene makroa „{name}”?",
-        "Save or close your open work first; the update restarts the app." => "Najpre sačuvajte ili zatvorite otvoreni dokument; ažuriranje će ponovo pokrenuti aplikaciju.",
+        "Save or close your open work first; the update restarts the app." => {
+            "Najpre sačuvajte ili zatvorite otvoreni dokument; ažuriranje će ponovo pokrenuti aplikaciju."
+        }
         "Saved macro “{name}” ({count})" => "Sačuvan makro „{name}” ({count})",
         "Scale to Fit" => "Prilagodi veličini",
         "Scatter" => "Raspršeni",
@@ -2057,14 +2136,18 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show as Running Total" => "Prikaži kao tekući zbir",
         "Show horizontal scroll bar" => "Prikaži horizontalnu traku za pomeranje",
         "Show matching rows in place" => "Prikaži odgovarajuće redove na njihovom mestu",
-        "Show or hide the formula bar used to view and edit the active cell." => "Prikaži ili sakrij traku formule koja se koristi za prikaz i uređivanje aktivne ćelije.",
+        "Show or hide the formula bar used to view and edit the active cell." => {
+            "Prikaži ili sakrij traku formule koja se koristi za prikaz i uređivanje aktivne ćelije."
+        }
         "Show password" => "Prikaži lozinku",
         "Show sheet tabs" => "Prikaži kartice radnih listova",
         "Show vertical scroll bar" => "Prikaži vertikalnu traku za pomeranje",
         "Shrink to Fit" => "Smanji da bi se uklopilo",
         "Shrink to fit" => "Smanji da bi se uklopilo",
         "Simplex LP" => "Simpleks LP",
-        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => "Simpleks LP: za linearne modele; celobrojna i binarna ograničenja rešavaju se metodom grananja i ograničavanja.",
+        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => {
+            "Simpleks LP: za linearne modele; celobrojna i binarna ograničenja rešavaju se metodom grananja i ograničavanja."
+        }
         "Single" => "Jednostruko",
         "Single Accounting" => "Jednostruki računovodstveni format",
         "Skip blanks" => "Preskoči prazne ćelije",
@@ -2115,7 +2198,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Step value:" => "Vrednost koraka:",
         "Step {path} · {title}" => "Korak {path} · {title}",
         "Steps" => "Koraci",
-        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => "Koraci u ovoj grani se izvršavaju kada je uslov If {cond}. Komanda „Dodaj korak” umeće korak u ovu granu.",
+        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => {
+            "Koraci u ovoj grani se izvršavaju kada je uslov If {cond}. Komanda „Dodaj korak” umeće korak u ovu granu."
+        }
         "Stock" => "Berzanski",
         "Stop Action" => "Zaustavi radnju",
         "Stop debugging" => "Zaustavi otklanjanje grešaka",
@@ -2174,10 +2259,18 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Text to Columns…" => "Tekst u kolone…",
         "Text:" => "Tekst:",
         "That undo group has already ended." => "Ta grupa radnji za opozivanje je već završena.",
-        "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => "Evolutivni metod zahteva donju i gornju granicu za svaku ćeliju promenljive (ograničenja poput \"A1:A3 <= 10\") ili requireBounds: false.",
-        "The Limits report doesn't apply to models with integer or binary constraints." => "Izveštaj o granicama nije primenljiv na modele sa celobrojnim ili binarnim ograničenjima.",
-        "The Limits report is available for Simplex LP and GRG Nonlinear." => "Izveštaj o granicama dostupan je za metode Simpleks LP i GRG nelinearni.",
-        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => "Naziv polja pivot tabele nije važeći. Da biste napravili pivot tabelu, koristite podatke organizovane kao lista sa označenim kolonama.",
+        "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => {
+            "Evolutivni metod zahteva donju i gornju granicu za svaku ćeliju promenljive (ograničenja poput \"A1:A3 <= 10\") ili requireBounds: false."
+        }
+        "The Limits report doesn't apply to models with integer or binary constraints." => {
+            "Izveštaj o granicama nije primenljiv na modele sa celobrojnim ili binarnim ograničenjima."
+        }
+        "The Limits report is available for Simplex LP and GRG Nonlinear." => {
+            "Izveštaj o granicama dostupan je za metode Simpleks LP i GRG nelinearni."
+        }
+        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => {
+            "Naziv polja pivot tabele nije važeći. Da biste napravili pivot tabelu, koristite podatke organizovane kao lista sa označenim kolonama."
+        }
         "The PivotTable report is out of date. Refresh it first." => "Izveštaj pivot tabele nije ažuran. Najpre ga osvežite.",
         "The PivotTable report is too large." => "Izveštaj pivot tabele je prevelik.",
         "The PivotTable report will not fit on the sheet." => "Izveštaj pivot tabele ne može da stane na radni list.",
@@ -2185,12 +2278,18 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The bin range holds no numbers." => "Opseg granica intervala ne sadrži brojeve.",
         "The cell being edited can't be entered." => "Nije moguće uneti vrednost u ćeliju koja se uređuje.",
         "The cell has no formula." => "Ćelija ne sadrži formulu.",
-        "The cell or chart you're trying to change is on a protected sheet." => "Ćelija ili grafikon koji pokušavate da izmenite nalazi se na zaštićenom radnom listu.",
-        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => "Ćelija koju pokušavate da izmenite nalazi se na zaštićenom radnom listu koji ne dozvoljava njen izbor.",
+        "The cell or chart you're trying to change is on a protected sheet." => {
+            "Ćelija ili grafikon koji pokušavate da izmenite nalazi se na zaštićenom radnom listu."
+        }
+        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => {
+            "Ćelija koju pokušavate da izmenite nalazi se na zaštićenom radnom listu koji ne dozvoljava njen izbor."
+        }
         "The cell you're trying to change is on a protected sheet." => "Ćelija koju pokušavate da izmenite nalazi se na zaštićenom radnom listu.",
         "The chart no longer exists." => "Grafikon više ne postoji.",
         "The consolidated data doesn't fit below and right of the destination." => "Objedinjeni podaci ne mogu da stanu ispod i desno od odredišta.",
-        "The constraint's two sides must be the same size (or the right side one cell)." => "Obe strane ograničenja moraju biti iste veličine (ili desna strana mora biti jedna ćelija).",
+        "The constraint's two sides must be the same size (or the right side one cell)." => {
+            "Obe strane ograničenja moraju biti iste veličine (ili desna strana mora biti jedna ćelija)."
+        }
         "The control is gone." => "Kontrola više ne postoji.",
         "The copied cells don't fit on the sheet at this position." => "Kopirane ćelije ne mogu da stanu na radni list na ovom mestu.",
         "The copied sheet no longer exists." => "Kopirani radni list više ne postoji.",
@@ -2202,36 +2301,60 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The file is empty." => "Datoteka je prazna.",
         "The fill is too large." => "Opseg za popunjavanje je prevelik.",
         "The forecast end must be after the last point of the timeline." => "Kraj prognoze mora biti posle poslednje tačke vremenskog niza.",
-        "The forecast start needs at least two values before it to fit the forecast." => "Pre početka prognoze moraju postojati najmanje dve vrednosti da bi se prognoza mogla prilagoditi.",
+        "The forecast start needs at least two values before it to fit the forecast." => {
+            "Pre početka prognoze moraju postojati najmanje dve vrednosti da bi se prognoza mogla prilagoditi."
+        }
         "The formula has an unterminated field name." => "Naziv polja u formuli nije zatvoren.",
         "The formula has an unterminated text value." => "Tekstualna vrednost u formuli nije zatvorena.",
         "The formula is empty." => "Formula je prazna.",
         "The formula is too long." => "Formula je predugačka.",
-        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => "Zaglavlja moraju ostati u istom redu, a konačni opseg tabele mora se preklapati sa prvobitnim opsegom tabele.",
+        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => {
+            "Zaglavlja moraju ostati u istom redu, a konačni opseg tabele mora se preklapati sa prvobitnim opsegom tabele."
+        }
         "The input range holds no numbers." => "Ulazni opseg ne sadrži brojeve.",
-        "The interval must be a whole number from 1 to the number of data points." => "Interval mora biti ceo broj od 1 do ukupnog broja tačaka podataka.",
+        "The interval must be a whole number from 1 to the number of data points." => {
+            "Interval mora biti ceo broj od 1 do ukupnog broja tačaka podataka."
+        }
         "The macro failed; nothing was changed." => "Makro nije uspeo; ništa nije promenjeno.",
-        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => "Makro „{name}” nalazi se u „{book}”. Vratite se na tu radnu svesku da biste sačuvali, proverili ili pokrenuli makro.",
+        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => {
+            "Makro „{name}” nalazi se u „{book}”. Vratite se na tu radnu svesku da biste sačuvali, proverili ili pokrenuli makro."
+        }
         "The model was loaded." => "Model je učitan.",
         "The name entered already exists. Enter a unique name." => "Uneto ime već postoji. Unesite jedinstveno ime.",
         "The name that you entered is not valid." => "Uneto ime nije važeće.",
         "The number must be between 1 and 409." => "Broj mora biti između 1 i 409.",
         "The objective cell must contain a formula." => "Ćelija cilja mora da sadrži formulu.",
         "The objective must be a single cell." => "Cilj mora biti jedna ćelija.",
-        "The output range already holds data. Replace it with the report?" => "Izlazni opseg već sadrži podatke. Želite li da ih zamenite izveštajem?",
-        "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => "Parametri moraju biti JSON objekat, na primer {\"range\": \"A1:B2\"}.",
+        "The output range already holds data. Replace it with the report?" => {
+            "Izlazni opseg već sadrži podatke. Želite li da ih zamenite izveštajem?"
+        }
+        "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => {
+            "Parametri moraju biti JSON objekat, na primer {\"range\": \"A1:B2\"}."
+        }
         "The password you supplied is not correct." => "Uneta lozinka nije ispravna.",
         "The print command did not produce a PDF." => "Komanda za štampanje nije napravila PDF.",
-        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => "Pitanje se odnosilo na „{book}”, koja više nije aktivna radna sveska, pa ništa nije urađeno.",
-        "The ranges the macro works on. Each is checked before the macro runs." => "Opsezi nad kojima makro radi. Svaki opseg se proverava pre pokretanja makroa.",
-        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => "Referenca nije važeća. Izaberite ćeliju u opsegu sa označenim kolonama ili prosledite `source`.",
-        "The report doesn't fit on the sheet below and right of the output cell." => "Izveštaj ne može da stane na radni list ispod i desno od izlazne ćelije.",
+        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => {
+            "Pitanje se odnosilo na „{book}”, koja više nije aktivna radna sveska, pa ništa nije urađeno."
+        }
+        "The ranges the macro works on. Each is checked before the macro runs." => {
+            "Opsezi nad kojima makro radi. Svaki opseg se proverava pre pokretanja makroa."
+        }
+        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => {
+            "Referenca nije važeća. Izaberite ćeliju u opsegu sa označenim kolonama ili prosledite `source`."
+        }
+        "The report doesn't fit on the sheet below and right of the output cell." => {
+            "Izveštaj ne može da stane na radni list ispod i desno od izlazne ćelije."
+        }
         "The selection when the button is pressed" => "Izbor u trenutku pritiskanja dugmeta",
-        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => "Radni list je zaštićen lozinkom. Najpre uklonite zaštitu (Pregled › Ukloni zaštitu radnog lista).",
+        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => {
+            "Radni list je zaštićen lozinkom. Najpre uklonite zaštitu (Pregled › Ukloni zaštitu radnog lista)."
+        }
         "The spelling check is complete for the entire sheet." => "Provera pravopisa za ceo radni list je završena.",
         "The text box's worksheet is no longer active." => "Radni list tekstualnog polja više nije aktivan.",
         "The timeline needs at least two points a constant step apart." => "Vremenski niz mora da sadrži najmanje dve tačke sa jednakim razmakom.",
-        "The update is installed. Close {app} to finish; it restarts by itself." => "Ažuriranje je instalirano. Zatvorite {app} da biste dovršili postupak; aplikacija će se sama ponovo pokrenuti.",
+        "The update is installed. Close {app} to finish; it restarts by itself." => {
+            "Ažuriranje je instalirano. Zatvorite {app} da biste dovršili postupak; aplikacija će se sama ponovo pokrenuti."
+        }
         "The variable cells must be a reference like B2:B4." => "Ćelije promenljivih moraju biti navedene kao referenca, na primer B2:B4.",
         "The variable cells must be on the objective cell's sheet." => "Ćelije promenljivih moraju biti na radnom listu ćelije cilja.",
         "The web version is always the latest release." => "Veb verzija je uvek najnovije izdanje.",
@@ -2257,20 +2380,38 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Thick Bottom Border" => "Debela donja ivica",
         "Thick Outside Borders" => "Debele spoljašnje ivice",
         "This action won't work on multiple selections." => "Ova radnja ne može da se izvrši nad višestrukim izborom.",
-        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => "Ovaj makro je u „{title}”. Vratite se na tu radnu svesku da biste ga uredili, proverili ili pokrenuli.",
-        "This operation isn't allowed: it would shift cells in a table on your worksheet." => "Ova operacija nije dozvoljena jer bi pomerila ćelije u tabeli na radnom listu.",
+        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => {
+            "Ovaj makro je u „{title}”. Vratite se na tu radnu svesku da biste ga uredili, proverili ili pokrenuli."
+        }
+        "This operation isn't allowed: it would shift cells in a table on your worksheet." => {
+            "Ova operacija nije dozvoljena jer bi pomerila ćelije u tabeli na radnom listu."
+        }
         "This sheet" => "Ovaj radni list",
         "This sheet has no saved Solver model." => "Na ovom radnom listu nema sačuvanog modela optimizatora.",
         "This workbook" => "Ova radna sveska",
-        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => "Ova radna sveska sadrži i VBA projekat. GridCraft ga čuva prilikom snimanja, ali ga ne izvršava.",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => "Ova radna sveska traži da otvorite adresu navedenu ispod. Veze mogu voditi do štetnih sajtova ili pokrenuti druge programe: otvorite adresu samo ako verujete radnoj svesci.",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => "Ova radna sveska traži da otvorite adresu navedenu ispod. Veze mogu voditi do štetnih sajtova ili pokrenuti druge programe: otvorite adresu samo ako verujete radnoj svesci.\n",
-        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => "Ova radna sveska traži da otvorite adresu navedenu ispod. Veze mogu voditi do štetnih sajtova ili pokrenuti druge programe: otvorite adresu samo ako verujete radnoj svesci.\n\n",
-        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => "Ova radna sveska sadrži VBA makroe. GridCraft ih čuva prilikom snimanja, ali ih ne izvršava.",
-        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => "Ova radna sveska sadrži VBA makroe. GridCraft ih čuva kada sačuvate datoteku kao .xlsm, ali ih ne izvršava.",
+        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => {
+            "Ova radna sveska sadrži i VBA projekat. GridCraft ga čuva prilikom snimanja, ali ga ne izvršava."
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => {
+            "Ova radna sveska traži da otvorite adresu navedenu ispod. Veze mogu voditi do štetnih sajtova ili pokrenuti druge programe: otvorite adresu samo ako verujete radnoj svesci."
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => {
+            "Ova radna sveska traži da otvorite adresu navedenu ispod. Veze mogu voditi do štetnih sajtova ili pokrenuti druge programe: otvorite adresu samo ako verujete radnoj svesci.\n"
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => {
+            "Ova radna sveska traži da otvorite adresu navedenu ispod. Veze mogu voditi do štetnih sajtova ili pokrenuti druge programe: otvorite adresu samo ako verujete radnoj svesci.\n\n"
+        }
+        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => {
+            "Ova radna sveska sadrži VBA makroe. GridCraft ih čuva prilikom snimanja, ali ih ne izvršava."
+        }
+        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => {
+            "Ova radna sveska sadrži VBA makroe. GridCraft ih čuva kada sačuvate datoteku kao .xlsm, ali ih ne izvršava."
+        }
         "This workbook has no macros yet." => "Ova radna sveska još nema makroe.",
         "This workbook has no names to paste." => "U ovoj radnoj svesci nema imena za lepljenje.",
-        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => "VBA makroi iz ove radne sveske nisu mogli da se učitaju i uklonjeni su, pa ih neće biti u sačuvanoj datoteci. Sačuvajte originalnu datoteku.",
+        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => {
+            "VBA makroi iz ove radne sveske nisu mogli da se učitaju i uklonjeni su, pa ih neće biti u sačuvanoj datoteci. Sačuvajte originalnu datoteku."
+        }
         "Tiled" => "Popločano",
         "Time:" => "Vreme:",
         "Timeline range (blank: first column of the selection):" => "Opseg vremenskog niza (prazno: prva kolona izbora):",
@@ -2278,9 +2419,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Title:" => "Naslov:",
         "Titles and Headings" => "Naslovi i zaglavlja",
         "To do this, all the merged cells need to be the same size." => "Da biste to uradili, sve spojene ćelije moraju biti iste veličine.",
-        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => "Da bi se sprečio mogući gubitak podataka, nije moguće pomeriti neprazne ćelije izvan radnog lista.",
-        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => "Da bi se sprečio mogući gubitak podataka, ćelije se ne mogu pomeriti izvan granica radnog lista.",
-        "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => "Da bi se sprečio mogući gubitak podataka, kolone se ne mogu pomeriti izvan granica radnog lista.",
+        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => {
+            "Da bi se sprečio mogući gubitak podataka, nije moguće pomeriti neprazne ćelije izvan radnog lista."
+        }
+        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => {
+            "Da bi se sprečio mogući gubitak podataka, ćelije se ne mogu pomeriti izvan granica radnog lista."
+        }
+        "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => {
+            "Da bi se sprečio mogući gubitak podataka, kolone se ne mogu pomeriti izvan granica radnog lista."
+        }
         "To value:" => "Na vrednost:",
         "To:" => "Do:",
         "Toggle Checkbox" => "Uključi/isključi polje za potvrdu",
@@ -2360,7 +2507,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Warning Text" => "Tekst upozorenja",
         "Watch\nWindow" => "Prozor za\npraćenje",
         "Waterfall" => "Vodopadni",
-        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => "Pregledali smo sve podatke pored vašeg izbora, ali nismo pronašli obrazac za automatsko popunjavanje vrednosti.",
+        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => {
+            "Pregledali smo sve podatke pored vašeg izbora, ali nismo pronašli obrazac za automatsko popunjavanje vrednosti."
+        }
         "Web" => "Veb",
         "Weekday" => "Radni dan",
         "What this means" => "Šta ovo znači",
@@ -2385,7 +2534,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Wrap text" => "Prelomi tekst",
         "Write a macro step by step" => "Napiši makro korak po korak",
         "Write a new macro with this name" => "Napiši novi makro pod ovim imenom",
-        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => "XLSB je podržan samo za uvoz podataka. Sačuvajte datoteku kao .xlsx ili u drugom podržanom formatu za izvoz.",
+        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => {
+            "XLSB je podržan samo za uvoz podataka. Sačuvajte datoteku kao .xlsx ili u drugom podržanom formatu za izvoz."
+        }
         "Year" => "Godina",
         "You can't change part of an array." => "Nije moguće promeniti samo deo niza.",
         "Zeros" => "Nule",
@@ -2402,7 +2553,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`enableShowDetails` must be true or false" => "`enableShowDetails` mora biti true ili false",
         "`end` is not on the timeline" => "`end` se ne nalazi na vremenskom nizu",
         "`flip` is not supported: shapes have no flip state" => "`flip` nije podržan: oblici nemaju stanje preslikavanja",
-        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => "`forecastStart` se ne nalazi na vremenskom nizu (mora biti tačka istorijskih podataka pre njihove poslednje tačke)",
+        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => {
+            "`forecastStart` se ne nalazi na vremenskom nizu (mora biti tačka istorijskih podataka pre njihove poslednje tačke)"
+        }
         "`id` must be a text box id" => "`id` mora biti identifikator tekstualnog polja",
         "`model` must be data.solver params" => "`model` mora biti objekat parametara data.solver",
         "`name` must be 1 to 255 characters" => "`name` mora imati od 1 do 255 znakova",
@@ -2410,13 +2563,17 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "`printArea` must be a range like \"A1:F50\"" => "`printArea` mora biti opseg poput \"A1:F50\"",
         "`reports` is empty (answer, limits)" => "`reports` je prazno (answer, limits)",
         "`reports` must be an array of answer and limits" => "`reports` mora biti niz koji sadrži answer i limits",
-        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => "`seasonality` mora biti \"auto\", 0 (bez sezonalnosti) ili dužina sezone od 2 do 8.760",
+        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => {
+            "`seasonality` mora biti \"auto\", 0 (bez sezonalnosti) ili dužina sezone od 2 do 8.760"
+        }
         "`selected` is a list of item labels or null" => "`selected` mora biti lista oznaka stavki ili null",
         "`text` is longer than 32,767 characters" => "`text` ima više od 32.767 znakova",
         "`text` must be a string" => "`text` mora biti tekstualni niz",
         "`to` must be a number" => "`to` mora biti broj",
         "`trusted` must be true or false" => "`trusted` mora biti true ili false",
-        "`{cell}` for `{key}` names a sheet other than the one this command works on" => "`{cell}` za `{key}` označava drugi radni list, a ne onaj na kom ova komanda radi",
+        "`{cell}` for `{key}` names a sheet other than the one this command works on" => {
+            "`{cell}` za `{key}` označava drugi radni list, a ne onaj na kom ova komanda radi"
+        }
         "a field object needs `field`" => "objekat polja zahteva `field`",
         "a list validation needs `formula1`" => "provera liste zahteva `formula1`",
         "a stroke needs at least two points" => "potez mora imati najmanje dve tačke",
@@ -2443,7 +2600,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "by {developer}" => "autor: {developer}",
         "calculator" => "kalkulator",
         "cell" => "ćelija",
-        "cell pictures are limited to 8192 pixels per side and 16 million pixels" => "slike u ćelijama ograničene su na 8192 piksela po stranici i ukupno 16 miliona piksela",
+        "cell pictures are limited to 8192 pixels per side and 16 million pixels" => {
+            "slike u ćelijama ograničene su na 8192 piksela po stranici i ukupno 16 miliona piksela"
+        }
         "cell pictures must be at most 16 MiB" => "slike u ćelijama ne smeju biti veće od 16 MiB",
         "cell pictures support PNG and JPEG" => "slike u ćelijama podržavaju PNG i JPEG formate",
         "cells" => "ćelije",
@@ -2468,7 +2627,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "chart" => "grafikon",
         "check" => "provera",
         "choose a valid PNG or JPEG picture" => "izaberite važeću PNG ili JPEG sliku",
-        "choose at least one of summary, confidence, kthLargest or kthSmallest" => "izaberite bar jednu opciju: summary, confidence, kthLargest ili kthSmallest",
+        "choose at least one of summary, confidence, kthLargest or kthSmallest" => {
+            "izaberite bar jednu opciju: summary, confidence, kthLargest ili kthSmallest"
+        }
         "close" => "zatvori",
         "colorful" => "šareno",
         "column" => "kolona",
@@ -2562,7 +2723,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "missing the constraint's right side" => "nedostaje desna strana ograničenja",
         "mode must be moveAndSize, moveOnly or absolute" => "mode mora biti moveAndSize, moveOnly ili absolute",
         "monochrome" => "monohromatsko",
-        "multi-area charts require a text category column followed by equal-height series columns" => "grafikoni sa više oblasti zahtevaju tekstualnu kolonu kategorija, a zatim kolone serija jednake visine",
+        "multi-area charts require a text category column followed by equal-height series columns" => {
+            "grafikoni sa više oblasti zahtevaju tekstualnu kolonu kategorija, a zatim kolone serija jednake visine"
+        }
         "multi-area series columns require headers" => "kolone serija sa više oblasti moraju imati zaglavlja",
         "new workbook|Book" => "nova radna sveska|Radna sveska",
         "new workbook|Sheet" => "nova radna sveska|Radni list",
@@ -2620,7 +2783,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "save" => "sačuvaj",
         "scatter" => "raspršeni dijagram",
         "script" => "skripta",
-        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => "skripte u ovoj radnoj svesci potiču iz datoteke i onemogućene su; najpre označite radnu svesku kao pouzdanu (Pouzdane skripte u meniju Prikaz › Makroi, Alt+F8; `automate.trustScripts`; ili `trusted: true`)",
+        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => {
+            "skripte u ovoj radnoj svesci potiču iz datoteke i onemogućene su; najpre označite radnu svesku kao pouzdanu (Pouzdane skripte u meniju Prikaz › Makroi, Alt+F8; `automate.trustScripts`; ili `trusted: true`)"
+        }
         "search" => "pretraga",
         "select a cell in a table" => "izaberite ćeliju u tabeli",
         "selection too large" => "izbor je prevelik",
@@ -2653,11 +2818,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "the report is too large" => "izveštaj je prevelik",
         "the shape is not a text box" => "oblik nije tekstualno polje",
         "the sources are too large" => "izvori su preveliki",
-        "the symbol can't contain a quote, a backslash or a control character" => "simbol ne sme da sadrži navodnik, obrnutu kosu crtu ni kontrolni znak",
+        "the symbol can't contain a quote, a backslash or a control character" => {
+            "simbol ne sme da sadrži navodnik, obrnutu kosu crtu ni kontrolni znak"
+        }
         "the table has no columns" => "tabela nema kolone",
         "the table needs at least two rows and two columns" => "tabela mora da sadrži najmanje dva reda i dve kolone",
         "the target must contain the source in one of its corners" => "ciljni opseg mora da obuhvati izvorni opseg u jednom od svojih uglova",
-        "the timeline and the values are each one row or one column" => "vremenski niz i vrednosti moraju biti raspoređeni u po jednom redu ili koloni",
+        "the timeline and the values are each one row or one column" => {
+            "vremenski niz i vrednosti moraju biti raspoređeni u po jednom redu ili koloni"
+        }
         "the timeline and the values must be on one sheet" => "vremenski niz i vrednosti moraju biti na jednom radnom listu",
         "the timeline and the values need the same number of cells" => "vremenski niz i vrednosti moraju imati isti broj ćelija",
         "theme" => "tema",
@@ -2673,7 +2842,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "too many sort levels (64 max)" => "previše nivoa sortiranja (najviše 64)",
         "too many sources (255 max)" => "previše izvora (najviše 255)",
         "trace" => "praćenje",
-        "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => "linije trenda zahtevaju dvodimenzionalnu stubičastu, trakastu, linijsku, površinsku, raspršenu ili mehurastu seriju",
+        "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => {
+            "linije trenda zahtevaju dvodimenzionalnu stubičastu, trakastu, linijsku, površinsku, raspršenu ili mehurastu seriju"
+        }
         "true" => "true",
         "unbalanced [" => "neuparena [",
         "unexpected character `{character}`" => "neočekivani znak `{character}`",
@@ -2685,12 +2856,18 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "value" => "vrednost",
         "value is not in the column" => "vrednost se ne nalazi u koloni",
         "v{from} to {to}" => "v{from} do {to}",
-        "{app} {version} is available with the latest features and bug fixes." => "Dostupna je verzija {app} {version} sa najnovijim funkcijama i ispravkama grešaka.",
+        "{app} {version} is available with the latest features and bug fixes." => {
+            "Dostupna je verzija {app} {version} sa najnovijim funkcijama i ispravkama grešaka."
+        }
         "{asked} already holds data. Replace it with the model?" => "{asked} već sadrži podatke. Želite li da ih zamenite modelom?",
-        "{cell} for {key} names a sheet other than the one this command works on" => "{cell} za {key} označava drugi radni list, a ne onaj na kom ova komanda radi",
+        "{cell} for {key} names a sheet other than the one this command works on" => {
+            "{cell} za {key} označava drugi radni list, a ne onaj na kom ova komanda radi"
+        }
         "{contributors} contributors · {commits} commits" => "{contributors} saradnika · {commits} komitova",
         "{count} cell(s) found" => "Pronađeno ćelija: {count}",
-        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => "Dostupno je {count} komandi mehanizma. Pogledajte docs/mcp.md i docs/control-protocol.md.",
+        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => {
+            "Dostupno je {count} komandi mehanizma. Pogledajte docs/mcp.md i docs/control-protocol.md."
+        }
         "{family} table style {number}" => "Stil tabele {family} {number}",
         "{file}, Page 1" => "{file}, stranica 1",
         "{function} has too few arguments. Use {signature}" => "Funkcija {function} ima premalo argumenata. Koristite {signature}",
@@ -2736,6 +2913,104 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Choose where to move or copy the sheet." => "Izaberite gde da premestite ili kopirate list.",
         "We couldn't find what you were looking for: {what}" => "Nije pronađeno ono što ste tražili: {what}",
         "A required field is missing." => "Недостаје обавезно поље.",
+        "Update available" => "Dostupno je ažuriranje",
+        "{app} {version} is available. You have {running}." => "Dostupna je verzija {version} aplikacije {app}. Koristite verziju {running}.",
+        "Restart to Update" => "Ponovo pokreni radi ažuriranja",
+        "Save and Update" => "Sačuvaj i ažuriraj",
+        "Saving your work…" => "Čuvanje rada…",
+        "All releases are listed at" => "Sva izdanja su navedena na adresi",
+        "v{running} - {version}" => "v{running} – {version}",
+        "Installing…" => "Instaliranje…",
+        "Check for Updates" => "Proveri da li ima ažuriranja",
+        "{app} {running} is the newest version." => "{app} {running} je najnovija verzija.",
+        "The update check failed." => "Provera ažuriranja nije uspela.",
+        "GitHub's request limit was reached. Try again later." => "Dostignuto je ograničenje GitHub zahteva. Pokušajte ponovo kasnije.",
+        "Check Now" => "Proveri sada",
+        "Updates have not been checked yet." => "Ažuriranja još nisu proverena.",
+        "Release Notes" => "Beleške o izdanju",
+        "Update ready. Close {app} to install it." => "Ažuriranje je spremno. Zatvorite {app} da biste ga instalirali.",
+        "{app} follows the version chosen in the launcher, so it does not update itself." => {
+            "{app} koristi verziju izabranu u pokretaču, pa se ne ažurira samostalno."
+        }
+        "{app} updated to {version}." => "{app} je ažuriran na verziju {version}.",
+        "The update could not be installed: {reason}" => "Ažuriranje nije moglo da se instalira: {reason}",
+        "Paste Data" => "Nalepi podatke",
+        "Import from Clipboard" => "Uvezi iz ostave",
+        "The columns replace what is there." => "Nalepljene kolone zameniće postojeći sadržaj.",
+        "Paste at:" => "Nalepi u:",
+        "Separator" => "Razdvajač",
+        "Other separator:" => "Drugi razdvajač:",
+        "Two-sided" => "Obostrano štampanje",
+        "Long edge" => "Okretanje po dužoj ivici",
+        "Short edge" => "Okretanje po kraćoj ivici",
+        "Print in grayscale" => "Štampaj u sivim tonovima",
+        "Print Settings…" => "Podešavanja štampanja…",
+        "Print settings" => "Podešavanja štampanja",
+        "set in Print Settings…" => "podesite u Podešavanjima štampanja…",
+        "Setup…" => "Podešavanje…",
+        "Collate" => "Sortiraj kopije",
+        "Save as PDF" => "Sačuvaj kao PDF",
+        "(default)" => "(podrazumevano)",
+        "Search printers" => "Pretraži štampače",
+        "No printers match." => "Nema odgovarajućih štampača.",
+        "No matches" => "Nema podudaranja",
+        "A macro is being debugged: stop it first (macro.debug {\"action\": \"stop\"})." => {
+            "Makro se trenutno otklanja; prvo ga zaustavite (macro.debug {\"action\": \"stop\"})."
+        }
+        "Add a step" => "Dodaj korak",
+        "any" => "bez ograničenja",
+        "Ask (overwrite, shift down or shift right)" => "Pitaj (zameni, pomeri nadole ili udesno)",
+        "at least " => "najmanje ",
+        "at most " => "najviše ",
+        "Breakpoint {step}" => "Tačka prekida {step}",
+        "Change the command" => "Promeni komandu",
+        "Control: end the run with a message" => "Kontrola: završi pokretanje porukom",
+        "Control: run steps once per row of a range" => "Kontrola: pokreni korake jednom za svaki red opsega",
+        "Control: run steps when a cell meets a condition" => "Kontrola: pokreni korake kada ćelija ispunjava uslov",
+        "Don't run" => "Nemoj da pokreneš",
+        "doesn't equal" => "nije jednako",
+        "equals" => "jednako je",
+        "If" => "Ako",
+        "is at least" => "najmanje je",
+        "is at most" => "najviše je",
+        "is empty" => "prazna je",
+        "is greater than" => "veće je od",
+        "is less than" => "manje je od",
+        "isn't empty" => "nije prazna",
+        "Overwrite the data" => "Zameni podatke",
+        "Repeat" => "Ponovi",
+        "Repeat for each row" => "Ponovi za svaki red",
+        "runs {command}, which reads a file" => "pokreće {command}, koji čita datoteku",
+        "runs {command}, which writes a file" => "pokreće {command}, koji upisuje u datoteku",
+        "Shift the data down" => "Pomeri podatke nadole",
+        "Shift the data right" => "Pomeri podatke udesno",
+        "Step {step}: {text}" => "Korak {step}: {text}",
+        "Stop with message" => "Zaustavi uz poruku",
+        "The macro step editor is waiting for a decision about unsaved changes. Answer it before closing anything else." => {
+            "Uređivač koraka makroa čeka odluku o nesačuvanim izmenama. Odgovorite pre nego što zatvorite bilo šta drugo."
+        }
+        "The macro step editor has unsaved steps: save them or close the editor in its window." => {
+            "Uređivač koraka makroa ima nesačuvane korake: sačuvajte ih ili zatvorite uređivač u njegovom prozoru."
+        }
+        "The window that was closing has closed already; nothing else was closed." => {
+            "Prozor koji se zatvarao već je zatvoren; nijedan drugi prozor nije zatvoren."
+        }
+        "came with a workbook you opened" => "stigao je uz radnu svesku koju ste otvorili",
+        "{branch} branch {step}" => "grana {branch} {step}",
+        "Run macro '{name}'? It {details}." => "Pokrenuti makro „{name}”? On {details}.",
+        "Macro Options" => "Opcije makroa",
+        "There's already data here. Do you want to replace it?" => "Ovde već postoje podaci. Želite li da ih zamenite?",
+        "Use a letter from A to Z." => "Koristite slovo od A do Z.",
+        "Use a letter from A to Z for the shortcut." => "Za prečicu koristite slovo od A do Z.",
+        "a macro is undone as one step after it runs" => "makro se nakon pokretanja može poništiti jednim korakom",
+        "macros don't change the app" => "makroi ne menjaju aplikaciju",
+        "macros don't open, hide or show windows" => "makroi ne otvaraju, ne skrivaju niti prikazuju prozore",
+        "macros don't open, save, close or create workbooks" => "makroi ne otvaraju, ne čuvaju, ne zatvaraju niti prave radne sveske",
+        "macros don't press form controls" => "makroi ne pritiskaju kontrole obrasca",
+        "macros don't record or run scripts or other macros" => "makroi ne snimaju niti pokreću skripte ili druge makroe",
+        "macros don't switch windows" => "makroi ne prebacuju između prozora",
+        "reads a file" => "čita datoteku",
+        "writes a file" => "upisuje u datoteku",
         _ => return None,
     })
 }

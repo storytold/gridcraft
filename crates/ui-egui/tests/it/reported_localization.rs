@@ -383,10 +383,10 @@ fn format_samples_localize_boolean_and_error_constants() {
 fn numeric_filter_search_uses_regional_display_and_canonical_values() {
     use egui::{Event, Key, Modifiers, accesskit::Role};
     for (code, value, caption, canonical) in [
-        ("General", 1.5, "1,5", "1.5"),
-        ("0.00", 1.5, "1,50", "1.50"),
-        ("0.00\" v1.0\"", 1.5, "1,50 v1.0", "1.50 v1.0"),
-        ("mmm", 46096.0, "Mär", "Mar"),
+        ("General", 1.5, "1,5", "n:1.5"),
+        ("0.00", 1.5, "1,50", "n:1.5"),
+        ("0.00\" v1.0\"", 1.5, "1,50 v1.0", "n:1.5"),
+        ("mmm", 46096.0, "Mär", "n:46096"),
     ] {
         let mut h = harness();
         use_german_region(&mut h);
@@ -395,8 +395,13 @@ fn numeric_filter_search_uses_regional_display_and_canonical_values() {
         h.state_mut().run("home.numberFormat", json!({"range":"A2", "code":code})).unwrap();
         h.state_mut().run("data.filter", json!({"range":"A1:A3"})).unwrap();
         let doc = h.state().session.active().unwrap();
-        let entries = gridcraft_engine::cmd::data::filter_entries(&doc.wb, doc.wb.active_sheet(), 0);
-        assert!(entries.iter().any(|entry| entry.label == canonical));
+        let entries = gridcraft_engine::cmd::data::filter_choices(&doc.wb, doc.wb.active_sheet(), 0);
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.label == caption && entry.value.as_deref() == Some(caption) && entry.identity.as_deref().is_some_and(|id| id.contains(canonical))),
+            "{code}: {entries:?}"
+        );
         h.state_mut().run("selection.set", json!({"cell":"A1"})).unwrap();
         press(&mut h, Key::ArrowDown, Modifiers::ALT);
         h.run_steps(4);
