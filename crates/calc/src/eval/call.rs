@@ -1,7 +1,7 @@
-use super::array::{Acc, Agg, zip2, zip3};
+use super::array::{Acc, Agg, broadcast_len, zip2, zip3};
 use super::format::same_kind;
 use super::special::{ev_shape, resized_sum_range, resizes_sum_range};
-use super::{Area, Arg, Array, CellError, Ev, Evaluator, Expr, FnCtx, Lambda, Pipe, Value, compare, err};
+use super::{Area, Arg, Array, CellError, Ev, Evaluator, Expr, FnCtx, Lambda, MAX_CELLS, Pipe, Value, compare, err};
 use std::sync::Arc;
 
 impl<'h> Evaluator<'h> {
@@ -239,23 +239,93 @@ impl<'h> Evaluator<'h> {
         if args.len() < 3 {
             return err(CellError::Value);
         }
-        let value = self.arg_val(args, 0).unwrap_or_default().scalar();
+        let (pairs, rem) = args[1..].as_chunks::<2>();
+        let default = rem.first();
+        let value = self.arg_val(args, 0).unwrap_or_default();
+        if matches!(value, Value::Array(_)) {
+            return self.switch_lifted(value, None, pairs, default);
+        }
         if let Value::Error(error) = value {
             return err(error);
         }
-        let choices = &args[1..];
-        for pair in choices.as_chunks::<2>().0 {
-            let (candidate, result) = (&pair[0], &pair[1]);
-            let candidate = self.value(candidate).scalar();
-            if !candidate.is_error() && compare(&value, &candidate) == std::cmp::Ordering::Equal && same_kind(&value, &candidate) {
-                return self.eval(result);
+        for (i, [candidate_expr, result_expr]) in pairs.iter().enumerate() {
+            let candidate = self.value(candidate_expr);
+            if matches!(candidate, Value::Array(_)) {
+                return self.switch_lifted(value, Some(candidate), &pairs[i..], default);
+            }
+            if switch_matches(&value, &candidate) {
+                return self.eval(result_expr);
             }
         }
-        if let Some(default) = choices.get(choices.len().saturating_sub(1)).filter(|_| choices.len() % 2 == 1) {
-            self.eval(default)
-        } else {
-            err(CellError::NA)
+        match default {
+            Some(default_expr) => self.eval(default_expr),
+            None => err(CellError::NA),
         }
+    }
+
+    /// `SWITCH` once its expression or a reached match value is an array: streams each
+    /// match/result pair directly into the output array so 2D branch arrays are dropped as soon as
+    /// they are applied, rather than retaining every branch in memory at once.
+    fn switch_lifted(&mut self, value: Value, mut first_candidate: Option<Value>, pairs: &[[Expr; 2]], default: Option<&Expr>) -> Ev {
+        if !self.spend(value_work_units(&value)) {
+            return err(CellError::Calc);
+        }
+        let Some(mut grid) = SwitchGrid::new(&value) else { return err(CellError::Num) };
+        for [candidate_expr, result_expr] in pairs {
+            let candidate = match first_candidate.take() {
+                Some(candidate) => candidate,
+                None => self.value(candidate_expr),
+            };
+            if !self.spend(value_work_units(&candidate)) {
+                return err(CellError::Calc);
+            }
+            let result = self.value(result_expr);
+            if !self.spend(value_work_units(&result)) {
+                return err(CellError::Calc);
+            }
+            let (cr, cc) = value_dims(&candidate);
+            let (rr, rc) = value_dims(&result);
+            let new_shape = (grid.rows.max(cr).max(rr), grid.cols.max(cc).max(rc));
+            if let Err(error) = self.grow_switch_grid(&mut grid, new_shape, &value) {
+                return err(error);
+            }
+            grid.apply_pair(&value, &candidate, &result);
+            if !grid.retain_pair(candidate, result) {
+                return err(CellError::Calc);
+            }
+        }
+        let default_val = match default {
+            Some(expr) => {
+                let val = self.value(expr);
+                if !self.spend(value_work_units(&val)) {
+                    return err(CellError::Calc);
+                }
+                let (dr, dc) = value_dims(&val);
+                let new_shape = (grid.rows.max(dr), grid.cols.max(dc));
+                if let Err(error) = self.grow_switch_grid(&mut grid, new_shape, &value) {
+                    return err(error);
+                }
+                Some(val)
+            }
+            None => None,
+        };
+        Ev::V(Value::from(grid.finish(default_val.as_ref())))
+    }
+
+    fn grow_switch_grid(&mut self, grid: &mut SwitchGrid, (new_rows, new_cols): (usize, usize), value: &Value) -> Result<(), CellError> {
+        let Some(new_n) = broadcast_len(new_rows, new_cols) else { return Err(CellError::Num) };
+        if !self.spend(new_n as u64) {
+            return Err(CellError::Calc);
+        }
+        if (new_rows, new_cols) == (grid.rows, grid.cols) {
+            return Ok(());
+        }
+        let replays_prior = (grid.rows > 1 && new_rows > grid.rows) || (grid.cols > 1 && new_cols > grid.cols);
+        if replays_prior && !self.spend((new_n as u64).saturating_mul(grid.prior.len() as u64)) {
+            return Err(CellError::Calc);
+        }
+        grid.expand(new_rows, new_cols, new_n, value);
+        Ok(())
     }
 
     fn row_column_call(&mut self, name: &str, args: &[Expr]) -> Ev {
@@ -480,5 +550,147 @@ impl<'h> Evaluator<'h> {
         }
         let u = n.to_ascii_uppercase();
         gridcraft_functions::lookup(&u).map(|_| u)
+    }
+}
+
+fn switch_matches(value: &Value, candidate: &Value) -> bool {
+    !candidate.is_error() && compare(value, candidate) == std::cmp::Ordering::Equal && same_kind(value, candidate)
+}
+
+fn value_dims(value: &Value) -> (usize, usize) {
+    if let Value::Array(array) = value { (array.rows, array.cols) } else { (1, 1) }
+}
+
+fn value_work_units(value: &Value) -> u64 {
+    if let Value::Array(array) = value { array.data.len() as u64 } else { 1 }
+}
+
+fn broadcast_get(value: &Value, r: usize, col: usize) -> Value {
+    if let Value::Array(array) = value { array.get_broadcast(r, col) } else { value.clone() }
+}
+
+/// Compact summary of an already-applied `SWITCH` argument, kept only in case a later branch
+/// grows an axis that was already > 1. 2D arrays (`rows > 1 && cols > 1`) are guaranteed `#N/A`
+/// on every newly exposed cell, so their elements are dropped immediately.
+enum RetainedSwitchVal {
+    Scalar(Value),
+    Line(Value),
+    OutOfBounds,
+}
+
+impl RetainedSwitchVal {
+    fn from_value(value: Value, retained_line_cells: &mut u64) -> Self {
+        match &value {
+            Value::Array(array) if array.rows > 1 && array.cols > 1 => Self::OutOfBounds,
+            Value::Array(array) => {
+                *retained_line_cells = retained_line_cells.saturating_add(array.data.len() as u64);
+                Self::Line(value)
+            }
+            _ => Self::Scalar(value),
+        }
+    }
+
+    fn get_new(&self, r: usize, col: usize) -> Value {
+        match self {
+            Self::Scalar(value) => value.clone(),
+            Self::Line(value) => broadcast_get(value, r, col),
+            Self::OutOfBounds => Value::Error(CellError::NA),
+        }
+    }
+}
+
+struct SwitchGrid {
+    rows: usize,
+    cols: usize,
+    out: Vec<Option<Value>>,
+    prior: Vec<(RetainedSwitchVal, RetainedSwitchVal)>,
+    retained_line_cells: u64,
+}
+
+impl SwitchGrid {
+    fn new(value: &Value) -> Option<Self> {
+        let (rows, cols) = value_dims(value);
+        let n = broadcast_len(rows, cols)?;
+        let mut out = Vec::with_capacity(n);
+        for r in 0..rows {
+            for c in 0..cols {
+                let cell = broadcast_get(value, r, c);
+                out.push(if let Value::Error(error) = cell { Some(Value::Error(error)) } else { None });
+            }
+        }
+        Some(Self { rows, cols, out, prior: Vec::new(), retained_line_cells: 0 })
+    }
+
+    fn expand(&mut self, new_rows: usize, new_cols: usize, new_n: usize, value: &Value) {
+        let old_rows = self.rows;
+        let old_cols = self.cols;
+        let mut expanded = Vec::with_capacity(new_n);
+        for r in 0..new_rows {
+            for c in 0..new_cols {
+                let src_r = if old_rows == 1 {
+                    Some(0)
+                } else if r < old_rows {
+                    Some(r)
+                } else {
+                    None
+                };
+                let src_c = if old_cols == 1 {
+                    Some(0)
+                } else if c < old_cols {
+                    Some(c)
+                } else {
+                    None
+                };
+                let cell = match (src_r, src_c) {
+                    (Some(sr), Some(sc)) => self.out.get(sr * old_cols + sc).cloned().flatten(),
+                    _ => {
+                        let cell_value = broadcast_get(value, r, c);
+                        if let Value::Error(error) = cell_value {
+                            Some(Value::Error(error))
+                        } else {
+                            self.prior.iter().find_map(|(pc, pr)| switch_matches(&cell_value, &pc.get_new(r, c)).then(|| pr.get_new(r, c)))
+                        }
+                    }
+                };
+                expanded.push(cell);
+            }
+        }
+        self.out = expanded;
+        self.rows = new_rows;
+        self.cols = new_cols;
+    }
+
+    fn apply_pair(&mut self, value: &Value, candidate: &Value, result: &Value) {
+        let cols = self.cols;
+        for (idx, slot) in self.out.iter_mut().enumerate() {
+            if slot.is_none() {
+                let r = idx / cols;
+                let c = idx % cols;
+                if switch_matches(&broadcast_get(value, r, c), &broadcast_get(candidate, r, c)) {
+                    *slot = Some(broadcast_get(result, r, c));
+                }
+            }
+        }
+    }
+
+    fn retain_pair(&mut self, candidate: Value, result: Value) -> bool {
+        let retained_c = RetainedSwitchVal::from_value(candidate, &mut self.retained_line_cells);
+        let retained_r = RetainedSwitchVal::from_value(result, &mut self.retained_line_cells);
+        if self.retained_line_cells > MAX_CELLS {
+            return false;
+        }
+        self.prior.push((retained_c, retained_r));
+        true
+    }
+
+    fn finish(self, default_val: Option<&Value>) -> Array {
+        let cols = self.cols;
+        let data = self
+            .out
+            .into_iter()
+            .enumerate()
+            .map(|(idx, slot)| slot.unwrap_or_else(|| default_val.map_or(Value::Error(CellError::NA), |d| broadcast_get(d, idx / cols, idx % cols))))
+            .collect();
+        Array { rows: self.rows, cols: self.cols, data }
     }
 }

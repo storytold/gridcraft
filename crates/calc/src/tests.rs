@@ -890,6 +890,69 @@ fn choose_with_an_array_index() {
 }
 
 #[test]
+fn switch_with_array_inputs_spills_one_result_per_element() {
+    let mut t = T::new();
+    t.set("A1", "=SWITCH({1,2,3},1,\"A\",2,\"B\",\"other\")");
+    assert_eq!(t.get("A1"), Value::from("A"));
+    assert_eq!(t.get("B1"), Value::from("B"));
+    assert_eq!(t.get("C1"), Value::from("other"));
+
+    // Array results broadcast per element, unmatched positions return #N/A, and expression errors propagate.
+    t.set("A3", "1");
+    t.set("A4", "2");
+    t.set("A5", "3");
+    t.set("B3", "=SWITCH(A3:A5,1,{10;20;30},2,\"two\")");
+    assert_eq!(t.num("B3"), 10.0);
+    assert_eq!(t.get("B4"), Value::from("two"));
+    assert_eq!(t.get("B5"), Value::Error(CellError::NA));
+
+    t.set("D3", "1");
+    t.set("D4", "=1/0");
+    t.set("D5", "3");
+    t.set("E3", "=SWITCH(D3:D5,1,\"A\",\"other\")");
+    assert_eq!(t.get("E3"), Value::from("A"));
+    assert_eq!(t.get("E4"), Value::Error(CellError::Div0));
+    assert_eq!(t.get("E5"), Value::from("other"));
+
+    // An array match value lifts against a scalar expression, and row/column inputs broadcast to 2D.
+    t.set("A9", "=SWITCH(2,{1,2},\"hit\",\"miss\")");
+    assert_eq!(t.get("A9"), Value::from("miss"));
+    assert_eq!(t.get("B9"), Value::from("hit"));
+
+    t.set("A11", "=SWITCH({1,2},1,{10;20},2,30)");
+    assert_eq!((t.num("A11"), t.num("B11"), t.num("A12"), t.num("B12")), (10.0, 30.0, 20.0, 30.0));
+
+    // Later branches that outgrow earlier 1D or 2D branch shapes still pad out-of-bounds positions with #N/A.
+    t.set("D11", "=SWITCH({1,2},1,{10;20},2,{100;200;300})");
+    assert_eq!((t.num("D11"), t.num("E11"), t.num("D12"), t.num("E12")), (10.0, 100.0, 20.0, 200.0));
+    assert_eq!((t.get("D13"), t.num("E13")), (Value::Error(CellError::NA), 300.0));
+
+    t.set("G11", "=SWITCH({1,2},{1;9},10,2,{100;200;300},999)");
+    assert_eq!((t.num("G11"), t.num("H11"), t.num("G12"), t.num("H12")), (10.0, 100.0, 999.0, 200.0));
+    assert_eq!((t.num("G13"), t.num("H13")), (999.0, 300.0));
+
+    t.set("J11", "=SWITCH({1,2},1,{10,20;30,40},2,{100,200,300;400,500,600;700,800,900},999)");
+    assert_eq!((t.num("J11"), t.num("K11"), t.get("L11")), (10.0, 200.0, Value::Error(CellError::NA)));
+    assert_eq!((t.num("J12"), t.num("K12"), t.get("L12")), (30.0, 500.0, Value::Error(CellError::NA)));
+    assert_eq!((t.get("J13"), t.num("K13"), t.get("L13")), (Value::Error(CellError::NA), 800.0, Value::Error(CellError::NA)));
+
+    // Floating-point tolerance matches scalar SWITCH, and scalar SWITCH stays lazy and keeps references.
+    t.set("F3", "=0.1+0.2");
+    t.set("F4", "0.5");
+    t.set("G3", "=SWITCH(F3:F4,0.3,\"hit\",\"miss\")");
+    assert_eq!(t.get("G3"), Value::from("hit"));
+    assert_eq!(t.get("G4"), Value::from("miss"));
+    t.set("A16", "=SWITCH(1,1,10,1/0,20)");
+    assert_eq!(t.num("A16"), 10.0);
+    t.set("A17", "=ISREF(SWITCH(1,1,A3:A4,2,B3:B4))");
+    assert_eq!(t.get("A17"), Value::Bool(true));
+
+    // Oversized broadcasts stop with #NUM! instead of allocating.
+    t.set("A19", "=SWITCH(SEQUENCE(4001),1,SEQUENCE(1,4001),0)");
+    assert_eq!(t.get("A19"), Value::Error(CellError::Num));
+}
+
+#[test]
 fn references_functions() {
     let mut t = T::new();
     for (i, v) in [10, 20, 30, 40].iter().enumerate() {
