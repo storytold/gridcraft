@@ -1619,3 +1619,14 @@ fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
     assert_eq!(pages, 1);
     assert!(contains(&pdf, "/MediaBox [0 0 498.9 708.66]"));
 }
+
+#[test]
+fn pdf_general_negative_keeps_digit_budget() {
+    let mut s = s();
+    s.execute("home.columnWidth", json!({"cols": "A", "chars": 20})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=ATAN(-1)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "-12345678901"})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert!(contains(&pdf, "(-0.785398163) Tj"), "wide General column keeps 9 decimals for =ATAN(-1)");
+    assert!(contains(&pdf, "(-12345678901) Tj"), "wide General column keeps 11-digit negative integer");
+}

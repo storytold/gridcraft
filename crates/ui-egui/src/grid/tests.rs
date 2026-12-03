@@ -530,3 +530,28 @@ fn kept_sheet_geometry_and_cf_statistics_follow_every_change() {
     assert!(!Arc::ptr_eq(&kept(&app).0, &ri));
     check_cf(&mut app);
 }
+
+#[test]
+fn general_negative_keeps_digit_budget_in_wide_column() {
+    let mut session = gridcraft_engine::Session::new();
+    session.new_workbook();
+    session.execute("cell.set", json!({"cell": "A1", "input": "=ATAN(1)"})).unwrap();
+    session.execute("cell.set", json!({"cell": "A2", "input": "=ATAN(-1)"})).unwrap();
+    session.execute("cell.set", json!({"cell": "A3", "input": "-12345678901"})).unwrap();
+    let wb = session.active().unwrap().wb.clone();
+    let sh = wb.sheet(0).unwrap();
+    let mut cf = CfCache::new();
+    let text = |row: u32, width_px: f32, cf: &mut CfCache| {
+        let c = CellRef::new(row, 0);
+        let (lk, _) = look(&wb, 0, sh, c, cf);
+        display_text(&wb, sh, c, &sh.value(c), &lk.style, width_px, 7.0).0
+    };
+    let pos = text(0, 200.0, &mut cf);
+    let neg = text(1, 200.0, &mut cf);
+    assert_eq!(neg, format!("-{pos}"));
+    assert_eq!(neg, "-0.785398163");
+    assert_eq!(text(2, 200.0, &mut cf), "-12345678901");
+    // A narrow column still narrows to its own character limit.
+    let narrow = text(1, 60.0, &mut cf);
+    assert!(narrow.chars().count() <= 8, "narrow column text {narrow:?} exceeded 8 chars");
+}
