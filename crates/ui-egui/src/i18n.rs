@@ -875,12 +875,7 @@ mod tests {
 
     #[test]
     fn color_picker_tooltips_are_translated_in_every_catalog() {
-        for key in [
-            "Click to copy color values",
-            "Showing color values in 0-255 gamma space",
-            "Showing color values in 0-1 linear space",
-            "Hue",
-        ] {
+        for key in ["Click to copy color values", "Showing color values in 0-255 gamma space", "Showing color values in 0-1 linear space", "Hue"] {
             assert_eq!(Language::En.tr(key), key);
             for language in Language::ALL.into_iter().filter(|language| *language != Language::En) {
                 assert_ne!(language.tr(key), key, "{} falls back to English for {key}", language.code());

@@ -1570,7 +1570,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Inspect Workbook" => "Pregledaj radnu svesku",
         "Integer Optimality (%):" => "Optimalnost celobrojnog rešenja (%):",
         "Integer and binary constraints must be on variable cells." => "Celobrojna i binarna ograničenja mogu se zadati samo za ćelije promenljivih.",
-        "Integral" => "Integralno",
+        "Integral" => "Integral",
         "Interface Language" => "Jezik interfejsa",
         "Interface Language: English" => "Jezik interfejsa: engleski",
         "Interface Language: Japanese" => "Jezik interfejsa: japanski",

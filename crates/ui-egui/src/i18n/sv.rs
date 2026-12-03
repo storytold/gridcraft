@@ -2642,7 +2642,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "expected a reference after the sheet name, found {token}" => "förväntade en referens efter bladnamnet, hittade {token}",
         "expected exclusive or inclusive" => "förväntade exclusive eller inclusive",
         "expected {expected}, found {actual}" => "förväntade {expected}, hittade {actual}",
-        "false" => "false",
+        "false" => "falskt",
         "files larger than 2 GB aren't supported" => "filer större än 2 GB stöds inte",
         "filter" => "filter",
         "folder" => "mapp",

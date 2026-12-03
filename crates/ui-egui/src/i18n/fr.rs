@@ -1069,7 +1069,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Heading 2" => "Titre 2",
         "Heading 3" => "Titre 3",
         "Heading 4" => "Titre 4",
-        "Hex" => "Hex",
+        "Hex" => "Hexadécimal",
         "Hidden" => "Masquée",
         "Hidden: {sheets}" => "Masquées : {sheets}",
         "Hide Sheet" => "Masquer la feuille",
@@ -2766,7 +2766,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "expected exclusive or inclusive" => "exclusive ou inclusive attendu",
         "expected {expected}, found {actual}" => "{expected} attendu, mais {actual} a été trouvé",
-        "false" => "false",
+        "false" => "faux",
         "files larger than 2 GB aren't supported" => "les fichiers de plus de 2 Go ne sont pas pris en charge",
         "filter" => "filtre",
         "folder" => "dossier",
@@ -2953,7 +2953,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => {
             "les courbes de tendance nécessitent une série 2D de type colonne, barre, courbe, aire, nuage de points ou bulles"
         }
-        "true" => "true",
+        "true" => "vrai",
         "unbalanced [" => "[ non équilibré",
         "unexpected character `{character}`" => "caractère inattendu `{character}`",
         "unexpected end of formula" => "fin de formule inattendue",

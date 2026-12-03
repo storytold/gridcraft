@@ -1810,7 +1810,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Height " => "Altura ",
         "Height: {size} ({px} pixels)" => "Altura: {size} ({px} pixels)",
         "Help" => "Ajuda",
-        "Hex" => "Hex",
+        "Hex" => "Hexadecimal",
         "Hidden:" => "Oculto:",
         "Hide & Unhide" => "Ocultar e reexibir",
         "Hide GridCraft" => "Ocultar GridCraft",
@@ -2656,7 +2656,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "accent6" => "accent6",
         "all cells must be on one sheet" => "todas as células devem estar em uma única planilha",
         "all cells of a reference must be on one sheet" => "todas as células de uma referência devem estar em uma única planilha",
-        "alpha" => "alpha",
+        "alpha" => "alfa",
         "alpha must be between 0 and 1" => "alpha deve estar entre 0 e 1",
         "anything" => "qualquer coisa",
         "apply" => "aplicar",
@@ -2716,7 +2716,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "expected a reference after the sheet name, found {token}" => "esperada uma referência após o nome da planilha, encontrado {token}",
         "expected exclusive or inclusive" => "esperado exclusivo ou inclusivo",
         "expected {expected}, found {actual}" => "esperado {expected}, encontrado {actual}",
-        "false" => "false",
+        "false" => "falso",
         "files larger than 2 GB aren't supported" => "arquivos maiores que 2 GB não são compatíveis",
         "filter" => "filtro",
         "folder" => "pasta",
@@ -2897,7 +2897,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => {
             "linhas de tendência exigem uma série 2D de colunas, barras, linhas, áreas, dispersão ou bolhas"
         }
-        "true" => "true",
+        "true" => "verdadeiro",
         "unbalanced [" => "[ sem par correspondente",
         "unexpected character `{character}`" => "caractere inesperado `{character}`",
         "unexpected end of formula" => "fim inesperado da fórmula",

@@ -329,21 +329,21 @@ pub fn assign_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
     let t = Tokens::get(ui.ctx());
     let mut mode = val(d, "mode");
     ui.horizontal(|ui| {
-        ui.radio_value(&mut mode, "macro".to_string(), "Run a macro");
-        ui.radio_value(&mut mode, "command".to_string(), "Run a command");
+        ui.radio_value(&mut mode, "macro".to_string(), app.ui.language.tr("Run a macro"));
+        ui.radio_value(&mut mode, "command".to_string(), app.ui.language.tr("Run a command"));
     });
     d.values.insert("mode".into(), json!(mode));
     ui.add_space(4.0);
     if mode == "macro" {
         let macros = macros(app);
         let mut name = val(d, "macro");
-        ui.label("Macro name:");
+        ui.label(app.ui.language.tr("Macro name:"));
         ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY).id_salt("assign_macro"));
         egui::Frame::NONE.fill(t.input_bg).stroke(Stroke::new(1.0, t.input_border)).inner_margin(2.0).show(ui, |ui| {
             ui.set_min_size(vec2(ui.available_width(), 110.0));
             egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
                 if macros.is_empty() {
-                    ui.label(egui::RichText::new("This workbook has no macros yet.").italics().color(t.text_dim));
+                    ui.label(egui::RichText::new(app.ui.language.tr("This workbook has no macros yet.")).italics().color(t.text_dim));
                 }
                 for (n, desc) in &macros {
                     let r =
@@ -358,29 +358,34 @@ pub fn assign_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
         d.values.insert("macro".into(), json!(name));
         ui.add_space(4.0);
         let mut input = val(d, "input");
-        ui.label("Run it on:");
-        ui.radio_value(&mut input, "selection".to_string(), "The selection when the button is pressed");
+        ui.label(app.ui.language.tr("Run it on:"));
+        ui.radio_value(&mut input, "selection".to_string(), app.ui.language.tr("The selection when the button is pressed"));
         ui.horizontal(|ui| {
-            ui.radio_value(&mut input, "fixed".to_string(), "Always this range:");
+            ui.radio_value(&mut input, "fixed".to_string(), app.ui.language.tr("Always this range:"));
             if input == "fixed" {
                 text_field(ui, d, "range", 160.0);
             }
         });
         d.values.insert("input".into(), json!(input));
         ui.horizontal(|ui| {
-            ui.label("Output to (optional):");
+            ui.label(app.ui.language.tr("Output to (optional):"));
             text_field(ui, d, "output", 120.0);
         });
     } else {
         let mut search = val(d, "search");
         let command = val(d, "command");
-        ui.label("Command:");
-        ui.add(egui::TextEdit::singleline(&mut search).hint_text("Search commands").desired_width(f32::INFINITY).id_salt("assign_search"));
+        ui.label(app.ui.language.tr("Command:"));
+        ui.add(
+            egui::TextEdit::singleline(&mut search)
+                .hint_text(app.ui.language.tr("Search commands"))
+                .desired_width(f32::INFINITY)
+                .id_salt("assign_search"),
+        );
         egui::Frame::NONE.fill(t.input_bg).stroke(Stroke::new(1.0, t.input_border)).inner_margin(2.0).show(ui, |ui| {
             ui.set_min_size(vec2(ui.available_width(), 130.0));
             egui::ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
                 for (cid, label) in command_choices(&search) {
-                    let text = format!("{label}  ({cid})");
+                    let text = format!("{}  ({cid})", app.ui.language.tr(label));
                     if ui.add(egui::Button::selectable(cid == command, text).min_size(vec2(ui.available_width(), 20.0))).clicked() {
                         d.values.insert("command".into(), json!(cid));
                     }
@@ -392,7 +397,7 @@ pub fn assign_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
         if !doc.is_empty() {
             ui.label(egui::RichText::new(doc).small().color(t.text_dim));
         }
-        ui.label("Parameters (JSON):");
+        ui.label(app.ui.language.tr("Parameters (JSON):"));
         let mut params = val(d, "params");
         ui.add(egui::TextEdit::multiline(&mut params).code_editor().desired_rows(3).desired_width(f32::INFINITY).id_salt("assign_params"));
         d.values.insert("params".into(), json!(params));

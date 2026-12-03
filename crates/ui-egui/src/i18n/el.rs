@@ -2745,7 +2745,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "expected a reference after the sheet name, found {token}" => "αναμενόταν αναφορά μετά το όνομα φύλλου, βρέθηκε {token}",
         "expected exclusive or inclusive" => "αναμενόταν αποκλειστικό ή συμπεριληπτικό",
         "expected {expected}, found {actual}" => "αναμενόταν {expected}, βρέθηκε {actual}",
-        "false" => "false",
+        "false" => "Ψευδές",
         "files larger than 2 GB aren't supported" => "Δεν υποστηρίζονται αρχεία μεγαλύτερα από 2 GB",
         "filter" => "φίλτρο",
         "folder" => "φάκελος",
@@ -2926,7 +2926,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => {
             "Οι γραμμές τάσης απαιτούν σειρά 2Δ τύπου στήλης, ράβδων, γραμμής, περιοχής, διασποράς ή φυσαλίδων"
         }
-        "true" => "true",
+        "true" => "Αληθές",
         "unbalanced [" => "μη ισορροπημένο [",
         "unexpected character `{character}`" => "μη αναμενόμενος χαρακτήρας `{character}`",
         "unexpected end of formula" => "μη αναμενόμενο τέλος τύπου",

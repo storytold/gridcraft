@@ -1445,7 +1445,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Inspect Workbook" => "통합 문서 검사",
         "Integer Optimality (%):" => "정수 최적성 (%):",
         "Integer and binary constraints must be on variable cells." => "정수 및 이진 제약 조건은 변수 셀에 지정해야 합니다.",
-        "Integral" => "정수",
+        "Integral" => "적분",
         "Interface Language" => "인터페이스 언어",
         "Interface Language: English" => "인터페이스 언어: 영어",
         "Interface Language: Japanese" => "인터페이스 언어: 일본어",

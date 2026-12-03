@@ -2072,7 +2072,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Integer and binary constraints must be on variable cells." => {
             "Ограничения целочисленности и бинарности можно задавать только для ячеек переменных."
         }
-        "Integral" => "Целочисленное",
+        "Integral" => "Интеграл",
         "Interface Language" => "Язык интерфейса",
         "Interface Language: English" => "Язык интерфейса: английский",
         "Interface Language: Japanese" => "Язык интерфейса: японский",

@@ -41,9 +41,9 @@ error values typed in Polish mode are accepted. Cell values (`TRUE`, `#DIV/0!` i
 still shown in English, as in Spanish.
 
 The cell editor, formula bar, Show Formulas, autocomplete, the Formula ribbon, Insert Function, and argument hints
-use the selected formula language. Spanish help covers the current 515-function catalog; only the 15
-functions the Spanish table renames have a Spanish name, the rest keep their English one, and missing
-help falls back to English.
+use the selected formula language. Spanish formula entry covers all 516 supported functions: 436 have
+Spanish aliases and 80 retain their canonical English names, as in the official Spanish function list.
+Missing function help falls back to English.
 General interface labels and errors
 fall back to English where Spanish translations are not provided. An edit captures its language
 when it starts so switching the preference cannot reinterpret unfinished input.

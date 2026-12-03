@@ -2302,7 +2302,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Tokens" => "Tokens",
         "Too few observations for this many X variables." => "Für diese Anzahl an X-Variablen gibt es zu wenige Beobachtungen.",
         "Too many report sheets." => "Zu viele Berichtsblätter.",
-        "Tools" => "Tools",
+        "Tools" => "Werkzeuge",
         "Total Row" => "Ergebniszeile",
         "Totals Function" => "Funktion für Gesamtergebnisse",
         "Trust Scripts" => "Skripten vertrauen",
@@ -2683,7 +2683,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Integer and binary constraints must be on variable cells." => {
             "Ganzzahlige und binäre Nebenbedingungen müssen für veränderbare Zellen gelten."
         }
-        "Integral" => "Ganzzahlig",
+        "Integral" => "Integral",
         "Interface Language" => "Oberflächensprache",
         "Interface Language: English" => "Oberflächensprache: Englisch",
         "Interface Language: Japanese" => "Oberflächensprache: Japanisch",

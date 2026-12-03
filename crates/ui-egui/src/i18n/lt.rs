@@ -1820,7 +1820,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Integer and binary constraints must be on variable cells." => {
             "Sveikųjų skaičių ir dvejetainiai apribojimai turi būti taikomi kintamųjų langeliams."
         }
-        "Integral" => "Sveikasis skaičius",
+        "Integral" => "Integralas",
         "Interface Language" => "Sąsajos kalba",
         "Interface Language: English" => "Sąsajos kalba: anglų",
         "Interface Language: Japanese" => "Sąsajos kalba: japonų",

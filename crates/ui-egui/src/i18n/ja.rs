@@ -1651,7 +1651,7 @@ pub(super) const DIALOGS: &[(&str, &str)] = &[
     ("Inspect Workbook", "ブックを検査"),
     ("Integer Optimality (%):", "整数最適性 (%):"),
     ("Integer and binary constraints must be on variable cells.", "整数制約とバイナリ制約は変数セルに設定してください。"),
-    ("Integral", "整数"),
+    ("Integral", "積分"),
     ("Interface Language", "インターフェイスの言語"),
     ("Interface Language: English", "インターフェイスの言語: 英語"),
     ("Interface Language: Japanese", "インターフェイスの言語: 日本語"),

@@ -1322,7 +1322,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Accent6" => "Colore6",
         "Recent Colors" => "Colori recenti",
         "More Colors…" => "Altri colori…",
-        "Hex" => "Hex",
+        "Hex" => "Esadecimale",
         "Page Break Preview" => "Anteprima interruzioni di pagina",
         "Bubble" => "Bolle",
         "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" => {
@@ -2728,7 +2728,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "expected a reference after the sheet name, found {token}" => "atteso un riferimento dopo il nome del foglio, trovato {token}",
         "expected exclusive or inclusive" => "atteso esclusivo o inclusivo",
         "expected {expected}, found {actual}" => "atteso {expected}, trovato {actual}",
-        "false" => "false",
+        "false" => "falso",
         "files larger than 2 GB aren't supported" => "I file di dimensioni superiori a 2 GB non sono supportati",
         "filter" => "filtro",
         "folder" => "cartella",
@@ -2909,7 +2909,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => {
             "le linee di tendenza richiedono una serie 2D a colonne, a barre, a linee, ad area, a dispersione o a bolle"
         }
-        "true" => "true",
+        "true" => "vero",
         "unbalanced [" => "[ non bilanciata",
         "unexpected character `{character}`" => "carattere imprevisto `{character}`",
         "unexpected end of formula" => "fine della formula imprevista",

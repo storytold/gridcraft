@@ -88,7 +88,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clear Contents" => "Ryd indhold",
         "Clear Comments and Notes" => "Ryd kommentarer og noter",
         "Clear Hyperlinks" => "Ryd hyperlinks",
-        "AutoSum" => "AutoSum",
+        "AutoSum" => "Autosum",
         "Flash\nFill" => "Hurtig-\nudfyld",
         "Flash Fill" => "Hurtigudfyld",
         "Fill" => "Udfyld",
@@ -227,7 +227,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Dark Mode" => "Mørk tilstand",
         "Interface language" => "Brugerfladesprog",
         "Interface size" => "Brugerfladestørrelse",
-        "Auto" => "Auto",
+        "Auto" => "Automatisk",
         "Drag to freeze columns" => "Træk for at fryse kolonner",
         "Drag to freeze rows" => "Træk for at fryse rækker",
         "Command\nPalette" => "Kommando-\npalet",
@@ -2692,7 +2692,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "expected a reference after the sheet name, found {token}" => "forventede en reference efter arknavnet, men fandt {token}",
         "expected exclusive or inclusive" => "forventede eksklusiv eller inklusiv",
         "expected {expected}, found {actual}" => "forventede {expected}, men fandt {actual}",
-        "false" => "false",
+        "false" => "falsk",
         "files larger than 2 GB aren't supported" => "filer større end 2 GB understøttes ikke",
         "filter" => "filter",
         "folder" => "mappe",
@@ -2877,7 +2877,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => {
             "trendlinjer kræver en 2D-serie af typen søjle, bjælke, linje, areal, punkt eller boble"
         }
-        "true" => "true",
+        "true" => "sand",
         "unbalanced [" => "ubalanceret [",
         "unexpected character `{character}`" => "uventet tegn `{character}`",
         "unexpected end of formula" => "uventet afslutning på formel",

@@ -445,6 +445,8 @@ const FUNCTIONS: &[(&str, &str)] = &[
     ("COVARIANCE.P", "COVARIANZA.P"),
     ("RANDARRAY", "MATRIZALEAT"),
     ("VAR.S", "VAR.M"),
+    ("INFO", "INFORMACIÓN"),
+    ("SCAN", "ESCANER"),
 ];
 
 #[cfg(test)]
@@ -491,7 +493,6 @@ mod tests {
         "FISHER",
         "GAMMA",
         "GAUSS",
-        "INFO",
         "ISOMITTED",
         "JIS",
         "LAMBDA",
@@ -520,7 +521,6 @@ mod tests {
         "REGEXREPLACE",
         "REGEXTEST",
         "RRI",
-        "SCAN",
         "SEC",
         "SECH",
         "SLN",

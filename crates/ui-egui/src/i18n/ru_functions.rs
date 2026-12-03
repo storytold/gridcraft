@@ -653,7 +653,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
         "Rounds a number and formats it as text with fixed decimals and optional thousands separators.",
         "Округляет число и преобразует его в текст с заданным числом десятичных знаков и необязательными разделителями разрядов.",
     ),
-    ("Rounds a number away from zero to a given number of digits.", "Округляет число от нуля до заданного числа разрядов."),
+    ("Rounds a number away from zero to a given number of digits.", "Округляет число в сторону от нуля до заданного количества разрядов."),
     ("Rounds a number down to a multiple of significance.", "Округляет число вниз до кратного заданному значению."),
     ("Rounds a number down to the nearest integer or multiple.", "Округляет число вниз до ближайшего целого или кратного."),
     ("Rounds a number down to the nearest integer.", "Округляет число вниз до ближайшего целого."),
