@@ -53,6 +53,7 @@ pub struct Ctx<'a> {
     /// Whether GridCraft calculates a function, when the caller says: cell formulas wrapped by
     /// Google Sheets' export are then read as the formula inside (see [`crate::read_xlsx_with`]).
     pub known_function: Option<&'a dyn Fn(&str) -> bool>,
+    pub(crate) google_sheets_fallbacks: crate::fmla::GoogleSheetsFallbacks,
     /// The code of the workbook's Python cells, from its Python part.
     pub python: crate::python_part::ScriptsIn,
     /// The current sheet's charts read from chart parts: (model chart id, chart part name). Their
@@ -346,6 +347,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         legacy_formulas: vec![],
         shared_formula_bytes: 0,
         known_function,
+        google_sheets_fallbacks: Default::default(),
         python: Default::default(),
         chart_parts: vec![],
         cells: 0,
@@ -572,6 +574,10 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     crate::array_formula::apply_legacy(&mut wb, legacy_formulas, functions);
     wb.styles = cx.styles;
     wb.phonetics = cx.phonetics;
+    if let Some(warning) = cx.google_sheets_fallbacks.warning() {
+        // The file-open notice displays the first ordinary reader warning.
+        cx.report.warn_first(warning);
+    }
     Ok((wb, cx.report))
 }
 

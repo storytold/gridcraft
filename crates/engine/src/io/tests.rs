@@ -839,6 +839,7 @@ fn opening_google_sheets_export_unwraps_only_formulas_gridcraft_calculates() {
     let wrapped = [
         ("A1", "IFERROR(__xludf.DUMMYFUNCTION(\"SUM(ROW(B1:B3))\"),6)", Value::Number(6.0)),
         ("A2", "IFERROR(__xludf.DUMMYFUNCTION(\"GOOGLETRANSLATE(\"\"hi\"\",\"\"en\"\",\"\"fr\"\")\"),\"salut\")", Value::text("salut")),
+        ("A3", r#"IFERROR(__xludf.DUMMYFUNCTION("B1*2"),2)"#, Value::Number(2.0)),
     ];
     for (at, text, value) in &wrapped {
         let cell = gridcraft_model::Cell {
@@ -848,12 +849,28 @@ fn opening_google_sheets_export_unwraps_only_formulas_gridcraft_calculates() {
         };
         sh.cells.set(CellRef::parse(at).unwrap(), cell);
     }
+    let mut other = gridcraft_model::Sheet::new("Second tab");
+    other.cells.set(
+        CellRef::new(0, 0),
+        gridcraft_model::Cell {
+            value: Value::Number(3.0),
+            formula: Some(std::sync::Arc::new(gridcraft_model::Formula::new(r#"IFERROR(__xludf.DUMMYFUNCTION("QUERY(B1)"),3)"#))),
+            ..Default::default()
+        },
+    );
+    wb.sheets.push(std::sync::Arc::new(other));
     let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
-    let (opened, _) = open_bytes("google.xlsx", &bytes).unwrap();
+    let (mut opened, warnings) = open_bytes("google.xlsx", &bytes).unwrap();
+    assert_eq!(warnings.iter().filter(|w| w.contains("Google Sheets")).count(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("Affected cells (2 total): Sheet1!A2, 'Second tab'!A1."), "{warnings:?}");
     let text = |at: &str| opened.sheets[0].cells.get(CellRef::parse(at).unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.clone());
     assert_eq!(text("A1").as_deref(), Some("SUM(ROW(B1:B3))"));
     assert_eq!(text("A2").as_deref(), Some("IFERROR(__XLUDF.DUMMYFUNCTION(\"GOOGLETRANSLATE(\"\"hi\"\",\"\"en\"\",\"\"fr\"\")\"),\"salut\")"));
     assert_eq!(opened.sheets[0].cells.get(CellRef::parse("A2").unwrap()).map(|c| c.value.clone()), Some(Value::text("salut")));
+    opened.sheet_mut(0).unwrap().set_value(CellRef::parse("B1").unwrap(), Value::Number(9.0));
+    gridcraft_calc::Calc::new().recalc_all(&mut opened);
+    assert_eq!(opened.sheets[0].value(CellRef::parse("A3").unwrap()), Value::Number(18.0));
+    assert_eq!(opened.sheets[0].value(CellRef::parse("A2").unwrap()), Value::text("salut"));
 }
 
 #[test]

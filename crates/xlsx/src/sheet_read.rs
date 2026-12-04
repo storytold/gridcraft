@@ -17,7 +17,7 @@ use gridcraft_model::{
 };
 
 use crate::IoError;
-use crate::fmla::{from_file, unwrap_google_sheets};
+use crate::fmla::{from_file, mentions_dummy_function, unwrap_google_sheets};
 use crate::package::{Rel, craft_error};
 use crate::read::Ctx;
 use crate::styles::read_color;
@@ -51,6 +51,8 @@ struct LinkBudget {
 #[derive(Default)]
 struct RowState {
     shared: HashMap<u32, Shared>,
+    /// Skip the fallback scan for sheets with no candidate formula left after unwrapping.
+    may_keep_google_sheets_fallbacks: bool,
     /// Dynamic-array spill ranges and legacy array ranges: cached values inside them (other than
     /// the anchor) are not stored, so the formula can fill them again.
     dynamic: Vec<RangeRef>,
@@ -266,6 +268,11 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     let root = from_craft_el(&sheet_part.root);
     let read_controls = read_form_controls(cx, &root, &rels, &mut sheet);
     read_sheet_notes_and_tables(cx, &sheet_part, &rels, &mut sheet)?;
+    if st.may_keep_google_sheets_fallbacks
+        && let Some(known) = cx.known_function
+    {
+        cx.google_sheets_fallbacks.record_sheet(&sheet, known);
+    }
     Ok((sheet, read_controls))
 }
 
@@ -863,10 +870,13 @@ fn read_craft_formula_text(
 ) -> Option<Formula> {
     let mut model = from_file(f.text.trim());
     if let Some(known) = cx.known_function
-        && let Some(u) = unwrap_google_sheets(&model, known)
+        && mentions_dummy_function(&model)
     {
-        model = u;
-        *unwrapped = true;
+        if let Some(u) = unwrap_google_sheets(&model, known) {
+            model = u;
+            *unwrapped = true;
+        }
+        st.may_keep_google_sheets_fallbacks |= !*unwrapped || mentions_dummy_function(&model);
     }
     let text = model.as_str();
     match f.kind {
@@ -1119,6 +1129,7 @@ mod tests {
             sheet_exts: vec![],
             sheet_exts_dropped: vec![],
             known_function: None,
+            google_sheets_fallbacks: Default::default(),
             python: Default::default(),
             chart_parts: vec![],
             cells: 0,

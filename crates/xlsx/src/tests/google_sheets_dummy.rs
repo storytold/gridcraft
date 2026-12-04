@@ -81,10 +81,44 @@ fn open(bytes: &[u8]) -> Workbook {
 
 #[test]
 fn google_sheets_wrapper_reads_as_the_original_formula() {
-    assert_google_book(&open(&google_book()));
+    let (wb, report) = read_xlsx_with(&google_book(), &crate::fmla::test_known_function).unwrap();
+    assert_google_book(&wb);
+    let message = &report.warnings[0];
+    assert!(message.contains("Affected cells (2 total): Data!H1, Data!J1."), "{report:?}");
+    assert!(message.contains("Unsupported functions include GOOGLETRANSLATE."), "{report:?}");
     // Without a function list the reader keeps the file's formula.
     let (wb, _) = read_xlsx(&google_book()).unwrap();
     assert!(formula(&wb, "A1").text.contains("DUMMYFUNCTION"));
+}
+
+#[test]
+fn google_sheets_fallback_warning_counts_cells_and_limits_examples() {
+    let bytes = super::minimal(
+        concat!(
+            r#"<sheetData><row r="1">"#,
+            r#"<c r="A1"><f t="shared" ref="A1:A5" si="0">IFERROR(__xludf.DUMMYFUNCTION("QUERY(B1)"),7)</f><v>7</v></c>"#,
+            r#"<c r="C1"><f>IFERROR(__xludf.DUMMYFUNCTION("B1*2"),7)</f><v>7</v></c>"#,
+            r#"<c r="D1"><f>IFERROR(1/0,7)</f><v>7</v></c>"#,
+            r#"<c r="E1" t="str"><f>"IFERROR(__xludf.DUMMYFUNCTION(""QUERY(B1)""),7)"</f></c>"#,
+            r#"<c r="F1"><f>IFERROR(__xludf.DUMMYFUNCTION("B1*2"),7)+IFERROR(__xludf.DUMMYFUNCTION("QUERY(B1)"),7)+IFERROR(__xludf.DUMMYFUNCTION("SPLIT(B1)"),7)</f><v>21</v></c></row>"#,
+            r#"<row r="2"><c r="A2"><f t="shared" si="0"/><v>7</v></c></row>"#,
+            r#"<row r="3"><c r="A3"><f t="shared" si="0"/><v>7</v></c></row>"#,
+            r#"<row r="4"><c r="A4"><f t="shared" si="0"/><v>7</v></c></row>"#,
+            r#"<row r="5"><c r="A5"><f t="shared" si="0"/><v>7</v></c></row></sheetData>"#,
+        ),
+        &[],
+        "",
+        "",
+    );
+    let (wb, report) = read_xlsx_with(&bytes, &crate::fmla::test_known_function).unwrap();
+    let warnings: Vec<_> = report.warnings.iter().filter(|w| w.contains("Google Sheets")).collect();
+    assert_eq!(warnings.len(), 1, "{report:?}");
+    let message = warnings[0];
+    assert!(message.contains("Affected cells (6 total): Data!A1, Data!F1, Data!A2, Data!A3."), "{message}");
+    assert!(message.contains("Unsupported functions include QUERY, SPLIT."), "{message}");
+    assert_eq!(formula(&wb, "C1").text, "B1*2");
+    assert_eq!(formula(&wb, "A5").text, r#"IFERROR(__XLUDF.DUMMYFUNCTION("QUERY(B1)"),7)"#);
+    assert_eq!(value(&wb, "A5"), Value::Number(7.0));
 }
 
 /// Saving writes the real formula, with the file prefixes Excel expects, as for any formula
