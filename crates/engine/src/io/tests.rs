@@ -857,6 +857,80 @@ fn opening_google_sheets_export_unwraps_only_formulas_gridcraft_calculates() {
 }
 
 #[test]
+fn xlsx_keeps_locale_builtin_style_ids_until_a_number_format_edit() {
+    use std::io::{Cursor, Read, Write};
+
+    const STYLES: &str = "xl/styles.xml";
+    const SHEET: &str = "xl/worksheets/sheet1.xml";
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <numFmts count="1"><numFmt numFmtId="164" formatCode="0.000&quot; kg&quot;"/></numFmts>
+        <cellXfs count="7">
+            <xf numFmtId="0"/><xf numFmtId="58" applyNumberFormat="1"/>
+            <xf numFmtId="27" applyNumberFormat="1"/><xf numFmtId="36" applyNumberFormat="1"/>
+            <xf numFmtId="50" applyNumberFormat="1"/><xf numFmtId="14" applyNumberFormat="1"/>
+            <xf numFmtId="164" applyNumberFormat="1"/>
+        </cellXfs>
+    </styleSheet>"#;
+    let worksheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetData><row r="1">
+            <c r="A1" s="1"><f>TODAY()</f><v>46360</v></c>
+            <c r="B1" s="2"><v>46361</v></c><c r="C1" s="3"><v>46362</v></c>
+            <c r="D1" s="4"><v>46363</v></c><c r="E1" s="5"><v>46364</v></c>
+            <c r="F1" s="6"><v>3.5</v></c>
+        </row></sheetData>
+    </worksheet>"#;
+    let seed = gridcraft_xlsx::write_xlsx(&Workbook::new()).unwrap();
+    let mut seed = zip::ZipArchive::new(Cursor::new(seed)).unwrap();
+    let mut package = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..seed.len() {
+        let mut part = seed.by_index(index).unwrap();
+        package.start_file(part.name(), zip::write::SimpleFileOptions::default()).unwrap();
+        match part.name() {
+            STYLES => package.write_all(styles.as_bytes()).unwrap(),
+            SHEET => package.write_all(worksheet.as_bytes()).unwrap(),
+            _ => {
+                std::io::copy(&mut part, &mut package).unwrap();
+            }
+        }
+    }
+    let input = package.finish().unwrap().into_inner();
+    let mut session = crate::Session::new();
+    session.execute("file.open", serde_json::json!({"name": "format-ids.xlsx", "base64": crate::io::base64_encode(&input)})).unwrap();
+
+    // Follow the saved cell's style reference and check the corresponding XF, independently of model style IDs.
+    let assert_saved_formats = |session: &mut crate::Session, expected: [u32; 6]| {
+        let saved = session.execute("file.saveBytes", serde_json::json!({"format": "xlsx"})).unwrap();
+        let bytes = crate::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut sheet_xml = String::new();
+        archive.by_name(SHEET).unwrap().read_to_string(&mut sheet_xml).unwrap();
+        let mut style_xml = String::new();
+        archive.by_name(STYLES).unwrap().read_to_string(&mut style_xml).unwrap();
+        let cell_formats = style_xml.split_once("<cellXfs ").unwrap().1.split_once("</cellXfs>").unwrap().0;
+        for (address, id) in ["A1", "B1", "C1", "D1", "E1", "F1"].into_iter().zip(expected) {
+            let tag = sheet_xml.split_once(&format!(r#"<c r="{address}""#)).unwrap().1.split_once('>').unwrap().0;
+            let style = tag.split_once(r#" s=""#).map_or(0, |(_, rest)| rest.split_once('"').unwrap().0.parse::<usize>().unwrap());
+            let xf = cell_formats.split("<xf ").nth(style + 1).unwrap();
+            assert!(xf.starts_with(&format!(r#"numFmtId="{id}" "#)), "{address}: {xf}");
+        }
+        assert_eq!(style_xml.matches("<numFmt ").count(), 1, "{style_xml}");
+        assert!(style_xml.contains(r#"<numFmt numFmtId="164" formatCode="0.000&quot; kg&quot;"/>"#), "{style_xml}");
+        assert!(sheet_xml.contains("<f>TODAY()</f>"), "{sheet_xml}");
+    };
+    assert_saved_formats(&mut session, [58, 27, 36, 50, 14, 164]);
+
+    // Unrelated style and formula edits retain the imported number format.
+    session.execute("home.formatCells", serde_json::json!({"range": "A1", "style": {"font": {"bold": true}}})).unwrap();
+    session.execute("cell.set", serde_json::json!({"cell": "B1", "input": "=TODAY()"})).unwrap();
+    assert_saved_formats(&mut session, [58, 27, 36, 50, 14, 164]);
+
+    // Both commands replace the retained ID, including an explicit choice of the display fallback.
+    session.execute("home.numberFormat", serde_json::json!({"range": "A1", "code": "0.00"})).unwrap();
+    session.execute("home.formatCells", serde_json::json!({"range": "C1", "style": {"numFmt": "General"}})).unwrap();
+    assert_saved_formats(&mut session, [2, 27, 0, 50, 14, 164]);
+}
+
+#[test]
 fn a_web_page_saved_as_xls_opens_its_table() {
     // #3166: a web app's "Export to Excel" is an HTML table saved as .xls; it opened as lines of
     // markup. Excel opens the table: values read as typed, <th> bold and centred, <x:Name> names
@@ -954,7 +1028,7 @@ fn sylk_files_open_with_values_formulas_formats_and_widths() {
     assert_eq!(formula("G4").as_deref(), Some("SUM($D:$D)"), "C4 alone is the whole column");
     assert_eq!(formula("C5").as_deref(), Some("\"R2C3\""), "text in quotes isn't a reference");
     // `F;P1;X3` formats the cell on the current row only.
-    let fmt = |a: &str| wb.styles.get(sh.style_id(at(a))).num_fmt.0.to_string();
+    let fmt = |a: &str| wb.styles.get(sh.style_id(at(a))).num_fmt.as_str().to_string();
     assert_eq!(fmt("C2"), "0.00");
     assert_eq!(fmt("C3"), "General");
     assert_eq!(fmt("B5"), "yyyy\\-mm\\-dd");

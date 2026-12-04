@@ -48,7 +48,7 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
         let mut cell = Cell::formula(Formula::from_expr(expr));
         cell.style = style;
         // Formulas whose result is a date/time get a format from functions like TODAY().
-        if wb.styles.get(style).num_fmt.as_str() == "General" {
+        if wb.styles.get(style).num_fmt.is_general() {
             let f = cell.formula.as_ref().map(|f| f.text.to_ascii_uppercase()).unwrap_or_default();
             let auto = if f.starts_with("TODAY(")
                 || f.starts_with("DATE(")
@@ -84,11 +84,10 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
         parsed.value = Value::Number(n / 100.0);
     }
     let mut style = style;
-    if let Some(code) = parsed.format {
-        let cur = wb.styles.get(style).num_fmt.as_str().to_string();
-        if cur == "General" {
-            style = wb.styles.derive(style, |s| s.num_fmt = gridcraft_model::NumFmt::new(code));
-        }
+    if let Some(code) = parsed.format
+        && wb.styles.get(style).num_fmt.is_general()
+    {
+        style = wb.styles.derive(style, |s| s.num_fmt = gridcraft_model::NumFmt::new(code));
     }
     // Wrap text automatically when the input has line breaks (Alt+Enter).
     if input.contains('\n') && !wb.styles.get(style).align.wrap {

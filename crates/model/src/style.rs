@@ -407,7 +407,8 @@ pub struct Style {
     pub fill: Fill,
     pub borders: Borders,
     pub align: Alignment,
-    /// Number format code; "General" by default.
+    /// Number format code and, for locale-dependent XLSX built-ins, its original file ID.
+    #[serde(flatten)]
     pub num_fmt: NumFmt,
     pub protection: Protection,
     /// Differential formats only.
@@ -437,20 +438,51 @@ pub struct DxfStated {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct NumFmt(pub Arc<str>);
+pub struct NumFmt {
+    // Keep the existing string field in serialized styles.
+    #[serde(rename = "num_fmt")]
+    code: Arc<str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    xlsx_builtin_num_fmt: Option<u8>,
+}
 
 impl Default for NumFmt {
     fn default() -> Self {
-        NumFmt(Arc::from("General"))
+        Self::new("General")
     }
 }
 
 impl NumFmt {
     pub fn new(s: &str) -> NumFmt {
-        NumFmt(Arc::from(s))
+        NumFmt { code: Arc::from(s), xlsx_builtin_num_fmt: None }
     }
+
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.code
+    }
+
+    /// The shared display code used by equivalent file formats.
+    pub fn shared_code(&self) -> &Arc<str> {
+        &self.code
+    }
+
+    fn is_locale_xlsx_builtin(id: u8) -> bool {
+        matches!(id, 27..=36 | 50..=58)
+    }
+
+    /// Keep the file's implied locale-dependent format independently of its display fallback.
+    pub fn with_xlsx_builtin_id(mut self, id: u32) -> Self {
+        self.xlsx_builtin_num_fmt = u8::try_from(id).ok().filter(|&id| Self::is_locale_xlsx_builtin(id));
+        self
+    }
+
+    pub fn xlsx_builtin_id(&self) -> Option<u32> {
+        self.xlsx_builtin_num_fmt.filter(|&id| Self::is_locale_xlsx_builtin(id)).map(u32::from)
+    }
+
+    /// Whether this is ordinary General. An explicit XLSX format may also display as General.
+    pub fn is_general(&self) -> bool {
+        self.as_str() == "General" && self.xlsx_builtin_id().is_none()
     }
 }
 
@@ -518,6 +550,26 @@ static DEFAULT_STYLE: std::sync::LazyLock<Style> = std::sync::LazyLock::new(Styl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locale_builtin_number_formats_keep_the_style_json_code_and_distinct_identity() {
+        let plain = Style::default();
+        let mut json = serde_json::to_value(&plain).unwrap();
+        assert_eq!(json["num_fmt"], "General");
+        assert!(json.get("xlsx_builtin_num_fmt").is_none());
+        assert_eq!(serde_json::from_value::<Style>(json.clone()).unwrap(), plain);
+
+        json["xlsx_builtin_num_fmt"] = 58.into();
+        let stored: Style = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&stored).unwrap(), json);
+        assert_eq!(stored.num_fmt.as_str(), "General");
+        assert!(!stored.num_fmt.is_general());
+        let mut styles = StyleTable::default();
+        let id = styles.intern(stored.clone());
+        assert_ne!(id, StyleId::DEFAULT);
+        assert_ne!(id, styles.derive(id, |s| s.num_fmt = NumFmt::default().with_xlsx_builtin_id(27)));
+        assert_eq!(styles.derive(id, |s| s.num_fmt = NumFmt::new("General")), StyleId::DEFAULT);
+    }
 
     #[test]
     fn reading_order_defaults_for_older_json_and_distinguishes_styles() {
