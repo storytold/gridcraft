@@ -19,6 +19,7 @@ mod fixtures;
 mod google_sheets_dummy;
 mod ink_roundtrip;
 mod kept_settings;
+mod limits;
 mod literal_category_roundtrip;
 mod locale_numfmt;
 mod malformed;
