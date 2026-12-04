@@ -3,7 +3,7 @@ use std::sync::Arc;
 use gridcraft_core::{CellRef, Value};
 use gridcraft_model::{Anchor, Chart, ChartKind, Color, LegendPos, Series, SparklineKind, Style, Workbook};
 
-use crate::render::MAX_MARKERS;
+use crate::render::{DOWN, MAX_MARKERS};
 use crate::*;
 
 mod budget;
@@ -1239,37 +1239,129 @@ fn sparklines() {
 }
 
 #[test]
-fn sparkline_sampling_preserves_line_geometry_and_markers() {
+fn long_line_sparklines_keep_each_pixel_columns_highest_and_lowest_point() {
     let n = 100_000;
     let color = [1, 2, 3, 255];
     let mut values: Vec<_> = (0..=n).map(|j| Some((j % 9) as f64)).collect();
     values[0] = None;
     values[4001] = Some(f64::NAN);
-    // Both extrema are skipped by the line and marker samples but still set the vertical scale.
+    // The scale's extremes sit in a run just over the 4,000-point threshold.
     values[4003] = Some(-2.0);
     values[4004] = Some(10.0);
     values[8003] = Some(f64::INFINITY);
     values[8004..8200].fill(None);
     values[8201] = None;
+    values[50_001] = Some(9.5); // A single spike in the long run.
     values[n] = Some(1000.0); // Beyond the input cap.
 
     let point = |j: usize, value: f64| [2.0 + j as f32 / (n - 1) as f32 * 60.0, 23.0 - ((value + 2.0) / 12.0) as f32 * 21.0];
-    let mut expected: Vec<_> = [(1..4001, 1), (4002..8003, 3), (8202..n, 46)]
-        .into_iter()
-        .map(|(run, stride)| Prim::Line {
-            pts: run.step_by(stride).map(|j| point(j, values[j].expect("finite run value"))).collect(),
-            color,
-            width: 1.25,
-            dash: false,
+    let prims = render_sparkline(SparklineKind::Line, &values, color, true, 64.0, 25.0);
+    let lines: Vec<_> = prims.iter().filter_map(|p| if let Prim::Line { pts, .. } = p { Some(pts) } else { None }).collect();
+    let runs = [1..4001, 4002..8003, 8202..n];
+    assert_eq!(lines.len(), runs.len());
+    for (pts, run) in lines.into_iter().zip(runs) {
+        let truth: Vec<_> = run.map(|j| point(j, values[j].expect("finite run value"))).collect();
+        // Every drawn point is a data point, in order, from the run's first to its last.
+        let mut rest = truth.iter();
+        assert!(pts.iter().all(|p| rest.any(|q| q == p)), "a drawn point is not a data point");
+        assert_eq!((pts.first(), pts.last()), (truth.first(), truth.last()));
+        if truth.len() <= 4000 {
+            assert_eq!(pts, &truth, "a run at or below the threshold draws every point");
+        } else {
+            assert!(pts.len() <= 4 * 61, "{} points", pts.len());
+        }
+        // Every pixel column keeps its highest and lowest point.
+        for col in truth.chunk_by(|a, b| a[0].floor() == b[0].floor()) {
+            let ys = |pts: &mut dyn Iterator<Item = &[f32; 2]>| {
+                pts.map(|p| p[1]).fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), y| (lo.min(y), hi.max(y)))
+            };
+            let x = col[0][0].floor();
+            assert_eq!(ys(&mut pts.iter().filter(|p| p[0].floor() == x)), ys(&mut col.iter()), "pixel column {x}");
+        }
+    }
+    // Markers still sit on the true data points.
+    let expected: Vec<_> = (0..n)
+        .step_by(200)
+        .filter_map(|j| {
+            let [cx, cy] = point(j, values[j].filter(|v| v.is_finite())?);
+            Some(Prim::Circle { cx, cy, r: 2.0, fill: Some(color), stroke: None })
         })
         .collect();
-    expected.extend((0..n).step_by(200).filter_map(|j| {
-        let value = values[j].filter(|v| v.is_finite())?;
-        let [cx, cy] = point(j, value);
-        Some(Prim::Circle { cx, cy, r: 2.0, fill: Some(color), stroke: None })
-    }));
+    let circles: Vec<_> = prims.into_iter().filter(|p| matches!(p, Prim::Circle { .. })).collect();
+    assert_eq!(circles, expected);
+}
 
-    assert_eq!(render_sparkline(SparklineKind::Line, &values, color, true, 64.0, 25.0), expected);
+#[test]
+fn dense_column_sparklines_merge_per_pixel_column_and_keep_their_tallest_bar() {
+    let color = [10, 120, 200, 255];
+    let (w, h) = (64.0, 25.0);
+    // One rectangle per bar, as drawn before bars were merged.
+    let per_bar = |kind: SparklineKind, values: &[Option<f64>]| {
+        let n = values.len();
+        let (pad, iw, ih) = (2.0f32, 60.0f32, 21.0f32);
+        let slot = iw / n as f32;
+        let bw = (slot * 0.8).max(0.25);
+        let win = kind == SparklineKind::WinLoss;
+        let finite = values.iter().flatten();
+        let (lo, hi) = if win { (-1.0, 1.0) } else { (finite.clone().fold(0.0f64, |a, v| a.min(*v)), finite.fold(0.0f64, |a, v| a.max(*v))) };
+        let fy = |v: f64| pad + ih - ((v - lo) / (hi - lo)) as f32 * ih;
+        let base = fy(0.0);
+        let mut out = Vec::new();
+        for (j, v) in values.iter().enumerate() {
+            let Some(v) = *v else { continue };
+            let v = if win { v.signum() } else { v };
+            let top = fy(v);
+            let fill = if v < 0.0 { DOWN } else { color };
+            out.push(Prim::Rect {
+                x: pad + j as f32 * slot + (slot - bw) / 2.0,
+                y: top.min(base),
+                w: bw,
+                h: (top - base).abs().max(0.5),
+                fill: Some(fill),
+                stroke: None,
+                radius: 0.0,
+            });
+        }
+        crate::render::finalize(out, w, h)
+    };
+    for (kind, n) in [(SparklineKind::Column, 10), (SparklineKind::Column, 4_000), (SparklineKind::Column, 10_000), (SparklineKind::WinLoss, 10_000)]
+    {
+        let values: Vec<_> = (0..n).map(|j| if j % 997 == 500 { None } else { Some((j as f64 * 6.0 / n as f64).sin() * 5.0 + 1.5) }).collect();
+        let merged = render_sparkline(kind, &values, color, false, w, h);
+        let reference = per_bar(kind, &values);
+        if n == 10 {
+            assert_eq!(merged, reference, "bars wider than a pixel are drawn one by one");
+            continue;
+        }
+        assert!(merged.len() <= 2 * 62, "{kind:?} {n}: {} rectangles", merged.len());
+        let (a, b) = (rasterize(&merged, 64, 25, [255; 4]), rasterize(&reference, 64, 25, [255; 4]));
+        // Ink per pixel column (summed over rows and channels, in pixels) differs by less than
+        // one pixel: a merged column is as tall as its tallest bar. Columns that bars of one colour cover only in
+        // part (the ends and where the sign changes) are skipped: there the per-bar renderer
+        // stacks the anti-aliased edges of overlapping bars into a darker pixel than their area.
+        let ink = |img: &[u8], x: usize| {
+            img.chunks(4).skip(x).step_by(64).map(|p| p.iter().take(3).map(|c| f32::from(255 - c)).sum::<f32>() / 765.0).sum::<f32>()
+        };
+        let covered = |x: f32, fill: Rgba| {
+            merged.iter().any(|p| matches!(p, Prim::Rect { x: rx, w: rw, fill: Some(f), .. } if *f == fill && (*rx..rx + rw).contains(&x)))
+        };
+        let partial = |col: usize| {
+            [color, DOWN].into_iter().any(|fill| {
+                let hits = (0..100).filter(|k| covered(col as f32 + (*k as f32 + 0.5) / 100.0, fill)).count();
+                hits > 0 && hits < 100
+            })
+        };
+        let skipped: Vec<_> = (0..64).filter(|x| partial(*x)).collect();
+        assert!(skipped.len() <= 6, "{kind:?} {n}: partly covered columns {skipped:?}");
+        let worst = (0..64).filter(|x| !skipped.contains(x)).map(|x| (ink(&a, x) - ink(&b, x)).abs()).fold(0.0, f32::max);
+        assert!(worst < 1.0, "{kind:?} {n}: a pixel column's ink differs by {worst} px");
+    }
+    // A single tall bar among short ones keeps its full height in its merged column.
+    let mut values = vec![Some(1.0); 10_000];
+    values[5_003] = Some(20.0);
+    let merged = render_sparkline(SparklineKind::Column, &values, color, false, w, h);
+    let top = merged.iter().filter_map(|p| if let Prim::Rect { y, .. } = p { Some(*y) } else { None }).fold(f32::INFINITY, f32::min);
+    assert_eq!((merged.len() <= 62, top), (true, 2.0));
 }
 
 // ---------------------------------------------------------------- trendlines
