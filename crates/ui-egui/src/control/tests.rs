@@ -29,6 +29,22 @@ fn test_app() -> SheetApp {
 }
 
 #[test]
+fn addressed_wingman_toggle_changes_only_its_window() {
+    let mut app = test_app();
+    app.run("options.showWingmanPane", json!({"on":true})).unwrap();
+    app.run("view.wingman", json!({"on":true})).unwrap();
+    let first = app.session.active_window().unwrap();
+    let other = app.run("view.newWindow", json!({})).unwrap()["window"].as_u64().unwrap();
+    app.run("view.wingman", json!({"on":true})).unwrap();
+    app.enter_window(first);
+    run_in(&mut app, gridcraft_engine::Target::Window(other), "view.wingman", json!({"on":false})).unwrap();
+    assert_eq!(app.ui_window(), Some(first));
+    assert_eq!(app.run("view.wingman", json!({})).unwrap()["on"], false, "the active dock was still open");
+    app.enter_window(other);
+    assert_eq!(app.run("view.wingman", json!({})).unwrap()["on"], true, "only the targeted dock was closed");
+}
+
+#[test]
 /// Checks that oversized click/drag counts are refused without changing already queued batches, that queued input counts toward the budget, and that normal gestures still queue fully.
 fn oversized_pointer_requests_are_refused_and_leave_the_queue_alone() {
     let mut app = test_app();
