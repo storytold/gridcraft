@@ -550,7 +550,8 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
     } else {
         default_palette(&wb.theme, n.min(PALETTE_CYCLE))
     };
-    ChartData { categories, category_levels, series, palette }
+    let gridline_color = chart.gridline_color.and_then(|c| c.resolve(&wb.theme)).map(|[r, g, b]| [r, g, b, 0xFF]);
+    ChartData { categories, category_levels, series, palette, gridline_color }
 }
 
 #[cfg(test)]
