@@ -129,8 +129,12 @@ pub fn cell_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
 /// The formula a cell shows instead of its result while Show Formulas is on (`=A1+1`), unless
 /// sheet protection hides it.
 pub fn shown_formula(wb: &Workbook, sheet: &Sheet, c: CellRef) -> Option<String> {
+    // Show Formulas is usually off: answer before looking the cell up.
+    if !sheet.show_formulas {
+        return None;
+    }
     let f = sheet.cell(c)?.formula.as_ref()?;
-    (sheet.show_formulas && !formula_hidden(wb, sheet, c)).then(|| format!("={}", f.text))
+    (!formula_hidden(wb, sheet, c)).then(|| format!("={}", f.text))
 }
 
 /// A cell's value with its number format applied, independent of column width: no `#####`
