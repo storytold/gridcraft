@@ -1,9 +1,8 @@
-use super::frame::{Bx, CatAxis, ValAxis, frame, on, value_range};
-use super::legend::cat_label;
+use super::frame::{Bx, CatAxis, Labels, ValAxis, frame, on, value_range};
 use super::lines::{decimate_area, draw_markers, draw_runs};
 use super::trend::{draw_trend_labels, draw_trendlines, max_backward, max_forward, max_forward_slots, supports_trendline};
 use super::{
-    Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, MAX_CATS, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MIN_BAR_PX, Prim, Rgba, Scale,
+    Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_POINTS, MIN_BAR_PX, Prim, Rgba, Scale,
     SeriesData, TEXT, VAlign, WHITE, clean, nice_scale,
 };
 
@@ -314,7 +313,8 @@ fn column_slots(fams: &[Fam], sec: &[bool]) -> (Vec<usize>, f32) {
 /// Explicit chart style 9 adds white outlines to column and bar
 /// rectangles, including stacked and 100%-stacked variants.
 pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizontal: bool) {
-    let ncat = data.categories.len().max(data.series.iter().map(|s| s.values.len()).max().unwrap_or(0)).min(MAX_CATS);
+    // `render` has cut every series and the category list to the chart's point budget.
+    let ncat = data.categories.len().max(data.series.iter().map(|s| s.values.len()).max().unwrap_or(0));
     if ncat == 0 {
         return;
     }
@@ -337,13 +337,14 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         .filter(|(i, _)| kinds.get(*i).is_some_and(|k| supports_trendline(*k)))
         .map(|(_, s)| max_forward(s))
         .fold(0.0, f64::max);
-    let ncat_slots = ncat.saturating_add(fwd.min(max_forward_slots(ncat)).ceil() as usize).min(MAX_CATS.max(ncat));
-    let labels: Vec<String> = (0..ncat_slots).map(|j| if j < ncat { cat_label(data, j) } else { String::new() }).collect();
-    // Outer levels padded to the slots (forecast slots stay in the last group).
-    let outer: Vec<Vec<String>> =
-        data.category_levels.iter().map(|l| (0..ncat_slots).map(|j| l.get(j).cloned().unwrap_or_default()).collect()).collect();
+    let ncat_slots = ncat.saturating_add(fwd.min(max_forward_slots(ncat)).ceil() as usize).min(MAX_POINTS.max(ncat));
+    // Forecast slots have no label; only the labels the axis draws are built.
+    let labels = Labels::Cats { data, cats: ncat, slots: ncat_slots, tail: "" };
+    // Outer levels cut to the slots (forecast slots stay in the last group: a missing entry
+    // starts no group).
+    let outer: Vec<&[String]> = data.category_levels.iter().map(|l| l.get(..ncat_slots).unwrap_or(l)).collect();
     let (area, table) = super::table::reserve(ctx, chart, data, area, ncat_slots);
-    let category_axis = super::table::category_axis(&table, &labels, &outer);
+    let category_axis = super::table::category_axis(&table, labels, &outer);
     let plot = frame(ctx, area, category_axis, &y1, y2.as_ref(), horizontal, chart.gridlines);
     if !plot.ok() {
         return;
@@ -594,7 +595,7 @@ mod tests {
         let full = SeriesData { values: vec![Some(1.0); 3], ..SeriesData::default() };
         let data = ChartData { series: vec![empty.clone(), full, empty], ..ChartData::default() };
         let fams = [Fam::Col; 3];
-        let spans = series_spans(&data, &fams, &[false; 3], MAX_CATS);
-        assert_eq!(spans.iter().map(Vec::len).collect::<Vec<_>>(), [0, MAX_CATS, 0]);
+        let spans = series_spans(&data, &fams, &[false; 3], 20_000);
+        assert_eq!(spans.iter().map(Vec::len).collect::<Vec<_>>(), [0, 20_000, 0]);
     }
 }

@@ -1,0 +1,173 @@
+//! Charts with more categories than pixels: every point is drawn (none is cut at a fixed count),
+//! and shapes closer than a pixel are merged per pixel column without changing the picture.
+
+use gridcraft_model::{Chart, ChartKind, LegendPos};
+
+use super::{assert_sane, chart, series};
+use crate::render::UNMERGED;
+use crate::*;
+
+const W: u32 = 640;
+const H: u32 = 400;
+const STOCK: Rgba = [0x40, 0x40, 0x40, 0xFF];
+const UP: Rgba = [0x3E, 0x9B, 0x5F, 0xFF];
+const DOWN: Rgba = [0xD6, 0x4F, 0x45, 0xFF];
+const BLUE: Rgba = [20, 96, 130, 255];
+const ORANGE: Rgba = [200, 80, 40, 255];
+
+/// `kind` with nothing around the plot but the axes.
+fn plain(kind: ChartKind) -> Chart {
+    let mut c = chart(kind);
+    c.title = None;
+    c.x_title = None;
+    c.y_title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.gridlines = false;
+    c
+}
+
+fn data(series: Vec<SeriesData>) -> ChartData {
+    ChartData { category_levels: vec![], palette: vec![], categories: vec![], series }
+}
+
+fn draw(c: &Chart, d: &ChartData) -> Vec<Prim> {
+    let p = render(c, d, W as f32, H as f32, &ApproxMeasure);
+    assert_sane(&p, W as f32, H as f32);
+    p
+}
+
+/// Whether pixel `p` is `color` laid over white with at least a third of its coverage (an
+/// anti-aliased hairline is a lighter tint of its colour).
+fn tinted(p: &[u8], color: Rgba) -> bool {
+    let cover: Vec<f32> = p.iter().zip(color).take(3).filter(|(_, c)| *c < 225).map(|(v, c)| (255.0 - *v as f32) / (255.0 - c as f32)).collect();
+    let (lo, hi) = cover.iter().fold((f32::MAX, f32::MIN), |(lo, hi), a| (lo.min(*a), hi.max(*a)));
+    !cover.is_empty() && lo >= 0.33 && hi - lo <= 0.2
+}
+
+/// Whether a pixel of `color` lies in the box `x0..x1` × `y0..y1` (fractions of the image).
+fn shows(img: &[u8], color: Rgba, (x0, x1, y0, y1): (f32, f32, f32, f32)) -> bool {
+    let (w, h) = (W as f32, H as f32);
+    ((y0 * h) as usize..(y1 * h) as usize).any(|y| {
+        ((x0 * w) as usize..(x1 * w) as usize).any(|x| {
+            let i = (y * W as usize + x) * 4;
+            img.get(i..i + 4).is_some_and(|p| tinted(p, color))
+        })
+    })
+}
+
+/// `n` values of 1 with `last` at the end.
+fn spike(n: usize, last: f64) -> Vec<f64> {
+    let mut v = vec![1.0; n];
+    v[n - 1] = last;
+    v
+}
+
+/// [`spike`] with the same value first too, so a chart cut short has the same value axis.
+fn spikes(n: usize, top: f64) -> Vec<f64> {
+    let mut v = spike(n, top);
+    v[0] = top;
+    v
+}
+
+#[test]
+fn the_last_of_30000_points_is_drawn() {
+    let n = 30_000;
+    let right_top = (0.9, 1.0, 0.0, 0.35);
+    let shown = |kind: ChartKind, d: &ChartData, color: Rgba, region| {
+        let img = rasterize(&draw(&plain(kind), d), W, H, [255; 4]);
+        assert!(shows(&img, color, region), "{kind:?}: the last of {n} points is missing");
+        img
+    };
+    for kind in [ChartKind::Line, ChartKind::ColumnClustered] {
+        shown(kind, &data(vec![series("S", &spikes(n, 100.0), BLUE, kind)]), BLUE, right_top);
+    }
+    // An area's last point is a sliver too thin to paint: its outline has to reach it.
+    let area = draw(&plain(ChartKind::Area), &data(vec![series("S", &spikes(n, 100.0), BLUE, ChartKind::Area)]));
+    let tip = area.iter().any(|p| match p {
+        Prim::Polygon { pts, .. } => pts.iter().any(|q| q[0] > 0.9 * W as f32 && q[1] < 0.35 * H as f32),
+        _ => false,
+    });
+    assert!(tip, "Area: the last of {n} points is missing");
+    let combo = data(vec![series("C", &spikes(n, 50.0), BLUE, ChartKind::Combo), series("L", &spikes(n, 100.0), ORANGE, ChartKind::Combo)]);
+    shown(ChartKind::Combo, &combo, ORANGE, right_top);
+    // Horizontal bars: the last category is at the top, its bar reaches right.
+    shown(ChartKind::BarClustered, &data(vec![series("S", &spikes(n, 100.0), BLUE, ChartKind::BarClustered)]), BLUE, (0.6, 1.0, 0.0, 0.12));
+    // Stock: open, high, low, close; only the first and last highs stand out.
+    let flat = |v: f64| series("S", &vec![v; n], BLUE, ChartKind::Stock);
+    let stock = data(vec![flat(1.0), series("H", &spikes(n, 100.0), BLUE, ChartKind::Stock), flat(0.5), flat(1.0)]);
+    shown(ChartKind::Stock, &stock, STOCK, right_top);
+    // Waterfall: up and back down at the start, small steps around zero, then a jump at the end.
+    let mut steps: Vec<f64> = (0..n).map(|j| if j % 2 == 0 { 1.0 } else { -1.0 }).collect();
+    (steps[0], steps[1], steps[n - 1]) = (100.0, -100.0, 10_000.0);
+    shown(ChartKind::Waterfall, &data(vec![series("W", &steps, BLUE, ChartKind::Waterfall)]), UP, (0.85, 1.0, 0.0, 0.35));
+    // Pareto sorts the largest category first; the bars after it are low.
+    let img = shown(ChartKind::Pareto, &data(vec![series("P", &spike(n, 100.0), BLUE, ChartKind::Pareto)]), BLUE, (0.0, 0.3, 0.0, 0.35));
+    assert!(!shows(&img, BLUE, (0.4, 0.9, 0.0, 0.35)), "Pareto: the bars are scaled to the last, tallest one");
+    // Funnel: only the last (bottom) bar is wide.
+    let img = shown(ChartKind::Funnel, &data(vec![series("F", &spike(n, 100.0), BLUE, ChartKind::Funnel)]), BLUE, (0.85, 0.98, 0.9, 1.0));
+    assert!(!shows(&img, BLUE, (0.85, 0.98, 0.3, 0.7)), "Funnel: the bars are scaled to the last, widest one");
+    // Pie: the last slice is half the pie.
+    let pie = draw(&plain(ChartKind::Pie), &data(vec![series("P", &spike(n, (n - 1) as f64), BLUE, ChartKind::Pie)]));
+    let largest = pie.iter().filter_map(|p| if let Prim::Wedge { a0, a1, .. } = p { Some(a1 - a0) } else { None }).fold(0.0f32, f32::max);
+    assert!(largest > 3.0, "Pie: the last slice is missing (largest {largest})");
+}
+
+#[test]
+fn a_pie_of_slices_too_thin_to_draw_alone_still_closes() {
+    // 100,000 equal slices are 6e-5 radians each, too thin for a wedge of their own.
+    let d = data(vec![series("P", &vec![1.0; 100_000], BLUE, ChartKind::Pie)]);
+    let wedges: Vec<f32> = draw(&plain(ChartKind::Pie), &d).iter().filter_map(|p| if let Prim::Wedge { a0, a1, .. } = p { Some(a1 - a0) } else { None }).collect();
+    let cover: f32 = wedges.iter().sum();
+    assert!((cover - std::f32::consts::TAU).abs() < 0.01, "the slices cover {cover} radians");
+    assert!(wedges.len() < 5_000, "{} wedges", wedges.len());
+}
+
+#[test]
+fn merged_shapes_keep_the_picture_with_fewer_shapes() {
+    let n = 5_000;
+    let wave = |j: usize, k: f64| 50.0 + 20.0 * (j as f64 / 300.0).sin() + k;
+    let col = |v: Vec<f64>, kind| series("S", &v, BLUE, kind);
+    let ohlc = |k| {
+        let open: Vec<f64> = (0..n).map(|j| wave(j, 0.0)).collect();
+        let close: Vec<f64> = (0..n).map(|j| wave(j, if j % 2 == 0 { 1.5 } else { -1.5 })).collect();
+        let high: Vec<f64> = (0..n).map(|j| wave(j, 3.0 + (j % 5) as f64)).collect();
+        let low: Vec<f64> = (0..n).map(|j| wave(j, -3.0 - (j % 7) as f64)).collect();
+        match k {
+            4 => vec![col(open, ChartKind::Stock), col(high, ChartKind::Stock), col(low, ChartKind::Stock), col(close, ChartKind::Stock)],
+            3 => vec![col(high, ChartKind::Stock), col(low, ChartKind::Stock), col(close, ChartKind::Stock)],
+            _ => vec![col(close, ChartKind::Stock)],
+        }
+    };
+    // Rising and falling stretches, so both colours own pixel columns of their own.
+    let steps: Vec<f64> = (0..n).map(|j| if (j / 500) % 2 == 0 { 1.5 } else { -1.0 }).collect();
+    let values: Vec<f64> = (0..n).map(|j| wave(j, (j % 11) as f64)).collect();
+    let cases = [
+        (ChartKind::Stock, data(ohlc(4))),
+        (ChartKind::Stock, data(ohlc(3))),
+        (ChartKind::Stock, data(ohlc(1))),
+        (ChartKind::Waterfall, data(vec![col(steps, ChartKind::Waterfall)])),
+        (ChartKind::Pareto, data(vec![col(values, ChartKind::Pareto)])),
+        // A funnel narrows stage by stage; a merged row is as wide as its widest bar.
+        (ChartKind::Funnel, data(vec![col((0..n).map(|j| (n - j) as f64 + (j % 11) as f64).collect(), ChartKind::Funnel)])),
+    ];
+    for (kind, d) in &cases {
+        let c = plain(*kind);
+        let merged = draw(&c, d);
+        UNMERGED.with(|u| u.set(true));
+        let each = draw(&c, d);
+        UNMERGED.with(|u| u.set(false));
+        assert!(merged.len() * 4 < each.len(), "{kind:?}: {} shapes merged from {}", merged.len(), each.len());
+        let (a, b) = (rasterize(&merged, W, H, [255; 4]), rasterize(&each, W, H, [255; 4]));
+        // The same pixels are painted. Their shade differs: the rasteriser samples four lines per
+        // pixel, so shapes far thinner than a pixel come out lighter than their real coverage.
+        let painted = |p: &[u8]| p.iter().take(3).any(|v| *v < 250);
+        let off = a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| painted(p) != painted(q)).count();
+        assert!(off * 100 <= (W * H) as usize, "{kind:?}: {off} pixels differ");
+        if *kind == ChartKind::Waterfall {
+            for color in [UP, DOWN] {
+                assert!(shows(&a, color, (0.0, 1.0, 0.0, 1.0)), "merged waterfall keeps {color:?} apart");
+            }
+        }
+    }
+}
