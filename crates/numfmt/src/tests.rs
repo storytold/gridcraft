@@ -792,28 +792,63 @@ fn parse_cached_parses_each_code_once() {
 }
 
 #[test]
+fn parse_cached_keeps_many_alternating_codes() {
+    // More codes than the old 64-code cache held, used in turn (TEXT over a column of per-row
+    // codes): each is parsed once.
+    parse_cache::clear();
+    let codes: Vec<String> = (0..100).map(|i| format!("0.00\"{i}\"")).collect();
+    let before = parse_cache::parses();
+    for round in 0..10 {
+        for (i, c) in codes.iter().enumerate() {
+            assert_eq!(text_function(&Value::Number(f64::from(round)), c, S), Ok(format!("{round}.00{i}")));
+        }
+    }
+    assert_eq!(parse_cache::parses() - before, codes.len());
+}
+
+#[test]
+fn parse_cached_keeps_a_long_cjk_code() {
+    // A 100-character CJK literal is about 300 bytes, well within the 255-character limit.
+    parse_cache::clear();
+    let code = format!("0.00\"{}\"", "円".repeat(100));
+    assert!(code.len() > 256 && code.chars().count() <= MAX_FORMAT_CODE_CHARS);
+    let before = parse_cache::parses();
+    for i in 0..1000 {
+        assert!(text_function(&Value::Number(f64::from(i)), &code, S).is_ok());
+    }
+    assert_eq!(parse_cache::parses() - before, 1);
+}
+
+#[test]
 fn parse_cache_is_bounded() {
     parse_cache::clear();
-    // More distinct codes than the capacity: all still format correctly...
+    // More distinct codes than the capacity, with one code used again throughout: all format
+    // correctly...
+    let kept = "0.00\"kept\"";
     let n = parse_cache::CAPACITY + 10;
     for i in 0..n {
         let c = format!("0.00\"{i}\"");
         assert_eq!(text_function(&Value::Number(1.0), &c, S), Ok(format!("1.00{i}")));
+        if i % 100 == 0 {
+            assert!(text_function(&Value::Number(1.0), kept, S).is_ok());
+        }
     }
-    // ...the first ones were evicted (parsed again), the newest is still cached.
+    // ...the oldest unused ones were evicted (parsed again); the newest and the one still in use
+    // are cached.
     let before = parse_cache::parses();
     let newest = format!("0.00\"{}\"", n - 1);
     assert!(text_function(&Value::Number(1.0), &newest, S).is_ok());
+    assert!(text_function(&Value::Number(1.0), kept, S).is_ok());
     assert_eq!(parse_cache::parses() - before, 0);
     assert!(text_function(&Value::Number(1.0), "0.00\"0\"", S).is_ok());
     assert_eq!(parse_cache::parses() - before, 1);
 
-    // A code too long (in bytes) for the cache is parsed on every call and not stored. Two-byte
-    // characters keep it under the 255-character cap that TEXT() refuses past.
-    let long = format!("0\"{}\"", "é".repeat(parse_cache::MAX_CODE_LEN / 2 + 8));
+    // A code too long (in bytes) to be within the character limit is parsed on every call and
+    // not stored.
+    let long = "0".repeat(parse_cache::MAX_CODE_LEN + 1);
     let before = parse_cache::parses();
     for _ in 0..3 {
-        assert!(text_function(&Value::Number(1.0), &long, S).is_ok());
+        assert!(NumberFormat::parse_cached(&long).is_general());
     }
     assert_eq!(parse_cache::parses() - before, 3);
 }
