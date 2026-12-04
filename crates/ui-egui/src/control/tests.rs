@@ -1621,4 +1621,62 @@ mod agent_input_frames {
         assert!(app.run("cell.get", json!({"cell": "D4"})).is_ok_and(|c| c["input"] == json!("left open")));
         assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote the agent's draft outside its folders");
     }
+
+    /// A draft an agent opens directly (`ui.edit.begin` with text, no queued keys) and the person
+    /// commits later is still the agent's edit for AutoSave.
+    #[test]
+    fn a_draft_the_agent_opened_directly_stays_the_agents_when_the_person_commits_it() {
+        let dir = temp("direct-draft");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&mut app, &ctx);
+        }
+        let replies = agent_calls(
+            &mut app,
+            &ctx,
+            &dir,
+            vec![
+                ("engine.execute", json!({"command": "selection.set", "params": {"range": "D5"}})),
+                ("ui.edit.begin", json!({"text": "opened directly"})),
+            ],
+        );
+        assert!(replies.iter().all(Result::is_ok), "{replies:?}");
+        assert!(app.editor.is_some() && app.agent_input.is_none(), "a direct draft, no queued input");
+        assert!(app.commit_edit(1, 0, false, false));
+        for _ in 0..3 {
+            app.grid.last_autosave = f64::MIN;
+            frame(&mut app, &ctx);
+        }
+        assert!(app.run("cell.get", json!({"cell": "D5"})).is_ok_and(|c| c["input"] == json!("opened directly")));
+        assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote the agent's direct draft outside its folders");
+    }
+
+    /// The person's own draft, with no agent involved, is saved by AutoSave as before.
+    #[test]
+    fn the_persons_own_draft_is_still_autosaved() {
+        let dir = temp("own-draft");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx);
+        app.begin_edit(Some("mine".into()), false);
+        assert!(app.commit_edit(1, 0, false, false));
+        app.grid.last_autosave = f64::MIN;
+        frame(&mut app, &ctx);
+        assert_ne!(std::fs::read(&outside).unwrap(), saved, "the person's own edit must still be autosaved");
+    }
 }

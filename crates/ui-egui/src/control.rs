@@ -585,8 +585,15 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         }
         let queued = app.synthetic.len();
         let before = workbooks(app);
+        let editing_before = app.editor.is_some();
         let outcome = file_access::confine(Some(&roots), || handle(app, ctx, &req.method, &req.params));
         mark_agent_changes(app, &before, &roots);
+        // A cell draft this request opened or changed (`ui.edit.begin`, `ui.edit.text`) is the
+        // agent's, whoever commits it later. A draft the person opened stays theirs until the
+        // agent touches it.
+        if app.agent_draft.is_none() && app.editor.is_some() && (!editing_before || req.method.starts_with("ui.edit.")) {
+            app.agent_draft = Some((roots.clone(), before));
+        }
         // Input an agent queued is applied in later passes, outside this call: those passes run
         // with the agent folders too (`SheetApp::agent_input`), so a key or click the agent sends
         // can't save outside them or change the agent settings.
