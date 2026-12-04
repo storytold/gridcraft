@@ -207,6 +207,8 @@ pub struct DocState {
     /// The format `path`'s content was recognised as when its extension doesn't name one (an
     /// XLSX called `budget.dat`): Save writes it back in that format.
     pub content_kind: Option<io::FileKind>,
+    /// Original on-disk workbook, even when the document has a different save destination.
+    pub opened_from: Option<String>,
     /// The file a read-only open came from (`readOnly` on a workbook with a password to modify).
     /// Save never writes over it, so the reservation holds; Save As to another file still works.
     pub read_only_source: Option<String>,
@@ -368,6 +370,7 @@ impl DocState {
             sheet_selections: vec![],
             unlocked_ranges: vec![],
             content_kind: None,
+            opened_from: None,
             read_only_source: None,
             scripts_trusted,
             trust,

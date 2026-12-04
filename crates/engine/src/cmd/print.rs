@@ -235,7 +235,7 @@ fn pdf_output_path<'a>(s: &Session, p: &'a Json, command: &str) -> Result<Option
     let path = str_param(p, "path").filter(|path| !path.is_empty());
     if let Some(path) = path {
         let document = s.doc()?;
-        for source in [document.path.as_deref(), document.read_only_source.as_deref()].into_iter().flatten() {
+        for source in [document.path.as_deref(), document.opened_from.as_deref()].into_iter().flatten() {
             if super::file::same_file(source, path) {
                 return Err(bad(command, "PDF output cannot replace the source workbook."));
             }
