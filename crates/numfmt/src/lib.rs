@@ -456,14 +456,15 @@ mod parse_cache {
 
     use super::{MAX_FORMAT_CODE_CHARS, NumberFormat};
 
-    /// Most codes kept per thread: far more than the distinct formats a workbook holds, so a
-    /// workbook's codes never push each other out. Recently used codes are kept first (below).
+    /// Codes always kept per thread, if used in turn: far more than the distinct formats a
+    /// workbook holds (the engine's display cache held as many), so a workbook's codes never push
+    /// each other out. At most twice as many are held (below).
     pub(super) const CAPACITY: usize = 4096;
     /// Longer codes are parsed every time and never stored. Every code within the character limit
     /// fits (a character is at most 4 bytes); a longer one parses as General at once.
     pub(super) const MAX_CODE_LEN: usize = 4 * MAX_FORMAT_CODE_CHARS;
 
-    /// Two generations: new codes go into `recent`; when it holds half the capacity it becomes
+    /// Two generations: new codes go into `recent`; when it holds `CAPACITY` codes it becomes
     /// `older` and the previous `older` is dropped. A code found in `older` moves back to
     /// `recent`, so codes still in use survive and only ones unused for a while are evicted.
     #[derive(Default)]
@@ -483,7 +484,7 @@ mod parse_cache {
         }
 
         fn insert(&mut self, code: String, f: NumberFormat) {
-            if self.recent.len() >= CAPACITY / 2 {
+            if self.recent.len() >= CAPACITY {
                 self.older = std::mem::take(&mut self.recent);
             }
             self.recent.insert(code, f);

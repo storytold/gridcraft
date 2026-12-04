@@ -822,14 +822,16 @@ fn parse_cached_keeps_a_long_cjk_code() {
 #[test]
 fn parse_cache_is_bounded() {
     parse_cache::clear();
-    // More distinct codes than the capacity, with one code used again throughout: all format
-    // correctly...
+    // More distinct codes than the cache holds, with one code used again until shortly before
+    // the end: all format correctly...
     let kept = "0.00\"kept\"";
-    let n = parse_cache::CAPACITY + 10;
+    let n = 2 * parse_cache::CAPACITY + 10;
     for i in 0..n {
         let c = format!("0.00\"{i}\"");
         assert_eq!(text_function(&Value::Number(1.0), &c, S), Ok(format!("1.00{i}")));
-        if i % 100 == 0 {
+        // Its last use comes before the cache fills, so a cache that empties itself when full
+        // would parse it again below.
+        if i % 100 == 0 && i + 100 < n {
             assert!(text_function(&Value::Number(1.0), kept, S).is_ok());
         }
     }
