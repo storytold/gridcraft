@@ -1238,6 +1238,40 @@ fn sparklines() {
     assert!(render_sparkline(SparklineKind::Line, &[], [0; 4], false, 10.0, 10.0).is_empty());
 }
 
+#[test]
+fn sparkline_sampling_preserves_line_geometry_and_markers() {
+    let n = 100_000;
+    let color = [1, 2, 3, 255];
+    let mut values: Vec<_> = (0..=n).map(|j| Some((j % 9) as f64)).collect();
+    values[0] = None;
+    values[4001] = Some(f64::NAN);
+    // Both extrema are skipped by the line and marker samples but still set the vertical scale.
+    values[4003] = Some(-2.0);
+    values[4004] = Some(10.0);
+    values[8003] = Some(f64::INFINITY);
+    values[8004..8200].fill(None);
+    values[8201] = None;
+    values[n] = Some(1000.0); // Beyond the input cap.
+
+    let point = |j: usize, value: f64| [2.0 + j as f32 / (n - 1) as f32 * 60.0, 23.0 - ((value + 2.0) / 12.0) as f32 * 21.0];
+    let mut expected: Vec<_> = [(1..4001, 1), (4002..8003, 3), (8202..n, 46)]
+        .into_iter()
+        .map(|(run, stride)| Prim::Line {
+            pts: run.step_by(stride).map(|j| point(j, values[j].expect("finite run value"))).collect(),
+            color,
+            width: 1.25,
+            dash: false,
+        })
+        .collect();
+    expected.extend((0..n).step_by(200).filter_map(|j| {
+        let value = values[j].filter(|v| v.is_finite())?;
+        let [cx, cy] = point(j, value);
+        Some(Prim::Circle { cx, cy, r: 2.0, fill: Some(color), stroke: None })
+    }));
+
+    assert_eq!(render_sparkline(SparklineKind::Line, &values, color, true, 64.0, 25.0), expected);
+}
+
 // ---------------------------------------------------------------- trendlines
 
 fn close(a: f64, b: f64) -> bool {

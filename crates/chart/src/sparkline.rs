@@ -32,21 +32,21 @@ pub fn render_sparkline(kind: SparklineKind, values: &[Option<f64>], color: Rgba
                 y0 + ih - f * ih
             };
             let fx = |j: usize| if n > 1 { x0 + j as f32 / (n - 1) as f32 * iw } else { x0 + iw / 2.0 };
-            let mut run: Vec<[f32; 2]> = Vec::new();
-            let flush = |run: &mut Vec<[f32; 2]>, out: &mut Vec<Prim>| {
+            let mut start = 0;
+            // Find each run before projecting so discarded points never need coordinates.
+            for run in vals.split(Option::is_none) {
                 if run.len() >= 2 {
-                    let pts = if run.len() > 4000 { run.iter().step_by(run.len() / 2000 + 1).copied().collect() } else { std::mem::take(run) };
+                    let step = if run.len() > 4000 { run.len() / 2000 + 1 } else { 1 };
+                    let mut pts = Vec::with_capacity(run.len().div_ceil(step));
+                    for (j, v) in run.iter().enumerate().step_by(step) {
+                        if let Some(v) = v {
+                            pts.push([fx(start + j), fy(*v)]);
+                        }
+                    }
                     out.push(Prim::Line { pts, color, width: 1.25, dash: false });
                 }
-                run.clear();
-            };
-            for (j, v) in vals.iter().enumerate() {
-                match v {
-                    Some(v) => run.push([fx(j), fy(*v)]),
-                    None => flush(&mut run, &mut out),
-                }
+                start += run.len() + 1;
             }
-            flush(&mut run, &mut out);
             if markers || n == 1 {
                 let r = (h * 0.08).clamp(1.0, 3.0);
                 let step = (n / 500).max(1);
