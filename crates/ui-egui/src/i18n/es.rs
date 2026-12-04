@@ -533,6 +533,27 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show" => "Mostrar",
         "Collapse dialog" => "Contraer diálogo",
         "Expand dialog" => "Expandir diálogo",
+        "Office Scripts" => "Scripts de Office",
+        "Office\nScripts" => {
+            "Scripts
+de Office"
+        }
+        "Record" => "Grabar",
+        "One undo step per run." => "Un paso de deshacer por ejecución.",
+        "A failed run or timeout rolls back workbook changes, not external ones." => {
+            "Una ejecución fallida o agotada revierte los cambios del libro, no los externos."
+        }
+        "Scripts" => "Scripts",
+        "Run Script" => "Ejecutar script",
+        "Record Script" => "Grabar script",
+        "Bun is not installed" => "Bun no está instalado",
+        "Download Bun…" => "Descargar Bun…",
+        "Import Bun…" => "Importar Bun…",
+        "Check Again" => "Comprobar de nuevo",
+        "Change Folder…" => "Cambiar carpeta…",
+        "Reset Folder" => "Restablecer carpeta",
+        "Import Script…" => "Importar script…",
+        "Export Script…" => "Exportar script…",
         "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
             "Este libro tiene una tabla dinámica con un campo de valor «Recuento distinto». En el archivo .xlsx se guarda como un Recuento normal con una marca que solo lee GridCraft; Actualizar en Excel lo convierte en un recuento normal."
         }
