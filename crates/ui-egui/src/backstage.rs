@@ -19,6 +19,7 @@ use crate::SheetApp;
 use crate::i18n::{self, Language};
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens};
+use gridcraft_engine::cmd::print::PrintScaling;
 
 mod options;
 mod print;
@@ -98,10 +99,6 @@ impl Page {
     }
 }
 
-/// What a print preview was built for: document, revision, scope, the selection when it is
-/// the scope, and fit to page.
-type PreviewKey = (u64, u64, PrintScope, String, bool);
-
 /// What File › Print › Settings prints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrintScope {
@@ -133,6 +130,17 @@ const PROPERTIES: [(&str, &str); 6] = [
     ("description", "Description"),
 ];
 
+/// Inputs that determine cached pagination, including a view-only active-sheet change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PrintPreviewKey {
+    document: u64,
+    revision: u64,
+    active_sheet: usize,
+    scope: PrintScope,
+    selection: String,
+    scaling: PrintScaling,
+}
+
 /// The open Backstage view.
 #[derive(Clone, Debug)]
 pub struct Backstage {
@@ -143,12 +151,12 @@ pub struct Backstage {
     text_edit_focused: bool,
     /// Print: what to print (the Settings menu's first choice).
     pub print_scope: PrintScope,
-    /// Print: fit each sheet on one page.
-    pub fit_to_page: bool,
+    /// Print: a job override, or each sheet's own Page Setup.
+    pub scaling: PrintScaling,
     /// Print: the previewed page (0-based).
     preview_page: usize,
-    /// Print: the preview for (document, revision, scope, the selection when it is the scope, fit to page).
-    preview: Option<(PreviewKey, Json)>,
+    /// Print: the preview for (document, revision, active sheet, scope, selection and scaling override).
+    preview: Option<(PrintPreviewKey, Json)>,
     /// Save As: the chosen file type (an extension from [`SAVE_TYPES`]).
     pub save_format: &'static str,
     /// Home and Open: when the recent workbooks were last changed.
@@ -161,13 +169,28 @@ pub const SAVE_TYPES: [(&str, &str); 4] =
     [("xlsx", "Excel Workbook (*.xlsx)"), ("csv", "CSV UTF-8 (Comma delimited) (*.csv)"), ("html", "Web Page (*.html)"), ("pdf", "PDF (*.pdf)")];
 
 impl Backstage {
+    /// The same job options drive the preview, Print button and parameterless UI submission.
+    pub fn print_params(&self, app: &SheetApp) -> Json {
+        let mut params = json!({
+            "sheets": if self.print_scope == PrintScope::EntireWorkbook { "all" } else { "active" },
+            "scaling": self.scaling.id(),
+        });
+        if self.print_scope == PrintScope::Selection
+            && let Some(document) = app.session.active()
+        {
+            params["range"] = json!(document.selection.a1());
+        }
+        params
+    }
+
+    /// Open a fresh Backstage view with the workbook's own printing defaults.
     pub fn new(page: Page) -> Backstage {
         Backstage {
             page,
             props: Default::default(),
             text_edit_focused: false,
             print_scope: PrintScope::ActiveSheets,
-            fit_to_page: false,
+            scaling: PrintScaling::PageSetup,
             preview_page: 0,
             preview: None,
             save_format: "xlsx",
