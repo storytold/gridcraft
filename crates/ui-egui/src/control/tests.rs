@@ -1683,4 +1683,35 @@ mod agent_input_frames {
         frame(&mut app, &ctx);
         assert_ne!(std::fs::read(&outside).unwrap(), saved, "the person's own edit must still be autosaved");
     }
+
+    /// A pointer move an agent queues over the person's open draft leaves the draft theirs: AutoSave
+    /// still saves their commit.
+    #[test]
+    fn queued_input_that_leaves_the_persons_draft_alone_keeps_it_theirs() {
+        let dir = temp("move-draft");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx);
+        app.begin_edit(Some("mine".into()), false);
+        let replies = agent_calls(&mut app, &ctx, &dir, vec![("ui.move", json!({"x": 900.0, "y": 700.0}))]);
+        assert!(replies[0].is_ok(), "{replies:?}");
+        for _ in 0..40 {
+            frame(&mut app, &ctx);
+            if app.synthetic.is_empty() && !app.synthetic_pending && app.agent_input.is_none() {
+                break;
+            }
+        }
+        assert!(app.editor.is_some(), "the person's draft is still open");
+        assert!(app.commit_edit(1, 0, false, false));
+        app.grid.last_autosave = f64::MIN;
+        frame(&mut app, &ctx);
+        assert_ne!(std::fs::read(&outside).unwrap(), saved, "the person's own commit must still be autosaved");
+    }
 }

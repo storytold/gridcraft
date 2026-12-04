@@ -305,6 +305,10 @@ pub struct SheetApp {
     /// workbooks as they were then: whoever commits it later, the change is the agent's for AutoSave.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_draft: Option<(AgentRoots, WorkbookSnapshot)>,
+    /// The cell draft's text when the agent's queued input last started a frame (`None`: no draft),
+    /// so only a draft that input opens or changes becomes the agent's.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_seen_draft: Option<String>,
     pub grid: grid::GridState,
     pub perf: Perf,
     pub fonts_ready: bool,

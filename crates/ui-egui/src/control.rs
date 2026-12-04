@@ -561,9 +561,13 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
     if let Some(roots) = app.agent_input.clone() {
         let seen = std::mem::take(&mut app.agent_seen);
         mark_agent_changes(app, &seen, &roots);
-        if app.editor.is_some() && app.agent_draft.is_none() {
+        // Only a draft the input opened or changed is the agent's; a pointer move over the person's
+        // open draft leaves it theirs.
+        let draft = app.editor.as_ref().map(|e| e.text.clone());
+        if draft.is_some() && draft != app.agent_seen_draft && app.agent_draft.is_none() {
             app.agent_draft = Some((roots, workbooks(app)));
         }
+        app.agent_seen_draft = draft;
     }
     if let Some((roots, before)) = app.agent_draft.take() {
         if app.editor.is_some() {
@@ -577,6 +581,7 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
     if app.synthetic.is_empty() && !app.synthetic_pending {
         app.agent_input = None;
         app.agent_seen.clear();
+        app.agent_seen_draft = None;
     }
     while let Some((req, roots)) = app.agents.as_mut().and_then(crate::agents::Agents::next_request) {
         if req.method == crate::agents::FOLDERS_METHOD {
@@ -599,6 +604,9 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         // with the agent folders too (`SheetApp::agent_input`), so a key or click the agent sends
         // can't save outside them or change the agent settings.
         if app.synthetic.len() > queued {
+            if app.agent_input.is_none() {
+                app.agent_seen_draft = app.editor.as_ref().map(|e| e.text.clone());
+            }
             app.agent_input = Some(roots.clone());
             app.agent_seen = workbooks(app);
         }
