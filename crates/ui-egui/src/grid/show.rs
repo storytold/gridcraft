@@ -836,12 +836,8 @@ fn paint_page_breaks(app: &mut SheetApp, p: &Painter, geo: &Geo, wb: &Workbook, 
     let Some(d) = app.session.active() else { return };
     let key = (d.uid, d.revision, si);
     if app.grid.page_breaks.as_ref().is_none_or(|(k, ..)| *k != key) {
-        use gridcraft_engine::cmd::print::{PrintOptions, layout_sheet, print_range};
-        // A sheet with nothing to print has no pages (the layout would still give A1 one).
-        let bands = print_range(sh)
-            .and_then(|_| layout_sheet(wb, si, &PrintOptions::default(), None))
-            .map(|l| (l.row_bands, l.col_bands))
-            .unwrap_or_default();
+        use gridcraft_engine::cmd::print::{PrintOptions, layout_sheet, page_break_bands};
+        let bands = layout_sheet(wb, si, &PrintOptions::default(), None).map(|l| page_break_bands(sh, &l)).unwrap_or_default();
         app.grid.page_breaks = Some((key, bands.0, bands.1));
     }
     let Some((_, rows, cols)) = &app.grid.page_breaks else { return };
@@ -856,7 +852,7 @@ const BREAK_GAP: f32 = 2.0;
 
 /// The dashed lines of `paint_page_breaks`, in grid coordinates: one after the last column of
 /// each page column and one after the last row of each page row, across the printed extent.
-/// The final band ends at the used range, not necessarily a page boundary, so it has no line. A
+/// The final band has been extended to its page capacity for the editing overlay. A
 /// line scrolled under a frozen pane is left out, and the extent starts below / right of the
 /// frozen panes when the printed cells do. Lines are cut to `clip` (a dashed line costs a shape
 /// per dash, and the extent of a long list is far taller than the screen); a cut start moves to
@@ -875,13 +871,13 @@ fn page_break_lines(sh: &Sheet, geo: &Geo, rows: &[(u32, u32)], cols: &[(u32, u3
     let bottom = geo.y_end(sh, r1.1).max(frozen_bottom).min(clip.bottom());
     let right = geo.x_end(sh, c1.1).max(frozen_right).min(clip.right());
     let mut out = Vec::new();
-    for &(_, last) in cols.iter().take(cols.len().saturating_sub(1)) {
+    for &(_, last) in cols {
         let x = geo.x_end(sh, last);
         if (last < geo.fc || x >= pane_left) && (clip.left()..=clip.right()).contains(&x) && bottom > top {
             out.push([pos2(x, top), pos2(x, bottom)]);
         }
     }
-    for &(_, last) in rows.iter().take(rows.len().saturating_sub(1)) {
+    for &(_, last) in rows {
         let y = geo.y_end(sh, last);
         if (last < geo.fr || y >= pane_top) && (clip.top()..=clip.bottom()).contains(&y) && right > left {
             out.push([pos2(left, y), pos2(right, y)]);
@@ -1231,7 +1227,7 @@ mod page_break_tests {
     use gridcraft_engine::model::{DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT};
 
     /// Two pages across and two down, with a hidden row inside the first page row: the lines sit
-    /// after column E and row 10, and the hidden row takes no height.
+    /// after columns E and J and after rows 10 and 20, and the hidden row takes no height.
     #[test]
     fn page_breaks_follow_the_page_bands_in_both_directions() {
         let mut sh = Sheet::new("S");
@@ -1241,7 +1237,12 @@ mod page_break_tests {
         let (w, h) = (DEFAULT_COL_WIDTH * z, DEFAULT_ROW_HEIGHT * z);
         let lines = page_break_lines(&sh, &geo, &[(0, 9), (10, 19)], &[(0, 4), (5, 9)], geo.cells);
         let (bottom, right) = (y0 + 19.0 * h, x0 + 10.0 * w);
-        let expect = [[pos2(x0 + 5.0 * w, y0), pos2(x0 + 5.0 * w, bottom)], [pos2(x0, y0 + 9.0 * h), pos2(right, y0 + 9.0 * h)]];
+        let expect = [
+            [pos2(x0 + 5.0 * w, y0), pos2(x0 + 5.0 * w, bottom)],
+            [pos2(right, y0), pos2(right, bottom)],
+            [pos2(x0, y0 + 9.0 * h), pos2(right, y0 + 9.0 * h)],
+            [pos2(x0, bottom), pos2(right, bottom)],
+        ];
         assert_eq!(lines.len(), expect.len(), "{lines:?}");
         for (got, want) in lines.iter().zip(expect) {
             for (g, w) in got.iter().zip(want) {
@@ -1259,7 +1260,7 @@ mod page_break_tests {
         sh.freeze = Some((3, 0));
         let geo = Geo::new(&sh, Rect::from_min_size(pos2(0.0, 0.0), vec2(2000.0, 2000.0)), vec2(0.0, 10.0 * DEFAULT_ROW_HEIGHT));
         let pane_top = geo.cells.top() + geo.frozen_h;
-        let lines = page_break_lines(&sh, &geo, &[(5, 9), (10, 40), (41, 80)], &[(5, 9), (10, 12)], geo.cells);
+        let lines = page_break_lines(&sh, &geo, &[(5, 9), (10, 40)], &[(5, 9)], geo.cells);
         let horizontal: Vec<_> = lines.iter().filter(|l| l[0].y == l[1].y).collect();
         assert_eq!(horizontal.len(), 1, "the break after row 10 is under the frozen rows: {lines:?}");
         assert!(horizontal[0][0].y > pane_top);
@@ -1274,16 +1275,9 @@ mod page_break_tests {
         let mut sh = Sheet::new("S");
         sh.freeze = Some((3, 2));
         let geo = Geo::new(&sh, Rect::from_min_size(pos2(0.0, 0.0), vec2(2000.0, 2000.0)), vec2(200.0, 200.0));
-        let lines = page_break_lines(&sh, &geo, &[(0, 2), (3, 10)], &[(0, 1), (2, 10)], geo.cells);
+        let lines = page_break_lines(&sh, &geo, &[(0, 2)], &[(0, 1)], geo.cells);
         assert!(lines.iter().any(|line| line[0].y == geo.cells.top() + geo.frozen_h && line[1].y == line[0].y));
         assert!(lines.iter().any(|line| line[0].x == geo.cells.left() + geo.frozen_w && line[1].x == line[0].x));
-    }
-
-    #[test]
-    fn final_used_range_edge_is_not_a_page_break() {
-        let sh = Sheet::new("S");
-        let geo = Geo::new(&sh, Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 1000.0)), vec2(0.0, 0.0));
-        assert!(page_break_lines(&sh, &geo, &[(0, 2)], &[(0, 2)], geo.cells).is_empty());
     }
 
     #[test]
@@ -1306,7 +1300,7 @@ mod page_break_tests {
         let lines = page_break_lines(&sh, &geo, &rows, &[(0, 4), (5, 9)], geo.cells);
         let horizontal = lines.iter().filter(|l| l[0].y == l[1].y).count();
         assert!(horizontal > 0 && horizontal < 10, "only the breaks on screen: {horizontal}");
-        assert_eq!(lines.len() - horizontal, 1);
+        assert_eq!(lines.len() - horizontal, 2);
         for l in &lines {
             for pt in l {
                 assert!(geo.cells.expand(BREAK_DASH + BREAK_GAP).contains(*pt), "{pt:?} outside {:?}", geo.cells);

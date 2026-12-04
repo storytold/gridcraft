@@ -23,6 +23,29 @@ fn arabic_face_available() -> bool {
 }
 
 #[test]
+fn editing_page_boundaries_follow_paper_and_orientation_without_changing_print_range() {
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().print.paper = "A4".into();
+    let overlay = |wb: &Workbook| {
+        let layout = layout_sheet(wb, 0, &PrintOptions::default(), None).unwrap();
+        let original = (layout.area, layout.row_bands.clone(), layout.col_bands.clone(), layout.pages.clone());
+        let (rows, cols) = page_break_bands(wb.sheet(0).unwrap(), &layout);
+        assert_eq!((layout.area, layout.row_bands.clone(), layout.col_bands.clone(), layout.pages.clone()), original);
+        assert_eq!(layout.row_bands.len(), 1);
+        assert_eq!(layout.col_bands.len(), 1);
+        (rows[0].1, cols[0].1)
+    };
+    let portrait = overlay(&wb);
+    assert!(portrait.0 > 0 && portrait.1 > 0, "an empty one-page sheet still shows its capacity");
+    wb.sheet_mut(0).unwrap().print.orientation = Orientation::Landscape;
+    let landscape = overlay(&wb);
+    assert!(landscape.1 > portrait.1 && landscape.0 < portrait.0);
+    wb.sheet_mut(0).unwrap().print.paper = "A3".into();
+    let larger = overlay(&wb);
+    assert!(larger.0 > landscape.0 && larger.1 > landscape.1);
+}
+
+#[test]
 fn right_to_left_sheets_mirror_link_rectangles_and_targets() {
     fn numbers_after(pdf: &[u8], key: &str, n: usize) -> Vec<f32> {
         let text = String::from_utf8_lossy(pdf);
