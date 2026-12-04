@@ -59,15 +59,28 @@ fn filter_operator(op: &str) -> &'static str {
 const GC_FILTER_EXT_URI: &str = "{D7C4E9A1-2943-4B8E-9A11-6F8B2C4D5E01}";
 const GC_FILTER_NS: &str = "https://gridcraft.app/ns/spreadsheetml/2026/filter";
 
-pub(super) fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)], out: &mut Out) -> String {
+/// `<autoFilter>` for a filter range. `hide_buttons` (a table's Filter Button is off) marks every
+/// column `hiddenButton="1"`: the standard per-column way to hide the dropdowns while the criteria
+/// stay applied. `criteria` hold column offsets from the range's first column.
+pub(super) fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)], hide_buttons: bool, out: &mut Out) -> String {
     let mut s = format!("<autoFilter ref=\"{}\"", range.a1());
-    if criteria.is_empty() {
+    let columns: Vec<(u32, Option<&FilterCriterion>)> = if hide_buttons {
+        (0..range.width()).map(|col| (col, criteria.iter().find(|(o, _)| *o == col).map(|(_, x)| x))).collect()
+    } else {
+        criteria.iter().map(|(col, c)| (*col, Some(c))).collect()
+    };
+    if columns.is_empty() {
         s.push_str("/>");
         return s;
     }
     s.push('>');
-    for (col, c) in criteria {
-        let _ = write!(s, "<filterColumn colId=\"{col}\">");
+    for (col, c) in columns {
+        let hidden = if hide_buttons { " hiddenButton=\"1\"" } else { "" };
+        let Some(c) = c else {
+            let _ = write!(s, "<filterColumn colId=\"{col}\"{hidden}/>");
+            continue;
+        };
+        let _ = write!(s, "<filterColumn colId=\"{col}\"{hidden}>");
         match c {
             FilterCriterion::Values { values, blanks, .. } => {
                 let _ = write!(s, "<filters{}>", if *blanks { " blank=\"1\"" } else { "" });
@@ -176,10 +189,14 @@ pub(super) fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, filter:
         let _ = write!(s, " connectionId=\"{c}\"");
     }
     s.push('>');
-    if t.header_row && t.filter_button {
-        let end_row = if t.totals_row { t.range.end.row.saturating_sub(1).max(t.range.start.row) } else { t.range.end.row };
-        let r = RangeRef::new(t.range.start, CellRef::new(end_row, t.range.end.col));
-        s.push_str(&autofilter_xml(r, filter, out));
+    if t.header_row
+        && let Some(r) = t.filter_range()
+        && (t.filter_button || !filter.is_empty())
+    {
+        // Filter Button off keeps the criteria (and Excel's rows stay hidden), so the filter is
+        // still written; `hiddenButton="1"` on every column is the standard way to say the arrows
+        // are hidden (there is no table-level attribute for it).
+        s.push_str(&autofilter_xml(r, filter, !t.filter_button, out));
     }
     let _ = write!(s, "<tableColumns count=\"{}\">", cols.len());
     for (i, name) in cols.iter().enumerate() {

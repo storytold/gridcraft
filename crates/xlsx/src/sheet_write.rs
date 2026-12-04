@@ -92,18 +92,20 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     let nstyles = wb.styles.len() as u32;
     let sid = |s: gridcraft_model::StyleId| if s.0 < nstyles { s.0 } else { 0 };
 
+    // A table's dropdown filter is kept in `sheet.autofilter`, not in `Table::filter` (the
+    // engine's only live filter state, which the reader also fills). Where the sheet filter
+    // covers exactly the table's `filter_range()` — Filter Button on or off — fold its criteria
+    // into the table so they reach the file: the stored `colId` offsets are relative to the
+    // range's first column, and both ranges coincide, so they carry over verbatim (off writes
+    // them with `hiddenButton="1"`). A filter that only partially covers a table has nowhere
+    // valid to go, so it keeps being suppressed below.
     let folded: Vec<Table> = match &sheet.autofilter {
         Some(af) if !af.criteria.is_empty() => sheet
             .tables
             .iter()
             .cloned()
             .map(|mut t| {
-                if t.header_row
-                    && t.filter_button
-                    && t.filter.is_empty()
-                    && t.range.contains_range(&af.range)
-                    && t.range.start.col == af.range.start.col
-                {
+                if t.header_row && t.filter.is_empty() && t.filter_range() == Some(af.range) {
                     t.filter = af.criteria.clone();
                 }
                 t
@@ -580,7 +582,7 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
     if let Some(af) = &sheet.autofilter
         && !sheet.tables.iter().any(|t| t.range.intersects(&af.range))
     {
-        frag.push_str(&autofilter_xml(af.range, &af.criteria, out));
+        frag.push_str(&autofilter_xml(af.range, &af.criteria, false, out));
     }
 
     let mut order: Vec<usize> = (0..sheet.cond_formats.len()).collect();

@@ -10,10 +10,10 @@ use gridcraft_model::{
 };
 use serde_json::{Value as Json, json};
 
-use super::sheet::{rewrite, shift_cell_features};
+use super::sheet::{check_table_shift, rewrite, shift_cell_features};
 use super::{
-    CommandSpec, EngineError, PROTECTED, Result, Session, anchor_mode_name, anchor_mode_param, bad, bool_param, cell_param, cell_param_on, cmd, edit,
-    f64_param, has_doc, locked_cell_error, ok, split_sheet, str_param, target_range, target_ranges, target_sheet, u32_param,
+    CommandSpec, Ctx, EngineError, PROTECTED, Result, Session, anchor_mode_name, anchor_mode_param, bad, bool_param, cell_param, cell_param_on, cmd,
+    edit, f64_param, has_doc, locked_cell_error, ok, split_sheet, str_param, target_range, target_ranges, target_sheet, u32_param,
 };
 use crate::selection::current_region;
 mod chart;
@@ -28,7 +28,8 @@ use chart::{chart_delete, chart_set, chart_switch, insert_chart};
 use cond_format::{add_cf, clear_cf, insert_icon, manage_cf};
 use links::{comment, delete_comment, insert_link, open_link, reply_comment, resolve_comment, show_note};
 use objects::{delete_object, insert_picture, insert_shape, insert_sparkline, move_object, set_anchor_mode, shape_set_text};
-use table::{format_as_table, insert_table, table_convert, table_flag, table_rename, table_style, table_total_fn};
+pub(crate) use table::{clear_table_filter, set_table_filter_button};
+use table::{format_as_table, insert_table, table_convert, table_filter_button, table_flag, table_header, table_rename, table_style, table_total_fn};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -62,11 +63,20 @@ pub fn specs() -> Vec<CommandSpec> {
             p,
             "bandedCols"
         )),
-        cmd!("table.headerRow", "Header Row", ["Table", "Table Style Options"], None, "{table?, on?}", has_doc, |s, p| table_flag(s, p, "header")),
+        cmd!("table.headerRow", "Header Row", ["Table", "Table Style Options"], None, "{table?, on?}", has_doc, |s, p| table_header(
+            s,
+            p,
+            bool_param(p, "on")
+        )),
         cmd!("table.firstColumn", "First Column", ["Table", "Table Style Options"], None, "{table?, on?}", has_doc, |s, p| table_flag(
             s, p, "firstCol"
         )),
         cmd!("table.lastColumn", "Last Column", ["Table", "Table Style Options"], None, "{table?, on?}", has_doc, |s, p| table_flag(s, p, "lastCol")),
+        cmd!("table.filterButton", "Filter Button", ["Table", "Table Style Options"], None, "{table?, on?}", has_doc, |s, p| table_filter_button(
+            s,
+            p,
+            bool_param(p, "on")
+        )),
         cmd!("table.style", "Table Styles", ["Table", "Table Styles"], None, "{table?, style}", has_doc, table_style),
         cmd!("table.rename", "Table Name", ["Table", "Properties"], None, "{table?, name}", has_doc, table_rename),
         cmd!("table.convertToRange", "Convert to Range", ["Table", "Tools"], None, "{table?}", has_doc, table_convert),

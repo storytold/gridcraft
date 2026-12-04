@@ -14,12 +14,12 @@ pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
     // The active cell belongs to the active sheet: on another sheet the table is the one at `range`.
     let at = if sheet == s.doc()?.wb.active_sheet() { s.doc()?.selection.active } else { r.start };
     let has = s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.autofilter.is_some());
-    let in_table = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.table_at(at).map(|t| t.name.clone()));
-    if let Some(name) = in_table {
+    let ti = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.tables.iter().position(|t| t.range.contains(at)));
+    if let Some(ti) = ti {
         // An explicit range over part of the table is refused, as when installing a filter on it.
         if p.get("range").is_some()
             && let Some(sh) = s.doc()?.wb.sheet(sheet)
-            && let Some(t) = sh.tables.iter().find(|t| t.name == name)
+            && let Some(t) = sh.tables.get(ti)
             && t.range.intersects(&r)
             && !(t.header_row
                 && t.range.start.row == r.start.row
@@ -31,51 +31,23 @@ pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
         {
             return Err(bad("data.filter", "a filter range can't overlap a table; filter inside the table instead"));
         }
+        let want = !s.doc()?.wb.sheet(sheet).and_then(|sh| sh.tables.get(ti)).is_some_and(|t| t.filter_button);
         return edit(s, |cx| {
-            let sh = cx.sheet_mut(sheet)?;
-            let filtered: Vec<u32> = sh.rows.keys().copied().filter(|r| sh.is_row_filtered(*r)).collect();
-            let mut cleared = false;
-            if let Some(t) = sh.tables.iter_mut().find(|t| t.name == name) {
-                t.filter_button = !t.filter_button;
-                if !t.filter_button {
-                    t.filter.clear();
-                    // The sheet AutoFilter hosted on this table's header row is the table's filter too.
-                    cleared = sh.autofilter.as_ref().is_some_and(|af| af.range.start.row == t.range.start.row && af.range.intersects(&t.range));
-                }
-            }
-            if cleared {
-                sh.autofilter = None;
-                for r in filtered {
-                    if let Some(info) = sh.rows.get_mut(&r) {
-                        info.hidden = false;
-                    }
-                }
-                // Rows another table's criteria hide stay hidden: evaluate each such table's saved
-                // criteria through the live filter, then hide the union once (a later table would
-                // unhide what an earlier one excluded) and take the filter off again.
-                let others: Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> =
-                    sh.tables.iter().filter(|t| !t.filter.is_empty()).map(|t| (t.range, t.filter.clone())).collect();
-                let mut excluded: std::collections::HashSet<u32> = std::collections::HashSet::new();
-                for (range, criteria) in others {
-                    if let Some(sh) = cx.wb.sheet_mut(sheet) {
-                        sh.autofilter = Some(AutoFilter { range, criteria });
-                    }
-                    apply_filter(&mut cx.wb, sheet);
-                    if let Some(sh) = cx.wb.sheet(sheet) {
-                        excluded.extend((range.start.row.saturating_add(1)..=range.end.row).filter(|r| sh.is_row_hidden(*r)));
-                    }
-                }
-                if let Some(sh) = cx.wb.sheet_mut(sheet) {
-                    sh.autofilter = None;
-                    for r in excluded {
-                        sh.rows.entry(r).or_default().hidden = true;
-                    }
+            if want {
+                crate::cmd::insert::set_table_filter_button(cx, sheet, ti, true)?;
+            } else {
+                // Data › Filter removes the filter; the Table Design Filter Button box only hides
+                // the arrows and keeps the criteria.
+                crate::cmd::insert::clear_table_filter(cx, sheet, ti);
+                if let Some(t) = cx.wb.sheet_mut(sheet).and_then(|sh| sh.tables.get_mut(ti)) {
+                    t.filter_button = false;
                 }
                 cx.structural = true;
             }
             Ok(Json::Null)
         });
     }
+
     if has {
         return edit(s, |cx| {
             let sh = cx.sheet_mut(sheet)?;
@@ -687,7 +659,13 @@ pub(crate) fn grow_autofilter(sh: &mut Sheet, at: CellRef) {
     // The AutoFilter checks come first: they are cheap, and most sheets have none.
     let Some(af) = sh.autofilter.as_ref() else { return };
     let r = af.range;
-    if r.end.row.checked_add(1) != Some(at.row) || at.col < r.start.col || at.col > r.end.col || sh.tables.iter().any(|t| t.range == r) {
+    // A table's own filter covers its `filter_range()` (the header and the data rows), so a table
+    // with a totals row stores that shorter range; a cell in the totals row must not grow it.
+    if r.end.row.checked_add(1) != Some(at.row)
+        || at.col < r.start.col
+        || at.col > r.end.col
+        || sh.tables.iter().any(|t| t.range == r || t.filter_range() == Some(r))
+    {
         return;
     }
     if !sh.cells.get(at).is_some_and(|c| !filter_blank(&c.value) || c.formula.is_some()) {
@@ -721,6 +699,15 @@ fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, cri
             e.hidden = false;
         }
     }
+}
+
+/// The rows of `r` (below its header) that `criteria` hide. Shared by the sheet AutoFilter and by
+/// a table's own AutoFilter: a table read from XLSX keeps its criteria in `Table::filter`, not in
+/// `Sheet::autofilter`, so turning its filter off must use the same evaluation to reveal exactly
+/// the rows the filter hid (manually hidden rows keep their state).
+pub(crate) fn criteria_hide_rows(wb: &Workbook, sh: &Sheet, r: RangeRef, criteria: &[(u32, FilterCriterion)]) -> std::collections::HashSet<u32> {
+    let prepared = PreparedFilter::new(sh, r, criteria);
+    (prepared.range.start.row.saturating_add(1)..=prepared.range.end.row).filter(|&row| !prepared.row_passes(wb, sh, row, false)).collect()
 }
 
 /// Clears all active AutoFilter criteria on the active worksheet.

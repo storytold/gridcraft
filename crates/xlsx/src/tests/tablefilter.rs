@@ -102,13 +102,21 @@ fn sheet_autofilter_not_on_the_header_row_is_not_folded() {
 }
 
 #[test]
-fn disabled_table_filter_saves_no_autofilter_criteria() {
+fn disabled_table_filter_saves_its_criteria_with_hidden_buttons() {
+    // Table Design's Filter Button box only hides the dropdowns: the criteria stay applied, Excel's
+    // rows stay hidden, and the autoFilter is saved with `hiddenButton="1"` on every column so it
+    // reopens with the filter still applied and the box still unchecked (#1655).
     let mut wb = filtered("B2:C6", 0);
     if let Some(t) = wb.sheet_mut(0).unwrap().tables.first_mut() {
         t.filter_button = false;
         t.filter.clear();
     }
     let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
-    let t = &back.sheet(0).unwrap().tables[0];
-    assert!(!t.filter_button && t.filter.is_empty(), "{:?}", t.filter);
+    let s = back.sheet(0).unwrap();
+    let t = &s.tables[0];
+    assert!(!t.filter_button, "the box stays unchecked");
+    assert!(matches!(&t.filter[0].1, FilterCriterion::Values { values, .. } if values == &["a".to_string(), "c".to_string()]), "{:?}", t.filter);
+    for row in [3, 5] {
+        assert!(s.is_row_filtered(row), "row {} reopens as filtered", row + 1);
+    }
 }

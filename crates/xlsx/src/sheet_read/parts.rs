@@ -44,11 +44,16 @@ pub(super) fn from_craft_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table) -> Table
         .collect();
     let xml_table = t.table_type.as_deref() == Some("xml");
     let si = t.style.as_ref();
-    let filter = t.auto_filter.as_ref().and_then(|af| read_autofilter(cx, &super::from_craft_el(af))).map(|af| af.criteria).unwrap_or_default();
+    let range = super::to_range_ref(t.range);
+    let af_el = t.auto_filter.as_ref().map(super::from_craft_el);
+    // A table whose Filter Button is off still carries its AutoFilter (the criteria stay), with
+    // every column's button hidden.
+    let filter_button = af_el.as_ref().is_some_and(|e| !autofilter_buttons_hidden(e, range.width()));
+    let filter = af_el.as_ref().and_then(|af| read_autofilter(cx, af)).map(|af| af.criteria).unwrap_or_default();
     Table {
         id: t.id.unwrap_or(0),
         name: t.display_name.as_deref().or(t.name.as_deref()).unwrap_or("Table").to_string(),
-        range: super::to_range_ref(t.range),
+        range,
         header_row: t.header_row_count.unwrap_or(1) > 0,
         totals_row: t.totals_row_count.unwrap_or(0) > 0,
         columns,
@@ -57,7 +62,7 @@ pub(super) fn from_craft_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table) -> Table
         banded_cols: si.is_some_and(|s| s.show_column_stripes.unwrap_or(false)),
         first_col: si.is_some_and(|s| s.show_first_column.unwrap_or(false)),
         last_col: si.is_some_and(|s| s.show_last_column.unwrap_or(false)),
-        filter_button: t.auto_filter.is_some(),
+        filter_button,
         filter,
         table_type: xml_table.then(|| "xml".to_string()),
         connection_id: t.connection_id.filter(|_| xml_table),
@@ -112,6 +117,22 @@ fn filter_op(s: Option<&str>) -> &'static str {
         "greaterThan" => ">",
         _ => "=",
     }
+}
+
+/// Whether every column of a table's AutoFilter has `hiddenButton="1"` (or `showButton="0"`):
+/// that is how a table whose Filter Button is off is written. One visible column brings the
+/// dropdowns back.
+fn autofilter_buttons_hidden(e: &El, width: u32) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    for fc in e.kids("filterColumn") {
+        let Some(col) = fc.attr_u32("colId") else { return false };
+        let hidden = fc.flag("hiddenButton", false) || !fc.flag("showButton", true);
+        if col >= width || !hidden {
+            return false;
+        }
+        seen.insert(col);
+    }
+    !seen.is_empty() && seen.len() as u32 == width
 }
 
 const GC_FILTER_EXT_URI: &str = "{D7C4E9A1-2943-4B8E-9A11-6F8B2C4D5E01}";
