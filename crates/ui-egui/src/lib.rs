@@ -270,6 +270,15 @@ pub struct SheetApp {
     /// yet. eframe retains that unconsumed input across hidden logic-only ticks; the flag makes
     /// the hook offer it once and asks for a hidden paint until a UI pass applies it.
     pub(crate) synthetic_pending: bool,
+    /// The numpad's decimal key was pressed and its `.` has not arrived yet. An input method
+    /// (IBus on GNOME) delivers that text in a later frame than the key press.
+    pub(crate) numpad_decimal_pending: bool,
+    /// Input held for the next frame so a quick typist's keystrokes keep their order (see
+    /// `split_for_next_frame`).
+    pub(crate) deferred_input: Vec<egui::Event>,
+    /// `cumulative_pass_nr` and batch length when input was last held back. If no pass has run
+    /// since, eframe kept that batch and returns it first, so the held input goes after it.
+    pub(crate) deferred_after: Option<(u64, usize)>,
     /// `cumulative_pass_nr` when the front batch was last injected. A completed egui pass that
     /// did not apply it (the font gate's early return) consumed the events with `begin_pass`
     /// without reaching input handling, so the hook must offer the same step again.

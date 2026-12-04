@@ -334,7 +334,9 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                 act(app, "home.accounting", json!({}));
             }
             egui::Popup::menu(&ca).show(|ui| {
-                let mut items: Vec<_> = ACCOUNTING_SYMBOLS.iter().map(|(label, code)| (*label, "home.numberFormat", json!({"code": code}))).collect();
+                // The codes are canonical, so they go as `format`; `code` is read in the region.
+                let mut items: Vec<_> =
+                    ACCOUNTING_SYMBOLS.iter().map(|(label, code)| (*label, "home.numberFormat", json!({"format": code}))).collect();
                 items.push(("-", "", json!(null)));
                 items.push(("More Accounting Formats…", "dialog:formatCells", json!({"tab": "Number"})));
                 menu_items(app, ui, &items);
@@ -610,7 +612,9 @@ pub const FONTS: &[&str] = &[
 fn size_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
     let t = Tokens::get(ui.ctx());
     let size = st.font.size;
-    let current = if size.fract() == 0.0 { format!("{}", size as i32) } else { format!("{size}") };
+    // The size is shown and read with the region's decimal, the one the numpad types (`10,5` in pt-BR).
+    let decimal = app.session.active().map_or('.', |d| d.wb.region.decimal);
+    let current = if size.fract() == 0.0 { format!("{}", size as i32) } else { format!("{size}").replace('.', &decimal.to_string()) };
     let field = egui::Id::unique("gridcraft.font_size_box");
     let draft = field.with("draft");
     let mut text = ui.data_mut(|d| d.get_temp::<String>(draft)).unwrap_or_else(|| current.clone());
@@ -648,7 +652,7 @@ fn size_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
         ui.data_mut(|d| d.remove::<String>(draft));
         // Consume the Enter so the grid behind does not also move the active cell down.
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
-            && let Some(v) = text.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+            && let Some(v) = text.trim().replace(decimal, ".").parse::<f64>().ok().filter(|v| v.is_finite())
         {
             act(app, "home.fontSize", json!({"size": v}));
         }
