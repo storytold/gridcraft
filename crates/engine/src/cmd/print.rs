@@ -129,6 +129,46 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
     doc.set_image_budget(image_bytes);
     doc.info.title = if wb.props.title.is_empty() { file.to_string() } else { wb.props.title.clone() };
     doc.info.author = wb.props.author.clone();
+    draw_pages(&mut doc, wb, layouts, (file, path), None);
+    let pages = doc.page_count();
+    let missing_arabic_font = doc.missing_arabic_font();
+    let bytes = doc.finish().map_err(|error| EngineError::Other(error.to_string()))?;
+    Ok(RenderedPdf { bytes, pages, missing_arabic_font })
+}
+
+/// One printed page as the PDF draws it: its paper in points and its drawing, in order, for a
+/// screen to show (File › Print's preview).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviewPage {
+    pub width: f32,
+    pub height: f32,
+    pub marks: Vec<gridcraft_pdf::Mark>,
+}
+
+/// The page at `page` (0-based, in print order) of the PDF [`render_pdf`] makes from `layouts`,
+/// drawn by the same code; `None` past the last page.
+pub fn preview_page(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str, page: usize) -> Option<PreviewPage> {
+    let mut doc = PdfDoc::new();
+    doc.record_marks();
+    draw_pages(&mut doc, wb, layouts, (file, path), Some(page));
+    let drawn = doc.page_mut(0)?;
+    let (width, height) = (drawn.width(), drawn.height());
+    Some(PreviewPage { width, height, marks: doc.marks(0).to_vec() })
+}
+
+/// [`preview_page`] of the active workbook with `file.printPreview`'s options (`sheets`,
+/// `range`, `fitToPage`).
+pub fn preview(s: &Session, p: &Json, page: usize) -> Result<Option<PreviewPage>> {
+    let opts = PrintOptions::from_params(p, "file.printPreview")?;
+    let d = s.doc()?;
+    let lays = layouts(&d.wb, &opts);
+    let path = d.path.clone().unwrap_or_default();
+    Ok(preview_page(&d.wb, &lays, &d.display_title(), &path, page))
+}
+
+/// Draws the pages of `layouts` into `doc`: all of them, or with `only` the one at that index
+/// (0-based, in print order) as `doc`'s only page, without links to other pages.
+fn draw_pages(doc: &mut PdfDoc, wb: &Workbook, layouts: &[SheetLayout], (file, path): (&str, &str), only: Option<usize>) {
     let total: usize = layouts.iter().map(|l| l.pages.len()).sum();
     let (date, time) = hf_date_time(wb);
     let mut page_no = 0usize;
@@ -145,6 +185,9 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
         let (aw, ah) = lay.avail();
         for (pi, (ri, ci)) in lay.pages.iter().enumerate() {
             page_no += 1;
+            if only.is_some_and(|only| only.saturating_add(1) != page_no) {
+                continue;
+            }
             let (Some(rband), Some(cband)) = (lay.row_bands.get(*ri).copied(), lay.col_bands.get(*ci).copied()) else { continue };
             let rsegs = segments(lay.title_rows, rband);
             let csegs = segments(lay.title_cols, cband);
@@ -203,6 +246,9 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
             draw_header_footer(pg, lay, lay.settings.hf_page(pi == 0, page_no), &cx);
         }
     }
+    if only.is_some() {
+        return;
+    }
     for link in pending_links {
         if let Some((target_page, x, y)) = printed_target(wb, &printed_blocks, link.sheet, &link.target)
             && let Some(page) = doc.page_mut(link.page)
@@ -211,10 +257,6 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
             page.link_page(Rect::new(lx, ly, w, h), target_page, Point::new(x, y));
         }
     }
-    let pages = doc.page_count();
-    let missing_arabic_font = doc.missing_arabic_font();
-    let bytes = doc.finish().map_err(|error| EngineError::Other(error.to_string()))?;
-    Ok(RenderedPdf { bytes, pages, missing_arabic_font })
 }
 
 // ---------------------------------------------------------------- commands

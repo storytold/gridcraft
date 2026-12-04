@@ -19,9 +19,11 @@
 #![forbid(unsafe_code)]
 
 mod arabic;
+mod marks;
 mod metrics;
 mod symbol;
 
+pub use marks::Mark;
 pub use symbol::{symbol_code, symbol_width};
 
 /// Paragraph base direction. Context follows spreadsheet reading order: the first
@@ -634,6 +636,9 @@ pub struct Page {
     arabic: arabic::Subset,
     error: Option<Error>,
     missing_arabic_font: bool,
+    /// The drawing the content took, as values; `None` unless the document records it
+    /// ([`PdfDoc::record_marks`]).
+    marks: Option<Vec<Mark>>,
 }
 
 /// Most bytes of content per page before further drawing is dropped (keeps hostile inputs from
@@ -665,6 +670,22 @@ impl Page {
     }
     fn full(&self) -> bool {
         self.content.len() > MAX_PAGE_CONTENT
+    }
+
+    /// The drawing this page holds, in order; empty unless the document records it
+    /// ([`PdfDoc::record_marks`]).
+    pub fn marks(&self) -> &[Mark] {
+        self.marks.as_deref().unwrap_or_default()
+    }
+
+    /// Keeps `mark` when the page records its drawing and the content took the operation (it grew
+    /// past `before`), so the marks leave out what the PDF leaves out.
+    fn keep(&mut self, before: usize, mark: impl FnOnce() -> Mark) {
+        if self.content.len() > before
+            && let Some(marks) = &mut self.marks
+        {
+            marks.push(mark());
+        }
     }
 
     /// Bytes of image data this page may still add before the document's image budget
@@ -767,7 +788,9 @@ impl Page {
             return;
         }
         self.saved.push(self.style.clone());
+        let before = self.content.len();
         self.content.push_str("q\n");
+        self.keep(before, || Mark::Save);
     }
     /// Restores the graphics state saved by [`Page::save`]; extra calls are ignored.
     pub fn restore(&mut self) {
@@ -775,13 +798,17 @@ impl Page {
             self.refused -= 1;
         } else if let Some(style) = self.saved.pop() {
             self.style = style;
+            let before = self.content.len();
             self.content.push_str("Q\n");
+            self.keep(before, || Mark::Restore);
         }
     }
     /// Intersects the clip with a rectangle (until the next [`Page::restore`]).
     pub fn clip_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
         let s = format!("{} {} {} {} re W n", n(x), n(self.y(y + h)), n(w.max(0.0)), n(h.max(0.0)));
+        let before = self.content.len();
         self.op(&s);
+        self.keep(before, || Mark::Clip(Rect::new(x, y, w.max(0.0), h.max(0.0))));
     }
 
     pub fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Rgb) {
@@ -791,7 +818,9 @@ impl Page {
         let mut s = String::new();
         self.set_fill(&mut s, color);
         let _ = write!(s, "{} {} {} {} re f", n(x), n(self.y(y + h)), n(w), n(h));
+        let before = self.content.len();
         self.op(&s);
+        self.keep(before, || Mark::Fill { rect: Rect::new(x, y, w, h), color });
     }
 
     pub fn rect_stroke(&mut self, x: f32, y: f32, w: f32, h: f32, width: f32, color: Rgb) {
@@ -801,7 +830,9 @@ impl Page {
         let mut s = String::new();
         self.set_stroke(&mut s, color, width, "", JOIN_MITER);
         let _ = write!(s, "{} {} {} {} re S", n(x), n(self.y(y + h)), n(w), n(h));
+        let before = self.content.len();
         self.op(&s);
+        self.keep(before, || Mark::Frame { rect: Rect::new(x, y, w, h), width, color });
     }
 
     pub fn stroke_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Rgb) {
@@ -816,7 +847,9 @@ impl Page {
         let mut s = String::new();
         self.set_stroke(&mut s, color, width, &dash_values(dash), JOIN_MITER);
         let _ = write!(s, "{} {} m {} {} l S", n(start.x), n(self.y(start.y)), n(end.x), n(self.y(end.y)));
+        let before = self.content.len();
         self.op(&s);
+        self.keep(before, || Mark::Line { points: vec![[start.x, start.y], [end.x, end.y]], width, color, dash: dash.to_vec() });
     }
 
     /// An open polyline (round joins).
@@ -828,7 +861,9 @@ impl Page {
         self.set_stroke(&mut s, color, width, &dash_values(dash), JOIN_ROUND);
         self.path(&mut s, pts, false);
         s.push_str(" S");
+        let before = self.content.len();
         self.op(&s);
+        self.keep(before, || Mark::Line { points: pts.to_vec(), width, color, dash: dash.to_vec() });
     }
 
     fn path(&self, s: &mut String, pts: &[[f32; 2]], close: bool) {
@@ -858,7 +893,9 @@ impl Page {
             (true, false) => " f",
             _ => " S",
         });
+        let before = self.content.len();
         self.op(&s);
+        self.keep(before, || Mark::Polygon { points: pts.to_vec(), fill, stroke });
     }
 
     /// A circle approximated by four cubic Béziers.
@@ -911,7 +948,9 @@ impl Page {
             (true, false) => " f",
             _ => " S",
         });
+        let before = self.content.len();
         self.op(&s);
+        self.keep(before, || Mark::Circle { center: Point::new(cx, cy), radius: r, fill, stroke });
     }
 
     /// Arabic ink extents above and below the baseline, in points. Standard font text returns
@@ -963,11 +1002,14 @@ impl Page {
         let size = size.min(10_000.0);
         let shaping = arabic::shaping(font, text);
         self.missing_arabic_font |= shaping == arabic::Shaping::NoFont;
+        let before = self.content.len();
         if shaping == arabic::Shaping::Shaped {
             self.shaped_text(&matrix, size, font, color, text, direction);
         } else {
             self.standard_text(&matrix, size, font, color, text, direction);
         }
+        let angle = if angle.is_finite() { angle } else { 0.0 };
+        self.keep(before, || Mark::Text { baseline: Baseline { origin, angle }, size, font, color, text: text.to_string() });
     }
 
     fn shaped_text(&mut self, matrix: &str, size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
@@ -1119,7 +1161,9 @@ impl Page {
             }
         };
         let s = format!("q {} 0 0 {} {} {} cm /Im{} Do Q", n(w), n(h), n(x), n(self.y(y + h)), idx + 1);
+        let before = self.content.len();
         self.op(&s);
+        self.keep(before, || Mark::Image { rect: destination, rgba: rgba.get(..px * 4).unwrap_or_default().into(), size: pixel_size });
     }
 }
 
@@ -1144,6 +1188,8 @@ pub struct PdfDoc {
     /// The page last handed out by [`PdfDoc::add_page`] or [`PdfDoc::page_mut`], whose images
     /// may have grown since; its bytes are folded into `image_used` when another page is handed out.
     open_page: Option<usize>,
+    /// Pages added from now on keep their drawing as [`Mark`]s ([`PdfDoc::record_marks`]).
+    record: bool,
 }
 
 /// PackBits-style run-length encoding (PDF `RunLengthDecode`).
@@ -1200,6 +1246,7 @@ impl PdfDoc {
             arabic: arabic::Subset::default(),
             error: None,
             missing_arabic_font: false,
+            marks: self.record.then(Vec::new),
         });
         let i = self.pages.len() - 1;
         &mut self.pages[i]
@@ -1227,6 +1274,17 @@ impl PdfDoc {
 
     pub fn page_count(&self) -> usize {
         self.pages.len()
+    }
+
+    /// Pages added from now on also keep their drawing as [`Mark`]s, read with [`PdfDoc::marks`],
+    /// so a screen can show what the PDF prints.
+    pub fn record_marks(&mut self) {
+        self.record = true;
+    }
+
+    /// The drawing of the page at `i` (see [`PdfDoc::record_marks`]); empty when it records none.
+    pub fn marks(&self, i: usize) -> &[Mark] {
+        self.pages.get(i).map(Page::marks).unwrap_or_default()
     }
 
     /// The page at `i`, to keep drawing on it.
