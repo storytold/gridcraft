@@ -53,15 +53,16 @@ pub fn save_losses(s: &Session, id: &str, p: &Json) -> SaveLosses {
     let Some(d) = s.active() else { return SaveLosses::default() };
     let own = d.path.as_deref().filter(|_| id != "file.saveAs");
     let Some(path) = str_param(p, "path").or(own) else { return SaveLosses::default() };
-    if super::save_kind(d, path) == Some(FileKind::Xlsx) { xlsx_losses(&d.wb) } else { SaveLosses::default() }
+    if super::save_kind(d, path) == Some(FileKind::Xlsx) { xlsx_workbook_save_losses(&d.wb) } else { SaveLosses::default() }
 }
 
 /// What encoding the active workbook as .xlsx (a download) would lose.
 pub fn xlsx_save_losses(s: &Session) -> SaveLosses {
-    s.active().map(|d| xlsx_losses(&d.wb)).unwrap_or_default()
+    s.active().map(|d| xlsx_workbook_save_losses(&d.wb)).unwrap_or_default()
 }
 
-fn xlsx_losses(wb: &gridcraft_model::Workbook) -> SaveLosses {
+/// What encoding this workbook in the .xlsx family would lose.
+pub fn xlsx_workbook_save_losses(wb: &gridcraft_model::Workbook) -> SaveLosses {
     SaveLosses { excluded: wb.sheets.iter().filter(|sh| sh.print.excluded).map(|sh| (sh.uid.get(), sh.name.clone())).collect() }
 }
 
@@ -75,7 +76,7 @@ pub(super) fn reported(s: &mut Session, id: &str, p: &Json, save: fn(&mut Sessio
 /// [`reported`] for `file.saveBytes`, whose format is named instead of a path.
 pub(super) fn reported_bytes(s: &mut Session, p: &Json, save: fn(&mut Session, &Json) -> Result<Json>) -> Result<Json> {
     let name = format!("Book.{}", str_param(p, "format").unwrap_or("xlsx"));
-    let losses = if FileKind::from_path(&name) == Some(FileKind::Xlsx) { xlsx_losses(&s.doc()?.wb) } else { SaveLosses::default() };
+    let losses = if FileKind::from_path(&name) == Some(FileKind::Xlsx) { xlsx_workbook_save_losses(&s.doc()?.wb) } else { SaveLosses::default() };
     with_warnings(save(s, p)?, losses)
 }
 
