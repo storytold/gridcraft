@@ -116,6 +116,13 @@ fn a_phonetic_font_that_a_cell_format_uses_shares_its_font() {
     let (sheet, styles) = roundtrip_parts(body, Some(THREE_FONTS));
     let id = phonetic_font_id(&sheet);
     assert_eq!(saved_font_name(&styles, id).as_deref(), Some("Alpha"));
+    // The font of the cell's own format: Normal has the same name.
+    let cell = crate::xml::parse(sheet.as_bytes()).unwrap();
+    let cell = cell.child("sheetData").and_then(|d| d.child("row")).and_then(|r| r.child("c")).unwrap();
+    let xf: usize = cell.attr("s").unwrap().parse().unwrap();
+    let root = crate::xml::parse(styles.as_bytes()).unwrap();
+    let font = root.child("cellXfs").and_then(|x| x.kids("xf").nth(xf)).and_then(|x| x.attr("fontId")).map(str::to_string);
+    assert_eq!(font, Some(id.to_string()), "{sheet} {styles}");
     assert_eq!(styles.matches("<b/>").count(), 1, "the bold font is written once: {styles}");
 }
 
