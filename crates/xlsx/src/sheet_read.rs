@@ -784,17 +784,22 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
             Value::Empty
         }
     };
-    let picture = c.value_metadata.and_then(|vm| {
+    let rich = c.value_metadata.and_then(|vm| {
         if vm == 0 {
             return None;
         }
-        let picture = (vm as usize).checked_sub(1).and_then(|n| cx.cell_pictures.get(n)).cloned().flatten();
-        if picture.is_none() {
+        let rich = (vm as usize).checked_sub(1).and_then(|n| cx.rich_values.get(n)).cloned().flatten();
+        if rich.is_none() {
             cx.warn("some cells have unsupported or missing value metadata; kept their scalar fallback (cell pictures may be missing)");
         }
-        picture
+        rich
     });
-    if let Some(picture) = picture {
+    // An error value the cell error codes lack replaces the `#VALUE!` cached for older readers.
+    let value = match (&rich, value) {
+        (Some(crate::richdata::RichValue::Error(error)), Value::Error(_)) => Value::Error(*error),
+        (_, value) => value,
+    };
+    if let Some(crate::richdata::RichValue::Picture(picture)) = rich {
         if c.formula.is_some() {
             cx.warn("formula-generated cell pictures were imported as static pictures; their formulas were not retained");
         }
@@ -1114,7 +1119,7 @@ mod tests {
             persons: Default::default(),
             next_id: 1,
             num_fmts: Default::default(),
-            cell_pictures: vec![],
+            rich_values: vec![],
             cf_ext_ids: vec![],
             sheet_exts: vec![],
             sheet_exts_dropped: vec![],

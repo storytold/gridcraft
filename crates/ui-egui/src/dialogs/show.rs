@@ -393,12 +393,17 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     for loss in pending.iter().flat_map(|p| p.losses.messages()) {
                         ui.add(egui::Label::new(loss).wrap());
                     }
+                    // A GridCraft workbook drops the password, so a password workbook isn't offered one.
+                    let json = pending.iter().all(|p| p.losses.offers_json());
                     ui.horizontal(|ui| {
                         for (label, answer) in [
                             ("Cancel", crate::SaveLossAnswer::Cancel),
                             ("Save Anyway", crate::SaveLossAnswer::Anyway),
                             ("Save as GridCraft Workbook…", crate::SaveLossAnswer::Json),
-                        ] {
+                        ]
+                        .into_iter()
+                        .filter(|(_, answer)| json || *answer != crate::SaveLossAnswer::Json)
+                        {
                             if ui.button(lang.tr(label)).clicked() && pending.clone().is_none_or(|p| app.answer_save_loss(answer, p, ui.ctx())) {
                                 open = false;
                             }

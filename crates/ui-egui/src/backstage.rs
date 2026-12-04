@@ -773,7 +773,12 @@ pub fn export_as(app: &mut SheetApp, fmt: &str) -> bool {
         let Some(path) = pick(&format!("{stem}.{fmt}")) else { return false };
         // The picker may suggest a workbook extension; the export writes the chosen format.
         let path = std::path::Path::new(&path).with_extension(fmt).to_string_lossy().into_owned();
-        return match app.run(id, json!({"path": path})) {
+        let params = json!({"path": path});
+        // Like a save, an export that would lose something (the password) asks first.
+        if app.hold_save(crate::state::SaveRequest::Command { id: id.into(), params: params.clone() }) {
+            return true;
+        }
+        return match app.run(id, params) {
             Ok(_) => true,
             Err(e) => {
                 app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
@@ -787,6 +792,10 @@ pub fn export_as(app: &mut SheetApp, fmt: &str) -> bool {
     }
     if fmt == "pdf" {
         // Without a path the PDF comes back as bytes, which `SheetApp::run` hands to the browser.
+        // Like a save, a PDF of a password workbook asks first.
+        if app.hold_save(crate::state::SaveRequest::Command { id: id.into(), params: json!({}) }) {
+            return true;
+        }
         return match app.run(id, json!({})) {
             Ok(_) => true,
             Err(e) => {
@@ -803,6 +812,12 @@ pub fn export_as(app: &mut SheetApp, fmt: &str) -> bool {
             match (bytes, &app.services.download) {
                 (Some(b), Some(dl)) => {
                     dl(&name, &b);
+                    // A held save is either a command or the .xlsx download, never an encoded copy
+                    // in another format (`file.saveBytes`), so what the copy lost is said after.
+                    let warnings: Vec<&str> = r.get("warnings").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).collect();
+                    if !warnings.is_empty() {
+                        app.message = Some(("GridCraft".into(), warnings.join("\n\n")));
+                    }
                     true
                 }
                 _ => false,
