@@ -718,8 +718,9 @@ fn the_editors_question_is_the_shared_one_and_enter_saves_the_draft() {
     let button = |label: &'static str| h.get_all_by_role_and_label(egui::Role::Button, label).last().unwrap();
     let (dont_save, cancel, save) = (button("Don't Save").rect(), button("Cancel").rect(), button("Save").rect());
     // The order the workbook's question and every Craft dialog use on the platform: Save first on
-    // Windows; Don't Save, Cancel, Save elsewhere.
-    let platform_order = if cfg!(windows) {
+    // Windows; Don't Save, Cancel, Save elsewhere. The footer orders by the OS the craft shell runs
+    // on, which need not be the machine running the test.
+    let platform_order = if craft_ui::runtime::windows::os_of(&h.ctx) == craft_host::target::Os::Windows {
         save.min.x < dont_save.min.x && dont_save.min.x < cancel.min.x
     } else {
         dont_save.min.x < cancel.min.x && cancel.min.x < save.min.x

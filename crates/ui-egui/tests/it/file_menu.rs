@@ -400,7 +400,8 @@ fn close_question_names_the_actions_in_the_platform_order() {
     let cancel = h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").rect();
     let save = h.get_by_role_and_label(egui::accesskit::Role::Button, "Save").rect();
     // The order every Craft dialog uses on the platform: Save first on Windows; Don't Save, Cancel, Save elsewhere.
-    let platform_order = if cfg!(windows) {
+    // The footer orders by the OS the craft shell runs on, which need not be the machine running the test.
+    let platform_order = if craft_ui::runtime::windows::os_of(&h.ctx) == craft_host::target::Os::Windows {
         save.min.x < dont_save.min.x && dont_save.min.x < cancel.min.x
     } else {
         dont_save.min.x < cancel.min.x && cancel.min.x < save.min.x
