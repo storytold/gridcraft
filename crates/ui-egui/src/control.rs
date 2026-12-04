@@ -539,7 +539,7 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
             Outcome::Done(v) => {
                 let _ = req.reply.send(v);
             }
-            Outcome::Screenshot { path } => admit(app, ctx, path, req.reply),
+            Outcome::Screenshot { path } => admit(app, ctx, path, req.reply, None),
         }
     }
     app.control_rx = Some(rx);
@@ -591,7 +591,7 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
                 Some(Err(e)) => {
                     let _ = req.reply.send(json!({"ok": false, "error": e}));
                 }
-                _ => admit(app, ctx, path, req.reply),
+                _ => admit(app, ctx, path, req.reply, Some(roots.clone())),
             },
         }
     }
@@ -647,7 +647,15 @@ fn next_token(app: &mut SheetApp) -> u64 {
 
 /// Admit one screenshot request against the count and byte budgets **before** any capture is
 /// issued. A rejected request gets one error reply and never evicts an earlier request.
-fn admit(app: &mut SheetApp, ctx: &egui::Context, path: Option<String>, reply: Sender<ControlResponse>) {
+/// Queues a screenshot. `roots` are an agent's folders: its PNG is written through them when the
+/// capture completes, not by reopening the path (`save_image`).
+fn admit(
+    app: &mut SheetApp,
+    ctx: &egui::Context,
+    path: Option<String>,
+    reply: Sender<ControlResponse>,
+    roots: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+) {
     let token = next_token(app);
     let geometry = current_capture_geometry(app, ctx);
     let expected = geometry.expected_size();
@@ -711,6 +719,7 @@ fn admit(app: &mut SheetApp, ctx: &egui::Context, path: Option<String>, reply: S
     app.shots.requests.push(Shot {
         token,
         path,
+        roots,
         reply,
         deadline: now + 8000.0,
         ready_at: now + 100.0,

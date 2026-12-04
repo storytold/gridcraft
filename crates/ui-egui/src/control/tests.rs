@@ -178,13 +178,13 @@ fn screenshot_admission_stops_on_the_count_budget_without_evicting() {
     let mut replies = Vec::new();
     for _ in 0..SCREENSHOT_MAX_REQUESTS {
         let (tx, rx) = std::sync::mpsc::channel();
-        admit(&mut app, &ctx, None, tx);
+        admit(&mut app, &ctx, None, tx, None);
         replies.push(rx);
     }
     assert_eq!(app.shots.requests.len(), SCREENSHOT_MAX_REQUESTS);
     assert!(replies.iter_mut().all(|r| r.try_recv().is_err()), "admitted requests do not reply early");
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     let reply = rx.try_recv().expect("the over-count request is rejected");
     assert_eq!(reply["ok"], false);
     assert!(reply["error"].as_str().is_some_and(|e| e.contains("limit 4")), "{reply}");
@@ -202,7 +202,7 @@ fn screenshot_admission_stops_on_aggregate_bytes_before_the_count() {
     for _ in 0..3 {
         let (tx, rx) = std::sync::mpsc::channel();
         // A path capture (not base64) isolates the retained-image aggregate budget.
-        admit(&mut app, &ctx, Some(path.clone()), tx);
+        admit(&mut app, &ctx, Some(path.clone()), tx, None);
         if let Ok(reply) = rx.try_recv() {
             rejected = Some(reply);
         }
@@ -218,7 +218,7 @@ fn requests_without_a_size_stay_queued_and_time_out() {
     let ctx = sized_context(egui::Vec2::ZERO);
     let mut app = test_app();
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     assert!(rx.try_recv().is_err(), "an unknown size is queued, not refused with an overflow error");
     assert_eq!(app.shots.requests[0].bytes, UNKNOWN_CAPTURE_BYTES, "the largest possible image is reserved meanwhile");
     // Settling passes without a size neither issue nor fail the request.
@@ -244,7 +244,7 @@ fn a_queued_capture_requests_hidden_paint_until_it_is_issued() {
     let ctx = sized_context(egui::vec2(64.0, 48.0));
     let mut app = test_app();
     let (tx, _rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     let queued = ctx.run_logic(&raw_of(egui::vec2(64.0, 48.0)), |ctx| app.logic(ctx));
     assert_eq!(hidden_paints(&queued), 1, "a queued capture needs a real `ui` pass");
 
@@ -267,7 +267,7 @@ fn a_minimized_capture_does_not_force_hidden_frames_while_it_waits() {
     }
     app.raw_input_hook(&ctx, &mut raw);
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     assert!(rx.try_recv().is_err());
     let waited = ctx.run_logic(&raw, |ctx| app.logic(ctx));
     assert_eq!(hidden_paints(&waited), 0, "a minimized request cannot issue until it is restored");
@@ -304,7 +304,7 @@ fn one_admitted_capture_issues_one_callback_and_replies_once() {
 
     let ctx = h.ctx.clone();
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(h.state_mut(), &ctx, None, tx);
+    admit(h.state_mut(), &ctx, None, tx, None);
     let token = h.state().shots.requests[0].token;
     h.state_mut().shots.requests[0].ready_at = 0.0;
     let mut callbacks = Vec::new();
@@ -334,10 +334,10 @@ fn out_of_order_completions_reply_on_their_own_request() {
     let p1 = temp_png("order-1");
     let p2 = temp_png("order-2");
     let (tx1, rx1) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(p1.to_string_lossy().into_owned()), tx1);
+    admit(&mut app, &ctx, Some(p1.to_string_lossy().into_owned()), tx1, None);
     let token1 = app.shots.requests[0].token;
     let (tx2, rx2) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(p2.to_string_lossy().into_owned()), tx2);
+    admit(&mut app, &ctx, Some(p2.to_string_lossy().into_owned()), tx2, None);
     let token2 = app.shots.requests[1].token;
     for request in &mut app.shots.requests {
         request.ready_at = 0.0;
@@ -370,7 +370,7 @@ fn a_timed_out_capture_replies_once_and_never_writes() {
     let mut app = test_app();
     let path = temp_png("timeout");
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx);
+    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx, None);
     app.shots.requests[0].deadline = 0.0;
     let _ = ui_pass(&ctx, egui::RawInput::default(), |ui| drain_screenshots(&mut app, ui.ctx()));
     let reply = rx.try_recv().expect("the timeout replies");
@@ -389,7 +389,7 @@ fn a_capture_completed_after_its_deadline_writes_nothing() {
     let mut app = test_app();
     let path = temp_png("late");
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx);
+    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx, None);
     let token = app.shots.requests[0].token;
     app.shots.requests[0].ready_at = 0.0;
     let callbacks = issue_with(&ctx, &mut app, egui::RawInput::default());
@@ -414,7 +414,7 @@ fn a_callback_after_the_request_is_removed_is_inert() {
     let mut app = test_app();
     let path = temp_png("removed");
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx);
+    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx, None);
     app.shots.requests[0].ready_at = 0.0;
     let callbacks = issue_with(&ctx, &mut app, egui::RawInput::default());
     assert_eq!(callbacks.len(), 1);
@@ -433,7 +433,7 @@ fn a_resize_between_admission_and_issuance_does_not_cost_a_retry() {
     let ctx = sized_context(egui::vec2(64.0, 48.0));
     let mut app = test_app();
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     app.shots.requests[0].ready_at = 0.0;
     let admitted_epoch = app.shots.requests[0].epoch;
     let resized = raw_of(egui::vec2(32.0, 24.0));
@@ -458,7 +458,7 @@ fn the_retained_reservation_is_the_slot_bound() {
     let ctx = sized_context(egui::vec2(10.0, 8.0));
     let mut app = test_app();
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     // validate_image accepts one pixel of rounding per axis: an 11x9 image is the largest.
     assert_eq!(app.shots.requests[0].bytes, 11 * 9 * 4);
     app.shots.requests[0].ready_at = 0.0;
@@ -480,9 +480,9 @@ fn an_image_beyond_the_reservation_is_released_without_writing() {
     let p1 = temp_png("over-1");
     let p2 = temp_png("over-2");
     let (tx1, rx1) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(p1.to_string_lossy().into_owned()), tx1);
+    admit(&mut app, &ctx, Some(p1.to_string_lossy().into_owned()), tx1, None);
     let (tx2, rx2) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(p2.to_string_lossy().into_owned()), tx2);
+    admit(&mut app, &ctx, Some(p2.to_string_lossy().into_owned()), tx2, None);
     for request in &mut app.shots.requests {
         request.ready_at = 0.0;
     }
@@ -521,7 +521,7 @@ fn settling_counts_one_real_pass_and_skips_a_discarded_one() {
     let ctx = sized_context(egui::vec2(64.0, 48.0));
     let mut app = test_app();
     let (tx, _rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     // Two `ui` calls in one pass are one settling frame.
     let _ = ui_pass(&ctx, egui::RawInput::default(), |ui| {
         issue_screenshots(&mut app, ui.ctx());
@@ -547,7 +547,7 @@ fn a_discard_requested_after_issuance_still_issues_and_writes_once() {
     let mut app = test_app();
     let path = temp_png("discard-after-issue");
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx);
+    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx, None);
     app.shots.requests[0].ready_at = 0.0;
     let mut asked = false;
     let mut callbacks = Vec::new();
@@ -580,7 +580,7 @@ fn an_image_larger_than_the_reservation_retries_like_a_smaller_one() {
     let ctx = sized_context(egui::vec2(10.0, 8.0));
     let mut app = test_app();
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     app.shots.requests[0].ready_at = 0.0;
     let callbacks = issue_with(&ctx, &mut app, egui::RawInput::default());
     assert_eq!(callbacks.len(), 1);
@@ -618,7 +618,7 @@ fn a_minimize_retry_without_a_size_still_checks_the_aggregate_budget() {
         let path = temp_png(&format!("minimize-retry-{n}"));
         let (tx, rx) = std::sync::mpsc::channel();
         // A path capture isolates the retained-image aggregate budget.
-        admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx);
+        admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx, None);
         paths.push(path);
         receivers.push(rx);
     }
@@ -695,7 +695,7 @@ fn a_hidden_resize_rejects_an_image_issued_before_it_and_reissues() {
     let ctx = sized_context(egui::vec2(64.0, 48.0));
     let mut app = test_app();
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     app.shots.requests[0].ready_at = 0.0;
     let callbacks = issue_with(&ctx, &mut app, egui::RawInput::default());
     assert_eq!(callbacks.len(), 1);
@@ -737,7 +737,7 @@ fn a_drained_capture_frees_its_slot_for_the_next_admission() {
     let mut receivers = Vec::new();
     for _ in 0..SCREENSHOT_MAX_REQUESTS {
         let (tx, rx) = std::sync::mpsc::channel();
-        admit(&mut app, &ctx, None, tx);
+        admit(&mut app, &ctx, None, tx, None);
         receivers.push(rx);
     }
     for request in &mut app.shots.requests {
@@ -753,7 +753,7 @@ fn a_drained_capture_frees_its_slot_for_the_next_admission() {
     assert_eq!(app.shots.requests.len(), 0);
     assert!(receivers.iter_mut().all(|rx| rx.try_recv().is_ok()));
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     assert!(rx.try_recv().is_err(), "a new request is admitted once the drained slots are free");
     assert_eq!(app.shots.requests.len(), 1);
 }
@@ -809,7 +809,7 @@ fn minimized_geometry_has_no_size_and_restore_bumps_the_epoch() {
 
     // Admission while minimized reserves the unknown-size maximum and waits.
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     assert_eq!(app.shots.requests[0].bytes, UNKNOWN_CAPTURE_BYTES);
     assert!(rx.try_recv().is_err());
     let epoch = app.capture_epoch;
@@ -834,7 +834,7 @@ fn a_document_switch_before_issuance_cancels_without_writing() {
     let mut app = test_app();
     let path = temp_png("doc-queued");
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx);
+    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx, None);
     app.shots.requests[0].ready_at = 0.0;
     let admitted = app.shots.requests[0].document;
     assert!(app.run("file.new", json!({})).is_ok());
@@ -855,7 +855,7 @@ fn a_document_switch_after_issuance_rejects_the_completed_image() {
     let mut app = test_app();
     let path = temp_png("doc-issued");
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx);
+    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx, None);
     app.shots.requests[0].ready_at = 0.0;
     let callbacks = issue_with(&ctx, &mut app, egui::RawInput::default());
     assert_eq!(callbacks.len(), 1);
@@ -875,7 +875,7 @@ fn a_completion_for_another_viewport_is_rejected() {
     let mut app = test_app();
     let path = temp_png("viewport");
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx);
+    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx, None);
     app.shots.requests[0].ready_at = 0.0;
     let callbacks = issue_with(&ctx, &mut app, egui::RawInput::default());
     assert_eq!(callbacks.len(), 1);
@@ -922,7 +922,7 @@ fn base64_capture_over_the_encoding_budget_is_rejected_before_admission() {
     let ctx = sized_context(egui::vec2(5000.0, 4000.0));
     let mut app = test_app();
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     let reply = rx.try_recv().expect("an oversized base64 capture is refused at admission");
     assert_eq!(reply["ok"], false, "{reply}");
     assert!(reply["error"].as_str().is_some_and(|e| e.contains("encoding") || e.contains("base64")), "the error names the encoding budget: {reply}");
@@ -931,7 +931,7 @@ fn base64_capture_over_the_encoding_budget_is_rejected_before_admission() {
     // The same capture as a file is admitted within the per-image and encoding budgets.
     let path = temp_png("encoding-path");
     let (tx2, rx2) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx2);
+    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx2, None);
     assert!(rx2.try_recv().is_err(), "the path form is admitted");
     assert_eq!(app.shots.requests.len(), 1);
     app.shots.cancel_all();
@@ -1409,5 +1409,62 @@ mod agent_autosave {
         app.grid.last_autosave = f64::MIN;
         app.logic(&ctx);
         assert!(app.agent_changed.is_empty());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod agent_writes {
+    use super::agents_support::*;
+    use super::*;
+    use gridcraft_engine::file_access::AutomationRoots;
+
+    #[test]
+    fn an_agents_screenshot_is_written_through_its_folder_not_by_path() {
+        let dir = temp("shot-write");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+        let image = || std::sync::Arc::new(egui::ColorImage::filled([4, 3], egui::Color32::RED));
+        // Checked again as it is written: a path outside the folder writes nothing, even though
+        // nothing checked it before.
+        let outside = dir.join("outside.png");
+        let refused = save_image(image(), outside.to_str(), Some(&roots));
+        assert_eq!(refused["ok"], json!(false), "{refused}");
+        assert!(!outside.exists());
+        let inside = folder.join("shot.png");
+        let written = save_image(image(), inside.to_str(), Some(&roots));
+        assert_eq!(written["ok"], json!(true), "{written}");
+        assert!(std::fs::read(&inside).unwrap().starts_with(b"\x89PNG"));
+    }
+
+    /// An agent's typed input is applied by later passes; what it changes is the agent's for
+    /// AutoSave, while the input is still queued and after the queue has emptied.
+    #[test]
+    fn autosave_keeps_changes_made_by_an_agents_queued_input_inside_its_folders() {
+        for pending in [true, false] {
+            let dir = temp(if pending { "input-pending" } else { "input-done" });
+            let folder = dir.join("agents");
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut app = test_app();
+            let outside = dir.join("person.xlsx");
+            app.run("file.saveAs", json!({"path": outside})).unwrap();
+            let saved = std::fs::read(&outside).unwrap();
+            app.ui.autosave = true;
+            app.agents = Some(agents(&dir, true, &folder));
+            let ctx = egui::Context::default();
+            poll_agents(&mut app, &ctx);
+            agent_calls(&mut app, &ctx, &dir, vec![("ui.text", json!({"text": "x"}))]);
+            assert!(app.agent_input.is_some());
+            // A later pass applies the agent's input: here, the edit it makes.
+            app.run("cell.set", json!({"cell": "B2", "input": "typed by the agent"})).unwrap();
+            if !pending {
+                app.synthetic.clear();
+                app.synthetic_pending = false;
+            }
+            app.grid.last_autosave = f64::MIN;
+            app.logic(&ctx);
+            assert_eq!(std::fs::read(&outside).unwrap(), saved, "pending={pending}: AutoSave wrote the agent's input outside its folders");
+            assert!(app.session.active().unwrap().is_dirty(), "pending={pending}");
+        }
     }
 }
