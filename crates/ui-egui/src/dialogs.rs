@@ -924,31 +924,55 @@ impl Dialog {
                 let ty = p("type").as_str().unwrap_or("cellIs").to_string();
                 let title = p("title").as_str().unwrap_or("Conditional Formatting").to_string();
                 let mut fields = vec![];
-                match ty.as_str() {
-                    "cellIs" => {
-                        fields.push(Text { key: "value", label: "Format cells that are (value):" });
-                        if p("operator").as_str() == Some("between") {
-                            fields.push(Text { key: "value2", label: "and:" });
+                // Types that need user input in the dialog
+                let needs_input = matches!(ty.as_str(), "cellIs" | "containsText" | "timePeriod" | "expression" | "top10");
+                
+                if needs_input {
+                    match ty.as_str() {
+                        "cellIs" => {
+                            fields.push(Text { key: "value", label: "Format cells that are (value):" });
+                            if p("operator").as_str() == Some("between") {
+                                fields.push(Text { key: "value2", label: "and:" });
+                            }
                         }
+                        "containsText" => fields.push(Text { key: "text", label: "Format cells that contain the text:" }),
+                        "timePeriod" => fields.push(Choice {
+                            key: "period",
+                            label: "Format cells that contain a date occurring:",
+                            options: vec![
+                                ("yesterday", "Yesterday"),
+                                ("today", "Today"),
+                                ("tomorrow", "Tomorrow"),
+                                ("last7Days", "In the last 7 days"),
+                                ("lastWeek", "Last week"),
+                                ("thisWeek", "This week"),
+                                ("nextWeek", "Next week"),
+                                ("lastMonth", "Last month"),
+                                ("thisMonth", "This month"),
+                                ("nextMonth", "Next month"),
+                            ],
+                        }),
+                        "expression" => fields.push(Text { key: "formula", label: "Format values where this formula is true:" }),
+                        "top10" => {
+                            let bottom = p("bottom").as_bool().unwrap_or(false);
+                            let percent = p("percent").as_bool().unwrap_or(false);
+                            let label: &'static str = if bottom {
+                                if percent {
+                                    "Format cells that rank in the bottom (percent)"
+                                } else {
+                                    "Format cells that rank in the bottom (value)"
+                                }
+                            } else {
+                                if percent {
+                                    "Format cells that rank in the top (percent)"
+                                } else {
+                                    "Format cells that rank in the top (value)"
+                                }
+                            };
+                            fields.push(Text { key: "rank", label });
+                        }
+                        _ => {}
                     }
-                    "containsText" => fields.push(Text { key: "text", label: "Format cells that contain the text:" }),
-                    "timePeriod" => fields.push(Choice {
-                        key: "period",
-                        label: "Format cells that contain a date occurring:",
-                        options: vec![
-                            ("yesterday", "Yesterday"),
-                            ("today", "Today"),
-                            ("tomorrow", "Tomorrow"),
-                            ("last7Days", "In the last 7 days"),
-                            ("lastWeek", "Last week"),
-                            ("thisWeek", "This week"),
-                            ("nextWeek", "Next week"),
-                            ("lastMonth", "Last month"),
-                            ("thisMonth", "This month"),
-                            ("nextMonth", "Next month"),
-                        ],
-                    }),
-                    _ => fields.push(Text { key: "formula", label: "Format values where this formula is true:" }),
                 }
                 fields.push(Choice {
                     key: "preset",
@@ -984,6 +1008,21 @@ impl Dialog {
                 }
                 d.values.insert("type".into(), json!(ty));
                 d.values.insert("operator".into(), p("operator"));
+                // Set default values for top10 and aboveAverage rules, using params if provided
+                // Store rank as string to ensure Text field displays it correctly
+                match ty.as_str() {
+                    "top10" => {
+                        // Use params if provided, otherwise default to 10
+                        let rank = p("rank").as_u64().unwrap_or(10);
+                        d.values.insert("rank".into(), json!(rank.to_string()));
+                        d.values.insert("percent".into(), p("percent").as_bool().map(|v| json!(v)).unwrap_or_else(|| json!(false)));
+                        d.values.insert("bottom".into(), p("bottom").as_bool().map(|v| json!(v)).unwrap_or_else(|| json!(false)));
+                    }
+                    "aboveAverage" => {
+                        d.values.insert("below".into(), p("below").as_bool().map(|v| json!(v)).unwrap_or_else(|| json!(false)));
+                    }
+                    _ => {}
+                }
                 d
             }
             "formatCells" => {

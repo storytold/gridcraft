@@ -94,7 +94,21 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
         "cfQuick" => {
             let mut rule = Map::new();
             for (k, val) in &d.values {
-                rule.insert(k.clone(), val.clone());
+                // Convert rank from string to u64 for top10 rules, display as integer
+                if k == "rank" {
+                    let rank = if let Some(n) = val.as_u64() {
+                        n.max(1)
+                    } else if let Some(n) = val.as_f64() {
+                        n.max(1.0) as u64
+                    } else if let Some(s) = val.as_str().and_then(|s| s.parse::<u64>().ok()) {
+                        s.max(1)
+                    } else {
+                        10
+                    };
+                    rule.insert(k.clone(), json!(rank));
+                } else {
+                    rule.insert(k.clone(), val.clone());
+                }
             }
             v = json!({"rule": Json::Object(rule)});
             if let Some(pick) = d.pick.as_ref().filter(|pick| !pick.applies_to.is_empty() && !pick.sheet.is_empty()) {
