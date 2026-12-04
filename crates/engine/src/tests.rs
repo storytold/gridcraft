@@ -6482,6 +6482,7 @@ fn a_multi_level_pivot_chart_draws_one_label_per_point_after_saves() {
         data_table: None,
         gridlines: true,
         style: 2,
+        up_down_bars: Default::default(),
         x_title: None,
         y_title: None,
         source: None,
