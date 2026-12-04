@@ -197,7 +197,7 @@ fn from_craft_el(e: &craft_xml::El) -> El {
             craft_xml::Node::Pi { .. } | craft_xml::Node::Comment(_) => {}
         }
     }
-    El { name, attrs, children, text, cut: 0 }
+    El { name, attrs, children, text, ..El::default() }
 }
 
 fn to_range_ref(r: craft_xlsx::Range) -> RangeRef {

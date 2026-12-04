@@ -560,6 +560,21 @@ fn a_shared_string_cut_at_the_element_cap_keeps_the_text_after_the_part_that_cro
 }
 
 #[test]
+fn a_dropped_run_does_not_join_xstring_escapes_across_the_gap() {
+    // The oversized run is dropped whole. The two retained fragments must not make a CR,
+    // but a complete escape and an escape across adjacent retained runs still decode.
+    let sst = format!(
+        r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><r><t>_x0009__x00</t></r><r><t>mid<extra>{}</extra>dle</t></r><r><t>0D__x00</t></r><r><t>09_</t></r></si></sst>"#,
+        "<pad/>".repeat(1_000_001)
+    );
+    let (wb, rep) = read_sst(sst);
+    assert_eq!(a1(&wb), Value::Text("\t_x000D_\t".into()));
+    assert!(rep.warnings.contains(&CUT.to_string()), "{:?}", rep.warnings);
+    let (saved, _) = read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(a1(&saved), a1(&wb));
+}
+
+#[test]
 fn a_run_that_lost_part_of_its_text_at_the_element_cap_is_dropped_whole() {
     // The middle run's text holds a million and one elements: the one that crosses the cap is
     // dropped, so the `t` holding it, and the run holding that, go whole too ("middle" is not

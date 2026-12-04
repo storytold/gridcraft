@@ -35,6 +35,10 @@ pub struct El {
     /// element has the bit of that child's name set ([`El::lost`]): bit `i` for the caller's
     /// listed name at place `i`, counted from 0 (the names at place 31 and on share the last bit).
     pub cut: u32,
+    /// A shared string lost text immediately before this child.
+    pub text_gap_before: bool,
+    /// A shared string lost text after its last retained child.
+    pub(crate) pending_text_gap: bool,
 }
 
 /// The bit in [`El::cut`] of the caller's listed child name at place `i`.
@@ -96,7 +100,12 @@ impl El {
 /// not part of the text). Decodes `_xHHHH_` escapes.
 pub fn rich_text(e: &El) -> String {
     let mut s = String::new();
+    let mut decoded: Option<String> = None;
     for c in &e.children {
+        if c.text_gap_before {
+            decoded.get_or_insert_with(String::new).push_str(&decode_xstring(&s));
+            s.clear();
+        }
         match c.name.as_str() {
             "t" => s.push_str(&c.text),
             "r" => {
@@ -107,7 +116,13 @@ pub fn rich_text(e: &El) -> String {
             _ => {}
         }
     }
-    decode_xstring(&s)
+    match decoded {
+        Some(mut result) => {
+            result.push_str(&decode_xstring(&s));
+            result
+        }
+        None => decode_xstring(&s),
+    }
 }
 
 /// The phonetic (furigana) data of a string item: its `<rPh>` runs in document order, and its
@@ -418,7 +433,7 @@ fn stream(xml: &[u8], how: Streaming<'_>, cb: &mut dyn FnMut(El) -> Result<(), I
     fn finish(
         stack: &mut [El],
         root: &mut Option<El>,
-        el: El,
+        mut el: El,
         how: Streaming<'_>,
         cb: &mut dyn FnMut(El) -> Result<(), IoError>,
         tally: &mut Tally,
@@ -486,6 +501,11 @@ fn stream(xml: &[u8], how: Streaming<'_>, cb: &mut dyn FnMut(El) -> Result<(), I
                             counts.retain(|(slot, n)| *n > 0 || matches!(slot, Slot::Listed(_)));
                         }
                     }
+                    // Preserve a boundary when a shared string loses text at the cap.
+                    // The next retained child carries it; consecutive losses need one boundary.
+                    if direct && parent.name == "si" && listed.is_some() && matches!(el.name.as_str(), "t" | "r") {
+                        parent.pending_text_gap = true;
+                    }
                     // A direct child of a name the caller doesn't list is nothing it reads: losing
                     // it doesn't cut the streamed element. A listed one marks its name's bit there.
                     parent.cut |= match (direct, listed) {
@@ -498,6 +518,7 @@ fn stream(xml: &[u8], how: Streaming<'_>, cb: &mut dyn FnMut(El) -> Result<(), I
                     if tally.kept > MAX_XML_NODES {
                         return Err(IoError::Xml(format!("the part holds more than {MAX_XML_NODES} elements")));
                     }
+                    el.text_gap_before = std::mem::take(&mut parent.pending_text_gap);
                     parent.children.push(el);
                 }
             }
@@ -1196,6 +1217,15 @@ mod tests {
         assert_eq!(decode_xstring("_xD83D__x0041_"), "_xD83D_A");
         // A protected literal escape is not a low surrogate.
         assert_eq!(decode_xstring("_xD83D__x005F_xDE00_"), "_xD83D__xDE00_");
+    }
+
+    #[test]
+    fn rich_text_decodes_surrogates_only_within_the_same_stretch() {
+        let run = |text: &str| El { name: "r".into(), children: vec![El { name: "t".into(), text: text.into(), ..El::default() }], ..El::default() };
+        let mut si = El { children: vec![run("_xD83D_"), run("_xDE00_")], ..El::default() };
+        assert_eq!(rich_text(&si), "😀");
+        si.children[1].text_gap_before = true;
+        assert_eq!(rich_text(&si), "_xD83D__xDE00_");
     }
 
     #[test]
