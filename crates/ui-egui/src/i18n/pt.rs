@@ -867,6 +867,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "To value:" => "Para valor:",
         "By changing cell:" => "Alternando célula:",
         "Goal Seeking found a solution: {value}" => "Atingir Meta encontrou uma solução: {value}",
+        "To value must be a number." => "O campo Para valor deve ser um número.",
         "Analysis Tools" => "Ferramentas de Análise",
         "Anova: Single Factor" => "Anova: fator único",
         "Correlation" => "Correlação",

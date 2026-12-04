@@ -101,6 +101,7 @@ mod python_hidden;
 mod python_mode;
 mod quick_analysis_button;
 mod ref_edit;
+mod region_decimal;
 mod ribbon_layout;
 mod right_to_left;
 mod scroll_position;
