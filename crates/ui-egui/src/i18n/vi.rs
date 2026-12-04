@@ -427,6 +427,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Previous page" => "Trang trước",
         "Next page" => "Trang tiếp theo",
         "Create PDF" => "Tạo PDF",
+        "Nothing to export." => "Không có gì để xuất.",
         "Save the sheet as a PDF document that keeps its page layout." => "Lưu trang tính thành tài liệu PDF giữ nguyên bố cục trang.",
         "Change File Type" => "Đổi loại tệp",
         "CSV (Comma delimited)" => "CSV (Phân cách bằng dấu phẩy)",
