@@ -538,11 +538,17 @@ fn borders(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
-    let Some(patch) = p.get("style").map(snake_case_keys) else {
+    let Some(mut patch) = p.get("style").map(snake_case_keys) else {
         // Menu invocation without params: the UI opens the dialog.
         s.ui_requests.push(crate::UiRequest::Dialog("formatCells".into(), json!({})));
         return ok();
     };
+    // A code-only patch picks a new format. A whole style can instead carry its imported ID.
+    if let Some(fields) = patch.as_object_mut()
+        && fields.contains_key("num_fmt")
+    {
+        fields.entry("xlsx_builtin_num_fmt").or_insert(Json::Null);
+    }
     // Validate by merging into the active style once.
     let base = serde_json::to_value(active_style(s)?).map_err(|e| EngineError::Other(e.to_string()))?;
     let merged = merge_json(base, &patch);

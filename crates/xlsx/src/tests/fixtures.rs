@@ -936,7 +936,7 @@ fn inline_dxf_number_formats_are_shared() {
     let read = crate::styles::read_styles(&root, &[], "Calibri");
     assert_eq!(read.dxfs.len(), 3);
     assert_eq!(read.dxfs[0].num_fmt.as_str(), code);
-    assert!(read.dxfs.iter().all(|d| std::sync::Arc::ptr_eq(&d.num_fmt.0, &read.dxfs[0].num_fmt.0)));
+    assert!(read.dxfs.iter().all(|d| std::sync::Arc::ptr_eq(d.num_fmt.shared_code(), read.dxfs[0].num_fmt.shared_code())));
 }
 
 #[test]

@@ -331,7 +331,11 @@ fn read_xf(xf: &El, fonts: &[Font], fills: &[Fill], borders: &[Borders], fmts: &
     if let Some(b) = xf.attr_u32("borderId").and_then(|i| borders.get(i as usize)) {
         s.borders = *b;
     }
-    s.num_fmt = num_fmt_code(xf.attr_u32("numFmtId").unwrap_or(0), fmts);
+    let num_fmt_id = xf.attr_u32("numFmtId").unwrap_or(0);
+    s.num_fmt = fmts
+        .get(&num_fmt_id)
+        .cloned()
+        .unwrap_or_else(|| NumFmt::new(builtin_format(num_fmt_id).unwrap_or("General")).with_xlsx_builtin_id(num_fmt_id));
     // A checkbox cell control (Insert › Checkbox) is a feature-property-bag complement on the xf.
     if crate::feature_bags::xf_is_checkbox(xf, checkboxes) {
         s.num_fmt = NumFmt::new("checkbox");
@@ -680,6 +684,10 @@ pub struct NumFmts {
 }
 
 impl NumFmts {
+    fn xf_id(&mut self, format: &NumFmt) -> u32 {
+        format.xlsx_builtin_id().unwrap_or_else(|| self.id(format.as_str()))
+    }
+
     pub fn id(&mut self, code: &str) -> u32 {
         if let Some(id) = builtin_id(code) {
             return id;
@@ -717,7 +725,7 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
         let border = intern(&mut borders, &mut border_map, &st.borders);
         // A checkbox is General plus the feature-property-bag complement (see `feature_bags`).
         let checkbox = st.num_fmt.as_str() == "checkbox";
-        let fmt = if checkbox { 0 } else { nf.id(st.num_fmt.as_str()) };
+        let fmt = if checkbox { 0 } else { nf.xf_id(&st.num_fmt) };
         let _ = write!(xfs, "<xf numFmtId=\"{fmt}\" fontId=\"{font}\" fillId=\"{fill}\" borderId=\"{border}\" xfId=\"0\"");
         if fmt != 0 {
             xfs.push_str(" applyNumberFormat=\"1\"");
@@ -764,7 +772,7 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
         let font = intern(&mut fonts, &mut font_map, &st.font);
         let fill = intern(&mut fills, &mut fill_map, &st.fill);
         let border = intern(&mut borders, &mut border_map, &st.borders);
-        let fmt = nf.id(st.num_fmt.as_str());
+        let fmt = nf.xf_id(&st.num_fmt);
         let _ = write!(style_xfs, "<xf numFmtId=\"{fmt}\" fontId=\"{font}\" fillId=\"{fill}\" borderId=\"{border}\"");
         let al = alignment_xml(&st.align);
         let pr = protection_xml(&st.protection);
@@ -841,7 +849,7 @@ pub fn dxf_xml(tag: &str, d: &Style, nf: &mut NumFmts) -> String {
     {
         dx.push_str(&font_xml(&d.font, Some(&d.dxf_stated), false));
     }
-    if d.num_fmt != def.num_fmt {
+    if d.num_fmt.as_str() != def.num_fmt.as_str() {
         let id = nf.id(d.num_fmt.as_str());
         let _ = write!(dx, "<numFmt numFmtId=\"{id}\" formatCode=\"{}\"/>", esc_attr(d.num_fmt.as_str()));
     }

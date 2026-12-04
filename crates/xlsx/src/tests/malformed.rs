@@ -496,11 +496,11 @@ fn style_copies_are_bounded() {
     );
     let st = crate::styles::read_styles(&crate::xml::parse(styles.as_bytes()).unwrap(), &[], "");
     assert_eq!(st.xfs.len(), 10_002);
-    let first = &st.xfs[0].num_fmt.0;
+    let first = st.xfs[0].num_fmt.shared_code();
     assert_eq!(first.len(), 50_000);
-    assert!(st.xfs[..10_000].iter().all(|s| std::sync::Arc::ptr_eq(&s.num_fmt.0, first) && s.font.name.chars().count() == 255));
+    assert!(st.xfs[..10_000].iter().all(|s| std::sync::Arc::ptr_eq(s.num_fmt.shared_code(), first) && s.font.name.chars().count() == 255));
     assert_eq!(st.xfs[10_000].num_fmt.as_str(), "0.000\"x\"");
-    assert!(std::sync::Arc::ptr_eq(&st.xfs[10_000].num_fmt.0, &st.xfs[10_001].num_fmt.0));
+    assert!(std::sync::Arc::ptr_eq(st.xfs[10_000].num_fmt.shared_code(), st.xfs[10_001].num_fmt.shared_code()));
     assert_eq!(st.dxfs[0].num_fmt.as_str(), code);
 
     // The same styles part read through the package.
