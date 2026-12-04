@@ -265,6 +265,37 @@ pub fn stats(sheet: &Sheet, ranges: &[RangeRef]) -> Stats {
     s
 }
 
+/// The sine and cosine (both non-negative) of a cell's text rotation, or `None` for flat text
+/// (0°, and 255, stacked text, which the grid draws flat).
+fn turn(rotation: i16) -> Option<(f32, f32)> {
+    (rotation != 0 && rotation != 255).then(|| {
+        let (s, c) = f32::from(rotation).to_radians().sin_cos();
+        (s.abs(), c.abs())
+    })
+}
+
+/// How wide a line `len` long and `line_h` high stands across its column once turned by
+/// `rotation` (degrees -90..=90). A number shows #### only when this, not its length, is wider
+/// than the cell: an upright date in a narrow column takes only its line height.
+pub fn turned_width(len: f32, line_h: f32, rotation: i16) -> f32 {
+    turn(rotation).map_or(len, |(s, c)| len * c + line_h * s)
+}
+
+/// How long a line `line_h` high may run along its own direction, turned by `rotation`, to stay
+/// within `room_w` across and `room_h` down: the length of the #### that stands in for a number
+/// too wide for its cell. Flat text has the whole width.
+pub fn turned_room(room_w: f32, room_h: f32, line_h: f32, rotation: i16) -> f32 {
+    let Some((s, c)) = turn(rotation) else { return room_w };
+    let mut room = f32::INFINITY;
+    if c > 1e-3 {
+        room = room.min((room_w - line_h * s) / c);
+    }
+    if s > 1e-3 {
+        room = room.min((room_h - line_h * c) / s);
+    }
+    room.max(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

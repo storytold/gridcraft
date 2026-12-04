@@ -1777,6 +1777,30 @@ fn rotated_wrapped_text_is_drawn_rotated_inside_its_cell() {
 }
 
 #[test]
+fn upright_dates_in_narrow_columns_show_the_date_not_hashes() {
+    // Rota headers: dates turned upright over narrow day columns. Their width across the column
+    // is their line height, so they fit; the same date lying flat does not, and shows ####.
+    let mut s = blank();
+    s.execute("cell.set", json!({"cell": "A1", "input": "2026-11-29"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "2026-11-29"})).unwrap();
+    s.execute("home.orientation", json!({"range": "A1", "angle": "up"})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "A:B", "chars": 3})).unwrap();
+    s.execute("home.rowHeight", json!({"rows": "1:1", "height": 120})).unwrap();
+    s.execute("selection.set", json!({"cell": "C3"})).unwrap();
+    let h = harness(s);
+    let mut found = Vec::new();
+    for c in &h.output().shapes {
+        text_shapes(&c.shape, c.clip_rect, &mut found);
+    }
+    let upright: Vec<_> = found.iter().filter(|(t, _)| (t.angle.abs() - std::f32::consts::FRAC_PI_2).abs() < 1e-3).collect();
+    assert_eq!(upright.len(), 1, "A1 drawn upright: {:?}", found.iter().map(|(t, _)| &t.galley.job.text).collect::<Vec<_>>());
+    let (t, clip) = upright[0];
+    assert!(t.galley.job.text.contains("2026"), "A1 shows its date, got {:?}", t.galley.job.text);
+    assert!(clip.expand(1.0).contains_rect(t.visual_bounding_rect()), "the date fits its cell");
+    assert!(found.iter().any(|(t, _)| t.angle == 0.0 && t.galley.job.text.starts_with('#')), "the flat date in B1 shows ####");
+}
+
+#[test]
 fn undo_after_backspace_restores_the_cleared_cell() {
     // #1855: Backspace clears the cell and opens an empty editor; committing it must not add a
     // second, empty undo step, so one Ctrl+Z brings the value back and leaves other edits alone.
