@@ -46,8 +46,11 @@ pub(super) fn freq_arg(a: &[Arg], i: usize) -> R<f64> {
 
 /// 30/360 day count (US/NASD when `us`, European otherwise).
 fn days360(sys: DateSystem, s1: f64, s2: f64, us: bool) -> R<f64> {
-    let (y1, m1, mut d1) = ymd(sys, s1)?;
-    let (y2, m2, mut d2) = ymd(sys, s2)?;
+    Ok(days360_ymd(ymd(sys, s1)?, ymd(sys, s2)?, us))
+}
+
+/// [`days360`] of two calendar dates.
+fn days360_ymd((y1, m1, mut d1): (i32, u32, u32), (y2, m2, mut d2): (i32, u32, u32), us: bool) -> f64 {
     if us {
         let feb_end1 = m1 == 2 && d1 >= days_in_month(y1, 2);
         let feb_end2 = m2 == 2 && d2 >= days_in_month(y2, 2);
@@ -67,7 +70,7 @@ fn days360(sys: DateSystem, s1: f64, s2: f64, us: bool) -> R<f64> {
         d1 = d1.min(30);
         d2 = d2.min(30);
     }
-    Ok((y2 - y1) as f64 * 360.0 + (m2 as f64 - m1 as f64) * 30.0 + (d2 as f64 - d1 as f64))
+    (y2 - y1) as f64 * 360.0 + (m2 as f64 - m1 as f64) * 30.0 + (d2 as f64 - d1 as f64)
 }
 
 /// Days between two dates under a basis.
@@ -197,9 +200,13 @@ pub(super) fn coup_days(c: &Coupon, freq: f64, basis: u32) -> f64 {
 
 pub(super) fn coup_daybs(sys: DateSystem, c: &Coupon, settle: f64, basis: u32) -> R<f64> {
     if sys == DateSystem::D1900 && c.pcd == 0.0 {
-        // A previous coupon date of serial 0 ([`coupon_schedule`]) is 1900-01-00, one day before
-        // serial 1 under every basis, but [`ymd`] reads it as 1900-01-01.
-        return Ok(day_count(sys, 1.0, settle, basis)? + 1.0);
+        // A previous coupon date of serial 0 ([`coupon_schedule`]) is 31 December 1899, but
+        // [`ymd`] reads it as 1900-01-01. 30/360 counts from the 31st, so settlement on
+        // 31 January 1900 is 30 days after it, not 31.
+        return match basis {
+            0 | 4 => Ok(days360_ymd((1899, 12, 31), ymd(sys, settle)?, basis == 0)),
+            _ => Ok(settle),
+        };
     }
     day_count(sys, c.pcd, settle, basis)
 }

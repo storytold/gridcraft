@@ -391,6 +391,11 @@ fn coupons_from_the_first_day_of_1900() {
     close(at("COUPNCD", 365.0), 366.0);
     close(at("COUPPCD", 365.0), 182.0);
     close(at("COUPNUM", 365.0), 250.0);
+    // Basis 0 counts from 31 December 1899 as from any 31st: to 31 January 1900 is 30 days, as
+    // COUPDAYBS from 31 December 2023 to 31 January 2024 is. Settlement 0 stays an error.
+    close(at("COUPDAYBS", 31.0), 30.0);
+    close(at("COUPDAYSNC", 31.0), 150.0);
+    is_err(at("COUPPCD", 0.0), CellError::Num);
 }
 
 #[test]
