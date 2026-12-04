@@ -444,8 +444,9 @@ fn remote_backend_over_tcp() {
     let port = listener.local_addr().unwrap().port();
     let handle = std::thread::spawn(move || {
         let mut h = Headless::new();
-        for (i, stream) in listener.incoming().take(2).enumerate() {
-            let stream = stream.unwrap();
+        let mut requests = 0;
+        while requests < 4 {
+            let (stream, _) = listener.accept().unwrap();
             let mut w = stream.try_clone().unwrap();
             let mut r = BufReader::new(stream);
             // Every connection starts with the token, as the app requires.
@@ -464,8 +465,9 @@ fn remote_backend_over_tcp() {
                     Err(e) => json!({"id": req["id"], "ok": false, "error": e}),
                 };
                 w.write_all(format!("{reply}\n").as_bytes()).unwrap();
-                if i == 0 {
-                    break; // drop the first connection
+                requests += 1;
+                if requests == 1 || requests == 4 {
+                    break; // close after the first reply and after all calls are served
                 }
             }
         }
