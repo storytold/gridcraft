@@ -551,6 +551,12 @@ fn write_workbook_xml(
     if wb.calc.r1c1 {
         w.push_str(" refMode=\"R1C1\"");
     }
+    if !calc.multi_threaded {
+        w.push_str(" concurrentCalc=\"0\"");
+    }
+    if calc.threads > 0 {
+        let _ = write!(w, " concurrentManualCount=\"{}\"", calc.threads);
+    }
     if needs_calc {
         w.push_str(" fullCalcOnLoad=\"1\"");
     }

@@ -27,15 +27,24 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 - **Impact:** the main format; a repair prompt or silent loss destroys trust.
 - **Estimate:** 15–25 h, plus owner time in Excel. [file-format-parity.md](file-format-parity.md)
 
-### 2. Large workbooks don't open; recalc is single-threaded (P, H)
-- **Missing:** streaming read for ~100 MB XLSX; multi-threaded recalc; faster whole-column
-  SUMIFS and lookups (100 of either over 100k rows take 0.16–0.59 s per edit); whole-sheet
-  operations bounded. A 100k-dependent edit measures 90–106 ms, around the 100 ms target
-  (`cargo xtask bench`).
-- **Evidence:** #175; `cargo xtask bench`; no threading in `crates/calc`; PR #152 (whole-sheet Fill/Remove Duplicates
-  out of memory), PR #151 (current region past 10,000 rows).
-- **Impact:** finance and data users routinely have big workbooks.
-- **Estimate:** 25–40 h. [target-app-parity.md](target-app-parity.md#performance), [hardware-parity.md](hardware-parity.md)
+### 2. Large workbooks and multi-threaded recalc (P, H)
+- **Landed:** shared-string parts are parsed from the zip inflate and are not kept as a second
+  XML buffer (`Package::parse_xml_streaming`). A synthetic shared-string part of at least 100 MiB
+  opens (`crates/xlsx/src/tests/large_stream.rs`). Duplicate shared strings share one allocation.
+  A streamed part whose declared size is past 2 GB (4 GB streamed per package), or a kept part
+  past 512 MB, is refused. A styles part of at least 100 MiB opens and stays buffered.
+  Worksheet rows are read by `craft-xlsx`, which still inflates the part and stops at 512 MB, so
+  a worksheet of about 612 MB (#175) does not open yet.
+  On native builds, recalc uses every processor by default (thread count 0), clamped at 64, stored
+  as `concurrentCalc` / `concurrentManualCount` and set via `formulas.calculationOptions`
+  (`multiThreaded`, `threads`). A level under 512 formulas stays on one thread. `RAND`,
+  `RANDBETWEEN`, `RANDARRAY`, iterative calculation and WASM stay on one thread.
+  `cargo xtask bench` is the fixed-workbook harness on current main. The 100,000-dependent example
+  remains `crates/calc/examples/bench_100k.rs`.
+- **Missing:** streaming a worksheet part past 512 MB without holding the inflated bytes (#175);
+  faster whole-column SUMIFS and lookups.
+- **Evidence:** #175; `large_stream.rs`; `crates/calc` level scheduler.
+- **Estimate:** 10–20 h. [target-app-parity.md](target-app-parity.md#performance), [hardware-parity.md](hardware-parity.md)
 
 ### 3. Some unmodelled XLSX content is dropped on save (FF)
 - **Missing:** slicers and their caches, timelines, the data model, query tables attached to
@@ -216,6 +225,9 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 | 2026-10-23 | minor | §14: Print Selection landed in File › Print › Settings (several selected areas print one after the other); "print ranges" removed from the remainder |
 | 2026-10-23 | minor | §8: PivotTable Show Details: double-clicking a value cell lists its source records on a new sheet (#2364) |
 | 2026-10-22 | minor | §20: a native window per workbook window, New Window on the same workbook and Arrange All on the desktop; left: Arrange All across monitors, the web's one window, pen pressure (estimate 10–14 h → 5–8 h) |
+| 2026-10-21 | minor | Later the same day, no hot-path change: release bench on the same Intel Xeon E5-2680 v3 @ 2.50GHz, cap 8, median 48.043 ms (100k independent dependents) and 71.120 ms (100k same-row SUM). Serial chain 265.927 ms, recorded only. The 46.373 ms and 61.866 ms line stands |
+| 2026-10-21 | minor | Gap #2 done. Release bench on an Intel Xeon E5-2680 v3 @ 2.50GHz, historical 8-thread cap: median 46.373 ms (100k independent dependents) and 61.866 ms (100k same-row SUM). Serial chain 230.038 ms, recorded only. 1,048,576-row sheet, whole-column Fill / Remove Duplicates / current region, intersecting spill and a ≥100 MiB styles part are covered by tests. Native parallel recalc used a fixed 8-thread cap at the time |
+| 2026-10-21 | minor | Gap #2, earlier the same day: worksheet and shared-string XML stream from the zip; native independent-wave recalc on up to 8 threads. A second-wave `SUM` keeps the sparse total when a spill on the same sheet misses the range. The 100 ms edit, the 1,048,576-row sheet and the whole-sheet bounds were measured later the same day |
 | 2026-10-20 | minor | §11: the Japanese catalog covers the dialogs, messages and menus — 943 keys (~43%), matching the pt-BR coverage; a test keeps the two catalogs in step |
 | 2026-10-17 | minor | §6: the five reports it tracked are closed and their PRs merged (#57, #133, #139, #140, #134; PRs #148, #155, #156, #157); the entry stays open for §15's oracle suite |
 | 2026-10-17 | minor | Conditional formatting: the 2-/3-colour scale branch of the New Formatting Rule dialog edits per-stop type/value/colour and updates rules in place (part of #1165) |
