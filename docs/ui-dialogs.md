@@ -1,10 +1,11 @@
 # Dialog design and testing
 
-> **Last reviewed:** 2026-11-15 · **Last updated:** 2026-11-15 · **Change:** minor (refresh source references and tracked work; initial guide, #2190)
+> **Last reviewed:** 2026-12-04 · **Last updated:** 2026-12-04 · **Change:** minor (document the shared UI runtime and dialog key handling, #2190)
 
 This guide covers GridCraft's egui forms, custom dialogs, message boxes and confirmations.
 **Current implementation** below was checked against `main` at
-`8bde636f272cb5ac1d9b945cecf17791febe605d`. **Design rules** are the target for new work.
+`95580004142411624a289fd64be7c68e5c6fda23`. **Design rules** are the target for new or revised
+dialogs. The current implementation and tracked gaps describe where existing dialogs differ.
 The tracked-work table records implementation progress on
 [#2190](https://github.com/storytold/gridcraft/issues/2190) and related issues.
 
@@ -20,15 +21,16 @@ than changing workbook state directly.
 | Dialog state | [dialogs.rs](../crates/ui-egui/src/dialogs.rs): `Dialog` holds `name`, `title`, `fields`, `values`, optional `command` and custom-body state. `Dialog::open` chooses a form or custom dialog. |
 | Generic forms | `Dialog::form` and `Field` live in `dialogs.rs`. [dialogs/show.rs](../crates/ui-egui/src/dialogs/show.rs) draws the fields with `form_fields` and the footer with `ok_cancel`. Edits go into `Dialog.values`, which `build_params` converts before `app.run`. |
 | Window and custom bodies | `dialogs::show` is re-exported from `dialogs/show.rs`. It draws an `egui::Window` and dispatches custom bodies, including [Format Cells](../crates/ui-egui/src/dialogs/format_cells.rs) and [Solver and Data Analysis](../crates/ui-egui/src/dialogs/analysis.rs). Some bodies use separate action rows or lifetimes. |
-| Range picking | [dialogs/ref_edit.rs](../crates/ui-egui/src/dialogs/ref_edit.rs) manages reference boxes and the sheet and selection used during picking. See the [Dialogs section of UI parity](ui-parity.md#dialogs) for the interaction rules. |
+| Range picking | [dialogs/ref_edit.rs](../crates/ui-egui/src/dialogs/ref_edit.rs) manages reference boxes and the sheet and selection used during picking. A collapsed picker consumes Escape or plain Enter to expand the dialog again. See the [Dialogs section of UI parity](ui-parity.md#dialogs) for the interaction rules. |
 | Parent return | `Dialog.back` in `dialogs.rs` preserves a parent, for example Name Manager while New Name is open. Go To hands over to Go To Special instead. This is not a general stack of simultaneously interactive dialogs. |
 | Confirmation | The `saveChanges` body has its own action row and calls `answer_save_changes` in [app/quit.rs](../crates/ui-egui/src/app/quit.rs). |
-| Message boxes | [widgets.rs](../crates/ui-egui/src/widgets.rs): `message_box` draws an `egui::Modal` from `SheetApp.message`. [app.rs](../crates/ui-egui/src/app.rs) draws it after `dialogs::show`. |
+| Message boxes | [widgets.rs](../crates/ui-egui/src/widgets.rs): `message_box` draws an `egui::Modal` from `SheetApp.message`. [app.rs](../crates/ui-egui/src/app.rs) gives existing alerts first access to dismissal keys and draws new alerts in the frame that creates them. |
 | Translation | [i18n.rs](../crates/ui-egui/src/i18n.rs): `Language::tr` and `i18n::current` provide interface translation with English fallback. |
 | Automation | [control.rs](../crates/ui-egui/src/control.rs) implements the methods listed in [control-protocol.md](control-protocol.md), including dialog state and message inspection. |
+| Shared UI runtime | [framework.rs](../crates/ui-egui/src/framework.rs) hosts the `craft_ui` runtime and provides Escape helpers that also check the runtime's window-cancel intent. The root window runs `SheetApp.framework_dialogs` after GridCraft's own UI. [Update prompts](../crates/ui-egui/src/updates_ui.rs) use this shared `DialogHost`. |
 
-A shared frame with a `DialogSpec` or `ButtonRole` API is a possible future design. The existing
-form helper and custom action rows are the starting points for changes.
+Workbook forms and custom dialogs still use `SheetApp.dialog` and `dialogs::show`. A common
+frame for those forms with a `DialogSpec` or `ButtonRole` API is a possible future design.
 
 ### Automation is a separate path
 
@@ -124,11 +126,13 @@ and Cancel leaves the workbook open. A cancelled or failed save must not discard
 **Current implementation.** The shared `take_first_focus` helper from
 [PR #1331](https://github.com/storytold/gridcraft/pull/1331) focuses the first eligible text or
 number field and selects its value when focus arrives. Numeric fields update while typing.
-Custom bodies can manage focus themselves. `form_fields` uses a multiline editor for text
-fields whose key is `text`, while `ok_cancel` reads Enter with `key_pressed` without consuming
-it or checking multiline focus. [PR #1574](https://github.com/storytold/gridcraft/pull/1574)
-is open and addresses this for the note editor. `dialogs::show` handles Esc, and
-`message_box` reads Enter and Esc after it. Tab handling depends on the widgets and body.
+Custom bodies can manage focus themselves. `ok_cancel_enabled` checks that OK is enabled and
+consumes plain Enter on confirmation. `form_fields` uses a multiline editor for text fields
+whose key is `text`. The shared footer still lacks a multiline-focus check, and
+[PR #1574](https://github.com/storytold/gridcraft/pull/1574) is open for the note editor.
+`dialogs::show` handles Escape through the framework helper. An existing message box handles
+Enter and Escape before the underlying dialog and drains modified or repeated keypresses.
+Tab handling depends on the widgets and body.
 
 ## Localization and accessibility
 
@@ -176,10 +180,9 @@ results/errors rather than unexpectedly opening UI; explicit `ui.dialog` automat
 **Current implementation.** The generic command branch in `dialogs::show` runs `build_params`,
 closes on success, and normally retains the dialog on failure while setting `app.message`.
 Open Password clears the password on failure; Data Analysis can retain an overwrite question.
-Custom bodies must be checked individually; some invoke `run_or_alert` and manage closing
-themselves. This is not a uniform validation/close contract for every dialog. Because
-`widgets::message_box` can see the same Enter immediately afterwards,
-[#2189](https://github.com/storytold/gridcraft/issues/2189) remains an error-visibility gap.
+Custom bodies must be checked individually. Some invoke `run_or_alert` and manage closing
+themselves. The shared footer consumes the Enter that confirms the form so a new error message
+stays visible ([#2189](https://github.com/storytold/gridcraft/issues/2189)).
 
 ## Test requirements
 
@@ -202,6 +205,9 @@ should reach the expected focus or confirmation through input events.
 
 Existing examples to extend:
 
+- [dialog_focus.rs](../crates/ui-egui/tests/it/dialog_focus.rs) checks that failed Enter
+  confirmation leaves the error visible, repeated Enter leaves it open, and an existing
+  message handles Enter and Escape before the dialog underneath.
 - [zoom_dialog.rs](../crates/ui-egui/tests/it/zoom_dialog.rs) exercises button-driven and
   control-driven confirmation and verifies the workbook's zoom value.
   [dialog_confirm.rs](../crates/ui-egui/tests/it/dialog_confirm.rs) checks parameter conversion.
@@ -224,15 +230,15 @@ platform checks. A snapshot alone does not establish keyboard or error handling.
 
 ## Current gaps and tracked work
 
-Status was checked on 2026-11-15 against the baseline above. Recheck open work before changing
+Status was checked on 2026-12-04 against the baseline above. Recheck open work before changing
 shared dialog code.
 
 | Problem | Current main | Tracking | Target and verification |
 |---|---|---|---|
 | Form sizing and footer | The shared action row fits its buttons; default and minimum widths remain. | [#978](https://github.com/storytold/gridcraft/issues/978) (open), [PR #2094](https://github.com/storytold/gridcraft/pull/2094) (merged) | Test short and long forms and footer visibility at small viewport sizes. |
 | First-field focus | The shared helper focuses text and number fields; numeric edits update while typing. | [PR #1331](https://github.com/storytold/gridcraft/pull/1331) (merged) | Preserve typing immediately after open, selection of the old value and submission of the latest edit. |
-| Multiline Enter also confirms | `ok_cancel` reads Enter after the editor. | [PR #1574](https://github.com/storytold/gridcraft/pull/1574) (open) | Multiline owns newline; test text, open state and eventual confirmation. |
-| Enter hides a new error | Dialog and message box can read the same key in one frame. | [#2189](https://github.com/storytold/gridcraft/issues/2189) (open) | One event has one owner; assert message visibility after mouse and keyboard failure, then retry. |
+| Multiline Enter also confirms | The shared footer consumes plain Enter and has no multiline-focus check. | [PR #1574](https://github.com/storytold/gridcraft/pull/1574) (open) | Multiline owns newline; test text, open state and eventual confirmation. |
+| Enter hides a new error | The shared footer consumes the confirming Enter. Existing alerts handle dismissal before the underlying dialog. | [#2189](https://github.com/storytold/gridcraft/issues/2189) (closed) | Preserve error visibility for new confirmation paths, including key repeat, and test correction and retry. |
 | Generic field localization | Labels, choices and notes are localized at draw time. | [PR #2106](https://github.com/storytold/gridcraft/pull/2106) (merged) | Test translated labels together with unchanged IDs and submitted values. |
 | Broader dialog/message localization | Custom coverage is partial; the Save Changes prompt and message-box OK still use literal labels. | [PR #669](https://github.com/storytold/gridcraft/pull/669) (open) | Translate remaining interface text while preserving workbook text and automation. |
 | Button minimums, Save Changes default/order, label alignment | Padded labels, no shared role/minimum-width helper, custom Save Changes row and mixed field layouts. | [#2190](https://github.com/storytold/gridcraft/issues/2190) | Explicit roles, widths, platform order and consistent alignment; test each action and layout. These runtime changes are outside this document. |
@@ -260,5 +266,6 @@ the goals. For the discussion of cross-app UI component reuse, see
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-04 | minor | Refresh the source baseline and document framework hosting, RefEdit cancellation and the #2189 key-handling fix |
 | 2026-11-15 | minor | Refresh module and test paths, RefEdit and scripted confirmation, and the status of form layout, focus and localization work |
 | 2026-10-22 | major | Document GridCraft's existing paths, target rules, test requirements and open work for #2190; no runtime changes |
