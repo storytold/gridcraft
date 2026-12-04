@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use egui::accesskit::Role;
 use egui::{Event, Modifiers, OutputCommand, PointerButton};
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, Value};
 use gridcraft_ui_egui::{Services, SheetApp, grid};
@@ -50,6 +50,48 @@ fn copy_and_cut_publish_html_and_text_without_overwriting_rich_clipboard() {
         assert!(!h.output().platform_output.commands.iter().any(|c| matches!(c, OutputCommand::CopyText(_))));
         assert_eq!(h.state().session.clipboard.as_ref().map(|c| c.cut), Some(matches!(event, Event::Cut)));
     }
+}
+
+#[test]
+fn markdown_copy_from_command_search_writes_only_plain_text() {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let received = calls.clone();
+    let mut h = harness(Services {
+        copy_html: Some(Box::new(move |html, text| {
+            received.borrow_mut().push((html.to_string(), text.to_string()));
+            Ok(())
+        })),
+        ..Default::default()
+    });
+    h.input_mut().events.push(Event::Cut);
+    h.step();
+    assert!(h.state().session.clipboard.as_ref().is_some_and(|c| c.cut));
+    calls.borrow_mut().clear();
+
+    h.state_mut().open_dialog("commandSearch", json!({}));
+    h.run_steps(6);
+    h.input_mut().events.push(Event::Text("copy as markdown".into()));
+    h.run_steps(3);
+    assert_eq!(h.get_by_label_contains("Copy as Markdown Table").accesskit_node().role(), Role::Button);
+    h.key_press(egui::Key::Enter);
+    h.step();
+    assert!(
+        h.output()
+            .platform_output
+            .commands
+            .iter()
+            .any(|c| { matches!(c, OutputCommand::CopyText(text) if text == "| Name | Score |\n| --- | --- |\n| Ada | 42 |\n") })
+    );
+    assert!(h.state().dialog.is_none());
+    assert!(h.state().session.clipboard.is_none(), "the earlier cut cannot be pasted after the Markdown copy");
+    assert!(calls.borrow().is_empty(), "the Markdown table does not publish HTML");
+
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    let calls = calls.borrow();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, "Name\tScore\nAda\t42\n");
+    assert!(calls[0].0.contains("<table"));
 }
 
 #[test]
