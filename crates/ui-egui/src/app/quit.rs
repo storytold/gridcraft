@@ -266,6 +266,8 @@ impl SheetApp {
         let scope = if quitting { CloseScope::Quit } else { CloseScope::Close };
         self.unsaved_prompt = Some(UnsavedPrompt { doc, window: self.ui_window(), quitting });
         self.framework_dialogs.open(UnsavedChangesDialog::new(scope, title).document_wording(true));
+        // A replaced question leaves a Cancel result; it is not the new question's answer.
+        let _ = self.framework_dialogs.take::<UnsavedChangesDialog>();
     }
 
     fn promote_unsaved_to_quit(&mut self) {

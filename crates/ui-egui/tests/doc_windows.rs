@@ -436,6 +436,20 @@ fn two_windows_on_one_workbook_show_their_own_sheet_and_each_others_edits() {
 }
 
 #[test]
+fn replacing_an_unsaved_question_keeps_the_new_answer() {
+    let mut desk = Desk::new(false);
+    desk.app.run("cell.set", json!({"cell": "A1", "input": "2"})).unwrap();
+    desk.frames(2);
+    desk.app.open_dialog("saveChanges", json!({}));
+    desk.frames(2);
+    desk.app.open_dialog("saveChanges", json!({}));
+    desk.frames(2);
+    assert!(desk.app.unsaved_prompt.is_some(), "the replaced question's cancel is not the new answer");
+    desk.answer(SaveAnswer::DontSave);
+    assert!(desk.app.session.documents().is_empty(), "the new answer closes the workbook");
+}
+
+#[test]
 fn a_dialog_stays_with_its_window_across_a_switch() {
     let mut desk = Desk::new(true);
     let (w1, w2) = two_windows_on_one_workbook(&mut desk);
