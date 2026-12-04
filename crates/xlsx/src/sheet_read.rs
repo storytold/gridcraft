@@ -585,7 +585,18 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
         }
         sheet.print.page_order = ps.page_order.as_deref().and_then(PageOrder::parse).unwrap_or_default();
         sheet.print.first_page_number = if ps.use_first_page_number.unwrap_or(false) { ps.first_page_number } else { None };
-        if let Some(p) = ps.paper_size.and_then(paper_name) {
+        let dimensions = ps
+            .paper_width
+            .as_deref()
+            .and_then(crate::tables::paper_dimension_pt)
+            .zip(ps.paper_height.as_deref().and_then(crate::tables::paper_dimension_pt));
+        // OOXML gives a complete custom size precedence over the paper ID. An unknown custom
+        // size cannot be represented by this model; leave the default rather than use the ID.
+        let paper = match dimensions {
+            Some((w, h)) => gridcraft_model::paper::for_size(w, h),
+            None => ps.paper_size.and_then(paper_name),
+        };
+        if let Some(p) = paper {
             sheet.print.paper = p.to_string();
         }
         if let Some(s) = ps.scale {
@@ -1180,6 +1191,25 @@ fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, cf_kept_cells: &mut u64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_paper_dimensions_take_precedence_over_the_id() {
+        let mut sheet = Sheet::new("S");
+        let mut print = craft_xlsx::Print {
+            setup: Some(craft_xlsx::PageSetup {
+                paper_size: Some(9),
+                paper_width: Some("140.315pc".into()),
+                paper_height: Some("198.6617pi".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        apply_craft_print(&print, false, &mut sheet);
+        assert_eq!(sheet.print.paper, "A1");
+        print.setup.as_mut().unwrap().paper_width = None;
+        apply_craft_print(&print, false, &mut sheet);
+        assert_eq!(sheet.print.paper, "A4");
+    }
 
     #[test]
     fn shared_formula_budget_stops_expansion() {
