@@ -258,6 +258,15 @@ pub(crate) fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
 pub(crate) fn str_param<'a>(p: &'a Json, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Json::as_str)
 }
+/// The region a command reads or writes CSV text in: its `region` param (a tag like `"pt-BR"`),
+/// or canonical en-US without one, so scripts and the control channel read and write the same
+/// text on every machine. Only the interface passes the session region (File › Open, Save As).
+pub(crate) fn region_param(cmd: &str, p: &Json) -> Result<&'static gridcraft_core::Region> {
+    match str_param(p, "region") {
+        None => Ok(gridcraft_core::region::default_region()),
+        Some(tag) => gridcraft_core::region::find(tag).ok_or_else(|| bad(cmd, format!("unknown region `{tag}`"))),
+    }
+}
 pub(crate) fn f64_param(p: &Json, key: &str) -> Option<f64> {
     p.get(key).and_then(Json::as_f64)
 }

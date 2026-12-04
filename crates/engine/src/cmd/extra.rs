@@ -207,18 +207,18 @@ pub fn specs() -> Vec<CommandSpec> {
             "From Text/CSV",
             ["Data", "Get & Transform Data"],
             None,
-            "{path | text, delimiter?: one character (comma, semicolon or tab picked by the text without it; a JSON array of objects is read as records only without it), sheet?: new sheet name, at?: cell, `Sheet!`-qualified or on the active sheet} → imports into a new sheet as a table, or with `at` pastes the columns there (no table), keeping the number formats the reader gives dates, percents and currency",
+            "{path | text, delimiter?: one character (comma, semicolon or tab picked by the text without it; a JSON array of objects is read as records only without it), sheet?: new sheet name, at?: cell, `Sheet!`-qualified or on the active sheet, region?: \"pt-BR\" to read numbers and dates in that region (canonical en-US without it)} → imports into a new sheet as a table, or with `at` pastes the columns there (no table), keeping the number formats the reader gives dates, percents and currency",
             has_doc,
-            from_csv
+            |s, p| from_csv(s, p, "data.fromTextCsv")
         ),
         cmd!(
             "data.getData",
             "Get Data",
             ["Data", "Get & Transform Data"],
             None,
-            "{path | text} (CSV/TSV/JSON array of objects) → new sheet table",
+            "{path | text, region?: \"pt-BR\"} (CSV/TSV/JSON array of objects; CSV numbers and dates in `region`, canonical en-US without it) → new sheet table",
             has_doc,
-            from_csv
+            |s, p| from_csv(s, p, "data.getData")
         ),
         cmd!(
             "data.fromTableRange",

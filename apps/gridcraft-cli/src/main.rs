@@ -1,12 +1,12 @@
 //! Headless GridCraft.
 //!
 //! ```text
-//! gridcraft-cli info <file> [--json]
-//! gridcraft-cli convert <in> <out> [--sheet NAME]
-//! gridcraft-cli eval <formula> [--in FILE] [--sheet S] [--cell A1] [--json]
-//! gridcraft-cli cat <file> [--range A1:D20] [--sheet S] [--formulas] [--csv]
+//! gridcraft-cli info <file> [--region TAG] [--json]
+//! gridcraft-cli convert <in> <out> [--sheet NAME] [--region TAG]
+//! gridcraft-cli eval <formula> [--in FILE] [--sheet S] [--cell A1] [--region TAG] [--json]
+//! gridcraft-cli cat <file> [--range A1:D20] [--sheet S] [--formulas] [--csv] [--region TAG]
 //! gridcraft-cli check <file-or-dir>... [--json] [--tolerance 1e-9] [--max-report N]
-//! gridcraft-cli run [--in FILE | --sample NAME] [--cmd 'id={json}']... [--script FILE.jsonl] [--out FILE] [--print RANGE] [--quiet]
+//! gridcraft-cli run [--in FILE | --sample NAME] [--cmd 'id={json}']... [--script FILE.jsonl] [--out FILE] [--print RANGE] [--region TAG] [--quiet]
 //! gridcraft-cli commands [--json] [--search X]
 //! gridcraft-cli functions [--json] [--search X] [--category C]
 //! gridcraft-cli mcp [--connect PORT] [--in FILE | --sample NAME]
@@ -14,6 +14,10 @@
 //! gridcraft-cli sandbox-check [--read PATH]... [--exec PATH]... [-- PROGRAM ARGS...]
 //! gridcraft-cli version | --version
 //! ```
+//!
+//! `--region TAG` (`pt-BR`, `en-US`…) is the region typed numbers are read in (without it, the
+//! system's) and a CSV is read and written in (without it, canonical en-US, so scripts get the
+//! same result on every machine).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
@@ -37,14 +41,15 @@ use gridcraft_engine::Session;
 use serde_json::{Value, json};
 
 const USAGE: &str = "usage:
-  gridcraft-cli info <file> [--json]                      sheets, used ranges, tables, charts, names
-  gridcraft-cli convert <in> <out> [--sheet NAME]         xlsx/csv/tsv/json/html/pdf by extension
-  gridcraft-cli eval <formula> [--in FILE] [--sheet S] [--cell A1] [--json]
-  gridcraft-cli cat <file> [--range A1:D20] [--sheet S] [--formulas] [--csv]
+  gridcraft-cli info <file> [--region TAG] [--json]       sheets, used ranges, tables, charts, names
+  gridcraft-cli convert <in> <out> [--sheet NAME] [--region TAG]
+                     xlsx/csv/tsv/json/html/pdf by extension
+  gridcraft-cli eval <formula> [--in FILE] [--sheet S] [--cell A1] [--region TAG] [--json]
+  gridcraft-cli cat <file> [--range A1:D20] [--sheet S] [--formulas] [--csv] [--region TAG]
   gridcraft-cli check <file-or-dir>... [--json] [--tolerance 1e-9] [--max-report N]
                      cached-value calc oracle + XLSX round-trip fidelity (exit 1 on any difference)
   gridcraft-cli run [--in FILE | --sample NAME] [--cmd 'id={json}']... [--script FILE.jsonl]
-                     [--out FILE] [--print RANGE] [--quiet]
+                     [--out FILE] [--print RANGE] [--region TAG] [--quiet]
                      a script line is id={json} or {\"command\": \"id\", \"params\": {…}};
                      blank lines and lines starting with # or // are skipped
   gridcraft-cli commands [--json] [--search X]
@@ -53,7 +58,9 @@ const USAGE: &str = "usage:
   gridcraft-cli send <port> <method> [json]
   gridcraft-cli sandbox-check [--read PATH]... [--exec PATH]... [-- PROGRAM ARGS...]
                      whether this system confines programs (no program: a confined self-test)
-  gridcraft-cli version";
+  gridcraft-cli version
+  --region TAG       region (pt-BR, en-US…) typed numbers are read in (default: the system's)
+                     and CSV is read and written in (default: en-US)";
 
 /// stdout went away. A reader that stopped early (a closed pipe) ends the program quietly; any
 /// other write error is reported.
@@ -199,8 +206,21 @@ fn exec(s: &mut Session, id: &str, params: Value) -> Result<Value, String> {
 }
 
 fn open(path: &str) -> Result<Session, String> {
+    open_in(path, None)
+}
+
+/// Opens `path`. With a `region` (an explicit `--region`) a CSV is read in it and the session
+/// shows it; without one, a CSV is read in canonical en-US.
+fn open_in(path: &str, region: Option<&'static gridcraft_engine::core::Region>) -> Result<Session, String> {
     let mut s = Session::new();
-    exec(&mut s, "file.open", json!({"path": path}))?;
+    let params = match region {
+        Some(region) => {
+            s.set_region(region);
+            json!({"path": path, "region": region.tag})
+        }
+        None => json!({"path": path}),
+    };
+    exec(&mut s, "file.open", params)?;
     Ok(s)
 }
 
@@ -208,6 +228,32 @@ fn blank() -> Session {
     let mut s = Session::new();
     s.new_workbook();
     s
+}
+
+/// The region `--region` names, or the system locale without it; an unknown tag is an error.
+fn region_arg(a: &Args) -> Result<&'static gridcraft_engine::core::Region, String> {
+    let Some(tag) = a.opt("region") else {
+        return Ok(gridcraft_engine::core::region::system());
+    };
+    gridcraft_engine::core::region::find(tag).ok_or_else(|| {
+        let known: Vec<&str> = gridcraft_engine::core::region::all().iter().map(|r| r.tag).collect();
+        format!("unknown region {tag:?} (use one of {})", known.join(", "))
+    })
+}
+
+/// The region an explicit `--region` names, which CSV text is read and written in; `None`
+/// without it, for canonical en-US.
+fn csv_region(a: &Args) -> Result<Option<&'static gridcraft_engine::core::Region>, String> {
+    if a.opt("region").is_none() {
+        return Ok(None);
+    }
+    region_arg(a).map(Some)
+}
+
+/// Applies `--region`, or the system locale without it, to the session and its open document.
+fn apply_region(s: &mut Session, a: &Args) -> Result<(), String> {
+    s.set_region(region_arg(a)?);
+    Ok(())
 }
 
 fn activate_sheet(s: &mut Session, sheet: Option<&str>) -> Result<(), String> {
@@ -272,10 +318,10 @@ fn csv_field(s: &str, delim: char) -> String {
 // ---------------------------------------------------------------- subcommands
 
 fn info(args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &[], &["json"])?;
+    let a = Args::parse(args, &["region"], &["json"])?;
     let path = a.pos(0, "<file>")?;
     a.no_extra(1)?;
-    let mut s = open(path)?;
+    let mut s = open_in(path, csv_region(&a)?)?;
     let v = exec(&mut s, "document.inspect", json!({}))?;
     if a.has("json") {
         outln!("{}", pretty(&v));
@@ -313,7 +359,7 @@ fn info(args: &[String]) -> Result<(), String> {
 }
 
 fn convert(args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &["sheet"], &[])?;
+    let a = Args::parse(args, &["sheet", "region"], &[])?;
     let input = a.pos(0, "<in>")?;
     let out = a.pos(1, "<out>")?;
     a.no_extra(2)?;
@@ -321,7 +367,8 @@ fn convert(args: &[String]) -> Result<(), String> {
     if !pdf && gridcraft_engine::io::FileKind::from_path(out).is_none() {
         return Err(format!("{out}: unknown output format (use .xlsx, .csv, .tsv, .json, .html or .pdf)"));
     }
-    let mut s = open(input)?;
+    let region = csv_region(&a)?;
+    let mut s = open_in(input, region)?;
     activate_sheet(&mut s, a.opt("sheet"))?;
     if pdf {
         let result = exec(&mut s, "file.exportPdf", json!({"path": out}))?;
@@ -332,20 +379,22 @@ fn convert(args: &[String]) -> Result<(), String> {
         eprintln!("Warning: {warning}");
     }
     let d = s.doc().map_err(|e| e.to_string())?;
-    let bytes = gridcraft_engine::io::save_file_bytes(&d.wb, out).map_err(|e| e.to_string())?;
+    let region = region.unwrap_or_else(gridcraft_engine::core::region::default_region);
+    let bytes = gridcraft_engine::io::save_file_bytes(&d.wb, out, region).map_err(|e| e.to_string())?;
     gridcraft_engine::io::write_file(out, &bytes).map_err(|e| e.to_string())?;
     eprintln!("wrote {out} ({} bytes)", bytes.len());
     Ok(())
 }
 
 fn eval(args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &["in", "sheet", "cell"], &["json"])?;
+    let a = Args::parse(args, &["in", "sheet", "cell", "region"], &["json"])?;
     let formula = a.pos(0, "<formula>")?;
     a.no_extra(1)?;
     let mut s = match a.opt("in") {
-        Some(p) => open(p)?,
+        Some(p) => open_in(p, csv_region(&a)?)?,
         None => blank(),
     };
+    apply_region(&mut s, &a)?;
     activate_sheet(&mut s, a.opt("sheet"))?;
     let formula = if formula.starts_with('=') { formula.to_string() } else { format!("={formula}") };
     let mut p = json!({"formula": formula});
@@ -409,10 +458,10 @@ fn print_range(s: &mut Session, range: Option<&str>, sheet: Option<&str>, formul
 }
 
 fn cat(args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &["range", "sheet"], &["formulas", "csv"])?;
+    let a = Args::parse(args, &["range", "sheet", "region"], &["formulas", "csv"])?;
     let path = a.pos(0, "<file>")?;
     a.no_extra(1)?;
-    let mut s = open(path)?;
+    let mut s = open_in(path, csv_region(&a)?)?;
     print_range(&mut s, a.opt("range"), a.opt("sheet"), a.has("formulas"), a.has("csv"))
 }
 
@@ -448,11 +497,11 @@ fn parse_command(text: &str) -> Result<Option<(String, Value)>, String> {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &["in", "sample", "cmd", "script", "out", "print", "sheet"], &["quiet", "csv", "formulas"])?;
+    let a = Args::parse(args, &["in", "sample", "cmd", "script", "out", "print", "sheet", "region"], &["quiet", "csv", "formulas"])?;
     a.no_extra(0)?;
     let mut s = match (a.opt("in"), a.opt("sample")) {
         (Some(_), Some(_)) => return Err("give --in or --sample, not both".into()),
-        (Some(p), None) => open(p)?,
+        (Some(p), None) => open_in(p, csv_region(&a)?)?,
         (None, Some(name)) => {
             let mut s = Session::new();
             exec(&mut s, "file.new", json!({"sample": name}))?;
@@ -460,6 +509,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         (None, None) => blank(),
     };
+    apply_region(&mut s, &a)?;
     let quiet = a.has("quiet");
     let mut step = 0usize;
     for (name, value) in &a.opts {
@@ -486,7 +536,11 @@ fn run(args: &[String]) -> Result<(), String> {
         }
     }
     if let Some(out) = a.opt("out") {
-        let r = exec(&mut s, "file.save", json!({"path": out}))?;
+        let params = match csv_region(&a)? {
+            Some(region) => json!({"path": out, "region": region.tag}),
+            None => json!({"path": out}),
+        };
+        let r = exec(&mut s, "file.save", params)?;
         eprintln!("wrote {out} ({} bytes)", r["bytes"]);
     }
     for (name, range) in &a.opts {
@@ -665,6 +719,21 @@ mod tests {
         );
     }
 
+    /// The region is set before the file is read, so a CSV's numbers are read in it.
+    #[test]
+    fn a_file_opens_in_the_requested_region() {
+        let dir = std::env::temp_dir().join(format!("gc-cli-region-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("br.csv");
+        std::fs::write(&path, "valor;data\n1.234,56;25/09/2026\n").unwrap();
+        let pt = gridcraft_engine::core::region::find("pt-BR").unwrap();
+        let s = open_in(path.to_str().unwrap(), Some(pt)).unwrap();
+        let wb = &s.active().unwrap().wb;
+        let a2 = wb.sheets[0].value(gridcraft_engine::core::CellRef::parse("A2").unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(a2, gridcraft_engine::core::Value::Number(1234.56));
+    }
+
     #[test]
     fn value_texts() {
         assert_eq!(value_text(&json!(6.0)), "6");
@@ -699,7 +768,9 @@ mod tests {
         let output = dir.join("links.pdf");
         let mut s = blank();
         s.execute("insert.link", json!({"cell": "A1", "target": "https://example.org"})).unwrap();
-        let bytes = gridcraft_engine::io::save_file_bytes(&s.doc().unwrap().wb, input.to_str().unwrap()).unwrap();
+        let bytes =
+            gridcraft_engine::io::save_file_bytes(&s.doc().unwrap().wb, input.to_str().unwrap(), gridcraft_engine::core::region::default_region())
+                .unwrap();
         gridcraft_engine::io::write_file(input.to_str().unwrap(), &bytes).unwrap();
         convert(&[input.to_string_lossy().into_owned(), output.to_string_lossy().into_owned()]).unwrap();
         let pdf = std::fs::read(&output).unwrap();

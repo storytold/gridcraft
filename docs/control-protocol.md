@@ -73,6 +73,8 @@ connection; nothing sent after it runs. Blank lines are skipped.
 | `ui.resize` / `ui.focus` | `{width, height}` | Window control |
 | `app.open` / `app.save` / `app.quit` | `{path, password?}` / `{path?}` | Files and lifetime. `password` opens a password-protected workbook; without it, such a workbook returns an error (never a dialog) |
 
+Commands that read or write CSV (`file.open`, `file.save`, `file.saveAs`, `file.saveBytes`, `file.exportCsv`, `data.fromTextCsv`, `data.getData`) use canonical en-US numbers and dates unless their params carry `region`, a locale tag such as `"pt-BR"`; an unknown tag is an error.
+
 ### Screenshot budgets
 
 `ui.screenshot` keeps up to four requests outstanding. Each admitted request reserves the largest

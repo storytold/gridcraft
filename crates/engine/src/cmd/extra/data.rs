@@ -157,7 +157,8 @@ fn too_many_cells() -> EngineError {
     EngineError::Other(format!("The data is too large to import ({MAX_IMPORT_CELLS} cells at most)."))
 }
 
-pub(super) fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
+/// `cmd` is the id of the command being run, so a bad `region` names it.
+pub(super) fn from_csv(s: &mut Session, p: &Json, cmd: &str) -> Result<Json> {
     let bytes = if let Some(t) = str_param(p, "text") {
         t.as_bytes().to_vec()
     } else if let Some(path) = str_param(p, "path") {
@@ -183,6 +184,7 @@ pub(super) fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
         delimiter: delimiter.unwrap_or(0),
         date_system: s.doc()?.wb.date_system,
         max_used_cells: Some(MAX_IMPORT_CELLS),
+        region: crate::cmd::region_param(cmd, p)?,
         ..Default::default()
     };
     // The cell limit is enforced while parsing, before an oversized file is stored.
@@ -368,7 +370,13 @@ pub(super) fn from_table_range(s: &mut Session, p: &Json) -> Result<Json> {
     let sh = d.wb.active().ok_or(EngineError::NoDocument)?;
     let r = if r.is_single() { crate::selection::current_region(sh, r.start) } else { r };
     let text = crate::display::range_text(&d.wb, d.wb.active_sheet(), r);
-    from_csv(s, &json!({"text": text, "delimiter": "\t", "sheet": format!("{} (2)", sh.name).chars().take(31).collect::<String>()}))
+    // The copied text is shown in the workbook's region, so it is read back in it.
+    let region = d.wb.region.tag;
+    from_csv(
+        s,
+        &json!({"text": text, "delimiter": "\t", "region": region, "sheet": format!("{} (2)", sh.name).chars().take(31).collect::<String>()}),
+        "data.fromTableRange",
+    )
 }
 
 pub(super) fn queries(s: &mut Session, _: &Json) -> Result<Json> {

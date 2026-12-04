@@ -153,6 +153,9 @@ impl SheetApp {
             self.open_switch_windows = true;
             return;
         }
+        // A menu-style open or save reads and writes CSV text in the session region; programmatic
+        // callers of `run` (scripts, the control channel) stay canonical en-US unless they name one.
+        let params = if matches!(id, "file.open" | "file.save" | "file.saveAs" | "file.exportCsv") { self.in_session_region(params) } else { params };
         // A menu-style save that would lose something asks first; programmatic callers of `run`
         // get `warnings` in the result instead.
         if matches!(id, "file.save" | "file.saveAs") && self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() }) {
@@ -164,6 +167,17 @@ impl SheetApp {
             Err(e) => self.alert(e),
             Ok(_) => {}
         }
+    }
+
+    /// `params` with the session region as `region`, unless they name one.
+    pub(crate) fn in_session_region(&self, params: Json) -> Json {
+        let mut params = if params.is_object() { params } else { json!({}) };
+        if let Some(map) = params.as_object_mut()
+            && !map.contains_key("region")
+        {
+            map.insert("region".into(), json!(self.session.region().tag));
+        }
+        params
     }
 
     /// Runs AutoSum on the active cell without entering it (`enter: false`) and points the
@@ -312,6 +326,24 @@ impl SheetApp {
                 Ok(json!({"language": i18n::Language::Ja}))
             }
             "ui.quickAnalysis" => crate::quick_analysis::toggle(self, p.get("open").and_then(Json::as_bool)),
+            "app.region.set" => {
+                // `{"region": "pt-BR"}`; `tag` is accepted as an alias. The region is what typed
+                // numbers and displayed number formats use, and documents opened later inherit it.
+                let tag = p.get("region").or_else(|| p.get("tag")).and_then(Json::as_str).unwrap_or("");
+                match gridcraft_engine::core::region::find(tag) {
+                    Some(region) => {
+                        // An open draft is read in the region it was typed in.
+                        self.settle_drafts().map(|()| {
+                            self.session.set_region(region);
+                            json!({"region": region.tag})
+                        })
+                    }
+                    None => {
+                        let known: Vec<&str> = gridcraft_engine::core::region::all().iter().map(|r| r.tag).collect();
+                        Err(format!("unknown region {tag:?} (use one of {})", known.join(", ")))
+                    }
+                }
+            }
             "ui.backstage" => {
                 // `{"page": "info"}` opens File › Info; `{"page": "close"}` returns to the sheet.
                 match p.get("page").and_then(Json::as_str).map(str::trim) {

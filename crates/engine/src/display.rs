@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_model::{Sheet, Workbook};
-use gridcraft_numfmt::{Formatted, NumberFormat, format_value, format_value_full};
+use gridcraft_numfmt::{Formatted, NumberFormat, format_value_full_in, format_value_in};
 
 /// Parsed number formats are cached by code.
 pub(crate) fn parsed(code: &str) -> NumberFormat {
@@ -38,16 +38,33 @@ pub fn number_format(code: &str) -> NumberFormat {
     parsed(code)
 }
 
-/// Formats a value with a format code.
+/// Formats a value with a format code, writing separators as the workbook's region does.
 pub fn format(v: &Value, code: &str, wb: &Workbook) -> Formatted {
-    format_value(v, &parsed(code), wb.date_system)
+    format_value_in(v, &parsed(code), wb.date_system, wb.region)
+}
+
+/// Formats a value with a format code written the way `wb`'s region writes it (`#.##0,00` in
+/// `pt-BR`), as the Format Cells field holds it while it is being edited.
+pub fn format_regional(v: &Value, code: &str, wb: &Workbook) -> Formatted {
+    format_value_in(v, &NumberFormat::parse_in(code, wb.region), wb.date_system, wb.region)
+}
+
+/// The format code as `region` writes it (`#.##0,00` in `pt-BR`), for editing.
+pub fn regional_code(code: &str, region: &gridcraft_core::Region) -> String {
+    gridcraft_numfmt::regional_code(code, region)
+}
+
+/// The canonical en-US spelling of a format code typed with `region`'s separators, which is what
+/// a workbook stores and what [`NumberFormat::parse`] reads.
+pub fn canonical_code(code: &str, region: &gridcraft_core::Region) -> String {
+    gridcraft_numfmt::canonical_code(code, region)
 }
 
 /// Whether typing `t` back into a General cell would not give the text `t` again (it would parse
 /// as a number, boolean, error, date or formula, or lose a leading apostrophe). Such text is shown
 /// for editing with a leading `'`, as Excel does for text carrying a quote prefix, so that
 /// committing the editor unchanged keeps the cell as text.
-fn text_needs_quote_prefix(t: &str, sys: gridcraft_core::date::DateSystem) -> bool {
+fn text_needs_quote_prefix(t: &str, sys: gridcraft_core::date::DateSystem, region: &gridcraft_core::Region) -> bool {
     if t.is_empty() {
         return false;
     }
@@ -63,7 +80,7 @@ fn text_needs_quote_prefix(t: &str, sys: gridcraft_core::date::DateSystem) -> bo
     {
         return true;
     }
-    !matches!(gridcraft_core::parse::parse_input(t, sys).value, Value::Text(ref x) if x.as_ref() == t)
+    !matches!(gridcraft_core::parse::parse_input_in(t, sys, region).value, Value::Text(ref x) if x.as_ref() == t)
 }
 
 /// What the cell editor and the formula bar start from. Same as `Cell::input_text`, except that a
@@ -77,16 +94,22 @@ pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     if let Value::Text(t) = &cell.value
         && cell.formula.is_none()
         && wb.styles.get(cell.style).num_fmt.as_str() != "@"
-        && text_needs_quote_prefix(t, wb.date_system)
+        && text_needs_quote_prefix(t, wb.date_system, wb.region)
     {
         return format!("'{raw}");
     }
     let Value::Number(n) = &cell.value else { return raw };
     let code = wb.styles.get(cell.style).num_fmt.as_str();
-    if cell.formula.is_some() || !parsed(code).is_date() {
+    if cell.formula.is_some() {
         return raw;
     }
-    let reads_back = |s: &str| matches!(gridcraft_core::parse::parse_input(s, wb.date_system).value, Value::Number(m) if (m - n).abs() < 1e-9);
+    if !parsed(code).is_date() {
+        // `raw` writes a constant number with the canonical `.`, while the editor's text is read
+        // back in the workbook's region, so it gets the region's decimal (it has no grouping).
+        return if wb.region.decimal == '.' { raw } else { raw.replace('.', &wb.region.decimal.to_string()) };
+    }
+    let reads_back =
+        |s: &str| matches!(gridcraft_core::parse::parse_input_in(s, wb.date_system, wb.region).value, Value::Number(m) if (m - n).abs() < 1e-9);
     let shown = format(&cell.value, code, wb).text;
     if reads_back(&shown) {
         return shown;
@@ -135,18 +158,29 @@ pub fn cell_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
 /// A cell's value with its number format applied, independent of column width: no `#####`
 /// and no General narrowing (Save As CSV/Text writes this). Formulas give their result. A number
 /// shown as General (also through a coloured or sectioned General, or a Text format) is written
-/// as [`format_value_full`] writes it, never with an exponent: `&`'s 15 significant digits below
+/// as [`gridcraft_numfmt::format_value_full`] writes it, never with an exponent: `&`'s 15 significant digits below
 /// 1E+15 (`124412140710`, not `1.24412E+11`), the shortest round-trip digits from 1E+15 (every
 /// integer below 1e16 exactly). Excel writes the cell display.
 pub fn value_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
-    value_text_of(wb, sheet, c, &sheet.value(c))
+    value_text_in(wb, sheet, c, &gridcraft_core::region::EN_US)
+}
+
+/// [`value_text`] with the separators of `region` (`1234,5` in `pt-BR`), as Save As CSV/Text
+/// writes a workbook in its region.
+pub fn value_text_in(wb: &Workbook, sheet: &Sheet, c: CellRef, region: &gridcraft_core::Region) -> String {
+    value_text_of_in(wb, sheet, c, &sheet.value(c), region)
 }
 
 /// [`value_text`] of a value given apart from the cell (a formula's result not yet stored),
 /// through the cell's number format.
 pub(crate) fn value_text_of(wb: &Workbook, sheet: &Sheet, c: CellRef, v: &Value) -> String {
+    value_text_of_in(wb, sheet, c, v, &gridcraft_core::region::EN_US)
+}
+
+/// [`value_text_of`] with the separators of `region`.
+fn value_text_of_in(wb: &Workbook, sheet: &Sheet, c: CellRef, v: &Value, region: &gridcraft_core::Region) -> String {
     let style = wb.styles.get(sheet.style_id(c));
-    with_fill_space(format_value_full(v, &parsed(style.num_fmt.as_str()), wb.date_system))
+    with_fill_space(format_value_full_in(v, &parsed(style.num_fmt.as_str()), wb.date_system, region))
 }
 
 /// A cell's value through its number format, General at the 11-character cell width.
