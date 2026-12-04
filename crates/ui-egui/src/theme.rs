@@ -41,6 +41,8 @@ pub use font_setup::{
 use font_setup::{candidates, craft_font_faces, font_definitions_impl, try_load};
 #[cfg(test)]
 pub(crate) use font_setup::{drop_unparseable_fonts, font_parses};
+#[cfg(all(test, unix, not(target_os = "macos")))]
+use font_setup::{find_font_files, found_elsewhere, linux_file_name};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tokens {

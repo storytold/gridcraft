@@ -62,6 +62,8 @@ pub const MATH_ITALIC: &str = "math-italic";
 
 pub const MATH_BOLD: &str = "math-bold";
 
+const ROLES: [&str; 11] = [UI, UI_BOLD, CELL, CELL_BOLD, CELL_ITALIC, CELL_BOLD_ITALIC, SERIF, MONO, MATH, MATH_ITALIC, MATH_BOLD];
+
 pub fn ui_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(UI.into()))
 }
@@ -444,6 +446,113 @@ pub(super) fn candidates(role: &str) -> Vec<(String, u32)> {
     v
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) type FoundFonts = std::collections::BTreeMap<String, Vec<String>>;
+
+#[cfg(all(unix, not(target_os = "macos")))]
+const MAX_SEARCH_DEPTH: usize = 12;
+
+#[cfg(all(unix, not(target_os = "macos")))]
+const MAX_SEARCH_ENTRIES: usize = 50_000;
+
+/// File name of a candidate in a fixed Linux folder; `None` for macOS and Windows candidates.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn linux_file_name(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/usr/share/fonts/").or_else(|| path.strip_prefix("/usr/local/share/fonts/"))?;
+    rest.rsplit('/').next().filter(|name| !name.is_empty())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+struct FontSearch<'a> {
+    wanted: &'a std::collections::BTreeSet<&'a str>,
+    found: FoundFonts,
+    seen: std::collections::HashMap<std::path::PathBuf, usize>,
+    entries: usize,
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl FontSearch<'_> {
+    fn dir(&mut self, dir: &std::path::Path, depth: usize) {
+        if self.entries >= MAX_SEARCH_ENTRIES {
+            return;
+        }
+        let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if self.seen.get(&key).is_some_and(|&prev| prev <= depth) {
+            return;
+        }
+        self.seen.insert(key, depth);
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let budget = MAX_SEARCH_ENTRIES.saturating_sub(self.entries);
+        let mut items: Vec<(std::path::PathBuf, Option<std::fs::FileType>)> =
+            entries.flatten().take(budget).map(|e| (e.path(), e.file_type().ok())).collect();
+        self.entries += items.len();
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        for (path, ft) in items {
+            let follow = ft.as_ref().is_none_or(std::fs::FileType::is_symlink);
+            let name = path.file_name().and_then(std::ffi::OsStr::to_str).filter(|n| self.wanted.contains(n));
+            if let (Some(name), Some(full)) = (name, path.to_str())
+                && if follow { path.is_file() } else { ft.as_ref().is_some_and(std::fs::FileType::is_file) }
+            {
+                let list = self.found.entry(name.to_owned()).or_default();
+                if !list.iter().any(|p| p == full) {
+                    list.push(full.to_owned());
+                }
+            } else if depth < MAX_SEARCH_DEPTH && if follow { path.is_dir() } else { ft.as_ref().is_some_and(std::fs::FileType::is_dir) } {
+                self.dir(&path, depth + 1);
+            }
+        }
+    }
+}
+
+/// Files under `roots` (subfolders included) named in `wanted`. Lists folders only without opening
+/// font files; canonical paths prevent symlink cycles and entry counts are bounded.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn find_font_files(roots: &[std::path::PathBuf], wanted: &std::collections::BTreeSet<&str>) -> FoundFonts {
+    let mut search = FontSearch { wanted, found: FoundFonts::new(), seen: std::collections::HashMap::new(), entries: 0 };
+    for root in roots {
+        search.dir(root, 0);
+    }
+    search.found
+}
+
+/// Where `found` has the files `fixed` names for Linux, in `fixed`'s order of preference, excluding
+/// exact paths already tried in `fixed`.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn found_elsewhere(fixed: &[(String, u32)], found: &FoundFonts) -> Vec<(String, u32)> {
+    let mut names: Vec<&str> = Vec::new();
+    let mut out = Vec::new();
+    for (path, index) in fixed {
+        let Some(name) = linux_file_name(path).filter(|name| !names.contains(name)) else { continue };
+        names.push(name);
+        out.extend(found.get(name).into_iter().flatten().filter(|p| !fixed.iter().any(|(f, _)| f == *p)).map(|p| (p.clone(), *index)));
+    }
+    out
+}
+
+/// Role font files found under the system's font directories, scanned once per process (fonts
+/// installed mid-session are seen on the next launch).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn system_font_files() -> &'static FoundFonts {
+    static FOUND: std::sync::OnceLock<FoundFonts> = std::sync::OnceLock::new();
+    FOUND.get_or_init(|| {
+        let lists: Vec<Vec<(String, u32)>> = ROLES.iter().map(|role| candidates(role)).collect();
+        let wanted = lists.iter().flatten().filter_map(|(path, _)| linux_file_name(path)).collect();
+        find_font_files(&craft_font_catalog::font_dirs(&craft_font_catalog::FontEnv::from_process()), &wanted)
+    })
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn load_found_elsewhere(fixed: &[(String, u32)]) -> Option<FontData> {
+    let elsewhere = found_elsewhere(fixed, system_font_files());
+    let refs: Vec<(&str, u32)> = elsewhere.iter().map(|(p, i)| (p.as_str(), *i)).collect();
+    try_load(&refs)
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn load_found_elsewhere(_fixed: &[(String, u32)]) -> Option<FontData> {
+    None
+}
+
 /// Builds the font set from system fonts (with egui's defaults as fallback), with the default
 /// (non-Japanese) Han order. Never reads the host locale, so tests and snapshots are stable.
 pub fn font_definitions() -> FontDefinitions {
@@ -513,7 +622,7 @@ pub(super) fn font_definitions_impl(
         Vec::new()
     };
     let hack = fonts.font_data.contains_key(HACK).then_some(HACK);
-    for role in [UI, UI_BOLD, CELL, CELL_BOLD, CELL_ITALIC, CELL_BOLD_ITALIC, SERIF, MONO, MATH, MATH_ITALIC, MATH_BOLD] {
+    for role in ROLES {
         let chain = build_role_chain(&mut fonts, role, &base_prop, &base_mono, &fallback, hack, system);
         fonts.families.insert(FontFamily::Name(role.into()), chain);
         bound.push(role.to_string());
@@ -564,7 +673,7 @@ fn build_role_chain(
     let paths = candidates(role);
     let refs: Vec<(&str, u32)> = paths.iter().map(|(p, i)| (p.as_str(), *i)).collect();
     let mut chain: Vec<String> = Vec::new();
-    let loaded = if system { try_load(&refs) } else { None };
+    let loaded = if system { try_load(&refs).or_else(|| load_found_elsewhere(&paths)) } else { None };
     if let Some(mut fd) = loaded {
         // Helvetica Neue Bold's own TrueType hints close Cyrillic е into ө at 13 pt on a Retina
         // screen (#1184). Core Text never runs them, so this draws it the way macOS does.
