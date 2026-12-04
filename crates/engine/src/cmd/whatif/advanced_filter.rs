@@ -32,11 +32,18 @@ fn text_number(v: &Value) -> Option<f64> {
     t.parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
+/// Whether a list value holding a number as plain decimal text equals `n`. The criteria `9` and
+/// `=9` both use it, and compare to 15 significant digits as Excel compares numbers, so text
+/// `9.000000000001` matches neither (#3941). Number cells keep their own comparison.
+fn text_number_eq(v: &Value, n: f64) -> bool {
+    text_number(v).is_some_and(|x| gridcraft_core::compare_numbers(x, n) == std::cmp::Ordering::Equal)
+}
+
 /// Does a list value match one criteria cell's value (Excel's advanced-filter semantics)?
 pub(crate) fn criterion_matches(v: &Value, text: &str, crit: &Value) -> bool {
     let crit_text = match crit {
         Value::Empty => return true,
-        Value::Number(n) => return v.as_f64().or_else(|| text_number(v)).is_some_and(|x| (x - n).abs() <= 1e-12 * n.abs().max(1.0)),
+        Value::Number(n) => return v.as_f64().is_some_and(|x| (x - n).abs() <= 1e-12 * n.abs().max(1.0)) || text_number_eq(v, *n),
         Value::Bool(b) => return matches!(v, Value::Bool(x) if x == b),
         Value::Error(e) => return v.as_error() == Some(*e),
         Value::Text(t) => t.to_string(),
@@ -70,7 +77,7 @@ pub(crate) fn criterion_matches(v: &Value, text: &str, crit: &Value) -> bool {
                 lower_text == lower_op
             } else {
                 // A number stored as text matches too, as in Excel; `<>` still keeps it (#3941).
-                cmp == Some(Ordering::Equal) || text_number(v).is_some_and(|a| Some(a) == num)
+                cmp == Some(Ordering::Equal) || num.is_some_and(|b| text_number_eq(v, b))
             }
         }
         "<>" => {

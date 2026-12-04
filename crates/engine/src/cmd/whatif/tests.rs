@@ -270,26 +270,39 @@ fn criteria_semantics() {
 }
 
 /// #3941: as in Excel, the equality criteria `9` and `=9` also match 9 stored as text (`9`, `09`,
-/// `9.0`), while `<>9` still keeps those text records.
+/// `9.0`), while `<>9` still keeps those text records. Text that differs from 9 within 15
+/// significant digits (`9.000000000001`) matches neither equality form; text that differs only
+/// past them (`9.000000000000002`) matches both.
 #[test]
 fn advanced_filter_equality_matches_numbers_stored_as_text() {
     // (criteria input, the IDs Excel copies).
     for (crit, want) in [
-        ("9", vec![101.0, 102.0, 103.0, 104.0]),
-        ("'=9", vec![101.0, 102.0, 103.0, 104.0]),
-        ("'<>9", vec![102.0, 103.0, 104.0, 105.0, 106.0]),
+        ("9", vec![101.0, 102.0, 103.0, 104.0, 108.0]),
+        ("'=9", vec![101.0, 102.0, 103.0, 104.0, 108.0]),
+        ("'<>9", vec![102.0, 103.0, 104.0, 105.0, 106.0, 107.0, 108.0]),
         ("'=Other", vec![105.0]),
     ] {
         let mut s = s();
         s.execute("range.setValues", json!({"range": "A1", "values": [["Amount", "ID"]]})).unwrap();
-        for (r, (amount, id)) in [("9", 101), ("'9", 102), ("'09", 103), ("'9.0", 104), ("Other", 105), ("10", 106)].iter().enumerate() {
+        // 107 differs from 9 within 15 significant digits; 108 only past them, so it equals 9.
+        let records = [
+            ("9", 101),
+            ("'9", 102),
+            ("'09", 103),
+            ("'9.0", 104),
+            ("Other", 105),
+            ("10", 106),
+            ("'9.000000000001", 107),
+            ("'9.000000000000002", 108),
+        ];
+        for (r, (amount, id)) in records.iter().enumerate() {
             s.execute("cell.set", json!({"cell": format!("A{}", r + 2), "input": amount})).unwrap();
             s.execute("cell.set", json!({"cell": format!("B{}", r + 2), "input": id.to_string()})).unwrap();
         }
         s.execute("cell.set", json!({"cell": "D1", "input": "Amount"})).unwrap();
         s.execute("cell.set", json!({"cell": "D2", "input": crit})).unwrap();
-        s.execute("data.advancedFilter", json!({"range": "A1:B7", "criteria": "D1:D2", "copyTo": "F1"})).unwrap();
-        let got: Vec<f64> = (2..=8).map(|r| n(&s, &format!("G{r}"))).filter(|x| !x.is_nan()).collect();
+        s.execute("data.advancedFilter", json!({"range": "A1:B9", "criteria": "D1:D2", "copyTo": "F1"})).unwrap();
+        let got: Vec<f64> = (2..=10).map(|r| n(&s, &format!("G{r}"))).filter(|x| !x.is_nan()).collect();
         assert_eq!(got, want, "{crit}");
     }
 }
