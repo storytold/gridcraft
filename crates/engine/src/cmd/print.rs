@@ -57,7 +57,7 @@ const MAX_CHART_PRIMS: usize = 4_000_000;
 use layout::bands;
 pub(crate) use layout::split_bands;
 pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, paper_size, print_range};
-use layout::{known_paper, seg_size, segments};
+use layout::{seg_size, segments};
 use objects::{PicCache, draw_objects};
 #[cfg(test)]
 use text::{center_across_width, wrap_lines};
@@ -69,7 +69,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Export as PDF",
             ["File", "Export"],
             None,
-            "{path?, sheets?: active|all, range?: \"A1:F40\" (active sheet), fitToPage?: bool} → {pages, bytes, path} or {pages, bytes, base64} when no path. Honours each sheet's Page Setup.",
+            "{path?, sheets?: active|all, range?: \"A1:F40\" or several areas \"A1:B5,D1:E5\", one run of pages each (active sheet), fitToPage?: bool} → {pages, bytes, path} or {pages, bytes, base64} when no path. Honours each sheet's Page Setup.",
             has_doc,
             export_pdf
         ),
@@ -96,7 +96,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Page Setup…",
             ["Page Layout", "Page Setup"],
             None,
-            "{sheet?, orientation?: portrait|landscape, paper?: Letter|Legal|A0|A1|A2|A3|A4|A5|A6|Tabloid|Executive|Ledger|B4|B5|B6|B4 (ISO)|B5 (ISO)|B6 (ISO)|Japanese Postcard|Japanese Double Postcard|Japanese Envelope #3|Japanese Envelope #4|Japanese Envelope Kaku #2|Japanese Envelope Kaku #3 (B4/B5/B6 are the JIS sizes), margins?: {left,right,top,bottom,header,footer} (inches; also accepted as top-level keys), scale?: 10..400, fitWidth?, fitHeight? (pages; 0 = automatic), fitToPage?: bool, centerH?, centerV?, gridlines?, headings?, header?: \"&L&A&RPage &P of &N\", footer?, printArea?: \"A1:F50\" (\"\" clears), titleRows?: \"1:2\", titleCols?: \"A:A\", rowBreaks?: [46, 91], colBreaks?: [\"K\"], pageOrder?: downThenOver|overThenDown} → the sheet's print settings",
+            "{sheet?, orientation?: portrait|landscape, paper?: Letter|Legal|A0|A1|A2|A4|A3|A5|A6|Tabloid|Executive|Ledger|B4|B5|B6|B4 (ISO)|B5 (ISO)|B6 (ISO)|Japanese Postcard|Japanese Double Postcard|Japanese Envelope #3|Japanese Envelope #4|Japanese Envelope Kaku #2|Japanese Envelope Kaku #3|Statement|Envelope #10|Envelope DL (B4/B5/B6 are the JIS sizes), margins?: {left,right,top,bottom,header,footer} (inches; also accepted as top-level keys), scale?: 10..400, fitWidth?, fitHeight? (pages; 0 = automatic), fitToPage?: bool, centerH?, centerV?, gridlines?, headings?, header?: \"&L&A&RPage &P of &N\", footer?, printArea?: \"A1:F50\" (\"\" clears), titleRows?: \"1:2\", titleCols?: \"A:A\", rowBreaks?: [46, 91], colBreaks?: [\"K\"], pageOrder?: downThenOver|overThenDown, excluded?: bool (left out when the whole workbook prints, unless every visible sheet is)} → the sheet's print settings",
             has_doc,
             page_setup
         ),
@@ -309,8 +309,9 @@ fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
     let paper = match str_param(p, "paper") {
         None => None,
         Some(name) => {
-            known_paper(name).ok_or_else(|| bad(CMD, format!("unknown paper size `{name}`")))?;
-            Some(name.trim().to_string())
+            // Stored under its table name, which every file format knows.
+            let paper = gridcraft_model::paper::canonical(name).ok_or_else(|| bad(CMD, format!("unknown paper size `{name}`")))?;
+            Some(paper.to_string())
         }
     };
     let margin_src = p.get("margins").filter(|m| m.is_object()).unwrap_or(p);
@@ -389,7 +390,7 @@ fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
     let fit_page = bool_param(p, "fitToPage");
     let header = str_param(p, "header").map(|t| t.chars().take(255).collect::<String>());
     let footer = str_param(p, "footer").map(|t| t.chars().take(255).collect::<String>());
-    let flags = [("centerH", 0usize), ("centerV", 1), ("gridlines", 2), ("headings", 3)].map(|(k, i)| (i, bool_param(p, k)));
+    let flags = [("centerH", 0usize), ("centerV", 1), ("gridlines", 2), ("headings", 3), ("excluded", 4)].map(|(k, i)| (i, bool_param(p, k)));
     edit(s, |cx| {
         let pr = &mut cx.sheet_mut(si)?.print;
         if let Some(o) = orientation {
@@ -422,7 +423,8 @@ fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
                     0 => pr.center_h = v,
                     1 => pr.center_v = v,
                     2 => pr.gridlines = v,
-                    _ => pr.headings = v,
+                    3 => pr.headings = v,
+                    _ => pr.excluded = v,
                 }
             }
         }

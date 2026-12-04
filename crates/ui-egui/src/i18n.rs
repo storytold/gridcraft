@@ -187,7 +187,11 @@ impl Language {
     }
 
     pub fn formula_locale(self) -> gridcraft_engine::formula::FormulaLocale {
-        if self == Self::Es { gridcraft_engine::formula::FormulaLocale::Es } else { gridcraft_engine::formula::FormulaLocale::En }
+        match self {
+            Self::Es => gridcraft_engine::formula::FormulaLocale::Es,
+            Self::Pl => gridcraft_engine::formula::FormulaLocale::Pl,
+            _ => gridcraft_engine::formula::FormulaLocale::En,
+        }
     }
 
     /// Translates an interface label; untranslated labels fall back to English.
@@ -207,6 +211,10 @@ impl Language {
 
     /// The catalog entry for `text`, if this language has one.
     fn translated(self, text: &str) -> Option<&'static str> {
+        #[cfg(test)]
+        if let Some(t) = TEST_CATALOG.with(|c| c.borrow().iter().find(|(k, _)| *k == text).map(|(_, v)| *v)) {
+            return Some(t);
+        }
         match self {
             Self::En => None,
             Self::Es => es::translate(text),
@@ -334,6 +342,16 @@ pub fn unfill<'a>(template: &'a str, text: &'a str) -> Option<Vec<(&'a str, &'a 
         }
     }
     (rest.is_empty() && fill(template, &values) == text).then_some(values)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CATALOG: std::cell::RefCell<Vec<(&'static str, &'static str)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_catalog(rows: &[(&'static str, &'static str)]) {
+    TEST_CATALOG.with(|c| *c.borrow_mut() = rows.to_vec());
 }
 
 /// English text and its translation, sorted by the English.
@@ -663,6 +681,24 @@ mod tests {
                 let text = language.tr(template);
                 assert_eq!(placeholders(text), placeholders(template), "{}: {template:?} => {text:?}", language.code());
                 assert!(!text.contains('\n'), "{}: {template:?} => {text:?}", language.code());
+            }
+        }
+    }
+
+    #[test]
+    fn paste_special_add_and_text_to_columns_comma_have_their_own_keys() {
+        // "Add" is also the Solver button and "Comma" also the cell style (Spanish Excel: Sumar
+        // vs Agregar, Coma vs Millares), so the two dialog options are keyed by context. English
+        // shows the plain label, and a catalog that translates the plain label translates the
+        // keyed one too, so the dialog option doesn't fall back to English.
+        for (keyed, plain) in [("Paste Special|Add", "Add"), ("Text to Columns|Comma", "Comma")] {
+            assert_eq!(Language::En.tr(keyed), plain);
+            for language in Language::ALL {
+                let shown = language.tr(keyed);
+                assert!(!shown.contains('|'), "{} shows a context prefix for {keyed}: {shown}", language.code());
+                if language.tr(plain) != plain {
+                    assert_ne!(shown, plain, "{} translates {plain:?} but not {keyed:?}", language.code());
+                }
             }
         }
     }

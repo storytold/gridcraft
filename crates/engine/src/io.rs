@@ -53,6 +53,10 @@ impl FileKind {
 /// The error for an encrypted workbook opened without a password contains this. The interface
 /// asks for the password when it sees it; programmatic callers pass `password` instead.
 pub const PASSWORD_REQUIRED: &str = "is password-protected. Enter its password to open it.";
+/// The error for a workbook with a password to modify, opened with neither that password
+/// (`modifyPassword`) nor `readOnly`, contains this. The interface asks for the password or a
+/// read-only open when it sees it.
+pub const MODIFY_PASSWORD_REQUIRED: &str = "is reserved by its author. Enter the password to modify it, or open it read-only.";
 /// The error for a wrong password contains this.
 pub const WRONG_PASSWORD: &str = "The password is incorrect.";
 /// The first open warning of a workbook decrypted with its password.
@@ -144,6 +148,7 @@ fn open_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
     crate::cmd::controls::load_action_names(&mut wb);
     warnings.extend(adopt_python(&mut wb));
     warnings.extend(enforce_python_limits(&mut wb));
+    crate::cmd::data::migrate_loaded_autofilters(&mut wb);
     Ok((wb, warnings))
 }
 
@@ -261,14 +266,48 @@ pub fn enforce_python_limits(wb: &mut Workbook) -> Vec<String> {
 /// A Python result a file may hold: a scalar, or an array whose size matches its data and has at
 /// most [`gridcraft_model::python::MAX_RESULT_CELLS`] cells.
 fn sane_python_output(v: &gridcraft_core::Value) -> bool {
-    match v {
-        gridcraft_core::Value::Array(a) => {
-            a.rows >= 1
-                && a.cols >= 1
-                && a.rows.checked_mul(a.cols).is_some_and(|n| n == a.data.len() && n <= gridcraft_model::python::MAX_RESULT_CELLS)
+    v.is_well_formed()
+        && match v {
+            gridcraft_core::Value::Array(a) => a.data.len() <= gridcraft_model::python::MAX_RESULT_CELLS,
+            _ => true,
         }
-        _ => true,
+}
+
+/// A JSON workbook keeps cell values as written, and an array in one may not hold the
+/// `rows × cols` values that indexing assumes (#2160). Like Excel repairing a damaged file, the
+/// open goes on: such a value is dropped, so the cell is empty until its formula, if it has one,
+/// calculates again (opening recalculates). Python results are checked by
+/// [`enforce_python_limits`]. Runs before anything reads the cells. Returns the warnings.
+fn drop_damaged_values(wb: &mut Workbook) -> Vec<String> {
+    let mut damaged = Vec::new();
+    let mut with_formula = 0usize;
+    for si in 0..wb.sheets.len() {
+        let Some(sh) = wb.sheets.get(si) else { continue };
+        let cells: Vec<CellRef> = sh.cells.iter().filter(|(_, cell)| !cell.value.is_well_formed()).map(|(c, _)| c).collect();
+        if cells.is_empty() {
+            continue;
+        }
+        let name = sh.name.clone();
+        let Some(sh) = wb.sheet_mut(si) else { continue };
+        for c in cells {
+            if let Some(cell) = sh.cells.get_mut(c) {
+                cell.value = gridcraft_core::Value::Empty;
+                if cell.formula.is_some() {
+                    with_formula += 1;
+                }
+            }
+            damaged.push(format!("{name}!{}", c.a1()));
+        }
     }
+    let Some(first) = damaged.first() else { return vec![] };
+    let more = if damaged.len() > 1 { format!(" (and {} more)", damaged.len() - 1) } else { String::new() };
+    // Only a cell with a formula gets its value back; a constant's value is gone.
+    let tail = match with_formula {
+        0 => "",
+        n if n == damaged.len() => "; a formula there calculates it again",
+        _ => "; the cells with a formula calculate theirs again",
+    };
+    vec![format!("The value saved in {first}{more} was damaged, so it was dropped{tail}.")]
 }
 
 /// Parses bytes that aren't encrypted, as they are.
@@ -319,10 +358,13 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             let mut wb: Workbook = craft_gridcraft_format::read(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
             wb.styles.rebuild_index();
             if wb.sheets.is_empty() {
-                // The file's macros are read after this (`macros::load`), so they come along.
+                // The file's macros are read after this (`macros::load`), so they come along, and
+                // so do its text defaults: a save would otherwise lose them.
                 let macros = std::mem::take(&mut wb.macros_read);
+                let text_defaults = std::mem::take(&mut wb.text_defaults);
                 wb = Workbook::new();
                 wb.macros_read = macros;
+                wb.text_defaults = text_defaults;
             }
             // The file's band placement and cell count are derived state: rebuild them from the
             // cells themselves, dropping what is outside the sheet grid (#1008).
@@ -331,6 +373,7 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             if dropped > 0 {
                 warnings.push(format!("{name}: {dropped} cells outside the 1,048,576 × 16,384 grid were dropped"));
             }
+            warnings.extend(drop_damaged_values(&mut wb));
             Ok((wb, warnings))
         }
         Some(FileKind::Sylk) => {
@@ -528,8 +571,8 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
             Err(EngineError::Other("SYLK (.slk) is supported for import only. Save as .xlsx or another supported export format.".into()))
         }
         // A workbook read from CSV keeps the separator it was read with (a `;` file stays `;`).
-        FileKind::Csv => wb.sheet(sheet).map(|sh| csv(wb, sh, wb.csv_delimiter.unwrap_or(b','))).transpose().map(Option::unwrap_or_default),
-        FileKind::Tsv => wb.sheet(sheet).map(|sh| csv(wb, sh, b'\t')).transpose().map(Option::unwrap_or_default),
+        FileKind::Csv => wb.sheet(sheet).map(|sh| csv(wb, sh, Some(wb.csv_delimiter.unwrap_or(b',')))).transpose().map(Option::unwrap_or_default),
+        FileKind::Tsv => wb.sheet(sheet).map(|sh| csv(wb, sh, None)).transpose().map(Option::unwrap_or_default),
         FileKind::Json => crate::macros::json_bytes(wb),
         FileKind::Html => to_html(wb, sheet).map(String::into_bytes),
     }
@@ -563,8 +606,14 @@ pub fn source_path(path: &str) -> Option<std::path::PathBuf> {
 /// `&` converts it (15 significant digits); from 1E+15 as the shortest digits that read back as
 /// the same value (every integer below 1e16 exactly, so long identifiers survive); small numbers
 /// that `&` writes in scientific notation as their 15 digits in full.
-fn csv(wb: &Workbook, sh: &Sheet, delimiter: u8) -> Result<Vec<u8>> {
-    gridcraft_xlsx::write_csv(sh, delimiter, |c| crate::display::value_text(wb, sh, c)).map_err(|e| EngineError::Other(e.to_string()))
+/// `delimiter` `None` writes a tab-separated file (`.tsv`, `.txt`).
+fn csv(wb: &Workbook, sh: &Sheet, delimiter: Option<u8>) -> Result<Vec<u8>> {
+    let text = |c| crate::display::value_text(wb, sh, c);
+    match delimiter {
+        Some(d) => gridcraft_xlsx::write_csv(sh, d, text),
+        None => gridcraft_xlsx::write_tsv(sh, text),
+    }
+    .map_err(|e| EngineError::Other(e.to_string()))
 }
 
 /// The active sheet as CSV of raw cell values, for automation: numbers at full precision, dates and
@@ -1182,3 +1231,9 @@ pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
 
 #[cfg(test)]
 mod tests;
+
+/// The separator delimited text uses: comma, semicolon or tab, picked as the CSV reader picks it
+/// when none is given (consistent field counts over its first records; comma when none fits).
+pub fn guess_separator(text: &str) -> char {
+    char::from(craft_csv::sniff_delimiter(text, '"'))
+}

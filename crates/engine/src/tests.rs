@@ -962,11 +962,13 @@ fn rich_clipboard_omits_html_for_large_ranges_without_truncating_text() {
 #[test]
 fn rich_clipboard_omits_html_when_escaping_exceeds_byte_budget() {
     let mut s = s();
-    let text = "&".repeat(1_000_000);
-    s.execute("range.setValues", json!({"range": "A1", "values": [[text]]})).unwrap();
-    let copied = s.execute("edit.copy", json!({"range": "A1", "html": true})).unwrap();
+    // Cells hold at most 32,767 characters, so 30 full cells of `&` (5 bytes each once escaped)
+    // pass the 4 MiB HTML budget while the plain text stays far below it.
+    let cell = "&".repeat(32_767);
+    s.execute("range.setValues", json!({"range": "A1", "values": [vec![cell; 30]]})).unwrap();
+    let copied = s.execute("edit.copy", json!({"range": "A1:AD1", "html": true})).unwrap();
     assert!(copied.get("html").is_none(), "an oversized escaped value must not produce partial HTML");
-    assert_eq!(copied["text"].as_str().unwrap().len(), 1_000_001);
+    assert_eq!(copied["text"].as_str().unwrap().len(), 30 * 32_767 + 30);
     assert!(copied["text"].as_str().unwrap().ends_with("&\n"));
 }
 
@@ -2164,7 +2166,7 @@ fn filter_with_a_sheet_prefix_toggles_the_table_at_the_range() {
         wb.sheet(wb.sheet_index("Prices").unwrap()).unwrap().clone()
     };
     assert!(prices(&s).tables[0].filter_button);
-    s.execute("data.filter", json!({"range": "Prices!A2:B3"})).unwrap();
+    s.execute("data.filter", json!({"range": "Prices!A1:B3"})).unwrap();
     assert!(!prices(&s).tables[0].filter_button);
     assert!(prices(&s).autofilter.is_none());
     assert!(s.doc().unwrap().wb.active().unwrap().autofilter.is_none());
@@ -3994,11 +3996,12 @@ fn undoing_a_rename_keeps_show_page_breaks() {
     s.execute("sheet.rename", json!({"name": "Renamed"})).unwrap();
     let on = |s: &Session| s.active().unwrap().wb.active().unwrap().show_page_breaks;
     assert!(on(&s));
+    s.execute("view.showPageBreaks", json!({"on": false})).unwrap();
     s.execute("edit.undo", json!({})).unwrap();
     assert_ne!(s.active().unwrap().wb.active().unwrap().name, "Renamed", "the rename was undone");
-    assert!(on(&s), "the lines stay on");
+    assert!(!on(&s), "the current setting survives the undone rename");
     s.execute("edit.redo", json!({})).unwrap();
-    assert!(on(&s));
+    assert!(!on(&s), "the current setting survives the redone rename");
 }
 
 fn reopen(s: &mut Session) {
@@ -4096,6 +4099,7 @@ fn every_chart_kind_survives_xlsx() {
         ("combo", ChartKind::Combo),
         ("stock", ChartKind::Stock),
         ("histogram", ChartKind::Histogram),
+        ("pareto", ChartKind::Pareto),
         ("boxWhisker", ChartKind::BoxWhisker),
         ("waterfall", ChartKind::Waterfall),
         ("funnel", ChartKind::Funnel),
@@ -4125,6 +4129,16 @@ fn every_chart_kind_survives_xlsx() {
             }
         }
     }
+}
+
+#[test]
+fn pareto_chart_has_no_legend() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Item", "Count"], ["A", 3], ["B", 2], ["C", 1]]})).unwrap();
+    s.execute("insert.chart", json!({"type": "pareto", "range": "A1:B4"})).unwrap();
+    let c = &s.doc().unwrap().wb.active().unwrap().charts[0];
+    assert_eq!(c.kind, gridcraft_model::ChartKind::Pareto);
+    assert_eq!(c.legend, gridcraft_model::LegendPos::None);
 }
 
 #[test]
@@ -5098,6 +5112,53 @@ fn json_import_rebuilds_cell_store_bands_and_counts() {
 }
 
 #[test]
+fn json_import_orders_ranges_and_repairs_arrays() {
+    // #2160: ranges and arrays were taken from a JSON workbook as written. A merge with its
+    // corners swapped (or off the sheet) wrapped `height()` to about 4.29e9 in release, and an
+    // array shorter than rows x cols was indexed past its end. Like Excel with a damaged file,
+    // the open goes on: ranges are put in order on the sheet, damaged values are dropped.
+    let mut s = s();
+    s.execute("home.mergeCells", json!({"range": "B2:C3"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A5", "input": "keep"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B5", "input": "=LEN(A5)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C5", "input": "7"})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    let good: serde_json::Value = serde_json::to_value(&**wb).unwrap();
+
+    let mut file = good.clone();
+    file["sheets"][0]["merges"][0] = json!({"start": {"row": 4_000_000_000u32, "col": 5}, "end": {"row": 2, "col": 1}});
+    let (back, _) = crate::io::open_bytes("book.json", &serde_json::to_vec(&file).unwrap()).unwrap();
+    let merge = back.active().unwrap().merges[0];
+    assert_eq!(merge, gridcraft_core::RangeRef::parse("B3:F1048576").unwrap());
+    assert_eq!(merge.height(), 1_048_574);
+
+    // B5 (a formula) caches an array that claims a million values and holds none; C5 (a
+    // constant) holds a well-formed array with a damaged one nested in it.
+    let mut file = good;
+    let band = file["sheets"][0]["cells"]["bands"].as_object_mut().unwrap().values_mut().next().unwrap();
+    band["rows"]["4"]["1"]["value"] = json!({"t": "Array", "v": {"rows": 1000, "cols": 1000, "data": []}});
+    let nested = json!({"t": "Array", "v": {"rows": 2, "cols": 2, "data": [{"t": "Number", "v": 1.0}]}});
+    band["rows"]["4"]["2"]["value"] = json!({"t": "Array", "v": {"rows": 1, "cols": 2, "data": [{"t": "Number", "v": 1.0}, nested]}});
+    let bytes = serde_json::to_vec(&file).unwrap();
+    let (back, warnings) = crate::io::open_bytes("book.json", &bytes).unwrap();
+    let sh = back.active().unwrap();
+    let value = |a: &str| sh.cell(CellRef::parse(a).unwrap()).map(|c| c.value.clone());
+    assert_eq!(value("B5"), Some(Value::Empty), "the damaged cached result is dropped");
+    assert_eq!(value("C5"), Some(Value::Empty), "a damaged array nested in another is found");
+    assert_eq!(value("A5"), Some(Value::text("keep")), "the rest of the sheet loads");
+    assert!(sh.cell(CellRef::parse("B5").unwrap()).unwrap().formula.is_some(), "the formula stays");
+    assert_eq!(
+        warnings.iter().filter(|w| w.contains("was damaged")).collect::<Vec<_>>(),
+        [&"The value saved in Sheet1!B5 (and 1 more) was damaged, so it was dropped; the cells with a formula calculate theirs again.".to_string()]
+    );
+
+    // Opened in the session, the formula calculates its value again.
+    s.execute("file.open", json!({"name": "book.json", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    assert_eq!(v(&s, "B5"), Value::Number(4.0));
+    assert_eq!(v(&s, "C5"), Value::Empty);
+}
+
+#[test]
 fn notes_comments_and_links_survive_a_json_save() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
@@ -5308,6 +5369,31 @@ fn links_to_files_are_saved_as_external_relationships() {
         let h = &back.sheet(0).unwrap().hyperlinks[&CellRef::parse(cell).unwrap()];
         assert_eq!((h.target.as_str(), h.external), (target.trim_start_matches('#'), external), "{cell}");
     }
+}
+
+#[test]
+fn evaluate_formula_steps_snap_only_the_root() {
+    // Excel snaps a near-cancelling subtraction only at the root of a formula, so an inner step shows
+    // the IEEE residue while the final result of =(A1-B1) is the same residue, and =A1-B1 shows 0 for both.
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1.0, 1.0 + f64::EPSILON]]})).unwrap();
+    let steps = |s: &mut Session, f: &str| s.execute("formulas.evaluateFormula", json!({"formula": f})).unwrap();
+    let find = |r: &serde_json::Value, expr: &str| {
+        r["steps"].as_array().unwrap().iter().find(|x| x["expression"] == expr).map(|x| x["value"].as_f64().unwrap())
+    };
+
+    let r = steps(&mut s, "=(A1-B1)");
+    assert_eq!(find(&r, "A1-B1"), Some(-f64::EPSILON));
+    assert_eq!(r["result"].as_f64(), Some(-f64::EPSILON));
+
+    let r = steps(&mut s, "=A1-B1");
+    assert_eq!(find(&r, "A1-B1"), Some(0.0), "the root step is the result");
+    assert_eq!(r["result"].as_f64(), Some(0.0));
+
+    // An inner step of a larger formula does not snap, even when it is itself a subtraction.
+    let r = steps(&mut s, "=A1-B1+0");
+    assert_eq!(find(&r, "A1-B1"), Some(-f64::EPSILON));
+    assert_eq!(r["result"].as_f64(), Some(-f64::EPSILON));
 }
 
 #[test]
@@ -5643,6 +5729,75 @@ fn encrypted_book(password: &str) -> Vec<u8> {
     src.execute("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
     let xlsx = crate::io::save_bytes(&src.doc().unwrap().wb, "book.xlsx").unwrap();
     gridcraft_xlsx::testing::encrypt_workbook(&xlsx, password)
+}
+
+#[test]
+fn a_password_to_modify_asks_for_it_or_a_read_only_open() {
+    const PW: &str = "synthetic-modify-pw";
+    let mut src = s();
+    src.execute("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
+    std::sync::Arc::make_mut(&mut src.doc_mut().unwrap().wb).write_reservation = Some(gridcraft_model::WriteReservation {
+        password: Some(gridcraft_model::PasswordHash::new_sha512(PW, b"0123456789abcdef")),
+        ..Default::default()
+    });
+    let bytes = crate::io::save_bytes(&src.doc().unwrap().wb, "book.xlsx").unwrap();
+    let b64 = crate::io::base64_encode(&bytes);
+    let open = |s: &mut Session, extra: serde_json::Value| {
+        let mut p = json!({"name": "Reserved.xlsx", "base64": b64});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        s.execute("file.open", p)
+    };
+    let mut s = Session::new();
+    let err = open(&mut s, json!({})).unwrap_err().to_string();
+    assert!(err.contains(crate::io::MODIFY_PASSWORD_REQUIRED), "{err}");
+    assert!(s.take_ui_requests().is_empty(), "programmatic calls never open dialogs");
+    for wrong in ["not-it", ""] {
+        let err = open(&mut s, json!({"modifyPassword": wrong})).unwrap_err().to_string();
+        assert!(err.contains(crate::io::WRONG_PASSWORD), "{err}");
+    }
+    assert!(s.documents().is_empty());
+
+    // Read-only: opens, keeps the reservation, but has no file to save over.
+    open(&mut s, json!({"readOnly": true})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(42.0));
+    assert!(s.doc().unwrap().wb.write_reservation.is_some());
+
+    // The password: opens, and the reservation survives a save.
+    let mut s = Session::new();
+    open(&mut s, json!({"modifyPassword": PW})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(42.0));
+    let saved = crate::io::save_bytes(&s.doc().unwrap().wb, "book.xlsx").unwrap();
+    let (back, _) = crate::io::open_bytes("book.xlsx", &saved).unwrap();
+    assert!(back.write_reservation.and_then(|r| r.password).is_some_and(|h| h.verify(PW) == Ok(true)));
+}
+
+#[test]
+fn a_read_only_open_never_saves_over_its_reserved_file() {
+    const PW: &str = "synthetic-modify-pw";
+    let dir = std::env::temp_dir().join(format!("gridcraft-read-only-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("reserved.xlsx").to_string_lossy().into_owned();
+    let copy = dir.join("copy.xlsx").to_string_lossy().into_owned();
+    let mut src = s();
+    std::sync::Arc::make_mut(&mut src.doc_mut().unwrap().wb).write_reservation = Some(gridcraft_model::WriteReservation {
+        password: Some(gridcraft_model::PasswordHash::new_sha512(PW, b"0123456789abcdef")),
+        ..Default::default()
+    });
+    let bytes = crate::io::save_bytes(&src.doc().unwrap().wb, "book.xlsx").unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+
+    let mut s = Session::new();
+    s.execute("file.open", json!({"path": path, "readOnly": true})).unwrap();
+    let err = s.execute("file.save", json!({"path": path})).unwrap_err().to_string();
+    assert!(err.contains("read-only"), "{err}");
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "the reserved file is untouched");
+    let dotted = dir.join(".").join("reserved.xlsx").to_string_lossy().into_owned();
+    let err = s.execute("file.save", json!({"path": dotted})).unwrap_err().to_string();
+    assert!(err.contains("read-only"), "the same file under another spelling: {err}");
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "the reserved file is untouched");
+    s.execute("file.saveAs", json!({"path": copy})).unwrap();
+    assert!(std::fs::metadata(&copy).is_ok());
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -6362,6 +6517,58 @@ fn filtered_copy_with_many_runs_moves_notes_and_merges_with_their_rows() {
 }
 
 #[test]
+fn a_multi_level_pivot_chart_draws_one_label_per_point_after_saves() {
+    use gridcraft_model::{Anchor, Chart, ChartKind, LegendPos, Series, Workbook};
+    // Two levels of row labels in A4:B7, the outer one (country) on the left, as a PivotChart
+    // opened from a file keeps them when the innermost column holds its cache.
+    let mut wb = Workbook::new();
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.name = "Graph".into();
+    sh.set_value(CellRef::new(2, 2), Value::from("Total"));
+    for (i, (outer, inner)) in [("Canada", "Ottawa"), ("", "Toronto"), ("USA", "Boston"), ("", "NYC")].iter().enumerate() {
+        let r = 3 + i as u32;
+        if !outer.is_empty() {
+            sh.set_value(CellRef::new(r, 0), Value::from(*outer));
+        }
+        sh.set_value(CellRef::new(r, 1), Value::from(*inner));
+        sh.set_value(CellRef::new(r, 2), Value::Number(i as f64 + 1.0));
+    }
+    sh.charts.push(Chart {
+        id: 1,
+        kind: ChartKind::ColumnClustered,
+        anchor: Anchor { cell: CellRef::new(0, 5), width: 480.0, height: 300.0, ..Anchor::default() },
+        title: None,
+        series: vec![Series {
+            name: Some("Graph!$C$3".into()),
+            categories: Some("Graph!$A$4:$B$7".into()),
+            values: "Graph!$C$4:$C$7".into(),
+            innermost_categories: true,
+            ..Series::default()
+        }],
+        legend: LegendPos::Bottom,
+        data_labels: false,
+        data_table: None,
+        gridlines: true,
+        style: 2,
+        x_title: None,
+        y_title: None,
+        source: None,
+        by_rows: false,
+        pivot: Some("Graph!PivotTable1".into()),
+        first_slice_angle: 0,
+        hole_size: 50,
+    });
+    let labels = ["Ottawa", "Toronto", "Boston", "NYC"];
+    for _ in 0..2 {
+        wb = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(&wb).unwrap()).unwrap().0;
+        let ch = &wb.sheet(0).unwrap().charts[0];
+        let s = &ch.series[0];
+        assert_eq!((s.name.as_deref(), s.categories.as_deref(), s.innermost_categories), (Some("Graph!$C$3"), Some("Graph!$A$4:$B$7"), true));
+        assert_eq!(gridcraft_chart::resolve(&wb, 0, ch).categories, labels);
+    }
+}
+
+#[test]
 fn object_move_refuses_to_rotate_ink() {
     let mut s = s();
     let id = s.execute("draw.stroke", json!({"points": [[0, 0], [30, 20], [60, 5]]})).unwrap()["shape"].clone();
@@ -6433,7 +6640,6 @@ fn editing_quote_prefixed_text_keeps_it_text() {
     let d = s.doc().unwrap();
     assert_eq!(crate::display::edit_text(&d.wb, d.wb.active().unwrap(), CellRef::parse("B1").unwrap()), "hello");
 }
-
 #[test]
 fn csv_as_text_keeps_identifier_columns_as_written() {
     let csv = "gtin,zip,flag,day\n8435392892278,01234,TRUE,2026-03-04\n";
@@ -7384,6 +7590,120 @@ fn unique_nonce() -> u64 {
     N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Protect Sheet's Delete Rows and Delete Columns delete a line only when every cell in it is
+/// unlocked, as Excel does ("You are trying to delete a row that contains a locked cell"). The
+/// line-level check read a line without a format of its own as carrying the default style, which
+/// is locked, so every delete was refused however the permission was set; a cell the sheet does
+/// not store is judged by the format it shows, its row's, then its column's, then the default.
+#[test]
+fn a_protected_sheet_deletes_blank_lines_when_the_normal_style_is_unlocked() {
+    // A file whose Normal style is unlocked leaves every unformatted cell unlocked, stored or not.
+    let mut sess = s();
+    sess.execute("review.protectSheet", json!({})).unwrap();
+    {
+        let d = sess.doc_mut().unwrap();
+        let mut wb = (*d.wb).clone();
+        let mut normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT).clone();
+        normal.protection.locked = false;
+        wb.styles = gridcraft_model::StyleTable::with_default(normal);
+        // The sheet must be protected, or the deletes below would pass without checking anything.
+        let p = wb.sheet_mut(0).and_then(|sh| sh.protection.as_mut()).expect("review.protectSheet protected sheet 0");
+        p.delete_rows = true;
+        p.delete_columns = true;
+        d.wb = std::sync::Arc::new(wb);
+    }
+    sess.execute("selection.set", json!({"range": "A7:A7"})).unwrap();
+    assert!(sess.execute("home.deleteRows", json!({})).is_ok(), "a blank row of unlocked default cells");
+    sess.execute("selection.set", json!({"range": "F1:F1"})).unwrap();
+    assert!(sess.execute("home.deleteColumns", json!({})).is_ok(), "a blank column of unlocked default cells");
+}
+
+#[test]
+fn a_protected_sheet_deletes_lines_when_it_says_so() {
+    fn grant(sess: &mut Session) {
+        let d = sess.doc_mut().unwrap();
+        let mut wb = (*d.wb).clone();
+        if let Some(p) = wb.sheet_mut(0).and_then(|sh| sh.protection.as_mut()) {
+            p.delete_rows = true;
+            p.delete_columns = true;
+        }
+        d.wb = std::sync::Arc::new(wb);
+    }
+    // Values in A1:A3, the given ranges unlocked (or locked again) in order, then protected.
+    let book = |locks: &[(&str, bool)], granted: bool| {
+        let mut sess = s();
+        for (c, v) in [("A1", "1"), ("A2", "2"), ("A3", "3")] {
+            sess.execute("cell.set", json!({"cell": c, "input": v})).unwrap();
+        }
+        for (range, on) in locks {
+            sess.execute("home.lockCell", json!({"range": range, "on": on})).unwrap();
+        }
+        sess.execute("review.protectSheet", json!({})).unwrap();
+        if granted {
+            grant(&mut sess);
+        }
+        sess
+    };
+    let delete = |sess: &mut Session, what: &str, at: &str| {
+        sess.execute("selection.set", json!({"range": format!("{at}:{at}")})).unwrap();
+        sess.execute(what, json!({})).is_ok()
+    };
+    let (rows, cols) = ("home.deleteRows", "home.deleteColumns");
+    const SHEET: &str = "A1:XFD1048576";
+
+    // Granted, over whole rows the user unlocked: the row goes, and the rows below move up.
+    let mut sess = book(&[("A1:XFD10", false)], true);
+    assert!(delete(&mut sess, rows, "A1"), "an unlocked row is deleted");
+    assert_eq!((v(&sess, "A1"), v(&sess, "A2")), (Value::Number(2.0), Value::Number(3.0)));
+    // Its columns still have locked cells below row 10, so a column is not deleted.
+    assert!(!delete(&mut sess, cols, "A1"), "a column with locked cells stays");
+
+    // Granted, over a whole column the user unlocked: the column goes.
+    let mut sess = book(&[("A1:A1048576", false)], true);
+    assert!(delete(&mut sess, cols, "A1"), "an unlocked column is deleted");
+    assert_eq!(v(&sess, "A1"), Value::Empty);
+
+    // Granted, with the whole sheet unlocked: blank lines go too, judged by their columns' format.
+    let mut sess = book(&[(SHEET, false)], true);
+    assert!(delete(&mut sess, rows, "A7"), "a blank row under unlocked columns");
+    assert!(delete(&mut sess, cols, "F1"), "a blank unlocked column");
+
+    // Not granted: refused, and the rows stay.
+    let mut sess = book(&[(SHEET, false)], false);
+    assert!(!delete(&mut sess, rows, "A1"), "Delete rows is off");
+    assert!(!delete(&mut sess, cols, "A1"), "Delete columns is off");
+    assert_eq!(v(&sess, "A1"), Value::Number(1.0));
+
+    // Granted, but only a block of cells is unlocked: the rest of each line is locked by default,
+    // so neither its rows nor its columns are deleted.
+    let mut sess = book(&[("A1:D10", false)], true);
+    assert!(!delete(&mut sess, rows, "A1"), "E1 onwards are locked");
+    assert!(!delete(&mut sess, cols, "A1"), "A11 onwards are locked");
+    assert_eq!(v(&sess, "A1"), Value::Number(1.0));
+
+    // Granted, nothing unlocked: a blank line is locked by the default like any other, and a line
+    // with a locked value in it is refused by that cell.
+    let mut sess = book(&[], true);
+    assert!(!delete(&mut sess, rows, "A7"), "a blank row of default cells is locked");
+    assert!(!delete(&mut sess, cols, "F1"), "a blank column of default cells is locked");
+    assert!(!delete(&mut sess, rows, "A1"), "locked cells are not deleted");
+    assert_eq!(v(&sess, "A1"), Value::Number(1.0));
+
+    // Granted, the sheet unlocked but row 5 locked again by a format of its own: row 5 is refused,
+    // and so is every column, since row 5's format comes before a column's in each cell it crosses.
+    // The format has to go on before the sheet is protected, since changing a format on a
+    // protected sheet is itself refused.
+    let mut sess = book(&[(SHEET, false), ("A5:XFD5", true)], true);
+    assert!(!delete(&mut sess, rows, "A5"), "a locked row format refuses");
+    assert!(!delete(&mut sess, cols, "B1"), "B5 is locked by its row");
+    assert!(delete(&mut sess, rows, "A6"), "the rows beside it are not");
+
+    // An unprotected sheet is untouched by any of this.
+    let mut sess = s();
+    sess.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    sess.execute("home.deleteRows", json!({})).unwrap();
+}
+
 /// Normal, Page Layout and Page Break Preview are not undo steps (as in Excel), so undoing or
 /// redoing an edit keeps each sheet in the view it is in now, instead of putting back the view
 /// of the snapshot it swaps in. Found through the command-sequence fuzz (seed 177).
@@ -8155,6 +8475,99 @@ fn history_charges_the_storage_of_empty_comment_replies() {
     let sheet = s.doc().unwrap().wb.sheet(0).unwrap().clone();
     // 500 replies of no text are still 500 elements.
     assert!(crate::sheet_text_bytes(&sheet) >= 500 * std::mem::size_of::<(String, String)>());
+}
+
+#[test]
+fn tables_never_hold_merged_cells() {
+    // Excel removes a table that contains a merged cell when it opens the file. Merging in a
+    // table is refused; making or resizing a table over merged cells unmerges them; pasting into
+    // a table skips the merges.
+    let base = || {
+        let mut s = s();
+        s.execute("range.setValues", json!({"range": "A1:D4", "values": [["A", "B", "C", "D"], [1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]]}))
+            .unwrap();
+        s
+    };
+    let merges = |s: &Session| s.doc().unwrap().wb.active().unwrap().merges.clone();
+
+    let mut s = base();
+    s.execute("insert.table", json!({"range": "A1:C4"})).unwrap();
+    for id in ["home.mergeCells", "home.mergeCenter", "home.mergeAcross"] {
+        for range in ["A2:B2", "A1:B1", "C3:D3"] {
+            let e = s.execute(id, json!({"range": range})).unwrap_err().to_string();
+            assert!(e.contains("can't merge cells in a table"), "{id} {range}: {e}");
+        }
+    }
+    assert!(merges(&s).is_empty());
+    s.execute("home.mergeCells", json!({"range": "E2:F2"})).unwrap();
+    assert_eq!(merges(&s), vec![gridcraft_core::RangeRef::parse("E2:F2").unwrap()]);
+
+    // A table over merged cells unmerges them; undo brings them back.
+    let mut s = base();
+    s.execute("home.mergeCells", json!({"range": "A2:B2"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "C3:D4"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "F1:G1"})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:C4"})).unwrap();
+    assert_eq!(merges(&s), vec![gridcraft_core::RangeRef::parse("F1:G1").unwrap()]);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(merges(&s).len(), 3);
+    s.execute("edit.redo", json!({})).unwrap();
+
+    // Resizing a table over merged cells is refused, as in Excel; the merge stays.
+    let mut s = base();
+    s.execute("insert.table", json!({"range": "A1:B4", "name": "T"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "C2:D2"})).unwrap();
+    let e = s.execute("table.resize", json!({"table": "T", "range": "A1:C4"})).unwrap_err().to_string();
+    assert!(e.contains("can't overlap merged cells"), "{e}");
+    s.execute("home.unmergeCells", json!({"range": "C2:D2"})).unwrap();
+    s.execute("table.resize", json!({"table": "T", "range": "A1:C4"})).unwrap();
+
+    // Merged cells pasted into a table arrive unmerged; elsewhere they stay merged.
+    s.execute("home.mergeCells", json!({"range": "E2:F3"})).unwrap();
+    s.execute("edit.copy", json!({"range": "E2:F3"})).unwrap();
+    s.execute("edit.paste", json!({"at": "A2"})).unwrap();
+    s.execute("edit.paste", json!({"at": "H2"})).unwrap();
+    assert_eq!(merges(&s), vec![gridcraft_core::RangeRef::parse("E2:F3").unwrap(), gridcraft_core::RangeRef::parse("H2:I3").unwrap()]);
+
+    // The saved file has no merge inside the table.
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let bytes = crate::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap();
+    let (back, _) = crate::io::open_bytes("t.xlsx", &bytes).unwrap();
+    let sh = back.active().unwrap();
+    assert_eq!(sh.tables.len(), 1);
+    assert_eq!(sh.tables[0].range, gridcraft_core::RangeRef::parse("A1:C4").unwrap());
+    assert!(sh.merges.iter().all(|m| sh.tables.iter().all(|t| !t.range.intersects(m))));
+}
+
+#[test]
+fn hyperlink_function_makes_a_cell_link() {
+    let mut s = s();
+    s.link_policy = crate::links::LinkPolicy::Allow;
+    s.execute("cell.set", json!({"cell": "A1", "input": "https://example.com/x"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "=HYPERLINK(A1,\"Go\")"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C3", "input": "=HYPERLINK(\"google.com\")"})).unwrap();
+    s.take_ui_requests();
+    s.execute("link.open", json!({"cell": "B2"})).unwrap();
+    assert_eq!(s.take_ui_requests(), vec![crate::UiRequest::OpenUrl("https://example.com/x".into())]);
+    s.execute("link.open", json!({"cell": "C3"})).unwrap();
+    assert_eq!(s.take_ui_requests(), vec![crate::UiRequest::OpenUrl("https://google.com".into())]);
+    assert!(s.execute("link.open", json!({"cell": "A1"})).is_err());
+    // a scheme-less address with a query, fragment or port opens over https too
+    for (cell, input, url) in [
+        ("D1", "=HYPERLINK(\"google.com?q=rust\")", "https://google.com?q=rust"),
+        ("D2", "=HYPERLINK(\"google.com#results\")", "https://google.com#results"),
+        ("D3", "=HYPERLINK(\"example.com:8443/x\")", "https://example.com:8443/x"),
+    ] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        s.execute("link.open", json!({"cell": cell})).unwrap();
+        assert_eq!(s.take_ui_requests(), vec![crate::UiRequest::OpenUrl(url.into())], "{input}");
+    }
+    // a table named like an address stays an internal target
+    s.execute("range.setValues", json!({"range": "F1:G2", "values": [["a", "b"], [1, 2]]})).unwrap();
+    s.execute("insert.table", json!({"range": "F1:G2", "name": "sales.data"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D4", "input": "=HYPERLINK(\"sales.data\")"})).unwrap();
+    let link = crate::links::cell_link(&s.doc().unwrap().wb, 0, gridcraft_core::CellRef::parse("D4").unwrap()).unwrap();
+    assert_eq!(link.target, "sales.data");
 }
 
 /// #1348: the selection a workbook opens with, and the one a sheet gets on its first visit, take

@@ -91,7 +91,7 @@ fn from_craft_el(e: &craft_xml::El) -> El {
             craft_xml::Node::Pi { .. } | craft_xml::Node::Comment(_) => {}
         }
     }
-    El { name, attrs, children, text }
+    El { name, attrs, children, text, ..El::default() }
 }
 
 /// Colour of a DrawingML colour choice inside `e` (e.g. a `solidFill`).
@@ -215,10 +215,25 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                         let target = rel.target.clone();
                         if let Some(cx_xml) = cx.optional_xml(&target)? {
                             let chartex = uri.contains("chartex");
-                            match if chartex { crate::chartex::read_chartex(&cx_xml) } else { crate::chart::read_chart(&cx_xml) } {
-                                Some(mut ch) => {
+                            let was_exceeded = cx.chart_budget.exceeded;
+                            let read = if chartex {
+                                crate::chartex::read_chartex(&cx_xml).map(|c| (c, Vec::new()))
+                            } else {
+                                crate::chart::read_chart_with_budget(&cx_xml, &mut cx.chart_budget)
+                            };
+                            match read {
+                                Some((mut ch, caches)) => {
                                     ch.id = cx.next_object_id();
                                     ch.anchor = anchor;
+                                    if !was_exceeded && cx.chart_budget.exceeded {
+                                        cx.warn("cached chart points were dropped after the workbook's chart import budget was exceeded");
+                                    }
+                                    if !caches.is_empty() {
+                                        cx.pivot_charts.push((ch.id, caches));
+                                    }
+                                    if !chartex {
+                                        cx.chart_parts.push((ch.id, target.clone()));
+                                    }
                                     sheet.charts.push(ch);
                                 }
                                 None => cx.warn(format!("chart {target} has no supported plot and was skipped")),

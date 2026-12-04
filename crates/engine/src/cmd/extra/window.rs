@@ -43,19 +43,31 @@ pub(crate) fn keep_watch_list(from: &Workbook, to: &mut std::sync::Arc<Workbook>
 }
 
 /// Show page breaks isn't an edit either: undo and redo keep each sheet's current setting
-/// (matched by name) when they swap in another snapshot of the workbook. A sheet the current
-/// workbook has no name for (an undone rename or delete) keeps the snapshot's setting. Like a
+/// (matched by name, or by position for a rename) when they swap in another snapshot of the workbook. Like a
 /// view kept by `keep_view_modes`, a setting kept this way doesn't make a saved workbook dirty.
 pub(crate) fn keep_page_breaks(d: &mut crate::DocState, from: &Workbook) {
-    let wanted = |sh: &Sheet| from.sheets.iter().find(|f| f.name == sh.name).map_or(sh.show_page_breaks, |f| f.show_page_breaks);
-    if d.wb.sheets.iter().all(|sh| sh.show_page_breaks == wanted(sh)) {
+    let wanted = |i: usize, sh: &Sheet| {
+        let renamed = || {
+            (from.sheets.len() == d.wb.sheets.len()).then(|| from.sheets.get(i)).flatten().filter(|f| !d.wb.sheets.iter().any(|s| s.name == f.name))
+        };
+        from.sheets.iter().find(|f| f.name == sh.name).or_else(renamed).map_or(sh.show_page_breaks, |f| f.show_page_breaks)
+    };
+    let changed: Vec<_> =
+        d.wb.sheets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, sh)| {
+                let on = wanted(i, sh);
+                (sh.show_page_breaks != on).then_some((i, on))
+            })
+            .collect();
+    if changed.is_empty() {
         return;
     }
     let dirty = d.is_dirty();
     let wb = std::sync::Arc::make_mut(&mut d.wb);
     // Only the sheets that differ are copied (`sheet_mut` unshares the sheet).
-    for i in 0..wb.sheets.len() {
-        let Some(on) = wb.sheet(i).map(wanted).filter(|on| wb.sheet(i).is_some_and(|sh| sh.show_page_breaks != *on)) else { continue };
+    for (i, on) in changed {
         if let Some(sh) = wb.sheet_mut(i) {
             sh.show_page_breaks = on;
         }

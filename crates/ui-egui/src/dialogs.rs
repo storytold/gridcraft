@@ -21,6 +21,7 @@ mod cond_format_rules;
 mod data;
 mod find;
 mod format_cells;
+mod function_arguments;
 mod insert_function;
 mod names;
 mod paste;
@@ -32,7 +33,7 @@ mod zoom;
 
 use analysis::toolpak_defaults;
 use charts::select_chart;
-use data::{abs, data_validation_fields, remove_duplicates_range, validation_defaults};
+use data::{abs, data_validation_fields, from_clipboard_form, remove_duplicates_range, validation_defaults};
 use find::go_to_entries;
 pub(crate) use names::insert_name;
 use names::pasteable_names;
@@ -81,6 +82,8 @@ pub struct Dialog {
     /// Open Hyperlink: the address the prompt shows, which OK opens. Private, unlike `values`, so
     /// `ui.dialog.set` can't swap it behind the text the user reads (#2181).
     link: Option<String>,
+    /// Save Workbook: the save the question holds back. Not in `values`, as for `link`.
+    save: Option<crate::state::PendingSave>,
     pub(crate) focus_initialized: bool,
     /// The formula box that takes references clicked or dragged on the grid (New Formatting Rule).
     pick: Option<RefPick>,
@@ -137,6 +140,10 @@ impl Dialog {
                 }
                 _ => {}
             }
+        }
+        // Typing a separator in From Clipboard's Other box chooses Other.
+        if self.name == "fromClipboard" && key == "other" && value.as_str().is_some_and(|s| !s.is_empty()) {
+            self.values.insert("separator".into(), json!("other"));
         }
         self.values.insert(key.into(), value);
     }
@@ -245,6 +252,7 @@ impl Dialog {
             picture_target: None,
             back: None,
             link: None,
+            save: None,
             focus_initialized: false,
             pick: None,
             original_link_text: None,
@@ -271,6 +279,7 @@ impl Dialog {
             picture_target: None,
             back: None,
             link: None,
+            save: None,
             focus_initialized: false,
             pick: None,
             original_link_text: None,
@@ -279,11 +288,27 @@ impl Dialog {
     }
 
     /// Opens the named dialog with defaults from the active workbook, including a cell's stored hyperlink.
+    /// The save the Save Workbook question holds back.
+    pub(crate) fn pending_save(&self) -> Option<crate::state::PendingSave> {
+        self.save.clone()
+    }
+
+    /// The question a save asks first about what it would lose.
+    pub(crate) fn save_loss(pending: crate::state::PendingSave) -> Dialog {
+        Dialog { save: Some(pending), ..Dialog::custom("saveLoss", "Save Workbook", json!({})) }
+    }
+
     pub fn open(app: &mut SheetApp, name: &str, params: Json) -> Option<Dialog> {
         let sel = app.session.active().map(|d| d.selection.current().a1()).unwrap_or_default();
         let active = app.session.active().map(|d| d.selection.active.a1()).unwrap_or_default();
         let p = |k: &str| params.get(k).cloned().unwrap_or(Json::Null);
         use Field::*;
+        if name == "insertFunction"
+            && p("category").is_null()
+            && let Some(d) = function_arguments::open(app, &json!({}))
+        {
+            return Some(d);
+        }
         let mut d = match name {
             "insertCells" => Dialog::form(
                 "insertCells",
@@ -458,6 +483,22 @@ impl Dialog {
                 // An empty password from the start, so OK on the untouched field says "incorrect"
                 // rather than asking for the password again.
                 let mut values = params.clone();
+                // A workbook with a password to modify asks for that, or a read-only open.
+                if p("modify").as_bool().unwrap_or(false) {
+                    values["modifyPassword"] = json!("");
+                    values["readOnly"] = json!(false);
+                    return Some(Dialog::form(
+                        "openPassword",
+                        "Password",
+                        "file.open",
+                        vec![
+                            Note(format!("'{file}' is reserved by its author. Enter the password to modify it, or open it read-only.")),
+                            Password { key: "modifyPassword", label: "Password:" },
+                            Check { key: "readOnly", label: "Read Only" },
+                        ],
+                        values,
+                    ));
+                }
                 values["password"] = json!("");
                 Dialog::form(
                     "openPassword",
@@ -515,7 +556,13 @@ impl Dialog {
                     Choice {
                         key: "operation",
                         label: "Operation",
-                        options: vec![("none", "None"), ("add", "Add"), ("subtract", "Subtract"), ("multiply", "Multiply"), ("divide", "Divide")],
+                        options: vec![
+                            ("none", "None"),
+                            ("add", "Paste Special|Add"),
+                            ("subtract", "Subtract"),
+                            ("multiply", "Multiply"),
+                            ("divide", "Divide"),
+                        ],
                     },
                     Check { key: "skipBlanks", label: "Skip blanks" },
                     Check { key: "transpose", label: "Transpose (E)" },
@@ -657,7 +704,7 @@ impl Dialog {
                 vec![
                     Check { key: "tab", label: "Tab" },
                     Check { key: "semicolon", label: "Semicolon" },
-                    Check { key: "comma", label: "Comma" },
+                    Check { key: "comma", label: "Text to Columns|Comma" },
                     Check { key: "space", label: "Space" },
                     Text { key: "other", label: "Other:" },
                     Check { key: "treatConsecutive", label: "Treat consecutive delimiters as one" },
@@ -665,6 +712,7 @@ impl Dialog {
                 ],
                 json!({"tab": true, "comma": true, "destination": active}),
             ),
+            "fromClipboard" => from_clipboard_form(app, p("at").as_str())?,
             "removeDuplicates" => Dialog::form(
                 "removeDuplicates",
                 "Remove Duplicates",
@@ -946,6 +994,7 @@ impl Dialog {
                 }
                 d
             }
+            "functionArguments" => function_arguments::open(app, &params)?,
             "insertFunction" => {
                 // A Function Library menu opens it on its own category.
                 let category = p("category").as_str().unwrap_or(crate::function_library::MOST_RECENTLY_USED).to_string();

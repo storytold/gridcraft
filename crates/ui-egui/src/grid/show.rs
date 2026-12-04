@@ -362,6 +362,7 @@ impl<F: Fn(&mut SheetApp, egui::Vec2) -> Geo> ActiveCellVisibility<'_, F> {
 }
 
 fn show_grid_interactions(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &Geo, sh: &Sheet, wb: &Workbook) {
+    let window = app.session.active_window();
     let previous_popups = (app.grid.filter_menu, app.grid.list_picker, app.grid.header_menu, app.grid.fill_menu);
     // A pan the grid never saw end (it was hidden mid-drag) must not swallow the next press.
     if app.grid.touch_pan && !resp.dragged() && !resp.drag_stopped() {
@@ -375,6 +376,15 @@ fn show_grid_interactions(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Re
     } else {
         crate::paper_view::interact(app, ui, resp, geo, sh, wb);
         interact(app, ui, resp, geo, sh, wb);
+    }
+    // A form button can switch windows and swap GridState; the old popup and geometry belong to the outgoing window.
+    if app.session.active_window() != window {
+        return;
+    }
+    if previous_popups.0 != app.grid.filter_menu && previous_popups.0.is_some() {
+        app.grid.filter_checks = None;
+        app.grid.filter_search.clear();
+        app.grid.filter_buttons.clear();
     }
     update_cursor(app, ui, resp, geo, sh);
     crate::text_box::show(app, ui, geo, sh);
@@ -773,7 +783,7 @@ pub(crate) fn paint_overlays(input: OverlayInput<'_>) {
         );
     }
     // Hyperlink tooltip.
-    if let Some(h) = hover.and_then(|c| sh.hyperlinks.get(&c))
+    if let Some(h) = hover.and_then(|c| gridcraft_engine::links::cell_link(wb, si, c))
         && app.editor.is_none()
     {
         let tip = h.tooltip.clone().unwrap_or_else(|| format!("{}\nClick once to follow. Click and hold to select this cell.", h.target));
@@ -859,20 +869,18 @@ fn page_break_lines(sh: &Sheet, geo: &Geo, rows: &[(u32, u32)], cols: &[(u32, u3
     let cut = |start: f32, edge: f32| if start < edge { start + ((edge - start) / period).ceil() * period } else { start };
     let top = cut(geo.y(sh, r0.0), if r0.0 >= geo.fr { pane_top.max(clip.top()) } else { clip.top() });
     let left = cut(geo.x(sh, c0.0), if c0.0 >= geo.fc { pane_left.max(clip.left()) } else { clip.left() });
-    let bottom = geo.y(sh, r1.1.saturating_add(1)).min(clip.bottom());
-    let right = geo.x(sh, c1.1.saturating_add(1)).min(clip.right());
+    let bottom = geo.y_end(sh, r1.1).min(clip.bottom());
+    let right = geo.x_end(sh, c1.1).min(clip.right());
     let mut out = Vec::new();
     for &(_, last) in cols {
-        let col = last.saturating_add(1);
-        let x = geo.x(sh, col);
-        if (col < geo.fc || x >= pane_left) && (clip.left()..=clip.right()).contains(&x) && bottom > top {
+        let x = geo.x_end(sh, last);
+        if (last < geo.fc || x >= pane_left) && (clip.left()..=clip.right()).contains(&x) && bottom > top {
             out.push([pos2(x, top), pos2(x, bottom)]);
         }
     }
     for &(_, last) in rows {
-        let row = last.saturating_add(1);
-        let y = geo.y(sh, row);
-        if (row < geo.fr || y >= pane_top) && (clip.top()..=clip.bottom()).contains(&y) && right > left {
+        let y = geo.y_end(sh, last);
+        if (last < geo.fr || y >= pane_top) && (clip.top()..=clip.bottom()).contains(&y) && right > left {
             out.push([pos2(left, y), pos2(right, y)]);
         }
     }
@@ -1261,6 +1269,16 @@ mod page_break_tests {
         assert_eq!(vertical.len(), 1);
         let start = vertical[0][0].y;
         assert!(start >= pane_top && start < pane_top + BREAK_DASH + BREAK_GAP, "starts below the frozen rows: {start} vs {pane_top}");
+    }
+
+    #[test]
+    fn page_break_at_freeze_boundary_stays_on_frozen_edge() {
+        let mut sh = Sheet::new("S");
+        sh.freeze = Some((3, 2));
+        let geo = Geo::new(&sh, Rect::from_min_size(pos2(0.0, 0.0), vec2(2000.0, 2000.0)), vec2(200.0, 200.0));
+        let lines = page_break_lines(&sh, &geo, &[(0, 2)], &[(0, 1)], geo.cells);
+        assert!(lines.iter().any(|line| line[0].y == geo.cells.top() + geo.frozen_h && line[1].y == line[0].y));
+        assert!(lines.iter().any(|line| line[0].x == geo.cells.left() + geo.frozen_w && line[1].x == line[0].x));
     }
 
     /// A 100,000-row print extent scrolled to its middle: every line is cut to the visible cells

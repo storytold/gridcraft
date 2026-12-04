@@ -356,6 +356,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Print Active Sheets" => "Aktive Blätter drucken",
         "Print Entire Workbook" => "Gesamte Arbeitsmappe drucken",
+        "Print Selection" => "Auswahl drucken",
         "Fit Sheet on One Page" => "Blatt auf einer Seite darstellen",
         "Page Setup…" => "Seite einrichten…",
         "Page {page} of {pages}" => "Seite {page} von {pages}",
@@ -446,6 +447,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Automate" => "Automatisieren",
         "Table Design" => "Tabellenentwurf",
         "Chart Design" => "Diagrammentwurf",
+        "Pareto" => "Pareto",
+        "Cumulative %" => "Kumuliert %",
         "Ready" => "Bereit",
         "Enter" => "Eingeben",
         "Edit" => "Bearbeiten",
