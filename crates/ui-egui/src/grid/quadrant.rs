@@ -105,6 +105,8 @@ pub(crate) struct QuadrantPaint<'a> {
     pub(crate) tokens: &'a Tokens,
     /// The row to tint, when "Highlight the active cell's row" is on.
     pub(crate) active_row: Option<u32>,
+    /// Laid-out sparklines kept between frames.
+    pub(crate) sparks: crate::sparkcache::Sparks<'a>,
 }
 
 /// Paint a worksheet quadrant, including backgrounds, borders, and text.
@@ -638,19 +640,13 @@ fn paint_sparklines(q: &QuadrantPaint<'_>, range: RangeRef) {
     let wb = q.workbook;
     let si = q.sheet_index;
     let sh = q.sheet;
-    // Sparklines.
-    for sp in &sh.sparklines {
+    // Sparklines, laid out once per workbook and cell size (see `crate::sparkcache`).
+    for (i, sp) in sh.sparklines.iter().enumerate() {
         if !range.contains(sp.cell) {
             continue;
         }
         let rect = geo.cell_rect(sh, sp.cell).shrink(3.0);
-        let vals: Vec<Option<f64>> = match gridcraft_engine::calc::evaluate(wb, si, sp.cell, &sp.source) {
-            Value::Array(a) => a.data.iter().map(Value::as_f64).collect(),
-            v => vec![v.as_f64()],
-        };
-        let col = sp.color.resolve(&wb.theme).unwrap_or([0x2B, 0x7C, 0xD3]);
-        let prims = gridcraft_chart::render_sparkline(sp.kind, &vals, [col[0], col[1], col[2], 255], sp.markers, rect.width(), rect.height());
-        crate::chartview::paint_prims(p, rect.min, &prims, 1.0);
+        q.sparks.with_prims(wb, si, i, sp, (rect.width(), rect.height()), |prims| crate::chartview::paint_prims(p, rect.min, prims, 1.0));
     }
 }
 
