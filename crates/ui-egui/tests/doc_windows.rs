@@ -450,6 +450,31 @@ fn replacing_an_unsaved_question_keeps_the_new_answer() {
 }
 
 #[test]
+fn an_unsaved_question_remains_answerable_after_switching_windows() {
+    let mut desk = Desk::new(false);
+    let original = desk.window_of(0);
+    desk.app.run("cell.set", json!({"cell": "A1", "input": "2"})).unwrap();
+    desk.app.run("file.new", json!({})).unwrap();
+    desk.frames(3);
+    let other = desk.window_of(1);
+
+    desk.app.enter_window(original);
+    desk.app.open_dialog("saveChanges", json!({}));
+    desk.frames(3);
+    desk.app.run("view.switchWindows", json!({"window": other})).unwrap();
+    desk.frames(3);
+    assert_eq!(desk.app.session.active_window(), Some(other));
+    assert!(desk.app.unsaved_prompt.as_ref().is_some_and(|prompt| prompt.window == Some(original)));
+
+    // Send Escape to the original viewport while the other workbook is active.
+    desk.answer(SaveAnswer::Cancel);
+    assert!(desk.app.unsaved_prompt.is_none());
+    assert_eq!(desk.app.session.active_window(), Some(other));
+    assert_eq!(desk.app.session.documents().len(), 2);
+    assert!(desk.app.session.documents()[0].is_dirty());
+}
+
+#[test]
 fn a_dialog_stays_with_its_window_across_a_switch() {
     let mut desk = Desk::new(true);
     let (w1, w2) = two_windows_on_one_workbook(&mut desk);
