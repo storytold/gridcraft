@@ -48,7 +48,9 @@ pub struct Ctx<'a> {
     /// Kept extensions of the current sheet's `<extLst>` (URI, rebuilt XML), until attached.
     pub sheet_exts: Vec<(String, String)>,
     /// Worksheet elements kept as XML text (`dataConsolidate`, `cellWatches`, `sheetCalcPr`, `phoneticPr`), until attached.
-    pub kept_elements: Vec<String>,
+    pub kept_elements: Vec<gridcraft_model::PreservedXml>,
+    /// The fonts of the styles part in file order, which a worksheet's `phoneticPr` names by index.
+    pub fonts: Vec<gridcraft_model::Font>,
     /// URIs of the current sheet's extensions that were dropped.
     pub sheet_exts_dropped: Vec<String>,
     /// Cells of the worksheet being read whose formulas lack dynamic-array metadata (legacy
@@ -316,8 +318,9 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
     }
     if let Some(r) = find_rel(wb_rels, "styles").cloned() {
         if let Some(x) = cx.optional_xml(&r.target)? {
-            let StylesIn { xfs, dxfs, palette, named, num_fmts } = read_styles(&x, &checkboxes, &wb.theme.minor_font);
+            let StylesIn { xfs, dxfs, palette, named, num_fmts, fonts } = read_styles(&x, &checkboxes, &wb.theme.minor_font);
             cx.num_fmts = num_fmts;
+            cx.fonts = fonts;
             // Cell format 0 is the Normal cell format: everything on it (font, number format,
             // fill, borders, alignment, protection) is what a cell without its own format shows
             // (#1013).
@@ -430,6 +433,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         chart_budget: crate::chart::ChartReadBudget::new(),
         sheet_exts: vec![],
         kept_elements: vec![],
+        fonts: vec![],
         sheet_exts_dropped: vec![],
         legacy_formulas: vec![],
         shared_formula_bytes: 0,

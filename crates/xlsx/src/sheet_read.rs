@@ -12,8 +12,8 @@ use gridcraft_core::{CellError, CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRe
 use gridcraft_formula::Expr;
 use gridcraft_model::{
     AutoFilter, Cell, CfOperator, CfRule, CfValueKind, Comment, CondFormat, EditRange, ErrorStyle, FilterCriterion, Formula, Hyperlink, LineInfo,
-    NoteBox, NoteCorner, Orientation, PageOrder, PasswordHash, Sheet, SheetProtection, Sparkline, SparklineKind, Style, Table, TableColumn, TotalsFn,
-    Validation, ValidationKind, XmlColumnPr,
+    NoteBox, NoteCorner, Orientation, PageOrder, PasswordHash, PreservedXml, Sheet, SheetProtection, Sparkline, SparklineKind, Style, Table,
+    TableColumn, TotalsFn, Validation, ValidationKind, XmlColumnPr,
 };
 
 use crate::IoError;
@@ -285,6 +285,26 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     Ok((sheet, read_controls))
 }
 
+/// A worksheet setting the model has no field for, kept as the file wrote it. Its text holds no relationship ids, except that
+/// a consolidation source in another workbook names the workbook by one: that setting is not kept.
+fn keep_setting(cx: &mut Ctx<'_>, child: &craft_xml::El) {
+    let mut x = String::new();
+    crate::xml::el_xml(&from_craft_el(child), &mut x);
+    if x.len() > 1 << 20 || (child.name == "dataConsolidate" && x.contains(" id=\"")) {
+        return;
+    }
+    // `phoneticPr` names a font of the styles part by index, and a saved styles part numbers its fonts again: keep the font itself
+    // next to it. A name that matches no font is written as the Normal font, as a shared string's is.
+    if child.name == "phoneticPr" {
+        let id = child.attr("fontId").unwrap_or_default();
+        match id.parse::<usize>().ok().and_then(|i| cx.fonts.get(i)) {
+            Some(font) => cx.kept_elements.push(PreservedXml { slot: "phoneticFont".into(), xml: crate::styles::font_xml(font, None, font.minor) }),
+            None => x = x.replacen(&format!(" fontId=\"{id}\""), " fontId=\"0\"", 1),
+        }
+    }
+    cx.kept_elements.push(PreservedXml { slot: "element".into(), xml: x });
+}
+
 fn apply_craft_sheet_part(
     cx: &mut Ctx<'_>,
     sp: &CraftSheetPart,
@@ -381,15 +401,7 @@ fn apply_craft_sheet_part(
             "autoFilter" => sheet.autofilter = read_autofilter(cx, &from_craft_el(child)),
             "extLst" => read_ext(cx, &from_craft_el(child), sheet, &mut cf_kept_cells),
             // Settings the model has no field for, kept as the file wrote them (they hold no relationship ids).
-            "dataConsolidate" | "cellWatches" | "sheetCalcPr" | "phoneticPr" => {
-                let mut x = String::new();
-                crate::xml::el_xml(&from_craft_el(child), &mut x);
-                // A consolidation source in another workbook names it by relationship id, which this text no longer says.
-                let external = child.name == "dataConsolidate" && x.contains(" id=\"");
-                if x.len() <= 1 << 20 && !external {
-                    cx.kept_elements.push(x);
-                }
-            }
+            "dataConsolidate" | "cellWatches" | "sheetCalcPr" | "phoneticPr" => keep_setting(cx, child),
             _ => {}
         }
     }
@@ -1285,6 +1297,7 @@ mod tests {
             cf_ext_ids: vec![],
             sheet_exts: vec![],
             kept_elements: vec![],
+            fonts: vec![],
             sheet_exts_dropped: vec![],
             known_function: None,
             python: Default::default(),

@@ -202,7 +202,7 @@ pub(crate) fn keep_sheet(cx: &mut Ctx<'_>, name: &str, preserved: Option<Arc<Pre
         return preserved;
     }
     let mut p = preserved.map(Arc::unwrap_or_clone).unwrap_or_default();
-    p.elements.extend(elements.into_iter().map(|xml| PreservedXml { slot: "element".into(), xml }));
+    p.elements.extend(elements);
     p.elements.extend(exts.into_iter().map(|(_, xml)| PreservedXml { slot: "ext".into(), xml }));
     Some(Arc::new(p))
 }
