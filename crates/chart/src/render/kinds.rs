@@ -319,7 +319,8 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         let (top, h) = (yb.min(yt), (yb - yt).abs().max(0.5));
         runs.at(ctx, x + bw / 2.0, &draw);
         runs.add(ctx, usize::from(*kind), [x, top, bw, h], (x, top, top + h), &draw);
-        if j + 1 < bars.len() && ncat <= 500 {
+        // Connectors only between bars a pixel or more apart; closer bars are merged.
+        if j + 1 < bars.len() && ncat <= 500 && cw >= 1.0 {
             ctx.out.push(Prim::Line { pts: vec![[x + bw, yt], [x + cw, yt]], color: AXIS, width: 0.75, dash: true });
         }
         if chart.data_labels && ncat <= MAX_LABELS {
@@ -458,10 +459,12 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
     let mut labels = Vec::new();
     // Slices too thin to draw alone (1e-4 radians or less) are drawn together, up to a pixel of
     // arc at a time, in the colour of the largest one: start angle, sweep, largest slice, its value.
+    // Such a group gets no separator: a white outline wider than the group would hide its fill.
     let mut thin: Option<(f32, f32, usize, f64)> = None;
+    let thin_ring = Ring { stroke: None, ..ring };
     let draw_thin = |ctx: &mut Ctx, t: Option<(f32, f32, usize, f64)>| {
         if let Some((a0, sweep, j, _)) = t {
-            wedge(ctx, &ring, a0, sweep, point_color(data, j));
+            wedge(ctx, &thin_ring, a0, sweep, point_color(data, j));
         }
     };
     for (j, v) in vals.iter().enumerate() {

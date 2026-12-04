@@ -117,10 +117,21 @@ fn the_last_of_30000_points_is_drawn() {
 fn a_pie_of_slices_too_thin_to_draw_alone_still_closes() {
     // 100,000 equal slices are 6e-5 radians each, too thin for a wedge of their own.
     let d = data(vec![series("P", &vec![1.0; 100_000], BLUE, ChartKind::Pie)]);
-    let wedges: Vec<f32> = draw(&plain(ChartKind::Pie), &d).iter().filter_map(|p| if let Prim::Wedge { a0, a1, .. } = p { Some(a1 - a0) } else { None }).collect();
+    let prims = draw(&plain(ChartKind::Pie), &d);
+    let wedges: Vec<f32> = prims.iter().filter_map(|p| if let Prim::Wedge { a0, a1, .. } = p { Some(a1 - a0) } else { None }).collect();
     let cover: f32 = wedges.iter().sum();
     assert!((cover - std::f32::consts::TAU).abs() < 0.01, "the slices cover {cover} radians");
     assert!(wedges.len() < 5_000, "{} wedges", wedges.len());
+    // And the fill shows: no white separators cover the thin slices.
+    let img = rasterize(&prims, W, H, [255; 4]);
+    let (cx, cy) = (W as usize / 2, H as usize / 2);
+    let white = (0..8).filter(|k| {
+        let ang = *k as f32 * std::f32::consts::TAU / 8.0 + 0.3;
+        let (x, y) = ((cx as f32 + 80.0 * ang.sin()) as usize, (cy as f32 - 80.0 * ang.cos()) as usize);
+        let i = (y * W as usize + x) * 4;
+        img[i..i + 3].iter().all(|v| *v > 230)
+    });
+    assert_eq!(white.count(), 0, "the pie is painted, not white");
 }
 
 #[test]
