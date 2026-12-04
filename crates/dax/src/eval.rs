@@ -41,7 +41,7 @@ mod support;
 mod aggregation;
 // date_time
 // filter
-// financial
+mod financial;
 mod information;
 mod logical;
 // math_trig
@@ -50,7 +50,7 @@ mod model_info;
 // parent_child
 // statistical
 // table_manipulation
-// text
+mod text;
 // time_intelligence
 // visual
 
@@ -110,7 +110,7 @@ const FAMILIES: &[Family] = &[
     Family { name: "aggregation", scalar: aggregation::call, table: aggregation::call_table },
     // date_time
     // filter
-    // financial
+    Family { name: "financial", scalar: financial::call, table: financial::call_table },
     Family { name: "information", scalar: information::call, table: information::call_table },
     Family { name: "logical", scalar: logical::call, table: logical::call_table },
     // math_trig
@@ -119,7 +119,7 @@ const FAMILIES: &[Family] = &[
     // parent_child
     // statistical
     // table_manipulation
-    // text
+    Family { name: "text", scalar: text::call, table: text::call_table },
     // time_intelligence
     // visual
 ];
@@ -1312,7 +1312,20 @@ impl<'a> Evaluator<'a> {
                 }
                 let mut out = Vec::new();
                 for row in rows {
-                    let BoundExpr::Tuple(values) = row else { continue };
+                    // The documented brace form parses each row as a table constructor; the
+                    // parenthesized form is a tuple.
+                    let (BoundExpr::Tuple(values) | BoundExpr::TableConstructor(values)) = row else { continue };
+                    // DAX documents the data values as constants: they "cannot refer to columns,
+                    // tables, relationships, or anything else". A cell that names model data
+                    // would read the active row, so the result would depend on the row context,
+                    // and a cell that computes a value is not a data value either.
+                    for value in values {
+                        if !datatable_cell_is_constant(value) {
+                            return Err(EvalError::new(
+                                "DATATABLE data cells must be constants: only literal, blank and date or time values are allowed",
+                            ));
+                        }
+                    }
                     out.push(values.iter().map(|value| self.eval(value, ctx)).collect::<Result<Vec<_>, _>>()?);
                 }
                 Ok(TableValue::new(columns, out))
@@ -1934,6 +1947,37 @@ fn is_removal_modifier(expr: &BoundExpr) -> bool {
         if spec.name.eq_ignore_ascii_case("ALL")
             || spec.name.eq_ignore_ascii_case("REMOVEFILTERS")
             || spec.name.eq_ignore_ascii_case("ALLEXCEPT"))
+}
+
+/// Whether a `DATATABLE` data cell is one of the constant forms the function accepts.
+///
+/// DAX documents the data values as constants: they "cannot refer to columns, tables,
+/// relationships, or anything else". A cell naming model data reads the model or the row
+/// context, so the table would depend on where it is evaluated, and a cell that calls a
+/// function computes a value instead of naming one. The accepted forms are a literal, a
+/// blank, a date or a time built from constant arguments, or a signed numeric literal.
+fn datatable_cell_is_constant(expr: &BoundExpr) -> bool {
+    match expr {
+        BoundExpr::Literal(_) => true,
+        // `TRUE`, `FALSE` and a model name that shadows a keyword bind as a keyword.
+        BoundExpr::Keyword(_) => true,
+        BoundExpr::Call { spec, args } => {
+            matches!(spec.name, "BLANK" | "DATE" | "TIME" | "DATEVALUE" | "TIMEVALUE") && args.iter().all(datatable_cell_is_constant)
+        }
+        // A sign on a numeric literal is still a literal, not a computed expression.
+        BoundExpr::Unary { op: UnaryOp::Plus | UnaryOp::Neg, expr } => {
+            matches!(expr.as_ref(), BoundExpr::Literal(Literal::Integer(_) | Literal::Decimal(_)))
+        }
+        BoundExpr::Unary { .. } | BoundExpr::Binary { .. } => false,
+        BoundExpr::Column { .. }
+        | BoundExpr::UnqualifiedColumn { .. }
+        | BoundExpr::Table(_)
+        | BoundExpr::Measure(_)
+        | BoundExpr::Variable { .. }
+        | BoundExpr::VarReturn { .. }
+        | BoundExpr::TableConstructor(_)
+        | BoundExpr::Tuple(_) => false,
+    }
 }
 
 /// Whether a scalar is a NaN number. [`ScalarKey`] folds NaNs into one key while `strict_eq`

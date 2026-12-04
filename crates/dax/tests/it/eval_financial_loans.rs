@@ -1,0 +1,432 @@
+//! Integration tests for the loan, depreciation and irregular cash-flow financial functions.
+
+use gridcraft_dax::model::{DataModel, ModelColumn, ModelTable};
+use gridcraft_dax::value::Scalar;
+use gridcraft_dax::{Binder, Evaluator, parse_expression};
+
+fn model() -> DataModel {
+    DataModel {
+        tables: vec![
+            ModelTable {
+                name: "CashFlows".into(),
+                columns: vec![
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                    ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Decimal(-10000.0), Scalar::DateTime(43831.0)], // 2020-01-01
+                    vec![Scalar::Decimal(2750.0), Scalar::DateTime(43922.0)],   // 2020-04-01
+                    vec![Scalar::Decimal(4250.0), Scalar::DateTime(44119.0)],   // 2020-10-15
+                    vec![Scalar::Decimal(3250.0), Scalar::DateTime(44197.0)],   // 2021-01-01
+                ],
+            },
+            ModelTable {
+                name: "LateCash".into(),
+                columns: vec![
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                    ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Decimal(100.0), Scalar::DateTime(44197.0)],  // 2021-01-01
+                    vec![Scalar::Decimal(-100.0), Scalar::DateTime(43831.0)], // 2020-01-01 (before anchor)
+                ],
+            },
+        ],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    }
+}
+
+fn eval(source: &str) -> Result<Scalar, String> {
+    let model = model();
+    let evaluator = Evaluator::new(&model).map_err(|error| error.message.clone())?;
+    let expr = parse_expression(source).map_err(|error| error.message.clone())?;
+    let bound = Binder::new(&model).bind_expression(&expr).map_err(|error| error.message.clone())?;
+    evaluator.evaluate(&bound).map_err(|error| error.message.clone())
+}
+
+fn number(source: &str) -> f64 {
+    match eval(source) {
+        Ok(Scalar::Decimal(value)) => value,
+        Ok(Scalar::Integer(value)) => value as f64,
+        Ok(other) => panic!("expected a number from `{source}`, got {other:?}"),
+        Err(error) => panic!("`{source}` failed: {error}"),
+    }
+}
+
+fn assert_close(actual: f64, expected: f64, label: &str) {
+    let tolerance = 1e-9 * expected.abs().max(1.0);
+    assert!((actual - expected).abs() <= tolerance, "{label}: expected {expected}, got {actual}");
+}
+
+fn assert_error(source: &str) {
+    match eval(source) {
+        Err(_) => {}
+        Ok(value) => panic!("expected an error from `{source}`, got {value:?}"),
+    }
+}
+
+#[test]
+fn payment_and_present_future_values() {
+    // Closed forms: pmt = -(r*(pv*(1+r)^n + fv)) / ((1+r*type)*((1+r)^n - 1)).
+    assert_close(number("PMT(0.05/12, 60, -10000)"), 188.7123364401099, "PMT");
+    assert_close(number("PMT(0.08/12, 10, -10000, 0, 1)"), 1030.1643271779772, "PMT type=1");
+    assert_close(number("FV(0.06/12, 10, -200, -500, 1)"), 2581.4033740601362, "FV");
+    assert_close(number("FV(0.05, 10, -100, -1000)"), 2886.683880332326, "FV arrear");
+    assert_close(number("PV(0.08/12, 12*15, -1500)"), 156960.88823487246, "PV");
+    assert_close(number("PV(0.06/12, 10, -200, 0, 1)"), 1955.8127840179968, "PV type=1");
+    assert_close(number("NPER(0.01, -100, 1000)"), 10.588644459423241, "NPER");
+    assert_close(number("NPER(0, -100, 1000)"), 10.0, "NPER zero rate");
+    assert_close(number("RATE(60, -200, 8000)"), 0.014394781000913973, "RATE");
+    assert_error("PMT(-1, 10, 1000)");
+    assert_error("FV(-1.5, 10, -100)");
+    assert_error("NPER(0.01, 100, -20000)");
+    assert_error("RATE(10, 100, 1000)");
+}
+
+#[test]
+fn interest_and_principal_schedules() {
+    assert_close(number("IPMT(0.1/12, 1, 36, 8000)"), -66.66666666666667, "IPMT first");
+    assert_close(number("IPMT(0.1/12, 2, 36, 8000)"), -65.07107640929972, "IPMT second");
+    assert_close(number("PPMT(0.1/12, 2, 36, 8000)"), -193.0664211414009, "PPMT second");
+    assert_close(number("IPMT(0.1/12, 1, 36, 8000, 0, 1)"), 0.0, "IPMT advance first");
+    assert_close(number("CUMPRINC(0.09/12, 360, 125000, 13, 24, 0)"), -934.1071234208848, "CUMPRINC");
+    assert_error("IPMT(0.1/12, 0, 36, 8000)");
+    assert_error("IPMT(0.1/12, 37, 36, 8000)");
+    assert_error("CUMIPMT(0.09/12, 360, 125000, 0, 24, 0)");
+    assert_error("CUMIPMT(0.09/12, 360, 125000, 13, 361, 0)");
+    assert_error("CUMPRINC(0, 360, 125000, 13, 24, 0)");
+    // Unlike PMT/FV, the cumulative functions accept only the documented 0 or 1 for Type.
+    assert_error("CUMIPMT(0.09/12, 360, 125000, 13, 24, 2)");
+    assert_error("CUMPRINC(0.09/12, 360, 125000, 13, 24, -1)");
+}
+
+#[test]
+fn cumulative_schedule_sums_match_per_period_interest() {
+    let expected_interest: f64 = (13..=24).map(|period| number(&format!("IPMT(0.09/12, {period}, 360, 125000)"))).sum();
+    assert_close(number("CUMIPMT(0.09/12, 360, 125000, 13, 24, 0)"), expected_interest, "CUMIPMT sum");
+    assert_close(number("CUMIPMT(0.09/12, 360, 125000, 13, 24, 0)"), -11135.232130750835, "CUMIPMT closed form");
+
+    let expected_principal: f64 = (1..=4).map(|period| number(&format!("PPMT(0.1/12, {period}, 36, 8000, 0, 1)"))).sum();
+    assert_close(number("CUMPRINC(0.1/12, 36, 8000, 1, 4, 1)"), expected_principal, "CUMPRINC advance sum");
+}
+
+#[test]
+fn simple_interest_and_rates() {
+    assert_close(number("ISPMT(0.1/12, 1, 36, 8000000)"), -64814.81481481482, "ISPMT");
+    assert_close(number("EFFECT(0.0525, 4)"), 0.05354266737075819, "EFFECT");
+    assert_close(number("NOMINAL(0.1, 4)"), 0.09645475633778045, "NOMINAL");
+    assert_close(number("PDURATION(0.025, 2000, 2200)"), 3.859866162622648, "PDURATION");
+    assert_close(number("RRI(96, 10000, 11000)"), 0.0009933073762913303, "RRI");
+    assert_close(number("RRI(10, 1000, 0)"), -1.0, "RRI to zero");
+    assert_error("EFFECT(0, 4)");
+    assert_error("EFFECT(-0.01, 4)");
+    assert_error("EFFECT(0.1, 0)");
+    assert_error("NOMINAL(0, 4)");
+    assert_error("PDURATION(0, 2000, 2200)");
+    assert_error("RRI(0, 1000, 1100)");
+    assert_error("RRI(10, 0, 1100)");
+    assert_error("ISPMT(0.1, 1, 0, 1000)");
+}
+
+#[test]
+fn fractional_dollar_prices() {
+    assert_close(number("DOLLARDE(1.02, 16)"), 1.125, "DOLLARDE 16ths");
+    assert_close(number("DOLLARDE(1.1, 32)"), 1.3125, "DOLLARDE 32nds");
+    assert_close(number("DOLLARDE(-1.02, 16)"), -1.125, "DOLLARDE negative");
+    assert_close(number("DOLLARFR(1.125, 16)"), 1.02, "DOLLARFR 16ths");
+    assert_close(number("DOLLARFR(1.125, 32)"), 1.04, "DOLLARFR 32nds");
+    assert_error("DOLLARDE(1.02, 0)");
+    assert_error("DOLLARFR(1.125, -2)");
+}
+
+#[test]
+fn straight_line_and_sum_of_years_depreciation() {
+    assert_close(number("SLN(30000, 7500, 10)"), 2250.0, "SLN");
+    assert_close(number("SYD(30000, 7500, 10, 1)"), 4090.909090909091, "SYD first");
+    assert_close(number("SYD(30000, 7500, 10, 10)"), 409.09090909090907, "SYD last");
+    assert_error("SLN(30000, 7500, 0)");
+    assert_error("SYD(30000, 7500, 10, 11)");
+}
+
+#[test]
+fn declining_balance_depreciation() {
+    assert_close(number("DB(1000000, 100000, 6, 1, 7)"), 186083.33333333334, "DB first");
+    assert_close(number("DB(1000000, 100000, 6, 7, 7)"), 15845.098473848071, "DB final partial");
+    assert_close(number("DDB(2400, 300, 10, 1)"), 480.0, "DDB first");
+    assert_close(number("DDB(2400, 300, 10, 2)"), 384.0, "DDB second");
+    assert_close(number("VDB(2400, 300, 10, 0, 1)"), 480.0, "VDB first year");
+    assert_close(number("VDB(2400, 300, 10, 0, 0.875, 1.5)"), 315.0, "VDB partial with factor");
+    assert_close(number("VDB(2400, 300, 10, 0, 10)"), 2100.0, "VDB full life");
+    assert_close(number("VDB(2400, 300, 10, 6, 10)"), 329.1456000000003, "VDB partial range");
+    assert_close(number("VDB(2400, 300, 10, 0.5, 1.5)"), 432.0, "VDB fractional bounds");
+    assert_error("DB(1000000, 100000, 6, 9)");
+    assert_error("DDB(2400, 300, 10, 11)");
+    assert_error("VDB(2400, 300, 10, 0, 11)");
+}
+
+#[test]
+fn french_accounting_depreciation() {
+    assert_close(number("AMORDEGRC(2400, DATE(2008,8,19), DATE(2008,12,31), 300, 1, 0.15, 1)"), 776.0, "AMORDEGRC period 1");
+    assert_close(number("AMORDEGRC(2400, DATE(2008,8,19), DATE(2008,12,31), 300, 0, 0.15, 1)"), 330.0, "AMORDEGRC period 0");
+    assert_close(number("AMORDEGRC(2400, DATE(2008,8,19), DATE(2008,12,31), 300, 2, 0.15, 1)"), 485.0, "AMORDEGRC period 2");
+    assert_close(number("AMORLINC(2400, DATE(2008,8,19), DATE(2008,12,31), 300, 0, 0.15, 1)"), 131.8032786885246, "AMORLINC prorated");
+    assert_close(number("AMORLINC(2400, DATE(2008,8,19), DATE(2008,12,31), 300, 1, 0.15, 1)"), 360.0, "AMORLINC full period");
+    assert_close(number("AMORLINC(2400, DATE(2008,8,19), DATE(2008,12,31), 300, 0, 0.15, 0)"), 132.0, "AMORLINC 30/360");
+    // US 30/360 February rules use the actual last day of February: Feb 28 2024 is not the last day
+    // of a leap February, so it stays 28 and a 31 end day stays 31 (33 days).
+    assert_close(number("AMORLINC(2400, DATE(2024,2,28), DATE(2024,3,31), 300, 0, 0.15, 0)"), 33.0, "US 30/360 leap February");
+    // A last-day-of-February start becomes day 30, and an end-February date that is not also a
+    // last-day-of-February start keeps its own day.
+    assert_close(number("AMORLINC(2400, DATE(2023,2,28), DATE(2023,3,31), 300, 0, 0.15, 0)"), 30.0, "US 30/360 February start");
+    assert_close(number("AMORLINC(2400, DATE(2023,1,15), DATE(2023,2,28), 300, 0, 0.15, 0)"), 43.0, "US 30/360 February end");
+    // European 30/360 has no February special case: only day 31 becomes 30.
+    assert_close(number("AMORLINC(2400, DATE(2023,1,15), DATE(2023,2,28), 300, 0, 0.15, 4)"), 43.0, "European 30/360 February");
+    assert_error("AMORDEGRC(2400, DATE(2008,8,19), DATE(2008,12,31), 300, 0, 0.22, 0)");
+    assert_error("AMORLINC(2400, DATE(2008,12,31), DATE(2008,8,19), 300, 0, 0.15, 0)");
+    assert_error("AMORLINC(2400, DATE(2008,8,19), DATE(2008,12,31), 300, 0, 0.15, 2)");
+}
+
+#[test]
+fn amordegrc_huge_period_terminates() {
+    // A period past the supported bound is rejected before the loop (a user-supplied 10^15 period
+    // used to hang the evaluator).
+    assert_error("AMORDEGRC(2400, DATE(2008,8,19), DATE(2008,12,31), 0, 1000000000000000, 0.15, 1)");
+    // Within the bound, the loop still stops once the rounded depreciation reaches zero (0.15 of
+    // 2400 is exhausted long before period 500,000).
+    let value = number("AMORDEGRC(2400, DATE(2008,8,19), DATE(2008,12,31), 0, 500000, 0.15, 1)");
+    assert_eq!(value, 0.0);
+}
+
+#[test]
+fn irregular_cash_flows() {
+    assert_close(number("XNPV(CashFlows, CashFlows[Amount], CashFlows[Date], 0.09)"), -356.8911834998921, "XNPV");
+    assert_close(number("XIRR(CashFlows, CashFlows[Amount], CashFlows[Date])"), 0.035365618646134966, "XIRR");
+    assert_close(
+        number("XIRR(FILTER(CashFlows, CashFlows[Amount] < 0 || CashFlows[Amount] >= 2750), CashFlows[Amount], CashFlows[Date])"),
+        0.035365618646134966,
+        "XIRR filtered",
+    );
+    assert_error("XIRR(FILTER(CashFlows, CashFlows[Amount] > 100000), CashFlows[Amount], CashFlows[Date])");
+    assert_error("XIRR(LateCash, LateCash[Amount], LateCash[Date])");
+    assert_error("XIRR(FILTER(CashFlows, CashFlows[Amount] > 0), CashFlows[Amount], CashFlows[Date])");
+    assert_error("XNPV(CashFlows, CashFlows[Amount], CashFlows[Date], -1)");
+    assert_error("XNPV(FILTER(CashFlows, CashFlows[Amount] > 100000), CashFlows[Amount], CashFlows[Date], 0.09)");
+    assert_eq!(
+        number("XIRR(FILTER(CashFlows, CashFlows[Amount] > 0), CashFlows[Amount], CashFlows[Date], 0.1, -99)"),
+        -99.0,
+        "XIRR alternate result"
+    );
+}
+
+#[test]
+fn rate_reports_a_non_converged_candidate() {
+    // With a zero present and future value the residual is the payment at every rate, so no rate
+    // solves the annuity equation and the solver must not return the value where its step stalled.
+    match eval("RATE(1, 100, 0, 0, 0, 0)") {
+        Ok(value) => panic!("RATE must not return {value:?} without a solution"),
+        Err(message) => assert!(message.contains("did not converge"), "{message}"),
+    }
+}
+
+#[test]
+fn tiny_rates_keep_the_annuity_limit() {
+    // `growth - 1` rounds to zero at 1e-17; the annuity factor must keep its limit of `nper`.
+    assert_close(number("PMT(1e-17, 10, 100)"), -10.0, "PMT at a tiny rate");
+    assert_close(number("FV(1e-17, 10, -10)"), 100.0, "FV at a tiny rate");
+    assert_close(number("PV(1e-17, 10, -10)"), 100.0, "PV at a tiny rate");
+}
+
+#[test]
+fn rate_rejects_a_constant_residual_at_any_scale() {
+    // A zero present/future value makes the payment the residual at every rate; shrinking the
+    // payment must not shrink the residual below a fixed tolerance.
+    for payment in ["100", "0.0000000001"] {
+        let source = format!("RATE(1, {payment}, 0, 0, 0, 0)");
+        match eval(&source) {
+            Ok(value) => panic!("RATE must not return {value:?} for `{source}`"),
+            Err(message) => assert!(message.contains("did not converge"), "{message}"),
+        }
+    }
+}
+
+#[test]
+fn rate_scales_the_initial_guess_check_to_the_cash_flows() {
+    // The same equation in smaller units: pv 1e-16, payment -2e-16 has the solution 1, and the
+    // initial guess's tiny absolute residual must not be accepted as converged at 0.1.
+    assert_close(number("RATE(1, -2, 1, 0, 0, 0)"), 1.0, "RATE in major units");
+    assert_close(number("RATE(1, -0.0000000000000002, 0.0000000000000001, 0, 0, 0)"), 1.0, "RATE in tiny units");
+}
+
+#[test]
+fn rate_accepts_a_root_whose_terms_cancel() {
+    // At 0.41 the present-value and payment terms are both near 0.084 but the inputs are ~1e-16,
+    // so the tolerance must follow the evaluated terms, not the raw inputs.
+    assert_close(number("RATE(100, -0.000000000000000041, 0.0000000000000001, -0.0000000000000001, 0, 0.41)"), 0.41, "RATE with cancelling terms");
+    // An ordinary-scale root still converges.
+    assert_close(number("RATE(1, -100, 50, 0, 0, 0.1)"), 1.0, "RATE with an ordinary root");
+}
+
+#[test]
+fn xirr_uses_the_alternate_for_an_empty_cash_flow_table() {
+    assert_eq!(eval("XIRR(FILTER(CashFlows, FALSE()), CashFlows[Amount], CashFlows[Date], 0.1, 42)"), Ok(Scalar::Integer(42)));
+}
+
+#[test]
+fn xirr_is_independent_of_cash_flow_units() {
+    let source = "XIRR(DATATABLE(\"Amount\", DOUBLE, \"Date\", DATETIME, { { -0.000000000000001, 44927.0 }, { 0.000000000000002, 45292.0 } }), [Amount], [Date])";
+    assert_close(number(source), 1.0, "XIRR of a tiny schedule");
+}
+
+#[test]
+fn rate_solves_a_tiny_initial_rate() {
+    assert_close(number("RATE(1, -2, 1, -1, 0, 1e-17)"), 2.0, "RATE near zero");
+}
+
+#[test]
+fn cumulative_interest_at_a_tiny_rate_matches_ipmt() {
+    let cumulative = number("CUMIPMT(1e-20, 10, 1000, 1, 1, 0)");
+    let single = number("IPMT(1e-20, 1, 10, 1000, 0, 0)");
+    assert!((cumulative - single).abs() < 1e-12, "CUMIPMT {cumulative} vs IPMT {single}");
+}
+
+#[test]
+fn rate_rejects_a_tiny_discounted_term_with_no_root() {
+    // 1000·(1+r)^120 never reaches zero for r > -1; the tiny residual at -0.3 is the only term,
+    // not a cancellation.
+    assert!(eval("RATE(120, 0, 1000, 0, 0, -0.3)").is_err());
+}
+
+#[test]
+fn xirr_consolidates_same_date_payments_and_uses_the_alternate() {
+    let source = r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 100, 44927.0 }, { 100, 45292.0 } }), [Amount], [Date], 1e12, 42)"#;
+    assert_eq!(eval(source), Ok(Scalar::Integer(42)));
+}
+
+#[test]
+fn rate_rejects_an_infinite_term_scale() {
+    assert!(eval("RATE(1, 1e308, 0, -9e307, 0, 0)").is_err());
+}
+
+#[test]
+fn xirr_keeps_small_payments_when_large_same_date_values_cancel() {
+    let source = r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 1e20, 44927.0 }, { -100, 44927.0 }, { -1e20, 44927.0 }, { 200, 45292.0 } }), [Amount], [Date], 0.1, 42)"#;
+    assert_close(number(source), 1.0, "same-date cancellation");
+}
+
+#[test]
+fn xirr_brackets_a_long_schedule_away_from_the_underflowing_bound() {
+    let source = r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 200, 59527.0 } }), [Amount], [Date], 10, 42)"#;
+    assert_close(number(source), 2f64.powf(1.0 / 40.0) - 1.0, "40-year rate");
+}
+
+#[test]
+fn xnpv_requires_both_signs() {
+    assert!(eval(r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 100, 44927.0 }, { 110, 45292.0 } }), [Amount], [Date], 0)"#).is_err());
+    assert_close(
+        number(r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 110, 44927.0 } }), [Amount], [Date], 0)"#),
+        10.0,
+        "same-date XNPV",
+    );
+}
+
+#[test]
+fn rate_rejects_an_advance_guess_at_the_domain_edge() {
+    assert!(eval("RATE(1, 1, 0, 0, 1, -1 + 1e-15)").is_err());
+}
+
+#[test]
+fn xirr_scales_original_payments_before_consolidating() {
+    let source = r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -1e308, 44927.0 }, { 1e308, 45292.0 }, { 1e308, 45292.0 } }), [Amount], [Date], 0.1, 42)"#;
+    assert_close(number(source), 1.0, "scaled consolidation");
+}
+
+#[test]
+fn xirr_ignores_a_zero_payment_with_an_overflowing_discount_factor() {
+    let source =
+        r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 200, 45292.0 }, { 0, 446427.0 } }), [Amount], [Date], 0.1, 42)"#;
+    assert_close(number(source), 1.0, "zero far-future payment");
+}
+
+#[test]
+fn xnpv_ignores_zero_and_overflowing_discount_terms() {
+    assert_close(
+        number(
+            r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 200, 45292.0 }, { 0, 446427.0 } }), [Amount], [Date], 10)"#,
+        ),
+        -100.0 + 200.0 / 11.0,
+        "zero far-future XNPV",
+    );
+    assert_close(
+        number(r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 200, 446427.0 } }), [Amount], [Date], 1)"#),
+        -100.0,
+        "overflowing nonzero term",
+    );
+}
+
+#[test]
+fn rate_rejects_one_period_zero_pv_with_a_constant_residual() {
+    assert!(eval("RATE(1, 1, 0, -0.999999999999999, 0, 0.1)").is_err());
+}
+
+#[test]
+fn rate_brackets_after_newton_leaves_the_domain_with_an_explicit_guess() {
+    assert_close(number("RATE(0.5, 0, 1, -0.1, 0, 0)"), -0.99, "bracketed RATE");
+}
+
+#[test]
+fn nper_keeps_the_period_count_at_a_tiny_rate() {
+    // pv and payment terms differ by 1e-15; dividing them rounds to 1.0000000000000002 and `ln`
+    // turns that into 22.2 periods. The difference must be taken from the terms directly.
+    assert_close(number("NPER(1e-17, -10, 100)"), 10.0, "NPER at a tiny rate");
+    assert_close(number("NPER(1e-17, -10, 100, 0, 1)"), 10.0, "advance NPER at a tiny rate");
+}
+
+#[test]
+fn cumulative_interest_prefix_does_not_cancel_at_a_tiny_rate() {
+    // Period 1 has interest -pv*rate; the combined prefix form would subtract two ~100 values and
+    // lose those digits.
+    let cumulative = number("CUMIPMT(1e-17, 10, 100, 1, 1, 0)");
+    let single = number("IPMT(1e-17, 1, 10, 100, 0, 0)");
+    assert!((cumulative - single).abs() < 1e-14, "CUMIPMT {cumulative} vs IPMT {single}");
+}
+
+#[test]
+fn rate_keeps_the_advance_payment_term_at_a_tiny_root() {
+    // The equation is `(1 + rate) - 2^-53 = 0`; `series + factor - 1` rounds the payment term to
+    // zero, while `pmt*(1+rate)*series` keeps it.
+    let expected = -1.0 + 2f64.powi(-53);
+    let actual = number("RATE(1, 1, 0, -1.1102230246251565e-16, 1, -0.9999999999999999)");
+    assert!((actual - expected).abs() < 1e-15, "RATE expected {expected}, got {actual}");
+}
+
+#[test]
+fn rate_bracket_requires_a_sign_change() {
+    // `1 + rate = 0` has no root above -1; a near-boundary sample with a tiny residual must not be
+    // accepted as an approximate solution.
+    assert_error("RATE(2, 1, 0, -1, 0, 0)");
+}
+
+#[test]
+fn xnpv_keeps_compensated_summation() {
+    // 1e20 and -1e20 cancel on the same date, but plain accumulation would drop the -100 between
+    // them; the discounted total must remain 100.
+    let source = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 1e20, 44927.0 }, { -100, 44927.0 }, { -1e20, 44927.0 }, { 200, 45292.0 } }), [Amount], [Date], 0)"#;
+    assert_close(number(source), 100.0, "compensated XNPV");
+}
+
+#[test]
+fn xnpv_discounts_a_payment_whose_denominator_overflows() {
+    // 2^1025 overflows f64, but 1e308/2^1025 is about 0.278, so the payment still contributes.
+    let source = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -1, 44927.0 }, { 1e308, 419052.0 } }), [Amount], [Date], 1)"#;
+    assert_close(number(source), -0.7218657676865742, "overflowing XNPV denominator");
+}
+
+#[test]
+fn xirr_brackets_after_a_stalled_candidate_fails_validation() {
+    // Newton stops one step after the initial guess, but that candidate is not a root; the
+    // bracketing fallback must still run instead of returning the alternate.
+    let source =
+        r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 200, 45292.0 } }), [Amount], [Date], -0.999999999999999, 42)"#;
+    assert_close(number(source), 1.0, "stalled XIRR candidate");
+}
