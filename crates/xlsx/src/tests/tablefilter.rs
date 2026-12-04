@@ -19,7 +19,15 @@ fn table(range: &str, cols: &[&str]) -> Table {
         totals_row: false,
         columns: cols
             .iter()
-            .map(|n| TableColumn { name: (*n).into(), totals: TotalsFn::None, totals_label: None, formula: None, unique_name: None, query_field_id: None, xml: None })
+            .map(|n| TableColumn {
+                name: (*n).into(),
+                totals: TotalsFn::None,
+                totals_label: None,
+                formula: None,
+                unique_name: None,
+                query_field_id: None,
+                xml: None,
+            })
             .collect(),
         style: String::new(),
         banded_rows: true,

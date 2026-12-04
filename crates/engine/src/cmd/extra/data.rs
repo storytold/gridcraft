@@ -76,7 +76,15 @@ pub(super) fn table_resize(s: &mut Session, p: &Json) -> Result<Json> {
             let query_field_id = c.checked_sub(old.start.col).and_then(|i| old_cols.get(i as usize)).and_then(|x| x.query_field_id);
             cols.push(match existing {
                 Some(x) => TableColumn { name: name.clone(), query_field_id, ..x.clone() },
-                None => TableColumn { name: name.clone(), totals: TotalsFn::None, totals_label: None, formula: None, unique_name: None, query_field_id, xml: None },
+                None => TableColumn {
+                    name: name.clone(),
+                    totals: TotalsFn::None,
+                    totals_label: None,
+                    formula: None,
+                    unique_name: None,
+                    query_field_id,
+                    xml: None,
+                },
             });
         }
         let sheet = cx.sheet_mut(si)?;
