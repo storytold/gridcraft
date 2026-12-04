@@ -2794,7 +2794,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Tiled" => "Išklotinėmis",
         "Time:" => "Laikas:",
-        "Times" => "Laikai",
+        "Times" => "Daugyba",
         "Titles and Headings" => "Pavadinimai ir antraštės",
         "To do this, all the merged cells need to be the same size." => "Norint tai atlikti, visi sujungti langeliai turi būti vienodo dydžio.",
         "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => {

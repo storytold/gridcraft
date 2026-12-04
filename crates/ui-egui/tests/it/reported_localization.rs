@@ -239,7 +239,7 @@ fn name_manager_distinguishes_a_sheet_named_workbook() {
     d.values.insert("name".into(), json!("LocalRate"));
     d.values.insert("refersTo".into(), json!("=0.1"));
     h.run_steps(3);
-    assert_eq!(h.get_by_role_and_label(Role::ComboBox, Language::Ru.tr("Scope:")).value().as_deref(), Some("Workbook (Лист)"));
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, Language::Ru.tr("Scope:")).value().as_deref(), Some("Лист: Workbook"));
     press(&mut h, Key::Enter, Modifiers::NONE);
     h.run_steps(3);
     let wb = &h.state().session.active().unwrap().wb;

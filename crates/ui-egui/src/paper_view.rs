@@ -477,8 +477,8 @@ fn canonical_hf_fields(text: &str, language: crate::i18n::Language) -> String {
 
 /// Inserts a field (`&[Page]`…) at the caret of the section being edited.
 pub fn insert_field(app: &mut SheetApp, field: &str) {
-    let field = localized_hf_fields(field, app.ui.language);
     let Some(e) = app.grid.hf_edit.as_mut() else { return };
+    let field = localized_hf_fields(field, e.language);
     let Some(text) = e.texts.get_mut(e.section) else { return };
     let at = text.char_indices().nth(e.caret).map_or(text.len(), |(b, _)| b);
     text.insert_str(at, &field);
@@ -1013,6 +1013,19 @@ mod tests {
         app.ui.language = crate::i18n::Language::En;
         commit(&mut app);
         assert_eq!(app.session.active().unwrap().wb.active().unwrap().print.header, "&L&P");
+    }
+
+    #[test]
+    fn inserted_header_field_uses_the_draft_language_after_ui_language_changes() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.ui.language = crate::i18n::Language::Ru;
+        let sheet = app.session.active().unwrap().wb.active().unwrap().clone();
+        begin(&mut app, 0, &sheet, (0, 0), HfZone { footer: false, section: 0 });
+        app.ui.language = crate::i18n::Language::En;
+        insert_field(&mut app, "&[Page]");
+        assert_eq!(app.grid.hf_edit.as_ref().unwrap().texts[0], "&[Страница]");
     }
 
     #[test]

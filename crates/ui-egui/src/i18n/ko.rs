@@ -1487,7 +1487,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Left Border" => "왼쪽 테두리",
         "Left margin (in):" => "왼쪽 여백 (인치):",
-        "Legal" => "법률 정보",
+        "Legal" => "리갈",
         "Legend" => "범례",
         "Legend Entries (Series)" => "범례 항목 (계열)",
         "Legend|None" => "범례|없음",

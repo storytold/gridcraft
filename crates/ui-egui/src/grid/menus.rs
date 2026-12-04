@@ -141,9 +141,18 @@ fn localized_filter_choice_labels(
             let (label, qualifier, keep_qualifier) =
                 if let Some((label, raw)) = choice.label.strip_suffix(')').and_then(|s| s.rsplit_once(" (value: ")) {
                     (label, Some(format!("{}: {raw}", language.tr("Value"))), true)
-                } else if let Some((label, kind)) = [(" (text)", "Text"), (" (number)", "Number"), (" (boolean)", "Logical"), (" (error)", "Error")]
-                    .iter()
-                    .find_map(|(suffix, kind)| choice.label.strip_suffix(suffix).map(|label| (label, *kind)))
+                } else if let Some((label, kind)) =
+                    [(" (text)", "t", "Text"), (" (number)", "n", "Number"), (" (boolean)", "b", "Logical"), (" (error)", "e", "Error")]
+                        .iter()
+                        .find_map(|(suffix, identity_kind_expected, kind)| {
+                            (identity_kind == Some(identity_kind_expected))
+                                .then(|| {
+                                    let raw_value = choice.value.as_deref()?;
+                                    let label = choice.label.strip_suffix(suffix)?;
+                                    (label == raw_value).then_some((label, *kind))
+                                })
+                                .flatten()
+                        })
                 {
                     (label, Some(language.tr(kind).to_string()), false)
                 } else {
@@ -190,6 +199,23 @@ fn localized_filter_choice_labels(
             qualifier.map_or(label.clone(), |qualifier| format!("{label} ({qualifier})"))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod filter_choice_label_tests {
+    use super::*;
+
+    #[test]
+    fn a_literal_text_value_ending_in_type_word_is_preserved() {
+        let choice = gridcraft_engine::cmd::data::FilterChoice {
+            label: "invoice (text)".into(),
+            value: Some("invoice (text)".into()),
+            identity: Some("d:t:invoice".into()),
+            checked: true,
+        };
+        let labels = localized_filter_choice_labels(&[choice], crate::i18n::Language::En, &gridcraft_engine::model::Workbook::default(), 0);
+        assert_eq!(labels, ["invoice (text)"]);
+    }
 }
 
 /// Draws and dispatches the cell context menu, including Show Details when offered, clipboard and insert/format actions; closes on Esc or an outside press.

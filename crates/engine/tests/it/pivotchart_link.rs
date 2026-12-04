@@ -1,6 +1,6 @@
 //! #1447: a PivotChart is bound to its PivotTable behind the workbook's name.
 
-use std::io::Read;
+use std::{io::Read, sync::Arc};
 
 use gridcraft_engine::Session;
 use serde_json::{Value as Json, json};
@@ -38,4 +38,22 @@ fn pivot_chart_link_names_the_workbook_in_brackets() {
     run(&mut reopened, "file.open", json!({"name": "q.xlsx", "base64": saved["base64"]}));
     let link = reopened.doc().unwrap().wb.sheets.iter().flat_map(|sh| sh.charts.iter()).find_map(|c| c.pivot.clone());
     assert_eq!(link.as_deref(), Some("Sheet2!PivotTable1"));
+}
+
+#[test]
+fn renaming_a_pivot_sheet_updates_a_unicode_case_variant_chart_link() {
+    let mut s = source();
+    run(&mut s, "selection.set", json!({"range": "A1"}));
+    run(&mut s, "insert.pivotTable", json!({"rows": ["Region"], "values": ["Sales"]}));
+    run(&mut s, "insert.pivotChart", json!({}));
+    run(&mut s, "sheet.rename", json!({"sheet": "Sheet2", "name": "Лист1"}));
+    {
+        let wb = Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sheet = wb.sheets.iter().position(|sh| sh.charts.iter().any(|ch| ch.pivot.is_some())).unwrap();
+        let chart = Arc::make_mut(&mut wb.sheets[sheet]).charts.iter_mut().find(|ch| ch.pivot.is_some()).unwrap();
+        chart.pivot = Some("ЛИСТ1!PivotTable1".into());
+    }
+    run(&mut s, "sheet.rename", json!({"sheet": "Лист1", "name": "Данные"}));
+    let link = s.doc().unwrap().wb.sheets.iter().flat_map(|sh| sh.charts.iter()).find_map(|ch| ch.pivot.as_deref());
+    assert_eq!(link, Some("Данные!PivotTable1"));
 }

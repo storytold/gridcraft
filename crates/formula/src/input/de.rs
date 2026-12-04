@@ -255,7 +255,7 @@ pub(crate) const GERMAN: &[(&str, &str)] = &[
     ("MAKEARRAY", "MATRIXERSTELLEN"),
     ("MATCH", "VERGLEICH"),
     ("MAXIFS", "MAXWENNS"),
-    ("MAP", "KARTE"),
+    ("MAP", "ZUORDNEN"),
     ("MDETERM", "MDET"),
     ("MID", "TEIL"),
     ("MIDB", "TEILB"),
@@ -462,8 +462,8 @@ mod tests {
         let locale = FormulaLocale::De;
         assert_eq!(locale.function_name("PHONETIC"), "PHONETISCH");
         assert_eq!(locale.canonical_name("PHONETISCH"), "PHONETIC");
-        assert_eq!(locale.function_name("MAP"), "KARTE");
-        assert_eq!(locale.canonical_name("KARTE"), "MAP");
+        assert_eq!(locale.function_name("MAP"), "ZUORDNEN");
+        assert_eq!(locale.canonical_name("ZUORDNEN"), "MAP");
         for &(canonical, local) in super::GERMAN {
             let input = format!("{local}(1,25;2)");
             let expr = parse_input(&input, locale, |_| false).unwrap();

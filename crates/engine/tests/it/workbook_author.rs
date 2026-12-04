@@ -25,6 +25,16 @@ fn new_workbook_stamps_the_configured_user_name_at_creation() {
 }
 
 #[test]
+fn named_workbook_validates_prefixes_before_creating_a_document() {
+    let mut session = Session::new();
+    assert!(session.new_workbook_named("Book", "'Data").is_err());
+    assert!(session.documents().is_empty());
+    let index = session.new_workbook_named(" Existing ", " Data ").unwrap();
+    assert_eq!(session.documents()[index].title, "Existing1");
+    assert_eq!(session.documents()[index].wb.active().unwrap().name, "Data1");
+}
+
+#[test]
 fn opening_and_resaving_preserves_the_existing_workbook_author() {
     // An existing XLSX has its own author metadata.
     let mut source = Workbook::new();

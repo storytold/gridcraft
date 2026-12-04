@@ -4,9 +4,8 @@
 
 ## PR #2880 review (2026-12-03)
 
-Function-help tables now cover the current catalog in all 24 interface languages: 480 distinct
-descriptions and 286 argument labels for each of the 23 translated catalogs. All 70 distinct
-per-argument help descriptions are translated in those catalogs. The audit compared entries with
+Function-help tables now cover all 766 registered functions and 70 per-argument help descriptions
+in all 24 interface languages, including each of the 23 translated catalogs. The audit compared entries with
 their function and argument context, corrected misleading labels and removed a stale F-test
 description. No external machine-translation service was used in this review. Earlier draft rows
 had machine-assisted provenance; current meanings and structures were checked, but native-speaker
@@ -30,8 +29,9 @@ continue to fall back to English; this is coverage of catalog keys, not every li
 
 Formula input adapts #1850's 199 aliases to the current parser and help architecture. Unicode
 LET/LAMBDA name precedence and iterative handling of long flat expressions are retained.
-Russian help for all 515 currently registered functions (479 distinct descriptions and 283
-argument keys) is English-keyed in `i18n/ru_functions.rs`. Original keys are retained, with terminology corrections;
+At the 2026-10-29 baseline, Russian help covered 515 functions (479 distinct descriptions and 283
+argument keys) in `i18n/ru_functions.rs`. The current catalog covers all 766 functions. Original
+keys are retained, with terminology corrections;
 new descriptions translate GridCraft's own catalog. Localized error
 literals round-trip at the editor boundary, with canonical storage/API/XLSX syntax. Fixed
 messages use `tr_error`; selected dynamic parser/parameter messages preserve captured user data.
@@ -54,10 +54,10 @@ variances are equal; its English key and all existing translated help rows chang
 ## Function help coverage
 
 All 24 interface languages have descriptions and argument labels for the current
-515-function catalog: the English source plus Czech, Danish, German, Greek, Spanish, French, Italian,
+766-function catalog: the English source plus Czech, Danish, German, Greek, Spanish, French, Italian,
 Japanese, Georgian, Korean, Lithuanian, Dutch, Polish, Brazilian Portuguese, Romanian, Russian,
 Serbian, Swedish, Turkish, Ukrainian, Vietnamese, Simplified Chinese and Traditional Chinese. Each
-translated table covers 480 distinct descriptions and 286 argument keys. All 70 per-argument help
+translated table covers every registered function and argument-help row. All 70 per-argument help
 descriptions also resolve in each translated interface catalog. Existing Spanish/Russian help and
 the previously added translated hints are reviewed alongside the new rows, preserving their keys
 and correcting mistranslations. Mathematical variables such as `x`, `y` and `n`, and identifiers
@@ -118,9 +118,10 @@ Arabic PDF output uses harfrust shaping, Unicode bidi and licensed Noto Arabic g
 - **Function help** (the argument hint, autocomplete, Insert Function and the Formulas-tab
   menus) follows the interface language through per-language tables keyed by the catalog's
   English text (`i18n/<lang>_functions.rs`): descriptions, and argument names from which the
-  hint is assembled with the formula syntax's function name and separator. The current 515-function
-  catalog has help in 20 languages, including English and Traditional Chinese. Of the 24 interface
-  languages, Danish, Swedish, Georgian and Lithuanian currently use English help.
+  hint is assembled with the formula syntax's function name and separator. At this 2026-10-10
+  snapshot, the 515-function catalog had help in 20 languages, including English and Traditional
+  Chinese; Danish, Swedish, Georgian and Lithuanian did not yet have translated help. The current
+  coverage is summarized above.
 - **A first catalog exists.** `crates/ui-egui/src/i18n.rs` (merged 10-10 in #31, #104, #82; German
   added 10-11) adds an interface-language preference that defaults to the system language (closes
   #20) and a View-tab switcher, with English-keyed lookup tables: Simplified Chinese, Korean,
@@ -185,12 +186,11 @@ Arabic PDF output uses harfrust shaping, Unicode bidi and licensed Noto Arabic g
 
 ## Languages
 
-UI strings translated are measured counts against the ~2,200 estimate, as a snapshot from when
-each row was last measured (Spanish, French and Vietnamese have had catalogs since; see the current
-state above and `cargo xtask i18n-report`). Estimates to `full`
-include the rest of the catalog work below (10–20 h, counted once), localized function names,
-separators, number/date formats, machine translation with agent review, and script work.
-The counts were measured on 2026-10-10 and are kept as history; every interface language now has a
+UI strings translated are historical measured counts against the ~2,200 estimate, as a snapshot
+from when each row was last measured (including later snapshots such as 2026-10-17; Spanish, French
+and Vietnamese have had catalogs since). Use the current report above and `cargo xtask i18n-report`
+for present coverage. Estimates to `full` include catalog work, localized function names,
+separators, number/date formats and script work. Every interface language now has a
 catalog (`crates/ui-egui/src/i18n/`), and a string a catalog lacks shows in English
 (`cargo xtask i18n-report`).
 
@@ -208,7 +208,7 @@ catalog (`crates/ui-egui/src/i18n/`), and a string a catalog lacks shows in Engl
 | 2026-11-05 | minor | Fix Polish/Traditional Chinese template lookups, Greek coupon-rate and Chinese analysis/preview terms, native Insert menu context and macOS language declarations; correct localized fractional seconds |
 | 2026-11-03 | minor | Keep unchanged text typed on Ctrl+Shift+Enter, distinguish sheet and workbook name scopes, preserve parser tokens, localize typed filter labels and chart data choices, retain 12-hour suggestions, make style previews scrollable and correct help terminology |
 | 2026-11-02 | minor | Review translated help by language; correct mathematical/statistical/financial terminology, localize empty resolved chart names and blank-filter search, validate generated sheet prefixes and assert complete hint signatures |
-| 2026-11-02 | minor | Complete help for the current 515 functions in all 19 translated interface languages; retain existing wording, separate help from formula syntax and test optional/repeated-argument structure |
+| 2026-11-02 | minor | Complete help for the then-current 515 functions in all 19 translated interface languages; retain existing wording, separate help from formula syntax and test optional/repeated-argument structure |
 | 2026-11-02 | minor | Extend Russian help to 479 distinct descriptions and 283 argument keys; preserve original translations and canonical formula syntax; cover reported XLOOKUP, COLUMN and RADIANS tooltips |
 | 2026-11-02 | minor | Ctrl+Enter fills unchanged stored text as a typed literal without adding an apostrophe; fresh localized numeric entry retains normal parsing |
 | 2026-10-29 | minor | Russian: refresh #676 catalog, adapt #1850 formula aliases to current help/name handling, localize error literals and selected parameter/parser diagnostics at the UI boundary |

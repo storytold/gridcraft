@@ -4,11 +4,26 @@ use super::{Dialog, Json, Key, SheetApp, json};
 /// Shows scope captions without translating user sheet names or confusing them with the book option.
 pub(super) fn scope_caption(scope: &Json, language: crate::i18n::Language) -> String {
     let sheet = scope.get("sheet").and_then(Json::as_str).or_else(|| scope.as_str().filter(|s| *s != "Workbook"));
-    let workbook = language.tr("Workbook");
     match sheet {
-        Some(sheet) if sheet == "Workbook" || sheet == workbook => format!("{sheet} ({})", language.tr("Sheet")),
-        Some(sheet) => sheet.to_string(),
-        None => workbook.to_string(),
+        Some(sheet) => format!("{}: {sheet}", language.tr("Sheet")),
+        None => language.tr("Workbook").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod scope_caption_tests {
+    use super::*;
+
+    #[test]
+    fn workbook_and_sheet_names_remain_distinct_even_when_the_sheet_is_named_workbook() {
+        let language = crate::i18n::Language::En;
+        let workbook = scope_caption(&json!("Workbook"), language);
+        let named_workbook = scope_caption(&json!({"sheet": "Workbook"}), language);
+        let similarly_named = scope_caption(&json!({"sheet": "Sheet: Workbook"}), language);
+        assert_eq!(workbook, "Workbook");
+        assert_eq!(named_workbook, "Sheet: Workbook");
+        assert_ne!(workbook, named_workbook);
+        assert_ne!(named_workbook, similarly_named);
     }
 }
 

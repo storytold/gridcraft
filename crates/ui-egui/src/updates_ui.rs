@@ -113,6 +113,10 @@ fn result_dialog_needs_reopen(shows: bool, is_open: bool, dialog_language: Optio
     shows && is_open && dialog_language != Some(language)
 }
 
+fn is_replacement_cancel<T>(result: &Option<DialogResult<T>>, replacing: bool) -> bool {
+    replacing && matches!(result, Some(DialogResult::Cancel))
+}
+
 /// One frame of the update flow, before the dialog host runs: answers the result dialog closed in
 /// the last pass, drives the startup prompt, and keeps the result dialog open and current while the
 /// updater has something to report.
@@ -124,7 +128,8 @@ pub(crate) fn show(app: &mut SheetApp, ctx: &egui::Context) {
     let clean = !app.session.documents().iter().any(|d| d.is_dirty());
     // Answered before the dialog is kept open below, so a dismissed outcome does not open again at once.
     let result = app.framework_dialogs.take::<UpdateCheckDialog>();
-    if std::mem::take(&mut app.updates_rt.replacing_dialog) {
+    let replacing_dialog = std::mem::take(&mut app.updates_rt.replacing_dialog);
+    if is_replacement_cancel(&result, replacing_dialog) {
         // A language switch closed the old instance; updater status below repopulates the new one.
     } else {
         match result {
@@ -202,5 +207,12 @@ mod tests {
         assert!(!result_dialog_needs_reopen(true, true, Some(Language::Ru), Language::Ru));
         assert!(!result_dialog_needs_reopen(true, false, Some(Language::Ru), Language::En));
         assert!(!result_dialog_needs_reopen(false, true, Some(Language::Ru), Language::En));
+    }
+
+    #[test]
+    fn replacing_a_dialog_discards_only_its_generated_cancel() {
+        assert!(is_replacement_cancel::<CheckChoice>(&Some(DialogResult::Cancel), true));
+        assert!(!is_replacement_cancel::<CheckChoice>(&Some(DialogResult::Cancel), false));
+        assert!(!is_replacement_cancel(&Some(DialogResult::Ok(CheckChoice::CheckNow)), true));
     }
 }

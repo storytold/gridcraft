@@ -2924,7 +2924,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "signature" => "potpis",
         "Choose where to move or copy the sheet." => "Izaberite gde da premestite ili kopirate list.",
         "We couldn't find what you were looking for: {what}" => "Nije pronađeno ono što ste tražili: {what}",
-        "A required field is missing." => "Недостаје обавезно поље.",
+        "A required field is missing." => "Nedostaje obavezno polje.",
         "Update available" => "Dostupno je ažuriranje",
         "{app} {version} is available. You have {running}." => "Dostupna je verzija {version} aplikacije {app}. Koristite verziju {running}.",
         "Restart to Update" => "Ponovo pokreni radi ažuriranja",

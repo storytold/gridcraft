@@ -307,13 +307,18 @@ pub fn assign_params(d: &Dialog) -> Result<Json, String> {
 
 /// Commands a button may run whose id or label contains `search` (every one when it is empty):
 /// (id, label). File commands are left out: the ones a button may run only produce bytes.
-fn command_choices(search: &str) -> Vec<(&'static str, &'static str)> {
+fn command_choices(search: &str, language: crate::i18n::Language) -> Vec<(&'static str, &'static str)> {
     let q = search.trim().to_lowercase();
     gridcraft_engine::command_specs()
         .iter()
         .filter(|c| c.journal && !c.id.starts_with("file."))
         .filter(|c| !matches!(macro_policy(c.id, &json!({}), gridcraft_engine::Trust::Local), Policy::Deny(_)))
-        .filter(|c| q.is_empty() || c.id.to_lowercase().contains(&q) || c.label.to_lowercase().contains(&q))
+        .filter(|c| {
+            q.is_empty()
+                || c.id.to_lowercase().contains(&q)
+                || c.label.to_lowercase().contains(&q)
+                || language.tr(c.label).to_lowercase().contains(&q)
+        })
         .map(|c| (c.id, c.label))
         .take(200)
         .collect()
@@ -384,7 +389,7 @@ pub fn assign_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
         egui::Frame::NONE.fill(t.input_bg).stroke(Stroke::new(1.0, t.input_border)).inner_margin(2.0).show(ui, |ui| {
             ui.set_min_size(vec2(ui.available_width(), 130.0));
             egui::ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
-                for (cid, label) in command_choices(&search) {
+                for (cid, label) in command_choices(&search, app.ui.language) {
                     let text = format!("{}  ({cid})", app.ui.language.tr(label));
                     if ui.add(egui::Button::selectable(cid == command, text).min_size(vec2(ui.available_width(), 20.0))).clicked() {
                         d.values.insert("command".into(), json!(cid));
@@ -589,6 +594,14 @@ mod format_title_tests {
     use super::*;
     use crate::i18n::Language;
     use gridcraft_engine::Session;
+
+    #[test]
+    fn assigned_commands_can_be_searched_by_their_translated_caption() {
+        let choices = command_choices("grassetto", Language::It);
+        assert!(choices.iter().any(|(id, _)| *id == "home.bold"));
+        assert!(command_choices("home.bold", Language::It).iter().any(|(id, _)| *id == "home.bold"));
+        assert!(command_choices("Bold", Language::It).iter().any(|(id, _)| *id == "home.bold"));
+    }
 
     #[test]
     fn the_format_control_title_follows_the_interface_language() {

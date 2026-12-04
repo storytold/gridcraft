@@ -53,7 +53,7 @@ fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
             let sheet = str_param(p, "sheetPrefix").unwrap_or("Sheet");
             super::check_generated_prefix("file.new", book, false)?;
             super::check_generated_prefix("file.new", sheet, true)?;
-            s.new_workbook_named(book, sheet)
+            s.new_workbook_named(book, sheet)?
         }
     };
     Ok(json!({"index": i, "title": s.doc()?.display_title()}))

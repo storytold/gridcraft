@@ -14,10 +14,11 @@ pub(super) fn compiled() -> bool {
 pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
     let column_prefix = match p.get("columnPrefix") {
         None => "Column",
-        Some(Json::String(value)) if !value.trim().is_empty() && value.chars().count() <= 64 && !value.chars().any(char::is_control) => {
+        Some(Json::String(value)) => {
+            super::super::check_column_prefix("insert.table", value)?;
             value.as_str()
         }
-        _ => return Err(bad("insert.table", "columnPrefix must be a nonempty string of at most 64 characters")),
+        Some(_) => return Err(bad("insert.table", "columnPrefix must be a nonempty string of at most 64 characters")),
     };
     let name_prefix = match p.get("namePrefix") {
         None => "Table",

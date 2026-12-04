@@ -517,10 +517,22 @@ fn check_literal_validation_for_ranges(
     input: &str,
     skip_filtered_rows: bool,
 ) -> Option<(Validation, String)> {
-    if ranges.iter().any(|range| range.count() > 2_000_000) || wb.sheet(sheet)?.validations.is_empty() {
+    let sh = wb.sheet(sheet)?;
+    if sh.validations.is_empty() {
         return None;
     }
-    let sh = wb.sheet(sheet)?;
+    if let Some(dv) = sh.validations.iter().find(|dv| {
+        dv.kind != ValidationKind::Any
+            && dv.show_error
+            && dv.error_style == ErrorStyle::Stop
+            && dv.ranges.iter().any(|rule| ranges.iter().any(|range| range.count() > 2_000_000 && rule.intersects(range)))
+    }) {
+        return Some((dv.clone(), "selection too large".into()));
+    }
+    let ranges: Vec<_> = ranges.iter().copied().filter(|range| range.count() <= 2_000_000).collect();
+    if ranges.is_empty() {
+        return None;
+    }
     let applies = sh
         .validations
         .iter()
@@ -531,8 +543,8 @@ fn check_literal_validation_for_ranges(
     let mut scratch = None;
     let mut warning = None;
     let mut dependent = Vec::new();
-    for range in ranges {
-        let filtered = crate::cmd::edit::filtered_rows(sh, *range);
+    for &range in &ranges {
+        let filtered = crate::cmd::edit::filtered_rows(sh, range);
         for at in range.iter().filter(|at| !skip_filtered_rows || !filtered.contains(&at.row)) {
             let Some(dv) = sh.validations.iter().find(|dv| dv.ranges.iter().any(|r| r.contains(at))) else { continue };
             if dv.kind == ValidationKind::Any || !dv.show_error {
@@ -562,8 +574,8 @@ fn check_literal_validation_for_ranges(
     }
     let mut entered = wb.clone();
     let mut changed = Vec::new();
-    for range in ranges {
-        let filtered = crate::cmd::edit::filtered_rows(sh, *range);
+    for &range in &ranges {
+        let filtered = crate::cmd::edit::filtered_rows(sh, range);
         for at in range.iter().filter(|at| !skip_filtered_rows || !filtered.contains(&at.row)) {
             entered
                 .sheet_mut(sheet)?
@@ -572,6 +584,23 @@ fn check_literal_validation_for_ranges(
             changed.push((sheet, at));
         }
     }
+    let mut selection = crate::Selection::default();
+    let mut preview = crate::cmd::Ctx {
+        wb: entered,
+        changed,
+        structural: false,
+        recalc_all: false,
+        sel: &mut selection,
+        fit_rows: Vec::new(),
+        protection_checked: false,
+        rebuild_deps: false,
+        grown: Vec::new(),
+        entry: true,
+        column_prefix: None,
+        edits: Vec::new(),
+    };
+    crate::tables::sync_headers(&mut preview);
+    let (mut entered, changed) = (preview.wb, preview.changed);
     let mut calc = gridcraft_calc::Calc::new();
     calc.rebuild(&entered);
     calc.cells_changed(&mut entered, &changed);

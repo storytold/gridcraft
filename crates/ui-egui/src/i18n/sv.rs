@@ -2903,7 +2903,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "Den här arbetsboken begär att adressen nedan ska öppnas. Länkar kan leda till skadliga webbplatser eller starta andra program. Öppna den bara om du litar på arbetsboken.\n"
         }
         "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
-            "Den här arbetsboken innehåller en pivottabell med värdefältet Unikt antal. I .xlsx-filen lagras det som en vanlig räkning tillsammans med en markering som bara GridCraft läser. När rapporten uppdateras blir den en vanlig räkning."
+            "Den här arbetsboken innehåller en pivottabell med värdefältet Unikt antal. I .xlsx-filen lagras det som en vanlig räkning tillsammans med en markering som bara GridCraft läser. När arbetsboken uppdateras i ett annat kalkylprogram omvandlas fältet till en vanlig räkning."
         }
         "Use a formula to determine which cells to format" => "Använd en formel för att avgöra vilka celler som ska formateras",
         "{cell} for {key} names a sheet other than the one this command works on" => {

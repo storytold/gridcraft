@@ -165,6 +165,29 @@ fn array_constant_validates_filtered_destinations_but_fill_skips_them() {
 }
 
 #[test]
+fn large_array_ranges_with_stop_rules_are_rejected_before_unchecked_writes() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("data.validation", json!({"range": "A1", "type": "custom", "formula1": "=FALSE"})).unwrap();
+    let range = RangeRef::parse("A1:B1000001").unwrap();
+    let (validation, message) = check_literal_array_validation(&s.doc().unwrap().wb, 0, range, "x").unwrap();
+    assert_eq!(validation.error_style, ErrorStyle::Stop);
+    assert_eq!(message, "selection too large");
+}
+
+#[test]
+fn array_validation_preview_applies_table_header_normalization() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H", "N"], [1, 2]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B2", "header": true})).unwrap();
+    s.execute("data.validation", json!({"range": "A1", "type": "custom", "formula1": "=B1=\"H\""})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    let range = RangeRef::parse("A1:B1").unwrap();
+    assert!(check_literal_array_validation(wb, 0, range, "H").is_some());
+}
+
+#[test]
 fn partial_validation_edits_keep_the_rest_of_the_old_rule() {
     let mut s = Session::new();
     s.new_workbook();

@@ -2538,7 +2538,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Tiled" => "Em mosaico",
         "Time:" => "Horário:",
-        "Times" => "Horários",
+        "Times" => "Multiplicação",
         "Titles and Headings" => "Títulos e cabeçalhos",
         "To do this, all the merged cells need to be the same size." => "Para fazer isso, todas as células mescladas devem ter o mesmo tamanho.",
         "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => {

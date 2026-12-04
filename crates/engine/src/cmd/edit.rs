@@ -297,7 +297,14 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
             }
         }
     }
-    let column_prefix = str_param(p, "columnPrefix").map(str::to_owned);
+    let column_prefix = match p.get("columnPrefix") {
+        None => None,
+        Some(Json::String(prefix)) => {
+            super::check_column_prefix("edit.clearContents", prefix)?;
+            Some(prefix.clone())
+        }
+        Some(_) => return Err(bad("edit.clearContents", "columnPrefix must be a nonempty string of at most 64 characters")),
+    };
     edit(s, |cx| {
         if what == "contents" {
             cx.column_prefix = column_prefix;

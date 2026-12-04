@@ -268,6 +268,13 @@ pub(crate) fn check_generated_prefix(command: &str, prefix: &str, sheet: bool) -
     Ok(())
 }
 
+pub(crate) fn check_column_prefix(command: &str, prefix: &str) -> Result<()> {
+    if prefix.trim().is_empty() || prefix.chars().count() > 64 || prefix.chars().any(char::is_control) {
+        return Err(bad(command, "columnPrefix must be a nonempty string of at most 64 characters"));
+    }
+    Ok(())
+}
+
 pub(crate) fn str_param<'a>(p: &'a Json, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Json::as_str)
 }

@@ -11,7 +11,7 @@ pub(super) fn insert_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             if p.get("namePrefix").is_some_and(|value| !value.is_string()) {
                 return Err(bad("home.insertSheet", "`namePrefix` must be a string"));
             }
-            let prefix = str_param(p, "namePrefix").unwrap_or("Sheet");
+            let prefix = str_param(p, "namePrefix").unwrap_or("Sheet").trim();
             crate::cmd::check_generated_prefix("home.insertSheet", prefix, true)?;
             s.doc()?.wb.next_sheet_name_with_prefix(prefix)
         }
@@ -97,7 +97,10 @@ pub(super) fn rename_sheet(s: &mut Session, p: &Json) -> Result<Json> {
         cx.wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet_in(e, &old, &name, &order));
         // A PivotChart follows its PivotTable's sheet. Only a sheet holding such a chart is
         // copied, so the others stay shared with undo snapshots.
-        let on_old = |link: Option<&str>| link.and_then(crate::pivot::parse_chart_link).is_some_and(|(sheet, _)| sheet.eq_ignore_ascii_case(&old));
+        let on_old = |link: Option<&str>| {
+            link.and_then(crate::pivot::parse_chart_link)
+                .is_some_and(|(sheet, _)| gridcraft_formula::adjust::sheet_position(&order, &sheet) == Some(i))
+        };
         for si in 0..cx.wb.sheets.len() {
             if !cx.wb.sheets.get(si).is_some_and(|sh| sh.charts.iter().any(|ch| on_old(ch.pivot.as_deref()))) {
                 continue;
@@ -308,5 +311,14 @@ mod tests {
         session.new_workbook();
         assert!(session.execute("home.insertSheet", json!({"namePrefix": 42})).is_err());
         assert!(session.execute("home.insertSheet", json!({})).is_ok());
+    }
+
+    #[test]
+    fn insert_sheet_trims_prefix_before_validation_and_generation() {
+        let mut session = Session::default();
+        session.new_workbook();
+        assert!(session.execute("home.insertSheet", json!({"namePrefix": "  'bad"})).is_err());
+        let result = session.execute("home.insertSheet", json!({"namePrefix": "  Data  "})).unwrap();
+        assert_eq!(result["name"], "Data1");
     }
 }

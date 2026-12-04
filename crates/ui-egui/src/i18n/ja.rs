@@ -1682,7 +1682,7 @@ pub(super) const DIALOGS: &[(&str, &str)] = &[
         "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data.",
         "Output を使用するステップがない場合は空欄にします。Input.right のようなトークンを指定すると、出力はデータの隣に配置されます。",
     ),
-    ("Legal", "法的情報"),
+    ("Legal", "リーガル"),
     ("Legend", "凡例"),
     ("Legend|None", "凡例|なし"),
     ("Less than or equal to", "以下"),

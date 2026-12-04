@@ -778,6 +778,17 @@ mod tests {
     }
 
     #[test]
+    fn clear_contents_rejects_an_invalid_column_prefix_before_changing_headers() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["H"], [1]]})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:A2", "header": true})).unwrap();
+        let prefix = "x".repeat(65);
+        assert!(s.execute("edit.clearContents", json!({"range": "A1", "columnPrefix": prefix})).is_err());
+        assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::new(0, 0)), Value::from("H"));
+    }
+
+    #[test]
     fn go_to_a_table_selects_its_data() {
         let mut s = Session::new();
         s.new_workbook();

@@ -125,7 +125,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ),
     (
         "Converts between the euro and the former euro member currencies at the fixed rates.",
-        "Chuyển đổi giữa đồng euro và tiền tệ của các nước từng dùng đồng euro theo tỷ giá cố định.",
+        "Chuyển đổi giữa đồng euro và các đồng tiền quốc gia trước đây của các nước thuộc khu vực đồng euro theo tỷ giá cố định.",
     ),
     ("Converts degrees to radians.", "Chuyển đổi độ sang radian."),
     (

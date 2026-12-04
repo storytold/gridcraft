@@ -428,6 +428,7 @@ fn move_columns(s: &mut Session, p: &Json) -> Result<Json> {
     let source = RangeRef::cols(moved_from, moved_from + count - 1);
     let out = edit(s, |cx| {
         let name = cx.wb.sheet(sheet).map(|sh| sh.name.clone()).unwrap_or_default();
+        let order: Vec<String> = cx.wb.sheets.iter().map(|sheet| sheet.name.clone()).collect();
         cx.protection_checked = true;
         // The moved columns' rules go with them as a cut's do, so a rule wider than them stays on
         // its other cells and checks what it did. Their parts are taken from the sheet before the
@@ -444,7 +445,7 @@ fn move_columns(s: &mut Session, p: &Json) -> Result<Json> {
         // as those cells' formulas do; the move and delete below then rewrite them in place.
         let follow_insert = |t: &mut String| {
             if let Ok(e) = gridcraft_formula::parse(t.trim_start_matches('=')) {
-                let e = gridcraft_formula::adjust::adjust(e, &name, &name, &insert);
+                let e = gridcraft_formula::adjust::adjust_in(e, &name, &name, &insert, &order);
                 *t = format!("{}{}", if t.starts_with('=') { "=" } else { "" }, gridcraft_formula::print(&e));
             }
         };

@@ -763,7 +763,7 @@ mod startup_tests {
         super::ensure_startup_workbook(&mut app);
         assert_eq!(app.session.documents().len(), 1);
         let mut session = gridcraft_engine::Session::new();
-        session.new_workbook_named("Existing", "Data");
+        session.new_workbook_named("Existing", "Data").unwrap();
         let mut app = gridcraft_ui_egui::SheetApp::new(session, Default::default());
         app.ui.language = gridcraft_ui_egui::i18n::Language::Ru;
         super::ensure_startup_workbook(&mut app);
