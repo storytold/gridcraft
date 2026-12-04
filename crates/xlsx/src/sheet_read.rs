@@ -1195,13 +1195,15 @@ mod tests {
     #[test]
     fn custom_paper_dimensions_take_precedence_over_the_id() {
         let mut sheet = Sheet::new("S");
-        let mut print = craft_xlsx::Print::default();
-        print.setup = Some(craft_xlsx::PageSetup {
-            paper_size: Some(9),
-            paper_width: Some("140.315pc".into()),
-            paper_height: Some("198.6617pi".into()),
+        let mut print = craft_xlsx::Print {
+            setup: Some(craft_xlsx::PageSetup {
+                paper_size: Some(9),
+                paper_width: Some("140.315pc".into()),
+                paper_height: Some("198.6617pi".into()),
+                ..Default::default()
+            }),
             ..Default::default()
-        });
+        };
         apply_craft_print(&print, false, &mut sheet);
         assert_eq!(sheet.print.paper, "A1");
         print.setup.as_mut().unwrap().paper_width = None;
