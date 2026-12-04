@@ -46,16 +46,28 @@ impl SheetApp {
         }
     }
 
-    pub(super) fn submit_print(&mut self, params: Json) -> Result<Json, String> {
+    pub(super) fn submit_print(&mut self, mut params: Json) -> Result<Json, String> {
         if self.services.print_native.is_some() && !self.printing.ready() {
             return Err("Select an available printer in File > Print before submitting.".into());
+        }
+        let paper = self.print_paper.selected(printing::printer_name(&self.printing.settings)).cloned();
+        if self.services.print_native.is_some() {
+            // A native request may choose only a paper from the selected queue.
+            if let Some(fields) = params.as_object_mut() {
+                fields.remove("paperOverride");
+            }
+            if let Some(paper) = &paper {
+                paper.apply(&mut params);
+            }
         }
         let pdf = self.run("file.print", params)?;
         let encoded = pdf.get("base64").and_then(Json::as_str).ok_or("The print command did not produce a PDF.")?;
         let bytes = gridcraft_engine::io::base64_decode(encoded).ok_or("Couldn't decode the generated PDF.")?;
         let len = bytes.len();
         if let Some(submit) = &self.services.print_native {
-            self.printing.begin(submit(bytes, self.printing.settings.clone())).map_err(|_| "A print job is already being submitted.".to_owned())?;
+            self.printing
+                .begin(submit(bytes, self.printing.settings.clone(), paper))
+                .map_err(|_| "A print job is already being submitted.".to_owned())?;
             self.print_feedback_seen = None;
         } else if let Some(print) = &self.services.print {
             print(&bytes);
@@ -70,6 +82,9 @@ impl SheetApp {
     /// `tests/native_print.rs` deliberately bypass the lifecycle to test this helper alone.
     pub fn poll_printing(&mut self, ctx: &egui::Context) {
         self.printing.poll(ctx);
+        if let Some(discover) = &self.services.printer_papers {
+            self.print_paper.poll(printing::printer_name(&self.printing.settings), discover, ctx);
+        }
         if self.printing.message == self.print_feedback_seen {
             return;
         }

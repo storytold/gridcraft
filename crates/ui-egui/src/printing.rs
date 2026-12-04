@@ -1,6 +1,12 @@
 //! The print page's printer controls (craft-print's `PrintPanel` over its `State`) and their
 //! localized feedback. The panel's own words come from the framework host.
-pub use craft_print::ui::{Destination, Discover, Duplex, Feedback, Printer, Settings, State, Submit};
+pub use craft_print::ui::{Destination, Discover, Duplex, Feedback, Printer, Settings, State};
+
+mod paper;
+pub(crate) use paper::PaperSelection;
+pub use paper::{DiscoverPapers, Paper};
+
+pub type Submit = Box<dyn Fn(Vec<u8>, Settings, Option<Paper>) -> std::sync::mpsc::Receiver<Result<String, String>>>;
 
 /// Draws the shared print controls and the feedback of the last discovery or job.
 ///
@@ -15,7 +21,7 @@ pub fn show(state: &mut State, ui: &mut egui::Ui, discover: &Discover, translate
 }
 
 /// The printer queue the settings name; empty for none.
-fn printer_name(settings: &Settings) -> &str {
+pub(crate) fn printer_name(settings: &Settings) -> &str {
     match &settings.destination {
         Destination::Printer(name) => name,
         _ => "",
@@ -24,11 +30,17 @@ fn printer_name(settings: &Settings) -> &str {
 
 /// Read print settings/status, or validate an explicit update before changing anything.
 /// `refresh: true` starts discovery only; this command never submits a job or opens a dialog.
-pub fn settings(state: &mut State, params: &serde_json::Value, discover: Option<&Discover>) -> Result<serde_json::Value, String> {
+pub(crate) fn settings(
+    state: &mut State,
+    paper: &mut PaperSelection,
+    params: &serde_json::Value,
+    discover: Option<&Discover>,
+    has_catalog: bool,
+) -> Result<serde_json::Value, String> {
     use serde_json::{Value, json};
     let object = params.as_object().ok_or("print settings must be an object")?;
-    if object.keys().any(|key| !["printer", "copies", "duplex", "grayscale", "refresh"].contains(&key.as_str())) {
-        return Err("unknown print setting; use printer, copies, duplex, grayscale or refresh".into());
+    if object.keys().any(|key| !["printer", "paper", "copies", "duplex", "grayscale", "refresh"].contains(&key.as_str())) {
+        return Err("unknown print setting; use printer, paper, copies, duplex, grayscale or refresh".into());
     }
     if state.busy() && !object.is_empty() {
         return Err("wait for the active print submission before changing settings".into());
@@ -58,6 +70,18 @@ pub fn settings(state: &mut State, params: &serde_json::Value, discover: Option<
     if let Some(value) = object.get("grayscale") {
         next.grayscale = value.as_bool().ok_or("grayscale must be a boolean")?;
     }
+    let queue = printer_name(&next);
+    let requested_paper = match object.get("paper") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(value) => {
+            let id = value.as_str().ok_or("paper must be an id from the selected printer or null for workbook paper")?;
+            if !paper.offered(queue).iter().any(|size| size.id == id) {
+                return Err("paper must be an id from the selected printer's available papers".into());
+            }
+            Some(Some(id.to_owned()))
+        }
+    };
     let refresh = object.get("refresh").map(|value| value.as_bool().ok_or("refresh must be a boolean")).transpose()?.unwrap_or(false);
     if refresh {
         let discover = discover.ok_or("native printer discovery is unavailable here")?;
@@ -65,7 +89,12 @@ pub fn settings(state: &mut State, params: &serde_json::Value, discover: Option<
             return Err("printer discovery or submission is already active".into());
         }
     }
+    paper.set_queue(queue);
+    if let Some(requested) = requested_paper {
+        paper.selected = requested;
+    }
     state.settings = next;
+    let queue = printer_name(&state.settings);
     let (status, detail) = match state.message.as_ref() {
         None => ("idle", ""),
         Some(Feedback::FindingPrinters) => ("findingPrinters", ""),
@@ -81,6 +110,9 @@ pub fn settings(state: &mut State, params: &serde_json::Value, discover: Option<
         "printer": printer_name(&state.settings), "copies": state.settings.copies,
         "duplex": match state.settings.duplex { Some(Duplex::Off) => "off", Some(Duplex::LongEdge) => "longEdge", Some(Duplex::ShortEdge) => "shortEdge", _ => "printerDefault" },
         "grayscale": state.settings.grayscale,
+        "paper": paper.selected(queue).map(|size| size.id.as_str()),
+        "papers": paper.offered(queue).iter().map(|size| json!({"id":size.id,"name":size.name,"width":size.width,"height":size.height})).collect::<Vec<_>>(),
+        "papersLoading": has_catalog && paper.loading(queue),
         "printers": state.printers.iter().map(|printer| json!({"name": printer.name, "default": printer.default})).collect::<Vec<Value>>(),
         "busy": state.busy(), "discovering": state.discovering(), "ready": state.ready(), "status": status, "detail": detail,
     }))

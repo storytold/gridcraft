@@ -1,5 +1,5 @@
 //! Desktop spooler adapter. Discovery and submission never run on the UI thread.
-use gridcraft_ui_egui::printing::{Destination, Discover, Duplex, Printer, Settings, Submit};
+use gridcraft_ui_egui::printing::{Destination, Discover, DiscoverPapers, Duplex, Paper, Printer, Settings, Submit};
 
 /// Returns a printer-discovery closure that enumerates `craft_print::printers()` on a named background thread and sends the mapped list through a channel.
 pub fn discover() -> Discover {
@@ -11,6 +11,56 @@ pub fn discover() -> Discover {
         });
         receiver
     })
+}
+
+pub fn discover_papers() -> DiscoverPapers {
+    Box::new(|queue| {
+        let queue = queue.to_owned();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let _ = std::thread::Builder::new().name("print-paper-discovery".into()).spawn(move || {
+            let _ = sender.send(papers(&queue));
+        });
+        receiver
+    })
+}
+
+#[cfg(windows)]
+fn papers(queue: &str) -> Vec<Paper> {
+    craft_print::windows_paper_choices(queue)
+        .into_iter()
+        .map(|choice| Paper {
+            id: choice.form.as_ref().map_or_else(
+                || format!("size:{}x{}:{}", choice.paper.width, choice.paper.height, choice.paper.name),
+                |form| format!("form:{}", form.id()),
+            ),
+            name: choice.paper.name,
+            width: choice.paper.width,
+            height: choice.paper.height,
+            cups_media: None,
+            windows_form: choice.form,
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn papers(queue: &str) -> Vec<Paper> {
+    craft_print::cups::media_catalog(queue)
+        .sizes
+        .into_iter()
+        .map(|size| Paper {
+            id: size.key.clone(),
+            name: size.label,
+            width: size.width,
+            height: size.height,
+            cups_media: Some(size.key),
+            windows_form: None,
+        })
+        .collect()
+}
+
+#[cfg(not(any(windows, unix)))]
+fn papers(_queue: &str) -> Vec<Paper> {
+    Vec::new()
 }
 
 // Keep submission workers reachable until normal app shutdown; dropping a JoinHandle would
@@ -27,9 +77,11 @@ pub fn finish_pending_jobs() {
 }
 
 pub fn submit() -> Submit {
-    Box::new(|bytes, settings: Settings| {
+    Box::new(|bytes, settings: Settings, paper| {
         let (sender, receiver) = std::sync::mpsc::channel();
         let worker = std::thread::Builder::new().name("print-submit".into()).spawn(move || {
+            let explicit_paper = paper.is_some();
+            let (windows_form, cups_media) = paper.map(|choice| (choice.windows_form, choice.cups_media)).unwrap_or_default();
             let job = craft_print::Job {
                 printer: match settings.destination {
                     Destination::Printer(name) => Some(name),
@@ -44,11 +96,16 @@ pub fn submit() -> Submit {
                     _ => None,
                 }),
                 grayscale: settings.grayscale,
-                scaling: craft_print::Scaling::ShrinkToFit,
+                scaling: if explicit_paper { craft_print::Scaling::Exact } else { craft_print::Scaling::ShrinkToFit },
+                options: cups_media.into_iter().map(|key| ("media".into(), key)).collect(),
                 title: "GridCraft document".into(),
                 ..Default::default()
             };
-            let _ = sender.send(craft_print::submit(&bytes, &job).map_err(|error| error.to_string()));
+            let result = match windows_form {
+                Some(form) => craft_print::submit_to_windows_form(&bytes, &job, &form),
+                None => craft_print::submit(&bytes, &job),
+            };
+            let _ = sender.send(result.map_err(|error| error.to_string()));
         });
         if let Ok(worker) = worker {
             let mut jobs = JOBS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

@@ -100,7 +100,7 @@ impl Page {
 
 /// What a print preview was built for: document, revision, scope, the selection when it is
 /// the scope, and fit to page.
-type PreviewKey = (u64, u64, PrintScope, String, bool);
+type PreviewKey = (u64, u64, PrintScope, String, bool, Option<crate::printing::Paper>);
 
 /// What File › Print › Settings prints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,7 +147,7 @@ pub struct Backstage {
     pub fit_to_page: bool,
     /// Print: the previewed page (0-based).
     preview_page: usize,
-    /// Print: the preview for (document, revision, scope, the selection when it is the scope, fit to page).
+    /// Print: the preview for the workbook, job selection and paper.
     preview: Option<(PreviewKey, Json)>,
     /// Save As: the chosen file type (an extension from [`SAVE_TYPES`]).
     pub save_format: &'static str,

@@ -231,6 +231,7 @@ fn services() -> Services {
         })),
         open_url: Some(Box::new(|url: &str| open_with_system(url))),
         printers: Some(print::discover()),
+        printer_papers: Some(print::discover_papers()),
         print_native: Some(print::submit()),
         ..Default::default()
     }

@@ -75,6 +75,15 @@ pub struct PrintOptions {
     /// Areas of the active sheet to print instead of its print area, in order (Print Selection).
     pub ranges: Vec<RangeRef>,
     pub fit_to_page: Option<bool>,
+    /// One physical paper size for this print job, without editing any worksheet's Page Setup.
+    pub paper_override: Option<PaperOverride>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PaperOverride {
+    pub name: String,
+    pub width: f32,
+    pub height: f32,
 }
 
 impl PrintOptions {
@@ -90,7 +99,18 @@ impl PrintOptions {
                 ranges.push(RangeRef::parse(split_sheet(part.trim()).1.trim()).ok_or_else(|| bad(cmd, format!("not a range: `{r}`")))?);
             }
         }
-        Ok(PrintOptions { all_sheets, ranges, fit_to_page: bool_param(p, "fitToPage") })
+        let paper_override = p
+            .get("paperOverride")
+            .map(|paper| {
+                let size = |key| paper.get(key).and_then(Json::as_f64).filter(|value| (36.0..=14_400.0).contains(value)).map(|v| v as f32);
+                let name = paper.get("name").and_then(Json::as_str).filter(|name| !name.trim().is_empty());
+                match (name, size("width"), size("height")) {
+                    (Some(name), Some(width), Some(height)) => Ok(PaperOverride { name: name.into(), width, height }),
+                    _ => Err(bad(cmd, "`paperOverride` needs a name and a width and height from 36 to 14400 points")),
+                }
+            })
+            .transpose()?;
+        Ok(PrintOptions { all_sheets, ranges, fit_to_page: bool_param(p, "fitToPage"), paper_override })
     }
 }
 
@@ -249,8 +269,13 @@ fn title_span(t: Option<(u32, u32)>, max: u32) -> Option<(u32, u32)> {
 /// Paginates one sheet.
 pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_override: Option<RangeRef>) -> Option<SheetLayout> {
     let sh = wb.sheet(si)?;
-    let st = sh.print.clone();
-    let (mut pw, mut ph) = paper_size(&st.paper);
+    let mut st = sh.print.clone();
+    let (mut pw, mut ph) = if let Some(paper) = &opts.paper_override {
+        st.paper.clone_from(&paper.name);
+        (paper.width.min(paper.height), paper.width.max(paper.height))
+    } else {
+        paper_size(&st.paper)
+    };
     if st.orientation == Orientation::Landscape {
         std::mem::swap(&mut pw, &mut ph);
     }
