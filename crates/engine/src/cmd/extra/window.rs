@@ -42,22 +42,16 @@ pub(crate) fn keep_watch_list(from: &Workbook, to: &mut std::sync::Arc<Workbook>
     wb.names.extend(keep);
 }
 
-/// Show page breaks isn't an edit either: undo and redo keep each sheet's current setting
-/// (matched by name, or by position for a rename) when they swap in another snapshot of the workbook. Like a
-/// view kept by `keep_view_modes`, a setting kept this way doesn't make a saved workbook dirty.
+/// Show page breaks is a view setting: keep it on each surviving sheet across undo and redo.
+/// Sheet identities persist through renames and moves; a restored sheet with no current identity
+/// keeps its own snapshot value. A kept setting does not make a saved workbook dirty.
 pub(crate) fn keep_page_breaks(d: &mut crate::DocState, from: &Workbook) {
-    let wanted = |i: usize, sh: &Sheet| {
-        let renamed = || {
-            (from.sheets.len() == d.wb.sheets.len()).then(|| from.sheets.get(i)).flatten().filter(|f| !d.wb.sheets.iter().any(|s| s.name == f.name))
-        };
-        from.sheets.iter().find(|f| f.name == sh.name).or_else(renamed).map_or(sh.show_page_breaks, |f| f.show_page_breaks)
-    };
     let changed: Vec<_> =
         d.wb.sheets
             .iter()
             .enumerate()
             .filter_map(|(i, sh)| {
-                let on = wanted(i, sh);
+                let on = from.sheets.iter().find(|f| f.uid.get() == sh.uid.get()).map_or(sh.show_page_breaks, |f| f.show_page_breaks);
                 (sh.show_page_breaks != on).then_some((i, on))
             })
             .collect();

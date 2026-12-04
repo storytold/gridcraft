@@ -4004,6 +4004,27 @@ fn undoing_a_rename_keeps_show_page_breaks() {
     assert!(!on(&s), "the current setting survives the redone rename");
 }
 
+/// A grouped rename can reuse another sheet's name. View state follows identity, not that name.
+#[test]
+fn grouped_renames_keep_page_breaks_on_the_same_sheets() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.grouped("Rename sheets", |s| {
+        s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Temp"}))?;
+        s.execute("sheet.rename", json!({"sheet": "Two", "name": "Sheet1"}))?;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("view.showPageBreaks", json!({"sheet": "Temp", "on": true})).unwrap();
+    let on = |s: &Session, name: &str| s.active().unwrap().wb.sheets.iter().find(|sh| sh.name == name).unwrap().show_page_breaks;
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(on(&s, "Sheet1"));
+    assert!(!on(&s, "Two"));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(on(&s, "Temp"));
+    assert!(!on(&s, "Sheet1"));
+}
+
 fn reopen(s: &mut Session) {
     let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
     let b64 = r["base64"].as_str().unwrap().to_string();
