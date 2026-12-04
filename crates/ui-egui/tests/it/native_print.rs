@@ -79,6 +79,32 @@ fn print_settings_are_visible_in_a_narrow_window() {
 }
 
 #[test]
+/// The printer controls read in the interface language, not in craft-print's English.
+fn print_settings_read_in_the_interface_language() {
+    use egui_kittest::kittest::Queryable;
+    let mut session = Session::new();
+    session.new_workbook();
+    let mut app = crate::common::prepare(SheetApp::new(session, Services::default()));
+    app.ui.language = gridcraft_ui_egui::i18n::Language::Pl;
+    app.services.printers = Some(Box::new(|| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sender.send(vec![Printer::new("Test queue").is_default(true)]).unwrap();
+        receiver
+    }));
+    app.run("ui.backstage", json!({"page":"print"})).unwrap();
+    let mut harness = crate::common::builder().with_size(egui::vec2(800.0, 700.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    harness.run_steps(5);
+    assert!(harness.query_by_label("Skala szarości").is_some(), "the Grayscale switch reads in Polish");
+    assert!(harness.query_by_label("Grayscale").is_none(), "no English label is left on it");
+}
+
+#[test]
 /// Every malformed print-settings request errors and leaves the prior settings unchanged.
 fn invalid_print_settings_are_rejected_without_partial_changes() {
     let mut session = Session::new();
