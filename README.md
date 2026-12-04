@@ -165,6 +165,10 @@ directives, e.g. `RUST_LOG=debug` or `RUST_LOG=warn,gridcraft_engine=debug` (a t
 matches a prefix: `gridcraft*=debug`). Runs with `GRIDCRAFT_NO_PREFS` set (no saved settings)
 log to standard error only.
 
+The `nightly-v1` channel keeps all of that in its own profile instead, which the Launcher names
+(`--launch-profile nightly-v1 --profile-root <dir>`); a nightly build refuses to start without one,
+so a Nightly run never touches the stable app's settings, prefs or logs.
+
 ## For agents: MCP, CLI and the control channel
 
 ```sh
@@ -205,7 +209,7 @@ egui frontend is a separate crate, so the UI can be swapped without touching the
 
 GridCraft is in **alpha**: the core workflow works end to end, but depth, fidelity and file
 compatibility are still rough. It covers 89% of standard ribbon commands in our catalog
-([`docs/parity-checklist.md`](docs/parity-checklist.md)) and 513 standard worksheet functions
+([`docs/parity-checklist.md`](docs/parity-checklist.md)) and 514 standard worksheet functions
 ([`docs/function-parity.md`](docs/function-parity.md)); this is a parity inventory, not a count of working implementations. Weighted by what spreadsheet users rely on, we
 estimate it is about 50% ready for real work. Next up: XLSX fidelity on real-world files, very large
 workbooks and multi-threaded recalc, chart depth, text in every script, and `.xls` import. Stage,
@@ -270,6 +274,33 @@ handling again for troubleshooting.
 | Debian/Ubuntu | `gridcraft-<ver>-linux-x86_64.deb` | `gridcraft-<ver>-linux-aarch64.deb` | |
 | Fedora/RHEL/openSUSE | `gridcraft-<ver>-linux-x86_64.rpm` | `gridcraft-<ver>-linux-aarch64.rpm` | |
 | Tarball | `gridcraft-<ver>-linux-x86_64.tar.gz` | `gridcraft-<ver>-linux-aarch64.tar.gz` | Unpack anywhere |
+
+#### Community packages
+
+These packages are maintained by community members, not by the GridCraft team, and the project
+does not review them. An overlay's ebuilds run as root when you install a package, so read the
+ebuild before you emerge it.
+
+On Gentoo, the [::snakebyte overlay](https://github.com/switch87/snakebyte-overlay) packages the
+Linux release as `app-office/gridcraft-bin` (prebuilt) and `app-office/gridcraft` (built from source).
+`gridcraft-bin` downloads `gridcraft-<ver>-linux-x86_64.tar.gz` from this repository's releases, and
+Portage refuses the file unless it matches the overlay's `Manifest`. To check that it is the
+release's own file before installing it, fetch it first with `emerge --fetchonly`, run `sha256sum`
+on it in your `DISTDIR` and compare with the release's `SHA256SUMS.txt`.
+
+```sh
+emerge --ask --noreplace app-eselect/eselect-repository
+eselect repository add snakebyte git https://github.com/switch87/snakebyte-overlay.git
+emaint sync -r snakebyte
+# package.accept_keywords can be a directory or a single file
+if [ -d /etc/portage/package.accept_keywords ]; then
+  echo 'app-office/gridcraft-bin ~amd64' >> /etc/portage/package.accept_keywords/gridcraft
+else
+  echo 'app-office/gridcraft-bin ~amd64' >> /etc/portage/package.accept_keywords
+fi
+emerge --fetchonly app-office/gridcraft-bin   # then check the file in DISTDIR as above
+emerge --ask app-office/gridcraft-bin
+```
 
 ### FreeBSD
 
