@@ -332,6 +332,9 @@ pub struct SheetApp {
     /// A run of Tabs: (doc uid, sheet, column it started in, cell the last Tab landed on).
     /// Enter on that cell goes to the next row in the starting column, as in Excel (#911).
     tab_run: Option<(u64, usize, u32, CellRef)>,
+    /// An arrow key is committing the cell draft: its move is an ordinary one, which Tab's
+    /// handling of tables (`move_after_enter`) leaves alone.
+    arrow_commit: bool,
     /// Automate › Macros: relative recording, recent macros, a macro's question.
     pub macros: macro_ui::MacroUi,
     pub started: f64,

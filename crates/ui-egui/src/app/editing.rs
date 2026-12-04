@@ -1,4 +1,5 @@
 use super::{SheetApp, clean_error, editor, formula_bar, formula_locale, json, now_ms};
+use gridcraft_engine::core::{CellRef, RangeRef};
 
 /// Why a draft whose sheet was deleted while it was open is dropped.
 pub(crate) const DRAFT_SHEET_GONE: &str = "The sheet of the cell being edited was deleted, so the entry was discarded.";
@@ -303,7 +304,9 @@ impl SheetApp {
     /// instead of continuing it (Right) or going back to its column like Enter (Down), as in Excel.
     pub fn commit_edit_arrow(&mut self, dr: i64, dc: i64) -> bool {
         let run = self.tab_run.take();
+        self.arrow_commit = true;
         let ok = self.commit_edit(dr, dc, false, false);
+        self.arrow_commit = false;
         self.tab_run = if ok { None } else { run };
         ok
     }
@@ -446,6 +449,8 @@ impl SheetApp {
         if multi {
             let fwd = dr > 0 || dc > 0;
             let _ = self.session.run("selection.next", json!({"forward": fwd, "byRow": dc != 0}));
+        } else if dr == 0 && dc != 0 && !self.arrow_commit && self.tab_in_table(dc < 0) {
+            // Tab wrapped inside a table or added a row to it; a new run starts from there.
         } else if let (Some((_, _, col, at)), 1, 0) = (run, dr, dc) {
             let back = i64::from(col) - i64::from(at.col);
             let _ = self.session.run("selection.move", json!({"dr": 1, "dc": back}));
@@ -461,6 +466,54 @@ impl SheetApp {
             }
         }
         self.grid.ensure_visible = true;
+    }
+
+    /// Tab and Shift+Tab on one cell of a table (#5085). Tab in the last column of a table row
+    /// goes to the first column of the next one, and in the last data row adds a row
+    /// (`table.addRow`) and goes there; Shift+Tab in the first column goes back to the last
+    /// column of the row before. Hidden rows and columns are skipped. Microsoft's help for Office
+    /// tables documents Tab in a table's last cell adding a row; the wrapping is our own choice.
+    /// False when the move is an ordinary one: not in a table, not at a row's end, in the total
+    /// row, or Shift+Tab in the table's top-left cell.
+    fn tab_in_table(&mut self, back: bool) -> bool {
+        let Some(d) = self.session.active() else { return false };
+        let Some(sh) = d.wb.active() else { return false };
+        let at = d.selection.active;
+        let Some(t) = sh.tables.iter().find(|t| t.range.contains(at)) else { return false };
+        let shown: Vec<u32> = (t.range.start.col..=t.range.end.col).filter(|&c| !sh.is_col_hidden(c)).collect();
+        let (Some(&first), Some(&last)) = (shown.first(), shown.last()) else { return false };
+        let data_end = if t.totals_row { t.range.end.row.saturating_sub(1) } else { t.range.end.row };
+        let target = if back {
+            if at.col > first {
+                return false;
+            }
+            match (t.range.start.row..at.row).rev().find(|&r| !sh.is_row_hidden(r)) {
+                Some(r) => CellRef::new(r, last),
+                None => return false,
+            }
+        } else {
+            if at.col < last || at.row > data_end {
+                return false;
+            }
+            match (at.row + 1..=data_end).find(|&r| !sh.is_row_hidden(r)) {
+                Some(r) => CellRef::new(r, first),
+                None => {
+                    let name = t.name.clone();
+                    match self.run("table.addRow", json!({"table": name})) {
+                        Ok(out) => match out.get("range").and_then(serde_json::Value::as_str).and_then(RangeRef::parse) {
+                            Some(row) => CellRef::new(row.start.row, first),
+                            None => return true,
+                        },
+                        Err(e) => {
+                            self.alert(e);
+                            return true;
+                        }
+                    }
+                }
+            }
+        };
+        let _ = self.session.run("selection.set", json!({"cell": target.a1()}));
+        true
     }
 }
 
@@ -593,5 +646,99 @@ mod merged_cell_enter_tests {
         // Row 4 is hidden: Enter lands on C5, the run's column, not B5.
         app.move_after_enter(1, 0);
         assert_eq!(sel(&app), "C5");
+    }
+}
+
+#[cfg(test)]
+mod table_tab_tests {
+    use super::*;
+    use gridcraft_engine::Session;
+
+    /// Table1 on A1:C3 (header Item, Qty, Total; two data rows), with B2 active.
+    fn table_app() -> SheetApp {
+        let mut session = Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("range.setValues", json!({"range": "A1", "values": [["Item", "Qty", "Total"], ["a", 2, 4], ["b", 3, 6]]})).unwrap();
+        app.run("insert.table", json!({"range": "A1:C3", "header": true})).unwrap();
+        app
+    }
+
+    fn active(app: &SheetApp) -> String {
+        app.session.active().map(|d| d.selection.active.a1()).unwrap_or_default()
+    }
+
+    fn table_end(app: &SheetApp) -> String {
+        app.session.active().and_then(|d| d.wb.active().map(|sh| sh.tables[0].range.end.a1())).unwrap_or_default()
+    }
+
+    fn go(app: &mut SheetApp, a1: &str) {
+        app.run("selection.set", json!({"cell": a1})).unwrap();
+    }
+
+    #[test]
+    fn tab_in_the_last_cell_adds_a_row_and_goes_to_its_first_cell() {
+        let mut app = table_app();
+        go(&mut app, "C3");
+        app.move_after_enter(0, 1);
+        assert_eq!(table_end(&app), "C4", "the table grew by one row");
+        assert_eq!(active(&app), "A4", "the new row's first cell is active");
+
+        // Typing in the last cell and pressing Tab enters the value, then adds the row.
+        go(&mut app, "C4");
+        app.begin_edit(Some("8".into()), false);
+        assert!(app.commit_edit(0, 1, false, false));
+        let v = app.session.active().and_then(|d| d.wb.active().map(|sh| sh.value(CellRef::parse("C4").unwrap()))).unwrap();
+        assert_eq!(v, gridcraft_engine::core::Value::Number(8.0));
+        assert_eq!((table_end(&app), active(&app)), ("C5".into(), "A5".into()));
+    }
+
+    #[test]
+    fn an_arrow_committing_the_last_cell_leaves_the_table_as_before() {
+        let mut app = table_app();
+        go(&mut app, "C3");
+        app.begin_edit(Some("8".into()), false);
+        assert!(app.commit_edit_arrow(0, 1));
+        assert_eq!((table_end(&app), active(&app)), ("C3".into(), "D3".into()), "Right arrow adds no row and moves right");
+    }
+
+    #[test]
+    fn tab_and_shift_tab_wrap_between_table_rows() {
+        let mut app = table_app();
+        go(&mut app, "C2");
+        app.move_after_enter(0, 1);
+        assert_eq!(active(&app), "A3", "Tab at a row's end goes to the next row's start");
+        app.move_after_enter(0, -1);
+        assert_eq!(active(&app), "C2", "Shift+Tab at a row's start goes back to the row above's end");
+        go(&mut app, "A1");
+        app.move_after_enter(0, -1);
+        assert_eq!(active(&app), "A1", "Shift+Tab in the top-left cell moves as outside a table (nowhere left of A)");
+        go(&mut app, "B2");
+        app.move_after_enter(0, 1);
+        assert_eq!(active(&app), "C2", "inside a row Tab moves right as usual");
+        assert_eq!(table_end(&app), "C3", "wrapping adds no row");
+    }
+
+    #[test]
+    fn tab_in_the_total_row_moves_on_and_the_row_above_it_adds_a_row() {
+        let mut app = table_app();
+        app.run("table.totalRow", json!({"on": true, "table": "Table1"})).unwrap();
+        go(&mut app, "C4");
+        app.move_after_enter(0, 1);
+        assert_eq!((table_end(&app), active(&app)), ("C4".into(), "D4".into()), "Tab in the total row leaves the table");
+        go(&mut app, "C3");
+        app.move_after_enter(0, 1);
+        assert_eq!(table_end(&app), "C5", "the last data row's Tab adds a row above the totals");
+        assert_eq!(active(&app), "A4");
+    }
+
+    #[test]
+    fn a_refused_row_shows_why_and_keeps_the_cell() {
+        let mut app = table_app();
+        app.run("review.protectSheet", json!({})).unwrap();
+        go(&mut app, "C3");
+        app.move_after_enter(0, 1);
+        assert_eq!((table_end(&app), active(&app)), ("C3".into(), "C3".into()));
+        assert!(app.message.is_some(), "the reason is shown");
     }
 }

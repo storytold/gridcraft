@@ -79,6 +79,7 @@ impl SheetApp {
             held_losses: Default::default(),
             after_save: None,
             tab_run: None,
+            arrow_commit: false,
             macros: macro_ui::MacroUi::default(),
             started: now_ms(),
             allow_close: false,

@@ -168,6 +168,64 @@ fn find_table(s: &Session, p: &Json) -> Result<(usize, usize)> {
     Ok((sheet, ti))
 }
 
+/// Adds one row at the end of a table's data, what Tab does in the table's last cell (#5085).
+/// Microsoft's help for Office tables ("Add or delete table rows and columns") documents Tab in a
+/// table's last cell adding a row; where the row goes when a total row or data is in the way is
+/// our own choice. With a total row the new row goes above it. Cells under the table, in its
+/// columns, move down one row when the row below isn't free, as Insert Cells' "Shift cells down"
+/// over the table's columns does, with the same refusals. The new row takes the formats,
+/// calculated-column formulas and validation of the row above, as a table grown by typing below
+/// it does. Returns the new row's range.
+pub(super) fn table_add_row(s: &mut Session, p: &Json) -> Result<Json> {
+    let (si, ti) = find_table(s, p)?;
+    // As a table growing from data typed below it, never on a protected sheet: the new row's
+    // cells may be locked. Its range alone is not something the locked-cell check sees.
+    crate::cmd::refuse_unless_allowed(s, si, "Adding a table row", |_| false)?;
+    let d = s.doc()?;
+    let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
+    let t = sh.tables.get(ti).ok_or_else(|| bad("table", "gone"))?;
+    let (name, range, header, totals, columns) = (t.name.clone(), t.range, t.header_row, t.totals_row, t.columns.len());
+    // The last data row (the header, in a table with no data rows yet) and the new row below it.
+    let last = if totals { range.end.row.saturating_sub(1) } else { range.end.row };
+    let row = last + 1;
+    if row >= MAX_ROWS || (totals && range.end.row + 1 >= MAX_ROWS) {
+        return Err(EngineError::Other("There's no room below the table for another row.".into()));
+    }
+    let new = RangeRef::new(CellRef::new(row, range.start.col), CellRef::new(row, range.end.col));
+    // The table grows into the row below as it is when nothing stands there: no total row, no
+    // content, nothing another table, a merged area or an array formula holds.
+    let free = !totals
+        && !sh.cells.iter_range(new).any(|(_, x)| x.has_content())
+        && !sh.tables.iter().enumerate().any(|(i, o)| i != ti && o.range.intersects(&new))
+        && !sh.merges.iter().any(|m| m.intersects(&new))
+        && !sh.cells.iter().any(|(_, x)| x.formula.as_ref().and_then(|f| f.array).is_some_and(|a| !a.is_single() && a.intersects(&new)));
+    let shift = Edit::InsertCells { axis: Axis::Rows, range: new };
+    if !free {
+        crate::cmd::sheet::check_table_shift(sh, &shift)?;
+        let doomed = RangeRef::new(CellRef::new(MAX_ROWS - 1, range.start.col), CellRef::new(MAX_ROWS - 1, range.end.col));
+        if sh.cells.iter_range(doomed).any(|(_, x)| x.has_content()) {
+            return Err(EngineError::Other("To prevent possible loss of data, GridCraft cannot shift nonblank cells off of the worksheet.".into()));
+        }
+    }
+    edit(s, |cx| {
+        if !free {
+            let sheet = cx.sheet_mut(si)?;
+            sheet.cells.shift_rows_in_cols(range.start.col, range.end.col, row, 1);
+            // Inserted at a total row, the cells widen the table over the new row.
+            shift_cell_features(sheet, &shift);
+            let sheet_name = cx.wb.sheet(si).map(|s| s.name.clone()).unwrap_or_default();
+            rewrite(cx, &sheet_name, &shift)?;
+            cx.structural = true;
+        }
+        if !totals && let Some(t) = cx.sheet_mut(si)?.tables.get_mut(ti) {
+            t.range.end.row = row;
+        }
+        let before = RangeRef::new(range.start, CellRef::new(last, range.end.col));
+        crate::tables::fill_new_rows(cx, si, (before, header, columns), row);
+        Ok(json!({"table": name, "range": new.a1()}))
+    })
+}
+
 pub(super) fn table_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json> {
     let (si, ti) = find_table(s, p)?;
     let on = bool_param(p, "on");

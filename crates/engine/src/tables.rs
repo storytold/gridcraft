@@ -511,8 +511,17 @@ fn grow_down(
     if other_ranges.iter().chain(arr.iter()).any(|r| r.intersects(&new_range)) {
         return;
     }
+    if let Some(t) = cx.wb.sheet_mut(si).and_then(|sh| sh.tables.get_mut(ti)) {
+        t.range = new_range;
+    }
+    fill_new_rows(cx, si, (t_range, t_header, num_columns), c.row);
+}
+
+/// Fills the rows a table has just grown by: those below `t_range` (the table's header and data
+/// rows before it grew) down to `new_end_row`, whose range the table already covers. Validation,
+/// formats and the calculated columns' formulas follow into them from the row above.
+pub(crate) fn fill_new_rows(cx: &mut crate::cmd::Ctx, si: usize, (t_range, t_header, num_columns): (RangeRef, bool, usize), new_end_row: u32) {
     let old_end_row = t_range.end.row;
-    let new_end_row = c.row;
     // Below a table with no data rows the row above is the header: the new row takes
     // neither its format nor anything else from it.
     let first_data_row = t_range.start.row.saturating_add(u32::from(t_header));
@@ -536,10 +545,6 @@ fn grow_down(
         None => return,
     };
     if let Some(sh_mut) = cx.wb.sheet_mut(si) {
-        if let Some(tab_mut) = sh_mut.tables.get_mut(ti) {
-            tab_mut.range = new_range;
-        }
-
         // A column's validation covers the new row too, except cells that already have a
         // rule of their own (pasted with the entry, or set before): rules never overlap,
         // and the first one that covers a cell is the one that applies.

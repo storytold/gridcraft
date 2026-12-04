@@ -28,7 +28,7 @@ use chart::{chart_delete, chart_set, chart_switch, insert_chart};
 use cond_format::{add_cf, clear_cf, insert_icon, manage_cf};
 use links::{comment, delete_comment, insert_link, open_link, reply_comment, resolve_comment, show_note};
 use objects::{delete_object, insert_picture, insert_shape, insert_sparkline, move_object, set_anchor_mode, shape_set_text};
-use table::{format_as_table, insert_table, table_convert, table_flag, table_rename, table_style, table_total_fn};
+use table::{format_as_table, insert_table, table_add_row, table_convert, table_flag, table_rename, table_style, table_total_fn};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -70,6 +70,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("table.style", "Table Styles", ["Table", "Table Styles"], None, "{table?, style}", has_doc, table_style),
         cmd!("table.rename", "Table Name", ["Table", "Properties"], None, "{table?, name}", has_doc, table_rename),
         cmd!("table.convertToRange", "Convert to Range", ["Table", "Tools"], None, "{table?}", has_doc, table_convert),
+        cmd!(
+            "table.addRow",
+            "Add Table Row",
+            [],
+            None,
+            "{table?} adds a row at the end of the table's data (Tab in its last cell)",
+            has_doc,
+            table_add_row
+        ),
         cmd!(
             "table.totalFunction",
             "Totals Function",
