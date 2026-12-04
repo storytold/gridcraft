@@ -26,15 +26,14 @@ pub fn column_ref(name: &str) -> String {
 /// The formula Excel's implicit measure over `table[column]` evaluates, or `None` when
 /// `aggregate` is not one of Excel's five summarizations.
 ///
-/// `Count` is `COUNTA`, not `COUNT`: Excel counts the column's non-blank values whatever their
-/// type, and `COUNT` ignores booleans — a `TRUE`/`FALSE` column would answer BLANK — while
-/// `COUNTROWS` would count blanks too. `COUNTA` is the "non-blank values" rule the model window
-/// and a model PivotTable show under `Count of <column>`.
+/// `Count` is `COUNT`, not `COUNTA`: Excel's `Count of <column>` counts the column's non-blank
+/// values, and a plain numeric column (`isNumeric` true) is what Excel's Summarize By default
+/// spells as `Count`. `COUNTA` counts text too; `COUNTROWS` counts blanks too.
 pub fn implicit_measure_formula(aggregate: &str, table: &str, column: &str) -> Option<String> {
     let function = match aggregate.trim().to_ascii_lowercase().as_str() {
         "sum" => "SUM",
         "average" => "AVERAGE",
-        "count" => "COUNTA",
+        "count" => "COUNT",
         "min" => "MIN",
         "max" => "MAX",
         _ => return None,
@@ -61,12 +60,11 @@ mod tests {
     }
 
     #[test]
-    fn implicit_measures_count_non_blank_values() {
+    fn implicit_measures_spell_excel_count_as_count() {
         assert_eq!(implicit_measure_formula("Sum", "Sales", "Amount"), Some("SUM(Sales[Amount])".to_string()));
-        // `Count` counts non-blank values of any type, so it maps to COUNTA: COUNT would ignore a
-        // boolean column and answer BLANK.
-        assert_eq!(implicit_measure_formula("count", "Sales Data", "Region"), Some("COUNTA('Sales Data'[Region])".to_string()));
-        assert_eq!(implicit_measure_formula("Count", "Sales", "IsPriority"), Some("COUNTA(Sales[IsPriority])".to_string()));
+        // `Count` maps to COUNT, the formula Excel spells for its Summarize By `Count` default.
+        assert_eq!(implicit_measure_formula("count", "Sales Data", "Region"), Some("COUNT('Sales Data'[Region])".to_string()));
+        assert_eq!(implicit_measure_formula("Count", "Sales", "IsPriority"), Some("COUNT(Sales[IsPriority])".to_string()));
         assert_eq!(implicit_measure_formula("Average", "Sales", "Amount"), Some("AVERAGE(Sales[Amount])".to_string()));
         assert_eq!(implicit_measure_formula("Min", "Sales", "Amount"), Some("MIN(Sales[Amount])".to_string()));
         assert_eq!(implicit_measure_formula("Max", "Sales", "Amount"), Some("MAX(Sales[Amount])".to_string()));

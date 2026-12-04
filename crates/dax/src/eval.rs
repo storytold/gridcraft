@@ -33,29 +33,21 @@
 // functions rather than an import list.
 #![allow(clippy::wildcard_imports)]
 
-mod support;
-
-// The evaluator families link themselves in here and in `FAMILIES` below. Each family owns one
-// marker line in both lists, in `ALL_FAMILIES` order, so a family branch replaces exactly its own
-// line instead of inserting at a shared anchor and conflicting with its siblings.
 mod aggregation;
-// date_time
-// filter
-// financial
+mod filter;
 mod information;
 mod logical;
-// math_trig
 mod model_info;
-// other
-// parent_child
-// statistical
-// table_manipulation
-// text
-// time_intelligence
-// visual
+mod other;
+mod parent_child;
+mod statistical;
+mod support;
+mod table_manipulation;
+mod visual;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::ast::{BinaryOp, Literal, UnaryOp};
@@ -104,24 +96,18 @@ pub const ALL_FAMILIES: &[&str] = &[
 ///
 /// The catalog-wide audits in `tests/` read this to tell a function whose family is not linked
 /// from one that genuinely lacks an evaluator path: the "every catalogued function evaluates"
-/// assertion only holds for a build that links all of [`ALL_FAMILIES`]. Each family replaces its
-/// own marker line below with its `Family` entry.
+/// assertion only holds for a build that links all of [`ALL_FAMILIES`].
 const FAMILIES: &[Family] = &[
     Family { name: "aggregation", scalar: aggregation::call, table: aggregation::call_table },
-    // date_time
-    // filter
-    // financial
+    Family { name: "filter", scalar: filter::call, table: filter::call_table },
     Family { name: "information", scalar: information::call, table: information::call_table },
     Family { name: "logical", scalar: logical::call, table: logical::call_table },
-    // math_trig
     Family { name: "model_info", scalar: model_info::call, table: model_info::call_table },
-    // other
-    // parent_child
-    // statistical
-    // table_manipulation
-    // text
-    // time_intelligence
-    // visual
+    Family { name: "other", scalar: other::call, table: other::call_table },
+    Family { name: "parent_child", scalar: parent_child::call, table: parent_child::call_table },
+    Family { name: "statistical", scalar: statistical::call, table: statistical::call_table },
+    Family { name: "table_manipulation", scalar: table_manipulation::call, table: table_manipulation::call_table },
+    Family { name: "visual", scalar: visual::call, table: visual::call_table },
 ];
 
 /// The names of the evaluator families linked into this build, in dispatch order.
@@ -321,11 +307,10 @@ pub struct Evaluator<'a> {
     /// is the behaviour this evaluator had before storage existed.
     storage_error: Option<StorageError>,
     counters: StorageCounters,
-    /// One memo slot a family may fill with an expensive per-evaluation value (a BM25 corpus, an
+    /// One memo slot a family may fill with an expensive per-evaluation value (a hierarchy map, an
     /// index). It lives on the `Evaluator`, so it is built once per evaluation and cannot leak
-    /// across models — a thread-local would survive a second evaluation on the same stack.
-    #[allow(dead_code)] // the family that fills it (a corpus statistic) ships in its own slice
-    memo: std::sync::Mutex<Option<(&'static str, Box<dyn std::any::Any + Send>)>>,
+    /// across models.
+    memo: Mutex<Option<(&'static str, Box<dyn std::any::Any + Send>)>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -348,15 +333,14 @@ impl<'a> Evaluator<'a> {
             Ok(storage) => (Some(storage), None),
             Err(error) => (None, Some(error)),
         };
-        Ok(Evaluator { model, measures, storage, storage_error, counters: StorageCounters::default(), memo: std::sync::Mutex::new(None) })
+        Ok(Evaluator { model, measures, storage, storage_error, counters: StorageCounters::default(), memo: Mutex::new(None) })
     }
 
     /// Runs `with` against the value memoized under `tag`, building it with `build` on first use.
     ///
-    /// A family that needs an expensive statistic once per evaluation (a corpus, an index) stores
-    /// it here. `T` is cloned out of the slot, so `with` cannot deadlock on the lock; a slot
-    /// written for another tag is replaced.
-    #[allow(dead_code)]
+    /// A family that needs an expensive statistic once per evaluation (a hierarchy map, a corpus,
+    /// an index) stores it here. `T` is cloned out of the slot, so `with` cannot deadlock on the
+    /// lock; a slot written for another tag is replaced.
     pub(crate) fn memoized<T: 'static + Send + Clone, R>(&self, tag: &'static str, build: impl FnOnce() -> T, with: impl FnOnce(&T) -> R) -> R {
         let cached = {
             let slot = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());

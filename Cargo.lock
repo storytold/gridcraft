@@ -2904,6 +2904,7 @@ dependencies = [
 name = "gridcraft-cli"
 version = "0.20.0"
 dependencies = [
+ "gridcraft-dax",
  "gridcraft-engine",
  "gridcraft-mcp",
  "gridcraft-sandbox",
@@ -2930,6 +2931,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "js-sys",
+ "quick-xml 0.42.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2944,6 +2946,7 @@ dependencies = [
  "gridcraft-calc",
  "gridcraft-chart",
  "gridcraft-core",
+ "gridcraft-dax",
  "gridcraft-formula",
  "gridcraft-functions",
  "gridcraft-math",

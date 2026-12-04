@@ -1429,12 +1429,13 @@ fn the_data_model_is_kept_without_pivot_tables() {
 
 #[test]
 fn data_model_pivot_tables_without_the_model_are_kept_as_plain_cells() {
-    // No model part, or no room left to keep it: the PivotTable on the model couldn't be
-    // refreshed and is dropped (its cells stay); the one on a plain connection is kept.
+    // No model part: the PivotTable on the model couldn't be refreshed and is dropped (its cells
+    // stay); the one on a plain connection is kept. No room left to keep the model instead makes
+    // the writer refuse the save: the workbook cannot be saved without the model it had on read.
     for too_large in [false, true] {
         let pkg = ConnPkg { model_part: too_large, big_model: too_large, ..CONN_PKG };
         let src = conn_pivot_package(pkg);
-        let (wb, rep) = if too_large {
+        let (mut wb, rep) = if too_large {
             // Room for everything but the model: the caches are kept after it.
             let all = kept_bytes(&read_xlsx(&src).unwrap().0);
             crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(all - BIG_MODEL.len()));
@@ -1451,6 +1452,23 @@ fn data_model_pivot_tables_without_the_model_are_kept_as_plain_cells() {
             w.iter().any(|w| w.contains("1 PivotTable cache(s) on the workbook's Data Model were dropped") && w.contains("plain cells")),
             "{w:?}"
         );
+        if too_large {
+            // Fail closed: the model part was dropped by the keep budget, so the save refuses
+            // rather than write the workbook without it. The refusal leaves the workbook as it
+            // was, still recording the dropped model.
+            let err = write_xlsx(&wb).expect_err("a dropped data model must refuse the save");
+            match &err {
+                crate::IoError::DroppedPart { part, reason } => {
+                    assert_eq!(part, "xl/model/item.data");
+                    assert!(reason.contains("too large"), "{reason}");
+                }
+                other => panic!("expected DroppedPart, got {other:?}"),
+            }
+            assert_eq!(wb.dropped_model.as_ref().map(|d| d.name.as_str()), Some("xl/model/item.data"));
+            // A caller may accept losing the model; it then saves without the model part, and the
+            // caches kept after it behave as below.
+            wb.dropped_model = None;
+        }
         let u = Unpacked::new(&write_xlsx(&wb).unwrap());
         u.assert_valid();
         assert!(!u.parts.contains_key("xl/model/item.data"));
@@ -1496,11 +1514,16 @@ fn connection_pivot_tables_need_their_connections() {
     // A cache naming a connection id the part doesn't have; the other cache is unaffected.
     let (missing, rep) = read_xlsx(&conn_pivot_package(ConnPkg { model_connection: 9, ..CONN_PKG })).unwrap();
     assert!(rep.warnings.iter().any(|w| w.contains("data connection is not in the workbook")), "{:?}", rep.warnings);
-    // A connections part that can't be kept: the model and every connection cache go with it.
+    // A connections part that can't be kept: the connection caches go with it.
     let (blocked, rep) = read_xlsx(&conn_pivot_package(ConnPkg { connections_blocked: true, ..CONN_PKG })).unwrap();
     assert!(rep.warnings.iter().any(|w| w.contains("Data Model was dropped")), "{:?}", rep.warnings);
     assert!(rep.warnings.iter().any(|w| w.contains("2 PivotTable cache(s)") && w.contains("connections were not kept")), "{:?}", rep.warnings);
     for (wb, all_gone) in [(none, true), (blocked, true), (missing, false)] {
+        // A cache on a Data Model whose connections are missing is dropped as a pivot, but the
+        // model database itself is still kept as workbook-level pass-through content: no data is
+        // lost, so the save is allowed. Only a model part the reader dropped (too large, an
+        // unreadable relationship set, preservation disabled) trips the fail-closed guard asserted
+        // in the test above.
         let u = Unpacked::new(&write_xlsx(&wb).unwrap());
         u.assert_valid();
         assert!(written_pivot_tables(&u, "Report").is_empty());
@@ -1508,7 +1531,10 @@ fn connection_pivot_tables_need_their_connections() {
         if all_gone {
             assert!(written_pivot_tables(&u, "More").is_empty());
             assert!(written_pivot_caches(&u).is_empty());
-            assert!(!u.parts.contains_key("xl/model/item.data"));
+            // The model file survives without its connections, still related from the workbook.
+            assert_eq!(u.parts.get("xl/model/item.data").map(Vec::as_slice), Some(MODEL_DATA));
+            let wb_rels = u.rels("xl/workbook.xml");
+            assert!(wb_rels.iter().any(|r| r.1.ends_with("/powerPivotData") && r.2 == "xl/model/item.data"), "{wb_rels:?}");
         } else {
             assert_eq!(written_pivot_tables(&u, "More").len(), 1);
         }
