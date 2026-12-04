@@ -6,51 +6,45 @@ Start the desktop app with a control port:
 gridcraft --control 7979            # or GRIDCRAFT_CONTROL_PORT=7979
 ```
 
+## One server for scripts and agents
+
+GridCraft serves its control channel with the framework's control server
+(`craft_automation::server`), the same one every Craft app uses. It runs in two ways:
+
+- `--control PORT` (or `GRIDCRAFT_CONTROL_PORT`) starts it for the whole run, on `127.0.0.1:PORT`.
+- While the ArtCraft Launcher's AI agents switch names GridCraft, the window starts and stops it
+  by itself and publishes the port in `agent-connection.json` in the settings folder
+  ([`mcp.md`](mcp.md#agents-in-the-open-window)). `--control` takes precedence for the run.
+
+Both take the same requests and methods (below), and both confine file commands: to the agent
+folders (File › Options › Agents, or `Documents/ArtCraft/Agents/GridCraft`), or for `--control` to
+`--automation-read-root DIR` / `--automation-write-root DIR` when the launch names them. A
+screenshot's `path` must lie in the write folder, and requests can't change the agent settings
+(`options.agents`). A request line is at most 1 MiB and a reply at most 8 MiB.
+
 ## Authentication
 
-The control port is reachable by every program on the machine, and by a web page that POSTs
-`text/plain` to `127.0.0.1:7979`, so every connection must prove it knows the app's token
-(#777). **There is no way to turn this off.**
+The port is reachable by every program on the machine, so every connection must prove it knows
+the app's token. **There is no way to turn this off.**
 
-- The app makes a token at start (256 random bits from the operating system, kept in memory) and
-  writes it to a file only you can read: `$XDG_RUNTIME_DIR/gridcraft/control-<port>.token` (else
-  `~/.cache/gridcraft/…`; Windows: `%USERPROFILE%\.gridcraft\…`; the folder is mode 0700 and the
-  file 0600 on Unix). The path is printed on stderr. The token itself is never printed or logged.
-- Or choose the token yourself: `GRIDCRAFT_CONTROL_TOKEN=…` (preferred) or `--control-token …`
-  (visible in the process list), at least 16 characters. The app then writes no file.
-- The first line of a connection must be
-  `{"id":0,"method":"auth","params":{"token":"…"}}`; the reply is
-  `{"id":0,"ok":true,"result":{"authenticated":true}}`. Any other first line (a wrong or missing
-  token, another method, text that isn't JSON such as an HTTP request, no line within 10 s, or
-  one longer than 4 KiB) gets `{"ok":false,"error":"authentication required"}` and the
-  connection is closed. At most 16 connections may be waiting to send their token at once; past that a new
-  connection is closed before anything is read. After that, a line that isn't JSON also closes the connection.
-- `gridcraft-cli send`/`mcp --connect` and `gridcraft_mcp::Remote` do this themselves: they use
-  `GRIDCRAFT_CONTROL_TOKEN` if set, else the token file of that port (so they work for the same
-  user on the same machine without setup). Your own client reads the file or the variable.
-
-## The agents channel
-
-While the ArtCraft Launcher's AI agents switch names GridCraft, the window runs a second channel
-for agents ([`mcp.md`](mcp.md#agents-in-the-open-window)): the framework's control server
-(`craft_automation::agents::AgentLink`), on the port in `agent-connection.json` in the settings
-folder, with the token in `agent-control.token` beside it. It takes the same requests and methods
-as below, with three differences:
-
-- Authentication: `{"method":"auth.challenge","params":{"clientNonce":"<64 hex>"}}` is answered with
-  `{"serverNonce","serverProof"}`; the client checks the proof (HMAC-SHA256 keyed by the token), then
-  sends `{"method":"auth","params":{"proof":"…"}}`. The one-line `auth {token}` is accepted too.
-  `gridcraft-cli mcp` always uses the challenge, so it never reveals anything derived from the token
-  to a program that is not the window.
-- File commands and a screenshot's `path` are confined to the agent folders; agents can't change
-  the agent settings (`options.agents`).
-- A request line is at most 1 MiB and a reply at most 8 MiB.
-
-`--control` does not start this channel, and this channel does not change `--control`.
+- The token (64 hex characters) is in `agent-control.token` in the settings folder (`%APPDATA%\GridCraft`,
+  `~/Library/Application Support/GridCraft`, `~/.config/gridcraft`), created on first use and readable
+  by its owner only. Or choose it: `GRIDCRAFT_CONTROL_TOKEN=…` (preferred) or `--control-token …`
+  (visible in the process list), 64 hex characters.
+- The challenge handshake: `{"id":1,"method":"auth.challenge","params":{"clientNonce":"<64 hex>"}}`
+  is answered with `{"serverNonce","serverProof"}`. The client checks the proof (HMAC-SHA256 keyed
+  by the token), then sends `{"id":2,"method":"auth","params":{"proof":"…"}}`. The token never
+  crosses the wire, and a client learns that the server holds it before revealing anything derived
+  from it. The one-line `{"method":"auth","params":{"token":"…"}}` is accepted too.
+- No method is answered before authentication; a refused connection gets
+  `{"ok":false,"error":"authentication required"}` and is closed.
+- `gridcraft-cli send` and `gridcraft-cli mcp` always use the challenge, with
+  `GRIDCRAFT_CONTROL_TOKEN` if set, else the token file. A connection lost during a request is never
+  sent again: the request may already have run.
 
 ## Requests
 
-Then send newline-delimited JSON to `127.0.0.1:7979` (after the `auth` line). Every request line gets one reply line:
+Then send newline-delimited JSON (after authenticating). Every request line gets one reply line:
 
 ```json
 {"id": 1, "method": "engine.execute", "params": {"command": "cell.set", "params": {"cell": "B2", "input": "=SUM(A1:A9)"}}}

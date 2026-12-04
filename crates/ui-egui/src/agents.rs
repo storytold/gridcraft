@@ -32,10 +32,7 @@ pub type SaveFn = Box<dyn Fn(&AgentSettings) -> Result<(), String>>;
 
 /// The agents link of the open window.
 pub struct Agents {
-    /// The link; `None` while the launch options (`--control`) manage the control channel.
-    link: Option<AgentLink>,
-    /// The status shown while the launch options manage the control channel.
-    launch: AgentLinkStatus,
+    link: AgentLink,
     switch: AgentSwitch,
     settings: AgentSettings,
     save: SaveFn,
@@ -51,8 +48,7 @@ impl Agents {
     /// `settings`; `save` stores the settings when the Agents page changes them.
     pub fn new(settings_dir: Option<PathBuf>, app: String, switch: AgentSwitch, settings: AgentSettings, save: SaveFn) -> Self {
         Self {
-            link: Some(AgentLink::new(settings_dir, app)),
-            launch: AgentLinkStatus::default(),
+            link: AgentLink::new(settings_dir, app),
             switch,
             settings,
             save,
@@ -62,13 +58,34 @@ impl Agents {
         }
     }
 
-    /// The window was started with `--control port`: that channel stays as it is for the whole run
-    /// and the Agents page says the launch options manage it.
-    pub fn launched_with_control(mut self, port: u16) -> Self {
-        self.link = None;
-        self.launch.port = Some(port);
-        self.launch.launch_flags = true;
+    /// The window was started with `--control`: `server` (the framework's control server, bound to
+    /// that port) serves the whole run, the switch and the settings change nothing, and the Agents
+    /// page says the launch options manage it. Its requests are confined like an agent's: to
+    /// `folders` when the launch named them (`--automation-read-root`, `--automation-write-root`),
+    /// otherwise to the agent folders.
+    pub fn launched_with_control(
+        mut self,
+        server: craft_automation::server::Listening,
+        requests: std::sync::mpsc::Receiver<ControlRequest>,
+        folders: Option<craft_control::agents::AgentFolders>,
+    ) -> Self {
+        self.link = AgentLink::from_launch(server);
+        self.channel = Some(ControlChannel::new(requests));
+        let folders = folders.unwrap_or_else(|| self.settings.folders_with(self.default_folder.as_deref()));
+        self.open_roots(&folders);
         self
+    }
+
+    /// Opens `folders` as the roots agent requests may use; a folder that can't be opened leaves
+    /// no file access and is named on the Agents page.
+    fn open_roots(&mut self, folders: &craft_control::agents::AgentFolders) {
+        self.roots = match AutomationRoots::new(folders.read.as_deref(), folders.write.as_deref()) {
+            Ok(roots) => roots.unwrap_or_else(AutomationRoots::none),
+            Err(e) => {
+                self.link.note(LinkProblem::App(format!("Agents can't open or save files: {e}")));
+                AutomationRoots::none()
+            }
+        };
     }
 
     /// `default` replaces the default agent folder (tests).
@@ -84,7 +101,7 @@ impl Agents {
 
     /// Where the link stands, for the Agents page and `ui.inspect`.
     pub fn status(&self) -> &AgentLinkStatus {
-        self.link.as_ref().map_or(&self.launch, AgentLink::status)
+        self.link.status()
     }
 
     /// The suite's `AI-MCP` flag: the launcher's switch decides, and the Agents page shows.
@@ -109,8 +126,7 @@ impl Agents {
     /// or stops, and the agent folders are opened again when they changed.
     pub fn sync(&mut self, host: &WindowHost) {
         let allowed = self.allowed();
-        let Some(link) = self.link.as_mut() else { return };
-        let update = link.sync(allowed.then_some(&self.settings), host);
+        let update = self.link.sync(allowed.then_some(&self.settings), host);
         if update.stopped {
             self.channel = None;
         }
@@ -120,18 +136,12 @@ impl Agents {
         if !update.changed {
             return;
         }
-        if link.status().port.is_none() {
+        if self.link.status().port.is_none() {
             self.roots = AutomationRoots::none();
             return;
         }
         let folders = self.settings.folders_with(self.default_folder.as_deref());
-        self.roots = match AutomationRoots::new(folders.read.as_deref(), folders.write.as_deref()) {
-            Ok(roots) => roots.unwrap_or_else(AutomationRoots::none),
-            Err(e) => {
-                link.note(LinkProblem::App(format!("Agents can't open or save files: {e}")));
-                AutomationRoots::none()
-            }
-        };
+        self.open_roots(&folders);
     }
 
     /// The next agent request to run this frame, with the folders it may use. Requests whose

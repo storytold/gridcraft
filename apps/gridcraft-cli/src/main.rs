@@ -602,7 +602,7 @@ fn mcp_args(args: &[String]) -> Result<Args, String> {
 /// JSON-RPC on stdin/stdout; logs on stderr.
 fn mcp(args: &[String]) -> Result<(), String> {
     use gridcraft_mcp::agents::{LiveBackend, LiveConfig};
-    use gridcraft_mcp::{Backend, Headless, Remote, Server, control_addr};
+    use gridcraft_mcp::{Backend, Headless, Server};
     let a = mcp_args(args)?;
     let read_root = a.opt("automation-read-root");
     let write_root = a.opt("automation-write-root");
@@ -612,11 +612,7 @@ fn mcp(args: &[String]) -> Result<(), String> {
     let backend: Box<dyn Backend> = match (a.opt("connect"), settings_dir) {
         (Some(c), _) => {
             eprintln!("{CONNECT_DEPRECATED}");
-            let addr = control_addr(c);
-            Box::new(
-                Remote::connect(&addr)
-                    .map_err(|e| format!("cannot connect to the GridCraft app at {addr}: {e} (start it with `gridcraft --control PORT`)"))?,
-            )
+            Box::new(gridcraft_mcp::agents::control_window(c)?)
         }
         (None, Some(dir)) if !headless_only => {
             let mut cfg = LiveConfig::new(dir);
@@ -631,22 +627,36 @@ fn mcp(args: &[String]) -> Result<(), String> {
                 .into());
         }
         (None, _) => {
-            // Apply before --in, and to worker threads as well as calls arriving over MCP.
-            if let Some(roots) = &roots
-                && !gridcraft_engine::file_access::confine_process(roots.clone())
-            {
-                return Err("automation roots were already configured for this process".into());
-            }
-            let session = match (a.opt("in"), a.opt("sample")) {
-                (Some(p), _) => open(p)?,
-                (None, Some(name)) => {
-                    let mut s = Session::new();
-                    exec(&mut s, "file.new", json!({"sample": name}))?;
-                    s
-                }
-                (None, None) => blank(),
+            // As in every Craft app: each automation root grants that direction of file access and
+            // an omitted one denies it, so with neither the session opens and saves nothing. With
+            // roots, they apply before --in, and to worker threads as well as calls arriving over
+            // MCP; without them, the --in file the command names is opened before that.
+            let open_session = || -> Result<Session, String> {
+                Ok(match (a.opt("in"), a.opt("sample")) {
+                    (Some(p), _) => open(p)?,
+                    (None, Some(name)) => {
+                        let mut s = Session::new();
+                        exec(&mut s, "file.new", json!({"sample": name}))?;
+                        s
+                    }
+                    (None, None) => blank(),
+                })
             };
-            Box::new(Headless::with_session(session).with_automation_roots(roots))
+            let (session, roots) = match roots {
+                Some(roots) => {
+                    if !gridcraft_engine::file_access::confine_process(roots.clone()) {
+                        return Err("automation roots were already configured for this process".into());
+                    }
+                    (open_session()?, roots)
+                }
+                None => {
+                    let session = open_session()?;
+                    let none = gridcraft_engine::file_access::AutomationRoots::none();
+                    gridcraft_engine::file_access::confine_process(none.clone());
+                    (session, none)
+                }
+            };
+            Box::new(Headless::with_session(session).with_automation_roots(Some(roots)))
         }
     };
     eprintln!("gridcraft-cli: MCP server on stdio ({})", backend.describe());
@@ -655,9 +665,9 @@ fn mcp(args: &[String]) -> Result<(), String> {
     Server::new(backend).serve(stdin.lock(), stdout.lock()).map_err(|e| e.to_string())
 }
 
-/// `send PORT METHOD [JSON]`: one control-channel request to a running app.
+/// `send PORT METHOD [JSON]`: one control-channel request to a running `gridcraft --control` app.
 fn send(args: &[String]) -> Result<(), String> {
-    use gridcraft_mcp::{Backend, Remote, control_addr};
+    use gridcraft_mcp::Backend;
     let port = args.first().ok_or_else(|| format!("missing <port>\n{USAGE}"))?;
     let method = args.get(1).ok_or_else(|| format!("missing <method>\n{USAGE}"))?;
     let params: Value = match args.get(2) {
@@ -667,10 +677,7 @@ fn send(args: &[String]) -> Result<(), String> {
     if let Some(x) = args.get(3) {
         return Err(format!("unexpected argument `{x}`"));
     }
-    let addr = control_addr(port);
-    let mut r = Remote::connect(&addr)
-        .map_err(|e| format!("cannot connect to the GridCraft app at {addr}: {e} (start it with `gridcraft --control {port}`)"))?;
-    let v = r.call(method, params)?;
+    let v = gridcraft_mcp::agents::control_window(port)?.call(method, params)?;
     outln!("{}", pretty(&v));
     Ok(())
 }

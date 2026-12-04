@@ -1106,13 +1106,13 @@ fn atomic_write(
     let prior_meta = match metadata {
         Ok(meta) => Some(meta),
         // Only an absent leaf is new. A dangling or unresolvable symlink is not permission
-        // to replace an existing destination with the ordinary creation mode.
-        Err(e)
-            if e.kind() == std::io::ErrorKind::NotFound
-                && dir.symlink_metadata(name).is_err_and(|leaf| leaf.kind() == std::io::ErrorKind::NotFound) =>
-        {
-            None
-        }
+        // to replace an existing destination with the ordinary creation mode. A regular file that
+        // appeared since the first look (another save published first) is an existing destination.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match dir.symlink_metadata(name) {
+            Err(leaf) if leaf.kind() == std::io::ErrorKind::NotFound => None,
+            Ok(leaf) if leaf.is_file() => Some(leaf),
+            _ => return Err(e),
+        },
         Err(e) => return Err(e),
     };
     #[cfg(not(unix))]

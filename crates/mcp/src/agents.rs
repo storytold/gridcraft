@@ -232,6 +232,33 @@ impl Backend for Window {
     }
 }
 
+/// The environment variable a client takes the control token from instead of the settings folder.
+pub const TOKEN_ENV: &str = "GRIDCRAFT_CONTROL_TOKEN";
+
+/// The client for a `gridcraft --control` window at `addr` (`7979`, `127.0.0.1:7979` or
+/// `localhost:7979`; loopback only, as the server is), with the token from [`TOKEN_ENV`] or the
+/// window's `agent-control.token` in the settings folder. The window authenticates first (the
+/// challenge handshake), so nothing derived from the token goes to another program on that port.
+pub fn control_window(addr: &str) -> Result<Window, String> {
+    let port = match addr.rsplit_once(':') {
+        None => addr.trim().parse::<u16>().ok(),
+        Some(("127.0.0.1" | "localhost", port)) => port.trim().parse::<u16>().ok(),
+        Some(_) => return Err(format!("{addr} is not a loopback address: GridCraft's control server listens on 127.0.0.1 only")),
+    }
+    .ok_or_else(|| format!("expected a port, 0-65535 (or 127.0.0.1:<port>), not `{addr}`"))?;
+    let supplied = std::env::var(TOKEN_ENV).ok().filter(|t| !t.trim().is_empty());
+    let file = settings_dir().map(|d| d.join(shared::TOKEN_FILE));
+    let names = craft_automation::args::EnvNames::for_app("GRIDCRAFT");
+    let token = match supplied {
+        Some(t) => security::client_token(Some(t.trim()), None, &craft_automation::args::FlagNames::default(), &names),
+        None => security::client_token(None, file.as_deref(), &craft_automation::args::FlagNames::default(), &names),
+    }
+    .map_err(|e| format!("no control token: {e} (start GridCraft with --control on this machine and user, or set {TOKEN_ENV})"))?;
+    let mut window = Window::new(port, token);
+    window.connect().map_err(|e| format!("cannot reach the GridCraft app on 127.0.0.1:{port}: {e} (start it with `gridcraft --control {port}`)"))?;
+    Ok(window)
+}
+
 // ---- The live backend --------------------------------------------------------------------------
 
 type SharedWindow = Arc<Mutex<Window>>;
@@ -293,14 +320,12 @@ impl LiveBackend {
             window.connect()?;
             Ok(Arc::new(Mutex::new(window)))
         };
-        let settings_dir = config_dir.clone();
         let headless = move |folders: &HeadlessFolders| -> Result<SharedHeadless, String> {
+            // Each folder grants its direction and a missing one denies it, as in every Craft
+            // app: with no folder at all (none given, or an agent folder that couldn't be made)
+            // nothing may be opened or saved.
             let roots = if folders.read.is_empty() && folders.write.is_none() {
-                // No folder at all. With agents let in, that is an agent folder that couldn't be
-                // made: nothing may be opened or saved. Only with agents not let in does the
-                // session keep `mcp`'s old unconfined behaviour without automation roots.
-                let let_in = allowed() && read_settings(&settings_dir).allow_agent_control;
-                let_in.then(AutomationRoots::none)
+                Some(AutomationRoots::none())
             } else {
                 let mut wanted = AgentFolders::default();
                 wanted.read = folders.read.first().cloned();

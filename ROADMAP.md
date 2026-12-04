@@ -405,11 +405,11 @@ The behavior described in these scoped notes applies to this branch and supersed
 
 | Date | What changed |
 |---|---|
-| 2026-11-05 | Native file-I/O confinement: a new save uses the standard Unix creation permissions after the process umask, rather than forcing owner-only access; existing-file mode selection and the directory-handle confinement policy are unchanged. |
+| 2026-11-05 | Native file-I/O confinement: a new save requests mode 0644 and the process umask applies, rather than forcing owner-only access; over an existing file whose group can't be kept, the replacement keeps its owner-only temporary mode; the directory-handle confinement policy is unchanged. |
 | 2026-10-27 | MCP can confine file I/O to operator-selected read/write folders; initial `--in`, generic commands and atomic-save paths are covered (#445, #2172) |
 
 ### Contribution revision history
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-11-05 | trivial | new native saves use the ordinary Unix creation mode before umask; existing destination modes remain selected as before; synthetic regression, no readiness change |
+| 2026-11-05 | trivial | new native saves request mode 0644 before the umask; when an existing file's group can't be kept, the replacement keeps its owner-only temporary mode instead of restoring the old owner and other bits; synthetic regression, no readiness change |

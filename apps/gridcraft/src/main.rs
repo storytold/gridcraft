@@ -1,11 +1,15 @@
 //! GridCraft desktop app.
 //!
-//! Usage: `gridcraft [--control <port> [--control-token <token>]] [--sample <name>] [files…]`
+//! Usage: `gridcraft [--control <port> [--control-token <token>] [--automation-read-root <dir>]
+//! [--automation-write-root <dir>]] [--sample <name>] [files…]`
 //!
-//! `--control <port>` (or `GRIDCRAFT_CONTROL_PORT`) starts a localhost JSON-lines control
-//! server: `{"id":1,"method":"ui.inspect","params":{}}` → `{"id":1,"ok":true,"result":…}`.
-//! The first line of each connection must carry the token (`docs/control-protocol.md`).
-//! See `gridcraft_ui_egui::control` and `docs/control-protocol.md` for the methods.
+//! `--control <port>` (or `GRIDCRAFT_CONTROL_PORT`) serves the framework's loopback control server
+//! for the whole run (`craft_automation::server`, the one agents reach through the ArtCraft
+//! Launcher's switch): `{"id":1,"method":"ui.inspect","params":{}}` → `{"id":1,"ok":true,"result":…}`,
+//! after the challenge handshake with the token in `agent-control.token` in the settings folder
+//! (or `--control-token` / `GRIDCRAFT_CONTROL_TOKEN`, 64 hex characters). Its file commands are
+//! confined to the agent folders, or to the automation roots given. See `gridcraft_ui_egui::control`
+//! and `docs/control-protocol.md` for the methods.
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -16,7 +20,6 @@ mod apple_events;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
-mod control_server;
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
 mod graphics;
 mod launch_profile;
@@ -122,25 +125,55 @@ fn config_dir() -> Option<std::path::PathBuf> {
 /// Agents in the open window (`gridcraft_ui_egui::agents`): while the ArtCraft Launcher's switch
 /// names GridCraft, the window serves agents on loopback and publishes the connection in its
 /// settings folder, where `gridcraft-cli mcp` finds it. A connection file a crashed run left is
-/// removed first. With `--control` that channel serves the whole run and the link stays off.
-fn agents_link(ctx: &egui::Context, control_port: Option<u16>) -> Option<gridcraft_ui_egui::agents::Agents> {
+/// removed first. `settings` false (`GRIDCRAFT_NO_PREFS`) reads and saves no agent settings.
+fn agents_for(ctx: &egui::Context, settings: bool) -> gridcraft_ui_egui::agents::Agents {
     use gridcraft_mcp::agents::{LAUNCHER_APP_ID, read_settings, write_settings};
-    let dir = config_dir()?;
-    craft_control::agents::remove_stale_connection(&dir);
+    let dir = config_dir().filter(|_| settings);
+    if let Some(dir) = &dir {
+        craft_control::agents::remove_stale_connection(dir);
+    }
     let switch = craft_control::agents::AgentSwitch::watch(LAUNCHER_APP_ID, {
         let ctx = ctx.clone();
         move || ctx.request_repaint()
     });
     let save_dir = dir.clone();
-    let save: gridcraft_ui_egui::agents::SaveFn = Box::new(move |settings| {
-        write_settings(&save_dir, settings).map_err(|e| format!("couldn't save the agent settings in {}: {e}", save_dir.display()))
+    let save: gridcraft_ui_egui::agents::SaveFn = Box::new(move |s| match &save_dir {
+        Some(d) => write_settings(d, s).map_err(|e| format!("couldn't save the agent settings in {}: {e}", d.display())),
+        None => Err("this run keeps no settings (GRIDCRAFT_NO_PREFS)".into()),
     });
+    let saved = dir.as_deref().map(read_settings).unwrap_or_default();
     let version = format!("GridCraft {}", env!("GRIDCRAFT_BUILT_VERSION"));
-    let agents = gridcraft_ui_egui::agents::Agents::new(Some(dir.clone()), version, switch, read_settings(&dir), save);
-    Some(match control_port {
-        Some(port) => agents.launched_with_control(port),
-        None => agents,
-    })
+    gridcraft_ui_egui::agents::Agents::new(dir, version, switch, saved, save)
+}
+
+/// The `--control` server bound before the window opens.
+struct LaunchControl {
+    listener: std::net::TcpListener,
+    token: String,
+    /// The roots the launch named, if any (otherwise the agent folders apply).
+    folders: Option<craft_control::agents::AgentFolders>,
+}
+
+/// Binds `127.0.0.1:port` for `--control` with its token: the one given (64 hex characters),
+/// otherwise the one in `agent-control.token` in the settings folder (created when missing), which
+/// `gridcraft-cli send` reads.
+fn bind_control(port: u16, token: Option<&str>, args: &DesktopArgs) -> Result<LaunchControl, String> {
+    use craft_automation::security::server_token;
+    let token = match token.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => server_token(Some(t), None).map_err(|e| format!("the control token: {e}"))?,
+        None => {
+            let dir = config_dir().ok_or("no settings folder for the control token; set GRIDCRAFT_CONTROL_TOKEN (64 hex characters)")?;
+            server_token(None, Some(&dir.join(craft_control::agents::TOKEN_FILE))).map_err(|e| format!("the control token: {e}"))?
+        }
+    };
+    let folders = (args.read_root.is_some() || args.write_root.is_some()).then(|| {
+        let mut f = craft_control::agents::AgentFolders::default();
+        f.read = args.read_root.as_deref().map(std::path::PathBuf::from);
+        f.write = args.write_root.as_deref().map(std::path::PathBuf::from);
+        f
+    });
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("couldn't listen on 127.0.0.1:{port}: {e}"))?;
+    Ok(LaunchControl { listener, token, folders })
 }
 
 /// Runs without preferences (`GRIDCRAFT_NO_PREFS`, agents' test runs) neither read nor write
@@ -383,6 +416,10 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
 struct DesktopArgs {
     control_port: Option<u16>,
     control_token: Option<String>,
+    /// `--automation-read-root` / `--automation-write-root`: the folders `--control` requests may
+    /// use instead of the agent folders.
+    read_root: Option<String>,
+    write_root: Option<String>,
     sample: Option<String>,
     files: Vec<String>,
 }
@@ -404,6 +441,14 @@ fn desktop_args(args: &[String], control_port: Option<u16>, control_token: Optio
                 i += 1;
                 parsed.control_token = args.get(i).cloned();
             }
+            "--automation-read-root" => {
+                i += 1;
+                parsed.read_root = args.get(i).cloned();
+            }
+            "--automation-write-root" => {
+                i += 1;
+                parsed.write_root = args.get(i).cloned();
+            }
             "--sample" => {
                 i += 1;
                 parsed.sample = Some(args.get(i).cloned().unwrap_or_else(|| "sales".into()));
@@ -420,7 +465,10 @@ fn desktop_args(args: &[String], control_port: Option<u16>, control_token: Optio
 /// document named `--control` is opened rather than read as a flag.
 fn nightly_control_refused(nightly: bool, args: &[String]) -> bool {
     let options_end = args.iter().position(|a| a == "--").unwrap_or(args.len());
-    nightly && args[..options_end].iter().any(|a| a == "--control" || a == "--control-token")
+    nightly
+        && args[..options_end]
+            .iter()
+            .any(|a| matches!(a.as_str(), "--control" | "--control-token" | "--automation-read-root" | "--automation-write-root"))
 }
 
 fn main() -> eframe::Result<()> {
@@ -437,8 +485,10 @@ fn main() -> eframe::Result<()> {
     // A nightly profile owns its control tokens as well, so even a nightly build that is asked
     // for a control server can never write the stable app's token file.
     if let Some(root) = launch_profile::current().root() {
-        match profile_root::control_directory(root).and_then(gridcraft_mcp::control_auth::set_token_root) {
-            Ok(()) => {}
+        // The nightly channel has no control server; its profile's control folder must still be
+        // its own, as the profile's other folders are.
+        match profile_root::control_directory(root) {
+            Ok(_) => {}
             Err(error) => {
                 report_launch_profile_error(&error);
                 std::process::exit(2);
@@ -492,7 +542,16 @@ fn main() -> eframe::Result<()> {
     let control_port: Option<u16> = (!nightly).then(|| std::env::var("GRIDCRAFT_CONTROL_PORT").ok().and_then(|p| p.parse().ok())).flatten();
     let control_token: Option<String> = (!nightly).then(|| std::env::var("GRIDCRAFT_CONTROL_TOKEN").ok()).flatten();
     let parsed = desktop_args(&args, control_port, control_token);
-    let (control_port, control_token, sample, files) = (parsed.control_port, parsed.control_token, parsed.sample, parsed.files);
+    let (control_port, control_token, sample, files) =
+        (parsed.control_port, parsed.control_token.clone(), parsed.sample.clone(), parsed.files.clone());
+    // `--control`: bound now, so a taken port or a bad token fails before a window opens.
+    let control = match control_port.map(|port| bind_control(port, control_token.as_deref(), &parsed)).transpose() {
+        Ok(control) => std::cell::Cell::new(control),
+        Err(e) => {
+            eprintln!("gridcraft: --control: {e}");
+            std::process::exit(2);
+        }
+    };
     // The log file lives in the settings folder, next to the preferences; opened after the
     // arguments, so `--version` leaves no file behind. Records logged until now are written to it
     // first. Runs without preferences (agents' test runs) log to standard error only, so they
@@ -617,14 +676,13 @@ fn main() -> eframe::Result<()> {
                 };
                 gridcraft_ui_egui::framework::install(&cc.egui_ctx)?;
                 SheetApp::setup_context_for_language(&cc.egui_ctx, app.ui.dark, app.ui.language);
-                if let Some(port) = control_port {
-                    match control_server::start(port, control_token.clone(), cc.egui_ctx.clone()) {
-                        Ok(rx) => app.control_rx = Some(rx),
-                        Err(e) => log::error!("control channel on port {port}: {e}"),
-                    }
-                }
-                if !nightly && prefs_enabled() {
-                    app.agents = agents_link(&cc.egui_ctx, control_port);
+                if let Some(control) = control.take() {
+                    let host = craft_ui::runtime::windows::WindowHost::of(&cc.egui_ctx);
+                    let (requests, server) = craft_automation::server::serve(control.listener, control.token, host)?;
+                    eprintln!("gridcraft: control server listening on {}", server.addr);
+                    app.agents = Some(agents_for(&cc.egui_ctx, prefs_enabled()).launched_with_control(server, requests, control.folders));
+                } else if !nightly && prefs_enabled() && config_dir().is_some() {
+                    app.agents = Some(agents_for(&cc.egui_ctx, true));
                 }
                 let windows = DocWindows::new(&mut app, window_builder.clone(), DocWindows::platform_quits_with_last_window());
                 Ok(Box::new(App {

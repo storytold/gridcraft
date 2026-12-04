@@ -1468,3 +1468,50 @@ mod agent_writes {
         }
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod launch_control {
+    use super::agents_support::*;
+    use super::*;
+    use craft_control::agents::{AgentFolders, AgentSwitch};
+
+    /// `--control` runs the framework's server for the whole run, and its requests stay in the
+    /// folders the launch named, as an agent's do.
+    #[test]
+    fn control_requests_are_confined_like_an_agents() {
+        let dir = temp("launch");
+        let folder = dir.join("roots");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("in.csv"), "inside,7\n").unwrap();
+        std::fs::write(dir.join("private.csv"), "outside,91\n").unwrap();
+        let token = "ab".repeat(32);
+        let host = craft_ui::runtime::windows::WindowHost::of(&egui::Context::default());
+        let (requests, server) = craft_automation::server::listen(0, token.clone(), host).unwrap();
+        let addr = server.addr;
+        let mut folders = AgentFolders::default();
+        folders.read = Some(folder.clone());
+        folders.write = Some(folder.clone());
+        let mut app = test_app();
+        // The switch is off: `--control` doesn't depend on it.
+        let agents =
+            crate::agents::Agents::new(None, "GridCraft test".into(), AgentSwitch::fixed(true, false), Default::default(), Box::new(|_| Ok(())))
+                .with_default_folder(None)
+                .launched_with_control(server, requests, Some(folders));
+        assert!(agents.status().launch_flags);
+        app.agents = Some(agents);
+        let ctx = egui::Context::default();
+        let outside = dir.join("private.csv");
+        let inside = folder.join("in.csv");
+        let client = std::thread::spawn(move || {
+            let mut c = craft_automation::client::ControlClient::connect(addr, &token).unwrap();
+            vec![c.call("app.open", json!({"path": outside})), c.call("app.open", json!({"path": inside}))]
+        });
+        while !client.is_finished() {
+            poll_agents(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let replies = client.join().unwrap();
+        assert!(replies[0].as_ref().unwrap_err().contains("outside the read root"), "{:?}", replies[0]);
+        assert!(replies[1].is_ok(), "{:?}", replies[1]);
+    }
+}

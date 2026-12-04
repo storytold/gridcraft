@@ -10,7 +10,7 @@ Where tool calls go:
 |---|---|---|
 | Live (default) | `gridcraft-cli mcp` | The open GridCraft window while AI agents may use it (below), otherwise a session without a window. |
 | Headless | `gridcraft-cli mcp --headless [--in book.xlsx \| --sample budget]` | An in-process engine session, no window. `--in` and `--sample` always run headless. |
-| Remote (deprecated) | `gridcraft-cli mcp --connect 7979` | A running app started with `gridcraft --control 7979` (see [`control-protocol.md`](control-protocol.md)). Prints a deprecation line on stderr; it will be removed in a later release. |
+| Remote (deprecated) | `gridcraft-cli mcp --connect 7979` | A running app started with `gridcraft --control 7979`, reached with the same challenge handshake (see [`control-protocol.md`](control-protocol.md)). Prints a deprecation line on stderr; it will be removed in a later release. |
 
 ## Agents in the open window
 
@@ -48,8 +48,9 @@ agent folder can't be made), nothing may be opened or saved. The `agent_folders`
 agent which folders those are, as the window really opened them. With the switch off, `gridcraft-cli mcp` serves a session
 without a window with only the folders given to the command (see below), as it always did.
 
-`--control PORT` keeps its own channel for the whole run (scripts, tests); the Agents page then
-says the launch options manage the connection.
+`--control PORT` runs the same server for the whole run (scripts, tests), confined the same way (to
+the agent folders, or to `--automation-read-root` / `--automation-write-root` on the desktop app);
+the Agents page then says the launch options manage the connection.
 
 ## MCP clients
 
@@ -92,7 +93,7 @@ file open.
 | `undo` / `redo` | `steps?` | History. |
 | `screenshot` | `path` | PNG of the window (the open window only; inside the write folder for agents). |
 | `list_functions` | `search?`, `category?` | Worksheet functions with signatures. |
-| `agent_folders` | | `read_folder` and `write_folder`: where this session's file commands may open and save (`null`: none; `unrestricted: true` for a session started without folders). |
+| `agent_folders` | | `read_folder` and `write_folder`: where this session's file commands may open and save (`null`: none). |
 
 Every tool that acts on a workbook (all but `list_commands`, `list_functions`, `list_windows`, `open_workbook`,
 `new_workbook`, `screenshot` and `agent_folders`) also takes `window` or `doc`, an id from `list_windows`, and acts in that window
@@ -123,7 +124,7 @@ methods `-32601`.
 ## Embedding
 
 `gridcraft-mcp` is a library: `Server::new(Box::new(Headless::new()))` or
-`Server::new(Box::new(Remote::connect(&control_addr("7979"))?))`, then `Server::serve(stdin, stdout)` or
+`Server::new(Box::new(gridcraft_mcp::agents::control_window("7979")?))`, then `Server::serve(stdin, stdout)` or
 `Server::handle_line(line) -> Option<String>`. Implement the `Backend` trait (`call(method, params)`) to drive another
 host.
 
@@ -144,9 +145,10 @@ write access should have the same boundary; sibling folders also work. The CLI
 uses the separate root flags from DeckCraft and VectorCraft, without a `--root`
 alias. Relative paths keep their working-directory-based meaning.
 
-When either access root is supplied, an omitted read or write root grants no
-access of that kind. With no root options the existing unrestricted behaviour is
-retained; the startup message and MCP initialization say which policy is active.
+Each access root grants its direction of file access and an omitted one denies it, as in
+every Craft app: with no root options, a session without a window opens and saves nothing (the
+`--in FILE` the command names is still opened, before that applies). The startup message and MCP
+initialization say which policy is active.
 Relative paths are relative to the server's working directory, and still have to
 resolve inside the corresponding root. Roots must exist and be directories.
 Duplicate root flags and empty roots are errors. Both `--automation-read-root DIR`
@@ -162,9 +164,9 @@ components rejects traversal outside the root and similarly named sibling
 folders. Canonical components are compared exactly; Unicode case folding never
 widens a root. Dangling links are refused.
 
-Root flags cannot be combined with `--connect`: the `--control` channel does
-not enforce these roots, so the CLI refuses that configuration rather than
-advertising a restriction it cannot provide. This is a file policy for the
+Root flags cannot be combined with `--connect`: a `--control` app applies its own folders
+(given to the desktop app), so the CLI refuses that configuration rather than advertising a
+restriction it cannot apply. This is a file policy for the
 headless MCP server, not an OS sandbox. Native roots capture open directory handles
 from the operator-selected paths before resolving their canonical names. A root
 name swapped during initialization cannot replace the captured directory authority.

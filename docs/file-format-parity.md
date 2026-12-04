@@ -274,7 +274,7 @@ Topic change: MCP file confinement retained with upstream Arabic PDF progress.
 Capability-relative reads retain the upstream regular-file precheck, including for confined
 FIFO paths. Atomic saves keep unpredictable exclusive temporary names and restore an existing
 file's group before its permission bits; a lost group retains the restrictive temporary mode.
-The ordinary new-file creation mode still passes through the process umask. Both command-line
+New files request mode 0644, which then passes through the process umask. Both command-line
 sandbox and folder-confinement regressions remain, with an additional confined-FIFO control.
 
 Only an absent destination leaf permits ordinary new-file permissions. A failed metadata lookup
@@ -286,6 +286,6 @@ and the private target bytes and permissions when these saves are refused.
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-11-05 | trivial | new native saves use the ordinary Unix creation mode before umask; existing destination modes remain selected as before; synthetic regression, no readiness change |
+| 2026-11-05 | trivial | new native saves request mode 0644 before the umask; when an existing file's group can't be kept, the replacement keeps its owner-only temporary mode instead of restoring the old owner and other bits; synthetic regression, no readiness change |
 | 2026-10-29 | minor | Align root flags with DeckCraft, cover nested write roots and macOS case aliases; desktop scope and readiness estimates unchanged |
 | 2026-10-27 | minor | Headless MCP filesystem roots, initial `--in` confinement and regression tests; desktop control scope and readiness estimates unchanged |

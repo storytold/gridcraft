@@ -74,7 +74,9 @@ fn switch_off_serves_headless_without_the_apps_folders_or_a_start() {
     assert_eq!(live.call("ping", json!({})).unwrap(), json!("pong"));
     assert!(!live.has_ui());
     let folders = live.call(crate::agents::FOLDERS_METHOD, json!({})).unwrap();
-    assert_eq!(folders["unrestricted"], json!(true), "the command gave no folders, and the app's are only for agents let in: {folders}");
+    // The command gave no folders, and the app's are only for agents let in: nothing is granted.
+    assert_eq!((folders["read_folder"].clone(), folders["write_folder"].clone()), (Value::Null, Value::Null), "{folders}");
+    assert!(folders.get("unrestricted").is_none(), "{folders}");
 }
 
 #[test]
@@ -146,4 +148,14 @@ fn the_window_must_prove_it_holds_the_token_before_anything_is_sent() {
     serve(requests);
     let mut ok = Window::new(port, token);
     assert_eq!(ok.call("ping", Value::Null).unwrap(), json!("window ping"));
+}
+
+#[test]
+fn the_control_client_reaches_only_loopback() {
+    // Refused before any token is read, so no token can go to another machine.
+    for addr in ["192.0.2.1:7979", "example.com:7979", "[::ffff:192.0.2.1]:7979"] {
+        let err = crate::agents::control_window(addr).err().unwrap();
+        assert!(err.contains("not a loopback address"), "{addr}: {err}");
+    }
+    assert!(crate::agents::control_window("not a port").is_err());
 }
