@@ -26,26 +26,47 @@ pub fn render_sparkline(kind: SparklineKind, values: &[Option<f64>], color: Rgba
     }
     match kind {
         SparklineKind::Line => {
+            const MAX_UNSAMPLED_RUN: usize = 4000;
             let span = hi - lo;
             let fy = |v: f64| {
                 let f = if span > 0.0 { ((v - lo) / span) as f32 } else { 0.5 };
                 y0 + ih - f * ih
             };
             let fx = |j: usize| if n > 1 { x0 + j as f32 / (n - 1) as f32 * iw } else { x0 + iw / 2.0 };
-            let mut start = 0;
-            // Find each run before projecting so discarded points never need coordinates.
-            for run in vals.split(Option::is_none) {
-                if run.len() >= 2 {
-                    let step = if run.len() > 4000 { run.len() / 2000 + 1 } else { 1 };
-                    let mut pts = Vec::with_capacity(run.len().div_ceil(step));
-                    for (j, v) in run.iter().enumerate().step_by(step) {
-                        if let Some(v) = v {
-                            pts.push([fx(start + j), fy(*v)]);
-                        }
+            let line = |pts| Prim::Line { pts, color, width: 1.25, dash: false };
+            if n <= MAX_UNSAMPLED_RUN {
+                // Every run fits, so find gaps and project points in one pass.
+                let mut run = Vec::new();
+                let mut flush = |run: &mut Vec<[f32; 2]>| {
+                    if run.len() >= 2 {
+                        out.push(line(std::mem::take(run)));
+                    } else {
+                        run.clear();
                     }
-                    out.push(Prim::Line { pts, color, width: 1.25, dash: false });
+                };
+                for (j, v) in vals.iter().enumerate() {
+                    match v {
+                        Some(v) => run.push([fx(j), fy(*v)]),
+                        None => flush(&mut run),
+                    }
                 }
-                start += run.len() + 1;
+                flush(&mut run);
+            } else {
+                // Find each run before projecting so discarded points never need coordinates.
+                let mut start = 0;
+                for run in vals.split(Option::is_none) {
+                    if run.len() >= 2 {
+                        let step = if run.len() > MAX_UNSAMPLED_RUN { run.len() / 2000 + 1 } else { 1 };
+                        let mut pts = Vec::with_capacity(run.len().div_ceil(step));
+                        for (j, v) in run.iter().enumerate().step_by(step) {
+                            if let Some(v) = v {
+                                pts.push([fx(start + j), fy(*v)]);
+                            }
+                        }
+                        out.push(line(pts));
+                    }
+                    start += run.len() + 1;
+                }
             }
             if markers || n == 1 {
                 let r = (h * 0.08).clamp(1.0, 3.0);
