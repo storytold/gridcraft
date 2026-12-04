@@ -2,7 +2,7 @@
 //!
 //! Each visible sparkline used to evaluate its source formula and lay itself out on every frame,
 //! so a dashboard column of a few hundred sparklines cost that many evaluations per frame while
-//! scrolling or hovering (#1098). Its primitives depend only on the workbook (source values, cell
+//! scrolling or hovering (#5095). Its primitives depend only on the workbook (source values, cell
 //! position, colour and theme), the sparkline's place in it and the size of its cell, so those
 //! are what an entry is checked against.
 //!
@@ -74,6 +74,13 @@ pub(crate) fn render(wb: &Workbook, si: usize, sp: &Sparkline, (w, h): (f32, f32
     gridcraft_chart::render_sparkline(sp.kind, &vals, [col[0], col[1], col[2], 255], sp.markers, w, h)
 }
 
+/// `v` rounded to 1/64 px. A cell's on-screen width is the difference of its two edges, so it
+/// changes in the last bits as the sheet scrolls; the rounded size stays the same and the
+/// difference is far below a pixel.
+fn quantize(v: f32) -> f32 {
+    (v * 64.0).round() / 64.0
+}
+
 /// What the grid painter needs to reach the cache: the cache, and the document whose workbook is
 /// painted (`None` when it is not the active document's own, which cannot be tied to a uid).
 pub(crate) struct Sparks<'a> {
@@ -89,6 +96,7 @@ impl<'a> Sparks<'a> {
 
     /// Calls `paint` with the primitives of sparkline `index` of sheet `si`, laid out for `size`.
     pub(crate) fn with_prims(&self, wb: &Workbook, si: usize, index: usize, sp: &Sparkline, size: (f32, f32), paint: impl FnOnce(&[Prim])) {
+        let size = (quantize(size.0), quantize(size.1));
         let Some((uid, doc_wb)) = self.doc else {
             paint(&render(wb, si, sp, size));
             return;
@@ -288,10 +296,17 @@ pub(crate) mod tests {
         let mut w = Arc::new(Workbook::new());
         let mut built = 0;
         let mut get = |cache: &mut SparkCache, w: &Arc<Workbook>| {
-            cache.get(1, w, (0, 0), (10.0, 10.0), || false, || {
-                built += 1;
-                rect_prim()
-            });
+            cache.get(
+                1,
+                w,
+                (0, 0),
+                (10.0, 10.0),
+                || false,
+                || {
+                    built += 1;
+                    rect_prim()
+                },
+            );
         };
         get(&mut cache, &w);
         get(&mut cache, &w);
@@ -357,12 +372,22 @@ pub(crate) mod tests {
         assert_eq!(built().iter().filter(|c| c.col == 13).count(), built().len(), "only column N holds sparklines");
         assert!(built().len() >= 9, "the sparklines were drawn");
         // Idle frames, hover and wheel scrolling change no workbook: only TODAY() is evaluated again.
+        let scroll_before = h.state().view().scroll;
         let (stable, volatile) = built_after(&mut h, |h| {
             for i in 0..10 {
                 h.input_mut().events.push(Event::PointerMoved(egui::pos2(300.0 + i as f32 * 7.0, 300.0)));
+                h.input_mut().events.push(Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    source: egui::MouseWheelSource::Unknown,
+                    delta: vec2(-1.7, -0.3),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                });
                 h.run_steps(1);
             }
         });
+        let scroll = h.state().view().scroll;
+        assert!(scroll.x != scroll_before.x && scroll.y != scroll_before.y, "the sheet did scroll both ways");
         assert_eq!(stable, [], "no stable sparkline is laid out again");
         assert!(volatile >= 14, "the TODAY() sparkline is laid out on each of 14 frames, got {volatile}");
         // An edit of one source cell changes the workbook: each sparkline is laid out once more.
@@ -373,8 +398,8 @@ pub(crate) mod tests {
         assert_eq!(stable, each, "each stable sparkline once after the edit");
         let (stable, _) = built_after(&mut h, |h| h.run_steps(5));
         assert_eq!(stable, [], "and then from the cache again");
-        // A new column width is a new cell size.
-        let (stable, _) = built_after(&mut h, |h| exec(h, "home.columnWidth", json!({"cols": "N:N", "width": 30})));
+        // A new zoom is a new cell size, with the workbook unchanged.
+        let (stable, _) = built_after(&mut h, |h| exec(h, "view.zoom", json!({"percent": 150})));
         assert_eq!(stable.len(), 8, "laid out for the new size");
     }
 }
