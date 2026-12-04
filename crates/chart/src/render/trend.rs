@@ -132,10 +132,10 @@ pub(super) fn draw_trendlines(
                 // Sample only the part of the forecast that is on the plot.
                 let (lo, hi) = ((xlo - forecast(spec.backward)).max(window.0), (xhi + forecast(spec.forward)).min(window.1));
                 if spec.display_equation {
-                    labels.push(fit.equation());
+                    labels.push(fit.equation_in(ctx.region.decimal));
                 }
                 if spec.display_r_squared {
-                    labels.push(fit.r_squared());
+                    labels.push(fit.r_squared_in(ctx.region.decimal));
                 }
                 (0..=TREND_STEPS)
                     .map(|i| {
