@@ -4,9 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use gridcraft_core::{CellRef, RangeRef, Value, compare};
-use gridcraft_model::{
-    CfOperator, CfRule, CfValueKind, Color, CondFormat, PatternType, Sheet, Style, Table, Underline, Workbook, default_icon_thresholds,
-};
+use gridcraft_model::{CfOperator, CfRule, CfValueKind, Color, CondFormat, Sheet, Style, Table, Underline, Workbook, default_icon_thresholds};
 
 /// The conditional look of one cell.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -426,8 +424,9 @@ fn layer_under(style: &mut Style, lower: &Style) {
     if style.align.reading_order.is_none() {
         style.align.reading_order = lower.align.reading_order;
     }
-    if style.fill.pattern == PatternType::None {
-        style.fill = lower.fill;
+    // A gradient is a set fill: a condition's pattern must not replace it.
+    if !style.fill.is_set() {
+        style.fill = lower.fill.clone();
     }
     if style.font.color == Color::Auto {
         style.font.color = lower.font.color;
@@ -474,6 +473,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use gridcraft_model::PatternType;
 
     #[test]
     fn reading_order_respects_conditional_rule_priority_and_explicit_context() {

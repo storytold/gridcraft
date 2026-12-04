@@ -2,9 +2,7 @@
 //! `TableStyleLight1…21 / Medium1…28 / Dark1…11` names so files round-trip).
 
 use gridcraft_core::{CellRef, RangeRef};
-use gridcraft_model::{
-    BorderLine, BorderStyle, Borders, Cell, Color, Fill, Formula, PatternType, Sheet, Style, StyleId, Table, TableColumn, TotalsFn, Workbook,
-};
+use gridcraft_model::{BorderLine, BorderStyle, Borders, Cell, Color, Fill, Formula, Sheet, Style, StyleId, Table, TableColumn, TotalsFn, Workbook};
 
 /// (family, number) from a style name, e.g. `TableStyleMedium2` → ("Medium", 2).
 pub fn parse_style_name(name: &str) -> (&'static str, u32) {
@@ -224,7 +222,7 @@ pub fn table_cell_style(wb: &Workbook, sheet: usize, t: &Table, c: CellRef) -> S
     let lk = cell_look(&look(&t.style), TableParts::of(t), c.row.saturating_sub(start.row), c.col.saturating_sub(start.col), rows, cols);
     let mut s = own.clone();
     if let Some(f) = lk.fill
-        && own.fill.pattern == PatternType::None
+        && !own.fill.is_set()
     {
         s.fill = Fill::solid(f);
     }
@@ -1542,6 +1540,28 @@ mod tests {
             s.execute("formulas.autoSum", p).unwrap();
             assert_eq!(range(&s), "A1:A4", "{range_param}");
             assert_eq!(s.execute("cell.get", json!({"cell": "A4"})).unwrap()["formula"], "=SUM(A2:A3)");
+        }
+    }
+
+    #[test]
+    fn converting_a_table_keeps_gradient_fills() {
+        use gridcraft_model::{Color, Fill, GradientKind, GradientStop};
+
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["h"], ["x"], ["y"]]})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:A3", "header": true, "style": "TableStyleMedium2"})).unwrap();
+        let gradient = Fill::gradient(
+            GradientKind::Linear { degree: 90.0 },
+            vec![GradientStop { position: 0.0, color: Color::Rgb(0xFF0000) }, GradientStop { position: 1.0, color: Color::Rgb(0x0000FF) }],
+        );
+        s.execute("home.formatCells", json!({"range": "A1:A3", "style": {"fill": gradient}})).unwrap();
+        s.execute("table.convertToRange", json!({})).unwrap();
+        // The header and the first data row (a banded row) must both win over the table look.
+        for a in ["A1", "A2"] {
+            let got = s.execute("cell.get", json!({"cell": a})).unwrap();
+            let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
+            assert!(fill.gradient.is_some(), "{a} lost its gradient");
         }
     }
 }

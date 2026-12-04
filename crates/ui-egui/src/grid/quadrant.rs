@@ -195,7 +195,9 @@ fn paint_backgrounds(q: &mut QuadrantPaint<'_>, cells: &[CellRef], merges: &[Ran
             None => (geo.cell_rect(sh, c), c),
         };
         let (lk, cfl) = look(wb, si, sh, anchor, cf);
-        if let Some(f) = lk.fill {
+        if let Some(g) = &lk.gradient {
+            crate::gradient::paint_rect(p, rect, g, &wb.theme, geo.rtl);
+        } else if let Some(f) = lk.fill {
             p.rect_filled(rect.expand(0.0), 0.0, f);
         } else if in_merge(c).is_some() {
             p.rect_filled(rect.shrink(0.5), 0.0, Color32::WHITE);
@@ -310,11 +312,52 @@ fn should_expand_text(filter_space: f32, overflows: bool, across_end: u32, col: 
     filter_space == 0.0 && (overflows || across_end > col) && !in_merge
 }
 
+/// Clears the gridline background under text that overflows its cell, but not under a
+/// neighbouring cell's gradient fill. Each clearing span outside the text's own cell is split
+/// around the gradient-filled columns, so ordinary overflow still gets its gridlines cleared.
+fn clear_text_overflow(q: &mut QuadrantPaint<'_>, p: &Painter, lk: &Look, c: CellRef, rect: Rect, clip: Rect, cols: (u32, u32)) {
+    let geo = q.geo;
+    let wb = q.workbook;
+    let si = q.sheet_index;
+    let sh = q.sheet;
+    let t = q.tokens;
+    let (lo_col, hi_col) = cols;
+    if lk.fill.is_some() || lk.gradient.is_some() {
+        return;
+    }
+    // Conditional formats live in the effective look, not the stored style, so ask `look`.
+    let gradient_spans: Vec<(f32, f32)> = (lo_col..=hi_col)
+        .filter(|col| *col != c.col)
+        .filter(|col| look(wb, si, sh, CellRef::new(c.row, *col), &mut *q.cf).0.gradient.is_some())
+        .map(|col| (geo.x(sh, col), geo.x_end(sh, col)))
+        .collect();
+    let inner = Rect::from_min_max(pos2(clip.left() + 1.0, clip.top() + 0.5), pos2(clip.right() - 1.0, clip.bottom() - 1.0));
+    // The parts outside the text's own cell; its interior is left alone.
+    let mut spans: Vec<(f32, f32)> = vec![(inner.left(), rect.left() + 1.0), (rect.right() - 1.0, inner.right())];
+    for (g0, g1) in gradient_spans {
+        spans =
+            spans
+                .into_iter()
+                .flat_map(|(a, b)| {
+                    if g1 <= a || g0 >= b { vec![(a, b)] } else { [(a, g0.min(b)), (g1.max(a), b)].into_iter().filter(|(s, e)| e > s).collect() }
+                })
+                .collect();
+    }
+    for (a, b) in spans {
+        if b <= a {
+            continue;
+        }
+        let part = Rect::from_min_max(pos2(a, inner.top()), pos2(b, inner.bottom()));
+        p.rect_filled(part, 0.0, t.grid_bg);
+        paint_active_row(q, Some(part));
+    }
+}
+
 /// Paint one worksheet cell using its computed appearance and visible geometry.
 ///
 /// Handles text layout, wrapping, alignment, overflow into neighbouring cells,
 /// and clipping, while preserving cell decoration and merged-cell constraints.
-fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLook>), merges: &[RangeRef]) {
+fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLook>), merges: &[RangeRef]) {
     let (cell, rect, lk, cfl) = painted;
     let c = *cell;
     let p = q.painter;
@@ -322,7 +365,6 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     let wb = q.workbook;
     let si = q.sheet_index;
     let sh = q.sheet;
-    let t = q.tokens;
     let z = geo.z;
     let (c0, c1) = q.cols;
     let in_merge = |cell| merges.iter().find(|m| m.contains(cell)).copied();
@@ -465,13 +507,18 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     if should_expand_text(filter_space, overflows, across_end, c.col, in_merge(c).is_some()) {
         let mut right = rect.right();
         let mut left = rect.left();
+        // The columns the expansion actually reaches: mapping the clip's pixels back through
+        // `col_at` jumps across a freeze line, where a scrolled column is laid out elsewhere.
+        let (mut lo_col, mut hi_col) = (c.col, c.col);
         if across_end > c.col {
             right = geo.x_end(sh, across_end);
+            hi_col = across_end;
         }
         if matches!(halign, HAlign::Left | HAlign::Center | HAlign::Justify) {
             let mut cc = c.col + 1;
             while right - rect.left() < w + 2.0 * pad && cc < MAX_COLS && empty_ok(CellRef::new(c.row, cc)) && cc <= c1 + 20 {
                 right = geo.x_end(sh, cc);
+                hi_col = cc;
                 cc += 1;
             }
         }
@@ -480,23 +527,13 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
             while rect.right() - left < w + 2.0 * pad && cc > 0 && empty_ok(CellRef::new(c.row, cc - 1)) && cc + 20 > c0 {
                 cc -= 1;
                 left = geo.x(sh, cc);
+                lo_col = cc;
             }
         }
         clip = Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom()));
-        // Paint over the gridlines the text passes through.
-        if lk.fill.is_none() {
-            let inner = Rect::from_min_max(pos2(clip.left() + 1.0, clip.top() + 0.5), pos2(clip.right() - 1.0, clip.bottom() - 1.0));
-            let extra_l = Rect::from_min_max(inner.min, pos2(rect.left() + 1.0, inner.bottom()));
-            let extra_r = Rect::from_min_max(pos2(rect.right() - 1.0, inner.top()), inner.max);
-            if extra_l.width() > 0.0 {
-                p.rect_filled(extra_l, 0.0, t.grid_bg);
-                paint_active_row(q, Some(extra_l));
-            }
-            if extra_r.width() > 0.0 {
-                p.rect_filled(extra_r, 0.0, t.grid_bg);
-                paint_active_row(q, Some(extra_r));
-            }
-        }
+        // Paint over the gridlines the text passes through, except where a neighbouring gradient
+        // lies under it.
+        clear_text_overflow(q, p, lk, c, *rect, clip, (lo_col, hi_col));
     }
     let x = match halign {
         HAlign::CenterAcross => clip.center().x - w / 2.0,

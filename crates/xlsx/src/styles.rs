@@ -3,11 +3,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use gridcraft_model::style::{DxfStated, Protection};
 use gridcraft_model::{
-    Alignment, BorderLine, BorderStyle, Borders, Color, Fill, Font, HAlign, NumFmt, PatternType, ReadingOrder, Style, Underline, VAlign, VertAlign,
-    Workbook,
+    Alignment, BorderLine, BorderStyle, Borders, Color, Fill, Font, GradientFill, GradientKind, GradientStop, HAlign, NumFmt, PatternType,
+    ReadingOrder, Style, Underline, VAlign, VertAlign, Workbook,
 };
 
 use crate::tables::{INDEXED, builtin_format, builtin_id};
@@ -43,6 +44,8 @@ pub fn read_color(e: &El, palette: &[u32]) -> Color {
         if t > 11 {
             return Color::Auto;
         }
+        // Excel writes long tints (e.g. 0.399975585...); the model stores thousandths. The
+        // difference is below 0.0005 and does not change the rendered colour.
         let tint = e.attr_f64("tint").map(|v| (v * 1000.0).round().clamp(-1000.0, 1000.0) as i16).unwrap_or(0);
         return Color::Theme(t as u8, tint);
     }
@@ -175,6 +178,31 @@ fn pattern_name(p: PatternType) -> &'static str {
     }
 }
 
+/// A `<gradientFill>` with all its stops. A stop without a colour element is skipped; a gradient
+/// with no stops at all is kept, because the schema allows it and its geometry must round-trip.
+fn read_gradient_fill(g: &El, palette: &[u32]) -> GradientFill {
+    let kind = match g.attr("type").unwrap_or("linear") {
+        // Excel writes its default (corner) path gradient as `type="path"` with no convergence
+        // attributes. OOXML defaults those to 0.0; do not substitute 0.5 here, or the gradient
+        // would change from corner to centre.
+        "path" => GradientKind::Path {
+            left: g.attr_f64("left").unwrap_or(0.0),
+            right: g.attr_f64("right").unwrap_or(0.0),
+            top: g.attr_f64("top").unwrap_or(0.0),
+            bottom: g.attr_f64("bottom").unwrap_or(0.0),
+        },
+        _ => GradientKind::Linear { degree: g.attr_f64("degree").unwrap_or(0.0) },
+    };
+    let stops: Vec<GradientStop> = g
+        .kids("stop")
+        .filter_map(|s| {
+            let color = s.child("color").map(|c| read_color(c, palette))?;
+            Some(GradientStop { position: s.attr_f64("position").unwrap_or(0.0), color })
+        })
+        .collect();
+    GradientFill::new(kind, stops)
+}
+
 /// A `<fill>`. In differential formats a solid fill's colour is the *background* colour and the
 /// pattern type may be omitted.
 pub fn read_fill(e: &El, palette: &[u32], dxf: bool) -> Fill {
@@ -193,13 +221,11 @@ pub fn read_fill(e: &El, palette: &[u32], dxf: bool) -> Fill {
         if pattern == PatternType::None {
             return Fill::default();
         }
-        return Fill { pattern, fg, bg };
+        return Fill { pattern, fg, bg, gradient: None };
     }
     if let Some(g) = e.child("gradientFill") {
-        // Approximated by the first stop's colour.
-        if let Some(c) = g.kids("stop").next().and_then(|s| s.child("color")) {
-            return Fill::solid(read_color(c, palette));
-        }
+        let gradient = read_gradient_fill(g, palette);
+        return Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(Arc::new(gradient)) };
     }
     Fill::default()
 }
@@ -326,7 +352,7 @@ fn read_xf(xf: &El, fonts: &[Font], fills: &[Fill], borders: &[Borders], fmts: &
         s.font = f.clone();
     }
     if let Some(f) = xf.attr_u32("fillId").and_then(|i| fills.get(i as usize)) {
-        s.fill = *f;
+        s.fill = f.clone();
     }
     if let Some(b) = xf.attr_u32("borderId").and_then(|i| borders.get(i as usize)) {
         s.borders = *b;
@@ -545,7 +571,31 @@ fn font_xml(f: &Font, dxf: Option<&DxfStated>, minor: bool) -> String {
     s
 }
 
+fn gradient_xml(g: &GradientFill) -> String {
+    let attrs = match g.kind {
+        GradientKind::Linear { degree } => {
+            if degree == 0.0 {
+                String::new()
+            } else {
+                format!(" degree=\"{}\"", num(degree))
+            }
+        }
+        GradientKind::Path { left, right, top, bottom } => {
+            format!(" type=\"path\" left=\"{}\" right=\"{}\" top=\"{}\" bottom=\"{}\"", num(left), num(right), num(top), num(bottom))
+        }
+    };
+    let mut s = format!("<fill><gradientFill{attrs}>");
+    for stop in &g.stops {
+        let _ = write!(s, "<stop position=\"{}\"><color {}/></stop>", num(stop.position), color_attrs(&stop.color));
+    }
+    s.push_str("</gradientFill></fill>");
+    s
+}
+
 fn fill_xml(f: &Fill, dxf: bool) -> String {
+    if let Some(g) = &f.gradient {
+        return gradient_xml(g);
+    }
     if f.pattern == PatternType::None {
         return "<fill><patternFill patternType=\"none\"/></fill>".into();
     }
@@ -702,8 +752,8 @@ impl NumFmts {
 pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf: NumFmts) -> (String, HashMap<String, u32>) {
     let mut fonts: Vec<Font> = vec![];
     let mut font_map = HashMap::new();
-    let mut fills: Vec<Fill> = vec![Fill::default(), Fill { pattern: PatternType::Gray125, fg: Color::Auto, bg: Color::Auto }];
-    let mut fill_map: HashMap<Fill, u32> = fills.iter().enumerate().map(|(i, f)| (*f, i as u32)).collect();
+    let mut fills: Vec<Fill> = vec![Fill::default(), Fill { pattern: PatternType::Gray125, fg: Color::Auto, bg: Color::Auto, gradient: None }];
+    let mut fill_map: HashMap<Fill, u32> = fills.iter().enumerate().map(|(i, f)| (f.clone(), i as u32)).collect();
     let mut borders: Vec<Borders> = vec![Borders::default()];
     let mut border_map: HashMap<Borders, u32> = HashMap::from([(Borders::default(), 0)]);
     // The default style's font is font 0.
@@ -914,5 +964,36 @@ mod tests {
             assert_eq!(reopened.named, styles.named);
             assert_eq!(reopened.dxfs, styles.dxfs);
         }
+    }
+
+    #[test]
+    fn gradient_without_stops_keeps_its_geometry() {
+        let xml = r#"<styleSheet><fills><fill><patternFill patternType="none"/></fill>
+            <fill><gradientFill degree="45"/></fill></fills>
+            <cellXfs><xf/><xf fillId="1"/></cellXfs></styleSheet>"#;
+        let styles = read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri");
+        let g = styles.xfs[1].fill.gradient.as_ref().expect("an empty gradient is still a gradient");
+        assert!(g.stops.is_empty());
+        assert!(matches!(g.kind, GradientKind::Linear { degree } if degree == 45.0));
+        let mut wb = Workbook::new();
+        wb.styles.intern(styles.xfs[1].clone());
+        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default());
+        assert!(xml.contains("<gradientFill degree=\"45\">"), "the degree must be written: {xml}");
+        let reopened = read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri");
+        let again = reopened.xfs[1].fill.gradient.as_ref().expect("an empty gradient survives a round trip");
+        assert!(again.stops.is_empty());
+        assert!(matches!(again.kind, GradientKind::Linear { degree } if degree == 45.0));
+    }
+
+    #[test]
+    fn formats_sharing_a_fill_share_its_gradient_stops() {
+        let xml = r#"<styleSheet><fills><fill><patternFill patternType="none"/></fill><fill><gradientFill degree="90">
+            <stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FF0000FF"/></stop>
+            </gradientFill></fill></fills>
+            <cellXfs><xf fillId="1"/><xf fillId="1"><alignment horizontal="center"/></xf></cellXfs></styleSheet>"#;
+        let styles = read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri");
+        let a = styles.xfs[0].fill.gradient.as_ref().unwrap();
+        let b = styles.xfs[1].fill.gradient.as_ref().unwrap();
+        assert!(Arc::ptr_eq(a, b), "one file fill must not be copied once per cell format");
     }
 }

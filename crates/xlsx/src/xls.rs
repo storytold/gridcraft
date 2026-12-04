@@ -458,7 +458,7 @@ fn style_of(f: &x::CellFormat) -> Style {
         fill: match pattern(f.fill.pattern) {
             PatternType::None => Fill::default(),
             PatternType::Solid => Fill::solid(color(f.fill.fg)),
-            p => Fill { pattern: p, fg: color(f.fill.fg), bg: color(f.fill.bg) },
+            p => Fill { pattern: p, fg: color(f.fill.fg), bg: color(f.fill.bg), gradient: None },
         },
         ..Style::default()
     }

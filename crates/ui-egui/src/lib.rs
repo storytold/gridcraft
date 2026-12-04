@@ -42,6 +42,7 @@ mod formula_locale;
 pub mod frame;
 pub mod framework;
 pub mod function_library;
+mod gradient;
 pub mod grid;
 pub mod i18n;
 pub mod icons;

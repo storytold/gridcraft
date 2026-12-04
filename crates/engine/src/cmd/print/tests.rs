@@ -16,6 +16,17 @@ fn pdf_of(s: &mut Session, p: Json) -> (Vec<u8>, u64) {
 fn contains(hay: &[u8], needle: &str) -> bool {
     hay.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
+/// Every fill colour operator in a PDF content stream, in painting order. Each tile changes
+/// colour, so each gradient tile has its own `r g b rg` line.
+fn fill_colours(pdf: &[u8]) -> Vec<[f32; 3]> {
+    String::from_utf8_lossy(pdf)
+        .lines()
+        .filter_map(|line| {
+            let p: Vec<&str> = line.split_whitespace().collect();
+            (p.len() == 4 && p[3] == "rg").then(|| [p[0].parse().unwrap(), p[1].parse().unwrap(), p[2].parse().unwrap()])
+        })
+        .collect()
+}
 fn arabic_face_available() -> bool {
     let mut doc = gridcraft_pdf::PdfDoc::new();
     doc.add_page(100.0, 100.0).text(0.0, 50.0, 10.0, Font::Helvetica, [0, 0, 0], "مرحبا");
@@ -1396,6 +1407,145 @@ fn equations_print_with_the_symbol_font() {
     assert!(contains(&pdf, "(\\345) Tj") && contains(&pdf, "(a) Tj"));
     // A glyph no standard font has is a [?] box.
     assert!(contains(&pdf, "(?) Tj"));
+}
+
+#[test]
+fn gradient_cells_are_tessellated_into_the_pdf() {
+    use gridcraft_model::{Fill, GradientKind, GradientStop};
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1:B2", "values": [[1, 2], [3, 4]]})).unwrap();
+    let fill = Fill::gradient(
+        GradientKind::Linear { degree: 90.0 },
+        vec![GradientStop { position: 0.0, color: Color::Rgb(0xFF0000) }, GradientStop { position: 1.0, color: Color::Rgb(0x0000FF) }],
+    );
+    s.execute("home.formatCells", json!({"range": "A1:B2", "style": {"fill": fill}})).unwrap();
+    let (pdf, pages) = pdf_of(&mut s, json!({"fitToPage": true}));
+    assert!(pages > 0);
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.starts_with("%PDF"), "not a PDF");
+    // A default cell is 48×15 pt, so six tiles across and two down: four cells.
+    assert_eq!(text.matches(" re f").count(), 4 * 6 * 2, "the gradient was not tessellated");
+}
+
+/// A stop inside the cell keeps a band of its own: a white → black → white gradient sampled only
+/// at the two tile centres (1/4 and 3/4) is the same grey at both, so the cell would print flat.
+#[test]
+fn gradient_stop_inside_the_cell_keeps_its_colour_in_the_pdf() {
+    use gridcraft_model::{Fill, GradientKind, GradientStop};
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1]]})).unwrap();
+    let fill = Fill::gradient(
+        GradientKind::Linear { degree: 90.0 },
+        vec![
+            GradientStop { position: 0.0, color: Color::Rgb(0xFFFFFF) },
+            GradientStop { position: 0.5, color: Color::Rgb(0x000000) },
+            GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) },
+        ],
+    );
+    s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": fill}})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({"range": "A1"}));
+    let text = String::from_utf8_lossy(&pdf);
+    // Six tiles across, two down, plus the band the middle stop adds.
+    assert_eq!(text.matches(" re f").count(), 6 * 3, "the middle stop was not given a band: {text}");
+    assert!(text.contains("0 0 0 rg"), "the black midpoint is painted, not averaged away: {text}");
+}
+
+/// A right-to-left sheet mirrors a cell's geometry, so its gradient's colour axis must reverse
+/// with it: the tile at the employee's left edge is the far end of the gradient, as in the grid.
+#[test]
+fn right_to_left_sheets_mirror_gradient_colours() {
+    use gridcraft_model::{Fill, GradientKind, GradientStop};
+    let fill = Fill::gradient(
+        GradientKind::Linear { degree: 0.0 },
+        vec![GradientStop { position: 0.0, color: Color::Rgb(0xFF0000) }, GradientStop { position: 1.0, color: Color::Rgb(0x0000FF) }],
+    );
+    // Each fill changes colour per tile, so each is its own `r g b rg` line.
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1]]})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": fill}})).unwrap();
+    let (ltr, _) = pdf_of(&mut s, json!({"range": "A1"}));
+    s.execute("view.rightToLeft", json!({"on": true})).unwrap();
+    let (rtl, _) = pdf_of(&mut s, json!({"range": "A1"}));
+    // Six tiles across, two down.
+    let ltr: Vec<_> = fill_colours(&ltr).into_iter().take(12).collect();
+    let rtl: Vec<_> = fill_colours(&rtl).into_iter().take(12).collect();
+    assert_eq!((ltr.len(), rtl.len()), (12, 12), "gradient tiles were not painted");
+    assert!(ltr[0][0] > ltr[11][0], "left-to-right runs red to blue: {ltr:?}");
+    assert!(rtl[0][0] < rtl[11][0], "right-to-left must run blue to red: {rtl:?}");
+    assert_eq!(rtl[0], ltr[11], "the mirrored first tile is the old last tile");
+}
+
+/// An interior stop's extra sample must be mirrored with the colours it belongs to: adding it at
+/// the unmirrored position samples `1 - position`, so the stop's own colour never paints on RTL
+/// sheets. A four-tile white → black → white gradient puts the black band at 1/4 on LTR and 3/4
+/// on RTL.
+#[test]
+fn right_to_left_sheets_keep_interior_gradient_stops() {
+    use gridcraft_model::{Fill, GradientKind, GradientStop};
+    let fill = Fill::gradient(
+        GradientKind::Linear { degree: 0.0 },
+        vec![
+            GradientStop { position: 0.0, color: Color::Rgb(0xFFFFFF) },
+            GradientStop { position: 0.25, color: Color::Rgb(0x000000) },
+            GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) },
+        ],
+    );
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1]]})).unwrap();
+    // 36 px is 27 pt, so the gradient is four tiles across and the stop lands on a tile boundary.
+    s.execute("home.columnWidth", json!({"cols": "A", "width": 36})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": fill}})).unwrap();
+    let (ltr, _) = pdf_of(&mut s, json!({"range": "A1"}));
+    s.execute("view.rightToLeft", json!({"on": true})).unwrap();
+    let (rtl, _) = pdf_of(&mut s, json!({"range": "A1"}));
+    let black = |pdf: &[u8]| fill_colours(pdf).into_iter().position(|c| c == [0.0, 0.0, 0.0]);
+    let ltr_black = black(&ltr).unwrap_or_else(|| panic!("the interior stop's black band is missing from LTR"));
+    let rtl_black = black(&rtl).unwrap_or_else(|| panic!("the interior stop's black band is missing from RTL"));
+    // Four tiles plus the added stop sample; the mirror puts the band at the other end.
+    assert_eq!(ltr_black + rtl_black, 4, "the black band must mirror: LTR {ltr_black}, RTL {rtl_black}");
+}
+
+/// Tiles follow the cell's size, as the grid renderer's mesh does: a small cell must not pay for a
+/// 16×16 grid, and a large one still reaches the cap.
+#[test]
+fn gradient_tiles_scale_with_the_cell() {
+    use gridcraft_model::{Fill, GradientKind, GradientStop};
+    let fill = Fill::gradient(
+        GradientKind::Linear { degree: 90.0 },
+        vec![GradientStop { position: 0.0, color: Color::Rgb(0xFF0000) }, GradientStop { position: 1.0, color: Color::Rgb(0x0000FF) }],
+    );
+    let tiles = |w: f64, h: f64| {
+        let mut s = s();
+        s.execute("home.columnWidth", json!({"cols": "A", "width": w})).unwrap();
+        s.execute("home.rowHeight", json!({"rows": "1", "height": h})).unwrap();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": fill.clone()}})).unwrap();
+        let (pdf, _) = pdf_of(&mut s, json!({"range": "A1"}));
+        String::from_utf8_lossy(&pdf).matches(" re f").count()
+    };
+    // 12 px is 9 pt a side: the 2×2 floor, far below the 16 tiles each axis used to emit.
+    assert_eq!(tiles(12.0, 12.0), 4);
+    // 400 px is 300 pt a side, well past the 8 pt step, so both axes reach the 16-tile cap.
+    assert_eq!(tiles(400.0, 400.0), 16 * 16);
+}
+
+/// Gradient formatting alone draws: a blank, formatted cell must not be skipped as empty.
+#[test]
+fn blank_gradient_cells_are_drawn_in_the_pdf() {
+    use gridcraft_model::{Fill, GradientKind, GradientStop};
+    let mut s = s();
+    // A value elsewhere keeps the print area from collapsing to nothing.
+    s.execute("range.setValues", json!({"range": "C3", "values": [[1]]})).unwrap();
+    let fill = Fill::gradient(
+        GradientKind::Linear { degree: 90.0 },
+        vec![GradientStop { position: 0.0, color: Color::Rgb(0xFF0000) }, GradientStop { position: 1.0, color: Color::Rgb(0x0000FF) }],
+    );
+    s.execute("home.formatCells", json!({"range": "A1:B2", "style": {"fill": fill}})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.value(CellRef::new(0, 0)).is_empty(), "the gradient cells have no values");
+    let (pdf, pages) = pdf_of(&mut s, json!({"fitToPage": true}));
+    assert!(pages > 0);
+    let text = String::from_utf8_lossy(&pdf);
+    assert_eq!(text.matches(" re f").count(), 4 * 6 * 2, "blank gradient cells were skipped");
 }
 
 /// Printing the workbook leaves out sheets marked not to print, unless every sheet is.
