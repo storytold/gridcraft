@@ -58,6 +58,7 @@ pub mod printing;
 pub mod quick_analysis;
 pub mod ribbon;
 pub mod selection_glide;
+mod sparkcache;
 pub mod tabs;
 pub mod text_box;
 mod text_direction;
@@ -315,6 +316,8 @@ pub struct SheetApp {
     pub selected_object: Option<gridcraft_engine::model::ObjRef>,
     /// Rendered charts kept between frames ([`chartcache`]).
     pub(crate) chart_cache: std::sync::Mutex<chartcache::ChartCache>,
+    /// Laid-out sparklines kept between frames ([`sparkcache`]).
+    pub(crate) spark_cache: std::sync::Mutex<sparkcache::SparkCache>,
     /// The system clipboard's text when GridCraft last copied without publishing to it (a
     /// control-channel or MCP `edit.copy`/`edit.cut`). While the system clipboard still holds this
     /// text, GridCraft's copy is the newer one and Paste uses it.

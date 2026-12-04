@@ -194,6 +194,13 @@ pub fn has_volatile_series(wb: &Workbook, sheet: usize, ch: &Chart) -> bool {
     })
 }
 
+/// Whether formula text `f`, read on `sheet`, calls a volatile function (`NOW`, `TODAY`, `RAND`,
+/// `RANDBETWEEN`, `RANDARRAY`), directly or through the defined names it uses, with the same
+/// rules as [`has_volatile_series`]: a result evaluated from it earlier may be stale.
+pub fn formula_is_volatile(wb: &Workbook, sheet: usize, f: &str) -> bool {
+    formula_volatile(wb, sheet, f, 0, &mut Seen::new())
+}
+
 /// Names followed inside names before a formula counts as volatile.
 const MAX_NAME_DEPTH: u32 = 8;
 /// Distinct defined names followed per chart before the chart counts as volatile.
