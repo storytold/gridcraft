@@ -550,7 +550,11 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
     } else {
         default_palette(&wb.theme, n.min(PALETTE_CYCLE))
     };
-    ChartData { categories, category_levels, series, palette }
+    let series_lines = chart.series_lines.as_ref().map(|lines| {
+        let color = lines.color.as_ref().and_then(|c| c.resolve(&wb.theme)).map_or([0, 0, 0, 0xFF], |[r, g, b]| [r, g, b, 0xFF]);
+        (color, lines.width.unwrap_or(0.75))
+    });
+    ChartData { categories, category_levels, series, palette, series_lines }
 }
 
 #[cfg(test)]
