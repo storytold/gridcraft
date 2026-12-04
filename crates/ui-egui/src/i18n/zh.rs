@@ -1698,7 +1698,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Binomial theorem" => "二项式定理",
         "Border presets" => "边框预设",
         "Border preview" => "边框预览",
-        "Borders|None" => "边框|无",
+        "Borders|None" => "无",
         "Brackets that grow" => "可伸缩括号",
         "Breakpoint" => "断点",
         "Breakpoint: the debugger stops before this step" => "断点：调试器会在此步骤前停止",

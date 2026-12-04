@@ -108,7 +108,7 @@ pub(crate) fn edit_text(
     }
 }
 
-fn hint_function_name(name: &str, locale: FormulaLocale) -> &str {
+pub(crate) fn hint_function_name(name: &str, locale: FormulaLocale) -> &str {
     if name.get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case("_xlfn.")) { &name[6..] } else { locale.canonical_name(name) }
 }
 

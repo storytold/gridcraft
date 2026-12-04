@@ -138,26 +138,29 @@ fn localized_filter_choice_labels(
                 return (language.tr("(Blanks)").to_string(), None, None, false);
             }
             let identity_kind = choice.identity.as_deref().and_then(|id| id.split(':').nth(1));
-            let (label, qualifier, keep_qualifier) =
-                if let Some((label, raw)) = choice.label.strip_suffix(')').and_then(|s| s.rsplit_once(" (value: ")) {
-                    (label, Some(format!("{}: {raw}", language.tr("Value"))), true)
-                } else if let Some((label, kind)) =
-                    [(" (text)", "t", "Text"), (" (number)", "n", "Number"), (" (boolean)", "b", "Logical"), (" (error)", "e", "Error")]
-                        .iter()
-                        .find_map(|(suffix, identity_kind_expected, kind)| {
-                            (identity_kind == Some(identity_kind_expected))
-                                .then(|| {
-                                    let raw_value = choice.value.as_deref()?;
-                                    let label = choice.label.strip_suffix(suffix)?;
-                                    (label == raw_value).then_some((label, *kind))
-                                })
-                                .flatten()
-                        })
-                {
-                    (label, Some(language.tr(kind).to_string()), false)
-                } else {
-                    (choice.label.as_str(), None, false)
-                };
+            let (label, qualifier, keep_qualifier) = if let Some((label, raw)) =
+                choice.label.strip_suffix(')').and_then(|s| s.rsplit_once(" (value: "))
+                && identity_kind == Some("n")
+                && raw.parse::<f64>().is_ok_and(f64::is_finite)
+            {
+                (label, Some(format!("{}: {raw}", language.tr("Value"))), true)
+            } else if let Some((label, kind)) =
+                [(" (text)", "t", "Text"), (" (number)", "n", "Number"), (" (boolean)", "b", "Logical"), (" (error)", "e", "Error")].iter().find_map(
+                    |(suffix, identity_kind_expected, kind)| {
+                        (identity_kind == Some(identity_kind_expected))
+                            .then(|| {
+                                let raw_value = choice.value.as_deref()?;
+                                let label = choice.label.strip_suffix(suffix)?;
+                                (label == raw_value).then_some((label, *kind))
+                            })
+                            .flatten()
+                    },
+                )
+            {
+                (label, Some(language.tr(kind).to_string()), false)
+            } else {
+                (choice.label.as_str(), None, false)
+            };
             let value = choice.value.as_deref().unwrap_or_default();
             let typed = label
                 .starts_with(value)
@@ -215,6 +218,31 @@ mod filter_choice_label_tests {
         };
         let labels = localized_filter_choice_labels(&[choice], crate::i18n::Language::En, &gridcraft_engine::model::Workbook::default(), 0);
         assert_eq!(labels, ["invoice (text)"]);
+    }
+
+    #[test]
+    fn a_literal_value_suffix_is_not_rewritten_as_a_qualifier() {
+        let value = "invoice (value: 42)";
+        let choice = gridcraft_engine::cmd::data::FilterChoice {
+            label: value.into(),
+            value: Some(value.into()),
+            identity: Some("d:t:invoice".into()),
+            checked: true,
+        };
+        let labels = localized_filter_choice_labels(&[choice], crate::i18n::Language::Ru, &gridcraft_engine::model::Workbook::default(), 0);
+        assert_eq!(labels, [value]);
+    }
+
+    #[test]
+    fn a_generated_value_qualifier_is_translated() {
+        let choice = gridcraft_engine::cmd::data::FilterChoice {
+            label: "1.00 (value: 1)".into(),
+            value: Some("1".into()),
+            identity: Some("d:n:1".into()),
+            checked: true,
+        };
+        let labels = localized_filter_choice_labels(&[choice], crate::i18n::Language::Ru, &gridcraft_engine::model::Workbook::default(), 0);
+        assert_eq!(labels, ["1.00 (Значение: 1)"]);
     }
 }
 

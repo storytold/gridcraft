@@ -272,7 +272,9 @@ pub fn open_assign(app: &SheetApp, params: &Json) -> Option<Dialog> {
             v["macro"] = json!(macros(app).first().map(|m| m.0.clone()).unwrap_or_default());
         }
     }
-    Some(Dialog::custom("assignAction", &format!("Assign Action: {}", localized_control_name(&c, app.ui.language)), v))
+    let control = localized_control_name(&c, app.ui.language);
+    let title = app.ui.language.tr_fill("Assign Action: {control}", &[("control", control.as_str())]);
+    Some(Dialog::custom("assignAction", &title, v))
 }
 
 /// The `control.assign` params the dialog describes, or why it can't yet.

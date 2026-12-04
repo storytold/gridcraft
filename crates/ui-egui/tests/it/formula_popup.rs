@@ -39,7 +39,7 @@ fn cell_formula_helpers_hide_when_scrolled_out_and_return_with_the_editor() {
         frames(&ctx, &mut app);
         app.begin_edit(Some(text.into()), false);
         if text == "=SU" {
-            app.editor.as_mut().unwrap().update_autocomplete(&["SUM".into(), "SUMIF".into()]);
+            app.editor.as_mut().unwrap().update_autocomplete(&[("SUM".into(), vec!["SUM".into()]), ("SUMIF".into(), vec!["SUMIF".into()])]);
         }
         frames(&ctx, &mut app);
         assert!(visible(&ctx, "gridcraft.cell_editor"), "visible cell shows {text} help");

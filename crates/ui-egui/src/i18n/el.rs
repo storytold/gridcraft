@@ -2973,7 +2973,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "₽ Russian" => "₽ Ρωσικά",
         "↑  Sort Ascending" => "↑  Αύξουσα ταξινόμηση",
         "↓  Sort Descending" => "↓  Φθίνουσα ταξινόμηση",
-        "−Bin" => "−Κλάση",
+        "−Bin" => "−Δυαδικά αρχεία",
         "−LOC" => "−LOC",
         "⌘/Ctrl+Enter to apply" => "⌘/Ctrl+Enter για εφαρμογή",
         "⌘/Ctrl+Enter to insert" => "⌘/Ctrl+Enter για εισαγωγή",

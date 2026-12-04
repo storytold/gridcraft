@@ -2334,7 +2334,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Width" => "Breite",
         "Width " => "Breite ",
         "Width: {size} ({px} pixels)" => "Breite: {size} ({px} Pixel)",
-        "Windows" => "Windows",
+        "Windows" => "Fenster",
         "Workbook Views" => "Arbeitsmappenansichten",
         "Write a new macro with this name" => "Neues Makro mit diesem Namen erstellen",
         "XLSB is supported for data import only. Save as .xlsx or another supported export format." => {

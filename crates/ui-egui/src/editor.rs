@@ -382,7 +382,7 @@ impl EditState {
     }
 
     /// Updates function autocomplete for the word before the caret.
-    pub fn update_autocomplete(&mut self, names: &[String]) {
+    pub fn update_autocomplete(&mut self, names: &[(String, Vec<String>)]) {
         self.autocomplete.clear();
         if self.python || !self.is_formula() {
             return;
@@ -395,7 +395,14 @@ impl EditState {
         }
         let u = self.locale.fold_alias(&word);
         // Not after a column letter of a reference like A1 (digits follow) – fine either way.
-        self.autocomplete = names.iter().filter(|n| self.locale.fold_alias(n).starts_with(&u)).take(12).cloned().collect();
+        self.autocomplete = names
+            .iter()
+            .filter(|(insert, aliases)| {
+                self.locale.fold_alias(insert).starts_with(&u) || aliases.iter().any(|name| self.locale.fold_alias(name).starts_with(&u))
+            })
+            .take(12)
+            .map(|(insert, _)| insert.clone())
+            .collect();
         if self.autocomplete.len() == 1 && self.locale.fold_alias(&self.autocomplete[0]) == u {
             self.autocomplete.clear();
         }
@@ -697,7 +704,8 @@ mod tests {
 
     #[test]
     fn autocomplete_and_hints() {
-        let names: Vec<String> = ["SUM", "SUMIF", "SUMPRODUCT", "AVERAGE"].iter().map(|s| s.to_string()).collect();
+        let names: Vec<(String, Vec<String>)> =
+            ["SUM", "SUMIF", "SUMPRODUCT", "AVERAGE"].iter().map(|s| (s.to_string(), vec![s.to_string()])).collect();
         let mut e = EditState::new(1, 0, CellRef::new(0, 0), "=su".into(), true, false);
         e.update_autocomplete(&names);
         assert_eq!(e.autocomplete.len(), 3);
@@ -705,6 +713,18 @@ mod tests {
         assert_eq!(e.text, "=SUM(");
         let e = EditState::new(1, 0, CellRef::new(0, 0), "=IF(A1>0,SUM(B1,".into(), true, false);
         assert_eq!(e.current_function(), Some(("SUM".into(), 1)));
+    }
+
+    #[test]
+    fn a_qualified_function_matches_its_localized_name_but_keeps_its_insertion_name() {
+        use gridcraft_engine::formula::FormulaLocale;
+        let names = [("_xlfn.SUM".into(), vec!["SUM".into(), "SUMA".into()])];
+        let mut e = EditState::new(1, 0, CellRef::new(0, 0), "=SUMA".into(), true, false);
+        e.locale = FormulaLocale::Es;
+        e.update_autocomplete(&names);
+        assert_eq!(e.autocomplete, ["_xlfn.SUM"]);
+        assert!(e.accept_autocomplete());
+        assert_eq!(e.text, "=_xlfn.SUM(");
     }
 
     #[test]

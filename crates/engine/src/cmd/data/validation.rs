@@ -559,7 +559,9 @@ fn check_literal_validation_for_ranges(
             if dv.kind == ValidationKind::Custom && dv.f1.trim().strip_prefix('=').unwrap_or(dv.f1.trim()).trim().eq_ignore_ascii_case("TRUE") {
                 continue;
             }
-            if depends {
+            let table_header =
+                sh.tables.iter().any(|table| at.row == table.range.start.row && (table.range.start.col..=table.range.end.col).contains(&at.col));
+            if depends || table_header {
                 dependent.push(at);
             } else if let Some(issue) = check_entry(wb, sheet, at, input, true, &mut scratch, None) {
                 if issue.0.error_style == ErrorStyle::Stop {
@@ -634,7 +636,15 @@ fn check_entry(
         return None;
     }
     let v = if literal { gridcraft_core::cap_value(Value::text(input)) } else { gridcraft_core::parse::parse_input(input, wb.date_system).value };
-    let text = if literal { v.as_text().unwrap_or(input) } else { input };
+    let text = if literal {
+        completed
+            .and_then(|done| done.sheet(sheet))
+            .and_then(|done| done.value(at).as_text().map(str::to_owned))
+            .or_else(|| v.as_text().map(str::to_owned))
+            .unwrap_or_else(|| input.to_owned())
+    } else {
+        input.to_owned()
+    };
     // The formulas are written for the top-left cell of all the areas and see the value being entered,
     // as in Excel (a custom `=A1>10` on A1:A9 checks A5's new value at A5).
     let first = RangeRef::top_left(&dv.ranges).unwrap_or(at);
@@ -684,7 +694,7 @@ fn check_entry(
     let ok = match dv.kind {
         // The list is the one the dropdown showed before the entry, as in Excel: a source that takes
         // in the cell itself (`=$A1:$A2` on A2:A3 is A2:A3 at A3) doesn't list the value being typed.
-        ValidationKind::List => list_items(wb, sheet, at, dv).iter().any(|x| x.eq_ignore_ascii_case(text)),
+        ValidationKind::List => list_items(wb, sheet, at, dv).iter().any(|x| x.eq_ignore_ascii_case(&text)),
         ValidationKind::Custom => eval(&dv.f1).to_bool().unwrap_or(false),
         ValidationKind::TextLength => {
             let n = text.chars().count() as f64;

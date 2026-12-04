@@ -2130,7 +2130,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "This sheet" => "Trang tính này",
         "Tiled" => "Xếp lát",
         "Time:" => "Thời gian:",
-        "Times" => "Lần",
+        "Times" => "Phép nhân",
         "Tools" => "Công cụ",
         "Total Row" => "Hàng tổng",
         "Totals Function" => "Hàm tính tổng",

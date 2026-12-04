@@ -188,6 +188,18 @@ fn array_validation_preview_applies_table_header_normalization() {
 }
 
 #[test]
+fn array_text_length_validation_uses_normalized_table_headers() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H", "N"], [1, 2]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B2", "header": true})).unwrap();
+    s.execute("data.validation", json!({"range": "B1", "type": "textLength", "operator": "equal", "formula1": "1"})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    let range = RangeRef::parse("A1:B1").unwrap();
+    assert!(check_literal_array_validation(wb, 0, range, "H").is_some());
+}
+
+#[test]
 fn partial_validation_edits_keep_the_rest_of_the_old_rule() {
     let mut s = Session::new();
     s.new_workbook();

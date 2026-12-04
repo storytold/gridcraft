@@ -14,18 +14,18 @@ pub(crate) const EN: FormatLocale = FormatLocale { tokens: &[], colors: &[], gen
 impl FormatLocale {
     /// Spells a stored format for the editor without changing literals, currency tags or conditions.
     pub fn display(&self, code: &str) -> String {
-        self.translate(code, true, &mut std::collections::HashMap::new())
+        self.translate(code, true, &mut Vec::new())
     }
 
     /// Converts user-facing tokens back to the engine spelling; English tokens remain accepted.
     #[cfg(test)]
     pub fn canonical(&self, code: &str) -> String {
-        self.translate(code, false, &mut std::collections::HashMap::new())
+        self.translate(code, false, &mut Vec::new())
     }
 
     /// Canonicalizes an edited code while retaining unrecognized bracket text already stored in it.
     pub fn canonical_edit(&self, edited: &str, original: &str) -> String {
-        let mut preserve = std::collections::HashMap::<String, usize>::new();
+        let mut preserve = Vec::new();
         let (mut pos, mut quoted) = (0, false);
         while let Some(rest) = original.get(pos..).filter(|rest| !rest.is_empty()) {
             let Some(ch) = rest.chars().next() else { break };
@@ -42,7 +42,9 @@ impl FormatLocale {
             {
                 let content = &original[pos..pos + end];
                 if self.bracket(content, true) == content && self.bracket(content, false) != content {
-                    *preserve.entry(content.to_owned()).or_default() += 1;
+                    preserve.push(Some(content.to_owned()));
+                } else {
+                    preserve.push(None);
                 }
                 pos += end + 1;
             }
@@ -68,7 +70,7 @@ impl FormatLocale {
     }
 
     /// Maps only grammar tokens. Quoted/escaped/padded text and non-time brackets are opaque.
-    fn translate(&self, code: &str, to_local: bool, preserve: &mut std::collections::HashMap<String, usize>) -> String {
+    fn translate(&self, code: &str, to_local: bool, preserve: &mut Vec<Option<String>>) -> String {
         let source = if to_local { "General" } else { self.general };
         if code.to_lowercase() == source.to_lowercase() {
             return if to_local { self.general } else { "General" }.to_owned();
@@ -76,6 +78,7 @@ impl FormatLocale {
         let mut out = String::with_capacity(code.len());
         let mut pos = 0;
         let mut quoted = false;
+        let mut bracket_index = 0;
         while let Some(rest) = code.get(pos..).filter(|rest| !rest.is_empty()) {
             let Some(ch) = rest.chars().next() else { break };
             pos += ch.len_utf8();
@@ -96,22 +99,17 @@ impl FormatLocale {
                     break;
                 };
                 let content = &code[pos..pos + end];
-                if !to_local
-                    && preserve.get(content).copied().unwrap_or_default() > 0
-                    && self.bracket(content, true) == content
-                    && self.bracket(content, false) != content
-                {
+                let keep_original = preserve.get(bracket_index).and_then(Option::as_deref);
+                if !to_local && keep_original.is_some_and(|original| self.bracket(original, true) == content) {
                     out.push('[');
-                    out.push_str(content);
+                    out.push_str(keep_original.unwrap_or(content));
                     out.push(']');
-                    if let Some(remaining) = preserve.get_mut(content) {
-                        *remaining -= 1;
-                    }
                 } else {
                     out.push('[');
                     out.push_str(&self.bracket(content, to_local));
                     out.push(']');
                 }
+                bracket_index += 1;
                 pos += end + 1;
             } else if let Some(marker) =
                 ["AM/PM", "A/P"].iter().find(|marker| rest.get(..marker.len()).is_some_and(|s| s.eq_ignore_ascii_case(marker)))
@@ -226,5 +224,12 @@ mod tests {
         assert_eq!(locale.canonical_edit("0[ч].00", "0[ч]"), "0[ч].00");
         assert_eq!(locale.canonical_edit("[ч]:мм", "0"), "[h]:mm");
         assert_eq!(locale.canonical_edit("[ч]:мм", r#"0 "[ч]""#), "[h]:mm");
+    }
+
+    #[test]
+    fn editing_preserves_unknown_bracket_by_occurrence_when_names_collide() {
+        let locale = Language::Ru.format_locale();
+        assert_eq!(locale.display("[h]:mm;0[ч]"), "[ч]:мм;0[ч]");
+        assert_eq!(locale.canonical_edit("[ч]:мм;0[ч].00", "[h]:mm;0[ч]"), "[h]:mm;0[ч].00");
     }
 }

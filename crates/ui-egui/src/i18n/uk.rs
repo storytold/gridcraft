@@ -895,7 +895,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "All done. We made {count} replacements." => "Готово. Виконано замін: {count}.",
         "{count} cell(s) found" => "Знайдено клітинок: {count}",
         "Reference:" => "Посилання:",
-        "Special…" => "Спеціальна вставка…",
+        "Special…" => "Вибрати спеціальні клітинки…",
         "My list has headers" => "Мої дані містять заголовки",
         "Sort by" => "Сортувати за",
         "Then by" => "Потім за",
@@ -2495,7 +2495,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Tiled" => "Плитками",
         "Time:" => "Час:",
-        "Times" => "Часи",
+        "Times" => "Множення",
         "Titles and Headings" => "Назви й заголовки",
         "To do this, all the merged cells need to be the same size." => "Для цього всі об’єднані клітинки мають бути однакового розміру.",
         "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => {

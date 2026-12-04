@@ -912,18 +912,20 @@ pub fn ribbon_tab(app: &mut SheetApp, ui: &mut egui::Ui) {
     let (footer, kind) = (e.footer, e.kind);
     let (sheet_name, file) =
         app.session.active().map(|d| (d.wb.sheet(e.sheet).map(|s| s.name.clone()).unwrap_or_default(), d.display_title())).unwrap_or_default();
+    let page = tr(app, "Page");
+    let of = tr(app, "of");
     // Header & Footer presets (shown with sample values, as the result will read).
     for (label, part) in [("Header", false), ("Footer", true)] {
         let r = big_button(ui, if part { Icon::Footer } else { Icon::Header }, label, label, true);
         egui::Popup::menu(&r).show(|ui| {
-            let presets: [(String, &str); 7] = [
-                (tr(app, "(none)").to_string(), ""),
-                (tr(app, "Page 1").to_string(), "&CPage &P"),
-                (tr(app, "Page 1 of ?").to_string(), "&CPage &P of &N"),
-                (sheet_name.clone(), "&C&A"),
-                (file.clone(), "&C&F"),
-                (app.ui.language.tr_fill("{sheet}, Page 1", &[("sheet", &sheet_name)]), "&C&A, Page &P"),
-                (app.ui.language.tr_fill("{file}, Page 1", &[("file", &file)]), "&C&F, Page &P"),
+            let presets: [(String, String); 7] = [
+                (tr(app, "(none)").to_string(), String::new()),
+                (tr(app, "Page 1").to_string(), format!("&C{page} &P")),
+                (tr(app, "Page 1 of ?").to_string(), format!("&C{page} &P {of} &N")),
+                (sheet_name.clone(), "&C&A".into()),
+                (file.clone(), "&C&F".into()),
+                (app.ui.language.tr_fill("{sheet}, Page 1", &[("sheet", &sheet_name)]), format!("&C&A, {page} &P")),
+                (app.ui.language.tr_fill("{file}, Page 1", &[("file", &file)]), format!("&C&F, {page} &P")),
             ];
             for (text, spec) in presets {
                 if ui.button(text).clicked() {

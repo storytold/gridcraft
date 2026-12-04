@@ -46,9 +46,7 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
         let sh = d.wb.sheet(sheet);
         sh.is_some_and(|sh| (r.start.col..=r.end.col).all(|c| sh.value(CellRef::new(r.start.row, c)).is_text()) && r.height() > 1)
     });
-    let name = str_param(p, "name")
-        .map(str::to_string)
-        .unwrap_or_else(|| (1..).map(|n| format!("{name_prefix}{n}")).find(|n| d.wb.table(n).is_none()).unwrap_or_else(|| name_prefix.into()));
+    let name = str_param(p, "name").map(str::to_string).unwrap_or_else(|| next_table_name(&d.wb, name_prefix));
     if !valid_table_name(&name) {
         return Err(EngineError::Other("The name that you entered is not valid.".into()));
     }
@@ -315,6 +313,49 @@ fn valid_table_name(name: &str) -> bool {
         && CellRef::parse(name).is_none()
         && !crate::cmd::formulas::is_r1c1(name)
         && name.chars().enumerate().all(|(i, c)| c.is_alphanumeric() || c == '_' || c == '.' || (i == 0 && c == '\\'))
+}
+
+fn next_table_name(wb: &gridcraft_model::Workbook, prefix: &str) -> String {
+    (1u64..)
+        .map(|n| {
+            let suffix = n.to_string();
+            let prefix: String = prefix.chars().take(255usize.saturating_sub(suffix.chars().count())).collect();
+            format!("{prefix}{suffix}")
+        })
+        .filter(|name| valid_table_name(name))
+        .find(|name| wb.table(name).is_none() && !wb.names.iter().any(|n| n.name.eq_ignore_ascii_case(name)))
+        .expect("a table name should be available")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn add_defined_name(wb: &mut gridcraft_model::Workbook, name: String) {
+        wb.names.push(gridcraft_model::DefinedName { name, scope: None, formula: "1".into(), comment: String::new(), hidden: false });
+    }
+
+    #[test]
+    fn generated_table_names_skip_defined_names() {
+        let mut wb = gridcraft_model::Workbook::new();
+        add_defined_name(&mut wb, "Table1".into());
+
+        assert_eq!(next_table_name(&wb, "Table"), "Table2");
+    }
+
+    #[test]
+    fn generated_table_names_reserve_space_for_the_numeric_suffix() {
+        let prefix = "A".repeat(254);
+        let mut wb = gridcraft_model::Workbook::new();
+        for n in 1..=9 {
+            add_defined_name(&mut wb, format!("{prefix}{n}"));
+        }
+
+        let name = next_table_name(&wb, &prefix);
+        assert_eq!(name, format!("{}10", &prefix[..253]));
+        assert_eq!(name.chars().count(), 255);
+        assert!(valid_table_name(&name));
+    }
 }
 
 pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {

@@ -1612,7 +1612,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Left Border" => "Leva ivica",
         "Left margin (in):" => "Leva margina (in):",
-        "Legal" => "Pravni format",
+        "Legal" => "Legal",
         "Legend" => "Legenda",
         "Legend Entries (Series)" => "Stavke legende (serije)",
         "Legend|None" => "Legenda|Bez",

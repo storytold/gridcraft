@@ -1456,7 +1456,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "A Date Occurring" => "O dată care se încadrează în perioada",
         "A Date Occurring…" => "O dată care se încadrează în perioada…",
         "A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft." => {
-            "Un tabel de calcul open-source, scris nativ în Rust prin inginerie inversă independentă. Parte din ArtCraft."
+            "O aplicație de calcul tabelar open-source, implementată independent în Rust. Parte din ArtCraft."
         }
         "A print job is already being submitted." => "O lucrare de imprimare este deja în curs de trimitere.",
         "A table can't overlap another table." => "Un tabel nu se poate suprapune peste alt tabel.",
@@ -2530,7 +2530,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Tiled" => "Mozaic",
         "Time:" => "Oră:",
-        "Times" => "Ore",
+        "Times" => "Înmulțire",
         "Titles and Headings" => "Titluri și antete",
         "To do this, all the merged cells need to be the same size." => "Pentru aceasta, toate celulele îmbinate trebuie să aibă aceeași dimensiune.",
         "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => {

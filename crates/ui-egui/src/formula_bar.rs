@@ -616,14 +616,18 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
         ed.point_anchor = None;
         // Typing ends the pointing: the next arrow starts again from the edited cell, as in Excel.
         ed.point_cell = None;
-        let names: Vec<String> = function_names()
+        let names: Vec<(String, Vec<String>)> = function_names()
             .iter()
             .map(|name| {
-                app.session
+                let insert = app
+                    .session
                     .active()
                     .map(|d| crate::formula_locale::completion_name(name, ed.locale, &d.wb, ed.sheet))
                     .unwrap_or_else(|| name.into())
-                    .into_owned()
+                    .into_owned();
+                let canonical = ed.locale.canonical_name(crate::formula_locale::hint_function_name(&insert, ed.locale)).to_string();
+                let translated = ed.locale.function_name(&canonical).to_string();
+                (insert, vec![canonical, translated])
             })
             .collect();
         ed.update_autocomplete(&names);

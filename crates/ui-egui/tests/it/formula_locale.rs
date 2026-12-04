@@ -538,7 +538,7 @@ fn russian_autocomplete_and_argument_insertion_use_unicode_caret_positions() {
     use gridcraft_ui_egui::editor::EditState;
     let mut editor = EditState::new(0, 0, CellRef::new(0, 0), "=сче".into(), true, false);
     editor.locale = FormulaLocale::Ru;
-    editor.update_autocomplete(&["СЧЁТ".into(), "СЧЁТЕСЛИ".into()]);
+    editor.update_autocomplete(&[("СЧЁТ".into(), vec!["СЧЁТ".into()]), ("СЧЁТЕСЛИ".into(), vec!["СЧЁТЕСЛИ".into()])]);
     assert_eq!(editor.autocomplete, vec!["СЧЁТ", "СЧЁТЕСЛИ"]);
     assert!(editor.accept_autocomplete());
     assert_eq!(editor.text, "=СЧЁТ(");

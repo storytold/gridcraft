@@ -928,7 +928,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Options|Editing" => "編輯",
         "Orientation (degrees)" => "方向（度）",
         "Other:" => "其他：",
-        "Outline" => "分級顯示",
+        "Outline" => "外框線",
         "Output Range:" => "輸出區域：",
         "Page Breaks" => "分頁符號",
         "Page Setup" => "版面設定",
@@ -2400,7 +2400,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "AutoSum|SUM" => "自動加總|加總",
         "Average: {n}" => "平均：{n}",
         "Begins With" => "開頭為",
-        "Borders|None" => "框線|無",
+        "Borders|None" => "無",
         "Breakpoint" => "中斷點",
         "Button" => "按鈕",
         "Cannot auto-update this installation type. Please download manually." => "此安裝類型無法自動更新。請手動下載。",
@@ -2682,7 +2682,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "此活頁簿包含巨集。GridCraft 儲存時會保留巨集，但不會執行。"
         }
         "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
-            "此活頁簿的樞紐分析表包含「相異計數」值欄位。在 .xlsx 檔案中，它會儲存為一般計數並附帶只有 GridCraft 能讀取的標記，因此重新整理時會將其轉為一般計數。"
+            "此活頁簿的樞紐分析表包含「相異計數」值欄位。在 .xlsx 檔案中，它會儲存為一般計數，並附帶只有 GridCraft 能讀取的標記；在其他試算表程式中重新整理活頁簿時，此欄位會轉為一般計數。"
         }
         "This workbook has no macros yet." => "此活頁簿尚無巨集。",
         "Type an equation in LaTeX, such as x^2 + y^2 = r^2" => "以 LaTeX 輸入方程式，例如 x^2 + y^2 = r^2",

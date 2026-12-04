@@ -962,7 +962,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "40% - Accent5" => "40% - Accent5",
         "40% - Accent6" => "40% - Accent6",
         "5 Arrows" => "5 pijlen",
-        "5 Quarters" => "5 kwartalen",
+        "5 Quarters" => "5 kwartcirkels",
         "60% - Accent1" => "60% - Accent1",
         "60% - Accent2" => "60% - Accent2",
         "60% - Accent3" => "60% - Accent3",

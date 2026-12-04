@@ -2217,11 +2217,11 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => {
             "Оставьте поле пустым, если ни один шаг не использует Output. Токен вроде Input.right размещает результат рядом с данными."
         }
-        "Legal" => "Правовая информация",
+        "Legal" => "Legal",
         "Legend" => "Легенда",
         "Legend|None" => "Легенда|Нет",
         "Less than or equal to" => "Меньше или равно",
-        "Letter" => "Письмо",
+        "Letter" => "Letter",
         "Limit" => "Предел",
         "Limits" => "Ограничения",
         "Line delta" => "Изменение числа строк",
