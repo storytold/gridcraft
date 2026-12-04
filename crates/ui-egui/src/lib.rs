@@ -244,6 +244,13 @@ pub struct Perf {
     last: f64,
 }
 
+/// The folders an agent's requests may use (`gridcraft_engine::file_access`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type AgentRoots = std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>;
+/// Each open workbook by document uid, to tell later which ones changed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type WorkbookSnapshot = Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>;
+
 pub struct SheetApp {
     pub session: Session,
     pub ui: UiState,
@@ -293,12 +300,11 @@ pub struct SheetApp {
     /// Each workbook as it was when the agent's queued input last started a frame, to see what
     /// that input changed.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_seen: Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>,
+    pub(crate) agent_seen: WorkbookSnapshot,
     /// A cell draft an agent's input opened or typed into, with that agent's folders and the
     /// workbooks as they were then: whoever commits it later, the change is the agent's for AutoSave.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_draft:
-        Option<(std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>, Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>)>,
+    pub(crate) agent_draft: Option<(AgentRoots, WorkbookSnapshot)>,
     pub grid: grid::GridState,
     pub perf: Perf,
     pub fonts_ready: bool,
