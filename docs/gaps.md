@@ -182,8 +182,17 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   [hardware-parity.md](hardware-parity.md)
 
 ### 21. Automation and add-ins (F)
-- VBA out of scope (dropped on open, #6); no Office Scripts compatibility; no plugin or custom
-  function API. **Estimate:** 25–40 h plus an owner decision.
+- VBA out of scope (#6): a readable VBA project is kept on open and carried unchanged when saving
+  as `.xlsm` or `.xltm`, but never runs, and saving as `.xlsx` or `.xltx` omits it. No Office
+  Scripts compatibility; no plugin or custom function API. **Estimate:** 25–40 h plus an owner
+  decision.
+- The Developer ribbon tab is a UI skeleton (#2960): it follows Excel's observed groups and order,
+  with Macros opening the Macros dialog and every other entry — Visual Basic, Record Macro, Use
+  Relative References, Macro Security, Add-ins, Excel Add-ins, COM Add-ins, Insert, Design Mode,
+  Properties, View Code, Run Dialog, Source, Map Properties, Expansion Packs, Refresh Data, Import
+  and Export — disabled and naming the issue. The Automate tab (#3527) runs GridCraft's own
+  recorded macros, which replay command arrays; it is not an Office Scripts engine. Python, Rust
+  and VBA are reserved. See [developer-tab.md](developer-tab.md).
 
 ### 22. AI features (F)
 - No in-app assistant, natural-language formulas or Analyze Data; agent control via MCP is
@@ -200,6 +209,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-07 | minor | Developer ribbon tab (#2960): Excel's observed Code, Add-ins, Controls and XML groups; Macros opens the Macros dialog and the remaining entries are disabled stubs naming the issue, with keytip Alt+L. §21 distinguishes recorded macros from Office Scripts and qualifies VBA preservation. See [developer-tab.md](developer-tab.md) |
 | 2026-11-02 | minor | §17: equations (Insert › Equation, LaTeX source, gallery, editor) |
 | 2026-11-02 | minor | §13: Solver Sensitivity report: shadow prices, reduced costs and allowable ranges for Simplex LP; Lagrange multipliers and reduced gradients for GRG Nonlinear |
 | 2026-11-02 | minor | §4: charts, like every floating object, move and resize from eight handles (#190), so resizing is no longer listed as missing; the evidence is one paragraph again, without the stale "PRs #158, #161 open" |
