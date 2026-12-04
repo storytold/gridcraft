@@ -23,22 +23,22 @@ const THEME: &str = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawi
     </a:themeElements>
 </a:theme>"#;
 
-fn fixture() -> Vec<u8> {
+fn fixture(shapes: &[(Option<u32>, &str)]) -> Vec<u8> {
     let mut drawing = String::from(
         r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">"#,
     );
-    for (i, (reference, explicit)) in [
-        (2, ""),
-        (2, r#"<a:ln w="19050"><a:solidFill><a:srgbClr val="B04020"/></a:solidFill></a:ln>"#),
-        (2, "<a:ln><a:noFill/></a:ln>"),
-        (3, ""),
-        (2, r#"<a:ln w="25400"/>"#),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (i, &(reference, explicit)) in shapes.iter().enumerate() {
         let row = i * 3;
         let end_row = row + 2;
+        let style = reference
+            .map(|idx| {
+                format!(
+                    r#"<xdr:style><a:lnRef idx="{idx}"><a:schemeClr val="accent1"><a:shade val="15000"/></a:schemeClr></a:lnRef>
+            <a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef>
+            <a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></xdr:style>"#,
+                )
+            })
+            .unwrap_or_default();
         let _ = write!(
             drawing,
             r#"<xdr:twoCellAnchor>
@@ -46,9 +46,7 @@ fn fixture() -> Vec<u8> {
             <xdr:to><xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{end_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
             <xdr:sp><xdr:nvSpPr><xdr:cNvPr id="{}" name="Oval {}"/><xdr:cNvSpPr/></xdr:nvSpPr>
             <xdr:spPr><a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom><a:noFill/>{explicit}</xdr:spPr>
-            <xdr:style><a:lnRef idx="{reference}"><a:schemeClr val="accent1"><a:shade val="15000"/></a:schemeClr></a:lnRef>
-            <a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef>
-            <a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></xdr:style>
+            {style}
             </xdr:sp><xdr:clientData/></xdr:twoCellAnchor>"#,
             i + 1,
             i + 1,
@@ -85,16 +83,27 @@ fn assert_shapes(wb: &Workbook) {
     }
 }
 
+fn saved_drawing(bytes: &[u8]) -> crate::xml::El {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut drawing = Vec::new();
+    archive.by_name("xl/drawings/drawing1.xml").unwrap().read_to_end(&mut drawing).unwrap();
+    crate::xml::parse(&drawing).unwrap()
+}
+
 #[test]
 fn theme_outline_shade_and_width_survive_xlsx_save() {
-    let (wb, _) = read_xlsx(&fixture()).unwrap();
+    let bytes = fixture(&[
+        (Some(2), ""),
+        (Some(2), r#"<a:ln w="19050"><a:solidFill><a:srgbClr val="B04020"/></a:solidFill></a:ln>"#),
+        (Some(2), "<a:ln><a:noFill/></a:ln>"),
+        (Some(3), ""),
+        (Some(2), r#"<a:ln w="25400"/>"#),
+    ]);
+    let (wb, _) = read_xlsx(&bytes).unwrap();
     // #4472C4 at a 15% linear-light shade rounds to #172C51.
     assert_shapes(&wb);
     let bytes = write_xlsx(&wb).unwrap();
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
-    let mut drawing = Vec::new();
-    archive.by_name("xl/drawings/drawing1.xml").unwrap().read_to_end(&mut drawing).unwrap();
-    let root = crate::xml::parse(&drawing).unwrap();
+    let root = saved_drawing(&bytes);
     let properties: Vec<_> = root.children.iter().filter_map(|anchor| anchor.path(&["sp", "spPr"])).collect();
     assert_eq!(properties.len(), 5);
     for (shape, (width, color)) in properties.into_iter().zip([
@@ -113,4 +122,44 @@ fn theme_outline_shade_and_width_survive_xlsx_save() {
     }
     let (reopened, _) = read_xlsx(&bytes).unwrap();
     assert_shapes(&reopened);
+}
+
+#[test]
+fn width_only_outline_survives_xlsx_save_with_automatic_color() {
+    let bytes = fixture(&[
+        (None, r#"<a:ln w="25400"/>"#),
+        (None, r#"<a:ln w="9525"/>"#),
+        (
+            None,
+            r#"<a:ln w="25400"><a:gradFill><a:gsLst>
+            <a:gs pos="0"><a:srgbClr val="112233"/></a:gs>
+            <a:gs pos="100000"><a:srgbClr val="334455"/></a:gs>
+            </a:gsLst><a:lin ang="0" scaled="0"/></a:gradFill></a:ln>"#,
+        ),
+    ]);
+    let (wb, _) = read_xlsx(&bytes).unwrap();
+    let saved = write_xlsx(&wb).unwrap();
+    let root = saved_drawing(&saved);
+    let properties: Vec<_> = root.children.iter().filter_map(|anchor| anchor.path(&["sp", "spPr"])).collect();
+    assert_eq!(properties.len(), 3);
+    for (shape, width) in properties.iter().zip([25400, 9525]) {
+        assert!(shape.child("noFill").is_some());
+        let line = shape.child("ln").unwrap();
+        assert_eq!(line.attr_u32("w"), Some(width));
+        assert!(line.children.is_empty(), "width-only outline must keep automatic color");
+    }
+    assert!(properties[2].child("ln").is_none(), "unsupported gradient must not become a solid outline");
+
+    let (reopened, _) = read_xlsx(&saved).unwrap();
+    for workbook in [&wb, &reopened] {
+        let shapes = &workbook.sheet(0).unwrap().shapes;
+        assert_eq!(shapes.len(), 3);
+        for (shape, width) in shapes.iter().zip([Some(2.0), Some(0.75), None]) {
+            assert_eq!(shape.kind, ShapeKind::Ellipse);
+            assert!(shape.format.no_fill);
+            assert!(!shape.format.no_line);
+            assert_eq!(shape.line, Color::Auto);
+            assert_eq!(shape.format.stroke_width_pt(), width);
+        }
+    }
 }

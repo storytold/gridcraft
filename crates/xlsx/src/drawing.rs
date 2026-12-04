@@ -739,16 +739,18 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
         s.push_str("<a:noFill/>");
     }
     let line_c = srgb(&sh.line, theme);
+    let line_width = sh.format.stroke_width_pt();
     if sh.format.no_line {
         s.push_str("<a:ln><a:noFill/></a:ln>");
-    } else if line_c.is_some() || sh.kind == ShapeKind::Arrow {
-        let width = craft_drawingml::pt_to_emu(sh.format.stroke_width_pt().unwrap_or(0.75));
+    } else if line_c.is_some() || line_width.is_some() || sh.kind == ShapeKind::Arrow {
+        let width = craft_drawingml::pt_to_emu(line_width.unwrap_or(0.75));
         let _ = write!(s, "<a:ln w=\"{width}\">");
         match line_c {
             Some(c) => {
                 let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
             }
-            None => s.push_str("<a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill>"),
+            None if sh.kind == ShapeKind::Arrow => s.push_str("<a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill>"),
+            None => {}
         }
         if sh.kind == ShapeKind::Arrow {
             s.push_str("<a:tailEnd type=\"triangle\"/>");
