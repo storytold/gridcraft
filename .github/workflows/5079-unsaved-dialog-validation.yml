@@ -1,0 +1,16 @@
+name: Unsaved workbook prompt validation
+on:
+  push:
+    branches: [fredapps/5079-unsaved-dialog-validation]
+permissions:
+  contents: read
+jobs:
+  unsaved-prompt:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-24.04"]'
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      packages: >-
+        pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+        libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+      command: cargo test --locked -p gridcraft-ui-egui --test doc_windows
