@@ -445,3 +445,25 @@ fn report_accessors_group_the_findings() {
     assert_eq!(json["findings"][0]["check"], "orphanRow");
     assert_eq!(json["findings"][0]["severity"], "error");
 }
+
+#[test]
+fn numeric_key_variants_join_under_strict_equality() {
+    // `Integer(2)` on the fact side and `Decimal(2.0)` on the dimension side are equal under
+    // `strict_eq`; the orphan check must not report the fact row.
+    let mut model = DataModel {
+        tables: vec![
+            table("Sales", vec![key_column("ProductKey")], vec![vec![Scalar::Integer(2)]]),
+            table("Product", vec![ModelColumn { name: "ProductKey".into(), data_type: Some("Double".into()) }], vec![vec![Scalar::Decimal(2.0)]]),
+        ],
+        relationships: vec![relation("Sales", "ProductKey", "Product", "ProductKey", false)],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let report = validate_model(&model);
+    assert!(
+        report.findings.iter().all(|finding| finding.check != IntegrityCheck::OrphanRow),
+        "the cross-variant numeric key is not an orphan: {:?}",
+        report.findings
+    );
+    assert!(ModelStorage::from_model(&model).expect("storage").validate().findings.iter().all(|finding| finding.check != IntegrityCheck::OrphanRow));
+}

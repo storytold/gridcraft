@@ -104,6 +104,8 @@ pub enum IntegrityCheck {
     UnknownEndpoint,
     /// A table name is defined more than once, so name-based resolution is ambiguous.
     DuplicateTable,
+    /// The bounded cycle search stopped before it finished, so the cycle check is incomplete.
+    IncompleteSearch,
 }
 
 impl IntegrityCheck {
@@ -117,6 +119,7 @@ impl IntegrityCheck {
             IntegrityCheck::BlankKey => "blankKey",
             IntegrityCheck::UnknownEndpoint => "unknownEndpoint",
             IntegrityCheck::DuplicateTable => "duplicateTable",
+            IntegrityCheck::IncompleteSearch => "incompleteSearch",
         }
     }
 }
@@ -358,8 +361,11 @@ struct RelationshipFacts {
 }
 
 /// How often one key appears, with only the first [`MAX_REPORTED_ROWS`] row ids retained.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 struct Occurrence {
+    /// The bucket's relationship key, so a report shows `7` rather than the stored `Integer(7)` or
+    /// `Decimal(7.0)` spelling.
+    key: ScalarKey,
     total: usize,
     rows: Vec<usize>,
 }
@@ -370,10 +376,6 @@ impl Occurrence {
         if self.rows.len() < MAX_REPORTED_ROWS {
             self.rows.push(row);
         }
-    }
-
-    fn from_rows(rows: &[usize]) -> Self {
-        Occurrence { total: rows.len(), rows: rows.iter().copied().take(MAX_REPORTED_ROWS).collect() }
     }
 }
 
@@ -536,7 +538,8 @@ fn key_occurrences(table: &ModelTable, column: usize) -> BTreeMap<ScalarKey, Occ
     let mut keys: BTreeMap<ScalarKey, Occurrence> = BTreeMap::new();
     for (row, cells) in table.rows.iter().enumerate() {
         let value = cells.get(column).unwrap_or(&blank);
-        keys.entry(crate::value::relationship_key_of_value(value)).or_default().push(row);
+        let key = crate::value::relationship_key_of_value(value);
+        keys.entry(key.clone()).or_insert_with(|| Occurrence { key, total: 0, rows: Vec::new() }).push(row);
     }
     keys
 }
@@ -557,8 +560,24 @@ fn storage_facts(storage: &ModelStorage, relationship: &RelationshipIndex, index
         to_rows: storage.table(relationship.to_table).map_or(0, TableStorage::row_count),
         // A numeric key is compared under the relationship rule, so `Integer (2)` and
         // `Decimal (2.0)` are one key rather than an orphan plus a duplicate.
-        from_keys: relationship.from_rows.iter().map(|(key, rows)| (crate::value::relationship_key_of(key), Occurrence::from_rows(rows))).collect(),
-        to_keys: relationship.to_rows.iter().map(|(key, rows)| (crate::value::relationship_key_of(key), Occurrence::from_rows(rows))).collect(),
+        from_keys: relationship
+            .from_rows
+            .iter()
+            .map(|(key, rows)| {
+                let key = crate::value::relationship_key_of(key);
+                let occurrence = Occurrence { key: key.clone(), total: rows.len(), rows: rows.iter().copied().take(MAX_REPORTED_ROWS).collect() };
+                (key, occurrence)
+            })
+            .collect(),
+        to_keys: relationship
+            .to_rows
+            .iter()
+            .map(|(key, rows)| {
+                let key = crate::value::relationship_key_of(key);
+                let occurrence = Occurrence { key: key.clone(), total: rows.len(), rows: rows.iter().copied().take(MAX_REPORTED_ROWS).collect() };
+                (key, occurrence)
+            })
+            .collect(),
     }
 }
 
@@ -613,7 +632,7 @@ fn check_relationship(facts: &RelationshipFacts) -> (RelationshipCheck, Vec<Inte
                 column: facts.from_column.clone(),
                 related_table: Some(facts.to_table.clone()),
                 related_column: Some(facts.to_column.clone()),
-                key: Some(key.to_scalar()),
+                key: Some(occurrence.key.to_scalar()),
                 rows: occurrence.rows.clone(),
                 total: occurrence.total,
                 cycle: Vec::new(),
@@ -622,7 +641,7 @@ fn check_relationship(facts: &RelationshipFacts) -> (RelationshipCheck, Vec<Inte
                     occurrence.total,
                     facts.from_table,
                     facts.from_column,
-                    display_key(key),
+                    display_key(&occurrence.key),
                     facts.to_table,
                     facts.to_column
                 ),
@@ -647,13 +666,13 @@ fn check_relationship(facts: &RelationshipFacts) -> (RelationshipCheck, Vec<Inte
                 column: facts.to_column.clone(),
                 related_table: Some(facts.from_table.clone()),
                 related_column: Some(facts.from_column.clone()),
-                key: Some(key.to_scalar()),
+                key: Some(occurrence.key.to_scalar()),
                 rows: occurrence.rows.clone(),
                 total: occurrence.total,
                 cycle: Vec::new(),
                 message: format!(
                     "key {} appears in {} row(s) of `{}[{}]`, so the one side of the relationship is not unique",
-                    display_key(key),
+                    display_key(&occurrence.key),
                     occurrence.total,
                     facts.to_table,
                     facts.to_column
@@ -789,7 +808,8 @@ fn cycle_findings<'a>(
 ) -> Vec<IntegrityFinding> {
     let names: Vec<&str> = names.collect();
     let mut findings = Vec::new();
-    for cycle in detect_cycles(adjacency, table_count) {
+    let (cycles, complete) = detect_cycles(adjacency, table_count);
+    for cycle in cycles {
         let chain: Vec<String> = cycle.iter().map(|table| names.get(*table).copied().unwrap_or_default().to_string()).collect();
         findings.push(IntegrityFinding {
             check: IntegrityCheck::CircularRelationship,
@@ -806,6 +826,26 @@ fn cycle_findings<'a>(
             message: format!("circular relationship chain: {}", chain.join(" -> ")),
         });
     }
+    if !complete {
+        // An exhausted budget must not read as a clean report: the cycles it never reached are
+        // unknown, so say so instead of returning the same result as a finished search.
+        findings.push(IntegrityFinding {
+            check: IntegrityCheck::IncompleteSearch,
+            severity: Severity::Error,
+            relationship: None,
+            table: String::new(),
+            column: String::new(),
+            related_table: None,
+            related_column: None,
+            key: None,
+            rows: Vec::new(),
+            total: 0,
+            cycle: Vec::new(),
+            message: format!(
+                "relationship cycle search stopped after {MAX_CYCLE_STEPS} steps or {MAX_REPORTED_CYCLES} cycles; the check is incomplete"
+            ),
+        });
+    }
     findings
 }
 
@@ -818,21 +858,24 @@ fn cycle_findings<'a>(
 /// skips the edge it arrived on so a single bidirectional link never counts as the second half of
 /// a cycle, and it never marks a table as finished, because a table reached by a second path can
 /// still close a cycle that the first path could not.
-fn detect_cycles(adjacency: &BTreeMap<usize, Vec<(usize, usize)>>, table_count: usize) -> Vec<Vec<usize>> {
+fn detect_cycles(adjacency: &BTreeMap<usize, Vec<(usize, usize)>>, table_count: usize) -> (Vec<Vec<usize>>, bool) {
     let mut cycles: BTreeSet<Vec<usize>> = BTreeSet::new();
     let mut steps: usize = 0;
+    let mut complete = true;
     for component in strongly_connected_components(adjacency, table_count) {
         if cycles.len() >= MAX_REPORTED_CYCLES {
+            complete = false;
             break;
         }
         if !component_closes_a_chain(adjacency, &component) {
             continue;
         }
         if !walk_component(adjacency, &component, &mut cycles, &mut steps) {
+            complete = false;
             break;
         }
     }
-    cycles.into_iter().collect()
+    (cycles.into_iter().collect(), complete)
 }
 
 /// The most edge visits one [`detect_cycles`] call spends, so a dense circular component cannot
@@ -870,6 +913,9 @@ fn walk_component(
     for &start in component {
         let mut stack: Vec<(usize, usize, Option<usize>)> = vec![(start, 0, None)];
         let mut path: Vec<usize> = vec![start];
+        // The current path's table positions. Looking a table up in `path` at every edge would
+        // rescan the whole path (quadratic on a long ring); the map keeps the cycle test O(log n).
+        let mut on_path: BTreeMap<usize, usize> = BTreeMap::from([(start, 0)]);
         while let Some(&(node, cursor, arrived_on)) = stack.last() {
             let neighbours = adjacency.get(&node).map_or(&[][..], Vec::as_slice);
             if cursor < neighbours.len() {
@@ -885,7 +931,7 @@ fn walk_component(
                     // The edge we came in on is not a second path back.
                     continue;
                 }
-                match path.iter().position(|table| *table == next) {
+                match on_path.get(&next).copied() {
                     Some(position) => {
                         let cycle = path.get(position..).map_or_else(Vec::new, <[usize]>::to_vec);
                         cycles.insert(canonical_cycle(&cycle));
@@ -895,12 +941,14 @@ fn walk_component(
                     }
                     None => {
                         stack.push((next, 0, Some(edge)));
+                        on_path.insert(next, path.len());
                         path.push(next);
                     }
                 }
             } else {
                 stack.pop();
                 path.pop();
+                on_path.remove(&node);
             }
         }
     }
@@ -1046,6 +1094,26 @@ mod tests {
         // directly over r0 never closes this chain.
         let model = model(&["A", "B", "C"], vec![relationship("A", "B", true), relationship("C", "A", false), relationship("B", "C", false)]);
         assert_eq!(cycles(&model).len(), 1, "{:?}", validate_model(&model).findings);
+    }
+
+    #[test]
+    fn exhausted_cycle_search_is_reported_as_incomplete() {
+        // A dense strongly connected component exhausts the bounded walk; the report must say the
+        // search stopped instead of looking as clean as a finished one.
+        let n = 448usize;
+        let degree = 224usize;
+        let mut adjacency: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        let mut edge = 0usize;
+        for node in 0..n {
+            for step in 1..=degree {
+                adjacency.entry(node).or_default().push(((node + step) % n, edge));
+                edge += 1;
+            }
+        }
+        let (_, complete) = detect_cycles(&adjacency, n);
+        assert!(!complete, "the bounded walk must report an incomplete search");
+        let findings = cycle_findings((0..n).map(|_| "T"), &adjacency, n);
+        assert!(findings.iter().any(|finding| finding.check == IntegrityCheck::IncompleteSearch));
     }
 
     #[test]

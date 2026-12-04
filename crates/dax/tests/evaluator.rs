@@ -55,6 +55,14 @@ fn eval(src: &str) -> Scalar {
     evaluator.evaluate(&bound).expect("evaluate")
 }
 
+#[test]
+fn parenthesized_not_applies_before_a_following_binary_operator() {
+    // `NOT(x)` is the function form, so its result is the left operand of `IN`.
+    assert_eq!(eval("NOT(FALSE()) IN {TRUE(), FALSE()}"), Scalar::Boolean(true));
+    // The prefix form keeps its documented low precedence: the `IN` is inside the negation.
+    assert_eq!(eval("NOT FALSE() IN {TRUE(), FALSE()}"), Scalar::Boolean(false));
+}
+
 fn eval_table(src: &str) -> TableValue {
     let model = model();
     let evaluator = Evaluator::new(&model).expect("evaluator");
@@ -637,4 +645,223 @@ fn a_blank_dimension_member_drops_orphan_fact_rows() {
     let mut filters = FilterContext::default();
     filters.set(1, 0, [gridcraft_dax::ScalarKey::String("A".into())]);
     assert_eq!(evaluator.evaluate_with(&bound, filters).expect("matched member"), Scalar::Decimal(10.0));
+}
+
+/// A fact keyed by text onto a one-side dimension, optionally with a ragged table that disables
+/// the faithful storage substrate so the evaluator answers through the row scan.
+fn keyed_text_model(ragged: bool) -> DataModel {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "V".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::String("east".into()), Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "Dim".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::String("East".into()), Scalar::Integer(10)]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Fact".into(),
+            from_column: "Key".into(),
+            to_table: "Dim".into(),
+            to_column: "Key".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: Vec::new(),
+    };
+    if ragged {
+        // A ragged row disables the faithful substrate, so relationship lookups use the row scan.
+        model.tables.push(ModelTable {
+            name: "Ragged".into(),
+            columns: vec![
+                ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![vec![Scalar::Integer(1)]],
+        });
+    }
+    model.parse_formulas().expect("model parses");
+    model
+}
+
+fn eval_keyed(ragged: bool, src: &str) -> Scalar {
+    let model = keyed_text_model(ragged);
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression(src).expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    evaluator.evaluate(&bound).expect("evaluate")
+}
+
+#[test]
+fn related_matches_text_keys_on_the_index_and_scan_paths() {
+    // The fact key `"east"` and the dimension key `"East"` are one value under the model
+    // collation, whichever path answers the lookup.
+    for ragged in [false, true] {
+        assert_eq!(eval_keyed(ragged, "SUMX(Fact, RELATED(Dim[Amount]))"), Scalar::Decimal(10.0), "ragged={ragged}");
+    }
+}
+
+#[test]
+fn relatedtable_matches_text_keys_on_the_index_and_scan_paths() {
+    for ragged in [false, true] {
+        assert_eq!(eval_keyed(ragged, "SUMX(Dim, COUNTROWS(RELATEDTABLE(Fact)))"), Scalar::Decimal(1.0), "ragged={ragged}");
+    }
+}
+
+#[test]
+fn related_returns_blank_for_an_orphan_key() {
+    let mut model = keyed_text_model(false);
+    model.tables[0].rows = vec![vec![Scalar::String("missing".into()), Scalar::Integer(1)]];
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("ADDCOLUMNS(Fact, \"R\", RELATED(Dim[Amount]))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let table = evaluator.evaluate_table(&bound).expect("evaluate");
+    let index = table.column_index("R").expect("R column");
+    assert_eq!(table.rows[0][index], Scalar::Blank);
+}
+
+#[test]
+fn related_reads_the_dimension_row_even_when_a_filter_excludes_it() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "Dim".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(20)]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Fact".into(),
+            from_column: "Key".into(),
+            to_table: "Dim".into(),
+            to_column: "Key".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    // `CROSSFILTER(..., NONE)` keeps the fact row visible while the dimension filter excludes its
+    // matching row; `RELATED` still reads that row for the fact key.
+    let src = "CALCULATE(SUMX(Fact, RELATED(Dim[Amount])), Dim[Key] = 1, CROSSFILTER(Dim[Key], Fact[Key], NONE))";
+    let expr = parse_expression(src).expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    assert_eq!(evaluator.evaluate(&bound).expect("evaluate"), Scalar::Decimal(20.0));
+}
+
+#[test]
+fn selectedvalue_uses_the_visible_distinct_value() {
+    // Two visible regions: the alternate is returned.
+    assert_eq!(eval("SELECTEDVALUE(Sales[Region], \"many\")"), Scalar::String("many".into()));
+    // A filter on another column can still leave a single visible region.
+    assert_eq!(eval("CALCULATE(SELECTEDVALUE(Sales[Region], \"many\"), Sales[Flag] = TRUE)"), Scalar::String("East".into()));
+    // A direct singleton filter resolves without a row frame.
+    assert_eq!(eval("CALCULATE(SELECTEDVALUE(Sales[Region], \"none\"), Sales[Region] = \"West\")"), Scalar::String("West".into()));
+    // No visible rows: the alternate, not a stale scalar.
+    assert_eq!(eval("CALCULATE(SELECTEDVALUE(Sales[Region], \"none\"), Sales[Region] = \"North\")"), Scalar::String("none".into()));
+}
+
+#[test]
+fn removefilters_with_no_arguments_clears_the_filter_context() {
+    // The outer filter selects two of the three rows; the zero-argument modifier in the inner
+    // CALCULATE must clear it, so COUNTROWS sees every row.
+    assert_eq!(eval("CALCULATE(CALCULATE(COUNTROWS(Sales), REMOVEFILTERS()), Sales[Region] = \"East\")"), Scalar::Integer(3));
+}
+
+#[test]
+fn integer_arithmetic_is_exact_above_the_f64_limit() {
+    // 2^53 + 1 is not representable in `f64`; the checked integer path must not round it.
+    assert_eq!(eval("9007199254740993 + 1"), Scalar::Integer(9_007_199_254_740_994));
+    assert_eq!(eval("9007199254740993 - 1"), Scalar::Integer(9_007_199_254_740_992));
+    assert_eq!(eval("9007199254740993 * 2"), Scalar::Integer(18_014_398_509_481_986));
+}
+
+#[test]
+fn a_failing_projection_restores_the_row_context() {
+    // ADDCOLUMNS pushes the inner table's row frame; the fallback must read the outer row, or the
+    // leaked frame turns the current SUMX row into a one-row filter.
+    assert_eq!(eval("SUMX(Sales, IFERROR(COUNTROWS(ADDCOLUMNS(Sales, \"X\", ERROR(\"x\"))), Sales[Quantity]))"), Scalar::Decimal(9.0));
+    // TOPN's sort-key frame is popped before the error propagates, so the fallback sees all rows.
+    assert_eq!(eval("IFERROR(COUNTROWS(TOPN(1, Sales, ERROR(\"x\"))), CALCULATE(COUNTROWS(Sales)))"), Scalar::Integer(3));
+}
+
+#[test]
+fn a_failing_initializer_does_not_leak_variable_slots() {
+    // The first branch binds A before ERROR leaves its second initializer; the fallback's C must
+    // not read A from slot 0.
+    assert_eq!(eval("IFERROR(VAR A = 1 VAR B = ERROR(\"x\") RETURN B, VAR C = 9 RETURN C)"), Scalar::Integer(9));
+}
+
+#[test]
+fn crossjoin_folds_every_input() {
+    let model = model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("CROSSJOIN(ROW(\"A\", 1), ROW(\"B\", 1), ROW(\"C\", 1), ROW(\"D\", 2))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let table = evaluator.evaluate_table(&bound).expect("evaluate");
+    assert_eq!(table.columns.len(), 4, "every input contributes its columns");
+    assert_eq!(table.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), ["A", "B", "C", "D"]);
+    // Every input holds one row, so the folded product is one row; the fold is visible in the
+    // column order, which concatenates each input in turn.
+    assert_eq!(table.rows.len(), 1, "the per-step products multiply to one row");
+    let second = parse_expression("CROSSJOIN(ROW(\"A\", 1), ROW(\"B\", 2), ROW(\"C\", 3))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&second).expect("bind");
+    let table = evaluator.evaluate_table(&bound).expect("evaluate");
+    assert_eq!(table.rows.len(), 1, "each single-row input still multiplies");
+    assert_eq!(table.rows[0], vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(3)], "values keep their input order");
+}
+
+#[test]
+fn relatedtable_without_a_row_frame_reads_the_current_filter_context() {
+    assert_eq!(eval("COUNTROWS(RELATEDTABLE(Sales))"), Scalar::Integer(3));
+    assert_eq!(eval("CALCULATE(COUNTROWS(RELATEDTABLE(Sales)), Sales[Region] = \"East\")"), Scalar::Integer(2));
+}
+
+#[test]
+fn treatas_as_a_table_keeps_target_values_and_lineage() {
+    // A value the target column never holds filters nothing, so the returned table has no rows,
+    // and COUNTROWS of an empty table is BLANK (the same rule the direct table path applies).
+    assert_eq!(eval("COUNTROWS(TREATAS({\"Missing\"}, Sales[Region]))"), Scalar::Blank);
+    // 40 never occurs in Sales[Amount], so only the 10 and 20 rows survive the mapping; the
+    // lookup runs on the target column index, so Amount (column 1) matches even though the
+    // argument sits at position 0 of the target list.
+    assert_eq!(eval("COUNTROWS(TREATAS({\"East\"}, Sales[Region]))"), Scalar::Integer(1));
+    assert_eq!(eval("COUNTROWS(TREATAS({10.0, 20.0, 40.0}, Sales[Amount]))"), Scalar::Integer(2));
+    // Two targets on one table, both non-leading columns: only the (Amount, Quantity) pairs the
+    // table actually holds survive, so the cross-pair (10, 3) drops out even though each half of
+    // it exists somewhere, and the surviving row is the constructor's (20, 3) under the target
+    // columns' names.
+    let mapped = eval_table("TREATAS(UNION(ROW(\"A\", 10, \"B\", 3), ROW(\"A\", 20, \"B\", 3)), Sales[Amount], Sales[Quantity])");
+    assert_eq!(mapped.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), ["Amount", "Quantity"]);
+    assert_eq!(mapped.rows, vec![vec![Scalar::Integer(20), Scalar::Integer(3)]]);
+}
+
+#[test]
+fn search_interprets_wildcards_and_escapes() {
+    assert_eq!(eval("SEARCH(\"cell*s100\", \"GridCraft Cell S100 Blue\", 1, BLANK())"), Scalar::Integer(11));
+    assert_eq!(eval("SEARCH(\"S?00\", \"Cell S100\")"), Scalar::Integer(6));
+    // `FIND` stays literal; `~*` in `SEARCH` matches a literal asterisk.
+    assert_eq!(eval("FIND(\"*\", \"a*b\")"), Scalar::Integer(2));
+    assert_eq!(eval("SEARCH(\"~*\", \"a*b\")"), Scalar::Integer(2));
+    assert_eq!(eval("SEARCH(\"x*\", \"abc\", 1, -1)"), Scalar::Integer(-1));
 }

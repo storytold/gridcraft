@@ -28,6 +28,13 @@ impl BindError {
     }
 }
 
+/// Deepest active measure-dependency chain accepted by [`Binder::dependency_graph`].
+///
+/// `Evaluator::eval_measure` recurses through a measure reference, so an acyclic chain longer than
+/// this would overflow the stack instead of returning an error. 256 matches the parser's
+/// expression-depth bound.
+pub const MAX_MEASURE_DEPTH: usize = 256;
+
 /// The bound form of an expression.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BoundExpr {
@@ -120,12 +127,6 @@ impl<'a> Binder<'a> {
     pub fn bind_measure(&self, name: &str) -> Result<BoundMeasure, BindError> {
         let index = self.model.measure_index(name).ok_or_else(|| BindError::new(format!("unknown measure `{name}`"), crate::Span::empty()))?;
         let measure = &self.model.measures[index];
-        if measure.expr.is_none() {
-            return Err(BindError::new(
-                format!("measure `{}` has no parsed formula; call DataModel::parse_formulas", measure.name),
-                crate::Span::empty(),
-            ));
-        }
         let Some(formula) = measure.expr.as_ref() else {
             return Err(BindError::new(
                 format!("measure `{}` has no parsed formula; call DataModel::parse_formulas", measure.name),
@@ -169,6 +170,12 @@ impl<'a> Binder<'a> {
                         return Err(BindError::new(format!("circular measure dependency involving `{dependency}`"), crate::Span::empty()));
                     }
                     _ => {
+                        if stack.len() >= MAX_MEASURE_DEPTH {
+                            return Err(BindError::new(
+                                format!("measure dependency chain is nested too deeply (limit {MAX_MEASURE_DEPTH})"),
+                                crate::Span::empty(),
+                            ));
+                        }
                         state.insert(dependency.clone(), 1);
                         stack.push((dependency.as_str(), graph.get(dependency).unwrap_or(&empty).iter()));
                     }

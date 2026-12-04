@@ -1,8 +1,8 @@
 //! Model metadata and name-binding tests.
 
-use gridcraft_dax::binder::{BoundExpr, BoundVariable};
+use gridcraft_dax::binder::{BoundExpr, BoundVariable, MAX_MEASURE_DEPTH};
 use gridcraft_dax::model::{DataModel, Measure, ModelColumn, ModelTable, Relationship};
-use gridcraft_dax::{Binder, parse_expression};
+use gridcraft_dax::{Binder, Evaluator, parse_expression};
 
 fn sample_model() -> DataModel {
     let mut model = DataModel {
@@ -172,6 +172,31 @@ fn measures_and_dependencies_are_bound() {
 
     let graph = binder.dependency_graph().expect_err("cycle is rejected");
     assert!(graph.message.contains("circular"));
+}
+
+#[test]
+fn a_long_acyclic_measure_chain_is_rejected_instead_of_overflowing() {
+    let depth = MAX_MEASURE_DEPTH + 1;
+    let measures = (0..depth)
+        .map(|index| Measure {
+            name: format!("M{index}"),
+            formula: if index + 1 == depth { "1".into() } else { format!("[M{}]", index + 1) },
+            table: None,
+            format: None,
+            expr: None,
+        })
+        .collect();
+    let mut model = DataModel {
+        tables: vec![ModelTable { name: "T".into(), columns: vec![ModelColumn { name: "A".into(), data_type: Some("Int64".into()) }], rows: vec![] }],
+        relationships: vec![],
+        measures,
+    };
+    model.parse_formulas().expect("model parses");
+    let error = match Evaluator::new(&model) {
+        Ok(_) => panic!("the chain exceeds the depth limit"),
+        Err(error) => error,
+    };
+    assert!(error.message.contains("nested too deeply"), "unexpected error: {}", error.message);
 }
 
 #[test]

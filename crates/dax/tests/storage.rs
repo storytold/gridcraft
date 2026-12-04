@@ -4,6 +4,11 @@ use gridcraft_dax::model::{DataModel, ModelColumn, ModelTable, Relationship};
 use gridcraft_dax::storage::{Aggregate, Bitmap, ColumnData, ColumnKind, ColumnStorage, ModelStorage, StorageError, TableStorage};
 use gridcraft_dax::value::{Scalar, ScalarKey};
 
+/// The key the relationship index uses for a number: the numeric identity, not the variant.
+fn numeric_key(value: i64) -> ScalarKey {
+    ScalarKey::from(&Scalar::Decimal(value as f64))
+}
+
 fn sample_model() -> DataModel {
     DataModel {
         tables: vec![
@@ -303,17 +308,17 @@ fn relationship_indexes_map_keys_to_row_ids() {
     assert!(!relationship.inactive);
 
     // Duplicate keys on both sides keep every row id.
-    assert_eq!(relationship.rows_from(&ScalarKey::Integer(2)), &[0, 2]);
-    assert_eq!(relationship.rows_from(&ScalarKey::Integer(1)), &[1]);
-    assert_eq!(relationship.rows_from(&ScalarKey::Integer(3)), &[3]);
-    assert_eq!(relationship.rows_from(&ScalarKey::Integer(99)), &[4]);
+    assert_eq!(relationship.rows_from(&numeric_key(2)), &[0, 2]);
+    assert_eq!(relationship.rows_from(&numeric_key(1)), &[1]);
+    assert_eq!(relationship.rows_from(&numeric_key(3)), &[3]);
+    assert_eq!(relationship.rows_from(&numeric_key(99)), &[4]);
     assert_eq!(relationship.rows_from(&ScalarKey::Blank), &[5]);
-    assert!(relationship.rows_from(&ScalarKey::Integer(1000)).is_empty());
+    assert!(relationship.rows_from(&numeric_key(1000)).is_empty());
 
-    assert_eq!(relationship.rows_to(&ScalarKey::Integer(2)), &[1, 2]);
-    assert_eq!(relationship.rows_to(&ScalarKey::Integer(1)), &[0]);
-    assert_eq!(relationship.rows_to(&ScalarKey::Integer(3)), &[3]);
-    assert!(relationship.rows_to(&ScalarKey::Integer(99)).is_empty());
+    assert_eq!(relationship.rows_to(&numeric_key(2)), &[1, 2]);
+    assert_eq!(relationship.rows_to(&numeric_key(1)), &[0]);
+    assert_eq!(relationship.rows_to(&numeric_key(3)), &[3]);
+    assert!(relationship.rows_to(&numeric_key(99)).is_empty());
     assert!(relationship.rows_to(&ScalarKey::Blank).is_empty());
 
     assert_eq!(relationship.from_key_count(), 5);
@@ -327,7 +332,7 @@ fn relationship_indexes_map_keys_to_row_ids() {
     // The index joins to a filtered key: product 2 selects Sales rows 0 and 2.
     let sales = sales(&storage);
     let amount = column_index(sales, "Amount");
-    assert_eq!(sales.sum(amount, relationship.rows_from(&ScalarKey::Integer(2))), Ok(Scalar::Integer(40)));
+    assert_eq!(sales.sum(amount, relationship.rows_from(&numeric_key(2))), Ok(Scalar::Integer(40)));
 }
 
 #[test]
@@ -431,4 +436,41 @@ fn construction_and_lookup_failures_are_bounded() {
     let first = duplicate.tables[0].clone();
     duplicate.tables.push(first);
     assert_eq!(ModelStorage::from_model(&duplicate), Err(StorageError::DuplicateTable { table: "Sales".into() }));
+}
+
+#[test]
+fn malformed_column_buffers_are_rejected() {
+    // A nonblank row whose dictionary code has no label cannot decode.
+    let empty_dictionary = ColumnStorage::new("Key", ColumnData::String { dictionary: Vec::new(), codes: vec![0], nulls: Bitmap::new(1) });
+    match TableStorage::new("Bad", 1, vec![empty_dictionary]) {
+        Err(StorageError::MalformedColumn { table, column, .. }) => {
+            assert_eq!(table, "Bad");
+            assert_eq!(column, "Key");
+        }
+        other => panic!("expected a malformed-column error, got {other:?}"),
+    }
+    // A null bitmap that does not cover the declared rows.
+    let short_bitmap = ColumnStorage::new("Key", ColumnData::String { dictionary: vec!["a".into()], codes: vec![0, 0], nulls: Bitmap::new(1) });
+    assert!(matches!(TableStorage::new("Bad", 2, vec![short_bitmap]), Err(StorageError::MalformedColumn { .. })));
+    // RLE boundaries must start at 0 and pair one-to-one with runs.
+    let bad_rle = ColumnStorage::new("Key", ColumnData::RleInteger { values: vec![1], offsets: vec![1, 1], nulls: Bitmap::new(1) });
+    assert!(matches!(TableStorage::new("Bad", 1, vec![bad_rle]), Err(StorageError::MalformedColumn { .. })));
+    // A blank row may keep a placeholder code.
+    let mut nulls = Bitmap::new(1);
+    assert!(nulls.set(0));
+    let placeholder = ColumnStorage::new("Key", ColumnData::String { dictionary: Vec::new(), codes: vec![7], nulls });
+    assert!(TableStorage::new("Ok", 1, vec![placeholder]).is_ok());
+}
+
+#[test]
+fn extrema_compare_large_integers_exactly() {
+    // Adjacent integers beyond f64's exact range must not tie through the scalar comparison.
+    let table = TableStorage::from_rows(
+        "Big",
+        vec!["Key".to_string()],
+        vec![vec![Scalar::Integer(9_007_199_254_740_992)], vec![Scalar::Integer(9_007_199_254_740_993)]],
+    )
+    .expect("storage");
+    assert_eq!(table.max(0, &[0, 1]), Ok(Scalar::Integer(9_007_199_254_740_993)));
+    assert_eq!(table.min(0, &[1, 0]), Ok(Scalar::Integer(9_007_199_254_740_992)));
 }

@@ -133,7 +133,6 @@ fn documented_context_requirements() -> Vec<(&'static str, &'static str)> {
         ("PARTITIONBY", "window function"),
         ("MATCHBY", "window function"),
         ("RELATED", "row context"),
-        ("RELATEDTABLE", "row context"),
         ("CROSSFILTER", "CALCULATE"),
         ("USERELATIONSHIP", "CALCULATE"),
     ];

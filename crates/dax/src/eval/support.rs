@@ -84,12 +84,21 @@ pub(crate) fn eval_table(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context
 /// Builds a row frame for one row of a table value, mapping columns back to the model by name
 /// when the table keeps its lineage.
 pub(crate) fn frame_for(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar]) -> RowFrame {
+    frame_for_at_position(ev, table, row, None)
+}
+
+/// [`frame_for`] for an iterator that knows the row's position in `table`.
+pub(crate) fn frame_for_at(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar], position: usize) -> RowFrame {
+    frame_for_at_position(ev, table, row, Some(position))
+}
+
+fn frame_for_at_position(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar], position: Option<usize>) -> RowFrame {
     let names: Vec<String> = table.columns.iter().map(|column| column.name.clone()).collect();
     let model_columns: Vec<Option<usize>> = match table.lineage {
         Some(lineage) => names.iter().map(|name| ev.model().column_index(lineage, name)).collect(),
         None => vec![None; names.len()],
     };
-    RowFrame { lineage: table.lineage, names, values: row.to_vec(), model_columns }
+    RowFrame { lineage: table.lineage, names, values: row.to_vec(), model_columns, position, table_rows: position.map(|_| table.rows.len()) }
 }
 
 /// Builds a frame for a plain model table row whose values follow the model column order.
@@ -97,12 +106,12 @@ pub(crate) fn model_row_frame(ev: &Evaluator<'_>, table: usize, values: Vec<Scal
     let names: Vec<String> =
         ev.model().tables.get(table).map(|table| table.columns.iter().map(|column| column.name.clone()).collect()).unwrap_or_default();
     let model_columns: Vec<Option<usize>> = (0..names.len()).map(Some).collect();
-    RowFrame { lineage: Some(table), names, values, model_columns }
+    RowFrame { lineage: Some(table), names, values, model_columns, position: None, table_rows: None }
 }
 
 /// Builds a frame for a derived table row whose columns are given explicitly.
 pub(crate) fn derived_row_frame(lineage: Option<usize>, names: Vec<String>, values: Vec<Scalar>, model_columns: Vec<Option<usize>>) -> RowFrame {
-    RowFrame { lineage, names, values, model_columns }
+    RowFrame { lineage, names, values, model_columns, position: None, table_rows: None }
 }
 
 /// Eagerly evaluated scalar argument access for functions that already hold `Vec<Scalar>`.
@@ -428,15 +437,24 @@ pub(crate) fn lcm(a: i64, b: i64) -> Option<i64> {
 pub(crate) fn aggregate_values(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     // Plain aggregations take numeric values only: DAX specifies that SUM/AVERAGE/MIN/MAX/PRODUCT
     // ignore logicals and text instead of coercing them. The `*A` variants below keep their own
-    // coercion and read `values` directly.
-    let numbers: Vec<f64> = values
-        .iter()
-        .filter(|value| matches!(value, Scalar::Integer(_) | Scalar::Currency(_) | Scalar::Decimal(_) | Scalar::DateTime(_)))
-        .filter_map(Scalar::to_number)
-        .collect();
+    // coercion and read `values` directly. Only SUM, AVERAGE and PRODUCT need the `f64` projection;
+    // building it for COUNT/MIN/MAX/distinct counts would allocate and scan for nothing.
+    let numbers = || {
+        values
+            .iter()
+            .filter(|value| matches!(value, Scalar::Integer(_) | Scalar::Currency(_) | Scalar::Decimal(_) | Scalar::DateTime(_)))
+            .filter_map(Scalar::to_number)
+            .collect::<Vec<f64>>()
+    };
     match name.to_ascii_uppercase().as_str() {
-        "SUM" => Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().sum()) }),
-        "AVERAGE" => Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().sum::<f64>() / numbers.len() as f64) }),
+        "SUM" => {
+            let numbers = numbers();
+            Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().sum()) })
+        }
+        "AVERAGE" => {
+            let numbers = numbers();
+            Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().sum::<f64>() / numbers.len() as f64) })
+        }
         "AVERAGEA" => {
             // Every row counts: text (numeric or not) counts as 0, TRUE/FALSE as 1/0, and a BLANK
             // cell as 0, so it stays in the denominator — Microsoft's example averages 1, 20,
@@ -454,7 +472,10 @@ pub(crate) fn aggregate_values(name: &str, values: &[Scalar]) -> Result<Scalar, 
                 .sum();
             Ok(Scalar::Decimal(sum / values.len() as f64))
         }
-        "PRODUCT" => Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().product()) }),
+        "PRODUCT" => {
+            let numbers = numbers();
+            Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().product()) })
+        }
         "MIN" | "MAX" => {
             // The winner keeps its own type — a date column answers a DateTime and an integer
             // column an Integer — so this cannot read the `f64` projection the sum-like

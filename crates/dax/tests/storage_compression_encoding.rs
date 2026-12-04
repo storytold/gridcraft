@@ -173,8 +173,12 @@ fn subset_sums_are_order_independent_and_match_scalar_arithmetic() {
     let totals = table.sum_batches(0, &batches).expect("batches");
     assert_eq!(totals, vec![Scalar::Integer(0), Scalar::Integer(block(99_999)), Scalar::Blank, Scalar::Integer(0),]);
 
-    // A scan block boundary must not change the answer.
-    let crossing: Vec<usize> = (SCAN_BATCH_ROWS - 3..=SCAN_BATCH_ROWS + 3).collect();
+    // A selection longer than one scan batch must not change the answer: `chunks` splits by
+    // position in the selection, so build more than `SCAN_BATCH_ROWS` ids around the split.
+    // `block` repeats a nonzero value inside each 1,000-row block, so a lost or repeated
+    // observation at the boundary changes the sum.
+    let crossing: Vec<usize> = (SCAN_BATCH_ROWS..SCAN_BATCH_ROWS * 2 + 100).collect();
+    assert!(crossing.len() > SCAN_BATCH_ROWS, "the selection must span two scan batches");
     let expected: i64 = crossing.iter().map(|row| block(*row)).sum();
     assert_eq!(table.sum(0, &crossing), Ok(Scalar::Integer(expected)));
 }

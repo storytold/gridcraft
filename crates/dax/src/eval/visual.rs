@@ -1,0 +1,496 @@
+//! Visual-calculation functions.
+//!
+//! Visual calculations run over an ordered visual frame rather than over an arbitrary filter
+//! context. The evaluator has no pivot engine, so the "visual row" is the innermost row frame of
+//! the current evaluation (the row produced by an iterator such as `ADDCOLUMNS`, `FILTER` or
+//! `SUMX`). The axis is that frame's model table restricted by the current filter context, in
+//! model order; the current position is found by matching the frame's model columns against the
+//! axis rows.
+//!
+//! `FIRST` and `LAST` honour the `ORDERBY` clause (each key's direction) and the `blanks`
+//! placement. Without `ORDERBY` they sort by ascending model-table columns, which is this flat
+//! axis's approximation of the documented "sorted by the grouping columns on the default axis"
+//! (<https://learn.microsoft.com/dax/first-function-dax>,
+//! <https://learn.microsoft.com/dax/last-function-dax>): a real visual's grouping columns can
+//! order differently and select another row. The other navigation and aggregate functions accept
+//! `orderBy`/`blanks` and keep model order. `reset` is accepted and ignored everywhere: the flat
+//! axis has no column hierarchy to reset by.
+
+use std::cell::Cell;
+use std::cmp::Ordering;
+
+use super::support::model_row_frame;
+use super::*;
+
+/// Error text shared by every function that needs a visual row. The contract asks for a
+/// documented "no visual frame" error when a visual calculation runs outside a visual row.
+const NO_FRAME: &str = "visual calculation requires a visual frame, but the current context has no row";
+
+/// Hard cap on the visual-calculation steps one evaluation may spend, mirroring the
+/// `MAX_GROUP_ROWS` cap of the grouping functions. Every call materializes the whole
+/// axis and scans it, and inside a row iterator (`ADDCOLUMNS`, `FILTER`, `SUMX`) that happens once
+/// per row, so an N-row table otherwise costs O(N²) row copies; the navigation functions add up to
+/// N evaluations per row on top. Each call is charged one step per axis row it materializes and
+/// scans plus one step per position it evaluates (the requested `MOVINGAVERAGE` window size, so an
+/// explicit huge window is rejected without touching the axis), and the call that would cross the
+/// budget fails instead of doing the work.
+const MAX_VISUAL_STEPS: usize = 10_000_000;
+
+thread_local! {
+    /// Steps charged by visual-function calls in the current evaluation. Evaluation is
+    /// single-threaded, so a thread-local counter is enough; it is not observable through the
+    /// public API because it only bounds work.
+    static VISUAL_STEPS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Starts a fresh visual step budget at the beginning of one top-level evaluation.
+///
+/// Visual functions run inside row iterators, so how often they are called is a property of the
+/// evaluation, not of the call: `ADDCOLUMNS(Sales, "R", RUNNINGSUM([Total]))` calls `RUNNINGSUM`
+/// once per row. The budget must therefore be scoped to the evaluation. The row position cannot
+/// provide that boundary: duplicate axis rows all match position 0 and would restart the budget
+/// repeatedly, while an iterator over a filtered subset never visits position 0 and would inherit
+/// the steps of an earlier evaluation on the same thread. `Evaluator::evaluate`,
+/// `evaluate_with`, `evaluate_table` and `evaluate_measure` are the places where a top-level
+/// evaluation begins, so they reset the budget here; every visual call of that evaluation then
+/// accumulates into the same counter.
+pub(crate) fn reset_budget() {
+    VISUAL_STEPS.with(|steps| steps.set(0));
+}
+
+/// Charges `steps` of visual-calculation work to the current evaluation's budget.
+///
+/// The charge happens before the work it pays for, so a call that would cross the budget fails
+/// without materializing the axis or evaluating a window.
+fn charge(name: &str, steps: usize) -> Result<(), EvalError> {
+    let spent = VISUAL_STEPS.with(|budget| {
+        let spent = budget.get().saturating_add(steps);
+        // Record a rejected charge too: an iterator that catches the error with `IFERROR` must
+        // not be able to spend the same budget again on the next row.
+        budget.set(spent);
+        spent
+    });
+    if spent > MAX_VISUAL_STEPS {
+        return Err(EvalError::new(format!("{name} would exceed the {MAX_VISUAL_STEPS}-step visual calculation budget")));
+    }
+    Ok(())
+}
+
+/// The ordered axis a visual calculation navigates, plus the position of the current row.
+struct Axis {
+    table: usize,
+    columns: Vec<TableColumn>,
+    rows: Vec<Vec<Scalar>>,
+    current: usize,
+}
+
+/// Resolves the model table of the innermost row frame, rejecting callers without one.
+fn frame_table(ctx: &Context) -> Result<usize, EvalError> {
+    let frame = ctx.rows.last().ok_or_else(|| EvalError::new(NO_FRAME))?;
+    frame.lineage.ok_or_else(|| EvalError::new(NO_FRAME))
+}
+
+/// Builds the axis from the current filter context. With `locate`, it also locates the current
+/// frame on the axis; `FIRST`/`LAST` only need the ordered axis and never read the position, so
+/// they build it without matching (an axis with duplicate keys is fine for them).
+fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<Axis, EvalError> {
+    let Some(frame) = ctx.rows.last() else { return Err(EvalError::new(NO_FRAME)) };
+    let Some(table) = frame.lineage else { return Err(EvalError::new(NO_FRAME)) };
+    // An exhausted budget must fail before the axis is materialized, or an `IFERROR` inside an
+    // iterator would materialize a fresh axis for every later row.
+    charge(name, 0)?;
+    let value = ev.table(table, &ctx.filters);
+    // Charge the axis rows before copying them into the axis, so a rejected charge leaves no
+    // materialization behind.
+    charge(name, value.rows.len())?;
+    if !locate {
+        return Ok(Axis { table, columns: value.columns, rows: value.rows, current: 0 });
+    }
+    // Only model columns identify a row: computed columns added by ADDCOLUMNS/SELECTCOLUMNS are
+    // skipped, exactly like context transition does.
+    let key: Vec<(usize, Scalar)> =
+        frame.model_columns.iter().zip(frame.values.iter()).filter_map(|(column, value)| (*column).map(|column| (column, value.clone()))).collect();
+    if key.is_empty() {
+        return Err(EvalError::new("visual calculation cannot locate the current row: the row carries no model columns"));
+    }
+    let matches = |row: &Vec<Scalar>| key.iter().all(|(column, key)| row.get(*column).is_some_and(|value| same_value(key, value)));
+    // A frame's position identifies an axis row only when the iterator walked a table with as
+    // many rows as the axis: a derived table's index (after `FILTER` dropped rows) means nothing.
+    let positioned = frame.position.filter(|position| frame.table_rows == Some(value.rows.len()) && value.rows.get(*position).is_some_and(matches));
+    let current = match positioned {
+        Some(position) => position,
+        None => {
+            let mut matching = value.rows.iter().enumerate().filter(|(_, row)| matches(row)).map(|(position, _)| position);
+            match (matching.next(), matching.next()) {
+                (Some(position), None) => position,
+                (Some(_), Some(_)) => {
+                    return Err(EvalError::new("visual calculation cannot tell duplicate axis rows apart; use a table with a key column"));
+                }
+                (None, _) => return Err(EvalError::new("the current row is not part of the visual axis")),
+            }
+        }
+    };
+    Ok(Axis { table, columns: value.columns, rows: value.rows, current })
+}
+
+/// The blanks placement `FIRST`/`LAST` accept in their clause arguments.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlanksOrder {
+    Default,
+    First,
+    Last,
+}
+
+/// A clause keyword, written bare or as a quoted string.
+fn keyword_text(expr: &BoundExpr) -> Option<String> {
+    match expr {
+        BoundExpr::Keyword(word) => Some(word.clone()),
+        BoundExpr::Literal(Literal::String(word)) => Some(word.clone()),
+        _ => None,
+    }
+}
+
+/// DAX equality for locating a row: blanks only equal blanks; everything else uses `compare`
+/// so that `Integer`/`Decimal` keys and case-insensitive strings still match.
+fn same_value(left: &Scalar, right: &Scalar) -> bool {
+    match (left.is_blank(), right.is_blank()) {
+        (true, true) => true,
+        (true, false) | (false, true) => false,
+        _ => left.compare(right) == Some(Ordering::Equal),
+    }
+}
+
+/// Evaluates an expression with the axis row at `position` as the row context.
+fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis, position: usize) -> Result<Scalar, EvalError> {
+    let Some(row) = axis.rows.get(position) else { return Ok(Scalar::Blank) };
+    let mut frame = model_row_frame(ev, axis.table, row.clone());
+    // The enclosing visual call already knows which axis row it selected, so carry that identity
+    // into the nested evaluation: otherwise a nested lookup has to match by value and fails on an
+    // axis with duplicate keys. Ordinary model iteration leaves both fields unset.
+    frame.position = Some(position);
+    frame.table_rows = Some(axis.rows.len());
+    ctx.rows.push(frame);
+    let result = ev.eval(expr, ctx);
+    ctx.rows.pop();
+    result
+}
+
+/// Evaluates `expr` over `start..=end` and returns the non-blank numeric values.
+fn window(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis, start: usize, end: usize) -> Result<Vec<f64>, EvalError> {
+    if start > end || axis.rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let last = end.min(axis.rows.len() - 1);
+    if start > last {
+        return Ok(Vec::new());
+    }
+    let mut values = Vec::with_capacity(last - start + 1);
+    for position in start..=last {
+        let value = eval_at(ev, expr, ctx, axis, position)?;
+        if !value.is_blank()
+            && let Some(number) = value.to_number()
+        {
+            values.push(number);
+        }
+    }
+    Ok(values)
+}
+
+/// Reads an optional positive step/window argument. `FIRST`-style functions default to one and
+/// require at least one, matching "Steps defaults to 1 and must be at least 1".
+fn positive_count(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, index: usize, label: &str) -> Result<usize, EvalError> {
+    let Some(expr) = args.get(index) else { return Ok(1) };
+    let value = ev.eval(expr, ctx)?;
+    let number = value.to_number().ok_or_else(|| EvalError::new(format!("{label} must be a number")))?;
+    if !number.is_finite() || number < 1.0 {
+        return Err(EvalError::new(format!("{label} must be at least 1")));
+    }
+    Ok(if number >= usize::MAX as f64 { usize::MAX } else { number.trunc() as usize })
+}
+
+/// Reads an optional Boolean argument.
+fn boolean_arg(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, index: usize, default: bool) -> Result<bool, EvalError> {
+    let Some(expr) = args.get(index) else { return Ok(default) };
+    let value = ev.eval(expr, ctx)?;
+    value.to_bool().ok_or_else(|| EvalError::new("expected a Boolean argument"))
+}
+
+/// `FIRST`/`LAST`: the expression at the first or last row of the axis, in the order the
+/// `ORDERBY`-style arguments name when they are supplied (model order otherwise).
+fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
+    let axis = axis(ev, ctx, name, false)?;
+    let expr = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a column")))?;
+    charge(name, 1)?;
+    let mut keys: Vec<(&BoundExpr, bool)> = Vec::new();
+    let mut blanks = BlanksOrder::Default;
+    // The clause arguments after the expression: an `ORDERBY(...)` clause (sort keys with their
+    // own direction), the axis hint (`ROWS`/`COLUMNS`), and the blanks policy. A bare expression
+    // is accepted as an ascending key.
+    for arg in args.iter().skip(1) {
+        match arg {
+            BoundExpr::Call { spec, args: inner } if spec.name.eq_ignore_ascii_case("ORDERBY") => {
+                let mut index = 0usize;
+                while index < inner.len() {
+                    let key = &inner[index];
+                    index += 1;
+                    if let Some(text) = keyword_text(key)
+                        && let Some(direction) = direction_desc(&text)
+                    {
+                        match keys.last_mut() {
+                            Some(entry) => entry.1 = direction,
+                            None => return Err(EvalError::new(format!("{name} needs a sort expression before a direction"))),
+                        }
+                        continue;
+                    }
+                    let explicit = inner.get(index).and_then(scalar_direction);
+                    if explicit.is_some() {
+                        index += 1;
+                    }
+                    let direction = explicit.unwrap_or(false);
+                    keys.push((key, direction));
+                }
+            }
+            BoundExpr::Keyword(word) | BoundExpr::Literal(Literal::String(word)) => match word.to_ascii_uppercase().as_str() {
+                "ROWS" | "COLUMNS" | "COLUMN" | "NONE" | "KEEP" => {}
+                "DEFAULT" => blanks = BlanksOrder::Default,
+                "FIRST" => blanks = BlanksOrder::First,
+                "LAST" => blanks = BlanksOrder::Last,
+                // `HIGHESTPARENT`/`LOWESTPARENT` reset at a hierarchy level. A flat visual axis
+                // has no hierarchy to reset by, so the clause is reported instead of ranking the
+                // whole axis and returning a row from another partition.
+                "HIGHESTPARENT" | "LOWESTPARENT" => {
+                    return Err(EvalError::new(format!("{name} cannot apply reset {word}: the flat axis has no column hierarchy")));
+                }
+                _ => {
+                    if let Some(direction) = direction_desc(word) {
+                        match keys.last_mut() {
+                            Some(entry) => entry.1 = direction,
+                            None => return Err(EvalError::new(format!("{name} needs a sort expression before a direction"))),
+                        }
+                    }
+                }
+            },
+            BoundExpr::Literal(Literal::Integer(value)) => {
+                // A numeric literal after the axis is the documented `reset` argument. Zero is the
+                // documented no-op; any other reset needs the column hierarchy this flat axis does
+                // not model, so it is rejected instead of silently returning a boundary row.
+                if *value != 0 {
+                    return Err(EvalError::new(format!("{name} cannot apply reset {value}: the flat axis has no column hierarchy")));
+                }
+            }
+            BoundExpr::Literal(Literal::Decimal(value)) => {
+                if *value != 0.0 {
+                    return Err(EvalError::new(format!("{name} cannot apply reset {value}: the flat axis has no column hierarchy")));
+                }
+            }
+            BoundExpr::Unary { op: UnaryOp::Neg, expr } => match &**expr {
+                // A negated numeric literal (`-1`) is a nonzero reset too; it must not become a
+                // constant sort key.
+                BoundExpr::Literal(Literal::Integer(value)) if *value != 0 => {
+                    return Err(EvalError::new(format!("{name} cannot apply reset -{value}: the flat axis has no column hierarchy")));
+                }
+                BoundExpr::Literal(Literal::Decimal(value)) if *value != 0.0 => {
+                    return Err(EvalError::new(format!("{name} cannot apply reset -{value}: the flat axis has no column hierarchy")));
+                }
+                _ => keys.push((arg, false)),
+            },
+            other => keys.push((other, false)),
+        }
+    }
+    if axis.rows.is_empty() {
+        return Ok(Scalar::Blank);
+    }
+    // Without an `ORDERBY` the documented default is ascending order on the axis grouping columns,
+    // not on the value the call returns: `FIRST(Amount)` returns the amount of the first axis row.
+    // The axis table's columns are the grouping columns this evaluator knows.
+    let default_axis_order = keys.is_empty();
+    let directions: Vec<bool> =
+        if default_axis_order { vec![false; axis.columns.len()] } else { keys.iter().map(|(_, descending)| *descending).collect() };
+    // Charge the per-key work (or the default order's row copies) before allocating the ranking.
+    charge(name, axis.rows.len().saturating_mul(keys.len().max(1)))?;
+    let mut ranked: Vec<(usize, Vec<Scalar>)> = Vec::with_capacity(axis.rows.len());
+    for position in 0..axis.rows.len() {
+        let values = if default_axis_order {
+            axis.rows[position].clone()
+        } else {
+            let mut values = Vec::with_capacity(keys.len());
+            for (key, _) in &keys {
+                values.push(eval_at(ev, key, ctx, &axis, position)?);
+            }
+            values
+        };
+        ranked.push((position, values));
+    }
+    ranked.sort_by(|(_, left), (_, right)| {
+        directions
+            .iter()
+            .enumerate()
+            .map(|(index, descending)| match (left.get(index), right.get(index)) {
+                (Some(left), Some(right)) => axis_order(left, right, *descending, blanks),
+                _ => Ordering::Equal,
+            })
+            .find(|ordering| *ordering != Ordering::Equal)
+            .unwrap_or(Ordering::Equal)
+    });
+    let position = if name.eq_ignore_ascii_case("FIRST") { ranked[0].0 } else { ranked[ranked.len() - 1].0 };
+    eval_at(ev, expr, ctx, &axis, position)
+}
+
+/// The documented direction spellings: `ASC`/`1`/`TRUE` ascending, `DESC`/`0`/`FALSE` descending.
+fn direction_desc(text: &str) -> Option<bool> {
+    if text.eq_ignore_ascii_case("ASC") {
+        Some(false)
+    } else if text.eq_ignore_ascii_case("DESC") {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+fn scalar_direction(expr: &BoundExpr) -> Option<bool> {
+    match expr {
+        BoundExpr::Literal(Literal::Boolean(value)) => Some(!*value),
+        BoundExpr::Literal(Literal::Integer(value)) => Some(*value == 0),
+        BoundExpr::Literal(Literal::Decimal(value)) => Some(*value == 0.0),
+        BoundExpr::Literal(Literal::String(text)) => direction_desc(text),
+        BoundExpr::Keyword(text) => direction_desc(text),
+        _ => None,
+    }
+}
+
+/// Orders two axis values for `FIRST`/`LAST`: the blanks policy pins blanks, everything else
+/// follows the model's total order with the key's own direction.
+fn axis_order(left: &Scalar, right: &Scalar, descending: bool, blanks: BlanksOrder) -> Ordering {
+    let (left_blank, right_blank) = (left.is_blank(), right.is_blank());
+    if left_blank || right_blank {
+        match (left_blank, right_blank, blanks) {
+            (true, true, _) => return Ordering::Equal,
+            (_, _, BlanksOrder::First) => return if left_blank { Ordering::Less } else { Ordering::Greater },
+            (_, _, BlanksOrder::Last) => return if left_blank { Ordering::Greater } else { Ordering::Less },
+            _ => {}
+        }
+        // DEFAULT orders a blank between zero and the negative values, like the window functions.
+        let ordering = match total_order(left, right) {
+            Ordering::Equal => {
+                if left_blank {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                }
+            }
+            other => other,
+        };
+        return if descending { ordering.reverse() } else { ordering };
+    }
+    let ordering = total_order(left, right);
+    if descending { ordering.reverse() } else { ordering }
+}
+
+/// `PREVIOUS`/`NEXT`: the expression `steps` rows before/after the current row. Rows outside the
+/// axis return BLANK, matching the documented visual-calculation navigation behavior.
+fn previous_next(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
+    let axis = axis(ev, ctx, name, true)?;
+    let expr = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a column")))?;
+    charge(name, 1)?;
+    let steps = positive_count(ev, args, ctx, 1, "Steps")?;
+    let position = if name.eq_ignore_ascii_case("PREVIOUS") { axis.current.checked_sub(steps) } else { axis.current.checked_add(steps) };
+    match position {
+        Some(position) => eval_at(ev, expr, ctx, &axis, position),
+        None => Ok(Scalar::Blank),
+    }
+}
+
+/// `RUNNINGSUM`: the cumulative sum from the first axis row through the current row.
+fn running_sum(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
+    let axis = axis(ev, ctx, "RUNNINGSUM", true)?;
+    let expr = args.first().ok_or_else(|| EvalError::new("RUNNINGSUM needs a column"))?;
+    // The window is the axis prefix through the current row.
+    charge("RUNNINGSUM", axis.current.saturating_add(1))?;
+    let values = window(ev, expr, ctx, &axis, 0, axis.current)?;
+    if values.is_empty() { Ok(Scalar::Blank) } else { Ok(Scalar::Decimal(values.iter().sum())) }
+}
+
+/// `MOVINGAVERAGE`: the average of a window of `windowSize` rows. With `includeCurrent` (the
+/// default) the window ends at the current row; otherwise it ends at the previous row.
+fn moving_average(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
+    let expr = args.first().ok_or_else(|| EvalError::new("MOVINGAVERAGE needs a column"))?;
+    if args.len() < 2 {
+        return Err(EvalError::new("MOVINGAVERAGE needs a window size"));
+    }
+    let window_size = positive_count(ev, args, ctx, 1, "WindowSize")?;
+    let include_current = boolean_arg(ev, args, ctx, 2, true)?;
+    // Charge the requested window before the axis exists, not the part of it the axis actually
+    // covers: an explicit huge window is exactly the shape that must be rejected without
+    // materializing or scanning the axis at all. The axis materialization is charged after it is
+    // known.
+    charge("MOVINGAVERAGE", window_size)?;
+    let axis = axis(ev, ctx, "MOVINGAVERAGE", true)?;
+    let end = if include_current {
+        axis.current
+    } else {
+        match axis.current.checked_sub(1) {
+            Some(end) => end,
+            None => return Ok(Scalar::Blank),
+        }
+    };
+    let start = end.saturating_add(1).saturating_sub(window_size);
+    let values = window(ev, expr, ctx, &axis, start, end)?;
+    if values.is_empty() { Ok(Scalar::Blank) } else { Ok(Scalar::Decimal(values.iter().sum::<f64>() / values.len() as f64)) }
+}
+
+/// `COLLAPSE`, `COLLAPSEALL`, `EXPAND`, `EXPANDALL`: layout hints that keep the current axis.
+/// Without a visual shape there is no axis to collapse or expand, so they error; with one they
+/// return their first argument unchanged (the row-layout does not alter values in this model).
+fn layout(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
+    frame_table(ctx)?;
+    let first = args.first().ok_or_else(|| EvalError::new(format!("{name} needs an expression or an axis")))?;
+    ev.eval(first, ctx)
+}
+
+/// `RANGE`: the axis rows relative to the current row. A negative step selects the `-step` rows
+/// before the current row; a non-negative step selects the `step` rows after it. `includeCurrent`
+/// defaults to TRUE, so `RANGE(-5, ...)` is the current row plus the previous five. See
+/// <https://learn.microsoft.com/dax/range-function-dax>.
+fn range_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
+    let axis = axis(ev, ctx, "RANGE", true)?;
+    let step_expr = args.first().ok_or_else(|| EvalError::new("RANGE needs a step"))?;
+    let step_value = ev.eval(step_expr, ctx)?;
+    let number = step_value.to_number().ok_or_else(|| EvalError::new("RANGE step must be a number"))?;
+    if !number.is_finite() {
+        return Err(EvalError::new("RANGE step must be finite"));
+    }
+    let step = number.trunc().clamp(-(i64::MAX as f64), i64::MAX as f64) as i64;
+    let include_current = boolean_arg(ev, args, ctx, 1, true)?;
+    let current = axis.current as i64;
+    let (start, end) = if step < 0 {
+        let end = if include_current { current } else { current.saturating_sub(1) };
+        (current.saturating_add(step), end)
+    } else {
+        let start = if include_current { current } else { current.saturating_add(1) };
+        (start, current.saturating_add(step))
+    };
+    let lowest = start.max(0);
+    let highest = end.min(axis.rows.len() as i64 - 1);
+    let rows = if lowest > highest { Vec::new() } else { axis.rows[lowest as usize..=highest as usize].to_vec() };
+    Ok(TableValue::new(axis.columns, rows).with_lineage(axis.table))
+}
+
+pub(crate) fn call(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Option<Result<Scalar, EvalError>> {
+    let result = match name.to_ascii_uppercase().as_str() {
+        "COLLAPSE" | "COLLAPSEALL" | "EXPAND" | "EXPANDALL" => layout(ev, name, args, ctx),
+        "FIRST" | "LAST" => first_last(ev, name, args, ctx),
+        "PREVIOUS" | "NEXT" => previous_next(ev, name, args, ctx),
+        "RUNNINGSUM" => running_sum(ev, args, ctx),
+        "MOVINGAVERAGE" => moving_average(ev, args, ctx),
+        "RANGE" => Err(EvalError::new("RANGE returns a table and cannot be used as a scalar")),
+        _ => return None,
+    };
+    Some(result)
+}
+
+pub(crate) fn call_table(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Option<Result<TableValue, EvalError>> {
+    match name.to_ascii_uppercase().as_str() {
+        "RANGE" => Some(range_table(ev, args, ctx)),
+        _ => None,
+    }
+}

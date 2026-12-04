@@ -249,6 +249,19 @@ fn a_duplicate_dimension_key_resolves_to_the_lowest_row_and_never_doubles_a_fact
 }
 
 #[test]
+fn the_related_blank_member_holds_the_orphan_amounts() {
+    let mut model = model();
+    // A BLANK key row on the one side is the virtual member unmatched fact rows belong to.
+    model.tables[1].rows.push(vec![Scalar::Blank, text("Unmatched"), text("None")]);
+
+    let table = pivot().with_row_fields(vec!["Product[ProductKey]".into()]).with_layout(PivotLayout::Tabular).render(&model).expect("render");
+
+    // The orphan key-3 amount lands in the BLANK member's cell instead of an empty cell.
+    let blank = table.rows.iter().find(|row| row[0].is_blank()).expect("blank member row");
+    assert_eq!(blank[1], dec(40.0), "{:?}", table.rows);
+}
+
+#[test]
 fn an_empty_dimension_table_groups_every_fact_row_as_blank() {
     let mut model = model();
     model.tables[1].rows.clear();
