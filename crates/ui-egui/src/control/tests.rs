@@ -1659,7 +1659,8 @@ mod agent_input_frames {
         assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote the agent's direct draft outside its folders");
     }
 
-    /// The person's own draft, with no agent involved, is saved by AutoSave as before.
+    /// The person's own draft is saved by AutoSave as before, also when an agent request that
+    /// didn't change it ran meanwhile.
     #[test]
     fn the_persons_own_draft_is_still_autosaved() {
         let dir = temp("own-draft");
@@ -1674,6 +1675,9 @@ mod agent_input_frames {
         let ctx = egui::Context::default();
         frame(&mut app, &ctx);
         app.begin_edit(Some("mine".into()), false);
+        // An agent request that is refused, or only reads, leaves the person's draft theirs.
+        let replies = agent_calls(&mut app, &ctx, &dir, vec![("ui.edit.unknown", json!({})), ("engine.commands", json!({}))]);
+        assert!(replies[0].is_err(), "{replies:?}");
         assert!(app.commit_edit(1, 0, false, false));
         app.grid.last_autosave = f64::MIN;
         frame(&mut app, &ctx);
