@@ -146,15 +146,15 @@ pub(super) fn remap_query_fields(query: &str, t: &Table) -> String {
 
 /// The only elements we edit are direct SpreadsheetML children of the query-table hierarchy.
 /// Extensions can contain unrelated elements with exactly the same local names.
-fn query_level(parent: Option<u8>, local: &[u8], spreadsheet: bool) -> u8 {
+fn query_level(parent: Option<u8>, local: &str, spreadsheet: bool) -> u8 {
     if !spreadsheet {
         return 0;
     }
     match (parent, local) {
-        (None, b"queryTable") => 1,
-        (Some(1), b"queryTableRefresh") => 2,
-        (Some(2), b"queryTableFields") => 3,
-        (Some(3), b"queryTableField") => 4,
+        (None, "queryTable") => 1,
+        (Some(1), "queryTableRefresh") => 2,
+        (Some(2), "queryTableFields") => 3,
+        (Some(3), "queryTableField") => 4,
         _ => 0,
     }
 }
@@ -171,7 +171,7 @@ fn walk_query_fields(query: &str, new_id: &HashMap<u32, u32>, counts: Option<&[u
     loop {
         buf.clear();
         let (namespace, event) = reader.read_resolved_event_into(&mut buf).ok()?;
-        let spreadsheet = matches!(namespace, ResolveResult::Bound(ns) if ns.as_ref() == NS_MAIN.as_bytes());
+        let spreadsheet = matches!(namespace, ResolveResult::Bound(ns) if ns.as_ref() == NS_MAIN);
         if matches!(event, Event::Eof) {
             break;
         }
@@ -191,7 +191,7 @@ fn walk_query_fields(query: &str, new_id: &HashMap<u32, u32>, counts: Option<&[u
                 if level == 3 {
                     found.push(0usize);
                     if let Some(counts) = counts {
-                        element = set_attr(&e, b"count", &counts.get(container)?.to_string());
+                        element = set_attr(&e, "count", &counts.get(container)?.to_string());
                     }
                     container += 1;
                 } else if level == 4 {
@@ -231,26 +231,26 @@ fn walk_query_fields(query: &str, new_id: &HashMap<u32, u32>, counts: Option<&[u
 
 /// A `queryTableField` with its `tableColumnId` set to its column's new id; None when the column is gone.
 fn query_field_el(e: &BytesStart, new_id: &HashMap<u32, u32>) -> Option<BytesStart<'static>> {
-    let id = e.attributes().flatten().find(|a| a.key.as_ref() == b"id")?;
-    let new = new_id.get(&std::str::from_utf8(&id.value).ok()?.trim().parse::<u32>().ok()?)?;
-    Some(set_attr(e, b"tableColumnId", &new.to_string()))
+    let id = e.attributes().flatten().find(|a| a.key.as_ref() == "id")?;
+    let new = new_id.get(&id.value.trim().parse::<u32>().ok()?)?;
+    Some(set_attr(e, "tableColumnId", &new.to_string()))
 }
 
 /// The element with attribute `key` set to `value`, every other attribute kept in order.
-fn set_attr(e: &BytesStart, key: &[u8], value: &str) -> BytesStart<'static> {
+fn set_attr(e: &BytesStart, key: &str, value: &str) -> BytesStart<'static> {
     let mut out = e.to_owned();
     out.clear_attributes();
     let mut set = false;
     for a in e.attributes().flatten() {
         if a.key.as_ref() == key {
-            out.push_attribute((key, value.as_bytes()));
+            out.push_attribute((key, value));
             set = true;
         } else {
             out.push_attribute(a);
         }
     }
     if !set {
-        out.push_attribute((key, value.as_bytes()));
+        out.push_attribute((key, value));
     }
     out
 }

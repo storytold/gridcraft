@@ -222,19 +222,16 @@ fn is_query_table_root(text: &str) -> bool {
             Ok(Event::Start(e) | Event::Empty(e)) => {
                 let raw = e.name();
                 let raw = raw.as_ref();
-                let (prefix, local) = match raw.iter().position(|&b| b == b':') {
-                    Some(i) => (&raw[..i], &raw[i + 1..]),
-                    None => (&raw[..0], raw),
-                };
-                return local == b"queryTable"
+                let (prefix, local) = raw.split_once(':').unwrap_or(("", raw));
+                return local == "queryTable"
                     && e.attributes().flatten().any(|a| {
                         let key = a.key.as_ref();
-                        let bound = if prefix.is_empty() { key == b"xmlns" } else { key.strip_prefix(b"xmlns:") == Some(prefix) };
-                        bound && a.value.as_ref() == NS_MAIN.as_bytes()
+                        let bound = if prefix.is_empty() { key == "xmlns" } else { key.strip_prefix("xmlns:") == Some(prefix) };
+                        bound && a.value.as_ref() == NS_MAIN
                     });
             }
             Ok(Event::Decl(_) | Event::Comment(_) | Event::PI(_) | Event::DocType(_)) => {}
-            Ok(Event::Text(t)) if t.iter().all(u8::is_ascii_whitespace) => {}
+            Ok(Event::Text(t)) if t.as_bytes().iter().all(u8::is_ascii_whitespace) => {}
             _ => return false,
         }
         buf.clear();
