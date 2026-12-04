@@ -88,6 +88,21 @@ fn logical_and_scalar_functions() {
 }
 
 #[test]
+fn month_shifts_leave_the_date_when_the_offset_exceeds_excel_years() {
+    // `Months` reaches the shift as an `i64` cut from an `f64`, so it saturates at `i64::MAX`.
+    // The month total must stay in a wider integer: wrapping it would land back inside Excel's
+    // year range and silently return a different date instead of leaving the input alone.
+    let start = eval("DATE(2024, 1, 15)");
+    for extreme in ["9223372036854775807", "-9223372036854775807"] {
+        assert_eq!(eval(&format!("EOMONTH(DATE(2024, 1, 15), {extreme})")), start, "EOMONTH with {extreme}");
+        assert_eq!(eval(&format!("EDATE(DATE(2024, 1, 15), {extreme})")), start, "EDATE with {extreme}");
+    }
+    // A shift that does fit still moves the date, so the guard is not swallowing ordinary work.
+    assert_eq!(eval("EOMONTH(DATE(2024, 1, 15), 1)"), eval("DATE(2024, 2, 29)"));
+    assert_eq!(eval("EDATE(DATE(2024, 1, 31), 1)"), eval("DATE(2024, 2, 29)"));
+}
+
+#[test]
 fn tables_filters_and_values() {
     let filtered = eval_table("FILTER(Sales, Sales[Amount] > 10)");
     assert_eq!(filtered.rows.len(), 2);
@@ -546,6 +561,34 @@ fn pivot_cross_puts_column_groups_in_columns() {
 }
 
 #[test]
+fn pivot_validates_fields_even_for_an_empty_measure_table() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable { name: "Empty".into(), columns: vec![ModelColumn { name: "Key".into(), data_type: Some("String".into()) }], rows: vec![] },
+            ModelTable { name: "Sales".into(), columns: vec![ModelColumn { name: "Region".into(), data_type: Some("String".into()) }], rows: vec![] },
+        ],
+        relationships: vec![],
+        measures: vec![Measure {
+            name: "Empty Rows".into(),
+            formula: "COUNTROWS(Empty)".into(),
+            table: Some("Empty".into()),
+            format: None,
+            expr: None,
+        }],
+    };
+    model.parse_formulas().expect("model parses");
+
+    let foreign = gridcraft_dax::pivot_fields(&model, &["Sales[Region]".into()]).expect("field");
+    let error = gridcraft_dax::pivot(&model, "Empty Rows", &foreign).expect_err("a field from another table is rejected");
+    assert!(error.to_string().contains("must belong to the measure table"), "{error}");
+
+    let own = gridcraft_dax::pivot_fields(&model, &["Empty[Key]".into()]).expect("field");
+    let table = gridcraft_dax::pivot(&model, "Empty Rows", &own).expect("an empty grouping still renders");
+    assert!(table.rows.is_empty());
+    assert_eq!(table.columns.len(), 2, "the row field and the measure header");
+}
+
+#[test]
 fn text_is_not_compared_with_numbers() {
     // DAX refuses to compare text with a number, so `=` answers FALSE instead of coercing "3".
     assert_eq!(eval("\"3\" = 3"), Scalar::Boolean(false));
@@ -560,6 +603,18 @@ fn text_is_not_compared_with_numbers() {
     assert_eq!(eval("\"a\" IN {\"A\"}"), Scalar::Boolean(true));
     assert_eq!(eval("BLANK() IN {BLANK()}"), Scalar::Boolean(true));
     assert_eq!(eval("1 IN {2.0, 3.0}"), Scalar::Boolean(false));
+    // A Boolean never compares with a number: `TRUE() = 1` is FALSE, `<>` is TRUE, and
+    // ordering answers FALSE — the same incomparable-pair rule text-with-number follows.
+    assert_eq!(eval("TRUE() = 1"), Scalar::Boolean(false));
+    assert_eq!(eval("1 = TRUE()"), Scalar::Boolean(false));
+    assert_eq!(eval("TRUE() <> 1"), Scalar::Boolean(true));
+    assert_eq!(eval("TRUE() < 1"), Scalar::Boolean(false));
+    assert_eq!(eval("TRUE() IN { 1 }"), Scalar::Boolean(false));
+    assert_eq!(eval("BLANK() = FALSE()"), Scalar::Boolean(true));
+    // `MAX`/`MIN` report the incomparable pair instead of coercing: TRUE is not 1.
+    let bound = Binder::new(&model()).bind_expression(&parse_expression("MAX(TRUE(), 5)").expect("parse")).expect("bind");
+    let error = Evaluator::new(&model()).expect("evaluator").evaluate(&bound).expect_err("MAX cannot compare a Boolean with a number");
+    assert!(error.message.contains("cannot compare"), "{error:?}");
 }
 
 #[test]
@@ -637,4 +692,48 @@ fn a_blank_dimension_member_drops_orphan_fact_rows() {
     let mut filters = FilterContext::default();
     filters.set(1, 0, [gridcraft_dax::ScalarKey::String("A".into())]);
     assert_eq!(evaluator.evaluate_with(&bound, filters).expect("matched member"), Scalar::Decimal(10.0));
+}
+
+#[test]
+fn min_and_max_answer_the_text_extremum_of_a_text_column() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Products".into(),
+            columns: vec![ModelColumn { name: "Color".into(), data_type: Some("String".into()) }],
+            rows: vec![
+                vec![Scalar::String("Red".into())],
+                vec![Scalar::String("blue".into())],
+                vec![Scalar::String("Green".into())],
+                vec![Scalar::Blank],
+            ],
+        }],
+        ..DataModel::default()
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let evaluate = |src: &str| {
+        let bound = Binder::new(&model).bind_expression(&parse_expression(src).expect("parse")).expect("bind");
+        evaluator.evaluate(&bound).expect("evaluate")
+    };
+    // Text compares alphabetically and case-insensitively; BLANK is not an observation.
+    assert_eq!(evaluate("MIN(Products[Color])"), Scalar::String("blue".into()));
+    assert_eq!(evaluate("MAX(Products[Color])"), Scalar::String("Red".into()));
+}
+
+#[test]
+fn a_singleton_column_value_comes_from_the_visible_column() {
+    let model = model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let evaluate = |src: &str, filters: FilterContext| {
+        let bound = Binder::new(&model).bind_expression(&parse_expression(src).expect("parse")).expect("bind");
+        evaluator.evaluate_with(&bound, filters)
+    };
+    // A filter that names a value the column does not hold must not become the column's value.
+    let mut filters = FilterContext::default();
+    filters.set(1, 0, [gridcraft_dax::ScalarKey::String("missing".into())]);
+    assert_eq!(evaluate("SELECTEDVALUE(Date[Date])", filters).expect("selected"), Scalar::Blank);
+    // Two spellings of one value are one value under the `VALUES` collation, so it is a singleton.
+    let mut filters = FilterContext::default();
+    filters.set(0, 0, [gridcraft_dax::ScalarKey::String("East".into()), gridcraft_dax::ScalarKey::String("east".into())]);
+    assert_eq!(evaluate("SELECTEDVALUE(Sales[Region])", filters).expect("selected"), Scalar::String("East".into()));
 }
