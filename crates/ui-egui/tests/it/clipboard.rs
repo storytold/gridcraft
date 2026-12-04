@@ -73,18 +73,27 @@ fn markdown_copy_from_command_search_writes_only_plain_text() {
     h.input_mut().events.push(Event::Text("copy as markdown".into()));
     h.run_steps(3);
     assert_eq!(h.get_by_label_contains("Copy as Markdown Table").accesskit_node().role(), Role::Button);
-    h.key_press(egui::Key::Enter);
+    // Kittest keeps only the final frame's output. Inspect activation before releasing Enter.
+    h.key_down(egui::Key::Enter);
     h.step();
-    assert!(
-        h.output()
-            .platform_output
-            .commands
-            .iter()
-            .any(|c| { matches!(c, OutputCommand::CopyText(text) if text == "| Name | Score |\n| --- | --- |\n| Ada | 42 |\n") })
-    );
-    assert!(h.state().dialog.is_none());
+    assert!(h.state().dialog.is_none(), "Enter activates the Command Search result");
+    let clipboard_text: Vec<_> = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            OutputCommand::CopyText(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(clipboard_text, ["| Name | Score |\n| --- | --- |\n| Ada | 42 |\n"]);
     assert!(h.state().session.clipboard.is_none(), "the earlier cut cannot be pasted after the Markdown copy");
     assert!(calls.borrow().is_empty(), "the Markdown table does not publish HTML");
+
+    h.key_up(egui::Key::Enter);
+    h.step();
+    assert!(!h.output().platform_output.commands.iter().any(|c| matches!(c, OutputCommand::CopyText(_))));
 
     h.input_mut().events.push(Event::Copy);
     h.step();
