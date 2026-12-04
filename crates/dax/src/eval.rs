@@ -40,19 +40,19 @@ mod support;
 // line instead of inserting at a shared anchor and conflicting with its siblings.
 mod aggregation;
 // date_time
-// filter
+mod filter;
 // financial
 mod information;
 mod logical;
 // math_trig
 mod model_info;
-// other
-// parent_child
-// statistical
-// table_manipulation
+mod other;
+mod parent_child;
+mod statistical;
+mod table_manipulation;
 // text
 // time_intelligence
-// visual
+mod visual;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -109,19 +109,19 @@ pub const ALL_FAMILIES: &[&str] = &[
 const FAMILIES: &[Family] = &[
     Family { name: "aggregation", scalar: aggregation::call, table: aggregation::call_table },
     // date_time
-    // filter
+    Family { name: "filter", scalar: filter::call, table: filter::call_table },
     // financial
     Family { name: "information", scalar: information::call, table: information::call_table },
     Family { name: "logical", scalar: logical::call, table: logical::call_table },
     // math_trig
     Family { name: "model_info", scalar: model_info::call, table: model_info::call_table },
-    // other
-    // parent_child
-    // statistical
-    // table_manipulation
+    Family { name: "other", scalar: other::call, table: other::call_table },
+    Family { name: "parent_child", scalar: parent_child::call, table: parent_child::call_table },
+    Family { name: "statistical", scalar: statistical::call, table: statistical::call_table },
+    Family { name: "table_manipulation", scalar: table_manipulation::call, table: table_manipulation::call_table },
     // text
     // time_intelligence
-    // visual
+    Family { name: "visual", scalar: visual::call, table: visual::call_table },
 ];
 
 /// The names of the evaluator families linked into this build, in dispatch order.

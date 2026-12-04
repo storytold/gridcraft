@@ -141,7 +141,21 @@ impl PivotWriter {
         let Some(sheet) = wb.sheet(si) else { return };
         for (idx, pt) in sheet.pivots.iter().enumerate() {
             let Some(cache) = build_cache(wb, pt, si) else { continue };
-            let n = self.caches.len() as u32 + 1;
+            let mut n = self.caches.len() as u32 + 1;
+            loop {
+                let names = [
+                    format!("xl/pivotCache/pivotCacheDefinition{n}.xml"),
+                    format!("xl/pivotCache/_rels/pivotCacheDefinition{n}.xml.rels"),
+                    format!("xl/pivotCache/pivotCacheRecords{n}.xml"),
+                ];
+                if n == u32::MAX || names.iter().all(|name| !out.kept.is_reserved(name)) {
+                    for name in &names {
+                        out.kept.reserve(name);
+                    }
+                    break;
+                }
+                n = n.saturating_add(1);
+            }
             let cache_id = self.next_cache_id();
             let cache_part = format!("xl/pivotCache/pivotCacheDefinition{n}.xml");
             let rec_rid = if let Some((count, xml)) = &cache.records {
@@ -160,8 +174,18 @@ impl PivotWriter {
             let xml = cache_xml(&cache, rec_rid.as_deref(), wb.date_system, refresh_on_load);
             out.part(&cache_part, Some(CT_PIVOT_CACHE_DEF), xml.into_bytes());
             self.caches.push((cache_id, format!("pivotCache/pivotCacheDefinition{n}.xml")));
-            self.tables += 1;
-            let t = self.tables;
+            let mut t = self.tables + 1;
+            loop {
+                let names = [format!("xl/pivotTables/pivotTable{t}.xml"), format!("xl/pivotTables/_rels/pivotTable{t}.xml.rels")];
+                if t == u32::MAX || names.iter().all(|name| !out.kept.is_reserved(name)) {
+                    for name in &names {
+                        out.kept.reserve(name);
+                    }
+                    break;
+                }
+                t = t.saturating_add(1);
+            }
+            self.tables = t;
             rels.add("pivotTable", &format!("../pivotTables/pivotTable{t}.xml"));
             let mut tr = Rels::default();
             tr.add("pivotCacheDefinition", &format!("../pivotCache/pivotCacheDefinition{n}.xml"));

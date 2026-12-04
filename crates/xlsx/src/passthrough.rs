@@ -168,7 +168,6 @@ const REWRITTEN: &[&str] = &[
     "slicercache",
     "timeline",
     "timelinecache",
-    "powerpivotdata",
 ];
 
 /// Relationship kinds a chart sheet reaches that are otherwise rewritten: its drawing, chart and
@@ -194,6 +193,8 @@ const OWN_DIRS: &[&str] = &[
     "xl/activex/",
     "xl/webextensions/",
     "xl/printersettings/",
+    "xl/pivotcache/",
+    "xl/pivottables/",
     "xl/model/",
 ];
 
@@ -215,7 +216,7 @@ fn unplaced(ch: &Chart) -> Chart {
     Chart { id: 0, anchor: Anchor::default(), ..ch.clone() }
 }
 
-fn rels_part_name(part: &str) -> String {
+pub(crate) fn rels_part_name(part: &str) -> String {
     let (dir, file) = package::split_dir(part);
     if dir.is_empty() { format!("_rels/{file}.rels") } else { format!("{dir}/_rels/{file}.rels") }
 }

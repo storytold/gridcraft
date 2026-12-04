@@ -4,19 +4,19 @@
 
 Each entry is an Excel ribbon or menu command (feature names only). It counts as implemented when GridCraft registers a command with the same id. This measures breadth only; the overall assessment (depth, fidelity, effort) is in [target-app-parity.md](target-app-parity.md).
 
-**Overall: 282 / 296 commands implemented (95.3%).**
+**Overall: 310 / 324 commands implemented (95.7%).**
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 282 yes, 14 no (window 0, os 10, engine-gap 4), 0 partial, 0 unknown.** An implemented command is `headless: yes`: it is in the engine registry that `gridcraft-cli` and the MCP server load. A missing one carries its hand mark from `HEADLESS` in `xtask/src/parity.rs`, or `unknown`.
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 310 yes, 14 no (window 0, os 10, engine-gap 4), 0 partial, 0 unknown.** An implemented command is `headless: yes`: it is in the engine registry that `gridcraft-cli` and the MCP server load. A missing one carries its hand mark from `HEADLESS` in `xtask/src/parity.rs`, or `unknown`.
 
 | Tab | Implemented | Total | Parity |
 |---|---|---|---|
 | File | 11 | 11 | 100% |
 | Home | 94 | 94 | 100% |
-| Insert | 19 | 25 | 76% |
+| Insert | 20 | 26 | 77% |
 | Draw | 4 | 4 | 100% |
 | Page Layout | 23 | 23 | 100% |
 | Formulas | 23 | 23 | 100% |
-| Data | 23 | 28 | 82% |
+| Data | 50 | 55 | 91% |
 | Review | 15 | 18 | 83% |
 | View | 21 | 21 | 100% |
 | Automate | 4 | 4 | 100% |
@@ -142,7 +142,7 @@ Implemented:
 - `edit.goToSpecial` Go To Special (Editing)
 - `home.addIns` Add-ins (Add-ins)
 
-## Insert (19 / 25, 76%)
+## Insert (20 / 26, 77%)
 
 Implemented:
 
@@ -165,6 +165,7 @@ Implemented:
 - `insert.equation` Equation (Symbols)
 - `insert.symbol` Symbol (Symbols)
 - `insert.checkbox` Checkbox (Cell Controls)
+- `insert.modelPivotTable` PivotTable from Data Model (Tables)
 
 Missing:
 
@@ -240,7 +241,7 @@ Implemented:
 - `formulas.calculateNow` Calculate Now (Calculation)
 - `formulas.calculateSheet` Calculate Sheet (Calculation)
 
-## Data (23 / 28, 82%)
+## Data (50 / 55, 91%)
 
 Implemented:
 
@@ -267,6 +268,33 @@ Implemented:
 - `data.hideDetail` Hide Detail (Outline)
 - `data.solver` Solver (Analysis)
 - `data.analysisToolPak` Data Analysis (Analysis)
+- `dataModel.load` Load Data Model (Data Model)
+- `dataModel.status` Data Model (Data Model)
+- `dataModel.evaluate` Evaluate DAX (Data Model)
+- `dataModel.pivot` Data Model Pivot (Data Model)
+- `dataModel.addMeasure` Add Measure (Data Model)
+- `dataModel.updateMeasure` Update Measure (Data Model)
+- `dataModel.deleteMeasure` Delete Measure (Data Model)
+- `dataModel.addRelationship` Create Relationship (Data Model)
+- `dataModel.deleteRelationship` Delete Relationship (Data Model)
+- `dataModel.view` Data View Rows (Data Model)
+- `dataModel.find` Find in Data Model (Data Model)
+- `dataModel.sortTable` Sort Data View (Data Model)
+- `dataModel.clearSort` Clear Data View Sort (Data Model)
+- `dataModel.setFilter` Filter Data View (Data Model)
+- `dataModel.clearFilters` Clear Data View Filters (Data Model)
+- `dataModel.sortByColumn` Sort by Column (Data Model)
+- `dataModel.setShowHidden` Show Hidden Columns (Data Model)
+- `dataModel.setShowImplicitMeasures` Show Implicit Measures (Data Model)
+- `dataModel.setFormat` Format Measure (Data Model)
+- `dataModel.setColumnHidden` Hide Column (Data Model)
+- `dataModel.setColumnType` Data Type (Data Model)
+- `dataModel.setSummarizeBy` Summarize By (Data Model)
+- `dataModel.markDateTable` Mark as Date Table (Data Model)
+- `dataModel.unmarkDateTable` Unmark Date Table (Data Model)
+- `dataModel.validate` Validate Data Model (Data Model)
+- `dataModel.createPivot` Create PivotTable (Data Model)
+- `dataModel.pivotFields` PivotTable Fields (Data Model)
 
 Missing:
 

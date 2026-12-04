@@ -48,6 +48,7 @@ pub(crate) fn call(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut
         "ISEMPTY" => is_empty(ev, args, ctx),
         "ISFILTERED" => is_filtered(ev, args, ctx),
         "ISINSCOPE" => is_in_scope(ev, args, ctx),
+        "ISSUBTOTAL" => is_subtotal(ev, args, ctx),
         "ISSELECTEDMEASURE" => {
             // Calculation items are not evaluated by this engine, so no measure is selected.
             Ok(Scalar::Boolean(false))
@@ -429,6 +430,17 @@ fn is_in_scope(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     // iterator's row context does not put a column in scope.
     let in_scope = ctx.grouping_scope.as_ref().is_some_and(|columns| columns.contains(&(table, column)));
     Ok(Scalar::Boolean(in_scope))
+}
+
+/// `ISSUBTOTAL`: reports whether the column is rolled up in the `SUMMARIZE` row being evaluated.
+fn is_subtotal(ev: &Evaluator<'_>, args: &[BoundExpr], _ctx: &mut Context) -> Result<Scalar, EvalError> {
+    let (table, column) = column_ref(ev, args.first().ok_or_else(|| EvalError::new("ISSUBTOTAL needs a column"))?)?;
+    // `SUMMARIZE` publishes the rolled-up columns of the row it is evaluating; outside a
+    // `SUMMARIZE` there is no subtotal row to report.
+    match super::support::subtotal_columns() {
+        Some(rolled_up) => Ok(Scalar::Boolean(rolled_up.contains(&(table, column)))),
+        None => Err(EvalError::new("ISSUBTOTAL requires a SUMMARIZE row context")),
+    }
 }
 
 /// `EVALUATEANDLOG`: evaluates and returns the first argument unchanged; logging is only a trace
