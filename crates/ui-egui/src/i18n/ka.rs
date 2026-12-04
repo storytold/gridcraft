@@ -960,7 +960,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Zoom In" => "გადიდება",
         "Zoom Out" => "დაპატარავება",
         "Zoom to 100%" => "მასშტაბი 100%",
-        "Zoom to Selection" => "მონიშნულის მასშტაბირება",
+        "Zoom to Selection" => "მონიშნულზე მასშტაბირება",
         "Zoom…" => "მასშტაბი…",
         "£ English (United Kingdom)" => "£ ინგლისური (გაერთიანებული სამეფო)",
         "¥ Japanese" => "¥ იაპონური",
