@@ -810,6 +810,7 @@ fn arrays_do_not_spill_in_tables() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        preserved: None,
     });
     t.set("C4", "=SEQUENCE(2)");
     t.set("E1", "=SEQUENCE(4)");
@@ -839,6 +840,7 @@ fn one_value_array_in_a_table_is_not_a_spill() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        preserved: None,
     };
     let mut t = T::new();
     t.wb.sheet_mut(0).unwrap().tables.push(table("B3:C6"));
@@ -1570,6 +1572,8 @@ fn subtotal_skips_filtered_rows() {
             formula: None,
             unique_name: None,
             xml: None,
+
+            file_id: None,
         }],
         style: String::new(),
         banded_rows: false,
@@ -1580,6 +1584,7 @@ fn subtotal_skips_filtered_rows() {
         filter: crit(),
         table_type: None,
         connection_id: None,
+        preserved: None,
     });
     sh.autofilter = Some(AutoFilter { range: gridcraft_core::RangeRef::parse("C1:C7").unwrap(), criteria: crit() });
     // Rows 3 and 5 are filtered out; row 9 (outside both filters) is hidden by hand.

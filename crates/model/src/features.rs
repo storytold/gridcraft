@@ -49,7 +49,7 @@ impl TotalsFn {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TableColumn {
     pub name: String,
     pub totals: TotalsFn,
@@ -64,6 +64,25 @@ pub struct TableColumn {
     /// deleted; inserted columns are unmapped.
     #[serde(default)]
     pub xml: Option<XmlColumnPr>,
+    /// The `id` the file gave this column. GridCraft numbers the columns it writes 1..n, so kept
+    /// content that names columns by that id - the query table a table part owns - is rewritten
+    /// through it when saving, and the reference follows the column through an insert or a delete.
+    /// File provenance only: not in JSON, and not part of equality. A column GridCraft created, or
+    /// one from a file that did not number it, has none.
+    #[serde(skip)]
+    pub file_id: Option<u32>,
+}
+
+impl PartialEq for TableColumn {
+    /// The same column of the model; [`Self::file_id`] says only which part of a file it came from.
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.totals == other.totals
+            && self.totals_label == other.totals_label
+            && self.formula == other.formula
+            && self.unique_name == other.unique_name
+            && self.xml == other.xml
+    }
 }
 
 /// A table column's binding to an XML map (`<xmlColumnPr>`).
@@ -96,15 +115,29 @@ pub struct Table {
     /// SUBTOTAL distinguishes.
     #[serde(default)]
     pub filter: Vec<(u32, FilterCriterion)>,
-    /// `tableType` when it isn't a plain worksheet table: `xml` for a table bound to an XML map.
+    /// `tableType` when it isn't a plain worksheet table: `xml` for a table bound to an XML map,
+    /// `queryTable` for one backed by a query table.
     #[serde(default)]
     pub table_type: Option<String>,
-    /// The connection (`xl/connections.xml`) an XML table is bound through.
+    /// The connection (`xl/connections.xml`) an external table is bound through.
     #[serde(default)]
     pub connection_id: Option<u32>,
+    /// The table part's own kept relationships and parts: the `queryTable` part it defines, which
+    /// hangs off the table part rather than the sheet. Carried through unchanged; not in JSON.
+    #[serde(skip)]
+    pub preserved: Option<std::sync::Arc<crate::preserved::Preserved>>,
 }
 
 impl Table {
+    /// Whether the table is bound to data outside the sheet: an XML map, a query table or their
+    /// connection. A column's `uniqueName` is part of that binding too, and a file can carry it
+    /// without `tableType`, `connectionId` or `xmlColumnPr`, so it counts. `tableType="worksheet"`
+    /// is what an ordinary table may declare in the file, so that type alone marks nothing.
+    pub fn is_external(&self) -> bool {
+        self.table_type.as_deref().is_some_and(|ty| !ty.eq_ignore_ascii_case("worksheet"))
+            || self.connection_id.is_some()
+            || self.columns.iter().any(|c| c.xml.is_some() || c.unique_name.is_some())
+    }
     pub fn data_range(&self) -> Option<RangeRef> {
         let r0 = self.range.start.row + self.header_row as u32;
         let r1 = self.range.end.row.checked_sub(self.totals_row as u32)?;

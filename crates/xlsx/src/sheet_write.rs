@@ -1,6 +1,6 @@
 //! Writing worksheet parts and the parts they own (tables, comments, drawings, charts).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use craft_xlsx::{
@@ -208,6 +208,19 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             let filter = table_filter(sheet, t);
             let xml = table_xml(t, cols, &name, out.table_id, &filter, out);
             out.part(&format!("xl/tables/table{n}.xml"), Some(CT_TABLE), xml.into_bytes());
+            // The table part's own kept graph: the query table it defines, written with the table
+            // it belongs to (and dropped with it on unlink).
+            if let Some(k) = &t.preserved {
+                // A file that numbered every column gives each one a file id to rewrite by: the
+                // references then follow their own column through an insert, a delete or a rename,
+                // with a newly inserted column (no file id) simply taking a fresh written one.
+                // Otherwise the kept part is passed through as it was read.
+                let ids = k
+                    .table_columns_numbered
+                    .then(|| t.columns.iter().enumerate().filter_map(|(i, c)| c.file_id.map(|f| (f, i as u32 + 1))).collect::<HashMap<u32, u32>>());
+                let table_rels = crate::passthrough::write_table_rels(out, k, ids.as_ref());
+                out.part(&format!("xl/tables/_rels/table{n}.xml.rels"), None, table_rels.into_bytes());
+            }
             part.features.table_parts.push(rels.add("table", &format!("../tables/table{n}.xml")));
         }
     }

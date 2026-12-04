@@ -39,10 +39,16 @@ pub(super) fn from_craft_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table) -> Table
                 formula: c.calculated_formula.as_ref().map(|(f, _)| from_file(f.trim())),
                 unique_name: c.unique_name.clone(),
                 xml,
+                // The id the file numbered the column with, which its query table refers to it by.
+                file_id: c.id.filter(|i| *i != 0),
             }
         })
         .collect();
-    let xml_table = t.table_type.as_deref() == Some("xml");
+    // `tableType="worksheet"` declares an ordinary table; every other type (`xml`, `queryTable`)
+    // says the table is bound to data outside the sheet. The `queryTable` part a query-table
+    // table points at is a relationship of the table part, kept with the table (`Table::preserved`)
+    // so the binding round-trips.
+    let table_type = t.table_type.as_deref().filter(|ty| !ty.eq_ignore_ascii_case("worksheet")).map(str::to_string);
     let si = t.style.as_ref();
     let filter = t.auto_filter.as_ref().and_then(|af| read_autofilter(cx, &super::from_craft_el(af))).map(|af| af.criteria).unwrap_or_default();
     Table {
@@ -59,8 +65,9 @@ pub(super) fn from_craft_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table) -> Table
         last_col: si.is_some_and(|s| s.show_last_column.unwrap_or(false)),
         filter_button: t.auto_filter.is_some(),
         filter,
-        table_type: xml_table.then(|| "xml".to_string()),
-        connection_id: t.connection_id.filter(|_| xml_table),
+        table_type,
+        connection_id: t.connection_id,
+        preserved: None,
     }
 }
 

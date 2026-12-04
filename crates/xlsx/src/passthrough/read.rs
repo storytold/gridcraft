@@ -437,6 +437,33 @@ impl KeptReader {
         (!p.is_empty()).then(|| Arc::new(p))
     }
 
+    /// The kept parts the table part `part` owns relationships to: the `queryTable` part it
+    /// defines, which belongs to the table rather than the sheet, so unlinking the table can drop
+    /// it and saving keeps it with the table part. `None` when it has no such relationship.
+    ///
+    /// `columns_numbered` says the file gave every column of the table part an `id`, which lets
+    /// saving rewrite the query fields' `tableColumnId` values onto the ids the table is written
+    /// with (see [`crate::passthrough::write_table_rels`]).
+    pub fn table(&mut self, cx: &mut Ctx<'_>, part: &str, columns_numbered: bool) -> Option<Arc<Preserved>> {
+        if !self.on {
+            return None;
+        }
+        let Ok(rels) = raw_rels(cx, part) else { return None };
+        let roots: Vec<PreservedRel> = rels.into_iter().filter(|r| !r.external && is_kind(r, &["queryTable"])).collect();
+        if roots.is_empty() {
+            return None;
+        }
+        let mut p = Preserved::default();
+        let mut seen = HashSet::new();
+        for r in &roots {
+            if let Err(why) = self.keep(cx, &mut p, std::slice::from_ref(r), &mut seen) {
+                cx.warn(format!("{part}: a query table was dropped: {why}"));
+            }
+        }
+        p.table_columns_numbered = columns_numbered;
+        (!p.is_empty()).then(|| Arc::new(p))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn sheet_elements(
         &mut self,

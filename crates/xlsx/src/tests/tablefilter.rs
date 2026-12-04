@@ -19,7 +19,15 @@ fn table(range: &str, cols: &[&str]) -> Table {
         totals_row: false,
         columns: cols
             .iter()
-            .map(|n| TableColumn { name: (*n).into(), totals: TotalsFn::None, totals_label: None, formula: None, unique_name: None, xml: None })
+            .map(|n| TableColumn {
+                name: (*n).into(),
+                totals: TotalsFn::None,
+                totals_label: None,
+                formula: None,
+                unique_name: None,
+                xml: None,
+                file_id: None,
+            })
             .collect(),
         style: String::new(),
         banded_rows: true,
@@ -30,6 +38,8 @@ fn table(range: &str, cols: &[&str]) -> Table {
         filter: vec![],
         table_type: None,
         connection_id: None,
+
+        preserved: None,
     }
 }
 

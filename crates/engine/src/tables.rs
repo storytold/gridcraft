@@ -696,6 +696,7 @@ fn grow_right(
                 formula: None,
                 unique_name: None,
                 xml: None,
+                file_id: None,
             });
             cx.rebuild_deps = true;
         }
