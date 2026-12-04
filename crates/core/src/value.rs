@@ -522,8 +522,9 @@ pub fn sci_text(n: f64, sig: usize) -> String {
     format!("{}E{}{:02}", mant, if e < 0 { '-' } else { '+' }, e.abs())
 }
 
-/// Longest text a cell can hold, in UTF-16 code units.
-pub const MAX_TEXT_CHARS: usize = 32_767;
+/// Longest text a cell can hold, in UTF-16 code units: Excel's limit,
+/// [`MAX_CELL_CHARS`](crate::addr::MAX_CELL_CHARS), as a `usize`.
+pub const MAX_TEXT_CHARS: usize = crate::addr::MAX_CELL_CHARS as usize;
 
 /// `s` cut to [`MAX_TEXT_CHARS`] UTF-16 code units without splitting a Unicode scalar value.
 pub fn cap_text(mut s: String) -> String {
