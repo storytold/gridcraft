@@ -94,6 +94,15 @@ impl Desk {
             app.close_path(&ctx);
             windows.show(app, ui);
         });
+        // As eframe's, every pass's input lists each open window: the UI runtime keeps a window's state (the layers
+        // its dialogs showed, its focus) only while the root's input lists that window.
+        INFOS.with(|i| {
+            let mut i = i.borrow_mut();
+            i.retain(|id, _| out.viewport_output.contains_key(id));
+            for id in out.viewport_output.keys() {
+                i.entry(*id).or_default();
+            }
+        });
         record(out);
         // Close buttons are one-shot events.
         INFOS.with(|i| i.borrow_mut().values_mut().for_each(|v| v.events.clear()));
@@ -119,16 +128,21 @@ impl Desk {
 
     /// Answers the Save Changes question with its key (Enter Save, Escape Cancel, Cmd+D Don't
     /// Save), pressed in the window of the workbook it asks about: the question shows there.
+    /// The person reads the question first: the shared dialog takes its Cmd+D from the pass after
+    /// one in which it already showed on top, so a press in the frame right after it opened is
+    /// not an answer.
     fn answer(&mut self, answer: SaveAnswer) -> Vec<(ViewportId, ViewportCommand)> {
         assert!(self.app.framework_dialogs.is_open::<UnsavedChangesDialog>(), "no question is showing");
         let w = self.app.unsaved_prompt.as_ref().and_then(|p| p.window).expect("the question names its window");
+        let mut sent = self.frames(2);
+        assert!(self.app.unsaved_prompt.as_ref().is_some_and(|p| p.window == Some(w)), "the question in window {w} waits for its answer");
         let (key, modifiers) = match answer {
             SaveAnswer::Save => (egui::Key::Enter, egui::Modifiers::NONE),
             SaveAnswer::Cancel => (egui::Key::Escape, egui::Modifiers::NONE),
             SaveAnswer::DontSave => (egui::Key::D, egui::Modifiers::COMMAND),
         };
         press(self.viewport(w), key, modifiers);
-        let sent = self.frames(3);
+        sent.extend(self.frames(3));
         assert!(self.app.unsaved_prompt.as_ref().is_none_or(|p| p.window != Some(w)), "the question in window {w} was answered");
         sent
     }

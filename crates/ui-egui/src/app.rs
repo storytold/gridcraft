@@ -206,6 +206,9 @@ impl SheetApp {
         let t0 = now_ms();
         // A script may have switched windows since the last frame.
         self.follow_active_window();
+        // The window this pass draws: a command run in it may switch to another window, which draws
+        // in its own pass.
+        let drawn = self.ui_window();
         // This window's key tip request that waited for this frame (its tab or ribbon was just
         // shown); any other window's request was dropped before it.
         self.ui.keytip_invoke = self.ui.keytip_invoke_next.take();
@@ -274,7 +277,7 @@ impl SheetApp {
         if ctx.viewport_id() == egui::ViewportId::ROOT {
             updates_ui::show(self, &ctx);
         }
-        if self.framework_dialogs_here(&ctx) {
+        if self.framework_dialogs_here(&ctx, drawn) {
             self.run_framework_dialogs(ui);
         }
         self.flush_viewport_commands(&ctx);

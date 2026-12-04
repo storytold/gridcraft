@@ -114,10 +114,12 @@ impl SheetApp {
 
     /// Whether this pass draws [`SheetApp::framework_dialogs`]: the pass of the window the unsaved-changes
     /// question asks about (the window that keeps it, as a GridCraft dialog stays in its window), else the root's.
-    pub(crate) fn framework_dialogs_here(&self, ctx: &egui::Context) -> bool {
+    /// `drawn` is the window the pass began drawing: a question a command in it opened for another window (a quit
+    /// moving on to the next unsaved workbook) shows in that window's own pass, not for a frame in this one.
+    pub(crate) fn framework_dialogs_here(&self, ctx: &egui::Context, drawn: Option<u64>) -> bool {
         let shown = |w: &u64| self.session.window(*w).is_some_and(|w| !w.hidden);
         match self.unsaved_prompt.as_ref().and_then(|p| p.window).filter(shown) {
-            Some(w) => self.ui_window() == Some(w),
+            Some(w) => drawn == Some(w),
             None => ctx.viewport_id() == egui::ViewportId::ROOT,
         }
     }
