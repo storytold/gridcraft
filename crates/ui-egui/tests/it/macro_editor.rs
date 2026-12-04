@@ -715,7 +715,7 @@ fn the_editors_question_is_the_shared_one_and_enter_saves_the_draft() {
     h.run_steps(3);
     assert!(asks_about(&h, &name));
     // The question's buttons are drawn last (the formula bar has a Cancel and the editor a Save).
-    let button = |label: &str| h.get_all_by_role_and_label(egui::Role::Button, label).last().unwrap();
+    let button = |label: &'static str| h.get_all_by_role_and_label(egui::Role::Button, label).last().unwrap();
     let (dont_save, cancel, save) = (button("Don't Save").rect(), button("Cancel").rect(), button("Save").rect());
     // The order the workbook's question and every Craft dialog use on the platform: Save first on
     // Windows; Don't Save, Cancel, Save elsewhere.
