@@ -237,6 +237,25 @@ pub(super) struct TextPlacement<'a> {
     pub limits: (f32, f32),
 }
 
+/// A number wider than its room, set in `face` at `size` (`tw` wide): the text, size and width it prints at.
+///
+/// The PDF sets text in a standard face, whose digits can be wider than the cell's own font's
+/// (Helvetica's against Segoe UI's). A number that fits in its own font, as the grid draws it,
+/// prints a little smaller instead of turning into ####.
+fn fit_number(b: &Block, own_font: &crate::model::Font, face: (Font, f32, TextDirection), text: String, tw: f32, avail: f32) -> (String, f32, f32) {
+    let (font, size, direction) = face;
+    let own = b.measure.map(|m| m(&text, own_font, true) * b.k);
+    if own.is_some_and(|w| w.is_finite() && w <= avail + 0.01) {
+        let size = (size * avail / tw).max(1.0);
+        let tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
+        return (text, size, tw);
+    }
+    let hash = gridcraft_pdf::text_width(font, size, "#").max(0.1);
+    let text = "#".repeat(((avail / hash).floor().max(1.0) as usize).min(255));
+    let tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
+    (text, size, tw)
+}
+
 pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) {
     let TextPlacement { cell: c, look: l, rect, merged, merges, limits } = placement;
     let (x, y, w, h) = rect;
@@ -288,9 +307,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     }
     if is_num && !wrap && tw > avail + 0.01 && !sh.show_formulas {
-        let hash = gridcraft_pdf::text_width(font, size, "#").max(0.1);
-        text = "#".repeat(((avail / hash).floor().max(1.0) as usize).min(255));
-        tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
+        (text, size, tw) = fit_number(b, &st.font, (font, size, direction), text, tw, avail);
     }
     let h_align = text_align(st.align.h, &v, direction, sh.right_to_left);
     let rot = st.align.rotation;

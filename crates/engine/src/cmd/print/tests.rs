@@ -922,7 +922,7 @@ fn picture_copies_across_pages_stay_within_the_image_budget() {
 
     // 64×64 RGB is 12,288 bytes: a 64 KiB budget holds a handful of page copies, not one per page.
     let budget = 64 * 1024;
-    let RenderedPdf { bytes: capped, pages: capped_pages, .. } = render_pdf_with_image_budget(&d.wb, &lays, "t", "", budget).unwrap();
+    let RenderedPdf { bytes: capped, pages: capped_pages, .. } = render_pdf_with_image_budget(&d.wb, &lays, "t", "", budget, None).unwrap();
     assert_eq!(capped_pages, pages, "pages past the budget still print, without the pictures");
     let capped_draws = draws(&capped);
     assert!((1..full_draws / 2).contains(&capped_draws), "{capped_draws} of {full_draws} picture draws kept with a {budget}-byte budget");
@@ -1296,6 +1296,25 @@ fn rotated_wrapped_text_prints_rotated() {
     // Every piece of both headers is rotated, each wrapped along the row height into a few long lines.
     assert_eq!(up + down, blocks.len(), "a header line printed flat: {blocks:?}");
     assert!((1..=3).contains(&up) && (1..=3).contains(&down), "up {up}, down {down}: {blocks:?}");
+}
+
+#[test]
+fn a_number_that_fits_in_its_own_font_prints_instead_of_hashes() {
+    // The PDF's Helvetica has wider digits than many cell fonts (Segoe UI): a time that fits its
+    // column in its own font, as the front end measures it, prints; headless, with no measure,
+    // the standard face decides and it shows ####.
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "10:00"})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 28})).unwrap();
+    let (headless, _) = pdf_of(&mut s, json!({}));
+    assert!(contains(&headless, "(#") && !contains(&headless, "(10:00) Tj"), "Helvetica's 10:00 is wider than the cell");
+    s.text_width = Some(std::sync::Arc::new(|text: &str, font: &gridcraft_model::Font, _| text.chars().count() as f32 * font.size * 0.4));
+    let (measured, _) = pdf_of(&mut s, json!({}));
+    assert!(contains(&measured, "(10:00) Tj") && !contains(&measured, "(#"), "the time fits in its own font");
+    // A number too wide in its own font still shows ####.
+    s.text_width = Some(std::sync::Arc::new(|text: &str, font: &gridcraft_model::Font, _| text.chars().count() as f32 * font.size));
+    let (wide, _) = pdf_of(&mut s, json!({}));
+    assert!(contains(&wide, "(#") && !contains(&wide, "(10:00) Tj"));
 }
 
 #[test]

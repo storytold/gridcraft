@@ -19,6 +19,8 @@ use gridcraft_model::{
 use gridcraft_pdf::{Baseline, Font, Page, PdfDoc, Point, Rect, Rgb, TextDirection};
 use serde_json::{Value as Json, json};
 
+use crate::TextWidth;
+
 use super::{
     CommandSpec, EngineError, Result, Session, bad, bool_param, cmd, edit, f64_param, has_doc, split_sheet, str_param, target_sheet, u32_param,
 };
@@ -119,12 +121,26 @@ const MISSING_ARABIC_FONT: &str = "Some Arabic text could not be drawn in this P
 
 /// Renders laid-out sheets to a PDF.
 pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str) -> Result<RenderedPdf> {
-    render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES)
+    render_pdf_measured(wb, layouts, file, path, None)
+}
+
+/// [`render_pdf`] with the front end's measure of cell text in the cells' own fonts
+/// ([`Session::text_width`]): a number that fits its cell in its own font prints instead of
+/// showing ####, though the PDF's standard face is wider (Helvetica's digits against Segoe UI's).
+pub fn render_pdf_measured(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str, measure: Option<&TextWidth>) -> Result<RenderedPdf> {
+    render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, measure)
 }
 
 /// [`render_pdf`] keeping at most `image_bytes` of picture data in the document (tests lower it
 /// to exercise the cap without building gigabytes of pictures).
-fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str, image_bytes: u64) -> Result<RenderedPdf> {
+fn render_pdf_with_image_budget(
+    wb: &Workbook,
+    layouts: &[SheetLayout],
+    file: &str,
+    path: &str,
+    image_bytes: u64,
+    measure: Option<&TextWidth>,
+) -> Result<RenderedPdf> {
     let mut doc = PdfDoc::new();
     doc.set_image_budget(image_bytes);
     doc.info.title = if wb.props.title.is_empty() { file.to_string() } else { wb.props.title.clone() };
@@ -159,7 +175,7 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
             for (rsi, rs) in rsegs.iter().enumerate() {
                 let mut x = ox + lay.heading_w * k;
                 for (csi, cs) in csegs.iter().enumerate() {
-                    let b = make_block(wb, lay.sheet, sh, *rs, *cs, (x, y), lay);
+                    let b = make_block(wb, sh, *rs, *cs, (x, y), lay, measure);
                     draw_block(pg, &b, lay.settings.gridlines, &mut cf, &mut pics);
                     draw_block_links(pg, &b, page_index, &mut pending_links);
                     printed_blocks.push(PrintedBlock {
@@ -224,7 +240,7 @@ fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
     let path = d.path.clone().unwrap_or_default();
-    let pdf = render_pdf(&d.wb, &lays, &d.display_title(), &path)?;
+    let pdf = render_pdf_measured(&d.wb, &lays, &d.display_title(), &path, s.text_width.as_ref())?;
     if pdf.missing_arabic_font {
         s.ui_requests.push(crate::UiRequest::Message(MISSING_ARABIC_FONT.into()));
     }
