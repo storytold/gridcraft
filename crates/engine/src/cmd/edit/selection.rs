@@ -43,22 +43,17 @@ impl crate::DocState {
             return;
         }
         let cur = self.wb.active_sheet();
-        if self.sheet_selections.len() < self.wb.sheets.len() {
-            self.sheet_selections.resize(self.wb.sheets.len(), crate::Selection::default());
+        // A sheet not visited yet opens as saved with the file, as Excel shows it.
+        while self.sheet_selections.len() < self.wb.sheets.len() {
+            let opening = crate::Selection::opening(self.wb.sheet(self.sheet_selections.len()));
+            self.sheet_selections.push(opening);
         }
         if let Some(slot) = self.sheet_selections.get_mut(cur) {
             *slot = self.selection.clone();
         }
         // View state: set in place, so the workbook is neither copied nor made dirty.
         self.wb.set_active_sheet(i);
-        self.selection = self.sheet_selections.get(i).cloned().unwrap_or_default();
-        // A sheet's first visit starts at A1, which may be part of a merged cell: take it whole,
-        // as a click would (#1348). A selection the sheet remembers comes back as it was.
-        if self.selection == crate::Selection::default()
-            && let Some(sh) = self.wb.sheet(i)
-        {
-            self.selection.expand_merges(sh);
-        }
+        self.selection = self.sheet_selections.get(i).cloned().unwrap_or_else(|| crate::Selection::opening(self.wb.sheet(i)));
     }
 }
 
