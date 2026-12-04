@@ -4,9 +4,9 @@
 
 Each entry is an Excel ribbon or menu command (feature names only). It counts as implemented when GridCraft registers a command with the same id. This measures breadth only; the overall assessment (depth, fidelity, effort) is in [target-app-parity.md](target-app-parity.md).
 
-**Overall: 282 / 296 commands implemented (95.3%).**
+**Overall: 284 / 298 commands implemented (95.3%).**
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 282 yes, 14 no (window 0, os 10, engine-gap 4), 0 partial, 0 unknown.** An implemented command is `headless: yes`: it is in the engine registry that `gridcraft-cli` and the MCP server load. A missing one carries its hand mark from `HEADLESS` in `xtask/src/parity.rs`, or `unknown`.
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 284 yes, 14 no (window 0, os 10, engine-gap 4), 0 partial, 0 unknown.** An implemented command is `headless: yes`: it is in the engine registry that `gridcraft-cli` and the MCP server load. A missing one carries its hand mark from `HEADLESS` in `xtask/src/parity.rs`, or `unknown`.
 
 | Tab | Implemented | Total | Parity |
 |---|---|---|---|
@@ -18,7 +18,7 @@ Each entry is an Excel ribbon or menu command (feature names only). It counts as
 | Formulas | 23 | 23 | 100% |
 | Data | 23 | 28 | 82% |
 | Review | 15 | 18 | 83% |
-| View | 21 | 21 | 100% |
+| View | 23 | 23 | 100% |
 | Automate | 4 | 4 | 100% |
 | Developer | 4 | 4 | 100% |
 | Table Design | 13 | 13 | 100% |
@@ -302,7 +302,7 @@ Missing:
 - `review.translate` Translate (Language): headless: no, reach: os (online translation service)
 - `review.showChanges` Show Changes (Changes): headless: no, reach: os (co-authoring change history service)
 
-## View (21 / 21, 100%)
+## View (23 / 23, 100%)
 
 Implemented:
 
@@ -312,6 +312,8 @@ Implemented:
 - `view.customViews` Custom Views (Workbook Views)
 - `view.ruler` Ruler (Show)
 - `view.formulaBar` Formula Bar (Show)
+- `view.focusCell` Focus Cell (Show)
+- `view.focusCellColor` Focus Cell Color (Show)
 - `view.zoom` Zoom (Zoom)
 - `view.zoom100` 100% (Zoom)
 - `view.zoomToSelection` Zoom to Selection (Zoom)
