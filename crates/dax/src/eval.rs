@@ -1597,8 +1597,13 @@ impl<'a> Evaluator<'a> {
         let mut allowed: BTreeMap<usize, BTreeSet<Vec<ScalarKey>>> = BTreeMap::new();
         for (target_table, positions) in &by_table {
             let source = self.table(*target_table, &ctx.filters);
-            let keys: BTreeSet<Vec<ScalarKey>> =
-                source.rows.iter().map(|row| positions.iter().filter_map(|position| row.get(*position)).map(distinct_key).collect()).collect();
+            // `positions` index the TREATAS arguments, so they are source columns; the target
+            // table's rows must be read at the target column each argument resolved to.
+            let keys: BTreeSet<Vec<ScalarKey>> = source
+                .rows
+                .iter()
+                .map(|row| positions.iter().filter_map(|position| row.get(targets[*position].1)).map(distinct_key).collect())
+                .collect();
             allowed.insert(*target_table, keys);
         }
         let rows = table

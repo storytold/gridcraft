@@ -843,9 +843,17 @@ fn treatas_as_a_table_keeps_target_values_and_lineage() {
     // and COUNTROWS of an empty table is BLANK (the same rule the direct table path applies).
     assert_eq!(eval("COUNTROWS(TREATAS({\"Missing\"}, Sales[Region]))"), Scalar::Blank);
     // 40 never occurs in Sales[Amount], so only the 10 and 20 rows survive the mapping; the
-    // returned table carries the target's values, not the constructor's (which still holds 3).
+    // lookup runs on the target column index, so Amount (column 1) matches even though the
+    // argument sits at position 0 of the target list.
     assert_eq!(eval("COUNTROWS(TREATAS({\"East\"}, Sales[Region]))"), Scalar::Integer(1));
-    assert_eq!(eval("COUNTROWS(TREATAS({10.0, 20.0, 40.0}, Sales[Amount]))"), Scalar::Blank);
+    assert_eq!(eval("COUNTROWS(TREATAS({10.0, 20.0, 40.0}, Sales[Amount]))"), Scalar::Integer(2));
+    // Two targets on one table, both non-leading columns: only the (Amount, Quantity) pairs the
+    // table actually holds survive, so the cross-pair (10, 3) drops out even though each half of
+    // it exists somewhere, and the surviving row is the constructor's (20, 3) under the target
+    // columns' names.
+    let mapped = eval_table("TREATAS(UNION(ROW(\"A\", 10, \"B\", 3), ROW(\"A\", 20, \"B\", 3)), Sales[Amount], Sales[Quantity])");
+    assert_eq!(mapped.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), ["Amount", "Quantity"]);
+    assert_eq!(mapped.rows, vec![vec![Scalar::Integer(20), Scalar::Integer(3)]]);
 }
 
 #[test]
