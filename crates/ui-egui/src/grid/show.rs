@@ -1,7 +1,6 @@
-#[cfg(test)]
 use super::Trace;
 use super::cursor::update_cursor;
-use super::editor::{in_cell_editor, list_picker, validation_arrow};
+use super::editor::{in_cell_editor, list_picker, list_search, validation_arrow};
 use super::geo::Geo;
 use super::interact::{interact, paint_freeze_handles};
 use super::menus::{context_menu, error_check_tag, fill_menu, fill_options_tag, filter_menu, header_menu, object_menu};
@@ -16,18 +15,45 @@ use super::{
 #[cfg(test)]
 use super::{CellRef, Pos2};
 
+/// The line positions and outlines of sheet `si`: the ones built for it before while it is the
+/// same sheet, else built now and kept (see `GridState::lines`).
+fn sheet_lines(app: &mut SheetApp, wb: &Workbook, si: usize) -> Option<super::geo::SheetLines> {
+    let sheet = wb.sheets.get(si)?;
+    if let Some((built_from, lines)) = &app.grid.lines
+        && is_sheet(built_from, wb, si)
+    {
+        return Some(lines.clone());
+    }
+    let lines = super::geo::SheetLines::of(sheet);
+    app.grid.lines = Some((Arc::downgrade(sheet), lines.clone()));
+    Some(lines)
+}
+
+/// Whether `built_from` still is sheet `si` of `wb`, unchanged (see `GridState::lines`).
+fn is_sheet(built_from: &std::sync::Weak<Sheet>, wb: &Workbook, si: usize) -> bool {
+    wb.sheets.get(si).is_some_and(|s| built_from.upgrade().is_some_and(|b| Arc::ptr_eq(&b, s)))
+}
+
+/// The conditional formatting cache kept for sheet `si` while it is unchanged, else a new one.
+fn kept_cf(app: &mut SheetApp, wb: &Workbook, si: usize) -> CfCache {
+    match app.grid.cf.take() {
+        Some((built_from, cf)) if is_sheet(&built_from, wb, si) => cf,
+        _ => CfCache::new(),
+    }
+}
+
 pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     let available = ui.available_rect_before_wrap();
     // A right-to-left sheet has its vertical scrollbar on the left.
     let rtl = app.session.active().and_then(|d| d.wb.active()).is_some_and(|s| s.right_to_left);
-    let bar = 14.0_f32.min(available.width());
+    let bar = vertical_bar_width(app, available);
     let rect = if rtl {
         Rect::from_min_max(pos2(available.left() + bar, available.top()), available.max)
     } else {
         Rect::from_min_max(available.min, pos2(available.right() - bar, available.bottom()))
     };
-    let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+    let resp = ui.allocate_rect(rect, crate::dialogs::grid_sense(app));
     app.grid.rect = Some(rect);
     let Some(d) = app.session.active() else { return };
     let wb: Arc<Workbook> = d.wb.clone();
@@ -45,15 +71,16 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     } else {
         Rect::from_min_max(pos2((rect.left() + ruler).min(rect.right()), (rect.top() + ruler).min(rect.bottom())), rect.max)
     };
+    let Some(lines) = sheet_lines(app, &wb, si) else { return };
     let make_geo = |app: &mut SheetApp, scroll: egui::Vec2| -> Geo {
         if paper {
-            let probe = Geo::new(sh, grid_rect, scroll);
+            let probe = Geo::with_lines(sh, grid_rect, scroll, &lines);
             if let Some(g) = crate::paper_view::grid_for(app, &wb, si, sh, probe.cells.size(), scroll) {
                 let g = crate::paper_view::with_dragged_margin(app, &wb, si, g);
-                return Geo::paged(sh, grid_rect, scroll, g);
+                return Geo::paged_with_lines(sh, grid_rect, scroll, g, &lines);
             }
         }
-        Geo::new(sh, rect, scroll)
+        Geo::with_lines(sh, rect, scroll, &lines)
     };
     // Scrolling.
     let (scroll_delta, zoom_delta, modifiers, now) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers, i.time));
@@ -116,7 +143,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     }
     update_zoom_glide(app, ui, place, sh.zoom, now);
     view.scroll = view.scroll.max(egui::Vec2::ZERO);
-    let (mut max_x, mut max_y) = (sh.col_left(MAX_COLS - 20) as f32, sh.row_top(MAX_ROWS - 40) as f32);
+    let (mut max_x, mut max_y) = (lines.ci.start(MAX_COLS - 20) as f32, lines.ri.start(MAX_ROWS - 40) as f32);
     if paper {
         // Page layout units run past sheet units (margins and gaps); the end is known once the
         // pages reach the last row / column.
@@ -147,7 +174,10 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     painter.rect_filled(rect, 0.0, t.grid_bg);
     // Everything up to the headers is painted in logical (left-to-right) coordinates.
     let mirror_from = painter.add(egui::Shape::Noop);
-    let mut cf = CfCache::new();
+    // A rule over a whole column scans it for its statistics: done once per change of the sheet,
+    // not every frame.
+    let cf_sheet = wb.sheets.get(si).map(Arc::downgrade);
+    let mut cf = kept_cf(app, &wb, si);
     let quads = if geo.paper.is_some() {
         crate::paper_view::paint_pages(
             crate::paper_view::PagePaintInput {
@@ -169,10 +199,13 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
             &mut cf,
         )
     };
+    app.grid.cf = cf_sheet.map(|s| (s, cf));
+    // Page breaks sit on the cells, under objects and the selection, as in Excel.
+    paint_page_breaks(app, &painter.with_clip_rect(geo.cells), &geo, &wb, si, sh, &t);
     // Objects above cells. A hidden object can't stay selected: Delete or the Format pane would act
     // on something the user can't see.
     if crate::chartview::objects_hidden(&wb) {
-        app.selected_chart = None;
+        app.selected_object = None;
     }
     let objects = crate::chartview::paint_objects(app, &painter.with_clip_rect(geo.cells), &geo, &wb, si, sh);
     paint_overlays(OverlayInput {
@@ -212,6 +245,12 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     ui.painter().rect_filled(Rect::from_min_max(pos2(track_x.0, rect.top()), pos2(track_x.1, rect.bottom())), 0.0, t.tab_bar);
     vertical_scrollbar(app, ui, sh, &geo, track_x, max_y, &t);
     update_clipboard_repaint(app, ui, now);
+}
+
+/// The vertical scroll bar's width: none when the workbook hides it (File › Options ›
+/// Display options for this workbook), and the grid takes its room.
+fn vertical_bar_width(app: &SheetApp, available: Rect) -> f32 {
+    if app.session.active().is_none_or(|d| d.wb.view.show_vertical_scroll) { 14.0_f32.min(available.width()) } else { 0.0 }
 }
 
 fn vertical_scroll_track(available: Rect, grid: Rect, rtl: bool) -> (f32, f32) {
@@ -323,6 +362,7 @@ impl<F: Fn(&mut SheetApp, egui::Vec2) -> Geo> ActiveCellVisibility<'_, F> {
 }
 
 fn show_grid_interactions(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &Geo, sh: &Sheet, wb: &Workbook) {
+    let window = app.session.active_window();
     let previous_popups = (app.grid.filter_menu, app.grid.list_picker, app.grid.header_menu, app.grid.fill_menu);
     // A pan the grid never saw end (it was hidden mid-drag) must not swallow the next press.
     if app.grid.touch_pan && !resp.dragged() && !resp.drag_stopped() {
@@ -337,11 +377,21 @@ fn show_grid_interactions(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Re
         crate::paper_view::interact(app, ui, resp, geo, sh, wb);
         interact(app, ui, resp, geo, sh, wb);
     }
+    // A form button can switch windows and swap GridState; the old popup and geometry belong to the outgoing window.
+    if app.session.active_window() != window {
+        return;
+    }
+    if previous_popups.0 != app.grid.filter_menu && previous_popups.0.is_some() {
+        app.grid.filter_checks = None;
+        app.grid.filter_search.clear();
+        app.grid.filter_buttons.clear();
+    }
     update_cursor(app, ui, resp, geo, sh);
     crate::text_box::show(app, ui, geo, sh);
     if app.editor.as_ref().is_some_and(|e| !e.from_formula_bar) {
         in_cell_editor(app, ui, geo, sh, wb);
     }
+    list_search(app, ui, geo, sh);
     filter_menu(app, ui, geo, previous_popups.0 == app.grid.filter_menu);
     list_picker(app, ui, geo, previous_popups.1 == app.grid.list_picker);
     header_menu(app, ui, previous_popups.2 == app.grid.header_menu);
@@ -350,6 +400,7 @@ fn show_grid_interactions(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Re
     fill_options_tag(app, ui, geo, sh);
     object_menu(app, ui);
     error_check_tag(app, ui, geo, sh);
+    crate::quick_analysis::show(app, ui, geo, sh);
 }
 
 fn update_zoom_glide(app: &mut SheetApp, ui: &egui::Ui, place: (u64, usize), zoom: u16, now: f64) {
@@ -358,7 +409,9 @@ fn update_zoom_glide(app: &mut SheetApp, ui: &egui::Ui, place: (u64, usize), zoo
         let glides = app.ui.animations && ui.ctx().global_style().animation_time > 0.0 && !app.shots.in_flight();
         let share = egui::emath::exponential_smooth_factor(0.9, 0.1, ui.input(|i| i.stable_dt).min(0.1));
         let z = if glides { zoom_glide_step(shown, to, share) } else { to };
+        let from = Trace::key(app);
         let _ = app.session.run("view.zoom", json!({"percent": z}));
+        Trace::keep_through_zoom(app, from);
         zooming.glide = (z != to).then_some((to, z));
         ui.ctx().request_repaint();
     }
@@ -403,7 +456,19 @@ fn paint_panes(input: PanesInput<'_>, cf: &mut CfCache) -> Vec<PaneQuad> {
             continue;
         }
         let p = painter.with_clip_rect(*clip);
-        paint_quadrant(QuadrantPaint { painter: &p, geo, workbook: wb, sheet_index: si, sheet: sh, rows: *rows, cols: *cols, cf, tokens: t });
+        let active_row = app.ui.highlight_active_row.then_some(sel.active.row);
+        paint_quadrant(QuadrantPaint {
+            painter: &p,
+            geo,
+            workbook: wb,
+            sheet_index: si,
+            sheet: sh,
+            rows: *rows,
+            cols: *cols,
+            cf,
+            tokens: t,
+            active_row,
+        });
         paint_selection(SelectionPaintInput { painter: &p, geo, sheet: sh, selection: sel, outline, tokens: t, app, rows: *rows, cols: *cols });
     }
     // Freeze lines.
@@ -419,13 +484,17 @@ fn paint_panes(input: PanesInput<'_>, cf: &mut CfCache) -> Vec<PaneQuad> {
 /// The worksheet is painted virtually, so it needs its own scrollbar rather than a
 /// ScrollArea containing all million rows. Keep the scroll extent stable during a drag.
 fn vertical_scrollbar(app: &mut SheetApp, ui: &mut egui::Ui, sh: &Sheet, geo: &Geo, track_x: (f32, f32), limit: f32, t: &Tokens) {
+    // A workbook that hides its vertical scroll bar leaves it no width.
+    if track_x.1 <= track_x.0 {
+        return;
+    }
     let track = Rect::from_min_max(pos2(track_x.0, geo.cells.top() + geo.frozen_h), pos2(track_x.1, geo.cells.bottom()));
     if track.height() <= 0.0 || track.width() <= 0.0 {
         return;
     }
     let visible = track.height() / geo.z;
     let scroll = app.view().scroll.y;
-    let last = sh.used_range().map(|r| r.end.row.saturating_add(10)).unwrap_or(100).clamp(100, MAX_ROWS - 1);
+    let last = geo.used.map(|r| r.end.row.saturating_add(10)).unwrap_or(100).clamp(100, MAX_ROWS - 1);
     let content = geo.scroll_top_of(sh, last);
     let extent = (content - visible).max(scroll).max(0.0).min(limit);
     let id = ui.scope_id().with("vscroll");
@@ -478,7 +547,7 @@ pub(crate) fn horizontal_scrollbar(app: &mut SheetApp, ui: &mut egui::Ui, track:
     let Some(sh) = wb.active() else { return };
     let visible = ((geo.cells.width() - geo.frozen_w) / geo.z).max(0.0);
     let scroll = app.view().scroll.x;
-    let last = sh.used_range().map(|r| r.end.col.saturating_add(10)).unwrap_or(26).clamp(26, MAX_COLS - 1);
+    let last = geo.used.map(|r| r.end.col.saturating_add(10)).unwrap_or(26).clamp(26, MAX_COLS - 1);
     let content = geo.scroll_left_of(sh, last);
     let extent = (content - visible).max(scroll).max(0.0);
     let id = ui.scope_id().with("hscroll");
@@ -551,7 +620,7 @@ pub(crate) fn paint_headers(
     for (rows, cols, clip) in quads {
         let pc = p.with_clip_rect(Rect::from_min_max(pos2(clip.left(), top.top()), pos2(clip.right(), top.bottom())));
         if cols.0 <= cols.1 {
-            for c in cols.0..=cols.1 {
+            for c in geo.shown_cols(cols.0, cols.1) {
                 if !done_cols.insert((c, clip.left() as i32)) {
                     continue;
                 }
@@ -592,7 +661,7 @@ pub(crate) fn paint_headers(
         }
         let pr = p.with_clip_rect(Rect::from_min_max(pos2(left.left(), clip.top()), pos2(left.right(), clip.bottom())));
         if rows.0 <= rows.1 {
-            for rr in rows.0..=rows.1 {
+            for rr in geo.shown_rows(rows.0, rows.1) {
                 if !done_rows.insert((rr, clip.top() as i32)) {
                     continue;
                 }
@@ -714,7 +783,7 @@ pub(crate) fn paint_overlays(input: OverlayInput<'_>) {
         );
     }
     // Hyperlink tooltip.
-    if let Some(h) = hover.and_then(|c| sh.hyperlinks.get(&c))
+    if let Some(h) = hover.and_then(|c| gridcraft_engine::links::cell_link(wb, si, c))
         && app.editor.is_none()
     {
         let tip = h.tooltip.clone().unwrap_or_else(|| format!("{}\nClick once to follow. Click and hold to select this cell.", h.target));
@@ -725,35 +794,96 @@ pub(crate) fn paint_overlays(input: OverlayInput<'_>) {
     if let Some(o) = &app.grid.macro_overlay {
         crate::macro_editor::paint_overlay(p, geo, sh, o);
     }
-    // Trace precedents / dependents arrows.
+    // Trace Precedents, Trace Dependents and Trace Error arrows.
     if let Some(trace) = &app.grid.trace
         && app.session.active().is_some_and(|d| d.uid == trace.uid && d.revision == trace.revision)
-        && trace.sheet == si
-        && let Some(items) = trace.items.as_array()
     {
-        let blue = Color32::from_rgb(0x1F, 0x5F, 0xC9);
-        let active = geo.cell_rect(sh, trace.cell).center();
-        for it in items {
-            if it["sheet"].as_str().is_some_and(|s| !s.eq_ignore_ascii_case(&sh.name)) {
-                continue;
-            }
-            let target = it["range"].as_str().or(it["cell"].as_str()).and_then(RangeRef::parse);
-            let Some(t) = target else { continue };
-            let tr = geo.range_rect(sh, t);
-            if !t.is_single() {
-                for pane in geo.range_panes(t) {
-                    p.with_clip_rect(pane.intersect(p.clip_rect())).rect_stroke(tr, 0.0, Stroke::new(1.5, blue), StrokeKind::Inside);
+        let t = Tokens::get(p.ctx());
+        let clip = p.clip_rect();
+        for a in trace.arrows.iter().filter(|a| a.from.0 == si && a.to.0 == si) {
+            let colour = if a.error { t.sheet_trace_error } else { t.sheet_trace_arrow };
+            let (fr, tr) = (geo.range_rect(sh, a.from.1), geo.range_rect(sh, a.to.1));
+            for (range, rect) in [(a.from.1, fr), (a.to.1, tr)] {
+                if !range.is_single() {
+                    for pane in geo.range_panes(range) {
+                        p.with_clip_rect(pane.intersect(clip)).rect_stroke(rect, 0.0, Stroke::new(1.5, colour), StrokeKind::Inside);
+                    }
                 }
             }
-            let (from, to) = if it.get("range").is_some() { (tr.center(), active) } else { (active, tr.center()) };
-            p.line_segment([from, to], Stroke::new(1.5, blue));
-            p.circle_filled(from, 3.0, blue);
+            let (from, to) = (fr.center(), tr.center());
+            // An arrow wholly out of view costs nothing (a long Trace Error chain has thousands),
+            // and one from a cell to itself has no direction.
+            if !Rect::from_two_pos(from, to).expand(9.0).intersects(clip) || from.distance(to) < 1.0 {
+                continue;
+            }
+            p.line_segment([from, to], Stroke::new(1.5, colour));
+            p.circle_filled(from, 3.0, colour);
             let d = (to - from).normalized();
             let n = vec2(-d.y, d.x);
-            p.add(egui::Shape::convex_polygon(vec![to, to - d * 9.0 + n * 4.0, to - d * 9.0 - n * 4.0], blue, Stroke::NONE));
+            p.add(egui::Shape::convex_polygon(vec![to, to - d * 9.0 + n * 4.0, to - d * 9.0 - n * 4.0], colour, Stroke::NONE));
         }
     }
     let _ = (wb, si);
+}
+
+/// Normal view with Show page breaks on: Excel's dashed lines where each page ends. The
+/// pagination is the printing one (`layout_sheet`, no PDF), cached per (doc uid, revision, sheet)
+/// and computed only while the lines are shown. Other views draw nothing here.
+fn paint_page_breaks(app: &mut SheetApp, p: &Painter, geo: &Geo, wb: &Workbook, si: usize, sh: &Sheet, t: &Tokens) {
+    if sh.view != gridcraft_engine::model::SheetViewMode::Normal || !sh.show_page_breaks || geo.paper.is_some() {
+        return;
+    }
+    let Some(d) = app.session.active() else { return };
+    let key = (d.uid, d.revision, si);
+    if app.grid.page_breaks.as_ref().is_none_or(|(k, ..)| *k != key) {
+        use gridcraft_engine::cmd::print::{PrintOptions, layout_sheet, page_break_bands};
+        let bands = layout_sheet(wb, si, &PrintOptions::default(), None).map(|l| page_break_bands(sh, &l)).unwrap_or_default();
+        app.grid.page_breaks = Some((key, bands.0, bands.1));
+    }
+    let Some((_, rows, cols)) = &app.grid.page_breaks else { return };
+    let stroke = Stroke::new(1.0, t.page_break);
+    for seg in page_break_lines(sh, geo, rows, cols, p.clip_rect()) {
+        p.extend(egui::Shape::dashed_line(&seg, stroke, BREAK_DASH, BREAK_GAP));
+    }
+}
+
+const BREAK_DASH: f32 = 3.0;
+const BREAK_GAP: f32 = 2.0;
+
+/// The dashed lines of `paint_page_breaks`, in grid coordinates: one after the last column of
+/// each page column and one after the last row of each page row, across the printed extent.
+/// The final band has been extended to its page capacity for the editing overlay. A
+/// line scrolled under a frozen pane is left out, and the extent starts below / right of the
+/// frozen panes when the printed cells do. Lines are cut to `clip` (a dashed line costs a shape
+/// per dash, and the extent of a long list is far taller than the screen); a cut start moves to
+/// the next dash boundary of the whole line, so the dashes don't crawl while scrolling.
+fn page_break_lines(sh: &Sheet, geo: &Geo, rows: &[(u32, u32)], cols: &[(u32, u32)], clip: Rect) -> Vec<[egui::Pos2; 2]> {
+    let (Some(r0), Some(r1), Some(c0), Some(c1)) = (rows.first(), rows.last(), cols.first(), cols.last()) else { return vec![] };
+    let pane_top = geo.cells.top() + geo.frozen_h;
+    let pane_left = geo.cells.left() + geo.frozen_w;
+    let period = BREAK_DASH + BREAK_GAP;
+    // The first dash boundary of the whole line at or past `edge`.
+    let cut = |start: f32, edge: f32| if start < edge { start + ((edge - start) / period).ceil() * period } else { start };
+    let top = cut(geo.y(sh, r0.0), if r0.0 >= geo.fr { pane_top.max(clip.top()) } else { clip.top() });
+    let left = cut(geo.x(sh, c0.0), if c0.0 >= geo.fc { pane_left.max(clip.left()) } else { clip.left() });
+    let frozen_bottom = if r0.0 < geo.fr { geo.y_end(sh, r1.1.min(geo.fr - 1)) } else { f32::NEG_INFINITY };
+    let frozen_right = if c0.0 < geo.fc { geo.x_end(sh, c1.1.min(geo.fc - 1)) } else { f32::NEG_INFINITY };
+    let bottom = geo.y_end(sh, r1.1).max(frozen_bottom).min(clip.bottom());
+    let right = geo.x_end(sh, c1.1).max(frozen_right).min(clip.right());
+    let mut out = Vec::new();
+    for &(_, last) in cols {
+        let x = geo.x_end(sh, last);
+        if (last < geo.fc || x >= pane_left) && (clip.left()..=clip.right()).contains(&x) && bottom > top {
+            out.push([pos2(x, top), pos2(x, bottom)]);
+        }
+    }
+    for &(_, last) in rows {
+        let y = geo.y_end(sh, last);
+        if (last < geo.fr || y >= pane_top) && (clip.top()..=clip.bottom()).contains(&y) && right > left {
+            out.push([pos2(left, y), pos2(right, y)]);
+        }
+    }
+    out
 }
 
 fn paint_pages(app: &mut SheetApp, p: &Painter, geo: &Geo, sh: &Sheet) {
@@ -840,29 +970,56 @@ mod trace_arrow_tests {
         app.grid.trace = Trace::new(app, r);
     }
 
-    /// The arrows `paint_overlays` draws on the active sheet, as (tail, head) points.
-    fn arrows(app: &mut SheetApp) -> (Geo, Vec<(Pos2, Pos2)>) {
+    /// The lines `paint_overlays` draws on the active sheet scrolled by `scroll`, as (tail, head)
+    /// points in the colour given.
+    fn lines_in(app: &mut SheetApp, colour: Color32, scroll: egui::Vec2) -> (Geo, Vec<(Pos2, Pos2)>) {
         let d = app.session.active().unwrap();
         let (wb, si, sel) = (d.wb.clone(), d.wb.active_sheet(), d.selection.clone());
         let sh = wb.sheet(si).unwrap();
-        let geo = Geo::new(sh, Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0)), vec2(0.0, 0.0));
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0));
+        let geo = Geo::new(sh, screen, scroll);
         let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
             let p = ui.painter().clone();
             paint_overlays(OverlayInput { app, ui, painter: &p, geo: &geo, workbook: &wb, sheet_index: si, sheet: sh, selection: &sel });
         });
         // No renderer consumes the font atlas upload here.
         out.textures_delta.clear();
-        let blue = Color32::from_rgb(0x1F, 0x5F, 0xC9);
         let mut lines = Vec::new();
         for s in out.shapes {
             if let egui::Shape::LineSegment { points, stroke } = s.shape
-                && stroke.color == blue
+                && stroke.color == colour
             {
                 lines.push((points[0], points[1]));
             }
         }
         (geo, lines)
+    }
+
+    /// The precedent and dependent arrows `paint_overlays` draws on the active sheet.
+    fn arrows(app: &mut SheetApp) -> (Geo, Vec<(Pos2, Pos2)>) {
+        lines_in(app, Tokens::light().sheet_trace_arrow, vec2(0.0, 0.0))
+    }
+
+    /// The arrows Trace Error draws between cells showing the error.
+    fn error_arrows(app: &mut SheetApp) -> (Geo, Vec<(Pos2, Pos2)>) {
+        lines_in(app, Tokens::light().sheet_trace_error, vec2(0.0, 0.0))
+    }
+
+    /// Cell centres for an arrow from `from` to `to`.
+    fn link(app: &SheetApp, geo: &Geo, from: &str, to: &str) -> (Pos2, Pos2) {
+        (center(app, geo, from), center(app, geo, to))
+    }
+
+    /// The H column of the sheet measured in Excel, H4 selected: Trace Error on H4 leads to H2,
+    /// whose own reference H1 has no error.
+    fn h_column() -> SheetApp {
+        let mut app = app();
+        for (c, v) in [("E1", "10"), ("H1", "0"), ("H2", "=10/H1"), ("H3", "=H2+E1"), ("H4", "=H3*1")] {
+            app.run("cell.set", json!({"cell": c, "input": v})).unwrap();
+        }
+        select(&mut app, "H4");
+        app
     }
 
     fn center(app: &SheetApp, geo: &Geo, cell: &str) -> Pos2 {
@@ -944,5 +1101,217 @@ mod trace_arrow_tests {
         let revisions: Vec<u64> = app.session.documents().iter().map(|d| d.revision).collect();
         assert_eq!(revisions[0], revisions[1]);
         assert!(arrows(&mut app).1.is_empty(), "Book1's arrows are not drawn on Book2");
+    }
+
+    #[test]
+    fn precedent_arrows_stay_through_a_zoom() {
+        let mut app = app();
+        app.run("home.insertSheet", json!({"name": "Two"})).unwrap();
+        app.run("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        app.run("cell.set", json!({"cell": "B2", "input": "1"})).unwrap();
+        app.run("cell.set", json!({"cell": "F7", "input": "=B2"})).unwrap();
+        select(&mut app, "F7");
+        trace(&mut app, "formulas.tracePrecedents");
+        app.run("view.zoom", json!({"percent": 75})).unwrap();
+        let (geo, lines) = arrows(&mut app);
+        assert_eq!(lines, [(center(&app, &geo, "B2"), center(&app, &geo, "F7"))], "#3097");
+        // Zooming another sheet leaves them too, and they are back on returning to their sheet.
+        app.run("sheet.activate", json!({"sheet": "Two"})).unwrap();
+        app.run("view.zoom", json!({"percent": 200})).unwrap();
+        assert!(arrows(&mut app).1.is_empty());
+        app.run("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        let (geo, lines) = arrows(&mut app);
+        assert_eq!(lines, [(center(&app, &geo, "B2"), center(&app, &geo, "F7"))]);
+    }
+
+    #[test]
+    fn trace_error_draws_the_links_to_the_source_in_the_error_colour() {
+        let mut app = h_column();
+        trace(&mut app, "formulas.traceError");
+        select(&mut app, "A1");
+        let (geo, red) = error_arrows(&mut app);
+        assert_eq!(red, [link(&app, &geo, "H2", "H3"), link(&app, &geo, "H3", "H4")], "H2 → H3 → H4, from the source outwards");
+        let (geo, blue) = arrows(&mut app);
+        assert_eq!(blue, [link(&app, &geo, "H1", "H2")], "the source's own reference, like a precedent arrow; none from E1");
+        assert_ne!(Tokens::light().sheet_trace_error, Tokens::light().sheet_trace_arrow);
+    }
+
+    #[test]
+    fn trace_error_boxes_a_range_feeding_the_source() {
+        let mut app = app();
+        for (c, v) in [("A2", "5"), ("J1", "=XLOOKUP(99,A2:A3,A2:A3)"), ("J2", "=J1")] {
+            app.run("cell.set", json!({"cell": c, "input": v})).unwrap();
+        }
+        select(&mut app, "J2");
+        trace(&mut app, "formulas.traceError");
+        let (geo, red) = error_arrows(&mut app);
+        assert_eq!(red, [link(&app, &geo, "J1", "J2")]);
+        let d = app.session.active().unwrap();
+        let range = geo.range_rect(d.wb.sheet(0).unwrap(), RangeRef::parse("A2:A3").unwrap());
+        let (_, blue) = arrows(&mut app);
+        assert_eq!(blue, [(range.center(), center(&app, &geo, "J1"))], "one arrow from the middle of A2:A3, not two");
+    }
+
+    #[test]
+    fn remove_arrows_and_edits_clear_trace_error_arrows() {
+        let mut app = h_column();
+        trace(&mut app, "formulas.traceError");
+        assert_eq!(error_arrows(&mut app).1.len(), 2);
+        // What the ribbon's Remove Arrows button does.
+        app.grid.trace = None;
+        assert!(error_arrows(&mut app).1.is_empty() && arrows(&mut app).1.is_empty());
+        trace(&mut app, "formulas.traceError");
+        app.run("cell.set", json!({"cell": "H1", "input": "2"})).unwrap();
+        assert!(error_arrows(&mut app).1.is_empty(), "a change to the workbook removes them");
+    }
+
+    #[test]
+    fn trace_error_arrows_follow_the_zoom() {
+        let mut app = h_column();
+        trace(&mut app, "formulas.traceError");
+        let (_, before) = error_arrows(&mut app);
+        for id in ["view.zoom", "view.zoom100", "view.zoomToSelection"] {
+            app.run(id, json!({"percent": 150, "viewWidth": 1200.0, "viewHeight": 800.0})).unwrap();
+        }
+        app.run("view.zoom", json!({"percent": 150})).unwrap();
+        let (geo, red) = error_arrows(&mut app);
+        assert_eq!(red, [link(&app, &geo, "H2", "H3"), link(&app, &geo, "H3", "H4")], "still there after zooming: {red:?}");
+        let length = |(a, b): (Pos2, Pos2)| a.distance(b);
+        assert!((length(red[0]) / length(before[0]) - 1.5).abs() < 0.05, "1.5 times as long at 150%: {red:?} {before:?}");
+        assert_eq!(arrows(&mut app).1.len(), 1);
+        // Undoing the zoom is an edit like any other.
+        app.run("edit.undo", json!({})).unwrap();
+        assert!(error_arrows(&mut app).1.is_empty());
+    }
+
+    #[test]
+    fn trace_error_arrows_stay_on_the_sheets_they_link() {
+        let mut app = app();
+        app.run("home.insertSheet", json!({"name": "Two"})).unwrap();
+        for (c, v) in [("A1", "=1/0"), ("A2", "=A1")] {
+            app.run("cell.set", json!({"cell": c, "input": v})).unwrap();
+        }
+        app.run("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        for (c, v) in [("B1", "=Two!A2"), ("C1", "=B1")] {
+            app.run("cell.set", json!({"cell": c, "input": v})).unwrap();
+        }
+        select(&mut app, "C1");
+        trace(&mut app, "formulas.traceError");
+        let (geo, red) = error_arrows(&mut app);
+        assert_eq!(red, [link(&app, &geo, "B1", "C1")], "Two!A2 → B1 crosses sheets and isn't drawn");
+        app.run("sheet.activate", json!({"sheet": "Two"})).unwrap();
+        let (geo, red) = error_arrows(&mut app);
+        assert_eq!(red, [link(&app, &geo, "A1", "A2")], "the part of the chain on Two shows there");
+    }
+
+    #[test]
+    fn a_long_chain_paints_only_the_arrows_in_view() {
+        let mut app = app();
+        let formulas: Vec<[String; 1]> = (1..=3000).map(|r| [if r == 1 { "=1/0".to_string() } else { format!("=A{}", r - 1) }]).collect();
+        app.run("range.setValues", json!({"range": "A1", "values": formulas})).unwrap();
+        select(&mut app, "A3000");
+        trace(&mut app, "formulas.traceError");
+        assert_eq!(app.grid.trace.as_ref().map(|t| t.arrows.len()), Some(2999));
+        let colour = Tokens::light().sheet_trace_error;
+        let (geo, top) = lines_in(&mut app, colour, vec2(0.0, 0.0));
+        assert!((30..=60).contains(&top.len()), "the rows on screen: {}", top.len());
+        assert_eq!(top.first().copied(), Some(link(&app, &geo, "A1", "A2")));
+        let (_, further) = lines_in(&mut app, colour, vec2(0.0, 20.0 * 1500.0));
+        assert!((30..=60).contains(&further.len()), "{}", further.len());
+    }
+}
+
+#[cfg(test)]
+mod page_break_tests {
+    use super::*;
+    use gridcraft_engine::model::{DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT};
+
+    /// Two pages across and two down, with a hidden row inside the first page row: the lines sit
+    /// after columns E and J and after rows 10 and 20, and the hidden row takes no height.
+    #[test]
+    fn page_breaks_follow_the_page_bands_in_both_directions() {
+        let mut sh = Sheet::new("S");
+        sh.rows.entry(4).or_default().hidden = true;
+        let geo = Geo::new(&sh, Rect::from_min_size(pos2(0.0, 0.0), vec2(2000.0, 2000.0)), vec2(0.0, 0.0));
+        let (x0, y0, z) = (geo.cells.left(), geo.cells.top(), geo.z);
+        let (w, h) = (DEFAULT_COL_WIDTH * z, DEFAULT_ROW_HEIGHT * z);
+        let lines = page_break_lines(&sh, &geo, &[(0, 9), (10, 19)], &[(0, 4), (5, 9)], geo.cells);
+        let (bottom, right) = (y0 + 19.0 * h, x0 + 10.0 * w);
+        let expect = [
+            [pos2(x0 + 5.0 * w, y0), pos2(x0 + 5.0 * w, bottom)],
+            [pos2(right, y0), pos2(right, bottom)],
+            [pos2(x0, y0 + 9.0 * h), pos2(right, y0 + 9.0 * h)],
+            [pos2(x0, bottom), pos2(right, bottom)],
+        ];
+        assert_eq!(lines.len(), expect.len(), "{lines:?}");
+        for (got, want) in lines.iter().zip(expect) {
+            for (g, w) in got.iter().zip(want) {
+                assert!((g.x - w.x).abs() < 0.01 && (g.y - w.y).abs() < 0.01, "{lines:?}");
+            }
+        }
+        assert!(page_break_lines(&sh, &geo, &[], &[(0, 4)], geo.cells).is_empty(), "no pages, no lines");
+    }
+
+    /// Frozen rows: a page break scrolled up under them is not drawn over the frozen rows, and the
+    /// vertical lines start below them.
+    #[test]
+    fn page_breaks_scrolled_under_frozen_rows_are_hidden() {
+        let mut sh = Sheet::new("S");
+        sh.freeze = Some((3, 0));
+        let geo = Geo::new(&sh, Rect::from_min_size(pos2(0.0, 0.0), vec2(2000.0, 2000.0)), vec2(0.0, 10.0 * DEFAULT_ROW_HEIGHT));
+        let pane_top = geo.cells.top() + geo.frozen_h;
+        let lines = page_break_lines(&sh, &geo, &[(5, 9), (10, 40)], &[(5, 9)], geo.cells);
+        let horizontal: Vec<_> = lines.iter().filter(|l| l[0].y == l[1].y).collect();
+        assert_eq!(horizontal.len(), 1, "the break after row 10 is under the frozen rows: {lines:?}");
+        assert!(horizontal[0][0].y > pane_top);
+        let vertical: Vec<_> = lines.iter().filter(|l| l[0].x == l[1].x).collect();
+        assert_eq!(vertical.len(), 1);
+        let start = vertical[0][0].y;
+        assert!(start >= pane_top && start < pane_top + BREAK_DASH + BREAK_GAP, "starts below the frozen rows: {start} vs {pane_top}");
+    }
+
+    #[test]
+    fn page_break_at_freeze_boundary_stays_on_frozen_edge() {
+        let mut sh = Sheet::new("S");
+        sh.freeze = Some((3, 2));
+        let geo = Geo::new(&sh, Rect::from_min_size(pos2(0.0, 0.0), vec2(2000.0, 2000.0)), vec2(200.0, 200.0));
+        let lines = page_break_lines(&sh, &geo, &[(0, 2)], &[(0, 1)], geo.cells);
+        assert!(lines.iter().any(|line| line[0].y == geo.cells.top() + geo.frozen_h && line[1].y == line[0].y));
+        assert!(lines.iter().any(|line| line[0].x == geo.cells.left() + geo.frozen_w && line[1].x == line[0].x));
+    }
+
+    #[test]
+    fn scrolled_past_print_extent_keeps_frozen_portion_of_breaks() {
+        let mut sh = Sheet::new("S");
+        sh.freeze = Some((3, 2));
+        let geo = Geo::new(&sh, Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 1000.0)), vec2(2000.0, 2000.0));
+        let lines = page_break_lines(&sh, &geo, &[(0, 1), (2, 9)], &[(0, 0), (1, 9)], geo.cells);
+        assert!(lines.iter().any(|line| line[0].x == line[1].x && line[1].y >= geo.cells.top() + geo.frozen_h));
+        assert!(lines.iter().any(|line| line[0].y == line[1].y && line[1].x >= geo.cells.left() + geo.frozen_w));
+    }
+
+    /// A 100,000-row print extent scrolled to its middle: every line is cut to the visible cells
+    /// (a dashed line is one shape per dash), and the cut keeps the dash phase of the whole line.
+    #[test]
+    fn page_breaks_are_cut_to_the_visible_cells() {
+        let sh = Sheet::new("S");
+        let geo = Geo::new(&sh, Rect::from_min_size(pos2(0.0, 0.0), vec2(2000.0, 2000.0)), vec2(0.0, 50_001.0 * DEFAULT_ROW_HEIGHT));
+        let rows: Vec<(u32, u32)> = (0..2000).map(|i| (i * 50, i * 50 + 49)).collect();
+        let lines = page_break_lines(&sh, &geo, &rows, &[(0, 4), (5, 9)], geo.cells);
+        let horizontal = lines.iter().filter(|l| l[0].y == l[1].y).count();
+        assert!(horizontal > 0 && horizontal < 10, "only the breaks on screen: {horizontal}");
+        assert_eq!(lines.len() - horizontal, 2);
+        for l in &lines {
+            for pt in l {
+                assert!(geo.cells.expand(BREAK_DASH + BREAK_GAP).contains(*pt), "{pt:?} outside {:?}", geo.cells);
+            }
+        }
+        let full_top = geo.y(&sh, 0);
+        let vertical = lines.iter().find(|l| l[0].x == l[1].x).unwrap();
+        // 50,001 rows above at 16 px each put the view's top 1 px past a dash boundary of the whole
+        // line: the cut line starts at the next boundary, 4 px down (`max` would start it at the top).
+        assert!((vertical[0].y - (geo.cells.top() + 4.0)).abs() < 0.15, "{:?} vs {}", vertical[0], geo.cells.top());
+        let phase = (vertical[0].y - full_top) % (BREAK_DASH + BREAK_GAP);
+        assert!(phase.abs() < 0.15 || (BREAK_DASH + BREAK_GAP - phase).abs() < 0.15, "phase {phase}");
     }
 }
