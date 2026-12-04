@@ -1515,3 +1515,68 @@ mod launch_control {
         assert!(replies[1].is_ok(), "{:?}", replies[1]);
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod agent_input_frames {
+    use super::agents_support::*;
+    use super::*;
+
+    /// One desktop frame: the agent's queued input goes into the raw input, then `logic` and `ui`
+    /// run as the desktop app runs them (`SheetApp::with_agent_input`).
+    fn frame(app: &mut SheetApp, ctx: &egui::Context) {
+        let mut raw = raw_of(egui::vec2(1200.0, 800.0));
+        app.raw_input_hook(ctx, &mut raw);
+        app.with_agent_input(|app| app.logic(ctx));
+        let _ = ui_pass(ctx, raw, |ui| app.with_agent_input(|app| app.ui(ui)));
+    }
+
+    /// Text an agent types into the grid is applied by later UI passes. AutoSave doesn't write
+    /// that change outside the agent folders: not while the input is still being applied, and not
+    /// after the queue has emptied.
+    #[test]
+    fn autosave_keeps_an_agents_typed_input_inside_its_folders() {
+        let dir = temp("typed");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&mut app, &ctx);
+        }
+        let replies = agent_calls(
+            &mut app,
+            &ctx,
+            &dir,
+            vec![
+                ("engine.execute", json!({"command": "selection.set", "params": {"range": "C3"}})),
+                ("ui.text", json!({"text": "typed by the agent"})),
+                ("ui.key", json!({"key": "Enter"})),
+            ],
+        );
+        assert!(replies.iter().all(Result::is_ok), "{replies:?}");
+        let mut applied = false;
+        for _ in 0..40 {
+            app.grid.last_autosave = f64::MIN;
+            frame(&mut app, &ctx);
+            assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote the agent's typed input outside its folders");
+            applied |= app.run("cell.get", json!({"cell": "C3"})).is_ok_and(|c| c["input"] == json!("typed by the agent"));
+            if applied && app.synthetic.is_empty() && !app.synthetic_pending && app.agent_input.is_none() {
+                break;
+            }
+        }
+        assert!(applied, "the typed input must reach the cell through the UI passes");
+        assert!(app.agent_input.is_none(), "the queue emptied and the frames are the person's again");
+        // After the queue emptied, AutoSave still keeps the agent's change inside its folders.
+        for _ in 0..3 {
+            app.grid.last_autosave = f64::MIN;
+            frame(&mut app, &ctx);
+        }
+        assert_eq!(std::fs::read(&outside).unwrap(), saved);
+        assert!(app.session.active().unwrap().is_dirty());
+    }
+}

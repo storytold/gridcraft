@@ -68,11 +68,11 @@ impl eframe::App for App {
             apple_events::poll(&self.apple_events, &mut self.app, ctx);
         }
         // While input an agent sent is being applied, the passes run with the agent folders.
-        let agent_input = self.app.agent_input.clone();
-        gridcraft_engine::file_access::confine(agent_input.as_ref(), || {
-            self.app.logic(ctx);
-            self.windows.logic(&mut self.app, ctx);
-            self.app.close_path(ctx);
+        let windows = &mut self.windows;
+        self.app.with_agent_input(|app| {
+            app.logic(ctx);
+            windows.logic(app, ctx);
+            app.close_path(ctx);
         });
     }
     /// Forwards raw input to the shared app, then opens every non-empty dropped file path as a workbook.
@@ -88,8 +88,8 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         gridcraft_ui_egui::framework::before_ui(ui.ctx(), &*frame);
-        let agent_input = self.app.agent_input.clone();
-        gridcraft_engine::file_access::confine(agent_input.as_ref(), || self.windows.show(&mut self.app, ui));
+        let windows = &mut self.windows;
+        self.app.with_agent_input(|app| windows.show(app, ui));
     }
     fn on_exit(&mut self) {
         print::finish_pending_jobs();

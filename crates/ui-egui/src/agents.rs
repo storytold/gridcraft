@@ -156,3 +156,13 @@ impl Agents {
         &self.roots
     }
 }
+
+impl crate::SheetApp {
+    /// Runs one of the app's passes (`logic`, a window's `ui`): while input an agent queued is
+    /// still being applied (`SheetApp::agent_input`), confined to that agent's folders, so a key
+    /// or click it sent can't save outside them or change the agent settings.
+    pub fn with_agent_input<T>(&mut self, pass: impl FnOnce(&mut Self) -> T) -> T {
+        let roots = self.agent_input.clone();
+        gridcraft_engine::file_access::confine(roots.as_ref(), || pass(self))
+    }
+}
