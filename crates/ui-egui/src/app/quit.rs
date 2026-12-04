@@ -276,6 +276,9 @@ impl SheetApp {
             let title =
                 self.session.documents().iter().find(|d| d.uid == prompt.doc).map(|d| d.display_title()).unwrap_or_else(|| "this workbook".into());
             self.framework_dialogs.open(UnsavedChangesDialog::new(CloseScope::Quit, title).document_wording(true));
+            // The question it replaced left a Cancel as its result; it was not answered, and the
+            // quit's question asks on.
+            let _ = self.framework_dialogs.take::<UnsavedChangesDialog>();
         }
     }
 

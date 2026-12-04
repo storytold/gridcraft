@@ -375,6 +375,21 @@ fn closing_the_window_asks_about_every_unsaved_workbook() {
 }
 
 #[test]
+fn closing_the_window_while_close_asks_turns_the_question_into_the_quits() {
+    let mut h = harness(Services::default());
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+    h.state_mut().run("file.close", serde_json::json!({})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("before closing?").is_some());
+    let sent = request_window_close(&mut h);
+    assert!(sent.contains(&egui::ViewportCommand::CancelClose), "{sent:?}");
+    assert!(h.query_by_label_contains("before quitting?").is_some(), "the question now asks before quitting");
+    assert!(h.state().unsaved_prompt.as_ref().is_some_and(|p| p.quitting), "and still waits for its answer");
+    let sent = click_commands(&mut h, "Don't Save");
+    assert!(sent.contains(&egui::ViewportCommand::Close), "its answer goes on to quit: {sent:?}");
+}
+
+#[test]
 fn close_question_names_the_actions_in_the_platform_order() {
     let mut h = harness(Services::default());
     h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
