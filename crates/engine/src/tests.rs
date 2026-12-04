@@ -2227,6 +2227,12 @@ fn subtotal_refuses_columns_outside_its_range() {
         json!({"range": "A1:B4", "groupBy": "A", "columns": ["C"], "function": "sum"}),
         json!({"range": "A1:B4", "groupBy": "C", "columns": ["B"], "function": "sum"}),
         json!({"range": "A1:B4", "groupBy": "A", "columns": ["B", 2], "function": "sum"}),
+        // Columns that don't parse (past the last column, past u32) or none at all.
+        json!({"range": "A1:B4", "groupBy": "XFE", "columns": ["B"], "function": "sum"}),
+        json!({"range": "A1:B4", "groupBy": 4_294_967_296_u64, "columns": ["B"], "function": "sum"}),
+        json!({"range": "A1:B4", "groupBy": "A", "columns": ["B", "XFE"], "function": "sum"}),
+        json!({"range": "A1:B4", "groupBy": "A", "columns": [4_294_967_296_u64], "function": "sum"}),
+        json!({"range": "A1:B4", "groupBy": "A", "columns": [], "function": "sum"}),
     ] {
         assert!(s.execute("data.subtotal", params.clone()).is_err(), "{params}");
         assert_eq!(cells(&s), before, "{params}");

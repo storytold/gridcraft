@@ -215,7 +215,6 @@ pub(super) fn outline_settings(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
     let (sheet, r) = data_target(s, p, "data.subtotal")?;
     let header = bool_param(p, "header").unwrap_or(true);
-    let group_col = col_param(p.get("groupBy"), r.start.col).unwrap_or(r.start.col);
     let func = str_param(p, "function").unwrap_or("sum");
     let code = match func {
         "count" => 3,
@@ -225,19 +224,20 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
         "product" => 6,
         _ => 9,
     };
-    let cols: Vec<u32> = p
-        .get("columns")
-        .and_then(Json::as_array)
-        .map(|a| a.iter().filter_map(|c| col_param(Some(c), r.start.col)).collect())
-        .unwrap_or_else(|| vec![r.end.col]);
-    // As in Excel, the grouping and total columns must be columns of the range; one outside it
-    // is refused before the sheet changes (#3948).
-    let inside = |c: u32| (r.start.col..=r.end.col).contains(&c);
-    if !inside(group_col) {
-        return Err(bad("data.subtotal", "the `groupBy` column is outside the range"));
-    }
-    if !cols.iter().all(|&c| inside(c)) {
-        return Err(bad("data.subtotal", "a `columns` column is outside the range"));
+    // As in Excel, the grouping and total columns must be columns of the range; one outside it,
+    // one that isn't a column at all (`XFE`, a number past the last column) and an empty `columns`
+    // are refused before the sheet changes (#3948).
+    let inside = |c: &u32| (r.start.col..=r.end.col).contains(c);
+    let group_col = match p.get("groupBy") {
+        None => r.start.col,
+        g => col_param(g, r.start.col).filter(inside).ok_or_else(|| bad("data.subtotal", "the `groupBy` column is outside the range"))?,
+    };
+    let cols: Vec<u32> = match p.get("columns").and_then(Json::as_array) {
+        None => vec![r.end.col],
+        Some(a) => a.iter().map(|c| col_param(Some(c), r.start.col).filter(inside)).collect::<Option<_>>().unwrap_or_default(),
+    };
+    if cols.is_empty() {
+        return Err(bad("data.subtotal", "`columns` must name one or more columns of the range, and only those"));
     }
     let label = match func {
         "count" => "Count",
