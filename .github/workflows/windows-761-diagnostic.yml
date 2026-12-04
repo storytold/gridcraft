@@ -1,0 +1,15 @@
+name: Windows graphics diagnostic
+on:
+  push:
+    branches: [diagnostic/grid-761-windows]
+permissions:
+  contents: read
+jobs:
+  windows-graphics:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["windows-latest"]'
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      targets: ""
+      timeout-minutes: 100
+      windows-command: cargo test --locked -p gridcraft --bin gridcraft
