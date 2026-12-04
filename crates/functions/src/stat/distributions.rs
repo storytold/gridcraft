@@ -804,14 +804,26 @@ pub(super) fn weibull_dist(a: &[Arg], _: C) -> R<Value> {
     num_val(if cum { -(-t).exp_m1() } else { al / be.powf(al) * x.powf(al - 1.0) * (-t).exp() })
 }
 
-pub(super) fn hypgeom_dist(a: &[Arg], _: C) -> R<Value> {
+fn hypgeom_common(a: &[Arg], strict: bool) -> R<Value> {
     let k = num(a, 0)?.trunc();
     let n = num(a, 1)?.trunc();
     let kk = num(a, 2)?.trunc();
     let nn = num(a, 3)?.trunc();
     let cum = if a.len() > 4 { boolean(a, 4)? } else { false };
-    if k < 0.0 || n <= 0.0 || kk <= 0.0 || nn <= 0.0 || n > nn || kk > nn || k > n.min(kk) || k < (n - nn + kk).max(0.0) {
+    if k < 0.0 || n <= 0.0 || kk <= 0.0 || nn <= 0.0 || n > nn || kk > nn {
         return Err(CellError::Num);
+    }
+    let lo = (n - nn + kk).max(0.0);
+    let hi = n.min(kk);
+    if k < lo || k > hi {
+        // Above the support the mass is zero and the cumulative form is 1, as
+        // Excel returns (#4032). Below the support Excel returns #NUM!, so both
+        // forms stay strict there. The legacy compatibility form is strict on
+        // both sides.
+        if strict || k < lo {
+            return Err(CellError::Num);
+        }
+        return num_val(if cum { 1.0 } else { 0.0 });
     }
     let pmf = |i: f64| (ln_comb(kk, i) + ln_comb(nn - kk, n - i) - ln_comb(nn, n)).exp();
     if !cum {
@@ -827,6 +839,14 @@ pub(super) fn hypgeom_dist(a: &[Arg], _: C) -> R<Value> {
         i += 1.0;
     }
     num_val(s.min(1.0))
+}
+
+pub(super) fn hypgeom_dist(a: &[Arg], _: C) -> R<Value> {
+    hypgeom_common(a, false)
+}
+
+pub(super) fn hypgeomdist_legacy(a: &[Arg], _: C) -> R<Value> {
+    hypgeom_common(a, true)
 }
 
 pub(super) fn negbinom_dist(a: &[Arg], _: C) -> R<Value> {
