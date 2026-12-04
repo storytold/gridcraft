@@ -106,6 +106,7 @@ pub fn paper_dimension_pt(value: &str) -> Option<f32> {
         "cm" => 72.0 / 2.54,
         "in" => 72.0,
         "pt" => 1.0,
+        "pc" | "pi" => 12.0,
         _ => return None,
     };
     (n.is_finite() && n > 0.0).then_some(n * factor)
