@@ -909,6 +909,26 @@ fn a_web_page_table_keeps_its_characters_text_and_header_formats() {
 }
 
 #[test]
+fn a_web_page_table_uses_the_declared_charset() {
+    for (declaration, bytes, expected) in [
+        (
+            r#"<meta http-equiv="Content-Type" content="text/html; charset=Shift_JIS">"#,
+            b"\x93\xfa\x96\x7b\x8c\xea\x82\xcc\x95\x5c".as_slice(),
+            "日本語の表",
+        ),
+        (r#"<meta charset="windows-1250">"#, b"P\xf8\xedli\x9a".as_slice(), "Příliš"),
+    ] {
+        let mut page = format!("<html><head>{declaration}</head><body><table><tr><td>").into_bytes();
+        page.extend_from_slice(bytes);
+        page.extend_from_slice(b"</td><td>sentinel</td></tr></table></body></html>");
+        let (book, _) = open_bytes("table.htm", &page).unwrap();
+        let sheet = book.sheet(0).unwrap();
+        assert_eq!(sheet.value(CellRef::new(0, 0)), gridcraft_core::Value::text(expected));
+        assert_eq!(sheet.value(CellRef::new(0, 1)), gridcraft_core::Value::text("sentinel"));
+    }
+}
+
+#[test]
 fn a_web_page_table_opens_after_a_leading_comment_and_keeps_nonbreaking_spaces() {
     // An exporter's comment before <html> still makes a web page; `&nbsp;` stays a non-breaking
     // space, as Excel keeps it, while ordinary whitespace collapses.
