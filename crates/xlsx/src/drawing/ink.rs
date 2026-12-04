@@ -188,6 +188,7 @@ pub(super) fn read(obj: &El, anchor: Anchor) -> Option<Shape> {
         text,
         format: Default::default(),
         rotation: 0.0,
+        preset: None,
         math: Default::default(),
     })
 }

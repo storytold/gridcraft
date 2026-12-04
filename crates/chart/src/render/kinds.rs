@@ -1,8 +1,12 @@
-use super::frame::{Bx, CatAxis, ValAxis, frame, on, value_range};
+use super::effects;
+use super::fill;
+use super::frame::{AxisUnit, Bx, CatAxis, ValAxis, frame, on, value_range};
 use super::legend::{cat_label, point_color};
+use super::pattern;
+use super::points;
 use super::{
-    AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_LABELS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES, Prim,
-    QuartileMethod, Rgba, STOCK, SeriesData, TAU, TEXT, UP, VAlign, WHITE, clean, nice_scale,
+    AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_LABELS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES, PointLabel, Prim,
+    QuartileMethod, Rgba, STOCK, SeriesData, TAU, TEXT, UP, VAlign, WHITE, clean, nice_scale, point_label,
 };
 
 // ---------------------------------------------------------------- histogram
@@ -40,19 +44,34 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
     let maxc = counts.iter().copied().max().unwrap_or(0) as f64;
     let ys = nice_scale(0.0, maxc, true);
     let fc = Fmt::new("General");
-    let plot = frame(ctx, area, CatAxis::Labels(&labels, &[]), &ValAxis { scale: ys, fmt: &fc }, None, false, chart.gridlines);
+    let plot = frame(
+        ctx,
+        area,
+        CatAxis::Labels(&labels, &[]),
+        &ValAxis { scale: ys, fmt: &fc, unit: AxisUnit::of(&chart.format.y_axis) },
+        None,
+        false,
+        chart,
+    );
     if !plot.ok() {
         return;
     }
     let cw = plot.w / bins as f32;
+    let from = ctx.out.len();
     for (b, c) in counts.iter().enumerate() {
         let top = plot.bottom() - ys.frac(*c as f64) * plot.h;
         let x = plot.x + b as f32 * cw;
         ctx.rect(x, top, cw, plot.bottom() - top, s.color, Some((WHITE, 0.75)));
         if chart.data_labels {
-            ctx.text(x + cw / 2.0, top - 2.0, &c.to_string(), LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
+            if chart.format.data_label_options.is_none() {
+                // Without options a histogram's labels are the raw counts, not series-formatted.
+                ctx.data_label(x + cw / 2.0, top - 2.0, &c.to_string(), LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom);
+            } else if let Some(label) = point_label(chart, b, *c as f64, "General", &s.name, labels.get(b).map(String::as_str), None) {
+                ctx.data_label_point(x + cw / 2.0, top - 2.0, &label, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom, s.color);
+            }
         }
     }
+    ctx.mark_series(from, 0);
 }
 
 // ---------------------------------------------------------------- waterfall
@@ -92,13 +111,22 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
     let (lo, hi) = value_range(bars.iter().flat_map(|(b, t, _)| [*b, *t])).unwrap_or((0.0, 0.0));
     let ys = nice_scale(lo, hi, true);
     let f = Fmt::new(&s.number_format);
-    let plot = frame(ctx, area, CatAxis::Labels(&labels, &[]), &ValAxis { scale: ys, fmt: &f }, None, false, chart.gridlines);
+    let plot = frame(
+        ctx,
+        area,
+        CatAxis::Labels(&labels, &[]),
+        &ValAxis { scale: ys, fmt: &f, unit: AxisUnit::of(&chart.format.y_axis) },
+        None,
+        false,
+        chart,
+    );
     if !plot.ok() {
         return;
     }
     let cw = plot.w / ncat as f32;
     let bw = cw / 1.5;
     let vy = |v: f64| plot.bottom() - ys.frac(v) * plot.h;
+    let from = ctx.out.len();
     for (j, (b, t, kind)) in bars.iter().enumerate() {
         let color = match kind {
             1 => UP,
@@ -111,11 +139,15 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         if j + 1 < bars.len() && ncat <= 500 {
             ctx.out.push(Prim::Line { pts: vec![[x + bw, yt], [x + cw, yt]], color: AXIS, width: 0.75, dash: true });
         }
-        if chart.data_labels && ncat <= MAX_LABELS {
-            let v = if *kind == 0 { *t } else { t - b };
-            ctx.text(x + bw / 2.0, yb.min(yt) - 2.0, &f.format(v, None), LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
+        if chart.data_labels
+            && ncat <= MAX_LABELS
+            && let Some(label) =
+                point_label(chart, j, if *kind == 0 { *t } else { t - b }, &s.number_format, &s.name, labels.get(j).map(String::as_str), None)
+        {
+            ctx.data_label_point(x + bw / 2.0, yb.min(yt) - 2.0, &label, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom, color);
         }
     }
+    ctx.mark_series(from, 0);
 }
 
 // ---------------------------------------------------------------- funnel
@@ -139,8 +171,8 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     }
     let slot = plot.h / n as f32;
     let bh = slot * 0.85;
-    let f = Fmt::new(&s.number_format);
     let show = slot >= LABEL_SIZE * 0.9;
+    let from = ctx.out.len();
     for (j, v) in vals.iter().enumerate() {
         let bw = (*v / max) as f32 * plot.w;
         let x = plot.x + (plot.w - bw) / 2.0;
@@ -151,14 +183,17 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         if show {
             let yc = y + bh / 2.0;
             if chart.data_labels {
-                let t = f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None);
-                let color = if ctx.tw(&t, LABEL_SIZE) + 4.0 <= bw { on(s.color) } else { TEXT };
-                ctx.text(plot.cx(), yc, &t, LABEL_SIZE, color, (HAlign::Center, VAlign::Middle));
+                let value = s.values.get(j).copied().flatten().unwrap_or(0.0);
+                if let Some(label) = point_label(chart, j, value, &s.number_format, &s.name, labels.get(j).map(String::as_str), None) {
+                    let color = if ctx.tw(&label.text, LABEL_SIZE) + 4.0 <= bw { on(s.color) } else { TEXT };
+                    ctx.data_label_point(plot.cx(), yc, &label, LABEL_SIZE, color, HAlign::Center, VAlign::Middle, s.color);
+                }
             }
-            let l = ctx.fit(labels.get(j).map(String::as_str).unwrap_or(""), LABEL_SIZE, lw - 8.0);
-            ctx.text(plot.x - 6.0, yc, &l, LABEL_SIZE, TEXT, (HAlign::Right, VAlign::Middle));
+            let l = ctx.fit(labels.get(j).map(String::as_str).unwrap_or(""), ctx.font_size("x_axis", LABEL_SIZE), lw - 8.0);
+            ctx.text_role("x_axis", plot.x - 6.0, yc, &l, LABEL_SIZE, TEXT, HAlign::Right, VAlign::Middle);
         }
     }
+    ctx.mark_series(from, 0);
 }
 
 // ---------------------------------------------------------------- pie, doughnut, sunburst
@@ -177,6 +212,7 @@ fn largest_slices(vals: &[f64], cap: usize) -> Vec<(usize, f64)> {
 }
 
 /// One ring's geometry and separator stroke: the slices of a ring differ only in angle and colour.
+#[derive(Clone, Copy)]
 struct Ring {
     cx: f32,
     cy: f32,
@@ -185,42 +221,179 @@ struct Ring {
     stroke: Option<(Rgba, f32)>,
 }
 
-/// A wedge of `ring`, split at 12 o'clock when it crosses the end of the circle.
-fn wedge(ctx: &mut Ctx, ring: &Ring, a0: f32, sweep: f32, fill: Rgba) {
+/// A wedge of `ring`, split at 12 o'clock when it crosses the end of the circle. A renderable
+/// picture replaces the flat fill with image pixels masked to the sector; failing that, a
+/// renderable pattern replaces it with motifs clipped to the sector, then a renderable point
+/// gradient with bands. When the sector is too degenerate to draw them, its background/midpoint
+/// colour is used instead.
+#[allow(clippy::too_many_arguments)]
+fn wedge(
+    ctx: &mut Ctx,
+    ring: &Ring,
+    a0: f32,
+    sweep: f32,
+    fill: Rgba,
+    picture: Option<&gridcraft_model::ChartPictureFill>,
+    gradient: Option<&gridcraft_model::ChartGradient>,
+    pattern: Option<&gridcraft_model::ChartPattern>,
+    fx: Option<&gridcraft_model::ChartEffects>,
+) {
     let Ring { cx, cy, outer, inner, stroke } = *ring;
     if sweep <= 1e-4 {
         return;
     }
+    // Backdrop effects sit behind the fills; inner shadow/soft edge are alpha overlays painted
+    // after them (and before the separator line so the line stays crisp).
+    let start = a0.rem_euclid(TAU);
+    let fx = fx.filter(|e| !e.is_default());
+    let a1 = start + sweep;
+    let mut clip = wedge_outline(cx, cy, outer, inner, start, a1);
+    clip.pop();
+    let picture_prims = picture.and_then(|p| {
+        let rect = fill::polygon_rect(&clip)?;
+        fill::picture_prims(rect, p, Some(&clip))
+    });
+    let pattern = pattern.filter(|p| pattern::renderable(p));
+    let pattern_prims =
+        if picture_prims.is_none() { pattern.and_then(|p| pattern::wedge_prims(cx, cy, outer, inner, start, sweep, p)) } else { None };
+    let bands = if picture_prims.is_some() || pattern.is_some() {
+        None
+    } else {
+        gradient.and_then(|g| fill::wedge_bands(cx, cy, outer, inner, start, sweep, g))
+    };
+    let fill = if picture_prims.is_some() {
+        fill
+    } else if let Some(p) = pattern {
+        pattern::mid_color(p).unwrap_or(fill)
+    } else if bands.is_none() {
+        gradient.map_or(fill, fill::mid_color)
+    } else {
+        fill
+    };
+    let shape = effects::Shape::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1 };
+    if let Some(fx) = fx {
+        ctx.out.extend(effects::backdrop(&shape, fill, fx));
+    }
+    if let Some(prims) = picture_prims {
+        ctx.out.extend(prims);
+        if let Some((color, width)) = stroke {
+            ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
+        }
+        if let Some(fx) = fx {
+            ctx.out.extend(effects::overlay(&shape, fill, fx));
+        }
+        return;
+    }
+    if let Some(prims) = pattern_prims {
+        ctx.out.extend(prims);
+        if let Some((color, width)) = stroke {
+            ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
+        }
+        if let Some(fx) = fx {
+            ctx.out.extend(effects::overlay(&shape, fill, fx));
+        }
+        return;
+    }
+    if let Some(bands) = bands {
+        ctx.out.extend(bands);
+        if let Some((color, width)) = stroke {
+            ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
+        }
+        if let Some(fx) = fx {
+            ctx.out.extend(effects::overlay(&shape, fill, fx));
+        }
+        return;
+    }
     // A slice that starts past 12 o'clock still has to be split against 12 o'clock, not against
     // its unwrapped start: otherwise the half after TAU is drawn from 0 over its neighbours.
-    let a0 = a0.rem_euclid(TAU);
-    let a1 = a0 + sweep;
     if a1 <= TAU {
-        ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0, a1, fill, stroke });
+        ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1, fill, stroke });
+        if let Some(fx) = fx {
+            ctx.out.extend(effects::overlay(&shape, fill, fx));
+        }
         return;
     }
     // The halves are filled without a stroke: each would outline its own radial edge at 12
     // o'clock, painting the white separator straight through the slice.
-    ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0, a1: TAU, fill, stroke: None });
+    ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1: TAU, fill, stroke: None });
     ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: 0.0, a1: a1 - TAU, fill, stroke: None });
-    if let Some((color, width)) = stroke {
-        // One outline for the whole slice: the outer and inner arcs run through 12 o'clock, and
-        // the two radial edges at the slice's own start and end close the path.
-        let arc = |r: f32, from: f32, to: f32| -> Vec<[f32; 2]> {
-            let steps = ((r.abs() * (to - from).abs() / 2.0).ceil() as usize).clamp(4, 512);
-            let at = |a: f32| [cx + r * a.sin(), cy - r * a.cos()];
-            (0..=steps).map(|k| at(from + (to - from) * k as f32 / steps as f32)).collect()
-        };
-        let mut pts = arc(outer, a0, a1);
-        if inner > 0.0 {
-            pts.extend(arc(inner, a1, a0));
-        } else {
-            pts.push([cx, cy]);
-        }
-        let start = pts[0];
-        pts.push(start);
-        ctx.out.push(Prim::Line { pts, color, width, dash: false });
+    if let Some(fx) = fx {
+        ctx.out.extend(effects::overlay(&shape, fill, fx));
     }
+    if let Some((color, width)) = stroke {
+        ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
+    }
+}
+
+/// Bands pie/doughnut slices may spend on point gradients; beyond it the slices keep the
+/// gradient's midpoint colour, keeping the primitive list bounded.
+const MAX_GRADIENT_WEDGE_BANDS: usize = 4096;
+
+/// Places an `outsideEnd` label inside `area`: shorten its text to the room on its side of the
+/// chart and keep the anchored text box within the boundary. The inside-label fit rule is
+/// unchanged, and a label with no position never reaches here.
+fn fit_outside_label(ctx: &Ctx, text: &str, (x, y): (f32, f32), area: Bx) -> (String, f32, f32) {
+    let room = if x >= area.cx() { area.right() - x } else { x - area.x };
+    let text = ctx.fit(text, LABEL_SIZE, (2.0 * room - 6.0).max(0.0));
+    let half = ctx.tw(&text, LABEL_SIZE) / 2.0 + 1.0;
+    let x = if area.w > 2.0 * half { x.clamp(area.x + half, area.right() - half) } else { area.cx() };
+    let y = if area.h > 2.0 * LABEL_SIZE { y.clamp(area.y + LABEL_SIZE, area.bottom() - LABEL_SIZE) } else { area.cy() };
+    (text, x, y)
+}
+
+/// A point's renderable gradient when the shared band budget still affords it.
+fn wedge_gradient<'a>(gradient: Option<&'a gridcraft_model::ChartGradient>, budget: &mut usize) -> Option<&'a gridcraft_model::ChartGradient> {
+    let gradient = gradient.filter(|g| fill::renderable(g))?;
+    if *budget < fill::BANDS {
+        return None;
+    }
+    *budget -= fill::BANDS;
+    Some(gradient)
+}
+
+/// The pattern for slice `j`: the point's own pattern, else the series pattern unless the point
+/// has its own solid fill or gradient (a point fill overrides the series' pattern).
+fn slice_pattern(chart: &Chart, si: usize, j: usize) -> Option<&gridcraft_model::ChartPattern> {
+    let point = points::point(chart, si, j);
+    if let Some(p) = point.and_then(|p| p.pattern.as_ref()).filter(|p| pattern::renderable(p)) {
+        return Some(p);
+    }
+    let overridden = point.is_some_and(|p| p.fill_color.is_some() || p.gradient.as_ref().is_some_and(fill::renderable));
+    if overridden {
+        return None;
+    }
+    chart.format.series.get(&si).and_then(|f| f.pattern.as_ref()).filter(|p| pattern::renderable(p))
+}
+
+/// The picture for slice `j`: the series picture unless the point has its own fill, gradient or
+/// pattern (a point format outranks the series format).
+fn slice_picture(chart: &Chart, si: usize, j: usize) -> Option<&gridcraft_model::ChartPictureFill> {
+    let overridden = points::point(chart, si, j).is_some_and(|p| {
+        p.fill_color.is_some() || p.gradient.as_ref().is_some_and(fill::renderable) || p.pattern.as_ref().is_some_and(pattern::renderable)
+    });
+    if overridden {
+        return None;
+    }
+    chart.format.series.get(&si).and_then(|f| f.picture.as_ref())
+}
+
+/// One outline for a whole slice: the outer and inner arcs run through 12 o'clock, and the two
+/// radial edges at the slice's own start and end close the path.
+pub(crate) fn wedge_outline(cx: f32, cy: f32, outer: f32, inner: f32, a0: f32, a1: f32) -> Vec<[f32; 2]> {
+    let arc = |r: f32, from: f32, to: f32| -> Vec<[f32; 2]> {
+        let steps = ((r.abs() * (to - from).abs() / 2.0).ceil() as usize).clamp(4, 512);
+        let at = |a: f32| [cx + r * a.sin(), cy - r * a.cos()];
+        (0..=steps).map(|k| at(from + (to - from) * k as f32 / steps as f32)).collect()
+    };
+    let mut pts = arc(outer, a0, a1);
+    if inner > 0.0 {
+        pts.extend(arc(inner, a1, a0));
+    } else {
+        pts.push([cx, cy]);
+    }
+    let start = pts[0];
+    pts.push(start);
+    pts
 }
 
 pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inner: f32, names: bool) {
@@ -236,30 +409,73 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
         return;
     }
     let ri = r * inner;
-    let ring = Ring { cx, cy, outer: r, inner: ri, stroke: Some((WHITE, 1.5)) };
-    let f = Fmt::new(&s.number_format);
     let mut a = (chart.first_slice_angle % 360) as f32 * TAU / 360.0;
-    let mut labels = Vec::new();
+    let fx = chart.format.series.get(&0).map(|f| &f.effects);
+    let mut band_budget = MAX_GRADIENT_WEDGE_BANDS;
+    let mut labels: Vec<(f32, f32, Option<PointLabel<'_>>, String, Rgba, Rgba)> = Vec::new();
+    let from = ctx.out.len();
     for (j, v) in vals.iter().enumerate() {
         let sweep = (*v / total) as f32 * TAU;
         if sweep > 1e-4 {
-            let fill = point_color(data, j);
-            wedge(ctx, &ring, a, sweep, fill);
+            // A slice's own format wins over its palette colour; the white separator is the default.
+            let (fill, stroke) = points::point_fill(chart, 0, j, point_color(data, j), Some((WHITE, 1.5)));
+            let picture = slice_picture(chart, 0, j);
+            let pattern = slice_pattern(chart, 0, j);
+            let point_gradient = points::point(chart, 0, j).and_then(|p| p.gradient.as_ref()).filter(|g| fill::renderable(g));
+            let gradient = if picture.is_some() || pattern.is_some() { None } else { wedge_gradient(point_gradient, &mut band_budget) };
+            // Past the shared band budget the slice still keeps the gradient's midpoint colour.
+            let fill = match (gradient, point_gradient) {
+                (None, Some(g)) => fill::mid_color(g),
+                _ => fill,
+            };
+            let label_fill = pattern.and_then(pattern::mid_color).or_else(|| gradient.map(fill::mid_color)).unwrap_or(fill);
+            wedge(ctx, &Ring { cx, cy, outer: r, inner: ri, stroke }, a, sweep, fill, picture, gradient, pattern, fx);
             if (chart.data_labels || names) && vals.len() <= MAX_LABELS {
-                let t = if names { cat_label(data, j) } else { f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None) };
-                let mid = a + sweep / 2.0;
-                let rr = if ri > 0.0 { (r + ri) / 2.0 } else { r * 0.65 };
-                let room = sweep * rr;
-                if ctx.tw(&t, LABEL_SIZE) <= room.max(r - ri) && room >= LABEL_SIZE {
-                    labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, on(fill)));
+                let mut label = if names {
+                    None
+                } else {
+                    let value = s.values.get(j).copied().flatten().unwrap_or(0.0);
+                    point_label(chart, j, value, &s.number_format, &s.name, Some(&cat_label(data, j)), Some(*v / total))
+                };
+                if names || label.is_some() {
+                    let t = label.as_ref().map_or_else(|| cat_label(data, j), |label| label.text.clone());
+                    let position = label.as_ref().and_then(|label| label.position);
+                    let mid = a + sweep / 2.0;
+                    let base = if ri > 0.0 { (r + ri) / 2.0 } else { r * 0.65 };
+                    let (rr, color) = match position {
+                        Some("outsideEnd") if !names => (r + 6.0, TEXT),
+                        Some("insideEnd") if !names => (r - (r - ri) * 0.15, on(label_fill)),
+                        _ => (base, on(label_fill)),
+                    };
+                    let room = sweep * base;
+                    let outside = !names && position == Some("outsideEnd");
+                    let (t, x, y) = if outside {
+                        let (text, x, y) = fit_outside_label(ctx, &t, (cx + rr * mid.sin(), cy - rr * mid.cos()), area);
+                        // The label primitive renders `label.text`, not the measured copy.
+                        if let Some(label) = label.as_mut() {
+                            label.text = text.clone();
+                        }
+                        (text, x, y)
+                    } else {
+                        (t, cx + rr * mid.sin(), cy - rr * mid.cos())
+                    };
+                    if outside || (ctx.tw(&t, LABEL_SIZE) <= room.max(r - ri) && room >= LABEL_SIZE) {
+                        labels.push((x, y, label, t, color, label_fill));
+                    }
                 }
             }
         }
         a += sweep;
     }
-    for (x, y, t, c) in labels {
-        ctx.text(x, y, &t, LABEL_SIZE, c, (HAlign::Center, VAlign::Middle));
+    for (x, y, label, t, c, key) in labels {
+        if let Some(label) = label {
+            ctx.data_label_point(x, y, &label, LABEL_SIZE, c, HAlign::Center, VAlign::Middle, key);
+        } else {
+            ctx.text_role("x_axis", x, y, &t, LABEL_SIZE, c, HAlign::Center, VAlign::Middle);
+        }
     }
+    // A pie is one series: every slice, and the labels beside them, belong to series 0.
+    ctx.mark_series(from, 0);
 }
 
 /// Excel's doughnut: every series is one concentric ring, the first series innermost (measured in
@@ -287,7 +503,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
     // Only rings with a pixel of band are drawn, and the wedge budget is shared across them in
     // drawing order: the innermost ring (the first series) gets its slices first, and the outer
     // rings are capped instead of the series × category product growing without bound.
-    let rings: Vec<(&SeriesData, f32, f32)> = data
+    let rings: Vec<(usize, &SeriesData, f32, f32)> = data
         .series
         .iter()
         .take(nser)
@@ -295,12 +511,14 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
         .filter_map(|(si, s)| {
             let outer = (r - (nser - 1 - si) as f32 * band).min(r);
             let inner = (r - (nser - si) as f32 * band).max(ri);
-            (outer - inner >= 1.0).then_some((s, outer, inner))
+            (outer - inner >= 1.0).then_some((si, s, outer, inner))
         })
         .collect();
     let mut budget = MAX_WEDGES;
-    let mut labels = Vec::new();
-    for (k, (s, outer, inner)) in rings.iter().enumerate() {
+    let mut band_budget = MAX_GRADIENT_WEDGE_BANDS;
+    let mut labels: Vec<(f32, f32, PointLabel<'_>, Rgba, Rgba)> = Vec::new();
+    for (k, (si, s, outer, inner)) in rings.iter().enumerate() {
+        let from = ctx.out.len();
         // The white separator is 1.5 units wide, wider than a one-pixel band: on a thin ring it
         // would paint over the fill of this ring and its neighbour, so such rings keep only fill.
         let stroke = if outer - inner > 1.0 { Some((WHITE, 1.5)) } else { None };
@@ -314,27 +532,56 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
         }
         let n = slices.len();
         budget = budget.saturating_sub(n);
-        let f = Fmt::new(&s.number_format);
+        let fx = chart.format.series.get(si).map(|f| &f.effects);
         let mut a = start;
         for (j, v) in slices {
             let sweep = (v / total) as f32 * TAU;
             if sweep > 1e-4 {
-                let fill = point_color(data, j);
-                wedge(ctx, &ring, a, sweep, fill);
-                if chart.data_labels && n <= MAX_LABELS {
-                    let t = f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None);
+                let (fill, stroke) = points::point_fill(chart, *si, j, point_color(data, j), stroke);
+                let picture = slice_picture(chart, *si, j);
+                let pattern = slice_pattern(chart, *si, j);
+                let gradient = if picture.is_some() || pattern.is_some() {
+                    None
+                } else {
+                    wedge_gradient(points::point(chart, *si, j).and_then(|p| p.gradient.as_ref()), &mut band_budget)
+                };
+                let label_fill = pattern.and_then(pattern::mid_color).or_else(|| gradient.map(fill::mid_color)).unwrap_or(fill);
+                wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill, picture, gradient, pattern, fx);
+                if chart.data_labels
+                    && n <= MAX_LABELS
+                    && let Some(mut label) = point_label(
+                        chart,
+                        j,
+                        s.values.get(j).copied().flatten().unwrap_or(0.0),
+                        &s.number_format,
+                        &s.name,
+                        Some(&cat_label(data, j)),
+                        Some(v / total),
+                    )
+                {
                     let mid = a + sweep / 2.0;
-                    let rr = (outer + inner) / 2.0;
-                    if ctx.tw(&t, LABEL_SIZE) <= (sweep * rr).max(outer - inner) && sweep * rr >= LABEL_SIZE {
-                        labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, on(fill)));
+                    let base = (outer + inner) / 2.0;
+                    let (rr, color) = match label.position {
+                        Some("outsideEnd") => (*outer + 6.0, TEXT),
+                        Some("insideEnd") => (*outer - (*outer - *inner) * 0.15, on(label_fill)),
+                        _ => (base, on(label_fill)),
+                    };
+                    let room = sweep * base;
+                    if label.position == Some("outsideEnd") {
+                        let (text, x, y) = fit_outside_label(ctx, &label.text, (cx + rr * mid.sin(), cy - rr * mid.cos()), area);
+                        label.text = text;
+                        labels.push((x, y, label, color, label_fill));
+                    } else if ctx.tw(&label.text, LABEL_SIZE) <= room.max(outer - inner) && room >= LABEL_SIZE {
+                        labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), label, color, label_fill));
                     }
                 }
             }
             a += sweep;
         }
+        ctx.mark_series(from, *si);
     }
-    for (x, y, t, c) in labels {
-        ctx.text(x, y, &t, LABEL_SIZE, c, (HAlign::Center, VAlign::Middle));
+    for (x, y, label, c, key) in labels {
+        ctx.data_label_point(x, y, &label, LABEL_SIZE, c, HAlign::Center, VAlign::Middle, key);
     }
 }
 
@@ -418,19 +665,23 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
     let mut items: Vec<(usize, f64)> =
         s.values.iter().take(MAX_MARKERS).enumerate().filter_map(|(j, v)| v.filter(|v| *v > 0.0).map(|v| (j, v))).collect();
     items.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let f = Fmt::new(&s.number_format);
+    let from = ctx.out.len();
     for (j, v, b) in squarify(&items, area) {
         let fill = point_color(data, j);
         ctx.rect(b.x, b.y, b.w, b.h, fill, Some((WHITE, 1.5)));
         if b.w > 24.0 && b.h > LABEL_SIZE * 1.6 {
-            let name = ctx.fit(&cat_label(data, j), LABEL_SIZE, b.w - 8.0);
-            ctx.text(b.x + 4.0, b.y + 4.0, &name, LABEL_SIZE, on(fill), (HAlign::Left, VAlign::Top));
-            if chart.data_labels && b.h > LABEL_SIZE * 3.2 {
-                let t = ctx.fit(&f.format(v, None), LABEL_SIZE, b.w - 8.0);
-                ctx.text(b.x + 4.0, b.y + 4.0 + LABEL_SIZE * 1.4, &t, LABEL_SIZE, on(fill), (HAlign::Left, VAlign::Top));
+            let name = ctx.fit(&cat_label(data, j), ctx.font_size("x_axis", LABEL_SIZE), b.w - 8.0);
+            ctx.text_role("x_axis", b.x + 4.0, b.y + 4.0, &name, LABEL_SIZE, on(fill), HAlign::Left, VAlign::Top);
+            if chart.data_labels
+                && b.h > LABEL_SIZE * 3.2
+                && let Some(mut label) = point_label(chart, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None)
+            {
+                label.text = ctx.fit(&label.text, LABEL_SIZE, b.w - 8.0);
+                ctx.data_label_point(b.x + 4.0, b.y + 4.0 + LABEL_SIZE * 1.4, &label, LABEL_SIZE, on(fill), HAlign::Left, VAlign::Top, fill);
             }
         }
     }
+    ctx.mark_series(from, 0);
 }
 
 // ---------------------------------------------------------------- radar
@@ -467,7 +718,7 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             ctx.line(ring, GRID, 0.75);
         }
         if ti % every == 0 {
-            ctx.text(cx - 3.0, cy - rr, &f.format(t, Some(sc.step)), LABEL_SIZE * 0.9, TEXT, (HAlign::Right, VAlign::Middle));
+            ctx.text_role("y_axis", cx - 3.0, cy - rr, &f.format(t, Some(sc.step)), LABEL_SIZE * 0.9, TEXT, HAlign::Right, VAlign::Middle);
         }
     }
     let step = ncat.div_ceil(72).max(1);
@@ -490,15 +741,31 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         } else {
             VAlign::Middle
         };
-        let t = ctx.fit(labels.get(j).map(String::as_str).unwrap_or(""), LABEL_SIZE, lw.max(20.0));
-        ctx.text(p[0], p[1], &t, LABEL_SIZE, TEXT, (align, valign));
+        let t = ctx.fit(labels.get(j).map(String::as_str).unwrap_or(""), ctx.font_size("x_axis", LABEL_SIZE), lw.max(20.0));
+        ctx.text_role("x_axis", p[0], p[1], &t, LABEL_SIZE, TEXT, align, valign);
     }
-    for s in &data.series {
+    for (si, s) in data.series.iter().enumerate() {
+        let from = ctx.out.len();
         let mut pts: Vec<[f32; 2]> = (0..ncat).map(|j| pt(ang(j), sc.frac(s.values.get(j).copied().flatten().unwrap_or(sc.min)) * r)).collect();
         if let Some(p) = pts.first().copied() {
             pts.push(p);
         }
-        ctx.line(pts, s.color, 2.0);
+        ctx.line(pts.clone(), s.color, 2.0);
+        // The segment ending at a point takes the point's line colour; a point's own marker is
+        // drawn even though the series itself has none.
+        for j in 0..ncat {
+            if let Some(color) = points::line_color(chart, si, j)
+                && let (Some(from), Some(to)) = (pts.get(if j == 0 { ncat - 1 } else { j - 1 }).copied(), pts.get(j).copied())
+            {
+                ctx.line(vec![from, to], color, 2.0);
+            }
+        }
+        for (j, at) in pts.iter().enumerate().take(ncat) {
+            if let Some(m) = points::mark(chart, si, j, 3.5, s.color) {
+                points::draw_mark(ctx, *at, &m);
+            }
+        }
+        ctx.mark_series(from, si);
     }
 }
 
@@ -526,7 +793,15 @@ pub(super) fn box_whisker(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: 
     let Some((lo, hi)) = value_range(data.series.iter().flat_map(|s| s.values.iter().flatten().copied())) else { return };
     let ys = nice_scale(lo, hi, false);
     let f = Fmt::new(data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"));
-    let plot = frame(ctx, area, CatAxis::Labels(&labels, &[]), &ValAxis { scale: ys, fmt: &f }, None, false, chart.gridlines);
+    let plot = frame(
+        ctx,
+        area,
+        CatAxis::Labels(&labels, &[]),
+        &ValAxis { scale: ys, fmt: &f, unit: AxisUnit::of(&chart.format.y_axis) },
+        None,
+        false,
+        chart,
+    );
     if !plot.ok() {
         return;
     }
@@ -540,6 +815,7 @@ pub(super) fn box_whisker(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: 
             continue;
         }
         v.sort_by(f64::total_cmp);
+        let from = ctx.out.len();
         let method = chart.series.get(i).map(|s| s.quartiles).unwrap_or_default();
         let (q1, med, q3) = (quantile(&v, 0.25, method), quantile(&v, 0.5, method), quantile(&v, 0.75, method));
         let iqr = q3 - q1;
@@ -561,6 +837,7 @@ pub(super) fn box_whisker(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: 
         for o in v.iter().filter(|x| **x < flo || **x > fhi).take(MAX_MARKERS) {
             ctx.out.push(Prim::Circle { cx: c, cy: vy(*o), r: 2.5, fill: None, stroke: Some((s.color, 1.0)) });
         }
+        ctx.mark_series(from, i);
     }
 }
 
@@ -575,7 +852,15 @@ pub(super) fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let Some((lo, hi)) = value_range(data.series.iter().flat_map(|s| s.values.iter().flatten().copied())) else { return };
     let ys = nice_scale(lo, hi, false);
     let f = Fmt::new(data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"));
-    let plot = frame(ctx, area, CatAxis::Labels(&labels, &[]), &ValAxis { scale: ys, fmt: &f }, None, false, chart.gridlines);
+    let plot = frame(
+        ctx,
+        area,
+        CatAxis::Labels(&labels, &[]),
+        &ValAxis { scale: ys, fmt: &f, unit: AxisUnit::of(&chart.format.y_axis) },
+        None,
+        false,
+        chart,
+    );
     if !plot.ok() {
         return;
     }

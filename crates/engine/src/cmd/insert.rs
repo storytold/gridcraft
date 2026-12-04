@@ -6,7 +6,7 @@ use gridcraft_formula::adjust::{Axis, Edit};
 use gridcraft_model::{
     Anchor, BorderLine, BorderStyle, Borders, Cell, CellPicture, CfOperator, CfRule, CfValueKind, Chart, ChartKind, Color, Comment, CondFormat, Fill,
     Formula, Hyperlink, Image, LegendPos, ObjKind, ObjRef, Series, Shape, ShapeKind, Sheet, Sparkline, SparklineKind, Style, Table, TableColumn,
-    TotalsFn, Underline, Workbook,
+    TotalsFn, Underline, Workbook, preset_from_xml_name,
 };
 use serde_json::{Value as Json, json};
 
@@ -21,6 +21,8 @@ mod cond_format;
 mod links;
 mod objects;
 mod table;
+
+use gridcraft_model::ChartFormat;
 
 pub(super) use chart::update_data_table;
 pub use chart::{build_chart, chart_kind, recommend_charts, scatter_x_from_first, series_from_range};
@@ -84,7 +86,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Chart",
             ["Insert", "Charts"],
             None,
-            "{range?, type?: column|bar|line|pie|doughnut|area|scatter|bubble|radar|combo|histogram|waterfall|funnel|treemap|sunburst|boxWhisker|stock, subtype?: clustered|stacked|stacked100|markers|stacked100Markers, title?, at?: \"H2\", width?, height?}",
+            "{range?, type?: column|bar|line|pie|doughnut|area|scatter|bubble|radar|combo|histogram|waterfall|funnel|treemap|sunburst|boxWhisker|stock, subtype?: clustered|stacked|stacked100|markers|stacked100Markers, title?, at?: \"H2\", width?, height?, format?: ChartFormat (validated before insertion), style?: 1..16 (clamped, default 2), legend?: none|bottom|top|left|right (default right for pie/doughnut, bottom otherwise; unknown strings use bottom), dataLabels?: false, gridlines?: bool (default depends on chart type)} → {chart}: appearance is part of the single undoable, journaled insertion",
             has_doc,
             insert_chart
         ),
@@ -111,7 +113,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Chart Properties",
             ["Chart Design"],
             None,
-            "{chart?: id, type?, subtype?, title?, legend?: none|bottom|top|left|right, dataLabels?, gridlines?, dataTable?: bool, dataTableKeys?: bool, dataTableHorizontalBorder?: bool, dataTableVerticalBorder?: bool, dataTableOutline?: bool (data tables: column/bar/line/area and compatible combo charts), quartiles?: exclusive|inclusive, style?, holeSize?, firstSliceAngle?, xTitle?, yTitle?, at?, width?, height?, dx?, dy?}",
+            "{chart?: id, type?, subtype?: clustered|stacked|stacked100|markers|stacked100Markers, title?, legend?: none|bottom|top|left|right, dataLabels?, gridlines?, dataTable?: bool, dataTableKeys?: bool, dataTableHorizontalBorder?: bool, dataTableVerticalBorder?: bool, dataTableOutline?: bool (data tables: column/bar/line/area and compatible combo charts), quartiles?: exclusive|inclusive, style?, holeSize?, firstSliceAngle?, xTitle?, yTitle?, at?, width?, height?, dx?, dy?, format?: ChartFormat replacement value for all stored chart-format settings}",
             has_doc,
             chart_set
         ),
@@ -140,7 +142,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shapes",
             ["Insert", "Illustrations"],
             None,
-            "{kind: rectangle|roundedRectangle|ellipse|triangle|line|arrow|textBox, at?, width?, height?, text?, fill?, line?}",
+            "{kind: rectangle|roundedRectangle|ellipse|triangle|line|arrow|textBox, preset?: <ECMA-376 preset name, e.g. roundRect|star5|flowChartDecision>, at?, width?, height?, text?, fill?, line?}",
             has_doc,
             insert_shape
         ),
@@ -252,6 +254,86 @@ fn block(s: &Session, p: &Json) -> Result<RangeRef> {
     }
     Ok(current_region(sh, d.selection.active))
 }
+
+/// Rejects invalid formatting before a command mutates chart state or consumes undo history.
+/// Bounds on optional values and collection sizes also protect rendering and serialized output.
+fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
+    if f.alt_title.as_ref().is_some_and(|title| title.chars().count() > 255)
+        || f.alt_description.as_ref().is_some_and(|description| description.chars().count() > 32_767)
+    {
+        return Err(bad(cmd, "Alt text title is limited to 255 characters and description to 32767."));
+    }
+    // A decorative object is described by its surroundings, not its alt text: Excel keeps no
+    // description for one, so setting the flag drops any description the same call carried.
+    if f.alt_decorative {
+        f.alt_description = None;
+    }
+    if [f.legend_position, f.trendline_label_position].into_iter().flatten().flatten().any(|n| !n.is_finite() || !(0.0..=1.0).contains(&n)) {
+        return Err(bad(cmd, "Chart annotation positions must be between 0 and 1"));
+    }
+    if f.text.len() > 16
+        || f.text.iter().any(|(role, t)| {
+            !matches!(
+                role.as_str(),
+                "chart" | "title" | "legend" | "x_axis" | "y_axis" | "x_axis_title" | "y_axis_title" | "data_labels" | "trendline"
+            ) || t.size.is_some_and(|n| !n.is_finite() || !(1.0..=144.0).contains(&n))
+                || t.name.as_ref().is_some_and(|n| n.len() > 256)
+        })
+    {
+        return Err(bad(cmd, "Invalid chart text format"));
+    }
+    for a in [&f.x_axis, &f.y_axis] {
+        if a.minimum.is_some_and(|v| !v.is_finite() || v.abs() > 1e100 || (a.logarithmic && v <= 0.0))
+            || a.maximum.is_some_and(|v| !v.is_finite() || v.abs() > 1e100 || (a.logarithmic && v <= 0.0))
+            || a.minimum.zip(a.maximum).is_some_and(|(lo, hi)| hi <= lo)
+            || a.major_unit.is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 1e100)
+            || a.number_format.as_ref().is_some_and(|v| v.len() > 256)
+            || a.major_tick.as_deref().is_some_and(|v| !matches!(v, "none" | "in" | "out" | "cross"))
+            || a.minor_tick.as_deref().is_some_and(|v| !matches!(v, "none" | "in" | "out" | "cross"))
+            || a.minor_unit.is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 1e100)
+            || a.display_unit.is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 1e100)
+        {
+            return Err(bad(cmd, "Axis bounds must increase; logarithmic bounds and major units must be positive."));
+        }
+    }
+    let width_ok = |v: Option<f32>| v.is_none_or(|v| v.is_finite() && (0.0..=20.0).contains(&v));
+    if [&f.x_axis.line, &f.y_axis.line, &f.x_axis.tick_line, &f.y_axis.tick_line, &f.horizontal_gridline, &f.vertical_gridline]
+        .iter()
+        .any(|v| !width_ok(v.width))
+    {
+        return Err(bad(cmd, "Invalid axis/grid line width"));
+    }
+    if !width_ok(f.border_width)
+        || [&f.chart_area, &f.plot_area].iter().any(|s| !width_ok(s.border_width))
+        || f.gap_width.is_some_and(|n| !n.is_finite() || !(0.0..=500.0).contains(&n))
+        || f.overlap.is_some_and(|n| !n.is_finite() || !(-100.0..=100.0).contains(&n))
+        || f.series.len() > 256
+        || f.series.values().any(|v| {
+            !width_ok(v.line_width)
+                || !width_ok(v.border_width)
+                || !width_ok(v.marker_border_width)
+                || v.marker_size.is_some_and(|n| !n.is_finite() || !(2.0..=72.0).contains(&n))
+                || v.marker
+                    .as_deref()
+                    .is_some_and(|m| !matches!(m, "none" | "circle" | "square" | "diamond" | "triangle" | "cross" | "plus" | "star" | "dash"))
+        })
+    {
+        return Err(bad(cmd, "Invalid line width, marker size or marker type."));
+    }
+    Ok(())
+}
+
+/// Shared insertion/edit parsing; an unrecognized placement keeps the conventional bottom legend.
+fn chart_legend(legend: &str) -> LegendPos {
+    match legend {
+        "none" => LegendPos::None,
+        "top" => LegendPos::Top,
+        "left" => LegendPos::Left,
+        "right" => LegendPos::Right,
+        _ => LegendPos::Bottom,
+    }
+}
+
 /// Largest offset (points) `object.move` accepts from the anchor cell.
 const MAX_OBJECT_OFFSET: f64 = 100_000.0;
 
@@ -335,6 +417,30 @@ mod tests {
         let mut json = serde_json::to_value(get(&s)).unwrap();
         json.as_object_mut().unwrap().remove("data_table");
         assert_eq!(serde_json::from_value::<Chart>(json).unwrap().data_table, None);
+    }
+
+    #[test]
+    fn chart_alt_text_validates_limits_and_clears_a_decorative_description() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Q", "Sales"], ["Q1", 10], ["Q2", 20]]})).unwrap();
+        s.execute("insert.chart", json!({"range": "A1:B3", "type": "column"})).unwrap();
+        let format = |s: &Session| s.active().unwrap().wb.active().unwrap().charts[0].format.clone();
+        s.execute("chart.set", json!({"format": {"alt_title": "Sales", "alt_description": "Quarterly sales"}})).unwrap();
+        assert_eq!(format(&s).alt_title.as_deref(), Some("Sales"));
+        assert_eq!(format(&s).alt_description.as_deref(), Some("Quarterly sales"));
+        // Decorative objects have no description: the same call's description is dropped.
+        s.execute("chart.set", json!({"format": {"alt_title": "Sales", "alt_description": "Quarterly sales", "alt_decorative": true}})).unwrap();
+        let f = format(&s);
+        assert_eq!((f.alt_title.as_deref(), f.alt_description.as_deref(), f.alt_decorative), (Some("Sales"), None, true));
+        // Bounds are rejected before the chart or history changes.
+        let before = s.active().unwrap().wb.clone();
+        let history = s.execute("history.list", json!({})).unwrap();
+        for params in [json!({"format": {"alt_title": "t".repeat(256)}}), json!({"format": {"alt_description": "d".repeat(32_768)}})] {
+            assert!(s.execute("chart.set", params).is_err());
+            assert_eq!(s.active().unwrap().wb, before);
+            assert_eq!(s.execute("history.list", json!({})).unwrap(), history);
+        }
     }
 
     #[test]

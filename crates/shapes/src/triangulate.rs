@@ -1,0 +1,435 @@
+//! Ear-clipping triangulation for closed preset outlines.
+//!
+//! Painters that can only fill convex polygons (the egui sheet painter) use this to fill concave
+//! preset outlines — star notches, callout scallops, arrow necks — without the fan triangulation
+//! that would bridge across them. [`triangles`] returns the corners; [`triangle_indices`] returns
+//! indices into the caller's own vertex list, so a painter can build one mesh with shared
+//! vertices (no anti-aliasing seams between adjacent triangles).
+
+/// Ear-clipping triangles for a simple polygon, in either winding.
+///
+/// Degenerate and duplicate vertices are dropped. When the outline is self-intersecting,
+/// degenerate, or otherwise not ear-clippable, a fan from the first vertex is returned so that the
+/// painter still fills something.
+pub fn triangles(points: &[[f32; 2]]) -> Vec<[[f32; 2]; 3]> {
+    triangle_indices(points).into_iter().map(|[a, b, c]| [points[a as usize], points[b as usize], points[c as usize]]).collect()
+}
+
+/// The same triangulation as [`triangles`], as indices into `points`.
+///
+/// Indices are unique vertices of the input polygon; duplicate, closing and collinear vertices are
+/// skipped but never renumbered away, so `points.len()` stays the mesh's vertex count.
+pub fn triangle_indices(points: &[[f32; 2]]) -> Vec<[u32; 3]> {
+    let Some((mut poly, scale)) = clean(points) else {
+        return Vec::new();
+    };
+    if poly.len() < 3 {
+        return Vec::new();
+    }
+    // Area epsilon in squared coordinate units: below it the polygon carries no fill.
+    let eps = 1e-6 * scale * scale;
+    let area = signed_area(points, &poly);
+    if area.abs() <= eps {
+        return fan(&poly);
+    }
+    // Ear clipping assumes counter-clockwise vertices in the signed-area convention.
+    if area < 0.0 {
+        poly.reverse();
+    }
+    ear_clip(points, &poly, eps, false).unwrap_or_else(|| fan(&poly))
+}
+
+/// Triangulates the region inside `outer` and outside every contour in `holes`.
+///
+/// Indices address the caller's combined vertex list: `outer`'s points first, then each hole's
+/// points in the order given, so one mesh shares its vertices across all the contours (the same
+/// order a painter gets from iterating the outline and then the holes).
+///
+/// Each hole is stitched into the outer contour through its rightmost vertex: the joined outline
+/// visits that vertex twice over a zero-width slit, so the region it bounds is exactly the outline
+/// minus the holes. A hole with no clear line of sight to the outline is dropped (the outline
+/// fills whole), which is the same thing the pre-hole painters did.
+pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]> {
+    if holes.is_empty() {
+        return triangle_indices(outer);
+    }
+    let mut points: Vec<[f32; 2]> = outer.to_vec();
+    let mut rings: Vec<Vec<usize>> = Vec::with_capacity(holes.len());
+    for hole in holes {
+        if hole.len() < 3 {
+            continue;
+        }
+        let start = points.len();
+        points.extend_from_slice(hole);
+        rings.push((start..points.len()).collect());
+    }
+    let Some((mut outline, scale)) = clean(outer) else {
+        return Vec::new();
+    };
+    if outline.len() < 3 {
+        return Vec::new();
+    }
+    let eps = 1e-6 * scale * scale;
+    // One winding for the joined outline: counter-clockwise outside, clockwise for each hole, so
+    // the stitched contour keeps the filled region on the same side all the way around.
+    if signed_area(&points, &outline) < 0.0 {
+        outline.reverse();
+    }
+    for ring in &mut rings {
+        if signed_area(&points, ring) > 0.0 {
+            ring.reverse();
+        }
+    }
+    for ring in rings {
+        let hinge = rightmost(&points, &ring);
+        let Some(at) = bridge_target(&points, &outline, &ring, hinge, eps) else { continue };
+        let h = ring.iter().position(|&v| v == hinge).unwrap_or(0);
+        let back = outline[at];
+        // The ring walked from its hinge and back to it, then the slit back onto the outline vertex
+        // it started from: the joined outline bounds the ring on one side and nothing at all on the
+        // zero-width bridge.
+        let mut stitched = Vec::with_capacity(ring.len() + 2);
+        stitched.extend_from_slice(&ring[h..]);
+        stitched.extend_from_slice(&ring[..=h]);
+        stitched.push(back);
+        outline.splice(at + 1..at + 1, stitched);
+    }
+    ear_clip(&points, &outline, eps, true).unwrap_or_else(|| fan(&outline))
+}
+
+/// The outline position the hole `ring` is stitched to: the nearest vertex to the right of `hinge`
+/// with a clear line of sight, then (when none is to the right) the nearest one anywhere.
+fn bridge_target(points: &[[f32; 2]], outline: &[usize], ring: &[usize], hinge: usize, eps: f32) -> Option<usize> {
+    let from = points[hinge];
+    let mut candidates: Vec<(u8, f32, usize)> = outline
+        .iter()
+        .enumerate()
+        .map(|(at, &v)| {
+            let q = points[v];
+            let (dx, dy) = (q[0] - from[0], q[1] - from[1]);
+            (u8::from(dx <= 0.0), dx.hypot(dy), at)
+        })
+        .collect();
+    candidates.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    candidates.into_iter().find(|&(_, _, at)| visible(points, outline, ring, from, outline[at], eps)).map(|(_, _, at)| at)
+}
+
+/// The ring's rightmost vertex, uppermost on a tie: a slit from it to the right leaves the hole at
+/// once instead of running along its boundary.
+fn rightmost(points: &[[f32; 2]], ring: &[usize]) -> usize {
+    let mut best = ring[0];
+    for &v in ring {
+        let (b, c) = (points[best], points[v]);
+        if c[0] > b[0] || (c[0] == b[0] && c[1] < b[1]) {
+            best = v;
+        }
+    }
+    best
+}
+
+/// Whether the slit from `from` to the outline vertex `to` stays inside the region: its midpoint
+/// lies in filled area rather than outside the outline or inside the hole, and the segment crosses
+/// neither contour. Endpoints the two share never count as a crossing (the tests are strict).
+fn visible(points: &[[f32; 2]], outline: &[usize], ring: &[usize], from: [f32; 2], to: usize, eps: f32) -> bool {
+    let q = points[to];
+    if (q[0] - from[0]).abs() <= eps && (q[1] - from[1]).abs() <= eps {
+        return false;
+    }
+    let mid = [(from[0] + q[0]) * 0.5, (from[1] + q[1]) * 0.5];
+    if !inside(points, outline, mid) || inside(points, ring, mid) {
+        return false;
+    }
+    let clear = |contour: &[usize]| {
+        contour.iter().enumerate().all(|(i, &a)| {
+            let b = contour[(i + 1) % contour.len()];
+            let (a, b) = (points[a], points[b]);
+            !(cross(a, b, from) * cross(a, b, q) < -eps && cross(from, q, a) * cross(from, q, b) < -eps)
+        })
+    };
+    clear(outline) && clear(ring)
+}
+
+/// Even-odd membership of `p` in the polygon `points[index]`.
+fn inside(points: &[[f32; 2]], index: &[usize], p: [f32; 2]) -> bool {
+    let mut inside = false;
+    for i in 0..index.len() {
+        let a = points[index[i]];
+        let b = points[index[(i + 1) % index.len()]];
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// Signed area (shoelace) of the polygon `points[index]`. Positive is counter-clockwise.
+fn signed_area(points: &[[f32; 2]], index: &[usize]) -> f32 {
+    let n = index.len();
+    let mut sum = 0.0;
+    for i in 0..n {
+        let a = points[index[i]];
+        let b = points[index[(i + 1) % n]];
+        sum += a[0] * b[1] - b[0] * a[1];
+    }
+    sum * 0.5
+}
+
+/// Twice the signed area of the triangle `o -> a -> b`; positive is a left turn.
+fn cross(o: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+}
+
+fn dist2(a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (dx, dy) = (a[0] - b[0], a[1] - b[1]);
+    dx * dx + dy * dy
+}
+
+/// Drops duplicate/collinear vertices (by index into `points`); returns them and the larger box
+/// dimension.
+fn clean(points: &[[f32; 2]]) -> Option<(Vec<usize>, f32)> {
+    let first = *points.first()?;
+    let (mut min, mut max) = (first, first);
+    for &[x, y] in points {
+        min = [min[0].min(x), min[1].min(y)];
+        max = [max[0].max(x), max[1].max(y)];
+    }
+    let scale = (max[0] - min[0]).max(max[1] - min[1]).max(1.0);
+    let dist_eps = 1e-6 * scale;
+    let area_eps = 1e-6 * scale * scale;
+
+    let mut poly = Vec::with_capacity(points.len());
+    for (i, &p) in points.iter().enumerate() {
+        if poly.last().is_none_or(|&j| dist2(p, points[j]) > dist_eps * dist_eps) {
+            poly.push(i);
+        }
+    }
+    // A closed outline may repeat its first point at the end.
+    while poly.len() > 1 && dist2(points[poly[0]], points[poly[poly.len() - 1]]) <= dist_eps * dist_eps {
+        poly.pop();
+    }
+    // Collinear vertices (flattened arcs, rectangles with midpoints) create zero-area ears that
+    // ear clipping would never remove.
+    while poly.len() > 3 {
+        let mut removed = false;
+        let mut i = 0;
+        while i < poly.len() && poly.len() > 3 {
+            let prev = points[poly[(i + poly.len() - 1) % poly.len()]];
+            let cur = points[poly[i]];
+            let next = points[poly[(i + 1) % poly.len()]];
+            if cross(prev, cur, next).abs() <= area_eps {
+                poly.remove(i);
+                removed = true;
+            } else {
+                i += 1;
+            }
+        }
+        if !removed {
+            break;
+        }
+    }
+    Some((poly, scale))
+}
+
+fn ear_clip(points: &[[f32; 2]], poly: &[usize], eps: f32, strict: bool) -> Option<Vec<[u32; 3]>> {
+    let mut remaining: Vec<usize> = poly.to_vec();
+    let mut out = Vec::with_capacity(poly.len().saturating_sub(2));
+    while remaining.len() > 3 {
+        let n = remaining.len();
+        let mut found = None;
+        for i in 0..n {
+            let a = remaining[(i + n - 1) % n];
+            let b = remaining[i];
+            let c = remaining[(i + 1) % n];
+            if is_ear(points, &remaining, (a, b, c), eps, strict) {
+                found = Some((i, [a as u32, b as u32, c as u32]));
+                break;
+            }
+        }
+        let (i, tri) = found?;
+        out.push(tri);
+        remaining.remove(i);
+    }
+    out.push([remaining[0] as u32, remaining[1] as u32, remaining[2] as u32]);
+    Some(out)
+}
+
+fn is_ear(points: &[[f32; 2]], remaining: &[usize], (a, b, c): (usize, usize, usize), eps: f32, strict: bool) -> bool {
+    let (pa, pb, pc) = (points[a], points[b], points[c]);
+    // Reflex and collinear corners are never ears (the polygon was made counter-clockwise).
+    if cross(pa, pb, pc) <= eps {
+        return false;
+    }
+    let covers = |j: usize| {
+        let p = points[j];
+        if strict {
+            // A region outline walks a hole's hinge vertex twice, at one and the same point. Only
+            // a vertex strictly inside the ear can block it, so the coincident pair still clips.
+            cross(pa, pb, p) > eps && cross(pb, pc, p) > eps && cross(pc, pa, p) > eps
+        } else {
+            point_in_triangle(p, pa, pb, pc, eps)
+        }
+    };
+    remaining.iter().all(|&j| j == a || j == b || j == c || !covers(j))
+}
+
+fn point_in_triangle(p: [f32; 2], a: [f32; 2], b: [f32; 2], c: [f32; 2], eps: f32) -> bool {
+    cross(a, b, p) >= -eps && cross(b, c, p) >= -eps && cross(c, a, p) >= -eps
+}
+
+/// Fan from the first vertex: the fallback that never loses the outline entirely.
+fn fan(poly: &[usize]) -> Vec<[u32; 3]> {
+    if poly.len() < 3 {
+        return Vec::new();
+    }
+    (1..poly.len() - 1).map(|i| [poly[0] as u32, poly[i] as u32, poly[i + 1] as u32]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ShapePreset, geometry};
+
+    #[test]
+    fn star5_yields_n_minus_two_triangles_that_stay_inside_it() {
+        let paths = geometry(ShapePreset::Star5, 100.0, 60.0);
+        let polygon = &paths[0].points;
+        assert!(paths[0].closed);
+        assert_eq!(polygon.len(), 10, "5-point star has 10 vertices");
+
+        let tris = triangles(polygon);
+        assert_eq!(tris.len(), polygon.len() - 2);
+
+        // A filled star covers its centre; what must not happen is a triangle bridging a notch.
+        // Every ear's centroid lies in the star, and the ears tile its area exactly.
+        for tri in &tris {
+            let centroid = [(tri[0][0] + tri[1][0] + tri[2][0]) / 3.0, (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0];
+            assert!(point_in_polygon(centroid, polygon), "triangle {tri:?} bridges outside the star");
+        }
+        let star_area = signed_area(polygon, &(0..polygon.len()).collect::<Vec<_>>()).abs();
+        let ear_area: f32 = tris.iter().map(|t| cross(t[0], t[1], t[2]).abs() / 2.0).sum();
+        assert!((star_area - ear_area).abs() < 1e-3, "star area {star_area}, ears {ear_area}");
+    }
+
+    fn point_in_polygon(p: [f32; 2], polygon: &[[f32; 2]]) -> bool {
+        let n = polygon.len();
+        let mut inside = false;
+        for i in 0..n {
+            let a = polygon[i];
+            let b = polygon[(i + 1) % n];
+            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+
+    #[test]
+    fn square_yields_two_triangles() {
+        let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let tris = triangles(&square);
+        assert_eq!(tris.len(), 2);
+        let area: f32 = tris.iter().map(|t| cross(t[0], t[1], t[2]).abs() / 2.0).sum();
+        assert!((area - 100.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn duplicate_and_collinear_vertices_are_skipped() {
+        let square = [[0.0, 0.0], [5.0, 0.0], [10.0, 0.0], [10.0, 10.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]];
+        let tris = triangle_indices(&square);
+        assert_eq!(tris.len(), 2);
+        // Indices point at the original, uncleaned vertex list.
+        assert!(tris.iter().flatten().all(|&i| (i as usize) < square.len()));
+    }
+
+    #[test]
+    fn clockwise_polygon_is_triangulated_too() {
+        let square = [[0.0, 0.0], [0.0, 10.0], [10.0, 10.0], [10.0, 0.0]];
+        assert_eq!(triangles(&square).len(), 2);
+    }
+
+    #[test]
+    fn bowtie_falls_back_to_a_fan() {
+        let bowtie = [[0.0, 0.0], [100.0, 100.0], [100.0, 0.0], [0.0, 100.0]];
+        let tris = triangles(&bowtie);
+        assert_eq!(tris, vec![[bowtie[0], bowtie[1], bowtie[2]], [bowtie[0], bowtie[2], bowtie[3]]]);
+        assert_eq!(triangle_indices(&bowtie), vec![[0, 1, 2], [0, 2, 3]]);
+    }
+
+    #[test]
+    fn short_outlines_yield_nothing() {
+        assert!(triangles(&[]).is_empty());
+        assert!(triangles(&[[0.0, 0.0]]).is_empty());
+        assert!(triangles(&[[0.0, 0.0], [1.0, 1.0]]).is_empty());
+    }
+
+    /// The combined vertex list a caller builds: the outline first, then the holes in order.
+    fn joined(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[f32; 2]> {
+        let mut points = outer.to_vec();
+        for hole in holes {
+            points.extend_from_slice(hole);
+        }
+        points
+    }
+
+    fn centroid(points: &[[f32; 2]], [a, b, c]: [u32; 3]) -> [f32; 2] {
+        let (a, b, c) = (points[a as usize], points[b as usize], points[c as usize]);
+        [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0]
+    }
+
+    fn area(points: &[[f32; 2]], tris: &[[u32; 3]]) -> f32 {
+        tris.iter()
+            .map(|&[a, b, c]| {
+                let (a, b, c) = (points[a as usize], points[b as usize], points[c as usize]);
+                cross(a, b, c).abs() / 2.0
+            })
+            .sum()
+    }
+
+    #[test]
+    fn a_region_tiles_the_outline_minus_its_hole() {
+        let outer = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+        let hole = [[25.0, 25.0], [75.0, 25.0], [75.0, 75.0], [25.0, 75.0]];
+        let holes = [&hole[..]];
+        let points = joined(&outer, &holes);
+        let tris = region_indices(&outer, &holes);
+        assert!(tris.iter().flatten().all(|&i| (i as usize) < points.len()), "indices stay in the joined list");
+        assert!((area(&points, &tris) - 7_500.0).abs() < 1e-3, "the ring covers 100x100 minus 50x50");
+        for &tri in &tris {
+            let p = centroid(&points, tri);
+            let in_hole = p[0] > 25.0 + 1e-3 && p[0] < 75.0 - 1e-3 && p[1] > 25.0 + 1e-3 && p[1] < 75.0 - 1e-3;
+            assert!(!in_hole, "triangle {tri:?} at {p:?} covers the hole");
+        }
+        // A region without holes is the plain polygon triangulation.
+        assert_eq!(region_indices(&outer, &[]), triangle_indices(&outer));
+    }
+
+    #[test]
+    fn every_preset_hole_stays_empty() {
+        for preset in [ShapePreset::Donut, ShapePreset::Frame, ShapePreset::NoSmoking] {
+            let paths = geometry(preset, 100.0, 100.0);
+            let outline = paths.iter().position(|p| p.closed && !p.hole).expect("a filled outline");
+            let holes = crate::holes(&paths, outline);
+            assert!(!holes.is_empty(), "{preset:?} keeps its hole contour");
+            let outer = paths[outline].points.as_slice();
+            let rings: Vec<&[[f32; 2]]> = holes.iter().map(|&j| paths[j].points.as_slice()).collect();
+            let tris = region_indices(outer, &rings);
+            let points = joined(outer, &rings);
+            let filled = area(&points, &tris);
+            let whole = ring_area(outer);
+            let cut: f32 = rings.iter().map(|r| ring_area(r)).sum();
+            assert!((filled - (whole - cut)).abs() <= 1e-3 * whole, "{preset:?}: filled {filled}, expected {}", whole - cut);
+            for ring in &rings {
+                let shape: Vec<usize> = (0..ring.len()).collect();
+                for &tri in &tris {
+                    let p = centroid(&points, tri);
+                    assert!(!inside(ring, &shape, p), "{preset:?}: the triangle {tri:?} at {p:?} covers its hole");
+                }
+            }
+        }
+    }
+
+    /// The area a closed contour bounds, in its own coordinates.
+    fn ring_area(points: &[[f32; 2]]) -> f32 {
+        signed_area(points, &(0..points.len()).collect::<Vec<_>>()).abs()
+    }
+}

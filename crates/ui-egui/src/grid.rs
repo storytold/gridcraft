@@ -200,6 +200,14 @@ pub enum Drag {
         corner: crate::objects::Handle,
         to: Option<RangeRef>,
     },
+    ChartLabel {
+        id: u32,
+        legend: bool,
+        start: Pos2,
+        position: [f32; 2],
+        size: [f32; 2],
+        edited: bool,
+    },
 }
 
 /// The fill a left-drag of the handle just made, which the Auto Fill Options button can redo

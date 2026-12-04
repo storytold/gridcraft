@@ -6,6 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::style::{Color, Style};
 
+pub use gridcraft_shapes::ShapePreset;
+
+/// The preset an `a:prstGeom/@prst` token names, if it is one of the ECMA-376 [`ShapePreset`]s.
+pub fn preset_from_xml_name(name: &str) -> Option<ShapePreset> {
+    ShapePreset::ALL.iter().copied().find(|preset| preset.xml_name() == name)
+}
+
 mod pivot;
 mod print;
 
@@ -647,6 +654,685 @@ fn default_hole_size() -> u8 {
     50
 }
 
+/// Data labels show their value by default, so an absent option field means "shown".
+fn default_true() -> bool {
+    true
+}
+
+/// User overrides for a chart axis.
+///
+/// `minimum`, `maximum`, and `major_unit` are optional numeric-axis overrides; invalid or
+/// incompatible values are ignored by the renderer. Logarithmic axes require positive bounds.
+/// `major_tick` and `minor_tick` accept the DrawingML values `in`, `out`, and `cross`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartAxis {
+    pub minimum: Option<f64>,
+    pub maximum: Option<f64>,
+    pub major_unit: Option<f64>,
+    pub logarithmic: bool,
+    pub reversed: bool,
+    pub number_format: Option<String>,
+    pub major_tick: Option<String>,
+    pub minor_tick: Option<String>,
+    pub minor_unit: Option<f64>,
+    /// Display units (Format Axis ▸ Display units), the divisor applied to the axis labels
+    /// (for example 1000 for thousands); `None` shows the values unscaled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_unit: Option<f64>,
+    /// Whether the axis title shows the display unit's name ("Thousands").
+    #[serde(default)]
+    pub display_unit_label: bool,
+    pub line: ChartStroke,
+    pub tick_line: ChartStroke,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartStroke {
+    /// Explicit RGBA color; `None` keeps the renderer's automatic color.
+    pub color: Option<[u8; 4]>,
+    /// Width in chart points; `None` keeps the automatic width and zero suppresses the stroke.
+    pub width: Option<f32>,
+}
+
+/// DrawingML effects (`a:effectLst`) applied to one chart object.
+///
+/// Every member is optional; an all-default block means "no effects, use the renderer's defaults"
+/// and is omitted from JSON. Lengths are chart points and angles are degrees clockwise.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartEffects {
+    pub blur: Option<ChartBlur>,
+    pub outer_shadow: Option<ChartShadow>,
+    pub inner_shadow: Option<ChartShadow>,
+    pub glow: Option<ChartGlow>,
+    pub soft_edge: Option<ChartSoftEdge>,
+    pub reflection: Option<ChartReflection>,
+}
+
+impl ChartEffects {
+    /// Whether no effect is set; such a block renders like an absent one.
+    pub fn is_default(&self) -> bool {
+        self.blur.is_none()
+            && self.outer_shadow.is_none()
+            && self.inner_shadow.is_none()
+            && self.glow.is_none()
+            && self.soft_edge.is_none()
+            && self.reflection.is_none()
+    }
+}
+
+/// A Gaussian blur (`a:blur`); `radius` is in points.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartBlur {
+    pub radius: f32,
+}
+
+/// An inner or outer shadow (`a:innerShdw` / `a:outerShdw`).
+///
+/// `alpha` is 0–100 percent opacity, `blur` and `distance` are in points, `direction` is degrees
+/// clockwise from DrawingML's zero (3 o'clock), and `align` is one of `tl`, `t`, `tr`, `l`, `ctr`,
+/// `r`, `bl`, `b`, `br`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartShadow {
+    pub color: Option<[u8; 4]>,
+    pub alpha: Option<u8>,
+    pub blur: Option<f32>,
+    pub distance: Option<f32>,
+    pub direction: Option<f32>,
+    pub align: Option<String>,
+    pub rotate_with_shape: Option<bool>,
+}
+
+/// A glow (`a:glow`); `radius` is in points and `alpha` is 0–100 percent opacity.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartGlow {
+    pub color: Option<[u8; 4]>,
+    pub alpha: Option<u8>,
+    pub radius: Option<f32>,
+}
+
+/// A soft (feathered) edge (`a:softEdge`); `radius` is in points.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartSoftEdge {
+    pub radius: f32,
+}
+
+/// A mirrored reflection (`a:reflection`).
+///
+/// `blur`, `distance`, `start_pos`, and `end_pos` are in points, `size_x`/`size_y` are percentages
+/// of the shape, `direction` is degrees clockwise, and the alpha endpoints are 0–100 percent.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartReflection {
+    pub blur: Option<f32>,
+    pub start_alpha: Option<u8>,
+    pub end_alpha: Option<u8>,
+    pub start_pos: Option<f32>,
+    pub end_pos: Option<f32>,
+    pub distance: Option<f32>,
+    pub direction: Option<f32>,
+    pub size_x: Option<f32>,
+    pub size_y: Option<f32>,
+    pub rotate_with_shape: Option<bool>,
+}
+
+/// One stop of a chart gradient. `pos` is in permille (0 is the start, 1000 the end) and `alpha`
+/// is 0–100 percent opacity when set.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartGradientStop {
+    pub pos: u16,
+    pub color: [u8; 4],
+    pub alpha: Option<u8>,
+}
+
+impl Default for ChartGradientStop {
+    fn default() -> Self {
+        Self { pos: 0, color: [0, 0, 0, 255], alpha: None }
+    }
+}
+
+/// The predefined shapes a gradient path can take.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChartGradientPath {
+    #[default]
+    Linear,
+    Circle,
+    Rect,
+    Shape,
+}
+
+/// A gradient fill: at least two stops, optionally a linear angle or a non-linear path.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartGradient {
+    pub stops: Vec<ChartGradientStop>,
+    /// Linear gradient angle in degrees clockwise; normalized to 0–360 by [`Self::sanitized`].
+    pub angle: Option<f32>,
+    /// Gradient shape; forced to [`ChartGradientPath::Linear`] when `angle` is set.
+    pub path: Option<ChartGradientPath>,
+}
+
+impl ChartGradient {
+    /// A two-stop gradient from `from` to `to`, suitable as a preset base.
+    pub fn two_stop(from: [u8; 4], to: [u8; 4]) -> Self {
+        Self {
+            stops: vec![ChartGradientStop { pos: 0, color: from, alpha: None }, ChartGradientStop { pos: 1000, color: to, alpha: None }],
+            angle: None,
+            path: None,
+        }
+    }
+
+    /// The gradient clamped to what can be rendered, or `None` when fewer than two stops remain.
+    ///
+    /// Stops are clamped to 0–1000 permille, stably sorted by position, deduplicated (the last
+    /// stop at a position wins), and capped at ten. A finite angle is normalized to 0–360 and
+    /// forces the linear path; a non-finite angle is dropped.
+    pub fn sanitized(&self) -> Option<Self> {
+        let mut stops: Vec<ChartGradientStop> =
+            self.stops.iter().map(|stop| ChartGradientStop { pos: stop.pos.min(1000), color: stop.color, alpha: stop.alpha }).collect();
+        stops.sort_by_key(|stop| stop.pos);
+        stops.dedup_by(|next, kept| {
+            let same = next.pos == kept.pos;
+            if same {
+                *kept = next.clone();
+            }
+            same
+        });
+        if stops.len() < 2 {
+            return None;
+        }
+        stops.truncate(10);
+        let angle = self.angle.filter(|angle| angle.is_finite()).map(|angle| angle.rem_euclid(360.0));
+        Some(Self { stops, angle, path: if angle.is_some() { Some(ChartGradientPath::Linear) } else { self.path } })
+    }
+}
+
+/// The DrawingML `a:pattFill@prst` preset names, in schema order.
+pub const PATTERN_PRESETS: [&str; 54] = [
+    "pct5",
+    "pct10",
+    "pct20",
+    "pct25",
+    "pct30",
+    "pct40",
+    "pct50",
+    "pct60",
+    "pct70",
+    "pct75",
+    "pct80",
+    "pct90",
+    "horz",
+    "vert",
+    "ltHorz",
+    "ltVert",
+    "dkHorz",
+    "dkVert",
+    "narHorz",
+    "narVert",
+    "dashHorz",
+    "dashVert",
+    "cross",
+    "dnDiag",
+    "upDiag",
+    "ltDnDiag",
+    "ltUpDiag",
+    "dkDnDiag",
+    "dkUpDiag",
+    "wdDnDiag",
+    "wdUpDiag",
+    "dashDnDiag",
+    "dashUpDiag",
+    "diagCross",
+    "smCheck",
+    "lgCheck",
+    "smGrid",
+    "lgGrid",
+    "dotGrid",
+    "smConfetti",
+    "lgConfetti",
+    "horzBrick",
+    "diagBrick",
+    "solidDmnd",
+    "openDmnd",
+    "dotDmnd",
+    "plaid",
+    "sphere",
+    "weave",
+    "divot",
+    "shingle",
+    "wave",
+    "trellis",
+    "zigZag",
+];
+
+/// A preset pattern fill (`a:pattFill`): a [`PATTERN_PRESETS`] name drawn in `foreground` over
+/// `background`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartPattern {
+    /// The `a:pattFill@prst` token; [`Self::sanitized`] keeps only the known presets.
+    pub preset: String,
+    pub foreground: [u8; 4],
+    pub background: [u8; 4],
+}
+
+impl Default for ChartPattern {
+    fn default() -> Self {
+        Self { preset: String::new(), foreground: [0, 0, 0, 255], background: [255, 255, 255, 255] }
+    }
+}
+
+impl ChartPattern {
+    /// The pattern when its preset is a known one, else `None`; the colours are kept as they are.
+    pub fn sanitized(self) -> Option<Self> {
+        PATTERN_PRESETS.contains(&self.preset.as_str()).then_some(self)
+    }
+}
+
+/// How a picture fill repeats across the shape (`a:tile`).
+///
+/// Offsets are percentages of the picture and may be negative; scales are percentages where 100
+/// keeps the picture's own size. [`Self::sanitized`] drops non-finite values and clamps the rest.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartTile {
+    /// Horizontal offset in percent (−100 to 100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_x: Option<f32>,
+    /// Vertical offset in percent (−100 to 100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_y: Option<f32>,
+    /// Horizontal scale in percent (0 to 100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_x: Option<f32>,
+    /// Vertical scale in percent (0 to 100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_y: Option<f32>,
+    /// DrawingML `a:tile@algn` alignment token, such as `tl`, `ctr`, or `br`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<String>,
+    /// DrawingML `a:tile@flip` token: `none`, `x`, `y`, or `xy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<String>,
+}
+
+impl ChartTile {
+    /// The tile clamped to what can be rendered, or `None` when nothing is set.
+    ///
+    /// Non-finite offsets and scales are dropped; offsets are clamped to −100–100 percent and
+    /// scales to 0–100 percent. Empty alignment and mirror tokens are dropped.
+    pub fn sanitized(self) -> Option<Self> {
+        let token = |value: Option<String>| value.map(|value| value.trim().to_ascii_lowercase()).filter(|value| !value.is_empty());
+        let tile = Self {
+            offset_x: self.offset_x.and_then(|value| value.is_finite().then(|| value.clamp(-100.0, 100.0))),
+            offset_y: self.offset_y.and_then(|value| value.is_finite().then(|| value.clamp(-100.0, 100.0))),
+            scale_x: self.scale_x.and_then(|value| value.is_finite().then(|| value.clamp(0.0, 100.0))),
+            scale_y: self.scale_y.and_then(|value| value.is_finite().then(|| value.clamp(0.0, 100.0))),
+            align: token(self.align),
+            mirror: token(self.mirror),
+        };
+        (tile != Self::default()).then_some(tile)
+    }
+}
+
+/// A picture fill (`a:blipFill`): encoded image bytes, optionally cropped and tiled.
+///
+/// `data` uses the same shared, base64-in-JSON byte representation as [`Image::data`], so copies
+/// of a workbook (undo steps included) keep sharing one payload.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartPictureFill {
+    /// Encoded image bytes (PNG/JPEG/GIF/BMP/TIFF/EMF/WMF), base64 in JSON; shared like an
+    /// [`Image`]'s bytes.
+    #[serde(with = "crate::b64::shared")]
+    pub data: std::sync::Arc<Vec<u8>>,
+    /// The image's MIME type, one of `image/png`, `image/jpeg`, `image/gif`, `image/bmp`,
+    /// `image/tiff`, `image/x-emf`, or `image/x-wmf`.
+    pub mime: String,
+    /// Opacity in percent (0–100); `None` is fully opaque.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<u8>,
+    /// Tiling; `None` stretches the picture across the fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tile: Option<ChartTile>,
+    /// Crop rectangle `[left, top, right, bottom]` in percent of the picture (0–100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_rect: Option<[f32; 4]>,
+}
+
+impl ChartPictureFill {
+    /// The fill clamped to what can be rendered, or `None` when it cannot: empty data or a MIME
+    /// type other than `image/png|jpeg|gif|bmp|tiff|emf|wmf` (the `x-emf`/`x-wmf` spellings and
+    /// `image/jpg` are accepted and normalized). Alpha is clamped to 0–100, tiling and the crop
+    /// rectangle are sanitized, and non-finite crop values become 0.
+    pub fn sanitized(self) -> Option<Self> {
+        if self.data.is_empty() {
+            return None;
+        }
+        let lower = self.mime.trim().to_ascii_lowercase();
+        let mime = match lower.as_str() {
+            "image/png" => "image/png",
+            "image/jpeg" | "image/jpg" => "image/jpeg",
+            "image/gif" => "image/gif",
+            "image/bmp" => "image/bmp",
+            "image/tiff" => "image/tiff",
+            "image/emf" | "image/x-emf" => "image/x-emf",
+            "image/wmf" | "image/x-wmf" => "image/x-wmf",
+            _ => return None,
+        }
+        .to_string();
+        let source_rect = self.source_rect.map(|rect| {
+            let mut rect = rect.map(|value| if value.is_finite() { value.clamp(0.0, 100.0) } else { 0.0 });
+            if rect[0] > rect[2] {
+                rect.swap(0, 2);
+            }
+            if rect[1] > rect[3] {
+                rect.swap(1, 3);
+            }
+            rect
+        });
+        Some(Self {
+            data: self.data,
+            mime,
+            alpha: self.alpha.map(|alpha| alpha.min(100)),
+            tile: self.tile.and_then(ChartTile::sanitized),
+            source_rect,
+        })
+    }
+}
+
+/// Text overrides for one chart role, such as `title`, `x_axis`, or `legend`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartTextFormat {
+    pub name: Option<String>,
+    pub size: Option<f32>,
+    pub color: Option<[u8; 4]>,
+    /// Gradient fill; when present the solid `color` is ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<ChartGradient>,
+    /// Pattern fill; when present the solid `color` and `gradient` are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<ChartPattern>,
+    /// Picture fill; when present the solid `color`, `gradient`, and `pattern` are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<ChartPictureFill>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    /// Drawn in capitals (`cap="all"` in a file's text properties).
+    #[serde(default)]
+    pub caps: bool,
+    /// Effects written into the text's `a:effectLst`.
+    #[serde(default, skip_serializing_if = "ChartEffects::is_default")]
+    pub effects: ChartEffects,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartSurface {
+    pub fill: Option<[u8; 4]>,
+    /// Gradient fill; when present the solid `fill` is ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<ChartGradient>,
+    /// Pattern fill; when present the solid `fill` and `gradient` are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<ChartPattern>,
+    /// Picture fill; when present the solid `fill`, `gradient`, and `pattern` are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<ChartPictureFill>,
+    pub border: Option<[u8; 4]>,
+    pub border_width: Option<f32>,
+    /// Effects written into the surface's `a:effectLst`.
+    #[serde(default, skip_serializing_if = "ChartEffects::is_default")]
+    pub effects: ChartEffects,
+}
+
+impl ChartSurface {
+    /// Whether no fill, border, gradient, or effect is set; such a surface is omitted from JSON
+    /// and renders like an absent one.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The solid fill that applies: a gradient, pattern, or picture, when present, replaces it.
+    pub fn solid_fill(&self) -> Option<[u8; 4]> {
+        if self.gradient.is_some() || self.pattern.is_some() || self.picture.is_some() { None } else { self.fill }
+    }
+}
+
+/// Visual overrides for one point of a series; absent properties retain the series' own values.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartPointFormat {
+    pub fill_color: Option<[u8; 4]>,
+    /// Gradient fill; when present the solid `fill_color` is ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<ChartGradient>,
+    /// Pattern fill; when present the solid `fill_color` and `gradient` are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<ChartPattern>,
+    pub line_color: Option<[u8; 4]>,
+    pub line_width: Option<f32>,
+    pub marker: Option<String>,
+    pub marker_size: Option<f32>,
+}
+
+/// Visual overrides for one series; absent properties retain renderer or workbook defaults.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartSeriesFormat {
+    pub line_width: Option<f32>,
+    pub dashed: bool,
+    pub no_line: bool,
+    pub marker: Option<String>,
+    pub marker_size: Option<f32>,
+    pub border_width: Option<f32>,
+    pub fill_color: Option<[u8; 4]>,
+    /// Gradient fill; when present the solid `fill_color` is ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<ChartGradient>,
+    /// Pattern fill; when present the solid `fill_color` and `gradient` are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<ChartPattern>,
+    /// Picture fill; when present the solid `fill_color`, `gradient`, and `pattern` are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<ChartPictureFill>,
+    /// The series' fill before an override was applied. Chartex keeps it so clearing the
+    /// override restores the original automatic or explicit series colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_fill_color: Option<Color>,
+    pub line_color: Option<[u8; 4]>,
+    pub marker_fill: Option<[u8; 4]>,
+    pub marker_no_fill: bool,
+    pub marker_border_color: Option<[u8; 4]>,
+    pub marker_border_width: Option<f32>,
+    pub smooth: Option<bool>,
+    /// Effects written into the series' `a:effectLst`.
+    #[serde(default, skip_serializing_if = "ChartEffects::is_default")]
+    pub effects: ChartEffects,
+    /// Per-point overrides (`c:dPt`), keyed by the point's position in the series data.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub points: std::collections::BTreeMap<u16, ChartPointFormat>,
+}
+
+impl ChartSeriesFormat {
+    /// The override for the point at `index`, if any.
+    pub fn point(&self, index: u16) -> Option<&ChartPointFormat> {
+        self.points.get(&index)
+    }
+
+    /// The solid fill that applies: a gradient, pattern, or picture, when present, replaces it.
+    pub fn solid_fill(&self) -> Option<[u8; 4]> {
+        if self.gradient.is_some() || self.pattern.is_some() || self.picture.is_some() { None } else { self.fill_color }
+    }
+}
+
+/// Overrides for one point's data label (Add Chart Element ▸ Data Labels, applied to a single
+/// point). `delete` hides that point's label; the content flags are optional so an absent one
+/// keeps the chart-group setting rather than turning it off.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartPointLabels {
+    /// Hides this point's label without touching the chart-group settings.
+    pub delete: bool,
+    pub show_value: Option<bool>,
+    pub show_series_name: Option<bool>,
+    pub show_category_name: Option<bool>,
+    pub show_percentage: Option<bool>,
+    pub show_legend_key: Option<bool>,
+    /// DrawingML label position; `None` keeps the chart-group default.
+    pub position: Option<String>,
+    /// Number format for this point's value; `None` keeps the chart-group format.
+    pub number_format: Option<String>,
+    pub fill: ChartSurface,
+    pub text: ChartTextFormat,
+}
+
+/// The content and look of a chart's data labels (Add Chart Element ▸ Data Labels ▸ More
+/// Options). [`Chart::data_labels`](crate::Chart) remains the master switch; these options apply
+/// when it is on.
+///
+/// `position` holds a DrawingML label position (`center`, `insideEnd`, `insideBase`,
+/// `outsideEnd`, `bestFit`, ...) and `number_format` an Excel number format; both are validated by
+/// the writer, not here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartDataLabels {
+    #[serde(default = "default_true")]
+    pub show_value: bool,
+    pub show_series_name: bool,
+    pub show_category_name: bool,
+    pub show_percentage: bool,
+    pub show_legend_key: bool,
+    /// Separator between the shown parts; `None` uses Excel's default.
+    pub separator: Option<String>,
+    /// DrawingML label position; `None` keeps the chart kind's default.
+    pub position: Option<String>,
+    /// Number format for the values; `None` uses the series' own format.
+    pub number_format: Option<String>,
+    pub fill: ChartSurface,
+    pub text: ChartTextFormat,
+    /// Per-point label overrides (`c:dLbl`), keyed by the point's index in the series data.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub points: std::collections::BTreeMap<u16, ChartPointLabels>,
+}
+
+impl Default for ChartDataLabels {
+    fn default() -> Self {
+        Self {
+            show_value: true,
+            show_series_name: false,
+            show_category_name: false,
+            show_percentage: false,
+            show_legend_key: false,
+            separator: None,
+            position: None,
+            number_format: None,
+            fill: ChartSurface::default(),
+            text: ChartTextFormat::default(),
+            points: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+impl ChartDataLabels {
+    /// Whether every option is at its default, which shows the value only.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Optional chart-wide, axis, series, and text formatting.
+///
+/// `series` is keyed by series index. Text roles inherit unspecified values from the `chart` role
+/// through [`Self::text_style`]. Missing values otherwise leave rendering defaults in effect.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartFormat {
+    /// Legend box fill and border (Format Legend ▸ Fill & Line).
+    #[serde(default, skip_serializing_if = "ChartSurface::is_default")]
+    pub legend: ChartSurface,
+    /// Data label content and formatting; `None` keeps the chart kind's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_label_options: Option<ChartDataLabels>,
+    pub legend_overlay: bool,
+    pub legend_position: Option<[f32; 2]>,
+    pub trendline_label_position: Option<[f32; 2]>,
+    pub text: std::collections::BTreeMap<String, ChartTextFormat>,
+    pub horizontal_gridline: ChartStroke,
+    pub vertical_gridline: ChartStroke,
+    pub x_axis: ChartAxis,
+    pub y_axis: ChartAxis,
+    pub vertical_gridlines: bool,
+    pub border_width: Option<f32>,
+    pub series: std::collections::BTreeMap<usize, ChartSeriesFormat>,
+    pub chart_area: ChartSurface,
+    pub plot_area: ChartSurface,
+    pub gap_width: Option<f32>,
+    pub overlap: Option<f32>,
+    /// Alt-text title, the drawing frame's `xdr:cNvPr@title` (Excel limits it to 255 characters).
+    #[serde(default)]
+    pub alt_title: Option<String>,
+    /// Alt-text description, the drawing frame's `xdr:cNvPr@descr` (Excel limits it to 32767).
+    #[serde(default)]
+    pub alt_description: Option<String>,
+    /// Marks the chart as decorative (`adec:decorative`, Office 2019+); such an object carries no
+    /// description, so setting this clears `alt_description`.
+    #[serde(default)]
+    pub alt_decorative: bool,
+}
+
+impl ChartFormat {
+    /// Whether every setting is at its default; alt text (all three fields included) makes it
+    /// non-default.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The override for a point of `series`, created (with the series' format) when missing.
+    pub fn point_mut(&mut self, series: usize, index: u16) -> &mut ChartPointFormat {
+        self.series.entry(series).or_default().points.entry(index).or_default()
+    }
+
+    /// Drops a point override, then the series' format if nothing else is set.
+    pub fn clear_point(&mut self, series: usize, index: u16) {
+        if let Some(format) = self.series.get_mut(&series) {
+            format.points.remove(&index);
+            if *format == ChartSeriesFormat::default() {
+                self.series.remove(&series);
+            }
+        }
+    }
+
+    /// Resolves a text role by taking its explicit properties, then falling back to `chart`.
+    ///
+    /// This is a shallow field-by-field merge; values absent from both roles remain unset so the
+    /// renderer can apply role-specific defaults.
+    pub fn text_style(&self, role: &str) -> ChartTextFormat {
+        let base = self.text.get("chart").cloned().unwrap_or_default();
+        let local = self.text.get(role).cloned().unwrap_or_default();
+        ChartTextFormat {
+            name: local.name.or(base.name),
+            size: local.size.or(base.size),
+            color: local.color.or(base.color),
+            gradient: local.gradient.or(base.gradient),
+            pattern: local.pattern.or(base.pattern),
+            picture: local.picture.or(base.picture),
+            bold: local.bold.or(base.bold),
+            italic: local.italic.or(base.italic),
+            caps: local.caps || base.caps,
+            effects: if local.effects.is_default() { base.effects } else { local.effects },
+        }
+    }
+}
+
 /// A chart's data table (`c:dTable`), independent of the chart legend.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -692,6 +1378,8 @@ pub struct Chart {
     /// whenever the PivotTable is refreshed or its layout changes.
     #[serde(default)]
     pub pivot: Option<String>,
+    #[serde(default)]
+    pub format: ChartFormat,
 }
 
 /// Whether a series of kind `b` can be drawn in a chart of kind `a` without making it a combo:
@@ -928,6 +1616,10 @@ pub enum ShapeKind {
 pub struct Shape {
     pub id: u32,
     pub kind: ShapeKind,
+    /// The ECMA-376 preset this shape was drawn as (`a:prstGeom/@prst`), when it has one.
+    /// `kind` stays the geometric fallback for presets without a legacy kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<ShapePreset>,
     pub anchor: Anchor,
     pub fill: Color,
     pub line: Color,
@@ -1411,6 +2103,7 @@ mod series_kind_tests {
             source: None,
             by_rows: false,
             pivot: None,
+            format: Default::default(),
         }
     }
 
@@ -1574,12 +2267,745 @@ mod tests {
             source: None,
             by_rows: false,
             pivot: None,
+            format: Default::default(),
         };
         let mut json = serde_json::to_value(&chart).expect("serialize chart");
         json.as_object_mut().expect("chart object").remove("hole_size");
         let legacy: Chart = serde_json::from_value(json).expect("deserialize legacy chart");
         assert_eq!(legacy.hole_size, 50, "documents saved before hole_size existed keep the old 50% hole");
         assert_eq!(chart.hole_size, 75, "new charts keep Excel's 75% default");
+    }
+
+    #[test]
+    fn chart_text_format_caps_defaults_and_roundtrips() {
+        let legacy: ChartTextFormat = serde_json::from_str(r#"{"size":12.0,"bold":true}"#).expect("deserialize");
+        assert!(!legacy.caps, "an absent caps field is off");
+        let style = ChartTextFormat { size: Some(11.0), color: Some([1, 2, 3, 255]), caps: true, ..Default::default() };
+        let json = serde_json::to_string(&style).expect("serialize");
+        assert_eq!(serde_json::from_str::<ChartTextFormat>(&json).expect("deserialize"), style);
+        let format = ChartFormat {
+            text: [("chart".to_string(), ChartTextFormat { caps: true, ..Default::default() })].into_iter().collect(),
+            ..Default::default()
+        };
+        assert!(format.text_style("title").caps, "roles inherit the chart's capitals");
+        assert_eq!(ChartTextFormat::default(), ChartTextFormat { size: None, ..Default::default() });
+    }
+
+    fn picture(data: &[u8]) -> ChartPictureFill {
+        ChartPictureFill { data: std::sync::Arc::new(data.to_vec()), mime: "image/png".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_picture_fill_roundtrips_sharing_its_bytes() {
+        let fill = ChartPictureFill {
+            data: std::sync::Arc::new((0..=255u8).collect()),
+            mime: "image/png".into(),
+            alpha: Some(40),
+            tile: Some(ChartTile {
+                offset_x: Some(12.5),
+                offset_y: Some(-4.0),
+                scale_x: Some(80.0),
+                scale_y: Some(75.0),
+                align: Some("ctr".into()),
+                mirror: Some("xy".into()),
+            }),
+            source_rect: Some([5.0, 10.0, 90.0, 80.0]),
+        };
+        let json = serde_json::to_string(&fill).expect("serialize");
+        let back: ChartPictureFill = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, fill);
+        assert_eq!(*back.data, *fill.data);
+        let clone = fill.clone();
+        assert!(std::sync::Arc::ptr_eq(&clone.data, &fill.data), "a copy shares the picture payload");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("json");
+        assert_eq!(value["data"].as_str(), Some(crate::b64::encode(&fill.data).as_str()), "bytes are base64, not an array");
+        assert_eq!(back.tile.as_ref().and_then(|tile| tile.align.as_deref()), Some("ctr"));
+        assert_eq!(back.source_rect, Some([5.0, 10.0, 90.0, 80.0]));
+    }
+
+    #[test]
+    fn picture_tiling_is_sanitized_and_survives_serde() {
+        let tile = ChartTile {
+            offset_x: Some(-250.0),
+            offset_y: Some(f32::NAN),
+            scale_x: Some(400.0),
+            scale_y: Some(25.0),
+            align: Some(" CTR ".into()),
+            mirror: Some(String::new()),
+        };
+        let sanitized = tile.sanitized().expect("tile");
+        assert_eq!(sanitized.offset_x, Some(-100.0));
+        assert_eq!(sanitized.offset_y, None);
+        assert_eq!(sanitized.scale_x, Some(100.0));
+        assert_eq!(sanitized.scale_y, Some(25.0));
+        assert_eq!(sanitized.align.as_deref(), Some("ctr"));
+        assert_eq!(sanitized.mirror, None);
+        assert!(ChartTile::default().sanitized().is_none(), "an empty tile is not a tile");
+        let fill = ChartPictureFill { tile: Some(sanitized.clone()), ..picture(b"png") };
+        let back: ChartPictureFill = serde_json::from_str(&serde_json::to_string(&fill).expect("serialize")).expect("deserialize");
+        assert_eq!(back.tile, Some(sanitized));
+    }
+
+    #[test]
+    fn picture_fill_sanitize_rejects_empty_data_and_unknown_mime() {
+        assert!(picture(b"").sanitized().is_none(), "no bytes, no fill");
+        let mut fill = picture(b"png");
+        fill.mime = "image/svg+xml".into();
+        assert!(fill.clone().sanitized().is_none(), "svg is not an accepted chart picture fill");
+        fill.mime = "IMAGE/PNG".into();
+        assert_eq!(fill.clone().sanitized().expect("known mime").mime, "image/png");
+        fill.mime = "image/jpg".into();
+        assert_eq!(fill.clone().sanitized().expect("jpg alias").mime, "image/jpeg");
+        fill.mime = "image/emf".into();
+        assert_eq!(fill.sanitized().expect("emf").mime, "image/x-emf");
+
+        let mut fill = picture(b"png");
+        fill.alpha = Some(250);
+        fill.source_rect = Some([120.0, f32::NAN, 10.0, 85.0]);
+        let sanitized = fill.sanitized().expect("sanitized");
+        assert_eq!(sanitized.alpha, Some(100));
+        assert_eq!(sanitized.source_rect, Some([10.0, 0.0, 100.0, 85.0]), "clamped, finite, and ordered");
+        assert_eq!(picture(b"png").sanitized().expect("png").mime, "image/png");
+    }
+
+    #[test]
+    fn a_picture_fill_suppresses_the_solid_fill() {
+        let fill = picture(b"png");
+        let surface = ChartSurface { fill: Some([1, 2, 3, 255]), picture: Some(fill.clone()), ..Default::default() };
+        assert_eq!(surface.solid_fill(), None);
+        let series = ChartSeriesFormat { fill_color: Some([1, 2, 3, 255]), picture: Some(fill), ..Default::default() };
+        assert_eq!(series.solid_fill(), None);
+        assert_eq!(ChartSurface { fill: Some([1, 2, 3, 255]), ..Default::default() }.solid_fill(), Some([1, 2, 3, 255]));
+    }
+
+    #[test]
+    fn a_default_chart_format_omits_pictures_and_stays_default() {
+        for value in [
+            serde_json::to_value(ChartSurface::default()).expect("surface"),
+            serde_json::to_value(ChartSeriesFormat::default()).expect("series"),
+            serde_json::to_value(ChartTextFormat::default()).expect("text"),
+        ] {
+            assert!(value.get("picture").is_none(), "an absent picture is not written: {value}");
+        }
+        assert!(ChartFormat::default().is_default());
+        let mut format = ChartFormat::default();
+        format.text.insert("chart".into(), ChartTextFormat { picture: Some(picture(b"png")), ..Default::default() });
+        assert!(!format.is_default(), "a picture is a real override");
+    }
+
+    #[test]
+    fn text_roles_inherit_the_chart_picture() {
+        let base = picture(b"png");
+        let local = picture(b"jpeg");
+        let format = ChartFormat {
+            text: [
+                ("chart".to_string(), ChartTextFormat { picture: Some(base.clone()), ..Default::default() }),
+                ("title".to_string(), ChartTextFormat { size: Some(10.0), ..Default::default() }),
+                ("x_axis".to_string(), ChartTextFormat { picture: Some(local.clone()), ..Default::default() }),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        assert_eq!(format.text_style("title").picture, Some(base.clone()));
+        assert_eq!(format.text_style("x_axis").picture, Some(local));
+        assert_eq!(format.text_style("legend").picture, Some(base), "roles without their own picture inherit the chart's");
+    }
+
+    #[test]
+    fn point_formats_roundtrip_by_index() {
+        let mut format = ChartFormat::default();
+        format.point_mut(0, 1).marker = Some("circle".into());
+        *format.point_mut(0, 3) = ChartPointFormat { fill_color: Some([9, 8, 7, 255]), line_width: Some(2.5), ..Default::default() };
+        let json = serde_json::to_string(&format).expect("serialize");
+        let back: ChartFormat = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, format);
+        assert_eq!(back.series[&0].points.len(), 2);
+        assert_eq!(back.series[&0].point(1).and_then(|p| p.marker.as_deref()), Some("circle"));
+    }
+
+    #[test]
+    fn a_point_gradient_roundtrips_and_is_not_dropped() {
+        let gradient = ChartGradient::two_stop([4, 5, 6, 255], [7, 8, 9, 255]);
+        let mut format = ChartFormat::default();
+        format.point_mut(0, 1).gradient = Some(gradient.clone());
+        assert!(!format.is_default(), "a gradient-only point is a real override");
+        assert_eq!(format.series[&0].points.len(), 1);
+
+        // Clearing another point must not drop the gradient-only one, nor its series entry.
+        format.clear_point(0, 9);
+        assert_eq!(format.series[&0].point(1).and_then(|p| p.gradient.clone()).as_ref(), Some(&gradient));
+        assert!(!format.is_default());
+
+        let json = serde_json::to_string(&format).expect("serialize");
+        let back: ChartFormat = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, format);
+        assert_eq!(back.series[&0].point(1).and_then(|p| p.gradient.clone()).as_ref(), Some(&gradient));
+
+        let point_json = serde_json::to_value(format.series[&0].point(1).expect("point")).expect("serialize point");
+        assert_eq!(point_json["gradient"]["stops"].as_array().map(Vec::len), Some(2));
+        assert!(point_json.get("gradient").is_some());
+    }
+
+    #[test]
+    fn a_point_without_a_gradient_omits_it() {
+        let point = ChartPointFormat::default();
+        let json = serde_json::to_value(&point).expect("serialize");
+        assert!(json.get("gradient").is_none(), "an absent point gradient is not written");
+        let back: ChartPointFormat = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, point);
+    }
+
+    #[test]
+    fn a_point_pattern_roundtrips_and_is_not_dropped() {
+        let pattern = diag_cross_pattern();
+        let mut format = ChartFormat::default();
+        format.point_mut(0, 1).pattern = Some(pattern.clone());
+        assert!(!format.is_default(), "a pattern-only point is a real override");
+        assert_ne!(format.series[&0].point(1).expect("point"), &ChartPointFormat::default());
+        assert_eq!(format.series[&0].points.len(), 1);
+
+        // Clearing another point must not drop the pattern-only one, nor its series entry.
+        format.clear_point(0, 9);
+        assert_eq!(format.series[&0].point(1).and_then(|p| p.pattern.clone()).as_ref(), Some(&pattern));
+        assert!(!format.is_default());
+
+        let json = serde_json::to_string(&format).expect("serialize");
+        let back: ChartFormat = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, format);
+        assert_eq!(back.series[&0].point(1).and_then(|p| p.pattern.clone()).as_ref(), Some(&pattern));
+
+        let point_json = serde_json::to_value(format.series[&0].point(1).expect("point")).expect("serialize point");
+        assert_eq!(point_json["pattern"]["preset"], "diagCross");
+        assert_eq!(point_json["pattern"]["foreground"], serde_json::json!([10, 20, 30, 255]));
+        assert_eq!(point_json["pattern"]["background"], serde_json::json!([200, 210, 220, 128]));
+    }
+
+    #[test]
+    fn a_point_without_a_pattern_omits_it() {
+        let point = ChartPointFormat::default();
+        let json = serde_json::to_value(&point).expect("serialize");
+        assert!(json.get("pattern").is_none(), "an absent point pattern is not written");
+        let back: ChartPointFormat = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, point);
+        assert_eq!(ChartPointFormat::default(), ChartPointFormat { pattern: None, ..Default::default() });
+    }
+
+    #[test]
+    fn a_default_chart_format_loads_with_no_points() {
+        let format: ChartFormat = serde_json::from_str("{}").expect("deserialize");
+        assert!(format.series.is_empty());
+        assert!(format.is_default());
+        let series: ChartSeriesFormat = serde_json::from_str(r#"{"line_width":2.0}"#).expect("deserialize");
+        assert!(series.points.is_empty());
+        let json = serde_json::to_value(&series).expect("serialize");
+        assert!(json.get("points").is_none(), "an empty map is not written");
+    }
+
+    #[test]
+    fn clearing_the_only_point_restores_default() {
+        let mut format = ChartFormat::default();
+        format.point_mut(2, 4).fill_color = Some([1, 2, 3, 255]);
+        assert!(!format.is_default());
+        format.clear_point(2, 4);
+        assert!(format.is_default(), "the empty series entry is dropped too");
+        assert!(format.series.is_empty());
+        assert!(format.point_mut(0, 0).fill_color.is_none(), "a fresh point starts empty");
+    }
+
+    #[test]
+    fn point_mut_replaces_an_existing_entry() {
+        let mut format = ChartFormat::default();
+        format.point_mut(0, 2).marker = Some("square".into());
+        format.point_mut(0, 2).marker = Some("star".into());
+        assert_eq!(format.series[&0].points.len(), 1);
+        assert_eq!(format.series[&0].point(2).and_then(|p| p.marker.as_deref()), Some("star"));
+    }
+
+    #[test]
+    fn a_legend_surface_roundtrips_and_is_omitted_when_default() {
+        let plain = ChartFormat::default();
+        let json = serde_json::to_value(&plain).expect("serialize");
+        assert!(json.get("legend").is_none(), "a default legend surface is not written");
+        assert!(plain.is_default());
+
+        let format = ChartFormat {
+            legend: ChartSurface { fill: Some([1, 2, 3, 255]), border: Some([4, 5, 6, 255]), border_width: Some(1.25), ..Default::default() },
+            ..Default::default()
+        };
+        assert!(!format.is_default(), "a formatted legend is a real override");
+        let json = serde_json::to_string(&format).expect("serialize");
+        let back: ChartFormat = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, format);
+        assert_eq!(back.legend.fill, Some([1, 2, 3, 255]));
+        assert_eq!(back.legend.border, Some([4, 5, 6, 255]));
+        assert_eq!(back.legend.border_width, Some(1.25));
+    }
+
+    #[test]
+    fn axis_display_units_roundtrip_and_are_omitted_when_absent() {
+        let axis = ChartAxis::default();
+        let json = serde_json::to_value(&axis).expect("serialize");
+        assert!(json.get("display_unit").is_none(), "an absent display unit is not written");
+        assert_eq!(json["display_unit_label"], false);
+
+        let axis = ChartAxis { display_unit: Some(1000.0), display_unit_label: true, ..Default::default() };
+        let json = serde_json::to_string(&axis).expect("serialize");
+        let back: ChartAxis = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, axis);
+        assert_eq!(back.display_unit, Some(1000.0));
+        assert!(back.display_unit_label);
+
+        let legacy: ChartAxis = serde_json::from_str(r#"{"minimum":0.0}"#).expect("deserialize");
+        assert_eq!(legacy.display_unit, None);
+        assert!(!legacy.display_unit_label);
+
+        let format = ChartFormat {
+            x_axis: ChartAxis { display_unit: Some(1_000_000.0), display_unit_label: true, ..Default::default() },
+            ..Default::default()
+        };
+        assert!(!format.is_default());
+        let json = serde_json::to_string(&format).expect("serialize");
+        assert_eq!(serde_json::from_str::<ChartFormat>(&json).expect("deserialize"), format);
+    }
+
+    #[test]
+    fn data_label_options_roundtrip_every_field() {
+        let labels = ChartDataLabels {
+            show_value: false,
+            show_series_name: true,
+            show_category_name: true,
+            show_percentage: true,
+            show_legend_key: true,
+            separator: Some(", ".into()),
+            position: Some("outsideEnd".into()),
+            number_format: Some("#,##0.0".into()),
+            fill: ChartSurface { fill: Some([9, 8, 7, 255]), ..Default::default() },
+            text: ChartTextFormat { size: Some(9.0), bold: Some(true), ..Default::default() },
+            points: Default::default(),
+        };
+        assert!(!labels.is_default());
+        let json = serde_json::to_string(&labels).expect("serialize");
+        let back: ChartDataLabels = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, labels);
+        assert!(!back.show_value);
+        assert!(back.show_series_name);
+        assert!(back.show_category_name);
+        assert!(back.show_percentage);
+        assert!(back.show_legend_key);
+        assert_eq!(back.separator.as_deref(), Some(", "));
+        assert_eq!(back.position.as_deref(), Some("outsideEnd"));
+        assert_eq!(back.number_format.as_deref(), Some("#,##0.0"));
+        assert_eq!(back.fill.fill, Some([9, 8, 7, 255]));
+        assert_eq!(back.text.size, Some(9.0));
+        assert_eq!(back.text.bold, Some(true));
+    }
+
+    #[test]
+    fn a_default_data_label_block_shows_the_value_only() {
+        let labels = ChartDataLabels::default();
+        assert!(labels.is_default());
+        assert!(labels.show_value);
+        assert!(!labels.show_series_name && !labels.show_category_name && !labels.show_percentage && !labels.show_legend_key);
+        assert!(labels.separator.is_none() && labels.position.is_none() && labels.number_format.is_none());
+
+        let empty: ChartDataLabels = serde_json::from_str("{}").expect("deserialize");
+        assert_eq!(empty, labels, "a missing value switch still shows the value");
+        let json = serde_json::to_value(&labels).expect("serialize");
+        assert_eq!(json["show_value"], true);
+    }
+
+    #[test]
+    fn point_data_labels_roundtrip_by_index_and_are_omitted_when_empty() {
+        let mut labels = ChartDataLabels::default();
+        labels.points.insert(1, ChartPointLabels { show_value: Some(false), ..Default::default() });
+        labels.points.insert(3, ChartPointLabels { delete: true, number_format: Some("0.0".into()), ..Default::default() });
+        assert!(!labels.is_default(), "point overrides are a real change");
+        let json = serde_json::to_string(&labels).expect("serialize");
+        let back: ChartDataLabels = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, labels);
+        assert_eq!(back.points.len(), 2);
+        assert_eq!(back.points[&1].show_value, Some(false));
+        assert!(back.points[&3].delete);
+        assert_eq!(back.points[&3].number_format.as_deref(), Some("0.0"));
+
+        let empty: ChartDataLabels = serde_json::from_str("{}").expect("deserialize");
+        assert!(empty.points.is_empty());
+        let value = serde_json::to_value(&empty).expect("serialize");
+        assert!(value.get("points").is_none(), "an empty point map is not written");
+    }
+
+    #[test]
+    fn data_label_options_are_optional_and_do_not_disturb_defaults() {
+        let plain = ChartFormat::default();
+        let json = serde_json::to_value(&plain).expect("serialize");
+        assert!(json.get("data_label_options").is_none(), "absent label options are not written");
+        assert!(json.get("legend").is_none());
+        assert!(json["x_axis"].get("display_unit").is_none());
+        assert!(json["y_axis"].get("display_unit").is_none());
+        assert!(plain.is_default());
+
+        let format = ChartFormat { data_label_options: Some(ChartDataLabels::default()), ..Default::default() };
+        assert!(!format.is_default(), "an explicit label block is an override");
+
+        let format = ChartFormat { data_label_options: Some(ChartDataLabels { show_series_name: true, ..Default::default() }), ..Default::default() };
+        let json = serde_json::to_string(&format).expect("serialize");
+        let back: ChartFormat = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, format);
+        assert!(back.data_label_options.is_some_and(|labels| labels.show_series_name && labels.show_value));
+    }
+
+    fn full_effects() -> ChartEffects {
+        ChartEffects {
+            blur: Some(ChartBlur { radius: 3.5 }),
+            outer_shadow: Some(ChartShadow {
+                color: Some([0, 0, 0, 255]),
+                alpha: Some(35),
+                blur: Some(5.0),
+                distance: Some(3.0),
+                direction: Some(90.0),
+                align: Some("b".into()),
+                rotate_with_shape: Some(false),
+            }),
+            inner_shadow: Some(ChartShadow {
+                color: Some([255, 255, 255, 255]),
+                alpha: Some(50),
+                blur: Some(2.0),
+                distance: Some(1.0),
+                direction: Some(270.0),
+                align: Some("ctr".into()),
+                rotate_with_shape: Some(true),
+            }),
+            glow: Some(ChartGlow { color: Some([68, 114, 196, 255]), alpha: Some(40), radius: Some(5.0) }),
+            soft_edge: Some(ChartSoftEdge { radius: 2.0 }),
+            reflection: Some(ChartReflection {
+                blur: Some(1.5),
+                start_alpha: Some(80),
+                end_alpha: Some(0),
+                start_pos: Some(0.0),
+                end_pos: Some(3.0),
+                distance: Some(2.0),
+                direction: Some(90.0),
+                size_x: Some(100.0),
+                size_y: Some(50.0),
+                rotate_with_shape: Some(false),
+            }),
+        }
+    }
+
+    #[test]
+    fn each_effect_roundtrips_on_a_surface_a_series_and_a_text_format() {
+        let one_of_each = [
+            ChartEffects { blur: Some(ChartBlur { radius: 1.25 }), ..Default::default() },
+            ChartEffects { outer_shadow: Some(ChartShadow { blur: Some(2.0), ..Default::default() }), ..Default::default() },
+            ChartEffects { inner_shadow: Some(ChartShadow { distance: Some(1.5), ..Default::default() }), ..Default::default() },
+            ChartEffects { glow: Some(ChartGlow { radius: Some(4.0), ..Default::default() }), ..Default::default() },
+            ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 0.75 }), ..Default::default() },
+            ChartEffects { reflection: Some(ChartReflection { end_alpha: Some(10), ..Default::default() }), ..Default::default() },
+        ];
+        for effects in &one_of_each {
+            let surface = ChartSurface { effects: effects.clone(), ..Default::default() };
+            let back: ChartSurface = serde_json::from_str(&serde_json::to_string(&surface).expect("serialize")).expect("deserialize");
+            assert_eq!(back, surface);
+
+            let series = ChartSeriesFormat { effects: effects.clone(), ..Default::default() };
+            let back: ChartSeriesFormat = serde_json::from_str(&serde_json::to_string(&series).expect("serialize")).expect("deserialize");
+            assert_eq!(back, series);
+
+            let text = ChartTextFormat { effects: effects.clone(), ..Default::default() };
+            let back: ChartTextFormat = serde_json::from_str(&serde_json::to_string(&text).expect("serialize")).expect("deserialize");
+            assert_eq!(back, text);
+        }
+
+        // The whole block survives on each carrier and inside a chart format.
+        let effects = full_effects();
+        let format = ChartFormat {
+            text: [("title".to_string(), ChartTextFormat { effects: effects.clone(), ..Default::default() })].into_iter().collect(),
+            series: [(0, ChartSeriesFormat { effects: effects.clone(), ..Default::default() })].into_iter().collect(),
+            chart_area: ChartSurface { effects: effects.clone(), ..Default::default() },
+            plot_area: ChartSurface { effects: effects.clone(), ..Default::default() },
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&format).expect("serialize");
+        let back: ChartFormat = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, format);
+        assert_eq!(back.chart_area.effects, effects);
+    }
+
+    #[test]
+    fn an_all_default_effects_block_is_default_and_is_not_written() {
+        assert!(ChartEffects::default().is_default());
+        assert!(!full_effects().is_default());
+
+        let surface = ChartSurface { effects: ChartEffects::default(), ..Default::default() };
+        let json = serde_json::to_value(&surface).expect("serialize");
+        assert!(json.get("effects").is_none(), "an all-default effects block is not written");
+        assert_eq!(surface, ChartSurface::default());
+
+        let format = ChartFormat {
+            text: [("chart".to_string(), ChartTextFormat::default())].into_iter().collect(),
+            series: [(0, ChartSeriesFormat::default())].into_iter().collect(),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&format).expect("serialize");
+        assert!(json.as_object().expect("format object").get("effects").is_none());
+        assert!(json["chart_area"].get("effects").is_none());
+        assert!(json["text"]["chart"].get("effects").is_none());
+        assert!(json["series"]["0"].get("effects").is_none());
+
+        let plain = ChartFormat {
+            chart_area: ChartSurface { effects: ChartEffects::default(), ..Default::default() },
+            plot_area: ChartSurface { effects: ChartEffects::default(), ..Default::default() },
+            ..Default::default()
+        };
+        assert!(plain.is_default(), "all-default effects do not make a format non-default");
+
+        let mut set = ChartFormat::default();
+        set.plot_area.effects.soft_edge = Some(ChartSoftEdge { radius: 2.0 });
+        assert!(!set.is_default(), "a real effect makes the format non-default");
+    }
+
+    #[test]
+    fn text_roles_inherit_effects_and_default_floats_are_finite() {
+        let blur = ChartEffects { blur: Some(ChartBlur { radius: 2.0 }), ..Default::default() };
+        let format = ChartFormat {
+            text: [("chart".to_string(), ChartTextFormat { effects: blur.clone(), ..Default::default() })].into_iter().collect(),
+            ..Default::default()
+        };
+        assert_eq!(format.text_style("title").effects, blur);
+
+        assert!(ChartBlur::default().radius.is_finite());
+        assert!(ChartSoftEdge::default().radius.is_finite());
+        assert!(ChartShadow::default().blur.is_none() && ChartGlow::default().radius.is_none());
+        assert!(ChartReflection::default().start_alpha.is_none());
+    }
+
+    fn three_stop_gradient() -> ChartGradient {
+        ChartGradient {
+            stops: vec![
+                ChartGradientStop { pos: 0, color: [10, 20, 30, 255], alpha: Some(20) },
+                ChartGradientStop { pos: 500, color: [40, 50, 60, 255], alpha: None },
+                ChartGradientStop { pos: 1000, color: [70, 80, 90, 255], alpha: Some(100) },
+            ],
+            angle: Some(45.0),
+            path: Some(ChartGradientPath::Linear),
+        }
+    }
+
+    #[test]
+    fn a_gradient_roundtrips_on_a_surface_a_series_and_a_text_format() {
+        let gradient = three_stop_gradient();
+        let surface = ChartSurface { gradient: Some(gradient.clone()), ..Default::default() };
+        let back: ChartSurface = serde_json::from_str(&serde_json::to_string(&surface).expect("serialize")).expect("deserialize");
+        assert_eq!(back, surface);
+
+        let series = ChartSeriesFormat { gradient: Some(gradient.clone()), ..Default::default() };
+        let back: ChartSeriesFormat = serde_json::from_str(&serde_json::to_string(&series).expect("serialize")).expect("deserialize");
+        assert_eq!(back, series);
+
+        let text = ChartTextFormat { gradient: Some(gradient.clone()), ..Default::default() };
+        let back: ChartTextFormat = serde_json::from_str(&serde_json::to_string(&text).expect("serialize")).expect("deserialize");
+        assert_eq!(back, text);
+
+        let format = ChartFormat {
+            chart_area: ChartSurface { gradient: Some(gradient.clone()), ..Default::default() },
+            plot_area: ChartSurface { gradient: Some(gradient.clone()), ..Default::default() },
+            ..Default::default()
+        };
+        let back: ChartFormat = serde_json::from_str(&serde_json::to_string(&format).expect("serialize")).expect("deserialize");
+        assert_eq!(back, format);
+        assert_eq!(back.chart_area.gradient.as_ref().map(|g| g.stops.len()), Some(3));
+    }
+
+    #[test]
+    fn a_gradient_needs_two_stops_after_sanitizing() {
+        assert_eq!(ChartGradient::default().sanitized(), None, "no stops cannot render");
+        let one = ChartGradient { stops: vec![ChartGradientStop { pos: 400, color: [1, 2, 3, 255], alpha: None }], ..Default::default() };
+        assert_eq!(one.sanitized(), None, "one stop is not a gradient");
+        assert!(ChartGradient::two_stop([0, 0, 0, 255], [255, 255, 255, 255]).sanitized().is_some());
+    }
+
+    #[test]
+    fn too_many_stops_are_clamped_to_ten() {
+        let stops = (0..12).map(|i| ChartGradientStop { pos: i * 90, color: [i as u8; 4], alpha: None }).collect();
+        let sanitized = ChartGradient { stops, ..Default::default() }.sanitized().expect("twelve stops sanitize");
+        assert_eq!(sanitized.stops.len(), 10);
+    }
+
+    #[test]
+    fn stops_are_sorted_deduplicated_and_clamped() {
+        let later = ChartGradientStop { pos: 800, color: [2, 2, 2, 255], alpha: None };
+        let gradient = ChartGradient {
+            stops: vec![
+                ChartGradientStop { pos: 800, color: [1, 1, 1, 255], alpha: None },
+                ChartGradientStop { pos: 200, color: [9, 9, 9, 255], alpha: None },
+                later.clone(),
+                ChartGradientStop { pos: 5000, color: [4, 4, 4, 255], alpha: None },
+                ChartGradientStop { pos: 1000, color: [5, 5, 5, 255], alpha: None },
+            ],
+            ..Default::default()
+        };
+        let sanitized = gradient.sanitized().expect("two or more distinct positions");
+        assert_eq!(sanitized.stops.iter().map(|stop| stop.pos).collect::<Vec<_>>(), vec![200, 800, 1000]);
+        assert_eq!(sanitized.stops[1], later, "the last stop at a position wins");
+        assert_eq!(sanitized.stops[2].color, [5, 5, 5, 255], "positions above 1000 clamp and dedupe");
+    }
+
+    #[test]
+    fn the_angle_is_normalized_and_forces_the_linear_path() {
+        let mut gradient = three_stop_gradient();
+        gradient.path = Some(ChartGradientPath::Rect);
+        gradient.angle = Some(450.0);
+        let sanitized = gradient.sanitized().expect("three stops");
+        assert_eq!(sanitized.angle, Some(90.0));
+        assert_eq!(sanitized.path, Some(ChartGradientPath::Linear));
+
+        gradient.angle = Some(-90.0);
+        assert_eq!(gradient.sanitized().expect("three stops").angle, Some(270.0));
+
+        gradient.angle = Some(360.0);
+        assert_eq!(gradient.sanitized().expect("three stops").angle, Some(0.0));
+
+        gradient.angle = Some(f32::INFINITY);
+        let sanitized = gradient.sanitized().expect("three stops");
+        assert_eq!(sanitized.angle, None, "a non-finite angle is dropped");
+        assert_eq!(sanitized.path, Some(ChartGradientPath::Rect), "a dropped angle leaves the path alone");
+    }
+
+    #[test]
+    fn two_stop_builds_a_preset_gradient() {
+        let gradient = ChartGradient::two_stop([1, 2, 3, 255], [4, 5, 6, 255]);
+        assert_eq!(gradient.stops.len(), 2);
+        assert_eq!((gradient.stops[0].pos, gradient.stops[1].pos), (0, 1000));
+        assert_eq!((gradient.stops[0].color, gradient.stops[1].color), ([1, 2, 3, 255], [4, 5, 6, 255]));
+        assert!(gradient.angle.is_none() && gradient.path.is_none());
+    }
+
+    #[test]
+    fn default_gradients_are_omitted_and_do_not_change_defaults() {
+        let surface = ChartSurface { gradient: None, ..Default::default() };
+        let json = serde_json::to_value(&surface).expect("serialize");
+        assert!(json.get("gradient").is_none());
+
+        let text = ChartTextFormat::default();
+        let json = serde_json::to_value(&text).expect("serialize");
+        assert!(json.get("gradient").is_none());
+
+        let series = ChartSeriesFormat::default();
+        let json = serde_json::to_value(&series).expect("serialize");
+        assert!(json.get("gradient").is_none());
+
+        let format = ChartFormat {
+            chart_area: ChartSurface { gradient: None, ..Default::default() },
+            plot_area: ChartSurface { gradient: None, ..Default::default() },
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&format).expect("serialize");
+        assert!(json["chart_area"].get("gradient").is_none());
+        assert!(json["plot_area"].get("gradient").is_none());
+        assert!(format.is_default(), "an absent gradient keeps the format default");
+    }
+
+    #[test]
+    fn a_gradient_replaces_the_solid_fill() {
+        let mut surface = ChartSurface { fill: Some([1, 2, 3, 255]), ..Default::default() };
+        assert_eq!(surface.solid_fill(), Some([1, 2, 3, 255]));
+        surface.gradient = Some(ChartGradient::two_stop([4, 5, 6, 255], [7, 8, 9, 255]));
+        assert_eq!(surface.solid_fill(), None, "the gradient wins over the solid fill");
+
+        let mut series = ChartSeriesFormat { fill_color: Some([1, 2, 3, 255]), ..Default::default() };
+        assert_eq!(series.solid_fill(), Some([1, 2, 3, 255]));
+        series.gradient = Some(ChartGradient::two_stop([4, 5, 6, 255], [7, 8, 9, 255]));
+        assert_eq!(series.solid_fill(), None);
+    }
+
+    #[test]
+    fn the_preset_list_holds_each_schema_name_once() {
+        assert_eq!(PATTERN_PRESETS.len(), 54);
+        let mut seen = std::collections::HashSet::new();
+        for preset in PATTERN_PRESETS {
+            assert!(seen.insert(preset), "{preset} is listed twice");
+        }
+        assert!(PATTERN_PRESETS.contains(&"pct5") && PATTERN_PRESETS.contains(&"zigZag"));
+    }
+
+    fn diag_cross_pattern() -> ChartPattern {
+        ChartPattern { preset: "diagCross".into(), foreground: [10, 20, 30, 255], background: [200, 210, 220, 128] }
+    }
+
+    #[test]
+    fn a_pattern_roundtrips_on_a_surface_a_series_and_a_text_format() {
+        let pattern = diag_cross_pattern();
+        let surface = ChartSurface { pattern: Some(pattern.clone()), ..Default::default() };
+        let back: ChartSurface = serde_json::from_str(&serde_json::to_string(&surface).expect("serialize")).expect("deserialize");
+        assert_eq!(back, surface);
+        let json = serde_json::to_value(&surface).expect("serialize");
+        assert_eq!(json["pattern"]["preset"], "diagCross");
+        assert_eq!(json["pattern"]["foreground"], serde_json::json!([10, 20, 30, 255]));
+        assert_eq!(json["pattern"]["background"], serde_json::json!([200, 210, 220, 128]));
+
+        let series = ChartSeriesFormat { pattern: Some(pattern.clone()), ..Default::default() };
+        let back: ChartSeriesFormat = serde_json::from_str(&serde_json::to_string(&series).expect("serialize")).expect("deserialize");
+        assert_eq!(back, series);
+
+        let text = ChartTextFormat { pattern: Some(pattern.clone()), ..Default::default() };
+        let back: ChartTextFormat = serde_json::from_str(&serde_json::to_string(&text).expect("serialize")).expect("deserialize");
+        assert_eq!(back, text);
+
+        let format = ChartFormat {
+            chart_area: ChartSurface { pattern: Some(pattern.clone()), ..Default::default() },
+            plot_area: ChartSurface { pattern: Some(pattern), ..Default::default() },
+            ..Default::default()
+        };
+        let back: ChartFormat = serde_json::from_str(&serde_json::to_string(&format).expect("serialize")).expect("deserialize");
+        assert_eq!(back, format);
+    }
+
+    #[test]
+    fn only_a_known_pattern_preset_survives_sanitizing() {
+        let valid = diag_cross_pattern();
+        assert_eq!(valid.clone().sanitized(), Some(valid), "a schema preset keeps its colours unchanged");
+        for preset in ["", "DiagCross", "solid", "pct15", "noFill"] {
+            let pattern = ChartPattern { preset: preset.into(), ..Default::default() };
+            assert_eq!(pattern.sanitized(), None, "{preset:?} is not a pattern preset");
+        }
+        assert_eq!(ChartPattern::default().sanitized(), None, "the default carries no preset");
+    }
+
+    #[test]
+    fn a_pattern_replaces_the_solid_fill() {
+        let mut surface = ChartSurface { fill: Some([1, 2, 3, 255]), ..Default::default() };
+        assert_eq!(surface.solid_fill(), Some([1, 2, 3, 255]));
+        surface.pattern = Some(diag_cross_pattern());
+        assert_eq!(surface.solid_fill(), None, "the pattern wins over the solid fill");
+        surface.gradient = Some(ChartGradient::two_stop([4, 5, 6, 255], [7, 8, 9, 255]));
+        assert_eq!(surface.solid_fill(), None, "a pattern beside a gradient still suppresses the fill");
+
+        let mut series = ChartSeriesFormat { fill_color: Some([1, 2, 3, 255]), ..Default::default() };
+        assert_eq!(series.solid_fill(), Some([1, 2, 3, 255]));
+        series.pattern = Some(diag_cross_pattern());
+        assert_eq!(series.solid_fill(), None);
+    }
+
+    #[test]
+    fn default_patterns_are_omitted_and_do_not_change_defaults() {
+        assert!(ChartSurface::default().is_default());
+        let json = serde_json::to_value(ChartSurface::default()).expect("serialize");
+        assert!(json.get("pattern").is_none());
+        let json = serde_json::to_value(ChartTextFormat::default()).expect("serialize");
+        assert!(json.get("pattern").is_none());
+        let json = serde_json::to_value(ChartSeriesFormat::default()).expect("serialize");
+        assert!(json.get("pattern").is_none());
+
+        let format = ChartFormat {
+            chart_area: ChartSurface { pattern: None, ..Default::default() },
+            plot_area: ChartSurface { pattern: None, ..Default::default() },
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&format).expect("serialize");
+        assert!(json["chart_area"].get("pattern").is_none());
+        assert!(json["plot_area"].get("pattern").is_none());
+        assert!(format.is_default(), "an absent pattern keeps the format default");
     }
 }
 

@@ -94,6 +94,7 @@ fn insert_equation(s: &mut Session, p: &Json) -> Result<Json> {
         line: color,
         text: latex.to_string(),
         format: Default::default(),
+        preset: None,
         math: Default::default(),
         rotation: 0.0,
     };

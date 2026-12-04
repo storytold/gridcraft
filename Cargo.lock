@@ -874,6 +874,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "color_quant"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
+
+[[package]]
 name = "colored"
 version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2714,6 +2720,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "color_quant",
+ "weezl",
+]
+
+[[package]]
 name = "gl"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2897,6 +2913,8 @@ dependencies = [
  "gridcraft-core",
  "gridcraft-model",
  "gridcraft-numfmt",
+ "image",
+ "log",
  "serde",
 ]
 
@@ -2950,6 +2968,7 @@ dependencies = [
  "gridcraft-model",
  "gridcraft-numfmt",
  "gridcraft-pdf",
+ "gridcraft-shapes",
  "gridcraft-xlsx",
  "image",
  "log",
@@ -3005,6 +3024,7 @@ dependencies = [
  "gridcraft-core",
  "gridcraft-formula",
  "gridcraft-math",
+ "gridcraft-shapes",
  "serde",
  "serde_json",
  "sha1 0.11.0",
@@ -3043,6 +3063,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gridcraft-shapes"
+version = "0.20.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "gridcraft-ui-egui"
 version = "0.20.0"
 dependencies = [
@@ -3060,6 +3087,7 @@ dependencies = [
  "epaint_default_fonts",
  "gridcraft-chart",
  "gridcraft-engine",
+ "gridcraft-shapes",
  "gridcraft-xlsx",
  "image",
  "log",
@@ -3113,6 +3141,7 @@ dependencies = [
  "gridcraft-math",
  "gridcraft-model",
  "quick-xml 0.42.0",
+ "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "zip",
@@ -3669,6 +3698,8 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif",
  "moxcms",
  "num-traits",
  "png",
@@ -8504,9 +8535,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.8.2"
+version = "9.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d8dbe089cf6b0448b78f5fc50139ab5aaa40d08ac07cdc1baf2c13add35fcce"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
 dependencies = [
  "constant_time_eq",
  "crc32fast",

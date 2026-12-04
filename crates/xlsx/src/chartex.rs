@@ -8,7 +8,7 @@ use gridcraft_core::RangeRef;
 use gridcraft_formula::{Expr, SheetSel};
 use gridcraft_model::{Chart, ChartKind, LegendPos, QuartileMethod, Series, Workbook};
 
-use crate::drawing::srgb;
+use crate::drawing::{dml_color, srgb};
 use crate::xml::{El, esc, esc_attr};
 
 pub const CT_CHARTEX: &str = "application/vnd.ms-office.chartex+xml";
@@ -91,7 +91,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         .and_then(|r| r.path(&["chart", "plotArea", "plotAreaRegion"]))
         .map(|region| region.kids("series").filter(|s| s.attr("layoutId") != Some("paretoLine")).collect())
         .unwrap_or_default();
-    let series = dc
+    let mut series: Vec<Series> = dc
         .series
         .into_iter()
         .enumerate()
@@ -149,6 +149,145 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
             .join("\n");
         (!text.trim().is_empty()).then_some(text)
     };
+    let mut format = root.and_then(crate::chart::read_custom_format).unwrap_or_default();
+    if let Some(root) = root {
+        format.legend_overlay = root.path(&["chart", "legend"]).is_some_and(|legend| legend.flag("overlay", false));
+        crate::chart::merge_native_surface(&mut format.legend, root.path(&["chart", "legend", "spPr"]));
+        crate::chart::merge_native_surface(&mut format.chart_area, root.child("spPr"));
+        if let Some(plot) = root.path(&["chart", "plotArea"]) {
+            crate::chart::merge_native_surface(&mut format.plot_area, plot.child("spPr"));
+            // ChartEx axis ids are unsigned identifiers, not role codes: pick the axes by their
+            // scaling element, as the title reader above does, and fall back to GridCraft's own
+            // ids 0 and 1 only when a role has no scaling child.
+            let role_axis = |val: bool| {
+                let scaling = if val { "valScaling" } else { "catScaling" };
+                let fallback = if val { "1" } else { "0" };
+                plot.kids("axis")
+                    .find(|axis| axis.child(scaling).is_some())
+                    .or_else(|| plot.kids("axis").find(|axis| axis.attr("id") == Some(fallback)))
+            };
+            format.vertical_gridlines = role_axis(false).is_some_and(|axis| axis.child("majorGridlines").is_some());
+            format.horizontal_gridline = role_axis(true)
+                .and_then(|axis| axis.child("majorGridlines"))
+                .map(|grid| {
+                    let sp = grid.child("spPr");
+                    let mut surface = crate::chart::read_surface(sp);
+                    if !sp.is_some_and(|sp| sp.path(&["ln", "solidFill", "srgbClr"]).is_some() || sp.path(&["ln", "noFill"]).is_some()) {
+                        surface.border = None;
+                    }
+                    if surface.border == Some([191, 191, 191, 255]) {
+                        surface.border = None;
+                    }
+                    if surface.border_width == Some(0.75) {
+                        surface.border_width = None;
+                    }
+                    surface
+                })
+                .map(|surface| gridcraft_model::ChartStroke { color: surface.border, width: surface.border_width })
+                .unwrap_or_else(|| format.horizontal_gridline.clone());
+            let native_series: Vec<&El> = plot
+                .path(&["plotAreaRegion"])
+                .map(|region| region.kids("series").filter(|s| s.attr("layoutId") != Some("paretoLine")).collect())
+                .unwrap_or_default();
+            for (i, native_series) in native_series.into_iter().enumerate() {
+                let Some(sp) = native_series.child("spPr") else { continue };
+                let surface = crate::chart::read_surface(Some(sp));
+                if sp.path(&["solidFill", "srgbClr"]).is_none()
+                    && sp.child("noFill").is_none()
+                    && surface.gradient.is_none()
+                    && surface.pattern.is_none()
+                {
+                    continue;
+                }
+                let native_color = sp.child("solidFill").and_then(dml_color);
+                let stored = format.series.get(&i);
+                let base_color = stored.and_then(|style| style.base_fill_color);
+                if let Some(base) = base_color {
+                    // The native fill carries the override, not the series' own colour. Restore
+                    // the recorded base so clearing the override can reach it again.
+                    let restored = (base != gridcraft_model::Color::Auto).then_some(base);
+                    if let Some(series) = series.get_mut(i) {
+                        series.color = restored;
+                    }
+                }
+                let fill = surface.fill;
+                let same_as_series = base_color.is_none()
+                    && native_color.as_ref() == series.get(i).and_then(|series| series.color.as_ref())
+                    && fill.is_none_or(|fill| fill[3] == 255)
+                    && surface.gradient.is_none()
+                    && surface.pattern.is_none();
+                let native_is_stored_override = base_color.is_some()
+                    && native_color.is_some_and(|color| {
+                        stored.and_then(|style| style.fill_color).is_some_and(|rgb| color == gridcraft_model::Color::rgb(rgb[0], rgb[1], rgb[2]))
+                    })
+                    && fill.is_none_or(|fill| fill[3] == 255)
+                    && surface.gradient.is_none()
+                    && surface.pattern.is_none();
+                if same_as_series {
+                    let remove = if let Some(style) = format.series.get_mut(&i) {
+                        style.fill_color = None;
+                        *style == gridcraft_model::ChartSeriesFormat::default()
+                    } else {
+                        false
+                    };
+                    if remove {
+                        format.series.remove(&i);
+                    }
+                } else if !native_is_stored_override {
+                    let style = format.series.entry(i).or_default();
+                    style.fill_color = fill;
+                    style.gradient = surface.gradient;
+                    style.pattern = surface.pattern;
+                }
+            }
+        }
+    }
+    let native_labels = series_els
+        .iter()
+        .find_map(|series| series.child("dataLabels"))
+        .or_else(|| root.and_then(|r| r.path(&["chart", "plotArea"])).and_then(|plot| plot.child("dataLabels")));
+    if let Some(dl) = native_labels {
+        let mut options = format.data_label_options.take().unwrap_or_default();
+        if let Some(visibility) = dl.child("visibility") {
+            if let Some(value) = visibility.attr_bool("value") {
+                options.show_value = value;
+            }
+            if let Some(value) = visibility.attr_bool("seriesName") {
+                options.show_series_name = value;
+            }
+            if let Some(value) = visibility.attr_bool("categoryName") {
+                options.show_category_name = value;
+            }
+        }
+        if let Some(position) = dl.attr("pos").and_then(crate::chart::label_position_to_model) {
+            options.position = Some(position.to_string());
+        }
+        if let Some(num_fmt) = dl.child("numFmt") {
+            options.number_format = crate::chart::unlinked_number_format(num_fmt).map(str::to_string);
+        }
+        if let Some(separator) = dl.child("separator") {
+            options.separator = Some(separator.text.clone());
+        }
+        crate::chart::merge_native_surface(&mut options.fill, dl.child("spPr"));
+        // Native text properties belong to the chart-wide role, exactly as in the classic part:
+        // copying them into the options would mask role edits (Home ▸ Font) after a reopen.
+        let native_text = crate::chart::text_props_from_part(dl);
+        crate::chart::merge_text_props(format.text.entry("data_labels".to_string()).or_default(), &native_text);
+        if crate::chart::part_states_effects(dl) && native_text.effects.is_default() {
+            options.text.effects = Default::default();
+        }
+        format.data_label_options = (!options.is_default()).then_some(options);
+    }
+    crate::chart::sanitize_chart_format(&mut format);
+    // The horizontal gridlines are the value axis's `majorGridlines`, exactly what the writer
+    // emitted; the parsed chart's default would otherwise turn them on after every save.
+    let gridlines = match root.and_then(|r| r.path(&["chart", "plotArea"])) {
+        Some(plot) => plot
+            .kids("axis")
+            .find(|axis| axis.child("valScaling").is_some() || axis.attr("id") == Some("1"))
+            .is_some_and(|axis| axis.child("majorGridlines").is_some()),
+        None => dc.gridlines,
+    };
     Some(Chart {
         id: 0,
         kind,
@@ -158,7 +297,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         legend,
         data_labels: dc.data_labels,
         data_table: None,
-        gridlines: dc.gridlines,
+        gridlines,
         style: 2,
         hole_size: 75,
         first_slice_angle: 0,
@@ -167,6 +306,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         source: None,
         by_rows: false,
         pivot: None,
+        format,
     })
 }
 
@@ -290,6 +430,19 @@ fn accent(i: usize) -> String {
     format!("<a:schemeClr val=\"accent{}\"/>", i % 6 + 1)
 }
 
+/// Records the series' own colour alongside every fill override, so a later import can tell the
+/// native override apart from the base series colour.
+fn stored_format(ch: &Chart) -> gridcraft_model::ChartFormat {
+    let mut format = ch.format.clone();
+    for (i, ser) in ch.series.iter().enumerate() {
+        if let Some(style) = format.series.get_mut(&i)
+            && (style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some())
+        {
+            style.base_fill_color = Some(ser.color.unwrap_or_default());
+        }
+    }
+    format
+}
 /// Chartex part XML for a model chart on sheet `si`. The references it uses are appended to
 /// `names` (see [`NAME_PREFIX`]).
 pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<String>) -> String {
@@ -326,7 +479,24 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         // Fills are written out: they don't come from the style part. Waterfall decreases and
         // treemap/sunburst boxes get their own colours.
         let color = ser.color.as_ref().and_then(|c| srgb(c, &wb.theme)).unwrap_or_else(|| accent(i));
-        s.push_str(&fill_xml(&color, ch.kind == ChartKind::BoxWhisker));
+        let custom_fill = ch.format.series.get(&i).map(|style| gridcraft_model::ChartSurface {
+            fill: style.fill_color,
+            gradient: style.gradient.clone(),
+            pattern: style.pattern.clone(),
+            ..Default::default()
+        });
+        let plain_custom_fill =
+            custom_fill.as_ref().is_some_and(|surface| surface.pattern.is_none() && surface.gradient.is_none() && surface.picture.is_none());
+        if let Some(mut xml) = custom_fill.filter(|surface| !surface.is_default()).map(|surface| crate::chart::surface_xml(&surface, "cx")) {
+            // Box-whisker series always carry their outline (`a:ln`); a plain custom fill keeps it.
+            if ch.kind == ChartKind::BoxWhisker && plain_custom_fill && !xml.contains("<a:ln ") {
+                let ln = format!("<a:ln w=\"9525\"><a:solidFill>{color}</a:solidFill></a:ln>");
+                xml = xml.replace("</cx:spPr>", &format!("{ln}</cx:spPr>"));
+            }
+            s.push_str(&xml);
+        } else {
+            s.push_str(&fill_xml(&color, ch.kind == ChartKind::BoxWhisker));
+        }
         let points = || crate::chart::ref_values(wb, si, &ser.values).unwrap_or_default().into_iter().take(10_000).enumerate();
         match ch.kind {
             ChartKind::Waterfall => {
@@ -344,7 +514,7 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
             _ => {}
         }
         if ch.data_labels {
-            s.push_str("<cx:dataLabels><cx:visibility seriesName=\"0\" categoryName=\"0\" value=\"1\"/></cx:dataLabels>");
+            s.push_str(&data_labels_xml(ch));
         }
         let _ = write!(s, "<cx:dataId val=\"{i}\"/>");
         match ch.kind {
@@ -378,21 +548,23 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
             .unwrap_or_default()
     };
     if let Some(gap) = gap {
-        let _ =
-            write!(s, "<cx:axis id=\"0\"><cx:catScaling gapWidth=\"{}\"/>{}<cx:tickLabels/></cx:axis>", esc_attr(gap), title(ch.x_title.as_deref()));
+        let _ = write!(
+            s,
+            "<cx:axis id=\"0\"><cx:catScaling gapWidth=\"{}\"/>{}{}<cx:tickLabels/></cx:axis>",
+            esc_attr(gap),
+            title(ch.x_title.as_deref()),
+            if ch.format.vertical_gridlines { gridline_xml(&ch.format.vertical_gridline) } else { String::new() }
+        );
         if ch.kind != ChartKind::Funnel {
             let _ = write!(
                 s,
                 "<cx:axis id=\"1\"><cx:valScaling/>{}{}<cx:tickLabels/></cx:axis>",
                 title(ch.y_title.as_deref()),
-                if ch.gridlines {
-                    format!("<cx:majorGridlines><cx:spPr><a:ln w=\"9525\"><a:solidFill>{GREY}</a:solidFill></a:ln></cx:spPr></cx:majorGridlines>")
-                } else {
-                    String::new()
-                }
+                if ch.gridlines { gridline_xml(&ch.format.horizontal_gridline) } else { String::new() }
             );
         }
     }
+    s.push_str(&crate::chart::surface_xml(&ch.format.plot_area, "cx"));
     s.push_str("</cx:plotArea>");
     let pos = match ch.legend {
         LegendPos::None => None,
@@ -402,19 +574,122 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         LegendPos::Right => Some("r"),
     };
     if let Some(p) = pos {
-        let _ = write!(s, "<cx:legend pos=\"{p}\" align=\"ctr\" overlay=\"0\"/>");
+        let surface = crate::chart::surface_xml(&ch.format.legend, "cx");
+        if surface.is_empty() {
+            let _ = write!(s, "<cx:legend pos=\"{p}\" align=\"ctr\" overlay=\"{}\"/>", u8::from(ch.format.legend_overlay));
+        } else {
+            let _ = write!(s, "<cx:legend pos=\"{p}\" align=\"ctr\" overlay=\"{}\">{surface}</cx:legend>", u8::from(ch.format.legend_overlay));
+        }
     }
+    s.push_str("</cx:chart>");
     // A white chart area with a light border, like other charts.
-    let _ = write!(
-        s,
-        "</cx:chart><cx:spPr><a:solidFill><a:schemeClr val=\"bg1\"/></a:solidFill><a:ln w=\"9525\"><a:solidFill>{GREY}</a:solidFill></a:ln></cx:spPr></cx:chartSpace>"
-    );
+    if ch.format.chart_area == Default::default() {
+        let _ = write!(
+            s,
+            "<cx:spPr><a:solidFill><a:schemeClr val=\"bg1\"/></a:solidFill><a:ln w=\"9525\"><a:solidFill>{GREY}</a:solidFill></a:ln></cx:spPr>"
+        );
+    } else {
+        let mut chart_area = ch.format.chart_area.clone();
+        if chart_area.fill.is_none() {
+            chart_area.fill = Some([255, 255, 255, 255]);
+        }
+        s.push_str(&crate::chart::surface_xml(&chart_area, "cx"));
+    }
+    s.push_str(&crate::chart::format_extension(&stored_format(ch), "cx"));
+    s.push_str("</cx:chartSpace>");
     s
+}
+
+/// A series' chartex `cx:dataLabels`: the model's options where set, otherwise the value-only
+/// default. Chartex has no percentage or legend-key visibility.
+fn data_labels_xml(ch: &Chart) -> String {
+    let options = ch.format.data_label_options.as_ref();
+    let mut s = String::from("<cx:dataLabels");
+    if let Some(position) = options.and_then(|options| options.position.as_deref()).and_then(crate::chart::label_position_to_xml) {
+        let _ = write!(s, " pos=\"{position}\"");
+    }
+    s.push('>');
+    match options {
+        Some(options) => {
+            if let Some(number_format) = options.number_format.as_deref().filter(|format| !format.is_empty()) {
+                let _ = write!(s, "<cx:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
+            }
+            s.push_str(&crate::chart::surface_xml(&options.fill, "cx"));
+            let mut merged = ch.format.text.get("data_labels").cloned().unwrap_or_default();
+            crate::chart::merge_text_props(&mut merged, &options.text);
+            if crate::chart::text_has_props(&merged) {
+                s.push_str(&crate::chart::text_txpr(Some(&merged), "cx"));
+            }
+            let _ = write!(
+                s,
+                "<cx:visibility seriesName=\"{}\" categoryName=\"{}\" value=\"{}\"/>",
+                u8::from(options.show_series_name),
+                u8::from(options.show_category_name),
+                u8::from(options.show_value)
+            );
+            if let Some(separator) = &options.separator {
+                let _ = write!(s, "<cx:separator>{}</cx:separator>", esc(separator));
+            }
+        }
+        None => s.push_str("<cx:visibility seriesName=\"0\" categoryName=\"0\" value=\"1\"/>"),
+    }
+    s.push_str("</cx:dataLabels>");
+    s
+}
+
+fn gridline_xml(stroke: &gridcraft_model::ChartStroke) -> String {
+    if stroke.color.is_none() && stroke.width.is_none() {
+        return format!("<cx:majorGridlines><cx:spPr><a:ln w=\"9525\"><a:solidFill>{GREY}</a:solidFill></a:ln></cx:spPr></cx:majorGridlines>");
+    }
+    let surface = gridcraft_model::ChartSurface {
+        border: Some(stroke.color.unwrap_or([191, 191, 191, 255])),
+        border_width: Some(stroke.width.unwrap_or(0.75)),
+        ..Default::default()
+    };
+    format!("<cx:majorGridlines>{}</cx:majorGridlines>", crate::chart::surface_xml(&surface, "cx"))
 }
 
 #[cfg(test)]
 mod quartile_tests {
     use super::*;
+
+    #[test]
+    fn default_white_chart_area_survives_repeated_chartex_saves() {
+        let xml = r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker"/></cx:plotAreaRegion></cx:plotArea></cx:chart><cx:spPr><a:solidFill><a:schemeClr val="bg1"/></a:solidFill><a:ln w="9525"><a:solidFill><a:schemeClr val="lt1"/></a:solidFill></a:ln></cx:spPr></cx:chartSpace>"#;
+        let parsed = crate::xml::parse(xml.as_bytes()).unwrap();
+        let mut chart = read_chartex(&parsed).unwrap();
+        for _ in 0..2 {
+            let saved = write_chartex(&Workbook::default(), 0, &chart, &mut Vec::new());
+            assert!(saved.contains("<a:solidFill><a:srgbClr val=\"FFFFFF\""), "default white fill missing after save: {saved}");
+            chart = read_chartex(&crate::xml::parse(saved.as_bytes()).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn native_chartex_strokes_follow_chart_format_validation_limits() {
+        for (width, expected) in [("NaN", None), ("inf", None), ("-12700", None), ("266700", None), ("0", Some(0.0)), ("254000", Some(20.0))] {
+            let xml = format!(
+                r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:spPr><a:ln w="{width}"/></cx:spPr><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker"/></cx:plotAreaRegion><cx:spPr><a:ln w="{width}"/></cx:spPr><cx:axis id="1"><cx:majorGridlines><cx:spPr><a:ln w="{width}"/></cx:spPr></cx:majorGridlines></cx:axis></cx:plotArea></cx:chart></cx:chartSpace>"#
+            );
+            let root = crate::xml::parse(xml.as_bytes()).unwrap();
+            let chart = read_chartex(&root).unwrap();
+            assert_eq!(chart.format.chart_area.border_width, expected, "chart border: {width}");
+            assert_eq!(chart.format.plot_area.border_width, expected, "plot border: {width}");
+            assert_eq!(chart.format.horizontal_gridline.width, expected, "gridlines: {width}");
+        }
+    }
+
+    /// A native ChartEx file may number its axes arbitrarily; the roles come from `valScaling` and
+    /// `catScaling`, not from GridCraft's own ids 0 and 1.
+    #[test]
+    fn chartex_axes_are_read_by_role_not_by_id() {
+        let xml = r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker"/></cx:plotAreaRegion><cx:axis id="7"><cx:valScaling/><cx:majorGridlines><cx:spPr><a:ln w="25400"><a:solidFill><a:srgbClr val="010203"/></a:solidFill></a:ln></cx:spPr></cx:majorGridlines></cx:axis><cx:axis id="9"><cx:catScaling/><cx:majorGridlines/></cx:axis></cx:plotArea></cx:chart></cx:chartSpace>"#;
+        let chart = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+        assert!(chart.gridlines, "the value axis carries the horizontal gridlines");
+        assert!(chart.format.vertical_gridlines, "the category axis carries the vertical gridlines");
+        assert_eq!(chart.format.horizontal_gridline.width, Some(2.0), "and its stroke survives: {:?}", chart.format.horizontal_gridline);
+        assert_eq!(chart.format.horizontal_gridline.color, Some([1, 2, 3, 255]));
+    }
 
     #[test]
     fn box_whisker_reads_quartile_method_and_defaults() {
@@ -432,5 +707,42 @@ mod quartile_tests {
             let chart = read_chartex(&root).unwrap();
             assert_eq!(chart.series[0].quartiles, expected);
         }
+    }
+    /// An opaque override on an automatic series must not become the series' own colour: clearing
+    /// the override has to restore the automatic fill, not write the old override natively again.
+    #[test]
+    fn chartex_fill_override_keeps_the_automatic_base() {
+        let wb = Workbook::default();
+        let mut chart = Chart {
+            id: 0,
+            kind: ChartKind::BoxWhisker,
+            anchor: Default::default(),
+            title: None,
+            series: vec![Series { values: String::new(), ..Default::default() }],
+            legend: LegendPos::None,
+            data_labels: false,
+            data_table: None,
+            gridlines: false,
+            style: 2,
+            hole_size: 75,
+            first_slice_angle: 0,
+            x_title: None,
+            y_title: None,
+            source: None,
+            by_rows: false,
+            pivot: None,
+            format: Default::default(),
+        };
+        chart.format.series.insert(0, gridcraft_model::ChartSeriesFormat { fill_color: Some([255, 0, 0, 255]), ..Default::default() });
+        let xml = write_chartex(&wb, 0, &chart, &mut Vec::new());
+        assert!(xml.contains("FF0000"), "the override is still written natively: {xml}");
+
+        let mut reopened = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+        assert_eq!(reopened.series[0].color, None, "the base stays automatic");
+        assert_eq!(reopened.format.series[&0].fill_color, Some([255, 0, 0, 255]), "the override survives");
+
+        reopened.format.series.get_mut(&0).unwrap().fill_color = None;
+        let cleared = write_chartex(&wb, 0, &reopened, &mut Vec::new());
+        assert!(!cleared.contains("FF0000"), "clearing the override drops the red fill: {cleared}");
     }
 }

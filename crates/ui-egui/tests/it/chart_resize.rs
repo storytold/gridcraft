@@ -79,7 +79,7 @@ fn open_size_fields(h: &mut Harness, id: u32) -> egui::Rect {
     h.state_mut().select_object_id(Some(id));
     h.state_mut().grid.pane = Some("formatChart".into());
     h.run_steps(2);
-    h.get_by_role_and_label(Role::DisclosureTriangle, "Size").click();
+    h.get_by_role_and_label(Role::Button, "Size & Properties").click();
     h.run_steps(2);
     h.get_all_by_role(Role::SpinButton).next().unwrap().rect()
 }
@@ -93,13 +93,13 @@ fn typing_a_width_in_the_size_field_resizes_the_chart() {
     button(&mut h, field.center(), true);
     button(&mut h, field.center(), false);
     // Clicking the field selects its text; each keystroke must survive the next frame.
-    for digit in ["6", "4", "0"] {
+    for digit in ["7", ".", "5", "0"] {
         h.input_mut().events.push(Event::Text(digit.into()));
         h.run_steps(2);
     }
     h.key_press(Key::Enter);
     h.run_steps(2);
-    assert_eq!(size(&h, id), (640.0, h0));
+    assert_eq!(size(&h, id), (540.0, h0));
 }
 
 #[test]
@@ -147,18 +147,18 @@ fn the_size_fields_keep_an_oversized_imported_chart_width_when_the_height_change
         let height = fields.next().unwrap();
         (width.value(), height.rect())
     };
-    assert!(width_value.as_deref().is_some_and(|v| v.contains("12000")), "the field shows the file's width: {width_value:?}");
+    assert!(width_value.as_deref().is_some_and(|v| v.contains("166.67")), "the field shows the file's width in inches: {width_value:?}");
     h.input_mut().events.push(Event::PointerMoved(height_field.center()));
     button(&mut h, height_field.center(), true);
     button(&mut h, height_field.center(), false);
-    for digit in ["2", "0", "1"] {
+    for digit in ["2", ".", "7", "9"] {
         h.input_mut().events.push(Event::Text(digit.into()));
         h.run_steps(2);
     }
     h.key_press(Key::Enter);
     h.run_steps(2);
     let (w, hh) = size(&h, id);
-    assert_eq!((w.round(), hh), (12_000.0, 201.0), "the width stays and the height is the typed one");
+    assert_eq!((w.round(), hh.round()), (12_000.0, 201.0), "the width stays and the height is the typed one");
     let (_, p) = h.state().session.journal.iter().rev().find(|(cmd, _)| cmd == "chart.set").unwrap();
     assert!(p.get("width").is_none(), "a height edit sends no width: {p}");
 }
@@ -197,11 +197,7 @@ fn right_clicking_a_chart_opens_its_menu_not_the_cells() {
     let (mut h, id) = fixture();
     let inside = corner(&h, id) - vec2(100.0, 80.0);
     right_click(&mut h, inside, vec2(0.0, 0.0));
-    // Home › Cells has a Delete button too: take the one in the chart's menu, by the click.
-    h.query_all_by_label("Delete")
-        .min_by(|a, b| a.rect().center().distance(inside).total_cmp(&b.rect().center().distance(inside)))
-        .expect("the chart menu has Delete")
-        .click();
+    h.get_by_label("Delete Chart").click();
     h.run_steps(3);
     assert!(h.state().session.doc().unwrap().wb.active().unwrap().charts.is_empty());
     assert!(h.state().grid.object_menu.is_none());

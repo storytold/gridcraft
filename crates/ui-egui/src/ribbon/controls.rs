@@ -1,9 +1,111 @@
-use super::{Rect, Sense, SheetApp, Stroke, StrokeKind, Style, Tokens, Ui, keytip_table, pos2, theme, vec2};
+use super::{Align2, Rect, Sense, SheetApp, Stroke, StrokeKind, Style, Tokens, Ui, keytip_table, pos2, theme, vec2};
+use crate::icons::{self, Icon};
+use crate::widgets::tr;
 
 pub(super) fn sep(ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let (r, _) = ui.allocate_exact_size(vec2(13.0, 72.0), Sense::hover());
     ui.painter().line_segment([pos2(r.center().x, r.top() + 6.0), pos2(r.center().x, r.bottom() - 6.0)], Stroke::new(1.0, t.separator));
+}
+
+/// Width of the separator strip at a group's right edge; Excel's 10 px right padding.
+pub(super) const GROUP_SEP_W: f32 = 10.0;
+/// The label strip at the bottom of a labelled group.
+const GROUP_LABEL_H: f32 = 15.0;
+
+/// Draws one labelled Excel-style ribbon group: `add` lays out the controls across the top, the
+/// label sits bottom-centred in the dim colour, and the separator to the next group closes it.
+/// `width` is the group's measured width, including that separator; its content is `width -
+/// GROUP_SEP_W` wide and `FORMAT_CARD_H - 12` tall (three compact rows plus the label).
+pub(super) fn group(ui: &mut Ui, label: &str, width: f32, add: impl FnOnce(&mut Ui)) {
+    let t = Tokens::get(ui.ctx());
+    let height = (super::FORMAT_CARD_H - 12.0).max(GROUP_LABEL_H + 48.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width.max(GROUP_SEP_W + 24.0), height), Sense::hover());
+    let content = Rect::from_min_size(rect.min, vec2(rect.width() - GROUP_SEP_W, rect.height() - GROUP_LABEL_H));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(egui::Layout::left_to_right(egui::Align::Min)));
+    child.spacing_mut().item_spacing = vec2(2.0, 2.0);
+    add(&mut child);
+    ui.painter().text(
+        pos2(rect.center().x, rect.bottom() - 1.0),
+        egui::Align2::CENTER_BOTTOM,
+        crate::widgets::tr(ui, label),
+        theme::ui_font(10.5),
+        t.text_dim,
+    );
+    let x = rect.right() - GROUP_SEP_W / 2.0;
+    ui.painter().line_segment([pos2(x, rect.top() + 4.0), pos2(x, content.bottom())], Stroke::new(1.0, t.separator));
+}
+
+/// A compact (23 px) ribbon button stretched to Excel's measured width.
+pub(super) fn wide_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str, dropdown: bool, width: f32) -> egui::Response {
+    wide_button_h(ui, icon, label, tip, dropdown, width, 23.0)
+}
+
+/// A ribbon button stretched to Excel's measured width and `height`. Mirrors
+/// `widgets::small_button`, which sizes itself to its label; the extra width stays part of the
+/// button's click area. The Format tab's style groups use Excel's 30 px rows.
+pub(super) fn wide_button_h(ui: &mut Ui, icon: Icon, label: &str, tip: &str, dropdown: bool, width: f32, height: f32) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
+    let font = theme::ui_font(12.5);
+    let label = tr(ui, label);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    if response.is_pointer_button_down_on() {
+        ui.painter().rect_filled(rect, 4.0, t.pressed);
+    } else if response.hovered() {
+        ui.painter().rect_filled(rect, 4.0, t.hover);
+    }
+    icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), vec2(16.0, 16.0)), icon, t.text);
+    if !label.is_empty() {
+        ui.painter().text(pos2(rect.left() + 24.0, rect.center().y), Align2::LEFT_CENTER, label, font, t.text);
+    }
+    if dropdown {
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(pos2(rect.right() - 7.0, rect.center().y + 1.0), vec2(10.0, 10.0)),
+            Icon::Chevron,
+            t.text_dim,
+        );
+    }
+    let name = if label.is_empty() { tr(ui, tip) } else { label };
+    let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+    response.on_hover_text(tr(ui, tip))
+}
+
+/// A compact (23 px) split button stretched to Excel's measured width.
+pub(super) fn wide_split_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str, width: f32) -> (egui::Response, egui::Response) {
+    wide_split_button_h(ui, icon, label, tip, width, 23.0)
+}
+
+/// A split button stretched to Excel's measured width and `height`; the main half runs the
+/// default action and the 14 px arrow opens the menu. Mirrors `widgets::small_split_button`.
+pub(super) fn wide_split_button_h(ui: &mut Ui, icon: Icon, label: &str, tip: &str, width: f32, height: f32) -> (egui::Response, egui::Response) {
+    let t = Tokens::get(ui.ctx());
+    let font = theme::ui_font(12.5);
+    let label = tr(ui, label);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let main = Rect::from_min_size(rect.min, vec2((width - 14.0).max(16.0), rect.height()));
+    let arrow = Rect::from_min_max(pos2(main.right(), rect.top()), rect.max);
+    let m = ui.interact(main, ui.scope_id().with((tip, "wide-split-main")), Sense::click());
+    let a = ui.interact(arrow, ui.scope_id().with((tip, "wide-split-arrow")), Sense::click());
+    if m.hovered() || a.hovered() {
+        ui.painter().rect_filled(rect, 4.0, t.hover);
+        for (part, r) in [(&m, main), (&a, arrow)] {
+            if part.is_pointer_button_down_on() {
+                ui.painter().rect_filled(r, 4.0, t.pressed);
+            }
+        }
+        ui.painter().line_segment([pos2(main.right(), rect.top() + 3.0), pos2(main.right(), rect.bottom() - 3.0)], Stroke::new(1.0, t.separator));
+    }
+    icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), vec2(16.0, 16.0)), icon, t.text);
+    ui.painter().text(pos2(rect.left() + 24.0, rect.center().y), Align2::LEFT_CENTER, label, font, t.text);
+    icons::paint(ui.painter(), Rect::from_center_size(pos2(arrow.center().x, rect.center().y + 1.0), vec2(10.0, 10.0)), Icon::Chevron, t.text_dim);
+    let name = if label.is_empty() { tr(ui, tip).to_string() } else { label.replace('\n', " ") };
+    let enabled = ui.is_enabled();
+    m.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
+    a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{name} options")));
+    let tip = tr(ui, tip);
+    (m.on_hover_text(tip), a.on_hover_text(tip))
 }
 
 pub(super) fn active_style(app: &SheetApp) -> Style {

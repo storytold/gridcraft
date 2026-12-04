@@ -1,6 +1,7 @@
 use super::{
-    Anchor, CellRef, Chart, ChartKind, EngineError, Json, LegendPos, MAX_COLS, MAX_ROWS, RangeRef, Result, Series, Session, Sheet, anchor_mode_param,
-    bad, block, bool_param, cell_param_on, edit, f64_param, json, size_cap, split_sheet, str_param, target_ranges, target_sheet, u32_param,
+    Anchor, CellRef, Chart, ChartFormat, ChartKind, EngineError, Json, LegendPos, MAX_COLS, MAX_ROWS, RangeRef, Result, Series, Session, Sheet,
+    anchor_mode_param, bad, block, bool_param, cell_param_on, chart_legend, edit, f64_param, json, size_cap, split_sheet, str_param, target_ranges,
+    target_sheet, u32_param, validate_chart_format,
 };
 
 #[cfg(test)]
@@ -243,6 +244,12 @@ pub fn recommend_charts(s: &Session, p: &Json) -> Result<Vec<(&'static str, &'st
 /// The chart `insert.chart` would insert for these params, without inserting it: the sheet it
 /// goes on and the chart (previews in the Recommended Charts dialog).
 pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
+    let mut format = p
+        .get("format")
+        .map(|v| serde_json::from_value::<ChartFormat>(v.clone()).map_err(|_| bad("insert.chart", "invalid chart format")))
+        .transpose()?
+        .unwrap_or_default();
+    validate_chart_format("insert.chart", &mut format)?;
     let areas = chart_areas(s, p)?;
     if areas.iter().fold(0_u64, |count, area| count.saturating_add(area.count())) > MAX_CHART_CELLS {
         return Err(bad("insert.chart", "range too large for a chart"));
@@ -285,18 +292,24 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
         },
         title,
         series,
-        legend: if matches!(kind, ChartKind::Pie | ChartKind::Doughnut) { LegendPos::Right } else { LegendPos::Bottom },
-        data_labels: false,
+        legend: str_param(p, "legend").map(chart_legend).unwrap_or(if matches!(kind, ChartKind::Pie | ChartKind::Doughnut) {
+            LegendPos::Right
+        } else {
+            LegendPos::Bottom
+        }),
         data_table: None,
-        gridlines: !matches!(kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Treemap | ChartKind::Sunburst | ChartKind::Funnel),
-        style: 1,
         hole_size: 75,
         first_slice_angle: 0,
+        data_labels: bool_param(p, "dataLabels").unwrap_or(false),
+        gridlines: bool_param(p, "gridlines")
+            .unwrap_or(!matches!(kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Treemap | ChartKind::Sunburst | ChartKind::Funnel)),
+        style: u32_param(p, "style").map(|style| style.clamp(1, 16)).unwrap_or(2),
         x_title: None,
         y_title: None,
         source: (areas.len() == 1).then(|| format!("{}!{}", gridcraft_formula::quote_sheet(&sh.name), bounds.a1())),
         by_rows,
         pivot: None,
+        format,
     };
     Ok((sheet, chart))
 }
@@ -323,6 +336,13 @@ fn find_chart(s: &Session, p: &Json) -> Result<(usize, usize)> {
 
 pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, ci) = find_chart(s, p)?;
+    let mut format = p
+        .get("format")
+        .map(|v| serde_json::from_value::<ChartFormat>(v.clone()).map_err(|_| bad("chart.set", "invalid chart format")))
+        .transpose()?;
+    if let Some(f) = &mut format {
+        validate_chart_format("chart.set", f)?;
+    }
     let at = cell_param_on(s, p, "at", si)?;
     let quartiles = p
         .get("quartiles")
@@ -335,6 +355,9 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
     edit(s, |cx| {
         let sh = cx.sheet_mut(si)?;
         let Some(c) = sh.charts.get_mut(ci) else { return Ok(Json::Null) };
+        if let Some(f) = &format {
+            c.format = f.clone();
+        }
         if let Some(t) = str_param(p, "type") {
             let kind = chart_kind(t, str_param(p, "subtype").unwrap_or(""));
             // A new type (other than a combo) applies to every series, as choosing it did before
@@ -359,13 +382,7 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
             c.title = t.as_str().map(str::to_string);
         }
         if let Some(l) = str_param(p, "legend") {
-            c.legend = match l {
-                "none" => LegendPos::None,
-                "top" => LegendPos::Top,
-                "left" => LegendPos::Left,
-                "right" => LegendPos::Right,
-                _ => LegendPos::Bottom,
-            };
+            c.legend = chart_legend(l);
         }
         if let Some(v) = bool_param(p, "dataLabels") {
             c.data_labels = v;
@@ -459,6 +476,7 @@ pub(super) fn chart_switch(s: &mut Session, p: &Json) -> Result<Json> {
             c.source.get_or_insert(src);
             c.by_rows = by_rows;
             c.series = series;
+            c.format.series.clear();
             scatter_x_from_first(c.kind, &mut c.series);
         }
         Ok(Json::Null)

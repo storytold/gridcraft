@@ -9,10 +9,15 @@ use craft_drawingml::color::SchemeSlot;
 use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
 use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
 use gridcraft_formula::{BinOp, Expr, Reference, SheetSel};
-use gridcraft_model::{Chart, ChartDataTable, ChartKind, Color, DefinedName, LegendPos, LineDash, Series, Trendline, TrendlineKind, Workbook};
+use gridcraft_model::{
+    Chart, ChartBlur, ChartDataTable, ChartEffects, ChartGlow, ChartGradient, ChartGradientPath, ChartGradientStop, ChartKind, ChartPattern,
+    ChartPictureFill, ChartReflection, ChartShadow, ChartSoftEdge, ChartTile, Color, DefinedName, LegendPos, LineDash, Series, Trendline,
+    TrendlineKind, Workbook,
+};
+use sha2::Digest as _;
 
 use crate::drawing::{dml_color, srgb};
-use crate::xml::{El, esc, num};
+use crate::xml::{El, esc, esc_attr, num};
 
 // ---------------------------------------------------------------- reading
 
@@ -513,6 +518,10 @@ fn series_kind_in(g: &El, k: ChartKind, s: &El) -> ChartKind {
     }
 }
 
+fn bool_val(e: &El, tag: &str) -> bool {
+    e.child(tag).is_some_and(|c| c.flag("val", true))
+}
+
 fn rich_title(t: &El) -> Option<String> {
     let tx = t.child("tx")?;
     if let Some(rich) = tx.child("rich") {
@@ -542,8 +551,17 @@ thread_local! {
     pub(crate) static VAL_AXIS_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut ChartReadBudget) -> (Chart, Vec<PivotSeriesCache>) {
+/// Resolves a chart part's `a:blip@r:embed` to the embedded picture (bytes and MIME type).
+pub(crate) type PictureLookup<'a> = Option<&'a dyn Fn(&str) -> Option<ChartPictureFill>>;
+
+pub(crate) fn from_dml_chart(
+    dc: DmlChart,
+    root: Option<&El>,
+    budget: &mut ChartReadBudget,
+    pictures: PictureLookup<'_>,
+) -> (Chart, Vec<PivotSeriesCache>) {
     let plot = root.and_then(|r| r.path(&["chart", "plotArea"]));
+    let custom_format = root.and_then(read_custom_format);
     let groups: Vec<&El> = plot.map(|p| p.children.iter().filter(|g| g.name.ends_with("Chart")).collect()).unwrap_or_default();
     fn ax_ids(g: &El) -> Vec<&str> {
         g.kids("axId").filter_map(|a| a.attr("val")).collect()
@@ -631,6 +649,14 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
                     })
                 })
                 .or_else(|| sel.and_then(|e| e.path(&["marker", "spPr", "solidFill"])).and_then(dml_color));
+            // A series styled only in our extension may save its colour as the writer-generated
+            // accent; that accent is not an explicit choice.
+            let automatic_accent = sel
+                .and_then(|e| e.child_val("idx"))
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|index| custom_format.as_ref().is_some_and(|format| format.series.contains_key(index)))
+                .map(|index| Color::Theme(4 + (index % 6) as u8, 0));
+            let color = color.filter(|color| Some(color) != automatic_accent.as_ref());
             let mut trendline_els = sel
                 .into_iter()
                 .flat_map(|e| e.kids("trendline").take(16))
@@ -704,6 +730,10 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         },
         None => dc.title,
     };
+    let format = match (root, plot) {
+        (Some(root), Some(plot)) => read_format(root, plot, &series, pictures, &primary_axes, primary_kind),
+        _ => Default::default(),
+    };
     let mut ch = Chart {
         id: 0,
         kind: first_kind,
@@ -711,7 +741,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         title,
         series,
         legend,
-        data_labels: dc.data_labels || series_labels,
+        data_labels: dc.data_labels || series_labels || plot.is_some_and(native_data_labels),
         data_table: dc.data_table.map(|t| ChartDataTable {
             show_keys: t.show_keys,
             horizontal_border: t.horizontal_border,
@@ -738,6 +768,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         source: None,
         by_rows: false,
         pivot,
+        format,
     };
     // Series of one family are one chart; series of other families make a combination chart.
     ch.set_drawn_kinds(&drawn, first_kind);
@@ -751,10 +782,1849 @@ pub(crate) fn read_chart(root: &El) -> Option<(Chart, Vec<PivotSeriesCache>)> {
     read_chart_with_budget(root, &mut budget)
 }
 
+#[cfg(test)]
 pub(crate) fn read_chart_with_budget(root: &El, budget: &mut ChartReadBudget) -> Option<(Chart, Vec<PivotSeriesCache>)> {
+    read_chart_media(root, budget, None)
+}
+
+/// Reads a chart part, resolving its picture fills through `pictures` (the chart part's
+/// relationship id → media bytes). Without a lookup, native picture fills read as absent.
+pub(crate) fn read_chart_media(root: &El, budget: &mut ChartReadBudget, pictures: PictureLookup<'_>) -> Option<(Chart, Vec<PivotSeriesCache>)> {
     let craft = to_craft_el(root);
     let dc = craft_drawingml::chart::read::chart_from(&craft)?;
-    Some(from_dml_chart(dc, Some(root), budget))
+    Some(from_dml_chart(dc, Some(root), budget, pictures))
+}
+
+// ---------------------------------------------------------------- formatting
+
+/// Starts from saved extension overrides, then overlays supported native properties.
+/// Absent hidden gridlines retain their stored style; the final result is sanitized before use.
+fn read_format(
+    root: &El,
+    plot: &El,
+    series: &[Series],
+    pictures: PictureLookup<'_>,
+    primary: &[&str],
+    primary_kind: ChartKind,
+) -> gridcraft_model::ChartFormat {
+    let scatter = plot
+        .children
+        .iter()
+        .find_map(group_kind)
+        .is_some_and(|kind| matches!(kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble));
+    let mut format = read_custom_format(root).unwrap_or_else(|| gridcraft_model::ChartFormat {
+        legend_overlay: root.path(&["chart", "legend"]).is_some_and(|l| bool_val(l, "overlay")),
+        ..Default::default()
+    });
+    format.legend_overlay = root.path(&["chart", "legend"]).is_some_and(|legend| bool_val(legend, "overlay"));
+    merge_native_surface_with(&mut format.legend, root.path(&["chart", "legend", "spPr"]), pictures);
+    read_data_label_options(&mut format, plot, pictures);
+    let axis_ids: Vec<(&El, Option<&str>)> =
+        plot.children.iter().filter(|a| matches!(a.name.as_str(), "catAx" | "dateAx" | "valAx")).map(|a| (a, a.child_val("axId"))).collect();
+    let scatter_axes = matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
+    let role_is_x = |a: &El| {
+        if scatter_axes {
+            a.name == "valAx" && matches!(a.child_val("axPos"), Some("b" | "t"))
+        } else {
+            matches!(a.name.as_str(), "catAx" | "dateAx")
+        }
+    };
+    let primary_axis = |a: &&(&El, Option<&str>)| a.1.is_some_and(|id| primary.contains(&id));
+    for x in [true, false] {
+        let Some((axis, _)) =
+            axis_ids.iter().find(|a| role_is_x(a.0) == x && primary_axis(a)).or_else(|| axis_ids.iter().find(|a| role_is_x(a.0) == x))
+        else {
+            continue;
+        };
+        read_axis_options(&mut format, axis, x, pictures);
+    }
+    // Gridline stroke orientation follows where the axis is drawn, not its formatting role:
+    // a horizontal bar chart's category axis is on the left and its value axis at the bottom.
+    for bottom in [true, false] {
+        let drawn_bottom = |a: &&(&El, Option<&str>)| matches!(a.0.child_val("axPos"), Some("b" | "t")) == bottom;
+        let Some((axis, _)) = axis_ids.iter().find(|a| drawn_bottom(a) && primary_axis(a)).or_else(|| axis_ids.iter().find(|a| drawn_bottom(a)))
+        else {
+            continue;
+        };
+        read_gridline_stroke(&mut format, axis, bottom, pictures);
+    }
+    format.vertical_gridlines = plot
+        .children
+        .iter()
+        .find(|axis| {
+            if scatter {
+                axis.name == "valAx" && matches!(axis.child_val("axPos"), Some("b" | "t"))
+            } else {
+                matches!(axis.name.as_str(), "catAx" | "dateAx")
+            }
+        })
+        .is_some_and(|axis| axis.child("majorGridlines").is_some());
+    // Extension keys are native c:idx values. Combo groups can put series in a different XML
+    // order, and the model sorts series by c:order, so map each XML series to the position it
+    // took in the model before keying overrides by it.
+    let xml_series: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).flat_map(|g| g.kids("ser")).collect();
+    let orders: Option<Vec<u32>> = xml_series
+        .iter()
+        .map(|s| s.child_val("order").and_then(|v| v.parse::<u32>().ok()))
+        .collect::<Option<_>>()
+        .filter(|_| xml_series.len() == series.len());
+    let model_index = |ordinal: usize| -> usize {
+        match &orders {
+            Some(orders) => {
+                let key = orders[ordinal];
+                orders.iter().enumerate().filter(|(j, k)| **k < key || (**k == key && *j < ordinal)).count()
+            }
+            None => ordinal,
+        }
+    };
+    let custom_series = std::mem::take(&mut format.series);
+    let mut series_index = 0;
+    for group in plot.children.iter().filter(|g| group_kind(g).is_some()) {
+        let Some(kind) = group_kind(group) else { continue };
+        let bar_area = matches!(
+            kind,
+            ChartKind::ColumnClustered
+                | ChartKind::ColumnStacked
+                | ChartKind::ColumnStacked100
+                | ChartKind::BarClustered
+                | ChartKind::BarStacked
+                | ChartKind::BarStacked100
+                | ChartKind::Area
+                | ChartKind::AreaStacked
+                | ChartKind::AreaStacked100
+        );
+        for ser in group.kids("ser") {
+            let index = model_index(series_index);
+            let custom = ser.child_val("idx").and_then(|value| value.parse::<usize>().ok()).and_then(|index| custom_series.get(&index));
+            if matches!(kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Stock) {
+                // These groups keep per-series overrides in the GridCraft extension; native XML
+                // intentionally contains only the chart kind's defaults.
+                let mut style = custom.cloned().unwrap_or_default();
+                style.points = read_series_points(ser, custom);
+                if let Some(picture) = read_picture_fill(ser.path(&["spPr", "blipFill"]), pictures) {
+                    style.picture = Some(picture);
+                    style.gradient = None;
+                    style.pattern = None;
+                    style.fill_color = None;
+                }
+                if let Some(effects) = ser.child("spPr").and_then(|sp| sp.child("effectLst")) {
+                    style.effects = read_effects(Some(effects));
+                }
+                if style != gridcraft_model::ChartSeriesFormat::default() {
+                    format.series.insert(index, style);
+                }
+                series_index += 1;
+                continue;
+            }
+            let ln = ser.path(&["spPr", "ln"]);
+            let marker = ser.child("marker");
+            let width = ln.and_then(|l| l.attr("w")).and_then(|w| w.parse::<f32>().ok()).map(|w| w / 12700.0);
+            let series_color = series.get(index).and_then(|series| series.color.as_ref());
+            let series_fill = ser.path(&["spPr", "solidFill"]);
+            let series_picture = read_picture_fill(ser.path(&["spPr", "blipFill"]), pictures);
+            let series_pattern = if series_picture.is_some() { None } else { ser.path(&["spPr", "pattFill"]).and_then(read_pattern) };
+            let series_gradient =
+                if series_picture.is_some() || series_pattern.is_some() { None } else { ser.path(&["spPr", "gradFill"]).and_then(read_gradient) };
+            let series_fill_color = series_fill.and_then(dml_color);
+            let fill_color = series_fill.and_then(read_rgba).filter(|fill| {
+                series_picture.is_none()
+                    && series_pattern.is_none()
+                    && (custom.is_some_and(|style| style.fill_color.is_some()) || fill[3] != 255 || series_fill_color.as_ref() != series_color)
+            });
+            let line_fill = ln.and_then(|line| line.child("solidFill"));
+            let line_color = line_fill.and_then(read_rgba).filter(|fill| {
+                bar_area
+                    || custom.is_some_and(|style| style.line_color.is_some())
+                    || fill[3] != 255
+                    || line_fill.and_then(dml_color).as_ref() != series_color
+            });
+            let marker_no_fill = marker.and_then(|m| m.path(&["spPr", "noFill"])).is_some();
+            let marker_fill_el = marker.and_then(|m| m.path(&["spPr", "solidFill"]));
+            let marker_fill_color = marker_fill_el.and_then(dml_color);
+            let marker_fill = marker_fill_el.and_then(read_rgba).filter(|fill| {
+                custom.is_some_and(|style| style.marker_fill.is_some()) || fill[3] != 255 || marker_fill_color.as_ref() != series_color
+            });
+            let marker_border_fill = marker.and_then(|m| m.path(&["spPr", "ln", "solidFill"]));
+            let marker_border_color = marker_border_fill.and_then(read_rgba).filter(|color| *color != [255, 255, 255, 255]);
+            let marker_border_width = marker
+                .and_then(|m| m.path(&["spPr", "ln"]))
+                .and_then(|l| l.attr("w"))
+                .and_then(|w| w.parse::<f32>().ok())
+                .map(|w| w / 12700.0)
+                .filter(|width| *width != 0.75 || marker_no_fill || marker_border_color.is_some());
+            // A scatter group can mix marker-only and line series. The marker-only series keeps
+            // the group's circle default; a line series must not inherit it, or its explicit
+            // circle would be mistaken for the default and dropped on the next save.
+            let marker_kind = if kind == ChartKind::Scatter && series_kind_in(group, kind, ser) == ChartKind::ScatterLines {
+                ChartKind::ScatterLines
+            } else {
+                kind
+            };
+            let default_marker = match marker_kind {
+                ChartKind::Line | ChartKind::LineStacked | ChartKind::LineStacked100 | ChartKind::ScatterLines => Some("none"),
+                ChartKind::LineMarkers | ChartKind::LineStacked100Markers | ChartKind::Scatter => Some("circle"),
+                _ => None,
+            };
+            let mut spec = gridcraft_model::ChartSeriesFormat {
+                no_line: !matches!(kind, ChartKind::Scatter) && ln.is_some_and(|l| l.child("noFill").is_some()),
+                // Only an explicit extension style marks a dash: a native dash alone is not
+                // modelled, so a chart written from the model must not emit it.
+                dashed: custom.is_some_and(|style| style.dashed),
+                marker: marker
+                    .and_then(|m| m.child_val("symbol"))
+                    .filter(|v| matches!(*v, "none" | "circle" | "square" | "diamond" | "triangle" | "x" | "plus" | "star" | "dash"))
+                    .filter(|v| Some(*v) != default_marker)
+                    .map(|v| if v == "x" { "cross".into() } else { v.into() }),
+                marker_size: marker.and_then(|m| m.child_val("size")).and_then(|v| v.parse().ok()).filter(|size| {
+                    // Size 7 is generated only for a styled series. Keep a native-only
+                    // size 7, and any size explicitly recorded in our extension.
+                    custom.is_some_and(|style| style.marker_size.is_some())
+                        || ((*size != 7.0 || custom.is_none()) && (!matches!(kind, ChartKind::Scatter) || *size != 5.0))
+                }),
+                marker_no_fill,
+                marker_fill,
+                marker_border_color,
+                marker_border_width,
+                line_color: line_color.filter(|color| {
+                    // Only a writer-generated border is automatic. A native-only dark
+                    // border or an explicitly configured dark border must survive.
+                    !bar_area || *color != [38, 38, 38, 255] || custom.is_none_or(|style| style.line_color.is_some())
+                }),
+                fill_color: if series_gradient.is_some() || series_pattern.is_some() { None } else { fill_color },
+                gradient: series_gradient,
+                pattern: series_pattern,
+                picture: series_picture,
+                effects: read_effects(ser.child("spPr").and_then(|sp| sp.child("effectLst"))),
+                ..Default::default()
+            };
+            if bar_area {
+                // The bar/area writer uses border_width, not line_width. Keep the latter
+                // as an extension-only field and normalize the automatic zero-width border.
+                spec.line_width = custom.and_then(|style| style.line_width);
+                spec.border_width = width.filter(|width| *width != 0.0 || custom.is_some_and(|style| style.border_width == Some(0.0)));
+                if ln.is_some_and(|line| line.child("noFill").is_some()) {
+                    // A hidden border has no native colour; retain its configured colour
+                    // so showing the border later does not discard the user's choice.
+                    spec.line_color = custom.and_then(|style| style.line_color);
+                }
+                if width == Some(0.0) {
+                    spec.no_line = custom.is_some_and(|style| style.no_line);
+                }
+            } else if matches!(kind, ChartKind::Scatter) {
+                // A marker-only scatter group encodes its structural no-line default in `spPr`.
+                // A series with a real line in that group is still a line series, so keep its
+                // width instead of turning every series into marker-only.
+                spec.line_width = if series_kind_in(group, kind, ser) == ChartKind::ScatterLines {
+                    width.filter(|value| *value != 2.25 && !spec.no_line)
+                } else {
+                    None
+                };
+            } else {
+                spec.line_width = width.filter(|value| *value != 2.25 && !spec.no_line);
+            }
+            if custom.is_some_and(|style| style.smooth.is_some())
+                && let Some(smooth) = ser.child("smooth")
+            {
+                spec.smooth = Some(smooth.flag("val", true));
+            }
+            // The extension is only a fallback: each property DrawingML states natively wins,
+            // while a property whose native element is missing keeps its stored value.
+            if let Some(custom) = custom {
+                merge_stored_series(&mut spec, custom, ser, bar_area);
+            }
+            spec.points = read_series_points(ser, custom);
+            if spec != gridcraft_model::ChartSeriesFormat::default() {
+                format.series.insert(index, spec);
+            }
+            series_index += 1;
+        }
+    }
+    let bar_chart = plot.children.iter().find(|g| g.name == "barChart");
+    format.gap_width = bar_chart.and_then(|group| group.child_val("gapWidth")).and_then(|s| s.parse::<f32>().ok()).filter(|v| *v != 150.0);
+    format.overlap = bar_chart.and_then(|group| {
+        let overlap = group.child_val("overlap")?.parse::<f32>().ok()?;
+        let default_stacked_overlap = overlap == 100.0 && matches!(group.child_val("grouping"), Some("stacked" | "percentStacked"));
+        (!default_stacked_overlap).then_some(overlap)
+    });
+    merge_native_surface_with(&mut format.plot_area, plot.child("spPr"), pictures);
+    merge_native_surface_with(&mut format.chart_area, root.child("spPr"), pictures);
+    merge_native_text(&mut format, root, plot, pictures, primary);
+    sanitize_chart_format(&mut format);
+    format
+}
+
+/// The model name of a DrawingML data-label position (`ctr` → `center`).
+pub(crate) fn label_position_to_model(value: &str) -> Option<&'static str> {
+    Some(match value {
+        "center" | "ctr" => "center",
+        "insideEnd" | "inEnd" => "insideEnd",
+        "insideBase" | "inBase" => "insideBase",
+        "outsideEnd" | "outEnd" => "outsideEnd",
+        "bestFit" => "bestFit",
+        "left" | "l" => "left",
+        "right" | "r" => "right",
+        "top" | "t" => "top",
+        "bottom" | "b" => "bottom",
+        _ => return None,
+    })
+}
+
+/// The DrawingML value for a model data-label position, accepting either spelling.
+pub(crate) fn label_position_to_xml(value: &str) -> Option<&'static str> {
+    Some(match value {
+        "center" | "ctr" => "ctr",
+        "insideEnd" | "inEnd" => "inEnd",
+        "insideBase" | "inBase" => "inBase",
+        "outsideEnd" | "outEnd" => "outEnd",
+        "bestFit" => "bestFit",
+        "left" | "l" => "l",
+        "right" | "r" => "r",
+        "top" | "t" => "t",
+        "bottom" | "b" => "b",
+        _ => return None,
+    })
+}
+
+/// Whether a chart group's `c:dLbls` shows any label: one of its show flags is on and it is not
+/// deleted. An empty `dLbls` shows none.
+fn d_lbls_shows(dl: &El) -> bool {
+    const FLAGS: [&str; 5] = ["showVal", "showCatName", "showSerName", "showPercent", "showBubbleSize"];
+    !dl.child("delete").is_some_and(|e| e.flag("val", true)) && FLAGS.iter().any(|name| dl.child(name).is_some_and(|e| e.flag("val", true)))
+}
+
+/// Whether any chart group's native `c:dLbls` shows labels.
+fn native_data_labels(plot: &El) -> bool {
+    plot.children.iter().filter(|g| group_kind(g).is_some()).filter_map(|g| g.child("dLbls")).any(d_lbls_shows)
+}
+
+/// The format code of a `numFmt` that is explicitly unlinked from its source. `sourceLinked`
+/// defaults to true, so an omitted attribute keeps any stored extension override; an explicit
+/// `sourceLinked="1"` clears it, and an unlinked format replaces it.
+pub(crate) fn unlinked_number_format(num_fmt: &El) -> Option<&str> {
+    (!num_fmt.flag("sourceLinked", true)).then(|| num_fmt.attr("formatCode")).flatten().filter(|code| !code.is_empty())
+}
+
+/// Reads the `c:dLbl` overrides of one `c:dLbls` block into the format's point map. A series'
+/// own block overlays the chart group's, being the more specific statement for that point.
+fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_model::ChartPointLabels>, dl: &El, pictures: PictureLookup<'_>) {
+    for d in dl.children.iter().filter(|e| e.name == "dLbl") {
+        let Some(index) = d.child_val("idx").and_then(|v| v.parse::<u16>().ok()) else { continue };
+        let flag = |name: &str| d.child(name).map(|e| e.flag("val", true));
+        let mut label = gridcraft_model::ChartPointLabels {
+            delete: d.child("delete").is_some_and(|e| e.flag("val", true)),
+            show_value: flag("showVal"),
+            show_series_name: flag("showSerName"),
+            show_category_name: flag("showCatName"),
+            show_percentage: flag("showPercent"),
+            show_legend_key: flag("showLegendKey"),
+            position: d.child_val("dLblPos").and_then(label_position_to_model).map(str::to_string),
+            number_format: None,
+            fill: Default::default(),
+            text: Default::default(),
+        };
+        if let Some(num_fmt) = d.child("numFmt") {
+            label.number_format = unlinked_number_format(num_fmt).map(str::to_string);
+        }
+        merge_native_surface_with(&mut label.fill, d.child("spPr"), pictures);
+        label.text = text_props_from_part_with(d, pictures);
+        points.insert(index, label);
+    }
+}
+
+/// Reads chart-group data-label options into the format. Only a `dLbls` that shows labels
+/// speaks for the group options; per-point overrides are read from the chart group and from
+/// each series. A disabled group leaves the extension's stored options untouched.
+fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El, pictures: PictureLookup<'_>) {
+    let groups: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).collect();
+    // The first group whose `dLbls` actually shows labels speaks for the options; a later group
+    // can be the visible one when an earlier chart group deletes or hides its labels.
+    let group = groups.iter().find_map(|g| g.child("dLbls").filter(|dl| d_lbls_shows(dl)));
+    let mut points = std::collections::BTreeMap::new();
+    for g in &groups {
+        if let Some(dl) = g.child("dLbls") {
+            read_point_labels(&mut points, dl, pictures);
+        }
+    }
+    for series in groups.iter().flat_map(|g| g.children.iter()).filter(|e| e.name == "ser") {
+        if let Some(dl) = series.child("dLbls") {
+            read_point_labels(&mut points, dl, pictures);
+        }
+    }
+    if group.is_none() && points.is_empty() {
+        return;
+    }
+    let mut options = format.data_label_options.take().unwrap_or_default();
+    if let Some(dl) = group {
+        let flag = |name: &str| dl.child(name).map(|e| e.flag("val", true));
+        if let Some(value) = flag("showVal") {
+            options.show_value = value;
+        }
+        if let Some(value) = flag("showSerName") {
+            options.show_series_name = value;
+        }
+        if let Some(value) = flag("showCatName") {
+            options.show_category_name = value;
+        }
+        if let Some(value) = flag("showPercent") {
+            options.show_percentage = value;
+        }
+        if let Some(value) = flag("showLegendKey") {
+            options.show_legend_key = value;
+        }
+        if let Some(separator) = dl.child("separator") {
+            options.separator = Some(separator.text.clone());
+        }
+        if let Some(position) = dl.child_val("dLblPos").and_then(label_position_to_model) {
+            options.position = Some(position.to_string());
+        }
+        if let Some(num_fmt) = dl.child("numFmt") {
+            options.number_format = unlinked_number_format(num_fmt).map(str::to_string);
+        }
+        merge_native_surface_with(&mut options.fill, dl.child("spPr"), pictures);
+        // Native `dLbls` text belongs to the chart-wide role (`merge_native_text` reads it there):
+        // copying it into the label options would mask later role edits (Home ▸ Font) after a
+        // reopen. Only an explicit empty effect list still clears a stored label shadow.
+        let native_text = text_props_from_part_with(dl, pictures);
+        if part_states_effects(dl) && native_text.effects.is_default() {
+            options.text.effects = Default::default();
+        }
+    }
+    // A native point entry replaces the stored extension entry with the same index.
+    options.points.extend(points);
+    format.data_label_options = (!options.is_default()).then_some(options);
+}
+
+/// Overlays one native axis's explicit options over the extension's stored axis options.
+fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool, pictures: PictureLookup<'_>) {
+    let options = if x { &mut format.x_axis } else { &mut format.y_axis };
+    if let Some(scale) = a.child("scaling") {
+        options.minimum = scale.child_val("min").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).or(options.minimum);
+        options.maximum = scale.child_val("max").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).or(options.maximum);
+        if let Some(orientation) = scale.child_val("orientation") {
+            options.reversed = orientation == "maxMin";
+        }
+        if scale.child("logBase").is_some() {
+            options.logarithmic = true;
+        }
+    }
+    options.major_unit = a.child_val("majorUnit").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).or(options.major_unit);
+    if let Some(v) = a.child_val("majorTickMark") {
+        options.major_tick = if matches!(v, "in" | "out" | "cross") { Some(v.to_string()) } else { None };
+    }
+    if let Some(v) = a.child_val("minorTickMark") {
+        options.minor_tick = if matches!(v, "in" | "out" | "cross") { Some(v.to_string()) } else { None };
+    }
+    options.minor_unit = a.child_val("minorUnit").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).or(options.minor_unit);
+    if let Some(units) = a.child("dispUnits") {
+        options.display_unit = builtin_unit_value(units.child_val("builtInUnit"))
+            .or_else(|| units.child_val("custUnit").and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0));
+        options.display_unit_label = units.child("dispUnitsLbl").is_some();
+    }
+    // The extension is a fallback: only a native `a:ln` replaces its stored axis line.
+    if let Some(ln) = a.path(&["spPr", "ln"]) {
+        let surface = read_surface_with(a.child("spPr"), pictures);
+        options.line.color = surface.border.filter(|color| *color != [217, 217, 217, 255]);
+        options.line.width = surface.border_width;
+        if ln.child("noFill").is_some() {
+            options.line.width = Some(0.0);
+        }
+    }
+    if let Some(num_fmt) = a.child("numFmt") {
+        options.number_format =
+            num_fmt.attr("sourceLinked").filter(|linked| *linked == "0").and_then(|_| num_fmt.attr("formatCode")).map(str::to_string);
+    }
+}
+
+/// The native gridline stroke, assigned by the axis' drawn position (bottom/top → vertical).
+fn read_gridline_stroke(format: &mut gridcraft_model::ChartFormat, a: &El, bottom: bool, pictures: PictureLookup<'_>) {
+    if let Some(grid) = a.child("majorGridlines") {
+        let surface = read_surface_with(grid.child("spPr"), pictures);
+        let style = gridcraft_model::ChartStroke {
+            color: surface.border.filter(|color| *color != [217, 217, 217, 255]),
+            width: surface.border_width.filter(|width| *width != 1.0),
+        };
+        if bottom {
+            format.vertical_gridline = style;
+        } else {
+            format.horizontal_gridline = style;
+        }
+    }
+}
+
+/// The divisor of a DrawingML built-in display unit (`thousands` → 1000).
+fn builtin_unit_value(unit: Option<&str>) -> Option<f64> {
+    Some(match unit? {
+        "hundreds" => 100.0,
+        "thousands" => 1_000.0,
+        "tenThousands" => 10_000.0,
+        "hundredThousands" => 100_000.0,
+        "millions" => 1_000_000.0,
+        "tenMillions" => 10_000_000.0,
+        "hundredMillions" => 100_000_000.0,
+        "billions" => 1_000_000_000.0,
+        "trillions" => 1_000_000_000_000.0,
+        _ => return None,
+    })
+}
+
+/// The DrawingML built-in name for a divisor, so the writer prefers it over a custom unit.
+fn builtin_unit_name(value: f64) -> Option<&'static str> {
+    Some(match value {
+        100.0 => "hundreds",
+        1_000.0 => "thousands",
+        10_000.0 => "tenThousands",
+        100_000.0 => "hundredThousands",
+        1_000_000.0 => "millions",
+        10_000_000.0 => "tenMillions",
+        100_000_000.0 => "hundredMillions",
+        1_000_000_000.0 => "billions",
+        1_000_000_000_000.0 => "trillions",
+        _ => return None,
+    })
+}
+
+/// Fills series properties the native XML does not state from the extension's stored style.
+fn merge_stored_series(spec: &mut gridcraft_model::ChartSeriesFormat, custom: &gridcraft_model::ChartSeriesFormat, ser: &El, bar_area: bool) {
+    let sp = ser.child("spPr");
+    if sp.is_none_or(|p| p.child("effectLst").is_none()) {
+        spec.effects = custom.effects.clone();
+    }
+    let native_fill = sp.is_some_and(|p| {
+        p.child("solidFill").is_some()
+            || p.child("noFill").is_some()
+            || p.child("gradFill").is_some()
+            || p.child("pattFill").is_some()
+            || p.child("blipFill").is_some()
+    });
+    if !native_fill {
+        spec.fill_color = custom.fill_color;
+        spec.gradient = custom.gradient.clone();
+        spec.pattern = custom.pattern.clone();
+        spec.picture = custom.picture.clone();
+    }
+    match ser.path(&["spPr", "ln"]) {
+        None => {
+            spec.line_color = custom.line_color;
+            spec.line_width = custom.line_width;
+            spec.border_width = custom.border_width;
+            spec.no_line = custom.no_line;
+            spec.dashed = custom.dashed;
+        }
+        Some(line) => {
+            if line.child("solidFill").is_none() && line.child("noFill").is_none() {
+                spec.line_color = custom.line_color;
+            }
+            if line.attr("w").is_none() {
+                if bar_area {
+                    spec.border_width = custom.border_width;
+                } else {
+                    spec.line_width = custom.line_width;
+                }
+            }
+        }
+    }
+    merge_stored_marker(spec, custom, ser.child("marker"));
+    if ser.child("smooth").is_none() {
+        spec.smooth = custom.smooth;
+    }
+}
+
+/// Fills marker properties the native `<c:marker>` does not state from the stored style.
+fn merge_stored_marker(spec: &mut gridcraft_model::ChartSeriesFormat, custom: &gridcraft_model::ChartSeriesFormat, marker: Option<&El>) {
+    let Some(mark) = marker else {
+        spec.marker = custom.marker.clone();
+        spec.marker_size = custom.marker_size;
+        spec.marker_no_fill = custom.marker_no_fill;
+        spec.marker_fill = custom.marker_fill;
+        spec.marker_border_color = custom.marker_border_color;
+        spec.marker_border_width = custom.marker_border_width;
+        return;
+    };
+    if mark.child("symbol").is_none() {
+        spec.marker = custom.marker.clone();
+    }
+    if mark.child("size").is_none() {
+        spec.marker_size = custom.marker_size;
+    }
+    let Some(msp) = mark.child("spPr") else {
+        spec.marker_no_fill = custom.marker_no_fill;
+        spec.marker_fill = custom.marker_fill;
+        spec.marker_border_color = custom.marker_border_color;
+        spec.marker_border_width = custom.marker_border_width;
+        return;
+    };
+    if msp.child("solidFill").is_none() && msp.child("noFill").is_none() {
+        spec.marker_no_fill = custom.marker_no_fill;
+        spec.marker_fill = custom.marker_fill;
+    }
+    let Some(mln) = msp.child("ln") else {
+        spec.marker_border_color = custom.marker_border_color;
+        spec.marker_border_width = custom.marker_border_width;
+        return;
+    };
+    if mln.child("solidFill").is_none() && mln.child("noFill").is_none() {
+        spec.marker_border_color = custom.marker_border_color;
+    }
+    if mln.attr("w").is_none() {
+        spec.marker_border_width = custom.marker_border_width;
+    }
+}
+
+fn read_rgba(fill: &El) -> Option<[u8; 4]> {
+    let color = fill.child("srgbClr")?;
+    let rgb = Color::from_hex(color.attr("val")?)?.resolve(&Default::default())?;
+    let alpha = color.child_val("alpha").and_then(|v| v.parse::<f32>().ok()).unwrap_or(100000.0).clamp(0.0, 100000.0);
+    Some([rgb[0], rgb[1], rgb[2], (alpha * 255.0 / 100000.0).round() as u8])
+}
+
+/// One `a:pattFill` colour child: any supported DrawingML colour resolved against the default
+/// theme, keeping the colour's own alpha. Absent or unsupported, the caller's default applies.
+fn pattern_colour(fill: &El, name: &str) -> Option<[u8; 4]> {
+    let holder = fill.child(name)?;
+    let rgb = dml_color(holder)?.resolve(&Default::default())?;
+    let alpha = ["srgbClr", "schemeClr", "sysClr"]
+        .iter()
+        .find_map(|tag| holder.child(tag))
+        .and_then(|color| color.child_val("alpha"))
+        .and_then(|value| value.parse::<f32>().ok())
+        .unwrap_or(100000.0)
+        .clamp(0.0, 100000.0);
+    Some([rgb[0], rgb[1], rgb[2], (alpha * 255.0 / 100000.0).round() as u8])
+}
+
+/// An `a:pattFill`: its `prst` and its foreground/background colours. A preset outside
+/// [`gridcraft_model::PATTERN_PRESETS`] reads as absent; a missing colour keeps the default.
+fn read_pattern(fill: &El) -> Option<ChartPattern> {
+    let preset = fill.attr("prst")?.to_string();
+    let fallback = ChartPattern::default();
+    let foreground = pattern_colour(fill, "fgClr").unwrap_or(fallback.foreground);
+    let background = pattern_colour(fill, "bgClr").unwrap_or(fallback.background);
+    ChartPattern { preset, foreground, background }.sanitized()
+}
+
+/// One `a:gs` gradient stop: its position in permille, colour, and optional 0–100 opacity.
+fn read_gradient_stop(gs: &El) -> Option<ChartGradientStop> {
+    let pos = gs.attr_u32("pos")?;
+    let color = gs.child("srgbClr")?;
+    let rgb = Color::from_hex(color.attr("val")?)?.resolve(&Default::default())?;
+    let alpha = color.child_val("alpha").and_then(|value| value.parse::<f32>().ok()).map(|value| (value / 1000.0).round().clamp(0.0, 100.0) as u8);
+    // `a:gs@pos` is in 1000ths of a percent; the model keeps permille.
+    let pos = ((pos + 50) / 100).min(1000) as u16;
+    Some(ChartGradientStop { pos, color: [rgb[0], rgb[1], rgb[2], 255], alpha })
+}
+
+/// An `a:gradFill`: its stops and either a linear angle or a path shape. A gradient with fewer
+/// than two usable stops reads as absent.
+fn read_gradient(fill: &El) -> Option<ChartGradient> {
+    let stops: Vec<ChartGradientStop> = fill.child("gsLst")?.kids("gs").filter_map(read_gradient_stop).collect();
+    let angle = fill.child("lin").and_then(|lin| lin.attr("ang")).and_then(|ang| ang.parse::<f64>().ok()).map(|ang| (ang / 60000.0) as f32);
+    let path = fill.child("path").and_then(|path| path.attr("path")).and_then(|path| match path {
+        "linear" => Some(ChartGradientPath::Linear),
+        "circle" => Some(ChartGradientPath::Circle),
+        "rect" => Some(ChartGradientPath::Rect),
+        "shape" => Some(ChartGradientPath::Shape),
+        _ => None,
+    });
+    ChartGradient { stops, angle, path }.sanitized()
+}
+
+/// Marker symbols a point override may state, in the model's spelling.
+const POINT_MARKERS: [&str; 9] = ["none", "circle", "square", "diamond", "triangle", "cross", "plus", "star", "dash"];
+/// Most per-point overrides kept per series (Excel emits one `c:dPt` per formatted point).
+const MAX_POINT_FORMATS: usize = 1024;
+
+fn read_point_marker(marker: &El) -> Option<String> {
+    match marker.child_val("symbol")? {
+        "x" => Some("cross".into()),
+        value if POINT_MARKERS.contains(&value) => Some(value.into()),
+        _ => None,
+    }
+}
+
+/// The point's `spPr` fill (solid or gradient), line and `marker`; `None` when it states
+/// nothing the model keeps.
+fn read_point_format(d: &El) -> Option<gridcraft_model::ChartPointFormat> {
+    let sp = d.child("spPr");
+    let ln = sp.and_then(|sp| sp.child("ln"));
+    let marker = d.child("marker");
+    // One fill slot, in precedence order: a pattern, a gradient, then a solid fill.
+    let (fill_color, gradient, pattern) = match sp {
+        Some(sp) => {
+            if let Some(pattern) = sp.child("pattFill").and_then(read_pattern) {
+                (None, None, Some(pattern))
+            } else if let Some(gradient) = sp.child("gradFill").and_then(read_gradient) {
+                (None, Some(gradient), None)
+            } else {
+                (sp.child("solidFill").and_then(read_rgba), None, None)
+            }
+        }
+        None => (None, None, None),
+    };
+    let point = gridcraft_model::ChartPointFormat {
+        fill_color,
+        gradient,
+        pattern,
+        line_color: ln.and_then(|ln| ln.child("solidFill")).and_then(read_rgba),
+        line_width: ln.and_then(|ln| ln.attr("w")).and_then(|w| w.parse::<f32>().ok()).map(|w| w / 12700.0),
+        marker: marker.and_then(read_point_marker),
+        marker_size: marker.and_then(|m| m.child_val("size")).and_then(|size| size.parse::<f32>().ok()),
+    };
+    (point != gridcraft_model::ChartPointFormat::default()).then_some(point)
+}
+
+/// Number of data points a series' cached categories or values state, bounding `c:dPt` indices.
+fn point_count(ser: &El) -> Option<u32> {
+    ["val", "yVal", "cat", "xVal"].into_iter().find_map(|tag| {
+        let data = ser.child(tag)?;
+        ["numRef", "strRef", "numLit", "strLit", "multiLvlStrRef"].into_iter().find_map(|kind| {
+            let source = data.child(kind)?;
+            let cache = source.child("numCache").or_else(|| source.child("strCache")).or_else(|| source.child("multiLvlStrCache")).unwrap_or(source);
+            cache.child("ptCount")?.attr_u32("val")
+        })
+    })
+}
+
+/// The series' `<c:dPt>` overrides by point index: out-of-range indices and repeats are ignored
+/// (the first entry for an index wins) and at most [`MAX_POINT_FORMATS`] are kept.
+fn read_point_formats(ser: &El, count: Option<u32>) -> std::collections::BTreeMap<u16, gridcraft_model::ChartPointFormat> {
+    let mut points = std::collections::BTreeMap::new();
+    for d in ser.kids("dPt") {
+        let Some(index) = d.child("idx").and_then(|idx| idx.attr_u32("val")) else { continue };
+        if count.is_some_and(|count| index >= count) {
+            continue;
+        }
+        let index = index.min(u32::from(u16::MAX)) as u16;
+        if points.contains_key(&index) || points.len() >= MAX_POINT_FORMATS {
+            continue;
+        }
+        if let Some(point) = read_point_format(d) {
+            points.insert(index, point);
+        }
+    }
+    points
+}
+
+/// A native point override over its stored extension counterpart, property by property.
+fn merge_native_point(
+    native: &gridcraft_model::ChartPointFormat,
+    custom: Option<&gridcraft_model::ChartPointFormat>,
+) -> gridcraft_model::ChartPointFormat {
+    let mut point = custom.cloned().unwrap_or_default();
+    if let Some(pattern) = &native.pattern {
+        point.pattern = Some(pattern.clone());
+        point.gradient = None;
+        point.fill_color = None;
+    } else if native.gradient.is_some() {
+        point.gradient = native.gradient.clone();
+        point.pattern = None;
+        point.fill_color = None;
+    } else if native.fill_color.is_some() {
+        point.fill_color = native.fill_color;
+        point.gradient = None;
+        point.pattern = None;
+    }
+    if native.line_color.is_some() {
+        point.line_color = native.line_color;
+    }
+    if native.line_width.is_some() {
+        point.line_width = native.line_width;
+    }
+    if native.marker.is_some() {
+        point.marker = native.marker.clone();
+    }
+    if native.marker_size.is_some() {
+        point.marker_size = native.marker_size;
+    }
+    point
+}
+
+/// The series' native point overrides merged over the stored extension's, property by property.
+fn read_series_points(
+    ser: &El,
+    custom: Option<&gridcraft_model::ChartSeriesFormat>,
+) -> std::collections::BTreeMap<u16, gridcraft_model::ChartPointFormat> {
+    let mut points = custom.map(|style| style.points.clone()).unwrap_or_default();
+    for (index, native) in read_point_formats(ser, point_count(ser)) {
+        let merged = merge_native_point(&native, points.get(&index));
+        points.insert(index, merged);
+    }
+    points
+}
+
+/// Explicit text properties of an `a:defRPr` / `a:rPr`: size in points, weight, italics,
+/// capitals and the fill's colour, gradient, pattern or picture. Absent properties stay unset.
+fn read_text_props(rpr: &El, pictures: PictureLookup<'_>) -> gridcraft_model::ChartTextFormat {
+    let flag = |name: &str| rpr.attr(name).map(|v| matches!(v.trim(), "1" | "true"));
+    // One fill slot: a picture wins over a pattern, which wins over a gradient and a solid fill.
+    let picture = read_picture_fill(rpr.child("blipFill"), pictures);
+    let pattern = if picture.is_some() { None } else { rpr.child("pattFill").and_then(read_pattern) };
+    let gradient = if picture.is_some() || pattern.is_some() { None } else { rpr.child("gradFill").and_then(read_gradient) };
+    let color = if picture.is_some() || pattern.is_some() || gradient.is_some() { None } else { rpr.child("solidFill").and_then(read_rgba) };
+    gridcraft_model::ChartTextFormat {
+        name: None,
+        size: rpr.attr_f64("sz").map(|v| (v / 100.0) as f32).filter(|v| (1.0..=400.0).contains(v)),
+        bold: flag("b"),
+        italic: flag("i"),
+        caps: rpr.attr("cap") == Some("all"),
+        color,
+        gradient,
+        pattern,
+        picture,
+        effects: read_effects(rpr.child("effectLst")),
+    }
+}
+
+/// A part's own text properties: its rich text's first run, then the rich paragraph's defaults,
+/// then the part's `c:txPr`. The nearest explicit value of each property wins.
+pub(crate) fn text_props_from_part(part: &El) -> gridcraft_model::ChartTextFormat {
+    text_props_from_part_with(part, None)
+}
+
+pub(crate) fn text_props_from_part_with(part: &El, pictures: PictureLookup<'_>) -> gridcraft_model::ChartTextFormat {
+    let mut text = gridcraft_model::ChartTextFormat::default();
+    let txpr = if part.name == "txPr" { Some(part) } else { part.child("txPr") };
+    let layers = [
+        part.path(&["tx", "rich", "p", "r", "rPr"]),
+        part.path(&["tx", "rich", "p", "pPr", "defRPr"]),
+        txpr.and_then(|t| t.path(&["p", "pPr", "defRPr"])),
+    ];
+    let mut fill_seen = false;
+    let mut effects_seen = false;
+    for rpr in layers.into_iter().flatten() {
+        let native = read_text_props(rpr, pictures);
+        text.size = text.size.or(native.size);
+        text.bold = text.bold.or(native.bold);
+        text.italic = text.italic.or(native.italic);
+        text.caps |= native.caps;
+        // A picture, a solid fill, a gradient, and a pattern are one choice: the nearest layer
+        // that states any of them wins.
+        if !fill_seen
+            && (rpr.child("solidFill").is_some()
+                || rpr.child("gradFill").is_some()
+                || rpr.child("pattFill").is_some()
+                || rpr.child("blipFill").is_some())
+        {
+            text.color = native.color;
+            text.gradient = native.gradient;
+            text.pattern = native.pattern;
+            text.picture = native.picture;
+            fill_seen = true;
+        }
+        if !effects_seen && rpr.child("effectLst").is_some() {
+            text.effects = native.effects;
+            effects_seen = true;
+        }
+    }
+    text
+}
+
+/// Overlays a part's explicit native text properties over the extension's stored role.
+pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, native: &gridcraft_model::ChartTextFormat) {
+    if native.name.is_some() {
+        target.name = native.name.clone();
+    }
+    if native.size.is_some() {
+        target.size = native.size;
+    }
+    if native.bold.is_some() {
+        target.bold = native.bold;
+    }
+    if native.italic.is_some() {
+        target.italic = native.italic;
+    }
+    if native.picture.is_some() {
+        target.picture = native.picture.clone();
+        target.pattern = None;
+        target.gradient = None;
+        target.color = None;
+    } else if native.pattern.is_some() {
+        target.pattern = native.pattern.clone();
+        target.picture = None;
+        target.gradient = None;
+        target.color = None;
+    } else if native.gradient.is_some() {
+        target.gradient = native.gradient.clone();
+        target.picture = None;
+        target.pattern = None;
+        target.color = None;
+    } else if native.color.is_some() {
+        target.color = native.color;
+        target.picture = None;
+        target.gradient = None;
+        target.pattern = None;
+    }
+    target.caps |= native.caps;
+    if !native.effects.is_default() {
+        target.effects = native.effects.clone();
+    }
+}
+
+/// Whether any text-property layer of a part states an `a:effectLst`, even an empty one.
+pub(crate) fn part_states_effects(part: &El) -> bool {
+    let txpr = if part.name == "txPr" { Some(part) } else { part.child("txPr") };
+    [
+        part.path(&["tx", "rich", "p", "r", "rPr"]),
+        part.path(&["tx", "rich", "p", "pPr", "defRPr"]),
+        txpr.and_then(|t| t.path(&["p", "pPr", "defRPr"])),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|rpr| rpr.child("effectLst").is_some())
+}
+
+/// Reads the chart's native `c:txPr` text properties into their roles: the chart-wide default,
+/// title, legend, data labels, and each primary axis's tick labels and title.
+fn merge_native_text(format: &mut gridcraft_model::ChartFormat, root: &El, plot: &El, pictures: PictureLookup<'_>, primary: &[&str]) {
+    fn merge(format: &mut gridcraft_model::ChartFormat, role: &str, part: Option<&El>, pictures: PictureLookup<'_>) {
+        let Some(part) = part else { return };
+        let native = text_props_from_part_with(part, pictures);
+        let states_effects = part_states_effects(part);
+        if native == gridcraft_model::ChartTextFormat::default() && !states_effects {
+            return;
+        }
+        let target = format.text.entry(role.to_string()).or_default();
+        merge_text_props(target, &native);
+        if states_effects && native.effects.is_default() {
+            target.effects = gridcraft_model::ChartEffects::default();
+        }
+    }
+    merge(format, "chart", root.child("txPr"), pictures);
+    merge(format, "title", root.path(&["chart", "title"]), pictures);
+    merge(format, "legend", root.path(&["chart", "legend"]), pictures);
+    merge(format, "data_labels", plot.children.iter().filter(|g| group_kind(g).is_some()).find_map(|g| g.child("dLbls")), pictures);
+    // The category axis is the chart's x role wherever it is drawn (a bar chart puts it on the
+    // left); a value axis is x only as a scatter chart's horizontal axis.
+    let role_is_x = |a: &El| match a.name.as_str() {
+        "catAx" | "dateAx" => true,
+        _ => matches!(a.child_val("axPos"), Some("b" | "t")),
+    };
+    let axes = || {
+        plot.children.iter().filter(|a| matches!(a.name.as_str(), "catAx" | "dateAx" | "valAx")).map(|a| {
+            let id = a.child_val("axId");
+            (a, id.is_some_and(|id| primary.contains(&id)))
+        })
+    };
+    for x in [true, false] {
+        let Some((axis, _)) = axes().find(|a| role_is_x(a.0) == x && a.1).or_else(|| axes().find(|a| role_is_x(a.0) == x)) else {
+            continue;
+        };
+        let (tick, title) = if x { ("x_axis", "x_axis_title") } else { ("y_axis", "y_axis_title") };
+        merge(format, tick, axis.child("txPr"), pictures);
+        merge(format, title, axis.child("title"), pictures);
+    }
+}
+
+/// A positive DrawingML length attribute in EMU, converted to chart points.
+fn emu_attr(e: &El, name: &str) -> Option<f32> {
+    e.attr(name).and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).map(|v| v / 12700.0)
+}
+
+/// A DrawingML angle attribute in 1/60000°, converted to degrees clockwise.
+fn angle_attr(e: &El, name: &str) -> Option<f32> {
+    e.attr(name).and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).map(|v| v / 60000.0)
+}
+
+/// An `a:srgbClr` child and its `a:alpha` (1000ths of a percent) as an RGB colour and 0–100 opacity.
+fn read_effect_color(e: &El) -> (Option<[u8; 4]>, Option<u8>) {
+    let Some(color) = e.child("srgbClr") else { return (None, None) };
+    let rgb = color.attr("val").and_then(Color::from_hex).and_then(|color| color.resolve(&Default::default()));
+    let alpha =
+        color.child_val("alpha").and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).map(|v| (v / 1000.0).round().clamp(0.0, 100.0) as u8);
+    (rgb.map(|rgb| [rgb[0], rgb[1], rgb[2], 255]), alpha)
+}
+
+fn read_shadow(e: &El) -> ChartShadow {
+    let (color, alpha) = read_effect_color(e);
+    ChartShadow {
+        color,
+        alpha,
+        blur: emu_attr(e, "blurRad"),
+        distance: emu_attr(e, "dist"),
+        direction: angle_attr(e, "dir"),
+        align: e.attr("algn").filter(|align| matches!(*align, "tl" | "t" | "tr" | "l" | "ctr" | "r" | "bl" | "b" | "br")).map(str::to_string),
+        rotate_with_shape: e.attr("rotWithShape").map(|v| matches!(v.trim(), "1" | "true")),
+    }
+}
+
+fn read_reflection(e: &El) -> ChartReflection {
+    let percent = |name: &str| e.attr(name).and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).map(|v| v / 1000.0);
+    let alpha = |name: &str| percent(name).map(|v| v.clamp(0.0, 100.0).round() as u8);
+    ChartReflection {
+        blur: emu_attr(e, "blurRad"),
+        start_alpha: alpha("stA"),
+        end_alpha: alpha("endA"),
+        start_pos: emu_attr(e, "stPos"),
+        end_pos: emu_attr(e, "endPos"),
+        distance: emu_attr(e, "dist"),
+        direction: angle_attr(e, "dir"),
+        size_x: percent("sx"),
+        size_y: percent("sy"),
+        rotate_with_shape: e.attr("rotWithShape").map(|v| matches!(v.trim(), "1" | "true")),
+    }
+}
+
+/// Reads an `a:effectLst` into the model; an absent list means no effects.
+pub(crate) fn read_effects(effect_lst: Option<&El>) -> ChartEffects {
+    let Some(el) = effect_lst else { return ChartEffects::default() };
+    ChartEffects {
+        blur: el.child("blur").map(|blur| ChartBlur { radius: emu_attr(blur, "rad").unwrap_or(0.0) }),
+        outer_shadow: el.child("outerShdw").map(read_shadow),
+        inner_shadow: el.child("innerShdw").map(read_shadow),
+        glow: el.child("glow").map(|glow| {
+            let (color, alpha) = read_effect_color(glow);
+            ChartGlow { color, alpha, radius: emu_attr(glow, "rad") }
+        }),
+        soft_edge: el.child("softEdge").map(|edge| ChartSoftEdge { radius: emu_attr(edge, "rad").unwrap_or(0.0) }),
+        reflection: el.child("reflection").map(read_reflection),
+    }
+}
+
+/// A picture fill's `a:blipFill`, resolved to the embedded image through the chart part's
+/// relationship `r:embed`. Alpha, crop and tiling come from the native fill; an unresolvable
+/// relationship reads as absent.
+fn read_picture_fill(fill: Option<&El>, pictures: PictureLookup<'_>) -> Option<ChartPictureFill> {
+    let fill = fill?;
+    let blip = fill.child("blip")?;
+    let rid = blip.attr("embed")?;
+    let mut picture = pictures?(rid)?;
+    if let Some(amt) = blip.child("alphaModFix").and_then(|alpha| alpha.attr("amt")).and_then(|v| v.parse::<f32>().ok()) {
+        picture.alpha = Some((amt / 1000.0).round().clamp(0.0, 100.0) as u8);
+    }
+    let percent = |e: &El, name: &str| e.attr(name).and_then(|v| v.parse::<f32>().ok()).map(|v| v / 1000.0);
+    if let Some(src) = fill.child("srcRect") {
+        let pct = |name: &str| percent(src, name).unwrap_or(0.0);
+        picture.source_rect = Some([pct("l"), pct("t"), pct("r"), pct("b")]);
+    }
+    picture.tile = fill.child("tile").map(|tile| ChartTile {
+        offset_x: percent(tile, "tx"),
+        offset_y: percent(tile, "ty"),
+        scale_x: percent(tile, "sx"),
+        scale_y: percent(tile, "sy"),
+        align: tile.attr("algn").map(str::to_string),
+        mirror: tile.attr("flip").map(str::to_string).filter(|flip| flip != "none"),
+    });
+    picture.sanitized()
+}
+
+pub(crate) fn read_surface_with(sp: Option<&El>, pictures: PictureLookup<'_>) -> gridcraft_model::ChartSurface {
+    let mut surface = gridcraft_model::ChartSurface::default();
+    if let Some(sp) = sp {
+        surface.effects = read_effects(sp.child("effectLst"));
+        // One fill slot, in precedence order: a picture, a pattern, a gradient, then a solid fill.
+        if let Some(picture) = read_picture_fill(sp.child("blipFill"), pictures) {
+            surface.picture = Some(picture);
+        } else if let Some(pattern) = sp.child("pattFill").and_then(read_pattern) {
+            surface.pattern = Some(pattern);
+        } else if let Some(gradient) = sp.child("gradFill").and_then(read_gradient) {
+            surface.gradient = Some(gradient);
+        } else {
+            surface.fill = sp.child("solidFill").and_then(read_rgba);
+        }
+        surface.border = sp.path(&["ln", "solidFill"]).and_then(read_rgba);
+        surface.border_width = sp.child("ln").and_then(|l| l.attr("w")).and_then(|v| v.parse::<f32>().ok()).map(|v| v / 12700.0);
+        if sp.path(&["ln", "noFill"]).is_some() {
+            surface.border_width = Some(0.0);
+        }
+        if sp.child("noFill").is_some() {
+            surface.fill = Some([0, 0, 0, 0]);
+            surface.gradient = None;
+            surface.pattern = None;
+            surface.picture = None;
+        }
+    }
+    surface
+}
+
+pub(crate) fn read_surface(sp: Option<&El>) -> gridcraft_model::ChartSurface {
+    read_surface_with(sp, None)
+}
+
+/// Merges explicitly present native shape properties over a chart-format extension.
+pub(crate) fn merge_native_surface(target: &mut gridcraft_model::ChartSurface, sp: Option<&El>) {
+    merge_native_surface_with(target, sp, None);
+}
+
+pub(crate) fn merge_native_surface_with(target: &mut gridcraft_model::ChartSurface, sp: Option<&El>, pictures: PictureLookup<'_>) {
+    let Some(sp) = sp else { return };
+    let native = read_surface_with(Some(sp), pictures);
+    // A native fill element (solid, gradient, pattern, picture, or `noFill`) replaces the stored
+    // fill; otherwise the extension remains the fallback for a property DrawingML did not state.
+    if sp.child("solidFill").is_some()
+        || sp.child("noFill").is_some()
+        || sp.child("gradFill").is_some()
+        || sp.child("pattFill").is_some()
+        || sp.child("blipFill").is_some()
+    {
+        target.fill = native.fill;
+        target.gradient = native.gradient.clone();
+        target.pattern = native.pattern.clone();
+        target.picture = native.picture.clone();
+    }
+    if sp.child("effectLst").is_some() {
+        target.effects = native.effects.clone();
+    }
+    if let Some(ln) = sp.child("ln") {
+        // A native solid colour replaces the stored border; `noFill` only hides the width, so
+        // the stored colour survives for showing the border again.
+        if ln.child("solidFill").is_some() {
+            target.border = native.border;
+        }
+        if ln.attr("w").is_some() || ln.child("noFill").is_some() {
+            target.border_width = native.border_width;
+        }
+    }
+}
+
+fn rgba_xml(c: [u8; 4]) -> String {
+    format!("<a:srgbClr val=\"{:02X}{:02X}{:02X}\"><a:alpha val=\"{}\"/></a:srgbClr>", c[0], c[1], c[2], (c[3] as u32 * 100000 + 127) / 255)
+}
+
+/// A non-negative finite length in points as DrawingML EMUs.
+fn emu_xml(value: Option<f32>) -> Option<i64> {
+    value.filter(|value| value.is_finite() && *value >= 0.0).map(|value| (f64::from(value) * 12700.0).round() as i64)
+}
+
+/// A finite direction in degrees as DrawingML's 1/60000°.
+fn angle_xml(value: Option<f32>) -> Option<i64> {
+    value.filter(|value| value.is_finite()).map(|value| (f64::from(value.rem_euclid(360.0)) * 60000.0).round() as i64)
+}
+
+/// A non-negative finite percentage as DrawingML's 1000ths of a percent.
+fn percent_xml(value: Option<f32>) -> Option<i64> {
+    value.filter(|value| value.is_finite() && *value >= 0.0).map(|value| (f64::from(value) * 1000.0).round() as i64)
+}
+
+fn effect_align(align: Option<&str>) -> Option<&str> {
+    align.filter(|align| matches!(*align, "tl" | "t" | "tr" | "l" | "ctr" | "r" | "bl" | "b" | "br"))
+}
+
+/// The automatic colours the renderer's effects fall back to; a DrawingML `a:glow`/shadow element
+/// needs a colour child even when the model stores none.
+const DEFAULT_GLOW_COLOR: [u8; 4] = [89, 89, 89, 255];
+const DEFAULT_SHADOW_COLOR: [u8; 4] = [0, 0, 0, 255];
+
+/// An effect colour with its 0–100 opacity; a colour's own alpha is used when none is set.
+fn effect_color_xml(color: Option<[u8; 4]>, alpha: Option<u8>) -> String {
+    let Some(color) = color else { return String::new() };
+    let alpha = alpha.or_else(|| (color[3] != 255).then_some(((u16::from(color[3]) * 100 + 127) / 255) as u8));
+    let rgb = format!("<a:srgbClr val=\"{:02X}{:02X}{:02X}\"", color[0], color[1], color[2]);
+    match alpha {
+        Some(alpha) => format!("{rgb}><a:alpha val=\"{}\"/></a:srgbClr>", u32::from(alpha.min(100)) * 1000),
+        None => format!("{rgb}/>"),
+    }
+}
+
+fn shadow_xml(tag: &str, shadow: &ChartShadow, outer: bool) -> String {
+    let mut attrs = String::new();
+    if let Some(blur) = emu_xml(shadow.blur) {
+        let _ = write!(attrs, " blurRad=\"{blur}\"");
+    }
+    if let Some(dist) = emu_xml(shadow.distance) {
+        let _ = write!(attrs, " dist=\"{dist}\"");
+    }
+    if let Some(dir) = angle_xml(shadow.direction) {
+        let _ = write!(attrs, " dir=\"{dir}\"");
+    }
+    if outer {
+        if let Some(align) = effect_align(shadow.align.as_deref()) {
+            let _ = write!(attrs, " algn=\"{align}\"");
+        }
+        if let Some(rotate) = shadow.rotate_with_shape {
+            let _ = write!(attrs, " rotWithShape=\"{}\"", u8::from(rotate));
+        }
+    }
+    // DrawingML requires a colour child; an automatic shadow keeps the renderer's default.
+    let color = effect_color_xml(Some(shadow.color.unwrap_or(DEFAULT_SHADOW_COLOR)), shadow.alpha);
+    format!("<a:{tag}{attrs}>{color}</a:{tag}>")
+}
+
+fn reflection_xml(reflection: &ChartReflection) -> String {
+    let mut attrs = String::new();
+    for (name, value) in
+        [("blurRad", emu_xml(reflection.blur)), ("stA", percent_xml(reflection.start_alpha.map(f32::from))), ("stPos", emu_xml(reflection.start_pos))]
+    {
+        if let Some(value) = value {
+            let _ = write!(attrs, " {name}=\"{value}\"");
+        }
+    }
+    for (name, value) in [
+        ("endA", percent_xml(reflection.end_alpha.map(f32::from))),
+        ("endPos", emu_xml(reflection.end_pos)),
+        ("dist", emu_xml(reflection.distance)),
+        ("dir", angle_xml(reflection.direction)),
+        ("sx", percent_xml(reflection.size_x)),
+        ("sy", percent_xml(reflection.size_y)),
+    ] {
+        if let Some(value) = value {
+            let _ = write!(attrs, " {name}=\"{value}\"");
+        }
+    }
+    if let Some(rotate) = reflection.rotate_with_shape {
+        let _ = write!(attrs, " rotWithShape=\"{}\"", u8::from(rotate));
+    }
+    format!("<a:reflection{attrs}/>")
+}
+
+/// An `a:effectLst` in schema order (blur, glow, inner and outer shadow, reflection, soft edge),
+/// or empty when no effect is set.
+fn effects_xml(effects: &ChartEffects) -> String {
+    if effects.is_default() {
+        return String::new();
+    }
+    let mut s = String::from("<a:effectLst>");
+    if let Some(blur) = &effects.blur
+        && let Some(rad) = emu_xml(Some(blur.radius))
+    {
+        let _ = write!(s, "<a:blur rad=\"{rad}\"/>");
+    }
+    if let Some(glow) = &effects.glow {
+        let rad = emu_xml(glow.radius).map(|rad| format!(" rad=\"{rad}\"")).unwrap_or_default();
+        // DrawingML requires a colour child; an automatic glow keeps the renderer's default.
+        let color = effect_color_xml(Some(glow.color.unwrap_or(DEFAULT_GLOW_COLOR)), glow.alpha);
+        let _ = write!(s, "<a:glow{rad}>{color}</a:glow>");
+    }
+    if let Some(shadow) = &effects.inner_shadow {
+        s.push_str(&shadow_xml("innerShdw", shadow, false));
+    }
+    if let Some(shadow) = &effects.outer_shadow {
+        s.push_str(&shadow_xml("outerShdw", shadow, true));
+    }
+    if let Some(reflection) = &effects.reflection {
+        s.push_str(&reflection_xml(reflection));
+    }
+    if let Some(edge) = &effects.soft_edge
+        && let Some(rad) = emu_xml(Some(edge.radius))
+    {
+        let _ = write!(s, "<a:softEdge rad=\"{rad}\"/>");
+    }
+    s.push_str("</a:effectLst>");
+    s
+}
+
+/// An `a:gradFill` for a sanitized gradient: stops in permille (written as 1000ths of a percent)
+/// and either a linear angle (in 1/60000°) or a path shape. An empty string when the gradient
+/// cannot render.
+fn gradient_xml(gradient: &ChartGradient) -> String {
+    let Some(gradient) = gradient.sanitized() else { return String::new() };
+    let mut s = String::from("<a:gradFill><a:gsLst>");
+    for stop in &gradient.stops {
+        let alpha = stop.alpha.map(|alpha| alpha.min(100)).or_else(|| (stop.color[3] != 255).then_some((u16::from(stop.color[3]) * 100 / 255) as u8));
+        let _ = write!(
+            s,
+            "<a:gs pos=\"{}\"><a:srgbClr val=\"{:02X}{:02X}{:02X}\"",
+            u32::from(stop.pos) * 100,
+            stop.color[0],
+            stop.color[1],
+            stop.color[2]
+        );
+        if let Some(alpha) = alpha {
+            let _ = write!(s, "><a:alpha val=\"{}\"/></a:srgbClr>", u32::from(alpha) * 1000);
+        } else {
+            s.push_str("/>");
+        }
+        s.push_str("</a:gs>");
+    }
+    s.push_str("</a:gsLst>");
+    match (gradient.angle, gradient.path) {
+        (Some(angle), _) => {
+            let _ = write!(s, "<a:lin ang=\"{}\"/>", (angle * 60000.0).round() as i64);
+        }
+        (None, Some(ChartGradientPath::Circle)) => s.push_str("<a:path path=\"circle\"/>"),
+        (None, Some(ChartGradientPath::Rect)) => s.push_str("<a:path path=\"rect\"/>"),
+        (None, Some(ChartGradientPath::Shape)) => s.push_str("<a:path path=\"shape\"/>"),
+        (None, Some(ChartGradientPath::Linear) | None) => s.push_str("<a:lin ang=\"0\"/>"),
+    }
+    s.push_str("</a:gradFill>");
+    s
+}
+
+/// An `a:pattFill` for a known preset, with the foreground and background colours; `None` when
+/// the preset cannot render.
+fn pattern_xml(pattern: &ChartPattern) -> Option<String> {
+    let pattern = pattern.clone().sanitized()?;
+    Some(format!(
+        r#"<a:pattFill prst="{}"><a:fgClr>{}</a:fgClr><a:bgClr>{}</a:bgClr></a:pattFill>"#,
+        pattern.preset,
+        rgba_xml(pattern.foreground),
+        rgba_xml(pattern.background)
+    ))
+}
+
+/// Allocates media parts and chart-part relationships for picture fills.
+pub(crate) trait PictureSink {
+    /// Writes the picture's media part (when needed) and returns the relationship id that
+    /// `a:blip@r:embed` references; `None` writes no picture fill at all.
+    fn embed(&mut self, picture: &ChartPictureFill) -> Option<String>;
+}
+
+/// The sink for XML written outside a package (chartex): no media, no relationships.
+pub(crate) struct NoPicture;
+
+impl PictureSink for NoPicture {
+    fn embed(&mut self, _picture: &ChartPictureFill) -> Option<String> {
+        None
+    }
+}
+
+/// The sink for chart XML written without its package (tests): relationship ids are numbered so
+/// the native fill is visible, but no media parts are written.
+#[cfg(test)]
+pub(crate) struct PictureRids {
+    next: u32,
+}
+
+#[cfg(test)]
+impl PictureRids {
+    pub(crate) const fn new() -> Self {
+        Self { next: 0 }
+    }
+}
+
+#[cfg(test)]
+impl PictureSink for PictureRids {
+    fn embed(&mut self, _picture: &ChartPictureFill) -> Option<String> {
+        self.next += 1;
+        Some(format!("rId{}", self.next))
+    }
+}
+
+/// The sink for a classic chart part: `xl/charts/_rels/chartN.xml.rels` relationships to
+/// `xl/media/imageN.ext` parts. A chart part owns its media file: the same bytes embedded by two
+/// charts become two media parts, while repeated fills of one chart share a relationship.
+pub(crate) struct ChartMedia<'a> {
+    out: &'a mut crate::write::Out,
+    rels: &'a mut crate::write::Rels,
+    written: HashMap<(String, [u8; 32]), String>,
+}
+
+impl<'a> ChartMedia<'a> {
+    pub(crate) fn new(out: &'a mut crate::write::Out, rels: &'a mut crate::write::Rels) -> Self {
+        Self { out, rels, written: HashMap::new() }
+    }
+}
+
+impl PictureSink for ChartMedia<'_> {
+    fn embed(&mut self, picture: &ChartPictureFill) -> Option<String> {
+        let ext = crate::drawing::image_ext(&picture.mime, &picture.data);
+        let key = (ext.to_string(), sha2::Sha256::digest(&*picture.data).into());
+        if let Some(rid) = self.written.get(&key) {
+            return Some(rid.clone());
+        }
+        self.out.default_type(ext, crate::drawing::image_content_type(ext));
+        let file = self.out.unique_image_part(ext, &picture.data);
+        let rid = self.rels.add("image", &format!("../media/{file}"));
+        self.written.insert(key, rid.clone());
+        Some(rid)
+    }
+}
+/// Remembers which picture payloads the native XML gained a relationship for, so fills whose
+/// element was omitted can be kept in the extension as a fallback.
+struct TrackingSink<'a> {
+    inner: &'a mut dyn PictureSink,
+    written: std::collections::HashSet<[u8; 32]>,
+}
+
+impl PictureSink for TrackingSink<'_> {
+    fn embed(&mut self, picture: &ChartPictureFill) -> Option<String> {
+        let rid = self.inner.embed(picture);
+        if rid.is_some() {
+            self.written.insert(sha2::Sha256::digest(&*picture.data).into());
+        }
+        rid
+    }
+}
+
+/// A percentage in DrawingML's 1000ths of a percent.
+fn percent_attr(value: f32) -> i64 {
+    (f64::from(value) * 1000.0).round() as i64
+}
+
+/// An `a:blipFill` referencing `rid`: stretched unless tiled, with alpha and crop when set.
+fn blip_fill_xml(picture: &ChartPictureFill, rid: &str) -> String {
+    let mut s = String::from("<a:blipFill>");
+    let alpha = picture.alpha.filter(|alpha| *alpha < 100);
+    match alpha {
+        Some(alpha) => {
+            let _ = write!(s, "<a:blip r:embed=\"{rid}\"><a:alphaModFix amt=\"{}\"/></a:blip>", u32::from(alpha) * 1000);
+        }
+        None => {
+            let _ = write!(s, "<a:blip r:embed=\"{rid}\"/>");
+        }
+    }
+    if let Some([left, top, right, bottom]) = picture.source_rect {
+        let _ = write!(
+            s,
+            "<a:srcRect l=\"{}\" t=\"{}\" r=\"{}\" b=\"{}\"/>",
+            percent_attr(left),
+            percent_attr(top),
+            percent_attr(right),
+            percent_attr(bottom)
+        );
+    }
+    match &picture.tile {
+        Some(tile) => {
+            s.push_str("<a:tile");
+            if let Some(value) = tile.offset_x {
+                let _ = write!(s, " tx=\"{}\"", percent_attr(value));
+            }
+            if let Some(value) = tile.offset_y {
+                let _ = write!(s, " ty=\"{}\"", percent_attr(value));
+            }
+            if let Some(value) = tile.scale_x {
+                let _ = write!(s, " sx=\"{}\"", percent_attr(value));
+            }
+            if let Some(value) = tile.scale_y {
+                let _ = write!(s, " sy=\"{}\"", percent_attr(value));
+            }
+            if let Some(align) = tile.align.as_deref().filter(|align| matches!(*align, "tl" | "t" | "tr" | "l" | "ctr" | "r" | "bl" | "b" | "br")) {
+                let _ = write!(s, " algn=\"{align}\"");
+            }
+            if let Some(flip) = tile.mirror.as_deref().filter(|flip| matches!(*flip, "x" | "y" | "xy")) {
+                let _ = write!(s, " flip=\"{flip}\"");
+            }
+            s.push_str("/>");
+        }
+        None => s.push_str("<a:stretch><a:fillRect/></a:stretch>"),
+    }
+    s.push_str("</a:blipFill>");
+    s
+}
+
+pub(crate) fn surface_xml(style: &gridcraft_model::ChartSurface, prefix: &str) -> String {
+    surface_xml_with(style, prefix, &mut NoPicture)
+}
+
+pub(crate) fn surface_xml_with(style: &gridcraft_model::ChartSurface, prefix: &str, sink: &mut dyn PictureSink) -> String {
+    if *style == Default::default() {
+        return String::new();
+    }
+    let mut s = format!("<{prefix}:spPr>");
+    if let Some(picture) = style.picture.clone().and_then(|picture| picture.sanitized())
+        && let Some(rid) = sink.embed(&picture)
+    {
+        s.push_str(&blip_fill_xml(&picture, &rid));
+    } else if let Some(pattern) = style.pattern.as_ref().and_then(pattern_xml) {
+        s.push_str(&pattern);
+    } else if let Some(gradient) = style.gradient.as_ref().and_then(|gradient| gradient.sanitized()) {
+        s.push_str(&gradient_xml(&gradient));
+    } else if let Some(fill) = style.fill {
+        let _ = write!(s, "<a:solidFill>{}</a:solidFill>", rgba_xml(fill));
+    }
+    if style.border.is_some() || style.border_width.is_some() {
+        let w = style.border_width.unwrap_or(1.0);
+        let _ = write!(s, "<a:ln w=\"{}\">", (w * 12700.0).round() as u32);
+        if w == 0.0 {
+            s.push_str("<a:noFill/>");
+        } else {
+            let _ = write!(s, "<a:solidFill>{}</a:solidFill>", rgba_xml(style.border.unwrap_or([217, 217, 217, 255])));
+        }
+        s.push_str("</a:ln>");
+    }
+    s.push_str(&effects_xml(&style.effects));
+    let _ = write!(s, "</{prefix}:spPr>");
+    s
+}
+
+fn sanitize_width(width: &mut Option<f32>) {
+    *width = width.filter(|value| value.is_finite() && (0.0..=20.0).contains(value));
+}
+
+fn sanitize_axis_values(axis: &mut gridcraft_model::ChartAxis) {
+    let bound_ok = |value: f64| value.is_finite() && value.abs() <= 1e100 && (!axis.logarithmic || value > 0.0);
+    axis.minimum = axis.minimum.filter(|value| bound_ok(*value));
+    axis.maximum = axis.maximum.filter(|value| bound_ok(*value));
+    if axis.minimum.zip(axis.maximum).is_some_and(|(minimum, maximum)| maximum <= minimum) {
+        axis.minimum = None;
+        axis.maximum = None;
+    }
+    axis.major_unit = axis.major_unit.filter(|value| value.is_finite() && *value > 0.0 && *value <= 1e100);
+    axis.minor_unit = axis.minor_unit.filter(|value| value.is_finite() && *value > 0.0 && *value <= 1e100);
+    axis.display_unit = axis.display_unit.filter(|value| value.is_finite() && *value > 0.0 && *value <= 1e100);
+    if axis.display_unit.is_none() {
+        axis.display_unit_label = false;
+    }
+    axis.number_format = axis.number_format.take().filter(|value| value.len() <= 256);
+    axis.major_tick = axis.major_tick.take().filter(|value| matches!(value.as_str(), "none" | "in" | "out" | "cross"));
+    axis.minor_tick = axis.minor_tick.take().filter(|value| matches!(value.as_str(), "none" | "in" | "out" | "cross"));
+    sanitize_width(&mut axis.line.width);
+    sanitize_width(&mut axis.tick_line.width);
+}
+
+fn sanitize_shadow(mut shadow: ChartShadow) -> Option<ChartShadow> {
+    let length = |value: Option<f32>| value.filter(|value| value.is_finite() && *value >= 0.0);
+    shadow.alpha = shadow.alpha.map(|alpha| alpha.min(100));
+    shadow.blur = length(shadow.blur);
+    shadow.distance = length(shadow.distance);
+    shadow.direction = shadow.direction.filter(|value| value.is_finite()).map(|value| value.rem_euclid(360.0));
+    shadow.align = effect_align(shadow.align.as_deref()).map(str::to_string);
+    (shadow != ChartShadow::default()).then_some(shadow)
+}
+
+/// Drops effect values DrawingML cannot express (negative or non-finite lengths, out-of-range
+/// opacity, unknown shadow alignment) and normalizes directions to 0–360°.
+fn sanitize_effects(effects: &mut ChartEffects) {
+    let length = |value: Option<f32>| value.filter(|value| value.is_finite() && *value >= 0.0);
+    effects.blur = effects.blur.take().filter(|blur| blur.radius.is_finite() && blur.radius >= 0.0);
+    effects.outer_shadow = effects.outer_shadow.take().and_then(sanitize_shadow);
+    effects.inner_shadow = effects.inner_shadow.take().and_then(sanitize_shadow);
+    effects.glow = effects.glow.take().and_then(|mut glow| {
+        glow.alpha = glow.alpha.map(|alpha| alpha.min(100));
+        if glow.color.is_none() {
+            glow.alpha = None;
+        }
+        glow.radius = length(glow.radius);
+        (glow != ChartGlow::default()).then_some(glow)
+    });
+    effects.soft_edge = effects.soft_edge.take().filter(|edge| edge.radius.is_finite() && edge.radius >= 0.0);
+    effects.reflection = effects.reflection.take().and_then(|mut reflection| {
+        reflection.start_alpha = reflection.start_alpha.map(|alpha| alpha.min(100));
+        reflection.end_alpha = reflection.end_alpha.map(|alpha| alpha.min(100));
+        reflection.blur = length(reflection.blur);
+        reflection.start_pos = length(reflection.start_pos);
+        reflection.end_pos = length(reflection.end_pos);
+        reflection.distance = length(reflection.distance);
+        reflection.direction = reflection.direction.filter(|value| value.is_finite()).map(|value| value.rem_euclid(360.0));
+        reflection.size_x = length(reflection.size_x);
+        reflection.size_y = length(reflection.size_y);
+        (reflection != ChartReflection::default()).then_some(reflection)
+    });
+}
+
+/// Normalizes imported formatting to the bounds accepted by chart editing commands.
+/// Call after native properties have been merged over an optional GridCraft extension.
+pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
+    sanitize_axis_values(&mut format.x_axis);
+    sanitize_axis_values(&mut format.y_axis);
+    let position_ok = |position: [f32; 2]| position.iter().all(|value| value.is_finite() && (0.0..=1.0).contains(value));
+    format.legend_position = format.legend_position.filter(|position| position_ok(*position));
+    format.trendline_label_position = format.trendline_label_position.filter(|position| position_ok(*position));
+    sanitize_width(&mut format.horizontal_gridline.width);
+    sanitize_width(&mut format.vertical_gridline.width);
+    sanitize_width(&mut format.border_width);
+    sanitize_width(&mut format.chart_area.border_width);
+    sanitize_width(&mut format.plot_area.border_width);
+    format.legend.gradient = format.legend.gradient.take().and_then(|gradient| gradient.sanitized());
+    format.legend.pattern = format.legend.pattern.take().and_then(|pattern| pattern.sanitized());
+    format.legend.picture = format.legend.picture.take().and_then(|picture| picture.sanitized());
+    sanitize_effects(&mut format.legend.effects);
+    if let Some(mut options) = format.data_label_options.take() {
+        options.position = options.position.take().and_then(|position| label_position_to_model(&position).map(str::to_string));
+        options.number_format = options.number_format.take().filter(|format| !format.is_empty() && format.len() <= 256);
+        options.fill.gradient = options.fill.gradient.take().and_then(|gradient| gradient.sanitized());
+        options.fill.pattern = options.fill.pattern.take().and_then(|pattern| pattern.sanitized());
+        options.fill.picture = options.fill.picture.take().and_then(|picture| picture.sanitized());
+        sanitize_effects(&mut options.fill.effects);
+        options.text.gradient = options.text.gradient.take().and_then(|gradient| gradient.sanitized());
+        options.text.pattern = options.text.pattern.take().and_then(|pattern| pattern.sanitized());
+        options.text.picture = options.text.picture.take().and_then(|picture| picture.sanitized());
+        sanitize_effects(&mut options.text.effects);
+        format.data_label_options = (!options.is_default()).then_some(options);
+    }
+    for surface in [&mut format.chart_area, &mut format.plot_area] {
+        surface.gradient = surface.gradient.take().and_then(|gradient| gradient.sanitized());
+        surface.pattern = surface.pattern.take().and_then(|pattern| pattern.sanitized());
+        surface.picture = surface.picture.take().and_then(|picture| picture.sanitized());
+        sanitize_effects(&mut surface.effects);
+    }
+    format.gap_width = format.gap_width.filter(|value| value.is_finite() && (0.0..=500.0).contains(value));
+    format.overlap = format.overlap.filter(|value| value.is_finite() && (-100.0..=100.0).contains(value));
+
+    format.series.retain(|index, _| *index < 256);
+    for style in format.series.values_mut() {
+        sanitize_width(&mut style.line_width);
+        sanitize_width(&mut style.border_width);
+        sanitize_width(&mut style.marker_border_width);
+        style.gradient = style.gradient.take().and_then(|gradient| gradient.sanitized());
+        style.pattern = style.pattern.take().and_then(|pattern| pattern.sanitized());
+        style.picture = style.picture.take().and_then(|picture| picture.sanitized());
+        sanitize_effects(&mut style.effects);
+        style.marker_size = style.marker_size.filter(|value| value.is_finite() && (2.0..=72.0).contains(value));
+        style.marker = style
+            .marker
+            .take()
+            .filter(|marker| matches!(marker.as_str(), "none" | "circle" | "square" | "diamond" | "triangle" | "cross" | "plus" | "star" | "dash"));
+        let mut kept = 0;
+        style.points.retain(|_, point| {
+            sanitize_width(&mut point.line_width);
+            point.marker_size = point.marker_size.filter(|value| value.is_finite() && (2.0..=72.0).contains(value));
+            point.marker = point.marker.take().filter(|marker| POINT_MARKERS.contains(&marker.as_str()));
+            if *point == gridcraft_model::ChartPointFormat::default() {
+                return false;
+            }
+            kept += 1;
+            kept <= MAX_POINT_FORMATS
+        });
+    }
+    format.series.retain(|_, style| *style != gridcraft_model::ChartSeriesFormat::default());
+
+    format.text.retain(|role, style| {
+        if !matches!(
+            role.as_str(),
+            "chart" | "title" | "legend" | "x_axis" | "y_axis" | "x_axis_title" | "y_axis_title" | "data_labels" | "trendline"
+        ) {
+            return false;
+        }
+        style.size = style.size.filter(|value| value.is_finite() && (1.0..=144.0).contains(value));
+        style.gradient = style.gradient.take().and_then(|gradient| gradient.sanitized());
+        style.pattern = style.pattern.take().and_then(|pattern| pattern.sanitized());
+        style.picture = style.picture.take().and_then(|picture| picture.sanitized());
+        sanitize_effects(&mut style.effects);
+        style.name = style.name.take().filter(|name| name.len() <= 256);
+        style.name.is_some()
+            || style.size.is_some()
+            || style.color.is_some()
+            || style.gradient.is_some()
+            || style.pattern.is_some()
+            || style.picture.is_some()
+            || !style.effects.is_default()
+            || style.bold.is_some()
+            || style.italic.is_some()
+            || style.caps
+    });
+}
+
+/// `written` is the set of picture payloads a native relationship was emitted for. Fills absent
+/// from it (a hidden legend, an undrawn element) stay in the extension as a fallback; `None`
+/// means no native output exists and every picture is stripped.
+fn clear_pictures(format: &mut gridcraft_model::ChartFormat, written: Option<&std::collections::HashSet<[u8; 32]>>) {
+    let clear = |picture: &mut Option<ChartPictureFill>| {
+        if picture.as_ref().is_some_and(|picture| {
+            written.is_none()
+                || written.is_some_and(|written| {
+                    let hash: [u8; 32] = sha2::Sha256::digest(&*picture.data).into();
+                    written.contains(&hash)
+                })
+        }) {
+            *picture = None;
+        }
+    };
+    for surface in [&mut format.chart_area, &mut format.plot_area, &mut format.legend] {
+        clear(&mut surface.picture);
+    }
+    if let Some(options) = &mut format.data_label_options {
+        clear(&mut options.fill.picture);
+        clear(&mut options.text.picture);
+    }
+    for style in format.text.values_mut() {
+        clear(&mut style.picture);
+    }
+    for style in format.series.values_mut() {
+        clear(&mut style.picture);
+    }
+}
+
+pub(crate) fn read_custom_format(root: &El) -> Option<gridcraft_model::ChartFormat> {
+    let ext = root.child("extLst")?.kids("ext").find(|e| e.attr("uri") == Some("{CE01AC23-6FC7-453A-BE98-475249444346}"))?.child("format")?;
+    let mut format: gridcraft_model::ChartFormat = serde_json::from_str(&ext.text).ok()?;
+    sanitize_chart_format(&mut format);
+    Some(format)
+}
+
+/// The GridCraft extension for `format`, without picture fills: their bytes live in media parts
+/// referenced from the native XML, never base64-inlined in the chart part.
+pub(crate) fn format_extension(format: &gridcraft_model::ChartFormat, prefix: &str) -> String {
+    let mut stored = format.clone();
+    clear_pictures(&mut stored, None);
+    extension_xml(&stored, prefix)
+}
+
+/// As [`format_extension`], but keeps pictures whose native output was omitted as an extension
+/// fallback, so a hidden element's fill survives a save/reopen cycle.
+pub(crate) fn format_extension_native(format: &gridcraft_model::ChartFormat, prefix: &str, written: &std::collections::HashSet<[u8; 32]>) -> String {
+    let mut stored = format.clone();
+    clear_pictures(&mut stored, Some(written));
+    extension_xml(&stored, prefix)
+}
+
+fn extension_xml(stored: &gridcraft_model::ChartFormat, prefix: &str) -> String {
+    serde_json::to_string(stored)
+        .map(|format| {
+            format!(
+                "<{prefix}:extLst><{prefix}:ext uri=\"{{CE01AC23-6FC7-453A-BE98-475249444346}}\"><gc:format xmlns:gc=\"urn:gridcraft:chart-format:1\">{}</gc:format></{prefix}:ext></{prefix}:extLst>",
+                esc(&format)
+            )
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod native_merge_tests {
+    use super::*;
+
+    #[test]
+    fn omitted_native_axis_scale_values_preserve_extension_values() {
+        let custom = gridcraft_model::ChartFormat {
+            x_axis: gridcraft_model::ChartAxis {
+                minimum: Some(2.0),
+                maximum: Some(8.0),
+                major_unit: Some(2.0),
+                minor_unit: Some(0.5),
+                logarithmic: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let root_xml = format!("<chartSpace>{}</chartSpace>", format_extension(&custom, "c"));
+        let root = crate::xml::parse(root_xml.as_bytes()).unwrap();
+        let plot =
+            crate::xml::parse(b"<plotArea><catAx><axPos val=\"b\"/><scaling><orientation val=\"minMax\"/></scaling></catAx></plotArea>").unwrap();
+
+        let loaded = read_format(&root, &plot, &[], None, &[], ChartKind::ColumnClustered);
+
+        assert_eq!(loaded.x_axis, custom.x_axis);
+    }
+
+    #[test]
+    fn native_axis_reader_discards_non_finite_limits_and_invalid_units() {
+        let root = crate::xml::parse(b"<chartSpace/>").unwrap();
+        let plot = crate::xml::parse(
+            b"<plotArea><catAx><axPos val=\"b\"/><scaling><min val=\"NaN\"/><max val=\"inf\"/></scaling><majorUnit val=\"0\"/><minorUnit val=\"-2\"/></catAx></plotArea>",
+        )
+        .unwrap();
+
+        let loaded = read_format(&root, &plot, &[], None, &[], ChartKind::ColumnClustered);
+
+        assert_eq!(loaded.x_axis.minimum, None);
+        assert_eq!(loaded.x_axis.maximum, None);
+        assert_eq!(loaded.x_axis.major_unit, None);
+        assert_eq!(loaded.x_axis.minor_unit, None);
+    }
+
+    #[test]
+    fn custom_axis_reader_discards_non_finite_limits_and_invalid_units() {
+        let custom = gridcraft_model::ChartFormat {
+            x_axis: gridcraft_model::ChartAxis {
+                minimum: Some(f64::INFINITY),
+                maximum: Some(f64::NEG_INFINITY),
+                major_unit: Some(0.0),
+                minor_unit: Some(-1.0),
+                ..Default::default()
+            },
+            y_axis: gridcraft_model::ChartAxis {
+                minimum: Some(f64::NAN),
+                maximum: Some(9.0),
+                major_unit: Some(f64::INFINITY),
+                minor_unit: Some(f64::NEG_INFINITY),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let root_xml = format!("<chartSpace>{}</chartSpace>", format_extension(&custom, "c"));
+        let root = crate::xml::parse(root_xml.as_bytes()).unwrap();
+
+        let loaded = read_custom_format(&root).unwrap();
+
+        assert_eq!(loaded.x_axis, gridcraft_model::ChartAxis::default());
+        assert_eq!(loaded.y_axis.maximum, Some(9.0));
+        assert_eq!(loaded.y_axis.minimum, None);
+        assert_eq!(loaded.y_axis.major_unit, None);
+        assert_eq!(loaded.y_axis.minor_unit, None);
+    }
+
+    #[test]
+    fn native_reader_discards_chart_format_values_rejected_by_chart_set() {
+        let root = crate::xml::parse(b"<chartSpace><spPr><ln w=\"266700\"/></spPr></chartSpace>").unwrap();
+        let plot = crate::xml::parse(
+            b"<plotArea><barChart><barDir val=\"col\"/><grouping val=\"clustered\"/><ser><idx val=\"0\"/><order val=\"0\"/><spPr><ln w=\"inf\"/></spPr><marker><symbol val=\"circle\"/><size val=\"73\"/><spPr><ln w=\"266700\"/></spPr></marker></ser><gapWidth val=\"NaN\"/><overlap val=\"500\"/></barChart></plotArea>",
+        )
+        .unwrap();
+        let series = [Series::default()];
+
+        let loaded = read_format(&root, &plot, &series, None, &[], ChartKind::ColumnClustered);
+
+        assert_eq!(loaded.gap_width, None);
+        assert_eq!(loaded.overlap, None);
+        assert_eq!(loaded.chart_area.border_width, None);
+        let series = loaded.series.get(&0).unwrap();
+        assert_eq!(series.border_width, None);
+        assert_eq!(series.marker_size, None);
+        assert_eq!(series.marker_border_width, None);
+    }
+
+    #[test]
+    fn custom_reader_discards_chart_format_values_rejected_by_chart_set() {
+        let custom = gridcraft_model::ChartFormat {
+            x_axis: gridcraft_model::ChartAxis {
+                minimum: Some(-1e101),
+                maximum: Some(8.0),
+                major_unit: Some(1e101),
+                minor_unit: Some(0.0),
+                number_format: Some("x".repeat(257)),
+                major_tick: Some("invalid".into()),
+                ..Default::default()
+            },
+            legend_position: Some([2.0, 0.5]),
+            gap_width: Some(501.0),
+            overlap: Some(101.0),
+            chart_area: gridcraft_model::ChartSurface { border_width: Some(21.0), ..Default::default() },
+            text: [("title".to_string(), gridcraft_model::ChartTextFormat { size: Some(145.0), name: Some("x".repeat(257)), ..Default::default() })]
+                .into_iter()
+                .collect(),
+            series: [(
+                0,
+                gridcraft_model::ChartSeriesFormat {
+                    line_width: Some(21.0),
+                    border_width: Some(f32::INFINITY),
+                    marker_size: Some(1.0),
+                    marker_border_width: Some(21.0),
+                    marker: Some("invalid".into()),
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        let root_xml = format!("<chartSpace>{}</chartSpace>", format_extension(&custom, "c"));
+        let root = crate::xml::parse(root_xml.as_bytes()).unwrap();
+
+        let loaded = read_custom_format(&root).unwrap();
+
+        assert_eq!(loaded.x_axis.minimum, None);
+        assert_eq!(loaded.x_axis.maximum, Some(8.0));
+        assert_eq!(loaded.x_axis.major_unit, None);
+        assert_eq!(loaded.x_axis.minor_unit, None);
+        assert_eq!(loaded.x_axis.number_format, None);
+        assert_eq!(loaded.x_axis.major_tick, None);
+        assert_eq!(loaded.legend_position, None);
+        assert_eq!(loaded.gap_width, None);
+        assert_eq!(loaded.overlap, None);
+        assert_eq!(loaded.chart_area.border_width, None);
+        assert!(loaded.text.is_empty());
+        assert_eq!(loaded.series.get(&0), None);
+    }
+
+    #[test]
+    fn native_surface_merges_only_components_present_in_xml() {
+        let mut surface = gridcraft_model::ChartSurface {
+            fill: Some([10, 20, 30, 255]),
+            border: Some([40, 50, 60, 255]),
+            border_width: Some(3.0),
+            effects: Default::default(),
+            gradient: Default::default(),
+            pattern: Default::default(),
+            picture: Default::default(),
+        };
+        let native = crate::xml::parse(b"<spPr><ln w=\"25400\"/></spPr>").unwrap();
+
+        merge_native_surface(&mut surface, Some(&native));
+
+        assert_eq!(surface.fill, Some([10, 20, 30, 255]));
+        assert_eq!(surface.border, Some([40, 50, 60, 255]));
+        assert_eq!(surface.border_width, Some(2.0));
+    }
+
+    #[test]
+    fn native_no_fill_border_keeps_extension_color_and_hides_width() {
+        let color = [40, 50, 60, 255];
+        let mut surface = gridcraft_model::ChartSurface { border: Some(color), border_width: Some(3.0), ..Default::default() };
+        let native = crate::xml::parse(b"<spPr><ln w=\"0\"><noFill/></ln></spPr>").unwrap();
+
+        merge_native_surface(&mut surface, Some(&native));
+
+        assert_eq!(surface.border, Some(color));
+        assert_eq!(surface.border_width, Some(0.0));
+    }
 }
 
 // ---------------------------------------------------------------- writing
@@ -1071,14 +2941,201 @@ fn multi_level_cat(f: &str, values: &str, wb: &Workbook, si: usize) -> Option<St
     Some(s)
 }
 
-/// Series `s` in group `g`, drawn as kind `own`: a line or scatter series keeps its own markers
+/// `<c:dPt>` with children in schema order: idx, marker, spPr. Only the properties the point
+/// states are emitted.
+fn point_xml(index: u16, point: &gridcraft_model::ChartPointFormat) -> String {
+    let mut x = format!("<c:dPt><c:idx val=\"{index}\"/>");
+    if point.marker.is_some() || point.marker_size.is_some() {
+        x.push_str("<c:marker>");
+        if let Some(marker) = &point.marker {
+            let marker = match marker.as_str() {
+                "none" => "none",
+                "circle" => "circle",
+                "square" => "square",
+                "diamond" => "diamond",
+                "triangle" => "triangle",
+                "cross" | "x" => "x",
+                "plus" => "plus",
+                "star" => "star",
+                "dash" => "dash",
+                _ => "circle",
+            };
+            let _ = write!(x, "<c:symbol val=\"{marker}\"/>");
+        }
+        if let Some(size) = point.marker_size.filter(|size| size.is_finite()) {
+            let _ = write!(x, "<c:size val=\"{}\"/>", size.round().clamp(2.0, 72.0) as u32);
+        }
+        x.push_str("</c:marker>");
+    }
+    if point.pattern.is_some() || point.gradient.is_some() || point.fill_color.is_some() || point.line_color.is_some() || point.line_width.is_some() {
+        x.push_str("<c:spPr>");
+        // One fill slot, in precedence order: a pattern, a gradient, then a solid fill.
+        if let Some(pattern) = point.pattern.as_ref().and_then(pattern_xml) {
+            x.push_str(&pattern);
+        } else {
+            match point.gradient.as_ref().and_then(|gradient| gradient.sanitized()) {
+                Some(gradient) => x.push_str(&gradient_xml(&gradient)),
+                None => {
+                    if let Some(fill) = point.fill_color {
+                        let _ = write!(x, "<a:solidFill>{}</a:solidFill>", rgba_xml(fill));
+                    }
+                }
+            }
+        }
+        if point.line_color.is_some() || point.line_width.is_some() {
+            x.push_str("<a:ln");
+            if let Some(width) = point.line_width.filter(|width| width.is_finite()) {
+                let emu = (f64::from(width) * 12700.0).round().clamp(0.0, 20_116_800.0) as u32;
+                let _ = write!(x, " w=\"{emu}\"");
+            }
+            if let Some(line) = point.line_color {
+                let _ = write!(x, "><a:solidFill>{}</a:solidFill></a:ln>", rgba_xml(line));
+            } else {
+                x.push_str("/>");
+            }
+        }
+        x.push_str("</c:spPr>");
+    }
+    x.push_str("</c:dPt>");
+    x
+}
+
+/// Native series styling; the GridCraft extension retains properties not represented here.
+fn series_format_xml(spec: &gridcraft_model::ChartSeriesFormat, idx: usize, g: G, color: Option<&str>, sink: &mut dyn PictureSink) -> String {
+    let mut x = String::new();
+    let c = color.map(str::to_owned).unwrap_or_else(|| format!("<a:schemeClr val=\"accent{}\"/>", idx % 6 + 1));
+    let width = if matches!(g, G::Bar { .. } | G::Area { .. }) { spec.border_width.unwrap_or(0.0) } else { spec.line_width.unwrap_or(2.25) };
+    let picture = spec
+        .picture
+        .clone()
+        .and_then(|picture| picture.sanitized())
+        .and_then(|picture| sink.embed(&picture).map(|rid| blip_fill_xml(&picture, &rid)));
+    let fill = match picture {
+        Some(blip) => blip,
+        None => match spec.pattern.as_ref().and_then(pattern_xml) {
+            Some(pattern) => pattern,
+            None => match spec.gradient.as_ref().and_then(|gradient| gradient.sanitized()) {
+                Some(gradient) => gradient_xml(&gradient),
+                None => format!("<a:solidFill>{}</a:solidFill>", spec.fill_color.map(rgba_xml).unwrap_or_else(|| c.clone())),
+            },
+        },
+    };
+    let line = spec.line_color.map(rgba_xml).unwrap_or_else(|| c.clone());
+    let _ = write!(x, "<c:spPr>{fill}<a:ln w=\"{}\">", (width * 12700.0).round() as u32);
+    if spec.no_line || width == 0.0 || (g == (G::Scatter { lines: false }) && spec.line_width.is_none()) {
+        x.push_str("<a:noFill/>");
+    } else if matches!(g, G::Bar { .. } | G::Area { .. }) && spec.line_color.is_none() {
+        x.push_str("<a:solidFill><a:srgbClr val=\"262626\"/></a:solidFill>");
+    } else {
+        let _ = write!(x, "<a:solidFill>{line}</a:solidFill>");
+    }
+    // Solid is the default; omit it so a series without a modelled dash emits none.
+    if spec.dashed {
+        x.push_str("<a:prstDash val=\"dash\"/>");
+    }
+    x.push_str("</a:ln>");
+    x.push_str(&effects_xml(&spec.effects));
+    x.push_str("</c:spPr>");
+    if matches!(g, G::Line { .. } | G::Scatter { .. }) {
+        // Styling a line must retain its marker-free default. Markers are opt-in on
+        // ScatterLines, just as they are on a line chart without markers.
+        let marker = spec.marker.as_deref().unwrap_or(if matches!(g, G::Line { markers: false, .. } | G::Scatter { lines: true }) {
+            "none"
+        } else {
+            "circle"
+        });
+        let marker = match marker {
+            "none" => "none",
+            "circle" => "circle",
+            "square" => "square",
+            "diamond" => "diamond",
+            "triangle" => "triangle",
+            "cross" | "x" => "x",
+            "plus" => "plus",
+            "star" => "star",
+            "dash" => "dash",
+            _ => "circle",
+        };
+        let fill = if spec.marker_no_fill {
+            "<a:noFill/>".into()
+        } else {
+            format!("<a:solidFill>{}</a:solidFill>", spec.marker_fill.map(rgba_xml).unwrap_or_else(|| c.clone()))
+        };
+        let border_width = spec.marker_border_width.or(spec.border_width).unwrap_or(if spec.marker_border_color.is_some() || spec.marker_no_fill {
+            1.0
+        } else {
+            0.75
+        });
+        let border = if border_width == 0.0 {
+            "<a:noFill/>".into()
+        } else {
+            format!(
+                "<a:solidFill>{}</a:solidFill>",
+                rgba_xml(spec.marker_border_color.unwrap_or(if spec.marker_no_fill { [38, 38, 38, 255] } else { [255, 255, 255, 255] }))
+            )
+        };
+        let _ = write!(
+            x,
+            "<c:marker><c:symbol val=\"{marker}\"/><c:size val=\"{}\"/><c:spPr>{fill}<a:ln w=\"{}\">{border}</a:ln></c:spPr></c:marker>",
+            spec.marker_size.unwrap_or(7.0).round() as u32,
+            (border_width * 12700.0).round() as u32
+        );
+    }
+    x
+}
+/// A stock series with a picture keeps the stock's no-line default; only explicit line settings
+/// replace it. The generic series writer would add a solid line and hide the marker fallback.
+fn stock_picture_xml(spec: &gridcraft_model::ChartSeriesFormat, sink: &mut dyn PictureSink) -> String {
+    let picture = spec
+        .picture
+        .clone()
+        .and_then(|picture| picture.sanitized())
+        .and_then(|picture| sink.embed(&picture).map(|rid| blip_fill_xml(&picture, &rid)))
+        .unwrap_or_default();
+    let width = spec.line_width.unwrap_or(1.5);
+    let mut x = format!("<c:spPr>{picture}<a:ln w=\"{}\">", (width * 12700.0).round() as u32);
+    match spec.line_color {
+        Some(color) if !spec.no_line && width > 0.0 => {
+            let _ = write!(x, "<a:solidFill>{}</a:solidFill>", rgba_xml(color));
+        }
+        _ => x.push_str("<a:noFill/>"),
+    }
+    if spec.dashed {
+        x.push_str("<a:prstDash val=\"dash\"/>");
+    }
+    x.push_str("</a:ln>");
+    x.push_str(&effects_xml(&spec.effects));
+    x.push_str("</c:spPr>");
+    x
+}
+
+/// What a series' XML needs besides its group: how it is drawn and where its data lives.
+#[derive(Clone, Copy)]
+struct SeriesStyle<'a> {
+    own: ChartKind,
+    wb: &'a Workbook,
+    si: usize,
+    spec: Option<&'a gridcraft_model::ChartSeriesFormat>,
+    stock_close: bool,
+}
+
+/// Series `s` in group `g`, drawn as `style.own`: a line or scatter series keeps its own markers
 /// or lines within its group.
-fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: usize) -> String {
+fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut dyn PictureSink) -> String {
+    let SeriesStyle { own, wb, si, spec, stock_close } = style;
     let g = match (g, group_for(own)) {
         (G::Line { grouping, .. }, G::Line { markers, .. }) => G::Line { grouping, markers },
         (G::Scatter { .. }, mine @ G::Scatter { .. }) => mine,
         _ => g,
     };
+    // These groups color individual slices or use stock-specific no-fill lines.
+    // Keep their series overrides in the extension without flattening native styling.
+    let stored = spec;
+    // Pie, doughnut and stock series state only point overrides natively, unless a picture
+    // fill needs a chart-part relationship the extension cannot carry.
+    let has_picture = spec.is_some_and(|style| style.picture.clone().and_then(|picture| picture.sanitized()).is_some());
+    let spec = spec.filter(|_| !matches!(g, G::Pie | G::Doughnut | G::Stock) || has_picture);
+    let smooth = spec.and_then(|s| s.smooth).unwrap_or(s.smooth);
     let mut x = format!("<c:ser><c:idx val=\"{idx}\"/><c:order val=\"{idx}\"/>");
     if let Some(n) = &s.name {
         if is_ref(n) || is_defined_name(wb, si, n) {
@@ -1088,28 +3145,59 @@ fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: u
         }
     }
     let color = s.color.as_ref().and_then(|c: &Color| srgb(c, &wb.theme));
-    let line_like = matches!(g, G::Line { .. } | G::Radar | G::Scatter { lines: true });
-    match (&color, line_like) {
-        (Some(c), true) => {
-            let _ = write!(x, "<c:spPr><a:ln w=\"28575\" cap=\"rnd\"><a:solidFill>{c}</a:solidFill><a:round/></a:ln></c:spPr>");
+    if g == G::Stock && has_picture {
+        let stock_spec = spec.cloned().unwrap_or_default();
+        x.push_str(&stock_picture_xml(&stock_spec, sink));
+    } else if let Some(spec) = spec {
+        x.push_str(&series_format_xml(spec, idx, g, color.as_deref(), sink));
+    } else {
+        let line_like = matches!(g, G::Line { .. } | G::Radar | G::Scatter { lines: true });
+        match (&color, line_like) {
+            (Some(c), true) => {
+                let _ = write!(x, "<c:spPr><a:ln w=\"28575\" cap=\"rnd\"><a:solidFill>{c}</a:solidFill><a:round/></a:ln></c:spPr>");
+            }
+            (Some(c), false) if g == (G::Scatter { lines: false }) => {
+                let _ = write!(
+                    x,
+                    "<c:spPr><a:ln w=\"19050\"><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val=\"circle\"/><c:size val=\"5\"/><c:spPr><a:solidFill>{c}</a:solidFill></c:spPr></c:marker>"
+                );
+            }
+            (Some(c), false) => {
+                let _ = write!(x, "<c:spPr><a:solidFill>{c}</a:solidFill></c:spPr>");
+            }
+            (None, _) if g == (G::Scatter { lines: false }) || g == G::Stock => x.push_str("<c:spPr><a:ln w=\"19050\"><a:noFill/></a:ln></c:spPr>"),
+            _ => {}
         }
-        (Some(c), false) if g == (G::Scatter { lines: false }) => {
-            let _ = write!(
-                x,
-                "<c:spPr><a:ln w=\"19050\"><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val=\"circle\"/><c:size val=\"5\"/><c:spPr><a:solidFill>{c}</a:solidFill></c:spPr></c:marker>"
-            );
-        }
-        (Some(c), false) => {
-            let _ = write!(x, "<c:spPr><a:solidFill>{c}</a:solidFill></c:spPr>");
-        }
-        (None, _) if g == (G::Scatter { lines: false }) || g == G::Stock => x.push_str("<c:spPr><a:ln w=\"19050\"><a:noFill/></a:ln></c:spPr>"),
-        _ => {}
     }
     match g {
         G::Bar { .. } => x.push_str("<c:invertIfNegative val=\"0\"/>"),
-        G::Line { markers: false, .. } | G::Scatter { lines: true } | G::Stock => x.push_str("<c:marker><c:symbol val=\"none\"/></c:marker>"),
+        G::Stock if stock_close => x.push_str("<c:marker><c:symbol val=\"dash\"/><c:size val=\"6\"/></c:marker>"),
+        G::Stock if has_picture => {
+            let marker = spec.and_then(|style| style.marker.as_deref()).unwrap_or("none");
+            let _ = write!(x, "<c:marker><c:symbol val=\"{marker}\"/><c:size val=\"5\"/></c:marker>");
+        }
+        G::Scatter { lines: false } if spec.is_none() && color.is_none() => {
+            x.push_str("<c:marker><c:symbol val=\"circle\"/><c:size val=\"5\"/></c:marker>");
+        }
+        G::Line { markers: false, .. } | G::Scatter { lines: true } | G::Stock if spec.is_none() => {
+            x.push_str("<c:marker><c:symbol val=\"none\"/></c:marker>")
+        }
         G::Bubble => x.push_str("<c:invertIfNegative val=\"0\"/>"),
         _ => {}
+    }
+    // Per-point overrides follow the series marker (line, scatter, radar) or invertIfNegative
+    // (bar, bubble), before dLbls and trendlines. Pie, doughnut and stock series state only
+    // these overrides natively.
+    let points = match g {
+        G::Pie | G::Doughnut | G::Stock => stored,
+        _ => spec,
+    };
+    if let Some(points) = points {
+        for (index, point) in &points.points {
+            if *point != gridcraft_model::ChartPointFormat::default() {
+                x.push_str(&point_xml(*index, point));
+            }
+        }
     }
     // Trendlines sit between dLbls and the data in CT_LineSer, CT_BarSer, CT_AreaSer,
     // CT_ScatterSer and CT_BubbleSer; pie and radar series have none.
@@ -1128,7 +3216,7 @@ fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: u
                 x.push_str(&num_data("bubbleSize", s.bubble_sizes.as_deref().or(Some(&s.values)), None, wb, si));
                 x.push_str("<c:bubble3D val=\"0\"/>");
             } else {
-                let _ = write!(x, "<c:smooth val=\"{}\"/>", s.smooth as u8);
+                let _ = write!(x, "<c:smooth val=\"{}\"/>", smooth as u8);
             }
         }
         _ => {
@@ -1137,7 +3225,7 @@ fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: u
             }
             x.push_str(&num_data("val", Some(&s.values), s.number_format.as_deref(), wb, si));
             if matches!(g, G::Line { .. }) {
-                let _ = write!(x, "<c:smooth val=\"{}\"/>", s.smooth as u8);
+                let _ = write!(x, "<c:smooth val=\"{}\"/>", smooth as u8);
             }
         }
     }
@@ -1202,24 +3290,206 @@ fn trendline_xml(t: &Trendline, wb: &Workbook) -> String {
     x
 }
 
-fn dlbls(show: bool) -> String {
+/// A part's `c:txPr` carrying the role's explicit text properties, or empty when it has none.
+pub(crate) fn text_txpr(style: Option<&gridcraft_model::ChartTextFormat>, prefix: &str) -> String {
+    text_txpr_with(style, prefix, &mut NoPicture)
+}
+
+pub(crate) fn text_txpr_with(style: Option<&gridcraft_model::ChartTextFormat>, prefix: &str, sink: &mut dyn PictureSink) -> String {
+    let Some(style) = style else { return String::new() };
+    if !text_has_props(style) {
+        return String::new();
+    }
     format!(
-        "<c:dLbls><c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"0\"/><c:showBubbleSize val=\"0\"/></c:dLbls>",
-        show as u8
+        "<{prefix}:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr>{}</a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></{prefix}:txPr>",
+        text_rpr(style, "defRPr", sink)
     )
 }
 
+/// An `a:rPr`/`a:defRPr` with only the properties the role sets, in schema order.
+fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str, sink: &mut dyn PictureSink) -> String {
+    let mut attrs = String::new();
+    if let Some(size) = style.size.filter(|size| size.is_finite()) {
+        let _ = write!(attrs, " sz=\"{}\"", (size * 100.0).round() as i64);
+    }
+    if let Some(bold) = style.bold {
+        let _ = write!(attrs, " b=\"{}\"", u8::from(bold));
+    }
+    if let Some(italic) = style.italic {
+        let _ = write!(attrs, " i=\"{}\"", u8::from(italic));
+    }
+    if style.caps {
+        attrs.push_str(" cap=\"all\"");
+    }
+    let mut inner = String::new();
+    if let Some(picture) = style.picture.clone().and_then(|picture| picture.sanitized())
+        && let Some(rid) = sink.embed(&picture)
+    {
+        inner.push_str(&blip_fill_xml(&picture, &rid));
+    } else if let Some(pattern) = style.pattern.as_ref().and_then(pattern_xml) {
+        inner.push_str(&pattern);
+    } else {
+        match style.gradient.as_ref().and_then(|gradient| gradient.sanitized()) {
+            Some(gradient) => inner.push_str(&gradient_xml(&gradient)),
+            None => {
+                if let Some(color) = style.color {
+                    let _ = write!(inner, "<a:solidFill>{}</a:solidFill>", rgba_xml(color));
+                }
+            }
+        }
+    }
+    inner.push_str(&effects_xml(&style.effects));
+    if inner.is_empty() { format!("<a:{tag}{attrs}/>") } else { format!("<a:{tag}{attrs}>{inner}</a:{tag}>") }
+}
+
+/// Whether a role sets any text property the native DrawingML can carry.
+pub(crate) fn text_has_props(style: &gridcraft_model::ChartTextFormat) -> bool {
+    style.size.is_some()
+        || style.bold.is_some()
+        || style.italic.is_some()
+        || style.caps
+        || style.color.is_some()
+        || style.gradient.is_some()
+        || style.pattern.is_some()
+        || style.picture.is_some()
+        || !style.effects.is_default()
+}
+
+/// One point's `c:dLbl`: its index, then either the delete switch or the explicit content and
+/// look that differ from the chart group. Absent flags are left out so they inherit.
+fn point_labels_xml(index: u16, label: &gridcraft_model::ChartPointLabels, sink: &mut dyn PictureSink) -> String {
+    let mut s = format!("<c:dLbl><c:idx val=\"{index}\"/>");
+    if label.delete {
+        s.push_str("<c:delete val=\"1\"/></c:dLbl>");
+        return s;
+    }
+    if let Some(number_format) = label.number_format.as_deref().filter(|format| !format.is_empty()) {
+        let _ = write!(s, "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
+    }
+    s.push_str(&surface_xml_with(&label.fill, "c", sink));
+    if text_has_props(&label.text) {
+        s.push_str(&text_txpr_with(Some(&label.text), "c", sink));
+    }
+    if let Some(position) = label.position.as_deref().and_then(label_position_to_xml) {
+        let _ = write!(s, "<c:dLblPos val=\"{position}\"/>");
+    }
+    let flags = [
+        ("showLegendKey", label.show_legend_key),
+        ("showVal", label.show_value),
+        ("showCatName", label.show_category_name),
+        ("showSerName", label.show_series_name),
+        ("showPercent", label.show_percentage),
+    ];
+    for (name, value) in flags {
+        if let Some(value) = value {
+            let _ = write!(s, "<c:{name} val=\"{}\"/>", u8::from(value));
+        }
+    }
+    s.push_str("</c:dLbl>");
+    s
+}
+
+fn dlbls(ch: &Chart, sink: &mut dyn PictureSink) -> String {
+    let show = ch.data_labels;
+    let options = ch.format.data_label_options.as_ref().filter(|_| show);
+    let role_txpr = text_txpr_with(ch.format.text.get("data_labels"), "c", sink);
+    let mut s = String::from("<c:dLbls>");
+    match options {
+        Some(options) => {
+            // Per-point entries precede the chart-group formatting in CT_DLbls.
+            for (index, label) in &options.points {
+                if *label != gridcraft_model::ChartPointLabels::default() {
+                    s.push_str(&point_labels_xml(*index, label, sink));
+                }
+            }
+            if let Some(number_format) = options.number_format.as_deref().filter(|format| !format.is_empty()) {
+                let _ = write!(s, "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
+            }
+            s.push_str(&surface_xml_with(&options.fill, "c", sink));
+            // The renderer merges the option text over the role property by property; the writer
+            // must emit that merged result, or a role-only bold/size/colour never reaches Excel.
+            let mut merged = ch.format.text.get("data_labels").cloned().unwrap_or_default();
+            merge_text_props(&mut merged, &options.text);
+            if text_has_props(&merged) {
+                s.push_str(&text_txpr_with(Some(&merged), "c", sink));
+            } else {
+                s.push_str(&role_txpr);
+            }
+            if let Some(position) = options.position.as_deref().and_then(label_position_to_xml) {
+                let _ = write!(s, "<c:dLblPos val=\"{position}\"/>");
+            }
+            let flags = [
+                ("showLegendKey", options.show_legend_key),
+                ("showVal", options.show_value),
+                ("showCatName", options.show_category_name),
+                ("showSerName", options.show_series_name),
+                ("showPercent", options.show_percentage),
+                ("showBubbleSize", false),
+            ];
+            for (name, value) in flags {
+                let _ = write!(s, "<c:{name} val=\"{}\"/>", u8::from(value));
+            }
+            if let Some(separator) = &options.separator {
+                let _ = write!(s, "<c:separator>{}</c:separator>", esc(separator));
+            }
+        }
+        None => {
+            let _ = write!(
+                s,
+                "{role_txpr}<c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"0\"/><c:showBubbleSize val=\"0\"/>",
+                u8::from(show)
+            );
+        }
+    }
+    s.push_str("</c:dLbls>");
+    s
+}
+
 /// Group `g` of `series`, each drawn as its kind in `kinds` (by series index).
-fn group_xml(g: G, series: &[(usize, &Series)], kinds: &[ChartKind], ch: &Chart, axes: (u32, u32), wb: &Workbook, si: usize) -> String {
-    let sers: String =
-        series.iter().map(|(i, s)| series_xml(s, *i, g, kinds.get(*i).copied().unwrap_or(ChartKind::ColumnClustered), wb, si)).collect();
-    let dl = dlbls(ch.data_labels);
+#[allow(clippy::too_many_arguments)]
+fn group_xml(
+    g: G,
+    series: &[(usize, &Series)],
+    kinds: &[ChartKind],
+    ch: &Chart,
+    axes: (u32, u32),
+    wb: &Workbook,
+    si: usize,
+    sink: &mut dyn PictureSink,
+) -> String {
+    // A series-level line override must not change the marker/line defaults of its siblings.
+    // Both scatter kinds use the same native container; series_xml encodes each line explicitly.
+    let sers: String = series
+        .iter()
+        .enumerate()
+        .map(|(position, (i, s))| {
+            series_xml(
+                s,
+                *i,
+                g,
+                SeriesStyle {
+                    own: kinds.get(*i).copied().unwrap_or(ChartKind::ColumnClustered),
+                    wb,
+                    si,
+                    spec: ch.format.series.get(i),
+                    stock_close: g == G::Stock && position + 1 == series.len(),
+                },
+                sink,
+            )
+        })
+        .collect();
+    let dl = dlbls(ch, sink);
     let ax = format!("<c:axId val=\"{}\"/><c:axId val=\"{}\"/>", axes.0, axes.1);
     match g {
         G::Bar { bar, grouping } => {
-            let overlap = if grouping == "clustered" { String::new() } else { "<c:overlap val=\"100\"/>".into() };
+            let overlap = ch
+                .format
+                .overlap
+                .map(|n| format!("<c:overlap val=\"{}\"/>", n.round() as i32))
+                .unwrap_or_else(|| if grouping == "clustered" { String::new() } else { "<c:overlap val=\"100\"/>".into() });
+            let gap = ch.format.gap_width.unwrap_or(150.0).round() as u32;
             format!(
-                "<c:barChart><c:barDir val=\"{}\"/><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:gapWidth val=\"150\"/>{overlap}{ax}</c:barChart>",
+                "<c:barChart><c:barDir val=\"{}\"/><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:gapWidth val=\"{gap}\"/>{overlap}{ax}</c:barChart>",
                 if bar { "bar" } else { "col" }
             )
         }
@@ -1248,12 +3518,17 @@ fn group_xml(g: G, series: &[(usize, &Series)], kinds: &[ChartKind], ch: &Chart,
     }
 }
 
-fn title_xml(t: &str) -> String {
+fn title_xml(t: &str, style: Option<&gridcraft_model::ChartTextFormat>, sink: &mut dyn PictureSink) -> String {
     let mut s = String::from("<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/>");
+    // Excel reads the displayed title's colour and weight from the run properties, not from
+    // `c:txPr`; write both so the native surface and our own reader agree.
+    let run = style.filter(|style| text_has_props(style)).map(|style| text_rpr(style, "rPr", sink)).unwrap_or_default();
     for line in t.split('\n') {
-        let _ = write!(s, "<a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:t>{}</a:t></a:r></a:p>", esc(line));
+        let _ = write!(s, "<a:p><a:pPr><a:defRPr/></a:pPr><a:r>{run}<a:t>{}</a:t></a:r></a:p>", esc(line));
     }
-    s.push_str("</c:rich></c:tx><c:overlay val=\"0\"/></c:title>");
+    s.push_str("</c:rich></c:tx><c:overlay val=\"0\"/>");
+    s.push_str(&text_txpr_with(style, "c", sink));
+    s.push_str("</c:title>");
     s
 }
 
@@ -1268,30 +3543,92 @@ struct Ax<'a> {
     crosses_max: bool,
 }
 
-fn axis_xml(a: &Ax<'_>) -> String {
-    let mut s = format!(
-        "<c:{0}><c:axId val=\"{1}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"{2}\"/><c:axPos val=\"{3}\"/>",
-        if a.cat { "catAx" } else { "valAx" },
-        a.id,
-        a.delete as u8,
-        a.pos
-    );
-    if a.grid {
-        s.push_str("<c:majorGridlines/>");
+/// Writes supported primary-axis options; secondary axes keep native automatic defaults.
+fn axis_xml(a: &Ax<'_>, chart: &Chart, sink: &mut dyn PictureSink) -> String {
+    let automatic = gridcraft_model::ChartAxis::default();
+    let options = if a.id > 2 {
+        &automatic
+    } else if matches!(a.pos, "b" | "t") {
+        &chart.format.x_axis
+    } else {
+        &chart.format.y_axis
+    };
+    let mut s = format!("<c:{0}><c:axId val=\"{1}\"/><c:scaling>", if a.cat { "catAx" } else { "valAx" }, a.id,);
+    if options.logarithmic && !a.cat {
+        s.push_str("<c:logBase val=\"10\"/>");
+    }
+    let _ = write!(s, "<c:orientation val=\"{}\"/>", if options.reversed { "maxMin" } else { "minMax" });
+    if !a.cat {
+        if let Some(v) = options.maximum {
+            let _ = write!(s, "<c:max val=\"{v}\"/>");
+        }
+        if let Some(v) = options.minimum {
+            let _ = write!(s, "<c:min val=\"{v}\"/>");
+        }
+    }
+    let _ = write!(s, "</c:scaling><c:delete val=\"{}\"/><c:axPos val=\"{}\"/>", a.delete as u8, a.pos);
+    let scatter = matches!(chart.kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
+    // A scatter or bubble value axis lying along the bottom or top is the *horizontal* axis even
+    // though it is not a category axis; a horizontal bar chart's value axis stays in the Y roles.
+    let x_roles = a.cat || (scatter && matches!(a.pos, "b" | "t"));
+    let category_grid = if scatter { matches!(a.pos, "b" | "t") } else { a.cat };
+    if a.grid || (a.id <= 2 && category_grid && chart.format.vertical_gridlines) {
+        // Stroke names follow visual orientation; visibility remains category/value-role based.
+        let style = if matches!(a.pos, "b" | "t") { &chart.format.vertical_gridline } else { &chart.format.horizontal_gridline };
+        let sp = surface_xml_with(&gridcraft_model::ChartSurface { border: style.color, border_width: style.width, ..Default::default() }, "c", sink);
+        if sp.is_empty() {
+            s.push_str("<c:majorGridlines/>");
+        } else {
+            let _ = write!(s, "<c:majorGridlines>{sp}</c:majorGridlines>");
+        }
     }
     if let Some(t) = a.title {
-        s.push_str(&title_xml(t));
+        let role = if x_roles { "x_axis_title" } else { "y_axis_title" };
+        s.push_str(&title_xml(t, chart.format.text.get(role), sink));
     }
     let _ = write!(
         s,
-        "<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:majorTickMark val=\"out\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/><c:crossAx val=\"{}\"/><c:crosses val=\"{}\"/>",
-        a.cross,
-        if a.crosses_max { "max" } else { "autoZero" }
+        "<c:numFmt formatCode=\"{}\" sourceLinked=\"{}\"/><c:majorTickMark val=\"{}\"/><c:minorTickMark val=\"{}\"/><c:tickLblPos val=\"nextTo\"/>",
+        esc_attr(options.number_format.as_deref().unwrap_or("General")),
+        if options.number_format.is_some() { 0 } else { 1 },
+        esc_attr(options.major_tick.as_deref().unwrap_or("none")),
+        esc_attr(options.minor_tick.as_deref().unwrap_or("none")),
     );
+    s.push_str(&surface_xml_with(
+        &gridcraft_model::ChartSurface { border: options.line.color, border_width: options.line.width, ..Default::default() },
+        "c",
+        sink,
+    ));
+    if a.id <= 2 {
+        let role = if x_roles { "x_axis" } else { "y_axis" };
+        s.push_str(&text_txpr_with(chart.format.text.get(role), "c", sink));
+    }
+    let _ = write!(s, "<c:crossAx val=\"{}\"/><c:crosses val=\"{}\"/>", a.cross, if a.crosses_max { "max" } else { "autoZero" });
     if a.cat {
         s.push_str("<c:auto val=\"1\"/><c:lblAlgn val=\"ctr\"/><c:lblOffset val=\"100\"/><c:noMultiLvlLbl val=\"0\"/></c:catAx>");
     } else {
-        s.push_str("<c:crossBetween val=\"between\"/></c:valAx>");
+        s.push_str("<c:crossBetween val=\"between\"/>");
+        if let Some(v) = options.major_unit.filter(|_| !options.logarithmic) {
+            let _ = write!(s, "<c:majorUnit val=\"{v}\"/>");
+        }
+        if let Some(v) = options.minor_unit.filter(|_| !options.logarithmic) {
+            let _ = write!(s, "<c:minorUnit val=\"{v}\"/>");
+        }
+        if let Some(unit) = options.display_unit.filter(|unit| unit.is_finite() && *unit > 0.0) {
+            match builtin_unit_name(unit) {
+                Some(name) => {
+                    let _ = write!(s, "<c:dispUnits><c:builtInUnit val=\"{name}\"/>");
+                }
+                None => {
+                    let _ = write!(s, "<c:dispUnits><c:custUnit val=\"{}\"/>", num(unit));
+                }
+            }
+            if options.display_unit_label {
+                s.push_str("<c:dispUnitsLbl/>");
+            }
+            s.push_str("</c:dispUnits>");
+        }
+        s.push_str("</c:valAx>");
     }
     s
 }
@@ -1302,7 +3639,14 @@ fn strip_book(link: &str) -> &str {
 }
 
 /// Chart part XML for a model chart on sheet `si`.
+#[cfg(test)]
 pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> String {
+    write_chart_with_media(wb, si, ch, book_name, &mut PictureRids::new())
+}
+
+/// Chart part XML for a model chart on sheet `si`, writing picture-fill media through `sink`.
+pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_name: &str, sink: &mut dyn PictureSink) -> String {
+    let mut sink = TrackingSink { inner: sink, written: std::collections::HashSet::new() };
     let mut s = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><c:roundedCorners val=\"0\"/>",
     );
@@ -1319,7 +3663,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
     // `None` is the automatic title; an empty title is one that was turned off.
     match &ch.title {
         Some(t) if !t.is_empty() => {
-            s.push_str(&title_xml(t));
+            s.push_str(&title_xml(t, ch.format.text.get("title"), &mut sink));
             s.push_str("<c:autoTitleDeleted val=\"0\"/>");
         }
         Some(_) => s.push_str("<c:autoTitleDeleted val=\"1\"/>"),
@@ -1394,10 +3738,10 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
         primary.push((g, Vec::new()));
     }
     for (g, members) in &primary {
-        s.push_str(&group_xml(*g, members, &kinds, ch, (1, 2), wb, si));
+        s.push_str(&group_xml(*g, members, &kinds, ch, (1, 2), wb, si, &mut sink));
     }
     for (g, members) in &sec {
-        s.push_str(&group_xml(*g, members, &kinds, ch, (3, 4), wb, si));
+        s.push_str(&group_xml(*g, members, &kinds, ch, (3, 4), wb, si, &mut sink));
     }
     let family = |gs: &[(G, Vec<(usize, &Series)>)]| gs.iter().map(|(g, _)| axes_of(*g)).find(|a| *a != Axes::None).unwrap_or(Axes::None);
     let primary_axes = family(&primary);
@@ -1409,26 +3753,16 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
         Axes::Category => (true, "b", "l"),
     };
     if primary_axes != Axes::None {
-        s.push_str(&axis_xml(&Ax {
-            cat,
-            id: 1,
-            cross: 2,
-            pos: cat_pos,
-            delete: false,
-            grid: false,
-            title: ch.x_title.as_deref(),
-            crosses_max: false,
-        }));
-        s.push_str(&axis_xml(&Ax {
-            cat: false,
-            id: 2,
-            cross: 1,
-            pos: val_pos,
-            delete: false,
-            grid: ch.gridlines,
-            title: ch.y_title.as_deref(),
-            crosses_max: false,
-        }));
+        s.push_str(&axis_xml(
+            &Ax { cat, id: 1, cross: 2, pos: cat_pos, delete: false, grid: false, title: ch.x_title.as_deref(), crosses_max: false },
+            ch,
+            &mut sink,
+        ));
+        s.push_str(&axis_xml(
+            &Ax { cat: false, id: 2, cross: 1, pos: val_pos, delete: false, grid: ch.gridlines, title: ch.y_title.as_deref(), crosses_max: false },
+            ch,
+            &mut sink,
+        ));
     }
     // The secondary axes: their categories (or x values) hidden, their values on the far side.
     let (cat, cat_pos, val_pos) = match family(&sec) {
@@ -1438,8 +3772,12 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
         Axes::Category => (true, "b", "r"),
     };
     if !cat_pos.is_empty() {
-        s.push_str(&axis_xml(&Ax { cat, id: 3, cross: 4, pos: cat_pos, delete: true, grid: false, title: None, crosses_max: false }));
-        s.push_str(&axis_xml(&Ax { cat: false, id: 4, cross: 3, pos: val_pos, delete: false, grid: false, title: None, crosses_max: true }));
+        s.push_str(&axis_xml(&Ax { cat, id: 3, cross: 4, pos: cat_pos, delete: true, grid: false, title: None, crosses_max: false }, ch, &mut sink));
+        s.push_str(&axis_xml(
+            &Ax { cat: false, id: 4, cross: 3, pos: val_pos, delete: false, grid: false, title: None, crosses_max: true },
+            ch,
+            &mut sink,
+        ));
     }
     if let Some(t) = &ch.data_table {
         let _ = write!(
@@ -1451,6 +3789,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             u8::from(t.show_keys)
         );
     }
+    s.push_str(&surface_xml_with(&ch.format.plot_area, "c", &mut sink));
     s.push_str("</c:plotArea>");
     let pos = match ch.legend {
         LegendPos::None => None,
@@ -1460,8 +3799,166 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
         LegendPos::Right => Some("r"),
     };
     if let Some(p) = pos {
-        let _ = write!(s, "<c:legend><c:legendPos val=\"{p}\"/><c:overlay val=\"0\"/></c:legend>");
+        let _ = write!(
+            s,
+            "<c:legend><c:legendPos val=\"{p}\"/><c:overlay val=\"{}\"/>{}{}</c:legend>",
+            u8::from(ch.format.legend_overlay),
+            surface_xml_with(&ch.format.legend, "c", &mut sink),
+            text_txpr_with(ch.format.text.get("legend"), "c", &mut sink)
+        );
     }
-    s.push_str("<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart></c:chartSpace>");
+    s.push_str("<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart>");
+    let mut chart_area = ch.format.chart_area.clone();
+    chart_area.border_width = chart_area.border_width.or(ch.format.border_width);
+    s.push_str(&surface_xml_with(&chart_area, "c", &mut sink));
+    s.push_str(&text_txpr_with(ch.format.text.get("chart"), "c", &mut sink));
+    s.push_str(&format_extension_native(&ch.format, "c", &sink.written));
+    s.push_str("</c:chartSpace>");
     s
+}
+
+#[cfg(test)]
+mod marker_safety_tests {
+    use super::*;
+
+    fn chart(kind: ChartKind) -> Chart {
+        Chart {
+            id: 1,
+            kind,
+            anchor: Default::default(),
+            title: None,
+            series: vec![Series { values: "{1,2,3}".into(), categories: Some("{1,2,3}".into()), ..Default::default() }; 3],
+            legend: LegendPos::Bottom,
+            data_labels: false,
+            data_table: None,
+            gridlines: true,
+            style: 2,
+            x_title: None,
+            y_title: None,
+            source: None,
+            by_rows: false,
+            pivot: None,
+            hole_size: 75,
+            first_slice_angle: 0,
+            format: Default::default(),
+        }
+    }
+
+    #[test]
+    fn mixed_scatter_line_override_preserves_unstyled_and_marker_styled_siblings() {
+        for color in [None, Color::from_hex("#123456")] {
+            let mut ch = chart(ChartKind::Scatter);
+            for series in &mut ch.series {
+                series.color = color;
+            }
+            ch.format.series.insert(0, gridcraft_model::ChartSeriesFormat { line_width: Some(2.0), ..Default::default() });
+            ch.format.series.insert(2, gridcraft_model::ChartSeriesFormat { marker_size: Some(9.0), ..Default::default() });
+            for _ in 0..3 {
+                let xml = write_chart(&Workbook::default(), 0, &ch, "Book");
+                let root = crate::xml::parse(xml.as_bytes()).unwrap();
+                let group = root.path(&["chart", "plotArea", "scatterChart"]).unwrap();
+                let series: Vec<_> = group.kids("ser").collect();
+                assert!(series[0].path(&["spPr", "ln", "solidFill"]).is_some());
+                for ser in &series[1..] {
+                    assert!(ser.path(&["spPr", "ln", "noFill"]).is_some());
+                    assert_eq!(ser.path(&["marker", "symbol"]).and_then(|m| m.attr("val")), Some("circle"));
+                }
+                ch = read_chart(&root).unwrap().0;
+                assert_eq!(ch.format.series[&0].line_width, Some(2.0));
+                for i in [1, 2] {
+                    assert!(ch.format.series[&i].no_line);
+                    assert_eq!(ch.format.series[&i].marker.as_deref(), Some("circle"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn marker_only_first_scatter_keeps_a_line_series_explicit_circle() {
+        let mut ch = chart(ChartKind::Scatter);
+        ch.format.series.insert(0, gridcraft_model::ChartSeriesFormat { no_line: true, marker: Some("circle".into()), ..Default::default() });
+        ch.format.series.insert(1, gridcraft_model::ChartSeriesFormat { line_width: Some(2.0), marker: Some("circle".into()), ..Default::default() });
+
+        let xml = write_chart(&Workbook::default(), 0, &ch, "Book");
+        let root = crate::xml::parse(xml.as_bytes()).unwrap();
+        let group = root.path(&["chart", "plotArea", "scatterChart"]).unwrap();
+        let series: Vec<_> = group.kids("ser").collect();
+        assert!(series[0].path(&["spPr", "ln", "noFill"]).is_some());
+        assert_eq!(series[0].path(&["marker", "symbol"]).and_then(|m| m.attr("val")), Some("circle"));
+        assert!(series[1].path(&["spPr", "ln", "solidFill"]).is_some());
+        assert_eq!(series[1].path(&["marker", "symbol"]).and_then(|m| m.attr("val")), Some("circle"));
+
+        let back = read_chart(&root).unwrap().0;
+        assert_eq!(back.format.series[&1].line_width, Some(2.0));
+        assert_eq!(back.format.series[&1].marker.as_deref(), Some("circle"));
+    }
+
+    #[test]
+    fn horizontal_bar_native_gridline_strokes_follow_visual_orientation() {
+        for kind in [ChartKind::BarClustered, ChartKind::ColumnClustered, ChartKind::Scatter] {
+            let mut ch = chart(kind);
+            ch.format.vertical_gridlines = true;
+            ch.format.vertical_gridline = gridcraft_model::ChartStroke { color: Some([255, 0, 0, 255]), width: Some(2.0) };
+            ch.format.horizontal_gridline = gridcraft_model::ChartStroke { color: Some([0, 0, 255, 255]), width: Some(3.0) };
+            let xml = write_chart(&Workbook::default(), 0, &ch, "Book");
+            let root = crate::xml::parse(xml.as_bytes()).unwrap();
+            let plot = root.path(&["chart", "plotArea"]).unwrap();
+            for axis in plot.children.iter().filter(|a| matches!(a.name.as_str(), "catAx" | "valAx")) {
+                let grid = axis.child("majorGridlines").unwrap();
+                let surface = read_surface(grid.child("spPr"));
+                let expected =
+                    if matches!(axis.child_val("axPos"), Some("b" | "t")) { &ch.format.vertical_gridline } else { &ch.format.horizontal_gridline };
+                assert_eq!(surface.border, expected.color, "{kind:?}");
+                assert_eq!(surface.border_width, expected.width, "{kind:?}");
+            }
+            // Import native XML alone so an extension cannot mask a swapped style.
+            let native = xml.split("<c:extLst>").next().unwrap().to_owned() + "</c:chartSpace>";
+            let root = crate::xml::parse(native.as_bytes()).unwrap();
+            let back = read_chart(&root).unwrap().0;
+            assert_eq!(back.format.vertical_gridline, ch.format.vertical_gridline);
+            assert_eq!(back.format.horizontal_gridline, ch.format.horizontal_gridline);
+        }
+    }
+
+    #[test]
+    fn custom_extension_marker_is_restricted_to_supported_xml_tokens() {
+        let series = Series { values: "A1:A2".into(), ..Default::default() };
+        let format = gridcraft_model::ChartSeriesFormat { marker: Some("circle\"/><c:evil/>".into()), ..Default::default() };
+        let xml = series_xml(
+            &series,
+            0,
+            G::Line { grouping: "standard", markers: true },
+            SeriesStyle { own: ChartKind::LineMarkers, wb: &Workbook::default(), si: 0, spec: Some(&format), stock_close: false },
+            &mut NoPicture,
+        );
+        assert!(xml.contains("<c:symbol val=\"circle\"/>"));
+        assert!(!xml.contains("<c:evil/>"));
+    }
+
+    #[test]
+    fn native_xlsx_format_overrides_extension_but_extension_keeps_gridcraft_only_fields() {
+        let custom = gridcraft_model::ChartFormat {
+            x_axis: gridcraft_model::ChartAxis { minimum: Some(5.0), maximum: Some(50.0), ..Default::default() },
+            legend_overlay: true,
+            text: [("title".into(), gridcraft_model::ChartTextFormat { size: Some(22.0), ..Default::default() })].into_iter().collect(),
+            series: [(0, gridcraft_model::ChartSeriesFormat { marker: Some("circle".into()), smooth: Some(false), ..Default::default() })]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let ext = format_extension(&custom, "c");
+        let xml = format!(
+            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title><c:tx><c:rich><a:p><a:r><a:t>Chart</a:t></a:r></a:p></c:rich></c:tx></c:title><c:legend><c:legendPos val="b"/><c:overlay val="0"/></c:legend><c:plotArea><c:lineChart><c:ser><c:idx val="0"/><c:order val="0"/><c:spPr><a:ln w="25400"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr><c:marker><c:symbol val="none"/></c:marker><c:smooth val="1"/></c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:catAx><c:axPos val="b"/><c:scaling><c:min val="0"/><c:max val="75"/></c:scaling></c:catAx><c:valAx><c:axPos val="l"/><c:scaling><c:min val="0"/><c:max val="100"/></c:scaling></c:valAx></c:plotArea></c:chart>{ext}</c:chartSpace>"#
+        );
+        let root = crate::xml::parse(xml.as_bytes()).unwrap();
+        let chart = read_chart(&root).unwrap().0;
+        assert_eq!(chart.format.x_axis.minimum, Some(0.0));
+        assert_eq!(chart.format.x_axis.maximum, Some(75.0));
+        assert_eq!(chart.format.y_axis.maximum, Some(100.0));
+        assert!(!chart.format.legend_overlay);
+        assert_eq!(chart.format.text["title"].size, Some(22.0));
+        assert_eq!(chart.format.series[&0].marker, None);
+        assert_eq!(chart.format.series[&0].smooth, Some(true));
+        assert_eq!(chart.format.series[&0].line_width, Some(2.0));
+    }
 }

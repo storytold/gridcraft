@@ -45,6 +45,23 @@ fn prims_svg(prims: &[Prim], w: f32, h: f32, style: &str) -> String {
     prims_svg_within(prims, w, h, style, usize::MAX).unwrap_or_default()
 }
 
+/// The distinct picture payloads in `prims`, in first-use order. Tiles that share an allocation
+/// share one entry, so a patterned picture fill is encoded once rather than once per tile.
+fn shared_pictures(prims: &[Prim]) -> Vec<(&std::sync::Arc<Vec<u8>>, &str)> {
+    let mut pictures: Vec<(&std::sync::Arc<Vec<u8>>, &str)> = Vec::new();
+    for p in prims {
+        if let Prim::Image { data, mime, alpha, .. } = p
+            && !data.is_empty()
+            && alpha.is_finite()
+            && *alpha > 0.0
+            && !pictures.iter().any(|(seen, seen_mime)| std::sync::Arc::ptr_eq(*seen, data) && *seen_mime == mime.as_str())
+        {
+            pictures.push((data, mime.as_str()));
+        }
+    }
+    pictures
+}
+
 /// The `<svg>` element, or `None` as soon as it grows past `budget` bytes.
 fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) -> Option<String> {
     let mut out = String::new();
@@ -52,6 +69,29 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
         out,
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\" font-family=\"Helvetica,Arial,sans-serif\" style=\"{style}\">"
     );
+    // A tiled picture fill repeats one payload across many primitives; encode each payload once
+    // in `<defs>` so the base64 text does not multiply by the tile count and exhaust the page
+    // budget. Tiles that share an allocation share the symbol.
+    let pictures = shared_pictures(prims);
+    let ids: Vec<String> = (0..pictures.len()).map(|i| format!("chart-pic-{i}")).collect();
+    if !pictures.is_empty() {
+        let mut defs = String::from("<defs>");
+        for (i, (data, mime)) in pictures.iter().enumerate() {
+            let b64_len = data.len().div_ceil(3).saturating_mul(4);
+            if out.len().saturating_add(defs.len()).saturating_add(b64_len).saturating_add(512) > budget {
+                return None;
+            }
+            let _ = write!(
+                defs,
+                "<symbol id=\"{id}\" viewBox=\"0 0 1 1\" preserveAspectRatio=\"none\"><image width=\"1\" height=\"1\" preserveAspectRatio=\"none\" image-rendering=\"auto\" href=\"data:{};base64,{}\"/></symbol>",
+                esc(mime),
+                crate::io::base64_encode(data),
+                id = ids[i]
+            );
+        }
+        defs.push_str("</defs>");
+        out.push_str(&defs);
+    }
     for p in prims {
         if out.len() > budget {
             return None;
@@ -88,7 +128,76 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                 paint(&mut out, *fill, *stroke);
                 out.push_str("/>");
             }
-            Prim::Text { x, y, text, size, color, bold, align, valign, rotation } => {
+            Prim::Image { x, y, w, h, data, mime, alpha, source, clip } => {
+                if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) || *w <= 0.0 || *h <= 0.0 || data.is_empty() {
+                    continue;
+                }
+                let alpha = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 0.0 };
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let Some(id) =
+                    pictures.iter().position(|(seen, seen_mime)| std::sync::Arc::ptr_eq(*seen, data) && *seen_mime == mime.as_str()).map(|i| &ids[i])
+                else {
+                    continue;
+                };
+                let crop = source.and_then(full_crop);
+                // A degenerate polygon would clip everything away; drop it as the chart crate does.
+                let clip: Option<&[[f32; 2]]> =
+                    clip.as_deref().filter(|pts| pts.len() >= 3 && pts.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
+                // The full picture is scaled so that its crop lands on the box, then clipped
+                // to the box: the part outside the crop is never shown.
+                let (ix, iy, iw, ih) = match crop {
+                    Some([l, t, r, b]) => {
+                        let (cw, ch) = (r - l, b - t);
+                        (*x - l * *w / cw, *y - t * *h / ch, *w / cw, *h / ch)
+                    }
+                    None => (*x, *y, *w, *h),
+                };
+                let crop_id = crop.map(|c| image_clip_id(*x, *y, *w, *h, c));
+                let poly_id = clip.map(|pts| image_poly_clip_id(*x, *y, *w, *h, crop, pts));
+                if crop_id.is_some() || poly_id.is_some() {
+                    out.push_str("<defs>");
+                    if let Some(id) = &crop_id {
+                        let _ = write!(
+                            out,
+                            "<clipPath id=\"{id}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/></clipPath>",
+                            num(*x),
+                            num(*y),
+                            num(*w),
+                            num(*h)
+                        );
+                    }
+                    if let (Some(id), Some(pts)) = (poly_id.as_ref(), clip) {
+                        let _ = write!(out, "<clipPath id=\"{id}\"><polygon points=\"{}\" clip-rule=\"evenodd\"/></clipPath>", points(pts));
+                    }
+                    out.push_str("</defs>");
+                }
+                // A crop scales the picture beyond its box, so both clips are needed at once:
+                // the group intersects the box, the image its polygon (SVG unions the shapes of
+                // one clipPath, which would let the box swallow the polygon).
+                let nested = crop_id.is_some() && poly_id.is_some();
+                if let Some(id) = crop_id.as_ref().filter(|_| nested) {
+                    let _ = write!(out, "<g clip-path=\"url(#{id})\">");
+                }
+                let _ = write!(
+                    out,
+                    "<use href=\"#{id}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" opacity=\"{:.2}\"",
+                    num(ix),
+                    num(iy),
+                    num(iw),
+                    num(ih),
+                    alpha
+                );
+                if let Some(clip_id) = poly_id.as_ref().or_else(|| crop_id.as_ref().filter(|_| !nested)) {
+                    let _ = write!(out, " clip-path=\"url(#{clip_id})\"");
+                }
+                out.push_str("/>");
+                if nested {
+                    out.push_str("</g>");
+                }
+            }
+            Prim::Text { x, y, text, size, color, bold, format, align, valign, rotation, .. } => {
                 // Baseline offsets as in the PDF export.
                 let dy = match valign {
                     VAlign::Top => size * 0.78,
@@ -103,6 +212,12 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                 let _ = write!(out, "<text x=\"{}\" y=\"{}\" font-size=\"{}\" text-anchor=\"{anchor}\"", num(*x), num(y + dy), num(*size));
                 if *bold {
                     out.push_str(" font-weight=\"bold\"");
+                }
+                if let Some(name) = &format.name {
+                    let _ = write!(out, " font-family=\"{}, Helvetica, Arial, sans-serif\"", esc(name));
+                }
+                if format.italic.unwrap_or(false) {
+                    out.push_str(" font-style=\"italic\"");
                 }
                 if rotation.is_finite() && *rotation != 0.0 {
                     let _ = write!(out, " transform=\"rotate({} {} {})\"", num(rotation.to_degrees()), num(*x), num(*y));
@@ -148,6 +263,49 @@ fn points(pts: &[[f32; 2]]) -> String {
     pts.iter().map(|p| format!("{},{}", num(p[0]), num(p[1]))).collect::<Vec<_>>().join(" ")
 }
 
+/// The source crop clamped to the picture, or `None` when it is the whole picture (or empty).
+fn full_crop(source: [f32; 4]) -> Option<[f32; 4]> {
+    if !source.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let c = source.map(|v| v.clamp(0.0, 1.0));
+    let (l, t, r, b) = (c[0].min(c[2]), c[1].min(c[3]), c[0].max(c[2]), c[1].max(c[3]));
+    (r - l > 0.001 && b - t > 0.001 && [l, t, r, b] != [0.0, 0.0, 1.0, 1.0]).then_some([l, t, r, b])
+}
+
+/// A clip id derived from the picture's box and crop: the same geometry on another chart yields
+/// the same rectangle, so a repeated id never shows different pixels.
+fn image_clip_id(x: f32, y: f32, w: f32, h: f32, crop: [f32; 4]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for v in [x, y, w, h, crop[0], crop[1], crop[2], crop[3]] {
+        hash ^= u64::from(v.to_bits());
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("img-clip-{hash:016x}")
+}
+
+/// A clip id for a picture's mask polygon, mixed with its box and crop so two pictures with the
+/// same geometry share an id and no other geometry does.
+fn image_poly_clip_id(x: f32, y: f32, w: f32, h: f32, crop: Option<[f32; 4]>, clip: &[[f32; 2]]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    // A crop tag keeps a polygon id from colliding with a rectangle id of the same values.
+    for v in [x, y, w, h, f32::NAN] {
+        hash ^= u64::from(v.to_bits());
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    for v in crop.unwrap_or([0.0; 4]) {
+        hash ^= u64::from(v.to_bits());
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    for p in clip {
+        for v in *p {
+            hash ^= u64::from(v.to_bits());
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    format!("img-clip-{hash:016x}")
+}
+
 fn hex(c: Rgba) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
@@ -190,6 +348,8 @@ mod tests {
             Prim::Wedge { cx: 10.0, cy: 10.0, r_outer: 5.0, r_inner: 2.0, a0: 0.0, a1: 1.0, fill: red, stroke: None },
             Prim::Circle { cx: 1.0, cy: 1.0, r: 2.0, fill: Some([0, 0, 255, 128]), stroke: None },
             Prim::Text {
+                role: "title".into(),
+                format: Default::default(),
                 x: 5.0,
                 y: 6.0,
                 text: "A<B".into(),
@@ -228,5 +388,145 @@ mod tests {
     fn a_full_circle_wedge_keeps_a_drawable_arc() {
         let d = wedge_path(0.0, 0.0, 10.0, 0.0, 0.0, std::f32::consts::TAU);
         assert!(d.contains("A10 10 0 1 1 ") && d.ends_with("L0 0 Z"), "{d}");
+    }
+
+    #[test]
+    fn a_picture_prim_becomes_a_data_uri_image() {
+        let bytes = b"chart-png-bytes".to_vec();
+        let uri = format!("data:image/png;base64,{}", crate::io::base64_encode(&bytes));
+        let prim = Prim::Image {
+            x: 10.0,
+            y: 20.0,
+            w: 30.0,
+            h: 40.0,
+            data: std::sync::Arc::new(bytes),
+            mime: "image/png".into(),
+            alpha: 0.4,
+            source: None,
+            clip: None,
+        };
+        let svg = prims_svg(&[prim], 100.0, 100.0, "");
+        assert!(svg.contains("<use href=\"#chart-pic-0\" x=\"10\" y=\"20\" width=\"30\" height=\"40\""), "{svg}");
+        assert!(svg.contains("preserveAspectRatio=\"none\""), "{svg}");
+        assert!(svg.contains("image-rendering=\"auto\""), "{svg}");
+        assert!(svg.contains(&format!("href=\"{uri}\"")), "{svg}");
+        assert!(svg.contains("opacity=\"0.40\""), "{svg}");
+        assert!(!svg.contains("clipPath"), "an uncropped picture needs no clip: {svg}");
+    }
+
+    #[test]
+    fn a_cropped_picture_prim_is_scaled_and_clipped_to_its_box() {
+        let prim = Prim::Image {
+            x: 10.0,
+            y: 20.0,
+            w: 40.0,
+            h: 20.0,
+            data: std::sync::Arc::new(b"jpeg-bytes".to_vec()),
+            mime: "image/jpeg".into(),
+            alpha: 1.0,
+            source: Some([0.25, 0.0, 0.75, 0.5]),
+            clip: None,
+        };
+        let svg = prims_svg(&[prim], 100.0, 100.0, "");
+        assert!(svg.contains("href=\"data:image/jpeg;base64,"), "{svg}");
+        // The crop is half the picture's width: the whole picture is twice the box wide and
+        // starts half a box to the left, so the crop lands exactly on the box.
+        assert!(svg.contains("<use href=\"#chart-pic-0\" x=\"-10\" y=\"20\" width=\"80\" height=\"40\""), "{svg}");
+        assert!(svg.contains("<clipPath id=\"img-clip-"), "{svg}");
+        assert!(svg.contains("<rect x=\"10\" y=\"20\" width=\"40\" height=\"20\"/>"), "{svg}");
+        assert!(svg.contains("clip-path=\"url(#img-clip-"), "{svg}");
+    }
+
+    #[test]
+    fn a_clipped_picture_prim_is_masked_by_its_polygon() {
+        let clip = vec![[10.0, 20.0], [50.0, 20.0], [10.0, 60.0]];
+        let prim = Prim::Image {
+            x: 10.0,
+            y: 20.0,
+            w: 40.0,
+            h: 40.0,
+            data: std::sync::Arc::new(b"png-bytes".to_vec()),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: Some(clip),
+        };
+        let svg = prims_svg(&[prim], 100.0, 100.0, "");
+        assert!(svg.contains("<clipPath id=\"img-clip-"), "{svg}");
+        assert!(svg.contains("<polygon points=\"10,20 50,20 10,60\" clip-rule=\"evenodd\"/>"), "{svg}");
+        assert!(svg.contains("<use href=\"#chart-pic-0\" x=\"10\" y=\"20\" width=\"40\" height=\"40\""), "{svg}");
+        assert!(svg.contains("clip-path=\"url(#img-clip-"), "{svg}");
+        // A picture without a crop keeps its own box; no group is needed.
+        assert!(!svg.contains("<g "), "a clip without a crop needs no group: {svg}");
+    }
+
+    #[test]
+    fn a_tiled_and_cropped_picture_intersects_its_box_with_its_clip_polygon() {
+        // One tile of a tiled fill: the source crop scales the picture past the box, and the
+        // clip polygon masks what the box already limits.
+        let prim = Prim::Image {
+            x: 10.0,
+            y: 20.0,
+            w: 40.0,
+            h: 20.0,
+            data: std::sync::Arc::new(b"jpeg-bytes".to_vec()),
+            mime: "image/jpeg".into(),
+            alpha: 1.0,
+            source: Some([0.25, 0.0, 0.75, 0.5]),
+            clip: Some(vec![[10.0, 20.0], [50.0, 20.0], [30.0, 40.0]]),
+        };
+        let svg = prims_svg(&[prim], 100.0, 100.0, "");
+        assert_eq!(svg.matches("<clipPath id=").count(), 2, "{svg}");
+        assert!(svg.contains("<g clip-path=\"url(#img-clip-"), "the crop becomes a group clip: {svg}");
+        assert!(svg.contains("</g>"), "{svg}");
+        assert!(svg.contains("<use href=\"#chart-pic-0\" x=\"-10\" y=\"20\" width=\"80\" height=\"40\""), "{svg}");
+        assert!(svg.contains("<polygon points=\"10,20 50,20 30,40\" clip-rule=\"evenodd\"/>"), "{svg}");
+        // The use element itself carries the polygon clip, inside the crop group.
+        let image = &svg[svg.find("<use ").unwrap()..];
+        assert!(image.contains("clip-path=\"url(#img-clip-"), "{svg}");
+    }
+
+    #[test]
+    fn a_degenerate_clip_polygon_leaves_the_picture_unclipped() {
+        let prim = Prim::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+            data: std::sync::Arc::new(b"png-bytes".to_vec()),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: Some(vec![[0.0, 0.0], [1.0, 1.0]]),
+        };
+        let svg = prims_svg(&[prim], 100.0, 100.0, "");
+        assert!(!svg.contains("clipPath"), "two points mask nothing: {svg}");
+    }
+
+    #[test]
+    fn tiles_sharing_a_picture_payload_encode_it_once() {
+        let data = std::sync::Arc::new(b"shared-picture".to_vec());
+        let tile =
+            |x: f32| Prim::Image { x, y: 0.0, w: 10.0, h: 10.0, data: data.clone(), mime: "image/png".into(), alpha: 1.0, source: None, clip: None };
+        let svg = prims_svg(&[tile(0.0), tile(10.0)], 100.0, 100.0, "");
+        assert_eq!(svg.matches("image/png;base64,").count(), 1, "the payload is encoded once: {svg}");
+        assert_eq!(svg.matches("<use href=\"#chart-pic-0\"").count(), 2, "both tiles reference it: {svg}");
+    }
+
+    #[test]
+    fn an_image_past_the_byte_budget_is_refused_before_its_data_uri_is_built() {
+        let prim = Prim::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+            data: std::sync::Arc::new(vec![0; 3_000]),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: None,
+        };
+        assert_eq!(prims_svg_within(std::slice::from_ref(&prim), 10.0, 10.0, "", 1_000), None);
+        assert!(prims_svg(&[prim], 10.0, 10.0, "").contains("data:image/png;base64,"));
     }
 }

@@ -1,12 +1,18 @@
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, Value};
-use gridcraft_model::{Anchor, Chart, ChartKind, Color, LegendPos, Series, SparklineKind, Style, Workbook};
+use gridcraft_model::{
+    Anchor, Chart, ChartDataLabels, ChartKind, ChartPointLabels, ChartSurface, Color, LegendPos, Series, SparklineKind, Style, Workbook,
+};
 
 use crate::*;
 
 mod budget;
+mod cartesian_review;
 mod data_table;
+mod effects;
+mod ownership;
+mod picture;
 
 const ALL_KINDS: [ChartKind; 28] = [
     ChartKind::ColumnClustered,
@@ -58,6 +64,783 @@ fn chart(kind: ChartKind) -> Chart {
         source: None,
         by_rows: false,
         pivot: None,
+        format: Default::default(),
+    }
+}
+
+#[test]
+fn line_labels_exclude_points_outside_manual_axis_bounds() {
+    let mut c = chart(ChartKind::LineMarkers);
+    c.format.y_axis.minimum = Some(0.0);
+    c.format.y_axis.maximum = Some(10.0);
+    let data = ChartData {
+        categories: ["Below", "Visible", "Above"].map(String::from).to_vec(),
+        series: vec![series("Values", &[-1234.0, 5.0, 5678.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let labels: Vec<_> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, role, .. } if role == "data_labels" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels, ["$5"]);
+}
+
+#[test]
+fn fixed_order_chart_labels_stay_aligned_when_reversal_is_requested() {
+    for kind in [ChartKind::Histogram, ChartKind::Waterfall, ChartKind::BoxWhisker, ChartKind::Stock] {
+        let mut c = chart(kind);
+        let data = sample(kind);
+        let before = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+        c.format.x_axis.reversed = true;
+        assert_eq!(before, render(&c, &data, 640.0, 400.0, &ApproxMeasure), "{kind:?}");
+    }
+}
+
+#[test]
+fn logarithmic_axes_keep_fractional_decades_in_rendered_general_labels() {
+    for kind in [ChartKind::Line, ChartKind::ScatterLines, ChartKind::ColumnClustered] {
+        let mut c = chart(kind);
+        c.title = None;
+        c.legend = LegendPos::None;
+        c.data_labels = false;
+        let axis = gridcraft_model::ChartAxis { minimum: Some(0.001), maximum: Some(1.0), logarithmic: true, ..Default::default() };
+        c.format.y_axis = axis.clone();
+        if kind == ChartKind::ScatterLines {
+            c.format.x_axis = axis;
+        }
+        let mut values = series("Values", &[0.001, 0.01, 0.1, 1.0], [12, 34, 56, 255], kind);
+        values.number_format = "General".into();
+        values.x = Some(values.values.clone());
+        let data = ChartData { categories: vec!["A".into(), "B".into(), "C".into(), "D".into()], series: vec![values], ..Default::default() };
+        let primitives = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
+        let labels: Vec<_> = primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                Prim::Text { role, text, .. } if role == "y_axis" => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        for expected in ["0.001", "0.01", "0.1", "1"] {
+            assert!(labels.contains(&expected), "{kind:?}: missing {expected} in {labels:?}");
+        }
+        assert!(!labels.contains(&"0"), "positive logarithmic ticks must never be labelled zero");
+        if kind == ChartKind::ScatterLines {
+            let x_labels: Vec<_> = primitives
+                .iter()
+                .filter_map(|primitive| match primitive {
+                    Prim::Text { role, text, .. } if role == "x_axis" => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            for expected in ["0.001", "0.01", "0.1", "1"] {
+                assert!(x_labels.contains(&expected), "logarithmic X axis: {x_labels:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn logarithmic_stacked_line_uses_positive_accumulated_tops() {
+    let kind = ChartKind::LineStacked;
+    let mut c = chart(kind);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.x_title = None;
+    c.y_title = None;
+    c.format.y_axis.logarithmic = true;
+    let top_color = [25, 107, 36, 255];
+    let mut negative = series("Negative", &[-100.0, -100.0], [20, 96, 130, 255], kind);
+    negative.number_format = "General".into();
+    let data = ChartData {
+        categories: ["A", "B"].map(String::from).to_vec(),
+        series: vec![negative, series("Top", &[100.5, 200.0], top_color, kind)],
+        ..Default::default()
+    };
+
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let y_labels: Vec<_> = prims
+        .iter()
+        .filter_map(|primitive| match primitive {
+            Prim::Text { role, text, .. } if role == "y_axis" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    assert!(y_labels.contains(&"0.1"), "the positive stacked top at 0.5 must set a low enough log bound: {y_labels:?}");
+    assert!(
+        prims.iter().any(|primitive| matches!(primitive, Prim::Line { color, pts, .. } if *color == top_color && pts.len() == 2)),
+        "the visible positive stacked line should be rendered"
+    );
+    assert_sane(&prims, 640.0, 400.0);
+}
+
+#[test]
+fn logarithmic_stacked_100_axis_keeps_the_smallest_positive_share() {
+    let kind = ChartKind::LineStacked100;
+    let mut c = chart(kind);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.y_title = None;
+    c.format.y_axis.logarithmic = true;
+    let tiny_color = [220, 30, 40, 255];
+    let data = ChartData {
+        categories: vec!["A".into(), "B".into()],
+        series: vec![series("Tiny", &[1.0, 1.0], tiny_color, kind), series("Large", &[1_000_000.0, 1_000_000.0], [20, 80, 180, 255], kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert!(
+        prims.iter().any(|primitive| matches!(primitive, Prim::Line { color, pts, .. } if *color == tiny_color && pts.len() >= 2)),
+        "the 1e-6 normalized series should remain visible on the automatic logarithmic axis"
+    );
+}
+
+#[test]
+fn logarithmic_area_chart_omits_non_positive_values() {
+    let mut c = chart(ChartKind::Area);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.format.y_axis.minimum = Some(0.1);
+    c.format.y_axis.maximum = Some(10.0);
+    c.format.y_axis.logarithmic = true;
+    let color = [12, 34, 56, 255];
+    let data = ChartData {
+        categories: vec!["Invalid 1".into(), "Invalid 2".into()],
+        series: vec![series("Values", &[-2.0, -4.0], color, c.kind)],
+        ..Default::default()
+    };
+
+    let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
+
+    assert!(!prims.iter().any(|primitive| matches!(primitive, Prim::Polygon { fill, .. } if *fill == color)));
+}
+
+#[test]
+fn logarithmic_area_chart_keeps_positive_runs_around_invalid_values() {
+    let mut c = chart(ChartKind::Area);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.format.y_axis.minimum = Some(0.1);
+    c.format.y_axis.maximum = Some(10.0);
+    c.format.y_axis.logarithmic = true;
+    let color = [12, 34, 56, 255];
+    let data = ChartData {
+        categories: vec!["Valid 1".into(), "Negative".into(), "Missing".into(), "Valid 2".into()],
+        series: vec![SeriesData { values: vec![Some(1.0), Some(-2.0), None, Some(4.0)], color, kind: c.kind, ..Default::default() }],
+        ..Default::default()
+    };
+
+    let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
+    let areas: Vec<_> = prims
+        .iter()
+        .filter_map(|primitive| match primitive {
+            Prim::Polygon { pts, fill, .. } if *fill == color => Some(pts),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(areas.len(), 2, "positive runs should be rendered separately");
+    assert!(areas.iter().all(|pts| pts.iter().all(|p| p[0].is_finite() && p[1].is_finite())));
+}
+
+#[test]
+fn logarithmic_area_and_column_charts_use_positive_baselines() {
+    let color = [12, 34, 56, 255];
+    for (kind, is_area) in [(ChartKind::Area, true), (ChartKind::ColumnClustered, false)] {
+        let mut c = chart(kind);
+        c.title = None;
+        c.legend = LegendPos::None;
+        c.x_title = None;
+        c.y_title = None;
+        c.format.y_axis.minimum = Some(0.1);
+        c.format.y_axis.maximum = Some(10.0);
+        c.format.y_axis.logarithmic = true;
+        let data = ChartData {
+            categories: vec!["A".into(), "B".into(), "C".into()],
+            series: vec![series("Values", &[1.0, 4.0, 9.0], color, kind)],
+            ..Default::default()
+        };
+
+        let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
+
+        if is_area {
+            assert!(
+                prims.iter().any(|primitive| matches!(primitive, Prim::Polygon { pts, fill, .. } if *fill == color && pts.iter().all(|p| p[0].is_finite() && p[1].is_finite()))),
+                "positive area values should render against the positive logarithmic minimum"
+            );
+        } else {
+            assert!(
+                prims.iter().any(|primitive| matches!(primitive, Prim::Rect { w, h, fill: Some(fill), .. } if *fill == color && w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)),
+                "positive columns should render against the positive logarithmic minimum"
+            );
+        }
+    }
+}
+
+#[test]
+fn chart_overlay_and_equation_positions_move_only_the_annotation() {
+    let mut c = chart(ChartKind::ScatterLines);
+    let mut data = sample(c.kind);
+    data.series[0].trendlines.push(TrendlineData { spec: Trendline { display_equation: true, ..Default::default() }, color: [1, 2, 3, 255] });
+    c.format.legend_overlay = true;
+    c.format.legend_position = Some([0.3, 0.25]);
+    c.format.trendline_label_position = Some([0.15, 0.7]);
+    let before = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    c.format.legend_position = Some([0.6, 0.5]);
+    c.format.trendline_label_position = Some([0.4, 0.2]);
+    let after = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let labels = |p: &[Prim], wanted: &str| {
+        p.iter()
+            .filter_map(|p| match p {
+                Prim::Text { x, y, role, .. } if role == wanted => Some((*x, *y)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_ne!(labels(&before, "legend"), labels(&after, "legend"));
+    assert_ne!(labels(&before, "trendline"), labels(&after, "trendline"));
+    assert_eq!(labels(&before, "x_axis"), labels(&after, "x_axis"));
+    assert_sane(&after, 640.0, 400.0);
+}
+
+#[test]
+fn chart_legend_uses_series_marker_style() {
+    let mut c = chart(ChartKind::ScatterLines);
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { marker: Some("square".into()), marker_size: Some(18.0), ..Default::default() });
+    let data = sample(ChartKind::ScatterLines);
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert!(
+        prims.iter().any(|p| matches!(p,Prim::Polygon {pts,fill,..} if pts.len()==4 && *fill==data.series[0].color && pts.iter().all(|p|p[1]>350.0)))
+    );
+}
+
+#[test]
+fn chart_category_legends_ignore_series_formatting() {
+    for kind in [ChartKind::Pie, ChartKind::Doughnut, ChartKind::Treemap, ChartKind::Sunburst, ChartKind::Waterfall] {
+        for pos in [LegendPos::Top, LegendPos::Bottom, LegendPos::Left, LegendPos::Right] {
+            let mut c = chart(kind);
+            c.legend = pos;
+            let data = sample(kind);
+            let before = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+            let swatches: Vec<_> = before
+                .iter()
+                .filter_map(|p| match p {
+                    Prim::Rect { fill: Some(fill), stroke: None, .. } => Some(*fill),
+                    _ => None,
+                })
+                .collect();
+            if kind != ChartKind::Waterfall {
+                assert_eq!(swatches, legend_entries(&c, &data).iter().map(|e| e.1).collect::<Vec<_>>());
+            }
+            c.format.series.insert(
+                0,
+                gridcraft_model::ChartSeriesFormat {
+                    fill_color: Some([255, 0, 128, 255]),
+                    border_width: Some(4.0),
+                    marker_size: Some(36.0),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(before, render(&c, &data, 640.0, 400.0, &ApproxMeasure), "{kind:?} {pos:?}");
+        }
+    }
+}
+
+#[test]
+fn reversed_category_gridlines_follow_the_sampled_category_labels() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.format.x_axis.reversed = true;
+    c.format.vertical_gridlines = true;
+    let grid_color = [3, 7, 11, 255];
+    c.format.vertical_gridline.color = Some(grid_color);
+    let categories: Vec<String> = (0..12).map(|index| format!("Long category label {index}")).collect();
+    let values: Vec<f64> = (0..12).map(f64::from).collect();
+    let data = ChartData { categories, series: vec![series("Values", &values, [80, 90, 100, 255], c.kind)], ..Default::default() };
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let label_x: Vec<f32> = prims
+        .iter()
+        .filter_map(|primitive| match primitive {
+            Prim::Text { role, x, .. } if role == "x_axis" => Some(*x),
+            _ => None,
+        })
+        .collect();
+    let grid_x: Vec<f32> = prims
+        .iter()
+        .filter_map(|primitive| match primitive {
+            Prim::Line { pts, color, .. } if *color == grid_color && pts.len() == 2 && (pts[0][0] - pts[1][0]).abs() < 0.01 => Some(pts[0][0]),
+            _ => None,
+        })
+        .collect();
+    assert!(!label_x.is_empty(), "the long labels should exercise category thinning");
+    assert_eq!(grid_x.len(), label_x.len());
+    for x in label_x {
+        assert!(grid_x.iter().any(|line_x| (x - line_x).abs() < 0.01), "no category gridline at sampled label x={x}");
+    }
+}
+
+#[test]
+fn reversed_bar_category_gridlines_follow_the_sampled_category_labels() {
+    let mut c = chart(ChartKind::BarClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.format.y_axis.reversed = true;
+    c.format.vertical_gridlines = true;
+    let grid_color = [3, 7, 11, 255];
+    c.format.horizontal_gridline.color = Some(grid_color);
+    let categories: Vec<String> = (0..36).map(|index| format!("Category {index}")).collect();
+    let category_count = categories.len();
+    let values: Vec<f64> = (0..36).map(f64::from).collect();
+    let data = ChartData { categories, series: vec![series("Values", &values, [80, 90, 100, 255], c.kind)], ..Default::default() };
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let label_y: Vec<f32> = prims
+        .iter()
+        .filter_map(|primitive| match primitive {
+            Prim::Text { role, y, .. } if role == "y_axis" => Some(*y),
+            _ => None,
+        })
+        .collect();
+    let grid_y: Vec<f32> = prims
+        .iter()
+        .filter_map(|primitive| match primitive {
+            Prim::Line { pts, color, .. } if *color == grid_color && pts.len() == 2 && (pts[0][1] - pts[1][1]).abs() < 0.01 => Some(pts[0][1]),
+            _ => None,
+        })
+        .collect();
+    assert!(label_y.len() < category_count, "the tall category list should exercise label thinning");
+    assert_eq!(grid_y.len(), label_y.len());
+    for y in label_y {
+        assert!(grid_y.iter().any(|line_y| (y - line_y).abs() < 0.01), "no category gridline at sampled label y={y}");
+    }
+}
+
+#[test]
+fn chart_text_roles_keep_axis_titles_independent_from_tick_labels() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.format.text.insert("x_axis".into(), gridcraft_model::ChartTextFormat { size: Some(16.0), ..Default::default() });
+    c.format.text.insert("x_axis_title".into(), gridcraft_model::ChartTextFormat { size: Some(24.0), ..Default::default() });
+    let prims = render(&c, &sample(ChartKind::ColumnClustered), 640.0, 400.0, &ApproxMeasure);
+    assert!(prims.iter().any(|p| matches!(p,Prim::Text {role,size,..} if role=="x_axis" && *size==16.0)));
+    assert!(prims.iter().any(|p| matches!(p,Prim::Text {role,size,..} if role=="y_axis" && *size==9.0)));
+    assert!(prims.iter().any(|p| matches!(p,Prim::Text {role,size,..} if role=="x_axis_title" && *size==24.0)));
+}
+
+#[test]
+fn a_caps_role_draws_its_text_uppercased() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    for role in ["title", "legend", "x_axis_title", "y_axis_title", "x_axis"] {
+        c.format.text.insert(role.into(), gridcraft_model::ChartTextFormat { caps: true, ..Default::default() });
+    }
+    let data = ChartData {
+        categories: ["alpha", "beta", "gamma"].map(String::from).to_vec(),
+        series: vec![series("north", &[1.0, 2.0, 3.0], [20, 96, 130, 255], ChartKind::ColumnClustered)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let drawn = |role: &str| {
+        prims.iter().find_map(|p| match p {
+            Prim::Text { text, role: actual, .. } if actual == role => Some(text.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(drawn("title").as_deref(), Some("QUARTERLY SALES"));
+    assert_eq!(drawn("x_axis_title").as_deref(), Some("QUARTER"));
+    assert_eq!(drawn("y_axis_title").as_deref(), Some("REVENUE"));
+    assert_eq!(drawn("legend").as_deref(), Some("NORTH"));
+    assert_eq!(drawn("x_axis").as_deref(), Some("ALPHA"));
+}
+
+#[test]
+fn chart_noncartesian_categories_and_axes_keep_distinct_text_roles() {
+    for kind in [ChartKind::Radar, ChartKind::Funnel, ChartKind::Treemap, ChartKind::Sunburst] {
+        let mut c = chart(kind);
+        c.legend = LegendPos::None;
+        c.format.text.insert("chart".into(), gridcraft_model::ChartTextFormat { italic: Some(true), ..Default::default() });
+        for (role, size, color) in [("x_axis", 7.0, [10, 20, 30, 255]), ("y_axis", 13.0, [30, 20, 10, 255]), ("data_labels", 20.0, [255; 4])] {
+            c.format.text.insert(role.into(), gridcraft_model::ChartTextFormat { size: Some(size), color: Some(color), ..Default::default() });
+        }
+        let data = ChartData {
+            categories: ["A", "B", "C"].map(String::from).to_vec(),
+            series: vec![series("Values", &[6.0, 4.0, 2.0], [20, 96, 130, 255], kind)],
+            ..Default::default()
+        };
+        for labels in [true, false] {
+            c.data_labels = labels;
+            let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+            for category in &data.categories {
+                let p = prims.iter().find(|p| matches!(p, Prim::Text { text, .. } if text == category)).expect("category remains visible");
+                if let Prim::Text { role, size, color, format, .. } = p {
+                    assert_eq!(role, "x_axis", "{kind:?}");
+                    assert_eq!(*size, 7.0);
+                    assert_eq!(*color, [10, 20, 30, 255]);
+                    assert_eq!(**format, c.format.text_style("x_axis"));
+                }
+            }
+            let values: Vec<_> = prims.iter().filter(|p| matches!(p, Prim::Text { role, .. } if role == "data_labels")).collect();
+            assert_eq!(values.len(), if labels && matches!(kind, ChartKind::Funnel | ChartKind::Treemap) { 3 } else { 0 });
+            assert!(values.iter().all(|p| matches!(p, Prim::Text { size, color, .. } if *size == 20.0 && *color == [255; 4])));
+            if kind == ChartKind::Radar {
+                let ticks: Vec<_> = prims.iter().filter(|p| matches!(p, Prim::Text { role, .. } if role == "y_axis")).collect();
+                assert!(!ticks.is_empty());
+                assert!(ticks.iter().all(|p| matches!(p, Prim::Text { size, color, format, .. }
+                    if *size == 13.0 && *color == [30, 20, 10, 255] && **format == c.format.text_style("y_axis"))));
+            }
+        }
+    }
+}
+
+#[test]
+fn chart_axis_titles_fit_using_effective_font_sizes() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = Some("Horizontal axis title ".repeat(12));
+    c.y_title = Some("Vertical axis title ".repeat(12));
+    // The horizontal title inherits the whole-chart size; the vertical title overrides it.
+    c.format.text.insert("chart".into(), gridcraft_model::ChartTextFormat { size: Some(24.0), ..Default::default() });
+    c.format.text.insert("y_axis_title".into(), gridcraft_model::ChartTextFormat { size: Some(32.0), ..Default::default() });
+    let prims = render(&c, &sample(c.kind), 320.0, 280.0, &ApproxMeasure);
+    for (wanted, expected_size, available) in [("x_axis_title", 24.0, 300.0), ("y_axis_title", 32.0, 260.0 - (32.0 * 1.4 + 2.0))] {
+        let p = prims.iter().find(|p| matches!(p, Prim::Text { role, .. } if role == wanted)).expect("axis title");
+        if let Prim::Text { text, size, bold, .. } = p {
+            assert_eq!(*size, expected_size);
+            assert!(text.ends_with('…'));
+            assert!(ApproxMeasure.text_width(text, *size, *bold) <= available, "{wanted}: {p:?}");
+        }
+    }
+}
+
+#[test]
+fn chart_trendline_labels_fit_using_effective_font_size() {
+    let mut c = chart(ChartKind::ScatterLines);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let plot_color = [1, 2, 3, 255];
+    c.format.plot_area.fill = Some(plot_color);
+    c.format.text.insert("trendline".into(), gridcraft_model::ChartTextFormat { size: Some(32.0), ..Default::default() });
+    let mut data = sample(c.kind);
+    data.series[0]
+        .trendlines
+        .push(TrendlineData { spec: Trendline { display_equation: true, display_r_squared: true, ..Default::default() }, color: [3, 2, 1, 255] });
+    for position in [None, Some([0.1, 0.5])] {
+        c.format.trendline_label_position = position;
+        let prims = render(&c, &data, 260.0, 220.0, &ApproxMeasure);
+        let (px, py, pw, ph) = prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Rect { x, y, w, h, fill: Some(fill), .. } if *fill == plot_color => Some((*x, *y, *w, *h)),
+                _ => None,
+            })
+            .expect("plot bounds");
+        let labels: Vec<_> = prims.iter().filter(|p| matches!(p, Prim::Text { role, .. } if role == "trendline")).collect();
+        assert_eq!(labels.len(), 2);
+        assert!(labels.iter().any(|p| matches!(p, Prim::Text { text, .. } if text.ends_with('…'))));
+        for p in labels {
+            if let Prim::Text { x, y, text, size, bold, align, .. } = p {
+                assert_eq!(*size, 32.0);
+                assert_eq!(*align, HAlign::Right);
+                let width = ApproxMeasure.text_width(text, *size, *bold);
+                assert!(width <= pw - 8.0, "{p:?}");
+                assert!(*x - width >= px - 0.01 && *x <= px + pw + 0.01, "{p:?}");
+                assert!(*y >= py - 0.01 && *y + size <= py + ph + 0.01, "{p:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn chart_minor_ticks_and_custom_grid_strokes_are_bounded() {
+    let mut c = chart(ChartKind::ScatterLines);
+    let data = sample(ChartKind::ScatterLines);
+    c.format.y_axis.minor_tick = Some("out".into());
+    c.format.y_axis.minor_unit = Some(0.00000001);
+    c.format.y_axis.tick_line.color = Some([255, 0, 128, 255]);
+    c.format.y_axis.tick_line.width = Some(2.0);
+    c.format.horizontal_gridline.color = Some([1, 2, 3, 255]);
+    c.format.horizontal_gridline.width = Some(2.5);
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert!(prims.iter().any(|p| matches!(p,Prim::Line {color,width,..} if *color==[255,0,128,255] && *width==2.0)));
+    assert!(prims.iter().any(|p| matches!(p,Prim::Line {color,width,..} if *color==[1,2,3,255] && *width==2.5)));
+    assert!(prims.len() < 2000);
+}
+
+#[test]
+fn chart_minor_ticks_exclude_major_ticks_relative_to_manual_minimum() {
+    for (min, major_unit, minor_unit) in [(3.0, 5.0, 1.0), (-3.0, 5.0, 1.0), (0.5, 1.0, 0.2), (-0.5, 1.0, 0.2)] {
+        let span = major_unit * 3.0;
+        for reversed in [false, true] {
+            let mut c = chart(ChartKind::ScatterLines);
+            let plot_color = [1, 2, 3, 255];
+            let x_color = [4, 5, 6, 255];
+            let y_color = [7, 8, 9, 255];
+            c.format.plot_area.fill = Some(plot_color);
+            for (axis, color) in [(&mut c.format.x_axis, x_color), (&mut c.format.y_axis, y_color)] {
+                axis.minimum = Some(min);
+                axis.maximum = Some(min + span);
+                axis.major_unit = Some(major_unit);
+                axis.minor_unit = Some(minor_unit);
+                axis.minor_tick = Some("out".into());
+                axis.tick_line.color = Some(color);
+                axis.reversed = reversed;
+            }
+            let prims = render(&c, &sample(c.kind), 640.0, 400.0, &ApproxMeasure);
+            let (px, py, pw, ph) = prims
+                .iter()
+                .find_map(|p| match p {
+                    Prim::Rect { x, y, w, h, fill: Some(fill), .. } if *fill == plot_color => Some((*x, *y, *w, *h)),
+                    _ => None,
+                })
+                .expect("plot bounds");
+            let expected: Vec<_> = (1..15).filter(|i| i % 5 != 0).map(|i| min + i as f64 * minor_unit).collect();
+            for (horizontal, color) in [(true, x_color), (false, y_color)] {
+                let mut values: Vec<_> = prims
+                    .iter()
+                    .filter_map(|p| match p {
+                        Prim::Line { pts, color: actual, .. } if *actual == color => {
+                            let p = pts.first().expect("tick start");
+                            let f = if horizontal { (p[0] - px) / pw } else { (py + ph - p[1]) / ph };
+                            Some(min + f64::from(if reversed { 1.0 - f } else { f }) * span)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                values.sort_by(f64::total_cmp);
+                assert_eq!(values.len(), expected.len(), "{min} {reversed} {horizontal}: {values:?}");
+                for (actual, expected) in values.iter().zip(&expected) {
+                    assert!((actual - expected).abs() < 1e-4, "{min} {reversed} {horizontal}: {values:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn primary_tick_marks_add_short_axis_lines_in_both_orientations() {
+    for kind in [ChartKind::ColumnClustered, ChartKind::BarClustered, ChartKind::ScatterLines] {
+        let mut c = chart(kind);
+        let data = sample(kind);
+        let before = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+        c.format.x_axis.major_tick = Some("cross".into());
+        c.format.y_axis.major_tick = Some("out".into());
+        let after = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+        assert!(after.len() > before.len(), "{kind:?}");
+        let texts =
+            |prims: Vec<Prim>| prims.into_iter().filter_map(|p| if let Prim::Text { text, .. } = p { Some(text) } else { None }).collect::<Vec<_>>();
+        assert_eq!(texts(before), texts(after));
+        c.format.x_axis.major_tick = Some("none".into());
+        c.format.y_axis.major_tick = Some("none".into());
+        assert_eq!(render(&c, &data, 640.0, 400.0, &ApproxMeasure).len(), render(&chart(kind), &data, 640.0, 400.0, &ApproxMeasure).len());
+    }
+}
+
+#[test]
+fn scatter_series_format_changes_real_geometry_and_can_hide_lines() {
+    let mut c = chart(ChartKind::ScatterLines);
+    let data = sample(ChartKind::ScatterLines);
+    let color = data.series[0].color;
+    c.format
+        .series
+        .insert(0, gridcraft_model::ChartSeriesFormat { marker: Some("square".into()), line_width: Some(4.0), dashed: true, ..Default::default() });
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert!(prims.iter().any(|p| matches!(p,Prim::Polygon {pts,fill,..} if pts.len()==4 && *fill==color)));
+    assert!(prims.iter().any(|p| matches!(p,Prim::Line {color:c,width,dash,..} if *c==color && *width==4.0 && *dash)));
+    c.format.series.get_mut(&0).unwrap().no_line = true;
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert!(!prims.iter().any(|p| matches!(p,Prim::Line {color:c,dash:true,..} if *c==color)));
+}
+
+#[test]
+fn bar_series_border_uses_configured_line_color() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    let data = sample(ChartKind::ColumnClustered);
+    let expected = [12, 34, 56, 255];
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { border_width: Some(2.0), line_color: Some(expected), ..Default::default() });
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert!(prims.iter().any(|p| matches!(p, Prim::Rect { stroke: Some((color, width)), .. } if *color == expected && *width == 2.0)));
+}
+
+#[test]
+fn bar_point_formats_override_fill_and_border() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    let mut data = sample(ChartKind::ColumnClustered);
+    data.series.truncate(1);
+    let series_color = data.series[0].color;
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    c.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat {
+            points: std::collections::BTreeMap::from([
+                (1u16, gridcraft_model::ChartPointFormat { fill_color: Some(red), ..Default::default() }),
+                (2u16, gridcraft_model::ChartPointFormat { line_color: Some(blue), line_width: Some(2.0), ..Default::default() }),
+            ]),
+            ..Default::default()
+        },
+    );
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let bars: Vec<(Rgba, Option<(Rgba, f32)>)> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Rect { fill: Some(fill), stroke, w, h, .. } if *w > 1.0 && *h > 1.0 => Some((*fill, *stroke)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bars.iter().filter(|(fill, _)| *fill == red).count(), 1, "point 1's fill wins");
+    assert!(bars.iter().any(|(_, stroke)| *stroke == Some((blue, 2.0))), "point 2's border wins");
+    assert!(bars.iter().any(|(fill, _)| *fill == series_color), "other bars keep the series colour");
+}
+
+#[test]
+fn line_point_format_overrides_its_marker() {
+    let mut c = chart(ChartKind::Line);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    let mut data = sample(ChartKind::Line);
+    data.series.truncate(1);
+    c.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat {
+            points: std::collections::BTreeMap::from([(
+                0u16,
+                gridcraft_model::ChartPointFormat { marker: Some("square".into()), marker_size: Some(9.0), ..Default::default() },
+            )]),
+            ..Default::default()
+        },
+    );
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let squares: Vec<&Vec<[f32; 2]>> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Polygon { pts, .. } if pts.len() == 4 => Some(pts),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(squares.len(), 1, "only the point with a marker override adds a marker");
+    let square = squares[0];
+    let width = square.iter().map(|p| p[0]).fold(f32::MIN, f32::max) - square.iter().map(|p| p[0]).fold(f32::MAX, f32::min);
+    assert!((width - 9.0).abs() < 1e-3, "marker_size is the marker's diameter: {width}");
+}
+
+#[test]
+fn radar_point_format_draws_its_marker() {
+    let mut c = chart(ChartKind::Radar);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    let mut data = sample(ChartKind::Radar);
+    data.series.truncate(1);
+    c.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat {
+            points: std::collections::BTreeMap::from([(
+                1u16,
+                gridcraft_model::ChartPointFormat { marker: Some("diamond".into()), marker_size: Some(8.0), ..Default::default() },
+            )]),
+            ..Default::default()
+        },
+    );
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert!(prims.iter().any(|p| matches!(p, Prim::Polygon { pts, .. } if pts.len() == 4)), "the radar point's diamond marker is drawn");
+}
+
+#[test]
+fn empty_point_format_map_does_not_change_rendering() {
+    for kind in [
+        ChartKind::ColumnClustered,
+        ChartKind::BarStacked,
+        ChartKind::LineMarkers,
+        ChartKind::ScatterLines,
+        ChartKind::Pie,
+        ChartKind::Doughnut,
+        ChartKind::Radar,
+    ] {
+        let data = sample(kind);
+        let plain = render(&chart(kind), &data, 640.0, 400.0, &ApproxMeasure);
+        let mut empty = chart(kind);
+        empty.format.series.insert(0, gridcraft_model::ChartSeriesFormat { points: std::collections::BTreeMap::new(), ..Default::default() });
+        assert_eq!(plain, render(&empty, &data, 640.0, 400.0, &ApproxMeasure), "{kind:?}");
+
+        // An empty map also leaves the series' existing format untouched.
+        let mut styled = chart(kind);
+        styled.format.series.insert(0, gridcraft_model::ChartSeriesFormat { border_width: Some(2.0), ..Default::default() });
+        let mut styled_empty = chart(kind);
+        styled_empty.format.series.insert(
+            0,
+            gridcraft_model::ChartSeriesFormat { border_width: Some(2.0), points: std::collections::BTreeMap::new(), ..Default::default() },
+        );
+        assert_eq!(
+            render(&styled, &data, 640.0, 400.0, &ApproxMeasure),
+            render(&styled_empty, &data, 640.0, 400.0, &ApproxMeasure),
+            "{kind:?} with a series border"
+        );
+    }
+}
+
+#[test]
+fn hollow_markers_have_independent_contours_and_number_formats_are_axis_only() {
+    let mut c = chart(ChartKind::ScatterLines);
+    c.format.y_axis.number_format = Some("0.0 \"kg\"".into());
+    c.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat {
+            marker_no_fill: true,
+            marker_border_color: Some([220, 0, 0, 255]),
+            marker_border_width: Some(2.0),
+            line_color: Some([10, 20, 30, 128]),
+            ..Default::default()
+        },
+    );
+    let mut data = sample(ChartKind::ScatterLines);
+    data.series[0].number_format = "0.0".into();
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert!(prims.iter().any(|p| matches!(p,Prim::Circle {fill:None,stroke:Some((color,w)),..} if *color==[220,0,0,255] && *w==2.0)));
+    assert!(prims.iter().any(|p| matches!(p,Prim::Line {color,..} if *color==[10,20,30,128])));
+    assert!(prims.iter().any(|p| matches!(p,Prim::Text {text,..} if text.ends_with("kg"))));
+    assert!(prims.iter().any(|p| matches!(p,Prim::Text {text,..} if text=="12000.0")));
+}
+
+#[test]
+fn gap_width_changes_column_geometry_and_new_markers_stay_finite() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    let data = sample(ChartKind::ColumnClustered);
+    let width = |prims: Vec<Prim>| {
+        prims
+            .into_iter()
+            .find_map(|p| match p {
+                Prim::Rect { w, h, fill: Some(color), .. } if color == data.series[0].color && h > 20.0 => Some(w),
+                _ => None,
+            })
+            .unwrap()
+    };
+    c.format.gap_width = Some(0.0);
+    let wide = width(render(&c, &data, 640.0, 400.0, &ApproxMeasure));
+    c.format.gap_width = Some(500.0);
+    let narrow = width(render(&c, &data, 640.0, 400.0, &ApproxMeasure));
+    assert!(wide > narrow);
+    c.kind = ChartKind::Scatter;
+    for marker in ["star", "plus", "dash"] {
+        c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { marker: Some(marker.into()), marker_size: Some(72.0), ..Default::default() });
+        let prims = render(&c, &sample(ChartKind::Scatter), 640.0, 400.0, &ApproxMeasure);
+        assert_sane(&prims, 640.0, 400.0);
     }
 }
 
@@ -101,6 +884,7 @@ fn coords(p: &Prim) -> Vec<f32> {
         Prim::Polygon { pts, .. } => pts.iter().flat_map(|p| [p[0], p[1]]).collect(),
         Prim::Wedge { cx, cy, r_outer, r_inner, a0, a1, .. } => vec![*cx, *cy, *r_outer, *r_inner, *a0, *a1],
         Prim::Circle { cx, cy, r, .. } => vec![*cx, *cy, *r],
+        Prim::Image { x, y, w, h, .. } => vec![*x, *y, x + w, y + h],
         Prim::Text { x, y, size, rotation, .. } => vec![*x, *y, *size, *rotation],
     }
 }
@@ -111,7 +895,9 @@ fn assert_sane(prims: &[Prim], w: f32, h: f32) {
         assert!(coords(p).iter().all(|v| v.is_finite()), "non-finite: {p:?}");
         let inside = |x: f32, y: f32| x >= -eps && x <= w + eps && y >= -eps && y <= h + eps;
         match p {
-            Prim::Rect { x, y, w: rw, h: rh, .. } => assert!(inside(*x, *y) && inside(x + rw, y + rh), "{p:?}"),
+            Prim::Rect { x, y, w: rw, h: rh, .. } | Prim::Image { x, y, w: rw, h: rh, .. } => {
+                assert!(inside(*x, *y) && inside(x + rw, y + rh), "{p:?}");
+            }
             Prim::Line { pts, .. } | Prim::Polygon { pts, .. } => assert!(pts.iter().all(|q| inside(q[0], q[1])), "{p:?}"),
             Prim::Wedge { cx, cy, r_outer, .. } => assert!(inside(cx - r_outer, cy - r_outer) && inside(cx + r_outer, cy + r_outer), "{p:?}"),
             Prim::Circle { cx, cy, r, .. } => assert!(inside(cx - r, cy - r) && inside(cx + r, cy + r), "{p:?}"),
@@ -1506,10 +2292,10 @@ fn drawing_and_resolving_agree_on_the_combo_plot_kind() {
 
 #[test]
 fn ticks_of_a_scale_off_the_step_grid_start_at_its_min() {
-    let s = Scale { min: 3.0, max: 7.0, step: 4.0 };
+    let s = Scale { min: 3.0, max: 7.0, step: 4.0, logarithmic: false, reversed: false };
     assert_eq!(s.ticks(), vec![3.0, 7.0]);
     // Aligned scales still snap float error away.
-    let s = Scale { min: 0.0, max: 1.0, step: 0.1 };
+    let s = Scale { min: 0.0, max: 1.0, step: 0.1, logarithmic: false, reversed: false };
     assert!((s.ticks()[3] - 0.3).abs() < 1e-12 && s.ticks()[0] == 0.0);
 }
 
@@ -1609,6 +2395,41 @@ fn hundred_percent_stacked_lines_end_each_category_at_its_total() {
 }
 
 #[test]
+fn hundred_percent_axis_keeps_fixed_bounds_with_major_unit_override() {
+    let kind = ChartKind::LineStacked100;
+    let d = ChartData {
+        categories: ["Q1", "Q2"].map(String::from).to_vec(),
+        series: vec![series("A", &[1.0, 2.0], [20, 96, 130, 255], kind), series("B", &[3.0, 4.0], [25, 107, 36, 255], kind)],
+        ..Default::default()
+    };
+    let mut c = chart(kind);
+    c.format.y_axis.major_unit = Some(0.3);
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let labels = texts(&prims);
+    assert!(labels.contains(&"0%"), "{labels:?}");
+    let maximum_percent_tick = labels.iter().filter_map(|label| label.strip_suffix('%')?.parse::<u32>().ok()).max().unwrap_or_default();
+    assert!(maximum_percent_tick <= 100, "a unit override must not expand a 100% axis: {labels:?}");
+}
+
+#[test]
+fn hundred_percent_log_axis_uses_smallest_positive_stacked_share() {
+    let kind = ChartKind::LineStacked100;
+    let small_share = [20, 96, 130, 255];
+    let d = ChartData {
+        categories: ["Q1", "Q2"].map(String::from).to_vec(),
+        series: vec![series("Small", &[1.0, 2.0], small_share, kind), series("Rest", &[999_999.0, 1_999_998.0], [25, 107, 36, 255], kind)],
+        ..Default::default()
+    };
+    let mut c = chart(kind);
+    c.format.y_axis.logarithmic = true;
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Line { pts, color, width, .. } if *color == small_share && *width > 2.1 && pts.len() >= 2)),
+        "the 1-in-1,000,000 share must remain visible on a logarithmic axis"
+    );
+}
+
+#[test]
 fn two_level_categories_resolve_and_draw() {
     let years = ["2023", "", "", "2024", "", ""];
     let months = ["Oct", "Nov", "Dec", "Jan", "Feb", "Mar"];
@@ -1696,6 +2517,55 @@ fn square_category_blocks_keep_their_declared_orientation_on_ties() {
     let d = resolve(&wb, 0, &c);
     assert_eq!(d.categories, vec!["A2", "B2"]);
     assert_eq!(d.category_levels, vec![vec!["A1", "B1"]]);
+}
+
+#[test]
+fn multilevel_categories_follow_axis_reversal_and_inherit_axis_fonts() {
+    let d = ChartData {
+        categories: ["Oct", "Nov", "Dec", "Jan", "Feb", "Mar"].map(String::from).to_vec(),
+        category_levels: vec![["2023", "", "", "2024", "", ""].map(String::from).to_vec()],
+        series: vec![series("Sales", &[1., 2., 3., 4., 5., 6.], [12, 34, 56, 255], ChartKind::Line)],
+        ..Default::default()
+    };
+    for (kind, role) in [(ChartKind::Line, "x_axis"), (ChartKind::BarClustered, "y_axis")] {
+        let mut c = chart(kind);
+        let style = gridcraft_model::ChartTextFormat {
+            name: Some("DejaVu Sans".into()),
+            size: Some(12.0),
+            italic: Some(true),
+            color: Some([128, 32, 64, 255]),
+            ..Default::default()
+        };
+        c.format.text.insert(role.into(), style.clone());
+        c.format.text.insert("data_labels".into(), gridcraft_model::ChartTextFormat { size: Some(7.0), ..Default::default() });
+        for reversed in [false, true] {
+            if role == "x_axis" {
+                c.format.x_axis.reversed = reversed;
+            } else {
+                c.format.y_axis.reversed = reversed;
+            }
+            let prims = render(&c, &d, 640., 400., &ApproxMeasure);
+            assert_sane(&prims, 640., 400.);
+            let at = |label: &str| {
+                prims
+                    .iter()
+                    .find_map(|p| match p {
+                        Prim::Text { x, y, text, role: actual, format, size, color, .. } if text == label => {
+                            assert_eq!(actual, role);
+                            assert_eq!(**format, style);
+                            assert_eq!(*size, 12.0);
+                            assert_eq!(*color, [128, 32, 64, 255]);
+                            Some(if role == "x_axis" { *x } else { *y })
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let (year, first, last) = (at("2023"), at("Oct"), at("Dec"));
+            assert!(year > first.min(last) && year < first.max(last));
+            assert_eq!(at("2023") < at("2024"), (role == "x_axis") != reversed);
+        }
+    }
 }
 
 #[test]
@@ -2117,4 +2987,869 @@ fn narrow_style_9_bars_retain_visible_fill() {
         assert_eq!(narrow_bars.len(), count, "Direct unmerged path must emit all {count} bars individually for {kind:?}");
         assert!(narrow_bars.iter().all(Option::is_none), "Narrow style 9 bars must omit the 1 px white outline: {narrow_bars:?}");
     }
+}
+
+// ---------------------------------------------------------------- gradient fills
+
+/// Interpolated pure red→blue band colour (no green, red+blue ≈ 255).
+fn is_red_blue_band(color: Rgba) -> bool {
+    color[1] == 0 && color[3] == 255 && (i32::from(color[0]) + i32::from(color[2]) - 255).abs() <= 2
+}
+
+fn red_blue(angle: f32) -> gridcraft_model::ChartGradient {
+    let mut gradient = gridcraft_model::ChartGradient::two_stop([255, 0, 0, 255], [0, 0, 255, 255]);
+    gradient.angle = Some(angle);
+    gradient
+}
+
+fn gradient_bands(prims: &[Prim]) -> Vec<Rgba> {
+    prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Rect { fill: Some(fill), .. } if is_red_blue_band(*fill) => Some(*fill),
+            Prim::Polygon { fill, .. } if is_red_blue_band(*fill) => Some(*fill),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn plot_area_gradient_draws_interpolated_bands_over_the_solid_fill() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let solid = [9, 9, 9, 255];
+    c.format.plot_area.fill = Some(solid);
+    c.format.plot_area.gradient = Some(red_blue(90.0));
+    let prims = render(&c, &sample(c.kind), 480.0, 320.0, &ApproxMeasure);
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == solid)), "the solid fill is replaced");
+    let bands = gradient_bands(&prims);
+    assert!(bands.len() >= 24, "{} bands", bands.len());
+    let distinct: std::collections::BTreeSet<Rgba> = bands.iter().copied().collect();
+    assert!(distinct.len() > 10, "{} distinct colours", distinct.len());
+}
+
+#[test]
+fn series_bar_gradient_paints_every_bar() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let series_color = [20, 96, 130, 255];
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(red_blue(0.0)), ..Default::default() });
+    let data = ChartData {
+        categories: ["A", "B", "C", "D"].map(String::from).to_vec(),
+        series: vec![series("S", &[10.0, 20.0, 30.0, 40.0], series_color, c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == series_color)), "bars use bands");
+    let bands = gradient_bands(&prims);
+    assert!(bands.len() >= 24 * 4, "{} band primitives for four bars", bands.len());
+    assert!(bands.iter().any(|f| f[0] > 240) && bands.iter().any(|f| f[2] > 240));
+}
+
+#[test]
+fn area_gradient_clips_bands_to_the_strip() {
+    let mut c = chart(ChartKind::Area);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let series_color = [20, 96, 130, 255];
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(red_blue(90.0)), ..Default::default() });
+    let data = ChartData {
+        categories: ["A", "B", "C", "D"].map(String::from).to_vec(),
+        series: vec![series("S", &[10.0, 20.0, 30.0, 40.0], series_color, c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Polygon { fill, .. } if *fill == series_color)), "the area uses bands");
+    let bands = gradient_bands(&prims);
+    assert!(bands.len() >= 24, "{} band fragments", bands.len());
+    assert!(prims.iter().all(|p| match p {
+        Prim::Polygon { pts, .. } => pts.iter().all(|q| q[0].is_finite() && q[1].is_finite()),
+        _ => true,
+    }));
+}
+
+/// A peak between two sampled points must survive the strip simplification: the banded envelope
+/// reaches the same top as the solid polygon does.
+#[test]
+fn area_gradient_bands_keep_a_peak_between_sampled_points() {
+    let mut c = chart(ChartKind::Area);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let series_color = [20, 96, 130, 255];
+    let mut values = vec![10.0f64; 193];
+    values[95] = 100.0;
+    let data = ChartData {
+        categories: (0..193).map(|i| format!("C{i}")).collect(),
+        series: vec![series("S", &values, series_color, c.kind)],
+        ..Default::default()
+    };
+    let top_of = |prims: &[Prim]| {
+        prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Polygon { pts, .. } => pts.iter().map(|q| q[1]).reduce(f32::min),
+                _ => None,
+            })
+            .fold(f32::INFINITY, f32::min)
+    };
+    let solid_peak = top_of(&render(&c, &data, 800.0, 300.0, &ApproxMeasure));
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(red_blue(90.0)), ..Default::default() });
+    let band_peak = top_of(&render(&c, &data, 800.0, 300.0, &ApproxMeasure));
+    assert!(solid_peak.is_finite() && band_peak.is_finite(), "both paths drew the strip");
+    assert!(band_peak <= solid_peak + 1.0, "the bands keep the peak: {band_peak} vs {solid_peak}");
+}
+
+#[test]
+fn unrenderable_gradients_leave_the_drawing_identical() {
+    let mut base = chart(ChartKind::ColumnClustered);
+    base.title = None;
+    base.legend = LegendPos::None;
+    base.x_title = None;
+    base.y_title = None;
+    base.data_labels = false;
+    let data = sample(base.kind);
+    let baseline = render(&base, &data, 400.0, 300.0, &ApproxMeasure);
+
+    // An empty gradient (no stops) is not renderable and keeps the solid fill.
+    let mut empty = base.clone();
+    empty.format.plot_area.gradient = Some(gridcraft_model::ChartGradient::default());
+    empty.format.chart_area.gradient = Some(gridcraft_model::ChartGradient::default());
+    empty
+        .format
+        .series
+        .insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(gridcraft_model::ChartGradient::default()), ..Default::default() });
+    assert_eq!(baseline, render(&empty, &data, 400.0, 300.0, &ApproxMeasure));
+
+    // A radial path has no linear angle; it falls back to the same solid drawing.
+    let mut radial = base.clone();
+    let mut circle = red_blue(0.0);
+    circle.angle = None;
+    circle.path = Some(gridcraft_model::ChartGradientPath::Circle);
+    radial.format.plot_area.gradient = Some(circle.clone());
+    radial.format.series.insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(circle), ..Default::default() });
+    assert_eq!(baseline, render(&radial, &data, 400.0, 300.0, &ApproxMeasure));
+
+    // Text keeps its single-colour primitive: a text gradient changes nothing.
+    let mut text = base.clone();
+    text.format.text.insert("title".into(), gridcraft_model::ChartTextFormat { gradient: Some(red_blue(90.0)), ..Default::default() });
+    assert_eq!(baseline, render(&text, &data, 400.0, 300.0, &ApproxMeasure));
+}
+
+/// Interpolated pure green→yellow band colour (green stays 255, blue stays 0 as red rises).
+fn is_green_yellow_band(color: Rgba) -> bool {
+    color[1] == 255 && color[2] == 0 && color[3] == 255
+}
+
+fn green_yellow(angle: f32) -> gridcraft_model::ChartGradient {
+    let mut gradient = gridcraft_model::ChartGradient::two_stop([0, 255, 0, 255], [255, 255, 0, 255]);
+    gradient.angle = Some(angle);
+    gradient
+}
+
+fn bands_matching(prims: &[Prim], pred: fn(Rgba) -> bool) -> usize {
+    prims
+        .iter()
+        .filter(|p| match p {
+            Prim::Rect { fill: Some(fill), .. } | Prim::Polygon { fill, .. } => pred(*fill),
+            _ => false,
+        })
+        .count()
+}
+
+fn plain_column() -> (Chart, ChartData) {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let data = ChartData {
+        categories: ["A", "B", "C", "D"].map(String::from).to_vec(),
+        series: vec![series("S", &[10.0, 20.0, 30.0, 40.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    (c, data)
+}
+
+#[test]
+fn bar_point_gradient_bands_its_bar_and_ignores_the_series_fill() {
+    let (mut c, data) = plain_column();
+    let series_color = [20, 96, 130, 255];
+    c.format.point_mut(0, 1).gradient = Some(red_blue(0.0));
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    let bands = gradient_bands(&prims);
+    assert!(bands.len() > 10, "{} band primitives for one bar", bands.len());
+    let solid = prims.iter().filter(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == series_color)).count();
+    assert_eq!(solid, 3, "the other three bars keep the series fill");
+}
+
+#[test]
+fn point_solid_fill_wins_over_the_series_gradient() {
+    let (mut c, data) = plain_column();
+    let point_color = [9, 9, 9, 255];
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(red_blue(0.0)), ..Default::default() });
+    c.format.point_mut(0, 1).fill_color = Some(point_color);
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == point_color)), "the point's solid fill is painted");
+    let bands = gradient_bands(&prims);
+    assert!(bands.len() >= 24 * 3, "{} band primitives for the three un-overridden bars", bands.len());
+    assert!(bands.len() < 24 * 4, "the overridden bar is not banded: {}", bands.len());
+}
+
+#[test]
+fn point_gradient_wins_over_its_solid_fill_and_the_series_gradient() {
+    let (mut c, data) = plain_column();
+    let point_solid = [9, 9, 9, 255];
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(green_yellow(0.0)), ..Default::default() });
+    c.format.point_mut(0, 1).gradient = Some(red_blue(0.0));
+    c.format.point_mut(0, 1).fill_color = Some(point_solid);
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(
+        !prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == point_solid)),
+        "the point gradient replaces its solid fill"
+    );
+    assert!(gradient_bands(&prims).len() >= 24, "the point's own gradient is drawn");
+    let series_bands = bands_matching(&prims, is_green_yellow_band);
+    assert!(series_bands >= 24 * 3, "{series_bands} series-gradient bands for the other bars");
+    assert!(series_bands < 24 * 4, "the point bar does not keep the series gradient: {series_bands}");
+}
+
+#[test]
+fn pie_point_gradient_bands_the_slice_with_finite_polygons() {
+    let mut c = chart(ChartKind::Pie);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let data = ChartData {
+        categories: ["A".into(), "B".into()].to_vec(),
+        series: vec![series("S", &[1.0, 1.0], [20, 96, 130, 255], ChartKind::Pie)],
+        ..Default::default()
+    };
+    c.format.point_mut(0, 1).gradient = Some(red_blue(0.0));
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    let bands = gradient_bands(&prims);
+    assert!(bands.len() > 10, "{} wedge band primitives", bands.len());
+    assert!(prims.iter().any(|p| matches!(p, Prim::Wedge { .. })), "the un-overridden slice stays a solid wedge");
+    assert!(prims.iter().all(|p| match p {
+        Prim::Polygon { pts, .. } => pts.len() >= 3 && pts.iter().all(|q| q[0].is_finite() && q[1].is_finite()),
+        _ => true,
+    }));
+}
+
+#[test]
+fn unrenderable_point_gradients_leave_the_bars_identical() {
+    let (base, data) = plain_column();
+    let baseline = render(&base, &data, 400.0, 300.0, &ApproxMeasure);
+
+    let mut empty = base.clone();
+    empty.format.point_mut(0, 1).gradient = Some(gridcraft_model::ChartGradient::default());
+    assert_eq!(baseline, render(&empty, &data, 400.0, 300.0, &ApproxMeasure));
+
+    let mut radial = base.clone();
+    let mut circle = red_blue(0.0);
+    circle.angle = None;
+    circle.path = Some(gridcraft_model::ChartGradientPath::Circle);
+    radial.format.point_mut(0, 1).gradient = Some(circle);
+    assert_eq!(baseline, render(&radial, &data, 400.0, 300.0, &ApproxMeasure));
+}
+
+// ---------------------------------------------------------------- pattern fills
+
+fn pattern(name: &str) -> gridcraft_model::ChartPattern {
+    gridcraft_model::ChartPattern { preset: name.into(), foreground: [10, 20, 30, 255], background: [200, 210, 220, 255] }
+}
+
+fn pattern_lines(prims: &[Prim]) -> usize {
+    prims.iter().filter(|p| matches!(p, Prim::Line { color, .. } if *color == [10, 20, 30, 255])).count()
+}
+
+fn pattern_polygons(prims: &[Prim]) -> usize {
+    prims.iter().filter(|p| matches!(p, Prim::Polygon { fill, .. } if *fill == [10, 20, 30, 255])).count()
+}
+
+#[test]
+fn horz_pattern_draws_more_than_five_line_prims() {
+    let (mut c, data) = plain_column();
+    c.format.plot_area.pattern = Some(pattern("horz"));
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(pattern_lines(&prims) > 5, "{} horizontal pattern lines", pattern_lines(&prims));
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == [200, 210, 220, 255])),
+        "the pattern paints its background"
+    );
+}
+
+#[test]
+fn pct50_dots_are_denser_than_pct5() {
+    let (mut dense, data) = plain_column();
+    dense.format.plot_area.pattern = Some(pattern("pct50"));
+    let dense = pattern_polygons(&render(&dense, &data, 400.0, 300.0, &ApproxMeasure));
+
+    let (mut sparse, _) = plain_column();
+    sparse.format.plot_area.pattern = Some(pattern("pct5"));
+    let sparse = pattern_polygons(&render(&sparse, &data, 400.0, 300.0, &ApproxMeasure));
+
+    assert!(sparse > 5, "{sparse} pct5 dots");
+    assert!(dense > sparse * 2, "pct50 has {dense} dots, pct5 has {sparse}");
+}
+
+/// DrawingML defines `pctN` by the share of the surface its foreground paints, not by a sparse
+/// lattice of fixed dots.
+#[test]
+fn pct_presets_cover_the_surface_they_declare() {
+    fn shoelace(pts: &[[f32; 2]]) -> f32 {
+        (0..pts.len())
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum::<f32>()
+            .abs()
+            / 2.0
+    }
+    let coverage = |preset: &str| {
+        let (mut c, data) = plain_column();
+        c.format.plot_area.pattern = Some(pattern(preset));
+        let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+        let surface = prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Rect { w, h, fill: Some(fill), .. } if *fill == [200, 210, 220, 255] => Some(*w * *h),
+                _ => None,
+            })
+            .expect("the pattern paints its background");
+        let foreground: f32 = prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Polygon { pts, fill, .. } if *fill == [10, 20, 30, 255] => Some(shoelace(pts)),
+                Prim::Polygon { pts, fill, .. } if *fill == [200, 210, 220, 255] => Some(-shoelace(pts)),
+                _ => None,
+            })
+            .sum();
+        foreground / surface
+    };
+    let (light, mid, dense) = (coverage("pct10"), coverage("pct50"), coverage("pct90"));
+    assert!((light - 0.10).abs() < 0.06, "pct10 covers {light}");
+    assert!((mid - 0.50).abs() < 0.10, "pct50 covers {mid}");
+    assert!((dense - 0.90).abs() < 0.10, "pct90 covers {dense}");
+    assert!(light < mid && mid < dense, "coverage rises with the preset: {light}, {mid}, {dense}");
+}
+
+/// A pattern whose background equals the series colour must survive the series recolouring pass:
+/// the fragments describe the pattern, not the solid fill that `fill_color` replaces.
+#[test]
+fn an_area_pattern_is_not_recoloured_by_the_series_fill() {
+    let mut c = chart(ChartKind::Area);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let series_color = [20, 96, 130, 255];
+    let mut fill = pattern("horz");
+    fill.background = series_color;
+    fill.foreground = [255, 255, 255, 255];
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { pattern: Some(fill), fill_color: Some([255, 0, 0, 255]), ..Default::default() });
+    let data = ChartData {
+        categories: ["A", "B", "C", "D"].map(String::from).to_vec(),
+        series: vec![series("S", &[10.0, 20.0, 30.0, 40.0], series_color, c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(prims.iter().any(|p| matches!(p, Prim::Line { color, .. } if *color == [255, 255, 255, 255])), "the pattern lines keep their colour");
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Polygon { fill, .. } if *fill == series_color)),
+        "the pattern background keeps the series colour it was painted with"
+    );
+    assert!(
+        !prims.iter().any(|p| matches!(p, Prim::Polygon { fill, .. } | Prim::Rect { fill: Some(fill), .. } if *fill == [255, 0, 0, 255])),
+        "the pattern wins over the fill colour"
+    );
+}
+
+#[test]
+fn pattern_beats_a_gradient_on_the_same_surface() {
+    let (mut c, data) = plain_column();
+    c.format.plot_area.pattern = Some(pattern("horz"));
+    c.format.plot_area.gradient = Some(red_blue(0.0));
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(gradient_bands(&prims).is_empty(), "the gradient is not banded");
+    assert!(pattern_lines(&prims) > 5, "the pattern is drawn instead");
+}
+
+#[test]
+fn point_pattern_draws_over_its_bar_and_suppresses_the_series_fill() {
+    let (mut c, data) = plain_column();
+    let series_color = [20, 96, 130, 255];
+    c.format.point_mut(0, 1).pattern = Some(pattern("horz"));
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(pattern_lines(&prims) > 5, "{} horizontal pattern lines", pattern_lines(&prims));
+    let solid = prims.iter().filter(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == series_color)).count();
+    assert_eq!(solid, 3, "the patterned bar replaces its series fill");
+}
+
+#[test]
+fn point_pattern_beats_its_point_gradient() {
+    let (mut c, data) = plain_column();
+    c.format.point_mut(0, 1).gradient = Some(red_blue(0.0));
+    c.format.point_mut(0, 1).pattern = Some(pattern("horz"));
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(pattern_lines(&prims) > 5, "the point's pattern is drawn");
+    assert!(gradient_bands(&prims).is_empty(), "the point's gradient is not banded");
+}
+
+#[test]
+fn unrenderable_point_patterns_leave_the_bars_identical() {
+    let (base, data) = plain_column();
+    let baseline = render(&base, &data, 400.0, 300.0, &ApproxMeasure);
+    let mut unknown = base.clone();
+    unknown.format.point_mut(0, 1).pattern = Some(gridcraft_model::ChartPattern { preset: "notAPreset".into(), ..Default::default() });
+    assert_eq!(baseline, render(&unknown, &data, 400.0, 300.0, &ApproxMeasure));
+}
+
+#[test]
+fn area_pattern_fragments_stay_inside_the_plot() {
+    let mut c = chart(ChartKind::Area);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let plot_color = [1, 2, 3, 255];
+    c.format.plot_area.fill = Some(plot_color);
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { pattern: Some(pattern("diagCross")), ..Default::default() });
+    let data = ChartData {
+        categories: ["A", "B", "C", "D"].map(String::from).to_vec(),
+        series: vec![series("S", &[10.0, 20.0, 30.0, 40.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(pattern_lines(&prims) + pattern_polygons(&prims) > 5, "the area is patterned");
+    let (px, py, pw, ph) = prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Rect { x, y, w, h, fill: Some(fill), .. } if *fill == plot_color => Some((*x, *y, *w, *h)),
+            _ => None,
+        })
+        .expect("plot bounds");
+    let inside = |q: &[f32; 2]| q[0] >= px - 0.5 && q[0] <= px + pw + 0.5 && q[1] >= py - 0.5 && q[1] <= py + ph + 0.5;
+    for p in &prims {
+        if let Prim::Line { color, pts, .. } = p
+            && *color == [10, 20, 30, 255]
+        {
+            assert!(pts.iter().all(inside), "{q:?}", q = pts);
+        }
+        if let Prim::Polygon { fill, pts, .. } = p
+            && *fill == [10, 20, 30, 255]
+        {
+            assert!(pts.iter().all(inside), "{q:?}", q = pts);
+        }
+    }
+}
+
+#[test]
+fn pie_pattern_motifs_are_clipped_to_the_slice() {
+    let mut c = chart(ChartKind::Pie);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let data = ChartData {
+        categories: ["A".into(), "B".into()].to_vec(),
+        series: vec![series("S", &[1.0, 1.0], [20, 96, 130, 255], ChartKind::Pie)],
+        ..Default::default()
+    };
+    // The same layout without patterns gives each slice's centre, radii and angles.
+    let solid = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    let wedges: Vec<_> = solid
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Wedge { cx, cy, r_outer, r_inner, a0, a1, .. } => Some((*cx, *cy, *r_outer, *r_inner, *a0, *a1)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wedges.len(), 2, "two slices");
+    let colors = [[10, 20, 30, 255], [200, 30, 40, 255]];
+    for (j, color) in colors.iter().enumerate() {
+        c.format.point_mut(0, j as u16).pattern =
+            Some(gridcraft_model::ChartPattern { preset: "diagCross".into(), foreground: *color, background: [255, 255, 255, 255] });
+    }
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    for color in colors {
+        let motifs =
+            prims.iter().filter(|p| matches!(p, Prim::Line { color: actual, .. } | Prim::Polygon { fill: actual, .. } if *actual == color)).count();
+        assert!(motifs > 5, "{color:?} motifs: {motifs}");
+    }
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Wedge { fill, .. } if *fill == [20, 96, 130, 255])), "the palette wedge is replaced");
+    // Each slice's motifs stay inside its own sector, never in the other slice.
+    for (j, color) in colors.iter().enumerate() {
+        let (cx, cy, r_outer, r_inner, a0, a1) = wedges[j];
+        for p in &prims {
+            let pts: &[[f32; 2]] = match p {
+                Prim::Line { color: actual, pts, .. } if actual == color => pts,
+                Prim::Polygon { fill: actual, pts, .. } if actual == color => pts,
+                _ => continue,
+            };
+            for q in pts {
+                let (dx, dy) = (q[0] - cx, q[1] - cy);
+                let radius = (dx * dx + dy * dy).sqrt();
+                assert!(radius <= r_outer + 0.5, "{q:?} is outside slice {j}'s radius");
+                assert!(radius >= r_inner - 0.5, "{q:?} is inside slice {j}'s hole");
+                let angle = dx.atan2(-dy).rem_euclid(std::f32::consts::TAU);
+                // A clipped motif can touch the shared radial edge exactly; that boundary belongs
+                // to both slices and is not a point inside the other slice.
+                let at_edge = |edge: f32| {
+                    let delta = (angle - edge).rem_euclid(std::f32::consts::TAU);
+                    delta.min(std::f32::consts::TAU - delta) < 0.02
+                };
+                let on_slice = (if a0 <= a1 { angle >= a0 - 0.01 && angle <= a1 + 0.01 } else { angle >= a0 - 0.01 || angle <= a1 + 0.01 })
+                    || at_edge(a0)
+                    || at_edge(a1);
+                assert!(on_slice, "{q:?} at {angle} is outside slice {j}'s sector {a0}..{a1}");
+            }
+        }
+    }
+}
+
+#[test]
+fn slice_point_pattern_replaces_the_slice_and_beats_its_point_gradient() {
+    for kind in [ChartKind::Pie, ChartKind::Doughnut] {
+        let mut c = chart(kind);
+        c.title = None;
+        c.legend = LegendPos::None;
+        c.x_title = None;
+        c.y_title = None;
+        c.data_labels = false;
+        let data = ChartData {
+            categories: ["A".into(), "B".into()].to_vec(),
+            series: vec![series("S", &[1.0, 1.0], [20, 96, 130, 255], kind)],
+            ..Default::default()
+        };
+        c.format.point_mut(0, 1).gradient = Some(red_blue(0.0));
+        c.format.point_mut(0, 1).pattern = Some(pattern("horz"));
+        let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+        assert!(pattern_lines(&prims) > 5, "{kind:?}: {} pattern lines", pattern_lines(&prims));
+        assert!(gradient_bands(&prims).is_empty(), "{kind:?}: the point pattern beats the point gradient");
+    }
+}
+
+#[test]
+fn unknown_patterns_leave_the_drawing_identical() {
+    let (base, data) = plain_column();
+    let baseline = render(&base, &data, 400.0, 300.0, &ApproxMeasure);
+    let mut unknown = base.clone();
+    unknown.format.plot_area.pattern = Some(gridcraft_model::ChartPattern { preset: "notAPreset".into(), ..Default::default() });
+    assert_eq!(baseline, render(&unknown, &data, 400.0, 300.0, &ApproxMeasure));
+}
+
+// ---------------------------------------------------------------- legend surface, display units, data labels
+
+#[test]
+fn axis_display_units_scale_tick_labels_and_name_the_unit() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    let data = ChartData {
+        categories: ["A", "B", "C"].map(String::from).to_vec(),
+        series: vec![series("North", &[12000.0, 23000.0, 31000.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    let plain = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert!(texts(&plain).contains(&"$5,000"), "unscaled labels stay: {:?}", texts(&plain));
+
+    c.format.y_axis.display_unit = Some(1000.0);
+    c.format.y_axis.display_unit_label = true;
+    let scaled = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let labels: Vec<_> = scaled
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, role, .. } if role == "y_axis" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.iter().all(|t| !t.contains("5,000")), "tick labels are divided: {labels:?}");
+    assert!(labels.contains(&"Thousands"), "unit label is drawn: {labels:?}");
+    assert!(labels.contains(&"$5"), "5000 is shown as 5: {labels:?}");
+}
+
+#[test]
+fn horizontal_value_axis_shows_its_display_unit() {
+    let mut c = chart(ChartKind::BarClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.format.x_axis.display_unit = Some(1_000_000.0);
+    c.format.x_axis.display_unit_label = true;
+    let data = ChartData {
+        categories: ["A", "B"].map(String::from).to_vec(),
+        series: vec![series("North", &[2_000_000.0, 3_000_000.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let labels: Vec<_> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, role, .. } if role == "x_axis" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.contains(&"Millions"), "{labels:?}");
+    assert!(labels.iter().any(|t| t.starts_with('$') && t.ends_with('2')), "{labels:?}");
+}
+
+#[test]
+fn data_label_options_compose_content_and_number_format() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(ChartDataLabels {
+        show_value: true,
+        show_series_name: true,
+        show_category_name: true,
+        separator: Some(" | ".into()),
+        number_format: Some("0.0".into()),
+        ..Default::default()
+    });
+    let data = ChartData {
+        categories: ["Q1", "Q2"].map(String::from).to_vec(),
+        series: vec![series("North", &[12000.0, 23000.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let labels: Vec<_> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, role, .. } if role == "data_labels" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.contains(&"12000.0 | North | Q1"), "{labels:?}");
+    assert!(labels.contains(&"23000.0 | North | Q2"), "{labels:?}");
+}
+
+#[test]
+fn data_label_text_and_fill_style_are_applied() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(ChartDataLabels {
+        fill: ChartSurface { fill: Some([9, 8, 7, 255]), border: Some([4, 5, 6, 255]), border_width: Some(1.0), ..Default::default() },
+        text: gridcraft_model::ChartTextFormat { size: Some(7.0), color: Some([1, 2, 3, 255]), bold: Some(true), ..Default::default() },
+        ..Default::default()
+    });
+    let data = ChartData {
+        categories: ["Q1"].map(String::from).to_vec(),
+        series: vec![series("North", &[12000.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some([9, 8, 7, 255]), stroke: Some(([4, 5, 6, 255], 1.0)), .. })), "label fill box");
+    assert!(
+        prims.iter().any(
+            |p| matches!(p, Prim::Text { role, size, color, bold, .. } if role == "data_labels" && *size == 7.0 && *color == [1, 2, 3, 255] && *bold)
+        ),
+        "label text style"
+    );
+}
+
+#[test]
+fn pie_percentage_and_position_options_move_the_label() {
+    let mut c = chart(ChartKind::Pie);
+    c.title = None;
+    c.legend = LegendPos::None;
+    let data = ChartData {
+        categories: ["A", "B"].map(String::from).to_vec(),
+        series: vec![series("Share", &[50.0, 50.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    c.format.data_label_options = Some(ChartDataLabels { show_percentage: true, ..Default::default() });
+    let centered = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    c.format.data_label_options = Some(ChartDataLabels { show_percentage: true, position: Some("outsideEnd".into()), ..Default::default() });
+    let outside = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    let (cx, cy) = centered
+        .iter()
+        .find_map(|p| match p {
+            Prim::Wedge { cx, cy, .. } => Some((*cx, *cy)),
+            _ => None,
+        })
+        .expect("pie centre");
+    let label_distance = |prims: &[Prim]| {
+        let (x, y) = prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Text { x, y, role, text, .. } if role == "data_labels" && text.contains("50.0%") => Some((*x, *y)),
+                _ => None,
+            })
+            .expect("percentage label");
+        ((x - cx).powi(2) + (y - cy).powi(2)).sqrt()
+    };
+    let inner = label_distance(&centered);
+    let outer = label_distance(&outside);
+    assert!(outer > inner + 1.0, "outsideEnd moves the label away from the slice centre: {inner} -> {outer}");
+}
+
+#[test]
+fn legend_surface_fill_is_painted_behind_the_entries() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.legend = LegendPos::Bottom;
+    let data = sample(ChartKind::ColumnClustered);
+    let plain = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert!(!plain.iter().any(|p| matches!(p, Prim::Rect { fill: Some([9, 8, 7, 255]), .. })));
+
+    c.format.legend = ChartSurface { fill: Some([9, 8, 7, 255]), border: Some([4, 5, 6, 255]), border_width: Some(1.0), ..Default::default() };
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let fill_at = prims
+        .iter()
+        .position(|p| matches!(p, Prim::Rect { fill: Some([9, 8, 7, 255]), stroke: Some(([4, 5, 6, 255], 1.0)), .. }))
+        .expect("legend fill rectangle");
+    let first_legend_text = prims.iter().position(|p| matches!(p, Prim::Text { role, .. } if role == "legend")).expect("legend text");
+    assert!(fill_at < first_legend_text, "the fill sits behind the entries");
+}
+
+#[test]
+fn explicit_default_label_options_keep_the_previous_output() {
+    let c = chart(ChartKind::ColumnClustered);
+    let data = sample(ChartKind::ColumnClustered);
+    let baseline = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+
+    let mut explicit = c.clone();
+    explicit.format.data_label_options = Some(ChartDataLabels::default());
+    assert_eq!(baseline, render(&explicit, &data, 640.0, 400.0, &ApproxMeasure));
+
+    let mut units = c.clone();
+    units.format.y_axis.display_unit = None;
+    units.format.y_axis.display_unit_label = false;
+    assert_eq!(baseline, render(&units, &data, 640.0, 400.0, &ApproxMeasure));
+}
+
+/// The data-label texts drawn for a chart, in drawing order.
+fn data_labels(prims: &[Prim]) -> Vec<&str> {
+    prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, role, .. } if role == "data_labels" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn points(map: impl IntoIterator<Item = (u16, ChartPointLabels)>) -> ChartDataLabels {
+    ChartDataLabels { number_format: Some("0".into()), points: map.into_iter().collect(), ..Default::default() }
+}
+
+fn column_data() -> ChartData {
+    ChartData {
+        categories: ["A", "B", "C"].map(String::from).to_vec(),
+        series: vec![series("North", &[10.0, 20.0, 30.0], [20, 96, 130, 255], ChartKind::ColumnClustered)],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn deleted_point_label_is_not_drawn() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(points([(1, ChartPointLabels { delete: true, ..Default::default() })]));
+    let prims = render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure);
+    assert_eq!(data_labels(&prims), ["10", "30"]);
+}
+
+#[test]
+fn point_flags_replace_the_chart_wide_parts() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(points([(
+        1,
+        ChartPointLabels { show_value: Some(false), show_series_name: Some(true), show_category_name: Some(true), ..Default::default() },
+    )]));
+    let prims = render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure);
+    assert_eq!(data_labels(&prims), ["10", "North, B", "30"]);
+}
+
+#[test]
+fn point_number_format_position_and_fill_override_the_chart() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(points([(
+        0,
+        ChartPointLabels {
+            number_format: Some("0.00".into()),
+            position: Some("center".into()),
+            fill: ChartSurface { fill: Some([9, 8, 7, 255]), ..Default::default() },
+            ..Default::default()
+        },
+    )]));
+    let prims = render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure);
+    assert_eq!(data_labels(&prims), ["10.00", "20", "30"]);
+    assert!(prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some([9, 8, 7, 255]), .. })), "per-point label backdrop");
+    let y = prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Text { text, role, y, .. } if role == "data_labels" && text == "10.00" => Some(*y),
+            _ => None,
+        })
+        .expect("point label");
+    let mut plain = c.clone();
+    plain.format.data_label_options = Some(points([(0, ChartPointLabels { number_format: Some("0.00".into()), ..Default::default() })]));
+    let plain_y = render(&plain, &column_data(), 640.0, 400.0, &ApproxMeasure)
+        .iter()
+        .find_map(|p| match p {
+            Prim::Text { text, role, y, .. } if role == "data_labels" && text == "10.00" => Some(*y),
+            _ => None,
+        })
+        .expect("plain point label");
+    assert_ne!(y, plain_y, "the point position moves its label");
+}
+
+#[test]
+fn legend_key_swatch_is_drawn_before_the_label_text() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(ChartDataLabels { show_legend_key: true, ..points([]) });
+    let swatch = |prims: &[Prim]| {
+        prims.iter().filter(|p| matches!(p, Prim::Rect { w, h, fill: Some([20, 96, 130, 255]), .. } if (w - h).abs() < 0.01 && *w < 10.0)).count()
+    };
+    let prims = render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure);
+    assert_eq!(swatch(&prims), 3, "one swatch per label");
+    let text_at = prims.iter().position(|p| matches!(p, Prim::Text { text, role, .. } if role == "data_labels" && text == "10")).unwrap();
+    let swatch_at =
+        prims.iter().position(|p| matches!(p, Prim::Rect { w, h, fill: Some([20, 96, 130, 255]), .. } if (w - h).abs() < 0.01 && *w < 10.0)).unwrap();
+    assert!(swatch_at < text_at, "the swatch precedes its text");
+
+    // A point can turn the swatch off while the chart-wide flag stays on.
+    c.format.data_label_options =
+        Some(ChartDataLabels { show_legend_key: true, ..points([(2, ChartPointLabels { show_legend_key: Some(false), ..Default::default() })]) });
+    assert_eq!(swatch(&render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure)), 2);
+}
+
+#[test]
+fn empty_point_map_keeps_the_previous_output() {
+    let c = chart(ChartKind::ColumnClustered);
+    let data = sample(ChartKind::ColumnClustered);
+    let baseline = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let mut explicit = c.clone();
+    explicit.format.data_label_options = Some(ChartDataLabels::default());
+    assert_eq!(baseline, render(&explicit, &data, 640.0, 400.0, &ApproxMeasure));
 }

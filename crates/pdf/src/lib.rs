@@ -861,6 +861,36 @@ impl Page {
         self.op(&s);
     }
 
+    /// Several closed contours painted as one region: filled with the even-odd rule, so a contour
+    /// inside another one (a preset's hole) stays empty instead of being painted over.
+    ///
+    /// `polygon` paints a single contour; this is its compound form, used for `donut`, `frame` and
+    /// `noSmoking`, whose inner boundary is still stroked.
+    pub fn compound(&mut self, contours: &[&[[f32; 2]]], fill: Option<Rgb>, stroke: Option<(Rgb, f32)>) {
+        let contours: Vec<&[[f32; 2]]> = contours.iter().copied().filter(|pts| pts.len() >= 2 && pts.iter().all(|p| finite(p))).collect();
+        if contours.is_empty() || (fill.is_none() && stroke.is_none()) || self.full() {
+            return;
+        }
+        let mut s = String::new();
+        if let Some(f) = fill {
+            self.set_fill(&mut s, f);
+        }
+        if let Some((c, w)) = stroke {
+            self.set_stroke(&mut s, c, w, "", JOIN_ROUND);
+        }
+        for pts in &contours {
+            self.path(&mut s, pts, true);
+            s.push(' ');
+        }
+        // The `*` variants fill and stroke by the even-odd rule.
+        s.push_str(match (fill.is_some(), stroke.is_some()) {
+            (true, true) => "B*",
+            (true, false) => "f*",
+            _ => "S",
+        });
+        self.op(&s);
+    }
+
     /// A circle approximated by four cubic Béziers.
     pub fn circle(&mut self, cx: f32, cy: f32, r: f32, fill: Option<Rgb>, stroke: Option<(Rgb, f32)>) {
         if !extent(r) || !finite(&[cx, cy]) || (fill.is_none() && stroke.is_none()) || self.full() {

@@ -337,8 +337,68 @@ pub(crate) fn altgr_text(ctx: &egui::Context, m: Modifiers, mac: bool) -> bool {
     !mac && m.alt && m.ctrl && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_))))
 }
 
+fn chart_selection_elements(chart: &gridcraft_engine::model::Chart) -> Vec<crate::chartview::ChartElement> {
+    use crate::chartview::ChartElement;
+    use gridcraft_engine::model::{ChartKind, LegendPos};
+    let mut elements = vec![ChartElement::ChartArea, ChartElement::PlotArea];
+    if chart.title.is_some() {
+        elements.push(ChartElement::Title);
+    }
+    let has_axes = !matches!(chart.kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst);
+    if has_axes {
+        elements.extend([ChartElement::XAxis, ChartElement::YAxis]);
+        if chart.x_title.is_some() {
+            elements.push(ChartElement::XAxisTitle);
+        }
+        if chart.y_title.is_some() {
+            elements.push(ChartElement::YAxisTitle);
+        }
+        if chart.gridlines || chart.format.vertical_gridlines {
+            elements.push(ChartElement::Gridlines);
+        }
+    }
+    if chart.legend != LegendPos::None {
+        elements.push(ChartElement::Legend);
+    }
+    if chart.data_labels {
+        elements.push(ChartElement::DataLabels);
+    }
+    if chart.series.iter().any(|series| series.trendlines.iter().any(|trend| trend.display_equation || trend.display_r_squared)) {
+        elements.push(ChartElement::TrendlineText);
+    }
+    elements.extend((0..chart.series.len()).map(ChartElement::Series));
+    elements
+}
+
+/// The pane's Current Selection combo is the accessible control for the chosen chart element:
+/// its selected text names the element, so focusing it also announces the change to screen readers.
+fn chart_selection_focus(ctx: &egui::Context, id: u32) {
+    let target = ctx
+        .data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("chart_current_selection_id", id))))
+        .unwrap_or_else(|| egui::Id::unique(("chart_current_selection", id)));
+    ctx.memory_mut(|memory| memory.request_focus(target));
+}
 /// Handles a key press in the grid. Returns whether it was a shortcut.
 pub(crate) fn dispatch(app: &mut SheetApp, ctx: &egui::Context, key: Key, physical: Option<Key>, m: Modifiers, geo: &Geo, sh: &Sheet) -> bool {
+    if !m.ctrl
+        && !m.command
+        && !m.alt
+        && !m.shift
+        && matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown)
+        && let Some(id) = app.selected_chart()
+        && let Some(chart) = sh.charts.iter().find(|c| c.id == id)
+    {
+        let elements = chart_selection_elements(chart);
+        let current = crate::chartview::selected_element(ctx, id);
+        let at = elements.iter().position(|e| *e == current).unwrap_or(0);
+        let forward = matches!(key, Key::ArrowRight | Key::ArrowDown);
+        let at = if forward { (at + 1) % elements.len() } else { (at + elements.len() - 1) % elements.len() };
+        if let Some(element) = elements.get(at) {
+            crate::chartview::select_element(ctx, id, *element);
+        }
+        chart_selection_focus(ctx, id);
+        return true;
+    }
     let mac = ctx.os() == egui::os::OperatingSystem::Mac;
     if altgr_text(ctx, m, mac) {
         return false;
@@ -427,4 +487,47 @@ fn extend(app: &mut SheetApp, anchor: CellRef, active: CellRef, to: CellRef) {
     }
     app.grid.ensure_visible = true;
     app.grid.reveal_moving_end = true;
+}
+
+#[cfg(test)]
+mod chart_cycle_tests {
+    use super::*;
+
+    #[test]
+    fn chart_element_cycle_only_contains_existing_elements() {
+        let chart = gridcraft_engine::model::Chart {
+            id: 1,
+            kind: gridcraft_engine::model::ChartKind::ColumnClustered,
+            anchor: Default::default(),
+            title: None,
+            series: vec![Default::default()],
+            legend: gridcraft_engine::model::LegendPos::None,
+            data_labels: false,
+            data_table: None,
+            gridlines: false,
+            style: 2,
+            hole_size: 75,
+            first_slice_angle: 0,
+            x_title: None,
+            y_title: None,
+            source: None,
+            by_rows: false,
+            pivot: None,
+            format: Default::default(),
+        };
+        let elements = chart_selection_elements(&chart);
+        assert!(!elements.contains(&crate::chartview::ChartElement::Title));
+        assert!(!elements.contains(&crate::chartview::ChartElement::Legend));
+        assert!(!elements.contains(&crate::chartview::ChartElement::DataLabels));
+        assert!(!elements.contains(&crate::chartview::ChartElement::Gridlines));
+        assert!(elements.contains(&crate::chartview::ChartElement::Series(0)));
+    }
+    #[test]
+    fn chart_selection_shortcut_focuses_the_current_selection_combo() {
+        let ctx = egui::Context::default();
+        let widget = egui::Id::unique("the pane combo");
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("chart_current_selection_id", 7)), widget));
+        chart_selection_focus(&ctx, 7);
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(widget));
+    }
 }

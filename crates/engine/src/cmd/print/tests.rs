@@ -153,6 +153,93 @@ fn pdf_export_rotates_a_shape_outline_and_its_text() {
     assert_ne!(red_path(&upright), red_path(&turned), "the rectangle's printed outline is rotated");
     assert!(turned.contains("0 -1 1 0") && turned.contains("(TURNED) Tj"), "shape text uses the rotation matrix: {turned}");
 }
+
+/// The vertices of the first path filled with `fill` on `page`, in PDF coordinates.
+fn filled_path(page: &str, fill: &str) -> Vec<[f32; 2]> {
+    let start = page.find(fill).expect("the shape's fill colour") + fill.len();
+    let end = page[start..].find(" B").expect("a filled and stroked path") + start;
+    // Path operators share one content line: pairs of coordinates followed by `m` or `l`.
+    let tokens: Vec<&str> = page[start..end].split_whitespace().collect();
+    tokens.windows(3).filter(|w| matches!(w[2], "m" | "l")).filter_map(|w| Some([w[0].parse().ok()?, w[1].parse().ok()?])).collect()
+}
+
+/// `preset`'s geometry in the box `actual` fills, with the page's y flip undone.
+fn expected_preset_points(preset: gridcraft_shapes::ShapePreset, actual: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let min_x = actual.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+    let max_x = actual.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+    let top = actual.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+    let bottom = actual.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+    let paths = gridcraft_shapes::geometry(preset, max_x - min_x, top - bottom);
+    assert_eq!(paths.len(), 1, "{preset:?} is one closed path");
+    paths[0].points.iter().map(|[x, y]| [min_x + x, top - y]).collect()
+}
+
+fn assert_close(actual: &[[f32; 2]], expected: &[[f32; 2]]) {
+    assert_eq!(actual.len(), expected.len(), "{actual:?} vs {expected:?}");
+    for (a, e) in actual.iter().zip(expected) {
+        assert!((a[0] - e[0]).abs() < 0.02 && (a[1] - e[1]).abs() < 0.02, "{actual:?} vs {expected:?}");
+    }
+}
+
+#[test]
+fn preset_star_prints_its_shared_geometry() {
+    let mut s = s();
+    s.execute("insert.shape", json!({"preset": "star5", "at": "A1", "width": 120, "height": 120, "fill": "#FF0000", "line": "#0000FF"})).unwrap();
+    let page = pdf_pages(&mut s).remove(0);
+    let points = filled_path(&page, "1 0 0 rg");
+    // Ten alternating outer and inner vertices, starting at the top point.
+    assert_eq!(points.len(), 10);
+    let expected = expected_preset_points(gridcraft_shapes::ShapePreset::Star5, &points);
+    assert_close(&points, &expected);
+    let cx = points.iter().map(|p| p[0]).sum::<f32>() / points.len() as f32;
+    let top = points[0];
+    assert!((top[0] - cx).abs() < 0.02, "the star starts at its top point: {top:?}");
+}
+
+#[test]
+fn preset_donut_prints_one_compound_path() {
+    let mut s = s();
+    s.execute("insert.shape", json!({"preset": "donut", "at": "A1", "width": 120, "height": 120, "fill": "#FF0000", "line": "#0000FF"})).unwrap();
+    let page = pdf_pages(&mut s).remove(0);
+    // One even-odd path for both contours: the inner one leaves the page beneath the donut visible
+    // instead of being painted over with the fill.
+    let start = page.find("1 0 0 rg").expect("the shape's fill colour") + "1 0 0 rg".len();
+    let end = page[start..].find("B*").expect("an even-odd fill and stroke") + start;
+    assert_eq!(page[start..end].matches('h').count(), 2, "the outline and its hole share one path: {}", &page[start..end]);
+    assert_eq!(filled_path(&page, "1 0 0 rg").len(), 80, "both 40-vertex ellipses, in one path");
+}
+
+#[test]
+fn preset_flowchart_decision_prints_a_diamond() {
+    let mut s = s();
+    s.execute("insert.shape", json!({"preset": "flowChartDecision", "at": "B2", "width": 100, "height": 60, "fill": "#FF0000", "line": "#0000FF"}))
+        .unwrap();
+    let page = pdf_pages(&mut s).remove(0);
+    let points = filled_path(&page, "1 0 0 rg");
+    assert_eq!(points.len(), 4);
+    let expected = expected_preset_points(gridcraft_shapes::ShapePreset::FlowChartDecision, &points);
+    assert_close(&points, &expected);
+    // The four vertices are the edge midpoints of the shape's box.
+    let (min_x, max_x) =
+        (expected.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min), expected.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max));
+    let (top, bottom) =
+        (expected.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max), expected.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min));
+    let mid_x = (min_x + max_x) / 2.0;
+    let mid_y = (top + bottom) / 2.0;
+    assert_close(&points, &[[mid_x, top], [max_x, mid_y], [mid_x, bottom], [min_x, mid_y]]);
+}
+
+#[test]
+fn legacy_triangle_outline_is_unchanged() {
+    let mut s = s();
+    s.execute("insert.shape", json!({"kind": "triangle", "at": "A1", "width": 120, "height": 90, "fill": "#FF0000", "line": "#0000FF"})).unwrap();
+    let page = pdf_pages(&mut s).remove(0);
+    let points = filled_path(&page, "1 0 0 rg");
+    assert_eq!(points.len(), 3);
+    let (min_x, max_x) = (points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min), points.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max));
+    let (top, bottom) = (points.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max), points.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min));
+    assert_close(&points, &[[(min_x + max_x) / 2.0, top], [max_x, bottom], [min_x, bottom]]);
+}
 #[test]
 fn arabic_with_characters_its_font_lacks_still_exports() {
     let mut s = s();
@@ -785,6 +872,51 @@ fn rich_sheet_renders() {
     assert!(pages >= 1);
     assert!(contains(&pdf, "(Merged) Tj"));
     assert!(contains(&pdf, "(A long piece of text that overflows into neighbours) Tj"));
+}
+
+#[test]
+fn a_chart_picture_fill_prints_as_one_image() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Qty", "Sold"], ["Apples", 3]]})).unwrap();
+    s.execute("insert.chart", json!({"range": "A1:B2", "type": "column"})).unwrap();
+    let (plain, _) = pdf_of(&mut s, json!({}));
+    assert!(!contains(&plain, "/Subtype /Image"), "a chart without a picture fill embeds no picture");
+
+    // A 1×1 opaque-red PNG, at half opacity.
+    let red = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg==";
+    s.execute("chart.set", json!({"format": {"series": {"0": {"picture": {"data": red, "mime": "image/png", "alpha": 50}}}}})).unwrap();
+    let (with, _) = pdf_of(&mut s, json!({}));
+    let text = String::from_utf8_lossy(&with);
+    // The picture and the soft mask that carries its alpha are both image objects.
+    assert_eq!(text.matches("/Subtype /Image").count(), 2, "{text}");
+    assert!(text.contains("/SMask"), "half opacity becomes a soft mask: {text}");
+}
+
+#[test]
+fn a_polygon_clipped_chart_picture_prints_through_a_soft_mask() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Fruit", "Qty"], ["Apples", 3], ["Pears", 5]]})).unwrap();
+    s.execute("insert.chart", json!({"range": "A1:B3", "type": "pie"})).unwrap();
+    // A 1×1 opaque-red PNG; the wedge polygon is the only thing that can make it translucent.
+    let red = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg==";
+    s.execute("chart.set", json!({"format": {"series": {"0": {"picture": {"data": red, "mime": "image/png"}}}}})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("/Subtype /Image"), "the wedge pictures are embedded: {text}");
+    assert!(text.contains("/SMask"), "the wedge polygon masks the picture into a soft mask: {text}");
+}
+
+#[test]
+fn an_unclipped_opaque_chart_picture_prints_without_a_mask() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Qty", "Sold"], ["Apples", 3]]})).unwrap();
+    s.execute("insert.chart", json!({"range": "A1:B2", "type": "column"})).unwrap();
+    let red = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg==";
+    s.execute("chart.set", json!({"format": {"series": {"0": {"picture": {"data": red, "mime": "image/png"}}}}})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    let text = String::from_utf8_lossy(&pdf);
+    assert_eq!(text.matches("/Subtype /Image").count(), 1, "one opaque picture, no mask: {text}");
+    assert!(!text.contains("/SMask"), "a bar picture is a rectangle and needs no mask: {text}");
 }
 
 #[test]

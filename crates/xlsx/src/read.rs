@@ -58,6 +58,9 @@ pub struct Ctx<'a> {
     /// The current sheet's charts read from chart parts: (model chart id, chart part name). Their
     /// original XML is kept for saving (see `passthrough`).
     pub chart_parts: Vec<(u32, String)>,
+    /// Embedded image payloads shared by chart parts, keyed by media target. One `Arc` serves
+    /// every chart that references the same part.
+    pub chart_media: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
     /// Cell elements read so far, across every sheet (capped by `sheet_read::MAX_CELLS`).
     pub cells: u64,
 }
@@ -340,6 +343,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         cell_pictures: vec![],
         cf_ext_ids: vec![],
         pivot_charts: vec![],
+        chart_media: std::collections::HashMap::new(),
         chart_budget: crate::chart::ChartReadBudget::new(),
         sheet_exts: vec![],
         sheet_exts_dropped: vec![],

@@ -11,6 +11,7 @@ use super::{
     keytips, macro_ui, panes, pivot_pane, printing, ribbon, tabs, text_box, theme, widgets,
 };
 
+mod chart_font;
 mod clipboard;
 mod commands;
 mod editing;
@@ -72,6 +73,7 @@ impl SheetApp {
             capture_geometry: None,
             capture_geometry_from_raw: false,
             selected_object: None,
+            chart_context: None,
             chart_cache: Default::default(),
             clipboard_text_at_copy: None,
             cut_text: None,
@@ -115,6 +117,7 @@ impl SheetApp {
     /// Per-frame logic (control channel, screenshots). Call before `ui`.
     pub fn logic(&mut self, ctx: &egui::Context) {
         self.ensure_text_width(ctx);
+        self.chart_context = Some(ctx.clone());
         // A keytip control request lives one frame: the ribbon consumes it during `ui`, and
         // anything that never reached a control (collapsed ribbon, tab switch) is dropped. One
         // made with a switch to the control's tab waits, with its window, for the next `ui` of
@@ -348,6 +351,15 @@ mod lifecycle_tests {
         let mut session = Session::new();
         session.new_workbook();
         SheetApp::new(session, Services::default())
+    }
+
+    #[test]
+    /// The contextual ribbon uses a UI command to open the Selection Pane.
+    fn selection_pane_ui_command_opens_the_pane() {
+        let mut app = app();
+        assert_eq!(app.grid.pane, None);
+        assert!(app.run("ui.selectionPane", json!({})).is_ok());
+        assert_eq!(app.grid.pane.as_deref(), Some("selection"));
     }
 
     /// One headless pass; a test has no renderer for the texture atlas delta (0.37 panics when it
