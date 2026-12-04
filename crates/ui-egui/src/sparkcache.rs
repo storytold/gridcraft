@@ -285,7 +285,14 @@ pub(crate) mod tests {
         }
         // Another cell size is laid out again, for that size.
         let sp = &sh.sparklines[0];
-        let wide = cache.get(d.uid, &d.wb, (si, 0), (120.0, 17.0), || unreachable!(), || render(&d.wb, si, sp, (120.0, 17.0)));
+        let wide = cache.get(
+            d.uid,
+            &d.wb,
+            (si, 0),
+            (120.0, 17.0),
+            || panic!("the volatile check runs once per sparkline"),
+            || render(&d.wb, si, sp, (120.0, 17.0)),
+        );
         assert_eq!(&*wide, &render(&d.wb, si, sp, (120.0, 17.0))[..]);
         assert_ne!(&*wide, &render(&d.wb, si, sp, size)[..]);
     }
