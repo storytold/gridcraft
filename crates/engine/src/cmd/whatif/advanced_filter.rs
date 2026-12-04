@@ -114,9 +114,23 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
     let mut rows: Vec<Vec<Cond>> = Vec::new();
     if let Some((csi, crit)) = criteria {
         let csh = wb.sheet(csi).ok_or(EngineError::NoDocument)?;
+        // A criteria column's label (trimmed) and the list column it picks. A label that matches a
+        // header exactly, spaces included, picks that column, as in Excel, where `Amount` and
+        // `Amount ` are two columns (#3940). Failing that, the label is matched with its spaces
+        // trimmed, as before; Excel's behaviour for a label no header matches exactly has not
+        // been measured.
+        let resolve = |cc: u32| -> (String, Option<usize>) {
+            let label = crate::display::cell_text(wb, csh, CellRef::new(crit.start.row, cc)).to_lowercase();
+            let head = label.trim().to_string();
+            let exact = headers.iter().position(|h| *h == label);
+            let off = exact.or_else(|| headers.iter().position(|h| h.trim() == head)).filter(|_| !head.is_empty());
+            (head, off)
+        };
+        // Resolved once per column, on its first criterion, and reused by the later rows.
+        let mut keys: Vec<Option<(String, Option<usize>)>> = vec![None; crit.width() as usize];
         for cr in crit.start.row + 1..=crit.end.row {
             let mut conds = Vec::new();
-            for cc in crit.start.col..=crit.end.col {
+            for (cc, key) in (crit.start.col..=crit.end.col).zip(keys.iter_mut()) {
                 let at = CellRef::new(cr, cc);
                 let cell = csh.cell(at);
                 let v = csh.value(at);
@@ -124,15 +138,8 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
                 if v.is_empty() && formula.is_none() {
                     continue;
                 }
-                let label = crate::display::cell_text(wb, csh, CellRef::new(crit.start.row, cc)).to_lowercase();
-                let head = label.trim();
-                // A label that matches a header exactly, spaces included, picks that column, as
-                // in Excel, where `Amount` and `Amount ` are two columns (#3940). Failing that,
-                // the label is matched with its spaces trimmed, as before; Excel's behaviour for a
-                // label no header matches exactly has not been measured.
-                let exact = headers.iter().position(|h| *h == label);
-                let trimmed = || headers.iter().position(|h| h.trim() == head);
-                match exact.or_else(trimmed).filter(|_| !head.is_empty()) {
+                let (head, off) = key.get_or_insert_with(|| resolve(cc));
+                match *off {
                     Some(off) => conds.push(Cond::Compare(off as u32, v)),
                     None => match formula.and_then(|f| f.expr()) {
                         Some(e) => conds.push(Cond::Computed(e, at)),

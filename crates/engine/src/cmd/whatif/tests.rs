@@ -269,6 +269,21 @@ fn advanced_filter_criteria_label_prefers_the_exact_header() {
     let r = s.execute("data.advancedFilter", json!({"range": "A1:B3", "criteria": "D1:D2", "copyTo": "F1"})).unwrap();
     assert_eq!(r["matched"], 1);
     assert_eq!(n(&s, "G2"), 101.0);
+    // Two OR rows under one padded label both test the column that label picks: each row's value
+    // is in `Amount ` for the record it should copy and in `Amount` for one it shouldn't.
+    let mut t = self::s();
+    t.execute("range.setValues", json!({"range": "A1", "values": [["Amount", "Amount ", "ID"], [1, 9, 101], [9, 1, 102], [9, 5, 103], [5, 1, 104]]}))
+        .unwrap();
+    t.execute("cell.set", json!({"cell": "E1", "input": "Amount "})).unwrap();
+    t.execute("cell.set", json!({"cell": "E2", "input": "'=9"})).unwrap();
+    t.execute("cell.set", json!({"cell": "E3", "input": "'=5"})).unwrap();
+    let r = t.execute("data.advancedFilter", json!({"range": "A1:C5", "criteria": "E1:E3", "copyTo": "G1"})).unwrap();
+    assert_eq!(r["matched"], 2);
+    assert_eq!((n(&t, "I2"), n(&t, "I3")), (101.0, 103.0));
+    // A populated criterion under a label no header has is still refused.
+    t.execute("cell.set", json!({"cell": "E1", "input": "Price"})).unwrap();
+    let e = t.execute("data.advancedFilter", json!({"range": "A1:C5", "criteria": "E1:E3", "copyTo": "G1"})).unwrap_err();
+    assert!(e.to_string().contains("The criteria label `price`"), "{e}");
 }
 
 #[test]
