@@ -20,6 +20,7 @@ fn equation(id: u32, cell: &str, latex: &str, ink: Color) -> Shape {
         text: latex.into(),
         format: Default::default(),
         math: Default::default(),
+        ink: None,
         rotation: 0.0,
     }
 }
@@ -162,6 +163,7 @@ fn a_text_box_stays_a_text_box_and_hostile_sources_survive() {
         text: "plain".into(),
         format: Default::default(),
         math: Default::default(),
+        ink: None,
         rotation: 0.0,
     });
     wb.sheets[0] = Arc::new(sh);

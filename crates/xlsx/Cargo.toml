@@ -32,6 +32,10 @@ thiserror = { workspace = true }
 quick-xml = { workspace = true }
 zip = { workspace = true }
 sha2 = { workspace = true }
+# Ink fallback PNGs; the `png` crate is already in the build graph through `image`.
+png = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 # Every registered function name, for the formula file-spelling test.

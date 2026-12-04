@@ -18,6 +18,18 @@ use crate::tables::EMU_PER_PX;
 use crate::xml::{El, esc, esc_attr};
 
 mod ink;
+mod inkml;
+
+pub use inkml::creation_id;
+pub(crate) use inkml::{CT as CT_INKML, MAX_FALLBACK_PIXELS_PER_SAVE, Parts as InkParts};
+#[cfg(test)]
+pub(crate) use inkml::{mint_ink_key, push_mint_candidates};
+
+/// The InkML part and fallback picture for a native ink stroke (see [`inkml`]). `budget` is the
+/// save's remaining fallback-picture raster budget, spent as pictures are drawn.
+pub(crate) fn ink_parts(shape: &Shape, theme: &Theme, budget: &mut u64) -> Option<InkParts> {
+    inkml::parts(shape, theme, budget)
+}
 
 // ---------------------------------------------------------------- reading
 
@@ -139,6 +151,7 @@ fn mime_for(name: &str) -> &'static str {
     }
 }
 
+/// Reads a sheet's drawing part into the sheet: pictures, charts, shapes, equations and native ink.
 pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(), IoError> {
     let Some(bytes) = cx.pkg.read(part)? else {
         cx.warn(format!("missing part {part}"));
@@ -171,22 +184,68 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
             CraftItem::Other(_) => {}
         }
     }
+    // Each anchor's object, converted once: the loop below reads it, and the ink reader needs
+    // every part in the drawing to reserve their GUIDs before the first trace mints a key.
+    let objects: Vec<El> = anchors.iter().copied().chain(alt_anchors.iter()).map(|a| from_craft_el(&a.object)).collect();
+    // Every ink part's GUID is visible before the first part is read, so reserve them all once
+    // here: an unkeyed trace in an earlier part must not mint the GUID a later part carries, and
+    // a drawing with many parts must not rescan its objects for each one.
+    inkml::reserve_part_guids(&objects, &mut cx.ink_reserved);
     for (n, craft_a) in anchors.into_iter().chain(alt_anchors.iter()).enumerate() {
         let anchor = placement_to_anchor(&craft_a.placement, sheet);
         let n = n + 1;
-        let obj_el = from_craft_el(&craft_a.object);
-        let objs: Vec<&El> = match obj_el.name.as_str() {
-            "AlternateContent" => obj_el
-                .child("Choice")
-                .filter(|c| {
+        let obj_el = &objects[n - 1];
+        // A native ink stroke is an `xdr:contentPart` in the choice; its fallback picture is read
+        // only when the ink part itself cannot be used, so it never turns into a second object.
+        let mut content_part: Option<&El> = None;
+        let mut objs: Vec<&El> = Vec::new();
+        if obj_el.name == "AlternateContent" {
+            let choice = obj_el.child("Choice");
+            if let Some(cp) = choice.and_then(|c| c.child("contentPart")) {
+                content_part = Some(cp);
+            } else {
+                // The first choice (chartex frames, or Office Math that converts to LaTeX), else the
+                // fallback: Office Math is taken only when the box holds one equation that converts,
+                // otherwise the fallback keeps everything visible.
+                let takes_choice = choice.is_some_and(|c| {
                     c.child("graphicFrame").is_some()
                         || c.child("sp").and_then(|sp| sp.child("txBody")).and_then(crate::omml::equation_source).is_some()
-                })
-                .or_else(|| obj_el.child("Fallback"))
-                .map(|c| c.children.iter().collect())
-                .unwrap_or_default(),
-            _ => vec![&obj_el],
-        };
+                });
+                if let Some(c) = if takes_choice { choice } else { obj_el.child("Fallback") } {
+                    objs.extend(c.children.iter());
+                }
+            }
+        } else if obj_el.name == "contentPart" {
+            // A writer may put the ink part directly under the anchor, outside `mc:AlternateContent`
+            // (there is no fallback picture then). Read it with the same InkML reader; if it cannot
+            // be read the warning below names the part and anchor, so the stroke is not lost silently.
+            content_part = Some(obj_el);
+        } else {
+            objs.push(obj_el);
+        }
+        if let Some(cp) = content_part {
+            // Ink parts are only trusted when `[Content_Types].xml` declares them as InkML; the
+            // set is read once per package, and only by a drawing that actually has one.
+            let parts = inkml::ink_parts(cx);
+            let strokes = inkml::read(cx, &rels, cp, sheet, anchor, &parts);
+            if !strokes.is_empty() {
+                for s in strokes {
+                    let id = cx.next_object_id();
+                    sheet.shapes.push(Shape { id, ..s });
+                }
+                continue;
+            }
+            if let Some(fallback) = obj_el.child("Fallback") {
+                cx.warn(format!("an ink part could not be read, so its fallback was used ({part}, object {n})"));
+                objs.clear();
+                objs.extend(fallback.children.iter());
+            } else {
+                // A direct contentPart has no fallback: saying one was used would turn a lost
+                // stroke into a false recovery report.
+                cx.warn(format!("an ink part could not be read and no fallback was present, so the ink object was skipped ({part}, object {n})"));
+                objs.clear();
+            }
+        }
         for obj in objs {
             match obj.name.as_str() {
                 "pic" => {
@@ -321,6 +380,7 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
             format: Default::default(),
             rotation: 0.0,
             math: Default::default(),
+            ink: None,
         });
     }
     let fill = sp.child("solidFill").and_then(dml_color).unwrap_or_default();
@@ -334,7 +394,7 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
         .and_then(|r| r.parse::<f64>().ok())
         .filter(|r| r.is_finite())
         .map_or(0.0, |r| ((r / 60000.0).rem_euclid(360.0)) as f32);
-    Some(Shape { id: 0, kind, anchor, fill, line, text, format, rotation, math: Default::default() })
+    Some(Shape { id: 0, kind, anchor, fill, line, text, format, rotation, math: Default::default(), ink: None })
 }
 
 /// A shape's text formatting: vertical anchor (`a:bodyPr anchor`), the first paragraph's
@@ -520,6 +580,21 @@ fn write_equation(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     }
 }
 
+/// A native ink stroke: the `xdr:contentPart` choice (an InkML part) plus the picture fallback
+/// Excel requires. The anchor's `from`/`to` and `xdr14:xfrm` describe the same box.
+fn write_ink(s: &mut String, sh: &Shape, id: usize, sheet: &Sheet, refs: &InkRefs) {
+    let name = id.saturating_sub(1);
+    let _ = write!(
+        s,
+        "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice xmlns:xdr14=\"http://schemas.microsoft.com/office/excel/2010/spreadsheetDrawing\" xmlns:aink=\"http://schemas.microsoft.com/office/drawing/2016/ink\" Requires=\"xdr14 aink\"><xdr:contentPart xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"{}\"><xdr14:nvContentPartPr><xdr14:cNvPr id=\"{id}\" name=\"Ink {name}\"><a:extLst><a:ext uri=\"{{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}}\"><a16:creationId xmlns:a16=\"http://schemas.microsoft.com/office/drawing/2014/main\" id=\"{}\"/></a:ext></a:extLst></xdr14:cNvPr><xdr14:cNvContentPartPr/></xdr14:nvContentPartPr><xdr14:nvPr macro=\"\"/>{}</xdr:contentPart></mc:Choice><mc:Fallback><xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"{id}\" name=\"Ink {name}\"/><xdr:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed=\"{}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic></mc:Fallback></mc:AlternateContent>",
+        refs.content,
+        esc_attr(&refs.creation_id),
+        inkml::xfrm_xml(sh, sheet),
+        refs.image,
+        xfrm(&sh.anchor, "a:xfrm")
+    );
+}
+
 /// The paragraphs of an equation's plain text, one per line of `text`, each a run with `rpr` as
 /// its properties: the fallback body, and the body of an equation outside the Office Math subset.
 fn plain_paragraphs(text: &str, rpr: &str) -> String {
@@ -637,11 +712,22 @@ pub fn srgb(c: &Color, theme: &Theme) -> Option<String> {
     Some(format!("<a:srgbClr val=\"{r:02X}{g:02X}{b:02X}\"/>"))
 }
 
+/// Relationship ids and the creation id of a native ink stroke's parts.
+pub struct InkRefs {
+    /// The InkML part (`customXml` relationship).
+    pub content: String,
+    /// The fallback picture (`image` relationship).
+    pub image: String,
+    pub creation_id: String,
+}
+
 /// One drawing object to write.
 pub enum Obj<'a> {
     Image(&'a Image, String),
     Chart(&'a gridcraft_model::Chart, String),
     Shape(&'a Shape),
+    /// A native ink stroke whose InkML and PNG parts are already written.
+    Ink(&'a Shape, InkRefs),
 }
 
 /// The drawing part for a sheet's objects (relationship ids already assigned).
@@ -687,6 +773,14 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
                 let placement = to_placement(sheet, &sh.anchor);
                 let mut xml = String::new();
                 write_equation(&mut xml, sh, id, theme);
+                if let Some(object) = parse_craft_fragment(&xml) {
+                    items.push(CraftItem::Anchor(CraftAnchor { placement, object, client_data: None }));
+                }
+            }
+            Obj::Ink(sh, refs) => {
+                let placement = to_placement(sheet, &sh.anchor);
+                let mut xml = String::new();
+                write_ink(&mut xml, sh, id, sheet, refs);
                 if let Some(object) = parse_craft_fragment(&xml) {
                     items.push(CraftItem::Anchor(CraftAnchor { placement, object, client_data: None }));
                 }

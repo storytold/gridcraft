@@ -55,6 +55,17 @@ pub struct Ctx<'a> {
     pub known_function: Option<&'a dyn Fn(&str) -> bool>,
     /// The code of the workbook's Python cells, from its Python part.
     pub python: crate::python_part::ScriptsIn,
+    /// The parts `[Content_Types].xml` declares as InkML: read at most once per package, so a
+    /// workbook with many drawings does not decompress and parse that part again per drawing.
+    pub inkml_parts: Option<Arc<HashSet<String>>>,
+    /// Ink creation ids the workbook already holds: a trace that needs a new id mints one no
+    /// earlier stroke uses, across every drawing part, not just its own. Reservations for parts
+    /// not yet read live in `ink_reserved`, never here, so consuming a reservation can never
+    /// take a key an earlier stroke already owns.
+    pub ink_keys: HashSet<String>,
+    /// Part GUIDs reserved for drawings not yet read: an unkeyed trace mints past these, but a
+    /// part still claims its own GUID when its turn comes, even if an earlier part reserved it.
+    pub ink_reserved: HashSet<String>,
     /// The current sheet's charts read from chart parts: (model chart id, chart part name). Their
     /// original XML is kept for saving (see `passthrough`).
     pub chart_parts: Vec<(u32, String)>,
@@ -110,7 +121,6 @@ impl SheetNames {
         }
     }
 }
-
 impl Ctx<'_> {
     pub fn warn(&mut self, m: impl Into<String>) {
         self.report.warn(m);
@@ -320,6 +330,95 @@ fn selected_workbook_view(workbook: &El) -> Option<&El> {
     views.kids("workbookView").find(|view| view.attr("visibility").unwrap_or("visible") == "visible").or_else(|| views.child("workbookView"))
 }
 
+/// Reads GridCraft's veryHidden ink sheet: `None` when `sheet` is an ordinary one, and
+/// `Some(None)` for ours with a damaged or newer layout (its data is skipped, with a warning).
+fn read_ink_sheet(cx: &mut Ctx<'_>, sheet: &Sheet) -> Option<Option<crate::ink_sheet::InkSheetData>> {
+    if !crate::ink_sheet::is_ink_sheet(sheet) {
+        return None;
+    }
+    match crate::ink_sheet::parse(sheet) {
+        Some(data) => Some(Some(data)),
+        None => {
+            cx.warn("the GridCraft ink sheet has an unknown layout; its ink data was skipped");
+            Some(None)
+        }
+    }
+}
+
+/// Merges one readable ink sheet's data into the first sheet's. Textures are keyed by their
+/// content-derived id, so the same image is kept once; a later sheet never evicts an earlier one,
+/// and the store's entry and byte caps still bound the result. Stroke extras are merged per key:
+/// the earlier sheet's fields win, later sheets fill only what it left unset, so two sheets that
+/// describe the same stroke cannot silently change its brush.
+fn merge_ink_data(into: &mut crate::ink_sheet::InkSheetData, from: crate::ink_sheet::InkSheetData) {
+    let mut bytes: usize = into.textures.iter().map(|t| t.data.len()).sum();
+    for texture in from.textures {
+        if into.textures.len() >= gridcraft_model::MAX_INK_TEXTURES || !gridcraft_model::ink::fits_store(bytes, texture.data.len()) {
+            continue;
+        }
+        if into.textures.iter().any(|t| t.id == texture.id) {
+            continue;
+        }
+        bytes = bytes.saturating_add(texture.data.len());
+        into.textures.push(texture);
+    }
+    for (key, extras) in from.ink {
+        match into.ink.get_mut(&key) {
+            None => {
+                into.ink.insert(key, extras);
+            }
+            Some(existing) => {
+                if existing.texture.is_none() {
+                    existing.texture = extras.texture;
+                }
+                if existing.scale.is_none() {
+                    existing.scale = extras.scale;
+                }
+                if existing.tool.is_none() {
+                    existing.tool = extras.tool;
+                }
+                if existing.order.is_none() {
+                    existing.order = extras.order;
+                }
+            }
+        }
+    }
+}
+
+/// Reads the threaded-comment person names, when the workbook has that part: id → display name.
+fn read_persons(cx: &mut Ctx<'_>, wb_rels: &[Rel]) {
+    if let Some(r) = find_rel(wb_rels, "person").cloned()
+        && let Ok(Some(x)) = cx.pkg.read_xml(&r.target)
+    {
+        for p in x.kids("person") {
+            if let (Some(id), Some(n)) = (p.attr("id"), p.attr("displayName")) {
+                cx.persons.insert(id.to_string(), n.to_string());
+            }
+        }
+    }
+}
+
+/// The visibility a `<sheet>` declares; absent is visible.
+fn sheet_visibility(se: &El) -> Visibility {
+    match se.attr("state") {
+        Some("hidden") => Visibility::Hidden,
+        Some("veryHidden") => Visibility::VeryHidden,
+        _ => Visibility::Visible,
+    }
+}
+
+/// Consumes `sheet`'s data into `ink_data` when it is a readable GridCraft ink sheet. Returns
+/// whether the sheet was consumed: a workbook holds no visible copy of it then, and a sheet this
+/// version cannot read stays an ordinary sheet (so a save never deletes it).
+fn consume_ink_sheet(cx: &mut Ctx<'_>, sheet: &Sheet, ink_data: &mut Option<crate::ink_sheet::InkSheetData>) -> bool {
+    let Some(Some(data)) = read_ink_sheet(cx, sheet) else { return false };
+    match ink_data {
+        Some(merged) => merge_ink_data(merged, data),
+        None => *ink_data = Some(data),
+    }
+    true
+}
+
 pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(Workbook, ReadReport), IoError> {
     let functions = opts.functions;
     let known_function = opts.known_function;
@@ -347,6 +446,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         shared_formula_bytes: 0,
         known_function,
         python: Default::default(),
+        inkml_parts: None,
+        ink_keys: HashSet::new(),
+        ink_reserved: HashSet::new(),
         chart_parts: vec![],
         cells: 0,
     };
@@ -370,15 +472,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     read_workbook_styles(&mut cx, &mut wb, &wb_rels)?;
     read_shared_strings(&mut cx, &wb_rels)?;
 
-    if let Some(r) = find_rel(&wb_rels, "person").cloned()
-        && let Ok(Some(x)) = cx.pkg.read_xml(&r.target)
-    {
-        for p in x.kids("person") {
-            if let (Some(id), Some(n)) = (p.attr("id"), p.attr("displayName")) {
-                cx.persons.insert(id.to_string(), n.to_string());
-            }
-        }
-    }
+    read_persons(&mut cx, &wb_rels);
 
     read_workbook_properties(&mut cx, &mut wb, &wb_xml);
     let view_el = selected_workbook_view(&wb_xml);
@@ -411,6 +505,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         rel_by_id.entry(r.id.as_str()).or_insert(r);
     }
     let mut names = SheetNames::default();
+    let mut ink_data: Option<crate::ink_sheet::InkSheetData> = None;
     for (i, se) in sheet_els.iter().enumerate() {
         let name = se.attr("name").unwrap_or("").to_string();
         let rel = se.attr("id").and_then(|id| rel_by_id.get(id).copied()).cloned();
@@ -442,6 +537,16 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         };
         let mut external_pivots = vec![];
         legacy_formulas.push((wb.sheets.len(), std::mem::take(&mut cx.legacy_formulas)));
+        sheet.visibility = sheet_visibility(se);
+        // GridCraft's own veryHidden ink sheet: read for the textures and per-stroke data Excel
+        // can't hold, then dropped from the model (it is written again on save only while that
+        // data exists), so it never shows as a sheet and never reaches the passthrough. One this
+        // version cannot read (a damaged layout, or one a newer GridCraft wrote) stays an ordinary
+        // model sheet, so saving here never deletes data a later version still understands.
+        if consume_ink_sheet(&mut cx, &sheet, &mut ink_data) {
+            file_to_model.push(None);
+            continue;
+        }
         match crate::pivot::read_pivots(&mut cx, &mut pivot_caches, &rel.target, &name) {
             Ok(p) => {
                 sheet.pivots = p.tables;
@@ -454,11 +559,6 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         sheet.preserved = crate::extlist::keep_sheet(&mut cx, &name, sheet.preserved.take(), kept.keeps());
         sheet.file_id = se.attr_u32("sheetId").unwrap_or(0);
         kept.charts(&mut cx, &mut sheet);
-        sheet.visibility = match se.attr("state") {
-            Some("hidden") => Visibility::Hidden,
-            Some("veryHidden") => Visibility::VeryHidden,
-            _ => Visibility::Visible,
-        };
         file_to_model.push(Some(wb.sheets.len()));
         wb.sheets.push(Arc::new(sheet));
     }
@@ -467,6 +567,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         wb.sheets.push(Arc::new(Sheet::new("Sheet1")));
     }
     wb.set_active_sheet(file_to_model.get(active_tab).copied().flatten().unwrap_or(0));
+    if let Some(data) = ink_data {
+        crate::ink_sheet::apply_to_workbook(&mut wb, &data);
+    }
     // PivotChart series whose references don't hold their cached points plot the cache.
     crate::chart::plot_pivot_caches(&mut wb, &cx.pivot_charts);
 
