@@ -2,7 +2,7 @@
 //! which files keep as `cx:chartSpace` "chartex" parts (`xl/charts/chartExN.xml`) rather than
 //! DrawingML chart parts.
 
-use std::fmt::Write as _;
+use std::{collections::HashMap, fmt::Write as _};
 
 use gridcraft_core::RangeRef;
 use gridcraft_formula::{Expr, SheetSel};
@@ -75,20 +75,17 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         _ => return None,
     };
     let default_quartiles = if dc.inclusive_quartiles { QuartileMethod::Inclusive } else { QuartileMethod::Exclusive };
-    let data: Vec<(String, Option<String>, Option<String>)> = root
-        .and_then(|r| r.child("chartData"))
-        .map(|cd| {
-            cd.kids("data")
-                .map(|d| {
-                    let id = d.attr("id").unwrap_or("").to_string();
-                    let cat =
-                        d.kids("strDim").chain(d.kids("numDim")).find(|x| matches!(x.attr("type"), Some("cat" | "x"))).and_then(chartex_formula);
-                    let val = d.kids("numDim").find(|x| matches!(x.attr("type"), Some("val" | "size" | "y"))).and_then(chartex_formula);
-                    (id, cat, val)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut data = HashMap::new();
+    if let Some(chart_data) = root.and_then(|r| r.child("chartData")) {
+        for d in chart_data.kids("data") {
+            // Match the previous first-definition lookup even if an input repeats an ID.
+            data.entry(d.attr("id").unwrap_or("")).or_insert_with(|| {
+                let cat = d.kids("strDim").chain(d.kids("numDim")).find(|x| matches!(x.attr("type"), Some("cat" | "x"))).and_then(chartex_formula);
+                let val = d.kids("numDim").find(|x| matches!(x.attr("type"), Some("val" | "size" | "y"))).and_then(chartex_formula);
+                (cat, val)
+            });
+        }
+    }
     // Match craft-drawingml's boolean rule: only true literals hide a series. An explicit
     // hidden="0" is visible and must stay paired with its parsed series by index.
     let hidden_true = |e: &El| matches!(e.attr("hidden").map(str::trim), Some("1" | "true" | "on" | "t"));
@@ -102,11 +99,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         .enumerate()
         .map(|(idx, s)| {
             let sel = series_els.get(idx).copied();
-            let (cat, val) = sel
-                .and_then(|el| el.child_val("dataId"))
-                .and_then(|id| data.iter().find(|(i, _, _)| i == id))
-                .map(|(_, c, v)| (c.clone(), v.clone()))
-                .unwrap_or_default();
+            let (cat, val) = sel.and_then(|el| el.child_val("dataId")).and_then(|id| data.get(id)).cloned().unwrap_or_default();
             let color = s
                 .fill
                 .as_ref()
@@ -134,17 +127,11 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         .collect();
     // Excel hides every Pareto column after the first, and craft's chartex parser drops
     // hidden series. Keep them so the extra value columns survive an xlsx round trip.
-    if kind == ChartKind::Pareto {
-        let hidden: Vec<&El> = root
-            .and_then(|r| r.path(&["chart", "plotArea", "plotAreaRegion"]))
-            .map(|region| region.kids("series").filter(|s| hidden_true(s) && s.attr("layoutId") != Some("paretoLine")).collect())
-            .unwrap_or_default();
-        for sel in hidden {
-            let (cat, val) = sel
-                .child_val("dataId")
-                .and_then(|id| data.iter().find(|(i, _, _)| i == id))
-                .map(|(_, c, v)| (c.clone(), v.clone()))
-                .unwrap_or_default();
+    if kind == ChartKind::Pareto
+        && let Some(region) = root.and_then(|r| r.path(&["chart", "plotArea", "plotAreaRegion"]))
+    {
+        for sel in region.kids("series").filter(|s| hidden_true(s) && s.attr("layoutId") != Some("paretoLine")) {
+            let (cat, val) = sel.child_val("dataId").and_then(|id| data.get(id)).cloned().unwrap_or_default();
             let idx = series.len();
             let quartiles = sel
                 .path(&["layoutPr", "statistics"])
