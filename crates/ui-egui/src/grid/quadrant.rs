@@ -216,15 +216,17 @@ fn outside_text_cells(q: &mut QuadrantPaint<'_>, merges: &[RangeRef]) -> Vec<(Ce
     let in_merge = |c: CellRef| merges.iter().find(|m| m.contains(c)).copied();
     let empty_ok = |c: CellRef| sh.value_ref(c).is_none_or(Value::is_empty) && in_merge(c).is_none();
     // Text cells just outside the quadrant whose text may overflow into it: the nearest non-empty
-    // cell left of `c0` and right of `c1` in each row (within the same frozen / scrolled pane).
+    // cell left of `c0` and right of `c1` in each row, in either pane.
     let mut outside: Vec<(CellRef, Rect, Look, Option<CfLook>)> = Vec::new();
     for r in geo.shown_rows(r0, r1) {
         let left = (c0.saturating_sub(20)..c0).rev().map(|col| CellRef::new(r, col)).find(|&n| !empty_ok(n));
         let right = (c1.saturating_add(1)..=c1.saturating_add(20).min(MAX_COLS - 1)).map(|col| CellRef::new(r, col)).find(|&n| !empty_ok(n));
         for n in [left, right].into_iter().flatten() {
-            if geo.same_col_pane(n.col, c0) && sh.col_width(n.col) > 0.0 && in_merge(n).is_none() {
+            if sh.col_width(n.col) > 0.0 && in_merge(n).is_none() {
                 let (lk, cfl) = look(wb, si, sh, n, cf);
-                outside.push((n, geo.cell_rect(sh, n), lk, cfl));
+                let rect = geo.cell_rect(sh, n);
+                let rect = rect.translate(egui::vec2(geo.x_in_pane(sh, c0, n.col) - rect.left(), 0.0));
+                outside.push((n, rect, lk, cfl));
             }
         }
     }
@@ -237,8 +239,15 @@ fn paint_cells(
     outside: &[(CellRef, Rect, Look, Option<CfLook>)],
     merges: &[RangeRef],
 ) {
+    // The filled cells of each row, left to right: overflowing text keeps their fill.
+    let mut filled: FilledSpans = std::collections::HashMap::new();
+    for (c, rect, lk, _) in looks {
+        if lk.fill.is_some() {
+            filled.entry(c.row).or_default().push((rect.left(), rect.right()));
+        }
+    }
     for cell in looks.iter().chain(outside) {
-        paint_cell(q, cell, merges);
+        paint_cell(q, cell, merges, &filled);
     }
 }
 
@@ -270,6 +279,12 @@ fn paint_cell_decorations(q: &QuadrantPaint<'_>, c: CellRef, rect: Rect, lk: &Lo
 
 /// Most repeats of a fill character laid out in one cell.
 const MAX_FILL_REPEATS: usize = 8192;
+/// How far right of its cell a Center Across Selection run is looked for. It is counted from the
+/// cell, not from a pane's last column, so every pane centres the text at the same place.
+const MAX_CENTER_ACROSS_COLS: u32 = 1024;
+
+/// The x-spans of the filled cells painted in a quadrant, by row.
+type FilledSpans = std::collections::HashMap<u32, Vec<(f32, f32)>>;
 
 fn paint_data_bar(p: &egui::Painter, rect: Rect, frac: f32, rgb: [u8; 3], gradient: bool) {
     let bar = Rect::from_min_size(pos2(rect.left() + 2.0, rect.top() + 2.0), vec2((rect.width() - 4.0) * frac, rect.height() - 4.0));
@@ -306,6 +321,30 @@ fn text_overflows_cell(numeric: bool, value: &Value, rotation: i16, width: f32, 
     !numeric && !matches!(value, Value::Number(_)) && rotation.abs() != 90 && width > rect_width - 2.0 * pad
 }
 
+/// Paints over the gridlines that text overflowing `rect` into `clip` passes through. Filled cells
+/// (`filled`, this row's) are left alone: their fill already hides the gridlines and stays.
+fn cover_gridlines(q: &QuadrantPaint<'_>, clip: Rect, rect: Rect, filled: &[(f32, f32)]) {
+    let inner = Rect::from_min_max(pos2(clip.left() + 1.0, clip.top() + 0.5), pos2(clip.right() - 1.0, clip.bottom() - 1.0));
+    let extra_l = Rect::from_min_max(inner.min, pos2(rect.left() + 1.0, inner.bottom()));
+    let extra_r = Rect::from_min_max(pos2(rect.right() - 1.0, inner.top()), inner.max);
+    for extra in [extra_l, extra_r] {
+        for (left, right) in uncovered(extra.left(), extra.right(), filled) {
+            let part = Rect::from_min_max(pos2(left, extra.top()), pos2(right, extra.bottom()));
+            q.painter.rect_filled(part, 0.0, q.tokens.grid_bg);
+            paint_active_row(q, Some(part));
+        }
+    }
+}
+
+/// The parts of `left..right` outside every span of `spans`.
+fn uncovered(left: f32, right: f32, spans: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let mut parts = vec![(left, right)];
+    for &(a, b) in spans {
+        parts = parts.into_iter().flat_map(|(l, r)| [(l, r.min(a)), (l.max(b), r)]).filter(|(l, r)| r > l).collect();
+    }
+    parts
+}
+
 fn should_expand_text(filter_space: f32, overflows: bool, across_end: u32, col: u32, in_merge: bool) -> bool {
     filter_space == 0.0 && (overflows || across_end > col) && !in_merge
 }
@@ -314,7 +353,7 @@ fn should_expand_text(filter_space: f32, overflows: bool, across_end: u32, col: 
 ///
 /// Handles text layout, wrapping, alignment, overflow into neighbouring cells,
 /// and clipping, while preserving cell decoration and merged-cell constraints.
-fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLook>), merges: &[RangeRef]) {
+fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLook>), merges: &[RangeRef], filled: &FilledSpans) {
     let (cell, rect, lk, cfl) = painted;
     let c = *cell;
     let p = q.painter;
@@ -322,13 +361,11 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     let wb = q.workbook;
     let si = q.sheet_index;
     let sh = q.sheet;
-    let t = q.tokens;
     let z = geo.z;
     let (c0, c1) = q.cols;
     let in_merge = |cell| merges.iter().find(|m| m.contains(cell)).copied();
-    // Text overflows only into empty cells of its own pane: the frozen and scrolled columns move
-    // apart when scrolling (#2544).
-    let empty_ok = |cell: CellRef| geo.same_col_pane(cell.col, c.col) && sh.value_ref(cell).is_none_or(Value::is_empty) && in_merge(cell).is_none();
+    // Text overflows into empty cells, across the freeze line too: each pane draws its own part.
+    let empty_ok = |cell: CellRef| sh.value_ref(cell).is_none_or(Value::is_empty) && in_merge(cell).is_none();
     if paint_cell_decorations(q, c, *rect, lk, cfl.as_ref()) {
         return;
     }
@@ -452,7 +489,7 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     }
     // Center Across Selection: the text is centred over this cell and the empty cells to its right that also use it.
     let across_end = if halign == HAlign::CenterAcross && !rotated && in_merge(c).is_none() {
-        center_across_end(c.col, c1 + 20, |col| {
+        center_across_end(c.col, c.col.saturating_add(MAX_CENTER_ACROSS_COLS), |col| {
             let n = CellRef::new(c.row, col);
             empty_ok(n) && wb.styles.get(sh.style_id(n)).align.h == HAlign::CenterAcross
         })
@@ -466,12 +503,12 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
         let mut right = rect.right();
         let mut left = rect.left();
         if across_end > c.col {
-            right = geo.x_end(sh, across_end);
+            right = geo.x_in_pane(sh, c0, across_end) + sh.col_width(across_end) * z;
         }
         if matches!(halign, HAlign::Left | HAlign::Center | HAlign::Justify) {
             let mut cc = c.col + 1;
             while right - rect.left() < w + 2.0 * pad && cc < MAX_COLS && empty_ok(CellRef::new(c.row, cc)) && cc <= c1 + 20 {
-                right = geo.x_end(sh, cc);
+                right = geo.x_in_pane(sh, c0, cc) + sh.col_width(cc) * z;
                 cc += 1;
             }
         }
@@ -479,24 +516,17 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
             let mut cc = c.col;
             while rect.right() - left < w + 2.0 * pad && cc > 0 && empty_ok(CellRef::new(c.row, cc - 1)) && cc + 20 > c0 {
                 cc -= 1;
-                left = geo.x(sh, cc);
+                left = geo.x_in_pane(sh, c0, cc);
             }
         }
         clip = Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom()));
-        // Paint over the gridlines the text passes through.
         if lk.fill.is_none() {
-            let inner = Rect::from_min_max(pos2(clip.left() + 1.0, clip.top() + 0.5), pos2(clip.right() - 1.0, clip.bottom() - 1.0));
-            let extra_l = Rect::from_min_max(inner.min, pos2(rect.left() + 1.0, inner.bottom()));
-            let extra_r = Rect::from_min_max(pos2(rect.right() - 1.0, inner.top()), inner.max);
-            if extra_l.width() > 0.0 {
-                p.rect_filled(extra_l, 0.0, t.grid_bg);
-                paint_active_row(q, Some(extra_l));
-            }
-            if extra_r.width() > 0.0 {
-                p.rect_filled(extra_r, 0.0, t.grid_bg);
-                paint_active_row(q, Some(extra_r));
-            }
+            cover_gridlines(q, clip, *rect, filled.get(&c.row).map_or(&[], Vec::as_slice));
         }
+    }
+    // Only part of the text may fall in this pane, or none of it.
+    if !clip.intersect(p.clip_rect()).is_positive() {
+        return;
     }
     let x = match halign {
         HAlign::CenterAcross => clip.center().x - w / 2.0,
