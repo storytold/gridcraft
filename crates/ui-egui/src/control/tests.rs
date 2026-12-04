@@ -1579,4 +1579,46 @@ mod agent_input_frames {
         assert_eq!(std::fs::read(&outside).unwrap(), saved);
         assert!(app.session.active().unwrap().is_dirty());
     }
+
+    /// The agent types into a cell and stops before Enter; the person commits the draft later.
+    /// The committed change is still the agent's: AutoSave keeps it inside the agent folders.
+    #[test]
+    fn a_draft_the_agent_left_open_stays_the_agents_when_the_person_commits_it() {
+        let dir = temp("draft");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&mut app, &ctx);
+        }
+        let replies = agent_calls(
+            &mut app,
+            &ctx,
+            &dir,
+            vec![("engine.execute", json!({"command": "selection.set", "params": {"range": "D4"}})), ("ui.text", json!({"text": "left open"}))],
+        );
+        assert!(replies.iter().all(Result::is_ok), "{replies:?}");
+        for _ in 0..40 {
+            frame(&mut app, &ctx);
+            if app.synthetic.is_empty() && !app.synthetic_pending && app.agent_input.is_none() {
+                break;
+            }
+        }
+        assert!(app.editor.is_some(), "the agent's draft is still open");
+        assert!(app.agent_input.is_none(), "its input is all applied");
+        // The person commits the draft (Enter in their own frame).
+        assert!(app.commit_edit(1, 0, false, false));
+        for _ in 0..3 {
+            app.grid.last_autosave = f64::MIN;
+            frame(&mut app, &ctx);
+        }
+        assert!(app.run("cell.get", json!({"cell": "D4"})).is_ok_and(|c| c["input"] == json!("left open")));
+        assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote the agent's draft outside its folders");
+    }
 }

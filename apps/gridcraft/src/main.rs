@@ -420,6 +420,9 @@ struct DesktopArgs {
     /// use instead of the agent folders.
     read_root: Option<String>,
     write_root: Option<String>,
+    /// An option given without its value (`--automation-write-root` last, or followed by another
+    /// option): the launch is refused rather than run with other folders.
+    invalid: Option<String>,
     sample: Option<String>,
     files: Vec<String>,
 }
@@ -441,13 +444,17 @@ fn desktop_args(args: &[String], control_port: Option<u16>, control_token: Optio
                 i += 1;
                 parsed.control_token = args.get(i).cloned();
             }
-            "--automation-read-root" => {
+            flag @ ("--automation-read-root" | "--automation-write-root") => {
                 i += 1;
-                parsed.read_root = args.get(i).cloned();
-            }
-            "--automation-write-root" => {
-                i += 1;
-                parsed.write_root = args.get(i).cloned();
+                match args.get(i).filter(|v| !v.is_empty() && !v.starts_with("--")) {
+                    Some(dir) if flag == "--automation-read-root" => parsed.read_root = Some(dir.clone()),
+                    Some(dir) => parsed.write_root = Some(dir.clone()),
+                    None => {
+                        parsed.invalid.get_or_insert_with(|| format!("{flag} needs a folder"));
+                        // The option in the value position is read as an option again.
+                        i -= 1;
+                    }
+                }
             }
             "--sample" => {
                 i += 1;
@@ -544,6 +551,10 @@ fn main() -> eframe::Result<()> {
     let parsed = desktop_args(&args, control_port, control_token);
     let (control_port, control_token, sample, files) =
         (parsed.control_port, parsed.control_token.clone(), parsed.sample.clone(), parsed.files.clone());
+    if let Some(problem) = &parsed.invalid {
+        eprintln!("gridcraft: {problem}");
+        std::process::exit(2);
+    }
     // `--control`: bound now, so a taken port or a bad token fails before a window opens.
     let control = match control_port.map(|port| bind_control(port, control_token.as_deref(), &parsed)).transpose() {
         Ok(control) => std::cell::Cell::new(control),
@@ -808,6 +819,17 @@ mod launch_separator_tests {
         assert!(!nightly_control_refused(true, &argv), "a document named --control must open, not refuse");
         let parsed = desktop_args(&argv, None, None);
         assert_eq!((parsed.control_port, parsed.files), (None, vec!["--control".to_string()]));
+    }
+
+    #[test]
+    fn an_automation_root_without_its_folder_is_refused() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(desktop_args(&args(&["--control", "7979", "--automation-write-root"]), None, None).invalid.is_some());
+        let next_is_an_option = desktop_args(&args(&["--automation-read-root", "--control", "7979"]), None, None);
+        assert!(next_is_an_option.invalid.is_some());
+        assert_eq!(next_is_an_option.control_port, Some(7979), "the option in the value position still counts");
+        let read_only = desktop_args(&args(&["--control", "7979", "--automation-read-root", "in"]), None, None);
+        assert_eq!((read_only.read_root.as_deref(), read_only.write_root.as_deref(), read_only.invalid), (Some("in"), None, None));
     }
 
     #[test]

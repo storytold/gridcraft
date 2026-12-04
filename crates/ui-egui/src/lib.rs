@@ -294,6 +294,11 @@ pub struct SheetApp {
     /// that input changed.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_seen: Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>,
+    /// A cell draft an agent's input opened or typed into, with that agent's folders and the
+    /// workbooks as they were then: whoever commits it later, the change is the agent's for AutoSave.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_draft:
+        Option<(std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>, Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>)>,
     pub grid: grid::GridState,
     pub perf: Perf,
     pub fonts_ready: bool,

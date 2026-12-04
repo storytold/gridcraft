@@ -556,10 +556,21 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
     use gridcraft_engine::file_access;
     let Some(agents) = app.agents.as_mut() else { return };
     agents.sync(&craft_ui::runtime::windows::WindowHost::of(ctx));
-    // What the agent's queued input changed in the frames since the last look is the agent's too.
+    // What the agent's queued input changed in the frames since the last look is the agent's too,
+    // and so is a cell draft it left open: committed later by anyone, it is still the agent's edit.
     if let Some(roots) = app.agent_input.clone() {
         let seen = std::mem::take(&mut app.agent_seen);
         mark_agent_changes(app, &seen, &roots);
+        if app.editor.is_some() && app.agent_draft.is_none() {
+            app.agent_draft = Some((roots, workbooks(app)));
+        }
+    }
+    if let Some((roots, before)) = app.agent_draft.take() {
+        if app.editor.is_some() {
+            app.agent_draft = Some((roots, before));
+        } else {
+            mark_agent_changes(app, &before, &roots);
+        }
     }
     // The agent's queued input has been applied: the frames that follow are the person's again,
     // and the workbook snapshots kept to compare against are let go.
