@@ -482,7 +482,6 @@ pub fn number_to_text(n: f64) -> String {
     }
     // Round to 15 significant digits first, then pick decimal or scientific from the rounded
     // magnitude, so 999999999999999.5 reads `1E+15`, never a 16-digit integer.
-    let a = n.abs();
     let sci = format!("{:.14e}", n);
     let (mant, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
     let mag: i32 = exp.parse().unwrap_or(0);
@@ -490,26 +489,36 @@ pub fn number_to_text(n: f64) -> String {
     // Characters after `0.` for |n| < 1: the leading zeros, then the significant digits.
     let decimals_below_one = -mag - 1 + sig as i32;
     if !(-9..15).contains(&mag) || decimals_below_one > 19 {
-        return sci_text(n, 15);
+        return sci_text_from_parts(mant, mag);
     }
-    // A value just below 1e15 can round up to 1e15 at 15 significant digits. Only that narrow
-    // band pays for the exact formatting: it runs for every number literal a formula prints.
-    if a >= 9.999_999_999_999_9e14 && format!("{:.14e}", a).parse::<f64>().is_ok_and(|r| r >= 1e15) {
-        return sci_text(n, 15);
+    // Check the rounded value near 1e15 without parsing the scientific string for every
+    // number literal a formula prints.
+    if n.abs() >= 9.999_999_999_999_9e14 && sci.parse::<f64>().is_ok_and(|r| r.abs() >= 1e15) {
+        return sci_text_from_parts(mant, mag);
     }
     // 15 significant digits, trailing zeros trimmed.
     let decimals = (14 - mag).clamp(0, 30) as usize;
-    let s = format!("{:.*}", decimals, n);
-    trim_decimal(&s)
+    let mut s = format!("{:.*}", decimals, n);
+    let trimmed = trimmed_decimal(&s);
+    let trimmed_len = trimmed.len();
+    if trimmed == "0" && s.starts_with('-') {
+        s.remove(0);
+    }
+    s.truncate(trimmed_len);
+    s
 }
 
 /// Removes trailing zeros (and a trailing point) from a decimal string.
 pub fn trim_decimal(s: &str) -> String {
+    trimmed_decimal(s).to_owned()
+}
+
+fn trimmed_decimal(s: &str) -> &str {
     if s.contains('.') {
         let t = s.trim_end_matches('0').trim_end_matches('.');
-        if t == "-0" { "0".into() } else { t.to_string() }
+        if t == "-0" { "0" } else { t }
     } else {
-        s.to_string()
+        s
     }
 }
 
@@ -517,9 +526,12 @@ pub fn trim_decimal(s: &str) -> String {
 pub fn sci_text(n: f64, sig: usize) -> String {
     let s = format!("{:.*e}", sig.saturating_sub(1), n);
     let Some((mant, exp)) = s.split_once('e') else { return s };
-    let mant = trim_decimal(mant);
-    let e: i32 = exp.parse().unwrap_or(0);
-    format!("{}E{}{:02}", mant, if e < 0 { '-' } else { '+' }, e.abs())
+    sci_text_from_parts(mant, exp.parse().unwrap_or(0))
+}
+
+fn sci_text_from_parts(mant: &str, exp: i32) -> String {
+    let mant = trimmed_decimal(mant);
+    format!("{mant}E{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs())
 }
 
 /// Longest text a cell can hold, in UTF-16 code units: Excel's limit,
