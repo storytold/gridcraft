@@ -12,7 +12,19 @@ pub fn render_sparkline(kind: SparklineKind, values: &[Option<f64>], color: Rgba
     if !(w.is_finite() && h.is_finite()) || w < 1.0 || h < 1.0 || w > 1e6 || h > 1e6 {
         return vec![];
     }
-    let vals: Vec<Option<f64>> = values.iter().take(MAX_POINTS).map(|v| v.filter(|x| x.is_finite()).map(|x| x.clamp(-1e300, 1e300))).collect();
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let vals: Vec<Option<f64>> = values
+        .iter()
+        .take(MAX_POINTS)
+        .map(|v| {
+            v.filter(|x| x.is_finite()).map(|x| {
+                let x = x.clamp(-1e300, 1e300);
+                lo = lo.min(x);
+                hi = hi.max(x);
+                x
+            })
+        })
+        .collect();
     let n = vals.len();
     if n == 0 {
         return vec![];
@@ -20,7 +32,6 @@ pub fn render_sparkline(kind: SparklineKind, values: &[Option<f64>], color: Rgba
     let pad = (h * 0.1).clamp(0.5, 2.0);
     let (x0, y0, iw, ih) = (pad, pad, (w - 2.0 * pad).max(0.5), (h - 2.0 * pad).max(0.5));
     let mut out = Vec::new();
-    let (lo, hi) = vals.iter().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(*v), b.max(*v)));
     if !lo.is_finite() {
         return out;
     }
