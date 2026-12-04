@@ -2087,3 +2087,16 @@ fn renaming_a_defined_name_leaves_a_table_source_on_its_table() {
     let gt = find_row(&s, "Grand Total").unwrap();
     assert_eq!(val(&s, &CellRef::new(gt, 1).a1()), Value::Number(72.0));
 }
+
+#[test]
+fn date_grouping_labels_follow_the_workbook_region() {
+    let mut s = sales();
+    s.set_region(gridcraft_core::region::find("pt-BR").unwrap());
+    s.execute("insert.pivotTable", json!({"rows": ["Date"], "values": ["Sales"]})).unwrap();
+    s.execute("pivot.group", json!({"field": "Date", "by": "quarters"})).unwrap();
+    assert_eq!(text(&s, "A4"), "Trim1");
+    assert_eq!(text(&s, "A7"), "Trim4");
+    s.execute("pivot.group", json!({"field": "Date", "by": "months"})).unwrap();
+    assert_eq!(text(&s, "A4"), "jan");
+    assert_eq!(text(&s, "A15"), "dez");
+}
