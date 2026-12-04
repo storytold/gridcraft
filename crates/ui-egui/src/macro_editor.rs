@@ -18,6 +18,8 @@
 
 use std::collections::BTreeMap;
 
+use craft_quit::{CloseAnswer, CloseScope};
+use craft_ui::dialog::UnsavedChangesDialog;
 use egui::{Color32, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use gridcraft_engine::core::RangeRef;
 use gridcraft_engine::macros::policy::{Policy, macro_policy};
@@ -1100,7 +1102,7 @@ fn ref_edit(app: &SheetApp, ui: &mut Ui, d: &mut Dialog, refs: &mut RefPick, key
     d.values.insert(key.into(), json!(s));
 }
 
-/// Keep changes? (stopping a debugged run) and Save changes? (closing with unsaved edits).
+/// Keep changes? (stopping a debugged run) and the unsaved-changes question (closing with unsaved edits).
 fn prompts(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor, open: &mut bool) {
     if ed.ask_stop {
         let mut answer: Option<Option<bool>> = None;
@@ -1141,25 +1143,20 @@ fn prompts(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor, open: &mut 
         return;
     }
     if ed.ask_close {
-        let mut answer: Option<Option<bool>> = None;
-        egui::Modal::new(Id::unique("gridcraft.macro_editor.close")).show(ctx, |ui| {
-            ui.set_width(360.0);
-            ui.label(egui::RichText::new(format!("Save changes to macro “{}”?", ed.draft.name)).strong());
-            ui.add_space(8.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Cancel").clicked() || crate::framework::escape_pressed(ui.ctx()) {
-                    answer = Some(None);
-                }
-                if ui.button("Don't Save").clicked() {
-                    answer = Some(Some(false));
-                }
-                if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    answer = Some(Some(true));
-                }
-            });
-        });
+        // The shared unsaved-changes question, named for the macro. Each asking gets its own area,
+        // so the question's own open state starts open every time it is asked.
+        let scope = if ed.quit { CloseScope::Quit } else { CloseScope::Close };
+        let asked = Id::unique("gridcraft.macro_editor.close");
+        let opening = ctx.data(|d| d.get_temp::<u64>(asked)).unwrap_or_default();
+        let shown = egui::Area::new(asked.with(opening))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| UnsavedChangesDialog::new(scope, ed.draft.name.clone()).document_wording(true).show(ui));
+        let answer = shown.inner.answer.map(|a| a.answer);
+        if answer.is_some() {
+            ctx.data_mut(|d| d.insert_temp(asked, opening + 1));
+        }
         match answer {
-            Some(Some(true)) => {
+            Some(CloseAnswer::Save) => {
                 ed.ask_close = false;
                 if save(app, ed) {
                     *open = false;
@@ -1170,11 +1167,11 @@ fn prompts(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor, open: &mut 
                     ed.quit = false;
                 }
             }
-            Some(Some(false)) => {
+            Some(CloseAnswer::DontSave) => {
                 ed.ask_close = false;
                 *open = false;
             }
-            Some(None) => {
+            Some(CloseAnswer::Cancel) => {
                 ed.ask_close = false;
                 ed.quit = false;
                 ed.then_close = None;

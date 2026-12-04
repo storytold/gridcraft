@@ -394,6 +394,28 @@ fn close_question_names_the_actions_in_the_platform_order() {
 }
 
 #[test]
+fn close_question_starts_on_save_and_enter_saves() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-close-enter-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Book.xlsx").to_string_lossy().into_owned();
+    let mut h = harness(Services::default());
+    h.state_mut().run("file.save", serde_json::json!({"path": &path})).unwrap();
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+    h.state_mut().run("file.close", serde_json::json!({})).unwrap();
+    h.run_steps(3);
+    assert!(h.state().framework_dialogs.is_open::<craft_ui::dialog::UnsavedChangesDialog>());
+    // The answer that keeps the edits has the focus first; Don't Save never does.
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "Save").is_focused(), "the question starts on Save");
+    assert!(!h.get_by_role_and_label(egui::accesskit::Role::Button, "Don't Save").is_focused());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(!h.state().framework_dialogs.is_open::<craft_ui::dialog::UnsavedChangesDialog>());
+    let (wb, _) = gridcraft_engine::io::open_bytes("Book.xlsx", &std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(42.0), "Enter saved the change before closing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn closing_the_window_can_save_first_and_a_saved_workbook_closes_at_once() {
     let dir = std::env::temp_dir().join(format!("gridcraft-close-window-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
