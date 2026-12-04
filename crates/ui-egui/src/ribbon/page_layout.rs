@@ -1,6 +1,30 @@
 use super::controls::{act, anchor_keytip, checkbox_on, control_keytip, invoke, keytip, menu_items, sep};
 use super::{Color32, Icon, Sense, SheetApp, Tokens, Ui, big_button, json, keytip_table, vec2};
 
+const PAPER_SIZES: &[&str] = &[
+    "Letter",
+    "Legal",
+    "Tabloid",
+    "Executive",
+    "A3",
+    "A4",
+    "A5",
+    "A6",
+    "B4",
+    "B5",
+    "B6",
+    "Japanese Postcard",
+    "Japanese Double Postcard",
+    "Japanese Envelope #3",
+    "Japanese Envelope #4",
+    "Japanese Envelope Kaku #2",
+    "Japanese Envelope Kaku #3",
+    "B4 (ISO)",
+    "B5 (ISO)",
+    "B6 (ISO)",
+];
+
+/// Draws page-layout controls with translated display labels and canonical command identifiers.
 pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
     let th = big_button(ui, Icon::Theme, "Themes", "Themes", true);
     anchor_keytip(app, ui, &th, &["pageLayout.theme"]);
@@ -11,7 +35,7 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
                     let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                     ui.painter().rect_filled(r, 1.0, Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, *c as u8));
                 }
-                if ui.button(name).clicked() {
+                if ui.button(app.ui.language.tr(name)).clicked() {
                     act(app, "pageLayout.theme", json!({"name": name}));
                 }
             });
@@ -49,31 +73,10 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
     let s = big_button(ui, Icon::Paper, "Size", "Paper Size", true);
     control_keytip(app, ui, &s, "pageLayout.size");
     egui::Popup::menu(&s).show(|ui| {
-        // B4/B5/B6 are the JIS sizes Japanese Excel uses; the ISO ones stay selectable by name.
-        for p in [
-            "Letter",
-            "Legal",
-            "Tabloid",
-            "Executive",
-            "A3",
-            "A4",
-            "A5",
-            "A6",
-            "B4",
-            "B5",
-            "B6",
-            "Japanese Postcard",
-            "Japanese Double Postcard",
-            "Japanese Envelope #3",
-            "Japanese Envelope #4",
-            "Japanese Envelope Kaku #2",
-            "Japanese Envelope Kaku #3",
-            "B4 (ISO)",
-            "B5 (ISO)",
-            "B6 (ISO)",
-        ] {
-            if ui.button(p).clicked() {
-                act(app, "pageLayout.size", json!({"paper": p}));
+        // B4/B5/B6 are the JIS sizes; the ISO ones stay selectable by name.
+        for &paper in PAPER_SIZES {
+            if ui.button(app.ui.language.tr(paper)).clicked() {
+                act(app, "pageLayout.size", json!({"paper": paper}));
             }
         }
     });
@@ -112,8 +115,8 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
         .active()
         .and_then(|d| d.wb.active().map(|s| (s.show_gridlines, s.show_headings, s.print.gridlines, s.print.headings)))
         .unwrap_or((true, true, false, false));
-    // These two checkboxes mean the screen view vs. the printed page. English shows "View" (as in
-    // Excel), but the key is distinct from the "View" tab so languages can word them apart.
+    // These two checkboxes mean the screen view vs. the printed page. The key is distinct from the
+    // "View" tab so languages can word these checkboxes apart.
     let screen = app.ui.language.tr("Sheet Options|View");
     let print = app.ui.language.tr("Print");
     ui.vertical(|ui| {
@@ -154,5 +157,20 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
     }
     if r.clicked() {
         act(app, "view.rightToLeft", json!({"on": !rtl}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PAPER_SIZES;
+    use crate::i18n::Language;
+
+    #[test]
+    fn every_paper_size_has_a_catalog_entry_in_each_interface_language() {
+        for language in Language::ALL.into_iter().filter(|language| *language != Language::En) {
+            for paper in PAPER_SIZES.iter().copied().filter(|paper| paper.chars().any(|ch| ch.is_ascii_lowercase())) {
+                assert!(language.translation(paper).is_some(), "{language:?} has no translation entry for paper size {paper}");
+            }
+        }
     }
 }

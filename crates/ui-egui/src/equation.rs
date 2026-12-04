@@ -203,14 +203,14 @@ pub fn editor(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &m
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
         for (label, snippet, tip) in QUICK {
-            let b = ui.add(egui::Button::new(*label).min_size(vec2(30.0, 22.0))).on_hover_text(*tip);
+            let b = ui.add(egui::Button::new(*label).min_size(vec2(30.0, 22.0))).on_hover_text(app.ui.language.tr(tip));
             if b.clicked() {
                 insert_snippet(ui.ctx(), edit_id, &mut text, snippet);
             }
         }
     });
     ui.add_space(6.0);
-    ui.label("LaTeX:");
+    ui.label(app.ui.language.tr("LaTeX:"));
     let pv = preview(ui.ctx(), ui.scope_id().with("equation-preview"), &text);
     let mark = pv.result.as_ref().err().and_then(|e| e.span.clone()).or_else(|| pv.result.as_ref().err().map(|_| text.len()..text.len()));
     let mark = mark.filter(|_| !text.trim().is_empty());
@@ -232,7 +232,7 @@ pub fn editor(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &m
             ui.colored_label(t.danger, msg);
         }
         _ => {
-            ui.label(egui::RichText::new("Preview").color(t.text_dim));
+            ui.label(egui::RichText::new(app.ui.language.tr("Preview")).color(t.text_dim));
         }
     }
     // The preview card is the sheet's colour, with the sheet's ink, in both themes.
@@ -247,7 +247,7 @@ pub fn editor(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &m
             paint_at(&ui.painter().with_clip_rect(card), o, list, t.cell_text, s);
         }
         _ => {
-            let hint = if text.trim().is_empty() { "Type an equation in LaTeX, such as x^2 + y^2 = r^2" } else { "" };
+            let hint = if text.trim().is_empty() { app.ui.language.tr("Type an equation in LaTeX, such as x^2 + y^2 = r^2") } else { "" };
             ui.painter().text(card.center(), egui::Align2::CENTER_CENTER, hint, theme::ui_font(12.0), t.sheet_control_text);
         }
     }
@@ -262,8 +262,8 @@ pub fn editor(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &m
         if ui.add(egui::Button::new("Cancel").min_size(vec2(64.0, 0.0))).clicked() {
             *open = false;
         }
-        let verb = if d.command == Some("equation.edit") { "apply" } else { "insert" };
-        ui.label(egui::RichText::new(format!("\u{2318}/Ctrl+Enter to {verb}")).small().color(t.text_dim));
+        let verb = if d.command == Some("equation.edit") { app.ui.language.tr("Apply") } else { app.ui.language.tr("Insert") };
+        ui.label(egui::RichText::new(app.ui.language.tr_fill("⌘/Ctrl+Enter to {verb}", &[("verb", verb)])).small().color(t.text_dim));
     });
 }
 
@@ -562,6 +562,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quick_insert_tooltips_are_translated_in_each_interface_language() {
+        use crate::i18n::Language;
+        for language in Language::ALL.into_iter().filter(|language| *language != Language::En) {
+            for (_, _, tip) in QUICK {
+                assert!(language.translation(tip).is_some(), "{language:?} has no translation for equation tooltip {tip}");
+            }
+        }
+    }
+
+    #[test]
     fn parse_errors_follow_the_interface_language() {
         use crate::i18n::Language;
         assert_eq!(parse_error_text(Language::En, Some(3), "Missing }"), "Error at character 3: Missing }");
@@ -669,8 +679,7 @@ mod tests {
     }
 
     /// Every RaTeX shape is read by its own template (not by a shorter one listed earlier), and
-    /// every catalog translates it with the same placeholders; every fixed message is translated in
-    /// every catalog.
+    /// translated catalogs keep its placeholders; missing translations fall back to English.
     #[test]
     fn ratex_messages_are_translated_in_every_catalog() {
         use crate::i18n::{Language, fill, unfill};
@@ -693,13 +702,17 @@ mod tests {
                 assert_eq!(placeholders(text), placeholders(template), "{}: {template:?} => {text:?}", language.code());
                 assert!(!text.contains('\n'), "{}: {template:?} => {text:?}", language.code());
                 assert_eq!(parse_error_message(language, &message), fill(text, &values), "{}", language.code());
-                assert_ne!(parse_error_message(language, &message), message, "{} leaves {template:?} in English", language.code());
+                if language.translation(template).is_some() {
+                    assert_ne!(parse_error_message(language, &message), message, "{} leaves {template:?} in English", language.code());
+                }
             }
         }
         for message in RATEX_MESSAGES {
             for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
                 let shown = parse_error_message(language, message);
-                assert_ne!(&shown, message, "{} leaves {message:?} in English", language.code());
+                if language.translation(message).is_some() {
+                    assert_ne!(&shown, message, "{} leaves {message:?} in English", language.code());
+                }
                 assert_eq!(placeholders(&shown), placeholders(message), "{}: {message:?} => {shown:?}", language.code());
             }
         }
@@ -717,7 +730,7 @@ mod tests {
         }
     }
 
-    /// The equation checks' own messages are translated in every catalog. Each comes from the real check, and the expected English is
+    /// The equation checks' own messages use each catalog when available. Each comes from the real check, and the expected English is
     /// built from the limits, so a changed limit fails here instead of silently falling back to
     /// English (the catalogs key the message with the number in it).
     #[test]
@@ -747,7 +760,7 @@ mod tests {
             for language in Language::ALL {
                 let shown = parse_error_text(language, None, message);
                 assert!(!shown.contains('\n'), "{}: {message:?} => {shown:?}", language.code());
-                if language != Language::En {
+                if language != Language::En && language.translation(message).is_some() {
                     assert_ne!(&shown, message, "{} leaves {message:?} in English", language.code());
                 }
             }

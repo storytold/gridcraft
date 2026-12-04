@@ -83,7 +83,7 @@ fn comment_cells(s: &Session) -> Vec<(usize, CellRef)> {
 
 fn has_comments(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    if comment_cells(s).is_empty() { Err("there are no comments in this workbook".into()) } else { Ok(()) }
+    if comment_cells(s).is_empty() { Err("There are no comments in this workbook.".into()) } else { Ok(()) }
 }
 
 /// Selects the next (or previous) threaded comment after the active cell, moving on to the next

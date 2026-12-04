@@ -581,7 +581,11 @@ fn renders_every_ribbon_tab_without_panicking() {
 #[test]
 /// Language commands are listed and every available locale renders and persists; CJK locales are omitted when craft fonts are absent.
 fn language_switch_renders_the_ribbon_and_persists() {
-    let mut h = harness(blank());
+    let mut h = crate::common::harness_with(
+        crate::common::builder().allow_missing_glyphs().with_size(egui::vec2(1200.0, 800.0)),
+        crate::common::app(blank()),
+        4,
+    );
     // English by default whatever the host's locale: only the desktop app reads the system language.
     assert_eq!(h.state().ui.language, Language::En);
     // The language commands are listed with the other UI commands.
@@ -594,14 +598,8 @@ fn language_switch_renders_the_ribbon_and_persists() {
     for id in ["app.language.set", "app.language.english", "app.language.japanese"] {
         assert!(ids.contains(&id), "engine.commands lists {id}");
     }
-    // A minimal CI image has egui's bundled faces but no Japanese/Korean/Chinese face. Those
-    // catalogs are exercised when the pinned craft-fonts input is present; skipping them here is
-    // the documented no-font gap, not a missing-glyph or accessibility opt-out.
-    let languages: Vec<Language> = Language::ALL
-        .into_iter()
-        .filter(|l| gridcraft_ui_egui::theme::craft_fonts_loaded() || !matches!(l, Language::Ja | Language::Ko | Language::Zh))
-        .collect();
-    for language in languages {
+    // This checks language switching and accessibility semantics; font coverage is tested separately.
+    for language in Language::ALL {
         h.state_mut().run("app.language.set", json!({"language": language.code()})).unwrap();
         h.run_steps(2); // every available locale renders the ribbon without panicking
         h.check_accessibility();
@@ -1490,7 +1488,8 @@ fn column_autocomplete_folds_case_beyond_ascii() {
     let mut s = blank();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Ébène"], ["Ébano"], ["ébano"], ["STRAẞENBAHN"]]})).unwrap();
     s.execute("selection.set", json!({"cell": "A5"})).unwrap();
-    let mut h = harness(s);
+    let mut h =
+        crate::common::harness_with(crate::common::builder().allow_missing_glyphs().with_size(egui::vec2(1200.0, 800.0)), crate::common::app(s), 4);
     text(&mut h, "éba");
     assert_eq!(completion(&h), ("éba".into(), Some("ébano".into())), "Ébano and ébano are one entry, Ébène doesn't match");
     h.state_mut().cancel_edit();

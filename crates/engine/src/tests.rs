@@ -2407,8 +2407,9 @@ fn tables_and_structured_refs() {
     s.execute("insert.table", json!({"range": "A1:B3"})).unwrap();
     s.execute("cell.set", json!({"cell": "D1", "input": "=SUM(Table1[Qty])"})).unwrap();
     assert_eq!(v(&s, "D1"), Value::Number(7.0));
-    s.execute("table.totalRow", json!({"on": true, "table": "Table1"})).unwrap();
+    s.execute("table.totalRow", json!({"on": true, "table": "Table1", "totalLabel": "Итого"})).unwrap();
     assert_eq!(v(&s, "B4"), Value::Number(7.0));
+    assert_eq!(v(&s, "A4"), Value::text("Итого"));
 }
 
 #[test]
@@ -3027,6 +3028,33 @@ fn sheets() {
     assert_eq!(v(&s, "A1"), Value::Number(10.0));
     s.execute("sheet.rename", json!({"sheet": "Data", "name": "My Data"})).unwrap();
     assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["formula"], "='My Data'!A1*2");
+}
+
+#[test]
+fn rename_and_delete_keep_references_to_the_other_case_variant() {
+    let mut session = s();
+    // An imported book can contain spellings the new-sheet dialog would decline.
+    let wb = std::sync::Arc::make_mut(&mut session.doc_mut().unwrap().wb);
+    for name in ["лист1", "ЛИСТ1"] {
+        wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new(name)));
+    }
+    session.execute("cell.set", json!({"cell":"A1", "input":"=лист1!B1+ЛИСТ1!B1"})).unwrap();
+    session.execute("sheet.rename", json!({"sheet":1, "name":"Data"})).unwrap();
+    assert_eq!(session.execute("cell.get", json!({"cell":"A1"})).unwrap()["formula"], "=Data!B1+ЛИСТ1!B1");
+    session.execute("home.deleteSheet", json!({"sheet":1})).unwrap();
+    assert_eq!(session.execute("cell.get", json!({"cell":"A1"})).unwrap()["formula"], "=#REF!+ЛИСТ1!B1");
+}
+
+#[test]
+fn deleting_one_case_variant_preserves_the_other_reference() {
+    let mut session = s();
+    let wb = std::sync::Arc::make_mut(&mut session.doc_mut().unwrap().wb);
+    for name in ["лист1", "ЛИСТ1"] {
+        wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new(name)));
+    }
+    session.execute("cell.set", json!({"cell":"A1", "input":"=лист1!B1+ЛИСТ1!B1"})).unwrap();
+    session.execute("home.deleteSheet", json!({"sheet":1})).unwrap();
+    assert_eq!(session.execute("cell.get", json!({"cell":"A1"})).unwrap()["formula"], "=#REF!+ЛИСТ1!B1");
 }
 
 #[test]

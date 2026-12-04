@@ -9,11 +9,13 @@ fn spanish_aliases_and_argument_separators() {
     for (src, expected) in [
         ("=suma(A1:A10)", "SUM(A1:A10)"),
         ("PROMEDIO(A1:A10)", "AVERAGE(A1:A10)"),
+        ("PROMEDIO.SI(A1:A10;\">0\")", "AVERAGEIF(A1:A10,\">0\")"),
         ("SI(A1>0;\"Sí\";\"No\")", "IF(A1>0,\"Sí\",\"No\")"),
         ("CONTAR(A1:A10)", "COUNT(A1:A10)"),
         ("SUMAR.SI(A1:A10;\">0\")", "SUMIF(A1:A10,\">0\")"),
         ("CONTAR.SI(A1:A10;\">0\")", "COUNTIF(A1:A10,\">0\")"),
         ("BUSCARV(A2;D:E;2;FALSO)", "VLOOKUP(A2,D:E,2,FALSE)"),
+        ("BUSCARX(A2;A:A;B:B)", "XLOOKUP(A2,A:A,B:B)"),
         ("HOY()", "TODAY()"),
         ("VNA(0,1;A1:A5)", "NPV(0.1,A1:A5)"),
         ("TIR(A1:A5;0,1)", "IRR(A1:A5,0.1)"),
@@ -40,10 +42,13 @@ fn spanish_input_preserves_reference_and_array_syntax() {
         ("SUM((A1:A3;C1:C3))", "SUM((A1:A3,C1:C3))"),
         ("\"SUMA;FALSO\"&\"a\"\"b\"", "\"SUMA;FALSO\"&\"a\"\"b\""),
         ("'SUMA;FALSO'!A1+SUMA!B2+SUMA!FALSO", "'SUMA;FALSO'!A1+SUMA!B2+SUMA!FALSO"),
-        ("SUMA[CONTAR.SI]+FALSO[SI]+CONTAR", "SUMA[CONTAR.SI]+FALSO[SI]+CONTAR"),
+        ("SUMA[CONTAR.SI]+FALSO[SI]+CONTAR", "SUMA[CONTAR.SI]+FALSO[SI]+COUNT"),
     ] {
         assert_eq!(input(src), expected, "{src}");
     }
+    // An unbound function alias normalizes as a callback, but an actual workbook name wins.
+    let named = parse_input("SUMA[CONTAR.SI]+FALSO[SI]+CONTAR", FormulaLocale::Es, |name| gridcraft_formula::same_name(name, "CONTAR")).unwrap();
+    assert_eq!(print(&named), "SUMA[CONTAR.SI]+FALSO[SI]+CONTAR");
     for bad in [r"SUMA({1;2\3})", "{SUMA(A1)}", "{FALSO;}"] {
         assert!(parse_input(bad, FormulaLocale::Es, |_| false).is_err(), "{bad}");
     }

@@ -8,6 +8,7 @@ use crate::{DocState, EngineError};
 mod losses;
 pub use losses::{SaveLosses, save_losses, xlsx_save_losses};
 
+/// Registers file and window commands with their public parameter metadata.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "file.new", "New Workbook", ["File"], Some("Cmd+N"), "{sample?: \"budget\"|\"sales\"|\"grades\"}", always, new_workbook),
@@ -34,6 +35,7 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// Creates a blank or sample workbook, validating optional UI-provided naming prefixes before using them.
 fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
     let i = match str_param(p, "sample") {
         Some(name) => {
@@ -41,7 +43,18 @@ fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
             let title = crate::sample::title(name);
             s.add_document(DocState::new(wb, None, title, crate::Trust::Local))
         }
-        None => s.new_workbook(),
+        None => {
+            for key in ["bookPrefix", "sheetPrefix"] {
+                if p.get(key).is_some_and(|value| !value.is_string()) {
+                    return Err(bad("file.new", format!("`{key}` must be a string")));
+                }
+            }
+            let book = str_param(p, "bookPrefix").unwrap_or("Book");
+            let sheet = str_param(p, "sheetPrefix").unwrap_or("Sheet");
+            super::check_generated_prefix("file.new", book, false)?;
+            super::check_generated_prefix("file.new", sheet, true)?;
+            s.new_workbook_named(book, sheet)?
+        }
     };
     Ok(json!({"index": i, "title": s.doc()?.display_title()}))
 }
@@ -334,4 +347,17 @@ fn close_window(s: &mut Session, p: &Json) -> Result<Json> {
     }
     s.close_window(id);
     Ok(json!({"closed": true, "document": true}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_workbook_rejects_non_string_prefixes() {
+        let mut session = Session::default();
+        assert!(new_workbook(&mut session, &json!({"bookPrefix": 42})).is_err());
+        assert!(new_workbook(&mut session, &json!({"sheetPrefix": false})).is_err());
+        assert!(new_workbook(&mut session, &json!({})).is_ok());
+    }
 }

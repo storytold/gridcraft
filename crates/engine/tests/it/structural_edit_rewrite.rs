@@ -82,3 +82,43 @@ fn deleting_an_unrelated_sheet_keeps_legacy_arrays() {
     run(&mut s, "home.deleteSheet", json!({"sheet": "Spare"}));
     assert_eq!(formula(&s, "Sheet1", "C1").array, Some(RangeRef::parse("C1:C2").unwrap()));
 }
+
+/// A reference compares sheet names the way `Workbook::sheet_index` resolves them, folding case in
+/// any script: `лист1!A1` reaches the sheet named `Лист1`, so a structural edit on that sheet moves
+/// it, a rename renames it, and a delete gives `#REF!` instead of leaving a stale name behind.
+#[test]
+fn a_case_variant_sheet_reference_follows_structural_edits() {
+    let mut s = workbook();
+    run(&mut s, "sheet.rename", json!({"sheet": "Other", "name": "Лист1"}));
+    put_raw(&mut s, "C1", "лист1!A1");
+    run(&mut s, "sheet.activate", json!({"sheet": "Лист1"}));
+    run(&mut s, "home.insertRows", json!({"rows": "1:1"}));
+    assert_eq!(formula(&s, "Sheet1", "C1").text, "лист1!A2");
+    run(&mut s, "sheet.rename", json!({"sheet": "Лист1", "name": "Данные"}));
+    assert_eq!(formula(&s, "Sheet1", "C1").text, "Данные!A2");
+    run(&mut s, "home.deleteSheet", json!({"sheet": "Данные"}));
+    assert_eq!(formula(&s, "Sheet1", "C1").text, "#REF!");
+}
+
+#[test]
+fn structural_edits_resolve_unicode_case_colliding_sheet_names_by_tab_order() {
+    let mut s = workbook();
+    {
+        let wb = Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        Arc::make_mut(&mut wb.sheets[0]).name = "лист1".into();
+        Arc::make_mut(&mut wb.sheets[1]).name = "ЛИСТ1".into();
+        let spare = wb.sheet_index("Spare").unwrap();
+        let sh = wb.sheet_mut(spare).unwrap();
+        sh.cells.set(CellRef::parse("C1").unwrap(), Cell::formula(Formula { text: "лист1!A1".into(), expr: None, array: None, dynamic: false }));
+        sh.cells.set(CellRef::parse("C2").unwrap(), Cell::formula(Formula { text: "ЛИСТ1!A1".into(), expr: None, array: None, dynamic: false }));
+    }
+    run(&mut s, "home.insertRows", json!({"rows": "1:1", "sheet": "лист1"}));
+    assert_eq!(formula(&s, "Spare", "C1").text, "лист1!A2");
+    assert_eq!(formula(&s, "Spare", "C2").text, "ЛИСТ1!A1");
+
+    run(&mut s, "data.validation", json!({"range": "D1", "type": "custom", "formula1": "=ЛИСТ1!F1>0", "sheet": "лист1"}));
+    run(&mut s, "sheet.moveColumns", json!({"cols": "D:D", "before": 5, "sheet": "лист1"}));
+    let wb = &s.doc().unwrap().wb;
+    let tab = wb.sheet_index("лист1").unwrap();
+    assert_eq!(wb.sheet(tab).unwrap().validations[0].f1, "ЛИСТ1!F1>0");
+}

@@ -127,6 +127,7 @@ pub(crate) fn check_arg_counts(expr: &gridcraft_formula::Expr) -> Result<()> {
     }
 }
 
+/// Enters parsed input or an explicitly typed text value, including the legacy array-entry path.
 pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = match cell_param_on(s, p, "cell", sheet)? {
@@ -136,6 +137,11 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     // Both spellings take a string, number or boolean, as typed (#697).
     let input = p.get("input").or_else(|| p.get("value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
     let array = bool_param(p, "array").unwrap_or(false);
+    let literal = match p.get("literal") {
+        None | Some(Json::Null) => false,
+        Some(Json::Bool(value)) => *value,
+        Some(_) => return Err(bad("cell.set", "literal must be true or false")),
+    };
     let d = s.doc()?;
     if let Some(sh) = d.wb.sheet(sheet)
         && sh.is_protected()
@@ -152,7 +158,12 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             // the cell; a cell elsewhere (or on another sheet) gets a one-cell array.
             let selected = cx.sel.current();
             let range = if sheet == active_sheet && selected.contains(at) { selected } else { RangeRef::cell(at) };
-            let mut cell = input_to_cell(&input, sheet, range.start, &mut cx.wb)?.unwrap_or_default();
+            let mut cell = if literal {
+                Some(literal_cell(&input, sheet, range.start, &mut cx.wb))
+            } else {
+                input_to_cell(&input, sheet, range.start, &mut cx.wb)?
+            }
+            .unwrap_or_default();
             // Excel forms no array from a constant: every cell of the selection takes the value.
             if cell.formula.is_none() && !range.is_single() {
                 if range.count() > crate::fill::MAX_FILL_CELLS {
@@ -164,7 +175,8 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
                     let filled = match by_style.get(&style) {
                         Some(filled) => filled.clone(),
                         None => {
-                            let filled = input_to_cell(&input, sheet, c, &mut cx.wb)?;
+                            let filled =
+                                if literal { Some(literal_cell(&input, sheet, c, &mut cx.wb)) } else { input_to_cell(&input, sheet, c, &mut cx.wb)? };
                             by_style.insert(style, filled.clone());
                             filled
                         }
@@ -214,7 +226,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             }
             return Ok(Json::Null);
         }
-        let cell = input_to_cell(&input, sheet, at, &mut cx.wb)?;
+        let cell = if literal { Some(literal_cell(&input, sheet, at, &mut cx.wb)) } else { input_to_cell(&input, sheet, at, &mut cx.wb)? };
         let sh = cx.sheet_mut(sheet)?;
         match cell {
             Some(c) => sh.set_cell(at, c),
@@ -228,6 +240,13 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     })?;
     let v = s.doc()?.wb.sheet(sheet).map(|sh| sh.value(at)).unwrap_or_default();
     Ok(json!({"cell": at.a1(), "value": v.display()}))
+}
+
+/// Creates text without reparsing it, keeping the destination format and normal multiline wrapping.
+fn literal_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gridcraft_model::Workbook) -> Cell {
+    let style = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
+    let style = if input.contains('\n') && !wb.styles.get(style).align.wrap { wb.styles.derive(style, |s| s.align.wrap = true) } else { style };
+    Cell { value: gridcraft_core::cap_value(Value::text(input)), formula: None, style, py: None }
 }
 
 pub(crate) fn json_to_input(v: &Json) -> String {
@@ -366,10 +385,18 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"cells": count, "convertedCount": converted_count, "converted": reported}))
 }
 
+/// Fills the target ranges in one undoable edit, parsing input for each destination style.
+/// `literal: true` copies an already typed text value without numeric or formula conversion.
 pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
     let input = str_param(p, "input").unwrap_or("").to_string();
+    // An unchanged text draft is already a typed value: filling it must not parse it again.
+    let literal = match p.get("literal") {
+        None | Some(Json::Null) => false,
+        Some(Json::Bool(value)) => *value,
+        Some(_) => return Err(bad("range.fill", "literal must be true or false")),
+    };
     let origin = s.doc()?.selection.active;
     edit(s, |cx| {
         cx.entry = true;
@@ -390,7 +417,16 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
                 let base = match by_style.get(&style) {
                     Some(c) => c.clone(),
                     None => {
-                        let c = input_to_cell(&input, sheet, at, &mut cx.wb)?;
+                        let c = if literal {
+                            let style = if input.contains('\n') && !cx.wb.styles.get(style).align.wrap {
+                                cx.wb.styles.derive(style, |s| s.align.wrap = true)
+                            } else {
+                                style
+                            };
+                            Some(Cell { value: gridcraft_core::cap_value(Value::text(input.as_str())), formula: None, style, py: None })
+                        } else {
+                            input_to_cell(&input, sheet, at, &mut cx.wb)?
+                        };
                         by_style.insert(style, c.clone());
                         c
                     }

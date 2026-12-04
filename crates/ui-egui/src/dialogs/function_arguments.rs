@@ -114,6 +114,7 @@ pub(crate) fn open(app: &mut SheetApp, params: &Json) -> Option<Dialog> {
 /// The function's parameters, from the catalog's signature, or `arg1`, `arg2`… for a function it
 /// doesn't hold.
 pub(crate) fn params_of(name: &str, locale: FormulaLocale) -> Params {
+    let name = crate::formula_locale::hint_function_name(name, locale);
     crate::formula_bar::function_signature(locale.canonical_name(name)).map_or_else(Params::generic, |s| Params::parse(&s))
 }
 

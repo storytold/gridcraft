@@ -288,7 +288,10 @@ mod tests {
         assert!(!forbidden.exists());
 
         assert!(matches!(validate_and_prepare_root(Path::new("relative/profile"), &spec), Err(ProfileError::RelativeProfileRoot(_))));
-        assert!(matches!(validate_and_prepare_root(&tmp.path().join("a/../b"), &spec), Err(ProfileError::ParentTraversalInProfileRoot(_))));
+        let canonical = tmp.path().to_string_lossy();
+        let root = canonical.strip_prefix(r"\\?\").unwrap_or(&canonical);
+        let traversal = Path::new(root).join("a").join("..").join("b");
+        assert!(matches!(validate_and_prepare_root(&traversal, &spec), Err(ProfileError::ParentTraversalInProfileRoot(_))));
     }
 
     #[test]

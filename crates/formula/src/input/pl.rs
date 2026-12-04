@@ -1,18 +1,25 @@
-//! Polish formula words: function names as Polish Excel shows them, error values and
-//! structured-reference specifiers.
+//! Polish function aliases and error values for formula entry and display.
 //!
-//! Sources for the function names: PhpSpreadsheet's `locale/pl/functions` table (MIT; its notice is
-//! in `NOTICE` and `ATTRIBUTION.md`), checked against a second independent table that served only
-//! as a cross-check, with nothing copied from it; every name the two agree on is used. Where they disagree
-//! or one is missing, Microsoft's pl-pl support pages decide (`X.WYSZUKAJ`, `REGLINX.ETS`…), and
-//! the names #1678 observed in Excel for the web (BYROW, GROUPBY, PIVOTBY, PERCENTOF, TRIMRANGE,
-//! VALUETOTEXT) fill the rest. Functions not listed keep their English name in Polish Excel
+//! Sources for the function names: PhpSpreadsheet's `locale/pl/functions` table (MIT), checked
+//! against a second independent table; every name the two agree on is used. Where they disagree
+//! or one is missing, documented Polish aliases decide (`X.WYSZUKAJ`, `REGLINX.ETS`…), and
+//! the names #1678 observed in the web interface (BYROW, GROUPBY, PIVOTBY, PERCENTOF, TRIMRANGE,
+//! VALUETOTEXT) fill the rest. Functions not listed keep their canonical English name
 //! (COS, MAX, MOD, LET, LAMBDA, MAP…).
-//! Errors and table specifiers: Microsoft's pl-pl pages (`#ROZLANIE!`, `#OBL!`, structured
-//! references). No alias may equal another function's canonical English name, or committing it
+//! Errors include `#ROZLANIE!` and `#OBL!`. No alias may equal another function's canonical English name, or committing it
 //! would call the wrong function.
 
 use gridcraft_core::CellError;
+
+// The upstream MIT license for the name data is recorded in NOTICE.
+pub(super) static DATA: super::LocaleData = super::LocaleData {
+    functions: FUNCTIONS,
+    errors: ERRORS,
+    table_items: Some(["#Wszystko", "#Dane", "#Nagłówki", "#Sumy", "#Ten wiersz"]),
+    separators: super::COMMA_DECIMAL_SEPARATORS,
+    fold_alias: str::to_lowercase,
+    aliases: std::sync::OnceLock::new(),
+};
 
 pub(super) const FUNCTIONS: &[(&str, &str)] = &[
     ("ABS", "MODUŁ.LICZBY"),
@@ -449,9 +456,11 @@ pub(super) const FUNCTIONS: &[(&str, &str)] = &[
     ("YIELDDISC", "RENT.DYSK"),
     ("YIELDMAT", "RENT.WYKUP"),
     ("ZTEST", "TEST.Z"),
+    ("GETPIVOTDATA", "WEŹDANETABELI"),
+    ("MAP", "MAPA"),
 ];
 
-/// Longer spellings first: `#N/D!` (pl-pl ERROR.TYPE page) is accepted next to `#N/D`.
+/// Preferred error spellings in the Polish editor.
 pub(super) const ERRORS: &[(CellError, &str)] = &[
     (CellError::Null, "#ZERO!"),
     (CellError::Div0, "#DZIEL/0!"),
@@ -465,8 +474,25 @@ pub(super) const ERRORS: &[(CellError, &str)] = &[
     (CellError::Calc, "#OBL!"),
 ];
 
-/// Extra spellings accepted on entry only.
+/// An extra accepted spelling that is not used for display.
 pub(super) const ERROR_ALIASES: &[(CellError, &str)] = &[(CellError::NA, "#N/D!")];
 
-pub(super) const TABLE_ITEMS: &[(&str, &str)] =
-    &[("#All", "#Wszystko"), ("#Data", "#Dane"), ("#Headers", "#Nagłówki"), ("#Totals", "#Sumy"), ("#This Row", "#Ten wiersz")];
+#[cfg(test)]
+mod tests {
+    use crate::{FormulaLocale, parse_input, print, print_input};
+
+    /// Checks that every mapped name survives localized printing and entry.
+    #[test]
+    fn every_polish_name_round_trips() {
+        let locale = FormulaLocale::Pl;
+        assert_eq!(locale.function_name("MAP"), "MAPA");
+        assert_eq!(locale.function_name("SEC"), "SEC");
+        for &(canonical, local) in super::FUNCTIONS {
+            assert_eq!(locale.canonical_name(local), canonical, "{local}");
+            let input = format!("{local}(1,25;2)");
+            let expr = parse_input(&input, locale, |_| false).unwrap();
+            assert_eq!(print(&expr), format!("{canonical}(1.25,2)"));
+            assert_eq!(print_input(&expr, locale, |_| false).unwrap(), input);
+        }
+    }
+}

@@ -143,7 +143,7 @@ fn not_grouping(s: &Session) -> std::result::Result<(), String> {
 }
 pub fn has_clipboard(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    if s.clipboard.is_some() { Ok(()) } else { Err("the clipboard is empty".into()) }
+    if s.clipboard.is_some() { Ok(()) } else { Err("Nothing to paste.".into()) }
 }
 
 macro_rules! cmd {
@@ -255,6 +255,26 @@ fn test_commands() -> std::sync::MutexGuard<'static, Vec<&'static CommandSpec>> 
 pub(crate) fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
+/// Validates common generated-name limits; sheet prefixes also reject a leading quote.
+pub(crate) fn check_generated_prefix(command: &str, prefix: &str, sheet: bool) -> Result<()> {
+    let max_chars = if sheet { 28 } else { 31 };
+    if prefix.trim().is_empty()
+        || prefix.chars().count() > max_chars
+        || prefix.chars().any(|c| c.is_control() || "[]:*?/\\".contains(c))
+        || (sheet && prefix.starts_with('\''))
+    {
+        return Err(bad(command, "invalid generated-name prefix"));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_column_prefix(command: &str, prefix: &str) -> Result<()> {
+    if prefix.trim().is_empty() || prefix.chars().count() > 64 || prefix.chars().any(char::is_control) {
+        return Err(bad(command, "columnPrefix must be a nonempty string of at most 64 characters"));
+    }
+    Ok(())
+}
+
 pub(crate) fn str_param<'a>(p: &'a Json, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Json::as_str)
 }
@@ -392,6 +412,8 @@ pub struct Ctx<'a> {
     /// table grow it. Other commands that rewrite or move cells (sort, Format Painter, checkboxes)
     /// leave tables as they are.
     pub entry: bool,
+    /// Localized prefix for blank table headers cleared by the interface.
+    pub column_prefix: Option<String>,
     /// The structural edits the command made, in order (the sheet's name, the edit), as
     /// references were rewritten for them.
     pub edits: Vec<(String, gridcraft_formula::adjust::Edit)>,
@@ -429,6 +451,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         rebuild_deps: false,
         grown: Vec::new(),
         entry: false,
+        column_prefix: None,
     };
     let r = f(&mut ctx)?;
     let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, .. } = ctx;

@@ -37,6 +37,7 @@ pub type PaperCache = ((u64, u64, usize, usize), Arc<PageGrid>);
 #[derive(Clone, Debug)]
 pub struct HfEdit {
     pub sheet: usize,
+    language: crate::i18n::Language,
     /// Page (row band, column band) whose header/footer is shown in edit.
     pub page: (usize, usize),
     pub footer: bool,
@@ -402,11 +403,12 @@ pub fn begin(app: &mut SheetApp, sheet: usize, sh: &Sheet, page: (usize, usize),
         Some((_, pg)) => page_kind(sh, pg, page),
         None => sh.print.hf_page(page == (0, 0), 1),
     };
-    let texts = print::split_header_footer(sh.print.hf(kind, zone.footer)).map(|s| print::codes_to_fields(&s));
+    let texts = print::split_header_footer(sh.print.hf(kind, zone.footer)).map(|s| localized_hf_fields(&print::codes_to_fields(&s), app.ui.language));
     let caret = texts.get(zone.section).map_or(0, |t| t.chars().count());
     let prev_tab = if app.ui.ribbon_tab == TAB { "Home".to_string() } else { app.ui.ribbon_tab.clone() };
     app.grid.hf_edit = Some(HfEdit {
         sheet,
+        language: app.ui.language,
         page,
         footer: zone.footer,
         kind,
@@ -431,7 +433,7 @@ pub fn commit(app: &mut SheetApp) {
     if e.texts == e.original {
         return;
     }
-    let spec = print::join_header_footer(&e.texts.clone().map(|s| print::fields_to_codes(&s)));
+    let spec = print::join_header_footer(&e.texts.clone().map(|s| print::fields_to_codes(&canonical_hf_fields(&s, e.language))));
     let key = hf_key(e.kind, e.footer);
     app.run_or_alert("pageLayout.headerFooter", json!({"sheet": e.sheet, key: spec}));
 }
@@ -445,12 +447,41 @@ pub fn cancel(app: &mut SheetApp) {
     }
 }
 
+fn localized_hf_fields(text: &str, language: crate::i18n::Language) -> String {
+    [
+        ("&[Page]", "Page"),
+        ("&[Pages]", "Number of Pages"),
+        ("&[Date]", "Current Date"),
+        ("&[Time]", "Current Time"),
+        ("&[Path]", "File Path"),
+        ("&[File]", "File Name"),
+        ("&[Tab]", "Sheet Name"),
+    ]
+    .into_iter()
+    .fold(text.to_string(), |text, (field, key)| text.replace(field, &format!("&[{}]", language.tr(key))))
+}
+
+fn canonical_hf_fields(text: &str, language: crate::i18n::Language) -> String {
+    [
+        ("&[Page]", "Page"),
+        ("&[Pages]", "Number of Pages"),
+        ("&[Date]", "Current Date"),
+        ("&[Time]", "Current Time"),
+        ("&[Path]", "File Path"),
+        ("&[File]", "File Name"),
+        ("&[Tab]", "Sheet Name"),
+    ]
+    .into_iter()
+    .fold(text.to_string(), |text, (field, key)| text.replace(&format!("&[{}]", language.tr(key)), field))
+}
+
 /// Inserts a field (`&[Page]`…) at the caret of the section being edited.
 pub fn insert_field(app: &mut SheetApp, field: &str) {
     let Some(e) = app.grid.hf_edit.as_mut() else { return };
+    let field = localized_hf_fields(field, e.language);
     let Some(text) = e.texts.get_mut(e.section) else { return };
     let at = text.char_indices().nth(e.caret).map_or(text.len(), |(b, _)| b);
-    text.insert_str(at, field);
+    text.insert_str(at, &field);
     e.caret += field.chars().count();
     e.set_caret = Some(e.caret);
     e.request_focus = true;
@@ -881,18 +912,20 @@ pub fn ribbon_tab(app: &mut SheetApp, ui: &mut egui::Ui) {
     let (footer, kind) = (e.footer, e.kind);
     let (sheet_name, file) =
         app.session.active().map(|d| (d.wb.sheet(e.sheet).map(|s| s.name.clone()).unwrap_or_default(), d.display_title())).unwrap_or_default();
+    let page = tr(app, "Page");
+    let of = tr(app, "of");
     // Header & Footer presets (shown with sample values, as the result will read).
     for (label, part) in [("Header", false), ("Footer", true)] {
         let r = big_button(ui, if part { Icon::Footer } else { Icon::Header }, label, label, true);
         egui::Popup::menu(&r).show(|ui| {
-            let presets: [(String, &str); 7] = [
-                (tr(app, "(none)").to_string(), ""),
-                ("Page 1".into(), "&CPage &P"),
-                ("Page 1 of ?".into(), "&CPage &P of &N"),
-                (sheet_name.clone(), "&C&A"),
-                (file.clone(), "&C&F"),
-                (format!("{sheet_name}, Page 1"), "&C&A, Page &P"),
-                (format!("{file}, Page 1"), "&C&F, Page &P"),
+            let presets: [(String, String); 7] = [
+                (tr(app, "(none)").to_string(), String::new()),
+                (tr(app, "Page 1").to_string(), format!("&C{page} &P")),
+                (tr(app, "Page 1 of ?").to_string(), format!("&C{page} &P {of} &N")),
+                (sheet_name.clone(), "&C&A".into()),
+                (file.clone(), "&C&F".into()),
+                (app.ui.language.tr_fill("{sheet}, Page 1", &[("sheet", &sheet_name)]), format!("&C&A, {page} &P")),
+                (app.ui.language.tr_fill("{file}, Page 1", &[("file", &file)]), format!("&C&F, {page} &P")),
             ];
             for (text, spec) in presets {
                 if ui.button(text).clicked() {
@@ -961,6 +994,41 @@ mod tests {
     use super::*;
 
     const A4: (f32, f32) = (595.0, 842.0);
+
+    #[test]
+    fn localized_header_field_names_roundtrip_to_codes() {
+        let language = crate::i18n::Language::Ru;
+        let shown = localized_hf_fields("&[Pages]&[Page]&[Time]", language);
+        assert_eq!(shown, "&[Число страниц]&[Страница]&[Текущее время]");
+        assert_eq!(canonical_hf_fields(&shown, language), "&[Pages]&[Page]&[Time]");
+    }
+
+    #[test]
+    fn header_field_draft_keeps_its_language_until_commit() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.ui.language = crate::i18n::Language::Ru;
+        let sheet = app.session.active().unwrap().wb.active().unwrap().clone();
+        begin(&mut app, 0, &sheet, (0, 0), HfZone { footer: false, section: 0 });
+        app.grid.hf_edit.as_mut().unwrap().texts[0] = "&[Страница]".into();
+        app.ui.language = crate::i18n::Language::En;
+        commit(&mut app);
+        assert_eq!(app.session.active().unwrap().wb.active().unwrap().print.header, "&L&P");
+    }
+
+    #[test]
+    fn inserted_header_field_uses_the_draft_language_after_ui_language_changes() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.ui.language = crate::i18n::Language::Ru;
+        let sheet = app.session.active().unwrap().wb.active().unwrap().clone();
+        begin(&mut app, 0, &sheet, (0, 0), HfZone { footer: false, section: 0 });
+        app.ui.language = crate::i18n::Language::En;
+        insert_field(&mut app, "&[Page]");
+        assert_eq!(app.grid.hf_edit.as_ref().unwrap().texts[0], "&[Страница]");
+    }
 
     #[test]
     fn drag_maps_to_margins_and_clamps_inside_the_page() {

@@ -100,7 +100,7 @@ pub fn stop_recording(app: &mut SheetApp) {
             }
             None => app.toast = Some((app.ui.language.tr("Recording stopped").into(), crate::now_ms())),
         },
-        Err(e) => app.message = Some(("Record Macro".into(), crate::clean_error(&e))),
+        Err(e) => app.message = Some((app.ui.language.tr("Record Macro").into(), crate::clean_error(&e))),
     }
 }
 
@@ -119,7 +119,7 @@ pub fn call(app: &mut SheetApp, title: &str, id: &str, params: Json) -> Option<J
         }
         Err(e) => {
             if !ask(app, title, id, &params, &e) {
-                app.message = Some((title.into(), crate::clean_error(&e)));
+                app.message = Some((app.ui.language.tr(title).into(), crate::clean_error(&e)));
             }
             None
         }
@@ -132,26 +132,52 @@ fn question_text(e: &str, prefix: &str) -> Option<String> {
     Some(rest.split_once(" (run again with").map(|(q, _)| q).unwrap_or(rest).to_string())
 }
 
+fn approval_question_parts(q: &str) -> Option<(&str, &str)> {
+    let (name, details) = q.strip_prefix("Run macro '")?.rsplit_once("'? It ")?;
+    Some((name, details.strip_suffix('.')?))
+}
+
+fn approval_details(language: crate::i18n::Language, details: &str) -> String {
+    if details == "came with a workbook you opened" {
+        return language.tr(details).into();
+    }
+    for (suffix, template) in
+        [(", which reads a file", "runs {command}, which reads a file"), (", which writes a file", "runs {command}, which writes a file")]
+    {
+        if let Some(command) = details.strip_prefix("runs ").and_then(|s| s.strip_suffix(suffix)) {
+            return language.tr_fill(template, &[("command", command)]);
+        }
+    }
+    details.to_owned()
+}
+
 /// Turns a question from command `id` into a prompt whose buttons run it again: Run for a macro
 /// that needs approval; Overwrite, Shift Down or Shift Right for a macro whose output would land
 /// on data; OK (`overwrite: true`) for anything else. False when `e` is not a question.
 pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) -> bool {
+    let lang = app.ui.language;
     let (text, choices) = if let Some(q) = question_text(e, "approve: ") {
-        (q, vec![("Run".to_string(), json!({"approve": true}))])
+        let text = if let Some((name, details)) = approval_question_parts(&q) {
+            let details = approval_details(lang, details);
+            lang.tr_fill("Run macro '{name}'? It {details}.", &[("name", name), ("details", &details)])
+        } else {
+            lang.tr(&q).to_string()
+        };
+        (text, vec![("Run".into(), json!({"approve": true}))])
     } else if let Some(q) = question_text(e, "confirm: ") {
         if id.starts_with("macro.") {
             // The engine's hint for programs ("run again with onConflict …") becomes the buttons.
-            let what = q.split_once(" Overwrite them").map(|(a, _)| a).unwrap_or(&q).trim_end_matches(['.', ' ']);
+            let text = lang.tr("There's already data here. Do you want to replace it?").into();
             (
-                format!("{what}. Overwrite them, or move the data out of the way?"),
+                text,
                 vec![
-                    ("Overwrite".to_string(), json!({"onConflict": "overwrite"})),
-                    ("Shift Down".to_string(), json!({"onConflict": "shiftDown"})),
-                    ("Shift Right".to_string(), json!({"onConflict": "shiftRight"})),
+                    ("Overwrite".into(), json!({"onConflict": "overwrite"})),
+                    ("Shift Down".into(), json!({"onConflict": "shiftDown"})),
+                    ("Shift Right".into(), json!({"onConflict": "shiftRight"})),
                 ],
             )
         } else {
-            (q, vec![("OK".to_string(), json!({"overwrite": true}))])
+            (lang.tr_error(&q), vec![("OK".into(), json!({"overwrite": true}))])
         }
     } else {
         return false;
@@ -212,17 +238,17 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
     let mut answer: Option<Option<Json>> = None;
     egui::Modal::new(egui::Id::unique("gridcraft.macro_question")).show(ctx, |ui| {
         ui.set_width(400.0);
-        ui.label(egui::RichText::new(&q.title).strong());
-        ui.add(egui::Label::new(&q.text).wrap());
+        ui.label(egui::RichText::new(app.ui.language.tr(&q.title)).strong());
+        ui.add(egui::Label::new(q.text.clone()).wrap());
         ui.add_space(8.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Cancel").clicked() || crate::framework::escape_pressed(ui.ctx()) {
+            if ui.button(app.ui.language.tr("Cancel")).clicked() || crate::framework::escape_pressed(ui.ctx()) {
                 answer = Some(None);
             }
             // Right to left: list the choices reversed, so the first one ends up next to Cancel
             // and Enter picks it.
             for (k, (label, extra)) in q.choices.iter().enumerate().rev() {
-                if ui.add(egui::Button::new(label.as_str()).min_size(vec2(72.0, 0.0))).clicked()
+                if ui.add(egui::Button::new(app.ui.language.tr(label)).min_size(vec2(72.0, 0.0))).clicked()
                     || (k == 0 && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                 {
                     answer = Some(Some(extra.clone()));
@@ -235,8 +261,12 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
         Some(Some(_)) if app.session.active().is_none_or(|d| d.uid != q.doc) => {
             app.macros.question = None;
             let book = app.session.documents().iter().find(|d| d.uid == q.doc).map(|d| d.display_title()).unwrap_or_default();
-            app.message =
-                Some((q.title.clone(), format!("The question was about “{book}”, which is no longer the active workbook, so nothing was done.")));
+            app.message = Some((
+                app.ui.language.tr(&q.title).into(),
+                app.ui
+                    .language
+                    .tr_fill("The question was about “{book}”, which is no longer the active workbook, so nothing was done.", &[("book", &book)]),
+            ));
         }
         Some(Some(extra)) => {
             app.macros.question = None;
@@ -260,11 +290,11 @@ pub fn status(app: &mut SheetApp, ui: &mut Ui) {
         ui.add_space(12.0);
         let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
         ui.painter().circle_filled(r.center(), 4.5, t.breakpoint);
-        ui.label(egui::RichText::new(format!("Debugging “{name}”")).font(theme::ui_font(12.5)).color(t.text));
+        ui.label(egui::RichText::new(app.ui.language.tr_fill("Debugging “{name}”", &[("name", &name)])).font(theme::ui_font(12.5)).color(t.text));
         if app.macros.editor.is_none() {
             let show =
                 ui.add(egui::Button::new(egui::RichText::new(app.ui.language.tr("Show")).font(theme::ui_font(12.0))).min_size(vec2(40.0, 18.0)));
-            if show.on_hover_text("Open the macro in the step editor").clicked() {
+            if show.on_hover_text(crate::i18n::current(ui.ctx()).tr("Open the macro in the step editor")).clicked() {
                 app.open_dialog("macroEditor", json!({"macro": name}));
             }
         }
@@ -273,10 +303,10 @@ pub fn status(app: &mut SheetApp, ui: &mut Ui) {
     ui.add_space(12.0);
     let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
     ui.painter().circle_filled(r.center(), 4.5, t.recording);
-    let text = format!("{} · {n} step{}", app.ui.language.tr("Recording"), if n == 1 { "" } else { "s" });
+    let text = app.ui.language.tr_fill(if n == 1 { "Recording · {count} step" } else { "Recording · {count} steps" }, &[("count", &n.to_string())]);
     ui.label(egui::RichText::new(text).font(theme::ui_font(12.5)).color(t.text));
     let stop = ui.add(egui::Button::new(egui::RichText::new(app.ui.language.tr("Stop")).font(theme::ui_font(12.0))).min_size(vec2(40.0, 18.0)));
-    if stop.on_hover_text("Stop recording and save the macro").clicked() {
+    if stop.on_hover_text(crate::i18n::current(ui.ctx()).tr("Stop recording and save the macro")).clicked() {
         stop_recording(app);
     }
 }
@@ -403,8 +433,12 @@ pub fn macros_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
         .is_some_and(|items| items.iter().any(|it| it.get("trusted").and_then(Json::as_bool) == Some(false)));
     if untrusted {
         ui.horizontal(|ui| {
-            ui.weak("Scripts in this workbook came from a file and are disabled.");
-            if ui.button("Trust Scripts").on_hover_text("Let this workbook's scripts run for the rest of this session").clicked() {
+            ui.weak(crate::i18n::current(ui.ctx()).tr("Scripts in this workbook came from a file and are disabled."));
+            if ui
+                .button(crate::i18n::current(ui.ctx()).tr("Trust Scripts"))
+                .on_hover_text(crate::i18n::current(ui.ctx()).tr("Let this workbook's scripts run for the rest of this session"))
+                .clicked()
+            {
                 let _ = app.run("automate.trustScripts", json!({"trusted": true}));
                 d.result = app.session.run("view.macros", json!({})).ok();
             }
@@ -418,7 +452,7 @@ pub fn macros_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(330.0);
-            let label = ui.label("Macro name:");
+            let label = ui.label(crate::i18n::current(ui.ctx()).tr("Macro name:"));
             if ui.add(egui::TextEdit::singleline(&mut name).desired_width(330.0).id_salt("macro_name")).labelled_by(label.id).changed() {
                 kind = Kind::Macro;
             }
@@ -426,13 +460,20 @@ pub fn macros_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
                 ui.set_min_size(vec2(326.0, 200.0));
                 egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
                     if list.is_empty() {
-                        ui.label(egui::RichText::new("This workbook has no scripts or macros.").italics().color(t.text_dim));
+                        ui.label(
+                            egui::RichText::new(crate::i18n::current(ui.ctx()).tr("This workbook has no scripts or macros."))
+                                .italics()
+                                .color(t.text_dim),
+                        );
                     }
                     for e in &list {
                         let label = match (e.kind, &e.shortcut) {
                             (Kind::Macro, Some(k)) => format!("{}    {k}", e.name),
                             (Kind::Macro, None) => e.name.clone(),
-                            (Kind::Script, _) => format!("{}    (script, {} step{})", e.name, e.steps, if e.steps == 1 { "" } else { "s" }),
+                            (Kind::Script, _) => app.ui.language.tr_fill(
+                                if e.steps == 1 { "{name}    (script, {count} step)" } else { "{name}    (script, {count} steps)" },
+                                &[("name", &e.name), ("count", &e.steps.to_string())],
+                            ),
                         };
                         let selected = e.kind == kind && e.name.eq_ignore_ascii_case(name.trim());
                         let r = ui.add(egui::Button::selectable(selected, label).min_size(vec2(322.0, 20.0)));
@@ -454,30 +495,34 @@ pub fn macros_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
             let target = name.trim().to_string();
             let found = list.iter().find(|e| e.kind == kind && e.name.eq_ignore_ascii_case(&target)).cloned();
             let is_macro = found.as_ref().is_some_and(|e| e.kind == Kind::Macro);
-            if ui.add_enabled(found.is_some(), egui::Button::new("Run").min_size(w)).clicked()
+            if ui.add_enabled(found.is_some(), egui::Button::new(crate::i18n::current(ui.ctx()).tr("Run")).min_size(w)).clicked()
                 && let Some(e) = &found
             {
                 *open = false;
                 run_entry(app, e);
             }
             if ui
-                .add_enabled(is_macro, egui::Button::new("Step Into").min_size(w))
-                .on_hover_text("Open the macro in the step editor and stop before its first step")
+                .add_enabled(is_macro, egui::Button::new(crate::i18n::current(ui.ctx()).tr("Step Into")).min_size(w))
+                .on_hover_text(crate::i18n::current(ui.ctx()).tr("Open the macro in the step editor and stop before its first step"))
                 .clicked()
             {
                 *open = false;
                 app.open_dialog("macroEditor", json!({"macro": target, "debug": true}));
             }
-            if ui.add_enabled(is_macro, egui::Button::new("Edit").min_size(w)).clicked() {
+            if ui.add_enabled(is_macro, egui::Button::new(crate::i18n::current(ui.ctx()).tr("Edit")).min_size(w)).clicked() {
                 *open = false;
                 app.open_dialog("macroEditor", json!({"macro": target}));
             }
             let free = !target.is_empty() && !list.iter().any(|e| e.kind == Kind::Macro && e.name.eq_ignore_ascii_case(&target));
-            if ui.add_enabled(free, egui::Button::new("Create").min_size(w)).on_hover_text("Write a new macro with this name").clicked() {
+            if ui
+                .add_enabled(free, egui::Button::new(crate::i18n::current(ui.ctx()).tr("Create")).min_size(w))
+                .on_hover_text(crate::i18n::current(ui.ctx()).tr("Write a new macro with this name"))
+                .clicked()
+            {
                 *open = false;
                 app.open_dialog("macroEditor", json!({"new": target}));
             }
-            if ui.add_enabled(found.is_some(), egui::Button::new("Delete").min_size(w)).clicked()
+            if ui.add_enabled(found.is_some(), egui::Button::new(crate::i18n::current(ui.ctx()).tr("Delete")).min_size(w)).clicked()
                 && let Some(e) = &found
             {
                 let (title, command, what) = match e.kind {
@@ -487,13 +532,13 @@ pub fn macros_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
                 app.macros.question = Some(Question {
                     doc: app.session.active().map_or(0, |d| d.uid),
                     title: title.into(),
-                    text: format!("Do you want to delete {what} “{}”?", e.name),
+                    text: app.ui.language.tr_fill("Do you want to delete {what} “{name}”?", &[("what", app.ui.language.tr(what)), ("name", &e.name)]),
                     command: command.into(),
                     params: json!({"name": e.name}),
                     choices: vec![("Delete".into(), json!({}))],
                 });
             }
-            if ui.add_enabled(is_macro, egui::Button::new("Options…").min_size(w)).clicked()
+            if ui.add_enabled(is_macro, egui::Button::new(crate::i18n::current(ui.ctx()).tr("Options…")).min_size(w)).clicked()
                 && let Some(e) = &found
             {
                 let key = e.shortcut.as_deref().and_then(parse_shortcut).map(String::from).unwrap_or_default();
@@ -502,19 +547,22 @@ pub fn macros_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
                 d.values.insert("description".into(), json!(e.description));
             }
             ui.add_space(12.0);
-            if ui.add(egui::Button::new("Cancel").min_size(w)).clicked() {
+            if ui.add(egui::Button::new(crate::i18n::current(ui.ctx()).tr("Cancel")).min_size(w)).clicked() {
                 *open = false;
             }
         });
     });
     ui.add_space(6.0);
-    ui.label("Description");
+    ui.label(crate::i18n::current(ui.ctx()).tr("Description"));
     let desc = list.iter().find(|e| e.kind == kind && e.name.eq_ignore_ascii_case(name.trim())).map(|e| e.description.clone()).unwrap_or_default();
     ui.label(egui::RichText::new(if desc.is_empty() { " ".to_string() } else { desc }).color(t.text_dim));
     if vba {
         ui.add_space(6.0);
         ui.label(
-            egui::RichText::new("This workbook also has a VBA project. GridCraft keeps it when you save but does not run it.").color(t.text_dim),
+            egui::RichText::new(
+                crate::i18n::current(ui.ctx()).tr("This workbook also has a VBA project. GridCraft keeps it when you save but does not run it."),
+            )
+            .color(t.text_dim),
         );
     }
     d.values.insert("name".into(), json!(name));
@@ -534,15 +582,15 @@ fn run_entry(app: &mut SheetApp, e: &Entry) {
 /// Macro Options: the shortcut letter and the description of the selected macro.
 fn options(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog) {
     let name = d.values.get("name").and_then(Json::as_str).unwrap_or("").trim().to_string();
-    ui.label(egui::RichText::new(format!("Macro name: {name}")).strong());
+    ui.label(egui::RichText::new(crate::i18n::fill(app.ui.language.tr("Macro name: {name}"), &[("name", &name)])).strong());
     ui.add_space(4.0);
-    ui.label("Shortcut key:");
+    ui.label(crate::i18n::current(ui.ctx()).tr("Shortcut key:"));
     let mut key = d.values.get("shortcut").and_then(Json::as_str).unwrap_or("").to_string();
     shortcut_field(ui, &mut key, "macro_shortcut");
     let letter = parse_shortcut(&key);
     let conflict = match (key.trim().is_empty(), letter, app.session.active()) {
         (true, ..) => None,
-        (false, None, _) => Some("Use a letter from A to Z.".to_string()),
+        (false, None, _) => Some(app.ui.language.tr("Use a letter from A to Z.").into()),
         (false, Some(c), Some(doc)) => shortcut_conflict(&doc.wb, &name, c),
         (false, Some(_), None) => None,
     };
@@ -550,16 +598,16 @@ fn options(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog) {
         ui.label(egui::RichText::new(c).color(Tokens::get(ui.ctx()).danger));
     }
     ui.add_space(4.0);
-    let label = ui.label("Description:");
+    let label = ui.label(crate::i18n::current(ui.ctx()).tr("Description:"));
     let mut desc = d.values.get("description").and_then(Json::as_str).unwrap_or("").to_string();
     ui.add(egui::TextEdit::multiline(&mut desc).desired_rows(3).desired_width(f32::INFINITY).id_salt("macro_description")).labelled_by(label.id);
     ui.add_space(6.0);
     let mut done = false;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if ui.button("Cancel").clicked() {
+        if ui.button(crate::i18n::current(ui.ctx()).tr("Cancel")).clicked() {
             done = true;
         }
-        if ui.add_enabled(conflict.is_none(), egui::Button::new("OK")).clicked() {
+        if ui.add_enabled(conflict.is_none(), egui::Button::new(crate::i18n::current(ui.ctx()).tr("OK"))).clicked() {
             done = save_options(app, &name, letter, &desc);
         }
     });
@@ -585,7 +633,7 @@ pub fn save_options(app: &mut SheetApp, name: &str, letter: Option<char>, descri
         Ok(m) if m.is_object() => m,
         Ok(_) => return false,
         Err(e) => {
-            app.message = Some(("Macro Options".into(), crate::clean_error(&e)));
+            app.message = Some((app.ui.language.tr("Macro Options").into(), crate::clean_error(&e)));
             return false;
         }
     };
@@ -600,7 +648,7 @@ pub fn save_options(app: &mut SheetApp, name: &str, letter: Option<char>, descri
     match app.run("macro.save", json!({"macro": m, "replace": true})) {
         Ok(_) => true,
         Err(e) => {
-            app.message = Some(("Macro Options".into(), crate::clean_error(&e)));
+            app.message = Some((app.ui.language.tr("Macro Options").into(), crate::clean_error(&e)));
             false
         }
     }
@@ -615,7 +663,9 @@ pub fn open_record(app: &mut SheetApp, params: &Json) -> Option<Dialog> {
         stop_recording(app);
         return None;
     }
-    let suggested = app.session.active().map(|d| gridcraft_engine::macros::next_name(&d.wb)).unwrap_or_else(|| "Macro1".into());
+    let prefix = app.ui.language.tr("Macro");
+    let suggested =
+        app.session.active().map(|d| gridcraft_engine::macros::next_name_with_prefix(&d.wb, prefix)).unwrap_or_else(|| format!("{prefix}1"));
     let name = params["name"].as_str().map(str::to_string).filter(|n| !n.trim().is_empty()).unwrap_or(suggested);
     Some(Dialog::custom("recordMacro", "Record Macro", json!({"name": name, "shortcut": "", "description": ""})))
 }
@@ -630,7 +680,7 @@ pub fn record_problem(app: &SheetApp, name: &str, key: &str) -> Option<String> {
         return None;
     }
     match parse_shortcut(key) {
-        None => Some("Use a letter from A to Z for the shortcut.".into()),
+        None => Some(app.ui.language.tr("Use a letter from A to Z for the shortcut.").into()),
         Some(c) => shortcut_conflict(&doc.wb, name, c),
     }
 }
@@ -642,32 +692,32 @@ pub fn record_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
     let mut name = get(d, "name");
     let mut key = get(d, "shortcut");
     let mut desc = get(d, "description");
-    let label = ui.label("Macro name:");
+    let label = ui.label(crate::i18n::current(ui.ctx()).tr("Macro name:"));
     ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY).id_salt("record_name")).labelled_by(label.id);
     ui.add_space(4.0);
-    ui.label("Shortcut key:");
+    ui.label(crate::i18n::current(ui.ctx()).tr("Shortcut key:"));
     shortcut_field(ui, &mut key, "record_shortcut");
     ui.add_space(4.0);
-    let label = ui.label("Description:");
+    let label = ui.label(crate::i18n::current(ui.ctx()).tr("Description:"));
     ui.add(egui::TextEdit::multiline(&mut desc).desired_rows(3).desired_width(f32::INFINITY).id_salt("record_description")).labelled_by(label.id);
-    ui.checkbox(&mut app.macros.relative, "Use Relative References");
+    ui.checkbox(&mut app.macros.relative, crate::i18n::current(ui.ctx()).tr("Use Relative References"));
     let problem = record_problem(app, &name, &key);
     if let Some(p) = &problem {
         ui.label(egui::RichText::new(p).color(Tokens::get(ui.ctx()).danger));
     }
     ui.add_space(6.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if ui.button("Cancel").clicked() {
+        if ui.button(crate::i18n::current(ui.ctx()).tr("Cancel")).clicked() {
             *open = false;
         }
-        if ui.add_enabled(problem.is_none(), egui::Button::new("OK")).clicked() {
+        if ui.add_enabled(problem.is_none(), egui::Button::new(crate::i18n::current(ui.ctx()).tr("OK"))).clicked() {
             let mut p = json!({"name": name.trim(), "description": desc, "relative": app.macros.relative});
             if !key.trim().is_empty() {
                 p["shortcut"] = json!(key.trim());
             }
             match app.run("macro.record", p) {
                 Ok(_) => *open = false,
-                Err(e) => app.message = Some(("Record Macro".into(), crate::clean_error(&e))),
+                Err(e) => app.message = Some((app.ui.language.tr("Record Macro").into(), crate::clean_error(&e))),
             }
         }
     });
@@ -734,5 +784,11 @@ mod tests {
         assert_eq!(question_text(e, "approve: ").as_deref(), Some("Run macro 'M'? It came with a workbook you opened."));
         assert_eq!(question_text("confirm: Replace it? (run again with `overwrite: true`)", "approve: "), None);
         assert_eq!(question_text("confirm: Replace it?", "confirm: ").as_deref(), Some("Replace it?"));
+        assert_eq!(approval_question_parts("Run macro 'M'? It came with a workbook you opened."), Some(("M", "came with a workbook you opened")));
+        assert_eq!(approval_details(crate::i18n::Language::Ru, "came with a workbook you opened"), "появился вместе с открытой книгой");
+        assert_eq!(
+            approval_details(crate::i18n::Language::Ru, "runs data.getData, which reads a file"),
+            "выполняет команду data.getData, которая читает файл"
+        );
     }
 }

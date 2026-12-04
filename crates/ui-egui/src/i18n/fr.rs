@@ -5,6 +5,20 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
         "Linear Trend" => "Tendance linéaire",
         "Growth Trend" => "Tendance géométrique",
+        "Other" => "Autre",
+        "Reading direction" => "Sens de lecture",
+        "Context" => "Contexte",
+        "Left to right" => "De gauche à droite",
+        "Right to left" => "De droite à gauche",
+        "Nothing was changed." => "Aucune modification n’a été apportée.",
+        "There is no name or table called '{name}'." => "Il n’existe aucun nom ni tableau appelé « {name} ».",
+        "There is no macro called '{name}'." => "Aucune macro ne porte le nom « {name} ».",
+        "The workbook was put back; the file {file} wrote stays." => {
+            "Le classeur a été restauré ; le fichier {file} dans lequel l’écriture a eu lieu reste en place."
+        }
+        "The workbook was put back; the files {files} wrote stay." => {
+            "Le classeur a été restauré ; les fichiers {files} dans lesquels l’écriture a eu lieu restent en place."
+        }
         "Diagram" => "Diagramme",
         "Decorative Text" => "Texte décoratif",
         "Different First Page" => "Première page différente",
@@ -16,7 +30,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Paste Formulas" => "Coller les formules",
         "Paste Formatting" => "Coller la mise en forme",
         "Transpose" => "Transposer",
-        "Paste Link" => "Coller la liaison",
+        "Paste Link" => "Coller avec liaison",
         "Paste Special…" => "Collage spécial…",
         "Insert Copied Cells" => "Insérer les cellules copiées",
         "Insert Copied Cells…" => "Insérer les cellules copiées…",
@@ -122,7 +136,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Symbol" => "Symbole",
         "Equation" => "Équation",
         "Insert New Equation..." => "Insérer une nouvelle équation",
-        "Sparklines" => "Courbes de tendance",
+        "Sparklines" => "Graphiques sparkline",
         "Checkbox" => "Case à cocher",
         "Insert checkboxes in the selected cells" => "Insérer des cases à cocher dans les cellules sélectionnées",
         "Button" => "Bouton",
@@ -407,7 +421,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Sheets" => "Feuilles",
         "Protect Workbook" => "Protéger le classeur",
         "Sheet structure is locked: sheets can't be added, moved, renamed or deleted." => {
-            "La structure de la feuille est verrouillée : les feuilles ne peuvent pas être ajoutées, déplacées, renommées ou supprimées."
+            "La structure des feuilles est verrouillée : les feuilles ne peuvent pas être ajoutées, déplacées, renommées ou supprimées."
         }
         "Lock the sheet structure so sheets can't be added, moved, renamed or deleted." => {
             "Verrouiller la structure des feuilles pour qu'elles ne puissent pas être ajoutées, déplacées, renommées ou supprimées."
@@ -421,8 +435,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Description" => "Description",
         "No workbook is open." => "Aucun classeur n'est ouvert.",
         "Save as type" => "Type de fichier",
-        "Excel Workbook (*.xlsx)" => "Classeur Excel (*.xlsx)",
-        "CSV UTF-8 (Comma delimited) (*.csv)" => "CSV UTF-8 (séparateur point-virgule) (*.csv)",
+        "Excel Workbook (*.xlsx)" => "Classeur (*.xlsx)",
+        "CSV UTF-8 (Comma delimited) (*.csv)" => "CSV UTF-8 (séparateur virgule) (*.csv)",
         "Web Page (*.html)" => "Page web (*.html)",
         "PDF (*.pdf)" => "PDF (*.pdf)",
         "Download" => "Télécharger",
@@ -435,6 +449,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Print Selection" => "Imprimer la sélection",
         "Fit Sheet on One Page" => "Ajuster la feuille sur une page",
         "Page Setup…" => "Mise en page…",
+        "Page {page}" => "Page {page}",
         "Page {page} of {pages}" => "Page {page} sur {pages}",
         "Nothing to print." => "Rien à imprimer.",
         "Previous page" => "Page précédente",
@@ -444,8 +459,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "Enregistrer la feuille en tant que document PDF qui conserve sa mise en page."
         }
         "Change File Type" => "Changer le type de fichier",
-        "CSV (Comma delimited)" => "CSV (séparateur point-virgule)",
-        "Save the active sheet as comma-separated text." => "Enregistrer la feuille active sous forme de texte séparé par des points-virgules.",
+        "CSV (Comma delimited)" => "CSV (séparateur virgule)",
+        "Save the active sheet as comma-separated text." => "Enregistrer la feuille active sous forme de texte séparé par des virgules.",
         "Web Page (.html)" => "Page web (.html)",
         "Save the workbook as a web page." => "Enregistrer le classeur en tant que page web.",
         "Options|General" => "Général",
@@ -490,10 +505,37 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Stop" => "Arrêter",
         "New Macro" => "Nouvelle macro",
         "Show" => "Afficher",
+        "Generated|Column" => "Colonne",
+        "Generated|Row" => "Ligne",
+        "Book" => "Classeur",
+        // A generated sheet name may be `Feuil1`, so this row is the prefix of a new
+        // sheet's name (see `app/commands.rs`), not only a label.
+        "Sheet" => "Feuil",
+        "Count Numbers" => "Nombre de nombres",
+        "Type to filter…" => "Saisissez pour filtrer…",
+        "Nothing to paste." => "Aucune donnée à coller.",
+        "No cells were found." => "Aucune cellule trouvée.",
+        "Or select a category:" => "Ou sélectionnez une catégorie :",
+        "Most Recently Used" => "Dernières utilisées",
+        "Insert Function…" => "Insérer une fonction…",
+        "Paste Names…" => "Coller les noms…",
+        "Macro name:" => "Nom de la macro :",
+        "Shortcut key:" => "Raccourci clavier :",
+        "Description:" => "Description :",
+        "This workbook has no scripts or macros." => "Ce classeur ne contient aucun script ni aucune macro.",
+        "Check for Updates…" => "Rechercher des mises à jour…",
+        "Checking for updates…" => "Recherche de mises à jour…",
+        "Could not check for updates." => "Impossible de rechercher les mises à jour.",
+        "Check Again" => "Réessayer",
+        "Insert Function" => "Insérer une fonction",
+        "Search:" => "Rechercher :",
+        "e.g. lookup, average, date" => "p. ex. recherche, moyenne, date",
+        "Cancel" => "Annuler",
+        "All" => "Toutes",
         "Collapse dialog" => "Réduire la boîte de dialogue",
         "Expand dialog" => "Développer la boîte de dialogue",
         "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
-            "Ce classeur contient un tableau croisé dynamique avec un champ de valeur « Nombre distinct ». Dans le fichier .xlsx, il est enregistré comme un simple Nombre, avec un marqueur que seul GridCraft lit ; Actualiser dans Excel le transforme en simple nombre."
+            "Ce classeur contient un tableau croisé dynamique avec un champ de valeur « Nombre distinct ». Dans le fichier .xlsx, il est enregistré comme un simple Nombre, avec un marqueur que seul GridCraft lit ; à l’actualisation dans Excel, il devient un simple nombre."
         }
         "Distinct Count" => "Nombre distinct",
         "Summarize by Distinct Count" => "Synthétiser par nombre distinct",
@@ -521,8 +563,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Return to the original worksheet to sort, or cancel." => "Revenez à la feuille d’origine pour trier, ou annulez.",
         "Numerical Count" => "Nombre de valeurs numériques",
-        "Minimum" => "Minimum",
-        "Maximum" => "Maximum",
         "Circular References: {cell}" => "Références circulaires : {cell}",
         "Width: {chars} ({pixels} pixels)" => "Largeur : {chars} ({pixels} pixels)",
         "Height: {points} ({pixels} pixels)" => "Hauteur : {points} ({pixels} pixels)",
@@ -546,12 +586,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Macro “{name}” stopped: {message}" => "Macro « {name} » arrêtée : {message}",
         "Ran macro “{name}” ({steps} step)" => "Macro « {name} » exécutée ({steps} étape)",
         "Ran macro “{name}” ({steps} steps)" => "Macro « {name} » exécutée ({steps} étapes)",
-        "Average" => "Moyenne",
-        "Count" => "Nombre",
-        "Sum" => "Somme",
-        "Goal Seeking found a solution: {value}" => "Valeur cible a trouvé une solution : {value}",
-        "Sheets: {sheets}" => "Feuilles : {sheets}",
-        "Hidden: {sheets}" => "Masquées : {sheets}",
         "Double superscript" => "Exposant double",
         "Double subscript" => "Indice double",
         "Extra }" => "} en trop",
@@ -673,6 +707,2410 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "Remplissage rouge clair",
         "Red Text" => "Texte rouge",
         "Red Border" => "Bordure rouge",
+        "and" => "et",
+        "Minimum" => "Minimum",
+        "Maximum" => "Maximum",
+        "Applies to" => "S'applique à",
+        "A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft." => {
+            "Un tableur open source, natif Rust, développé en salle blanche. Fait partie d'ArtCraft."
+        }
+        "Add Watch (active cell)" => "Ajouter un espion (cellule active)",
+        "Bring Forward" => "Avancer",
+        "Can't Undo" => "Impossible d'annuler",
+        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => {
+            "GridCraft peut être entièrement piloté par des agents. Chaque élément de menu, bouton et geste est une commande :"
+        }
+        "No comments on this sheet yet. Select a cell and choose New Comment." => {
+            "Aucun commentaire sur cette feuille pour l'instant. Sélectionnez une cellule et choisissez Nouveau commentaire."
+        }
+        "No contributor data was built into this copy." => "Cette copie ne contient pas de données sur les contributeurs.",
+        "No macros in this workbook" => "Aucune macro dans ce classeur",
+        "No model credits were built into this copy." => "Cette copie ne contient pas de crédits de modèles.",
+        "Reply…" => "Répondre…",
+        "Reports:" => "Rapports :",
+        "Model Range:" => "Plage du modèle :",
+        "Needs an optimal or converged solution: Solver stopped before reaching one." => {
+            "Nécessite une solution optimale ou convergente : le Solveur s'est arrêté avant d'en atteindre une."
+        }
+        "Needs Simplex LP or GRG Nonlinear, a Max or Min objective and no integer constraints." => {
+            "Nécessite Simplex PL ou GRG non linéaire, un objectif Max ou Min et aucune contrainte de nombre entier."
+        }
+        "Resolved" => "Résolu",
+        "Reverse the order" => "Inverser l'ordre",
+        "Send" => "Envoyer",
+        "Send Backward" => "Reculer",
+        "Constraint Cell Reference" => "Référence de cellule de la contrainte",
+        "Constraint Value" => "Valeur de la contrainte",
+        "Constraint Operator" => "Opérateur de la contrainte",
+        "There are no shapes, pictures or charts on this sheet." => "Cette feuille ne contient aucune forme, image ni graphique.",
+        "Macros preserved (not executed)" => "Macros conservées (non exécutées)",
+        "Preview" => "Aperçu",
+        "Table Name:" => "Nom du tableau :",
+        "a linked (not embedded) picture was skipped" => "Une image liée (non incorporée) a été ignorée.",
+        "missing picture {target}" => "Image manquante : {target}.",
+        "chart {target} has no supported plot and was skipped" => {
+            "Le graphique {target} ne contient aucun type de graphique pris en charge et a été ignoré."
+        }
+        "a histogram, waterfall, treemap… chart without its chart part was skipped" => {
+            "Un graphique histogramme, cascade, arborescence… sans sa partie graphique a été ignoré."
+        }
+        "an embedded object (diagram, OLE…) was skipped" => "Un objet incorporé (diagramme, OLE…) a été ignoré.",
+        "grouped shapes are not supported and were skipped" => "Les formes groupées ne sont pas prises en charge et ont été ignorées.",
+        "XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported." => {
+            "Importation XLSB des données uniquement : les formules deviennent leurs résultats enregistrés et ne sont pas recalculées. La mise en forme, les graphiques, les images, les macros et les autres fonctionnalités ne sont pas importés ; les dates, les devises et les pourcentages peuvent s'afficher comme des nombres. Enregistrez un nouveau fichier .xlsx ; l'enregistrement au format XLSB n'est pas pris en charge."
+        }
+        "XLSB module sheets were skipped." => "Les feuilles de module XLSB ont été ignorées.",
+        "XLSB non-worksheet sheets were skipped." => "Les feuilles XLSB qui ne sont pas des feuilles de calcul ont été ignorées.",
+        "Unsupported XLSB future-record and alternate-content blocks were skipped." => {
+            "Les enregistrements futurs et blocs de contenu alternatif XLSB non pris en charge ont été ignorés."
+        }
+        "Invalid XLSB merged ranges were skipped." => "Les plages fusionnées XLSB non valides ont été ignorées.",
+        "{count} items in this file were handled differently. First: {warning}" => {
+            "{count} éléments de ce fichier ont été traités différemment. Premier élément : {warning}"
+        }
+        "Paste Special|Add" => "Additionner",
+        "Paste Special" => "Collage spécial",
+        "Formulas (F)" => "Formules (F)",
+        "Values (V)" => "Valeurs (V)",
+        "Formats (T)" => "Formats (T)",
+        "Comments and notes (C)" => "Commentaires et notes (C)",
+        "Validation" => "Validation des données",
+        "All except borders" => "Tout sauf les bordures",
+        "Column widths" => "Largeurs de colonnes",
+        "Formulas and number formats" => "Formules et formats de nombre",
+        "Values and number formats" => "Valeurs et formats de nombre",
+        "Operation" => "Opération",
+        "Paste Special|None" => "Aucune",
+        "Add" => "Addition",
+        "Subtract" => "Soustraction",
+        "Multiply" => "Multiplication",
+        "Divide" => "Division",
+        "Skip blanks" => "Ignorer les cellules vides",
+        "Transpose (E)" => "Transposer (E)",
+        "Paste formulas that refer to the copied cells" => "Coller des formules qui font référence aux cellules copiées",
+        "OK" => "OK",
+        "Data Table" => "Table de données",
+        "Data Table: With Legend Keys" => "Table de données avec symboles de légende",
+        "Data Table: No Legend Keys" => "Table de données sans symboles de légende",
+        "Data Table: None" => "Aucune table de données",
+        "Show Data Table" => "Afficher la table de données",
+        "Show Legend Keys" => "Afficher les symboles de légende",
+        "Horizontal Borders" => "Bordures horizontales",
+        "Vertical Borders" => "Bordures verticales",
+        "Available for column, bar, line, area and compatible combo charts." => {
+            "Disponible pour les histogrammes, les barres, les courbes, les aires et les graphiques combinés compatibles."
+        }
+        " (password)" => " (mot de passe)",
+        " (password, unlocked)" => " (mot de passe, déverrouillé)",
+        "$ English (United States)" => "$ Anglais (États-Unis)",
+        "'{file}' is protected." => "'{file}' est protégé.",
+        "(No suggestions)" => "(Aucune suggestion)",
+        "(unnamed)" => "(sans nom)",
+        "+ Add Level" => "+ Ajouter un niveau",
+        "100% Stacked Area" => "Aires empilées 100 %",
+        "100% Stacked Bar" => "Barres empilées 100 %",
+        "100% Stacked Column" => "Histogramme empilé 100 %",
+        "20% - Accent1" => "20 % - Accentuation1",
+        "20% - Accent2" => "20 % - Accentuation2",
+        "20% - Accent3" => "20 % - Accentuation3",
+        "20% - Accent4" => "20 % - Accentuation4",
+        "20% - Accent5" => "20 % - Accentuation5",
+        "20% - Accent6" => "20 % - Accentuation6",
+        "3 Arrows" => "3 flèches",
+        "3 Symbols" => "3 symboles",
+        "3 Traffic Lights" => "3 feux de signalisation",
+        "4 Ratings" => "4 indicateurs",
+        "40% - Accent1" => "40 % - Accentuation1",
+        "40% - Accent2" => "40 % - Accentuation2",
+        "40% - Accent3" => "40 % - Accentuation3",
+        "40% - Accent4" => "40 % - Accentuation4",
+        "40% - Accent5" => "40 % - Accentuation5",
+        "40% - Accent6" => "40 % - Accentuation6",
+        "5 Arrows" => "5 flèches",
+        "5 Quarters" => "5 quarts",
+        "60% - Accent1" => "60 % - Accentuation1",
+        "60% - Accent2" => "60 % - Accentuation2",
+        "60% - Accent3" => "60 % - Accentuation3",
+        "60% - Accent4" => "60 % - Accentuation4",
+        "60% - Accent5" => "60 % - Accentuation5",
+        "60% - Accent6" => "60 % - Accentuation6",
+        "A Date Occurring…" => "Une date se produisant…",
+        "About" => "À propos",
+        "Accent1" => "Accentuation1",
+        "Accent2" => "Accentuation2",
+        "Accent3" => "Accentuation3",
+        "Accent4" => "Accentuation4",
+        "Accent5" => "Accentuation5",
+        "Accent6" => "Accentuation6",
+        "Accessibility" => "Accessibilité",
+        "Action" => "Action",
+        "Action Journal" => "Journal des actions",
+        "Add Chart Element" => "Ajouter un élément de graphique",
+        "Add subtotal to (columns, e.g. C,D):" => "Ajouter un sous-total à (colonnes, par ex. C,D) :",
+        "Add to Dictionary" => "Ajouter au dictionnaire",
+        "Add-in and Automation" => "Complément et automatisation",
+        "Agent Control" => "Contrôle de l'agent",
+        "Aggregate duplicates using" => "Agréger les doublons à l'aide de",
+        "Align Left" => "Aligner à gauche",
+        "Align Right" => "Aligner à droite",
+        "Alignment" => "Alignement",
+        "All Borders" => "Toutes les bordures",
+        "All Charts" => "Tous les graphiques",
+        "All done. We made {count} replacements." => "Terminé. Nous avons effectué {count} remplacements.",
+        "Allow" => "Autoriser",
+        "Allow all users of this sheet to:" => "Autoriser tous les utilisateurs de cette feuille à :",
+        "Alpha:" => "Alpha :",
+        "Analysis Tools" => "Outils d'analyse",
+        "Anova: Single Factor" => "Analyse de variance : un facteur",
+        "Any value" => "Tout",
+        "Apply" => "Appliquer",
+        "Area" => "Aires",
+        "Arrow" => "Flèche",
+        "At each change in (column letter):" => "À chaque changement de (lettre de colonne) :",
+        "AutoSum (⌘⇧T)" => "Somme automatique (⌘⇧T)",
+        "Average" => "Moyenne",
+        "Background Color:" => "Couleur d'arrière-plan :",
+        "Bad" => "Insatisfaisant",
+        "Bar" => "Barres",
+        "Before sheet (position, 0 = first):" => "Avant la feuille (position, 0 = première) :",
+        "Between…" => "Entre…",
+        "Bin Range (blank for automatic bins):" => "Plage des classes (vide pour des classes automatiques) :",
+        "Blanks" => "Cellules vides",
+        "Blue" => "Bleu",
+        "Blue - White - Red" => "Bleu - Blanc - Rouge",
+        "Bold (⌘B)" => "Gras (⌘B)",
+        "Border" => "Bordure",
+        "Bottom" => "Bas",
+        "Bottom Align" => "Aligner en bas",
+        "Bottom Border" => "Bordure inférieure",
+        "Bottom Double Border" => "Bordure double inférieure",
+        "Bottom margin (in):" => "Marge inférieure (po) :",
+        "Box & Whisker" => "Boîte à moustaches",
+        "Bubble" => "Bulles",
+        "By Changing Variable Cells:" => "En modifiant les cellules variables :",
+        "By changing cell:" => "Cellule à modifier :",
+        "Calculate Now (F9)" => "Calculer maintenant (F9)",
+        "Calculate Sheet (⇧F9)" => "Calculer la feuille (⇧F9)",
+        "Calculated Field…" => "Champ calculé…",
+        "Calculation" => "Calcul",
+        "Calculation Options" => "Options de calcul",
+        "Category:" => "Catégorie :",
+        "Cell Styles" => "Styles de cellules",
+        "Center Across Selection" => "Centré sur plusieurs colonnes",
+        "Change" => "Remplacer",
+        "Change All" => "Remplacer tout",
+        "Change Chart Type" => "Modifier le type de graphique",
+        "Chart" => "Graphique",
+        "Chart Title" => "Titre du graphique",
+        "Chart data range:" => "Plage de données du graphique :",
+        "Check Accessibility" => "Vérifier l'accessibilité",
+        "Check Cell" => "Vérification",
+        "Choose a PNG or JPEG no larger than 16 MB." => "Choisissez un fichier PNG ou JPEG de 16 Mo maximum.",
+        "Choose fields to add to report:" => "Choisissez les champs à inclure dans le rapport :",
+        "Clear Filter" => "Effacer le filtre",
+        "Clear Rules" => "Effacer les règles",
+        "Clustered Bar" => "Barres groupées",
+        "Clustered Column" => "Histogramme groupé",
+        "Color:" => "Couleur :",
+        "Hue" => "Teinte",
+        "Column" => "Histogramme",
+        "Column Width" => "Largeur de colonne",
+        "Column chart" => "Histogramme",
+        "Column or Bar" => "Histogramme ou barres",
+        "Column width (characters):" => "Largeur de colonne (caractères) :",
+        "Columns" => "Colonnes",
+        "Columns (blank = all, e.g. A,C):" => "Colonnes (vide = toutes, par ex. A,C) :",
+        "Combo" => "Graphique combiné",
+        "Comma" => "Milliers",
+        "Text to Columns|Comma" => "Virgule",
+        "Comma [0]" => "Milliers [0]",
+        "Comment:" => "Commentaire :",
+        "Comments pane" => "Volet Commentaires",
+        "Compact" => "Compacte",
+        "Compatibility" => "Compatibilité",
+        "Conditional Formatting Rules Manager" => "Gestionnaire des règles de mise en forme conditionnelle",
+        "Conditional formats" => "Formats conditionnels",
+        "Confidence Level (%):" => "Niveau de confiance (%) :",
+        "Confidence Level for Mean (%), blank for none:" => "Niveau de confiance pour la moyenne (%), vide pour aucun :",
+        "Confidence interval" => "Intervalle de confiance",
+        "Confidence level (%):" => "Niveau de confiance (%) :",
+        "Constant is Zero" => "Constante égale à zéro",
+        "Contributors" => "Contributeurs",
+        "Convert Text to Columns" => "Convertir le texte en colonnes",
+        "Convert the last ink stroke to a shape" => "Convertir le dernier trait d'encre en forme",
+        "Convert to Number" => "Convertir en nombre",
+        "Convert to Range" => "Convertir en plage",
+        "Copies" => "Copies",
+        "Copy (⌘C)" => "Copier (⌘C)",
+        "Correlation" => "Analyse de corrélation",
+        "Count" => "Nombre",
+        "CountA" => "NbVal",
+        "Covariance" => "Analyse de covariance",
+        "Create Forecast Worksheet" => "Créer une feuille de prévision",
+        "Create Sparklines" => "Créer des graphiques sparkline",
+        "Create a copy" => "Créer une copie",
+        "Cube" => "Cube",
+        "Cumulative Percentage" => "Pourcentage cumulé",
+        "Currency [0]" => "Monétaire [0]",
+        "Current region" => "Zone en cours",
+        "Custom (%):" => "Personnalisé (%) :",
+        "Custom Sort" => "Tri personnalisé",
+        "Cut (⌘X)" => "Couper (⌘X)",
+        "Damping factor:" => "Facteur d'amortissement :",
+        "Data Range:" => "Plage de données :",
+        "Data and Model" => "Données et modèle",
+        "Data validation" => "Validation des données",
+        "Database" => "Base de données",
+        "Date unit" => "Unité de date",
+        "Day" => "Jour",
+        "Decimal" => "Décimal",
+        "Define Name…" => "Définir un nom…",
+        "Delete Comment" => "Supprimer le commentaire",
+        "Delete Sheet" => "Supprimer la feuille",
+        "Delete chart" => "Supprimer le graphique",
+        "Delete rows" => "Supprimer des lignes",
+        "Delete…" => "Supprimer…",
+        "Description (optional):" => "Description (facultative) :",
+        "Descriptive Statistics" => "Statistiques descriptives",
+        "Destination:" => "Destination :",
+        "Diagonal ↗" => "Diagonale ↗",
+        "Diagonal ↘" => "Diagonale ↘",
+        "Dismiss" => "Ignorer",
+        "Display:" => "Texte à afficher :",
+        "Distributed" => "Distribué",
+        "Do you want to save the changes you made to {title}?" => "Voulez-vous enregistrer les modifications apportées à {title} ?",
+        "Don't Save" => "Ne pas enregistrer",
+        "Double" => "Double",
+        "Double Accounting" => "Double comptabilité",
+        "Doughnut" => "Anneau",
+        "Drag to fill cells. Drag from inside a cell to select a range." => {
+            "Faites glisser pour remplir les cellules. Faites glisser depuis l'intérieur d'une cellule pour sélectionner une plage."
+        }
+        "Duplicate Values…" => "Valeurs en double…",
+        "Edit Name" => "Modifier le nom",
+        "Edit chart title" => "Modifier le titre du graphique",
+        "Edit…" => "Modifier…",
+        "End date:" => "Date de fin :",
+        "Engineering" => "Ingénierie",
+        "Entire column" => "Colonne entière",
+        "Entire row" => "Ligne entière",
+        "Equal To…" => "Égal à…",
+        "Erase ink strokes" => "Effacer les traits d'encre",
+        "Error checking options" => "Options de vérification des erreurs",
+        "Error message:" => "Message d'erreur :",
+        "Error style" => "Style d'erreur",
+        "Errors" => "Erreurs",
+        "Every command run in this session (replayable)" => "Toutes les commandes exécutées dans cette session (rejouables)",
+        "Expand formula bar" => "Développer la barre de formule",
+        "Explanatory Text" => "Texte explicatif",
+        "Exponential Smoothing" => "Lissage exponentiel",
+        "Export as CSV…" => "Exporter en CSV…",
+        "Export as PDF…" => "Exporter en PDF…",
+        "Export as Web Page (.html)…" => "Exporter en page web (.html)…",
+        "F-Test Two-Sample for Variances" => "Test d'égalité des variances (F-Test)",
+        "Fill missing points using" => "Compléter les points manquants à l'aide de",
+        "Filter (⌘⇧F)" => "Filtrer (⌘⇧F)",
+        "Filter by Selected Cell's Value" => "Filtrer par la valeur de la cellule sélectionnée",
+        "Filters" => "Filtres",
+        "Find" => "Rechercher",
+        "Find & Select" => "Rechercher et sélectionner",
+        "Find All" => "Rechercher tout",
+        "Find Next" => "Suivant",
+        "Find and Replace" => "Rechercher et remplacer",
+        "Find what:" => "Rechercher :",
+        "Finding printers…" => "Recherche des imprimantes…",
+        "Fits inside the selected cell and moves with its content." => "S'insère dans la cellule sélectionnée et se déplace avec son contenu.",
+        "Flash Fill (⌘E)" => "Remplissage instantané (⌘E)",
+        "Font" => "Police",
+        "Footer (in):" => "Pied de page (po) :",
+        "Footer:" => "Pied de page :",
+        "Forecast Sheet" => "Feuille de prévision",
+        "Forecast end (date or number; blank: a third of the history):" => "Fin de la prévision (date ou nombre ; vide : un tiers de l'historique) :",
+        "Forecast start (a date or number in the history; blank: after the last point):" => {
+            "Début de la prévision (date ou nombre de l'historique ; vide : après le dernier point) :"
+        }
+        "Format Cells" => "Format de cellules",
+        "Format Cells|Fill" => "Remplissage",
+        "Format Chart Area…" => "Mettre en forme la zone de graphique…",
+        "Format Chart pane" => "Volet Format du graphique",
+        "Format as Table" => "Mettre sous forme de tableau",
+        "Format cells" => "Mettre en forme les cellules",
+        "Format cells that are (value):" => "Appliquer une mise en forme aux cellules qui sont (valeur) :",
+        "Format cells that contain a date occurring:" => "Appliquer une mise en forme aux cellules contenant une date :",
+        "Format cells that contain the text:" => "Appliquer une mise en forme aux cellules qui contiennent le texte :",
+        "Format columns" => "Format de colonnes",
+        "Format rows" => "Format de lignes",
+        "Formula Builder" => "Générateur de formules",
+        "Formula:" => "Formule :",
+        "Funnel" => "Entonnoir",
+        "GRG Nonlinear" => "GRG non linéaire",
+        "Go To" => "Atteindre",
+        "Go To Special" => "Atteindre spécial",
+        "Goal Seek" => "Valeur cible",
+        "Goal Seeking found a solution: {value}" => "La recherche de valeur cible a trouvé une solution : {value}",
+        "Good" => "Satisfaisant",
+        "Good, Bad and Neutral" => "Satisfaisant, insatisfaisant et neutre",
+        "Gradebook" => "Carnet de notes",
+        "Grayscale" => "Nuances de gris",
+        "Greater Than…" => "Supérieur à…",
+        "Green" => "Vert",
+        "Green - White - Red" => "Vert - Blanc - Rouge",
+        "Green - Yellow - Red" => "Vert - Jaune - Rouge",
+        "Group by Months" => "Grouper par mois",
+        "Group by Quarters" => "Grouper par trimestres",
+        "Group by Years" => "Grouper par années",
+        "Grouped By:" => "Groupé par :",
+        "Growth" => "Géométrique",
+        "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" => {
+            "En-tête (&L gauche, &C centre, &R droite ; &P page, &N pages, &D date, &A feuille) :"
+        }
+        "Header (in):" => "En-tête (po) :",
+        "Heading 1" => "Titre 1",
+        "Heading 2" => "Titre 2",
+        "Heading 3" => "Titre 3",
+        "Heading 4" => "Titre 4",
+        "Hex" => "Hexadécimal",
+        "Hidden" => "Masquée",
+        "Hidden: {sheets}" => "Masquées : {sheets}",
+        "Hide Sheet" => "Masquer la feuille",
+        "Hierarchy & more" => "Hiérarchie et plus",
+        "Highlight Cells Rules" => "Règles de mise en surbrillance des cellules",
+        "Highlighter" => "Surligneur",
+        "Histogram" => "Histogramme",
+        "Horizontal (Category) Axis Labels:" => "Étiquettes de l'axe horizontal (abscisse) :",
+        "Horizontal axis title:" => "Titre de l'axe horizontal :",
+        "Household Budget" => "Budget familial",
+        "How agents drive GridCraft (MCP / control channel)" => "Comment les agents pilotent GridCraft (MCP / canal de contrôle)",
+        "Hypothesized Mean Difference:" => "Différence hypothétique des moyennes :",
+        "Ignore Once" => "Ignorer une fois",
+        "Ignore blank" => "Ignorer si vide",
+        "Import a text or CSV file" => "Importer un fichier texte ou CSV",
+        "In the last 7 days" => "Au cours des 7 derniers jours",
+        "In-cell dropdown" => "Liste déroulante dans la cellule",
+        "Include forecast statistics" => "Inclure les statistiques de prévision",
+        "Indent" => "Retrait",
+        "Information" => "Informations",
+        "Input" => "Entrée",
+        "Input Range:" => "Plage d'entrée :",
+        "Input X Range:" => "Plage d'entrée X :",
+        "Input Y Range:" => "Plage d'entrée Y :",
+        "Input message:" => "Message de saisie :",
+        "Insert Calculated Field" => "Insérer un champ calculé",
+        "Insert Chart" => "Insérer un graphique",
+        "Insert Function (⇧F3)" => "Insérer une fonction (⇧F3)",
+        "Insert Hyperlink" => "Insérer un lien hypertexte",
+        "Insert Link" => "Insérer un lien",
+        "Insert Link (⌘K)" => "Insérer un lien (⌘K)",
+        "Insert Slicer" => "Insérer un segment",
+        "Insert a picture" => "Insérer une image",
+        "Insert a slicer to filter a table" => "Insérer un segment pour filtrer un tableau",
+        "Insert an icon" => "Insérer une icône",
+        "Insert rows" => "Insérer des lignes",
+        "Insert\nSlicer" => "Insérer un\nsegment",
+        "Insert…" => "Insérer…",
+        "Inside Borders" => "Bordures intérieures",
+        "Interpolation" => "Interpolation",
+        "Interval:" => "Intervalle :",
+        "Italic (⌘I)" => "Italique (⌘I)",
+        "Join the ArtCraft Discord" => "Rejoindre le Discord d'ArtCraft",
+        "Justify" => "Justifié",
+        "Keep" => "Conserver",
+        "Keep Solver Solution" => "Conserver la solution du solveur",
+        "Kth Largest (blank for none):" => "K-ième plus grande valeur (vide pour aucune) :",
+        "Kth Smallest (blank for none):" => "K-ième plus petite valeur (vide pour aucune) :",
+        "Labels in first row" => "Intitulés en première ligne",
+        "Last cell" => "Dernière cellule",
+        "Last month" => "Le mois dernier",
+        "Last week" => "La semaine dernière",
+        "Left Border" => "Bordure gauche",
+        "Page order" => "Ordre des pages",
+        "Down, then over" => "Vers le bas, puis à droite",
+        "Over, then down" => "À droite, puis vers le bas",
+        "Left margin (in):" => "Marge gauche (po) :",
+        "Legend Entries (Series)" => "Entrées de légende (série)",
+        "Less Than…" => "Inférieur à…",
+        "Light Blue" => "Bleu clair",
+        "Line" => "Courbes",
+        "Line chart" => "Graphique en courbes",
+        "Line or Area" => "Courbes ou aires",
+        "Line with Markers" => "Courbes avec marqueurs",
+        "Linear" => "Linéaire",
+        "Link to (web address, e-mail or Sheet!A1):" => "Lien vers (adresse web, adresse e-mail ou Feuille!A1) :",
+        "Linked Cell" => "Cellule liée",
+        "Link…" => "Lien…",
+        "List" => "Liste",
+        "Location Range:" => "Plage d'emplacements :",
+        "Locked" => "Verrouillée",
+        "Macros and scripts in this workbook (Alt+F8)" => "Macros et scripts de ce classeur (Alt+F8)",
+        "Make Unconstrained Variables Non-Negative" => "Rendre les variables sans contrainte non négatives",
+        "Manage Rules…" => "Gérer les règles…",
+        "Markers" => "Marqueurs",
+        "Match case" => "Respecter la casse",
+        "Match entire cell contents" => "Totalité du contenu de la cellule",
+        "Max" => "Max",
+        "Maximum:" => "Maximum :",
+        "Median" => "Médiane",
+        "Middle Align" => "Aligner au milieu",
+        "Min" => "Min",
+        "Minimum / Source / Formula:" => "Minimum / Source / Formule :",
+        "Models" => "Modèles",
+        "Modify" => "Modifier",
+        "Month" => "Mois",
+        "More Borders…" => "Autres bordures…",
+        "More Colors…" => "Autres couleurs…",
+        "More Functions…" => "Autres fonctions…",
+        "More commands" => "Autres commandes",
+        "Move or Copy" => "Déplacer ou copier",
+        "Move or Copy Sheet…" => "Déplacer ou copier la feuille…",
+        "Move to Column Labels" => "Déplacer dans Étiquettes de colonnes",
+        "Move to Report Filter" => "Déplacer dans Filtre du rapport",
+        "Move to Row Labels" => "Déplacer dans Étiquettes de lignes",
+        "Move to Values" => "Déplacer dans Valeurs",
+        "Moving Average" => "Moyenne mobile",
+        "My data has headers" => "Mes données ont des en-têtes",
+        "Name" => "Nom",
+        "Name Manager" => "Gestionnaire de noms",
+        "Name:" => "Nom :",
+        "Neutral" => "Neutre",
+        "New Comment" => "Nouveau commentaire",
+        "New Name" => "Nouveau nom",
+        "New Rule…" => "Nouvelle règle…",
+        "New Workbook" => "Nouveau classeur",
+        "New Worksheet Ply:" => "Nouvelle feuille :",
+        "New title (Modify):" => "Nouveau titre (Modifier) :",
+        "New…" => "Nouveau…",
+        "Next month" => "Le mois prochain",
+        "Next week" => "La semaine prochaine",
+        "No Border" => "Aucune bordure",
+        "No Fill" => "Aucun remplissage",
+        "No names defined" => "Aucun nom défini",
+        "No picture selected" => "Aucune image sélectionnée",
+        "No printers found. Configure a system printer or export a PDF." => {
+            "Aucune imprimante trouvée. Configurez une imprimante système ou exportez un PDF."
+        }
+        "No ranges yet." => "Aucune plage pour le moment.",
+        "None" => "Aucun",
+        "Borders|None" => "Aucune",
+        "Legend" => "Légende",
+        "Legend|None" => "Aucune",
+        "Select a chart to format it." => "Sélectionnez un graphique pour le mettre en forme.",
+        "The chart no longer exists." => "Le graphique n'existe plus.",
+        "Chart Type" => "Type de graphique",
+        "Elements" => "Éléments",
+        "Data Labels" => "Étiquettes de données",
+        "Series {n}" => "Série {n}",
+        "Fill…" => "Remplissage…",
+        "Colors & Layout" => "Couleurs et disposition",
+        "Colorful" => "Multicolore",
+        "Monochromatic" => "Monochrome",
+        "Layout {n}" => "Disposition {n}",
+        "Width" => "Largeur",
+        "Height" => "Hauteur",
+        "Normal Probability" => "Probabilité normale",
+        "Not in Dictionary ({cell}):" => "Absent du dictionnaire ({cell}) :",
+        "Note" => "Remarque",
+        "Note:" => "Remarque :",
+        "Number Format" => "Format de nombre",
+        "Number Stored as Text" => "Nombre stocké sous forme de texte",
+        "Numbers" => "Nombres",
+        "One-sided" => "Recto",
+        "Open…" => "Ouvrir…",
+        "Options|Editing" => "Édition",
+        "Orange" => "Orange",
+        "Orientation (degrees)" => "Orientation (degrés)",
+        "Other:" => "Autre :",
+        "Outline" => "Contour",
+        "Report Layout|Outline" => "Plan",
+        "Output" => "Sortie",
+        "Output Range:" => "Plage de sortie :",
+        "Output options" => "Options de sortie",
+        "Outside Borders" => "Bordures extérieures",
+        "Oval" => "Ellipse",
+        "Page Break Preview" => "Aperçu des sauts de page",
+        "Page Breaks" => "Sauts de page",
+        "Page Setup" => "Mise en page",
+        "Paper Size" => "Taille du papier",
+        "Pareto (sorted histogram)" => "Pareto (histogramme trié)",
+        "Password" => "Mot de passe",
+        "Password (optional):" => "Mot de passe (facultatif) :",
+        "Password:" => "Mot de passe :",
+        "Paste (⌘V)" => "Coller (⌘V)",
+        "Pen\nBlack" => "Stylo\nnoir",
+        "Pen\nBlue" => "Stylo\nbleu",
+        "Pen\nRed" => "Stylo\nrouge",
+        "Pick From Drop-down List…" => "Liste déroulante de choix…",
+        "Pick From List" => "Choisir dans la liste",
+        "Picture file path (PNG or JPEG):" => "Chemin du fichier image (PNG ou JPEG) :",
+        "Pie" => "Secteurs",
+        "Pie or Doughnut" => "Secteurs ou anneau",
+        "PivotTable Fields" => "Champs de tableau croisé dynamique",
+        "Place Picture in Cell" => "Placer l'image dans la cellule",
+        "Place Picture over Cells" => "Placer l'image sur les cellules",
+        "Place in Cell" => "Placer dans la cellule",
+        "Place over Cells" => "Placer sur les cellules",
+        "Print Area" => "Zone d'impression",
+        "Print Titles" => "Titres à imprimer",
+        "Print failed: the printing worker stopped." => "Échec de l'impression : le processus d'impression s'est arrêté.",
+        "Print failed: {error}" => "Échec de l'impression : {error}",
+        "Print job submitted." => "Travail d'impression envoyé.",
+        "Print job submitted: {receipt}" => "Travail d'impression envoyé : {receipt}",
+        "Printer" => "Imprimante",
+        "Printer default" => "Par défaut de l'imprimante",
+        "Printer discovery failed." => "Échec de la détection des imprimantes.",
+        "Print…" => "Imprimer…",
+        "Product" => "Produit",
+        "Protect Sheet" => "Protéger la feuille",
+        "Protect Structure and Windows" => "Protéger la structure et les fenêtres",
+        "Protect Workbook structure" => "Protéger la structure du classeur",
+        "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => {
+            "Protéger le classeur pour : Structure (les feuilles ne peuvent pas être ajoutées, déplacées, renommées, masquées ou supprimées)."
+        }
+        "Protect\nSheet" => "Protéger la\nfeuille",
+        "Protection" => "Protection",
+        "Purple" => "Violet",
+        "Quarterly Sales Dashboard" => "Tableau de bord des ventes trimestrielles",
+        "Radar" => "Radar",
+        "Range password:" => "Mot de passe de la plage :",
+        "Ranges that stay editable when the sheet is protected:" => "Plages qui restent modifiables lorsque la feuille est protégée :",
+        "Rank and Percentile" => "Rang et centile",
+        "Recent Colors" => "Couleurs récentes",
+        "Recommended Charts" => "Graphiques recommandés",
+        "Rectangle" => "Rectangle",
+        "Red" => "Rouge",
+        "Red - Yellow - Green" => "Rouge - Jaune - Vert",
+        "Redo" => "Rétablir",
+        "Redo (⌘Y)" => "Rétablir (⌘Y)",
+        "Reference:" => "Référence :",
+        "Refers To" => "Fait référence à",
+        "Refers to cells:" => "Fait référence aux cellules :",
+        "Refers to:" => "Fait référence à :",
+        "Refresh" => "Actualiser",
+        "Refresh printers" => "Actualiser les imprimantes",
+        "Regression" => "Régression",
+        "Remove" => "Supprimer",
+        "Remove Duplicates" => "Supprimer les doublons",
+        "Remove Field" => "Supprimer le champ",
+        "Remove the password (Modify)" => "Supprimer le mot de passe (Modification)",
+        "Rename Sheet" => "Renommer la feuille",
+        "Replace" => "Remplacer",
+        "Replace All" => "Remplacer tout",
+        "Replace with:" => "Remplacer par :",
+        "Report Layout" => "Disposition du rapport",
+        "Residuals" => "Résidus",
+        "Restore Original Values" => "Rétablir les valeurs d'origine",
+        "Right Border" => "Bordure droite",
+        "Right margin (in):" => "Marge droite (po) :",
+        "Rounded Rectangle" => "Rectangle à coins arrondis",
+        "Row Height" => "Hauteur de ligne",
+        "Row height (pixels):" => "Hauteur de ligne (pixels) :",
+        "Rows" => "Lignes",
+        "Sample" => "Aperçu",
+        "Save (⌘S)" => "Enregistrer (⌘S)",
+        "Save As…" => "Enregistrer sous…",
+        "Save Changes?" => "Enregistrer les modifications ?",
+        "Save a Copy" => "Enregistrer une copie",
+        "Save a Copy as Excel Workbook (.xlsx)…" => "Enregistrer une copie en tant que classeur (.xlsx)…",
+        "Save a copy as .{format}" => "Enregistrer une copie au format .{format}",
+        "Scatter" => "Nuage de points",
+        "Scatter or Bubble" => "Nuage de points ou à bulles",
+        "Scatter with Lines" => "Nuage de points avec courbes",
+        "Scope" => "Étendue",
+        "Scope (Workbook or sheet name):" => "Étendue (classeur ou nom de feuille) :",
+        "ScreenTip:" => "Info-bulle :",
+        "Search" => "Rechercher",
+        "Search Commands" => "Rechercher des commandes",
+        "Search and run any command" => "Rechercher et exécuter n'importe quelle commande",
+        "Search commands" => "Rechercher des commandes",
+        "Search commands (⌘⇧Space)" => "Rechercher des commandes (⌘⇧Space)",
+        "Seasonality (auto, 0 for none, or a season length):" => "Saisonnalité (automatique, 0 pour aucune, ou une durée de saison) :",
+        "Select" => "Sélectionner",
+        "Select Data" => "Sélectionner les données",
+        "Select Data Source" => "Sélectionner la source de données",
+        "Select Data…" => "Sélectionner les données…",
+        "Select a Solving Method:" => "Sélectionner une méthode de résolution :",
+        "Select a chart first." => "Sélectionnez d'abord un graphique.",
+        "Select a printer" => "Sélectionner une imprimante",
+        "Select and move ink and shapes" => "Sélectionner et déplacer l'encre et les formes",
+        "Semicolon" => "Point-virgule",
+        "Series" => "Série",
+        "Series in" => "Série en",
+        "Series{n}" => "Série{n}",
+        "Set Objective:" => "Objectif à définir :",
+        "Set cell:" => "Cellule à définir :",
+        "Share: export or save a copy" => "Partager : exporter ou enregistrer une copie",
+        "Sheets: {sheets}" => "Feuilles : {sheets}",
+        "Shift cells down" => "Décaler les cellules vers le bas",
+        "Shift cells left" => "Décaler les cellules vers la gauche",
+        "Shift cells right" => "Décaler les cellules vers la droite",
+        "Shift cells up" => "Décaler les cellules vers le haut",
+        "Show Formulas (⌃`)" => "Afficher les formules (⌃`)",
+        "Show as % of Grand Total" => "Afficher en % du total général",
+        "Show as No Calculation" => "Afficher sans calcul",
+        "Show as Rank" => "Afficher en rang",
+        "Show as Running Total" => "Afficher en résultat cumulé",
+        "Show password" => "Afficher le mot de passe",
+        "Shrink to fit" => "Ajuster",
+        "Single" => "Simple",
+        "Single Accounting" => "Simple comptabilité",
+        "Slicer" => "Segment",
+        "Solve" => "Résoudre",
+        "Solver Parameters" => "Paramètres du solveur",
+        "Solver Results" => "Résultats du solveur",
+        "Sort & Filter" => "Trier et filtrer",
+        "Sort Ascending" => "Tri croissant",
+        "Sort Descending" => "Tri décroissant",
+        "Source:" => "Source :",
+        "Space" => "Espace",
+        "Special…" => "Spécial…",
+        "Spelling (F7)" => "Orthographe (F7)",
+        "Stacked Area" => "Aires empilées",
+        "Stacked Bar" => "Barres empilées",
+        "Stacked Column" => "Histogramme empilé",
+        "Stacked Line" => "Courbes empilées",
+        "Standard Colors" => "Couleurs standard",
+        "Standard Errors" => "Erreurs types",
+        "Standard Width" => "Largeur standard",
+        "Standard column width (pixels):" => "Largeur de colonne standard (pixels) :",
+        "Standardized Residuals" => "Résidus normalisés",
+        "Start a conversation:" => "Démarrer une conversation :",
+        "Start a new workbook" => "Créer un nouveau classeur",
+        "Statistic" => "Statistique",
+        "Statistical" => "Statistiques",
+        "Step value:" => "Valeur du pas :",
+        "Stock" => "Boursier",
+        "Stop value:" => "Dernière valeur :",
+        "Subject to the Constraints:" => "Soumis aux contraintes :",
+        "Submitting print job…" => "Envoi de la tâche d'impression…",
+        "Subscript" => "Indice",
+        "Suggestions:" => "Suggestions :",
+        "Sum" => "Somme",
+        "Summarize by Average" => "Synthétiser par moyenne",
+        "Summarize by Count" => "Synthétiser par nombre",
+        "Summarize by Max" => "Synthétiser par max",
+        "Summarize by Min" => "Synthétiser par min",
+        "Summarize by Sum" => "Synthétiser par somme",
+        "Summary statistics" => "Résumé statistique",
+        "Sunburst" => "Rayons de soleil",
+        "Superscript" => "Exposant",
+        "Switch Row/Column" => "Permuter ligne/colonne",
+        "Tab" => "Tabulation",
+        "Table (⌘T)" => "Tableau (⌘T)",
+        "Table Styles" => "Styles de tableau",
+        "Tabular" => "Tabulaire",
+        "Tab|Insert" => "Insertion",
+        "Text length" => "Longueur du texte",
+        "Text that Contains…" => "Texte qui contient…",
+        "Text to Columns" => "Convertir le texte en colonnes",
+        "The output range already holds data. Replace it with the report?" => {
+            "La plage de sortie contient déjà des données. La remplacer par le rapport ?"
+        }
+        "The spelling check is complete for the entire sheet." => "La vérification orthographique est terminée pour toute la feuille.",
+        "Theme Colors" => "Couleurs du thème",
+        "Themed Cell Styles" => "Styles de cellules avec thème",
+        "There are no conditional formatting rules on this sheet." => "Cette feuille ne contient aucune règle de mise en forme conditionnelle.",
+        "Thick Bottom Border" => "Bordure épaisse en bas",
+        "Thick Outside Borders" => "Bordure extérieure épaisse",
+        "This month" => "Ce mois-ci",
+        "This week" => "Cette semaine",
+        "This workbook" => "Ce classeur",
+        "Timeline range (blank: first column of the selection):" => "Plage chronologique (vide : première colonne de la sélection) :",
+        "Title:" => "Titre :",
+        "Titles and Headings" => "Titres et en-têtes",
+        "To value:" => "Valeur à atteindre :",
+        "To:" => "À :",
+        "Today" => "Aujourd'hui",
+        "Tomorrow" => "Demain",
+        "Top" => "Haut",
+        "Top Align" => "Aligner en haut",
+        "Top Border" => "Bordure supérieure",
+        "Top and Bottom Border" => "Bordure en haut et en bas",
+        "Top and Double Bottom Border" => "Bordure simple en haut et double en bas",
+        "Top and Thick Bottom Border" => "Bordure simple en haut et épaisse en bas",
+        "Top margin (in):" => "Marge supérieure (po) :",
+        "Top/Bottom Rules" => "Règles des valeurs plus/moins élevées",
+        "Total" => "Total",
+        "Treat consecutive delimiters as one" => "Interpréter les séparateurs consécutifs comme un seul",
+        "Treemap" => "Compartimentage",
+        "Triangle" => "Triangle",
+        "Two-sided printing" => "Impression recto verso",
+        "Two-sided: long edge" => "Recto verso : bord long",
+        "Two-sided: short edge" => "Recto verso : bord court",
+        "Type" => "Type",
+        "Type (custom format code):" => "Type (code de format personnalisé) :",
+        "Type a command, e.g. freeze, chart, bold…" => "Tapez une commande, par exemple figer, graphique, gras…",
+        "Underline (⌘U)" => "Souligné (⌘U)",
+        "Undo" => "Annuler",
+        "Undo (⌘Z)" => "Annuler (⌘Z)",
+        "Undo list" => "Liste des actions à annuler",
+        "Unhide" => "Afficher",
+        "Unhide Sheet…" => "Afficher la feuille…",
+        "Unhide sheet:" => "Afficher la feuille :",
+        "Unlock with password" => "Déverrouiller avec un mot de passe",
+        "Unprotect Sheet" => "Ôter la protection de la feuille",
+        "Unprotect Workbook" => "Ôter la protection du classeur",
+        "Use AutoFilter" => "Utiliser le filtre automatique",
+        "Use a field's menu to move it between areas:" => "Utilisez le menu d'un champ pour le déplacer entre les zones :",
+        "Use function" => "Fonction à utiliser",
+        "Value" => "Valeur",
+        "Value Of:" => "Valeur :",
+        "Values" => "Valeurs",
+        "Values range (blank: second column of the selection):" => "Plage de valeurs (vide : deuxième colonne de la sélection) :",
+        "Variable 1 Range:" => "Plage pour la variable 1 :",
+        "Variable 2 Range:" => "Plage pour la variable 2 :",
+        "Version {version}" => "Version {version}",
+        "Vertical" => "Vertical",
+        "Vertical axis title:" => "Titre de l'axe vertical :",
+        "Visible cells only" => "Cellules visibles seulement",
+        "Warning" => "Avertissement",
+        "Warning Text" => "Texte d'avertissement",
+        "Watch\nWindow" => "Fenêtre\nEspion",
+        "Waterfall" => "Cascade",
+        "Web" => "Web",
+        "Weekday" => "Jour ouvré",
+        "What-If Analysis" => "Analyse de scénarios",
+        "White - Green" => "Blanc - Vert",
+        "White - Red" => "Blanc - Rouge",
+        "Whole number" => "Nombre entier",
+        "Win/Loss" => "Positif/Négatif",
+        "Within workbook" => "Dans le classeur",
+        "Workbook" => "Classeur",
+        "Workbook Statistics" => "Statistiques du classeur",
+        "Workbook\nStatistics" => "Statistiques\ndu classeur",
+        "Wrap text" => "Renvoyer à la ligne automatiquement",
+        "Year" => "Année",
+        "Zeros" => "Zéros",
+        "Zoom In" => "Zoom avant",
+        "Zoom Out" => "Zoom arrière",
+        "Zoom to 100%" => "Zoom 100 %",
+        "Zoom to Selection" => "Zoom sur la sélection",
+        "Zoom…" => "Zoom…",
+        "and:" => "et :",
+        "applies to" => "s'applique à",
+        "between" => "comprise entre",
+        "dashed" => "tirets",
+        "dotted" => "pointillés",
+        "double" => "double",
+        "equal to" => "égale à",
+        "greater than" => "supérieure à",
+        "greater than or equal to" => "supérieure ou égale à",
+        "less than" => "inférieure à",
+        "less than or equal to" => "inférieure ou égale à",
+        "medium" => "moyen",
+        "none" => "aucune",
+        "not between" => "non comprise entre",
+        "not equal to" => "différente de",
+        "t-Test: Paired Two Sample for Means" => "Test d'égalité des espérances : observations pairées",
+        "t-Test: Two-Sample Assuming Equal Variances" => "Test d'égalité des espérances : deux observations de variances égales",
+        "t-Test: Two-Sample Assuming Unequal Variances" => "Test d'égalité des espérances : deux observations de variances différentes",
+        "thick" => "épais",
+        "thin" => "fin",
+        "this workbook" => "ce classeur",
+        "{count} cell(s) found" => "{count} cellule(s) trouvée(s)",
+        "£ English (United Kingdom)" => "£ Anglais (Royaume-Uni)",
+        "¥ Japanese" => "¥ Japonais",
+        "— 1 step" => "— 1 étape",
+        "— VBA project (preserved, not run)" => "— Projet VBA (conservé, non exécuté)",
+        "— {steps} steps" => "— {steps} étapes",
+        "€ Euro" => "€ Euro",
+        "0 or left out: exact match. -1: exact match or the next smaller value. 1: exact match or the next larger value. 2: wildcards *, ? and ~." => {
+            "0 ou omis : correspondance exacte. -1 : correspondance exacte ou valeur immédiatement inférieure. 1 : correspondance exacte ou valeur immédiatement supérieure. 2 : caractères génériques *, ? et ~."
+        }
+        "1 or left out: first to last. -1: last to first. 2: binary search of ascending values. -2: binary search of descending values." => {
+            "1 ou omis : du premier au dernier. -1 : du dernier au premier. 2 : recherche binaire dans des valeurs croissantes. -2 : recherche binaire dans des valeurs décroissantes."
+        }
+        "1 or left out: the largest value up to the lookup value (sorted ascending). 0: an exact match. -1: the smallest value from the lookup value up (sorted descending)." => {
+            "1 ou omis : la valeur la plus grande jusqu'à la valeur recherchée (tri croissant). 0 : correspondance exacte. -1 : la plus petite valeur à partir de la valeur recherchée (tri décroissant)."
+        }
+        "A condition that is TRUE or FALSE; the first one that is TRUE gives the result." => {
+            "Une condition qui vaut TRUE ou FALSE ; la première condition TRUE détermine le résultat."
+        }
+        "A condition, value or range that is TRUE or FALSE. AND is TRUE when all of them are." => {
+            "Une condition, une valeur ou une plage qui vaut TRUE ou FALSE. AND vaut TRUE si tous les éléments valent TRUE."
+        }
+        "A condition, value or range that is TRUE or FALSE. OR is TRUE when any of them is." => {
+            "Une condition, une valeur ou une plage qui vaut TRUE ou FALSE. OR vaut TRUE si au moins un élément vaut TRUE."
+        }
+        "A number format as text, such as \"0.00\", \"#,##0\" or \"yyyy-mm-dd\"." => {
+            "Un format numérique sous forme de texte, tel que \"0.00\", \"#,##0\" ou \"yyyy-mm-dd\"."
+        }
+        "A number, cell or range among which to find the largest number." => {
+            "Un nombre, une cellule ou une plage parmi lesquels rechercher le plus grand nombre."
+        }
+        "A number, cell or range among which to find the smallest number." => {
+            "Un nombre, une cellule ou une plage parmi lesquels rechercher le plus petit nombre."
+        }
+        "A number, cell or range to average. Text, logical values and blank cells in ranges are skipped." => {
+            "Un nombre, une cellule ou une plage dont calculer la moyenne. Le texte, les valeurs logiques et les cellules vides des plages sont ignorés."
+        }
+        "A number, cell, range or expression to add. Text and logical values in ranges are skipped." => {
+            "Un nombre, une cellule, une plage ou une expression à additionner. Le texte et les valeurs logiques des plages sont ignorés."
+        }
+        "A range or array whose items are multiplied with those of the others at the same position, then added." => {
+            "Une plage ou un tableau dont les éléments sont multipliés par ceux des autres tableaux à la même position, puis additionnés."
+        }
+        "A range whose cells are tested against the criteria that follows it." => {
+            "Une plage dont les cellules sont évaluées selon le critère qui suit."
+        }
+        "A text, number or cell to join." => "Un texte, un nombre ou une cellule à joindre.",
+        "A text, number, cell or range to join." => "Un texte, un nombre, une cellule ou une plage à joindre.",
+        "A value or expression that is TRUE or FALSE, to turn the other way round." => {
+            "Une valeur ou une expression qui vaut TRUE ou FALSE, dont la valeur logique est inversée."
+        }
+        "A value, cell or range whose non-blank entries are counted." => {
+            "Une valeur, une cellule ou une plage dont les entrées non vides sont comptées."
+        }
+        "A value, cell or range whose numbers are counted." => "Une valeur, une cellule ou une plage dont les nombres sont comptés.",
+        "A value, reference or expression to choose from." => "Une valeur, une référence ou une expression parmi lesquelles choisir.",
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first column sorted ascending." => {
+            "FALSE recherche une correspondance exacte. TRUE ou omis recherche la valeur inférieure la plus proche ; la première colonne doit être triée par ordre croissant."
+        }
+        "FALSE finds an exact match. TRUE or left out finds the closest smaller value, which needs the first row sorted ascending." => {
+            "FALSE recherche une correspondance exacte. TRUE ou omis recherche la valeur inférieure la plus proche ; la première ligne doit être triée par ordre croissant."
+        }
+        "For a reference made of several areas, which area to use; the first is 1." => {
+            "Pour une référence composée de plusieurs plages, indique la plage à utiliser ; la première est 1."
+        }
+        "How many characters to take from the end. Left out, 1." => "Nombre de caractères à prendre depuis la fin. Si omis, la valeur est 1.",
+        "How many characters to take from the start. Left out, 1." => "Nombre de caractères à prendre depuis le début. Si omis, la valeur est 1.",
+        "How many characters to take." => "Nombre de caractères à prendre.",
+        "How many decimal places to round to: 0 rounds to a whole number, a negative number to tens, hundreds and so on." => {
+            "Nombre de décimales d'arrondi : 0 arrondit à l'entier, un nombre négatif aux dizaines, centaines, etc."
+        }
+        "TRUE leaves empty cells out; FALSE joins them too." => "TRUE ignore les cellules vides ; FALSE les inclut aussi.",
+        "The cells tested against the criteria." => "Les cellules évaluées selon le critère.",
+        "The cells to add." => "Les cellules à additionner.",
+        "The cells to add. Left out, the cells of the range are added." => {
+            "Les cellules à additionner. Si omis, les cellules de la plage sont additionnées."
+        }
+        "The cells to average." => "Les cellules dont calculer la moyenne.",
+        "The cells to average. Left out, the cells of the range are averaged." => {
+            "Les cellules dont calculer la moyenne. Si omis, la moyenne des cellules de la plage est calculée."
+        }
+        "The cells to count in." => "Les cellules à compter.",
+        "The condition a cell must meet: a number, an expression or text, such as 32, \">32\", B4 or \"apples\"." => {
+            "La condition qu'une cellule doit remplir : un nombre, une expression ou du texte, par exemple 32, \">32\", B4 ou \"apples\"."
+        }
+        "The condition to check: any value or expression that is TRUE or FALSE." => {
+            "La condition à vérifier : toute valeur ou expression qui vaut TRUE ou FALSE."
+        }
+        "The day of the month. Days beyond the month carry into the months after or before." => {
+            "Le jour du mois. Les jours qui dépassent le mois sont reportés sur les mois suivants ou précédents."
+        }
+        "The month, 1 to 12. Months beyond that carry into the years after or before." => {
+            "Le mois, de 1 à 12. Les valeurs au-delà sont reportées sur les années suivantes ou précédentes."
+        }
+        "The number to round away from zero." => "Le nombre à arrondir en s'éloignant de zéro.",
+        "The number to round toward zero." => "Le nombre à arrondir vers zéro.",
+        "The number to round." => "Le nombre à arrondir.",
+        "The number, date or time to format." => "Le nombre, la date ou l'heure à mettre en forme.",
+        "The position of the first character to take; the text starts at 1." => "La position du premier caractère à prendre ; le texte commence à 1.",
+        "The range or array to return a value from, as long as the lookup array." => {
+            "La plage ou le tableau dont renvoyer une valeur ; sa taille doit correspondre à celle du tableau de recherche."
+        }
+        "The range or array to take a value from." => "La plage ou le tableau d'où extraire une valeur.",
+        "The result when the condition before it is the first that is TRUE." => {
+            "Le résultat lorsque la condition précédente est la première à valoir TRUE."
+        }
+        "The result when the condition is FALSE. Left out, IF returns FALSE." => {
+            "Le résultat lorsque la condition vaut FALSE. Si omis, IF renvoie FALSE."
+        }
+        "The result when the condition is TRUE." => "Le résultat lorsque la condition vaut TRUE.",
+        "The result when the value is #N/A." => "Le résultat lorsque la valeur est #N/A.",
+        "The result when the value is an error, such as #N/A, #VALUE! or #DIV/0!." => {
+            "Le résultat lorsque la valeur est une erreur, telle que #N/A, #VALUE! ou #DIV/0!."
+        }
+        "The row, column or array to search." => "La ligne, la colonne ou le tableau dans lequel effectuer la recherche.",
+        "The single row or column to search." => "L'unique ligne ou colonne dans laquelle effectuer la recherche.",
+        "The table to search, with the values looked up in its first column." => {
+            "Le tableau dans lequel effectuer la recherche ; les valeurs recherchées se trouvent dans sa première colonne."
+        }
+        "The table to search, with the values looked up in its first row." => {
+            "Le tableau dans lequel effectuer la recherche ; les valeurs recherchées se trouvent dans sa première ligne."
+        }
+        "The text put between the joined values; it may be empty." => "Le texte placé entre les valeurs jointes ; il peut être vide.",
+        "The text to remove extra spaces from." => "Le texte dont supprimer les espaces superflus.",
+        "The text to take characters from." => "Le texte dont extraire des caractères.",
+        "The text whose characters are counted." => "Le texte dont les caractères sont comptés.",
+        "The value to find in the first column of the table." => "La valeur à rechercher dans la première colonne du tableau.",
+        "The value to find in the first row of the table." => "La valeur à rechercher dans la première ligne du tableau.",
+        "The value to find." => "La valeur à rechercher.",
+        "The value to search for." => "La valeur à rechercher.",
+        "The value, reference or expression to check for #N/A." => "La valeur, la référence ou l'expression à vérifier pour #N/A.",
+        "The value, reference or expression to check for an error." => "La valeur, la référence ou l'expression à vérifier pour détecter une erreur.",
+        "The year. A year from 0 to 1899 is counted from 1900." => "L'année. Une année de 0 à 1899 est comptée à partir de 1900.",
+        "What to return when nothing matches. Left out, the result is #N/A." => {
+            "Valeur à renvoyer si rien ne correspond. Si omis, le résultat est #N/A."
+        }
+        "Which column of the table to return a value from; its first column is 1." => {
+            "Colonne du tableau dont renvoyer une valeur ; la première colonne est la 1."
+        }
+        "Which column to return, counting from 1; 0 returns the whole row." => {
+            "Colonne à renvoyer, en comptant à partir de 1 ; 0 renvoie la ligne entière."
+        }
+        "Which row of the table to return a value from; its first row is 1." => {
+            "Ligne du tableau dont renvoyer une valeur ; la première ligne est la 1."
+        }
+        "Which row to return, counting from 1; 0 returns the whole column." => {
+            "Ligne à renvoyer, en comptant à partir de 1 ; 0 renvoie la colonne entière."
+        }
+        "Which value to return, counting from 1." => "Valeur à renvoyer, en comptant à partir de 1.",
+        "   OK   " => "   OK   ",
+        "  OK  " => "  OK  ",
+        "  Solve  " => "  Résoudre  ",
+        " Cancel " => " Annuler ",
+        " Close " => " Fermer ",
+        " · at a breakpoint" => " · à un point d’arrêt",
+        " · pass {at} of {of}" => " · passage {at} sur {of}",
+        " — Edited" => " — Modifié",
+        "% of all commits" => "% de tous les commits",
+        "'This workbook' is protected." => "« Ce classeur » est protégé.",
+        "(Blanks)" => "(Vides)",
+        "(Select All Search Results)" => "(Sélectionner tous les résultats de recherche)",
+        "(Select All)" => "(Tout sélectionner)",
+        ")" => ")",
+        "+Bin" => "+Bin",
+        "+LOC" => "+LOC",
+        ", over no data" => ", sans données",
+        ", {conflicts} of them hold data (red)" => ", {conflicts} contiennent des données (rouge)",
+        ". Later steps can't be previewed." => ". Les étapes suivantes ne peuvent pas être prévisualisées.",
+        "100% Stacked Line" => "Courbe empilée 100 %",
+        "100% Stacked Line with Markers" => "Courbe empilée 100 % avec marqueurs",
+        "2×2 matrix" => "Matrice 2×2",
+        "= {ref} on the example" => "= {ref} dans l’exemple",
+        "@{login}: {prs} PRs, {commits} commits, +{added} / −{deleted} lines (Δ {delta}), +{binary_added} / −{binary_deleted} binary assets, {first} – {last}" => {
+            "@{login} : {prs} PR, {commits} commits, +{added} / −{deleted} lignes (Δ {delta}), +{binary_added} / −{binary_deleted} ressources binaires, {first} – {last}"
+        }
+        "A Date Occurring" => "Une date survenant",
+        "A print job is already being submitted." => "Une tâche d’impression est déjà en cours d’envoi.",
+        "A table can't overlap another table." => "Un tableau ne peut pas chevaucher un autre tableau.",
+        "A workbook must contain at least one visible worksheet." => "Un classeur doit contenir au moins une feuille visible.",
+        "Above/Below Average" => "Au-dessus/au-dessous de la moyenne",
+        "Abs" => "Abs",
+        "Absolute: always these cells" => "Absolu : toujours ces cellules",
+        "Accent" => "Accentuation",
+        "Accent 1" => "Accentuation 1",
+        "Accent 2" => "Accentuation 2",
+        "Accent 3" => "Accentuation 3",
+        "Accent 4" => "Accentuation 4",
+        "Accent 5" => "Accentuation 5",
+        "Accent 6" => "Accentuation 6",
+        "Actions" => "Actions",
+        "Activate Sheet" => "Activer la feuille",
+        "Active Field" => "Champ actif",
+        "Add Field" => "Ajouter un champ",
+        "Add Scenario" => "Ajouter un scénario",
+        "Add Step" => "Ajouter une étape",
+        "Add a step after the selected one" => "Ajouter une étape après celle sélectionnée",
+        "Add-ins" => "Compléments",
+        "Advanced" => "Avancé",
+        "Advanced Filter" => "Filtre avancé",
+        "Advanced…" => "Avancé…",
+        "Agent Control (MCP)…" => "Contrôle des agents (MCP)…",
+        "Agents and other programs that run the macro get an error instead of the question." => {
+            "Les agents et autres programmes qui exécutent la macro reçoivent une erreur au lieu de la question."
+        }
+        "Align" => "Aligner",
+        "All Methods" => "Toutes les méthodes",
+        "All Scripts" => "Tous les scripts",
+        "Allow Edit Ranges…" => "Autoriser la modification de plages…",
+        "Always run on this range" => "Toujours exécuter sur cette plage",
+        "Always this range:" => "Toujours cette plage :",
+        "Analysis" => "Analyse",
+        "Anova needs at least two groups, each with at least one number." => {
+            "Anova nécessite au moins deux groupes contenant chacun au moins un nombre."
+        }
+        "Answer" => "Réponse",
+        "Area of a circle" => "Aire d’un cercle",
+        "Arrange" => "Organiser",
+        "Arrange\nAll" => "Tout organiser",
+        "Arrange All" => "Tout organiser",
+        "Arrange Windows" => "Organiser les fenêtres",
+        "Assign Action: {control}" => "Attribuer une action : {control}",
+        "At most" => "Au plus",
+        "AutoFill" => "Remplissage automatique",
+        "AutoSum|AVERAGE" => "MOYENNE",
+        "AutoSum|COUNT" => "NB",
+        "AutoSum|MAX" => "MAX",
+        "AutoSum|MIN" => "MIN",
+        "AutoSum|SUM" => "SOMME",
+        "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => {
+            "Automatisation dans ce classeur. GridCraft exécute ses propres scripts ; le projet VBA d’un fichier est conservé, mais pas exécuté."
+        }
+        "Average: {n}" => "Moyenne : {n}",
+        "Average: {value}" => "Moyenne : {value}",
+        "B4 (ISO)" => "B4 (ISO)",
+        "B5 (ISO)" => "B5 (ISO)",
+        "B6 (ISO)" => "B6 (ISO)",
+        "Background" => "Arrière-plan",
+        "Banded Columns" => "Colonnes à bandes",
+        "Banded Rows" => "Lignes à bandes",
+        "Begins With" => "Commence par",
+        "Binary assets added" => "Ressources binaires ajoutées",
+        "Binary assets removed" => "Ressources binaires supprimées",
+        "Binomial theorem" => "Théorème du binôme",
+        "Border presets" => "Préréglages de bordures",
+        "Border preview" => "Aperçu des bordures",
+        "Brackets that grow" => "Parenthèses à taille adaptative",
+        "Breakpoint" => "Point d’arrêt",
+        "Breakpoint: the debugger stops before this step" => "Point d’arrêt : le débogueur s’arrête avant cette étape",
+        "CHF German (Switzerland)" => "CHF allemand (Suisse)",
+        "Calculated Field" => "Champ calculé",
+        "Calculations" => "Calculs",
+        "Cancel Copy" => "Annuler la copie",
+        "Cannot auto-update this installation type. Please download manually." => {
+            "Ce type d’installation ne peut pas être mis à jour automatiquement. Veuillez télécharger la mise à jour manuellement."
+        }
+        "Cascade" => "Cascade",
+        "Cell" => "Cellule",
+        "Cell Controls" => "Contrôles de cellule",
+        "Cell Value" => "Valeur de cellule",
+        "Cell link:" => "Cellule liée :",
+        "Cell must contain a formula." => "La cellule doit contenir une formule.",
+        "Cell must contain a value." => "La cellule doit contenir une valeur.",
+        "Cells" => "Cellules",
+        "Cells with data" => "Cellules contenant des données",
+        "Cells…" => "Cellules…",
+        "Change Chart Type…" => "Modifier le type de graphique…",
+        "Change Colors" => "Modifier les couleurs",
+        "Change Data Source" => "Modifier la source de données",
+        "Changed so far: {cells}" => "Modifiées jusqu’ici : {cells}",
+        "Change…" => "Modifier…",
+        "Chart Layouts" => "Dispositions de graphique",
+        "Chart Properties" => "Propriétés du graphique",
+        "Chart Recommendations" => "Suggestions de graphiques",
+        "Chart Styles" => "Styles de graphique",
+        "Charts" => "Graphiques",
+        "Check" => "Vérifier",
+        "Check Macro" => "Vérifier la macro",
+        "Check Value Against Validation" => "Vérifier la valeur selon la validation",
+        "Check for\nUpdates…" => "Rechercher des\nmises à jour…",
+        "Check passed: writes {cells}" => "Vérification réussie : écrit {cells}",
+        "Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint." => {
+            "La vérification montre dans la grille ce que la macro lit et écrit. Cliquez dans la marge d’une étape pour définir un point d’arrêt."
+        }
+        "Check the inputs and show on the grid what the macro would change" => {
+            "Vérifier les entrées et afficher dans la grille ce que la macro modifierait"
+        }
+        "Choose a command." => "Choisissez une commande.",
+        "Choose a light or dark appearance, or follow your system's theme." => {
+            "Choisissez une apparence claire ou sombre, ou suivez le thème du système."
+        }
+        "Choose the cell to test." => "Choisissez la cellule à tester.",
+        "Choose the language used by the interface." => "Choisissez la langue de l’interface.",
+        "Choose the range to repeat over." => "Choisissez la plage sur laquelle répéter l’opération.",
+        "Circular References:" => "Références circulaires :",
+        "Circular References: {range}" => "Références circulaires : {range}",
+        "Clear Slicer Filter" => "Effacer le filtre du segment",
+        "Click once to follow. Click and hold to select this cell." => {
+            "Cliquez une fois pour suivre. Cliquez et maintenez pour sélectionner cette cellule."
+        }
+        "Click to copy" => "Cliquez pour copier",
+        "Click to copy color values" => "Cliquez pour copier les valeurs de couleur",
+        "Showing color values in 0-255 gamma space" => "Affichage des valeurs de couleur dans l’espace gamma 0–255",
+        "Showing color values in 0-1 linear space" => "Affichage des valeurs de couleur dans l’espace linéaire 0–1",
+        "Clipboard" => "Presse-papiers",
+        "Close Window" => "Fermer la fenêtre",
+        "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
+            "Fermez d’abord l’éditeur d’étapes de la macro : sa fenêtre reste ouverte jusqu’à ce qu’il la ferme lui-même, afin de conserver les étapes et l’exécution de débogage."
+        }
+        "Code Editor" => "Éditeur de code",
+        "Collapse Ribbon" => "Réduire le ruban",
+        "Colors" => "Couleurs",
+        "Column width must be between 0 and 1800 pixels." => "La largeur de colonne doit être comprise entre 0 et 1 800 pixels.",
+        "Column width must be between 0 and 255 characters." => "La largeur de colonne doit être comprise entre 0 et 255 caractères.",
+        "Column {number}" => "Colonne {number}",
+        "Column {n}" => "Colonne {n}",
+        "Columns:" => "Colonnes :",
+        "Command Palette…" => "Palette de commandes…",
+        "Command:" => "Commande :",
+        "Commits" => "Commits",
+        "Complete text from a matching value in the same column while typing in a cell." => {
+            "Complète le texte à partir d’une valeur correspondante de la même colonne pendant la saisie dans une cellule."
+        }
+        "Conditional Formatting…" => "Mise en forme conditionnelle…",
+        " without {key}: another macro took it while recording" => " sans {key} : une autre macro l’a prise pendant l’enregistrement",
+        "Consolidate…" => "Consolider…",
+        "Constraint cells must be on the objective cell's sheet." => {
+            "Les cellules de contrainte doivent se trouver sur la feuille de la cellule objectif."
+        }
+        "Contains Text" => "Contient le texte",
+        "Continue" => "Continuer",
+        "Contributors…" => "Contributeurs…",
+        "Convergence:" => "Convergence :",
+        "Convert" => "Convertir",
+        "Copy matching rows elsewhere" => "Copier les lignes correspondantes ailleurs",
+        "Copy to:" => "Copier vers :",
+        "Could not check for updates: {error}" => "Impossible de rechercher les mises à jour : {error}",
+        "Couldn't decode the generated PDF." => "Impossible de décoder le PDF généré.",
+        "Couldn't start the update ({error})" => "Impossible de démarrer la mise à jour ({error})",
+        "Count: {n}" => "Nombre : {n}",
+        "Count: {value}" => "Nombre : {value}",
+        "Create" => "Créer",
+        "Criteria range (optional):" => "Plage des critères (facultatif) :",
+        "Current Selection" => "Sélection actuelle",
+        "Current value:" => "Valeur actuelle :",
+        "Custom Views…" => "Vues personnalisées…",
+        "Customize Status Bar" => "Personnaliser la barre d’état",
+        "Data Analysis…" => "Analyse des données…",
+        "Data Table|Outline" => "Table de données|Plan",
+        "Data Tools" => "Outils de données",
+        "Data rows:" => "Lignes de données :",
+        "Date &\nTime" => "Date et\nheure",
+        "Date:" => "Date :",
+        "Debugging “{name}”" => "Débogage de « {name} »",
+        "Default sheet name" => "Nom de feuille par défaut",
+        "Defer updates to dependent formulas until Calculate Now or Calculate Sheet. Formulas you edit still calculate immediately." => {
+            "Différer la mise à jour des formules dépendantes jusqu’à Calculer maintenant ou Calculer la feuille. Les formules modifiées restent calculées immédiatement."
+        }
+        "Defined Names" => "Noms définis",
+        "Delete Chart" => "Supprimer le graphique",
+        "Delete Columns" => "Supprimer les colonnes",
+        "Delete Macro" => "Supprimer la macro",
+        "Delete Name" => "Supprimer le nom",
+        "Delete Object" => "Supprimer l’objet",
+        "Delete PivotTable" => "Supprimer le tableau croisé dynamique",
+        "Delete Scenario" => "Supprimer le scénario",
+        "Delete Script" => "Supprimer le script",
+        "Delete Slicer" => "Supprimer le segment",
+        "Delete columns" => "Supprimer les colonnes",
+        "Delete the selected step" => "Supprimer l’étape sélectionnée",
+        "Delta" => "Delta",
+        "Details" => "Détails",
+        "Display Theme" => "Thème d’affichage",
+        "Display name" => "Nom affiché",
+        "Display options for this workbook" => "Options d’affichage de ce classeur",
+        "Divided by" => "Divisé par",
+        "Do you want to delete {what} “{name}”?" => "Voulez-vous supprimer {what} « {name} » ?",
+        "Do you want to save the changes you made to" => "Voulez-vous enregistrer les modifications apportées à",
+        "Does Not Contain Text" => "Ne contient pas le texte",
+        "Don't Replace" => "Ne pas remplacer",
+        "Downloading and installing update…" => "Téléchargement et installation de la mise à jour…",
+        "Draw Border" => "Tracer une bordure",
+        "Duplicate Values" => "Valeurs en double",
+        "Duplicate the selected step" => "Dupliquer l’étape sélectionnée",
+        "Each column must hold:" => "Chaque colonne doit contenir :",
+        "Each input range needs at least two numbers." => "Chaque plage d’entrée doit contenir au moins deux nombres.",
+        "Edit Cell" => "Modifier la cellule",
+        "Edit Equation" => "Modifier l’équation",
+        "Edit Hyperlink" => "Modifier le lien hypertexte",
+        "Edit Hyperlink…" => "Modifier le lien hypertexte…",
+        "Edit Text Box" => "Modifier la zone de texte",
+        "Edited" => "Modifié",
+        "Editing" => "Modification",
+        "Effects" => "Effets",
+        "Else" => "Sinon",
+        "Ember" => "Braise",
+        "Enabled" => "Activé",
+        "Encode Workbook" => "Encoder le classeur",
+        "End time:" => "Heure de fin :",
+        "Ends With" => "Se termine par",
+        "Enter Cell" => "Saisir une cellule",
+        "Error" => "Erreur",
+        "Error Checking…" => "Vérification des erreurs…",
+        "Euler's identity" => "Identité d’Euler",
+        "Evaluate" => "Évaluer",
+        "Evaluate Formula…" => "Évaluer la formule…",
+        "Every cell must hold something" => "Chaque cellule doit contenir une valeur",
+        "Evolutionary" => "Évolutionnaire",
+        "Evolutionary: a genetic search for models that aren't smooth; every variable cell needs bounds." => {
+            "Évolutionnaire : recherche génétique de modèles non lisses ; chaque cellule variable doit avoir des bornes."
+        }
+        "Example (what Check, Run and Debug use here):" => "Exemple (utilisé ici par Vérifier, Exécuter et Déboguer) :",
+        "Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format." => {
+            "Les fichiers .xls de 1997 à 2003 sont uniquement pris en charge à l’importation. Enregistrez au format .xlsx ou dans un autre format d’exportation pris en charge."
+        }
+        "Executive" => "Executive",
+        "Expand Formula Bar" => "Développer la barre de formule",
+        "Expand/Collapse Field" => "Développer/réduire le champ",
+        "Export as CSV" => "Exporter au format CSV",
+        "Export as PDF" => "Exporter au format PDF",
+        "Exporting needs a file picker, which this window doesn't have." => {
+            "L’exportation nécessite un sélecteur de fichiers, absent de cette fenêtre."
+        }
+        "Expression" => "Expression",
+        "Field List" => "Liste des champs",
+        "File (Backstage view)" => "Fichier (vue de gestion)",
+        "Fill Down" => "Recopier vers le bas",
+        "Fill Left" => "Recopier vers la gauche",
+        "Fill Range With Input" => "Remplir la plage avec la valeur d’entrée",
+        "Fill Right" => "Recopier vers la droite",
+        "Fill Up" => "Recopier vers le haut",
+        "Filter Column" => "Filtrer la colonne",
+        "Filter Items" => "Filtrer les éléments",
+        "Filtering" => "Filtrage",
+        "Finished: {count} ran, one undo step." => "Terminé : {count} exécutés, une étape d’annulation.",
+        "First" => "Premier",
+        "First Column" => "Première colonne",
+        "First commit" => "Premier commit",
+        "First row holds column names" => "La première ligne contient les noms de colonnes",
+        "Fonts" => "Polices",
+        "For each" => "Pour chaque",
+        "Forecast" => "Prévision",
+        "Format Chart Area" => "Mettre en forme la zone du graphique",
+        "Format Control: {control}" => "Mettre en forme le contrôle : {control}",
+        "Format Painter" => "Reproduire la mise en forme",
+        "Format Selection" => "Mettre en forme la sélection",
+        "Formula Auditing" => "Vérification des formules",
+        "Formula Bar|Enter" => "Barre de formule|Saisir",
+        "From Table/Range" => "À partir d’un tableau/d’une plage",
+        "From Text/CSV" => "À partir d’un fichier texte/CSV",
+        "Function Library" => "Bibliothèque de fonctions",
+        "Function…" => "Fonction…",
+        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => {
+            "GRG non linéaire : recherche un optimum local d’un modèle lisse à partir des valeurs actuelles."
+        }
+        "Get & Transform Data" => "Obtenir et transformer des données",
+        "Get Cell" => "Obtenir la cellule",
+        "Get Data" => "Obtenir des données",
+        "Get Macro" => "Obtenir la macro",
+        "Grab bag" => "Divers",
+        "Grand Totals" => "Totaux généraux",
+        "Graphite" => "Graphite",
+        "Greater than or equal to" => "Supérieur ou égal à",
+        "GridCraft User" => "Utilisateur de GridCraft",
+        "GridCraft on getartcraft.com" => "GridCraft sur getartcraft.com",
+        "GridCraft {version} is the newest version available." => "GridCraft {version} est la version la plus récente.",
+        "GridCraft {version} is up to date." => "GridCraft {version} est à jour.",
+        "Group Field" => "Regrouper le champ",
+        "Header Row" => "Ligne d’en-tête",
+        "Hebrew עברית" => "Hébreu עברית",
+        "Height " => "Hauteur ",
+        "Height: {size} ({px} pixels)" => "Hauteur : {size} ({px} pixels)",
+        "Help" => "Aide",
+        "Hidden:" => "Masqué :",
+        "Hide & Unhide" => "Masquer et afficher",
+        "Hide GridCraft" => "Masquer GridCraft",
+        "Hide Others" => "Masquer les autres",
+        "Highlight the active cell's row" => "Mettre en évidence la ligne de la cellule active",
+        "Hyperlink" => "Lien hypertexte",
+        "Icon|book" => "Icône|livre",
+        "Icon|calculator" => "Icône|calculatrice",
+        "Icon|chart" => "Icône|graphique",
+        "Icon|check" => "Icône|cocher",
+        "Icon|close" => "Icône|fermer",
+        "Icon|comment" => "Icône|commentaire",
+        "Icon|filter" => "Icône|filtre",
+        "Icon|folder" => "Icône|dossier",
+        "Icon|home" => "Icône|accueil",
+        "Icon|line chart" => "Icône|graphique en courbes",
+        "Icon|link" => "Icône|lien",
+        "Icon|lock" => "Icône|verrouiller",
+        "Icon|minus" => "Icône|moins",
+        "Icon|note" => "Icône|note",
+        "Icon|pen" => "Icône|stylo",
+        "Icon|picture" => "Icône|image",
+        "Icon|pie chart" => "Icône|diagramme circulaire",
+        "Icon|plus" => "Icône|plus",
+        "Icon|save" => "Icône|enregistrer",
+        "Icon|scatter" => "Icône|nuage de points",
+        "Icon|search" => "Icône|rechercher",
+        "Icon|settings" => "Icône|paramètres",
+        "Icon|shapes" => "Icône|formes",
+        "Icon|share" => "Icône|partager",
+        "Icon|sum" => "Icône|somme",
+        "Icon|table" => "Icône|tableau",
+        "Icon|text" => "Icône|texte",
+        "Icon|theme" => "Icône|thème",
+        "Icon|trace" => "Icône|suivi",
+        "Icon|validation" => "Icône|validation",
+        "If cell" => "Si la cellule",
+        "If {cell} is empty" => "Si {cell} est vide",
+        "If {cell} isn't empty" => "Si {cell} n’est pas vide",
+        "If {cell} {op} {value}" => "Si {cell} {op} {value}",
+        "Illustrations" => "Illustrations",
+        "In Cell" => "Dans la cellule",
+        "Incremental change:" => "Variation incrémentielle :",
+        "Infinity" => "Infini",
+        "Ink Stroke" => "Trait à l’encre",
+        "Ink to Shape" => "Convertir l’encre en forme",
+        "Input Y range and input X range must have the same number of rows." => {
+            "Les plages d’entrée Y et X doivent comporter le même nombre de lignes."
+        }
+        "Input Y range must be a single column." => "La plage d’entrée Y doit être une seule colonne.",
+        "Input cell reference is not valid." => "La référence de cellule d’entrée n’est pas valide.",
+        "Input range contains non-numeric data." => "La plage d’entrée contient des données non numériques.",
+        "Input range must be a single row or column." => "La plage d’entrée doit être une seule ligne ou colonne.",
+        "Input ranges must have the same number of values." => "Les plages d’entrée doivent contenir le même nombre de valeurs.",
+        "Inputs" => "Entrées",
+        "Insert Columns" => "Insérer des colonnes",
+        "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste." => {
+            "Insérer des cellules coupées ne fonctionne qu’avec des lignes ou colonnes entières. Coupez des lignes ou colonnes entières, ou utilisez Coller."
+        }
+        "Insert a chart to format it." => "Insérez un graphique pour le mettre en forme.",
+        "Insert columns" => "Insérer des colonnes",
+        "Insert {ch}" => "Insérer {ch}",
+        "Inside, Row (or Column) stands for the current one, e.g. Row.right." => {
+            "À l’intérieur, Row (ou Column) désigne la ligne (ou colonne) actuelle, par exemple Row.right."
+        }
+        "Inspect Workbook" => "Inspecter le classeur",
+        "Integer Optimality (%):" => "Optimalité en nombres entiers (%) :",
+        "Integer and binary constraints must be on variable cells." => {
+            "Les contraintes entières et binaires doivent s’appliquer aux cellules variables."
+        }
+        "Integral" => "Intégrale",
+        "Interface Language" => "Langue de l’interface",
+        "Interface Language: English" => "Langue de l’interface : anglais",
+        "Interface Language: Japanese" => "Langue de l’interface : japonais",
+        "Interface Size" => "Taille de l’interface",
+        "Issue" => "Problème",
+        "Japanese Double Postcard" => "Carte postale japonaise double",
+        "Japanese Envelope #3" => "Enveloppe japonaise nº 3",
+        "Japanese Envelope #4" => "Enveloppe japonaise nº 4",
+        "Japanese Envelope Kaku #2" => "Enveloppe japonaise Kaku nº 2",
+        "Japanese Envelope Kaku #3" => "Enveloppe japonaise Kaku nº 3",
+        "Japanese Postcard" => "Carte postale japonaise",
+        "Join the ArtCraft Discord…" => "Rejoindre le Discord ArtCraft…",
+        "Keep Changes" => "Conserver les modifications",
+        "Keep the changes the macro has made so far? They are one undo step either way." => {
+            "Conserver les modifications effectuées par la macro jusqu’ici ? Elles constituent une seule étape annulable dans les deux cas."
+        }
+        "LaTeX:" => "LaTeX :",
+        "Lasso Select" => "Sélection au lasso",
+        "Last" => "Dernier",
+        "Last Column" => "Dernière colonne",
+        "Last commit" => "Dernier commit",
+        "Later" => "Plus tard",
+        "Layout" => "Disposition",
+        "Layout {number}" => "Disposition {number}",
+        "Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data." => {
+            "Laissez ce champ vide si aucune étape n’utilise Output. Un jeton tel que Input.right le maintient à côté des données."
+        }
+        "Legal" => "Legal",
+        "Less than or equal to" => "Inférieur ou égal à",
+        "Let this workbook's scripts run for the rest of this session" => {
+            "Autoriser les scripts de ce classeur à s’exécuter jusqu’à la fin de la session"
+        }
+        "Letter" => "Letter",
+        "Limit" => "Limite",
+        "Limits" => "Limites",
+        "Line delta" => "Écart de lignes",
+        "Lines +/−" => "Lignes +/−",
+        "Lines added" => "Lignes ajoutées",
+        "Lines deleted" => "Lignes supprimées",
+        "Links" => "Liens",
+        "List Commands" => "Lister les commandes",
+        "List Functions" => "Lister les fonctions",
+        "List Macros" => "Lister les macros",
+        "List range:" => "Plage de la liste :",
+        "Load" => "Charger",
+        "Load Model" => "Charger le modèle",
+        "Load/Save" => "Charger/enregistrer",
+        "Locked (when the sheet is protected)" => "Verrouillée (lorsque la feuille est protégée)",
+        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => {
+            "Verrouiller les cellules ou masquer les formules n’a aucun effet tant que la feuille n’est pas protégée (Révision › Protéger la feuille)."
+        }
+        "Look for a newer GridCraft release" => "Rechercher une version plus récente de GridCraft",
+        "Lookup" => "Recherche",
+        "Lookup &\nReference" => "Recherche et\nréférence",
+        "Macro" => "Macro",
+        "Macro name: {name}" => "Nom de la macro : {name}",
+        "Macro: {name}" => "Macro : {name}",
+        "Macro: {name}{dirty}" => "Macro : {name}{dirty}",
+        "Math &\nTrig" => "Mathématiques et\ntrigonométrie",
+        "Matrix" => "Matrice",
+        "Max Evaluations:" => "Nombre maximal d’évaluations :",
+        "Max Subproblems:" => "Nombre maximal de sous-problèmes :",
+        "Maximum Generations without Improvement:" => "Nombre maximal de générations sans amélioration :",
+        "Maximum value:" => "Valeur maximale :",
+        "Maximum: {n}" => "Maximum : {n}",
+        "Maximum: {value}" => "Maximum : {value}",
+        "May use files through:" => "Peut accéder aux fichiers via :",
+        "May use files through: {paths}" => "Peut accéder aux fichiers via : {paths}",
+        "Meadow" => "Prairie",
+        "Medium" => "Moyen",
+        "Merged PRs" => "PR fusionnées",
+        "Merged cells" => "Cellules fusionnées",
+        "Message" => "Message",
+        "Message:" => "Message :",
+        "Minimum value:" => "Valeur minimale :",
+        "Minimum:" => "Minimum :",
+        "Minimum: {n}" => "Minimum : {n}",
+        "Minimum: {value}" => "Minimum : {value}",
+        "Missing alternative text" => "Texte alternatif manquant",
+        "Model" => "Modèle",
+        "Monochrome" => "Monochrome",
+        "More\nFunctions" => "Plus de\nfonctions",
+        "More Table Styles" => "Autres styles de tableau",
+        "Move Chart…" => "Déplacer le graphique…",
+        "Move Columns" => "Déplacer les colonnes",
+        "Move Field" => "Déplacer le champ",
+        "Move Object" => "Déplacer l’objet",
+        "Move Selection" => "Déplacer la sélection",
+        "Multi-cell array formulas aren't allowed in tables." => {
+            "Les formules matricielles couvrant plusieurs cellules ne sont pas autorisées dans les tableaux."
+        }
+        "Mutation Rate:" => "Taux de mutation :",
+        "Name (A–Z)" => "Nom (A–Z)",
+        "Names" => "Noms",
+        "Name…" => "Nom…",
+        "Needs approval before it can run: it {what}" => "Une approbation est requise avant l’exécution : {what}",
+        "Needs approval before it can run: it {what}." => "Une approbation est requise avant l’exécution : {what}.",
+        "New\nWindow" => "Nouvelle\nfenêtre",
+        "New Cell Style…" => "Nouveau style de cellule…",
+        "New Script" => "Nouveau script",
+        "New Window" => "Nouvelle fenêtre",
+        "New from Sample…" => "Nouveau à partir d’un exemple…",
+        "New range for the table:" => "Nouvelle plage pour le tableau :",
+        "Next Cell in Selection" => "Cellule suivante de la sélection",
+        "Next Sheet" => "Feuille suivante",
+        "No Blanks" => "Aucune cellule vide",
+        "No Errors" => "Aucune erreur",
+        "No cells found." => "Aucune cellule trouvée.",
+        "No chart selected." => "Aucun graphique sélectionné.",
+        "No command matches." => "Aucune commande ne correspond.",
+        "No dependent cells." => "Aucune cellule dépendante.",
+        "No dictionary is available on this system (GridCraft uses the system word list)." => {
+            "Aucun dictionnaire n’est disponible sur ce système (GridCraft utilise la liste de mots du système)."
+        }
+        "No functions match." => "Aucune fonction ne correspond.",
+        "No inputs: the macro works on fixed cells only." => "Aucune entrée : la macro ne fonctionne qu’avec des cellules fixes.",
+        "No precedent cells." => "Aucune cellule précédente.",
+        "No sheets are hidden." => "Aucune feuille n’est masquée.",
+        "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => {
+            "Aucune étape pour le moment. Ajouter une étape permet de choisir une commande, ou enregistrez-en une via Automatiser › Enregistrer une macro."
+        }
+        "Not equal to" => "Différent de",
+        "Not in Dictionary" => "Absent du dictionnaire",
+        "Nothing to import." => "Rien à importer.",
+        "Numerical Count: {n}" => "Nombre de valeurs numériques : {n}",
+        "Numerical Count: {value}" => "Nombre de valeurs numériques : {value}",
+        "ODS is supported for data import only. Save as .xlsx or another supported export format." => {
+            "ODS est pris en charge uniquement pour l’importation de données. Enregistrez au format .xlsx ou dans un autre format d’exportation pris en charge."
+        }
+        "Object" => "Objet",
+        "Object Properties" => "Propriétés de l’objet",
+        "Ocean" => "Océan",
+        "Open Dialog" => "Ouvrir la boîte de dialogue",
+        "Open Hyperlink" => "Ouvrir le lien hypertexte",
+        "Open the macro in the step editor" => "Ouvrir la macro dans l’éditeur d’étapes",
+        "Open the macro in the step editor and stop before its first step" => {
+            "Ouvrir la macro dans l’éditeur d’étapes et s’arrêter avant la première étape"
+        }
+        "Options…" => "Options…",
+        "Orchid" => "Orchidée",
+        "Orientation:" => "Orientation :",
+        "Otherwise the macro runs on the selection" => "Sinon, la macro s’exécute sur la sélection",
+        "Outline Settings" => "Paramètres du plan",
+        "Output anchor (what the Output token stands for):" => "Ancre de sortie (ce que représente le jeton Output) :",
+        "Output to (optional):" => "Envoyer vers (facultatif) :",
+        "Over Cells" => "Par-dessus les cellules",
+        "Overwrite" => "Remplacer",
+        "Overwrite them, or move the data out of the way?" => "Les remplacer ou déplacer les données ?",
+        "PRs" => "PR",
+        "Page" => "Page",
+        "Page 1" => "Page 1",
+        "Page 1 of ?" => "Page 1 sur ?",
+        "Page change:" => "Saut de page :",
+        "Parameters (JSON):" => "Paramètres (JSON) :",
+        "Paste List" => "Coller la liste",
+        "Paste Name" => "Coller le nom",
+        "Paste name" => "Coller le nom",
+        "Paused before step {step} · {what}" => "En pause avant l’étape {step} · {what}",
+        "Pen" => "Stylo",
+        "Pick up a format first." => "Choisissez d’abord un format.",
+        "Picture" => "Image",
+        "Picture: {name}" => "Image : {name}",
+        "Picture…" => "Image…",
+        "PivotChart" => "Graphique croisé dynamique",
+        "PivotTable Analyze" => "Analyser le tableau croisé dynamique",
+        "PivotTable Design" => "Conception du tableau croisé dynamique",
+        "PivotTable Layout" => "Disposition du tableau croisé dynamique",
+        "PivotTable Options" => "Options du tableau croisé dynamique",
+        "PivotTable Styles" => "Styles de tableau croisé dynamique",
+        "PivotTables" => "Tableaux croisés dynamiques",
+        "Plus or minus" => "Plus ou moins",
+        "Population Size:" => "Taille de la population :",
+        "Previous Sheet" => "Feuille précédente",
+        "Print Gridlines" => "Imprimer le quadrillage",
+        "Print Headings" => "Imprimer les en-têtes",
+        "Print Preview" => "Aperçu avant impression",
+        "Print Settings" => "Paramètres d’impression",
+        "Print object" => "Imprimer l’objet",
+        "Printing is unavailable here; export a PDF instead." => "L’impression n’est pas disponible ici ; exportez plutôt un PDF.",
+        "Proofing" => "Vérification",
+        "Properties…" => "Propriétés…",
+        "Protect" => "Protéger",
+        "Pythagoras" => "Pythagore",
+        "Python Output" => "Sortie Python",
+        "Quadratic formula" => "Formule du second degré",
+        "Queries & Connections" => "Requêtes et connexions",
+        "Quick Layout" => "Disposition rapide",
+        "Quit GridCraft" => "Quitter GridCraft",
+        "R$ Portuguese (Brazil)" => "R$ portugais (Brésil)",
+        "Ran macro “{name}” ({count})" => "Macro « {name} » exécutée ({count})",
+        "Ran {count}." => "{count} exécutés.",
+        "Random Seed:" => "Graine aléatoire :",
+        "Range:" => "Plage :",
+        "Ranges that stay editable when the sheet is protected:\nNo ranges yet." => {
+            "Plages restant modifiables lorsque la feuille est protégée :\nAucune plage pour le moment."
+        }
+        "Read Range" => "Lire la plage",
+        "Real name" => "Nom réel",
+        "Recalculate formulas automatically when workbook values or formulas change." => {
+            "Recalculer automatiquement les formules lorsque les valeurs ou formules du classeur changent."
+        }
+        "Recalculate formulas automatically. What-if data tables are currently snapshots; run Data Table again to update them." => {
+            "Recalculer automatiquement les formules. Les tables de données d’analyse de scénarios sont actuellement des instantanés ; relancez Table de données pour les mettre à jour."
+        }
+        "Recommended PivotTables" => "Tableaux croisés dynamiques recommandés",
+        "Record Actions" => "Enregistrer les actions",
+        "Record steps relative to the cells selected when recording starts, so the macro works on other data" => {
+            "Enregistrer les étapes par rapport aux cellules sélectionnées au début, afin que la macro fonctionne avec d’autres données"
+        }
+        "Record your actions as a macro" => "Enregistrer vos actions sous forme de macro",
+        "Recording · {count}" => "Enregistrement · {count}",
+        "Recording · {count} step" => "Enregistrement · {count} étape",
+        "Recording · {count} steps" => "Enregistrement · {count} étapes",
+        "Reference isn't valid." => "La référence n’est pas valide.",
+        "Refresh All" => "Tout actualiser",
+        "Regional format" => "Format régional",
+        "Rel" => "Rel.",
+        "Relative: a token that follows the input the macro runs on" => "Relatif : un jeton qui suit l’entrée sur laquelle la macro s’exécute",
+        "Remove Duplicates…" => "Supprimer les doublons…",
+        "Remove Hyperlink" => "Supprimer le lien hypertexte",
+        "Remove level" => "Supprimer le niveau",
+        "Rename Macro" => "Renommer la macro",
+        "Rename Sheet…" => "Renommer la feuille…",
+        "Reopen" => "Rouvrir",
+        "Repeat for each {what} of {over}" => "Répéter pour chaque {what} de {over}",
+        "Repeatedly calculate circular references until results converge or the iteration limit is reached. Enable only for intentional circular formulas." => {
+            "Recalculer les références circulaires jusqu’à convergence des résultats ou jusqu’à la limite d’itérations. À activer uniquement pour les formules circulaires intentionnelles."
+        }
+        "Reply" => "Répondre",
+        "Require Bounds on Variables" => "Exiger des bornes pour les variables",
+        "Reset All" => "Tout réinitialiser",
+        "Resize\nTable" => "Redimensionner le\ntableau",
+        "Resize Table" => "Redimensionner le tableau",
+        "Resize formula bar" => "Redimensionner la barre de formule",
+        "Resolve" => "Résoudre",
+        "Resolve Thread" => "Résoudre la discussion",
+        "Result" => "Résultat",
+        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => {
+            "Revenez à la feuille d’origine pour insérer cette image, ou annulez et choisissez une autre cellule."
+        }
+        "Ribbon Tab" => "Onglet du ruban",
+        "Rotate" => "Faire pivoter",
+        "Row" => "Ligne",
+        "Row height (points):" => "Hauteur de ligne (points) :",
+        "Row height must be between 0 and 409.5 points." => "La hauteur de ligne doit être comprise entre 0 et 409,5 points.",
+        "Row height must be between 0 and 546 pixels (409.5 points)." => {
+            "La hauteur de ligne doit être comprise entre 0 et 546 pixels (409,5 points)."
+        }
+        "Rp Indonesian" => "Rp indonésien",
+        "Run" => "Exécuter",
+        "Run Macro" => "Exécuter la macro",
+        "Run Script" => "Exécuter le script",
+        "Run a command" => "Exécuter une commande",
+        "Run a macro" => "Exécuter une macro",
+        "Run a macro on the selection" => "Exécuter une macro sur la sélection",
+        "Run it on:" => "L’exécuter sur :",
+        "Run the macro as one undo step" => "Exécuter la macro en une seule étape annulable",
+        "Run this step (a disabled step is skipped)" => "Exécuter cette étape (une étape désactivée est ignorée)",
+        "Run to Here" => "Exécuter jusqu’ici",
+        "Run to the next breakpoint or the end" => "Exécuter jusqu’au prochain point d’arrêt ou jusqu’à la fin",
+        "Run until the selected step" => "Exécuter jusqu’à l’étape sélectionnée",
+        "Runs with:" => "S’exécute avec :",
+        "Save Macro" => "Enregistrer la macro",
+        "Save Model" => "Enregistrer le modèle",
+        "Save a copy as" => "Enregistrer une copie sous",
+        "Save as Web Page" => "Enregistrer en tant que page web",
+        "Save as Web Page…" => "Enregistrer en tant que page web…",
+        "Save changes automatically to .xlsx workbooks that already have a file path." => {
+            "Enregistrer automatiquement les modifications des classeurs .xlsx ayant déjà un chemin de fichier."
+        }
+        "Save changes to macro “{name}”?" => "Enregistrer les modifications de la macro « {name} » ?",
+        "Save or close your open work first; the update restarts the app." => {
+            "Enregistrez ou fermez d’abord votre travail ; la mise à jour redémarre l’application."
+        }
+        "Saved macro “{name}” ({count})" => "Macro « {name} » enregistrée ({count})",
+        "Scale to Fit" => "Ajuster à la page",
+        "Scenario Summary" => "Récapitulatif des scénarios",
+        "Scope:" => "Portée :",
+        "Scripting Tools" => "Outils de script",
+        "Scripts in this workbook came from a file and are disabled." => "Les scripts de ce classeur proviennent d’un fichier et sont désactivés.",
+        "Scroll ribbon left" => "Faire défiler le ruban vers la gauche",
+        "Scroll ribbon right" => "Faire défiler le ruban vers la droite",
+        "Search commands, e.g. bold, sort, set…" => "Rechercher une commande, par exemple gras, trier, définir…",
+        "Select All" => "Tout sélectionner",
+        "Select Current Region" => "Sélectionner la région actuelle",
+        "Select Dependents" => "Sélectionner les cellules dépendantes",
+        "Select Entire Column" => "Sélectionner toute la colonne",
+        "Select Entire Row" => "Sélectionner toute la ligne",
+        "Select Locked Cells" => "Sélectionner les cellules verrouillées",
+        "Select Precedents" => "Sélectionner les cellules précédentes",
+        "Select Unlocked Cells" => "Sélectionner les cellules déverrouillées",
+        "Select a cell inside a table first, or pass `table`." => "Sélectionnez d’abord une cellule du tableau ou indiquez `table`.",
+        "Select a step to see its settings." => "Sélectionnez une étape pour afficher ses paramètres.",
+        "Select a timeline column and a values column for the forecast." => {
+            "Sélectionnez une colonne de chronologie et une colonne de valeurs pour la prévision."
+        }
+        "Select an available printer in File > Print before submitting." => {
+            "Sélectionnez une imprimante disponible dans Fichier > Imprimer avant d’envoyer la tâche."
+        }
+        "Select data for the chart first." => "Sélectionnez d’abord les données du graphique.",
+        "Select locked cells" => "Sélectionner les cellules verrouillées",
+        "Select unlocked cells" => "Sélectionner les cellules déverrouillées",
+        "Select {range}" => "Sélectionner {range}",
+        "Selection" => "Sélection",
+        "Selection Pane" => "Volet de sélection",
+        "Selection Statistics" => "Statistiques de la sélection",
+        "Sensitivity" => "Sensibilité",
+        "Services" => "Services",
+        "Set Python Code" => "Définir le code Python",
+        "Set Values" => "Définir les valeurs",
+        "Set {cell} to {input}" => "Définir {cell} sur {input}",
+        "Settings" => "Paramètres",
+        "Severity" => "Gravité",
+        "Shape Fill" => "Remplissage de la forme",
+        "Shape Outline" => "Contour de la forme",
+        "Shape Styles" => "Styles de forme",
+        "Shape:" => "Forme :",
+        "Shapes|Line" => "Formes|Ligne",
+        "Shape|Line" => "Forme|Ligne",
+        "Sheet Options" => "Options de la feuille",
+        "Shift Down" => "Décaler vers le bas",
+        "Shift Right" => "Décaler vers la droite",
+        "Show All" => "Tout afficher",
+        "Show Comments" => "Afficher les commentaires",
+        "Show Details" => "Afficher les détails",
+        "Show Objects" => "Afficher les objets",
+        "Show Outline Levels" => "Afficher les niveaux du plan",
+        "Show Outline Symbols" => "Afficher les symboles du plan",
+        "Show Scenario" => "Afficher le scénario",
+        "Show Zeros" => "Afficher les zéros",
+        "Show horizontal scroll bar" => "Afficher la barre de défilement horizontale",
+        "Show matching rows in place" => "Afficher les lignes correspondantes sur place",
+        "Show or hide the formula bar used to view and edit the active cell." => {
+            "Afficher ou masquer la barre de formule permettant de consulter et modifier la cellule active."
+        }
+        "Show sheet tabs" => "Afficher les onglets de feuille",
+        "Show vertical scroll bar" => "Afficher la barre de défilement verticale",
+        "Shrink to Fit" => "Réduire pour ajuster",
+        "Simplex LP" => "Simplex LP",
+        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => {
+            "Simplex LP : pour les modèles linéaires ; contraintes entières et binaires résolues par séparation et évaluation."
+        }
+        "Slate" => "Ardoise",
+        "Solver Reports" => "Rapports du solveur",
+        "Solver|To:" => "Solveur|Vers :",
+        "Solver…" => "Solveur…",
+        "Sort Field" => "Trier le champ",
+        "Sorting" => "Tri",
+        "Sort…" => "Trier…",
+        "Sparklines…" => "Graphiques sparkline…",
+        "Spelling…" => "Orthographe…",
+        "Split" => "Fractionner",
+        "Split tabs" => "Fractionner les onglets",
+        "Square root" => "Racine carrée",
+        "Stacked" => "Empilé",
+        "Start date:" => "Date de début :",
+        "Start debugging: stop before the first step" => "Démarrer le débogage : s’arrêter avant la première étape",
+        "Start time:" => "Heure de début :",
+        "Status|Count" => "État|Nombre",
+        "Status|Sum" => "État|Somme",
+        "Step" => "Étape",
+        "Step Into" => "Entrer dans",
+        "Step {path} · {title}" => "Étape {path} · {title}",
+        "Steps" => "Étapes",
+        "Steps here run when the If is {cond}. Add Step puts a step in this branch." => {
+            "Les étapes de cette branche s’exécutent si If est {cond}. Ajouter une étape ajoute une étape à cette branche."
+        }
+        "Stop Action" => "Arrêter l’action",
+        "Stop debugging" => "Arrêter le débogage",
+        "Stop recording and save the macro" => "Arrêter l’enregistrement et enregistrer la macro",
+        "Stop: {message}" => "Arrêt : {message}",
+        "Stopped after {count}; the changes were kept." => "Arrêt après {count} ; les modifications ont été conservées.",
+        "Stopped: {message}" => "Arrêt : {message}",
+        "Stopped; the changes were undone." => "Arrêt ; les modifications ont été annulées.",
+        "Structure" => "Structure",
+        "Styles" => "Styles",
+        "Submit Print Job" => "Envoyer la tâche d’impression",
+        "Subtotals" => "Sous-totaux",
+        "Subtotal…" => "Sous-total…",
+        "Sum: {n}" => "Somme : {n}",
+        "Sum: {value}" => "Somme : {value}",
+        "Summarize with PivotTable" => "Synthétiser avec un tableau croisé dynamique",
+        "Summary columns to right of detail" => "Colonnes de synthèse à droite des détails",
+        "Summary rows below detail" => "Lignes de synthèse sous les détails",
+        "Summation" => "Sommation",
+        "Switch\nWindows" => "Basculer entre les\nfenêtres",
+        "Switch Window" => "Changer de fenêtre",
+        "Switch Windows" => "Basculer entre les fenêtres",
+        "Symbols" => "Symboles",
+        "TRUE or FALSE" => "VRAI ou FAUX",
+        "Table Name" => "Nom du tableau",
+        "Table Style Options" => "Options de style de tableau",
+        "Tables" => "Tableaux",
+        "Tabloid" => "Tabloïd",
+        "Tends to" => "Tend à",
+        "Text that Contains" => "Texte contenant",
+        "Text to Columns…" => "Texte en colonnes…",
+        "Text:" => "Texte :",
+        "That undo group has already ended." => "Ce groupe d’annulation est déjà terminé.",
+        "The Evolutionary method needs a lower and an upper bound on every variable cell (constraints such as \"A1:A3 <= 10\"), or requireBounds: false." => {
+            "La méthode évolutionnaire exige une borne inférieure et une borne supérieure pour chaque cellule variable (contraintes telles que \"A1:A3 <= 10\"), ou requireBounds: false."
+        }
+        "The Limits report doesn't apply to models with integer or binary constraints." => {
+            "Le rapport Limites ne s’applique pas aux modèles avec contraintes entières ou binaires."
+        }
+        "The Limits report is available for Simplex LP and GRG Nonlinear." => {
+            "Le rapport Limites est disponible pour Simplex LP et GRG non linéaire."
+        }
+        "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns." => {
+            "Le nom de champ du tableau croisé dynamique n’est pas valide. Pour créer un tableau croisé dynamique, les données doivent être organisées en liste avec des colonnes intitulées."
+        }
+        "The PivotTable report is out of date. Refresh it first." => {
+            "Le rapport du tableau croisé dynamique n’est pas à jour. Actualisez-le d’abord."
+        }
+        "The PivotTable report is too large." => "Le rapport du tableau croisé dynamique est trop volumineux.",
+        "The PivotTable report will not fit on the sheet." => "Le rapport du tableau croisé dynamique ne tient pas sur la feuille.",
+        "The X variables are collinear; the regression can't be computed." => {
+            "Les variables X sont colinéaires ; la régression ne peut pas être calculée."
+        }
+        "The bin range holds no numbers." => "La plage de classes ne contient aucun nombre.",
+        "The cell being edited can't be entered." => "La cellule en cours de modification ne peut pas être validée.",
+        "The cell has no formula." => "La cellule ne contient aucune formule.",
+        "The cell or chart you're trying to change is on a protected sheet." => {
+            "La cellule ou le graphique que vous essayez de modifier se trouve sur une feuille protégée."
+        }
+        "The cell you are trying to change is on a protected sheet that does not allow selecting it." => {
+            "La cellule que vous essayez de modifier se trouve sur une feuille protégée qui ne permet pas de la sélectionner."
+        }
+        "The cell you're trying to change is on a protected sheet." => "La cellule que vous essayez de modifier se trouve sur une feuille protégée.",
+        "The consolidated data doesn't fit below and right of the destination." => {
+            "Les données consolidées ne tiennent pas sous et à droite de la destination."
+        }
+        "The constraint's two sides must be the same size (or the right side one cell)." => {
+            "Les deux côtés de la contrainte doivent avoir la même taille (ou le côté droit doit être une seule cellule)."
+        }
+        "The control is gone." => "Le contrôle n’existe plus.",
+        "The copied cells don't fit on the sheet at this position." => "Les cellules copiées ne tiennent pas sur la feuille à cet emplacement.",
+        "The copied sheet no longer exists." => "La feuille copiée n’existe plus.",
+        "The copy area is the whole sheet; there is no room to insert it." => {
+            "La zone copiée couvre toute la feuille ; il n’y a pas de place pour l’insérer."
+        }
+        "The cut area doesn't fit at this position; nothing was moved." => "La zone coupée ne tient pas à cet emplacement ; rien n’a été déplacé.",
+        "The cut rows or columns can't be inserted inside themselves." => {
+            "Les lignes ou colonnes coupées ne peuvent pas être insérées à l’intérieur d’elles-mêmes."
+        }
+        "The damping factor must be between 0 and 1." => "Le facteur d’amortissement doit être compris entre 0 et 1.",
+        "The extract range can't overlap the list range." => "La plage d’extraction ne peut pas chevaucher la plage de la liste.",
+        "The file is empty." => "Le fichier est vide.",
+        "The fill is too large." => "La zone de remplissage est trop grande.",
+        "The forecast end must be after the last point of the timeline." => {
+            "La fin de la prévision doit se situer après le dernier point de la chronologie."
+        }
+        "The forecast start needs at least two values before it to fit the forecast." => {
+            "Il faut au moins deux valeurs avant le début de la prévision pour l’ajuster."
+        }
+        "The formula has an unterminated field name." => "Le nom de champ de la formule n’est pas terminé.",
+        "The formula has an unterminated text value." => "La valeur texte de la formule n’est pas terminée.",
+        "The formula is empty." => "La formule est vide.",
+        "The formula is too long." => "La formule est trop longue.",
+        "The headers must remain in the same row, and the resulting table range must overlap the original table range." => {
+            "Les en-têtes doivent rester sur la même ligne et la plage de tableau obtenue doit chevaucher la plage de tableau d’origine."
+        }
+        "The input range holds no numbers." => "La plage d’entrée ne contient aucun nombre.",
+        "The interval must be a whole number from 1 to the number of data points." => {
+            "L’intervalle doit être un entier compris entre 1 et le nombre de points de données."
+        }
+        "The macro failed; nothing was changed." => "La macro a échoué ; aucune modification n’a été effectuée.",
+        "The macro “{name}” is in “{book}”. Switch back to it to save, check or run the macro." => {
+            "La macro « {name} » se trouve dans « {book} ». Revenez-y pour l’enregistrer, la vérifier ou l’exécuter."
+        }
+        "The model was loaded." => "Le modèle a été chargé.",
+        "The name entered already exists. Enter a unique name." => "Ce nom existe déjà. Saisissez un nom unique.",
+        "The name that you entered is not valid." => "Le nom saisi n’est pas valide.",
+        "The number must be between 1 and 409." => "Le nombre doit être compris entre 1 et 409.",
+        "The objective cell must contain a formula." => "La cellule objectif doit contenir une formule.",
+        "The objective must be a single cell." => "L’objectif doit être une seule cellule.",
+        "The parameters must be a JSON object, such as {\"range\": \"A1:B2\"}." => {
+            "Les paramètres doivent être un objet JSON, par exemple {\"range\": \"A1:B2\"}."
+        }
+        "The password you supplied is not correct." => "Le mot de passe fourni est incorrect.",
+        "The print command did not produce a PDF." => "La commande d’impression n’a pas généré de PDF.",
+        "The question was about “{book}”, which is no longer the active workbook, so nothing was done." => {
+            "La question concernait « {book} », qui n’est plus le classeur actif ; aucune action n’a été effectuée."
+        }
+        "The ranges the macro works on. Each is checked before the macro runs." => {
+            "Les plages sur lesquelles la macro agit. Chacune est vérifiée avant son exécution."
+        }
+        "The reference isn't valid. Select a cell in a range with labeled columns, or pass `source`." => {
+            "La référence n’est pas valide. Sélectionnez une cellule dans une plage dont les colonnes ont des en-têtes, ou indiquez `source`."
+        }
+        "The report doesn't fit on the sheet below and right of the output cell." => {
+            "Le rapport ne tient pas sur la feuille sous et à droite de la cellule de sortie."
+        }
+        "The selection when the button is pressed" => "La sélection au moment où le bouton est activé",
+        "The sheet is protected with a password. Unprotect it first (Review › Unprotect Sheet)." => {
+            "La feuille est protégée par un mot de passe. Déprotégez-la d’abord (Révision › Ôter la protection de la feuille)."
+        }
+        "The text box's worksheet is no longer active." => "La feuille de la zone de texte n’est plus active.",
+        "The timeline needs at least two points a constant step apart." => {
+            "La chronologie doit comporter au moins deux points espacés régulièrement."
+        }
+        "The update is installed. Close {app} to finish; it restarts by itself." => {
+            "La mise à jour est installée. Fermez {app} pour terminer ; l’application redémarrera automatiquement."
+        }
+        "The variable cells must be a reference like B2:B4." => "Les cellules variables doivent être une référence comme B2:B4.",
+        "The variable cells must be on the objective cell's sheet." => {
+            "Les cellules variables doivent se trouver sur la feuille de la cellule objectif."
+        }
+        "The web version is always the latest release." => "La version web est toujours la plus récente.",
+        "The weekday series runs past the supported date range." => "La série de jours de la semaine dépasse la plage de dates prise en charge.",
+        "The workbook is protected and cannot be changed." => "Le classeur est protégé et ne peut pas être modifié.",
+        "Then" => "Alors",
+        "There are no comments in this workbook." => "Ce classeur ne contient aucun commentaire.",
+        "There are no scenarios on this sheet." => "Cette feuille ne contient aucun scénario.",
+        "There are no values to forecast." => "Aucune valeur ne permet d’établir une prévision.",
+        "There is no command “{id}”." => "La commande « {id} » n’existe pas.",
+        "There isn't room on the sheet for the list of names." => "Il n’y a pas assez de place sur la feuille pour la liste de noms.",
+        "There's a problem with this formula." => "Cette formule comporte un problème.",
+        "There's a problem with this formula:" => "Cette formule comporte un problème :",
+        "There's no comment in this cell." => "Cette cellule ne contient aucun commentaire.",
+        "There's no hyperlink in this cell." => "Cette cellule ne contient aucun lien hypertexte.",
+        "There's no room below the selection for the totals." => "Il n’y a pas assez de place sous la sélection pour les totaux.",
+        "There's no room below the table for the total row." => "Il n’y a pas assez de place sous le tableau pour la ligne de total.",
+        "There's no room to the right of the selection for the total." => "Il n’y a pas assez de place à droite de la sélection pour le total.",
+        "Thesaurus" => "Dictionnaire des synonymes",
+        "This action won't work on multiple selections." => "Cette action ne fonctionne pas avec plusieurs sélections.",
+        "This macro is in “{title}”. Switch back to it to edit, check or run the macro." => {
+            "Cette macro se trouve dans « {title} ». Revenez-y pour la modifier, la vérifier ou l’exécuter."
+        }
+        "This operation isn't allowed: it would shift cells in a table on your worksheet." => {
+            "Cette opération est interdite : elle décalerait des cellules dans un tableau de votre feuille."
+        }
+        "This sheet" => "Cette feuille",
+        "This sheet has no saved Solver model." => "Cette feuille ne contient aucun modèle du solveur enregistré.",
+        "This workbook also has a VBA project. GridCraft keeps it when you save but does not run it." => {
+            "Ce classeur contient également un projet VBA. GridCraft le conserve à l’enregistrement, mais ne l’exécute pas."
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook." => {
+            "Ce classeur demande l’ouverture de l’adresse ci-dessous. Les liens peuvent mener à des sites malveillants ou lancer d’autres programmes : ne l’ouvrez que si vous faites confiance au classeur."
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n" => {
+            "Ce classeur demande l’ouverture de l’adresse ci-dessous. Les liens peuvent mener à des sites malveillants ou lancer d’autres programmes : ne l’ouvrez que si vous faites confiance au classeur.\n"
+        }
+        "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n" => {
+            "Ce classeur demande l’ouverture de l’adresse ci-dessous. Les liens peuvent mener à des sites malveillants ou lancer d’autres programmes : ne l’ouvrez que si vous faites confiance au classeur.\n\n"
+        }
+        "This workbook contains VBA macros. GridCraft keeps them intact when you save, but does not run them." => {
+            "Ce classeur contient des macros VBA. GridCraft les conserve telles quelles à l’enregistrement, mais ne les exécute pas."
+        }
+        "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them." => {
+            "Ce classeur contient des macros VBA. GridCraft les conserve lors de l’enregistrement au format .xlsm, mais ne les exécute pas."
+        }
+        "This workbook has no macros yet." => "Ce classeur ne contient encore aucune macro.",
+        "This workbook has no names to paste." => "Ce classeur ne contient aucun nom à coller.",
+        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file." => {
+            "Les macros VBA de ce classeur n’ont pas pu être chargées et ont été supprimées ; elles ne figureront donc pas dans le fichier enregistré. Conservez le fichier d’origine."
+        }
+        "Tiled" => "Juxtaposées",
+        "Time:" => "Heure :",
+        "Times" => "Fois",
+        "To do this, all the merged cells need to be the same size." => {
+            "Pour effectuer cette opération, toutes les cellules fusionnées doivent avoir la même taille."
+        }
+        "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet." => {
+            "Pour éviter toute perte de données, les cellules non vides ne peuvent pas être décalées hors de la feuille."
+        }
+        "To prevent possible loss of data, cells can't be pushed off the end of the worksheet." => {
+            "Pour éviter toute perte de données, les cellules ne peuvent pas être repoussées au-delà de la fin de la feuille."
+        }
+        "To prevent possible loss of data, columns cannot be shifted off of the worksheet." => {
+            "Pour éviter toute perte de données, les colonnes ne peuvent pas être décalées hors de la feuille."
+        }
+        "Toggle Checkbox" => "Activer/désactiver la case à cocher",
+        "Toggle Slicer Value" => "Activer/désactiver la valeur du segment",
+        "Tokens" => "Jetons",
+        "Too few observations for this many X variables." => "Le nombre de variables X est trop élevé pour le nombre d’observations.",
+        "Too many report sheets." => "Trop de feuilles de rapport.",
+        "Tools" => "Outils",
+        "Total Row" => "Ligne des totaux",
+        "Totals Function" => "Fonction de total",
+        "Trust Scripts" => "Faire confiance aux scripts",
+        "Type an equation in LaTeX, such as x^2 + y^2 = r^2" => "Saisissez une équation en LaTeX, par exemple x^2 + y^2 = r^2",
+        "Type or choose a macro name." => "Saisissez ou choisissez un nom de macro.",
+        "Type the range the macro always runs on." => "Saisissez la plage sur laquelle la macro s’exécute toujours.",
+        "Undo Changes" => "Annuler les modifications",
+        "Undo History" => "Historique des annulations",
+        "Unprotect the sheet to change its edit ranges." => "Ôtez la protection de la feuille pour modifier ses plages modifiables.",
+        "Update" => "Mettre à jour",
+        "Use current selection as example" => "Utiliser la sélection actuelle comme exemple",
+        "Username" => "Nom d’utilisateur",
+        "Value Field Settings" => "Paramètres du champ de valeurs",
+        "Value:" => "Valeur :",
+        "Variable cells must hold constants, not formulas." => "Les cellules variables doivent contenir des constantes, pas des formules.",
+        "We looked at all the data next to your selection and didn't see a pattern for filling in values for you." => {
+            "Nous avons examiné les données à côté de votre sélection sans trouver de motif pour compléter les valeurs."
+        }
+        "What this means" => "Signification",
+        "What's new" => "Nouveautés",
+        "When results would land on cells that hold data:" => "Lorsque les résultats doivent être placés dans des cellules contenant des données :",
+        "Width " => "Largeur ",
+        "Width: {size} ({px} pixels)" => "Largeur : {size} ({px} pixels)",
+        "Window" => "Fenêtre",
+        "Windows" => "Fenêtres",
+        "Windows of active workbook" => "Fenêtres du classeur actif",
+        "Workbook Views" => "Affichages du classeur",
+        "Write a macro step by step" => "Écrire une macro étape par étape",
+        "Write a new macro with this name" => "Écrire une nouvelle macro portant ce nom",
+        "XLSB is supported for data import only. Save as .xlsx or another supported export format." => {
+            "XLSB est pris en charge uniquement pour l’importation de données. Enregistrez au format .xlsx ou dans un autre format d’exportation pris en charge."
+        }
+        "You can't change part of an array." => "Vous ne pouvez pas modifier une partie d’une matrice.",
+        "Undo what the macro did before stopping" => "Annuler les actions de la macro avant son arrêt",
+        "Undo {action}" => "Annuler {action}",
+        "Undo {label}" => "Annuler {label}",
+        "Unique Values" => "Valeurs uniques",
+        "Unique rows only" => "Lignes uniques uniquement",
+        "Update and Restart" => "Mettre à jour et redémarrer",
+        "`categories` is not a range" => "`categories` n’est pas une plage",
+        "`columns` must name at least one column of the range" => "`columns` doit désigner au moins une colonne de la plage",
+        "`commands` must be an array" => "`commands` doit être un tableau",
+        "`confidence` is between 0 and 1 (or 0 and 100%)" => "`confidence` doit être compris entre 0 et 1 (ou entre 0 et 100 %)",
+        "`constraints` must be an array" => "`constraints` doit être un tableau",
+        "`enableShowDetails` must be true or false" => "`enableShowDetails` doit être true ou false",
+        "`end` is not on the timeline" => "`end` ne se trouve pas sur la chronologie",
+        "`flip` is not supported: shapes have no flip state" => "`flip` n’est pas pris en charge : les formes n’ont pas d’état de retournement",
+        "`forecastStart` is not on the timeline (it is a point of the history, before its last point)" => {
+            "`forecastStart` ne se trouve pas sur la chronologie (c’est un point de l’historique, avant son dernier point)"
+        }
+        "`id` must be a text box id" => "`id` doit être l’identifiant d’une zone de texte",
+        "`model` must be data.solver params" => "`model` doit contenir les paramètres data.solver",
+        "`name` must be 1 to 255 characters" => "`name` doit comporter de 1 à 255 caractères",
+        "`numberFormat` is a format code or null" => "`numberFormat` doit être un code de format ou null",
+        "`printArea` must be a range like \"A1:F50\"" => "`printArea` doit être une plage telle que \"A1:F50\"",
+        "`reports` is empty (answer, limits)" => "`reports` est vide (answer, limits)",
+        "`reports` must be an array of answer and limits" => "`reports` doit être un tableau contenant answer et limits",
+        "`seasonality` is \"auto\", 0 (none) or a season length from 2 to 8,760" => {
+            "`seasonality` doit être \"auto\", 0 (aucune) ou une durée de saison comprise entre 2 et 8 760"
+        }
+        "`selected` is a list of item labels or null" => "`selected` doit être une liste de libellés d’éléments ou null",
+        "`text` is longer than 32,767 characters" => "`text` dépasse 32 767 caractères",
+        "`text` must be a string" => "`text` doit être une chaîne de caractères",
+        "`to` must be a number" => "`to` doit être un nombre",
+        "`trusted` must be true or false" => "`trusted` doit être true ou false",
+        "a field object needs `field`" => "un objet de champ doit contenir `field`",
+        "a list validation needs `formula1`" => "une validation de liste nécessite `formula1`",
+        "a stroke needs at least two points" => "un trait doit comporter au moins deux points",
+        "accent1" => "Accentuation 1",
+        "accent2" => "Accentuation 2",
+        "accent3" => "Accentuation 3",
+        "accent4" => "Accentuation 4",
+        "accent5" => "Accentuation 5",
+        "accent6" => "Accentuation 6",
+        "all cells must be on one sheet" => "toutes les cellules doivent se trouver sur une même feuille",
+        "all cells of a reference must be on one sheet" => "toutes les cellules d’une référence doivent se trouver sur une même feuille",
+        "alpha" => "alpha",
+        "alpha must be between 0 and 1" => "alpha doit être compris entre 0 et 1",
+        "anything" => "n’importe quelle valeur",
+        "apply" => "appliquer",
+        "array constants may only contain constants, found {token}" => {
+            "les constantes matricielles ne peuvent contenir que des constantes ; {token} trouvé"
+        }
+        "array rows must have the same length" => "les lignes de la matrice doivent avoir la même longueur",
+        "bad number `{number}`" => "nombre incorrect `{number}`",
+        "beta" => "bêta",
+        "book" => "livre",
+        "by {developer}" => "par {developer}",
+        "calculator" => "calculatrice",
+        "cell" => "cellule",
+        "cell pictures are limited to 8192 pixels per side and 16 million pixels" => {
+            "les images en cellule sont limitées à 8 192 pixels par côté et 16 millions de pixels au total"
+        }
+        "cell pictures must be at most 16 MiB" => "les images en cellule ne doivent pas dépasser 16 Mio",
+        "cell pictures support PNG and JPEG" => "les images en cellule prennent en charge PNG et JPEG",
+        "cells" => "cellules",
+        "cf|AboveAverage" => "Au-dessus de la moyenne",
+        "cf|BeginsWith" => "Commence par",
+        "cf|Blanks" => "Cellules vides",
+        "cf|CellIs" => "Valeur de la cellule",
+        "cf|ColorScale" => "Échelle de couleurs",
+        "cf|ContainsText" => "Contient du texte",
+        "cf|DataBar" => "Barre de données",
+        "cf|Duplicate" => "Valeurs en double",
+        "cf|EndsWith" => "Se termine par",
+        "cf|Errors" => "Erreurs",
+        "cf|Expression" => "Expression",
+        "cf|IconSet" => "Jeu d’icônes",
+        "cf|NoBlanks" => "Cellules non vides",
+        "cf|NoErrors" => "Aucune erreur",
+        "cf|NotContainsText" => "Ne contient pas le texte",
+        "cf|TimePeriod" => "Période",
+        "cf|Top10" => "10 premiers",
+        "cf|Unique" => "Valeurs uniques",
+        "chart" => "graphique",
+        "check" => "vérifier",
+        "choose a valid PNG or JPEG picture" => "choisissez une image PNG ou JPEG valide",
+        "choose at least one of summary, confidence, kthLargest or kthSmallest" => {
+            "choisissez au moins l’un des paramètres summary, confidence, kthLargest ou kthSmallest"
+        }
+        "close" => "fermer",
+        "colorful" => "coloré",
+        "column" => "colonne",
+        "column outside the filter range" => "colonne hors de la plage filtrée",
+        "comment" => "commentaire",
+        "commits" => "commits",
+        "contains" => "contient",
+        "contributors" => "contributeurs",
+        "dates" => "dates",
+        "destination columns are outside the worksheet" => "les colonnes de destination se trouvent en dehors de la feuille",
+        "empty input Y range" => "la plage d’entrée Y est vide",
+        "empty input range" => "la plage d’entrée est vide",
+        "expected ! after sheet name" => "! attendu après le nom de la feuille",
+        "expected `,` or `)`, found {token}" => "`,` ou `)` attendu, mais {token} a été trouvé",
+        "expected a number in array, found {token}" => "un nombre était attendu dans la matrice, mais {token} a été trouvé",
+        "expected a reference after the sheet name, found {token}" => {
+            "une référence était attendue après le nom de la feuille, mais {token} a été trouvé"
+        }
+        "expected exclusive or inclusive" => "exclusive ou inclusive attendu",
+        "expected {expected}, found {actual}" => "{expected} attendu, mais {actual} a été trouvé",
+        "false" => "faux",
+        "files larger than 2 GB aren't supported" => "les fichiers de plus de 2 Go ne sont pas pris en charge",
+        "filter" => "filtre",
+        "folder" => "dossier",
+        "formula is longer than {limit} characters" => "la formule dépasse {limit} caractères",
+        "formula is nested too deeply" => "la formule comporte trop de niveaux d’imbrication",
+        "give `rowInput`, `columnInput` or both" => "indiquez `rowInput`, `columnInput` ou les deux",
+        "give at least one source range in `sources`" => "indiquez au moins une plage source dans `sources`",
+        "give both `timeline` and `values`, or neither" => "indiquez `timeline` et `values`, ou aucun des deux",
+        "goal `value` needs a number in `value`" => "l’objectif `value` nécessite un nombre dans `value`",
+        "gone" => "introuvable",
+        "home" => "accueil",
+        "image larger than 64 MB" => "image dépassant 64 Mio",
+        "insert" => "insérer",
+        "invalid 3-D reference" => "référence 3D non valide",
+        "invalid base64" => "base64 non valide",
+        "invalid cell address" => "adresse de cellule non valide",
+        "invalid cell reference `{cell}` for `{key}`" => "référence de cellule `{cell}` non valide pour `{key}`",
+        "invalid image dimensions" => "dimensions d’image non valides",
+        "kind must be chart, image or shape" => "`kind` doit être chart, image ou shape",
+        "line chart" => "graphique en courbes",
+        "link" => "lien",
+        "lock" => "verrouiller",
+        "macro" => "macro",
+        "menu|Tools" => "menu|Outils",
+        "minus" => "moins",
+        "{cell} for {key} names a sheet other than the one this command works on" => {
+            "{cell} pour {key} désigne une autre feuille que celle sur laquelle cette commande agit"
+        }
+        "`{cell}` for `{key}` names a sheet other than the one this command works on" => {
+            "`{cell}` pour `{key}` désigne une autre feuille que celle sur laquelle cette commande agit"
+        }
+        "missing `area` (rows|columns|values|filters)" => "`area` manquant (rows|columns|values|filters)",
+        "missing `before`" => "`before` manquant",
+        "missing `cell`" => "`cell` manquant",
+        "missing `cell`: the selection is on the active sheet" => "`cell` manquant : la sélection se trouve sur la feuille active",
+        "missing `changing`" => "`changing` manquant",
+        "missing `column`" => "`column` manquant",
+        "missing `field`" => "`field` manquant",
+        "missing `format` or `code`" => "`format` ou `code` manquant",
+        "missing `formula`" => "`formula` manquant",
+        "missing `height` (pixels) or `points`" => "`height` (pixels) ou `points` manquant",
+        "missing `id`" => "`id` manquant",
+        "missing `index`" => "`index` manquant",
+        "missing `input` (or `value`)" => "`input` (ou `value`) manquant",
+        "missing `location`" => "`location` manquant",
+        "missing `name`" => "`name` manquant",
+        "missing `output` (the output range)" => "`output` (la plage de sortie) manquant",
+        "missing `path`" => "`path` manquant",
+        "missing `percent`" => "`percent` manquant",
+        "missing `range`" => "`range` manquant",
+        "missing `range`, `categories` or `removeSeries`" => "`range`, `categories` ou `removeSeries` manquant",
+        "missing `range`: the selection is on the active sheet" => "`range` manquant : la sélection se trouve sur la feuille active",
+        "missing `reference`" => "`reference` manquant",
+        "missing `reports` (answer, limits)" => "`reports` (answer, limits) manquant",
+        "missing `rows` or `cols`: the selection is on the active sheet" => {
+            "`rows` ou `cols` manquant : la sélection se trouve sur la feuille active"
+        }
+        "missing `size`" => "`size` manquant",
+        "missing `source`" => "`source` manquant",
+        "missing `target`" => "`target` manquant",
+        "missing `title`" => "`title` manquant",
+        "missing `to`" => "`to` manquant",
+        "missing `value`" => "`value` manquant",
+        "missing `values` (array of rows)" => "`values` (tableau de lignes) manquant",
+        "missing `what`" => "`what` manquant",
+        "missing `width`" => "`width` manquant",
+        "missing `width` (pixels) or `chars`" => "`width` (pixels) ou `chars` manquant",
+        "missing `word`" => "`word` manquant",
+        "missing `{parameter}`" => "`{parameter}` manquant",
+        "missing or invalid `color`" => "`color` manquant ou non valide",
+        "missing the constraint's right side" => "côté droit de la contrainte manquant",
+        "mode must be moveAndSize, moveOnly or absolute" => "`mode` doit être moveAndSize, moveOnly ou absolute",
+        "monochrome" => "monochrome",
+        "multi-area charts require a text category column followed by equal-height series columns" => {
+            "les graphiques à plages multiples nécessitent une colonne de catégories textuelles suivie de colonnes de séries de même hauteur"
+        }
+        "multi-area series columns require headers" => "les colonnes de séries à plages multiples doivent comporter des en-têtes",
+        "new workbook|Book" => "Classeur",
+        "new workbook|Sheet" => "Feuille",
+        "no changing cells" => "aucune cellule variable",
+        "no chart on this sheet" => "aucun graphique sur cette feuille",
+        "no filter" => "aucun filtre",
+        "no ink stroke to convert" => "aucun trait à l’encre à convertir",
+        "no sheet named `{sheet}`" => "aucune feuille nommée `{sheet}`",
+        "no slicer" => "aucun segment",
+        "no slicer on this sheet" => "aucun segment sur cette feuille",
+        "no such chart" => "aucun graphique de ce type",
+        "no such name" => "aucun nom de ce type",
+        "no such name to edit" => "aucun nom à modifier",
+        "no such object" => "aucun objet de ce type",
+        "no such range" => "aucune plage de ce type",
+        "no such scenario" => "aucun scénario de ce type",
+        "no such script" => "aucun script de ce type",
+        "no such series" => "aucune série de ce type",
+        "no such shape" => "aucune forme de ce type",
+        "no such sheet" => "aucune feuille de ce type",
+        "no such text box" => "aucune zone de texte de ce type",
+        "no such view" => "aucune vue de ce type",
+        "no such window" => "aucune fenêtre de ce type",
+        "no suggestion with that index" => "aucune suggestion à cet index",
+        "no value field at that index" => "aucun champ de valeurs à cet index",
+        "no workbook open" => "aucun classeur ouvert",
+        "not a range" => "n’est pas une plage",
+        "not a range: `{range}`" => "n’est pas une plage : `{range}`",
+        "not found" => "introuvable",
+        "note" => "note",
+        "nothing" => "rien",
+        "number too large `{number}`" => "nombre trop grand `{number}`",
+        "numbers" => "nombres",
+        "of" => "de",
+        "of:" => "de :",
+        "parameter" => "paramètre",
+        "pass `field` or `index`" => "indiquez `field` ou `index`",
+        "pen" => "stylo",
+        "pi" => "pi",
+        "picture" => "image",
+        "picture cannot be decoded within the 64 MiB limit" => "l’image ne peut pas être décodée dans la limite de 64 Mio",
+        "pie chart" => "diagramme circulaire",
+        "pixels" => "pixels",
+        "placement must be cell or overCells" => "le placement doit être cell ou overCells",
+        "plus" => "plus",
+        "range" => "plage",
+        "range larger than 1,000,000 cells; read it in parts" => "plage de plus de 1 000 000 de cellules ; lisez-la par morceaux",
+        "range too large" => "plage trop grande",
+        "range too large for a chart" => "plage trop grande pour un graphique",
+        "result cells must be on the scenarios' sheet" => "les cellules de résultat doivent se trouver sur la feuille des scénarios",
+        "row" => "ligne",
+        "save" => "enregistrer",
+        "scatter" => "nuage de points",
+        "script" => "script",
+        "scripts in this workbook came from a file and are disabled; trust the workbook first (Trust Scripts in View › Macros, Alt+F8; `automate.trustScripts`; or `trusted: true`)" => {
+            "les scripts de ce classeur proviennent d’un fichier et sont désactivés ; faites d’abord confiance au classeur (Faire confiance aux scripts dans Affichage › Macros, Alt+F8, `automate.trustScripts` ou `trusted: true`)"
+        }
+        "search" => "rechercher",
+        "select a cell in a table" => "sélectionnez une cellule du tableau",
+        "selection too large" => "sélection trop grande",
+        "selection too large to format cell by cell" => "sélection trop grande pour mettre en forme cellule par cellule",
+        "settings" => "paramètres",
+        "shapes" => "formes",
+        "share" => "partager",
+        "single cell" => "cellule unique",
+        "sort key row must be 1 or greater" => "la ligne de clé de tri doit être supérieure ou égale à 1",
+        "source columns are outside the worksheet" => "les colonnes sources sont en dehors de la feuille",
+        "step" => "étape",
+        "steps" => "étapes",
+        "style name too long" => "nom de style trop long",
+        "sum" => "somme",
+        "table" => "tableau",
+        "text" => "texte",
+        "the changes you made?|changes" => "Les modifications apportées?|Modifications",
+        "the confidence level must be between 0 and 100" => "le niveau de confiance doit être compris entre 0 et 100",
+        "the constraint's right side must be a number" => "le côté droit de la contrainte doit être un nombre",
+        "the criteria range is too large" => "la plage de critères est trop grande",
+        "the extract range exceeds the worksheet" => "la plage d’extraction dépasse la feuille",
+        "the forecast runs past the last date" => "la prévision dépasse la dernière date",
+        "the inserted lines would extend past the end of the worksheet" => "les lignes insérées dépasseraient la fin de la feuille",
+        "the list range is too large" => "la plage de liste est trop grande",
+        "the move is too close to the worksheet boundary" => "le déplacement est trop proche du bord de la feuille",
+        "the name is too long (255 characters max)" => "le nom est trop long (255 caractères maximum)",
+        "the report is too large" => "le rapport est trop volumineux",
+        "the shape is not a text box" => "la forme n’est pas une zone de texte",
+        "the sources are too large" => "les sources sont trop volumineuses",
+        "the symbol can't contain a quote, a backslash or a control character" => {
+            "le symbole ne peut pas contenir de guillemet, de barre oblique inverse ou de caractère de contrôle"
+        }
+        "the table has no columns" => "le tableau ne comporte aucune colonne",
+        "the table needs at least two rows and two columns" => "le tableau doit comporter au moins deux lignes et deux colonnes",
+        "the target must contain the source in one of its corners" => "la cible doit contenir la source dans l’un de ses coins",
+        "the timeline and the values are each one row or one column" => {
+            "la chronologie et les valeurs doivent être chacune sur une ligne ou une colonne"
+        }
+        "the timeline and the values must be on one sheet" => "la chronologie et les valeurs doivent se trouver sur la même feuille",
+        "the timeline and the values need the same number of cells" => "la chronologie et les valeurs doivent comporter le même nombre de cellules",
+        "theme" => "thème",
+        "theta" => "thêta",
+        "times" => "fois",
+        "too many arguments" => "trop d’arguments",
+        "too many items" => "trop d’éléments",
+        "too many rows" => "trop de lignes",
+        "too many scenarios" => "trop de scénarios",
+        "too many sort levels (64 max)" => "trop de niveaux de tri (64 maximum)",
+        "too many sources (255 max)" => "trop de sources (255 maximum)",
+        "trace" => "suivi",
+        "trendlines need a 2-D column, bar, line, area, scatter or bubble series" => {
+            "les courbes de tendance nécessitent une série 2D de type colonne, barre, courbe, aire, nuage de points ou bulles"
+        }
+        "true" => "vrai",
+        "unbalanced [" => "[ non équilibré",
+        "unexpected character `{character}`" => "caractère inattendu `{character}`",
+        "unexpected end of formula" => "fin de formule inattendue",
+        "unexpected {token}" => "{token} inattendu",
+        "unknown command `{command}`" => "commande inconnue `{command}`",
+        "unknown error literal" => "littéral d’erreur inconnu",
+        "validation" => "validation",
+        "value" => "valeur",
+        "value is not in the column" => "la valeur ne figure pas dans la colonne",
+        "v{from} to {to}" => "v{from} à {to}",
+        "{app} {version} is available with the latest features and bug fixes." => {
+            "{app} {version} est disponible avec les dernières fonctionnalités et corrections."
+        }
+        "{asked} already holds data. Replace it with the model?" => "{asked} contient déjà des données. Les remplacer par le modèle ?",
+        "{contributors} contributors · {commits} commits" => "{contributors} contributeurs · {commits} commits",
+        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => {
+            "{count} commandes du moteur sont disponibles. Consultez docs/mcp.md et docs/control-protocol.md."
+        }
+        "{family} table style {number}" => "Style de tableau {family} {number}",
+        "{file}, Page 1" => "{file}, page 1",
+        "{function} has too few arguments. Use {signature}" => "{function} a trop peu d’arguments. Utilisez {signature}",
+        "{function} has too many arguments. Use {signature}" => "{function} a trop d’arguments. Utilisez {signature}",
+        "{id} can't run in a macro: {why}." => "{id} ne peut pas être exécuté dans une macro : {why}.",
+        "{id} {what}: the macro must list it in its permissions." => "{id} {what} : la macro doit l’ajouter à ses autorisations.",
+        "{name}    (script, {count})" => "{name}    (script, {count})",
+        "{name}    (script, {count} step)" => "{name}    (script, {count} étape)",
+        "{name}    (script, {count} steps)" => "{name}    (script, {count} étapes)",
+        "{number}. {kind}  applies to {ranges}" => "{number}. {kind}  s’applique à {ranges}",
+        "{n} cell(s) found" => "{n} cellule(s) trouvée(s)",
+        "{range} already holds data. Replace it with the model?" => "{range} contient déjà des données. Les remplacer par le modèle ?",
+        "{sheet}, Page 1" => "{sheet}, page 1",
+        "¥ Chinese (PRC)" => "¥ chinois (Chine)",
+        "·" => "·",
+        "ΔLOC" => "ΔLOC",
+        "— {steps} step" => "— {steps} étape",
+        "₩ Korean" => "₩ coréen",
+        "₹ English (India)" => "₹ anglais (Inde)",
+        "₽ Russian" => "₽ russe",
+        "↑  Sort Ascending" => "↑  Trier par ordre croissant",
+        "↓  Sort Descending" => "↓  Trier par ordre décroissant",
+        "−Bin" => "−Bin",
+        "−LOC" => "−LOC",
+        "⌘/Ctrl+Enter to apply" => "⌘/Ctrl+Entrée pour appliquer",
+        "⌘/Ctrl+Enter to insert" => "⌘/Ctrl+Entrée pour insérer",
+        "⌘/Ctrl+Enter to {verb}" => "⌘/Ctrl+Entrée pour {verb}",
+        "▲" => "▲",
+        "▼" => "▼",
+        "▾" => "▾",
+        "From Clipboard…" => "Depuis le presse-papiers…",
+        "From Text/CSV…" => "À partir d’un texte/CSV…",
+        "Paste Data…" => "Coller des données…",
+        "Quick Analysis (Ctrl+Q)" => "Analyse rapide (Ctrl+Q)",
+        "Switch" => "Basculer",
+        "There's no text on the clipboard to import." => "Le Presse-papiers ne contient aucun texte à importer.",
+        "function" => "fonction",
+        "signature" => "signature",
+        "Choose where to move or copy the sheet." => "Choisissez où déplacer ou copier la feuille.",
+        "We couldn't find what you were looking for: {what}" => "Impossible de trouver : {what}",
+        "A required field is missing." => "Un champ obligatoire est manquant.",
+        "Update available" => "Nouvelle mise à jour disponible",
+        "{app} {version} is available. You have {running}." => "{app} {version} est disponible. Vous avez la version {running}.",
+        "Restart to Update" => "Redémarrer pour mettre à jour",
+        "Save and Update" => "Enregistrer et mettre à jour",
+        "Saving your work…" => "Enregistrement de votre travail…",
+        "All releases are listed at" => "Toutes les versions sont disponibles à l’adresse",
+        "v{running} - {version}" => "v{running} - {version}",
+        "Installing…" => "Installation…",
+        "Check for Updates" => "Rechercher des mises à jour",
+        "{app} {running} is the newest version." => "{app} {running} est la dernière version.",
+        "The update check failed." => "Impossible de rechercher les mises à jour.",
+        "GitHub's request limit was reached. Try again later." => "La limite de requêtes de GitHub a été atteinte. Réessayez plus tard.",
+        "Check Now" => "Rechercher maintenant",
+        "Updates have not been checked yet." => "Aucune recherche de mise à jour n’a encore été effectuée.",
+        "Release Notes" => "Notes de version",
+        "Update ready. Close {app} to install it." => "Mise à jour prête. Fermez {app} pour l’installer.",
+        "{app} follows the version chosen in the launcher, so it does not update itself." => {
+            "{app} suit la version choisie dans le lanceur et ne se met donc pas à jour automatiquement."
+        }
+        "{app} updated to {version}." => "{app} a été mis à jour vers la version {version}.",
+        "The update could not be installed: {reason}" => "Impossible d’installer la mise à jour : {reason}",
+        "Paste Data" => "Coller des données",
+        "Import from Clipboard" => "Importer depuis le presse-papiers",
+        "The columns replace what is there." => "Les colonnes remplacent le contenu existant.",
+        "Paste at:" => "Coller à partir de :",
+        "Separator" => "Séparateur",
+        "Other separator:" => "Autre séparateur :",
+        "Two-sided" => "Recto verso",
+        "Long edge" => "Bord long",
+        "Short edge" => "Bord court",
+        "Print in grayscale" => "Imprimer en niveaux de gris",
+        "Print Settings…" => "Paramètres d’impression…",
+        "Print settings" => "Paramètres d’impression",
+        "set in Print Settings…" => "définir dans les paramètres d’impression…",
+        "Setup…" => "Configuration…",
+        "Collate" => "Assembler",
+        "Save as PDF" => "Enregistrer au format PDF",
+        "(default)" => "(par défaut)",
+        "Search printers" => "Rechercher des imprimantes",
+        "No printers match." => "Aucune imprimante ne correspond.",
+        "No matches" => "Aucune correspondance",
+        "Run macro '{name}'? It {details}." => "Exécuter la macro « {name} » ? {details}.",
+        "There's already data here. Do you want to replace it?" => "Il y a déjà des données ici. Voulez-vous les remplacer ?",
+        "Macro Options" => "Options de la macro",
+        "Use a letter from A to Z." => "Utilisez une lettre de A à Z.",
+        "Use a letter from A to Z for the shortcut." => "Utilisez une lettre de A à Z pour le raccourci clavier.",
+        "A macro is being debugged: stop it first (macro.debug {\"action\": \"stop\"})." => {
+            "Une macro est en cours de débogage : arrêtez-la d’abord (macro.debug {\"action\": \"stop\"})."
+        }
+        "Add a step" => "Ajouter une étape",
+        "any" => "n’importe quelle valeur",
+        "Ask (overwrite, shift down or shift right)" => "Demander (remplacer, décaler vers le bas ou vers la droite)",
+        "at least " => "au moins ",
+        "at most " => "au plus ",
+        "Breakpoint {step}" => "Point d’arrêt {step}",
+        "Change the command" => "Modifier la commande",
+        "Control: end the run with a message" => "Contrôle : terminer l’exécution avec un message",
+        "Control: run steps once per row of a range" => "Contrôle : exécuter les étapes une fois par ligne d’une plage",
+        "Control: run steps when a cell meets a condition" => "Contrôle : exécuter les étapes lorsqu’une cellule remplit une condition",
+        "Don't run" => "Ne pas exécuter",
+        "doesn't equal" => "n’est pas égal à",
+        "equals" => "est égal à",
+        "If" => "Si",
+        "is at least" => "est au moins",
+        "is at most" => "est au plus",
+        "is empty" => "est vide",
+        "is greater than" => "est supérieur à",
+        "is less than" => "est inférieur à",
+        "isn't empty" => "n’est pas vide",
+        "Overwrite the data" => "Remplacer les données",
+        "Repeat" => "Répéter",
+        "Repeat for each row" => "Répéter pour chaque ligne",
+        "runs {command}, which reads a file" => "exécute {command}, qui lit un fichier",
+        "runs {command}, which writes a file" => "exécute {command}, qui écrit dans un fichier",
+        "Shift the data down" => "Décaler les données vers le bas",
+        "Shift the data right" => "Décaler les données vers la droite",
+        "Step {step}: {text}" => "Étape {step} : {text}",
+        "Stop with message" => "Arrêter avec un message",
+        "The macro step editor is waiting for a decision about unsaved changes. Answer it before closing anything else." => {
+            "L’éditeur d’étapes de macro attend une décision concernant les modifications non enregistrées. Répondez avant de fermer quoi que ce soit d’autre."
+        }
+        "The macro step editor has unsaved steps: save them or close the editor in its window." => {
+            "L’éditeur d’étapes de macro contient des étapes non enregistrées : enregistrez-les ou fermez l’éditeur dans sa fenêtre."
+        }
+        "The window that was closing has closed already; nothing else was closed." => {
+            "La fenêtre en cours de fermeture est déjà fermée ; aucune autre fenêtre n’a été fermée."
+        }
+        "came with a workbook you opened" => "était fourni avec un classeur que vous avez ouvert",
+        "{branch} branch {step}" => "branche {branch} {step}",
+        "a macro is undone as one step after it runs" => "une macro est annulée en une seule étape après son exécution",
+        "macros don't change the app" => "les macros ne modifient pas l’application",
+        "macros don't open, hide or show windows" => "les macros n’ouvrent, ne masquent ni n’affichent de fenêtres",
+        "macros don't open, save, close or create workbooks" => "les macros n’ouvrent, n’enregistrent, ne ferment ni ne créent de classeurs",
+        "macros don't press form controls" => "les macros n’actionnent pas les contrôles de formulaire",
+        "macros don't record or run scripts or other macros" => "les macros n’enregistrent ni n’exécutent des scripts ou d’autres macros",
+        "macros don't switch windows" => "les macros ne changent pas de fenêtre",
+        "reads a file" => "lit un fichier",
+        "writes a file" => "écrit dans un fichier",
         _ => return None,
     })
 }

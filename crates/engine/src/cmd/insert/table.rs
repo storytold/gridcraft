@@ -10,7 +10,23 @@ pub(super) fn compiled() -> bool {
 
 // ---------------------------------------------------------------- tables
 
+/// Creates a structured table, retaining supplied headers and numbering missing headers with the requested prefix.
 pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
+    let column_prefix = match p.get("columnPrefix") {
+        None => "Column",
+        Some(Json::String(value)) => {
+            super::super::check_column_prefix("insert.table", value)?;
+            value.as_str()
+        }
+        Some(_) => return Err(bad("insert.table", "columnPrefix must be a nonempty string of at most 64 characters")),
+    };
+    let name_prefix = match p.get("namePrefix") {
+        None => "Table",
+        Some(Json::String(value)) if !value.trim().is_empty() && value.chars().count() < 255 && valid_table_name(&format!("{value}1")) => {
+            value.as_str()
+        }
+        _ => return Err(bad("insert.table", "namePrefix must be a valid table-name prefix")),
+    };
     let r = block(s, p)?;
     let sheet = target_sheet(s, p)?;
     let d = s.doc()?;
@@ -30,9 +46,7 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
         let sh = d.wb.sheet(sheet);
         sh.is_some_and(|sh| (r.start.col..=r.end.col).all(|c| sh.value(CellRef::new(r.start.row, c)).is_text()) && r.height() > 1)
     });
-    let name = str_param(p, "name")
-        .map(str::to_string)
-        .unwrap_or_else(|| (1..).map(|n| format!("Table{n}")).find(|n| d.wb.table(n).is_none()).unwrap_or_else(|| "Table".into()));
+    let name = str_param(p, "name").map(str::to_string).unwrap_or_else(|| next_table_name(&d.wb, name_prefix));
     if !valid_table_name(&name) {
         return Err(EngineError::Other("The name that you entered is not valid.".into()));
     }
@@ -68,7 +82,7 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
             rewrite(cx, &name, &e)?;
             let sh = cx.sheet_mut(sheet)?;
             for (i, c) in (r.start.col..=r.end.col).enumerate() {
-                sh.set_value(CellRef::new(r.start.row, c), gridcraft_core::Value::text(format!("Column{}", i + 1)));
+                sh.set_value(CellRef::new(r.start.row, c), gridcraft_core::Value::text(format!("{column_prefix}{}", i + 1)));
             }
             cx.structural = true;
             RangeRef::new(r.start, CellRef::new((r.end.row + 1).min(MAX_ROWS - 1), r.end.col))
@@ -89,7 +103,7 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
         for c in r.start.col..=r.end.col {
             let mut n = sh.value(CellRef::new(r.start.row, c)).display();
             if n.is_empty() {
-                n = format!("Column{}", c - r.start.col + 1);
+                n = format!("{column_prefix}{}", c - r.start.col + 1);
             }
             let base = n.clone();
             let key = base.to_ascii_lowercase();
@@ -176,7 +190,7 @@ pub(super) fn table_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json>
                     if v {
                         t.range.end.row += 1;
                         if let Some(first) = t.columns.first_mut() {
-                            first.totals_label = Some("Total".into());
+                            first.totals_label = Some(str_param(p, "totalLabel").unwrap_or("Total").to_owned());
                         }
                         if t.columns.len() > 1
                             && let Some(last) = t.columns.last_mut()
@@ -222,10 +236,26 @@ fn write_totals(sh: &mut Sheet, ti: usize) {
     for (i, col) in t.columns.iter().enumerate() {
         let c = CellRef::new(row, t.range.start.col + i as u32);
         if let Some(code) = col.totals.subtotal_code() {
-            let f = format!("=SUBTOTAL({code},{}[{}])", t.name, col.name);
+            let f = gridcraft_formula::Expr::Call(
+                "SUBTOTAL".into(),
+                vec![
+                    gridcraft_formula::Expr::Number(f64::from(code)),
+                    gridcraft_formula::Expr::Struct(gridcraft_formula::StructRef {
+                        table: t.name.clone(),
+                        specifiers: vec![],
+                        col_start: Some(col.name.clone()),
+                        col_end: None,
+                    }),
+                ],
+            );
             sh.set_cell(
                 c,
-                Cell { formula: Some(std::sync::Arc::new(Formula::new(&f))), value: gridcraft_core::Value::Empty, style: sh.style_id(c), py: None },
+                Cell {
+                    formula: Some(std::sync::Arc::new(Formula::from_expr(f))),
+                    value: gridcraft_core::Value::Empty,
+                    style: sh.style_id(c),
+                    py: None,
+                },
             );
         } else if let Some(l) = &col.totals_label {
             sh.set_value(c, gridcraft_core::Value::text(l.as_str()));
@@ -283,6 +313,49 @@ fn valid_table_name(name: &str) -> bool {
         && CellRef::parse(name).is_none()
         && !crate::cmd::formulas::is_r1c1(name)
         && name.chars().enumerate().all(|(i, c)| c.is_alphanumeric() || c == '_' || c == '.' || (i == 0 && c == '\\'))
+}
+
+fn next_table_name(wb: &gridcraft_model::Workbook, prefix: &str) -> String {
+    (1u64..)
+        .map(|n| {
+            let suffix = n.to_string();
+            let prefix: String = prefix.chars().take(255usize.saturating_sub(suffix.chars().count())).collect();
+            format!("{prefix}{suffix}")
+        })
+        .filter(|name| valid_table_name(name))
+        .find(|name| wb.table(name).is_none() && !wb.names.iter().any(|n| n.name.eq_ignore_ascii_case(name)))
+        .expect("a table name should be available")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn add_defined_name(wb: &mut gridcraft_model::Workbook, name: String) {
+        wb.names.push(gridcraft_model::DefinedName { name, scope: None, formula: "1".into(), comment: String::new(), hidden: false });
+    }
+
+    #[test]
+    fn generated_table_names_skip_defined_names() {
+        let mut wb = gridcraft_model::Workbook::new();
+        add_defined_name(&mut wb, "Table1".into());
+
+        assert_eq!(next_table_name(&wb, "Table"), "Table2");
+    }
+
+    #[test]
+    fn generated_table_names_reserve_space_for_the_numeric_suffix() {
+        let prefix = "A".repeat(254);
+        let mut wb = gridcraft_model::Workbook::new();
+        for n in 1..=9 {
+            add_defined_name(&mut wb, format!("{prefix}{n}"));
+        }
+
+        let name = next_table_name(&wb, &prefix);
+        assert_eq!(name, format!("{}10", &prefix[..253]));
+        assert_eq!(name.chars().count(), 255);
+        assert!(valid_table_name(&name));
+    }
 }
 
 pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {

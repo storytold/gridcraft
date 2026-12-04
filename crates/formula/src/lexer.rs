@@ -124,6 +124,23 @@ fn quoted(src: &str, chars: &[(usize, char)], i: usize, start: usize, out: &mut 
     Ok(j + 1)
 }
 
+/// Finds an equivalent source prefix when case folding changes its character count.
+pub(crate) fn spelling_prefix<'a>(source: &'a str, spelling: &str, locale: crate::FormulaLocale) -> &'a str {
+    let expected = (locale.fold_alias(spelling), crate::fold_name(spelling));
+    for (byte, ch) in source.char_indices() {
+        let end = byte + ch.len_utf8();
+        let prefix = &source[..end];
+        let folded = (locale.fold_alias(prefix), crate::fold_name(prefix));
+        if folded.0 == expected.0 || folded.1 == expected.1 {
+            return prefix;
+        }
+        if !expected.0.starts_with(&folded.0) && !expected.1.starts_with(&folded.1) {
+            break;
+        }
+    }
+    ""
+}
+
 fn error_literal(
     src: &str,
     chars: &[(usize, char)],
@@ -227,10 +244,12 @@ fn number(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, i: u
     Ok(j)
 }
 
+/// Emits a word, function, Boolean, or sheet token using the locale and array context.
+/// Returns the character index immediately after the consumed token.
 fn word(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, array_depth: usize, i: usize, start: usize, out: &mut Vec<Token>) -> usize {
     let ch = |index| char_at(chars, index);
     let mut j = i;
-    while ch(j).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && c == locale.array_column_separator())) {
+    while ch(j).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && locale.is_array_separator(c))) {
         j += 1;
     }
     let value: String = chars.get(i..j).map(|s| s.iter().map(|c| c.1).collect()).unwrap_or_default();
@@ -239,7 +258,7 @@ fn word(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, array_
         j + 1
     } else if ch(j) == Some(':') && sheet_range_end(chars, locale, array_depth, &value, j, out) {
         let mut end = j + 1;
-        while ch(end).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && c == locale.array_column_separator())) {
+        while ch(end).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && locale.is_array_separator(c))) {
             end += 1;
         }
         let last: String = chars.get(j + 1..end).map(|s| s.iter().map(|c| c.1).collect()).unwrap_or_default();
@@ -263,10 +282,11 @@ fn word(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, array_
     }
 }
 
+/// Whether the colon begins a sheet-range qualifier rather than a cell range or array delimiter.
 fn sheet_range_end(chars: &[(usize, char)], locale: crate::FormulaLocale, array_depth: usize, value: &str, colon: usize, out: &[Token]) -> bool {
     let ch = |index| char_at(chars, index);
     let mut end = colon + 1;
-    while ch(end).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && c == locale.array_column_separator())) {
+    while ch(end).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && locale.is_array_separator(c))) {
         end += 1;
     }
     let repeats_sheet = is_range_end(value)
@@ -349,7 +369,11 @@ pub fn tokenize_locale(src: &str, locale: crate::FormulaLocale) -> Result<Vec<To
                 push(&mut out, Tok::Comma, i + 1);
                 i += 1;
             }
-            ';' => {
+            c if array_depth > 0 && c == locale.array_row_separator() => {
+                push(&mut out, Tok::Semicolon, i + 1);
+                i += 1;
+            }
+            ';' if array_depth == 0 => {
                 push(&mut out, Tok::Semicolon, i + 1);
                 i += 1;
             }
@@ -395,4 +419,13 @@ pub fn tokenize_locale(src: &str, locale: crate::FormulaLocale) -> Result<Vec<To
     }
     out.push(Token { tok: Tok::Eof, start: src.len(), end: src.len() });
     Ok(out)
+}
+
+#[cfg(test)]
+mod error_prefix_tests {
+    /// Checks error-token spans when equivalent case variants occupy different UTF-8 byte lengths.
+    #[test]
+    fn literal_prefixes_do_not_assume_equal_utf8_case_lengths() {
+        assert_eq!(super::spelling_prefix("#veri\u{307}_aliniyor+1", "#VERİ_ALINIYOR", crate::FormulaLocale::Tr), "#veri\u{307}_aliniyor");
+    }
 }

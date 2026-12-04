@@ -193,7 +193,7 @@ fn a_macro_whose_output_lands_on_data_asks_and_can_shift_it_down() {
     h.run_steps(2);
     let q = h.state().macros.question.clone().expect("a question");
     assert_eq!(q.choices.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["Overwrite", "Shift Down", "Shift Right"]);
-    assert!(q.text.contains("B1"), "{}", q.text);
+    assert_eq!(q.text, "There's already data here. Do you want to replace it?");
     assert!(!q.text.contains("onConflict"), "the hint for programs is not shown: {}", q.text);
     h.get_by_label("Shift Down").click();
     h.run_steps(3);

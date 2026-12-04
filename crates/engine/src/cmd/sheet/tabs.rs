@@ -1,12 +1,20 @@
 use super::{Arc, Ctx, EngineError, Json, Result, Session, Sheet, Visibility, bad, bool_param, edit, json, ok, str_param, target_sheet};
 
+/// Inserts a sheet with a validated explicit name or a unique name built from the optional display-language prefix.
 pub(super) fn insert_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     if s.doc()?.wb.protected_structure {
         return Err(EngineError::Other("The workbook is protected and cannot be changed.".into()));
     }
     let name = match str_param(p, "name") {
         Some(n) => n.to_string(),
-        None => s.doc()?.wb.next_sheet_name(),
+        None => {
+            if p.get("namePrefix").is_some_and(|value| !value.is_string()) {
+                return Err(bad("home.insertSheet", "`namePrefix` must be a string"));
+            }
+            let prefix = str_param(p, "namePrefix").unwrap_or("Sheet").trim();
+            crate::cmd::check_generated_prefix("home.insertSheet", prefix, true)?;
+            s.doc()?.wb.next_sheet_name_with_prefix(prefix)
+        }
     };
     s.doc()?.wb.check_sheet_name(&name, None).map_err(EngineError::Other)?;
     let d = s.doc_mut()?;
@@ -83,12 +91,16 @@ pub(super) fn rename_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     s.doc()?.wb.check_sheet_name(&name, Some(i)).map_err(EngineError::Other)?;
     edit(s, |cx| {
         let old = cx.wb.sheet(i).map(|s| s.name.clone()).unwrap_or_default();
+        let order: Vec<_> = cx.wb.sheets.iter().map(|sheet| sheet.name.clone()).collect();
         cx.sheet_mut(i)?.name = name.clone();
         // Every reference the workbook holds follows the sheet.
-        cx.wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet(e, &old, &name));
+        cx.wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet_in(e, &old, &name, &order));
         // A PivotChart follows its PivotTable's sheet. Only a sheet holding such a chart is
         // copied, so the others stay shared with undo snapshots.
-        let on_old = |link: Option<&str>| link.and_then(crate::pivot::parse_chart_link).is_some_and(|(sheet, _)| sheet.eq_ignore_ascii_case(&old));
+        let on_old = |link: Option<&str>| {
+            link.and_then(crate::pivot::parse_chart_link)
+                .is_some_and(|(sheet, _)| gridcraft_formula::adjust::sheet_position(&order, &sheet) == Some(i))
+        };
         for si in 0..cx.wb.sheets.len() {
             if !cx.wb.sheets.get(si).is_some_and(|sh| sh.charts.iter().any(|ch| on_old(ch.pivot.as_deref()))) {
                 continue;
@@ -96,13 +108,13 @@ pub(super) fn rename_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             let Some(sh) = cx.wb.sheet_mut(si) else { continue };
             for ch in sh.charts.iter_mut() {
                 if let Some((sheet, pivot)) = ch.pivot.as_deref().and_then(crate::pivot::parse_chart_link)
-                    && sheet.eq_ignore_ascii_case(&old)
+                    && gridcraft_formula::adjust::sheet_position(&order, &sheet) == Some(i)
                 {
                     ch.pivot = Some(crate::pivot::chart_link(&name, &pivot));
                 }
             }
         }
-        crate::cmd::edit::rewrite_python_refs(&mut cx.wb, &|_, e| gridcraft_formula::adjust::rename_sheet(e, &old, &name))?;
+        crate::cmd::edit::rewrite_python_refs(&mut cx.wb, &|_, e| gridcraft_formula::adjust::rename_sheet_in(e, &old, &name, &order))?;
         cx.structural = true;
         Ok(Json::Null)
     })
@@ -114,7 +126,7 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let i = target_sheet(s, p)?;
     let copy = bool_param(p, "copy").unwrap_or(false);
-    let to = p.get("to").and_then(Json::as_u64).map(|v| v as usize).ok_or_else(|| bad("sheet.move", "missing `to`"))?;
+    let to = p.get("to").and_then(Json::as_u64).map(|v| v as usize).ok_or_else(|| bad("sheet.move", "Choose where to move or copy the sheet."))?;
     edit(s, |cx| {
         let n = cx.wb.sheets.len();
         let Some(src) = cx.wb.sheets.get(i).cloned() else { return Err(bad("sheet.move", "no such sheet")) };
@@ -123,6 +135,7 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             // The copy is a sheet of its own, not the one it was copied from.
             sh.uid = gridcraft_model::SheetUid::fresh();
             let base = sh.name.clone();
+            let order: Vec<_> = cx.wb.sheets.iter().map(|sheet| sheet.name.clone()).collect();
             // `Name (2)`: the name is shortened so the suffix fits in Excel's 31 characters.
             let name = (2..)
                 .map(|k| {
@@ -140,7 +153,7 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             let fix = |t: &mut String| {
                 let Ok(e) = gridcraft_formula::parse(t.trim_start_matches('=')) else { return };
                 let before = gridcraft_formula::print(&e);
-                let after = gridcraft_formula::print(&gridcraft_formula::adjust::rename_sheet(e, &base, &copy));
+                let after = gridcraft_formula::print(&gridcraft_formula::adjust::rename_sheet_in(e, &base, &copy, &order));
                 if after != before {
                     *t = if t.starts_with('=') { format!("={after}") } else { after };
                 }
@@ -157,7 +170,7 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
             sh.tables.clear(); // table names must be unique
-            sh.preserved = None; // kept file content (form controls, OLE objects…) stays with the original
+            sh.preserved = None; // kept file content (form controls, OLE objectsвЂ¦) stays with the original
             // Object ids are unique across the workbook (selection and the `{kind, id}` commands
             // rely on it), so the copied objects get fresh ones (free ones, even when a file used
             // the largest id).
@@ -182,7 +195,7 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                 .filter(|nm| nm.scope == Some(i))
                 .map(|nm| {
                     let formula = gridcraft_formula::parse_name(&nm.formula)
-                        .map(|e| gridcraft_formula::print(&gridcraft_formula::adjust::rename_sheet(e, &base, &sh.name)))
+                        .map(|e| gridcraft_formula::print(&gridcraft_formula::adjust::rename_sheet_in(e, &base, &sh.name, &order)))
                         .unwrap_or_else(|_| nm.formula.clone());
                     gridcraft_model::DefinedName { scope: Some(at), formula, ..nm.clone() }
                 })
@@ -285,4 +298,27 @@ pub(super) fn step_sheet(s: &mut Session, dir: isize) -> Result<Json> {
     }
     // No visible sheet in this direction: keep the current sheet and its selection.
     ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    #[test]
+    fn insert_sheet_rejects_a_non_string_name_prefix() {
+        let mut session = Session::default();
+        session.new_workbook();
+        assert!(session.execute("home.insertSheet", json!({"namePrefix": 42})).is_err());
+        assert!(session.execute("home.insertSheet", json!({})).is_ok());
+    }
+
+    #[test]
+    fn insert_sheet_trims_prefix_before_validation_and_generation() {
+        let mut session = Session::default();
+        session.new_workbook();
+        assert!(session.execute("home.insertSheet", json!({"namePrefix": "  'bad"})).is_err());
+        let result = session.execute("home.insertSheet", json!({"namePrefix": "  Data  "})).unwrap();
+        assert_eq!(result["name"], "Data1");
+    }
 }

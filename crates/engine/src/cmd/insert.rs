@@ -29,6 +29,7 @@ use cond_format::{add_cf, clear_cf, insert_icon, manage_cf};
 use links::{comment, delete_comment, insert_link, open_link, reply_comment, resolve_comment, show_note};
 use objects::{delete_object, insert_picture, insert_shape, insert_sparkline, move_object, set_anchor_mode, shape_set_text};
 use table::{format_as_table, insert_table, table_convert, table_flag, table_rename, table_style, table_total_fn};
+/// Registers insertion commands and their canonical parameter schemas.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -36,7 +37,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Table",
             ["Insert", "Tables"],
             Some("Cmd+T"),
-            "{range?, header?: true, style?: \"TableStyleMedium2\", name?}",
+            "{range?, columnPrefix?: string (default Column), namePrefix?: string (default Table), header?: true, style?: \"TableStyleMedium2\", name?}",
             has_doc,
             insert_table
         ),
@@ -45,11 +46,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format as Table",
             ["Home", "Styles"],
             None,
-            "{range?, style: \"TableStyleMedium2\", header?} (inside a table: restyles it)",
+            "{range?, style: \"TableStyleMedium2\", header?, columnPrefix?: string (default Column), namePrefix?: string (default Table)} (inside a table: restyles it)",
             has_doc,
             format_as_table
         ),
-        cmd!("table.totalRow", "Total Row", ["Table", "Table Style Options"], None, "{table?, on?: bool}", has_doc, |s, p| table_flag(
+        cmd!("table.totalRow", "Total Row", ["Table", "Table Style Options"], None, "{table?, on?: bool, totalLabel?}", has_doc, |s, p| table_flag(
             s, p, "totals"
         )),
         cmd!("table.bandedRows", "Banded Rows", ["Table", "Table Style Options"], None, "{table?, on?}", has_doc, |s, p| table_flag(
@@ -463,7 +464,8 @@ mod tests {
         s.execute("cell.set", json!({"cell": "B1", "input": "=SUM(A1:A2)"})).unwrap();
         s.execute("cell.set", json!({"cell": "C1", "input": "=A2"})).unwrap();
         s.execute("cell.set", json!({"sheet": "Two", "cell": "A1", "input": "=Sheet1!A2"})).unwrap();
-        s.execute("insert.table", json!({"range": "A1:A2", "header": false})).unwrap();
+        let table = s.execute("insert.table", json!({"range": "A1:A2", "header": false, "namePrefix": "Таблица"})).unwrap();
+        assert_eq!(table["table"], "Таблица1");
         let get = |s: &mut Session, a: &str| s.execute("cell.get", json!({"cell": a})).unwrap();
         assert_eq!(get(&mut s, "A1")["value"], "Column1");
         assert_eq!(get(&mut s, "A2")["value"], json!(10.0));

@@ -688,8 +688,10 @@ pub(crate) fn rewrite_all_formulas(wb: &mut gridcraft_model::Workbook, target: &
 /// [`rewrite_all_formulas`] for several edits applied in order, visiting each formula once.
 pub(crate) fn rewrite_all_formulas_many(wb: &mut gridcraft_model::Workbook, target: &str, edits: &[gridcraft_formula::adjust::Edit]) -> Result<()> {
     use gridcraft_formula::adjust::Edit;
-    let adjust_all =
-        |host: &str, expr: gridcraft_formula::Expr| edits.iter().fold(expr, |expr, e| gridcraft_formula::adjust::adjust(expr, host, target, e));
+    let order: Vec<String> = wb.sheets.iter().map(|sheet| sheet.name.clone()).collect();
+    let adjust_all = |host: &str, expr: gridcraft_formula::Expr| {
+        edits.iter().fold(expr, |expr, e| gridcraft_formula::adjust::adjust_in(expr, host, target, e, &order))
+    };
     wb.rewrite_references(&|host, expr| adjust_all(host.name, expr));
     // Rows and columns inserted or deleted on the target sheet move its legacy array ranges too
     // (a cut moves its arrays itself).
@@ -712,7 +714,7 @@ pub(crate) fn rewrite_all_formulas_many(wb: &mut gridcraft_model::Workbook, targ
     rewrite_python_refs(wb, &adjust_all)
 }
 
-/// Rewrites the `xl("…")` literals in every Python cell with `f`, which maps a reference held on
+/// Rewrites the `xl("вЂ¦")` literals in every Python cell with `f`, which maps a reference held on
 /// sheet `host` to its new form. Every reference-moving edit (insert and delete of lines or cells,
 /// cut-move, sheet rename and delete) runs it, as it adjusts formulas. A literal is only replaced
 /// when the reference it names changed, and text that doesn't parse is kept. A cell's cached

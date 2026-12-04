@@ -38,9 +38,18 @@ use paste_special::paste_special;
 pub(crate) use paste_special::{place_moved_rules, rewrite_all_formulas_many, rewrite_python_refs};
 use selection::{select_all, select_col, select_region, select_row, selection_move, selection_next, selection_next_corner, selection_set};
 
+/// Registers cell-entry, selection, clipboard and fill commands with their canonical API parameter descriptions.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("cell.set", "Enter Cell", [], None, "{cell?: \"B2\", input: \"text, number or =formula\", sheet?, array?: bool}", has_doc, cell_set),
+        cmd!(
+            "cell.set",
+            "Enter Cell",
+            [],
+            None,
+            "{cell?: \"B2\", input: \"text, number or =formula\", sheet?, array?: bool, literal?: bool (default false; stores input as text without parsing)}",
+            has_doc,
+            cell_set
+        ),
         cmd!(
             "range.setValues",
             "Set Values",
@@ -55,7 +64,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Fill Range With Input",
             [],
             Some("Ctrl+Enter"),
-            "{range?, input}: enters the same input in every selected cell (relative formulas adjust)",
+            "{range?, input, literal?: bool (default false)}: enters the same input in every selected cell (relative formulas adjust); literal:true stores input as text without parsing, preserving each cell's format",
             has_doc,
             range_fill
         ),
@@ -240,7 +249,7 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
 // ---------------------------------------------------------------- clear
 
 /// The rows of `range` an applied filter hides (rows hidden by hand are not among them).
-fn filtered_rows(sh: &gridcraft_model::Sheet, range: RangeRef) -> std::collections::BTreeSet<u32> {
+pub(crate) fn filtered_rows(sh: &gridcraft_model::Sheet, range: RangeRef) -> std::collections::BTreeSet<u32> {
     let spans = sh.filter_row_spans();
     if spans.is_empty() {
         return Default::default();
@@ -288,7 +297,18 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
             }
         }
     }
+    let column_prefix = match p.get("columnPrefix") {
+        None => None,
+        Some(Json::String(prefix)) => {
+            super::check_column_prefix("edit.clearContents", prefix)?;
+            Some(prefix.clone())
+        }
+        Some(_) => return Err(bad("edit.clearContents", "columnPrefix must be a nonempty string of at most 64 characters")),
+    };
     edit(s, |cx| {
+        if what == "contents" {
+            cx.column_prefix = column_prefix;
+        }
         for &whole in &ranges {
             // Cells are only stored inside the used range. Notes and links are kept apart from
             // them, so they are cleared over the whole range: one from a file can sit on a cell

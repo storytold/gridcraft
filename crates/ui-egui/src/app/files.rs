@@ -44,7 +44,11 @@ impl SheetApp {
             self.notice = None;
             return;
         }
-        let vba: Vec<&str> = msgs.iter().copied().filter(|m| m.to_lowercase().contains("macro") || m.contains("VBA")).collect();
+        let vba: Vec<&str> = msgs
+            .iter()
+            .copied()
+            .filter(|m| !m.starts_with("XLSB data-only import:") && (m.to_lowercase().contains("macro") || m.contains("VBA")))
+            .collect();
         if !vba.is_empty() {
             // The reader says "dropped" when the VBA project was missing or unreadable; never promise to keep it then.
             let dropped = vba.iter().any(|m| m.contains("dropped"));
@@ -53,12 +57,19 @@ impl SheetApp {
             } else {
                 "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them."
             };
-            self.notice = Some(Notice { text: text.into(), kind: NoticeKind::Warning, action: Some(("What this means".into(), "macros".into())) });
+            self.notice = Some(Notice {
+                text: self.ui.language.tr(text).to_owned(),
+                kind: NoticeKind::Warning,
+                action: Some((self.ui.language.tr("What this means").to_owned(), "macros".into())),
+            });
         } else {
             let text = if msgs.len() == 1 {
-                msgs[0].to_string()
+                self.ui.language.open_warning(msgs[0])
             } else {
-                format!("{} items in this file were handled differently. First: {}", msgs.len(), msgs[0])
+                crate::i18n::fill(
+                    self.ui.language.tr("{count} items in this file were handled differently. First: {warning}"),
+                    &[("count", &msgs.len().to_string()), ("warning", &self.ui.language.open_warning(msgs[0]))],
+                )
             };
             self.notice = Some(Notice { text, kind: NoticeKind::Info, action: None });
         }
@@ -157,5 +168,21 @@ impl SheetApp {
     /// preferences, so it stays as the user left it across restarts (#1901).
     pub fn toggle_autosave(&mut self) {
         self.ui.autosave = !self.ui.autosave;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macro_open_warning_uses_the_selected_language() {
+        let mut app = SheetApp::new(gridcraft_engine::Session::new(), super::super::Services::default());
+        app.ui.language = crate::i18n::Language::Ru;
+        app.show_open_warnings(&json!({"warnings":["This workbook contains VBA project data."]}));
+
+        let notice = app.notice.unwrap();
+        assert_eq!(notice.text, "В этой книге есть макросы VBA. GridCraft сохраняет их при записи в файл .xlsm, но не выполняет.");
+        assert_eq!(notice.action.unwrap().0, "Что это означает");
     }
 }

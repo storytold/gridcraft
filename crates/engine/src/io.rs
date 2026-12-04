@@ -598,17 +598,16 @@ pub fn source_path(path: &str) -> Option<std::path::PathBuf> {
     std::path::absolute(path).ok()
 }
 
-/// Save As CSV/Text writes "the text and values as they are displayed in cells" with "all
-/// characters in each cell" (Microsoft Support, *Excel formatting and features that are not
-/// transferred to other file formats*): number formats applied, never column-width `#####`.
-/// One intentional difference: a number shown as General is not narrowed to the cell width and
-/// never gets an exponent (`gridcraft_numfmt::format_value_full`). Below 1E+15 it is written as
+/// Save As CSV/Text writes formatted cell values, never column-width `#####`. Numeric fields use
+/// the parser's invariant decimal point so they reopen as numbers regardless of workbook region.
+/// A number shown as General is not narrowed to the cell width and never gets an exponent
+/// (`gridcraft_numfmt::format_value_full`). Below 1E+15 it is written as
 /// `&` converts it (15 significant digits); from 1E+15 as the shortest digits that read back as
 /// the same value (every integer below 1e16 exactly, so long identifiers survive); small numbers
 /// that `&` writes in scientific notation as their 15 digits in full.
 /// `delimiter` `None` writes a tab-separated file (`.tsv`, `.txt`).
 fn csv(wb: &Workbook, sh: &Sheet, delimiter: Option<u8>) -> Result<Vec<u8>> {
-    let text = |c| crate::display::value_text(wb, sh, c);
+    let text = |c| crate::display::csv_text(wb, sh, c);
     match delimiter {
         Some(d) => gridcraft_xlsx::write_csv(sh, d, text),
         None => gridcraft_xlsx::write_tsv(sh, text),

@@ -1,15 +1,100 @@
 # Localization parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-18 · **Change:** minor (Polish formula language; earlier: Paste Special's Add and Text to Columns' Comma get their own keys); previously minor (Ukrainian Chart is Діаграма); previously minor (Diagram and Decorative Text labels, Diagram distinct from Chart); previously minor (CJK fallback baseline alignment); previously minor (Arabic bidi display, editing and cell reading direction; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (Arabic font fallback; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (number formats honour the `B1`/`B2` calendar prefixes, checked against Excel; earlier: fill-handle and Home › Fill menu labels in every catalog); previously minor (RaTeX equation parser messages follow the interface language); previously minor (status bar statistics, resize tips, picture-in-cell text, sheet notes, Format Control title, equation errors, Goal Seek and macro toasts follow the interface language); previously minor (Arabic PDF export no longer fails when a character or the Arabic font is missing; Arabic PDF cells keep their reading direction and RTL pages mirror); previously minor (Brazilian Portuguese function help); previously minor (Ukrainian Chart is Діаграма); previously minor (Diagram and Decorative Text labels, Diagram distinct from Chart); previously minor (CJK fallback baseline alignment); previously minor (Arabic bidi display, editing and cell reading direction; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (Arabic font fallback; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (number formats honour the `B1`/`B2` calendar prefixes, checked against Excel; earlier: missing translations are listed by `cargo xtask i18n-report` and never fail a check; Arabic text sorts by its letters, not its vowel marks); previously minor (AutoFit estimates Arabic text width from measured glyph widths); previously minor (missing translations are listed by `cargo xtask i18n-report` and never fail a check; Arabic text sorts by its letters, not its vowel marks) · **Target:** Microsoft Excel (Microsoft 365), Excel for Mac 16.113.4
+> **Last reviewed:** 2026-12-03 · **Last updated:** 2026-12-03 · **Change:** major (#2880: manual function-help review in all 24 interface languages and the 2,525-key UI inventory from #3663; earlier: Polish formula language; earlier: Paste Special's Add and Text to Columns' Comma get their own keys); previously minor (Ukrainian Chart is Діаграма); previously minor (Diagram and Decorative Text labels, Diagram distinct from Chart); previously minor (CJK fallback baseline alignment); previously minor (Arabic bidi display, editing and cell reading direction; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (Arabic font fallback; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (number formats honour the `B1`/`B2` calendar prefixes, checked against Excel; earlier: fill-handle and Home › Fill menu labels in every catalog); previously minor (RaTeX equation parser messages follow the interface language); previously minor (status bar statistics, resize tips, picture-in-cell text, sheet notes, Format Control title, equation errors, Goal Seek and macro toasts follow the interface language); previously minor (Arabic PDF export no longer fails when a character or the Arabic font is missing; Arabic PDF cells keep their reading direction and RTL pages mirror); previously minor (Brazilian Portuguese function help); previously minor (Ukrainian Chart is Діаграма); previously minor (Diagram and Decorative Text labels, Diagram distinct from Chart); previously minor (CJK fallback baseline alignment); previously minor (Arabic bidi display, editing and cell reading direction; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (Arabic font fallback; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (number formats honour the `B1`/`B2` calendar prefixes, checked against Excel; earlier: missing translations are listed by `cargo xtask i18n-report` and never fail a check; Arabic text sorts by its letters, not its vowel marks); previously minor (AutoFit estimates Arabic text width from measured glyph widths); previously minor (missing translations are listed by `cargo xtask i18n-report` and never fail a check; Arabic text sorts by its letters, not its vowel marks) · **Target:** Microsoft Excel (Microsoft 365), Excel for Mac 16.113.4
+
+## PR #2880 review (2026-12-03)
+
+Function-help tables now cover all 766 registered functions and 70 per-argument help descriptions
+in all 24 interface languages, including each of the 23 translated catalogs. The audit compared entries with
+their function and argument context, corrected misleading labels and removed a stale F-test
+description. No external machine-translation service was used in this review. Earlier draft rows
+had machine-assisted provenance; current meanings and structures were checked, but native-speaker
+review is still advisable for specialized financial and statistical terminology.
+
+The explicit interface inventory now contains 2,525 keys, including the 99-key addition from
+PR #3663. `cargo xtask i18n-report` uses that inventory and also lists keys found in catalogs but
+not yet recorded there; missing UI translations still fall back to English.
 
 Per-language status against Excel, which ships its UI in dozens of languages (Windows language
 packs cover 100+), with localized function names, argument separators, number and date formats,
 right-to-left sheets and full complex-script support. Part of
 [target-app-parity.md](target-app-parity.md). **Localization: ~10% ready, 100–165 h** (estimated).
 
+## Russian update (2026-10-29)
+
+Russian now extends #676's catalog with the current catalog union and newer main-only keys.
+The Insert ribbon tab uses the noun «Вставка» separately from the Insert command «Вставить»;
+the Start and Save Changes dialogs look up their visible text at draw time. Missing strings
+continue to fall back to English; this is coverage of catalog keys, not every literal in the UI.
+
+Formula input adapts #1850's 199 aliases to the current parser and help architecture. Unicode
+LET/LAMBDA name precedence and iterative handling of long flat expressions are retained.
+At the 2026-10-29 baseline, Russian help covered 515 functions (479 distinct descriptions and 283
+argument keys) in `i18n/ru_functions.rs`. The current catalog covers all 766 functions. Original
+keys are retained, with terminology corrections;
+new descriptions translate GridCraft's own catalog. Localized error
+literals round-trip at the editor boundary, with canonical storage/API/XLSX syntax. Fixed
+messages use `tr_error`; selected dynamic parser/parameter messages preserve captured user data.
+The Format Cells editor displays Russian date/time tokens while keeping canonical format
+codes in storage. The grid and format previews use the workbook region for number and date rendering.
+
+## Czech catalog audit (2026-11-05)
+
+The Czech interface catalog explicitly covered the 2,426 keys in the then-current audited
+inventory, including diagnostic templates, generated names, macro controls, chart and
+filter dialogs, printing and update prompts. A regression checks this inventory.
+This is catalog coverage; connecting every remaining UI literal is a separate audit.
+The 479 function descriptions and 283 argument labels were read against the English
+catalog, with corrections to statistical, financial and text-function terminology.
+This pass uses direct language review without an external translation service;
+native-speaker review remains welcome. Formula aliases and stored XLSX syntax are unchanged.
+F.TEST/FTEST help now describes a two-tailed p-value rather than a probability that
+variances are equal; its English key and all existing translated help rows change together.
+
+## Function help coverage
+
+All 24 interface languages have descriptions and argument labels for the current
+766-function catalog: the English source plus Czech, Danish, German, Greek, Spanish, French, Italian,
+Japanese, Georgian, Korean, Lithuanian, Dutch, Polish, Brazilian Portuguese, Romanian, Russian,
+Serbian, Swedish, Turkish, Ukrainian, Vietnamese, Simplified Chinese and Traditional Chinese. Each
+translated table covers every registered function and argument-help row. All 70 per-argument help
+descriptions also resolve in each translated interface catalog. Existing Spanish/Russian help and
+the previously added translated hints are reviewed alongside the new rows, preserving their keys
+and correcting mistranslations. Mathematical variables such as `x`, `y` and `n`, and identifiers
+such as XML/XPath, intentionally stay recognizable.
+
+The existing `i18n/<lang>_functions.rs` representation is shared by all languages. A single
+hint builder combines those labels with canonical metadata and the selected formula syntax;
+optional brackets, argument indices and repeated-argument markers keep their structure.
+Help strings are not formula aliases: this expansion does not invent function names for
+languages without a formula-name table, nor change engine/API/XLSX syntax. Unknown future
+catalog strings still fall back to English instead of blocking a new function.
+
+Earlier non-Russian rows began as machine-assisted drafts of GridCraft's own English text (Google
+Translate). This review used no machine-translation service: subagents checked every description and
+argument label against function and argument contexts, corrected misleading terminology, and
+removed stale rows. Existing GridCraft translations were retained where correct. Native specialist
+review remains advisable for financial and statistical terminology; automated coverage and syntax
+checks establish completeness and structure, not linguistic certification.
+Serbian additions use the Latin script of the existing interface catalog.
+
+Chart rendering supplies translated generated series names through a resolver callback, including
+when a name formula or reference evaluates to an empty string. Explicit names remain unchanged;
+the default resolver used by files and APIs still generates canonical English names. Blank-filter
+search uses the displayed translation while commands retain their canonical blank-value payload.
+Generated sheet prefixes follow the existing sheet-name rules, and command metadata documents
+the localized book, sheet and table-column prefix parameters.
+
+## Arabic bidi and cell reading direction (2026-10-27)
+
+Cell text uses shared Unicode bidi layout while retaining logical source indexes for editing,
+copy and XLSX. Format Cells exposes Context, Left to right and Right to left reading direction,
+independent of sheet geometry. OOXML Context uses the first non-whitespace character. Optional
+direction preserves absent versus explicit Context in differential styles. The renderer is
+pinned to a reviewed egui 0.36.2 backport with real-font, editing, accessibility and WASM
+checks. Physical screen-reader behavior remains unverified.
 Arabic PDF output uses harfrust shaping, Unicode bidi and licensed Noto Arabic glyph outlines with ToUnicode and logical ActualText. Cells, headers and chart labels support marks, digits, rotation and style. Bundled builds use the optional `CRAFT_FONTS_DIR` input; unbundled native builds look for Noto Sans Arabic. Characters the Arabic face lacks fall back to the standard and CID fonts, and without an Arabic face for the text's weight Arabic is set in the CID font, which has no Arabic glyphs, with a message. Cell Context/LTR/RTL direction is carried through measurement, wrapping and drawing. RTL sheet geometry mirrors while text stays readable. Latin-only RTL text uses bidi ordering without requiring an Arabic font.
 
-Cell text now uses shared Unicode bidi layout while retaining logical source indexes for editing, copy and XLSX. Format Cells exposes Context, Left to right and Right to left reading direction, independent of sheet geometry. OOXML Context uses the first non-whitespace character. Optional direction preserves absent versus explicit Context in differential styles. The renderer is pinned to a reviewed egui 0.36.2 backport with real-font, editing, accessibility and WASM checks. Physical screen-reader behavior remains unverified.
 
 ## Where we are (measured from source on `main`, after the 2026-10-10 merges)
 
@@ -33,9 +118,10 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
 - **Function help** (the argument hint, autocomplete, Insert Function and the Formulas-tab
   menus) follows the interface language through per-language tables keyed by the catalog's
   English text (`i18n/<lang>_functions.rs`): descriptions, and argument names from which the
-  hint is assembled with the formula syntax's function name and separator. Spanish translates
-  the 10 common functions it had help for (SUM, AVERAGE, IF…); other languages show the English
-  help.
+  hint is assembled with the formula syntax's function name and separator. At this 2026-10-10
+  snapshot, the 515-function catalog had help in 20 languages, including English and Traditional
+  Chinese; Danish, Swedish, Georgian and Lithuanian did not yet have translated help. The current
+  coverage is summarized above.
 - **A first catalog exists.** `crates/ui-egui/src/i18n.rs` (merged 10-10 in #31, #104, #82; German
   added 10-11) adds an interface-language preference that defaults to the system language (closes
   #20) and a View-tab switcher, with English-keyed lookup tables: Simplified Chinese, Korean,
@@ -56,7 +142,7 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
   (`FormulaLocale::Pl`: 434 Excel-Polish function names, PRAWDA/FAŁSZ, Polish error values and
   table specifiers, `;` argument and `\` array-column separators, decimal comma; see
   `formula-input.md`); the Polish interface language selects it.
-  Function help and number and date formats stay English (en-US) in Polish too.
+  Function help is localized; number and date formats stay English (en-US) in Polish too.
   The `B1` (Gregorian) and `B2` (Hijri) calendar prefixes that Arabic Excel writes at the start
   of a format section are hidden; under `B2` the year, month number, day, month names and
   weekday names (Arabic; `mmm` and `ddd` show the full name) count in the tabular Hijri calendar
@@ -100,14 +186,33 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
 
 ## Languages
 
-UI strings translated are measured counts against the ~2,200 estimate, as a snapshot from when
-each row was last measured (Spanish, French and Vietnamese have had catalogs since; see the current
-state above and `cargo xtask i18n-report`). Estimates to `full`
-include the rest of the catalog work below (10–20 h, counted once), localized function names,
-separators, number/date formats, machine translation with agent review, and script work.
+UI strings translated are historical measured counts against the ~2,200 estimate, as a snapshot
+from when each row was last measured (including later snapshots such as 2026-10-17; Spanish, French
+and Vietnamese have had catalogs since). Use the current report above and `cargo xtask i18n-report`
+for present coverage. Estimates to `full` include catalog work, localized function names,
+separators, number/date formats and script work. Every interface language now has a
+catalog (`crates/ui-egui/src/i18n/`), and a string a catalog lacks shows in English
+(`cargo xtask i18n-report`).
 
 | Language | Code | UI strings translated | Dialogs / tooltips / help | Script support | Native review | Status | Estimate to full |
 |---|---|---|---|---|---|---|---|
+| 2026-11-13 | minor | Merge main's chart cache and WordArt while retaining localized series names; invalidate cached labels on language changes; validate literal-array anchors against the completed range, recalculate dependents of cleared array cells and synchronize filter choices linked by captions or canonical command values; use neutral diagram terminology in localized import warnings |
+| 2026-11-10 | minor | Merge current main's CJK fallback baseline alignment updates (#1265, #2621) while retaining localized formula and catalog changes |
+| 2026-11-06 | minor | Correct Greek argument and Options labels, Ukrainian contextual/shared labels, and the Danish linked-cell caption; retain the established Danish Paste Link term and context-appropriate permission infinitives |
+| 2026-11-06 | minor | Preserve regional output alongside main display-precision helpers; align Czech logical tokens with its formula syntax, correct Chinese help labels and Traditional Chinese terms, and repair the Languages table |
+| 2026-11-05 | minor | Complete the Czech 2,427-key interface inventory and review all 762 Czech help rows; correct mathematical and financial terms and synchronize the clarified F-test help key across all 19 translated tables |
+| 2026-11-05 | minor | Search translated command paths with contextual ribbon-tab names; localize Boolean/error format samples and numeric filter captions without changing canonical filter values; correct French agreement and replace 100 English fallback entries in the Ukrainian interface |
+| 2026-11-05 | minor | Localize the initial desktop workbook after preference loading, enforce Unicode-aware sheet uniqueness, print totals formulas through the shared structured-reference printer and correct Traditional Chinese rate-series help |
+| 2026-11-05 | minor | Localize selection statistics, correct Thai date IDs and Traditional Chinese security-price help; keep generated-name defaults local to UI invocation, share prefix validation and document/test name-scope identities without changing legacy deletion semantics |
+| 2026-11-05 | minor | Align grid and format previews with the UI number locale while keeping engine output canonical; accept Unicode case variants of General, match observed German Excel March abbreviation, and correct Chinese price/direction and Spanish/Italian gallery labels |
+| 2026-11-05 | minor | Fix Polish/Traditional Chinese template lookups, Greek coupon-rate and Chinese analysis/preview terms, native Insert menu context and macOS language declarations; correct localized fractional seconds |
+| 2026-11-03 | minor | Keep unchanged text typed on Ctrl+Shift+Enter, distinguish sheet and workbook name scopes, preserve parser tokens, localize typed filter labels and chart data choices, retain 12-hour suggestions, make style previews scrollable and correct help terminology |
+| 2026-11-02 | minor | Review translated help by language; correct mathematical/statistical/financial terminology, localize empty resolved chart names and blank-filter search, validate generated sheet prefixes and assert complete hint signatures |
+| 2026-11-02 | minor | Complete help for the then-current 515 functions in all 19 translated interface languages; retain existing wording, separate help from formula syntax and test optional/repeated-argument structure |
+| 2026-11-02 | minor | Extend Russian help to 479 distinct descriptions and 283 argument keys; preserve original translations and canonical formula syntax; cover reported XLOOKUP, COLUMN and RADIANS tooltips |
+| 2026-11-02 | minor | Ctrl+Enter fills unchanged stored text as a typed literal without adding an apostrophe; fresh localized numeric entry retains normal parsing |
+| 2026-10-29 | minor | Russian: refresh #676 catalog, adapt #1850 formula aliases to current help/name handling, localize error literals and selected parameter/parser diagnostics at the UI boundary |
+| 2026-11-09 | minor | One row per language and current script status in the Languages table, the 19 translated help tables named consistently, and generated-name prefixes tested against every catalog |
 | English | en | ~2,200 / ~2,200 (100%, source) | yes | Latin: yes | yes | full | — |
 | Simplified Chinese (Mandarin) | zh-Hans | 266 (~12%) | no | CJK system-font fallback (#38); IME unverified; PDF can't export | no | menus only | 8–13 h |
 | Spanish | es | 0 (0%) | no | Latin: yes | no | none | 6–10 h |
@@ -116,9 +221,7 @@ separators, number/date formats, machine translation with agent review, and scri
 | French | fr | 0 (0%) | no | Latin: yes | no | none | 6–10 h |
 | Portuguese | pt-BR | 943 (~43%) | dialogs and tooltips (dialogs take effect with #669) | Latin: yes | no | menus, File view, dialogs | 2–4 h |
 | Indonesian | id | 0 (0%) | no | Latin: yes | no | none | 5–8 h |
-| Japanese | ja | 268 (~12%) | no | CJK system-font fallback; IME unverified; no furigana display, but phonetic runs (ふりがな) survive an XLSX open + save | no | menus only | 8–12 h |
-| Japanese | ja | 943 (~43%) | dialogs and messages | CJK system-font fallback; IME unverified; no furigana display | no | menus, File view, dialogs, messages | 3–5 h |
-| Japanese | ja | 268 (~12%) | no | CJK system-font fallback; the theme's East Asian typeface (`<a:ea>`) survives open + save (rendering does not use it yet); IME unverified; no furigana display | no | menus only | 8–12 h |
+| Japanese | ja | 943 (~43%) | dialogs and messages | CJK system-font fallback; the theme's East Asian typeface (`<a:ea>`) survives open + save (rendering does not use it yet); IME unverified; no furigana display, but phonetic runs (ふりがな) survive an XLSX open + save | no | menus, File view, dialogs, messages | 3–5 h |
 | German | de | 266 (~12%) | no | Latin: yes | no | menus only | 4–8 h |
 | Italian | it | 971 (~44%) | dialogs, tooltips, pivot pane | Latin: yes | no | menus, File view, dialogs, pivot pane | 3–5 h |
 | Korean | ko | 266 (~12%) | no | Hangul via the CJK fallback; IME unverified | no | menus only | 6–10 h |
@@ -138,9 +241,9 @@ language (none so far) and of localized function names.
    status and error messages, command labels, function descriptions). A string a catalog lacks
    shows in English and never fails a check: `cargo xtask i18n-report` lists the missing strings
    per language, and `cargo xtask ci` runs it first. Language switching and the system-language default already exist (#31).
-2. Locale-aware formulas: localized function-name tables and separators at the formula-bar
-   boundary only (files keep en-US invariant names), locale number and date formats, list
-   separators in CSV.
+2. Extend locale-aware formulas through the shared `LocaleData` and per-language modules at the
+   formula-bar boundary (files keep invariant names). Grid and format previews already use
+   the workbook region. Regional CSV separator policies and localized advanced-dialog input remain work to do.
 3. Text shaping and fallback: a shaping engine for grid, editor and PDF text (Arabic, Devanagari,
    Thai), system font fallback for CJK, bidirectional runs, right-to-left sheet tabs and printing;
    embedded subset fonts in PDF.
@@ -172,7 +275,6 @@ language (none so far) and of localized function names.
 | 2026-10-20 | minor | Dutch (nl) interface catalog (`i18n/nl.rs`, 518 labels, ~24%): the shared key set every language must cover (ribbon, context menus, File view, dialog titles, Options page), matching the German, French and Czech catalogs; `nl-NL`, `nl-BE` locale tags resolve to Dutch |
 | 2026-10-20 | minor | XLSX: a theme's per-script typefaces (`<a:font script="Arab">`, Hebr, Jpan…) are kept through open + save, so Arabic Excel's theme fonts for shapes, charts and theme-font cells survive a GridCraft save |
 | 2026-10-20 | trivial | XLSX: a workbook theme's major/minor East Asian (`<a:ea>`) and complex-script (`<a:cs>`) typefaces are kept through open + save, so a Japanese workbook keeps its theme's East Asian font; rendering does not resolve them yet (follow-up) |
-| 2026-10-19 | minor | Text order (Sort, SORT/SORTBY, `<`/`>`, approximate MATCH/XLOOKUP, `"<x"` criteria) compares letters first: Arabic vowel and Quranic marks, tatweel and invisible format characters (bidi marks, embeddings and isolates, ZWJ/ZWNJ, BOM, soft hyphen) no longer decide where text sorts, and Arabic-Indic digits sort as digits. Text with the same letters then sorts letter by letter, unmarked before marked, marks in Excel's order (sukun before shadda) and digits ASCII, Arabic-Indic, Extended Arabic-Indic; checked against Excel 16.0 build 20527 (en-US). Equality is unchanged |
 | 2026-10-19 | minor | XLSX fonts retain charset and family metadata so systems can select a substitute font with the intended script when the named font is unavailable |
 | 2026-10-19 | minor | Arabic CSV and text imports decode Windows-1256 text; Arabic shaping and bidirectional UI remain unsupported |
 | 2026-10-19 | minor | Defined-name length counts characters, not bytes: Arabic names up to 255 letters are accepted, and Create from Selection keeps long Arabic headers |
