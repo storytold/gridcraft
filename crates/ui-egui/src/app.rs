@@ -94,6 +94,8 @@ impl SheetApp {
             updates_rt: Default::default(),
             framework_dialogs: Default::default(),
             framework_host: crate::framework::host(),
+            db_jobs: None,
+            db_waiting: None,
         }
     }
 
@@ -148,6 +150,9 @@ impl SheetApp {
         updates_ui::tick(self, ctx);
         // Files read asynchronously (web file picker, dropped files).
         self.poll_async_opens();
+        // Database requests answered in the background.
+        self.install_db_jobs(ctx);
+        self.poll_db();
         self.autosave(ctx);
         self.update_title(ctx);
         self.request_hidden_paint(ctx);
