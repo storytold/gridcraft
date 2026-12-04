@@ -634,6 +634,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "Açık Kırmızı Dolgu",
         "Red Text" => "Kırmızı Metin",
         "Red Border" => "Kırmızı Kenarlık",
+
+        "Picture" => "Resim",
+        "Format\nPicture" => "Resmi\nBiçimlendir",
+        "Format Picture" => "Resmi Biçimlendir",
+        "Height:" => "Yükseklik:",
+        "Width:" => "Genişlik:",
+        "Lock aspect ratio" => "En boy oranını kilitle",
         _ => return None,
     })
 }

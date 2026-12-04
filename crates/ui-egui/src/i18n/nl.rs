@@ -743,6 +743,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "Lichte rode opvulling",
         "Red Text" => "Rode tekst",
         "Red Border" => "Rode rand",
+
+        "Picture" => "Afbeelding",
+        "Format\nPicture" => "Afbeelding\nopmaken",
+        "Format Picture" => "Afbeelding opmaken",
+        "Height:" => "Hoogte:",
+        "Width:" => "Breedte:",
+        "Lock aspect ratio" => "Hoogte-breedteverhouding vergrendelen",
         _ => return None,
     })
 }

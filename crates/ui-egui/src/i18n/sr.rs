@@ -664,6 +664,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "Svetlo crvena ispuna",
         "Red Text" => "Crveni tekst",
         "Red Border" => "Crveni okvir",
+
+        "Picture" => "Slika",
+        "Format\nPicture" => "Oblikuj\nsliku",
+        "Format Picture" => "Oblikuj sliku",
+        "Height:" => "Visina:",
+        "Width:" => "Širina:",
+        "Lock aspect ratio" => "Zaključaj razmeru",
         _ => return None,
     })
 }

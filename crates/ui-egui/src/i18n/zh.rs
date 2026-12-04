@@ -655,6 +655,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "浅红色填充",
         "Red Text" => "红色文本",
         "Red Border" => "红色边框",
+
+        "Picture" => "图片",
+        "Format\nPicture" => "设置图片\n格式",
+        "Format Picture" => "设置图片格式",
+        "Height:" => "高度:",
+        "Width:" => "宽度:",
+        "Lock aspect ratio" => "锁定纵横比",
         _ => return None,
     })
 }

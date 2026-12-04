@@ -1239,6 +1239,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Formula" => "Формула",
         "More Rules…" => "Другие правила…",
         // Conditional formatting: the formatting presets the rule editor offers.
+        "Picture" => "Изображение",
+        "Format\nPicture" => "Формат\nизображения",
+        "Format Picture" => "Формат изображения",
+        "Height:" => "Высота:",
+        "Width:" => "Ширина:",
+        "Lock aspect ratio" => "Сохранять пропорции",
         _ => return None,
     })
 }

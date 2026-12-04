@@ -671,6 +671,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "연한 빨강 채우기",
         "Red Text" => "빨강 텍스트",
         "Red Border" => "빨강 테두리",
+
+        "Picture" => "그림",
+        "Format\nPicture" => "그림\n서식",
+        "Format Picture" => "그림 서식",
+        "Height:" => "높이:",
+        "Width:" => "너비:",
+        "Lock aspect ratio" => "가로 세로 비율 고정",
         _ => return None,
     })
 }

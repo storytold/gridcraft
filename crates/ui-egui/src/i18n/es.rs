@@ -711,6 +711,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "Relleno rojo claro",
         "Red Text" => "Texto rojo",
         "Red Border" => "Borde rojo",
+
+        "Picture" => "Imagen",
+        "Format\nPicture" => "Formato de\nimagen",
+        "Format Picture" => "Formato de imagen",
+        "Height:" => "Alto:",
+        "Width:" => "Ancho:",
+        "Lock aspect ratio" => "Bloquear relación de aspecto",
         _ => return None,
     })
 }
