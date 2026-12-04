@@ -415,8 +415,9 @@ fn apply_craft_sheet_part(
 
 fn read_sheet_notes_and_tables(cx: &mut Ctx<'_>, sp: &CraftSheetPart, rels: &[Rel], sheet: &mut Sheet) -> Result<(), IoError> {
     let tables = cx.pkg.craft_mut().tables(sp).map_err(craft_error)?;
-    for (_, t) in tables {
+    for (part, t) in tables {
         let mut model = parts::from_craft_table(cx, &t);
+        parts::read_query_table(cx, &part, &t, &mut model);
         model.id = cx.next_object_id();
         sheet.tables.push(model);
     }
