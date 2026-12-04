@@ -156,8 +156,11 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   [function-parity.md](function-parity.md)
 
 ### 16. Collaboration and review (F)
-- No co-authoring, Show Changes, comment navigation, notes ↔ comments
-  conversion; cloud storage requested (#86). **Estimate:** 35–55 h (co-authoring scope needs the owner).
+- Co-authoring landed: live sessions through transport plugins on the desktop, and in the
+  browser inside Nextcloud Office through craft-live ([collab.md](collab.md#in-nextcloud-craft-live));
+  not yet checked in a real browser against a real Nextcloud. Missing: Show Changes, comment
+  navigation, notes ↔ comments conversion; cloud storage beyond Nextcloud (#86).
+  **Estimate:** 25–40 h.
 
 ### 17. Insert objects (F)
 - Ink strokes now survive XLSX save/reopen as editable polylines. Inserted icons still lose their
@@ -182,8 +185,43 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   [hardware-parity.md](hardware-parity.md)
 
 ### 21. Automation and add-ins (F)
-- VBA out of scope (dropped on open, #6); no Office Scripts compatibility; no plugin or custom
-  function API. **Estimate:** 25–40 h plus an owner decision.
+- VBA out of scope (dropped on open, #6); no Office Scripts compatibility. Plugin host landed
+  (out-of-process plugins over JSON-RPC: custom functions, commands, ribbon groups and tabs,
+  right-click menu items, Automate › Add-ins, turning plugins off and on in File › Options,
+  installing from a GitHub repository;
+  [plugins.md](plugins.md)). Office add-ins (Office.js) run on top: manifests as plugins, task panes
+  in the system web view on macOS and Windows, GridCraft's own Office.js (a subset of ExcelApi
+  1.1–1.4, AddinCommands 1.1 with function commands, DocumentEvents 1.1; Microsoft's own
+  `office.js` never runs in the pane; colour names; [officejs.md](officejs.md)). Missing for
+  Microsoft's samples: Excel tables, the dialog API, the shared runtime and `Office.addin`,
+  keyboard shortcuts, custom functions, the unified JSON manifest. VBA runs through a macro add-in (craft-vba, out of process) and
+  the Developer tab: Visual Basic editor, Macros, Record Macro, Macro Security, ribbon buttons that
+  run macros (saved as `customUI14.xml`, shown by Excel too) (protocol 1.1,
+  [plugins.md](plugins.md#protocol-11-asking-the-host-and-macros)). Missing: live data sources and streams (`STREAM()`, `RTD`, protocol 2),
+  asynchronous functions. Plugin functions are suggested while typing and listed in Insert Function
+  (category Add-ins). Protocol 1.2 (shared with WordCraft and DeckCraft): host-drawn plugin dialogs
+  (lists, forms, messages, chained), opening a file from a command, document events (opened, saved,
+  closed), `context.document` ([plugins.md](plugins.md#protocol-12-dialogs-opening-files-document-events)).
+  Protocol 2: the push channel and native co-editing (live sessions through transport plugins,
+  Yjs schema 1, end-to-end encryption, per-user undo, others' selections, Share and the people in the title bar;
+  [collab.md](collab.md)); document chat (protocol 2.1: a Chat pane and a title-bar button with
+  the unread count, saved in the file as `/craft/chat.json`, never undone;
+  [collab.md](collab.md#document-chat)); the web build edits live inside Nextcloud Office through
+  craft-live (its embed contract: y-websocket over the browser's WebSocket, seeding from and
+  saving to the Nextcloud file in its own format; [collab.md](collab.md#in-nextcloud-craft-live));
+  co-editing still lacks shared cell text (last writer wins per cell) and
+  per-element merging of tables, charts and other features. Manifest 1.3 (shared): add-ins require
+  other add-ins with Cargo-style version ranges, app versions, protocol and features; unmet ones
+  are blocked with the reason, installing the missing ones from their newest GitHub release in
+  range (Install Missing); Office add-ins' requirement sets are checked
+  ([plugins.md](plugins.md#requirements-manifest-13)). Protocol 2.2 (gaps found by the R add-in,
+  gridcraft-r): plugin functions are told the calling workbook (`document {path, name, id}`, results
+  kept per workbook), `documentOpened` arrives before an opened workbook's first calculation,
+  multi-line and code form fields, `{"empty": true}` blank results, `range.setValues {literal}`,
+  and `host/functions/invalidate` ([plugins.md](plugins.md#protocol-22-functions-that-know-their-workbook)).
+  Missing: updating installed add-ins (no
+  update check), more than one page (100) of a repository's releases.
+  **Estimate:** 15–25 h.
 
 ### 22. AI features (F)
 - No in-app assistant, natural-language formulas or Analyze Data; agent control via MCP is
@@ -226,6 +264,22 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 | 2026-10-13 | trivial | §4: multi-level category axes landed |
 | 2026-10-12 | minor | §9: next/previous sheet commands retain the current visible sheet and selection when there is no visible destination |
 | 2026-10-12 | minor | §8, §15: GETPIVOTDATA added (9 functions missing) |
+| 2026-10-16 | minor | §21: plugin protocol 2.2: `functions/call` carries the calling workbook, `documentOpened` before the opening calculation, multi-line form fields, blank results, literal text in `range.setValues`, `host/functions/invalidate` |
+| 2026-10-16 | minor | §16, §21: the web build edits live in Nextcloud Office through craft-live (embed contract, seeding, saving in the file's format, Close); §16 no longer says there's no co-authoring |
+| 2026-10-16 | minor | §21: document chat (protocol 2.1): `chat.*` commands, the Chat pane and title-bar button, the XLSX part `/craft/chat.json`, shared in live sessions ([collab.md](collab.md#document-chat)) |
+| 2026-10-15 | minor | §21: Office.js compatibility with Microsoft's add-in samples: their `office.js` gets an empty script, colour names, function commands (ExecuteFunction), common-API enums and harmless unsupported calls |
+| 2026-10-15 | minor | §21: manifest 1.3: add-ins require other add-ins (version ranges, blocked add-ins with reasons, start order, Install Missing from the newest release in range); Office add-ins' requirement sets checked |
+| 2026-10-15 | minor | §21: Share and the live session's people in the title bar (Review › Share group removed) |
+| 2026-10-15 | minor | §21: co-editing (plugin protocol 2): the push channel, live sessions through transport plugins, schema 1, encryption, per-user undo, Review › Share ([collab.md](collab.md)) |
+| 2026-10-15 | minor | §21: plugin protocol 1.2: host-drawn dialogs, opening files from a command, document events, `context.document` |
+| 2026-10-14 | minor | §21: plugin functions are suggested while typing a formula (with their signature hint and description) and listed in Insert Function under Add-ins |
+| 2026-10-14 | minor | §21: ribbon buttons that run the workbook's macros (Excel's `customUI14.xml`); macros save as `.xlsm` |
+| 2026-10-14 | minor | §21: VBA macros through an external add-in (protocol 1.1 host requests, the Developer tab, Macro Security) |
+| 2026-10-14 | minor | §21: Office add-ins (Office.js) on top of the plugins: manifests, task panes, the `office.sync` bridge |
+| 2026-10-13 | minor | §21: plugins install from a GitHub repository |
+| 2026-10-13 | minor | §21: Options › Add-ins turns plugins off and on |
+| 2026-10-13 | minor | §21: plugins add ribbon groups, tabs and menu items |
+| 2026-10-13 | minor | §21: plugin host landed (custom functions, commands); live data and streams remain |
 | 2026-10-12 | minor | rows auto-fit oversized fonts on open and whole-row/column formatting (#833) |
 | 2026-10-12 | minor | Page Layout view: dragging margins on the rulers (#792) removed from the §14 remainder |
 | 2026-10-12 | minor | §13: Forecast Sheet Forecast Start (hindcast) landed (#785) |

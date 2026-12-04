@@ -56,6 +56,8 @@ pub struct KeptReader {
     /// Cache definition parts of the PivotTables kept with their sheets (source in another
     /// workbook, a data connection or the Data Model), kept with the workbook.
     pivot_caches: Vec<(String, KeptSource)>,
+    /// Package-root relationships (by id) whose content the model took over (the ribbon).
+    pub modelled_roots: Vec<String>,
 }
 
 impl KeptReader {
@@ -73,6 +75,7 @@ impl KeptReader {
             budget: kept_total(),
             parts_left: MAX_KEPT_PARTS,
             pivot_caches: vec![],
+            modelled_roots: vec![],
         };
         if let Ok(root) = raw_rels(cx, "")
             && root.iter().any(|r| r.rel_type.starts_with("http://purl.oclc.org/"))
@@ -209,7 +212,8 @@ impl KeptReader {
         let mut seen = HashSet::new();
         // Package root: custom document properties, ribbon customisation, task panes.
         if let Ok(root) = raw_rels(cx, "") {
-            for r in root.iter().filter(|r| is_kind(r, PACKAGE_ROOTS)) {
+            let modelled = std::mem::take(&mut self.modelled_roots);
+            for r in root.iter().filter(|r| is_kind(r, PACKAGE_ROOTS) && !modelled.contains(&r.id)) {
                 let mut q = Preserved::default();
                 match self.keep(cx, &mut q, std::slice::from_ref(r), &mut seen) {
                     Ok(()) => {

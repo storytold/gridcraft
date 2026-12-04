@@ -12,10 +12,12 @@ pub mod chart_data;
 mod chart_svg;
 mod clip_html;
 pub mod cmd;
+pub mod collab;
 pub mod display;
 pub mod fill;
 pub mod io;
 pub mod links;
+pub mod live;
 pub mod macros;
 pub mod outline;
 pub mod paper;
@@ -38,12 +40,14 @@ use serde_json::Value as Json;
 
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command, register_test_command};
 pub use gridcraft_calc as calc;
+pub use gridcraft_collab as collab_core;
 pub use gridcraft_core as core;
 pub use gridcraft_formula as formula;
 pub use gridcraft_functions as functions;
 pub use gridcraft_math as math;
 pub use gridcraft_model as model;
 pub use gridcraft_numfmt as numfmt;
+pub use gridcraft_plugin as plugin;
 pub use selection::Selection;
 pub use windows::{Target, TargetGuard, WindowState, WindowView};
 
@@ -111,6 +115,10 @@ struct OpenGroup {
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
+    /// The collaboration log's length when the group began: a rollback removes the structural
+    /// ops the group's edits logged, or the replica would apply inserts for lines the workbook
+    /// no longer has.
+    struct_ops: usize,
 }
 
 /// Where the last [`Session::group_end`] or [`Session::group_rollback`] left its document: the
@@ -232,6 +240,12 @@ pub struct DocState {
     /// The Distinct Count PivotTable value fields (sheet, pivot, value) an .xlsx save has already
     /// told the user about (#3336), so only a field not yet disclosed raises the notice again.
     pub distinct_disclosed: Vec<(usize, usize, usize)>,
+    /// The user enabled this workbook's macros (the message bar's Enable Content, or Macro
+    /// Security set to enable all).
+    pub macros_enabled: bool,
+    /// Row and column inserts and deletes of the command running now, for a live session (the
+    /// ids of the lines move with them). Cleared after every command.
+    pub struct_log: Vec<gridcraft_collab::StructOp>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -375,7 +389,54 @@ impl DocState {
             edits: None,
             go_to_recent: vec![],
             distinct_disclosed: vec![],
+            macros_enabled: false,
+            struct_log: vec![],
         }
+    }
+
+    /// A document whose formulas aren't calculated yet: [`DocState::settle`] calculates them.
+    /// Opening a file sends `documentOpened` in between (plugin protocol 2.2).
+    pub fn unsettled(wb: Workbook, path: Option<String>, title: String, trust: Trust) -> DocState {
+        let mut doc = Self::with_calc(wb, Calc::new(), path, title, trust);
+        // Nothing is calculated yet: the workbook as opened is what Save would write.
+        doc.calc = Calc::new();
+        doc
+    }
+
+    /// The first full calculation of a new or opened document; it stays unmodified.
+    pub fn settle(&mut self) {
+        let dirty = self.is_dirty();
+        let doc = self.calling_document();
+        // Calculated in place: the saved copy, the same workbook until now, isn't kept meanwhile.
+        let saved = std::mem::replace(&mut self.saved, Arc::new(Workbook::new()));
+        let saved = if dirty {
+            Some(saved)
+        } else {
+            drop(saved);
+            None
+        };
+        let (calc, wb) = (&mut self.calc, Arc::make_mut(&mut self.wb));
+        gridcraft_calc::external::with_document(Some(doc), || calc.recalc_all(wb));
+        self.saved = saved.unwrap_or_else(|| self.wb.clone());
+    }
+
+    /// The document as plugin functions are told (protocol 2.2): its file, name and session id.
+    pub fn calling_document(&self) -> gridcraft_calc::external::CallingDocument {
+        gridcraft_calc::external::CallingDocument {
+            path: self.path.as_deref().map(cmd::plugins::absolute_path),
+            name: self.display_title(),
+            id: self.session_id(),
+        }
+    }
+
+    /// An id for the document that stays the same while the app runs, saved or not (`doc-3`).
+    pub fn session_id(&self) -> String {
+        format!("doc-{}", self.uid)
+    }
+
+    /// Runs `f` with this document as the workbook plugin functions are calculated for.
+    pub fn with_calling<R>(&self, f: impl FnOnce() -> R) -> R {
+        gridcraft_calc::external::with_document(Some(self.calling_document()), f)
     }
     pub fn is_dirty(&self) -> bool {
         !Arc::ptr_eq(&self.wb, &self.saved)
@@ -443,6 +504,14 @@ pub struct Prefs {
     /// (at most [`recent::MAX`]; see [`recent`]). An application list, as in Excel.
     #[serde(deserialize_with = "recent::lenient")]
     pub recent_functions: Vec<String>,
+    /// Ids of the plugins turned off in File › Options › Add-ins.
+    pub disabled_plugins: Vec<String>,
+    /// Developer › Macro Security: `disable` (no macros run), `prompt` (a workbook's macros run
+    /// once the user enables them for it; the default) or `enable` (all run).
+    pub macro_security: String,
+    /// Live sessions: this person's stable id (made on first use) and colour (`#RRGGBB`).
+    pub collab_user_id: String,
+    pub collab_color: String,
 }
 
 /// The selection statistics shown on the status bar, set with `view.statusBar`. Excel turns on
@@ -478,6 +547,10 @@ impl Default for Prefs {
             formula_bar: true,
             status_bar: StatusBarStats::default(),
             recent_functions: recent::defaults(),
+            disabled_plugins: vec![],
+            macro_security: "prompt".into(),
+            collab_user_id: String::new(),
+            collab_color: String::new(),
         }
     }
 }
@@ -493,6 +566,22 @@ pub enum UiRequest {
     /// no edit under way, start editing the active cell with `=` and the name.
     InsertName(String),
     OpenUrl(String),
+    /// Open an Office add-in's task pane (its `plugin` id, the pane's title and page). Panes with
+    /// the same `pane` id are one pane.
+    OfficePane {
+        plugin: String,
+        title: String,
+        url: String,
+        pane: Option<String>,
+    },
+    /// Call a function of an Office add-in's function file (a page with no pane); `control` is
+    /// the manifest's control id (the function's `event.source.id`).
+    OfficeFunction {
+        plugin: String,
+        url: String,
+        function: String,
+        control: String,
+    },
 }
 
 /// Width in points of one line of text drawn in a cell font, measured by a front end that has
@@ -576,6 +665,8 @@ pub struct Session {
     /// Measures cell text for AutoFit Column Width. Without it (CLI, MCP) AutoFit uses
     /// [`cmd::format::approx_text_width`].
     pub text_width: Option<TextWidth>,
+    /// Live sessions (plugin protocol 2).
+    pub collab: collab::Collab,
 }
 
 impl Session {
@@ -715,8 +806,47 @@ impl Session {
 
     /// Runs a command by id. Undoable commands record a history step when the workbook changed,
     /// unless an undo group is open on the document (the group then makes the step).
-    /// Panics inside commands are caught and reported; the workbook is restored.
+    /// Panics inside commands are caught and reported; the workbook is restored. In a live
+    /// session, the outermost command's change is shared as one update, and Undo and Redo are
+    /// the person's own.
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
+        // The outermost command's change is what a live session shares, and a room decides
+        // which commands it takes itself (collab.*) or refuses to a read-only peer.
+        let outermost = self.depth == 0;
+        if outermost
+            && !self.collab.rooms.is_empty()
+            && let Some(r) = collab::intercept(self, id, &params)
+        {
+            return r;
+        }
+        if !self.collab.rooms.is_empty()
+            && let Some(spec) = find_command(id)
+            && spec.undoable
+            && let Some(why) = collab::read_only(self)
+        {
+            return Err(EngineError::Disabled(id.to_string(), why));
+        }
+        let r = self.execute_inner(id, params);
+        if outermost {
+            collab::after_command(self);
+            self.recalc_invalidated();
+        }
+        r
+    }
+
+    /// Recalculates the workbooks whose formulas call plugin functions invalidated since the last
+    /// time (`host/functions/invalidate`, protocol 2.2). Runs after each command and between
+    /// frames; a workbook that had no unsaved changes still has none. True when there were any.
+    pub fn recalc_invalidated(&mut self) -> bool {
+        let names = gridcraft_plugin::take_invalidated();
+        if names.is_empty() {
+            return false;
+        }
+        cmd::plugins::recalc_users_keeping_saved(self, &names);
+        true
+    }
+
+    fn execute_inner(&mut self, id: &str, params: Json) -> Result<Json> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         if let Err(why) = (spec.enabled)(self) {
             return Err(EngineError::Disabled(id.to_string(), why));
@@ -771,7 +901,11 @@ impl Session {
         let marked = doc_uid.zip(start).map(|(uid, (_, len))| (uid, len));
         self.marks.extend(marked);
         self.depth = self.depth.saturating_add(1);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &params)));
+        // Plugin functions calculated by the command are told which workbook calls them: the
+        // active one (commands that calculate another document say so themselves).
+        let calling = self.active().map(DocState::calling_document);
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gridcraft_calc::external::with_document(calling, || (spec.run)(self, &params))));
         self.depth = self.depth.saturating_sub(1);
         if marked.is_some() {
             self.marks.pop();
@@ -979,6 +1113,7 @@ impl Session {
             selection: d.selection.clone(),
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
+            struct_ops: d.struct_log.len(),
         };
         let token = GroupToken { id: g.id, doc: g.doc };
         self.next_group = self.next_group.saturating_add(1);
@@ -1074,6 +1209,9 @@ impl Session {
         d.selection = g.selection;
         d.undo.truncate(g.start);
         d.redo = g.redo;
+        // The structural ops the group's edits logged go with the edits: a kept op would make
+        // the replica insert a line the workbook no longer has.
+        d.struct_log.truncate(g.struct_ops);
         d.revision += 1;
         // The steps recorded while the group was open go with their edits (all of them when the
         // recording started inside the group).

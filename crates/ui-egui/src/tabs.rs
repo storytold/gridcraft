@@ -351,6 +351,14 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                         if ui.button(app.ui.language.tr("Select All Sheets")).clicked() {
                                             ui.close();
                                         }
+                                        ui.separator();
+                                        let plugin_items = crate::plugin_ui::menu_items(gridcraft_engine::plugin::MenuKind::SheetTab);
+                                        for item in &plugin_items {
+                                            if ui.button(item.label.as_str()).on_hover_text(&item.tooltip).clicked() {
+                                                crate::plugin_ui::run(app, item, json!({"sheet": i}));
+                                                ui.close();
+                                            }
+                                        }
                                     });
                                 }
                             });
@@ -423,6 +431,23 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     gridcraft_engine::Mode::Point => "Point",
                 };
                 text(ui, egui::RichText::new(app.ui.language.tr(mode)).font(theme::ui_font(12.5)).color(t.text_dim));
+                // Where a plugin opened the workbook from (protocol 1.2 `open.label`).
+                if let Some(label) = app.session.active().and_then(|d| app.doc_labels.get(&d.uid)) {
+                    ui.add_space(12.0);
+                    text(ui, egui::RichText::new(label).font(theme::ui_font(12.5)).color(t.text_dim));
+                }
+                // A live session: its state and the people in it.
+                crate::collab_ui::status(app, ui);
+                // A plugin's answer to a document event, for 10 seconds.
+                if let Some((message, at)) = &app.status_message {
+                    if crate::now_ms() - at < 10_000.0 {
+                        ui.add_space(12.0);
+                        text(ui, egui::RichText::new(message).font(theme::ui_font(12.5)).color(t.text_dim));
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                    } else {
+                        app.status_message = None;
+                    }
+                }
                 // F8 / Shift+F8 selection mode.
                 if let Some(label) = app.grid.selection_mode.status_text() {
                     ui.add_space(12.0);

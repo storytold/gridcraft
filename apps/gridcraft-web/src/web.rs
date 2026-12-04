@@ -42,7 +42,11 @@ pub fn start() {
         // there is no parent, so that URL on its own stays the normal app with downloads.
         // `data-host="page"` on the canvas opts a page in instead: it runs GridCraft in its own
         // document and talks over DOM `CustomEvent`s on the canvas.
-        let bridge = crate::host::Bridge::detect(&canvas);
+        // `#craft-live=1&…`: the live editor of Nextcloud Office, framed by craft-live (`live`).
+        // It says hello to the shell at once, before the interface starts. A craft-live frame
+        // doesn't also talk to a host page.
+        let live = crate::live::detect().map(crate::live::Live::new);
+        let bridge = if live.is_none() { crate::host::Bridge::detect(&canvas) } else { None };
         let app_bridge = bridge.clone();
         let result = eframe::WebRunner::new()
             .start(
@@ -52,8 +56,9 @@ pub fn start() {
                     gridcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
                     let inbox: Inbox = Inbox::default();
                     let mut session = Session::new();
-                    // In host mode the host sends the workbook to edit; no sample meanwhile.
-                    let q = if app_bridge.is_some() { String::new() } else { query() };
+                    // In host mode the host sends the workbook to edit, and in craft-live mode
+                    // the room gives it; no sample meanwhile.
+                    let q = if app_bridge.is_some() || live.is_some() { String::new() } else { query() };
                     if let Some(name) = q.split(['?', '&']).find_map(|kv| kv.strip_prefix("sample=")) {
                         let _ = session.execute("file.new", serde_json::json!({"sample": name}));
                     } else if q.contains("sample") {
@@ -62,6 +67,9 @@ pub fn start() {
                     let mut services = services(inbox.clone(), cc.egui_ctx.clone());
                     if let Some(bridge) = &app_bridge {
                         bridge.connect(&mut services, inbox.clone(), cc.egui_ctx.clone());
+                    }
+                    if let Some(live) = &live {
+                        live.connect(&mut services, cc.egui_ctx.clone());
                     }
                     let mut app = SheetApp::new(session, services);
                     app.ui.system_theme = true;
@@ -92,6 +100,10 @@ pub fn start() {
                     let (stored_ui, stored_prefs) = (stored(crate::prefs::UI_KEY), stored(crate::prefs::PREFS_KEY));
                     crate::prefs::restore(&mut app, stored_ui.as_deref(), stored_prefs.as_deref());
                     let mut prefs = crate::prefs::PrefsSync::new(stored_ui, stored_prefs);
+                    // Nextcloud's language wins in craft-live mode.
+                    if let Some(lang) = live.as_ref().and_then(crate::live::Live::language) {
+                        app.ui.language = lang;
+                    }
                     SheetApp::setup_context_for_language(&cc.egui_ctx, false, app.ui.language);
                     if let Some(bridge) = &app_bridge {
                         prefs.keep_user_name(app.session.prefs.user_name.clone());
@@ -101,7 +113,7 @@ pub fn start() {
                         bridge.post_ready();
                     }
                     crate::api::install(&mut app, cc.egui_ctx.clone());
-                    Ok(Box::new(WebShell { app, inbox, bridge: app_bridge, prefs }))
+                    Ok(Box::new(WebShell { app, inbox, bridge: app_bridge, prefs, live }))
                 }),
             )
             .await;
@@ -130,6 +142,7 @@ struct WebShell {
     inbox: Inbox,
     bridge: Option<crate::host::Bridge>,
     prefs: crate::prefs::PrefsSync,
+    live: Option<crate::live::Live>,
 }
 
 fn local_storage() -> Option<web_sys::Storage> {
@@ -186,6 +199,9 @@ impl eframe::App for WebShell {
         self.app.ui(ui);
         if let Some(bridge) = &self.bridge {
             bridge.sync(&mut self.app);
+        }
+        if let Some(live) = &mut self.live {
+            live.frame(&mut self.app);
         }
     }
 }

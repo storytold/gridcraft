@@ -42,6 +42,7 @@ fn kept_cf(app: &mut SheetApp, wb: &Workbook, si: usize) -> CfCache {
     }
 }
 
+#[allow(clippy::cognitive_complexity)] // The frame's layers (scrollbars, cells, overlays) are painted in one pass.
 pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     let available = ui.available_rect_before_wrap();
@@ -199,6 +200,9 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
             &mut cf,
         )
     };
+    if geo.paper.is_none() {
+        crate::collab_ui::paint_remote_tags(&painter, &geo, sh, app, &quads);
+    }
     app.grid.cf = cf_sheet.map(|s| (s, cf));
     // Objects above cells. A hidden object can't stay selected: Delete or the Format pane would act
     // on something the user can't see.
@@ -300,7 +304,7 @@ fn selection_outline(
 
 impl<F: Fn(&mut SheetApp, egui::Vec2) -> Geo> ActiveCellVisibility<'_, F> {
     fn update(&mut self, view: &mut crate::SheetView, geo: &mut Geo) {
-        if !self.app.grid.ensure_visible {
+        if !self.app.grid.ensure_visible && self.app.grid.reveal.is_none() {
             return;
         }
         let app = &mut *self.app;
@@ -314,7 +318,10 @@ impl<F: Fn(&mut SheetApp, egui::Vec2) -> Geo> ActiveCellVisibility<'_, F> {
         let moving = std::mem::take(&mut app.grid.reveal_moving_end);
         let cell = if moving { sel.moving_end() } else { sel.active };
         let from = app.grid.reveal_from.take();
-        let target = app.editor.as_ref().and_then(|e| e.point_cell).unwrap_or(cell);
+        let target = match app.grid.reveal.take() {
+            Some(cell) => cell,
+            None => app.editor.as_ref().and_then(|e| e.point_cell).unwrap_or(cell),
+        };
         // A whole column's moving end sits on the sheet's last row (a whole row's on its last
         // column): when an extension moves it only across, the view keeps its place the other way.
         // An extension that reaches the last row itself (Ctrl+Shift+Down past the data) still
@@ -468,6 +475,7 @@ fn paint_panes(input: PanesInput<'_>, cf: &mut CfCache) -> Vec<PaneQuad> {
             active_row,
         });
         paint_selection(SelectionPaintInput { painter: &p, geo, sheet: sh, selection: sel, outline, tokens: t, app, rows: *rows, cols: *cols });
+        crate::collab_ui::paint_remote(&p, geo, sh, app, *rows, *cols);
     }
     // Freeze lines.
     if geo.fr > 0 {

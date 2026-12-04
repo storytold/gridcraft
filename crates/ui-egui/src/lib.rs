@@ -22,12 +22,15 @@ mod cell_pictures;
 pub mod channel;
 mod chartcache;
 pub mod chartview;
+pub mod chat_ui;
 pub mod code_editor;
+pub mod collab_ui;
 mod combo_menu;
 pub mod control;
 pub mod control_ui;
 mod craft_fonts_policy;
 pub mod credits;
+pub mod developer_ui;
 pub mod dialogs;
 pub mod dnd;
 #[cfg(not(target_arch = "wasm32"))]
@@ -50,10 +53,12 @@ pub mod keytips;
 pub mod macro_editor;
 pub mod macro_ui;
 pub mod objects;
+pub mod office_pane;
 pub mod outline;
 pub mod panes;
 pub mod paper_view;
 pub mod pivot_pane;
+pub mod plugin_ui;
 pub mod printing;
 pub mod quick_analysis;
 pub mod ribbon;
@@ -242,6 +247,16 @@ pub struct Perf {
     last: f64,
 }
 
+/// A live session the hosting page runs (craft-live in Nextcloud): the session's popover shows
+/// its name for the transport and its lines, and has no Leave (the host owns the session).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HostSession {
+    /// In place of the transport's name ("Nextcloud").
+    pub label: String,
+    /// The file, the person, the saved state, the connection.
+    pub lines: Vec<String>,
+}
+
 pub struct SheetApp {
     pub session: Session,
     pub ui: UiState,
@@ -261,6 +276,37 @@ pub struct SheetApp {
     pub notice: Option<Notice>,
     pub services: Services,
     pub printing: printing::State,
+    /// Installing a plugin from GitHub (File › Options › Add-ins, Automate › Add-ins).
+    pub plugin_install: plugin_ui::Install,
+    /// Office add-ins' open task panes.
+    pub office: office_pane::Panes,
+    /// The Developer tab's windows (Macros, Visual Basic, Macro Security).
+    pub dev: developer_ui::DevState,
+    /// A plugin command's dialog (protocol 1.2).
+    pub plugin_dialog: Option<plugin_ui::DialogState>,
+    /// Where documents opened by a plugin come from (`open.label`), by document uid: shown in the
+    /// status bar.
+    pub doc_labels: HashMap<u64, String>,
+    /// A message for the status bar (a plugin's answer to a document event) and when it came.
+    pub status_message: Option<(String, f64)>,
+    /// Cells others changed in a live session, highlighted briefly: (document uid, sheet, cell, when).
+    pub collab_highlights: Vec<(u64, usize, gridcraft_engine::core::CellRef, f64)>,
+    /// When the live sessions' state was last kept for recovery.
+    pub collab_recovery_at: f64,
+    /// Invitation links transports gave for rooms (room id → link), for Share › Copy invitation.
+    pub collab_invites: std::collections::HashMap<String, String>,
+    /// A person's selection flashing after a click on their circle in the title bar.
+    pub collab_flash: Option<collab_ui::Flash>,
+    /// When each person in the live session last moved their selection (awareness client id →
+    /// where and when), so their name tag fades after a while.
+    pub collab_moved: HashMap<u64, collab_ui::Moved>,
+    /// The document chat's pane and title-bar button (draft, unread counts, the mention flash).
+    pub chat: chat_ui::ChatState,
+    /// The chat's composer (draft, reply target, the message being edited): per window, so a
+    /// draft doesn't carry over when another workbook becomes active.
+    pub chat_composer: chat_ui::ChatComposer,
+    /// The hosting page's live session, when it runs one (craft-live).
+    pub host_session: Option<HostSession>,
     print_feedback_seen: Option<printing::Feedback>,
     /// Synthetic input from agents, one batch per step (drags need several steps).
     pub synthetic: std::collections::VecDeque<Vec<egui::Event>>,

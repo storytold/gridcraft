@@ -298,6 +298,7 @@ impl Dialog {
         Dialog { save: Some(pending), ..Dialog::custom("saveLoss", "Save Workbook", json!({})) }
     }
 
+    #[allow(clippy::cognitive_complexity)] // One match fills every dialog from its parameters; splitting it would scatter the field names.
     pub fn open(app: &mut SheetApp, name: &str, params: Json) -> Option<Dialog> {
         let sel = app.session.active().map(|d| d.selection.current().a1()).unwrap_or_default();
         let active = app.session.active().map(|d| d.selection.active.a1()).unwrap_or_default();
@@ -842,6 +843,12 @@ impl Dialog {
                 ],
                 json!({"groupBy": "A", "function": "sum"}),
             ),
+            "collabShare" => {
+                // Drawn by `collab_ui::share_dialog`; OK (Room name and key) runs `collab.join`.
+                let mode = params.get("mode").and_then(Json::as_str).unwrap_or("share").to_string();
+                let defaults = crate::collab_ui::share_defaults(app, &mode);
+                Dialog::form("collabShare", if mode == "join" { "Join Live Session" } else { "Share" }, "collab.join", vec![], defaults)
+            }
             "outlineSettings" => {
                 let (below, right) =
                     app.session.active().and_then(|d| d.wb.active().map(|s| (s.summary_below, s.summary_right))).unwrap_or((true, true));
@@ -1110,6 +1117,11 @@ impl Dialog {
                 )
             }
             "journal" => Dialog::custom("journal", "Action Journal", json!({})),
+            "addIns" => {
+                let mut d = Dialog::custom("addIns", "Add-ins", json!({"path": ""}));
+                d.result = app.session.run("plugins.list", json!({})).ok();
+                d
+            }
             "macros" => crate::macro_ui::open_dialog(app, &params),
             "recordMacro" => return crate::macro_ui::open_record(app, &params),
             "macroEditor" => return crate::macro_editor::open(app, &params),

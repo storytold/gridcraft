@@ -803,6 +803,36 @@ impl<'h> Evaluator<'h> {
 
     // ------------------------------------------------------------------ calls
 
+    /// Calls a plugin's function with its arguments evaluated to values (a reference becomes the
+    /// array of its values).
+    fn external(&mut self, f: &dyn crate::external::ExternalFunction, args: &[Expr]) -> Ev {
+        if args.len() < f.min_args() || args.len() > f.max_args().min(255) {
+            return err(CellError::Value);
+        }
+        if f.volatile() {
+            self.host.note_volatile();
+        }
+        let mut values = Vec::with_capacity(args.len());
+        for a in args {
+            let v = match self.eval(a) {
+                Ev::R(areas) if areas.len() > 1 => {
+                    let mut vals = Vec::new();
+                    for ar in &areas {
+                        match self.area_value(ar) {
+                            Value::Array(a) => vals.extend(a.data.iter().cloned()),
+                            v => vals.push(v),
+                        }
+                    }
+                    Value::from(Array::row(vals))
+                }
+                Ev::L(_) => Value::Error(CellError::Value),
+                ev => self.deref(ev),
+            };
+            values.push(v);
+        }
+        Ev::V(f.call(&values))
+    }
+
     fn arg_ev(&mut self, args: &[Expr], i: usize) -> Option<Ev> {
         args.get(i).map(|e| self.eval(e))
     }

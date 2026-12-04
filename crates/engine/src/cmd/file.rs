@@ -12,7 +12,7 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "file.new", "New Workbook", ["File"], Some("Cmd+N"), "{sample?: \"budget\"|\"sales\"|\"grades\"}", always, new_workbook),
         cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook, {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
-        cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
+        cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?, autosave?} → {path, bytes, renamedFrom, warnings?: what the format could not keep}. xlsx by default; .csv/.tsv/.json/.html/.pdf by extension; a workbook with macros saves as .xlsm (.xltx as .xltm). Plugins hear of the save (documentSaved) unless `autosave` is true", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
         cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
         cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{force?: bool, document?: bool} (closes the active window, or with `document` the workbook and all its windows; the workbook closes with its last window)", has_doc, close),
@@ -102,7 +102,8 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
         s.close_document(0);
     }
     // Someone else may have made the file: its active content asks before it runs.
-    let mut doc = DocState::new(wb, path, title, crate::Trust::FromFile);
+    // Its formulas are calculated after plugins heard of it (protocol 2.2, below).
+    let mut doc = DocState::unsettled(wb, path, title, crate::Trust::FromFile);
     if read_only {
         doc.read_only_source = str_param(p, "path").map(str::to_string);
     }
@@ -110,6 +111,13 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
         doc.content_kind = Some(crate::io::FileKind::Xlsx);
     }
     let i = s.add_document(doc);
+    // Protocol 1.2/2.2: plugins hear of a file opened, and answer, before its first calculation,
+    // so one that decides per workbook what its functions may do (trust) knows of it first.
+    if let Some(path) = str_param(p, "path") {
+        let id = s.doc()?.session_id();
+        super::plugins::emit_opened_before_calc(path, &id);
+    }
+    s.doc_mut()?.settle();
     // The decrypted-workbook notice is for the info bar, not a message box.
     let shown: Vec<&str> = warnings.iter().map(String::as_str).filter(|w| *w != crate::io::DECRYPTED_NOTICE).collect();
     if !shown.is_empty() {
@@ -149,6 +157,24 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     if std::path::Path::new(&path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         return super::print::export_pdf(s, &json!({"path": path}));
     }
+    // Macros need a macro-enabled format: Book.xlsx is saved as Book.xlsm (the .xlsx is left alone).
+    let asked = path.clone();
+    let path = crate::io::macro_enabled_path(&s.doc()?.wb, &asked).unwrap_or(path);
+    if path != asked {
+        let name = |p: &str| std::path::Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p).to_string();
+        s.ui_requests.push(crate::UiRequest::Message(format!(
+            "This workbook has macros, which a {} file can't hold, so it was saved as {}.",
+            std::path::Path::new(&asked).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase(),
+            name(&path)
+        )));
+        // The redirected target may be an unrelated file the user never named: never replace it
+        // silently.
+        let own = s.active().and_then(|d| d.path.clone());
+        if std::path::Path::new(&path).exists() && !own.as_deref().is_some_and(|own| same_file(own, &path)) {
+            let name = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or(&path).to_string();
+            return Err(bad("file.save", format!("{name} already exists. Save As to another file, or delete it first.")));
+        }
+    }
     let d = s.doc_mut()?;
     // Relative paths to linked workbooks are rewritten for the new folder.
     let kind = save_kind(d, &path);
@@ -181,7 +207,14 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     if distinct_notice {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }
-    Ok(json!({"path": path, "bytes": bytes.len()}))
+    let renamed = (path != asked).then_some(asked);
+    // Protocol 1.2: plugins hear of a save the user (or a caller) made, not of an automatic one.
+    if !bool_param(p, "autosave").unwrap_or(false) {
+        let format = std::path::Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_string();
+        let id = s.doc()?.session_id();
+        super::plugins::emit(gridcraft_plugin::events::DOCUMENT_SAVED, &path, Some(&format), Some(&id));
+    }
+    Ok(json!({"path": path, "bytes": bytes.len(), "renamedFrom": renamed}))
 }
 
 /// The format saving `d` at `path` writes: the document's own file keeps the format its content
@@ -218,8 +251,13 @@ fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
-    let fmt = str_param(p, "format").unwrap_or("xlsx");
     let d = s.doc()?;
+    // A workbook with macros downloads as .xlsm.
+    let asked = str_param(p, "format").unwrap_or("xlsx");
+    let fmt = crate::io::macro_enabled_path(&d.wb, &format!("x.{asked}"))
+        .and_then(|p| p.strip_prefix("x.").map(str::to_string))
+        .unwrap_or_else(|| asked.to_string());
+    let fmt = fmt.as_str();
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
     // The file name goes into a PivotChart's link to its PivotTable.
     let bytes = crate::io::save_bytes(&d.wb, &name)?;
@@ -246,7 +284,12 @@ fn close(s: &mut Session, p: &Json) -> Result<Json> {
         return Ok(json!({"closed": false, "dirty": true}));
     }
     let i = s.active_index();
+    let path = d.path.clone();
+    let id = d.session_id();
     s.close_document(i);
+    if let Some(path) = path {
+        super::plugins::emit(gridcraft_plugin::events::DOCUMENT_CLOSED, &path, None, Some(&id));
+    }
     Ok(json!({"closed": true}))
 }
 

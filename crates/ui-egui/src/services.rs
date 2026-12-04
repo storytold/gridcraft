@@ -44,6 +44,12 @@ pub struct Services {
     /// Web: hand PDF bytes to the browser's print flow directly (no download,
     /// no intermediate file) — opens the system print dialog on that PDF.
     pub print: Option<PrintPdf>,
+    /// Desktop: the web view Office add-ins' task panes show in.
+    pub office: Option<Box<dyn crate::office_pane::OfficeHost>>,
+    /// The page hosting GridCraft closes the document (craft-live inside Nextcloud, which shows
+    /// no close button of its own): the title bar gets a Close button, and File › Close calls
+    /// this instead of closing the workbook.
+    pub close: Option<Box<dyn Fn()>>,
 }
 
 /// Shared queue of files read asynchronously (browser file picker, drag and drop).

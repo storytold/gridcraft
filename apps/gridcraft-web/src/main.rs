@@ -19,6 +19,9 @@
 //! `?chrome=none|notitlebar|nofiletab` leaves the title bar and/or the File tab undrawn for a host
 //! that embeds the sheet in its own window (see `Chrome`). Preferences (theme, interface size,
 //! editing options…) are kept in `localStorage` (`prefs`).
+//!
+//! URL fragment `#craft-live=1&ws=…&room=…&token=…` (craft-live's embed contract): the live
+//! spreadsheet editor of Nextcloud Office, framed by craft-live (`live`).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -29,6 +32,8 @@ mod host;
 mod host_save;
 #[cfg(any(target_arch = "wasm32", test))]
 mod hostmode;
+#[cfg(target_arch = "wasm32")]
+mod live;
 #[cfg(any(target_arch = "wasm32", test))]
 mod prefs;
 #[cfg(target_arch = "wasm32")]

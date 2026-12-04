@@ -275,6 +275,9 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
         Some(Json::Bool(b)) => *b,
         Some(other) => return Err(bad("range.setValues", format!("parse {other}: true or false"))),
     };
+    // `literal: true` is the older spelling of `parse: false`; it also keeps a leading `=` as
+    // text instead of entering a formula.
+    let literal = bool_param(p, "literal").unwrap_or(false);
     if rows.len() > MAX_ROWS as usize {
         return Err(bad("range.setValues", "too many rows"));
     }
@@ -309,7 +312,7 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                     // Text as given: no date or number reading, and a leading `'` is part of the
                     // text rather than the marker that makes it text. A formula is still a
                     // formula, which is what the ticket asks for and what `=` means in a cell.
-                    Json::String(text) if !parse && !text.starts_with('=') => {
+                    Json::String(text) if (literal || !parse) && (literal || !text.starts_with('=')) => {
                         if text.is_empty() {
                             // An empty string clears the cell, as `null` and the default path do:
                             // an empty text cell is not blank, and a script clearing cells with

@@ -302,11 +302,19 @@ impl<'h> Evaluator<'h> {
     pub(super) fn builtin(&mut self, name: &str, args: &[Expr]) -> Ev {
         let Some(spec) = gridcraft_functions::lookup(name) else {
             // A defined name holding a LAMBDA, or a LET-bound lambda.
-            return match self.name(name) {
-                Ev::L(l) => self.apply_lambda(&l, args),
-                Ev::V(Value::Error(x)) => err(x),
-                _ => err(CellError::Name),
-            };
+            match self.name(name) {
+                Ev::L(l) => return self.apply_lambda(&l, args),
+                // An absent name still reaches the plugin lookup below; an error an existing
+                // name produces is the call's own answer.
+                Ev::V(Value::Error(CellError::Name)) => {}
+                Ev::V(Value::Error(x)) => return err(x),
+                _ => {}
+            }
+            // A function a plugin provides.
+            if let Some(f) = crate::external::get(name) {
+                return self.external(f.as_ref(), args);
+            }
+            return err(CellError::Name);
         };
         if args.len() < spec.min_args || args.len() > spec.max_args {
             return err(CellError::Value);

@@ -26,6 +26,9 @@ gridcraft-engine = { path = "crates/engine" }
 gridcraft-ui-egui = { path = "crates/ui-egui" }
 gridcraft-mcp = { path = "crates/mcp" }
 gridcraft-pdf = { path = "crates/pdf" }
+gridcraft-plugin = { path = "crates/plugin" }
+gridcraft-office-js = { path = "crates/office-js" }
+gridcraft-collab = { path = "crates/collab" }
 gridcraft-math = { path = "crates/math" }
 # Every craft-libs crate (craft-update, craft-window and the file-format crates here, craft-ui in
 # ui-egui, craft-print in the app, craft-web-api and craft-web-host in the web app) comes from one

@@ -24,6 +24,8 @@ mod logging;
 #[cfg(target_os = "macos")]
 mod native_menu;
 mod nightly_session;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod office_web;
 mod opener;
 mod print;
 mod process_identity;
@@ -82,6 +84,11 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         gridcraft_ui_egui::framework::before_ui(ui.ctx(), &*frame);
         self.windows.show(&mut self.app, ui);
+        // Office add-ins' task panes: their web views follow the panes drawn this frame.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        office_web::flush(frame);
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let _ = frame;
     }
     fn on_exit(&mut self) {
         print::finish_pending_jobs();
@@ -95,6 +102,8 @@ impl eframe::App for App {
         // and on macOS AppKit's terminate ends the process right after it, so nothing after
         // `eframe::run_native` can run there. `finish_once` makes the later call a no-op.
         nightly_session::finish_once(&self.nightly, self.nightly_notice_shown);
+        // Plugins that asked hear that the open workbooks close (best effort, at most 5 s).
+        gridcraft_engine::cmd::plugins::quitting(&self.app.session);
         // macOS (#117): end the process here, before eframe tears the window down. AccessKit's
         // macOS adapter subclasses the window's content view and restores its class on teardown;
         // AppKit's Touch Bar support observes that view (KVO), so in the next display cycle
@@ -356,6 +365,7 @@ struct DesktopArgs {
     control_token: Option<String>,
     sample: Option<String>,
     files: Vec<String>,
+    plugin_dirs: Vec<std::path::PathBuf>,
 }
 
 fn desktop_args(args: &[String], control_port: Option<u16>, control_token: Option<String>) -> DesktopArgs {
@@ -378,6 +388,12 @@ fn desktop_args(args: &[String], control_port: Option<u16>, control_token: Optio
             "--sample" => {
                 i += 1;
                 parsed.sample = Some(args.get(i).cloned().unwrap_or_else(|| "sales".into()));
+            }
+            "--plugin" => {
+                i += 1;
+                if let Some(d) = args.get(i) {
+                    parsed.plugin_dirs.push(d.into());
+                }
             }
             a if a.starts_with("-psn_") => {}
             a => parsed.files.push(a.to_string()),
@@ -480,7 +496,23 @@ fn main() -> eframe::Result<()> {
             None => logger.no_file(),
         }
     }
+    // Plugins: GRIDCRAFT_PLUGIN_PATH, `--plugin DIR`, then `plugins` in the settings folder. Each
+    // process starts when one of its functions or commands is first used.
+    let mut plugin_dirs = parsed.plugin_dirs.clone();
+    if let Some(dir) = config_dir().filter(|_| prefs_enabled()) {
+        plugin_dirs.push(dir.join("plugins"));
+        // Where File › Options › Add-ins installs plugins from GitHub.
+        gridcraft_engine::plugin::install::set_install_dir(Some(dir.join("plugins")));
+    }
+    for (dir, r) in gridcraft_engine::plugin::autoload(&plugin_dirs) {
+        match r {
+            Ok(id) => log::info!("plugin {id} from {}", dir.display()),
+            Err(e) => log::warn!("plugin {}: {e}", dir.display()),
+        }
+    }
     let mut session = Session::new();
+    // Live sessions keep their room's state here, so a crash and rejoin merges.
+    session.collab.recovery_dir = config_dir().filter(|_| prefs_enabled()).map(|d| d.join("recovery"));
     if let Some(s) = &sample
         && let Err(e) = session.execute("file.new", json!({"sample": s}))
     {
@@ -494,6 +526,7 @@ fn main() -> eframe::Result<()> {
         app.start_update_check();
     }
     load_prefs(&mut app);
+    gridcraft_engine::cmd::plugins::apply_prefs(&app.session.prefs);
     // Stamp the startup workbook's author from the persisted user name.
     if app.session.documents().is_empty() {
         app.session.new_workbook();

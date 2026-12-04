@@ -354,10 +354,14 @@ impl PassHost<'_> {
         }
         let expr = std::sync::Arc::clone(expr);
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
+        // Explicit blanks from an add-in function are this formula's own (dependencies evaluated
+        // meanwhile keep theirs).
+        let outer_blanks = crate::external::swap_blanks(false);
         let v = {
             let mut ev = Evaluator::new(self, k.0, k.1);
             ev.value_root(&expr)
         };
+        let blanks = crate::external::swap_blanks(outer_blanks);
         let out_of_stack = std::mem::replace(&mut self.out_of_stack, outer_out_of_stack);
         if out_of_stack && self.depth > 1 && self.suspend.is_none() {
             // It ran out of the stack left below the formulas that read it: it is calculated
@@ -403,7 +407,10 @@ impl PassHost<'_> {
         // A blank cell shows as 0 in a formula's result, inside an array as well (`=A1:A3`,
         // FILTER or SORT of a range with blanks). GROUPBY and PIVOTBY lay out blank cells
         // of their own, which stay blank.
-        let keep_blanks = matches!(&*expr, Expr::Call(n, _) if matches!(n.as_str(), "GROUPBY" | "PIVOTBY"));
+        // So do add-in functions that return explicit blanks (plugin protocol 2.2's `{"empty": true}`),
+        // when the formula is the call itself.
+        let blank_call = blanks && matches!(&*expr, Expr::Call(n, _) if crate::external::get(n).is_some());
+        let keep_blanks = blank_call || matches!(&*expr, Expr::Call(n, _) if matches!(n.as_str(), "GROUPBY" | "PIVOTBY"));
         let v = match v {
             Value::Array(a) => {
                 let a = if keep_blanks || !a.data.iter().any(|x| matches!(x, Value::Empty)) {
@@ -437,7 +444,7 @@ impl PassHost<'_> {
                 self.spills.insert(k, a.clone());
                 a.data.first().cloned().unwrap_or_default()
             }
-            Value::Empty => Value::Number(0.0),
+            Value::Empty if !blank_call => Value::Number(0.0),
             v @ Value::Number(_) => match self.precision.as_mut() {
                 Some(p) => p.round_value(self.wb, k.0, k.1, v),
                 None => v,

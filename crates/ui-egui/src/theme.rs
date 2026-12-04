@@ -89,6 +89,9 @@ pub struct Tokens {
     pub notice_warn_border: Color32,
     pub notice_info_bg: Color32,
     pub notice_info_border: Color32,
+    /// A live session's state in the title bar: online, and connecting or joining.
+    pub presence_online: Color32,
+    pub presence_connecting: Color32,
     /// Text and glyphs drawn on an `accent` fill (primary buttons, switched-on toggles).
     pub on_accent: Color32,
     /// The category palette, indexed by [`Cat`]: the coloured parts of icons, gallery highlights.
@@ -256,6 +259,8 @@ impl Tokens {
             notice_warn_border: pick(dark, Color32::from_rgb(0xF0, 0xC3, 0x6E), Color32::from_rgb(0x7A, 0x67, 0x30)),
             notice_info_bg: pick(dark, Color32::from_rgb(0xEA, 0xF2, 0xFB), Color32::from_rgb(0x24, 0x33, 0x44)),
             notice_info_border: pick(dark, Color32::from_rgb(0xB9, 0xD2, 0xEC), Color32::from_rgb(0x3B, 0x55, 0x72)),
+            presence_online: Color32::from_rgb(0x5C, 0xC5, 0x87),
+            presence_connecting: Color32::from_rgb(0xE8, 0xB3, 0x41),
             on_accent: pick(dark, Color32::WHITE, rgb(0x0F2A1A)),
             cat: pick(
                 dark,

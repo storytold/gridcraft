@@ -7,8 +7,8 @@ use super::state::{AfterSave, NoticeKind, OpenWindow, PendingSave, SaveAnswer, S
 use super::updates_ui;
 use super::{
     CellRef, HashMap, INTERFACE_SCALE_MAX, INTERFACE_SCALE_MIN, Json, Notice, Perf, RangeRef, Session, SheetApp, UiRequest, UiState, backstage,
-    clamp_interface_scale, clean_error, control, desktop_theme, dialogs, editor, floating_pictures, formula_bar, formula_locale, grid, i18n, json,
-    keytips, macro_ui, panes, pivot_pane, printing, ribbon, tabs, text_box, theme, widgets,
+    chat_ui, clamp_interface_scale, clean_error, collab_ui, control, desktop_theme, developer_ui, dialogs, editor, floating_pictures, formula_bar,
+    formula_locale, grid, i18n, json, keytips, macro_ui, office_pane, panes, pivot_pane, plugin_ui, printing, ribbon, tabs, text_box, theme, widgets,
 };
 
 mod clipboard;
@@ -42,6 +42,20 @@ impl SheetApp {
             notice: None,
             services,
             printing: Default::default(),
+            plugin_install: Default::default(),
+            office: Default::default(),
+            dev: Default::default(),
+            plugin_dialog: None,
+            doc_labels: HashMap::new(),
+            status_message: None,
+            collab_highlights: Vec::new(),
+            collab_recovery_at: 0.0,
+            collab_invites: Default::default(),
+            collab_flash: None,
+            collab_moved: HashMap::new(),
+            chat: Default::default(),
+            chat_composer: Default::default(),
+            host_session: None,
             print_feedback_seen: None,
             synthetic: Default::default(),
             ctrl_wheel: false,
@@ -209,6 +223,10 @@ impl SheetApp {
         // shown); any other window's request was dropped before it.
         self.ui.keytip_invoke = self.ui.keytip_invoke_next.take();
         text_box::before_ui(self, &ctx);
+        plugin_ui::poll_install(self, &ctx);
+        plugin_ui::poll_events(self, &ctx);
+        collab_ui::pump(self, &ctx);
+        office_pane::pump(self);
         // Another window came forward without going through a command (which settles drafts
         // first): the draft goes into its own window instead of floating over this one. If its
         // workbook refuses it, its window comes back to the front with the draft open.
@@ -231,9 +249,11 @@ impl SheetApp {
         }
         if self.backstage.is_some() {
             // File tab: the Backstage view replaces everything below the title bar.
+            office_pane::covered(self);
             backstage::show(self, ui);
         } else {
             ribbon::show(self, ui);
+            developer_ui::notice(self);
             widgets::notice_bar(self, ui);
             // Python mode edits only in the formula bar: it shows while a Python edit is open,
             // also when the preference hides it.
@@ -245,6 +265,7 @@ impl SheetApp {
             }
             tabs::sheet_tabs(self, ui);
             pivot_pane::show(self, ui);
+            office_pane::show(self, ui);
             panes::show(self, ui);
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.grid_bg)).show(ui, |ui| {
                 let g0 = now_ms();
@@ -259,6 +280,8 @@ impl SheetApp {
             widgets::message_box(self, &ctx);
         }
         dialogs::show(self, &ctx);
+        plugin_ui::dialog_window(self, &ctx);
+        developer_ui::windows(self, &ctx);
         macro_ui::forget_closed_editor(self);
         macro_ui::question_box(self, &ctx);
         if !had_message {

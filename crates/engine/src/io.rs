@@ -534,6 +534,23 @@ fn set_first_sheet_name(wb: &mut Workbook, stem: &str) {
     }
 }
 
+/// Where a workbook with macros goes instead of `path`: an `.xlsx` can't hold a VBA project, so
+/// it becomes an `.xlsm` (a template `.xltx`, an `.xltm`), as Excel's macro-enabled formats.
+/// `None` when `path` is fine as it is.
+pub fn macro_enabled_path(wb: &Workbook, path: &str) -> Option<String> {
+    wb.vba_project.as_ref()?;
+    let p = std::path::Path::new(path);
+    let ext = p.extension().and_then(|e| e.to_str())?;
+    let to = match ext.to_ascii_lowercase().as_str() {
+        "xlsx" => "xlsm",
+        "xltx" => "xltm",
+        _ => return None,
+    };
+    // The same case as the name had (BOOK.XLSX → BOOK.XLSM).
+    let to = if ext.chars().all(|c| c.is_ascii_uppercase()) { to.to_ascii_uppercase() } else { to.to_string() };
+    Some(p.with_extension(to).to_string_lossy().into_owned())
+}
+
 /// Encodes a workbook in the format chosen by `path`'s extension.
 pub fn save_bytes(wb: &Workbook, path: &str) -> Result<Vec<u8>> {
     // An unknown or missing extension is refused rather than written as an XLSX under that name:
@@ -580,6 +597,43 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
 
 /// [`save_bytes`] for the file at `path`: relative paths to linked workbooks are rewritten for
 /// its folder, so they still name the same files.
+/// The workbook as a file in `format` (an extension such as `xlsx` or `ods`) for a live room's
+/// file (`collab/snapshot {file, format}`, craft-live's `save`): `(name, format written, bytes)`.
+/// GridCraft writes the Excel package kinds (`xlsx`, `xlsm`, `xltx`, `xltm`) as asked; any other
+/// format is written as `.xlsx` and reported so, and `name` gets the written format's extension.
+pub fn live_file_bytes(wb: &Workbook, name: &str, format: &str) -> Result<(String, String, Vec<u8>)> {
+    let asked = format.trim().trim_start_matches('.').to_ascii_lowercase();
+    // A workbook with a VBA project loses the project in a plain `.xlsx` (the writer round-trip
+    // omits it), so a macro-enabled kind is used wherever the destination accepts one, and a
+    // destination that doesn't fails the save before anything is uploaded. An explicit
+    // `.xlsm`/`.xltm` save is written as asked.
+    let written = if wb.vba_project.is_some() {
+        match asked.as_str() {
+            "xlsx" => "xlsm".to_string(),
+            "xltx" => "xltm".to_string(),
+            "xlsm" | "xltm" => asked.clone(),
+            _ => {
+                return Err(EngineError::Other(format!(
+                    "The workbook has macros, which a .{asked} file can't hold (the VBA project would be lost). Save it as .xlsm."
+                )));
+            }
+        }
+    } else if matches!(asked.as_str(), "xlsx" | "xlsm" | "xltx" | "xltm") {
+        asked
+    } else {
+        "xlsx".to_string()
+    };
+    let p = std::path::Path::new(name);
+    let stem = p.file_stem().and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty()).unwrap_or("Book");
+    let name = match p.extension().and_then(|e| e.to_str()) {
+        // The name's own spelling when it already says the format (BUDGET.XLSX).
+        Some(ext) if ext.eq_ignore_ascii_case(&written) => p.file_name().and_then(|n| n.to_str()).unwrap_or(stem).to_string(),
+        _ => format!("{stem}.{written}"),
+    };
+    let bytes = save_bytes_as(wb, &name, FileKind::from_path(&name).unwrap_or(FileKind::Xlsx))?;
+    Ok((name, written, bytes))
+}
+
 pub fn save_file_bytes(wb: &Workbook, path: &str) -> Result<Vec<u8>> {
     match source_dir(path).and_then(|f| gridcraft_xlsx::rebase_links(wb, &f)) {
         Some(rebased) => save_bytes(&rebased, path),

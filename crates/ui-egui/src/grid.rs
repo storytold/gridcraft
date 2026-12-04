@@ -321,6 +321,9 @@ pub struct GridState {
     /// extending), set only by those keys. A move from the scrolled rows or columns into the
     /// frozen ones scrolls them back to their top or left.
     pub reveal_from: Option<CellRef>,
+    /// Scroll to this cell once (someone else's selection in a live session) without moving the
+    /// selection.
+    pub reveal: Option<CellRef>,
     pub last_title: Option<String>,
     pub drag_select: bool,
     pub rect: Option<Rect>,

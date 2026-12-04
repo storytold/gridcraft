@@ -325,6 +325,12 @@ fn macros_are_saved_only_into_xlsm() {
     assert!(has_macros("book.xltm"), "a macro-enabled template keeps the VBA project");
     assert!(!has_macros("book.xltx"), "a macro-free template never carries a VBA project");
     assert!(wb.vba_project.is_some(), "the open workbook keeps its macros");
+    assert_eq!(macro_enabled_path(&wb, "/tmp/Budget.xlsx").as_deref(), Some("/tmp/Budget.xlsm"));
+    assert_eq!(macro_enabled_path(&wb, "BOOK.XLSX").as_deref(), Some("BOOK.XLSM"));
+    assert_eq!(macro_enabled_path(&wb, "plan.xltx").as_deref(), Some("plan.xltm"));
+    assert_eq!(macro_enabled_path(&wb, "book.xlsm"), None);
+    assert_eq!(macro_enabled_path(&wb, "book.csv"), None, "exports have no macros to keep");
+    assert_eq!(macro_enabled_path(&Workbook::new(), "book.xlsx"), None, "no macros, no change");
 }
 
 #[test]

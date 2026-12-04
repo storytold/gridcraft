@@ -298,10 +298,18 @@ pub struct Workbook {
     /// copy of the workbook (every edit's undo step) doesn't copy it.
     #[serde(default, with = "crate::b64::opt")]
     pub vba_project: Option<Arc<Vec<u8>>>,
+    /// The workbook's own ribbon tabs, groups and macro buttons (`customUI14.xml`). `None` = none,
+    /// or a richer customisation kept unchanged in `preserved`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ribbon: Option<crate::Ribbon>,
     /// Field separator of the CSV this workbook was read from, so saving it as CSV writes the same
     /// separator back (a `;` file stays a `;` file). `None` = not read from CSV: CSV saves use `,`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub csv_delimiter: Option<u8>,
+    /// The document chat (craft-collab `docs/chat.md`): saved in the file, shared in a live
+    /// session, never part of undo.
+    #[serde(default, skip_serializing_if = "chat_is_empty")]
+    pub chat: Arc<crate::chat::Chat>,
     /// GridCraft macros (typed command lists, not VBA), in the order the macro list shows them.
     /// The JSON format keeps them as this field; xlsx keeps them in hidden defined names.
     #[serde(default, skip_serializing_if = "crate::macros::Macros::is_empty", skip_deserializing)]
@@ -344,6 +352,10 @@ pub struct Workbook {
 
 fn is_all(s: &ShowObjects) -> bool {
     *s == ShowObjects::All
+}
+
+fn chat_is_empty(c: &Arc<crate::chat::Chat>) -> bool {
+    c.is_empty()
 }
 
 impl Default for Workbook {
@@ -636,7 +648,9 @@ impl Workbook {
             cell_styles: vec![],
             phonetics: vec![],
             vba_project: None,
+            ribbon: None,
             csv_delimiter: None,
+            chat: Arc::default(),
             macros: crate::macros::Macros::default(),
             macros_read: vec![],
             macros_unread: Arc::default(),

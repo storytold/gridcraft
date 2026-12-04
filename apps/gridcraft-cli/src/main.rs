@@ -14,6 +14,8 @@
 //! gridcraft-cli sandbox-check [--read PATH]... [--exec PATH]... [-- PROGRAM ARGS...]
 //! gridcraft-cli version | --version
 //! ```
+//!
+//! Any subcommand takes `--plugin DIR` (repeatable) to load plugins; so does `GRIDCRAFT_PLUGIN_PATH`.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
@@ -53,7 +55,9 @@ const USAGE: &str = "usage:
   gridcraft-cli send <port> <method> [json]
   gridcraft-cli sandbox-check [--read PATH]... [--exec PATH]... [-- PROGRAM ARGS...]
                      whether this system confines programs (no program: a confined self-test)
-  gridcraft-cli version";
+  gridcraft-cli version
+
+Any subcommand: --plugin DIR (repeatable) loads the plugin(s) in DIR; GRIDCRAFT_PLUGIN_PATH too.";
 
 /// stdout went away. A reader that stopped early (a closed pipe) ends the program quietly; any
 /// other write error is reported.
@@ -95,6 +99,19 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let (args, plugin_dirs) = match take_plugins(args) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("gridcraft-cli: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // Plugins named with --plugin, then those in GRIDCRAFT_PLUGIN_PATH. Each starts on first use.
+    for (dir, r) in gridcraft_engine::plugin::autoload(&plugin_dirs) {
+        if let Err(e) = r {
+            eprintln!("gridcraft-cli: plugin {}: {e}", dir.display());
+        }
+    }
     let rest = args.get(1..).unwrap_or_default();
     let r = match args.first().map(String::as_str) {
         Some("--version" | "-V" | "version") => {
@@ -119,6 +136,9 @@ fn main() -> ExitCode {
         Some(other) => Err(format!("unknown subcommand `{other}`\n{USAGE}")),
         None => Err(USAGE.to_string()),
     };
+    // Plugins that asked to hear of opens and saves get them before the process ends (each event
+    // has its own timeout; this waits only while one is on its way).
+    gridcraft_engine::plugin::events::wait_idle(std::time::Duration::from_secs(35));
     match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -129,6 +149,28 @@ fn main() -> ExitCode {
 }
 
 // ---------------------------------------------------------------- argument parsing
+
+/// Removes the global `--plugin DIR` options (any number, anywhere): the folders to load.
+fn take_plugins(args: Vec<String>) -> Result<(Vec<String>, Vec<std::path::PathBuf>), String> {
+    let (mut rest, mut dirs): (Vec<String>, Vec<std::path::PathBuf>) = (Vec::new(), Vec::new());
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if a == "--plugin" {
+            let dir = it.next().ok_or("--plugin needs a folder")?;
+            dirs.push(dir.into());
+        } else if let Some(dir) = a.strip_prefix("--plugin=") {
+            dirs.push(dir.into());
+        } else {
+            rest.push(a);
+        }
+    }
+    for d in &dirs {
+        if !d.exists() {
+            return Err(format!("--plugin {}: no such folder", d.display()));
+        }
+    }
+    Ok((rest, dirs))
+}
 
 /// Parsed arguments: positionals, `--flag value` options and boolean `--switch`es.
 struct Args {

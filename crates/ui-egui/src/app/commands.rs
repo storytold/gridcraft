@@ -1,6 +1,6 @@
 use super::{
-    INTERFACE_SCALE_MAX, INTERFACE_SCALE_MIN, Json, Notice, NoticeKind, SaveRequest, SheetApp, UiRequest, backstage, clamp_interface_scale,
-    clean_error, dialogs, formula_locale, i18n, json, now_ms, printing,
+    INTERFACE_SCALE_MAX, INTERFACE_SCALE_MIN, Json, Notice, NoticeKind, SaveRequest, SheetApp, UiRequest, backstage, chat_ui, clamp_interface_scale,
+    clean_error, developer_ui, dialogs, formula_locale, i18n, json, now_ms, office_pane, printing,
 };
 
 impl SheetApp {
@@ -51,11 +51,19 @@ impl SheetApp {
         }
         // The macro editor's unsaved draft is part of its workbook: closing the workbook asks
         // about it first, and goes on once the editor has closed. A close asked while it is
-        // asking waits for the answer, or is refused when it asks for a different close.
+        // asking waits for the answer, or is refused when it asks for a different close. This
+        // runs before the host's own close hook, so a hosted close can't discard the draft.
         if matches!(id, "file.close" | "window.close")
             && let Some(r) = crate::macro_editor::ask_before_closing(self, id, &params)
         {
             return r;
+        }
+        // The hosting page closes the document (craft-live: Nextcloud's editor goes away).
+        if id == "file.close"
+            && let Some(close) = &self.services.close
+        {
+            close();
+            return Ok(json!({"closedBy": "host"}));
         }
         let before = self.session.active_window();
         let zoom_from = matches!(id, "view.zoom" | "view.zoom100" | "view.zoomToSelection").then(|| crate::grid::Trace::key(self));
@@ -198,6 +206,13 @@ impl SheetApp {
     /// UI-only commands (dialogs, view toggles that aren't saved in the file).
     fn run_ui_command(&mut self, id: &str, p: &Json) -> Option<Result<Json, String>> {
         let r = match id {
+            "view.chat" => {
+                if self.session.active().is_none() {
+                    return Some(Err("no workbook open".into()));
+                }
+                let on = chat_ui::toggle(self, p.get("on").and_then(Json::as_bool));
+                Ok(json!({"on": on}))
+            }
             "ui.window.minimize" => {
                 self.viewport_commands.push(egui::ViewportCommand::Minimized(true));
                 Ok(Json::Null)
@@ -406,6 +421,8 @@ impl SheetApp {
                         f(&u);
                     }
                 }
+                UiRequest::OfficePane { plugin, title, url, pane } => office_pane::open(self, plugin, title, url, pane),
+                UiRequest::OfficeFunction { plugin, url, function, control } => office_pane::run_function(self, plugin, url, function, control),
             }
         }
         self.follow_open_draft();
@@ -455,6 +472,13 @@ impl SheetApp {
             return;
         }
         match name {
+            // The message bar's Enable Content (a workbook with macros).
+            "enableMacros" => {
+                self.run_or_alert("developer.enableMacros", json!({}));
+                self.notice = None;
+            }
+            "macrosVba" => developer_ui::open_macros(self),
+            "visualBasic" => developer_ui::open_editor(self, None),
             "open" => {
                 if let Some(start) = &self.services.open_async {
                     start();

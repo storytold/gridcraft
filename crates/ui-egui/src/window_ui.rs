@@ -8,7 +8,7 @@
 
 use gridcraft_engine::core::CellRef;
 
-use crate::{Notice, SheetApp, backstage, dialogs, editor, grid, keytips, text_box};
+use crate::{Notice, SheetApp, backstage, chat_ui, dialogs, editor, grid, keytips, text_box};
 
 /// One window's parked interface state (see the module docs).
 #[derive(Default)]
@@ -26,6 +26,8 @@ pub struct WindowUi {
     selected_object: Option<gridcraft_engine::model::ObjRef>,
     tab_run: Option<(u64, usize, u32, CellRef)>,
     open_switch_windows: bool,
+    /// The chat's draft, reply target and the message being edited.
+    chat_composer: chat_ui::ChatComposer,
     /// The ribbon tab this window shows. A contextual tab depends on this window's selection, so
     /// another window's frame must not reset it.
     ribbon_tab: String,
@@ -70,6 +72,7 @@ impl SheetApp {
             selected_object,
             tab_run,
             open_switch_windows,
+            chat_composer,
             ribbon_tab,
             mode,
             keytip_invoke_next,
@@ -87,6 +90,7 @@ impl SheetApp {
         std::mem::swap(&mut self.selected_object, selected_object);
         std::mem::swap(&mut self.tab_run, tab_run);
         std::mem::swap(&mut self.open_switch_windows, open_switch_windows);
+        std::mem::swap(&mut self.chat_composer, chat_composer);
         std::mem::swap(&mut self.ui.ribbon_tab, ribbon_tab);
         std::mem::swap(&mut self.session.mode, mode);
         std::mem::swap(&mut self.ui.keytip_invoke_next, keytip_invoke_next);

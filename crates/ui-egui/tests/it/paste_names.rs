@@ -82,6 +82,7 @@ fn the_control_channel_confirms_the_dialog_like_ok() {
         match handle(h.state_mut(), &ctx, method, &params) {
             Outcome::Done(v) => assert_eq!(v["ok"], json!(true), "{method}: {v}"),
             Outcome::Screenshot { .. } => panic!("{method} took a screenshot"),
+            Outcome::OfficeEval { .. } => panic!("{method} asked for an Office evaluation"),
         }
     }
     h.run_steps(2);
