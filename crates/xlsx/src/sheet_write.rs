@@ -383,6 +383,9 @@ fn write_sheet_extensions(s: &mut String, sheet: &Sheet, x14_cf: &str) {
     }
 }
 
+/// The sheet's notes and form controls drawing (its `<legacyDrawing>` relationship id), and the
+/// fragment written after it: the header and footer picture drawing, then the kept elements that
+/// follow them.
 fn write_sheet_notes_frag(
     sheet: &Sheet,
     si: usize,
@@ -390,6 +393,11 @@ fn write_sheet_notes_frag(
     rels: &mut Rels,
     out: &mut Out,
 ) -> (Option<String>, String) {
+    // Notes and form controls share one legacy VML drawing: notes need it for Excel to show them,
+    // and controls carry their `x:ClientData` there. Shape ids come from 1024-id blocks listed in
+    // the drawing's idmap (after the blocks kept header and footer drawings use), notes first, so
+    // a control's `shapeId` names its VML shape. Threaded comments also get a legacy note (its
+    // text with the replies as lines, for readers without threaded comments) linked by id.
     let mut controls = String::new();
     let legacy_rid = if !sheet.comments.is_empty() || !sheet.controls.is_empty() {
         let shapes = (sheet.comments.len() as u64).saturating_add(sheet.controls.len() as u64);
@@ -427,7 +435,10 @@ fn write_sheet_notes_frag(
     } else {
         kept.lone_vml(rels, out)
     };
-    (legacy_rid, kept.elements(&controls))
+    // Header and footer pictures (#1257): CT_Worksheet puts <legacyDrawingHF> right after
+    // <legacyDrawing>. Their shape block is the next free one, after this sheet's notes drawing.
+    let hf = crate::hf_pictures::write(sheet, si + 1, rels, out).unwrap_or_default();
+    (legacy_rid, format!("{hf}{}", kept.elements(&controls)))
 }
 
 fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut Rels, out: &mut Out) -> Option<String> {
