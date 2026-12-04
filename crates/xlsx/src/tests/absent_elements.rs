@@ -18,9 +18,15 @@ fn package(format_pr: &str, margins: &str) -> Vec<u8> {
 /// The package with its workbook and worksheet in the main namespace `ns`.
 fn package_in(format_pr: &str, margins: &str, ns: &str) -> Vec<u8> {
     let sheet = format!(r#"<?xml version="1.0"?><worksheet xmlns="{ns}">{format_pr}{SHEET_DATA}{margins}</worksheet>"#);
+    // A package is Strict when its root relationship to the workbook has the Strict type.
+    let root_rels = if ns.contains("purl.oclc.org") {
+        super::ROOT_RELS.replace("http://schemas.openxmlformats.org/officeDocument/2006", &["http:/", "/purl.oclc.org/ooxml/officeDocument"].concat())
+    } else {
+        super::ROOT_RELS.to_string()
+    };
     make_zip(&[
         ("[Content_Types].xml", super::CT.as_bytes()),
-        ("_rels/.rels", super::ROOT_RELS.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
         ("xl/workbook.xml", WORKBOOK.replace("http://schemas.openxmlformats.org/spreadsheetml/2006/main", ns).as_bytes()),
         ("xl/_rels/workbook.xml.rels", RELS.as_bytes()),
         ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
