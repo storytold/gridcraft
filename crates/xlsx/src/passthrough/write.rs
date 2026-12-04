@@ -44,7 +44,7 @@ impl KeptOut {
 
     /// A part name for a kept part: its original name when that can't collide with anything
     /// written, otherwise a fresh one in the same folder.
-    pub(super) fn claim(&mut self, original: &str) -> String {
+    pub(crate) fn claim(&mut self, original: &str) -> String {
         let lower = original.to_ascii_lowercase();
         let own = OWN_DIRS.iter().any(|d| lower.starts_with(d));
         if own && self.used.insert(lower) {
@@ -184,7 +184,17 @@ fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap)
         if !own.contains(&new) || !written.insert(new.clone()) {
             continue;
         }
-        out.part(&new, Some(&p.content_type), p.data.to_vec());
+        // The model database is found by extension, as Excel writes it (`Default
+        // Extension="data"`). Another `.data` part with a different content type keeps its own
+        // `Override`, because only one default per extension exists.
+        if p.content_type.eq_ignore_ascii_case(crate::pivot_model::CT_MODEL_DATA)
+            && new.to_ascii_lowercase().ends_with(".data")
+            && out.default_type("data", &p.content_type)
+        {
+            out.part(&new, None, p.data.to_vec());
+        } else {
+            out.part(&new, Some(&p.content_type), p.data.to_vec());
+        }
         if !p.dxfs.is_empty() || !p.num_fmts.is_empty() {
             let dxfs = p.dxfs.iter().map(|(old, s)| (*old, crate::styles::dxf_id(&mut out.dxfs, s))).collect();
             out.kept.patches.list.push((new.clone(), p.data.clone(), dxfs, p.num_fmts.clone()));
@@ -463,6 +473,19 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
             .filter_map(|part| xml::parse(&part.data).ok()?.attr_u32("cacheId"))
             .filter_map(|id| cache_of_id.get(&id).cloned()),
     );
+    // Data-model PivotTables attach a whole `<pivotCaches>` element to the workbook's kept
+    // content (#3412). Their caches are in use as surely as those named by a sheet's PivotTable,
+    // and they join the one `<pivotCaches>` element the writer emits below.
+    let model_caches: Vec<(u32, String)> = p
+        .elements
+        .iter()
+        .filter(|e| e.slot == "pivotCaches")
+        .filter_map(|e| xml::parse(e.xml.as_bytes()).ok())
+        .flat_map(|x| x.children)
+        .filter(|x| x.name == "pivotCache")
+        .filter_map(|x| Some((x.attr_u32("cacheId")?, x.attr("id")?.to_string())))
+        .collect();
+    used_caches.extend(model_caches.iter().filter_map(|(_, rid)| p.rels.iter().find(|r| &r.id == rid).map(|r| normalize(&r.target))));
     let unused_caches: Vec<&PreservedRel> =
         p.rels.iter().filter(|r| !r.external && is_kind(r, &["pivotCacheDefinition"]) && !used_caches.contains(&normalize(&r.target))).collect();
     let mut dropped_ids: HashSet<&str> = dropped.iter().map(|s| s.rel_id.as_str()).collect();
@@ -485,7 +508,7 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
             out.kept.root.push((r.rel_type.clone(), target, r.external));
         }
     }
-    let pivot_caches: Vec<(u32, String)> = p
+    let mut pivot_caches: Vec<(u32, String)> = p
         .elements
         .iter()
         .filter(|e| e.slot == "pivotCache")
@@ -494,6 +517,13 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
             Some((x.attr_u32("cacheId")?, ids.get(x.attr("id")?)?.clone()))
         })
         .collect();
+    for (id, rid) in &model_caches {
+        if let Some(new) = ids.get(rid)
+            && !pivot_caches.iter().any(|(used, _)| used == id)
+        {
+            pivot_caches.push((*id, new.clone()));
+        }
+    }
     out.kept.wb_names = names;
     out.kept.cache_ids = pivot_caches.iter().map(|(id, _)| *id).collect();
     WorkbookKept {

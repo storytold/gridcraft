@@ -64,17 +64,15 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 - **Estimate:** 25–35 h for beta (40–60 h full). [chart-parity.md](chart-parity.md)
 
 ### 5. Text in non-Latin scripts doesn't render or export (L)
-- **Missing:** cross-platform script coverage, Devanagari/Thai shaping verification, non-Latin PDF outside Arabic and Arabic UI layout.
-- **Evidence:** system-font fallback for CJK, Thai and Hebrew landed in #38 (closed #32); #142
-  (Chinese text) awaits confirmation; #54 (symbols as boxes on Fedora). Arabic shared shaping/bidi,
-  editing and cell Context/LTR/RTL now have focused regressions and full gates. Arabic font
-  delivery and PDF output are separate PRs; other script shaping still needs verification.
-- **Missing:** CJK font fallback, complex shaping (Arabic, Devanagari, Thai), bidi, non-Latin PDF outside Arabic.
-- **Evidence:** system-font fallback for CJK, Thai and Hebrew landed in #38 (closed #32), and for
-  Arabic (system, fontconfig and craft-fonts faces); a UI font with Arabic of its own (DejaVu Sans
-  in the Flatpak) still draws interface Arabic ahead of fontconfig's choice (#229); #142
-  (Chinese text) awaits confirmation; #54 (symbols as boxes on Fedora); no shaping for Arabic or
-  Devanagari in the UI. PDF now shapes Arabic with licensed glyph outlines, preserves cell reading direction, and mirrors RTL sheets.
+- **Missing:** verification of CJK font fallback (#142); shaping for Devanagari, Thai and other
+  non-Latin scripts in the UI; an Arabic UI font that wins over DejaVu Sans (#229); PDF glyphs for
+  scripts other than Arabic.
+- **Evidence:** system-font fallback for CJK, Thai and Hebrew landed in #38 (closed #32), and
+  Arabic faces come from the system, fontconfig and craft-fonts. Arabic shared shaping/bidi,
+  editing and cell Context/LTR/RTL have focused regressions and full gates; the PDF shapes Arabic
+  with licensed glyph outlines, preserves cell reading direction and mirrors RTL sheets. Still
+  open: #142 (Chinese text), #54 (symbols as boxes on Fedora), UI shaping for Arabic and
+  Devanagari (#229), and PDF fonts beyond Arabic.
 - **Impact:** blocks most of the world's users even with an English UI.
 - **Estimate:** 12–20 h. [localization-parity.md](localization-parity.md)
 
@@ -131,8 +129,10 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   100–165 h including #5. [localization-parity.md](localization-parity.md)
 
 ### 12. Get & Transform, external data, data model (F)
-- No Power Query editor, connections, refresh, From Web/database/folder sources, relationships or
-  data model (`data.fromWeb`, `data.relationships` missing). **Estimate:** 60–100 h.
+- No Power Query editor, connections, refresh, From Web/database/folder sources or external
+  workbook links. The data-model engine commands are in (`dataModel.*`: measures, relationships,
+  Data View, validation; #3412); still missing are the Power Pivot UI, the model file-format
+  round trip, and `data.fromWeb`/`data.relationships`. **Estimate:** 60–100 h.
 
 ### 13. Analysis tools: Solver, Analysis ToolPak, Forecast Sheet (F)
 - Forecast Sheet (`data.forecastSheet`) and the FORECAST.ETS family are in, including Forecast
@@ -200,6 +200,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-10 | minor | §12: data-model engine commands (`dataModel.*`, #3412) are in; Power Pivot UI, model file-format round trip and `data.fromWeb`/`data.relationships` remain |
 | 2026-11-02 | minor | §17: equations (Insert › Equation, LaTeX source, gallery, editor) |
 | 2026-11-02 | minor | §13: Solver Sensitivity report: shadow prices, reduced costs and allowable ranges for Simplex LP; Lagrange multipliers and reduced gradients for GRG Nonlinear |
 | 2026-11-02 | minor | §4: charts, like every floating object, move and resize from eight handles (#190), so resizing is no longer listed as missing; the evidence is one paragraph again, without the stale "PRs #158, #161 open" |
