@@ -251,7 +251,7 @@ pub(super) fn autofit_cols(s: &mut Session, p: &Json) -> Result<Json> {
                             }
                             None => approx_text_width(line, font.size, font.bold),
                         };
-                        let w = w + 6.0 + st.align.indent as f32 * 9.0 + sh.filter_button_space(cell);
+                        let w = w + 6.0 + f32::from(st.align.indent) * cx.wb.indent_width() + sh.filter_button_space(cell);
                         let max = maxes.entry(cell.col).or_insert(0.0);
                         *max = max.max(w);
                     }

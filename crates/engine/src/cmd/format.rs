@@ -819,7 +819,7 @@ fn widen_for_numbers(s: &mut Session, p: &Json) -> Result<Json> {
                     Some(m) => m(t, &st.font, exact),
                     None => approx_text_width(t, st.font.size, st.font.bold),
                 });
-                let w = w + 6.0 + st.align.indent as f32 * 9.0;
+                let w = w + 6.0 + f32::from(st.align.indent) * cx.wb.indent_width();
                 let e = need.entry(c.col).or_insert(0.0);
                 *e = e.max(w);
             }
@@ -1178,5 +1178,29 @@ mod tests {
     fn width_units() {
         assert_eq!(chars_to_points(8.43), 64.0);
         assert!((points_to_chars(64.0) - 8.43).abs() < 0.01);
+    }
+
+    #[test]
+    fn autofit_adds_the_normal_fonts_indent() {
+        let measure_diff = |normal_font: Option<(&str, f32)>| {
+            let mut s = crate::Session::new();
+            s.new_workbook();
+            if let Some((name, size)) = normal_font {
+                let d = s.doc_mut().unwrap();
+                let mut wb = (*d.wb).clone();
+                let mut normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT).clone();
+                normal.font.name = name.into();
+                normal.font.size = size;
+                wb.styles = gridcraft_model::StyleTable::with_default(normal);
+                d.wb = std::sync::Arc::new(wb);
+            }
+            s.execute("cell.set", json!({"cell": "A1", "input": "Sample"})).unwrap();
+            s.execute("cell.set", json!({"cell": "B1", "input": "Sample"})).unwrap();
+            s.execute("home.formatCells", json!({"range": "B1", "style": {"align": {"indent": 2}}})).unwrap();
+            s.execute("home.autofitColumnWidth", json!({"cols": "A:B"})).unwrap();
+            col(&s, 1).0 - col(&s, 0).0
+        };
+        assert_eq!(measure_diff(None), 18.0, "Calibri 11 uses 9 px per indent level");
+        assert_eq!(measure_diff(Some(("Arial", 10.0))), 24.0, "Arial 10 uses 12 px per indent level");
     }
 }

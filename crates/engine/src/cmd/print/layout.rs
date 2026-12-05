@@ -171,7 +171,7 @@ fn grow_for_overflow(wb: &Workbook, si: usize, sh: &Sheet, r: RangeRef) -> Range
         }
         let text = crate::display::value_text_as(wb, &v, st.num_fmt.as_str()).replace(['\n', '\r'], " ");
         let tw = gridcraft_pdf::text_width(font_for(st), st.font.size.clamp(1.0, 409.0), &text) / PX_TO_PT;
-        let mut need = tw + 2.0 * PAD_PX + f32::from(a.indent) * 9.0 - sh.col_width(c.col);
+        let mut need = tw + 2.0 * PAD_PX + f32::from(a.indent) * wb.indent_width() - sh.col_width(c.col);
         let general_centered = a.h == HAlign::General && matches!(v, Value::Bool(_) | Value::Error(_));
         if general_centered || matches!(a.h, HAlign::Center | HAlign::Distributed) {
             need /= 2.0;

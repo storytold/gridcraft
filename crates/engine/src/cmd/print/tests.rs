@@ -1645,3 +1645,29 @@ fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
     assert_eq!(pages, 1);
     assert!(contains(&pdf, "/MediaBox [0 0 498.9 708.66]"));
 }
+
+#[test]
+fn print_range_grows_for_normal_font_indent() {
+    let preview_range = |normal_font: Option<(&str, f32)>| {
+        let mut s = s();
+        if let Some((name, size)) = normal_font {
+            let d = s.doc_mut().unwrap();
+            let mut wb = (*d.wb).clone();
+            let mut normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT).clone();
+            normal.font.name = name.into();
+            normal.font.size = size;
+            wb.styles = gridcraft_model::StyleTable::with_default(normal);
+            d.wb = std::sync::Arc::new(wb);
+        }
+        // Size A1 so that with indent=2:
+        // - Calibri 11 (2 * 9 = 18 px): text + 4 + 18 <= col_width (fits in A1)
+        // - Arial 10 (2 * 12 = 24 px): text + 4 + 24 > col_width (spills into B1)
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 64})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "ABCD"})).unwrap();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"indent": 2}}})).unwrap();
+        let pv = s.execute("file.printPreview", json!({})).unwrap();
+        pv["pageList"][0]["range"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(preview_range(None), "A1", "Calibri 11 indent fits inside 64 px column A");
+    assert_eq!(preview_range(Some(("Arial", 10.0))), "A1:B1", "Arial 10 indent spills into column B");
+}

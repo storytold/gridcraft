@@ -336,7 +336,7 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
         }
         let st = wb.styles.get(cell.style);
         let text = crate::display::format(&cell.value, st.num_fmt.as_str(), wb).text;
-        let wpt = crate::cmd::format::approx_text_width(&text, st.font.size, st.font.bold) + st.align.indent as f32 * 9.0 + 14.0;
+        let wpt = crate::cmd::format::approx_text_width(&text, st.font.size, st.font.bold) + f32::from(st.align.indent) * wb.indent_width() + 14.0;
         let e = widths.entry(c.col).or_insert(0.0);
         *e = e.max(wpt.min(320.0));
     }

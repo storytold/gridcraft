@@ -1,0 +1,196 @@
+//! Cell indent width follows three spaces of the workbook's Normal style font.
+
+use egui::Shape;
+use gridcraft_engine::Session;
+use gridcraft_engine::model::{StyleId, StyleTable};
+use gridcraft_ui_egui::{SheetApp, grid::Geo};
+use serde_json::json;
+
+type Harness = egui_kittest::Harness<'static, SheetApp>;
+
+fn build_harness(normal_font: Option<(&str, f32)>) -> Harness {
+    let mut s = Session::new();
+    s.new_workbook();
+    if let Some((name, size)) = normal_font {
+        let d = s.doc_mut().unwrap();
+        let mut wb = (*d.wb).clone();
+        let mut normal = wb.styles.get(StyleId::DEFAULT).clone();
+        normal.font.name = name.into();
+        normal.font.size = size;
+        wb.styles = StyleTable::with_default(normal);
+        d.wb = std::sync::Arc::new(wb);
+    }
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 160})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "LeftPlain"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "LeftIndented"})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A2", "style": {"align": {"h": "Left", "indent": 1}}})).unwrap();
+    s.execute("cell.set", json!({"cell": "A3", "input": "RightPlain"})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A3", "style": {"align": {"h": "Right"}}})).unwrap();
+    s.execute("cell.set", json!({"cell": "A4", "input": "RightIndented"})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A4", "style": {"align": {"h": "Right", "indent": 1}}})).unwrap();
+    s.execute("selection.set", json!({"range": "H20"})).unwrap();
+    let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(s),
+    );
+    h.run_steps(4);
+    h
+}
+
+/// Painted `(left_x, right_x)` of the text shape matching `text`.
+fn text_span(h: &Harness, text: &str) -> (f32, f32) {
+    h.output()
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.job.text == text => Some((t.pos.x, t.pos.x + t.galley.size().x)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("text {text:?} was not painted"))
+}
+
+fn assert_indent_step(normal_font: Option<(&str, f32)>, expected_sheet_px: f32) {
+    let h = build_harness(normal_font);
+    let app = h.state();
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    let geo = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll);
+    let expected = expected_sheet_px * geo.z;
+
+    let (lp_x, _) = text_span(&h, "LeftPlain");
+    let (li_x, _) = text_span(&h, "LeftIndented");
+    assert!((li_x - lp_x - expected).abs() < 0.05, "left indent: got {}, expected {expected}", li_x - lp_x);
+
+    let (_, rp_end) = text_span(&h, "RightPlain");
+    let (_, ri_end) = text_span(&h, "RightIndented");
+    assert!((rp_end - ri_end - expected).abs() < 0.05, "right indent: got {}, expected {expected}", rp_end - ri_end);
+}
+
+#[test]
+fn cell_indent_follows_normal_font_step() {
+    assert_indent_step(None, 9.0);
+    assert_indent_step(Some(("Arial", 10.0)), 12.0);
+}
+
+#[test]
+fn indented_text_overflows_into_empty_neighbour() {
+    let mut s = Session::new();
+    s.new_workbook();
+    {
+        let d = s.doc_mut().unwrap();
+        let mut wb = (*d.wb).clone();
+        let mut normal = wb.styles.get(StyleId::DEFAULT).clone();
+        normal.font.name = "Arial".into();
+        normal.font.size = 10.0;
+        wb.styles = StyleTable::with_default(normal);
+        d.wb = std::sync::Arc::new(wb);
+    }
+    // Column A is wide enough for "SampleText" unindented, but indent=2 (24 px) pushes its right
+    // edge past column A so the clip rect must expand into empty column B.
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 72})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "SampleText"})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A1", "style": {"align": {"h": "Left", "indent": 2}}})).unwrap();
+    s.execute("selection.set", json!({"range": "H20"})).unwrap();
+    let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(s),
+    );
+    h.run_steps(4);
+    let app = h.state();
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    let geo = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll);
+    let a1_right = geo.cell_rect(sheet, gridcraft_engine::core::CellRef::parse("A1").unwrap()).right();
+    let (clip_right, text_right) = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.job.text == "SampleText" => Some((s.clip_rect.right(), t.pos.x + t.galley.size().x)),
+            _ => None,
+        })
+        .expect("A1 text was painted");
+    assert!(text_right > a1_right, "indented text extends past column A ({text_right} vs {a1_right})");
+    assert!(clip_right >= text_right, "clip rect expanded into neighbour B ({clip_right} vs {text_right})");
+}
+
+#[test]
+fn right_aligned_indented_text_overflows_left_into_empty_neighbour() {
+    let mut s = Session::new();
+    s.new_workbook();
+    {
+        let d = s.doc_mut().unwrap();
+        let mut wb = (*d.wb).clone();
+        let mut normal = wb.styles.get(StyleId::DEFAULT).clone();
+        normal.font.name = "Arial".into();
+        normal.font.size = 10.0;
+        wb.styles = StyleTable::with_default(normal);
+        d.wb = std::sync::Arc::new(wb);
+    }
+    // Column B fits "SampleText" unindented, but Right alignment + indent=2 (24 px) pushes its
+    // left edge past column B so the clip rect must expand left into empty column A.
+    s.execute("home.columnWidth", json!({"cols": "B:B", "width": 72})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "SampleText"})).unwrap();
+    s.execute("home.formatCells", json!({"range": "B1", "style": {"align": {"h": "Right", "indent": 2}}})).unwrap();
+    s.execute("selection.set", json!({"range": "H20"})).unwrap();
+    let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(s),
+    );
+    h.run_steps(4);
+    let app = h.state();
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    let geo = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll);
+    let b1_left = geo.cell_rect(sheet, gridcraft_engine::core::CellRef::parse("B1").unwrap()).left();
+    let (clip_left, text_left) = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.job.text == "SampleText" => Some((s.clip_rect.left(), t.pos.x)),
+            _ => None,
+        })
+        .expect("B1 text was painted");
+    assert!(text_left < b1_left, "right-aligned indented text extends left past column B ({text_left} vs {b1_left})");
+    assert!(clip_left <= text_left, "clip rect expanded left into neighbour A ({clip_left} vs {text_left})");
+}
+
+#[test]
+fn indented_fill_format_stays_within_cell() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 120})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Revenue"})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A1", "style": {"num_fmt": "@*.", "align": {"h": "Left", "indent": 2}}})).unwrap();
+    s.execute("selection.set", json!({"range": "H20"})).unwrap();
+    let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(s),
+    );
+    h.run_steps(4);
+    let app = h.state();
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    let geo = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll);
+    let a1_right = geo.cell_rect(sheet, gridcraft_engine::core::CellRef::parse("A1").unwrap()).right();
+    let (clip_right, text_right) = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.job.text.starts_with("Revenue.") => Some((s.clip_rect.right(), t.pos.x + t.galley.size().x)),
+            _ => None,
+        })
+        .expect("A1 dot-leader text was painted");
+    assert!(text_right <= a1_right + 0.5, "indented fill format must stay inside A1 ({text_right} vs {a1_right})");
+    assert!(clip_right <= a1_right + 0.5, "indented fill format must not expand clip into B1 ({clip_right} vs {a1_right})");
+}

@@ -253,7 +253,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let mut size = st.font.size.clamp(1.0, 409.0) * b.scale;
     let font = font_for(st);
     let pad = PAD_PX * b.k;
-    let indent = st.align.indent as f32 * 9.0 * b.k;
+    let indent = f32::from(st.align.indent) * wb.indent_width() * b.k;
     let avail = (w - 2.0 * pad - indent).max(0.0);
     let code = st.num_fmt.as_str();
     let formatted = crate::display::format(&v, code, wb);

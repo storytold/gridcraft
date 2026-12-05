@@ -15,6 +15,7 @@ mod autosum_edit;
 mod borders;
 mod cascading_filter_values;
 mod cell_editor_caret;
+mod cell_indent;
 mod cell_pictures;
 mod cf_rule_pick;
 mod cf_rules_manager;
