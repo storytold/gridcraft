@@ -78,9 +78,7 @@ fn contains_unknown_call(wb: &Workbook, sheet: usize, root: &Expr) -> bool {
         match expr {
             Expr::Call(name, args) if name == "LET" => {
                 let Some((body, pairs)) = args.split_last() else { continue };
-                if pairs.is_empty() || !pairs.len().is_multiple_of(2)
-                    || !pairs.chunks_exact(2).all(|pair| matches!(pair, [Expr::Name(_), _]))
-                {
+                if pairs.is_empty() || !pairs.len().is_multiple_of(2) || !pairs.chunks_exact(2).all(|pair| matches!(pair, [Expr::Name(_), _])) {
                     continue;
                 }
                 pending.push(Visit::Leave(locals.len()));

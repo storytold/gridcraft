@@ -16,10 +16,7 @@ fn unavailable_saved_formulas_survive_headless_edit_and_xlsx_reopen() {
     let mut source = Workbook::new();
     let sheet = source.sheet_mut(0).unwrap();
     sheet.set_value(input, Value::Number(2.0));
-    sheet.cells.set(
-        linked,
-        Cell { value: Value::Number(40.0), ..Cell::formula(Formula::new("=INDEX([1]Output!$K$4:$K$99,A1)")) },
-    );
+    sheet.cells.set(linked, Cell { value: Value::Number(40.0), ..Cell::formula(Formula::new("=INDEX([1]Output!$K$4:$K$99,A1)")) });
     sheet.cells.set(addin, Cell { value: Value::text("old saved text"), ..Cell::formula(Formula::new("=_xll.Absent(A1)")) });
     sheet.cells.set(output, Cell::formula(Formula::new("=B1+A1")));
 

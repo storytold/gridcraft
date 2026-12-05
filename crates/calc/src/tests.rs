@@ -3833,13 +3833,16 @@ fn opt_in_keeps_saved_unavailable_results_and_recalculates_dependents() {
     assert_eq!(default.sheet(0).unwrap().value(c("B2")), Value::Error(CellError::Name));
 
     let selected = t.calc.recalc_all_with_saved_unavailable(&mut t.wb);
-    assert_eq!(selected, [
-        ((0, c("B1")), ExternalWorkbook),
-        ((0, c("B2")), UnknownFunction),
-        ((0, c("B3")), UnknownFunction),
-        ((0, c("B4")), UnknownFunction),
-        ((0, c("B7")), UnknownFunction),
-    ]);
+    assert_eq!(
+        selected,
+        [
+            ((0, c("B1")), ExternalWorkbook),
+            ((0, c("B2")), UnknownFunction),
+            ((0, c("B3")), UnknownFunction),
+            ((0, c("B4")), UnknownFunction),
+            ((0, c("B7")), UnknownFunction),
+        ]
+    );
     assert_eq!(t.num("C1"), 42.0);
     assert_eq!(t.get("B2"), Value::text("saved text"));
     assert_eq!(t.get("B3"), Value::Bool(true));

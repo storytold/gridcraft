@@ -38,8 +38,8 @@ use graph::Intervals;
 pub use graph::{FxHasher, Graph, Key};
 use graph::{HashMap, HashSet, Node, Taken};
 use pass_host::{PassHost, spills_as_before};
-pub use saved_formulas::SavedFormulaReason;
 use saved_formulas::SavedFormula;
+pub use saved_formulas::SavedFormulaReason;
 
 /// Calculation state kept beside a workbook.
 #[derive(Clone, Debug)]

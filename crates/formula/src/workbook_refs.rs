@@ -40,7 +40,9 @@ pub fn workbook_reference_ordinals(text: &str) -> impl Iterator<Item = (Range<us
                 b'\'' => {
                     let open = i;
                     i = after_quote(bytes, i, byte).unwrap_or(bytes.len());
-                    if bytes.get(i) == Some(&b'!') && let Some((end, ordinal)) = ordinal_at(text, open) {
+                    if bytes.get(i) == Some(&b'!')
+                        && let Some((end, ordinal)) = ordinal_at(text, open)
+                    {
                         return Some((open..end, ordinal));
                     }
                 }
@@ -111,9 +113,11 @@ fn after_structured_reference(bytes: &[u8], mut i: usize) -> usize {
 
 /// Returns the end of a workbook prefix qualifying a name, a sheet or a sheet range.
 fn unquoted_workbook_prefix_end(bytes: &[u8], open: usize, end: usize) -> Option<usize> {
-    if open.checked_sub(1).and_then(|k| bytes.get(k)).is_some_and(|&b| {
-        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'\\' | b']' | b'[') || b >= 0x80
-    }) {
+    if open
+        .checked_sub(1)
+        .and_then(|k| bytes.get(k))
+        .is_some_and(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'\\' | b']' | b'[') || b >= 0x80)
+    {
         return None;
     }
     if bytes.get(end) == Some(&b'!') {
@@ -132,11 +136,7 @@ fn unquoted_sheet_prefix_end(bytes: &[u8], start: usize) -> Result<usize, usize>
         Some(b':') => {
             let second = first_end + 1;
             let second_end = unquoted_sheet_end(bytes, second);
-            if second_end > second && bytes.get(second_end) == Some(&b'!') {
-                Ok(second_end + 1)
-            } else {
-                Err(second_end)
-            }
+            if second_end > second && bytes.get(second_end) == Some(&b'!') { Ok(second_end + 1) } else { Err(second_end) }
         }
         _ => Err(first_end),
     }
@@ -186,11 +186,7 @@ mod tests {
 
     #[test]
     fn implicit_intersection_keeps_its_string_operand_out_of_workbook_ordinals() {
-        for text in [
-            r#"=@"X!+[2]Fake!A1"&[3]Real!B1"#,
-            r#"=LEN(@@"X!+[2]Fake!A1")&[3]Real!B1"#,
-            r#"=A@"B!A1&"[2]Fake!A1"&[3]Real!B1"#,
-        ] {
+        for text in [r#"=@"X!+[2]Fake!A1"&[3]Real!B1"#, r#"=LEN(@@"X!+[2]Fake!A1")&[3]Real!B1"#, r#"=A@"B!A1&"[2]Fake!A1"&[3]Real!B1"#] {
             let actual: Vec<_> = workbook_reference_ordinals(text).map(|(span, ordinal)| (&text[span], ordinal)).collect();
             assert_eq!(actual, [("[3]", 3)], "{text}");
         }
