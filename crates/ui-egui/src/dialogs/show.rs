@@ -186,6 +186,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         | "equation" => 520.0,
         "macros" => 480.0,
         "recommendedCharts" => 600.0,
+        "checkPerformance" => 560.0,
         "analysisToolPak" => 420.0,
         "solver" => 460.0,
         "assignAction" => 440.0,
@@ -261,6 +262,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 }
                 "macros" => crate::macro_ui::macros_dialog(app, ui, &mut d, &mut open),
                 "recordMacro" => crate::macro_ui::record_dialog(app, ui, &mut d, &mut open),
+                "checkPerformance" => check_performance(app, ui, &mut d, &mut open),
                 "statistics" | "accessibility" | "errorChecking" | "evaluateFormula" | "comments" => {
                     let r = if d.name == "comments" {
                         app.session.active().and_then(|doc| doc.wb.active().map(|s| json!(s.comments.iter().map(|(c, m)| json!({"cell": c.a1(), "author": m.author, "text": m.text})).collect::<Vec<_>>())))
@@ -602,6 +604,210 @@ fn form(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, o
     ok_cancel(ui, confirm, open);
 }
 
+/// The fixed height the performance cell list gives every virtualized row: tall enough for the
+/// Go To button, which is at least the theme's minimum interaction height. Without the floor,
+/// `show_rows` would position rows with a height shorter than the button and rows would clip.
+fn performance_row_height(ui: &egui::Ui) -> f32 {
+    (ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y)
+}
+
+/// The width `text` needs in `style`, laid out unwrapped, so a row can reserve room for what has
+/// to stay on it (a button) and share the rest between the labels that may have to truncate.
+fn text_width(ui: &egui::Ui, text: impl Into<egui::WidgetText>, style: egui::TextStyle) -> f32 {
+    text.into().into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style).size().x
+}
+
+/// Whether the pane's report lists sheet names the workbook no longer has. Every row sends the
+/// name it was drawn for, so after a rename — or two sheets trading names — that name resolves to
+/// another sheet and Optimize would clear the wrong one. A rename changes the set of names, a
+/// reorder does not, so the pane keeps its rows when sheets move and rebuilds the report when they
+/// are renamed or added or removed.
+fn performance_report_is_stale(app: &SheetApp, d: &Dialog) -> bool {
+    let Some(reported) = d.result.as_ref().and_then(|r| r.get("sheets")).and_then(Json::as_array) else { return false };
+    // The dialog is parked with the window it was opened in, and that window's workbook is the
+    // active one while the pane is drawn.
+    let Some(doc) = app.session.active() else { return false };
+    let mut current: Vec<&str> = doc.wb.sheets.iter().map(|sheet| sheet.name.as_str()).collect();
+    current.sort_unstable();
+    let mut reported: Vec<&str> = reported.iter().filter_map(|row| row.get("name").and_then(Json::as_str)).collect();
+    reported.sort_unstable();
+    current != reported
+}
+
+/// Review › Check Performance: Excel's Workbook Performance pane. It reports cells used and how
+/// many blank formatted cells can be optimized, per sheet, with Optimize all / Optimize sheet and
+/// a bounded list of the optimizable cells. Calculation auditing is a separate, opt-in command
+/// and deliberately absent here.
+fn check_performance(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open: &mut bool) {
+    let lang = crate::i18n::current(ui.ctx());
+    // One scan per rename, the same work opening the pane does, so no row ever sends a name that
+    // now belongs to a different sheet.
+    if performance_report_is_stale(app, d) {
+        d.result = Some(app.run("review.checkPerformance", json!({})).unwrap_or_else(|e| json!({"error": crate::clean_error(&e)})));
+    }
+    let report = d.result.clone().unwrap_or(Json::Null);
+    if let Some(error) = report.get("error").and_then(Json::as_str) {
+        ui.label(error);
+        if ui.button(lang.tr("Close")).clicked() {
+            *open = false;
+        }
+        return;
+    }
+    let used = report.get("usedCells").and_then(Json::as_u64).unwrap_or(0);
+    let optimizable = report.get("optimizableCells").and_then(Json::as_u64).unwrap_or(0);
+    ui.label(
+        lang.tr("{used} cells used · {optimizable} can be optimized")
+            .replace("{used}", &used.to_string())
+            .replace("{optimizable}", &optimizable.to_string()),
+    );
+    let sheets = report.get("sheets").and_then(Json::as_array).cloned().unwrap_or_default();
+    let mut optimize_all = false;
+    let mut optimize_sheet = None;
+    let mut go_to = None;
+    let actionable = sheets
+        .iter()
+        .filter(|s| s.get("protected").and_then(Json::as_bool) != Some(true))
+        .any(|s| s.get("optimizableCells").and_then(Json::as_u64).unwrap_or(0) > 0);
+    if actionable {
+        // Excel's page warns about formatted blank cells too: Optimize removes deliberate fills,
+        // borders and number formats, not just leftovers.
+        ui.label(
+            egui::RichText::new(lang.tr("Optimize also clears formatting you set on blank cells, such as fills, borders and number formats."))
+                .small(),
+        );
+        optimize_all = ui.button(lang.tr("Optimize all")).clicked();
+    }
+    ui.separator();
+    // A workbook can hold many sheets: the rows scroll so every Optimize sheet button stays
+    // reachable in a window that is neither resizable nor height-limited. The two lists get their
+    // own scroll state and a translated name for their scrollbar, so scrolling one cannot move the
+    // other and a screen reader can tell them apart.
+    egui::ScrollArea::vertical()
+        .max_height(240.0)
+        .auto_shrink([false, true])
+        .id_salt("performance_sheets")
+        .vertical_scroll_bar_label(lang.tr("Sheets"))
+        .show(ui, |ui| {
+            for sheet in &sheets {
+                let name = sheet.get("name").and_then(Json::as_str).unwrap_or("");
+                let sheet_used = sheet.get("usedCells").and_then(Json::as_u64).unwrap_or(0);
+                let sheet_optimizable = sheet.get("optimizableCells").and_then(Json::as_u64).unwrap_or(0);
+                let protected = sheet.get("protected").and_then(Json::as_bool).unwrap_or(false);
+                // Wrapped: a long sheet name and its counts move the button to a second line rather
+                // than pushing it past the pane's right edge, where the vertical scroll cannot reach.
+                ui.horizontal_wrapped(|ui| {
+                    let label = if protected { format!("{name} {}", lang.tr("(protected)")) } else { name.to_string() };
+                    ui.label(egui::RichText::new(label).strong());
+                    ui.label(
+                        lang.tr("{used} used · {optimizable} optimizable")
+                            .replace("{used}", &sheet_used.to_string())
+                            .replace("{optimizable}", &sheet_optimizable.to_string()),
+                    );
+                    if sheet_optimizable > 0 && !protected && ui.button(lang.tr("Optimize sheet")).clicked() {
+                        // The name identifies the sheet the row was drawn for, so reordering sheets
+                        // while the pane is open cannot retarget the button to another sheet.
+                        optimize_sheet = Some(json!(name));
+                    }
+                });
+            }
+        });
+    if optimizable == 0 {
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(lang.tr("No performance issues found.")).strong());
+    } else {
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(lang.tr("Cells to optimize")).strong());
+        // A workbook can list thousands of optimizable cells: only the rows in view are laid out.
+        let cells: &[Json] = report.get("cells").and_then(Json::as_array).map_or(&[], Vec::as_slice);
+        let row_height = performance_row_height(ui);
+        egui::ScrollArea::vertical()
+            .max_height(340.0)
+            .auto_shrink([false, true])
+            .id_salt("performance_cells")
+            .vertical_scroll_bar_label(lang.tr("Cells to optimize"))
+            .show_rows(ui, row_height, cells.len(), |ui, rows| {
+                for cell in cells.get(rows).unwrap_or_default() {
+                    ui.horizontal(|ui| {
+                        let sheet = cell.get("sheet").and_then(Json::as_str).unwrap_or("");
+                        let at = cell.get("cell").and_then(Json::as_str).unwrap_or("");
+                        // A sheet name may contain a newline; keep every row one line tall so the
+                        // fixed row height `show_rows` uses cannot clip or jump.
+                        let sheet_label = format!("{}!{at}", sheet.replace(['\n', '\r'], " "));
+                        let reason = cell.get("reason").and_then(Json::as_str);
+                        // This row does not wrap and its scroll area scrolls only vertically, so a
+                        // long sheet name or reason must not push Go To past the pane's right edge,
+                        // where it can no longer be clicked. Go To keeps its full width and the two
+                        // labels share what is left, each truncating to its share of it.
+                        let go_to_width = text_width(ui, lang.tr("Go To"), egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.x;
+                        // Two item spacings: one between each pair of the row's three widgets.
+                        let room = (ui.available_width() - go_to_width - 2.0 * ui.spacing().item_spacing.x).max(0.0);
+                        let name_width = text_width(ui, &sheet_label, egui::TextStyle::Body);
+                        let reason_width = reason.map_or(0.0, |text| text_width(ui, text, egui::TextStyle::Small));
+                        let (name_width, reason_width) = match name_width + reason_width {
+                            natural if natural <= room => (name_width, reason_width),
+                            natural => (room * name_width / natural, room * reason_width / natural),
+                        };
+                        ui.allocate_ui_with_layout(egui::vec2(name_width, row_height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(&sheet_label).truncate());
+                        });
+                        if let Some(reason) = reason {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(reason_width, row_height),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.add(egui::Label::new(egui::RichText::new(reason).small()).truncate());
+                                },
+                            );
+                        }
+                        if ui.button(lang.tr("Go To")).clicked() {
+                            go_to = cell.get("goto").and_then(Json::as_str).map(str::to_string);
+                        }
+                    });
+                }
+            });
+        if report.get("truncated").and_then(Json::as_bool) == Some(true) {
+            let shown = report.get("shown").and_then(Json::as_u64).unwrap_or(0);
+            ui.label(
+                lang.tr("Showing the first {shown} of {total} cells.")
+                    .replace("{shown}", &shown.to_string())
+                    .replace("{total}", &optimizable.to_string()),
+            );
+        }
+    }
+    if optimize_all {
+        match app.run("review.optimizePerformance", json!({})) {
+            Ok(result) => {
+                let count = result["optimized"].as_u64().unwrap_or(0);
+                let message = lang.tr("Optimized {count} cells.").replace("{count}", &count.to_string());
+                app.toast = Some((message, crate::now_ms()));
+            }
+            Err(e) => app.message = Some(("Workbook Performance".into(), crate::clean_error(&e))),
+        }
+        d.result = Some(app.run("review.checkPerformance", json!({})).unwrap_or_else(|e| json!({"error": crate::clean_error(&e)})));
+        return;
+    }
+    if let Some(sheet) = optimize_sheet {
+        match app.run("review.optimizePerformance", json!({"sheet": sheet})) {
+            Ok(result) => {
+                let count = result["optimized"].as_u64().unwrap_or(0);
+                let message = lang.tr("Optimized {count} cells.").replace("{count}", &count.to_string());
+                app.toast = Some((message, crate::now_ms()));
+            }
+            Err(e) => app.message = Some(("Workbook Performance".into(), crate::clean_error(&e))),
+        }
+        d.result = Some(app.run("review.checkPerformance", json!({})).unwrap_or_else(|e| json!({"error": crate::clean_error(&e)})));
+        return;
+    }
+    if let Some(reference) = go_to {
+        app.run_or_alert("edit.goTo", json!({"reference": reference}));
+        app.grid.ensure_visible = true;
+    }
+    ui.add_space(4.0);
+    if ui.button(lang.tr("Close")).clicked() {
+        *open = false;
+    }
+}
+
 /// Gives keyboard focus to the first text or number field the first time a form is drawn. A
 /// focused number field is in typing mode with its value selected, so Alt+H, O, W then 12 and
 /// Enter sets the width, as in Excel.
@@ -786,4 +992,25 @@ fn page_order_preview(ui: &mut egui::Ui, order: PageOrder) {
     let d = (to - from).normalized();
     let n = vec2(-d.y, d.x);
     p.add(egui::Shape::convex_polygon(vec![to, to - d * 6.0 + n * 3.5, to - d * 6.0 - n * 3.5], t.accent, egui::Stroke::NONE));
+}
+
+#[cfg(test)]
+mod performance_row_tests {
+    use super::performance_row_height;
+
+    #[test]
+    fn rows_fit_the_go_to_button() {
+        // The virtualized list positions rows by a fixed height: if it is shorter than the
+        // Go To button, buttons overlap and rows clip. The theme's minimum interaction
+        // height (22 px) exceeds plain button text plus padding, so it must be the floor.
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::theme::apply(ui.ctx(), false);
+            egui::CentralPanel::default().show(ui, |ui| {
+                let height = performance_row_height(ui);
+                assert!(height >= ui.spacing().interact_size.y, "row {height} clips the Go To button");
+            });
+        });
+        out.textures_delta.clear();
+    }
 }
