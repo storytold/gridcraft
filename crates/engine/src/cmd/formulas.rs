@@ -210,6 +210,8 @@ fn auto_sum(s: &mut Session, p: &Json) -> Result<Json> {
         let Some(writes) = selection_totals(sh, sel, &func)? else { return ok() };
         let sheet = d.wb.active_sheet();
         edit(s, |cx| {
+            // The totals are entered as typed formulas are (one cell goes through `cell.set`).
+            cx.entry = true;
             for (c, f) in &writes {
                 let cell = super::edit::input_to_cell(f, sheet, *c, &mut cx.wb)?.unwrap_or_default();
                 cx.sheet_mut(sheet)?.set_cell(*c, cell);
@@ -1062,7 +1064,13 @@ fn evaluate_formula(s: &mut Session, p: &Json) -> Result<Json> {
         }
     });
     for e in nodes.into_iter().rev().take(200) {
-        let v = gridcraft_calc::recalc::evaluate_expr(&d.wb, sheet, at, e);
+        // The snap to zero belongs to a formula's root: the root step is the result, an inner one is not.
+        // The root is the one node that is `expr` itself (compared by address, not walked again).
+        let v = if std::ptr::eq(e, &expr) {
+            gridcraft_calc::recalc::evaluate_expr(&d.wb, sheet, at, e)
+        } else {
+            gridcraft_calc::recalc::evaluate_inner_expr(&d.wb, sheet, at, e)
+        };
         steps.push(json!({"expression": gridcraft_formula::print(e), "value": crate::cmd::inspect::value_json(&v)}));
     }
     let result = gridcraft_calc::recalc::evaluate_expr(&d.wb, sheet, at, &expr);
@@ -1347,5 +1355,21 @@ mod tests {
         empty.new_workbook();
         assert!(empty.execute("formulas.pasteName", json!({"list": true})).is_err());
         assert_eq!(empty.execute("formulas.pasteName", json!({})).unwrap()["names"], json!([]));
+    }
+}
+
+#[cfg(test)]
+mod argument_help_tests {
+    /// Each described parameter is one the function's signature has, so the Function Arguments
+    /// dialog shows every description it holds.
+    #[test]
+    fn argument_descriptions_match_the_signatures() {
+        use gridcraft_functions::params::{Params, described};
+        let list = super::function_list();
+        for (function, param) in described() {
+            let sig = list.iter().find(|f| f["name"] == function).and_then(|f| f["signature"].as_str()).unwrap_or_default();
+            let params = Params::parse(sig);
+            assert!(params.params.iter().any(|p| p.base() == param), "{function}: {param} is not in {sig:?}");
+        }
     }
 }

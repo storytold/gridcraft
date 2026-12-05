@@ -28,7 +28,7 @@ use objects::{align, arrange, rotate, selection_pane, shape_fill, shape_outline}
 pub(crate) use scripts::has_scripts;
 use scripts::{all_scripts, delete_script, new_script, record, run_script, stop_action, trust_scripts};
 use window::{arrange_all, custom_views, hide_window, new_window, ruler, set_view, split, switch_windows, unhide_window, watch_window};
-pub(crate) use window::{keep_view_modes, keep_watch_list, window_param};
+pub(crate) use window::{keep_page_breaks, keep_view_modes, keep_watch_list, window_param};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -207,7 +207,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "From Text/CSV",
             ["Data", "Get & Transform Data"],
             None,
-            "{path | text, delimiter?: \",\", sheet?: new sheet name} → imports into a new sheet as a table",
+            "{path | text, delimiter?: one character (comma, semicolon or tab picked by the text without it; a JSON array of objects is read as records only without it), sheet?: new sheet name, at?: cell, `Sheet!`-qualified or on the active sheet} → imports into a new sheet as a table, or with `at` pastes the columns there (no table), keeping the number formats the reader gives dates, percents and currency",
             has_doc,
             from_csv
         ),
