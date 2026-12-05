@@ -352,56 +352,8 @@ fn minverse_scale_relative() {
     close_tol(r[0][0].clone(), 1e20, 1e10);
 }
 
-/// MINVERSE as it was before it skipped the settled columns: every row operation over the full
-/// width of both matrices. Kept as the oracle for the bit-identical result.
-fn minverse_full_width(n: usize, mut m: Vec<f64>) -> Option<Vec<f64>> {
-    let mut inv = vec![0.0; n * n];
-    for i in 0..n {
-        inv[i * n + i] = 1.0;
-    }
-    let scale = m.iter().fold(0.0f64, |acc, x| acc.max(x.abs())).max(1e-300);
-    for col in 0..n {
-        let mut piv = col;
-        let mut best = 0.0;
-        for row in col..n {
-            let v = m[row * n + col].abs();
-            if v > best {
-                best = v;
-                piv = row;
-            }
-        }
-        if best <= scale * 1e-15 {
-            return None;
-        }
-        if piv != col {
-            for k in 0..n {
-                m.swap(piv * n + k, col * n + k);
-                inv.swap(piv * n + k, col * n + k);
-            }
-        }
-        let p = m[col * n + col];
-        for k in 0..n {
-            m[col * n + k] /= p;
-            inv[col * n + k] /= p;
-        }
-        for row in 0..n {
-            let f = m[row * n + col];
-            if row == col || f == 0.0 {
-                continue;
-            }
-            for k in 0..n {
-                let (mv, iv) = (m[col * n + k], inv[col * n + k]);
-                m[row * n + k] -= f * mv;
-                inv[row * n + k] -= f * iv;
-            }
-        }
-    }
-    let noise = 1e-15 / scale;
-    Some(inv.into_iter().map(|x| if x.abs() < noise { 0.0 } else { x }).collect())
-}
-
 #[test]
-fn minverse_matches_full_width_elimination_bit_for_bit() {
+fn minverse_times_matrix_is_identity() {
     let mut seed = 0x2545_f491_4f6c_dd1d_u64;
     let mut next = || {
         seed ^= seed << 13;
@@ -409,29 +361,22 @@ fn minverse_matches_full_width_elimination_bit_for_bit() {
         seed ^= seed << 17;
         seed
     };
-    for (case, n) in (1..=24).chain([40, 64]).enumerate() {
-        // Every third matrix has small integers with zeros (row swaps, skipped rows, exact
-        // cancellation); the others random reals; every fifth repeats a row (singular).
-        let mut m: Vec<f64> = (0..n * n)
-            .map(|_| if case % 3 == 0 { (next() % 7) as f64 - 3.0 } else { (next() >> 11) as f64 / (1u64 << 53) as f64 * 10.0 - 5.0 })
-            .collect();
-        if case % 5 == 4 && n > 1 {
-            let first: Vec<f64> = m[..n].to_vec();
-            m[n..2 * n].copy_from_slice(&first);
-        }
+    for n in (1..=24).chain([40, 64]) {
+        let m: Vec<f64> = (0..n * n).map(|_| (next() >> 11) as f64 / (1u64 << 53) as f64 * 10.0 - 5.0).collect();
         let grid = arr(m.chunks(n).map(|r| r.iter().map(|&x| nv(x)).collect()).collect());
-        let got = ev("MINVERSE", vec![av(grid)]);
-        match minverse_full_width(n, m) {
-            None => is_err(got, Num),
-            Some(want) => {
-                let got = rows_of(&got).concat();
-                assert_eq!(got.len(), want.len(), "size {n}");
-                for (g, w) in got.iter().zip(&want) {
-                    match g {
-                        Value::Number(x) => assert_eq!(x.to_bits(), w.to_bits(), "size {n}: {x} vs {w}"),
-                        other => assert!(!w.is_finite(), "size {n}: {other:?} vs {w}"),
-                    }
-                }
+        let inv: Vec<f64> = rows_of(&ev("MINVERSE", vec![av(grid)]))
+            .concat()
+            .iter()
+            .map(|v| match v {
+                Value::Number(x) => *x,
+                other => panic!("size {n}: {other:?}"),
+            })
+            .collect();
+        for i in 0..n {
+            for j in 0..n {
+                let dot: f64 = (0..n).map(|k| m[i * n + k] * inv[k * n + j]).sum();
+                let want = if i == j { 1.0 } else { 0.0 };
+                assert!((dot - want).abs() < 1e-8, "size {n} at {i},{j}: {dot}");
             }
         }
     }
@@ -462,6 +407,26 @@ fn matrices() {
     close(r[1][0].clone(), -1.0);
     close(r[1][1].clone(), 2.0);
     is_err(ev("MINVERSE", vec![av(arr(vec![vec![nv(1.0), nv(2.0)], vec![nv(2.0), nv(4.0)]]))]), Num);
+    // MINVERSE matches Excel 365: only an exactly zero pivot is singular (#NUM!).
+    is_err(ev("MINVERSE", vec![av(arr(vec![vec![nv(1.0), nv(2.0)], vec![nv(0.0), nv(0.0)]]))]), Num);
+    let r = rows_of(&ev("MINVERSE", vec![av(arr(vec![vec![nv(1.0), nv(0.0)], vec![nv(0.0), nv(1e-16)]]))]));
+    assert_eq!(r, vec![vec![nv(1.0), nv(0.0)], vec![nv(0.0), nv(1e16)]]);
+    let r = rows_of(&ev("MINVERSE", vec![av(arr(vec![vec![nv(4e8), nv(2.0)], vec![nv(2.0), nv(3e-8)]]))]));
+    close(r[0][0].clone(), 3.75e-9);
+    close(r[0][1].clone(), -0.25);
+    close(r[1][0].clone(), -0.25);
+    close(r[1][1].clone(), 5e7);
+    // Excel returns a huge inverse for this matrix, not #NUM!. Its values are shown to five
+    // significant digits, so they are compared to a relative 1e-3.
+    let nine = arr(vec![vec![nv(1.0), nv(2.0), nv(3.0)], vec![nv(4.0), nv(5.0), nv(6.0)], vec![nv(7.0), nv(8.0), nv(9.0)]]);
+    let r = rows_of(&ev("MINVERSE", vec![av(nine)]));
+    let excel = [[-4.5036e15, 9.01e15, -4.5e15], [9.0072e15, -1.8e16, 9.01e15], [-4.5036e15, 9.01e15, -4.5e15]];
+    for (row, want) in r.iter().zip(excel) {
+        for (got, w) in row.iter().zip(want) {
+            let Value::Number(g) = got else { panic!("not a number: {got:?}") };
+            assert!((g - w).abs() <= w.abs() * 1e-3, "{g} vs {w}");
+        }
+    }
     assert_eq!(rows_of(&ev1("MUNIT", 2.0)), vec![vec![nv(1.0), nv(0.0)], vec![nv(0.0), nv(1.0)]]);
     is_err(ev1("MUNIT", 0.0), CellError::Value);
     is_err(ev1("MUNIT", 1e6), Num);

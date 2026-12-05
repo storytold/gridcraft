@@ -106,15 +106,14 @@ pub(super) fn mdeterm(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     num_val(if d.abs() > 1e-300 { to_sig_digits(d, 15) } else { d })
 }
 
+/// LU decomposition with partial pivoting, then one forward and one back substitution per column
+/// of the identity, like Excel (and LAPACK). Only an exactly zero pivot is singular (#NUM!): a
+/// matrix that is singular on paper but leaves a tiny non-zero pivot after rounding, such as
+/// {1,2,3;4,5,6;7,8,9}, gives a huge inverse as in Excel.
 pub(super) fn minverse(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     let (n, mut m) = square(a)?;
-    let mut inv = vec![0.0; n * n];
-    for i in 0..n {
-        if let Some(x) = inv.get_mut(i * n + i) {
-            *x = 1.0;
-        }
-    }
     let scale = m.iter().fold(0.0f64, |acc, x| acc.max(x.abs())).max(1e-300);
+    let mut perm: Vec<usize> = (0..n).collect();
     for col in 0..n {
         let mut piv = col;
         let mut best = 0.0;
@@ -125,33 +124,49 @@ pub(super) fn minverse(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
                 piv = row;
             }
         }
-        if best <= scale * 1e-15 {
+        if best == 0.0 {
             return Err(CellError::Num);
         }
-        // Gauss-Jordan reads column `col` of `m` for the last time in this step (the pivot and
-        // the factors), and the columns left of it never again, so `m` is scaled and reduced right
-        // of the pivot only. `inv` is the result and is updated in full.
         if piv != col {
-            swap_rows(&mut m, n, piv, col, col);
-            swap_rows(&mut inv, n, piv, col, 0);
+            swap_rows(&mut m, n, piv, col, 0);
+            perm.swap(piv, col);
         }
         let p = m.get(col * n + col).copied().unwrap_or(1.0);
-        for x in m.get_mut(col * n + col + 1..(col + 1) * n).unwrap_or_default() {
-            *x /= p;
-        }
-        for x in inv.get_mut(col * n..(col + 1) * n).unwrap_or_default() {
-            *x /= p;
-        }
-        for row in 0..n {
-            if row == col {
-                continue;
+        for row in col + 1..n {
+            let f = m.get(row * n + col).copied().unwrap_or(0.0) / p;
+            if let Some(x) = m.get_mut(row * n + col) {
+                *x = f;
             }
-            let f = m.get(row * n + col).copied().unwrap_or(0.0);
-            if f == 0.0 {
-                continue;
+            if f != 0.0 {
+                sub_row(&mut m, n, row, col, col + 1, f);
             }
-            sub_row(&mut m, n, row, col, col + 1, f);
-            sub_row(&mut inv, n, row, col, 0, f);
+        }
+    }
+    let at = |i: usize, j: usize| m.get(i * n + j).copied().unwrap_or(0.0);
+    let mut inv = vec![0.0; n * n];
+    let mut y = vec![0.0; n];
+    for c in 0..n {
+        for i in 0..n {
+            let mut v = if perm.get(i) == Some(&c) { 1.0 } else { 0.0 };
+            for (j, yj) in y.iter().enumerate().take(i) {
+                v -= at(i, j) * yj;
+            }
+            if let Some(x) = y.get_mut(i) {
+                *x = v;
+            }
+        }
+        for i in (0..n).rev() {
+            let mut v = y.get(i).copied().unwrap_or(0.0);
+            for (j, yj) in y.iter().enumerate().skip(i + 1) {
+                v -= at(i, j) * yj;
+            }
+            v /= at(i, i);
+            if let Some(x) = y.get_mut(i) {
+                *x = v;
+            }
+            if let Some(x) = inv.get_mut(i * n + c) {
+                *x = v;
+            }
         }
     }
     // Rounding noise in the inverse scales with 1/scale of the input matrix.
