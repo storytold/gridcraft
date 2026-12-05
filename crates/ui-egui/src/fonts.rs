@@ -481,6 +481,10 @@ pub fn bind_faces(fonts: &mut egui::FontDefinitions, family: &str, faces: &[Face
             .chain(faces.iter().map(|face| (face, true)));
 
         for (face, recovery) in candidates {
+            if recovery && drawn.is_some() {
+                break;
+            }
+
             let key = face_key(face);
             if !tried.insert(key.clone()) {
                 continue;
@@ -766,6 +770,22 @@ mod tests {
             face("Full", "full-bi.ttf", 700.0, true),
         ];
         bound.extend(bind_faces(&mut fonts, "Full", &full));
+
+        // A readable plain face must not acquire another style as a glyph fallback.
+        let plain_role = role_key("Full", false, false);
+        let plain_chain = fonts
+            .families
+            .get(&egui::FontFamily::Name(plain_role.into()))
+            .expect("plain role family");
+        assert!(
+            !plain_chain.contains(&face_key(&full[1])),
+            "plain text must not fall back to the bold face"
+        );
+        assert!(
+            !plain_chain.contains(&face_key(&full[2])),
+            "plain text must not fall back to the italic face"
+        );
+
         // Bold and italic faces whose files can't be read: the regular face draws them, imitated.
         let gone = |file: &str, weight: f32, italic: bool| Face { path: dir.join(file), ..face("Gone", "gone.ttf", weight, italic) };
         let broken = [face("Gone", "gone.ttf", 400.0, false), gone("missing-b.ttf", 700.0, false), gone("missing-i.ttf", 400.0, true)];
