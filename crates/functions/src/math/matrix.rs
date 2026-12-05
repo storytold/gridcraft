@@ -128,20 +128,19 @@ pub(super) fn minverse(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
         if best <= scale * 1e-15 {
             return Err(CellError::Num);
         }
+        // Gauss-Jordan reads column `col` of `m` for the last time in this step (the pivot and
+        // the factors), and the columns left of it never again, so `m` is scaled and reduced right
+        // of the pivot only. `inv` is the result and is updated in full.
         if piv != col {
-            for k in 0..n {
-                m.swap(piv * n + k, col * n + k);
-                inv.swap(piv * n + k, col * n + k);
-            }
+            swap_rows(&mut m, n, piv, col, col);
+            swap_rows(&mut inv, n, piv, col, 0);
         }
         let p = m.get(col * n + col).copied().unwrap_or(1.0);
-        for k in 0..n {
-            if let Some(x) = m.get_mut(col * n + k) {
-                *x /= p;
-            }
-            if let Some(x) = inv.get_mut(col * n + k) {
-                *x /= p;
-            }
+        for x in m.get_mut(col * n + col + 1..(col + 1) * n).unwrap_or_default() {
+            *x /= p;
+        }
+        for x in inv.get_mut(col * n..(col + 1) * n).unwrap_or_default() {
+            *x /= p;
         }
         for row in 0..n {
             if row == col {
@@ -151,22 +150,40 @@ pub(super) fn minverse(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
             if f == 0.0 {
                 continue;
             }
-            for k in 0..n {
-                let mv = m.get(col * n + k).copied().unwrap_or(0.0);
-                let iv = inv.get(col * n + k).copied().unwrap_or(0.0);
-                if let Some(x) = m.get_mut(row * n + k) {
-                    *x -= f * mv;
-                }
-                if let Some(x) = inv.get_mut(row * n + k) {
-                    *x -= f * iv;
-                }
-            }
+            sub_row(&mut m, n, row, col, col + 1, f);
+            sub_row(&mut inv, n, row, col, 0, f);
         }
     }
     // Rounding noise in the inverse scales with 1/scale of the input matrix.
     let noise = 1e-15 / scale;
     let inv = inv.into_iter().map(|x| if x.abs() < noise { 0.0 } else { x }).collect();
     to_value_array(n, n, inv)
+}
+
+/// Swaps columns `from..n` of rows `a` and `b` of the row-major `n`-wide matrix `data`.
+fn swap_rows(data: &mut [f64], n: usize, a: usize, b: usize, from: usize) {
+    let (lo, hi) = (a.min(b), a.max(b));
+    if let Some((top, bottom)) = data.split_at_mut_checked(hi * n)
+        && let (Some(x), Some(y)) = (top.get_mut(lo * n + from..(lo + 1) * n), bottom.get_mut(from..n))
+    {
+        x.swap_with_slice(y);
+    }
+}
+
+/// `row -= f * src` over columns `from..n` of the row-major `n`-wide matrix `data` (`row != src`).
+fn sub_row(data: &mut [f64], n: usize, row: usize, src: usize, from: usize, f: f64) {
+    let (dst, src) = if row < src {
+        let Some((top, bottom)) = data.split_at_mut_checked(src * n) else { return };
+        (top.get_mut(row * n + from..(row + 1) * n), bottom.get(from..n))
+    } else {
+        let Some((top, bottom)) = data.split_at_mut_checked(row * n) else { return };
+        (bottom.get_mut(from..n), top.get(src * n + from..(src + 1) * n))
+    };
+    if let (Some(dst), Some(src)) = (dst, src) {
+        for (x, v) in dst.iter_mut().zip(src) {
+            *x -= f * v;
+        }
+    }
 }
 
 pub(super) fn munit(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {

@@ -352,6 +352,91 @@ fn minverse_scale_relative() {
     close_tol(r[0][0].clone(), 1e20, 1e10);
 }
 
+/// MINVERSE as it was before it skipped the settled columns: every row operation over the full
+/// width of both matrices. Kept as the oracle for the bit-identical result.
+fn minverse_full_width(n: usize, mut m: Vec<f64>) -> Option<Vec<f64>> {
+    let mut inv = vec![0.0; n * n];
+    for i in 0..n {
+        inv[i * n + i] = 1.0;
+    }
+    let scale = m.iter().fold(0.0f64, |acc, x| acc.max(x.abs())).max(1e-300);
+    for col in 0..n {
+        let mut piv = col;
+        let mut best = 0.0;
+        for row in col..n {
+            let v = m[row * n + col].abs();
+            if v > best {
+                best = v;
+                piv = row;
+            }
+        }
+        if best <= scale * 1e-15 {
+            return None;
+        }
+        if piv != col {
+            for k in 0..n {
+                m.swap(piv * n + k, col * n + k);
+                inv.swap(piv * n + k, col * n + k);
+            }
+        }
+        let p = m[col * n + col];
+        for k in 0..n {
+            m[col * n + k] /= p;
+            inv[col * n + k] /= p;
+        }
+        for row in 0..n {
+            let f = m[row * n + col];
+            if row == col || f == 0.0 {
+                continue;
+            }
+            for k in 0..n {
+                let (mv, iv) = (m[col * n + k], inv[col * n + k]);
+                m[row * n + k] -= f * mv;
+                inv[row * n + k] -= f * iv;
+            }
+        }
+    }
+    let noise = 1e-15 / scale;
+    Some(inv.into_iter().map(|x| if x.abs() < noise { 0.0 } else { x }).collect())
+}
+
+#[test]
+fn minverse_matches_full_width_elimination_bit_for_bit() {
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for (case, n) in (1..=24).chain([40, 64]).enumerate() {
+        // Every third matrix has small integers with zeros (row swaps, skipped rows, exact
+        // cancellation); the others random reals; every fifth repeats a row (singular).
+        let mut m: Vec<f64> = (0..n * n)
+            .map(|_| if case % 3 == 0 { (next() % 7) as f64 - 3.0 } else { (next() >> 11) as f64 / (1u64 << 53) as f64 * 10.0 - 5.0 })
+            .collect();
+        if case % 5 == 4 && n > 1 {
+            let first: Vec<f64> = m[..n].to_vec();
+            m[n..2 * n].copy_from_slice(&first);
+        }
+        let grid = arr(m.chunks(n).map(|r| r.iter().map(|&x| nv(x)).collect()).collect());
+        let got = ev("MINVERSE", vec![av(grid)]);
+        match minverse_full_width(n, m) {
+            None => is_err(got, Num),
+            Some(want) => {
+                let got = rows_of(&got).concat();
+                assert_eq!(got.len(), want.len(), "size {n}");
+                for (g, w) in got.iter().zip(&want) {
+                    match g {
+                        Value::Number(x) => assert_eq!(x.to_bits(), w.to_bits(), "size {n}: {x} vs {w}"),
+                        other => assert!(!w.is_finite(), "size {n}: {other:?} vs {w}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn matrices() {
     let a = arr(vec![vec![nv(1.0), nv(2.0)], vec![nv(3.0), nv(4.0)]]);
