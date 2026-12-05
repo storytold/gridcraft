@@ -26,6 +26,7 @@ use gridcraft_engine::model::{ColType, CompareOp, InputKind, Macro, NamedInput, 
 use serde_json::{Map, Value as Json, json};
 
 use crate::dialogs::Dialog;
+use crate::i18n::Language;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Cat, Tokens};
 use crate::widgets::small_button;
@@ -285,29 +286,30 @@ fn short(v: &Json) -> String {
 }
 
 /// The label of command `id` (`Set Cell`), or the id when it isn't a command.
-pub fn command_label(id: &str) -> String {
-    gridcraft_engine::find_command(id).map(|c| c.label.to_string()).unwrap_or_else(|| id.to_string())
+pub fn command_label(id: &str, lang: Language) -> String {
+    gridcraft_engine::find_command(id).map(|c| lang.tr(c.label).to_string()).unwrap_or_else(|| id.to_string())
 }
 
 /// A step in one line: "Set D2 to =B2*C2", "Repeat for each row of Input.data".
-pub fn summary(st: &Step) -> String {
+pub fn summary(st: &Step, lang: Language) -> String {
     match &st.kind {
         StepKind::Command { id, params } => {
             let p = |k: &str| params.get(k).map(short);
             match (id.as_str(), p("cell"), p("input"), p("range")) {
-                ("cell.set", Some(c), Some(i), _) => format!("Set {c} to {i}"),
-                ("selection.set", _, _, Some(r)) => format!("Select {r}"),
+                ("cell.set", Some(c), Some(i), _) => lang.tr("Set {c} to {i}").replace("{c}", &c).replace("{i}", &i),
+                ("selection.set", _, _, Some(r)) => lang.tr("Select {r}").replace("{r}", &r),
                 _ => {
-                    let label = command_label(id);
+                    let label = command_label(id, lang);
                     let args: Vec<String> =
                         params.as_object().map(|o| o.iter().take(3).map(|(k, v)| format!("{k}: {}", short(v))).collect()).unwrap_or_default();
                     if args.is_empty() { label } else { format!("{label} · {}", args.join(", ")) }
                 }
             }
         }
-        StepKind::Repeat { over, of, .. } => {
-            format!("Repeat for each {} of {}", if *of == RepeatOf::Rows { "row" } else { "column" }, if over.is_empty() { "…" } else { over })
-        }
+        StepKind::Repeat { over, of, .. } => lang
+            .tr("Repeat for each {unit} of {over}")
+            .replace("{unit}", lang.tr(if *of == RepeatOf::Rows { "row" } else { "column" }))
+            .replace("{over}", if over.is_empty() { "…" } else { over }),
         StepKind::If { cell, op, value, .. } => {
             let op = match op {
                 CompareOp::Eq => "=",
@@ -316,17 +318,17 @@ pub fn summary(st: &Step) -> String {
                 CompareOp::Ge => "≥",
                 CompareOp::Lt => "<",
                 CompareOp::Le => "≤",
-                CompareOp::Empty => return format!("If {cell} is empty"),
-                CompareOp::NotEmpty => return format!("If {cell} isn't empty"),
+                CompareOp::Empty => return lang.tr("If {cell} is empty").replace("{cell}", cell),
+                CompareOp::NotEmpty => return lang.tr("If {cell} isn't empty").replace("{cell}", cell),
                 CompareOp::Contains => "contains",
             };
-            format!("If {cell} {op} {}", short(value))
+            lang.tr("If {cell} {op} {value}").replace("{cell}", cell).replace("{op}", op).replace("{value}", &short(value))
         }
         StepKind::Stop { message, .. } => {
             if message.is_empty() {
-                "Stop".into()
+                lang.tr("Stop").into()
             } else {
-                format!("Stop: {message}")
+                lang.tr("Stop: {message}").replace("{message}", message)
             }
         }
     }
@@ -1293,7 +1295,7 @@ fn status_line(app: &SheetApp, ui: &mut Ui, ed: &Editor, t: &Tokens) {
         let cur = &st["current"];
         let step = cur["step"].as_str().unwrap_or("");
         let what = match cur["kind"].as_str() {
-            Some("command") => command_label(cur["command"].as_str().unwrap_or("")),
+            Some("command") => command_label(cur["command"].as_str().unwrap_or(""), app.ui.language),
             Some(k) => k.to_string(),
             None => String::new(),
         };
@@ -1417,7 +1419,7 @@ fn step_list(app: &mut SheetApp, ui: &mut Ui, ed: &mut Editor, debugging: bool) 
             p.text(pos2(rect.left() + 48.0, rect.center().y), egui::Align2::RIGHT_CENTER, &row.key, theme::ui_font(11.5), t.text_dim);
             let (icon, cat) = category(&st);
             icons::paint(p, Rect::from_center_size(pos2(rect.left() + 62.0 + indent, rect.center().y), vec2(16.0, 16.0)), icon, t.cat(cat));
-            let text = summary(&st);
+            let text = summary(&st, app.ui.language);
             let text_color = if st.enabled { t.text } else { t.text_disabled };
             let text_left = rect.left() + 76.0 + indent;
             let text_clip = Rect::from_min_max(pos2(text_left, rect.top()), pos2(rect.right() - 46.0, rect.bottom()));
@@ -1536,23 +1538,31 @@ fn delete(ed: &mut Editor) {
 // ---------------------------------------------------------------- Add Step
 
 /// The steps the picker offers for `query`: control steps first, then commands a macro may run.
-pub fn picker_items(query: &str) -> Vec<(String, String, String)> {
-    let q = query.trim().to_ascii_lowercase();
+pub fn picker_items(query: &str, lang: Language) -> Vec<(String, String, String)> {
+    let q = gridcraft_engine::cmd::data::search_fold(query.trim());
     let mut out: Vec<(String, String, String)> = [
         ("@repeat", "Repeat for each row", "Control: run steps once per row of a range"),
         ("@if", "If", "Control: run steps when a cell meets a condition"),
         ("@stop", "Stop with message", "Control: end the run with a message"),
     ]
     .iter()
-    .filter(|(_, l, _)| q.is_empty() || l.to_ascii_lowercase().contains(&q))
-    .map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()))
+    .filter(|(_, l, _)| {
+        q.is_empty() || gridcraft_engine::cmd::data::search_fold(lang.tr(l)).contains(&q) || gridcraft_engine::cmd::data::search_fold(l).contains(&q)
+    })
+    .map(|(a, b, c)| (a.to_string(), lang.tr(b).to_string(), lang.tr(c).to_string()))
     .collect();
     for c in gridcraft_engine::command_specs() {
         if matches!(macro_policy(c.id, &json!({}), gridcraft_engine::Trust::Local), Policy::Deny(_)) || c.id.starts_with("ui.") {
             continue;
         }
-        if q.is_empty() || c.label.to_ascii_lowercase().contains(&q) || c.id.to_ascii_lowercase().contains(&q) {
-            out.push((c.id.to_string(), c.label.to_string(), c.menu.join(" › ")));
+        let label = lang.tr(c.label);
+        if q.is_empty()
+            || gridcraft_engine::cmd::data::search_fold(label).contains(&q)
+            || gridcraft_engine::cmd::data::search_fold(c.label).contains(&q)
+            || c.id.to_ascii_lowercase().contains(&q)
+        {
+            let menu = c.menu.iter().map(|part| lang.tr(part)).collect::<Vec<_>>().join(" › ");
+            out.push((c.id.to_string(), label.to_string(), menu));
         }
         if out.len() >= 60 {
             break;
@@ -1580,9 +1590,10 @@ pub fn new_step(item: &str) -> Step {
 fn picker(ui: &mut Ui, ed: &mut Editor) {
     let Some(pk) = ed.picker.as_mut() else { return };
     let t = Tokens::get(ui.ctx());
+    let lang = crate::i18n::current(ui.ctx());
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(if pk.replace.is_some() { "Change the command" } else { "Add a step" }).strong());
-        if ui.small_button("Cancel").clicked() {
+        ui.label(egui::RichText::new(lang.tr(if pk.replace.is_some() { "Change the command" } else { "Add a step" })).strong());
+        if ui.small_button(lang.tr("Cancel")).clicked() {
             pk.search = "\u{1}".into();
         }
     });
@@ -1592,7 +1603,7 @@ fn picker(ui: &mut Ui, ed: &mut Editor) {
     }
     let r = ui.add(
         egui::TextEdit::singleline(&mut pk.search)
-            .hint_text("Search commands, e.g. bold, sort, set…")
+            .hint_text(lang.tr("Search commands, e.g. bold, sort, set…"))
             .desired_width(f32::INFINITY)
             .id_salt("me_pick"),
     );
@@ -1600,7 +1611,7 @@ fn picker(ui: &mut Ui, ed: &mut Editor) {
     if r.changed() {
         pk.index = 0;
     }
-    let mut items = picker_items(&pk.search);
+    let mut items = picker_items(&pk.search, lang);
     // Change swaps a command step's command; it can't turn the step into Repeat, If or Stop.
     if pk.replace.is_some() {
         items.retain(|(id, ..)| !id.starts_with('@'));
@@ -1621,7 +1632,7 @@ fn picker(ui: &mut Ui, ed: &mut Editor) {
             r.on_hover_text(format!("{id}  {menu}"));
         }
         if items.is_empty() {
-            ui.label(egui::RichText::new("No command matches.").color(t.text_dim));
+            ui.label(egui::RichText::new(lang.tr("No command matches.")).color(t.text_dim));
         }
     });
     let Some(item) = chosen.and_then(|i| items.get(i)).map(|x| x.0.clone()) else { return };
@@ -1808,10 +1819,10 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
         let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
         icons::paint(ui.painter(), r, icon, t.cat(cat));
         let title = match &st.kind {
-            StepKind::Command { id, .. } => command_label(id),
-            StepKind::Repeat { .. } => "Repeat".into(),
-            StepKind::If { .. } => "If".into(),
-            StepKind::Stop { .. } => "Stop".into(),
+            StepKind::Command { id, .. } => command_label(id, app.ui.language),
+            StepKind::Repeat { .. } => app.ui.language.tr("Repeat").into(),
+            StepKind::If { .. } => app.ui.language.tr("If").into(),
+            StepKind::Stop { .. } => app.ui.language.tr("Stop").into(),
         };
         ui.label(egui::RichText::new(format!("Step {path} · {title}")).strong());
         if let StepKind::Command { id, .. } = &st.kind {
@@ -2503,13 +2514,13 @@ mod tests {
     #[test]
     fn summaries_and_categories() {
         let s = steps();
-        assert_eq!(summary(&s[0]), "Set A1 to x");
-        assert_eq!(summary(&s[1]), "Repeat for each row of Input");
-        assert_eq!(summary(&s[2]), "If B1 is empty");
+        assert_eq!(summary(&s[0], Language::En), "Set A1 to x");
+        assert_eq!(summary(&s[1], Language::En), "Repeat for each row of Input");
+        assert_eq!(summary(&s[2], Language::En), "If B1 is empty");
         assert_eq!(category(&s[0]), (Icon::Sheet, Cat::Blue));
         assert_eq!(category(&s[1]).1, Cat::Purple);
         let long = Step::command("home.bold", json!({"range": "A1:B2"}));
-        assert!(summary(&long).contains("range: A1:B2"), "{}", summary(&long));
+        assert!(summary(&long, Language::En).contains("range: A1:B2"), "{}", summary(&long, Language::En));
     }
 
     #[test]
@@ -2531,15 +2542,29 @@ mod tests {
 
     #[test]
     fn the_picker_offers_control_steps_and_allowed_commands_only() {
-        let all = picker_items("");
+        let all = picker_items("", Language::En);
         assert_eq!(all.first().map(|x| x.0.as_str()), Some("@repeat"));
         // Denied commands aren't offered (exports without a path are allowed).
-        let all = picker_items("e");
+        let all = picker_items("e", Language::En);
         assert!(!all.iter().any(|x| x.0 == "file.save" || x.0 == "edit.undo" || x.0.starts_with("macro.")));
-        let bold = picker_items("bold");
+        let bold = picker_items("bold", Language::En);
         assert!(bold.iter().any(|x| x.0 == "home.bold"));
         assert!(matches!(new_step("@if").kind, StepKind::If { .. }));
         assert!(matches!(new_step("cell.set").kind, StepKind::Command { params, .. } if params.get("cell").is_some()));
+    }
+
+    #[test]
+    fn the_picker_shows_and_searches_portuguese_command_labels() {
+        let pt = Language::PtBr;
+        assert_eq!(command_label("home.bold", pt), "Negrito");
+        let bold = picker_items("negrito", pt);
+        assert!(bold.iter().any(|(id, label, _)| id == "home.bold" && label == "Negrito"), "{bold:?}");
+        // The search folds Latin accents, so an unaccented query finds the accented label.
+        let chart = picker_items("grafico", pt);
+        assert!(chart.iter().any(|(id, ..)| id == "insert.chart"), "{chart:?}");
+        // English labels and command ids still match.
+        assert!(picker_items("bold", pt).iter().any(|(id, ..)| id == "home.bold"));
+        assert!(picker_items("home.bold", pt).iter().any(|(id, ..)| id == "home.bold"));
     }
 
     #[test]

@@ -65,12 +65,45 @@ pub fn install_headless(ctx: &egui::Context) {
 
 /// Who GridCraft is to the framework's dialogs (the update dialogs show its name and icon).
 pub(crate) fn host() -> Arc<Host> {
+    let (i18n, problems) = craft_i18n::I18n::from_owned([("pt".to_owned(), String::new(), PRINT_PANEL_PT_BR.to_owned())], &["pt"]);
+    for problem in problems {
+        log::warn!("framework i18n: {problem}");
+    }
     Arc::new(
         Host::builder(AppInfo { id: "gridcraft", name: "GridCraft", version: env!("CARGO_PKG_VERSION") })
             .icon_png(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.gridcraft.png"))
+            .i18n(Arc::new(i18n))
             .build(),
     )
 }
+
+/// Keyed rows consumed by craft-print through the shared craft-host.
+const PRINT_PANEL_PT_BR: &str = "\
+@id\tprintPanel.title\tConfigurações de impressão\n\
+@id\tprintPanel.printer\tImpressora\n\
+@id\tprintPanel.selectPrinter\tSelecionar uma impressora\n\
+@id\tprintPanel.refresh\tAtualizar\n\
+@id\tprintPanel.copies\tCópias\n\
+@id\tprintPanel.printerDefault\tImpressora padrão\n\
+@id\tprintPanel.duplex\tFrente e verso\n\
+@id\tprintPanel.oneSided\tSomente um lado\n\
+@id\tprintPanel.longEdge\tBorda longa\n\
+@id\tprintPanel.shortEdge\tBorda curta\n\
+@id\tprintPanel.grayscale\tEscala de cinza\n\
+@id\tprintPanel.printInGrayscale\tImprimir em escala de cinza\n\
+@id\tprintPanel.printSettings\tConfigurações de impressão…\n\
+@id\tprintPanel.orientation\tOrientação\n\
+@id\tprintPanel.portrait\tRetrato\n\
+@id\tprintPanel.landscape\tPaisagem\n\
+@id\tprintPanel.pageInDriver\tdefinido nas Configurações de impressão…\n\
+@id\tprintPanel.setup\tConfigurar…\n\
+@id\tprintPanel.collate\tAgrupar\n\
+@id\tprintPanel.properties\tPropriedades…\n\
+@id\tprintPanel.saveAsPdf\tSalvar como PDF\n\
+@id\tprintPanel.defaultMark\t(padrão)\n\
+@id\tprintPanel.finding\tProcurando impressoras…\n\
+@id\tprintPanel.searchPrinters\tPesquisar impressoras\n\
+@id\tprintPanel.noPrintersMatch\tNenhuma impressora encontrada.\n";
 
 /// GridCraft quits through its own Quit (the macOS app menu, the last window closing, an update's restart), which
 /// asks about every unsaved workbook in its window, and Ctrl+Q is no quit key on Windows and Linux (Excel's Quick
@@ -98,6 +131,12 @@ impl SheetApp {
     /// quit, [`command_overrides`]) and lets it toggle no chrome, so the output carries nothing it acts on. The
     /// interface scale is the Interface Size preference: the runtime is the one writer of egui's zoom factor.
     fn frame_input(&mut self, _output: FrameOutput) -> FrameInput {
+        if let Some(i18n) = self.framework_host.i18n()
+            && let Some(lang) = i18n.from_code(self.ui.language.code())
+            && self.framework_host.lang() != lang
+        {
+            self.framework_host = Arc::new(self.framework_host.with_lang(lang));
+        }
         let mode = if self.effective_dark { craft_theme::Mode::Dark } else { craft_theme::Mode::Light };
         let mut root = RootEnv::new().mode(mode).scale(Scale::new(self.ui.zoom_factor()));
         // GridCraft's rule for every text field, the framework's ones included (the print page's Copies): Escape

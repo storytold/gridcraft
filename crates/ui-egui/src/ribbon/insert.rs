@@ -5,29 +5,30 @@ use super::{
 
 /// Draws the Insert tab: PivotTable, Table, Pictures, Shapes, Icons, charts, slicer, sparklines, form controls (button, slider, spin button), checkbox, links, comments, text box, header/footer and symbols.
 pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
-    let __k = big_button(ui, Icon::PivotTable, "PivotTable", "PivotTable", false);
+    let lang = app.ui.language;
+    let __k = big_button(ui, Icon::PivotTable, lang.tr("PivotTable"), lang.tr("PivotTable"), false);
     control_keytip(app, ui, &__k, "insert.pivotTable");
     if __k.clicked() {
         act(app, "insert.pivotTable", json!({}));
     }
-    let __k = big_button(ui, Icon::Table, "Table", "Table", false);
+    let __k = big_button(ui, Icon::Table, lang.tr("Table"), lang.tr("Table"), false);
     control_keytip(app, ui, &__k, "insert.table");
     if __k.clicked() {
         act(app, "insert.table", json!({}));
     }
     sep(ui);
-    let pic = big_button(ui, Icon::Picture, "Pictures", "Insert a picture", true);
+    let pic = big_button(ui, Icon::Picture, lang.tr("Pictures"), lang.tr("Insert a picture"), true);
     anchor_keytip(app, ui, &pic, &["insert.picture"]);
-    pic.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Pictures"));
+    pic.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), lang.tr("Pictures")));
     egui::Popup::menu(&pic).show(|ui| {
         for (label, placement) in [("Place in Cell", "cell"), ("Place over Cells", "overCells")] {
-            if ui.button(label).clicked() {
+            if ui.button(lang.tr(label)).clicked() {
                 app.open_dialog("insertPicture", json!({"placement": placement}));
                 ui.close();
             }
         }
     });
-    let shapes = big_button(ui, Icon::Shapes, "Shapes", "Shapes", true);
+    let shapes = big_button(ui, Icon::Shapes, lang.tr("Shapes"), lang.tr("Shapes"), true);
     anchor_keytip(app, ui, &shapes, &["insert.shape"]);
     egui::Popup::menu(&shapes).show(|ui| {
         for (label, kind) in [
@@ -39,12 +40,12 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
             ("Arrow", "arrow"),
             ("Text Box", "textBox"),
         ] {
-            if ui.button(label).clicked() {
+            if ui.button(lang.tr(label)).clicked() {
                 act(app, "insert.shape", json!({"kind": kind}));
             }
         }
     });
-    let icn = big_button(ui, Icon::Theme, "Icons", "Insert an icon", true);
+    let icn = big_button(ui, Icon::Theme, lang.tr("Icons"), lang.tr("Insert an icon"), true);
     anchor_keytip(app, ui, &icn, &["insert.icons"]);
     egui::Popup::menu(&icn).show(|ui| {
         ui.set_width(260.0);
@@ -66,7 +67,7 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
         });
     });
     sep(ui);
-    let __k = big_button(ui, Icon::Chart, "Recommended\nCharts", "Recommended Charts", false);
+    let __k = big_button(ui, Icon::Chart, lang.tr("Recommended\nCharts"), lang.tr("Recommended Charts"), false);
     control_keytip(app, ui, &__k, "insert.recommendedCharts");
     if __k.clicked() {
         // Menu-style: with no chart type, run_or_alert opens the Insert Chart dialog.
@@ -105,12 +106,12 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
                 ),
                 (Icon::ChartPie, "Pie or Doughnut", "insert.chart.pie", vec![("Pie", "pie", ""), ("Doughnut", "doughnut", "")]),
             ] {
-                let r = small_button(ui, icon, "", tip, true);
+                let r = small_button(ui, icon, "", lang.tr(tip), true);
                 control_keytip(app, ui, &r, cid);
                 let forced_c = invoke(app, cid);
                 egui::Popup::menu(&r).open_memory(popup_command(forced_c, r.clicked())).show(|ui| {
                     for (label, k, s) in &subs {
-                        if ui.button(*label).clicked() {
+                        if ui.button(lang.tr(*label)).clicked() {
                             act(app, "insert.chart", json!({"type": k, "subtype": s}));
                         }
                     }
@@ -146,12 +147,12 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
                     ],
                 ),
             ] {
-                let r = small_button(ui, icon, "", tip, true);
+                let r = small_button(ui, icon, "", lang.tr(tip), true);
                 control_keytip(app, ui, &r, cid);
                 let forced_c = invoke(app, cid);
                 egui::Popup::menu(&r).open_memory(popup_command(forced_c, r.clicked())).show(|ui| {
                     for (label, k, s) in &subs {
-                        if ui.button(*label).clicked() {
+                        if ui.button(lang.tr(*label)).clicked() {
                             act(app, "insert.chart", json!({"type": k, "subtype": s}));
                         }
                     }
@@ -160,15 +161,15 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
         });
     });
     sep(ui);
-    if big_button(ui, Icon::Filter, "Slicer", "Insert a slicer to filter a table", false).clicked() {
+    if big_button(ui, Icon::Filter, lang.tr("Slicer"), lang.tr("Insert a slicer to filter a table"), false).clicked() {
         act(app, "insert.slicer", json!({}));
     }
     sep(ui);
-    let sp = big_button(ui, Icon::Sparkline, "Sparklines", "Sparklines", true);
+    let sp = big_button(ui, Icon::Sparkline, lang.tr("Sparklines"), lang.tr("Sparklines"), true);
     anchor_keytip(app, ui, &sp, &["dialog:sparkline"]);
     egui::Popup::menu(&sp).show(|ui| {
         for (label, kind) in [("Line", "line"), ("Column", "column"), ("Win/Loss", "winLoss")] {
-            if ui.button(label).clicked() {
+            if ui.button(lang.tr(label)).clicked() {
                 app.open_dialog("sparkline", json!({"type": kind}));
             }
         }
@@ -185,7 +186,7 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
             (Icon::Spin, ControlKind::Spin, "Spin Button", "Draw a spin button that steps a whole number in a linked cell", "insert.spinButton"),
         ] {
             let on = placing == Some(kind);
-            let r = small_toggle_button(ui, icon, label, tip, on);
+            let r = small_toggle_button(ui, icon, lang.tr(label), lang.tr(tip), on);
             control_keytip(app, ui, &r, id);
             if r.clicked() {
                 app.grid.placing = if placing == Some(kind) { None } else { Some(kind) };
@@ -195,33 +196,33 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
     });
     sep(ui);
     // Cell Controls.
-    if big_button(ui, Icon::Checkbox, "Checkbox", "Insert checkboxes in the selected cells", false).clicked() {
+    if big_button(ui, Icon::Checkbox, lang.tr("Checkbox"), lang.tr("Insert checkboxes in the selected cells"), false).clicked() {
         act(app, "insert.checkbox", json!({}));
     }
     sep(ui);
-    let __k = big_button(ui, Icon::Link, "Link", "Insert Link", false);
+    let __k = big_button(ui, Icon::Link, lang.tr("Link"), lang.tr("Insert Link"), false);
     control_keytip(app, ui, &__k, "dialog:insertLink");
     if __k.clicked() {
         app.open_dialog("insertLink", json!({}));
     }
-    let __k = big_button(ui, Icon::Comment, "Comment", "New Comment", false);
+    let __k = big_button(ui, Icon::Comment, lang.tr("Comment"), lang.tr("New Comment"), false);
     control_keytip(app, ui, &__k, "dialog:comment");
     if __k.clicked() {
         app.open_dialog("comment", json!({"threaded": true}));
     }
     sep(ui);
-    let __k = big_button(ui, Icon::TextBox, "Text\nBox", "Text Box", false);
+    let __k = big_button(ui, Icon::TextBox, lang.tr("Text\nBox"), lang.tr("Text Box"), false);
     control_keytip(app, ui, &__k, "insert.textBox");
     if __k.clicked() {
         act(app, "insert.textBox", json!({}));
     }
     // Two lines like its neighbours, so the Insert tab stays as wide as before; the translated label is split, the catalog key is one line.
     let label = app.ui.language.tr("Decorative Text").replacen(' ', "\n", 1);
-    let wa = big_button(ui, Icon::WordArt, &label, "Decorative Text", true);
+    let wa = big_button(ui, Icon::WordArt, &label, lang.tr("Decorative Text"), true);
     anchor_keytip(app, ui, &wa, &["insert.wordArt"]);
     // Menu invocation shows the style gallery; the command itself never opens a dialog.
     egui::Popup::menu(&wa).show(|ui| crate::wordart::gallery(app, ui));
-    let __k = big_button(ui, Icon::PageLayout, "Header &\nFooter", "Header & Footer", false);
+    let __k = big_button(ui, Icon::PageLayout, lang.tr("Header &\nFooter"), lang.tr("Header & Footer"), false);
     control_keytip(app, ui, &__k, "dialog:headerFooter");
     if __k.clicked() {
         // As in Excel: Page Layout view, editing the header in place (the dialog is under Page Setup).
@@ -229,7 +230,7 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
     }
     // Symbols: Equation, then Symbol.
     sep(ui);
-    let (eq, eq_menu) = big_split_button(ui, Icon::Equation, "Equation", "Insert an equation, or pick one from the gallery");
+    let (eq, eq_menu) = big_split_button(ui, Icon::Equation, lang.tr("Equation"), lang.tr("Insert an equation, or pick one from the gallery"));
     control_keytip(app, ui, &eq, "dialog:equation");
     if eq.clicked() {
         app.open_dialog("equation", json!({}));
@@ -246,7 +247,7 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
             ui.close();
         }
     });
-    let sym = big_button(ui, Icon::Symbol, "Symbol", "Symbol", true);
+    let sym = big_button(ui, Icon::Symbol, lang.tr("Symbol"), lang.tr("Symbol"), true);
     control_keytip(app, ui, &sym, "insert.symbol");
     // Opened by its key tip too (Alt+I, S): the gallery picks the symbol, nothing is inserted before.
     let forced = invoke(app, "insert.symbol");
@@ -267,8 +268,9 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
 }
 
 pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui) {
+    let lang = app.ui.language;
     let tool = app.session.draw_tool.clone();
-    let __k = big_button(ui, Icon::Shapes, "Select\nObjects", "Select and move ink and shapes", false);
+    let __k = big_button(ui, Icon::Shapes, lang.tr("Select\nObjects"), lang.tr("Select and move ink and shapes"), false);
     control_keytip(app, ui, &__k, "draw.lasso");
     if __k.clicked() {
         act(app, "draw.lasso", json!({}));
@@ -276,7 +278,7 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui) {
     sep(ui);
     for (label, color) in [("Pen\nBlue", "#1F5FC9"), ("Pen\nBlack", "#000000"), ("Pen\nRed", "#D13B2F"), ("Highlighter", "#F2E33A")] {
         let on = tool == "pen" && app.session.draw_color.eq_ignore_ascii_case(color);
-        let r = big_button(ui, Icon::Pen, label, "Draw with ink", false);
+        let r = big_button(ui, Icon::Pen, lang.tr(label), lang.tr("Draw with ink"), false);
         if on {
             ui.painter().rect_stroke(r.rect, 5.0, Stroke::new(2.0, Tokens::get(ui.ctx()).accent), StrokeKind::Inside);
         }
@@ -285,7 +287,7 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui) {
             act(app, "draw.pen", json!({"on": !on, "color": color, "width": width}));
         }
     }
-    let er = big_button(ui, Icon::Eraser, "Eraser", "Erase ink strokes", false);
+    let er = big_button(ui, Icon::Eraser, lang.tr("Eraser"), lang.tr("Erase ink strokes"), false);
     if tool == "eraser" {
         ui.painter().rect_stroke(er.rect, 5.0, Stroke::new(2.0, Tokens::get(ui.ctx()).accent), StrokeKind::Inside);
     }
@@ -293,7 +295,7 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui) {
         act(app, "draw.eraser", json!({}));
     }
     sep(ui);
-    let __k = big_button(ui, Icon::Shapes, "Ink to\nShape", "Convert the last ink stroke to a shape", false);
+    let __k = big_button(ui, Icon::Shapes, lang.tr("Ink to\nShape"), lang.tr("Convert the last ink stroke to a shape"), false);
     control_keytip(app, ui, &__k, "draw.inkToShape");
     if __k.clicked() {
         act(app, "draw.inkToShape", json!({}));

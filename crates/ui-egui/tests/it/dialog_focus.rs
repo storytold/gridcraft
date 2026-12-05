@@ -143,6 +143,36 @@ fn command_search_shows_paste_special_metadata() {
     }
 }
 
+/// A Portuguese interface shows Portuguese command labels and searches them, with or without
+/// accents; English labels and command ids still match.
+#[test]
+fn command_search_shows_and_searches_portuguese_labels() {
+    use egui::os::OperatingSystem;
+
+    let mut h = harness();
+    h.ctx.set_os(OperatingSystem::Windows);
+    h.run_steps(2);
+    h.state_mut().run("app.language.set", json!({"language": "pt"})).unwrap();
+    h.run_steps(2);
+
+    h.state_mut().open_dialog("commandSearch", json!({}));
+    h.run_steps(6);
+
+    h.state_mut().dialog.as_mut().unwrap().search = "negrito".into();
+    h.run_steps(3);
+    h.get_by_label_contains("Negrito  (Ctrl+B)");
+
+    // The search folds Latin accents: an unaccented query finds the accented label.
+    h.state_mut().dialog.as_mut().unwrap().search = "grafico".into();
+    h.run_steps(3);
+    h.get_by_label_contains("Inserir Gráfico");
+
+    // The English label still works in the Portuguese interface.
+    h.state_mut().dialog.as_mut().unwrap().search = "bold".into();
+    h.run_steps(3);
+    h.get_by_label_contains("Negrito  (Ctrl+B)");
+}
+
 /// The engine registry is the authoritative shortcut source.
 #[test]
 fn command_palette_shortcuts_come_from_engine_metadata() {
