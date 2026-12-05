@@ -52,7 +52,19 @@ pub const CELL_BOLD_ITALIC: &str = "cell-bold-italic";
 
 pub const SERIF: &str = "serif";
 
+pub const SERIF_BOLD: &str = "serif-bold";
+
+pub const SERIF_ITALIC: &str = "serif-italic";
+
+pub const SERIF_BOLD_ITALIC: &str = "serif-bold-italic";
+
 pub const MONO: &str = "mono";
+
+pub const MONO_BOLD: &str = "mono-bold";
+
+pub const MONO_ITALIC: &str = "mono-italic";
+
+pub const MONO_BOLD_ITALIC: &str = "mono-bold-italic";
 
 /// Equation faces: a maths font (upright letters, operators, Greek, double-struck and script
 /// letters), its italic for variables, and a bold. System fonts only; nothing is bundled.
@@ -70,6 +82,15 @@ pub fn ui_bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(UI_BOLD.into()))
 }
 
+fn styled_role([regular, bold_role, italic_role, bold_italic]: [&'static str; 4], bold: bool, italic: bool) -> &'static str {
+    match (bold, italic) {
+        (true, true) => bold_italic,
+        (true, false) => bold_role,
+        (false, true) => italic_role,
+        (false, false) => regular,
+    }
+}
+
 /// The font family to use for a cell font name and weight.
 ///
 /// When the name is an installed font whose faces were bound by [`font_definitions`], that family
@@ -83,7 +104,7 @@ pub fn cell_family(name: &str, bold: bool, italic: bool) -> FontFamily {
     }
     let lower = name.to_ascii_lowercase();
     if lower.contains("courier") || lower.contains("mono") || lower.contains("consolas") {
-        return FontFamily::Name(MONO.into());
+        return FontFamily::Name(styled_role([MONO, MONO_BOLD, MONO_ITALIC, MONO_BOLD_ITALIC], bold, italic).into());
     }
     if lower.contains("times")
         || lower.contains("georgia")
@@ -91,17 +112,9 @@ pub fn cell_family(name: &str, bold: bool, italic: bool) -> FontFamily {
         || lower.contains("serif") && !lower.contains("sans")
         || lower.contains("garamond")
     {
-        return FontFamily::Name(SERIF.into());
+        return FontFamily::Name(styled_role([SERIF, SERIF_BOLD, SERIF_ITALIC, SERIF_BOLD_ITALIC], bold, italic).into());
     }
-    FontFamily::Name(
-        match (bold, italic) {
-            (true, true) => CELL_BOLD_ITALIC,
-            (true, false) => CELL_BOLD,
-            (false, true) => CELL_ITALIC,
-            (false, false) => CELL,
-        }
-        .into(),
-    )
+    FontFamily::Name(styled_role([CELL, CELL_BOLD, CELL_ITALIC, CELL_BOLD_ITALIC], bold, italic).into())
 }
 
 /// Width in points, at 100% zoom, of one line of cell text drawn as the grid draws it: in the
@@ -377,14 +390,20 @@ pub(super) fn candidates(role: &str) -> Vec<(String, u32)> {
             add(format!("/usr/share/fonts/liberation-sans-fonts/{lib}"), 0);
             add(format!("/usr/share/fonts/dejavu-sans-fonts/{dejavu}"), 0);
         }
-        "serif" => {
-            add(format!("{mac_sup}/Times New Roman.ttf"), 0);
-            add(format!("{win}\\times.ttf"), 0);
-            for p in in_dirs(&lin, &["liberation/LiberationSerif-Regular.ttf", "dejavu/DejaVuSerif.ttf"]) {
+        "serif" | "serif-bold" | "serif-italic" | "serif-bold-italic" => {
+            let (mac, win_file, lib, dejavu) = match role {
+                "serif" => ("Times New Roman.ttf", "times.ttf", "LiberationSerif-Regular.ttf", "DejaVuSerif.ttf"),
+                "serif-bold" => ("Times New Roman Bold.ttf", "timesbd.ttf", "LiberationSerif-Bold.ttf", "DejaVuSerif-Bold.ttf"),
+                "serif-italic" => ("Times New Roman Italic.ttf", "timesi.ttf", "LiberationSerif-Italic.ttf", "DejaVuSerif-Italic.ttf"),
+                _ => ("Times New Roman Bold Italic.ttf", "timesbi.ttf", "LiberationSerif-BoldItalic.ttf", "DejaVuSerif-BoldItalic.ttf"),
+            };
+            add(format!("{mac_sup}/{mac}"), 0);
+            add(format!("{win}\\{win_file}"), 0);
+            for p in in_dirs(&lin, &[&format!("liberation/{lib}"), &format!("liberation2/{lib}"), &format!("dejavu/{dejavu}")]) {
                 add(p, 0);
             }
-            add("/usr/share/fonts/liberation-serif-fonts/LiberationSerif-Regular.ttf".into(), 0);
-            add("/usr/share/fonts/dejavu-serif-fonts/DejaVuSerif.ttf".into(), 0);
+            add(format!("/usr/share/fonts/liberation-serif-fonts/{lib}"), 0);
+            add(format!("/usr/share/fonts/dejavu-serif-fonts/{dejavu}"), 0);
         }
         "math" => {
             add(format!("{mac_sup}/STIXTwoMath.otf"), 0);
@@ -423,21 +442,31 @@ pub(super) fn candidates(role: &str) -> Vec<(String, u32)> {
                 add(p, 0);
             }
         }
-        "mono" => {
-            add(format!("{mac_sys}/SFNSMono.ttf"), 0);
-            add(format!("{mac_sys}/Menlo.ttc"), 0);
-            add(format!("{win}\\consola.ttf"), 0);
-            for p in in_dirs(&lin, &["dejavu/DejaVuSansMono.ttf"]) {
+        "mono" | "mono-bold" | "mono-italic" | "mono-bold-italic" => {
+            let (win_file, dejavu, lib) = match role {
+                "mono" => ("consola.ttf", "DejaVuSansMono.ttf", "LiberationMono-Regular.ttf"),
+                "mono-bold" => ("consolab.ttf", "DejaVuSansMono-Bold.ttf", "LiberationMono-Bold.ttf"),
+                "mono-italic" => ("consolai.ttf", "DejaVuSansMono-Oblique.ttf", "LiberationMono-Italic.ttf"),
+                _ => ("consolaz.ttf", "DejaVuSansMono-BoldOblique.ttf", "LiberationMono-BoldItalic.ttf"),
+            };
+            if role == "mono" {
+                add(format!("{mac_sys}/SFNSMono.ttf"), 0);
+                add(format!("{mac_sys}/Menlo.ttc"), 0);
+            }
+            add(format!("{win}\\{win_file}"), 0);
+            for p in in_dirs(&lin, &[&format!("dejavu/{dejavu}")]) {
                 add(p, 0);
             }
-            add("/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf".into(), 0);
+            add(format!("/usr/share/fonts/dejavu-sans-mono-fonts/{dejavu}"), 0);
             // Fedora installs DejaVu Sans Mono only on request. Liberation Mono comes with LibreOffice
             // (in Workstation and KDE by default), Noto Sans Mono (variable, Regular by default) always.
-            for p in in_dirs(&lin, &["liberation/LiberationMono-Regular.ttf"]) {
+            for p in in_dirs(&lin, &[&format!("liberation/{lib}"), &format!("liberation2/{lib}")]) {
                 add(p, 0);
             }
-            add("/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf".into(), 0);
-            add("/usr/share/fonts/google-noto-vf/NotoSansMono[wght].ttf".into(), 0);
+            add(format!("/usr/share/fonts/liberation-mono-fonts/{lib}"), 0);
+            if role == "mono" {
+                add("/usr/share/fonts/google-noto-vf/NotoSansMono[wght].ttf".into(), 0);
+            }
         }
         _ => {}
     }
@@ -513,7 +542,25 @@ pub(super) fn font_definitions_impl(
         Vec::new()
     };
     let hack = fonts.font_data.contains_key(HACK).then_some(HACK);
-    for role in [UI, UI_BOLD, CELL, CELL_BOLD, CELL_ITALIC, CELL_BOLD_ITALIC, SERIF, MONO, MATH, MATH_ITALIC, MATH_BOLD] {
+    for role in [
+        UI,
+        UI_BOLD,
+        CELL,
+        CELL_BOLD,
+        CELL_ITALIC,
+        CELL_BOLD_ITALIC,
+        SERIF,
+        SERIF_BOLD,
+        SERIF_ITALIC,
+        SERIF_BOLD_ITALIC,
+        MONO,
+        MONO_BOLD,
+        MONO_ITALIC,
+        MONO_BOLD_ITALIC,
+        MATH,
+        MATH_ITALIC,
+        MATH_BOLD,
+    ] {
         let chain = build_role_chain(&mut fonts, role, &base_prop, &base_mono, &fallback, hack, system);
         fonts.families.insert(FontFamily::Name(role.into()), chain);
         bound.push(role.to_string());
@@ -578,6 +625,10 @@ fn build_role_chain(
         chain.push(format!("sys-{UI}"));
     } else if role.starts_with("cell-") {
         chain.push(format!("sys-{CELL}"));
+    } else if role.starts_with("serif-") {
+        chain.push(format!("sys-{SERIF}"));
+    } else if role.starts_with("mono-") {
+        chain.push(format!("sys-{MONO}"));
     }
     // Equation faces fall back to the maths font (for the symbols a text face lacks), then to the
     // serif face.
@@ -587,7 +638,7 @@ fn build_role_chain(
     if role.starts_with("math") {
         chain.push(format!("sys-{SERIF}"));
     }
-    chain.extend(if role == MONO { base_mono.to_vec() } else { base_prop.to_vec() });
+    chain.extend(if role == MONO || role.starts_with("mono-") { base_mono.to_vec() } else { base_prop.to_vec() });
     // egui bundles Hack, a monospace face rich in arrows, triangles and keyboard symbols, but
     // 0.37 only puts it in the Monospace family. The interface draws ↑, ▲, ▼, ▸, ▾ and ↳ as
     // text (filter menus, ribbon, keytips), so add it behind the UI/cell and emoji faces; it
@@ -609,7 +660,7 @@ fn bind_cell_fallback(fonts: &mut FontDefinitions, fallback: &[String]) {
     if !fonts.font_data.contains_key(&cell_key) {
         return;
     }
-    for role in [UI, UI_BOLD, SERIF, MONO] {
+    for role in [UI, UI_BOLD, SERIF, SERIF_BOLD, SERIF_ITALIC, SERIF_BOLD_ITALIC, MONO, MONO_BOLD, MONO_ITALIC, MONO_BOLD_ITALIC] {
         if let Some(chain) = fonts.families.get_mut(&FontFamily::Name(role.into()))
             && !chain.contains(&cell_key)
         {
@@ -657,7 +708,25 @@ mod font_binding_tests {
 
     /// The families [`font_definitions`] always binds, whatever is installed.
     fn always_bound() -> Vec<String> {
-        [UI, UI_BOLD, CELL, CELL_BOLD, CELL_ITALIC, CELL_BOLD_ITALIC, SERIF, MONO].iter().map(|s| s.to_string()).collect()
+        [
+            UI,
+            UI_BOLD,
+            CELL,
+            CELL_BOLD,
+            CELL_ITALIC,
+            CELL_BOLD_ITALIC,
+            SERIF,
+            SERIF_BOLD,
+            SERIF_ITALIC,
+            SERIF_BOLD_ITALIC,
+            MONO,
+            MONO_BOLD,
+            MONO_ITALIC,
+            MONO_BOLD_ITALIC,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
     }
 
     #[test]
@@ -696,5 +765,35 @@ mod font_binding_tests {
             let FontFamily::Name(fam) = cell_family(&name, seed % 2 == 0, seed % 3 == 0) else { continue };
             assert!(crate::fonts::is_bound(&fam), "{name:?} → unbound {fam:?}");
         }
+    }
+
+    #[test]
+    fn serif_and_mono_names_keep_their_weight_and_slant() {
+        let _g = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::fonts::set_bound(always_bound());
+        for name in ["Times New Roman", "Cambria", "Courier New", "Consolas"] {
+            let mut seen = std::collections::BTreeSet::new();
+            for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+                let FontFamily::Name(fam) = cell_family(name, bold, italic) else { panic!("{name:?} should name a family") };
+                assert!(crate::fonts::is_bound(&fam), "{name:?} {bold} {italic} → unbound {fam:?}");
+                assert!(seen.insert(fam.to_string()), "{name:?} {bold} {italic} reused family {fam:?}");
+            }
+            assert_eq!(seen.len(), 4, "{name:?} must map to four distinct style roles");
+        }
+    }
+
+    #[test]
+    fn a_styled_role_without_its_face_uses_the_regular_one() {
+        let mut fonts = FontDefinitions::default();
+        let base_prop = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+        let base_mono = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+        let sys_serif = format!("sys-{SERIF}");
+        fonts.font_data.insert(sys_serif.clone(), Arc::new(FontData::from_static(epaint_default_fonts::UBUNTU_LIGHT)));
+
+        let serif_bold = build_role_chain(&mut fonts, SERIF_BOLD, &base_prop, &base_mono, &[], None, false);
+        assert_eq!(serif_bold.first().map(String::as_str), Some(sys_serif.as_str()));
+
+        let mono_bold = build_role_chain(&mut fonts, MONO_BOLD, &base_prop, &base_mono, &[], None, false);
+        assert_eq!(mono_bold.first(), base_mono.first(), "missing mono-bold must keep the monospace base");
     }
 }
