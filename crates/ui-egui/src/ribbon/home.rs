@@ -717,7 +717,7 @@ fn number_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
             let code = if *n == "Accounting" {
                 gridcraft_engine::cmd::format::preferred_accounting_format(&app.session.prefs)
             } else {
-                gridcraft_engine::cmd::format::format_code_for(n).to_string()
+                lang.format_locale().preset(n).to_string()
             };
             let preview = app.session.active().map(|d| gridcraft_engine::display::format(&sample, &code, &d.wb).text).unwrap_or_default();
             (*n, format!("{:<12}   {preview}", lang.tr(n)))
@@ -727,7 +727,7 @@ fn number_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
     if let ComboResult::Picked(value) = editable_combo(ui, &resp, "number", &current, &items, forced) {
         match value.as_str() {
             "__more" => app.open_dialog("formatCells", json!({"tab": "Number"})),
-            n => act(app, "home.numberFormat", json!({"format": n})),
+            n => act(app, "home.numberFormat", json!({"code": lang.format_locale().preset(n)})),
         }
     }
 }

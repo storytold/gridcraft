@@ -36,7 +36,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     let c = if name == "Accounting" {
                         gridcraft_engine::cmd::format::preferred_accounting_format(&app.session.prefs)
                     } else {
-                        gridcraft_engine::cmd::format::format_code_for(name).to_string()
+                        lang.format_locale().preset(name).to_string()
                     };
                     // Any accounting-style code counts as Accounting, as in the ribbon's Number Format
                     // box, so a cell formatted before the default currency changed stays highlighted.
@@ -53,7 +53,15 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 cols[1].label(egui::RichText::new(preview).font(theme::ui_font(15.0)));
                 cols[1].add_space(8.0);
                 let label = cols[1].label(lang.tr("Type (custom format code):"));
-                number_format_edited |= cols[1].text_edit_singleline(&mut code).labelled_by(label.id).changed();
+                let mut shown = lang.format_locale().display(&code);
+                let output = egui::TextEdit::singleline(&mut shown).show(&mut cols[1]);
+                let changed = output.response.changed();
+                let cursor = output.cursor_range.map(|range| usize::from(range.primary.index));
+                output.response.response.clone().labelled_by(label.id);
+                if changed {
+                    code = lang.format_locale().canonical_edit(&shown, &code, cursor);
+                    number_format_edited = true;
+                }
                 for c in [
                     "0",
                     "0.00",
@@ -72,7 +80,8 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     "[h]:mm:ss",
                     "@",
                 ] {
-                    if cols[1].small_button(c).clicked() {
+                    let c = lang.format_locale().suggestion(c);
+                    if cols[1].small_button(lang.format_locale().display(c)).clicked() {
                         code = c.to_string();
                         number_format_edited = true;
                     }
