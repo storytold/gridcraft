@@ -540,8 +540,7 @@ fn drawing_with_picture_and_chart() {
     assert_eq!(sp.anchor.mode, gridcraft_model::AnchorMode::Absolute);
 }
 
-#[test]
-fn drawing_with_chartex_in_alternate_content() {
+fn chartex_with_scoped_names(values: &str) -> Vec<u8> {
     let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
       <xdr:twoCellAnchor><xdr:from><xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>10</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>15</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
         <mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:cx1="http://schemas.microsoft.com/office/drawing/2015/9/8/chartex" Requires="cx1">
@@ -556,19 +555,44 @@ fn drawing_with_chartex_in_alternate_content() {
         <cx:legend pos="t" align="ctr" overlay="0"/></cx:chart></cx:chartSpace>"#;
     let drels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2014/relationships/chartEx" Target="../charts/chartEx1.xml"/></Relationships>"#;
     let srels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
-    let bytes = super::minimal(
-        r#"<sheetData/><drawing r:id="rId1"/>"#,
-        &[
-            ("xl/worksheets/_rels/sheet1.xml.rels", srels),
-            ("xl/drawings/drawing1.xml", drawing),
-            ("xl/drawings/_rels/drawing1.xml.rels", drels),
-            ("xl/charts/chartEx1.xml", chartex),
-        ],
-        "",
-        // Chartex data goes through hidden names.
-        r#"<definedNames><definedName name="_xlchart.v1.0" localSheetId="0" hidden="1">Data!$C$2:$C$5</definedName><definedName name="_xlchart.v1.0" hidden="1">Data!$A$2:$A$5</definedName><definedName name="_xlchart.v1.1" hidden="1">Data!$B$1</definedName><definedName name="_xlchart.v1.2" hidden="1">Data!$B$2:$B$5</definedName></definedNames>"#,
-    );
-    let (wb, _) = read_xlsx(&bytes).unwrap();
+    let workbook = r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Other" sheetId="2" r:id="rId2"/></sheets>
+        <definedNames>
+            <definedName name="_xlchart.v1.0" localSheetId="0" hidden="1">Data!$C$2:$C$5</definedName>
+            <definedName name="_xlchart.v1.0" hidden="1">Data!$A$2:$A$5</definedName>
+            <definedName name="_xlchart.v1.1" hidden="1">Data!$B$1</definedName>
+            <definedName name="_xlchart.v1.2" localSheetId="1" hidden="1">Other!$B$2:$B$5</definedName>
+            <definedName name="_xlchart.v1.2" hidden="1">Data!$D$2:$D$5</definedName>
+            <definedName name="_xlchart.v1.2" localSheetId="0" hidden="1">Data!$B$2:$B$5</definedName>
+            <definedName name="_xlchart.v1.3" localSheetId="1" hidden="1">Other!$B$2:$B$5</definedName>
+            <definedName name="_xlchart.v1.4" localSheetId="1" hidden="1">Other!$B$2:$B$5</definedName>
+            <definedName name="_xlchart.v1.4" hidden="1">Data!$D$2:$D$5</definedName>
+        </definedNames>
+    </workbook>"#;
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+        <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+    </Relationships>"#;
+    let data = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData/><drawing r:id="rId1"/></worksheet>"#;
+    let other = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#;
+    let chartex = chartex.replace("<cx:f>_xlchart.v1.2</cx:f>", &format!("<cx:f>{values}</cx:f>"));
+    super::make_zip(&[
+        ("[Content_Types].xml", super::CT.as_bytes()),
+        ("_rels/.rels", super::ROOT_RELS.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", data.as_bytes()),
+        ("xl/worksheets/sheet2.xml", other.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", srels.as_bytes()),
+        ("xl/drawings/drawing1.xml", drawing.as_bytes()),
+        ("xl/drawings/_rels/drawing1.xml.rels", drels.as_bytes()),
+        ("xl/charts/chartEx1.xml", chartex.as_bytes()),
+    ])
+}
+
+#[test]
+fn drawing_with_chartex_in_alternate_content() {
+    let (wb, _) = read_xlsx(&chartex_with_scoped_names("_xlchart.v1.2")).unwrap();
     let s = wb.sheet(0).unwrap();
     assert_eq!(s.charts.len(), 1);
     assert!(s.shapes.is_empty(), "the fallback isn't read as well");
@@ -589,6 +613,15 @@ fn drawing_with_chartex_in_alternate_content() {
     assert_eq!(series.name, ch.series[0].name);
     assert_eq!(series.categories, ch.series[0].categories);
     assert_eq!(series.values, ch.series[0].values);
+}
+
+#[test]
+fn bare_chartex_names_resolve_only_in_the_chart_sheets_scope() {
+    for (name, expected) in [("_xlchart.v1.2", "Data!$B$2:$B$5"), ("_xlchart.v1.3", "_xlchart.v1.3"), ("_xlchart.v1.4", "Data!$D$2:$D$5")] {
+        let (wb, _) = read_xlsx(&chartex_with_scoped_names(name)).unwrap();
+        assert_eq!(wb.sheets.len(), 2);
+        assert_eq!(wb.sheet(0).unwrap().charts[0].series[0].values, expected, "{name}");
+    }
 }
 
 #[test]

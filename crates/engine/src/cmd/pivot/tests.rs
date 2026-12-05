@@ -2089,6 +2089,52 @@ fn renaming_a_defined_name_leaves_a_table_source_on_its_table() {
 }
 
 #[test]
+fn a_scope_move_cannot_disconnect_a_pivottable_through_source_aliases() {
+    let mut s = sales();
+    let range = "=Sheet1!$A$1:$E$13";
+    for (name, formula) in [("SalesData", range), ("MiddleSource", "=SalesData"), ("Alias", "=MiddleSource")] {
+        s.execute("formulas.defineName", json!({"name": name, "refersTo": formula})).unwrap();
+    }
+    s.execute("insert.pivotTable", json!({"source": "Alias", "rows": ["Product"], "values": ["Units"]})).unwrap();
+    let pivot_sheet = s.doc().unwrap().wb.active().unwrap().name.clone();
+    assert_ne!(pivot_sheet, "Sheet1");
+    assert_eq!(pt(&s).source, "Alias");
+    s.execute("formulas.defineName", json!({"name": "ShadowedData", "scope": "Sheet1", "refersTo": "=Sheet1!$A$1:$E$3"})).unwrap();
+
+    let before = s.doc().unwrap().wb.clone();
+    for edit in [
+        json!({"name": "SalesData", "oldName": "SalesData", "scope": pivot_sheet, "refersTo": range}),
+        json!({"name": "ShadowedData", "oldName": "SalesData", "refersTo": range}),
+    ] {
+        let error = s.execute("formulas.defineName", edit).unwrap_err();
+        assert!(error.to_string().contains(pt(&s).name.as_str()));
+        assert_eq!(*s.doc().unwrap().wb, *before);
+    }
+    s.execute("formulas.defineName", json!({"name": "RenamedData", "oldName": "SalesData", "refersTo": range})).unwrap();
+    assert_eq!(pt(&s).source, "Alias");
+    s.execute("pivot.refresh", json!({})).unwrap();
+    let gt = find_row(&s, "Grand Total").unwrap();
+    assert_eq!(val(&s, &CellRef::new(gt, 1).a1()), Value::Number(72.0));
+}
+
+#[test]
+fn a_cyclic_pivottable_source_does_not_block_moving_an_alias() {
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"source": "Sheet1!$A$1:$E$13", "rows": ["Product"], "values": ["Units"]})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Broken", "refersTo": "=OtherBroken"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "OtherBroken", "refersTo": "=Broken"})).unwrap();
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    let si = wb.active_sheet();
+    let sheet = wb.sheet_mut(si).unwrap();
+    sheet.pivots[0].source = "Broken".into();
+    let pivot_sheet = sheet.name.clone();
+    assert!(crate::pivot::resolve_source(wb, "Broken", si).is_err());
+
+    s.execute("formulas.defineName", json!({"name": "OtherBroken", "oldName": "OtherBroken", "scope": pivot_sheet, "refersTo": "=Broken"})).unwrap();
+    assert_eq!(pt(&s).source, "Broken");
+}
+
+#[test]
 fn a_rename_cannot_disconnect_a_pivottable_from_its_named_source() {
     let mut s = sales();
     s.execute("formulas.defineName", json!({"name": "SalesData", "refersTo": "=Sheet1!$A$1:$E$13"})).unwrap();

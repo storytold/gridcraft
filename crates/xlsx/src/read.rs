@@ -598,16 +598,16 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     }
 
     if !chart_names.is_empty() {
-        let resolve = |f: &mut String| {
-            let workbook_name = f.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX);
-            let lookup = workbook_name.unwrap_or(f);
-            if let Some((_, _, range)) =
-                chart_names.iter().find(|(name, scope, _)| lookup.eq_ignore_ascii_case(name) && (workbook_name.is_none() || scope.is_none()))
-            {
-                *f = range.clone();
-            }
-        };
-        for sheet in wb.sheets.iter_mut().filter(|s| !s.charts.is_empty()) {
+        for (si, sheet) in wb.sheets.iter_mut().enumerate().filter(|(_, s)| !s.charts.is_empty()) {
+            let resolve = |f: &mut String| {
+                let workbook_name = f.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX);
+                let lookup = workbook_name.unwrap_or(f);
+                let find = |wanted| chart_names.iter().find(|(name, scope, _)| lookup.eq_ignore_ascii_case(name) && *scope == wanted);
+                let found = if workbook_name.is_some() { find(None) } else { find(Some(si)).or_else(|| find(None)) };
+                if let Some((_, _, range)) = found {
+                    *f = range.clone();
+                }
+            };
             for ch in Arc::make_mut(sheet).charts.iter_mut() {
                 for s in ch.series.iter_mut() {
                     resolve(&mut s.values);

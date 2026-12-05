@@ -468,26 +468,35 @@ fn rename_name_in_formulas(
         if qualifier == workbook { old_scope.is_none() } else { sheet_index(qualifier).is_some_and(applies) }
     };
     let scope_qualifier = (old_scope != new_scope).then(|| new_scope.and_then(|i| wb.sheet(i)).map_or(workbook, |s| &s.name).to_string());
-    // PivotTable sources currently accept a bare name. Refuse an edit that would
-    // require an unsupported qualifier or make the source bind to a table instead.
-    if wb.table(old).is_none() {
-        let destination_is_table = wb.table(new).is_some();
-        for (i, sheet) in wb.sheets.iter().enumerate() {
-            if applies(i)
-                && (scope_qualifier.is_some() || (new_scope.is_none() && new_shadowed.contains(&i)) || destination_is_table)
-                && let Some(pivot) = sheet.pivots.iter().find(|p| p.source.trim().trim_start_matches('=').trim().eq_ignore_ascii_case(old))
-            {
-                return Err(EngineError::Other(format!("The name {old} can't be changed without changing the source of {}.", pivot.name)));
+    let workbook_destination_is_shadowed =
+        |host: Option<usize>| new_scope.is_none() && host.map_or(!new_shadowed.is_empty(), |i| new_shadowed.contains(&i));
+    // PivotTable sources accept bare names, including aliases. Check what the source resolver
+    // actually follows before writing a qualifier or a name that would instead resolve to a table.
+    let destination_is_table = wb.table(new).is_some();
+    if wb.table(old).is_none() && (scope_qualifier.is_some() || workbook_destination_is_shadowed(None) || destination_is_table) {
+        for (i, sheet) in wb.sheets.iter().enumerate().filter(|(i, _)| applies(*i)) {
+            for pivot in &sheet.pivots {
+                let mut host = Some(i);
+                let mut disconnects = false;
+                let resolution = crate::pivot::resolve_source_with_names(wb, &pivot.source, i, |definition| {
+                    if definition.scope == old_scope && definition.name.eq_ignore_ascii_case(old) {
+                        disconnects |= scope_qualifier.is_some() || workbook_destination_is_shadowed(host) || destination_is_table;
+                    }
+                    host = definition.scope;
+                });
+                // Keep the direct-source check, but don't reject an edit just because an
+                // already broken alias chain happened to visit this definition.
+                let direct = pivot.source.trim().trim_start_matches('=').trim().eq_ignore_ascii_case(old);
+                if disconnects && (direct || resolution.is_ok()) {
+                    return Err(EngineError::Other(format!("The name {old} can't be changed without changing the source of {}.", pivot.name)));
+                }
             }
         }
     }
     let rename = |sheet: Option<usize>, e: gridcraft_formula::Expr| {
-        let qualify_workbook = |qualifier: Option<&str>| {
-            new_scope.is_none()
-                && match qualifier {
-                    Some(qualifier) => sheet_index(qualifier).is_some_and(|i| new_shadowed.contains(&i)),
-                    None => sheet.map_or(!new_shadowed.is_empty(), |i| new_shadowed.contains(&i)),
-                }
+        let qualify_workbook = |qualifier: Option<&str>| match qualifier {
+            Some(qualifier) => sheet_index(qualifier).is_some_and(|i| workbook_destination_is_shadowed(Some(i))),
+            None => workbook_destination_is_shadowed(sheet),
         };
         let names = NameRename {
             old,
