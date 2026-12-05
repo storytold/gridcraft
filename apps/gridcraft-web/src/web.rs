@@ -64,6 +64,10 @@ pub fn start() {
                         bridge.connect(&mut services, inbox.clone(), cc.egui_ctx.clone());
                     }
                     let mut app = SheetApp::new(session, services);
+                    // Know whether taps are the primary interaction before the first input event.
+                    app.suppress_passive_grid_ime = web_sys::window()
+                        .and_then(|window| window.match_media("(pointer: coarse) and (hover: none)").ok().flatten())
+                        .is_some_and(|media| media.matches());
                     app.ui.system_theme = true;
                     // `?chrome=none|notitlebar|nofiletab`: a host that embeds the sheet in its own window and owns the files
                     // can leave the title bar and/or the File tab undrawn (`Chrome`, #1877). An unknown value keeps
