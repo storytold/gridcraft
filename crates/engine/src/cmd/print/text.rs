@@ -241,14 +241,17 @@ pub(super) struct TextPlacement<'a> {
 ///
 /// The PDF sets text in a standard face, whose digits can be wider than the cell's own font's
 /// (Helvetica's against Segoe UI's). A number that fits in its own font, as the grid draws it,
-/// prints a little smaller instead of turning into ####.
+/// prints a little smaller instead of turning into ####, unless the smallest size still overflows
+/// (a tiny print scale), where it shows #### rather than a clipped number.
 fn fit_number(b: &Block, own_font: &crate::model::Font, face: (Font, f32, TextDirection), text: String, tw: f32, avail: f32) -> (String, f32, f32) {
     let (font, size, direction) = face;
     let own = b.measure.map(|m| m(&text, own_font, true) * b.k);
     if own.is_some_and(|w| w.is_finite() && w <= avail + 0.01) {
-        let size = (size * avail / tw).max(1.0);
-        let tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
-        return (text, size, tw);
+        let fitted = (size * avail / tw).max(1.0);
+        let fitted_w = gridcraft_pdf::text_width_with_direction(font, fitted, &text, direction);
+        if fitted_w <= avail + 0.01 {
+            return (text, fitted, fitted_w);
+        }
     }
     let hash = gridcraft_pdf::text_width(font, size, "#").max(0.1);
     let text = "#".repeat(((avail / hash).floor().max(1.0) as usize).min(255));

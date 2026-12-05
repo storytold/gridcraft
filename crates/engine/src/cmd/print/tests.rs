@@ -1315,6 +1315,11 @@ fn a_number_that_fits_in_its_own_font_prints_instead_of_hashes() {
     s.text_width = Some(std::sync::Arc::new(|text: &str, font: &gridcraft_model::Font, _| text.chars().count() as f32 * font.size));
     let (wide, _) = pdf_of(&mut s, json!({}));
     assert!(contains(&wide, "(#") && !contains(&wide, "(10:00) Tj"));
+    // At a 10% scale the smallest print size still overflows the cell: #### rather than a clipped time.
+    s.text_width = Some(std::sync::Arc::new(|text: &str, font: &gridcraft_model::Font, _| text.chars().count() as f32 * font.size * 0.4));
+    s.execute("pageLayout.pageSetup", json!({"scale": 10})).unwrap();
+    let (tiny, _) = pdf_of(&mut s, json!({}));
+    assert!(contains(&tiny, "(#") && !contains(&tiny, "(10:00) Tj"), "a time too small to print shows ####");
 }
 
 #[test]
