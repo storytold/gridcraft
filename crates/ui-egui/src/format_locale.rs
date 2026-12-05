@@ -1,0 +1,368 @@
+//! Number-format spelling at the UI boundary. Stored styles and API/XLSX codes stay canonical.
+
+use std::collections::HashMap;
+
+/// Locale data for date/time tokens, bracketed colours and the UI's date/time presets.
+pub(crate) struct FormatLocale {
+    pub tokens: &'static [(char, char)],
+    pub colors: &'static [(&'static str, &'static str)],
+    pub general: &'static str,
+    pub short_date: Option<&'static str>,
+    pub time: Option<&'static str>,
+}
+
+pub(crate) const EN: FormatLocale = FormatLocale { tokens: &[], colors: &[], general: "General", short_date: None, time: None };
+
+impl FormatLocale {
+    /// Spells a stored format for the editor without changing literals, currency tags or conditions.
+    pub fn display(&self, code: &str) -> String {
+        self.translate(code, true, &mut Vec::new())
+    }
+
+    /// Converts user-facing tokens back to the engine spelling; English tokens remain accepted.
+    #[cfg(test)]
+    pub fn canonical(&self, code: &str) -> String {
+        self.translate(code, false, &mut Vec::new())
+    }
+
+    /// Canonicalizes an edited code while retaining unrecognized bracket text already stored in it.
+    pub fn canonical_edit(&self, edited: &str, original: &str, cursor: Option<usize>) -> String {
+        let original_display = self.display(original);
+        let original_brackets = bracket_spans(original);
+        let original_display_brackets = bracket_spans(&original_display);
+        let edited_brackets = bracket_spans(edited);
+        let mut positions = HashMap::<&str, Vec<usize>>::new();
+        for (index, bracket) in edited_brackets.iter().enumerate() {
+            positions.entry(bracket.content).or_default().push(index);
+        }
+        let mut preserve = vec![None; edited_brackets.len()];
+        let mut edited_start = 0;
+        // Literal neighbors and relative position disambiguate localized tokens that share spelling.
+        for (source_index, (original, displayed)) in original_brackets.iter().zip(&original_display_brackets).enumerate() {
+            if self.bracket(original.content, true) != original.content || self.bracket(original.content, false) == original.content {
+                continue;
+            }
+            if let Some(indices) = positions.get(displayed.content) {
+                let original_count = original_display_brackets.iter().filter(|bracket| bracket.content == displayed.content).count();
+                let start = indices.partition_point(|index| *index < edited_start);
+                let mut selected = None;
+                let mut best = (0, f64::INFINITY);
+                for &index in &indices[start..] {
+                    let candidate = &edited_brackets[index];
+                    if cursor == Some(candidate.end_char)
+                        && (indices.len() > original_count || (indices.len() < original_count && index < source_index))
+                    {
+                        continue;
+                    }
+                    let score = context_score(displayed, candidate);
+                    let distance =
+                        ((source_index as f64 / original_brackets.len().max(1) as f64) - (index as f64 / edited_brackets.len().max(1) as f64)).abs();
+                    if selected.is_none() || score > best.0 || (score == best.0 && distance < best.1) {
+                        selected = Some(index);
+                        best = (score, distance);
+                    }
+                }
+                if let Some(index) = selected {
+                    preserve[index] = Some(original.content.to_owned());
+                    edited_start = index + 1;
+                }
+            }
+        }
+        self.translate(edited, false, &mut preserve)
+    }
+
+    /// Chooses a canonical format for a named UI category, leaving programmatic defaults alone.
+    pub fn preset<'a>(&self, category: &'a str) -> &'a str {
+        match category {
+            "Short Date" if self.short_date.is_some() => self.short_date.unwrap_or("m/d/yyyy"),
+            "Time" if self.time.is_some() => self.time.unwrap_or("h:mm:ss"),
+            _ => gridcraft_engine::cmd::format::format_code_for(category),
+        }
+    }
+
+    /// Uses locale-specific short-date suggestions while retaining every other pattern, including 12-hour time.
+    pub fn suggestion<'a>(&self, code: &'a str) -> &'a str {
+        match code {
+            "m/d/yyyy" => self.short_date.unwrap_or(code),
+            _ => code,
+        }
+    }
+
+    /// Maps only grammar tokens. Quoted/escaped/padded text and non-time brackets are opaque.
+    fn translate(&self, code: &str, to_local: bool, preserve: &mut [Option<String>]) -> String {
+        let source = if to_local { "General" } else { self.general };
+        if code.to_lowercase() == source.to_lowercase() {
+            return if to_local { self.general } else { "General" }.to_owned();
+        }
+        let mut out = String::with_capacity(code.len());
+        let mut pos = 0;
+        let mut quoted = false;
+        let mut bracket_index = 0;
+        while let Some(rest) = code.get(pos..).filter(|rest| !rest.is_empty()) {
+            let Some(ch) = rest.chars().next() else { break };
+            pos += ch.len_utf8();
+            if !quoted && matches!(ch, '\\' | '_' | '*') {
+                out.push(ch);
+                if let Some(next) = code.get(pos..).and_then(|tail| tail.chars().next()) {
+                    out.push(next);
+                    pos += next.len_utf8();
+                }
+            } else if ch == '"' {
+                quoted = !quoted;
+                out.push(ch);
+            } else if quoted {
+                out.push(ch);
+            } else if ch == '[' {
+                let Some(end) = code.get(pos..).and_then(|tail| tail.find(']')) else {
+                    out.push_str(rest);
+                    break;
+                };
+                let content = &code[pos..pos + end];
+                let keep_original = preserve.get(bracket_index).and_then(Option::as_deref);
+                if !to_local && keep_original.is_some_and(|original| self.bracket(original, true) == content) {
+                    out.push('[');
+                    out.push_str(keep_original.unwrap_or(content));
+                    out.push(']');
+                } else {
+                    out.push('[');
+                    out.push_str(&self.bracket(content, to_local));
+                    out.push(']');
+                }
+                bracket_index += 1;
+                pos += end + 1;
+            } else if let Some(marker) =
+                ["AM/PM", "A/P"].iter().find(|marker| rest.get(..marker.len()).is_some_and(|s| s.eq_ignore_ascii_case(marker)))
+            {
+                out.push_str(&rest[..marker.len()]);
+                pos += marker.len() - ch.len_utf8();
+            } else if to_local
+                && self
+                    .tokens
+                    .iter()
+                    .any(|(canonical, local)| ch.to_lowercase().eq(local.to_lowercase()) && !ch.to_lowercase().eq(canonical.to_lowercase()))
+            {
+                out.push('\\');
+                out.push(ch);
+            } else {
+                out.push(self.token(ch, to_local));
+            }
+        }
+        out
+    }
+
+    /// Translates one date/time letter; case is insignificant for format tokens.
+    fn token(&self, ch: char, to_local: bool) -> char {
+        self.tokens
+            .iter()
+            .find_map(|(canonical, local)| {
+                let (source, target) = if to_local { (*canonical, *local) } else { (*local, *canonical) };
+                ch.to_lowercase().eq(source.to_lowercase()).then_some(target)
+            })
+            .unwrap_or(ch)
+    }
+
+    /// Handles elapsed-time tokens and colour names without touching locale tags or comparisons.
+    fn bracket(&self, content: &str, to_local: bool) -> String {
+        for (canonical, local) in self.colors {
+            let (source, target) = if to_local { (*canonical, *local) } else { (*local, *canonical) };
+            if content.to_lowercase() == source.to_lowercase() {
+                return target.to_owned();
+            }
+        }
+        let normalized: String = content.chars().map(|ch| if to_local { ch.to_ascii_lowercase() } else { self.token(ch, false) }).collect();
+        if let Some(first) = normalized.chars().next()
+            && matches!(first, 'h' | 'm' | 's')
+            && normalized.chars().all(|ch| ch == first)
+        {
+            return content.chars().map(|ch| self.token(ch, to_local)).collect();
+        }
+        content.to_owned()
+    }
+}
+
+struct BracketSpan<'a> {
+    content: &'a str,
+    before: &'a str,
+    after: &'a str,
+    previous: Option<&'a str>,
+    next: Option<&'a str>,
+    end_char: usize,
+    at_start: bool,
+    at_end: bool,
+}
+
+fn bracket_spans(code: &str) -> Vec<BracketSpan<'_>> {
+    let mut ranges = Vec::new();
+    let mut pos = 0;
+    let mut quoted = false;
+    while let Some(rest) = code.get(pos..).filter(|rest| !rest.is_empty()) {
+        let Some(ch) = rest.chars().next() else { break };
+        let start = pos;
+        pos += ch.len_utf8();
+        if !quoted && matches!(ch, '\\' | '_' | '*') {
+            if let Some(next) = code.get(pos..).and_then(|tail| tail.chars().next()) {
+                pos += next.len_utf8();
+            }
+        } else if ch == '"' {
+            quoted = !quoted;
+        } else if !quoted
+            && ch == '['
+            && let Some(end) = code.get(pos..).and_then(|tail| tail.find(']'))
+        {
+            let content_start = pos;
+            let content_end = pos + end;
+            pos += end + 1;
+            ranges.push((start, content_start, content_end, pos));
+        }
+    }
+    (0..ranges.len())
+        .map(|index| {
+            let (start, content_start, content_end, end) = ranges[index];
+            let before_start = if index == 0 { 0 } else { ranges[index - 1].3 };
+            let after_end = ranges.get(index + 1).map_or(code.len(), |next| next.0);
+            BracketSpan {
+                content: &code[content_start..content_end],
+                before: &code[before_start..start],
+                after: &code[end..after_end],
+                previous: index.checked_sub(1).map(|previous| &code[ranges[previous].1..ranges[previous].2]),
+                next: ranges.get(index + 1).map(|next| &code[next.1..next.2]),
+                end_char: code[..end].chars().count(),
+                at_start: start == 0,
+                at_end: end == code.len(),
+            }
+        })
+        .collect()
+}
+
+fn context_score(source: &BracketSpan<'_>, edited: &BracketSpan<'_>) -> usize {
+    let previous = usize::from(source.previous == edited.previous && source.previous.is_some()) * 64;
+    let next = usize::from(source.next == edited.next && source.next.is_some()) * 64;
+    let before = if !source.before.is_empty() && source.before == edited.before {
+        32
+    } else {
+        source.before.chars().rev().zip(edited.before.chars().rev()).take_while(|(a, b)| a == b).count().min(16)
+    };
+    let after = if !source.after.is_empty() && source.after == edited.after {
+        32
+    } else {
+        source.after.chars().zip(edited.after.chars()).take_while(|(a, b)| a == b).count().min(16)
+    };
+    previous + next + before + after + usize::from(source.at_start && edited.at_start) * 2 + usize::from(source.at_end && edited.at_end) * 2
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::i18n::Language;
+
+    #[test]
+    fn unquoted_local_token_letters_remain_literals_after_editing() {
+        let locale = Language::Ru.format_locale();
+        let shown = locale.display("0 г");
+        assert_eq!(shown, "0 \\г");
+        assert_eq!(locale.canonical(&shown), "0 \\г");
+    }
+
+    /// Date/time input and display agree, including elapsed hours and uppercase Russian input.
+    #[test]
+    fn russian_format_tokens_round_trip() {
+        let locale = Language::Ru.format_locale();
+        for (canonical, local) in [
+            ("dd.mm.yyyy", "дд.мм.гггг"),
+            ("hh:mm:ss", "чч:мм:сс"),
+            ("[h]:mm:ss", "[ч]:мм:сс"),
+            ("h:mm AM/PM", "ч:мм AM/PM"),
+            ("[Red]dd-mm-yy", "[Красный]дд-мм-гг"),
+        ] {
+            assert_eq!(locale.display(canonical), local);
+            assert_eq!(locale.canonical(local), canonical);
+        }
+        assert_eq!(locale.canonical("ДД.ММ.ГГГГ ЧЧ:ММ:СС"), "dd.mm.yyyy hh:mm:ss");
+        assert_eq!(locale.canonical("dd.mm.yyyy"), "dd.mm.yyyy");
+        assert_eq!(locale.display("General"), "Общий");
+        for code in ["Общий", "общий", "ОБЩИЙ", "оБщИй"] {
+            assert_eq!(locale.canonical(code), "General");
+        }
+        assert_eq!(locale.display("gEnErAl"), "Общий");
+        assert_eq!(locale.canonical(r#""общий""#), r#""общий""#);
+        assert_eq!(locale.preset("Time"), "hh:mm:ss");
+        assert_eq!(locale.suggestion("h:mm AM/PM"), "h:mm AM/PM");
+    }
+
+    /// Format literals, escaped padding, currency tags and conditions must survive verbatim.
+    #[test]
+    fn number_format_literals_are_not_translated() {
+        let locale = Language::Ru.format_locale();
+        for code in [r#"dd "yyyy г. {sheet}" \\m"#, r#"[$USD-409][>=100]0.00;[Red]-0.00;_m*d@"#, "[unknown]dd.mm.yyyy", "[unterminated yyyy"] {
+            assert_eq!(locale.canonical(&locale.display(code)), code);
+        }
+        assert_eq!(locale.canonical(r#"дд "дд yyyy" \м"#), r#"dd "дд yyyy" \м"#);
+        assert_eq!(Language::En.format_locale().display("m/d/yyyy h:mm AM/PM"), "m/d/yyyy h:mm AM/PM");
+    }
+
+    #[test]
+    fn backslashes_inside_quoted_literals_do_not_escape_the_closing_quote() {
+        let locale = Language::Ru.format_locale();
+        let code = "0 \"path\\\" yyyy";
+        assert_eq!(locale.display(code), "0 \"path\\\" гггг");
+        assert_eq!(locale.canonical(&locale.display(code)), code);
+    }
+
+    #[test]
+    fn editing_preserves_stored_unknown_brackets_but_converts_new_elapsed_tokens() {
+        let locale = Language::Ru.format_locale();
+        assert_eq!(locale.canonical_edit("0[ч].00", "0[ч]", None), "0[ч].00");
+        assert_eq!(locale.canonical_edit("[ч]:мм", "0", None), "[h]:mm");
+        assert_eq!(locale.canonical_edit("[ч]:мм", r#"0 "[ч]""#, None), "[h]:mm");
+    }
+
+    #[test]
+    fn editing_preserves_unknown_bracket_by_occurrence_when_names_collide() {
+        let locale = Language::Ru.format_locale();
+        assert_eq!(locale.display("[h]:mm;0[ч]"), "[ч]:мм;0[ч]");
+        assert_eq!(locale.canonical_edit("[ч]:мм;0[ч].00", "[h]:mm;0[ч]", None), "[h]:mm;0[ч].00");
+    }
+
+    #[test]
+    fn editing_preserves_unknown_brackets_when_a_condition_is_inserted_before_them() {
+        let locale = Language::Ru.format_locale();
+        assert_eq!(locale.canonical_edit("[>=100][ч]:мм;0[ч].00", "[h]:mm;0[ч]", None), "[>=100][h]:mm;0[ч].00");
+    }
+
+    #[test]
+    fn editing_preserves_unknown_brackets_when_an_elapsed_token_is_appended() {
+        let locale = Language::Ru.format_locale();
+        assert_eq!(locale.canonical_edit("[ч]:мм;0[ч][ч]", "[h]:mm;0[ч]", None), "[h]:mm;0[ч][h]");
+    }
+
+    #[test]
+    fn editing_preserves_unknown_brackets_when_the_elapsed_token_is_deleted() {
+        let locale = Language::Ru.format_locale();
+        assert_eq!(locale.canonical_edit(":мм;0[ч]", "[h]:mm;0[ч]", None), ":mm;0[ч]");
+    }
+
+    #[test]
+    fn editing_preserves_unknown_brackets_when_a_duplicate_is_inserted_before_it() {
+        let locale = Language::Ru.format_locale();
+        assert_eq!(locale.canonical_edit("[ч][ч]:мм;0[ч]", "[h]:mm;0[ч]", None), "[h][h]:mm;0[ч]");
+    }
+
+    #[test]
+    fn editing_preserves_unknown_brackets_when_the_neighboring_literal_changes() {
+        let locale = Language::Ru.format_locale();
+        assert_eq!(locale.canonical_edit("[ч]:мм;1[ч]", "[h]:mm;0[ч]", None), "[h]:mm;1[ч]");
+    }
+
+    #[test]
+    fn editing_preserves_unknown_bracket_after_adjacent_elapsed_token_insertion() {
+        let locale = Language::Ru.format_locale();
+        assert_eq!(locale.canonical_edit("[ч][ч][ч][Красный]", "[h][ч][Red]", Some("[ч][ч]".chars().count())), "[h][h][ч][Red]");
+        assert_eq!(locale.canonical_edit("[ч][ч][ч][Красный]", "[h][ч][Red]", Some("[ч][ч][ч]".chars().count())), "[h][ч][h][Red]");
+    }
+
+    #[test]
+    fn editing_keeps_the_surviving_duplicate_after_either_neighbor_is_deleted() {
+        let locale = Language::Ru.format_locale();
+        assert_eq!(locale.canonical_edit("[ч][Красный]", "[h][ч][Red]", Some("[ч]".chars().count())), "[h][Red]");
+        assert_eq!(locale.canonical_edit("[ч][Красный]", "[ч][h][Red]", Some("[ч]".chars().count())), "[ч][Red]");
+    }
+}
