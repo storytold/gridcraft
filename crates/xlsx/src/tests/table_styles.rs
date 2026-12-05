@@ -18,22 +18,32 @@ fn table(id: u32, name: &str, range: &str, style: &str) -> String {
 #[test]
 fn named_table_style_and_its_formats_survive_an_xlsx_save() {
     for namespace in [MAIN, craft_xlsx::ns::MAIN_STRICT] {
-        assert_table_style_roundtrip(namespace);
+        assert_table_style_roundtrip(namespace, None);
     }
 }
 
-fn assert_table_style_roundtrip(input_main: &str) {
+#[test]
+fn inline_table_dxf_number_format_overrides_the_global_entry() {
+    for namespace in [MAIN, craft_xlsx::ns::MAIN_STRICT] {
+        assert_table_style_roundtrip(namespace, Some("0.0%"));
+    }
+}
+
+fn assert_table_style_roundtrip(input_main: &str, inline_code: Option<&str>) {
+    let expected_code = inline_code.unwrap_or("0.000");
+    let inline_format = inline_code.map_or_else(String::new, |code| format!(r#" formatCode="{code}""#));
     // Extend this generated fixture with bindings inherited from both DXF ancestors.
     let styles = format!(
         r#"<styleSheet xmlns="{input_main}" xmlns:s="{input_main}" xmlns:fx="urn:gridcraft:format-extension">
         <numFmts count="2"><numFmt numFmtId="177" formatCode="0.000"/><numFmt numFmtId="178" formatCode="0.00000"/></numFmts>
         <fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
           <fill><patternFill patternType="solid"><fgColor rgb="FF445566"/></patternFill></fill></fills>
-        <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
-          <xf numFmtId="178" fontId="0" fillId="2" borderId="0" applyNumberFormat="1" applyFill="1"/></cellXfs>
+        <cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
+          <xf numFmtId="178" fontId="0" fillId="2" borderId="0" applyNumberFormat="1" applyFill="1"/>
+          <xf numFmtId="177" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/></cellXfs>
         <dxfs count="3" xmlns:meta="urn:gridcraft:format-metadata">
           <dxf><fill><patternFill><bgColor rgb="FFAA2233"/></patternFill></fill></dxf>
-          <dxf><fx:numFmt numFmtId="190" formatCode="extension-code"/><s:numFmt numFmtId="177"/><fill><core:gradientFill xmlns:core="{input_main}" degree="45">
+          <dxf><fx:numFmt numFmtId="190" formatCode="extension-code"/><s:numFmt numFmtId="177"{inline_format}/><fill><core:gradientFill xmlns:core="{input_main}" degree="45">
             <stop position="0"><color rgb="FF111111"/></stop><stop position="1"><color rgb="FF222222"/></stop>
           </core:gradientFill></fill><extLst><ext uri="urn:gridcraft:format-extension"><fx:payload meta:hint="kept"/></ext></extLst></dxf>
           <dxf><fill><patternFill><bgColor rgb="FF239AC1"/></patternFill></fill></dxf>
@@ -58,7 +68,7 @@ fn assert_table_style_roundtrip(input_main: &str) {
     let input = super::minimal(
         r#"<sheetData>
           <row r="1"><c r="B1" t="inlineStr"><is><t>Amount</t></is></c><c r="D1" t="inlineStr"><is><t>Amount</t></is></c></row>
-          <row r="2"><c r="B2"><v>17</v></c><c r="D2"><v>23</v></c><c r="F2" s="1"><v>11.5</v></c></row>
+          <row r="2"><c r="B2"><v>17</v></c><c r="D2"><v>23</v></c><c r="F2" s="1"><v>11.5</v></c><c r="G2" s="2"><v>12.5</v></c></row>
         </sheetData>
         <conditionalFormatting sqref="F2"><cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>5</formula></cfRule></conditionalFormatting>
         <tableParts count="2"><tablePart r:id="rId1"/><tablePart r:id="rId2"/></tableParts>"#,
@@ -83,6 +93,8 @@ fn assert_table_style_roundtrip(input_main: &str) {
     let cell_style = reopened.styles.get(cell.style);
     assert_eq!(cell_style.fill, Fill::solid(Color::Rgb(0x445566)));
     assert_eq!(cell_style.num_fmt.as_str(), "0.00000");
+    let competing_cell = sheet.cell(CellRef::new(1, 6)).unwrap();
+    assert_eq!(reopened.styles.get(competing_cell.style).num_fmt.as_str(), "0.000");
 
     let mut package = Package::open(&saved).unwrap();
     let sheet_xml = package.read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
@@ -118,15 +130,22 @@ fn assert_table_style_roundtrip(input_main: &str) {
     assert_eq!(gradient.attr("degree"), Some("45"));
     let num_fmt = stripe_format.child("numFmt").unwrap();
     let fmt_id = num_fmt.attr_u32("numFmtId").unwrap();
-    let global_fmt = styles.child("numFmts").unwrap().children("numFmt").find(|fmt| fmt.attr_u32("numFmtId") == Some(fmt_id)).unwrap();
-    assert_eq!(num_fmt.attr("formatCode"), global_fmt.attr("formatCode"));
-    assert_eq!(global_fmt.attr("formatCode"), Some("0.000"));
+    let number_formats = styles.child("numFmts").unwrap();
+    let global_fmt = number_formats.children("numFmt").find(|fmt| fmt.attr_u32("numFmtId") == Some(fmt_id)).unwrap();
+    assert_eq!(num_fmt.attr("formatCode"), Some(expected_code));
+    assert_eq!(global_fmt.attr("formatCode"), Some(expected_code));
+    if inline_code.is_some() {
+        let competing_fmt = number_formats.children("numFmt").find(|fmt| fmt.attr("formatCode") == Some("0.000")).unwrap();
+        assert_ne!(competing_fmt.attr_u32("numFmtId"), Some(fmt_id));
+    }
     let foreign = stripe_format.child("fx:numFmt").unwrap();
     assert_eq!((foreign.attr("numFmtId"), foreign.attr("formatCode")), (Some("190"), Some("extension-code")));
     let payload = stripe_format.path(&["extLst", "ext", "fx:payload"]).unwrap();
     assert_eq!(payload.attr("meta:hint"), Some("kept"));
 
     let kept = reopened.preserved_table_styles.as_ref().unwrap();
+    let formatted_stripe = kept.styles[0].elements.iter().find(|element| element.kind == "firstRowStripe").unwrap();
+    assert_eq!(kept.dxfs[formatted_stripe.dxf.unwrap()].1.as_ref().unwrap().as_str(), expected_code);
     let stripe = kept.styles[0].elements.iter().find(|element| element.kind == "secondRowStripe").unwrap();
     assert_eq!((stripe.size, stripe.dxf), (Some(3), None));
 
