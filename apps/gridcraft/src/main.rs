@@ -91,7 +91,8 @@ impl eframe::App for App {
         let windows = &mut self.windows;
         self.app.with_agent_input(|app| windows.show(app, ui));
     }
-    fn on_exit(&mut self) {
+    // eframe's `glow` feature, on for macOS (`Cargo.toml`), adds the OpenGL context to `on_exit`.
+    fn on_exit(&mut self, #[cfg(target_os = "macos")] _gl: Option<&eframe::glow::Context>) {
         print::finish_pending_jobs();
         save_prefs(&self.app);
         // A ready update installs once the process has exited. The macOS exit below skips
@@ -668,6 +669,12 @@ fn main() -> eframe::Result<()> {
     };
     #[cfg(target_os = "windows")]
     let retry_options = options.clone();
+    // Metal is wgpu's only backend on macOS (its OpenGL backend needs libEGL, which macOS doesn't
+    // ship), so a Mac where Metal finds no GPU — one without Metal support, a virtual machine
+    // without Metal passthrough, some remote sessions — had nothing to draw with. eframe's own
+    // OpenGL renderer draws through CGL instead, so it is the second start there.
+    #[cfg(target_os = "macos")]
+    let opengl_options = eframe::NativeOptions { renderer: eframe::Renderer::Glow, ..options.clone() };
     // Registered before the event loop starts, so it catches the Finder event that launched us as
     // well as later ones. Lives until the event loop returns; the app creator only borrows it.
     #[cfg(target_os = "macos")]
@@ -722,6 +729,16 @@ fn main() -> eframe::Result<()> {
         let mut options = retry_options;
         graphics::configure_backends(&mut options, backends);
         run(options)
+    } else {
+        result
+    };
+    #[cfg(target_os = "macos")]
+    let result = if let Err(eframe::Error::Wgpu(e)) = &result
+        && let Some(app) = pending.take()
+    {
+        log::error!("graphics: the renderer didn't start on Metal ({e}); trying OpenGL");
+        pending.set(Some(app));
+        run(opengl_options)
     } else {
         result
     };
