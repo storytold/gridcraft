@@ -280,8 +280,7 @@ fn build_craft_cols(sheet: &Sheet, sid: &dyn Fn(gridcraft_model::StyleId) -> u32
 }
 
 fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
-    let active = sheet.view_active.a1();
-    let (pane, selections) = match sheet.freeze {
+    let pane = match sheet.freeze {
         Some((rows, cols)) if rows > 0 || cols > 0 => {
             let pane_name = match (rows > 0, cols > 0) {
                 (true, true) => "bottomRight",
@@ -293,33 +292,30 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
                 cols.max(sheet.view_top_left.col).min(gridcraft_core::MAX_COLS - 1),
             )
             .a1();
-            let pane = CraftPane {
+            Some(CraftPane {
                 x_split: (cols > 0).then_some(f64::from(cols)),
                 y_split: (rows > 0).then_some(f64::from(rows)),
                 top_left_cell: Some(top_left),
                 active_pane: Some(pane_name.to_string()),
                 state: Some("frozen".to_string()),
                 ..Default::default()
-            };
-            let sel = CraftSelection {
-                pane: Some(pane_name.to_string()),
-                active_cell: Some(active),
-                active_cell_id: None,
-                sqref: vec![to_craft_range(RangeRef::cell(sheet.view_active))],
-                ..Default::default()
-            };
-            (Some(pane), vec![sel])
+            })
         }
-        _ => {
-            let sel = CraftSelection {
-                pane: None,
-                active_cell: Some(active),
-                active_cell_id: None,
-                sqref: vec![to_craft_range(RangeRef::cell(sheet.view_active))],
-                ..Default::default()
-            };
-            (None, vec![sel])
-        }
+        _ => sheet.split_pane.as_ref().map(|split| CraftPane {
+            x_split: split.x,
+            y_split: split.y,
+            top_left_cell: split.top_left.map(|cell| cell.a1()),
+            active_pane: split.active_pane.clone(),
+            state: Some("split".to_string()),
+            ..Default::default()
+        }),
+    };
+    let selection = CraftSelection {
+        pane: pane.as_ref().and_then(|pane| pane.active_pane.clone()),
+        active_cell: Some(sheet.view_active.a1()),
+        active_cell_id: None,
+        sqref: vec![to_craft_range(RangeRef::cell(sheet.view_active))],
+        ..Default::default()
     };
     CraftSheetView {
         tab_selected: selected.then_some(true),
@@ -335,7 +331,7 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
         top_left_cell: (sheet.view_top_left != CellRef::default() && sheet.freeze.is_none()).then(|| sheet.view_top_left.a1()),
         workbook_view_id: Some(0),
         pane,
-        selections,
+        selections: vec![selection],
         ..Default::default()
     }
 }
