@@ -53,9 +53,15 @@ pub(crate) fn preset_button(ui: &mut Ui, label: &str, preset: &str) -> Response 
 /// and explicit border colors faithful in both light and dark application themes.
 pub(crate) fn sample(ui: &mut Ui, borders: &Borders, theme: &Theme) {
     ui.add_space(8.0);
-    ui.label("Preview");
+    let lang = crate::i18n::current(ui.ctx());
+    let caption = lang.tr("Preview");
+    ui.label(caption);
     let (area, response) = ui.allocate_exact_size(vec2(248.0, 104.0), Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "Border preview"));
+    // A translated name that starts with the visible caption, as the a11y learnings ask; the old
+    // fixed "Border preview" was English in every interface language. The qualifier is a catalog
+    // key too, so no language sees a Latin suffix.
+    let qualifier = lang.tr("Border preview");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{} ({})", caption, qualifier)));
     let t = Tokens::get(ui.ctx());
     ui.painter().rect_filled(area, 4.0, t.grid_bg);
     ui.painter().rect_stroke(area, 4.0, Stroke::new(1.0, t.input_border), StrokeKind::Inside);

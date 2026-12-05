@@ -3,6 +3,11 @@ use crate::i18n::Language;
 use gridcraft_engine::formula::{self, FormulaLocale, ParseError};
 use gridcraft_engine::model::Workbook;
 
+/// The error an edit that would fold a stored boolean-spelled name into a literal reports. Kept
+/// a single string so the leading-sign path can recognise and propagate it instead of turning a
+/// genuine formula edit into text on a generic failure.
+const BOOLEAN_CONFLICT_MSG: &str = "a name spelled as this locale's boolean is not bound; define the name or spell it differently";
+
 pub(crate) fn canonical(
     text: &str,
     locale: FormulaLocale,
@@ -31,10 +36,35 @@ pub(crate) fn canonical(
     // in this locale (`-1,5`) is a number. The apostrophe keeps the engine from reading such text
     // again in English syntax.
     if !body.starts_with('=') && !is_number && gridcraft_engine::core::parse::starts_formula(body) {
-        return Ok(canonical(&format!("={body}"), locale, wb, sheet, cell).unwrap_or_else(|_| format!("'{body}")));
+        return match canonical(&format!("={body}"), locale, wb, sheet, cell) {
+            // The stored cell references a name spelled as this locale's boolean and this
+            // leading-sign entry would fold it into a literal: refuse the edit exactly as the
+            // `=` path does, instead of hurrying it to text.
+            Err(e) if e.msg == BOOLEAN_CONFLICT_MSG => Err(e),
+            // An entry that only reads as a formula but does not parse (e.g. `--`) is text.
+            other => Ok(other.unwrap_or_else(|_| format!("'{body}"))),
+        };
     }
     if body.starts_with('=') {
         let known = |name: &str| wb.name(name, sheet).is_some() || wb.table(name).is_some();
+        // A file can store a name spelled as this locale's boolean (ИСТИНА in Russian):
+        // `parse` keeps the word as a name and `display` shows that spelling, so editing
+        // the cell re-submits a word `parse_input` reads as the literal, silently turning
+        // the reference into a boolean.
+        // Only an edit of a stored alias-spelled name reference is the conflict: a boolean
+        // freshly typed into an empty cell is honest local input, and a name the workbook
+        // defines (or a LET/LAMBDA parameter binds) keeps its spelling through `parse_input`.
+        // The stored formula is canonical — its argument commas hold in every locale — so it is
+        // parsed here rather than read through the locale lexer, and the renamed entry is the
+        // word `parse_input` would fold.
+        let stored_conflict = wb.sheet(sheet).and_then(|sh| sh.cell(cell)).and_then(|c| c.formula.as_ref()).is_some_and(|f| {
+            locale != FormulaLocale::En
+                && formula::parse(&f.text).ok().is_some_and(|expr| formula::expr_holds_unbound_boolean_alias(&expr, locale, known))
+        });
+        if stored_conflict && formula::folds_unbound_boolean_alias(body, locale, known) {
+            return Err(formula::ParseError { msg: BOOLEAN_CONFLICT_MSG.into(), pos: 1 });
+        }
+
         // Match the engine's existing convenience for missing closing parentheses.
         let expr = formula::parse_closing_parens(body, |text| formula::parse_input(text, locale, known));
         return Ok(format!("={}", formula::print(&expr?)));
@@ -180,6 +210,69 @@ mod tests {
         assert!(sumifs.ends_with("(sum_range; criteria_range1; criteria1; ...)"), "{sumifs}");
         assert_eq!(description("SUMIFS", Es, Language::Es).as_deref(), Some("Adds the cells that meet every condition."));
         assert_eq!(sig("IF", En, Language::En), "IF(logical_test, [value_if_true], [value_if_false])");
+    }
+
+    /// A stored unbound alias spelled as the locale’s boolean refuses the commit; a bound
+    /// name, a `LET` parameter and a freshly typed boolean all still commit.
+    #[test]
+    fn editing_refuses_to_turn_an_unbound_boolean_spelling_into_a_literal() {
+        use gridcraft_engine::model::{Cell, DefinedName, Formula, Sheet};
+        let at = CellRef::parse("A1").unwrap();
+        let mut wb = Workbook::new();
+        wb.sheets.push(std::sync::Arc::new(Sheet::new("Sheet1")));
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.set_cell(at, Cell::formula(Formula::new("=ИСТИНА+1")));
+        wb.sheets[0] = std::sync::Arc::new(sheet);
+        // Editing the displayed `=ИСТИНА+1 must not commit =TRUE+2.
+        let edited = canonical("=ИСТИНА+2", FormulaLocale::Ru, &wb, 0, at);
+        assert!(edited.is_err(), "{edited:?}");
+        assert!(edited.unwrap_err().msg.contains("not bound"));
+        // A leading-sign entry (Lotus `+`) reads as the same formula and must refuse the fold
+        // too, instead of the non-`=` handler hurrying it to the text `'+ИСТИНА+2`.
+        let plus = canonical("+ИСТИНА+2", FormulaLocale::Ru, &wb, 0, at);
+        assert!(plus.is_err(), "{plus:?}");
+        assert!(plus.unwrap_err().msg.contains("not bound"));
+        // The workbook defining the name keeps the spelling a safe reference.
+        wb.names.push(DefinedName { name: "ИСТИНА".into(), scope: None, formula: "1".into(), comment: String::new(), hidden: false });
+        assert_eq!(canonical("=ИСТИНА+2", FormulaLocale::Ru, &wb, 0, at).ok().as_deref(), Some("=ИСТИНА+2"));
+        wb.names.clear();
+        // A LET parameter bound to the spelling is the language at work, not a conflict.
+        assert_eq!(canonical("=LET(ИСТИНА;1;ИСТИНА+2)", FormulaLocale::Ru, &wb, 0, at).ok().as_deref(), Some("=LET(ИСТИНА,1,ИСТИНА+2)"));
+        // A call spelled as the alias lexes as a function, not a name, and commits.
+        assert!(canonical("=ИСТИНА(2)", FormulaLocale::Ru, &wb, 0, at).is_ok());
+        // A boolean freshly typed into an empty cell is honest local input, not a stored
+        // reference, so it commits: without the stored alias the conflict never arises.
+        let mut empty = Workbook::new();
+        empty.sheets.push(std::sync::Arc::new(Sheet::new("Sheet1")));
+        assert_eq!(canonical("=ИСТИНА+1", FormulaLocale::Ru, &empty, 0, at).ok().as_deref(), Some("=TRUE+1"));
+        // CR: a stored formula keeps canonical commas in every locale, so a LAMBDA stored with
+        // `,` separators and an unbound alias body must still refuse an edit that re-submits
+        // the alias in Russian `;` separators.
+        let mut lambda = Sheet::new("Sheet1");
+        lambda.set_cell(at, Cell::formula(Formula::new("=LAMBDA(x,ИСТИНА+1)")));
+        wb.sheets[0] = std::sync::Arc::new(lambda);
+        let edited = canonical("=LAMBDA(x;ИСТИНА+2)", FormulaLocale::Ru, &wb, 0, at);
+        assert!(edited.is_err(), "{edited:?}");
+        // A LAMBDA parameter bound to the spelling is the language at work, so the same edit
+        // commits when the stored formula binds it rather than referencing it unbound.
+        let mut bound = Sheet::new("Sheet1");
+        bound.set_cell(at, Cell::formula(Formula::new("=LAMBDA(ИСТИНА,1,ИСТИНА+1)")));
+        wb.sheets[0] = std::sync::Arc::new(bound);
+        assert_eq!(canonical("=LAMBDA(ИСТИНА;1;ИСТИНА+2)", FormulaLocale::Ru, &wb, 0, at).ok().as_deref(), Some("=LAMBDA(ИСТИНА,1,ИСТИНА+2)"));
+        // CR: a bare alias in a stored LET value is an unbound name reference, so an edit that
+        // re-submits it in Russian separators refuses rather than committing =LET(x,TRUE,x+2).
+        let mut letreflect = Sheet::new("Sheet1");
+        letreflect.set_cell(at, Cell::formula(Formula::new("=LET(x,ИСТИНА,x+1)")));
+        wb.sheets[0] = std::sync::Arc::new(letreflect);
+        let edlet = canonical("=LET(x;ИСТИНА;x+2)", FormulaLocale::Ru, &wb, 0, at);
+        assert!(edlet.is_err(), "{edlet:?}");
+        // CR: the same edit with the closing parenthesis missing is completed by the commit
+        // path, so it must refuse too rather than committing =LET(x,TRUE,x+2).
+        let edlet_open = canonical("=LET(x;ИСТИНА;x+2", FormulaLocale::Ru, &wb, 0, at);
+        assert!(edlet_open.is_err(), "{edlet_open:?}");
+        // The workbook defining the name keeps it a safe reference in a LET value too.
+        wb.names.push(DefinedName { name: "ИСТИНА".into(), scope: None, formula: "1".into(), comment: String::new(), hidden: false });
+        assert_eq!(canonical("=LET(x;ИСТИНА;x+2)", FormulaLocale::Ru, &wb, 0, at).ok().as_deref(), Some("=LET(x,ИСТИНА,x+2)"));
     }
 
     #[test]
