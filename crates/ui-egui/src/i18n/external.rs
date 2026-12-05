@@ -38,6 +38,15 @@ pub(super) fn translation(language: Language, key: &str) -> Option<String> {
     lookup(i18n, language, key)
 }
 
+fn literal_translation(i18n: &I18n, language: Lang, key: &str) -> Option<String> {
+    i18n.get(language, "", key).map(str::to_owned)
+}
+
+pub(super) fn literal(language: Language, key: &str) -> Option<String> {
+    let i18n = registry();
+    literal_translation(i18n, locale(i18n, language)?, key)
+}
+
 fn lookup(i18n: &I18n, language: Lang, key: &str) -> Option<String> {
     let (context, source) = key.split_once('|').unwrap_or(("", key));
     let translation = i18n.tc(language, context, source);
@@ -61,7 +70,9 @@ fn captured(language: Language, matched: &MessageMatch<'_>, key: &str, value: &s
             let function = matched.captures.iter().find(|(name, _)| *name == "function")?.1;
             crate::formula_locale::signature(function, language.formula_locale(), language).unwrap_or_else(|| value.to_owned())
         }
-        "token" | "expected" | "actual" => language.tr_owned(value),
+        "token" | "expected" | "actual" => {
+            literal(language, value).or_else(|| language.translation(value).map(str::to_owned)).unwrap_or_else(|| value.to_owned())
+        }
         _ => value.to_owned(),
     })
 }
@@ -80,6 +91,16 @@ mod tests {
         assert_eq!(language.and_then(|lang| lookup(&i18n, lang, "menu|Open")), Some("Ouvrir menu".into()));
         assert_eq!(language.and_then(|lang| lookup(&i18n, lang, "other|Open")), Some("Ouvrir".into()));
         assert_eq!(language.and_then(|lang| lookup(&i18n, lang, "Missing")), None);
+    }
+
+    #[test]
+    fn literal_lookup_preserves_pipes_in_captured_text() {
+        static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "\tText(\"a|b\")\tTexte\n")];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let language = i18n.from_code("fr").unwrap();
+        assert_eq!(literal_translation(&i18n, language, "Text(\"a|b\")"), Some("Texte".into()));
+        assert_eq!(literal_translation(&i18n, language, "Text(\"missing|value\")"), None);
     }
 
     #[test]

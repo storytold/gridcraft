@@ -135,8 +135,8 @@ fn external_translation_exists(i18n: &I18n, language: craft_i18n::Lang, key: &st
     let (context, source) = key.split_once('|').unwrap_or(("", key));
     i18n.get(language, context, source).is_some()
         || i18n.get(language, "", source).is_some()
-        || i18n.message_exact(language, source).is_some()
-        || (source.contains('{') && i18n.message(language, source) != source)
+        || (context.is_empty()
+            && (i18n.message_exact(language, source).is_some() || (source.contains('{') && i18n.message(language, source) != source)))
 }
 
 /// Per language: how many reference keys it lacks, then the first [`LIST_CAP`] of them.
@@ -407,16 +407,17 @@ pub(super) const INTERFACE: &[&str] = &[
 
     #[test]
     fn craft_catalog_report_checks_context_and_plain_rows() {
-        static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "\tOpen\tOuvrir\nmenu\tSave\tEnregistrer\n@msg\tBad {name}\tMauvais {name}\n")];
+        static CATALOGS: &craft_i18n::Embedded =
+            &[("fr", "", "\tOpen\tOuvrir\nmenu\tSave\tEnregistrer\n@msg\tSave\tSauver message\n@msg\tBad {name}\tMauvais {name}\n")];
         let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
-        let inventory = BTreeSet::from(["Open".into(), "menu|Save".into(), "Bad {name}".into(), "Missing".into()]);
+        let inventory = BTreeSet::from(["Open".into(), "dialog|Save".into(), "menu|Save".into(), "Bad {name}".into(), "Missing".into()]);
         let argument_help = BTreeSet::from(["Open".into(), "Save".into(), "Missing help".into()]);
         let report = render_external(&i18n, &["fr".into()], &inventory, &argument_help);
-        assert!(report.starts_with("i18n-report: 4 GridCraft interface strings across 1 craft-i18n catalogs"), "{report}");
-        assert!(report.contains("  fr: 1 missing\n      \"Missing\"\n"), "{report}");
+        assert!(report.starts_with("i18n-report: 5 GridCraft interface strings across 1 craft-i18n catalogs"), "{report}");
+        assert!(report.contains("  fr: 2 missing\n      \"Missing\"\n      \"dialog|Save\"\n"), "{report}");
         assert!(report.contains("function argument help: 3 English keys"), "{report}");
-        assert!(report.contains("    fr: 2 missing\n      \"Missing help\"\n      \"Save\"\n"), "{report}");
+        assert!(report.contains("    fr: 1 missing\n      \"Missing help\"\n"), "{report}");
     }
 
     #[test]

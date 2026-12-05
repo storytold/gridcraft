@@ -234,7 +234,7 @@ fn labels(fields: &[params::Param], language: crate::i18n::Language) -> Vec<Stri
 
 /// What argument `param` of `function` is for, in the interface language (English while untranslated).
 fn help_text(language: crate::i18n::Language, function: &str, param: &str) -> String {
-    params::describe(function, param).map(|english| language.tr(english).to_string()).unwrap_or_default()
+    params::describe(function, param).map(|english| language.tr_owned(english)).unwrap_or_default()
 }
 
 fn capitalise(s: &str) -> String {
