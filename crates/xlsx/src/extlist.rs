@@ -197,11 +197,16 @@ pub(crate) fn keep_sheet(cx: &mut Ctx<'_>, name: &str, preserved: Option<Arc<Pre
         }
     }
     warn_dropped(cx, &format!("sheet \"{name}\""), &lost);
-    if !keep || exts.is_empty() {
+    let absent = std::mem::take(&mut cx.absent);
+    // The absence markers are kept whether or not extensions are (they are no XML of the file's).
+    if absent.is_empty() && (!keep || exts.is_empty()) {
         return preserved;
     }
     let mut p = preserved.map(Arc::unwrap_or_clone).unwrap_or_default();
-    p.elements.extend(exts.into_iter().map(|(_, xml)| PreservedXml { slot: "ext".into(), xml }));
+    p.elements.extend(absent.into_iter().map(|n| PreservedXml { slot: "absent".into(), xml: n.into() }));
+    if keep {
+        p.elements.extend(exts.into_iter().map(|(_, xml)| PreservedXml { slot: "ext".into(), xml }));
+    }
     Some(Arc::new(p))
 }
 
