@@ -550,12 +550,18 @@ fn stroke_width(w: f32) -> f32 {
 /// The entries of a dash array (`[on, off, …]`, at most 8). A pattern the PDF specification
 /// forbids (any non-finite entry, or no entry that survives rounding to a positive number) is
 /// replaced by an empty array, i.e. a solid line.
-fn dash_values(dash: &[f32]) -> String {
+/// The dash pattern a stroke uses: at most eight lengths, none negative; empty (solid) when a
+/// length is not finite or every length is zero.
+fn dash_pattern(dash: &[f32]) -> Vec<f32> {
     let d: Vec<f32> = dash.iter().take(8).map(|v| if v.is_finite() { v.max(0.0) } else { f32::NAN }).collect();
     if !finite(&d) || !d.iter().any(|v| (v.min(1.0e7) * 1000.0).round() > 0.0) {
-        return String::new();
+        return Vec::new();
     }
-    d.iter().map(|v| n(*v)).collect::<Vec<_>>().join(" ")
+    d
+}
+
+fn dash_values(dash: &[f32]) -> String {
+    dash_pattern(dash).iter().map(|v| n(*v)).collect::<Vec<_>>().join(" ")
 }
 
 struct ImageData {
@@ -639,6 +645,9 @@ pub struct Page {
     /// The drawing the content took, as values; `None` unless the document records it
     /// ([`PdfDoc::record_marks`]).
     marks: Option<Vec<Mark>>,
+    /// The pixels of each recorded picture, by its index in `images`: a picture drawn again
+    /// shares them instead of copying them into every [`Mark::Image`].
+    mark_pixels: HashMap<usize, std::sync::Arc<[u8]>>,
 }
 
 /// Most bytes of content per page before further drawing is dropped (keeps hostile inputs from
@@ -849,7 +858,7 @@ impl Page {
         let _ = write!(s, "{} {} m {} {} l S", n(start.x), n(self.y(start.y)), n(end.x), n(self.y(end.y)));
         let before = self.content.len();
         self.op(&s);
-        self.keep(before, || Mark::Line { points: vec![[start.x, start.y], [end.x, end.y]], width, color, dash: dash.to_vec() });
+        self.keep(before, || Mark::Line { points: vec![[start.x, start.y], [end.x, end.y]], width, color, dash: dash_pattern(dash) });
     }
 
     /// An open polyline (round joins).
@@ -863,7 +872,7 @@ impl Page {
         s.push_str(" S");
         let before = self.content.len();
         self.op(&s);
-        self.keep(before, || Mark::Line { points: pts.to_vec(), width, color, dash: dash.to_vec() });
+        self.keep(before, || Mark::Line { points: pts.to_vec(), width, color, dash: dash_pattern(dash) });
     }
 
     fn path(&self, s: &mut String, pts: &[[f32; 2]], close: bool) {
@@ -1009,7 +1018,7 @@ impl Page {
             self.standard_text(&matrix, size, font, color, text, direction);
         }
         let angle = if angle.is_finite() { angle } else { 0.0 };
-        self.keep(before, || Mark::Text { baseline: Baseline { origin, angle }, size, font, color, text: text.to_string() });
+        self.keep(before, || Mark::Text { baseline: Baseline { origin, angle }, size, font, color, text: text.to_string(), direction });
     }
 
     fn shaped_text(&mut self, matrix: &str, size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
@@ -1161,9 +1170,12 @@ impl Page {
             }
         };
         let s = format!("q {} 0 0 {} {} {} cm /Im{} Do Q", n(w), n(h), n(x), n(self.y(y + h)), idx + 1);
+        let pixels = self.marks.is_some().then(|| self.mark_pixels.entry(idx).or_insert_with(|| rgba.get(..px * 4).unwrap_or_default().into()).clone());
         let before = self.content.len();
         self.op(&s);
-        self.keep(before, || Mark::Image { rect: destination, rgba: rgba.get(..px * 4).unwrap_or_default().into(), size: pixel_size });
+        if let Some(rgba) = pixels {
+            self.keep(before, || Mark::Image { rect: destination, rgba, size: pixel_size });
+        }
     }
 }
 
@@ -1247,6 +1259,7 @@ impl PdfDoc {
             error: None,
             missing_arabic_font: false,
             marks: self.record.then(Vec::new),
+            mark_pixels: HashMap::new(),
         });
         let i = self.pages.len() - 1;
         &mut self.pages[i]

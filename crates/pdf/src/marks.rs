@@ -1,7 +1,7 @@
 //! The drawing a page holds, kept as values when the document records it
 //! ([`crate::PdfDoc::record_marks`]), so a screen can show the page the PDF prints.
 
-use crate::{Baseline, Font, Point, Rect, Rgb};
+use crate::{Baseline, Font, Point, Rect, Rgb, TextDirection};
 
 /// One drawing operation of a page, in page points with a top-left origin, in drawing order.
 /// A mark is kept only when the page's content took the operation, so the marks show what
@@ -26,8 +26,10 @@ pub enum Mark {
     Polygon { points: Vec<[f32; 2]>, fill: Option<Rgb>, stroke: Option<(Rgb, f32)> },
     /// A circle, filled and/or outlined (colour, width).
     Circle { center: Point, radius: f32, fill: Option<Rgb>, stroke: Option<(Rgb, f32)> },
-    /// Text on a baseline, in logical order.
-    Text { baseline: Baseline, size: f32, font: Font, color: Rgb, text: String },
-    /// An RGBA picture (`size` pixels, row-major, straight alpha) drawn into `rect`.
+    /// Text on a baseline, in logical order, with the paragraph direction the PDF ordered it by
+    /// (`Context` already resolved).
+    Text { baseline: Baseline, size: f32, font: Font, color: Rgb, text: String, direction: TextDirection },
+    /// An RGBA picture (`size` pixels, row-major, straight alpha) drawn into `rect`. The same
+    /// picture drawn again on a page shares its pixels.
     Image { rect: Rect, rgba: std::sync::Arc<[u8]>, size: [u32; 2] },
 }

@@ -1,6 +1,6 @@
 use egui::Shape;
 use gridcraft_engine::cmd::print::PreviewPage;
-use gridcraft_engine::pdf::{Font as PdfFont, Mark, Rect as PdfRect};
+use gridcraft_engine::pdf::{Font as PdfFont, Mark, Rect as PdfRect, TextDirection as PdfDirection};
 
 use super::{
     Arc, Backstage, Color32, Icon, Json, Outcome, PrintScope, Rect, Sense, SheetApp, Stroke, StrokeKind, Tokens, Ui, dim, json, pos2, square_button,
@@ -120,7 +120,7 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
 /// One printed page's drawing and the textures of its pictures, for the preview.
 pub(super) struct PageView {
     page: PreviewPage,
-    /// One texture per [`Mark::Image`] of `page`, in order.
+    /// One texture per [`Mark::Image`] of `page`, in order; a picture drawn again shares its texture.
     textures: Vec<egui::TextureHandle>,
 }
 
@@ -132,14 +132,19 @@ impl std::fmt::Debug for PageView {
 
 impl PageView {
     fn new(ctx: &egui::Context, page: PreviewPage) -> PageView {
+        // The page shares one pixel buffer between draws of the same picture: one texture each.
+        let mut shared: std::collections::HashMap<(usize, [u32; 2]), egui::TextureHandle> = std::collections::HashMap::new();
         let textures = page
             .marks
             .iter()
-            .enumerate()
-            .filter_map(|(i, mark)| match mark {
+            .filter_map(|mark| match mark {
                 Mark::Image { rgba, size, .. } => {
-                    let image = egui::ColorImage::from_rgba_unmultiplied([size[0] as usize, size[1] as usize], rgba);
-                    Some(ctx.load_texture(format!("print-preview-{i}"), image, egui::TextureOptions::LINEAR))
+                    let next = shared.len();
+                    let texture = shared.entry((rgba.as_ptr() as usize, *size)).or_insert_with(|| {
+                        let image = egui::ColorImage::from_rgba_unmultiplied([size[0] as usize, size[1] as usize], rgba);
+                        ctx.load_texture(format!("print-preview-{next}"), image, egui::TextureOptions::LINEAR)
+                    });
+                    Some(texture.clone())
                 }
                 _ => None,
             })
@@ -194,7 +199,7 @@ fn paint_page(p: &egui::Painter, rect: Rect, view: &PageView) {
             Mark::Polygon { points, fill, stroke: edge } => {
                 let points = points.iter().map(|q| at(q[0], q[1])).collect();
                 let edge = edge.map_or(Stroke::NONE, |(c, width)| stroke(width, &c));
-                painter.add(Shape::convex_polygon(points, fill.as_ref().map_or(Color32::TRANSPARENT, colour), edge));
+                painter.extend(polygon(points, fill.as_ref().map_or(Color32::TRANSPARENT, colour), edge));
             }
             Mark::Circle { center, radius, fill, stroke: edge } => {
                 let edge = edge.map_or(Stroke::NONE, |(c, width)| stroke(width, &c));
@@ -205,9 +210,16 @@ fn paint_page(p: &egui::Painter, rect: Rect, view: &PageView) {
                     stroke: edge,
                 });
             }
-            Mark::Text { baseline, size, font, color, text } => {
+            Mark::Text { baseline, size, font, color, text, direction } => {
                 let id = egui::FontId::new((size * per_pt).max(0.5), family(*font));
-                let galley = painter.layout_no_wrap(text.clone(), id, colour(color));
+                // The PDF ordered the text by this direction; the screen orders it the same way.
+                let mut job = egui::text::LayoutJob::simple_singleline(text.clone(), id, colour(color));
+                job.direction = match direction {
+                    PdfDirection::LeftToRight => egui::epaint::text::TextDirection::LeftToRight,
+                    PdfDirection::RightToLeft => egui::epaint::text::TextDirection::RightToLeft,
+                    _ => egui::epaint::text::TextDirection::Auto,
+                };
+                let galley = painter.layout_job(job);
                 // The PDF places the baseline; the galley is placed by its top-left corner, the
                 // baseline's height above it along the rotated text.
                 let rise = galley.rows.first().and_then(|row| row.glyphs.first().map(|g| row.pos.y + g.pos.y)).unwrap_or(0.0);
@@ -225,6 +237,88 @@ fn paint_page(p: &egui::Painter, rect: Rect, view: &PageView) {
     }
 }
 
+/// Most corners of a concave polygon cut into triangles; a larger one is filled as convex.
+const MAX_EAR_CORNERS: usize = 1024;
+
+/// A closed polygon filled and outlined as the PDF fills it: a convex one as is, a concave one
+/// (a doughnut chart's ring wedge, an arrow) in triangles, so its fill stays inside its outline.
+fn polygon(points: Vec<egui::Pos2>, fill: Color32, edge: Stroke) -> Vec<Shape> {
+    if fill == Color32::TRANSPARENT || is_convex(&points) {
+        return vec![Shape::convex_polygon(points, fill, edge)];
+    }
+    let mut shapes = Vec::with_capacity(2);
+    match triangulate(&points) {
+        Some(triangles) => {
+            let mut mesh = egui::Mesh::default();
+            for p in &points {
+                mesh.colored_vertex(*p, fill);
+            }
+            for t in triangles {
+                mesh.add_triangle(t[0], t[1], t[2]);
+            }
+            shapes.push(Shape::mesh(mesh));
+        }
+        None => shapes.push(Shape::convex_polygon(points.clone(), fill, Stroke::NONE)),
+    }
+    if edge.width > 0.0 {
+        shapes.push(Shape::closed_line(points, edge));
+    }
+    shapes
+}
+
+/// The turn at corner `b` between `a` and `c` (positive one way round, negative the other).
+fn turn(a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> f32 {
+    (b - a).x * (c - b).y - (b - a).y * (c - b).x
+}
+
+/// Whether every corner of the polygon turns the same way (straight corners ignored).
+fn is_convex(points: &[egui::Pos2]) -> bool {
+    let n = points.len();
+    let mut sign = 0.0_f32;
+    for i in 0..n {
+        let t = turn(points[(i + n - 1) % n], points[i], points[(i + 1) % n]);
+        if t.abs() > f32::EPSILON {
+            if sign != 0.0 && t.signum() != sign {
+                return false;
+            }
+            sign = t.signum();
+        }
+    }
+    true
+}
+
+/// Cuts a simple polygon into triangles by ear clipping, as indexes into `points`; `None` for one
+/// too large, degenerate or self-crossing.
+fn triangulate(points: &[egui::Pos2]) -> Option<Vec<[u32; 3]>> {
+    let n = points.len();
+    if !(3..=MAX_EAR_CORNERS).contains(&n) {
+        return None;
+    }
+    let area: f32 = (0..n).map(|i| points[i].x * points[(i + 1) % n].y - points[(i + 1) % n].x * points[i].y).sum();
+    if area.abs() <= f32::EPSILON {
+        return None;
+    }
+    let way = area.signum();
+    let inside = |p: egui::Pos2, a: egui::Pos2, b: egui::Pos2, c: egui::Pos2| {
+        turn(a, b, p) * way >= 0.0 && turn(b, c, p) * way >= 0.0 && turn(c, a, p) * way >= 0.0
+    };
+    let mut left: Vec<usize> = (0..n).collect();
+    let mut out = Vec::with_capacity(n - 2);
+    while left.len() > 3 {
+        let m = left.len();
+        let ear = (0..m).find(|&i| {
+            let (a, b, c) = (left[(i + m - 1) % m], left[i], left[(i + 1) % m]);
+            turn(points[a], points[b], points[c]) * way > f32::EPSILON
+                && !left.iter().any(|&k| ![a, b, c].iter().any(|&v| points[v] == points[k]) && inside(points[k], points[a], points[b], points[c]))
+        })?;
+        let (a, b, c) = (left[(ear + m - 1) % m], left[ear], left[(ear + 1) % m]);
+        out.push([a as u32, b as u32, c as u32]);
+        left.remove(ear);
+    }
+    out.push([left[0] as u32, left[1] as u32, left[2] as u32]);
+    Some(out)
+}
+
 /// The screen face for one of the PDF's standard fonts: its family, weight and slant.
 fn family(font: PdfFont) -> egui::FontFamily {
     let name = match font {
@@ -236,4 +330,40 @@ fn family(font: PdfFont) -> egui::FontFamily {
         _ => theme::CELL,
     };
     egui::FontFamily::Name(name.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Color32, Stroke, polygon};
+    use egui::{Pos2, Shape, pos2, vec2};
+
+    /// Twice the signed area of a triangle or closed outline.
+    fn area(points: &[Pos2]) -> f32 {
+        let n = points.len();
+        (0..n).map(|i| points[i].x * points[(i + 1) % n].y - points[(i + 1) % n].x * points[i].y).sum::<f32>().abs()
+    }
+
+    #[test]
+    fn a_ring_wedge_fills_only_between_its_radii() {
+        // A doughnut chart's quarter ring, recorded as one closed outline: the outer arc, then the
+        // inner arc back.
+        let (c, outer, inner) = (pos2(100.0, 100.0), 80.0_f32, 40.0_f32);
+        let at = |r: f32, i: usize| {
+            let a = i as f32 / 16.0 * std::f32::consts::FRAC_PI_2;
+            c + vec2(a.cos(), a.sin()) * r
+        };
+        let points: Vec<Pos2> = (0..=16).map(|i| at(outer, i)).chain((0..=16).rev().map(|i| at(inner, i))).collect();
+        let outline = area(&points);
+        let shapes = polygon(points, Color32::RED, Stroke::NONE);
+        let Some(Shape::Mesh(mesh)) = shapes.first() else { panic!("a concave outline is filled as triangles: {shapes:?}") };
+        let mut covered = 0.0;
+        for t in mesh.indices.chunks(3) {
+            let corners: Vec<Pos2> = t.iter().map(|&i| mesh.vertices[i as usize].pos).collect();
+            let centre = corners.iter().fold(vec2(0.0, 0.0), |sum, p| sum + p.to_vec2()) / 3.0;
+            let r = (centre - c.to_vec2()).length();
+            assert!(r > inner - 0.5 && r < outer + 0.5, "a triangle centred at radius {r} lies outside the ring");
+            covered += area(&corners);
+        }
+        assert!((covered - outline).abs() < outline * 0.001, "the triangles cover the outline once: {covered} vs {outline}");
+    }
 }
