@@ -6,7 +6,6 @@ mod compact;
 mod composer;
 mod context_meter;
 mod history;
-mod math_preview;
 mod message_view;
 mod panel;
 pub(crate) mod script_editor;
@@ -14,7 +13,7 @@ mod transcript;
 mod vision;
 mod workbook;
 
-use craft_wingman::{mcp, mermaid, message_math, pixels, provider, snap};
+use craft_wingman::{math_preview, mcp, mermaid, message_math, pixels, provider, snap};
 pub(crate) use panel::{ribbon_tile, show};
 pub use provider::set_config_dir;
 

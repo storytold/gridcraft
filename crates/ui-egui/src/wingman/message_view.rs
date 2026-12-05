@@ -68,7 +68,7 @@ impl MessageView {
             }
         });
         if preview && !source {
-            let result = if diagram { mermaid::show(ui, body) } else { math_preview::show(ui, body.trim()) };
+            let result = if diagram { mermaid::show(ui, body) } else { math_preview::draw(ui, body.trim(), true, l) };
             match result {
                 Ok(()) => return,
                 Err(reason) => {
@@ -97,6 +97,21 @@ fn label(ui: &mut Ui, text: &str, start: usize, refs: &[Range<usize>]) {
 }
 
 pub(super) fn prose(ui: &mut Ui, l: Language, raw: &str, start: usize, refs: &[Range<usize>], left: &mut usize) {
+    if raw.contains('|') && raw.contains(['$', '\\']) {
+        craft_wingman::markdown::visit_tables(ui, raw, |ui, span, table| {
+            let offset = start + span.start;
+            if table {
+                craft_wingman::markdown::show(ui, &raw[span], offset, refs);
+            } else {
+                prose_part(ui, l, &raw[span], offset, refs, left);
+            }
+        });
+    } else {
+        prose_part(ui, l, raw, start, refs, left);
+    }
+}
+
+fn prose_part(ui: &mut Ui, l: Language, raw: &str, start: usize, refs: &[Range<usize>], left: &mut usize) {
     let text = without_line_ending(raw);
     let spans = if text.contains(['$', '\\']) { message_math::spans(text, *left, start, refs) } else { Vec::new() };
     *left -= spans.len();
@@ -118,7 +133,7 @@ pub(super) fn prose(ui: &mut Ui, l: Language, raw: &str, start: usize, refs: &[R
                 ui.spacing_mut().item_spacing.x = 0.0;
                 for s in inline {
                     label(ui, &text[at..s.outer.start], start + at, refs);
-                    if math_preview::inline(ui, &text[s.body.clone()]).is_err() {
+                    if math_preview::draw(ui, &text[s.body.clone()], false, l).is_err() {
                         label(ui, &text[s.outer.clone()], start + s.outer.start, refs);
                     }
                     at = s.outer.end;
@@ -127,7 +142,7 @@ pub(super) fn prose(ui: &mut Ui, l: Language, raw: &str, start: usize, refs: &[R
             });
         }
         let Some((s, next)) = rest.split_first() else { break };
-        if let Err(reason) = math_preview::show(ui, text[s.body.clone()].trim()) {
+        if let Err(reason) = math_preview::draw(ui, text[s.body.clone()].trim(), true, l) {
             ui.weak(l.tr(reason));
             label(ui, &text[s.outer.clone()], start + s.outer.start, refs);
         }
