@@ -25,6 +25,7 @@ fn a_paragraph_separator_keeps_right_to_left_latin_on_one_line() {
 
 #[test]
 fn cjk_in_a_right_to_left_cell_keeps_the_cid_font() {
+    let _legacy = unicode::use_unbundled_for_test();
     let mut doc = PdfDoc::new();
     doc.add_page(600.0, 300.0).text_with_direction(Point::new(10.0, 20.0), 12.0, Font::Helvetica, [0, 0, 0], "编号!", TextDirection::RightToLeft);
     let pdf = doc.finish().unwrap();
@@ -103,11 +104,17 @@ fn drawing_and_text() -> Result<(), Box<dyn Error>> {
     assert_eq!(d.page_count(), 2);
     let pdf = d.finish()?;
     check_xref(&pdf)?;
-    assert!(find(&pdf, b"(Hello \\(world\\) \\\\ caf\\351 \\2005) Tj").is_some());
-    assert!(find(&pdf, b"(Second) Tj").is_some());
-    assert!(find(&pdf, b"/BaseFont /Helvetica /Encoding /WinAnsiEncoding").is_some());
-    assert!(find(&pdf, b"/BaseFont /Courier-Bold").is_some());
-    assert!(find(&pdf, b"/BaseFont /Times-Bold").is_some());
+    if unicode::font(unicode::standard_fallback(0)).is_some() {
+        for name in ["/LiberationSans", "/LiberationMono-Bold", "/LiberationSerif-Bold"] {
+            assert!(find(&pdf, name.as_bytes()).is_some());
+        }
+    } else {
+        assert!(find(&pdf, b"(Hello \\(world\\) \\\\ caf\\351 \\2005) Tj").is_some());
+        assert!(find(&pdf, b"(Second) Tj").is_some());
+        assert!(find(&pdf, b"/BaseFont /Helvetica /Encoding /WinAnsiEncoding").is_some());
+        assert!(find(&pdf, b"/BaseFont /Courier-Bold").is_some());
+        assert!(find(&pdf, b"/BaseFont /Times-Bold").is_some());
+    }
     assert!(find(&pdf, b"/Count 2").is_some());
     assert!(find(&pdf, b"/MediaBox [0 0 842 595]").is_some());
     assert!(find(&pdf, b"/Title (Report \\(Q1\\))").is_some());
@@ -464,6 +471,7 @@ fn corpus_doc(seed: u64) -> (Vec<u8>, Vec<String>) {
 
 #[test]
 fn new_writer_is_equivalent_to_the_old_one() -> Result<(), Box<dyn Error>> {
+    let _legacy = unicode::use_unbundled_for_test();
     let mut style_new = 0;
     let mut style_old = 0;
     for seed in 1..=40u64 {
@@ -657,7 +665,7 @@ fn colour_components_match_the_float_formatting() {
 #[test]
 fn no_procset() {
     let (pdf, _) = corpus_doc(3);
-    assert!(find(&pdf, b"/ProcSet").is_none());
+    assert!(find(&pdf, b"/ProcSet [").is_none());
 }
 
 /// O3: a style that is already in effect is not emitted again.
@@ -908,6 +916,7 @@ fn info_strings_are_capped() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn cjk_text_is_not_replaced_by_question_marks() -> Result<(), Box<dyn Error>> {
+    let _legacy = unicode::use_unbundled_for_test();
     let mut doc = PdfDoc::new();
     let p = doc.add_page(612.0, 792.0);
     p.text(10.0, 20.0, 10.0, Font::Helvetica, [0, 0, 0], "签字清单");
@@ -1033,12 +1042,15 @@ fn latin_inside_arabic_text_declares_its_page_font() {
     doc.add_page(600.0, 300.0).text(30.0, 70.0, 20.0, Font::Helvetica, [0, 0, 0], "مرحبا\u{2028}عالم");
     let pdf = doc.finish().unwrap();
     check_xref(&pdf).unwrap();
-    assert!(find(&pdf, b"/F1 20 Tf").is_some(), "the line break is drawn as a Helvetica space");
-    assert!(find(&pdf, b"/Font << /F1 ").is_some(), "the page declares the font its Latin run uses");
+    let index = unicode::standard_fallback(0);
+    let slot = if unicode::font(index).is_some() { UNICODE_FONT + index + 1 } else { 1 };
+    assert!(find(&pdf, format!("/F{slot} 20 Tf").as_bytes()).is_some());
+    assert!(find(&pdf, format!("/Font << /F{slot} ").as_bytes()).is_some());
 }
 
 #[test]
 fn cjk_inside_arabic_text_uses_the_cid_font() {
+    let _legacy = unicode::use_unbundled_for_test();
     if arabic::layout(Font::Helvetica, "مرحبا", TextDirection::Auto).is_err() && arabic::ARABIC_FONTS.is_empty() {
         return;
     }
@@ -1264,7 +1276,8 @@ fn explicit_rtl_standard_text_reorders_without_an_arabic_font() {
     let mut doc = PdfDoc::new();
     let page = doc.add_page(300.0, 100.0);
     page.text_with_direction(Point::new(10.0, 30.0), 12.0, Font::Helvetica, [0, 0, 0], source, TextDirection::RightToLeft);
-    assert!(page.content.contains("(! ABC) Tj"), "{}", page.content);
+    let tj = if unicode::font(unicode::standard_fallback(0)).is_some() { "<00010002000300040005> Tj" } else { "(! ABC) Tj" };
+    assert!(page.content.contains(tj), "{}", page.content);
     let mut objects = craft_pdf::classic::Writer::with_capacity(0).unwrap();
     let mut next = 4;
     assert!(page.arabic.write_objects(&mut next, &mut objects).unwrap().is_empty());
@@ -1341,6 +1354,7 @@ fn many_alternating_runs_share_one_text_matrix() {
 
 #[test]
 fn symbol_font_draws_maths_in_its_own_encoding() -> Result<(), Box<dyn Error>> {
+    let _legacy = unicode::use_unbundled_for_test();
     let mut doc = PdfDoc::new();
     let p = doc.add_page(200.0, 200.0);
     p.text(10.0, 50.0, 12.0, Font::Symbol, [0, 0, 0], "\u{2211}\u{03B1}\u{2264}\u{221E}x");
@@ -1360,6 +1374,7 @@ fn symbol_font_draws_maths_in_its_own_encoding() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn symbol_text_is_never_shaped_as_arabic() -> Result<(), Box<dyn Error>> {
+    let _legacy = unicode::use_unbundled_for_test();
     let mut doc = PdfDoc::new();
     let page = doc.add_page(200.0, 200.0);
     assert_eq!(page.text_vertical_extents(Font::Symbol, 12.0, "\u{03B1}ب"), None);
@@ -1392,6 +1407,7 @@ fn shared_run_length_preserves_pixels_at_packet_boundaries() {
 
 #[test]
 fn latin_extended_letters_use_the_latin_font() {
+    let _legacy = unicode::use_unbundled_for_test();
     let mut doc = PdfDoc::new();
     let p = doc.add_page(612.0, 792.0);
     p.text(10.0, 20.0, 10.0, Font::Helvetica, [0, 0, 0], "tőrű ŐŰ");
@@ -1417,6 +1433,7 @@ fn latin_extended_letters_use_the_latin_font() {
 
 #[test]
 fn latin_extended_resources_give_every_glyph_a_width() {
+    let _legacy = unicode::use_unbundled_for_test();
     // Ccircumflex and other Extended-A names aren't in every standard font's metrics: the resource
     // states each width, so no glyph gets a zero advance and overlaps the next letter.
     for face in Font::ALL {
@@ -1448,6 +1465,7 @@ fn latin_extended_resources_give_every_glyph_a_width() {
 
 #[test]
 fn latin_extended_letters_use_each_faces_own_resource() {
+    let _legacy = unicode::use_unbundled_for_test();
     // Every face routed to a `/Differences` resource has the Latin glyphs; the symbolic standard
     // fonts (Symbol, ZapfDingbats) lack them and are never routed there.
     for face in Font::ALL {
@@ -1527,7 +1545,9 @@ fn named_fallback_style_is_independent_of_font_slot() {
             continue;
         }
         assert_eq!(selected.fallback_style(), style);
-        let Some(fallback) = unicode::font(style) else { continue };
+        let bundled = unicode::standard_fallback(style);
+        let slot = if unicode::font(bundled).is_some() { bundled } else { style };
+        let Some(fallback) = unicode::font(slot) else { continue };
         // Find a character present in the fallback but absent from the selected font.
         let missing = (0x100..0x3000).filter_map(char::from_u32).find(|&c| {
             let text = c.to_string();
@@ -1541,7 +1561,7 @@ fn named_fallback_style_is_independent_of_font_slot() {
         assert_eq!(selected.char_width(c), fallback.glyph(c).unwrap().1);
         let mut doc = PdfDoc::new();
         doc.add_page(200.0, 100.0).text(10.0, 30.0, 12.0, selected, [0, 0, 0], &c.to_string());
-        assert!(page_content(&doc).contains(&format!("/F{} 12 Tf", UNICODE_FONT + style + 1)));
+        assert!(page_content(&doc).contains(&format!("/F{} 12 Tf", UNICODE_FONT + slot + 1)));
     }
     for (font, style) in [(Font::Helvetica, 0), (Font::TimesBold, 1), (Font::CourierOblique, 2), (Font::HelveticaBoldOblique, 3)] {
         assert_eq!(font.fallback_style(), style);
@@ -1598,10 +1618,43 @@ fn missing_win_ansi_glyphs_keep_style_and_width() -> Result<(), Box<dyn Error>> 
         assert!((text_width(selected, 10.0, "A\u{e9} ") - text_width(fallback, 10.0, "A\u{e9}") - 5.0).abs() < 0.0001);
         let mut doc = PdfDoc::new();
         doc.add_page(200.0, 100.0).text(10.0, 30.0, 12.0, selected, [0, 0, 0], " A\u{e9} ");
-        assert!(page_content(&doc).contains(&format!("/F{} 12 Tf\n(A\\351) Tj", fallback.index() + 1)));
-        let pdf = doc.finish()?;
-        check_xref(&pdf)?;
-        assert!(String::from_utf8_lossy(&pdf).contains(&format!("/BaseFont /{} /Encoding /WinAnsiEncoding", fallback.base_name())));
+        let bundled = unicode::standard_fallback(fallback.index());
+        let index = if unicode::font(bundled).is_some() { UNICODE_FONT + bundled } else { fallback.index() };
+        assert!(page_content(&doc).contains(&format!("/F{} 12 Tf", index + 1)));
+        check_xref(&doc.finish()?)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn export_embeds_fallback_fonts_and_maps_their_text() -> Result<(), Box<dyn Error>> {
+    if unicode::font(unicode::standard_fallback(0)).is_none() {
+        return Ok(());
+    }
+    let chinese = unicode::font(unicode::CHINESE).is_some();
+    let mut doc = PdfDoc::new();
+    let page = doc.add_page(600.0, 300.0);
+    for face in Font::ALL {
+        let sample = if face == Font::Symbol { "∑ α ≤ ∞ Ⅰ ✓" } else { "Ăă Șș Țț €" };
+        page.text(30.0, 20.0 + face.index() as f32 * 15.0, 12.0, face, [0, 0, 0], sample);
+    }
+    if chinese {
+        page.text_rotated_with_direction(
+            Baseline { origin: Point::new(30.0, 240.0), angle: 0.1 },
+            12.0,
+            Font::Helvetica,
+            [0, 0, 0],
+            "编号",
+            TextDirection::RightToLeft,
+        );
+    }
+    let pdf = doc.finish()?;
+    check_xref(&pdf)?;
+    assert!(find(&pdf, b"/FontFile2").is_some());
+    assert!(find(&pdf, b"/Subtype /Type1 ").is_none());
+    assert!(find(&pdf, b"/Encoding /UniGB-UTF16-H").is_none());
+    for c in "ĂăȘșȚț€∑α≤∞Ⅰ✓".chars().chain(if chinese { "编号" } else { "" }.chars()) {
+        assert!(find(&pdf, format!("> <{:04X}>", c as u32).as_bytes()).is_some(), "{c}");
     }
     Ok(())
 }

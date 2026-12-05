@@ -2,6 +2,7 @@ use gridcraft_model::{Sparkline, SparklineKind};
 use serde_json::json;
 
 use super::*;
+use crate::tests::pdf_text_for_assertions;
 
 /// Create a workbook using standard PDF fonts for portable stream assertions.
 fn s() -> Session {
@@ -20,7 +21,7 @@ fn pdf_of(s: &mut Session, p: Json) -> (Vec<u8>, u64) {
     (bytes, r["pages"].as_u64().unwrap())
 }
 fn contains(hay: &[u8], needle: &str) -> bool {
-    hay.windows(needle.len()).any(|w| w == needle.as_bytes())
+    hay.windows(needle.len()).any(|w| w == needle.as_bytes()) || (needle.ends_with(" Tj") && pdf_text_for_assertions(hay).contains(needle))
 }
 fn arabic_face_available() -> bool {
     let mut doc = gridcraft_pdf::PdfDoc::new();
@@ -83,7 +84,7 @@ fn chart_data_table_prints_formatted_values_and_follows_recalculation() {
     s.execute("insert.chart", json!({"range": "A1:B3", "at": "D2", "type": "column"})).unwrap();
     let (off, pages) = pdf_of(&mut s, json!({"fitToPage": true}));
     assert_eq!(pages, 1);
-    let count = |bytes: &[u8], text: &str| String::from_utf8_lossy(bytes).matches(text).count();
+    let count = |bytes: &[u8], text: &str| pdf_text_for_assertions(bytes).matches(text).count();
     s.execute("chart.set", json!({"dataTable": true})).unwrap();
     let (on, _) = pdf_of(&mut s, json!({"fitToPage": true}));
     assert_eq!(count(&on, "(1,234.00) Tj"), count(&off, "(1,234.00) Tj") + 1);
@@ -278,7 +279,7 @@ fn wrapped_lines_keep_the_paragraph_direction() {
 }
 
 fn exported_text_x(pdf: &[u8], text: &str) -> f32 {
-    let pdf = String::from_utf8_lossy(pdf);
+    let pdf = pdf_text_for_assertions(pdf);
     let marker = format!("({text}) Tj");
     let before = &pdf[..pdf.find(&marker).unwrap()];
     let matrix = before.lines().rev().find(|line| line.ends_with(" Tm")).unwrap();
@@ -496,12 +497,18 @@ fn page_ranges(s: &mut Session) -> Vec<String> {
     list.iter().map(|p| p["range"].as_str().unwrap().to_string()).collect()
 }
 
-/// The content streams of an exported PDF's pages, in page order (pages without pictures are the
-/// file's only streams).
+/// The drawing streams of an exported PDF's pages, in page order.
 fn pdf_pages(s: &mut Session) -> Vec<String> {
     let (pdf, pages) = pdf_of(s, json!({}));
-    let text = String::from_utf8_lossy(&pdf);
-    let streams: Vec<String> = text.split("endstream").filter(|part| part.contains("stream\n")).map(str::to_string).collect();
+    let text = pdf_text_for_assertions(&pdf);
+    let streams: Vec<String> = text
+        .split("endstream")
+        .filter_map(|part| part.split_once("stream\n"))
+        .filter(|(dict, _)| !dict.contains("/Length1"))
+        .map(|(_, body)| body)
+        .filter(|body| body.contains(" Tj") || body.contains(" re"))
+        .map(str::to_string)
+        .collect();
     assert_eq!(streams.len() as u64, pages);
     streams
 }
@@ -648,7 +655,7 @@ fn first_and_even_pages_print_their_own_headers() {
 
 /// The y position of the first `(text) Tj` in a PDF (PDF space: larger is higher on the page).
 fn text_y(pdf: &[u8], text: &str) -> Option<f32> {
-    let s = String::from_utf8_lossy(pdf);
+    let s = pdf_text_for_assertions(pdf);
     let before = &s[..s.find(&format!("({text}) Tj"))?];
     let tm = before.rfind(" Tm")?;
     before[..tm].rsplit([' ', '\n']).next()?.parse().ok()
@@ -656,7 +663,7 @@ fn text_y(pdf: &[u8], text: &str) -> Option<f32> {
 
 /// The x position and font size of the first `(text) Tj` in a PDF.
 fn text_at(pdf: &[u8], text: &str) -> Option<(f32, f32)> {
-    let s = String::from_utf8_lossy(pdf);
+    let s = pdf_text_for_assertions(pdf);
     let before = &s[..s.find(&format!("({text}) Tj"))?];
     let tf = before.rfind(" Tf")?;
     let size = before[..tf].rsplit(' ').next()?.parse().ok()?;
@@ -694,7 +701,7 @@ fn pdf_prints_cjk_text_instead_of_question_marks() {
     s.execute("range.setValues", json!({"range": "A1", "values": [["签字清单", 2]]})).unwrap();
     let (pdf, _) = pdf_of(&mut s, json!({}));
     assert!(!contains(&pdf, "(????) Tj"), "CJK cell printed as (????) Tj");
-    assert!(contains(&pdf, "<7B7E5B576E055355> Tj"));
+    assert!(contains(&pdf, "<7B7E5B576E055355> Tj") || contains(&pdf, "(签字清单) Tj"));
     assert!(contains(&pdf, "(2) Tj"));
 }
 
@@ -712,7 +719,7 @@ fn pdf_contains_text_and_header_codes_expand() {
     assert!(contains(&pdf, "(Left Sheet1) Tj"));
     assert!(contains(&pdf, "(Page 1 of 1) Tj"));
     assert!(contains(&pdf, "(Book1) Tj"));
-    assert!(contains(&pdf, "/Helvetica-Bold"));
+    assert!(contains(&pdf, "/Helvetica-Bold") || contains(&pdf, "/LiberationSans-Bold"));
     let cx = HfContext {
         page: 3,
         pages: 9,
@@ -1316,7 +1323,7 @@ fn checkbox_cells_print_as_boxes_not_true_false() {
     let (pdf, _) = pdf_of(&mut s, json!({}));
     assert!(!contains(&pdf, "(FALSE) Tj"), "the unchecked box printed as FALSE");
     // Only the plain TRUE in C1 prints as text; the checked box is a filled box.
-    let text = String::from_utf8_lossy(&pdf);
+    let text = pdf_text_for_assertions(&pdf);
     assert_eq!(text.matches("(TRUE) Tj").count(), 1, "the checked box printed as TRUE");
     assert!(contains(&pdf, "0.063 0.486 0.255 rg"), "the checked box is not filled");
     assert!(contains(&pdf, "0.431 0.431 0.431 RG"), "the unchecked box is not outlined");
@@ -1349,7 +1356,7 @@ fn an_equation_without_a_layout_prints_its_source_one_line_per_line() {
     assert!(y1 > y2 && y1 - y2 < 13.0, "the second line sits one line below the first: {y1} {y2}");
     // Lines the frame cannot hold are not printed.
     let pdf = with_source(&"l\n".repeat(10_000));
-    assert_eq!(String::from_utf8_lossy(&pdf).matches("(l) Tj").count(), 6);
+    assert_eq!(pdf_text_for_assertions(&pdf).matches("(l) Tj").count(), 6);
     // Whatever the frame, the count is capped; a frame too low for one line still shows the first.
     let tall = "l\n".repeat(10_000);
     assert_eq!(fallback_lines(&tall, f32::INFINITY, 12.0).count(), MAX_FALLBACK_LINES);
@@ -1383,7 +1390,7 @@ fn the_fallback_text_is_clipped_to_the_equation_frame() {
     let mut t = Session::new();
     t.add_document(crate::DocState::new(wb, None, "Book".into(), crate::Trust::FromFile));
     let (pdf, _) = pdf_of(&mut t, json!({}));
-    let text = String::from_utf8_lossy(&pdf);
+    let text = pdf_text_for_assertions(&pdf);
     let clip = text.find("30 75 re W n").expect("a clip the size of the frame");
     let run = text.find("(frac{llll").expect("the source line");
     let later = text.find("(later box) Tj").expect("the text box after the equation");
@@ -1413,10 +1420,16 @@ fn an_equation_source_of_a_megabyte_prints_a_bounded_excerpt() {
     let start = std::time::Instant::now();
     let (pdf, _) = pdf_of(&mut t, json!({}));
     let took = start.elapsed();
-    let text = String::from_utf8_lossy(&pdf);
+    let text = pdf_text_for_assertions(&pdf);
     let longest = text.split(|c| c != 'l').map(str::len).max().unwrap_or(0);
     assert_eq!(longest, gridcraft_math::MAX_SOURCE_BYTES, "the run is the excerpt and no more");
-    assert!(pdf.len() < 64 * 1024, "the PDF holds the excerpt, not the megabyte: {} bytes", pdf.len());
+    let page_bytes: usize = text
+        .split("endstream")
+        .filter_map(|obj| obj.split_once("stream\n"))
+        .filter(|(_, body)| body.contains(" Tj"))
+        .map(|(_, body)| body.len())
+        .sum();
+    assert!(page_bytes < 64 * 1024, "the content stream holds only the excerpt: {page_bytes} bytes");
     assert!(took < std::time::Duration::from_secs(5), "{took:?}");
 }
 
@@ -1428,10 +1441,12 @@ fn equations_print_with_the_symbol_font() {
         .unwrap();
     s.execute("insert.equation", json!({"latex": "\\mathbb{R} \\oplus \\text{\u{4E2D}}", "cell": "B8"})).unwrap();
     let (pdf, _) = pdf_of(&mut s, json!({}));
-    assert!(contains(&pdf, "/BaseFont /Symbol >>"), "maths symbols use the Symbol font");
-    assert!(contains(&pdf, "/BaseFont /Times-Italic"), "variables are italic");
-    // The summation (0xE5) and alpha (0x61) codes in Symbol.
-    assert!(contains(&pdf, "(\\345) Tj") && contains(&pdf, "(a) Tj"));
+    assert!(contains(&pdf, "/BaseFont /Times-Italic") || contains(&pdf, "/BaseFont /LiberationSerif-Italic"), "variables are italic");
+    if contains(&pdf, "/BaseFont /Symbol >>") {
+        assert!(contains(&pdf, "(\\345) Tj") && contains(&pdf, "(a) Tj"));
+    } else {
+        assert!(contains(&pdf, "(∑) Tj") && contains(&pdf, "(α) Tj"));
+    }
     // A glyph no standard font has is a [?] box.
     assert!(contains(&pdf, "(?) Tj"));
 }

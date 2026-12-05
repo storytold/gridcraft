@@ -764,13 +764,91 @@ fn word_art_survives_xlsx_roundtrip() {
 
 /// White text with a green outline (Mint Outline) prints its outline, so it is not invisible on a
 /// white page.
+/// Decode the generated writer's Identity-H runs for assertions on text and placement.
+/// It keeps the original operators and traditional literal runs for unbundled builds.
+pub(super) fn pdf_text_for_assertions(pdf: &[u8]) -> String {
+    use std::collections::HashMap;
+    use std::fmt::Write as _;
+
+    let pdf = String::from_utf8_lossy(pdf);
+    if !pdf.contains("/Encoding /Identity-H") {
+        return pdf.into_owned();
+    }
+    let objects: HashMap<_, _> = pdf
+        .split("\nendobj\n")
+        .filter_map(|obj| {
+            let (head, body) = obj.split_once(" 0 obj\n")?;
+            let id = head.split_whitespace().last()?.parse::<u32>().ok()?;
+            Some((id, body))
+        })
+        .collect();
+    let mut font_maps = HashMap::new();
+    for page in objects.values().filter(|body| body.starts_with("<< /Type /Page ")) {
+        let Some((_, fonts)) = page.split_once("/Font << ") else { continue };
+        let Some((fonts, _)) = fonts.split_once(">>") else { continue };
+        let refs: Vec<_> = fonts.split_whitespace().collect();
+        for entry in refs.chunks_exact(4) {
+            let Some(font) = entry[1].parse::<u32>().ok().and_then(|id| objects.get(&id)) else { continue };
+            if !font.contains("/Encoding /Identity-H") || font_maps.contains_key(entry[0]) {
+                continue;
+            }
+            let (_, cmap_ref) = font.split_once("/ToUnicode ").unwrap();
+            let id: u32 = cmap_ref.split_whitespace().next().unwrap().parse().unwrap();
+            let cmap: HashMap<_, _> = objects[&id]
+                .lines()
+                .filter_map(|line| {
+                    let (code, units) = line.strip_prefix('<')?.split_once("> <")?;
+                    let units = units.strip_suffix('>')?;
+                    if code == "0000" || !units.is_ascii() || !units.len().is_multiple_of(4) {
+                        return None;
+                    }
+                    let units: Vec<_> =
+                        (0..units.len()).step_by(4).map(|i| u16::from_str_radix(&units[i..i + 4], 16)).collect::<Result<_, _>>().ok()?;
+                    Some((code, String::from_utf16(&units).ok()?))
+                })
+                .collect();
+            font_maps.insert(entry[0], cmap);
+        }
+    }
+
+    let mut out = String::with_capacity(pdf.len());
+    let mut cmap = None;
+    for line in pdf.lines() {
+        let mut operand = line;
+        if let Some((head, tail)) = line.split_once(" Tf") {
+            if let Some((font, size)) = head.split_once(' ')
+                && font.starts_with("/F")
+                && size.parse::<f32>().is_ok()
+            {
+                cmap = font_maps.get(font);
+                operand = tail.trim_start();
+            }
+        }
+        let decoded = cmap.and_then(|map| {
+            let codes = operand.strip_prefix('<')?.strip_suffix("> Tj")?;
+            if !codes.is_ascii() || !codes.len().is_multiple_of(4) {
+                return None;
+            }
+            (0..codes.len()).step_by(4).map(|i| map.get(&codes[i..i + 4]).map(String::as_str)).collect::<Option<String>>()
+        });
+        if let Some(decoded) = decoded {
+            let prefix = &line[..line.len() - operand.len()];
+            let escaped = decoded.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)");
+            let _ = writeln!(out, "{prefix}({escaped}) Tj");
+        } else {
+            let _ = writeln!(out, "{line}");
+        }
+    }
+    out
+}
+
 #[test]
 fn word_art_outline_prints() {
     let mut s = s();
     s.execute("insert.wordArt", json!({"style": "Mint Outline", "text": "VISIBLE", "at": "A1"})).unwrap();
     let pdf = s.execute("file.exportPdf", json!({"range": "A1:G10"})).unwrap();
     let data = crate::io::base64_decode(pdf["base64"].as_str().unwrap()).unwrap();
-    let text = String::from_utf8_lossy(&data);
+    let text = pdf_text_for_assertions(&data);
     let outline = text.matches("0.18 0.608 0.416 rg").count();
     assert!(outline >= 1, "the outline colour (2E9B6A) is drawn");
     assert_eq!(text.matches("(VISIBLE) Tj").count(), 9, "eight outline copies under the white text");

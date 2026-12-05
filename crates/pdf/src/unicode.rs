@@ -1,12 +1,13 @@
-//! Native Unicode fallback fonts. Font files remain outside the source repository.
+//! Installed and bundled Unicode fonts. Font files remain outside the source repository.
 //! Embed TrueType outlines and a ToUnicode map, rather than relying on a reader's CJK fonts.
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Owned, embeddable TrueType data with a bounded cache of glyph metrics.
 pub(super) struct UnicodeFont {
-    bytes: Vec<u8>,
+    bytes: Cow<'static, [u8]>,
     glyphs: Mutex<BTreeMap<char, Option<(u16, u16)>>>,
 }
 
@@ -15,7 +16,32 @@ const GLYPH_CACHE_LIMIT: usize = 4096;
 
 static FONTS: OnceLock<[Option<Arc<UnicodeFont>>; 4]> = OnceLock::new();
 
-pub(super) const FONT_LIMIT: usize = 36;
+include!(concat!(env!("OUT_DIR"), "/fallback_fonts.rs"));
+
+const BUNDLED_START: usize = 36;
+pub(super) const SYMBOLS: usize = BUNDLED_START + 12;
+pub(super) const SYMBOLS_2: usize = SYMBOLS + 1;
+pub(super) const CHINESE: usize = SYMBOLS + 2;
+pub(super) const FONT_LIMIT: usize = CHINESE + 1;
+
+pub(super) const fn standard_fallback(index: usize) -> usize {
+    BUNDLED_START + index
+}
+
+fn bundled() -> [Option<Arc<UnicodeFont>>; FONT_LIMIT - BUNDLED_START] {
+    let families = ["Liberation Sans", "Liberation Serif", "Liberation Mono"];
+    let styles = ["Regular", "Bold", "Italic", "Bold Italic"];
+    std::array::from_fn(|index| {
+        let (family, style) = match index + BUNDLED_START {
+            SYMBOLS => ("Noto Sans Symbols", "Regular"),
+            SYMBOLS_2 => ("Noto Sans Symbols 2", "Regular"),
+            CHINESE => ("LXGW WenKai Lite", "Regular"),
+            _ => (families[index / 4], styles[index % 4]),
+        };
+        let (_, _, bytes) = FALLBACK_FONTS.iter().find(|(f, s, _)| *f == family && *s == style)?;
+        Some(Arc::new(UnicodeFont::new(Cow::Borrowed(bytes))))
+    })
+}
 type NamedFace = (String, bool, bool, Arc<UnicodeFont>);
 static NAMED: Mutex<Vec<NamedFace>> = Mutex::new(Vec::new());
 type MissingFace = (String, bool, bool);
@@ -23,12 +49,40 @@ static MISSING: Mutex<BTreeSet<MissingFace>> = Mutex::new(BTreeSet::new());
 /// Missing names do not consume the limited embedded-font slots.
 const MISSING_CACHE_LIMIT: usize = 256;
 
-/// Return an installed fallback face (slots 0..4) or a resolved named face.
+/// Return an installed fallback, resolved named face or bundled fallback.
 pub(super) fn font(style: usize) -> Option<Arc<UnicodeFont>> {
     if style < 4 {
         return FONTS.get_or_init(load).get(style)?.clone();
     }
+    if style >= BUNDLED_START {
+        #[cfg(test)]
+        if UNBUNDLED_FOR_TEST.get() {
+            return None;
+        }
+        static BUNDLED: OnceLock<[Option<Arc<UnicodeFont>>; FONT_LIMIT - BUNDLED_START]> = OnceLock::new();
+        return BUNDLED.get_or_init(bundled).get(style - BUNDLED_START)?.clone();
+    }
     NAMED.lock().ok()?.get(style - 4).map(|entry| Arc::clone(&entry.3))
+}
+
+#[cfg(test)]
+thread_local! {
+    static UNBUNDLED_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(super) struct UnbundledForTest(bool);
+
+#[cfg(test)]
+impl Drop for UnbundledForTest {
+    fn drop(&mut self) {
+        UNBUNDLED_FOR_TEST.set(self.0);
+    }
+}
+
+#[cfg(test)]
+pub(super) fn use_unbundled_for_test() -> UnbundledForTest {
+    UnbundledForTest(UNBUNDLED_FOR_TEST.replace(true))
 }
 
 /// Fallback slot matching the actual weight and slant, independent of allocation order.
@@ -61,7 +115,7 @@ fn resolve_named(
         if let Some(i) = fonts.iter().position(|e| e.0.eq_ignore_ascii_case(name) && e.1 == bold && e.2 == italic) {
             return Some(i + 4);
         }
-        if fonts.len() >= FONT_LIMIT - 4 {
+        if fonts.len() >= BUNDLED_START - 4 {
             return None;
         }
     }
@@ -80,7 +134,7 @@ fn resolve_named(
     if let Some(i) = fonts.iter().position(|e| e.0.eq_ignore_ascii_case(name) && e.1 == bold && e.2 == italic) {
         return Some(i + 4);
     }
-    if fonts.len() >= FONT_LIMIT - 4 {
+    if fonts.len() >= BUNDLED_START - 4 {
         return None;
     }
     let index = fonts.len() + 4;
@@ -113,7 +167,7 @@ fn load_catalog_match(catalog: &[CatalogFace], name: &str, bold: bool, italic: b
             let Some(bytes) = read_font(path) else { continue };
             let Ok(face) = ttf_parser::Face::parse(&bytes, 0) else { continue };
             if embeddable(&face) {
-                return Some(UnicodeFont::new(bytes));
+                return Some(UnicodeFont::new(Cow::Owned(bytes)));
             }
         }
     }
@@ -240,7 +294,7 @@ fn load() -> [Option<Arc<UnicodeFont>>; 4] {
                 let Some(bytes) = read_font(&path) else { continue };
                 let Ok(face) = ttf_parser::Face::parse(&bytes, 0) else { continue };
                 if embeddable(&face) && face.glyph_index('ă').is_some() {
-                    return Some(Arc::new(UnicodeFont::new(bytes)));
+                    return Some(Arc::new(UnicodeFont::new(Cow::Owned(bytes))));
                 }
             }
         }
@@ -250,8 +304,7 @@ fn load() -> [Option<Arc<UnicodeFont>>; 4] {
 
 impl UnicodeFont {
     /// Keep parsed metrics separate from the immutable font bytes.
-    #[cfg(any(test, not(target_arch = "wasm32")))]
-    fn new(bytes: Vec<u8>) -> Self {
+    fn new(bytes: Cow<'static, [u8]>) -> Self {
         Self { bytes, glyphs: Mutex::new(BTreeMap::new()) }
     }
 
@@ -281,7 +334,8 @@ impl UnicodeFont {
         let face = self.face()?;
         let glyph = face.glyph_index(c)?;
         let advance = u32::from(face.glyph_hor_advance(glyph)?);
-        let width = (advance * 1000 / u32::from(face.units_per_em())).min(u32::from(u16::MAX)) as u16;
+        let em = u32::from(face.units_per_em());
+        let width = ((advance * 1000 + em / 2) / em).min(u32::from(u16::MAX)) as u16;
         Some((glyph.0, width))
     }
 
@@ -291,9 +345,9 @@ impl UnicodeFont {
         let name = face
             .names()
             .into_iter()
-            .find(|n| n.name_id == ttf_parser::name_id::POST_SCRIPT_NAME)
-            .and_then(|n| n.to_string())
-            .map(|n| n.chars().filter(char::is_ascii_alphanumeric).take(127).collect::<String>())
+            .filter(|n| n.name_id == ttf_parser::name_id::POST_SCRIPT_NAME)
+            .find_map(|n| n.to_string())
+            .map(|n| n.chars().filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')).take(127).collect::<String>())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("GridCraftUnicode{id}"));
         let scale = 1000.0 / f32::from(face.units_per_em());
@@ -373,13 +427,13 @@ pub(super) fn test_font(bold: bool, italic: bool) -> super::Font {
             bytes.push(0);
         }
     }
-    let face = Arc::new(UnicodeFont::new(bytes));
+    let face = Arc::new(UnicodeFont::new(Cow::Owned(bytes)));
     assert_eq!(face.glyph(' '), Some((1, 500)));
     assert_eq!(face.glyph('\u{a0}'), Some((1, 500)));
     assert_eq!(face.glyph('\u{1f600}'), Some((1, 500)));
     let mut fonts = NAMED.lock().unwrap();
     let index = fonts.len() + 4;
-    assert!(index < FONT_LIMIT);
+    assert!(index < BUNDLED_START);
     fonts.push((format!("GridCraft synthetic {index}"), bold, italic, face));
     super::Font::Embedded(index as u8)
 }
@@ -418,8 +472,8 @@ mod tests {
         let named = Mutex::new(Vec::new());
         let missing = Mutex::new(BTreeSet::new());
         let result = resolve_named(&named, &missing, "Concurrent", false, false, || {
-            named.lock().unwrap().push(("Concurrent".into(), false, false, Arc::new(UnicodeFont::new(Vec::new()))));
-            Some(UnicodeFont::new(Vec::new()))
+            named.lock().unwrap().push(("Concurrent".into(), false, false, Arc::new(UnicodeFont::new(Cow::Borrowed(&[])))));
+            Some(UnicodeFont::new(Cow::Borrowed(&[])))
         });
         assert_eq!(result, Some(4));
         assert_eq!(named.lock().unwrap().len(), 1);
@@ -456,7 +510,7 @@ mod tests {
         assert_eq!(local.glyph('\u{10ffff}'), None);
         assert_eq!(local.glyphs.lock().unwrap().get(&'\u{10ffff}'), Some(&None));
         // Destroy only this private test copy: a cached hit must not parse it again.
-        local.bytes.clear();
+        local.bytes = Cow::Borrowed(&[]);
         assert_eq!(local.glyph('A'), expected);
         for c in (0..5000).filter_map(char::from_u32) {
             assert_eq!(local.glyph(c), if c == 'A' { expected } else { None });

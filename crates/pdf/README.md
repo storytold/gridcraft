@@ -2,14 +2,17 @@
 
 A small PDF 1.7 writer for shaped Arabic text, vector drawing and RGBA images.
 
-Native exports embed an available TrueType font for characters missing from WinAnsi,
-including Romanian letters beyond Latin Extended-A. The embedded outlines and ToUnicode map preserve both
-printing and text extraction. Font metrics come from `ttf-parser`. No font files are
-distributed in this repository. The loader checks Windows Arial, Linux Liberation Sans,
-and macOS Arial; `GRIDCRAFT_PDF_FONT_DIR` can supply those font files explicitly.
-Only fonts permitting outline embedding are used. Fonts are embedded in full.
-If no suitable font is available (including on WASM), the existing Adobe-GB1 fallback
-remains; that fallback does not cover every Unicode character.
+## Font fallbacks
+
+Builds with the pinned `CRAFT_FONTS_DIR` use Liberation Sans, Serif and Mono in place of
+Helvetica, Times and Courier. All four styles are available for each family. Noto Sans Symbols
+faces cover additional symbols. Native builds also include LXGW WenKai Lite for Simplified
+Chinese. The same font and advances are used for measurement and drawing. The writer embeds
+one full program for each face the document uses and maps its text back to Unicode.
+
+Builds without those assets and characters still missing from the available faces can use the
+standard Type1 and Adobe-GB1 fallbacks. Those resources are unembedded and may fail PDF/A font
+validation. GridCraft exports PDF 1.7. PDF/A conversion and validation are separate steps.
 
 ## Installed workbook fonts
 Native spreadsheet printing resolves the workbook's family name and bold/italic style against
@@ -19,7 +22,6 @@ font folders and `GRIDCRAFT_PDF_FONT_DIR`; it does not construct paths from work
 The explicit directory override is searched before system/user roots. Missing Unicode glyphs
 use a fallback matching the selected face's bold/italic style. Glyph metrics and missing-glyph
 results are cached per face, capped at 4096 characters to bound memory usage.
-Missing WinAnsi characters draw and measure the same styled Helvetica fallback.
 Embedded text uses document-local character codes and an explicit CID-to-glyph map.
 ToUnicode maps each original character independently, including supplementary-plane characters
 and characters sharing one glyph across pages. Each face can encode 65535 distinct characters
@@ -27,9 +29,7 @@ per document; further characters use the existing fallback path.
 No installed font bytes are added to this repository. Faces must permit outline embedding.
 The native resolver currently supports at most 32 named faces per process, up to 16 MiB per
 file. TrueType collections, CFF outlines and variable-font instance selection are not yet
-supported. Missing or unsupported faces and WASM can use the standard-family fallback.
-The standard Type1 fonts and the Adobe-GB1 fallback are not embedded, so output that
-uses these resources can fail a PDF/A font-embedding check.
+supported. The standard-family fallback also applies to missing or unsupported workbook faces.
 
 Named-font loading does not hold the shared font-cache lock during filesystem access.
 Up to 256 missing family/style combinations are cached for the process lifetime,

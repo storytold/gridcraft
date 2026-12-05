@@ -1,12 +1,8 @@
 //! PDF 1.7 drawing for GridCraft print/export, with shared object and xref framing.
 //!
-//! - The 14 standard fonts (no embedding) with WinAnsiEncoding, plus approximate width tables
-//!   ([`text_width`]) so callers can measure, align and wrap text. Latin Extended-A letters
-//!   WinAnsiEncoding lacks (ő, ű, ł, č, …) are set in the same face through a second resource with
-//!   a `/Differences` encoding of standard glyph names. Other characters outside
-//!   WinAnsiEncoding (CJK and other scripts) are set in a predefined, non-embedded Adobe-GB1 CID
-//!   font with the `UniGB-UTF16-H` CMap instead of being replaced by `?`. Symbol uses its own
-//!   built-in encoding ([`symbol_code`]), for Greek letters and mathematical operators.
+//! - Installed TrueType workbook faces and bundled substitutes share Unicode mappings and widths.
+//!   Without a suitable bundled or installed face, WinAnsi and Latin Extended-A use standard
+//!   PDF fonts, and other characters can fall back to a predefined Adobe-GB1 CID font.
 //! - Arabic is shaped and set in embedded Type3 subsets, with exact shaped advances.
 //! - Vector drawing: rectangles, lines (solid or dashed), polygons, circles (Bézier), clipping.
 //! - RGBA images as RGB image XObjects with a soft mask for alpha (run-length encoded). The
@@ -263,9 +259,6 @@ impl Font {
 
     /// Advance width of a character in 1/1000 em.
     pub fn char_width(self, c: char) -> u16 {
-        if self == Font::Symbol {
-            return symbol_code(c).and_then(symbol_width).unwrap_or(500);
-        }
         let mut embedded_width = 0;
         let face = self.face_for(c, |i| {
             unicode::font(i).and_then(|f| f.glyph(c)).is_some_and(|(_, width)| {
@@ -274,6 +267,7 @@ impl Font {
             })
         });
         match face {
+            TextFace::Ansi(Font::Symbol) => symbol_code(c).and_then(symbol_width).unwrap_or(500),
             TextFace::Ansi(base) | TextFace::Extended(base) => base.standard_char_width(c),
             TextFace::Cid => CID_WIDTH,
             TextFace::Embedded(_) => embedded_width,
@@ -737,10 +731,21 @@ impl Font {
             return TextFace::Embedded(usize::from(i));
         }
         let base = if matches!(self, Font::Embedded(_)) { self.win_ansi_fallback() } else { self };
+        let fallback = self.fallback_style();
+        let bundled = unicode::standard_fallback(if base == Font::Symbol { 0 } else { base.index() });
+        if usable(bundled) {
+            return TextFace::Embedded(bundled);
+        }
+        if self == Font::Symbol || run_kind(c) == Run::Cid {
+            for index in [unicode::SYMBOLS, unicode::SYMBOLS_2, unicode::CHINESE] {
+                if usable(index) {
+                    return TextFace::Embedded(index);
+                }
+            }
+        }
         if self == Font::Symbol {
             return TextFace::Ansi(self);
         }
-        let fallback = self.fallback_style();
         match run_kind(c) {
             Run::Ansi => TextFace::Ansi(base),
             Run::Ext if matches!(self, Font::Embedded(_)) && usable(fallback) => TextFace::Embedded(fallback),
