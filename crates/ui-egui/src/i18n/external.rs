@@ -67,8 +67,17 @@ pub(super) fn message(language: Language, message: &str) -> String {
     message_in(registry(), language, message)
 }
 
-fn message_in(i18n: &I18n, language: Language, message: &str) -> String {
+pub(super) fn message_in(i18n: &I18n, language: Language, message: &str) -> String {
     let Some(locale) = locale(i18n, language) else { return message.to_owned() };
+    if let Some(translation) = literal_translation(i18n, locale, message) {
+        return translation;
+    }
+    if let Some(translation) = i18n.message_exact(locale, message) {
+        return translation;
+    }
+    if crate::i18n::error_templates::has_ambiguous_capture(message) {
+        return message.to_owned();
+    }
     i18n.message_with(locale, message, &|matched, key, value| captured(i18n, language, matched, key, value))
 }
 
@@ -145,7 +154,7 @@ mod tests {
         static CATALOGS: &craft_i18n::Embedded = &[(
             "fr",
             "",
-            "@msg\texpected {expected}, found {actual}\tattendu {expected}, obtenu {actual}\n@msg\tunexpected {token}\tInattendu : {token}\n",
+            "Text(\"a\tb\")\tbad contextual split\n\tSelect a chart first.\tSélectionnez un graphique d'abord.\n@msg\texpected {expected}, found {actual}\tattendu {expected}, obtenu {actual}\n@msg\tunexpected {token}\tInattendu : {token}\n",
         )];
         let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
@@ -153,6 +162,22 @@ mod tests {
         assert_eq!(message_in(&i18n, Language::Fr, message), r#"Inattendu : Text("a|b")"#);
         let message = "expected {token}`a|b`, found Text(\"c|d\")";
         assert_eq!(message_in(&i18n, Language::Fr, message), "attendu {token}`a|b`, obtenu Text(\"c|d\")");
+    }
+
+    #[test]
+    fn external_templates_reject_ambiguous_backtick_captures() {
+        static CATALOGS: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msg\tinvalid cell reference `{cell}` for `{key}`\tRéférence `{cell}` invalide pour `{key}`\n@msg\tinvalid cell reference `a` for `b` for `destination`\tTraduction exacte\n",
+        )];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let ambiguous = "invalid cell reference `x` for `y` for `destination`";
+        assert_eq!(message_in(&i18n, Language::Fr, ambiguous), ambiguous);
+        assert_eq!(message_in(&i18n, Language::Fr, "invalid cell reference `a` for `b` for `destination`"), "Traduction exacte");
+        let unambiguous = "invalid cell reference `'a for b'!C1` for `destination`";
+        assert_eq!(message_in(&i18n, Language::Fr, unambiguous), "Référence `'a for b'!C1` invalide pour `destination`");
     }
 
     #[test]

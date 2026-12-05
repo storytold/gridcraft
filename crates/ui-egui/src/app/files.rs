@@ -31,6 +31,24 @@ impl SheetApp {
     /// most important one (a preserved VBA project outranks, say, a skipped optional part).
     /// Kept deliberately generic: any open-time warning can reach the user this way.
     pub fn show_open_warnings(&mut self, r: &Json) {
+        self.show_open_warnings_with(
+            r,
+            |language, warning| language.open_warning(warning),
+            |language, count, warning| {
+                language.tr_fill(
+                    "{count} items in this file were handled differently. First: {warning}",
+                    &[("count", &count.to_string()), ("warning", &warning)],
+                )
+            },
+        );
+    }
+
+    fn show_open_warnings_with(
+        &mut self,
+        r: &Json,
+        translate: impl Fn(crate::i18n::Language, &str) -> String,
+        format_multiple: impl Fn(crate::i18n::Language, usize, String) -> String,
+    ) {
         // The opened workbook's window shows them, however it was opened (a script may have run
         // `file.open` on the session directly).
         self.follow_active_window();
@@ -56,12 +74,9 @@ impl SheetApp {
             self.notice = Some(Notice { text: text.into(), kind: NoticeKind::Warning, action: Some(("What this means".into(), "macros".into())) });
         } else {
             let text = if msgs.len() == 1 {
-                self.ui.language.open_warning(msgs[0])
+                translate(self.ui.language, msgs[0])
             } else {
-                self.ui.language.tr_fill(
-                    "{count} items in this file were handled differently. First: {warning}",
-                    &[("count", &msgs.len().to_string()), ("warning", &self.ui.language.open_warning(msgs[0]))],
-                )
+                format_multiple(self.ui.language, msgs.len(), translate(self.ui.language, msgs[0]))
             };
             self.notice = Some(Notice { text, kind: NoticeKind::Info, action: None });
         }
@@ -174,10 +189,18 @@ mod tests {
         let mut app = SheetApp::new(session, Default::default());
         app.ui.language = crate::i18n::Language::Fr;
 
-        app.show_open_warnings(&json!({"warnings": ["Open"]}));
+        let fallback = |language: crate::i18n::Language, warning: &str| language.tr(warning).to_owned();
+        let format = |language: crate::i18n::Language, count: usize, warning: String| {
+            let count = count.to_string();
+            crate::i18n::fill(
+                language.tr("{count} items in this file were handled differently. First: {warning}"),
+                &[("count", &count), ("warning", &warning)],
+            )
+        };
+        app.show_open_warnings_with(&json!({"warnings": ["Open"]}), fallback, format);
         assert_eq!(app.notice.as_ref().map(|notice| notice.text.as_str()), Some("Ouvrir"));
 
-        app.show_open_warnings(&json!({"warnings": ["Open", "Other warning"]}));
+        app.show_open_warnings_with(&json!({"warnings": ["Open", "Other warning"]}), fallback, format);
         assert_eq!(app.notice.as_ref().map(|notice| notice.text.as_str()), Some("2 items in this file were handled differently. First: Ouvrir"));
     }
 }

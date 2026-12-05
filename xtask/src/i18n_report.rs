@@ -25,9 +25,8 @@ pub fn run(root: &Path) -> Result<(), String> {
     let mut help = BTreeMap::new();
     let inventory_path = dir.join("keys.rs");
     let source = std::fs::read_to_string(&inventory_path).map_err(|e| format!("can't read {}: {e}", inventory_path.display()))?;
-    let inventory = inventory_keys(&source).map_err(|e| format!("{}: {e}", inventory_path.display()))?;
+    let mut inventory = inventory_keys(&source).map_err(|e| format!("{}: {e}", inventory_path.display()))?;
     let argument_help = argument_help_keys();
-    let external = env::var_os("CRAFT_I18N_DIR").map(|dir| report_external(&PathBuf::from(dir), &inventory, &argument_help)).transpose()?;
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(e) => {
@@ -48,6 +47,8 @@ pub fn run(root: &Path) -> Result<(), String> {
             catalogs.insert(stem, catalog_keys(&source));
         }
     }
+    inventory.extend(catalogs.values().flatten().cloned());
+    let external = env::var_os("CRAFT_I18N_DIR").map(|dir| report_external(&PathBuf::from(dir), &inventory, &argument_help)).transpose()?;
     let has_external = external.is_some();
     if let Some(report) = external {
         print!("{report}");
@@ -132,12 +133,22 @@ fn render_external(i18n: &I18n, locales: &[String], inventory: &BTreeSet<String>
 }
 
 fn external_translation_exists(i18n: &I18n, language: craft_i18n::Lang, key: &str, include_messages: bool) -> bool {
+    let uses_message_lookup = include_messages
+        && !matches!(
+            key,
+            "missing picture {target}"
+                | "chart {target} has no supported plot and was skipped"
+                | "a histogram, waterfall, treemap… chart without its chart part was skipped"
+                | "grouped shapes are not supported and were skipped"
+                | "an embedded object (diagram, OLE…) was skipped"
+        );
+    if key == "missing `area` (rows|columns|values|filters)" {
+        return i18n.get(language, "", key).is_some() || i18n.message_exact(language, key).is_some();
+    }
     let (context, source) = key.split_once('|').unwrap_or(("", key));
     i18n.get(language, context, source).is_some()
         || i18n.get(language, "", source).is_some()
-        || (include_messages
-            && context.is_empty()
-            && (i18n.message_exact(language, source).is_some() || (source.contains('{') && i18n.message(language, source) != source)))
+        || (uses_message_lookup && context.is_empty() && (i18n.message_exact(language, source).is_some() || i18n.message(language, source) != source))
 }
 
 /// Per language: how many reference keys it lacks, then the first [`LIST_CAP`] of them.
@@ -328,6 +339,28 @@ fn literals(source: &str) -> Vec<(String, usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_coverage_matches_runtime_lookup_channels_and_literal_pipes() {
+        let catalogs: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "menu\tSave\tEnregistrer\n@msg\tmissing `area` (rows|columns|values|filters)\tZone manquante\n@msg\tmissing picture {target}\tImage absente {target}\n@msg\tunexpected {token}\tInattendu {token}\n",
+        )];
+        let (i18n, problems) = I18n::new(catalogs, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        assert_eq!(i18n.message_exact(fr, "missing `area` (rows|columns|values|filters)"), Some("Zone manquante".to_owned()));
+        assert!(external_translation_exists(&i18n, fr, "menu|Save", true));
+        assert!(external_translation_exists(&i18n, fr, "missing `area` (rows|columns|values|filters)", true));
+        assert!(!external_translation_exists(&i18n, fr, "missing picture {target}", true));
+        assert!(external_translation_exists(&i18n, fr, "unexpected end of formula", true));
+
+        let plain_catalog: &craft_i18n::Embedded = &[("fr", "", "\tmissing `area` (rows|columns|values|filters)\tZone simple\n")];
+        let (plain_i18n, problems) = I18n::new(plain_catalog, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(external_translation_exists(&plain_i18n, plain_i18n.from_code("fr").unwrap(), "missing `area` (rows|columns|values|filters)", true));
+    }
 
     #[cfg(feature = "engine")]
     #[test]

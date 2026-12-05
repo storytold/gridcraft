@@ -39,11 +39,8 @@ fn translate_template(message: &str, language: super::Language) -> Option<String
 /// Resolves named slots once so braces inside a filename or sheet name stay literal.
 fn fill(message: &str, source: &str, translated: &str, language: super::Language) -> Option<String> {
     let values = super::unfill(source, message)?;
-    for (name, value) in &values {
-        let slot = format!("{{{name}}}");
-        if value.contains('`') && (source.contains(&format!("`{slot}")) || source.contains(&format!("{slot}`"))) {
-            return None;
-        }
+    if ambiguous(source, &values) {
+        return None;
     }
     let locale = language.formula_locale();
     let mut rendered = Vec::with_capacity(values.len());
@@ -61,6 +58,17 @@ fn fill(message: &str, source: &str, translated: &str, language: super::Language
     }
     let args: Vec<(&str, &str)> = rendered.iter().map(|(key, value)| (*key, value.as_str())).collect();
     Some(super::fill(translated, &args))
+}
+
+pub(super) fn has_ambiguous_capture(message: &str) -> bool {
+    TEMPLATES.iter().any(|source| super::unfill(source, message).is_some_and(|values| ambiguous(source, &values)))
+}
+
+fn ambiguous(source: &str, values: &[(&str, &str)]) -> bool {
+    values.iter().any(|(name, value)| {
+        let slot = format!("{{{name}}}");
+        value.contains('`') && (source.contains(&format!("`{slot}")) || source.contains(&format!("{slot}`")))
+    })
 }
 
 #[cfg(test)]
@@ -141,7 +149,21 @@ mod tests {
         );
         let unknown = "There's a problem with this formula: unknown detail";
         assert_eq!(format_message(unknown, super::super::Language::Ru), None);
-        assert_eq!(super::super::Language::Ru.tr_error(unknown), unknown);
+        assert_eq!(super::super::Language::Ru.tr_error_with(unknown, str::to_owned, |_| None), unknown);
+    }
+
+    #[test]
+    fn external_formula_detail_template_is_used_without_a_wrapper_row() {
+        let catalogs: &craft_i18n::Embedded = &[("ru", "", "@msg\tunexpected {token}\tНеожиданный элемент: {token}\n")];
+        let (i18n, problems) = craft_i18n::I18n::new(catalogs, &["ru"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let message = "There's a problem with this formula: unexpected end of formula";
+        let result = crate::i18n::Language::Ru.tr_error_with(
+            message,
+            |detail| crate::i18n::external::message_in(&i18n, crate::i18n::Language::Ru, detail),
+            |_| None,
+        );
+        assert_eq!(result, "There's a problem with this formula: Неожиданный элемент: end of formula");
     }
 }
 
@@ -171,6 +193,6 @@ mod contract_tests {
         crate::i18n::set_test_catalog(&[("unexpected end of formula", "Неожиданный конец формулы")]);
         let error = gridcraft_engine::formula::parse("=1+").unwrap_err().to_string();
         assert_eq!(error, "unexpected end of formula");
-        assert_eq!(crate::i18n::Language::Ru.tr_error(&error), "Неожиданный конец формулы");
+        assert_eq!(crate::i18n::Language::Ru.tr_error_with(&error, str::to_owned, |_| None), "Неожиданный конец формулы");
     }
 }

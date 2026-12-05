@@ -309,6 +309,15 @@ impl Language {
     }
 
     pub(crate) fn tr_error(self, message: &str) -> String {
+        self.tr_error_with(message, |message| external::message(self, message), |key| external::translation(self, key))
+    }
+
+    fn tr_error_with(
+        self,
+        message: &str,
+        external_message: impl Fn(&str) -> String,
+        external_translation: impl Fn(&str) -> Option<String>,
+    ) -> String {
         let original_parameters = message.starts_with("invalid parameters for `").then_some(message);
         let message = if message.starts_with("command `") || message.starts_with("invalid parameters for `") {
             crate::clean_error(message)
@@ -316,9 +325,18 @@ impl Language {
             message.to_owned()
         };
 
-        let external = external::message(self, &message);
+        let external = external_message(&message);
         if external != message {
             return external;
+        }
+        if let Some(detail) = message.strip_prefix("There's a problem with this formula: ") {
+            let translated = external_message(detail);
+            if translated != detail {
+                let prefix = external_translation("There's a problem with this formula:")
+                    .or_else(|| self.translation("There's a problem with this formula:").map(str::to_owned))
+                    .unwrap_or_else(|| "There's a problem with this formula:".to_owned());
+                return format!("{prefix} {translated}");
+            }
         }
         if let Some(translated) = self.translation(&message) {
             return translated.to_owned();
