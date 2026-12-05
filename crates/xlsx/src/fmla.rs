@@ -284,6 +284,7 @@ pub(crate) struct GoogleSheetsFallbacks {
 
 impl GoogleSheetsFallbacks {
     const EXAMPLE_LIMIT: usize = 4;
+    const FUNCTION_LIMIT: usize = 4;
 
     pub(crate) fn record_sheet(&mut self, sheet: &Sheet, known: &dyn Fn(&str) -> bool) {
         for (at, cell) in sheet.cells.iter() {
@@ -293,15 +294,13 @@ impl GoogleSheetsFallbacks {
             expr.walk(&mut |e| {
                 let Some(src) = dummy_function_source(e) else { return };
                 retained = true;
-                // Names are examples from the sampled cells. A wrapper can also be retained
-                // because its inner formula cannot be parsed.
-                if self.examples.len() < Self::EXAMPLE_LIMIT
-                    && self.functions.len() < Self::EXAMPLE_LIMIT
+                // A cell can be an example even when its inner formula cannot name a function.
+                if self.functions.len() < Self::FUNCTION_LIMIT
                     && let Ok(inner) = gridcraft_formula::parse(src)
                 {
                     inner.walk(&mut |e| {
                         if let Expr::Call(name, _) = e
-                            && self.functions.len() < Self::EXAMPLE_LIMIT
+                            && self.functions.len() < Self::FUNCTION_LIMIT
                             && name.len() <= 64
                             && !name.eq_ignore_ascii_case(DUMMY_FUNCTION)
                             && !known(name)

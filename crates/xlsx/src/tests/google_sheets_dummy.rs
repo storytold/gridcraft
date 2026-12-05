@@ -121,6 +121,27 @@ fn google_sheets_fallback_warning_counts_cells_and_limits_examples() {
     assert_eq!(value(&wb, "A5"), Value::Number(7.0));
 }
 
+#[test]
+fn google_sheets_warning_finds_functions_after_the_cell_example_limit() {
+    let rows: String =
+        ["SUM(", "SUM(", "SUM(", "SUM(", "Query(B1)", "QUERY(B1)", "SPLIT(B1)", "GOOGLETRANSLATE(B1)", "GOOGLEFINANCE(B1)", "IMPORTRANGE(B1)"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, inner)| {
+                let row = index + 1;
+                let cached = row + 40;
+                format!(r#"<row r="{row}"><c r="A{row}"><f>IFERROR(__xludf.DUMMYFUNCTION("{inner}"),{cached})</f><v>{cached}</v></c></row>"#)
+            })
+            .collect();
+    let bytes = super::minimal(&format!("<sheetData>{rows}</sheetData>"), &[], "", "");
+    let (wb, report) = read_xlsx_with(&bytes, &crate::fmla::test_known_function).unwrap();
+    let message = report.warnings.iter().find(|message| message.starts_with("Some Google Sheets formulas ")).unwrap();
+    assert!(message.contains("Affected cells (10 total): Data!A1, Data!A2, Data!A3, Data!A4."), "{message}");
+    assert!(message.ends_with("Unsupported functions include QUERY, SPLIT, GOOGLETRANSLATE, GOOGLEFINANCE."), "{message}");
+    assert_eq!(formula(&wb, "A5").text, r#"IFERROR(__XLUDF.DUMMYFUNCTION("Query(B1)"),45)"#);
+    assert_eq!(value(&wb, "A5"), Value::Number(45.0));
+}
+
 /// Saving writes the real formula, with the file prefixes Excel expects, as for any formula
 /// GridCraft reads; reopening gives the same workbook.
 #[test]
