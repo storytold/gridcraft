@@ -1,7 +1,8 @@
 use std::fmt::Write as _;
 
 fn main() -> Result<(), String> {
-    arabic_fonts()
+    arabic_fonts()?;
+    fallback_fonts()
 }
 
 /// Embed only Arabic fallback faces from the optional, separately licensed font bundle.
@@ -29,7 +30,6 @@ fn arabic_fonts() -> Result<(), String> {
 }
 
 fn arabic_font_entries(dir: &std::path::Path) -> Result<String, String> {
-    use sha2::{Digest, Sha256};
     use skrifa::MetadataProvider;
     let root = dir.canonicalize().map_err(|e| format!("craft-fonts directory: {e}"))?;
     let manifest = root.join("fonts/manifest.txt");
@@ -49,17 +49,7 @@ fn arabic_font_entries(dir: &std::path::Path) -> Result<String, String> {
         if !scripts.split(',').any(|script| script.trim() == "Arab") {
             continue;
         }
-        let path = root.join(file).canonicalize().map_err(|e| format!("{file}: {e}"))?;
-        let licence = root.join(licence_file).canonicalize().map_err(|e| format!("{licence_file}: {e}"))?;
-        if !path.starts_with(&root) || !licence.starts_with(&root) {
-            return Err("craft-fonts paths must stay inside the checkout".into());
-        }
-        println!("cargo::rerun-if-changed={}", path.display());
-        println!("cargo::rerun-if-changed={}", licence.display());
-        let bytes = read_font_input(&path, 64 << 20)?;
-        if Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>() != *checksum {
-            return Err(format!("checksum mismatch for {file}"));
-        }
+        let (path, bytes) = verified_font(&root, file, licence_file, checksum)?;
         let font = skrifa::FontRef::from_index(&bytes, 0).map_err(|e| format!("invalid Arabic font {file}: {e}"))?;
         if !"العربية١٢٣".chars().all(|ch| font.charmap().map(ch).is_some()) {
             return Err(format!("{file} lacks Arabic glyphs"));
@@ -74,6 +64,67 @@ fn arabic_font_entries(dir: &std::path::Path) -> Result<String, String> {
         return Err("craft-fonts manifest has only bold Arabic faces; regular text needs a regular or variable face".into());
     }
     Ok(out)
+}
+
+/// PDF-only faces are listed separately to keep them out of the default UI payload.
+fn fallback_fonts() -> Result<(), String> {
+    use std::path::PathBuf;
+    let mut entries = String::new();
+    if let Some(dir) = std::env::var_os("CRAFT_FONTS_DIR") {
+        let root = PathBuf::from(dir).canonicalize().map_err(|e| format!("craft-fonts directory: {e}"))?;
+        let native = std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32");
+        for (name, optional) in [("manifest.txt", false), ("latin-manifest.txt", true), ("simplified-chinese-manifest.txt", true)] {
+            if name == "simplified-chinese-manifest.txt" && !native {
+                continue;
+            }
+            let manifest = root.join("fonts").join(name);
+            if optional && !manifest.exists() {
+                println!("cargo::rerun-if-changed={}", root.join("fonts").display());
+                continue;
+            }
+            println!("cargo::rerun-if-changed={}", manifest.display());
+            let text = String::from_utf8(read_font_input(&manifest, 1 << 20)?).map_err(|e| e.to_string())?;
+            for line in text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
+                let fields: Vec<_> = line.split(" | ").map(str::trim).collect();
+                let [family, style, file, _, licence, licence_file, checksum, _] = fields.as_slice() else {
+                    return Err(format!("malformed craft-fonts manifest: {}", manifest.display()));
+                };
+                if !matches!(
+                    *family,
+                    "Liberation Sans" | "Liberation Serif" | "Liberation Mono" | "Noto Sans Symbols" | "Noto Sans Symbols 2" | "LXGW WenKai Lite"
+                ) {
+                    continue;
+                }
+                if *licence != "OFL-1.1" {
+                    return Err(format!("unexpected PDF fallback font licence for {file}"));
+                }
+                let (path, bytes) = verified_font(&root, file, licence_file, checksum)?;
+                let font = skrifa::FontRef::from_index(&bytes, 0).map_err(|e| format!("invalid PDF fallback font {file}: {e}"))?;
+                use skrifa::raw::TableProvider;
+                font.glyf().map_err(|_| format!("PDF fallback font {file} needs TrueType outlines"))?;
+                let _ = writeln!(entries, "    ({family:?}, {style:?}, include_bytes!({path:?})),");
+            }
+        }
+    }
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("fallback_fonts.rs");
+    std::fs::write(&out, format!("pub(crate) static FALLBACK_FONTS: &[(&str, &str, &[u8])] = &[\n{entries}];\n"))
+        .map_err(|e| format!("writing {}: {e}", out.display()))
+}
+
+fn verified_font(root: &std::path::Path, file: &str, licence_file: &str, checksum: &str) -> Result<(std::path::PathBuf, Vec<u8>), String> {
+    use sha2::{Digest, Sha256};
+    let path = root.join(file).canonicalize().map_err(|e| format!("{file}: {e}"))?;
+    let licence = root.join(licence_file).canonicalize().map_err(|e| format!("{licence_file}: {e}"))?;
+    if !path.starts_with(root) || !licence.starts_with(root) {
+        return Err("craft-fonts paths must stay inside the checkout".into());
+    }
+    println!("cargo::rerun-if-changed={}", path.display());
+    println!("cargo::rerun-if-changed={}", licence.display());
+    let bytes = read_font_input(&path, 64 << 20)?;
+    if Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>() != *checksum {
+        return Err(format!("checksum mismatch for {file}"));
+    }
+    Ok((path, bytes))
 }
 
 fn read_font_input(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, String> {

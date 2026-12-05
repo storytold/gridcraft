@@ -1,18 +1,16 @@
 //! PDF 1.7 drawing for GridCraft print/export, with shared object and xref framing.
 //!
-//! - The 14 standard fonts (no embedding) with WinAnsiEncoding, plus approximate width tables
-//!   ([`text_width`]) so callers can measure, align and wrap text. Latin Extended-A letters
-//!   WinAnsiEncoding lacks (ő, ű, ł, č, …) are set in the same face through a second resource with
-//!   a `/Differences` encoding of standard glyph names. Other characters outside
-//!   WinAnsiEncoding (CJK and other scripts) are set in a predefined, non-embedded Adobe-GB1 CID
-//!   font with the `UniGB-UTF16-H` CMap instead of being replaced by `?`. Symbol uses its own
-//!   built-in encoding ([`symbol_code`]), for Greek letters and mathematical operators.
+//! - Installed TrueType workbook faces and bundled substitutes share Unicode mappings and widths.
+//!   Without a suitable bundled or installed face, WinAnsi and Latin Extended-A use standard
+//!   PDF fonts, and other characters can fall back to a predefined Adobe-GB1 CID font.
 //! - Arabic is shaped and set in embedded Type3 subsets, with exact shaped advances.
 //! - Vector drawing: rectangles, lines (solid or dashed), polygons, circles (Bézier), clipping.
 //! - RGBA images as RGB image XObjects with a soft mask for alpha (run-length encoded). The
 //!   decoded image bytes one document keeps across all its pages are capped
 //!   ([`MAX_DOC_IMAGE_BYTES`]); images past the cap are left out.
 //! - Coordinates are points with a **top-left origin** (y grows down); text `y` is the baseline.
+//!
+//! - Native exports can embed installed TrueType faces and use their advance widths.
 //!
 //! Streams are written uncompressed (images use the RunLengthDecode filter).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
@@ -21,6 +19,7 @@
 mod arabic;
 mod metrics;
 mod symbol;
+mod unicode;
 
 pub use symbol::{symbol_code, symbol_width};
 
@@ -116,7 +115,7 @@ impl Rect {
     }
 }
 
-/// The standard 14 fonts minus ZapfDingbats.
+/// The standard 14 fonts minus ZapfDingbats, plus resolved installed TrueType faces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Font {
     #[default]
@@ -134,9 +133,11 @@ pub enum Font {
     CourierBoldOblique,
     /// Greek letters and mathematical symbols, in the font's own encoding.
     Symbol,
+    /// An installed TrueType face resolved by [`Font::named`].
+    Embedded(u8),
 }
 
-/// How many fonts a document can use.
+/// Number of built-in standard fonts.
 const FONT_COUNT: usize = 13;
 
 /// A font family for [`Font::styled`].
@@ -181,11 +182,30 @@ impl Font {
             Font::CourierOblique => "Courier-Oblique",
             Font::CourierBoldOblique => "Courier-BoldOblique",
             Font::Symbol => "Symbol",
+            Font::Embedded(_) => "GridCraftEmbedded",
         }
     }
 
+    /// Resource slot for a standard or installed font.
     fn index(self) -> usize {
-        Font::ALL.iter().position(|f| *f == self).unwrap_or(0)
+        match self {
+            Font::Embedded(i) if usize::from(i) < unicode::FONT_LIMIT => UNICODE_FONT + usize::from(i),
+            _ => Font::ALL.iter().position(|f| *f == self).unwrap_or(0),
+        }
+    }
+
+    /// Match fallback weight/slant to the selected face, not its resource slot.
+    fn fallback_style(self) -> usize {
+        match self {
+            Font::Embedded(i) => unicode::style(usize::from(i)),
+            _ => self.index() % 4,
+        }
+    }
+
+    /// WinAnsi fallback uses the same face for measurement and drawing.
+    fn win_ansi_fallback(self) -> Font {
+        let style = self.fallback_style();
+        Self::styled(Family::Sans, style & 1 != 0, style & 2 != 0)
     }
 
     /// The face of `family` with the given weight and slant.
@@ -204,6 +224,12 @@ impl Font {
             (Family::Mono, false, true) => Font::CourierOblique,
             (Family::Mono, true, true) => Font::CourierBoldOblique,
         }
+    }
+
+    /// Use the installed family and style when its TrueType outlines permit PDF embedding.
+    /// Missing or unsupported faces retain the standard-font fallback.
+    pub fn named(name: &str, bold: bool, italic: bool) -> Font {
+        unicode::named(name, bold, italic).map_or_else(|| Self::styled(Self::family_for(name), bold, italic), |i| Self::Embedded(i as u8))
     }
 
     /// Picks a standard family for a font name: serif faces map to Times, monospaced ones to
@@ -226,15 +252,29 @@ impl Font {
     pub fn can_encode(self, c: char) -> bool {
         match self {
             Font::Symbol => symbol_code(c).is_some(),
+            Font::Embedded(i) => unicode::font(usize::from(i)).and_then(|f| f.glyph(c)).is_some(),
             _ => c == '?' || win_ansi(c) != b'?',
         }
     }
 
     /// Advance width of a character in 1/1000 em.
     pub fn char_width(self, c: char) -> u16 {
-        if self == Font::Symbol {
-            return symbol_code(c).and_then(symbol_width).unwrap_or(500);
+        let mut embedded_width = 0;
+        let face = self.face_for(c, |i| {
+            unicode::font(i).and_then(|f| f.glyph(c)).is_some_and(|(_, width)| {
+                embedded_width = width;
+                true
+            })
+        });
+        match face {
+            TextFace::Ansi(Font::Symbol) => symbol_code(c).and_then(symbol_width).unwrap_or(500),
+            TextFace::Ansi(base) | TextFace::Extended(base) => base.standard_char_width(c),
+            TextFace::Cid => CID_WIDTH,
+            TextFace::Embedded(_) => embedded_width,
         }
+    }
+
+    fn standard_char_width(self, c: char) -> u16 {
         let table: Option<&[u16; 95]> = match self {
             Font::Helvetica | Font::HelveticaOblique => Some(&metrics::HELVETICA),
             Font::HelveticaBold | Font::HelveticaBoldOblique => Some(&metrics::HELVETICA_BOLD),
@@ -242,9 +282,6 @@ impl Font {
             Font::TimesBold | Font::TimesBoldItalic => Some(&metrics::TIMES_BOLD),
             _ => None,
         };
-        if needs_cid(c) {
-            return CID_WIDTH;
-        }
         let Some(table) = table else { return 600 };
         let ascii = |c: char| -> Option<u16> {
             let i = (c as u32).checked_sub(32)? as usize;
@@ -329,9 +366,11 @@ pub fn win_ansi(c: char) -> u8 {
 }
 
 /// Objects a font resource takes: the CID font also has its descendant font and font descriptor,
-/// a Latin Extended-A face its font descriptor.
+/// a Latin Extended-A face its font descriptor, and a TrueType face seven objects in all.
 fn font_objects(slot: usize) -> u32 {
-    if slot == CID_FONT {
+    if slot >= UNICODE_FONT {
+        7
+    } else if slot == CID_FONT {
         3
     } else if slot >= EXT_FONT {
         2
@@ -360,13 +399,13 @@ fn write_ext_font(out: &mut craft_pdf::classic::Writer, id: u32, face: Font) -> 
             widths.join(" ")
         ),
     )?;
-    out.object(desc_id, &font_descriptor(face))?;
+    out.object(desc_id, &font_descriptor(face)?)?;
     Ok(())
 }
 
 /// The font descriptor of a standard face (values from its Adobe AFM), for a resource that states
 /// its own widths.
-fn font_descriptor(face: Font) -> String {
+fn font_descriptor(face: Font) -> Result<String, Error> {
     // (flags, bbox, italic angle, ascent, descent, cap height, StemV)
     let (flags, bbox, italic, ascent, descent, cap, stem) = match face {
         Font::Helvetica => (32, "-166 -225 1000 931", 0.0, 718, -207, 718, 88),
@@ -382,11 +421,12 @@ fn font_descriptor(face: Font) -> String {
         Font::CourierOblique => (99, "-27 -250 849 805", -12.0, 629, -157, 562, 51),
         Font::CourierBoldOblique => (99, "-57 -250 869 801", -12.0, 629, -157, 562, 106),
         Font::Symbol => (4, "-180 -293 1090 1010", 0.0, 1010, -293, 1010, 85),
+        Font::Embedded(_) => return Err(Error("Expected a standard PDF font".into())),
     };
-    format!(
+    Ok(format!(
         "<< /Type /FontDescriptor /FontName /{} /Flags {flags} /FontBBox [{bbox}] /ItalicAngle {italic} /Ascent {ascent} /Descent {descent} /CapHeight {cap} /StemV {stem} >>",
         face.base_name()
-    )
+    ))
 }
 
 /// Index of the CID font in a page's font flags (after the [`Font::ALL`] faces).
@@ -394,7 +434,8 @@ const CID_FONT: usize = Font::ALL.len();
 /// Index of the first Latin Extended-A face (one per [`Font::ALL`] face, after the CID font).
 const EXT_FONT: usize = CID_FONT + 1;
 /// Number of font resources a page can use.
-const FONT_SLOTS: usize = EXT_FONT + Font::ALL.len();
+const UNICODE_FONT: usize = EXT_FONT + Font::ALL.len();
+const FONT_SLOTS: usize = UNICODE_FONT + unicode::FONT_LIMIT;
 /// Base font of the CID font used for characters WinAnsiEncoding lacks.
 const CID_BASE_FONT: &str = "STSong-Light";
 /// Default glyph width of the CID font (full-width), in 1/1000 em.
@@ -612,7 +653,7 @@ pub struct Page {
     width: f32,
     height: f32,
     content: String,
-    fonts: [bool; FONT_SLOTS],
+    text_fonts: TextFonts,
     images: Vec<ImageData>,
     /// Image bytes this page may still keep before the document's image budget is spent. Set by
     /// [`PdfDoc::add_page`] and [`PdfDoc::page_mut`], which hand out one page at a time.
@@ -652,6 +693,115 @@ const JOIN_MITER: u8 = 0;
 const JOIN_ROUND: u8 = 1;
 const MAX_PAGE_LINKS: usize = 4096;
 const MAX_LINK_URI_BYTES: usize = 4096;
+
+/// Document-local character codes, capped at 65535 distinct characters per face.
+type UnicodeCodes = std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<usize, std::collections::BTreeMap<char, u16>>>>;
+
+struct TextFonts {
+    used: [bool; FONT_SLOTS],
+    glyphs: [std::collections::BTreeMap<u16, char>; unicode::FONT_LIMIT],
+    codes: UnicodeCodes,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextFace {
+    Ansi(Font),
+    Extended(Font),
+    Cid,
+    Embedded(usize),
+}
+
+impl TextFace {
+    fn slot(self) -> usize {
+        match self {
+            Self::Ansi(font) => font.index(),
+            Self::Extended(font) => EXT_FONT + font.index(),
+            Self::Cid => CID_FONT,
+            Self::Embedded(index) => UNICODE_FONT + index,
+        }
+    }
+}
+
+impl Font {
+    /// Prefer the workbook face, then a styled Unicode or standard fallback as appropriate.
+    fn face_for(self, c: char, mut usable: impl FnMut(usize) -> bool) -> TextFace {
+        if let Font::Embedded(i) = self
+            && usable(usize::from(i))
+        {
+            return TextFace::Embedded(usize::from(i));
+        }
+        let base = if matches!(self, Font::Embedded(_)) { self.win_ansi_fallback() } else { self };
+        let fallback = self.fallback_style();
+        let bundled = unicode::standard_fallback(if base == Font::Symbol { 0 } else { base.index() });
+        if usable(bundled) {
+            return TextFace::Embedded(bundled);
+        }
+        if self == Font::Symbol || run_kind(c) == Run::Cid {
+            for index in [unicode::SYMBOLS, unicode::SYMBOLS_2, unicode::CHINESE] {
+                if usable(index) {
+                    return TextFace::Embedded(index);
+                }
+            }
+        }
+        if self == Font::Symbol {
+            return TextFace::Ansi(self);
+        }
+        match run_kind(c) {
+            Run::Ansi => TextFace::Ansi(base),
+            Run::Ext if matches!(self, Font::Embedded(_)) && usable(fallback) => TextFace::Embedded(fallback),
+            Run::Ext => TextFace::Extended(base),
+            Run::Cid if usable(fallback) => TextFace::Embedded(fallback),
+            Run::Cid => TextFace::Cid,
+        }
+    }
+}
+
+impl TextFonts {
+    /// Allocate a distinct CID for each character; exhausted faces use the existing fallback.
+    fn unicode_code(&self, slot: usize, c: char) -> Option<u16> {
+        if slot >= unicode::FONT_LIMIT {
+            return None;
+        }
+        let mut codes = self.codes.lock().ok()?;
+        let face = codes.entry(slot).or_default();
+        if let Some(code) = face.get(&c) {
+            return Some(*code);
+        }
+        let code = u16::try_from(face.len() + 1).ok()?;
+        face.insert(c, code);
+        Some(code)
+    }
+
+    /// Emit consecutive characters that use the same PDF resource as a single text run.
+    fn runs(&mut self, font: Font, mut rest: &str, mut emit: impl FnMut(usize, String)) {
+        while let Some(first) = rest.chars().next() {
+            let face_for = |c| font.face_for(c, |i| unicode::font(i).and_then(|f| f.glyph(c)).is_some() && self.unicode_code(i, c).is_some());
+            let face = face_for(first);
+            let end = rest.char_indices().skip(1).find(|(_, ch)| face_for(*ch) != face).map_or(rest.len(), |(i, _)| i);
+            let (run, tail) = rest.split_at(end);
+            let string = match face {
+                TextFace::Ansi(face) => pdf_string_in(run, face == Font::Symbol),
+                TextFace::Extended(_) => pdf_ext_string(run),
+                TextFace::Cid => pdf_utf16_string(run),
+                TextFace::Embedded(index) => {
+                    let mut hex = String::from("<");
+                    for c in run.chars() {
+                        if let Some(code) = self.unicode_code(index, c) {
+                            let _ = write!(hex, "{code:04X}");
+                            self.glyphs[index].insert(code, c);
+                        }
+                    }
+                    hex.push('>');
+                    hex
+                }
+            };
+            let slot = face.slot();
+            self.used[slot] = true;
+            emit(slot, string);
+            rest = tail;
+        }
+    }
+}
 
 impl Page {
     pub fn width(&self) -> f32 {
@@ -974,19 +1124,18 @@ impl Page {
         if self.saved.len() >= MAX_SAVE_DEPTH {
             return;
         }
-        let body = match self.arabic.text(font, text, size, direction) {
+        let body = match self.arabic.text(font, text, size, direction, |out, text, x| {
+            let _ = writeln!(out, "1 0 0 1 {} 0 Tm", n(x * size / 1000.0));
+            self.text_fonts.runs(font, text, |slot, string| {
+                let _ = writeln!(out, "/F{} {} Tf {string} Tj", slot + 1, n(size));
+            });
+        }) {
             Ok(body) => body,
             Err(error) => {
                 self.error.get_or_insert(error);
                 return;
             }
         };
-        let ext = self.arabic.uses_ext.get(font.index()).copied().unwrap_or(false).then_some(EXT_FONT + font.index());
-        for slot in [Some(font.index()), self.arabic.uses_cid.then_some(CID_FONT), ext].into_iter().flatten() {
-            if let Some(f) = self.fonts.get_mut(slot) {
-                *f = true;
-            }
-        }
         let mut s = format!("q\n{matrix} cm\n");
         push_rgb(&mut s, color, false);
         s.push(' ');
@@ -1003,35 +1152,16 @@ impl Page {
                 return;
             }
         };
-        let fi = font.index();
         let size = n(size);
         let mut runs = String::new();
-        // Runs of WinAnsi text use `font`; runs it cannot encode use the CID font. Each `Tj`
-        // advances the text position, so the runs follow each other on the baseline.
-        // Symbol text is one run in Symbol's own encoding (the CID font has no maths symbols).
-        let symbol = font == Font::Symbol;
-        let kind_of = |c: char| if symbol { Run::Ansi } else { run_kind(c) };
-        let mut rest: &str = &visual;
-        while let Some(first) = rest.chars().next() {
-            let kind = kind_of(first);
-            let end = rest.char_indices().find(|(_, c)| kind_of(*c) != kind).map_or(rest.len(), |(i, _)| i);
-            let (run, tail) = rest.split_at(end);
-            let (slot, string) = match kind {
-                Run::Cid => (CID_FONT, pdf_utf16_string(run)),
-                Run::Ext => (EXT_FONT + fi, pdf_ext_string(run)),
-                Run::Ansi => (fi, pdf_string_in(run, symbol)),
-            };
-            if let Some(f) = self.fonts.get_mut(slot) {
-                *f = true;
-            }
+        self.text_fonts.runs(font, &visual, |slot, string| {
             let first_run = runs.is_empty();
             let _ = writeln!(runs, "/F{} {} Tf", slot + 1, size);
             if first_run {
                 let _ = writeln!(runs, "{matrix} Tm");
             }
             let _ = writeln!(runs, "{string} Tj");
-            rest = tail;
-        }
+        });
         let mut s = String::new();
         self.set_fill(&mut s, color);
         let _ = write!(s, "BT\n{runs}ET");
@@ -1135,6 +1265,7 @@ pub struct Info {
 #[derive(Default)]
 pub struct PdfDoc {
     pages: Vec<Page>,
+    unicode_codes: UnicodeCodes,
     pub info: Info,
     /// Image budget lowered by [`PdfDoc::set_image_budget`]; `None` = [`MAX_DOC_IMAGE_BYTES`].
     image_budget: Option<u64>,
@@ -1186,7 +1317,11 @@ impl PdfDoc {
             width,
             height,
             content: String::new(),
-            fonts: [false; FONT_SLOTS],
+            text_fonts: TextFonts {
+                used: [false; FONT_SLOTS],
+                glyphs: std::array::from_fn(|_| std::collections::BTreeMap::new()),
+                codes: self.unicode_codes.clone(),
+            },
             images: Vec::new(),
             image_room,
             image_kept: 0,
@@ -1251,6 +1386,18 @@ impl PdfDoc {
         self.pages.iter().any(|page| page.missing_arabic_font)
     }
 
+    /// Merge glyph usage across pages and serialize one embedded face.
+    fn write_unicode_objects(&self, out: &mut craft_pdf::classic::Writer, index: usize, id: u32) -> Result<(), Error> {
+        let mut glyphs = std::collections::BTreeMap::new();
+        for page in &self.pages {
+            if let Some(used_glyphs) = page.text_fonts.glyphs.get(index) {
+                glyphs.extend(used_glyphs);
+            }
+        }
+        let font = unicode::font(index).ok_or_else(|| Error("Missing embedded PDF font".into()))?;
+        font.write_objects(out, id, &glyphs)
+    }
+
     /// Serializes the document. A document without pages gets one blank Letter page.
     ///
     /// Every object is written straight into the output buffer (nothing is staged in an
@@ -1277,7 +1424,7 @@ impl PdfDoc {
         // Object numbering: 1 catalog, 2 page tree, 3 info, then fonts, then per page.
         let mut used = [false; FONT_SLOTS];
         for p in &self.pages {
-            for (u, f) in used.iter_mut().zip(p.fonts.iter()) {
+            for (u, f) in used.iter_mut().zip(p.text_fonts.used.iter()) {
                 *u |= *f;
             }
         }
@@ -1303,6 +1450,10 @@ impl PdfDoc {
         for (i, id) in font_ids.iter().enumerate() {
             if *id != 0 {
                 let _ = write!(font_dict, "/F{} {} 0 R ", i + 1, id);
+                if i >= UNICODE_FONT {
+                    self.write_unicode_objects(&mut out, i - UNICODE_FONT, *id)?;
+                    continue;
+                }
                 if i == CID_FONT {
                     let (cid_id, desc_id) = (id + 1, id + 2);
                     out.object(
