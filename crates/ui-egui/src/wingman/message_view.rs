@@ -108,7 +108,11 @@ pub(super) fn prose(ui: &mut Ui, l: Language, raw: &str, start: usize, refs: &[R
         let until = rest.first().map_or(text.len(), |s| s.outer.start);
         let tail_end = if rest.is_empty() { until } else { at + without_line_ending(&text[at..until]).len() };
         if inline.is_empty() {
-            label(ui, &text[at..tail_end], start + at, refs);
+            // Preserve message-relative offsets for highlighted workbook references. Mixed
+            // inline equation runs still use the workbook's native wrapping layout below.
+            if at < tail_end {
+                craft_wingman::markdown::show(ui, &text[at..tail_end], start + at, refs);
+            }
         } else {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
