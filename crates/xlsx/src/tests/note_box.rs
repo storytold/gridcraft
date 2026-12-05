@@ -90,6 +90,7 @@ fn a_new_note_gets_the_default_box() {
         author: "A".into(),
         text: "t".into(),
         replies: vec![],
+        other_threads: vec![],
         threaded: false,
         resolved: false,
         visible: false,
