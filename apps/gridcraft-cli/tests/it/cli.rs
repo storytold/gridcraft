@@ -129,7 +129,19 @@ fn commands_and_functions() {
 
 #[test]
 fn mcp_over_stdio() {
-    let mut child = bin().arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    // The suite's AI-MCP flag off (an empty flags file): plain `mcp` lets no agent into a window
+    // and serves a session without one, whatever this machine's launcher allows.
+    let flags = tmpdir("mcp-flags").join("flags.toml");
+    std::fs::write(&flags, "").unwrap();
+    let mut child = bin()
+        .arg("mcp")
+        .env("CRAFT_FLAGS_FILE", &flags)
+        .env_remove("CRAFT_FLAGS")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     {
         let stdin = child.stdin.as_mut().unwrap();
         writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18"}}}}"#).unwrap();
