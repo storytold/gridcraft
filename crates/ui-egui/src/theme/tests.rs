@@ -538,6 +538,131 @@ fn fedora_package_folders_are_searched_after_the_other_linux_layouts() {
     assert!(noto.is_some() && noto.unwrap_or(0) + 1 == mono.len(), "Fedora's default Noto Sans Mono must be the last resort: {mono:?}");
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+fn role_test_dir(tag: &str) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("gridcraft-role-{tag}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_role_face_outside_the_fixed_folders_is_found_by_its_file_name() {
+    use std::collections::BTreeSet;
+    let root = role_test_dir("fonts");
+
+    let conf_d = root.join("etc/fonts/conf.d");
+    let store_lib = root.join("nix/store/abc-liberation-fonts/share/fonts/truetype");
+    let user_carlito = root.join("home/.local/share/fonts/office");
+    std::fs::create_dir_all(&conf_d).expect("conf.d");
+    std::fs::create_dir_all(&store_lib).expect("store liberation");
+    std::fs::create_dir_all(&user_carlito).expect("user carlito");
+
+    std::fs::write(
+        root.join("etc/fonts/fonts.conf"),
+        "<fontconfig><include ignore_missing=\"yes\">conf.d</include><dir prefix=\"xdg\">fonts</dir></fontconfig>",
+    )
+    .expect("fonts.conf");
+    std::fs::write(conf_d.join("00-nixos-cache.conf"), "<fontconfig><dir>/nix/store/abc-liberation-fonts</dir></fontconfig>")
+        .expect("00-nixos-cache.conf");
+
+    let lib_bold = store_lib.join("LiberationSans-Bold.ttf");
+    let carlito_bold = user_carlito.join("Carlito-Bold.ttf");
+    std::fs::write(&lib_bold, epaint_default_fonts::UBUNTU_LIGHT).expect("write liberation");
+    std::fs::write(&carlito_bold, epaint_default_fonts::UBUNTU_LIGHT).expect("write carlito");
+
+    let env =
+        craft_font_catalog::FontEnv { os: craft_font_catalog::Os::Unix, root: root.clone(), home: Some(root.join("home")), ..Default::default() };
+    let dirs = craft_font_catalog::font_dirs(&env);
+    let fixed = candidates(CELL_BOLD);
+    let wanted: BTreeSet<&str> = fixed.iter().filter_map(|(p, _)| linux_file_name(p)).collect();
+    let found = find_font_files(&dirs, &wanted);
+    let elsewhere = found_elsewhere(&fixed, &found);
+
+    let carlito_str = carlito_bold.to_string_lossy().into_owned();
+    let lib_str = lib_bold.to_string_lossy().into_owned();
+    let carlito_pos = elsewhere.iter().position(|(p, _)| p == &carlito_str);
+    let lib_pos = elsewhere.iter().position(|(p, _)| p == &lib_str);
+    assert!(carlito_pos.is_some(), "Carlito-Bold.ttf must be found in user fonts: {elsewhere:?}");
+    assert!(lib_pos.is_some(), "LiberationSans-Bold.ttf must be found via fontconfig <dir>: {elsewhere:?}");
+    assert!(carlito_pos < lib_pos, "Carlito must precede Liberation in CELL_BOLD order: {elsewhere:?}");
+
+    let refs: Vec<(&str, u32)> = elsewhere.iter().map(|(p, i)| (p.as_str(), *i)).collect();
+    assert!(try_load(&refs).is_some(), "try_load must load the discovered face");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn only_the_linux_candidates_are_searched_by_file_name() {
+    use std::collections::BTreeSet;
+    assert_eq!(linux_file_name("/System/Library/Fonts/Supplemental/Arial.ttf"), None);
+    assert_eq!(linux_file_name("C:\\Windows\\Fonts\\arial.ttf"), None);
+    assert_eq!(linux_file_name("/usr/share/fonts/truetype/carlito/Carlito-Regular.ttf"), Some("Carlito-Regular.ttf"));
+
+    let root = role_test_dir("linux-only");
+    std::fs::create_dir_all(&root).expect("temp dir");
+    std::fs::write(root.join("Arial.ttf"), epaint_default_fonts::UBUNTU_LIGHT).expect("write Arial.ttf");
+
+    let fixed = candidates(CELL);
+    let wanted: BTreeSet<&str> = fixed.iter().filter_map(|(p, _)| linux_file_name(p)).collect();
+    let found = find_font_files(std::slice::from_ref(&root), &wanted);
+    let elsewhere = found_elsewhere(&fixed, &found);
+    assert!(elsewhere.is_empty(), "macOS/Windows candidate Arial.ttf must not be matched on Linux: {elsewhere:?}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_linked_font_folder_is_read_once() {
+    use std::collections::BTreeSet;
+    use std::os::unix::fs::symlink;
+    let root = role_test_dir("symlink");
+
+    let scan_root = root.join("scan");
+    let target = root.join("store/pkg/truetype");
+    std::fs::create_dir_all(&scan_root).expect("scan root");
+    std::fs::create_dir_all(&target).expect("target dir");
+    let font = target.join("Carlito-Regular.ttf");
+    std::fs::write(&font, epaint_default_fonts::UBUNTU_LIGHT).expect("write font");
+
+    symlink(&target, scan_root.join("linked")).expect("symlink to target");
+    symlink(&scan_root, target.join("loop")).expect("symlink cycle back to scan root");
+
+    let wanted = BTreeSet::from(["Carlito-Regular.ttf"]);
+    let found = find_font_files(&[scan_root], &wanted);
+    let hits = found.get("Carlito-Regular.ttf").map(Vec::as_slice).unwrap_or_default();
+    assert_eq!(hits.len(), 1, "symlinked folder must be traversed once despite cycle: {hits:?}");
+
+    // Visiting a directory at the depth limit first must not block a later shallower alias from
+    // descending into its children.
+    let shallow_root = root.join("shallow-check");
+    let mut deep = shallow_root.clone();
+    for i in 1..=11 {
+        deep = deep.join(format!("a{i:02}"));
+    }
+    let nested_target = root.join("nested-target");
+    let family_dir = nested_target.join("family");
+    std::fs::create_dir_all(&deep).expect("deep path");
+    std::fs::create_dir_all(&family_dir).expect("family dir");
+    std::fs::write(family_dir.join("Carlito-Bold.ttf"), epaint_default_fonts::UBUNTU_LIGHT).expect("write bold");
+    symlink(&nested_target, deep.join("deep-link")).expect("deep link");
+    symlink(&nested_target, shallow_root.join("z-shallow-link")).expect("shallow link");
+
+    let bold_wanted = BTreeSet::from(["Carlito-Bold.ttf"]);
+    let bold_found = find_font_files(&[shallow_root], &bold_wanted);
+    assert!(
+        bold_found.get("Carlito-Bold.ttf").is_some_and(|v| !v.is_empty()),
+        "a shallower alias must still traverse nested subfolders: {bold_found:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn page_breaks_stand_out_from_the_grid_in_both_themes() {
     // WCAG 1.4.11 asks 3:1 for graphical objects; the grid stays white in dark mode too.
