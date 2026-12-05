@@ -8764,3 +8764,45 @@ fn a_refused_cut_paste_leaves_the_cut_to_paste_plainly() {
     s.execute("edit.paste", json!({})).unwrap();
     assert_eq!((v(&s, "E1"), v(&s, "C3"), v(&s, "D3")), (Value::Empty, Value::Number(1.0), Value::Number(2.0)));
 }
+
+#[test]
+fn copying_a_grouped_sheet_does_not_join_the_group() {
+    let mut wb = gridcraft_model::Workbook::new();
+    wb.sheets = vec![
+        std::sync::Arc::new({
+            let mut sh = gridcraft_model::Sheet::new("Alpha");
+            sh.tab_selected = true;
+            sh
+        }),
+        std::sync::Arc::new(gridcraft_model::Sheet::new("Middle")),
+        std::sync::Arc::new({
+            let mut sh = gridcraft_model::Sheet::new("Last");
+            sh.tab_selected = true;
+            sh
+        }),
+    ];
+    wb.set_active_sheet(2);
+    let mut s = Session::new();
+    s.new_workbook();
+    s.active_mut().unwrap().wb = wb.into();
+
+    s.execute("sheet.move", json!({"sheet": "Last", "to": 3, "copy": true})).unwrap();
+    let wb = &s.active().unwrap().wb;
+    assert_eq!(wb.sheets.len(), 4);
+    assert_eq!(wb.active_sheet(), 3);
+    assert!(wb.sheets[0].tab_selected, "Alpha keeps its imported group flag");
+    assert!(!wb.sheets[1].tab_selected);
+    assert!(wb.sheets[2].tab_selected, "Last keeps its imported group flag");
+    assert!(!wb.sheets[3].tab_selected, "copied sheet does not inherit group membership");
+
+    let saved = gridcraft_xlsx::write_xlsx(wb).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
+    let flags: Vec<bool> = (1..=4)
+        .map(|n| {
+            let mut xml = String::new();
+            std::io::Read::read_to_string(&mut zip.by_name(&format!("xl/worksheets/sheet{n}.xml")).unwrap(), &mut xml).unwrap();
+            xml.contains("tabSelected=\"1\"")
+        })
+        .collect();
+    assert_eq!(flags, vec![false, false, false, true], "export selects only the active copied sheet");
+}

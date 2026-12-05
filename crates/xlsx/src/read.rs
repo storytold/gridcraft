@@ -410,9 +410,14 @@ fn normalize_sheet_group(sheets: &mut [Arc<Sheet>]) {
     }
 }
 
-fn selected_workbook_view(workbook: &El) -> Option<&El> {
+fn selected_workbook_view(workbook: &El) -> Option<(u32, &El)> {
     let views = workbook.child("bookViews")?;
-    views.kids("workbookView").find(|view| view.attr("visibility").unwrap_or("visible") == "visible").or_else(|| views.child("workbookView"))
+    views
+        .kids("workbookView")
+        .enumerate()
+        .find(|(_, view)| view.attr("visibility").unwrap_or("visible") == "visible")
+        .or_else(|| views.kids("workbookView").enumerate().next())
+        .map(|(i, v)| (i as u32, v))
 }
 
 pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(Workbook, ReadReport), IoError> {
@@ -477,7 +482,10 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     }
 
     read_workbook_properties(&mut cx, &mut wb, &wb_xml);
-    let view_el = selected_workbook_view(&wb_xml);
+    let (view_id, view_el) = match selected_workbook_view(&wb_xml) {
+        Some((id, v)) => (id, Some(v)),
+        None => (0, None),
+    };
     let active_tab = view_el.and_then(|v| v.attr_u32("activeTab")).unwrap_or(0) as usize;
     if let Some(v) = view_el {
         // The window's display settings (Excel's "Display options for this workbook").
@@ -527,7 +535,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         }
         let name = names.unique(&name, i);
         cx.legacy_formulas.clear();
-        let (mut sheet, read_controls) = match crate::sheet_read::read_sheet(&mut cx, &rel.target, &name) {
+        let (mut sheet, read_controls) = match crate::sheet_read::read_sheet(&mut cx, &rel.target, &name, view_id) {
             Ok(s) => s,
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
             Err(e) => {
