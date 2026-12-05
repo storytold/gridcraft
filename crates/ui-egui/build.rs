@@ -31,6 +31,59 @@ fn main() {
         println!("cargo::warning=writing {}: {e}", out.display());
     }
     emit_craft_fonts();
+    emit_craft_i18n();
+}
+
+fn emit_craft_i18n() {
+    println!("cargo::rerun-if-env-changed=CRAFT_I18N_DIR");
+    println!("cargo::rerun-if-env-changed=CRAFT_I18N_REQUIRED");
+    let required = std::env::var("CRAFT_I18N_REQUIRED").is_ok_and(|value| value == "1");
+    let mut source = String::from("pub static CRAFT_I18N: &craft_i18n::Embedded = &[\n");
+    match std::env::var_os("CRAFT_I18N_DIR").map(std::path::PathBuf::from) {
+        Some(dir) => match craft_i18n_catalogs(&dir) {
+            Ok(rows) => source.push_str(&rows),
+            Err(error) if required => println!("cargo::error=CRAFT_I18N_DIR={}: {error}", dir.display()),
+            Err(error) => println!("cargo::warning=building without craft-i18n: CRAFT_I18N_DIR={}: {error}", dir.display()),
+        },
+        None if required => println!("cargo::error=CRAFT_I18N_REQUIRED=1 requires CRAFT_I18N_DIR (an absolute craft-i18n checkout)"),
+        None => {}
+    }
+    source.push_str("];\n");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("craft_i18n.rs");
+    if let Err(error) = std::fs::write(&out, source) {
+        println!("cargo::error=writing {}: {error}", out.display());
+    }
+}
+
+fn craft_i18n_catalogs(dir: &std::path::Path) -> Result<String, String> {
+    if !dir.is_absolute() {
+        return Err("the checkout path must be absolute".into());
+    }
+    let locales = dir.join("locales");
+    println!("cargo::rerun-if-changed={}", locales.display());
+    let mut dirs: Vec<_> = std::fs::read_dir(&locales)
+        .map_err(|error| format!("{}: {error}", locales.display()))?
+        .map(|entry| entry.map(|entry| entry.path()).map_err(|error| error.to_string()))
+        .collect::<Result<_, _>>()?;
+    dirs.sort();
+    let mut rows = String::new();
+    for locale in dirs.into_iter().filter(|path| path.is_dir()) {
+        let Some(code) = locale.file_name().and_then(std::ffi::OsStr::to_str) else {
+            return Err(format!("invalid locale directory name: {}", locale.display()));
+        };
+        let app = locale.join("gridcraft.tsv");
+        if !app.is_file() {
+            continue;
+        }
+        let common = locale.join("common.tsv");
+        println!("cargo::rerun-if-changed={}", app.display());
+        if common.is_file() {
+            println!("cargo::rerun-if-changed={}", common.display());
+        }
+        let common = if common.is_file() { format!("include_str!({:?})", common.display().to_string()) } else { "\"\"".into() };
+        let _ = writeln!(rows, "    ({code:?}, {common}, include_str!({:?})),", app.display().to_string());
+    }
+    Ok(rows)
 }
 
 /// The optional craft-fonts build input (<https://github.com/storytold/craft-fonts>, recipe from

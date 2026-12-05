@@ -10,8 +10,11 @@
 //! sentences are translation keys of the interface catalogs, and counts what each catalog lacks.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use craft_i18n::I18n;
 
 /// Missing keys listed per language; the rest are counted.
 const LIST_CAP: usize = 50;
@@ -23,6 +26,8 @@ pub fn run(root: &Path) -> Result<(), String> {
     let inventory_path = dir.join("keys.rs");
     let source = std::fs::read_to_string(&inventory_path).map_err(|e| format!("can't read {}: {e}", inventory_path.display()))?;
     let inventory = inventory_keys(&source).map_err(|e| format!("{}: {e}", inventory_path.display()))?;
+    let argument_help = argument_help_keys();
+    let external = env::var_os("CRAFT_I18N_DIR").map(|dir| report_external(&PathBuf::from(dir), &inventory, &argument_help)).transpose()?;
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(e) => {
@@ -43,10 +48,95 @@ pub fn run(root: &Path) -> Result<(), String> {
             catalogs.insert(stem, catalog_keys(&source));
         }
     }
-    print!("{}", render(&catalogs, &inventory));
+    let has_external = external.is_some();
+    if let Some(report) = external {
+        print!("{report}");
+    } else {
+        print!("{}", render(&catalogs, &inventory));
+    }
     print!("{}", function_help(&help));
-    print!("{}", argument_help(&catalogs));
+    if !has_external {
+        print!("{}", argument_help_legacy(&catalogs, &argument_help));
+    }
     Ok(())
+}
+
+fn report_external(root: &Path, inventory: &BTreeSet<String>, argument_help: &BTreeSet<String>) -> Result<String, String> {
+    if !root.is_absolute() {
+        return Err("CRAFT_I18N_DIR must be an absolute path".into());
+    }
+    let locales_dir = root.join("locales");
+    let entries = std::fs::read_dir(&locales_dir).map_err(|e| format!("can't read {}: {e}", locales_dir.display()))?;
+    let mut locales = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| format!("can't read {}: {e}", locales_dir.display()))?.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(code) = path.file_name().and_then(std::ffi::OsStr::to_str).map(str::to_owned) else {
+            return Err(format!("invalid locale directory name: {}", path.display()));
+        };
+        let app_path = path.join("gridcraft.tsv");
+        if !app_path.is_file() {
+            continue;
+        }
+        let common_path = path.join("common.tsv");
+        let app = std::fs::read_to_string(&app_path).map_err(|e| format!("can't read {}: {e}", app_path.display()))?;
+        let common = if common_path.is_file() {
+            std::fs::read_to_string(&common_path).map_err(|e| format!("can't read {}: {e}", common_path.display()))?
+        } else {
+            String::new()
+        };
+        locales.push((code, common, app));
+    }
+    locales.sort_by(|a, b| a.0.cmp(&b.0));
+    let offered: Vec<_> = locales.iter().map(|(code, _, _)| code.as_str()).collect();
+    let (i18n, mut problems) = I18n::from_owned(locales.clone(), &offered);
+    problems.extend(i18n.check_all());
+    if !problems.is_empty() {
+        return Err(format!("invalid craft-i18n catalog rows:\n{}", problems.join("\n")));
+    }
+    let codes: Vec<_> = locales.into_iter().map(|(code, _, _)| code).collect();
+    Ok(render_external(&i18n, &codes, inventory, argument_help))
+}
+
+fn render_external(i18n: &I18n, locales: &[String], inventory: &BTreeSet<String>, argument_help: &BTreeSet<String>) -> String {
+    let mut out = format!(
+        "i18n-report: {} GridCraft interface strings across {} craft-i18n catalogs; missing rows show in English\n",
+        inventory.len(),
+        locales.len()
+    );
+    for code in locales {
+        let Some(language) = i18n.from_code(code) else {
+            let _ = writeln!(out, "  {code}: not offered by craft-i18n");
+            continue;
+        };
+        let missing: Vec<_> = inventory.iter().filter(|key| !external_translation_exists(i18n, language, key)).collect();
+        let _ = writeln!(out, "  {code}: {} missing", missing.len());
+        list(&mut out, missing.iter().map(|key| key.as_str()), missing.len());
+    }
+    if !argument_help.is_empty() {
+        let _ = writeln!(
+            out,
+            "  function argument help: {} English keys from crates/functions/src/params.rs, translated through the craft-i18n catalogs",
+            argument_help.len()
+        );
+        for code in locales {
+            let Some(language) = i18n.from_code(code) else { continue };
+            let missing: Vec<_> = argument_help.iter().filter(|key| !external_translation_exists(i18n, language, key)).collect();
+            let _ = writeln!(out, "    {code}: {} missing", missing.len());
+            list(&mut out, missing.iter().map(|key| key.as_str()), missing.len());
+        }
+    }
+    out
+}
+
+fn external_translation_exists(i18n: &I18n, language: craft_i18n::Lang, key: &str) -> bool {
+    let (context, source) = key.split_once('|').unwrap_or(("", key));
+    i18n.get(language, context, source).is_some()
+        || i18n.get(language, "", source).is_some()
+        || i18n.message_exact(language, source).is_some()
+        || (source.contains('{') && i18n.message(language, source) != source)
 }
 
 /// Per language: how many reference keys it lacks, then the first [`LIST_CAP`] of them.
@@ -110,8 +200,7 @@ pub fn argument_help_keys() -> BTreeSet<String> {
 }
 
 /// Per language: how many per-argument help sentences it has no row for (they show in English).
-fn argument_help(catalogs: &BTreeMap<String, BTreeSet<String>>) -> String {
-    let keys = argument_help_keys();
+fn argument_help_legacy(catalogs: &BTreeMap<String, BTreeSet<String>>, keys: &BTreeSet<String>) -> String {
     if keys.is_empty() {
         return String::new();
     }
@@ -122,7 +211,7 @@ fn argument_help(catalogs: &BTreeMap<String, BTreeSet<String>>) -> String {
     for (language, have) in catalogs {
         let _ = writeln!(out, "    {language}: {} missing", keys.iter().filter(|key| !have.contains(key.as_str())).count());
     }
-    for key in &keys {
+    for key in keys {
         let _ = writeln!(out, "      {key:?}");
     }
     out
@@ -244,8 +333,10 @@ mod tests {
     fn the_argument_help_is_inventoried_without_any_catalog_row() {
         let sum = gridcraft_engine::functions::params::describe("SUM", "number").unwrap();
         assert!(argument_help_keys().contains(sum));
-        let report = argument_help(&BTreeMap::from([("de".to_owned(), BTreeSet::new()), ("es".to_owned(), BTreeSet::from([sum.to_owned()]))]));
         let n = argument_help_keys().len();
+        let keys = argument_help_keys();
+        let report =
+            argument_help_legacy(&BTreeMap::from([("de".to_owned(), BTreeSet::new()), ("es".to_owned(), BTreeSet::from([sum.to_owned()]))]), &keys);
         assert!(report.contains(&format!("{n} English keys")));
         assert!(report.contains(&format!("de: {n} missing")));
         assert!(report.contains(&format!("es: {} missing", n - 1)));
@@ -312,5 +403,32 @@ pub(super) const INTERFACE: &[&str] = &[
         assert_eq!(inventory_keys(source).unwrap().iter().map(String::as_str).collect::<Vec<_>>(), ["Long …", "Paste"]);
         assert_eq!(inventory_keys(&format!("{source}\nconst OTHER: &[&str] = &[\"Not an interface key\"];\n")).unwrap().len(), 2);
         assert!(inventory_keys("pub(super) const INTERFACE: &[&str] = something_else;").is_err());
+    }
+
+    #[test]
+    fn craft_catalog_report_checks_context_and_plain_rows() {
+        static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "\tOpen\tOuvrir\nmenu\tSave\tEnregistrer\n@msg\tBad {name}\tMauvais {name}\n")];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let inventory = BTreeSet::from(["Open".into(), "menu|Save".into(), "Bad {name}".into(), "Missing".into()]);
+        let argument_help = BTreeSet::from(["Open".into(), "Save".into(), "Missing help".into()]);
+        let report = render_external(&i18n, &["fr".into()], &inventory, &argument_help);
+        assert!(report.starts_with("i18n-report: 4 GridCraft interface strings across 1 craft-i18n catalogs"), "{report}");
+        assert!(report.contains("  fr: 1 missing\n      \"Missing\"\n"), "{report}");
+        assert!(report.contains("function argument help: 3 English keys"), "{report}");
+        assert!(report.contains("    fr: 2 missing\n      \"Missing help\"\n      \"Save\"\n"), "{report}");
+    }
+
+    #[test]
+    fn external_report_rejects_placeholder_mismatches() {
+        let root = env::temp_dir().join(format!("gridcraft-i18n-report-{}", std::process::id()));
+        let locale = root.join("locales/fr");
+        std::fs::create_dir_all(&locale).unwrap();
+        std::fs::write(locale.join("gridcraft.tsv"), "@msg\tBad {name}\tCassé {other}\n").unwrap();
+
+        let result = report_external(&root, &BTreeSet::new(), &BTreeSet::new());
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(result.unwrap_err().contains("placeholders differ"));
     }
 }

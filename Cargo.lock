@@ -3048,6 +3048,7 @@ version = "0.20.0"
 dependencies = [
  "craft-behavior",
  "craft-host",
+ "craft-i18n",
  "craft-keymap",
  "craft-print",
  "craft-theme",
@@ -8271,6 +8272,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xtask"
 version = "0.20.0"
 dependencies = [
+ "craft-i18n",
  "gridcraft-engine",
  "serde_json",
 ]

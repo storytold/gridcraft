@@ -15,6 +15,7 @@ mod el;
 mod error_templates;
 mod es;
 mod es_functions;
+mod external;
 mod fr;
 mod it;
 mod ja;
@@ -195,7 +196,7 @@ impl Language {
         }
     }
 
-    /// Translates an interface label; untranslated labels fall back to English.
+    /// Borrowed lookup in the existing Rust catalogs; use [`Language::tr_owned`] for craft-i18n rows.
     ///
     /// A label that needs two translations (Home's text "Orientation" vs Page Layout's print
     /// "Orientation") is keyed `context|label`: English shows only the part after the `|`.
@@ -203,14 +204,24 @@ impl Language {
         self.translation(text).unwrap_or_else(|| text.rsplit_once('|').map_or(text, |(_, label)| label))
     }
 
-    /// A ribbon tab's name. Where a language names the tab differently from a command with the
+    /// Looks up a registered craft-i18n catalog, then the existing Rust catalog.
+    pub fn tr_owned(self, text: &str) -> String {
+        external::translation(self, text).unwrap_or_else(|| self.tr(text).to_owned())
+    }
+
+    /// A borrowed ribbon tab name from the existing Rust catalogs. Where a language names the tab differently from a command with the
     /// same English label (Russian: the Insert tab is «Вставка», the Insert button «Вставить»), its
     /// catalog keys the tab `Tab|name`; every other language falls back to the plain label.
     pub fn tr_tab(self, tab: &str) -> &str {
         self.translation(&format!("Tab|{tab}")).unwrap_or_else(|| self.tr(tab))
     }
 
-    /// The catalog entry for `text`, if this language has one.
+    /// Looks up a contextual ribbon tab in craft-i18n, then the existing Rust catalogs.
+    pub fn tr_tab_owned(self, tab: &str) -> String {
+        self.tr_owned(&format!("Tab|{tab}"))
+    }
+
+    /// The entry in this language's existing Rust catalog, if present.
     pub fn translation(self, text: &str) -> Option<&'static str> {
         #[cfg(test)]
         if let Some(t) = TEST_CATALOG.with(|c| c.borrow().iter().find(|(k, _)| *k == text).map(|(_, v)| *v)) {
@@ -248,12 +259,11 @@ impl Language {
         if let Some(target) = warning.strip_prefix("chart ").and_then(|s| s.strip_suffix(" has no supported plot and was skipped")) {
             return self.tr("chart {target} has no supported plot and was skipped").replace("{target}", target);
         }
-        const DRAWING_WARNINGS: [(&str, &str); 3] = [
+        const DRAWING_WARNINGS: [(&str, &str); 2] = [
             (
                 "a histogram, waterfall, treemap… chart without its chart part was skipped",
                 "a histogram, waterfall, treemap… chart without its chart part was skipped",
             ),
-            ("an embedded object (SmartArt, OLE…) was skipped", "an embedded object (diagram, OLE…) was skipped"),
             ("grouped shapes are not supported and were skipped", "grouped shapes are not supported and were skipped"),
         ];
         for (base, key) in DRAWING_WARNINGS {
@@ -261,15 +271,25 @@ impl Language {
                 && suffix.starts_with(" (")
                 && suffix.ends_with(')')
             {
-                return format!("{}{suffix}", self.translation(key).unwrap_or(base));
+                let translated = external::translation(self, key).or_else(|| self.translation(key).map(str::to_owned));
+                return format!("{}{suffix}", translated.as_deref().unwrap_or(base));
             }
         }
-        self.translation(warning).unwrap_or(warning).to_owned()
+        if let Some(suffix) =
+            warning.strip_prefix("an embedded object (").and_then(|warning| warning.split_once(") was skipped").map(|(_, suffix)| suffix))
+            && suffix.starts_with(" (")
+            && suffix.ends_with(')')
+        {
+            let key = "an embedded object (diagram, OLE…) was skipped";
+            let translated = external::translation(self, key).or_else(|| self.translation(key).map(str::to_owned));
+            return format!("{}{suffix}", translated.as_deref().unwrap_or(key));
+        }
+        external::translation(self, warning).or_else(|| self.translation(warning).map(str::to_owned)).unwrap_or_else(|| warning.to_owned())
     }
 
     /// Translates `template`, then fills in its `{name}` placeholders (see [`fill`]).
     pub fn tr_fill(self, template: &str, values: &[(&str, &str)]) -> String {
-        fill(self.tr(template), values)
+        fill(&self.tr_owned(template), values)
     }
 
     pub(crate) fn tr_error(self, message: &str) -> String {
@@ -280,6 +300,10 @@ impl Language {
             message.to_owned()
         };
 
+        let external = external::message(self, &message);
+        if external != message {
+            return external;
+        }
         if let Some(translated) = self.translation(&message) {
             return translated.to_owned();
         }
@@ -538,7 +562,12 @@ mod tests {
             Language::Fr.open_warning(&format!("grouped shapes are not supported and were skipped{suffix}")),
             format!("Les formes groupées ne sont pas prises en charge.{suffix}")
         );
-        assert_eq!(Language::Fr.open_warning("Archive|Open"), "Archive|Open");
+        assert_eq!(Language::Fr.open_warning("Archive|Open"), Language::Fr.tr_owned("Open"));
+        assert_eq!(Language::Fr.open_warning("Archive|Impossible failure xyz"), "Archive|Impossible failure xyz");
+        assert_eq!(
+            Language::En.open_warning("an embedded object (SmartArt, OLE…) was skipped (xl/drawings/drawing1.xml, object 7)"),
+            "an embedded object (diagram, OLE…) was skipped (xl/drawings/drawing1.xml, object 7)"
+        );
         assert_eq!(Language::Fr.open_warning("Open"), "Ouvrir");
         set_test_catalog(&[]);
     }
