@@ -254,8 +254,22 @@ fn file_faces(data: &[u8]) -> Vec<ScannedFace> {
             let metadata = FontMetadata {
                 os2_weight_class: os2.as_ref().map(|table| table.us_weight_class()),
                 os2_width_class: os2.as_ref().map(|table| table.us_width_class()),
-                os2_selection: os2.as_ref().map(|table| table.fs_selection().bits()),
-                head_mac_style: head.as_ref().map(|table| table.mac_style().bits()),
+                os2_selection: os2.as_ref().and_then(|table| {
+                    let bytes = table
+                        .offset_data()
+                        .read_array::<u8>(table.fs_selection_byte_range())
+                        .ok()?;
+                    let bytes: [u8; 2] = bytes.try_into().ok()?;
+                    Some(u16::from_be_bytes(bytes))
+                }),
+                head_mac_style: head.as_ref().and_then(|table| {
+                    let bytes = table
+                        .offset_data()
+                        .read_array::<u8>(table.mac_style_byte_range())
+                        .ok()?;
+                    let bytes: [u8; 2] = bytes.try_into().ok()?;
+                    Some(u16::from_be_bytes(bytes))
+                }),
                 post_italic_angle: post
                     .as_ref()
                     .map(|table| table.italic_angle().to_f64() as f32),
@@ -692,6 +706,36 @@ mod tests {
         assert_eq!(width_class(9), FontWidth::UltraExpanded);
         assert_eq!(width_class(0), FontWidth::Unknown);
         assert_eq!(width_class(10), FontWidth::Unknown);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn raw_selection_and_mac_style_preserve_unknown_bits() {
+        let mut data = epaint_default_fonts::UBUNTU_LIGHT.to_vec();
+
+        fn table_offset(data: &[u8], tag: &[u8; 4]) -> usize {
+            let count = u16::from_be_bytes([data[4], data[5]]) as usize;
+            for i in 0..count {
+                let record = 12 + i * 16;
+                if &data[record..record + 4] == tag {
+                    return u32::from_be_bytes(
+                        data[record + 8..record + 12].try_into().unwrap(),
+                    ) as usize;
+                }
+            }
+            panic!("font table not found: {:?}", tag);
+        }
+
+        let os2 = table_offset(&data, b"OS/2");
+        let head = table_offset(&data, b"head");
+
+        data[os2 + 62..os2 + 64].copy_from_slice(&0x8001u16.to_be_bytes());
+        data[head + 44..head + 46].copy_from_slice(&0x8002u16.to_be_bytes());
+
+        let faces = file_faces(&data);
+        assert_eq!(faces.len(), 1);
+        assert_eq!(faces[0].metadata.os2_selection, Some(0x8001));
+        assert_eq!(faces[0].metadata.head_mac_style, Some(0x8002));
     }
 
     #[test]
