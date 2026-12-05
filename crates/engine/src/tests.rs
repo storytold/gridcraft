@@ -168,6 +168,59 @@ fn replacing_a_pasted_address_drops_its_link_but_keeps_descriptive_links() {
 }
 
 #[test]
+fn internal_paste_clears_stale_automatic_hyperlinks_and_keeps_other_links() {
+    let mut s = s();
+    let address = "https://example.com/report";
+    let at = |cell| CellRef::parse(cell).unwrap();
+    let link = |s: &Session, cell| crate::links::cell_link(&s.doc().unwrap().wb, 0, at(cell));
+    for cell in ["A1", "A2", "A3", "A5"] {
+        s.execute("edit.paste", json!({"at": cell, "text": address})).unwrap();
+        assert!(link(&s, cell).unwrap().auto_pasted);
+    }
+    s.execute("cell.set", json!({"cell": "B1", "input": "Label"})).unwrap();
+    s.execute("home.bold", json!({"range": "B1"})).unwrap();
+    s.execute("insert.link", json!({"cell": "B2", "target": "https://example.com/source", "text": "Source", "tooltip": "Source tooltip"})).unwrap();
+    s.execute("insert.link", json!({"cell": "A4", "target": address, "text": "Explicit", "tooltip": "Explicit tooltip"})).unwrap();
+    let source = link(&s, "B2").unwrap();
+    let explicit = link(&s, "A4").unwrap();
+    let skip = link(&s, "A3").unwrap();
+    let format_only = link(&s, "A5").unwrap();
+
+    let copied = s.execute("edit.copy", json!({"range": "B1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "A1", "text": copied["text"]})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("Label"));
+    assert!(link(&s, "A1").is_none(), "the copied label still points at the old automatic link");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text(address));
+    assert!(link(&s, "A1").unwrap().auto_pasted);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(link(&s, "A1").is_none());
+
+    s.execute("edit.pasteSpecial", json!({"what": "values", "at": "A4"})).unwrap();
+    assert_eq!(v(&s, "A4"), Value::text("Label"));
+    assert_eq!(link(&s, "A4"), Some(explicit.clone()));
+    s.execute("edit.pasteSpecial", json!({"what": "formats", "at": "A5"})).unwrap();
+    assert_eq!(v(&s, "A5"), Value::text(address));
+    assert_eq!(link(&s, "A5"), Some(format_only));
+    let wb = &s.doc().unwrap().wb;
+    assert!(wb.styles.get(wb.active().unwrap().style_id(at("A5"))).font.bold);
+
+    s.execute("edit.copy", json!({"range": "B1:B3"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "A1", "skipBlanks": true})).unwrap();
+    assert_eq!(v(&s, "A2"), Value::text("Source"));
+    assert_eq!(link(&s, "A2"), Some(source.clone()));
+    assert_eq!(v(&s, "A3"), Value::text(address));
+    assert_eq!(link(&s, "A3"), Some(skip));
+
+    let saved = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (reopened, _) = gridcraft_xlsx::read_xlsx(&saved).unwrap();
+    assert_eq!(reopened.sheet(0).unwrap().value(at("A1")), Value::text("Label"));
+    assert!(crate::links::cell_link(&reopened, 0, at("A1")).is_none());
+    assert_eq!(crate::links::cell_link(&reopened, 0, at("A2")), Some(source));
+    assert_eq!(crate::links::cell_link(&reopened, 0, at("A4")), Some(explicit));
+}
+
+#[test]
 fn pasting_text_or_a_web_address_keeps_explicit_links() {
     let mut s = s();
     let original = "https://example.com/original";

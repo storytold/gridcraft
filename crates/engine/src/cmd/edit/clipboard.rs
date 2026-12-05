@@ -1,4 +1,4 @@
-use gridcraft_model::Hyperlink;
+use gridcraft_model::{Hyperlink, Sheet};
 
 use super::cell::input_to_cell;
 use super::paste_special::paste_special;
@@ -310,6 +310,18 @@ pub(super) fn range_move(s: &mut Session, p: &Json) -> Result<Json> {
     moved
 }
 
+/// Retain an automatic link only while the replacement is still the same plain address.
+pub(super) fn remove_stale_automatic_link(sheet: &mut Sheet, at: CellRef, cell: Option<&Cell>) {
+    if sheet.hyperlinks.get(&at).is_some_and(|link| {
+        link.auto_pasted
+            && !cell.is_some_and(|next| {
+                next.formula.is_none() && next.py.is_none() && matches!(&next.value, Value::Text(label) if label.as_ref() == link.target.as_str())
+            })
+    }) {
+        sheet.hyperlinks.remove(&at);
+    }
+}
+
 fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = cell_param_on(s, p, "at", sheet)?.unwrap_or(s.doc()?.selection.current().start);
@@ -345,15 +357,8 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
                 let sh = cx.sheet_mut(sheet)?;
                 if let Some(hyperlink) = hyperlink {
                     sh.hyperlinks.insert(c, hyperlink);
-                } else if was_auto_pasted
-                    && let Some(link) = sh.hyperlinks.get(&c)
-                    && !cell.as_ref().is_some_and(|next| {
-                        next.formula.is_none() && matches!(&next.value, Value::Text(label) if label.as_ref() == link.target.as_str())
-                    })
-                {
-                    // Incoming multi-cell addresses stay plain text. Keep an existing automatic
-                    // link only if the pasted value still displays that same address.
-                    sh.hyperlinks.remove(&c);
+                } else {
+                    remove_stale_automatic_link(sh, c, cell.as_ref());
                 }
                 match cell {
                     Some(cell) => sh.set_cell(c, cell),

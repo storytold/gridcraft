@@ -1,4 +1,4 @@
-use super::clipboard::What;
+use super::clipboard::{What, remove_stale_automatic_link};
 use super::{
     Cell, CellRef, EngineError, Formula, Json, RangeRef, Result, Session, StyleId, Value, bad, bool_param, cell_param_on, edit, json, str_param,
     target_sheet,
@@ -121,7 +121,8 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     edit(s, |cx| {
         // Notes and column widths write no cell, formats and validation none unless linked (a linked
         // paste writes a formula into every cell): only the rest is an entry that grows a table.
-        cx.entry = !(matches!(what, What::Comments | What::ColumnWidths) || (!link && matches!(what, What::Formats | What::Validation)));
+        let writes_content = !(matches!(what, What::Comments | What::ColumnWidths) || (!link && matches!(what, What::Formats | What::Validation)));
+        cx.entry = writes_content;
         // Styles from another workbook must be re-interned.
         let dest_name = cx.wb.sheet(dest_sheet).map(|sh| sh.name.clone()).unwrap_or_default();
         let mut style_map = std::collections::HashMap::new();
@@ -371,25 +372,24 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                             }
                         }
                     }
-                    match what {
-                        What::Comments => {
-                            if let Some(cm) = src_sheet.comments.get(&sc).cloned() {
-                                cx.sheet_mut(dest_sheet)?.comments.insert(dest, cm);
-                            }
-                        }
-                        What::All => {
-                            if let Some(cm) = src_sheet.comments.get(&sc).cloned() {
-                                cx.sheet_mut(dest_sheet)?.comments.insert(dest, cm);
-                            }
-                            if let Some(h) = src_sheet.hyperlinks.get(&sc).cloned() {
-                                cx.sheet_mut(dest_sheet)?.hyperlinks.insert(dest, h);
-                            }
-                            cx.sheet_mut(dest_sheet)?.set_cell(dest, new);
-                        }
-                        _ => cx.sheet_mut(dest_sheet)?.set_cell(dest, new),
+                    let sh = cx.sheet_mut(dest_sheet)?;
+                    if matches!(what, What::All | What::Comments)
+                        && let Some(comment) = src_sheet.comments.get(&sc).cloned()
+                    {
+                        sh.comments.insert(dest, comment);
+                    }
+                    if what == What::All
+                        && let Some(hyperlink) = src_sheet.hyperlinks.get(&sc).cloned()
+                    {
+                        sh.hyperlinks.insert(dest, hyperlink);
+                    } else if writes_content {
+                        remove_stale_automatic_link(sh, dest, Some(&new));
+                    }
+                    if what != What::Comments {
+                        sh.set_cell(dest, new);
                     }
                     if let Some(picture) = new_picture {
-                        cx.sheet_mut(dest_sheet)?.cell_pictures.insert(dest, picture);
+                        sh.cell_pictures.insert(dest, picture);
                     }
                     cx.touch(dest_sheet, dest);
                 }
