@@ -2,7 +2,10 @@
 
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
-use egui_kittest::{Node, kittest::Queryable};
+use egui_kittest::{
+    Node,
+    kittest::{By, NodeT, Queryable},
+};
 use gridcraft_engine::Session;
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::model::{Comment, CommentThread};
@@ -40,33 +43,43 @@ fn open_pane_on_long_comment(h: &mut Harness) {
     h.run_steps(3);
 }
 
-fn reply_field(h: &Harness, row: usize) -> Node<'_> {
-    let edge = grid_right(h);
-    let mut fields: Vec<_> = h.get_all_by_role(Role::TextInput).filter(|node| node.rect().center().x > edge).collect();
-    fields.sort_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
-    fields[row]
+fn comments_pane(h: &Harness) -> Node<'_> {
+    let heading = h.get_by_role_and_label(Role::Label, "Comments");
+    std::iter::successors(heading.parent(), NodeT::parent)
+        .find(|node| node.accesskit_node().role() == Role::Pane)
+        .expect("the Comments heading is inside the task pane")
 }
 
-fn click_comment_button(h: &mut Harness, row: usize, label: &str) {
-    let field = reply_field(h, row).rect();
-    let edge = grid_right(h);
-    h.get_all_by_label(label)
-        .find(|node| {
-            let center = node.rect().center();
-            center.x > edge && center.y >= field.top() && center.y <= field.bottom()
-        })
-        .unwrap()
-        .click();
-    h.run_steps(3);
+fn assert_pane_label(h: &Harness, text: &str, expected: usize) {
+    let pane = comments_pane(h);
+    // An egui selectable label also has TextRun children with the same text.
+    let labels = pane.query_all_by(By::new().role(Role::Label).value(text)).count();
+    assert_eq!(labels, expected, "pane label {text:?}, value matches: {:?}", pane.query_all_by_value(text).collect::<Vec<_>>());
 }
 
-fn type_reply(h: &mut Harness, row: usize, text: &str) {
-    reply_field(h, row).focus();
-    h.step();
-    assert!(reply_field(h, row).is_focused());
+fn comment_card<'a>(h: &'a Harness, thread: &'static str) -> Node<'a> {
+    comments_pane(h).get(By::new().role(Role::Label).value(thread)).parent().expect("the thread label is inside its card")
+}
+
+fn reply_field<'a>(h: &'a Harness, thread: &'static str) -> Node<'a> {
+    comment_card(h, thread).get_by_role(Role::TextInput)
+}
+
+fn comment_button<'a>(h: &'a Harness, thread: &'static str, label: &'static str) -> Node<'a> {
+    comment_card(h, thread).get_by_role_and_label(Role::Button, label)
+}
+
+fn type_focused_reply(h: &mut Harness, thread: &'static str, text: &str) {
+    assert!(reply_field(h, thread).is_focused(), "reply field for {thread:?} should have focus");
     h.input_mut().events.push(Event::Text(text.into()));
     h.step();
-    assert_eq!(reply_field(h, row).value().as_deref(), Some(text));
+    assert_eq!(reply_field(h, thread).value().as_deref(), Some(text));
+}
+
+fn type_reply(h: &mut Harness, thread: &'static str, text: &str) {
+    reply_field(h, thread).focus();
+    h.step();
+    type_focused_reply(h, thread, text);
 }
 
 fn comment_at(h: &Harness, cell: CellRef) -> &Comment {
@@ -75,33 +88,48 @@ fn comment_at(h: &Harness, cell: CellRef) -> &Comment {
 
 #[test]
 fn a_reply_draft_is_discarded_only_when_its_primary_thread_is_deleted() {
+    const PRIMARY: &str = "Primary thread";
+    const EARLIER: &str = "Earlier thread";
+    const NEIGHBOR: &str = "Neighbor thread";
+
     let mut h = harness();
     let primary = CellRef::parse("B2").unwrap();
     let neighbor = CellRef::parse("B3").unwrap();
-    for (cell, text) in [(primary, "Primary thread"), (neighbor, "Neighbor thread")] {
+    for (cell, text) in [(primary, PRIMARY), (neighbor, NEIGHBOR)] {
         h.state_mut().run("review.newComment", json!({"cell": cell.a1(), "text": text, "author": "Bob"})).unwrap();
     }
     let wb = std::sync::Arc::make_mut(&mut h.state_mut().session.doc_mut().unwrap().wb);
     wb.sheet_mut(0).unwrap().comments.get_mut(&primary).unwrap().other_threads.push(CommentThread {
         author: "Ada".into(),
-        text: "Earlier thread".into(),
+        text: EARLIER.into(),
         replies: vec![("Eve".into(), "Earlier reply".into())],
         resolved: true,
         dates: vec![],
     });
     let bytes = gridcraft_xlsx::write_xlsx(wb).unwrap();
     h.state_mut().run("file.open", json!({"name": "threads.xlsx", "base64": gridcraft_engine::io::base64_encode(&bytes)})).unwrap();
+    let imported = &h.state().session.doc().unwrap().wb.active().unwrap().comments;
+    assert_eq!(imported.len(), 2);
+    let active = &imported[&primary];
+    assert!(active.threaded && active.replies.is_empty());
+    assert_eq!(active.text, PRIMARY);
+    assert_eq!(active.other_threads.len(), 1);
+    assert_eq!(active.other_threads[0].text, EARLIER);
+    assert_eq!(active.other_threads[0].replies[0].1, "Earlier reply");
+    assert_eq!(imported[&neighbor].text, NEIGHBOR);
+    assert!(imported[&neighbor].other_threads.is_empty());
+
     h.state_mut().run("review.showComments", json!({"on": true})).unwrap();
     h.run_steps(3);
-
-    for value in ["Primary thread", "Earlier thread", "Neighbor thread"] {
-        assert_eq!(h.query_all_by_value(value).count(), 1);
+    for text in [PRIMARY, EARLIER, NEIGHBOR] {
+        assert_pane_label(&h, text, 1);
     }
-    type_reply(&mut h, 1, "Ordinary reply");
-    click_comment_button(&mut h, 1, "Send");
+    type_reply(&mut h, NEIGHBOR, "Ordinary reply");
+    comment_button(&h, NEIGHBOR, "Send").click();
+    h.run_steps(3);
     assert_eq!(comment_at(&h, neighbor).replies[0].1, "Ordinary reply");
-    type_reply(&mut h, 1, "Neighbor draft");
-    type_reply(&mut h, 0, "Discard this draft");
+    type_reply(&mut h, NEIGHBOR, "Neighbor draft");
+    type_reply(&mut h, PRIMARY, "Discard this draft");
 
     // A paused macro blocks edits without removing the pane or its current thread.
     let s = &mut h.state_mut().session;
@@ -115,27 +143,47 @@ fn a_reply_draft_is_discarded_only_when_its_primary_thread_is_deleted() {
     )
     .unwrap();
     s.execute("macro.debug", json!({"name": "Pause edit", "approve": true})).unwrap();
-    click_comment_button(&mut h, 0, "Delete");
+    comment_button(&h, PRIMARY, "Delete").click();
+    h.run_steps(3);
     assert!(h.state().toast.as_ref().is_some_and(|(text, _)| text.contains("review.deleteComment")));
-    assert_eq!(comment_at(&h, primary).text, "Primary thread");
-    assert_eq!(reply_field(&h, 0).value().as_deref(), Some("Discard this draft"));
+    assert_eq!(comment_at(&h, primary).text, PRIMARY);
+    assert_eq!(reply_field(&h, PRIMARY).value().as_deref(), Some("Discard this draft"));
     h.state_mut().session.execute("macro.debug", json!({"action": "stop"})).unwrap();
 
-    click_comment_button(&mut h, 0, "Delete");
-    assert_eq!(h.query_all_by_value("Primary thread").count(), 0);
-    assert_eq!(h.query_all_by_value("Earlier thread").count(), 1);
+    comment_button(&h, PRIMARY, "Delete").focus();
+    h.step();
+    let delete = comment_button(&h, PRIMARY, "Delete");
+    assert!(delete.is_focused());
+    let delete_id = delete.accesskit_node().id();
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_pane_label(&h, PRIMARY, 0);
+    assert_pane_label(&h, EARLIER, 1);
+    assert_eq!(comment_at(&h, primary).text, EARLIER);
     assert!(comment_at(&h, primary).resolved);
-    assert!(reply_field(&h, 0).value().unwrap_or_default().is_empty());
-    assert_eq!(reply_field(&h, 1).value().as_deref(), Some("Neighbor draft"));
-    click_comment_button(&mut h, 0, "Send");
+    let delete = comment_button(&h, EARLIER, "Delete");
+    assert_eq!(delete.accesskit_node().id(), delete_id);
+    assert!(delete.is_focused(), "focus should stay on Delete in the promoted card");
+    assert!(reply_field(&h, EARLIER).value().unwrap_or_default().is_empty());
+    assert_eq!(reply_field(&h, NEIGHBOR).value().as_deref(), Some("Neighbor draft"));
+
+    for label in ["Reopen", "Send"] {
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        assert!(comment_button(&h, EARLIER, label).is_focused(), "Tab should reach {label} in the promoted card");
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(3);
     assert_eq!(comment_at(&h, primary).replies.len(), 1);
 
-    type_reply(&mut h, 0, "Fresh reply");
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    type_focused_reply(&mut h, EARLIER, "Fresh reply");
     h.key_press(Key::Enter);
     h.run_steps(3);
     let replies: Vec<_> = comment_at(&h, primary).replies.iter().map(|(_, text)| text.as_str()).collect();
     assert_eq!(replies, ["Earlier reply", "Fresh reply"]);
-    assert_eq!(reply_field(&h, 1).value().as_deref(), Some("Neighbor draft"));
+    assert_eq!(reply_field(&h, NEIGHBOR).value().as_deref(), Some("Neighbor draft"));
     assert_eq!(comment_at(&h, neighbor).replies.len(), 1);
 }
 
