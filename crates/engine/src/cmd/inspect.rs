@@ -133,7 +133,7 @@ fn cell_get(s: &mut Session, p: &Json) -> Result<Json> {
         "picture": sh.cell_pictures.get(&c).map(|picture| json!({"mime": picture.mime, "alt": picture.alt, "bytes": picture.data.len()})),
         "spilledFrom": sh.spill_anchor(c).map(|a| a.a1()),
         "spill": sh.spill_ranges.get(&c).map(|r| r.a1()),
-        "style": style,
+        "style": super::format::format_cells_style_json(style).map_err(|e| EngineError::Other(e.to_string()))?,
         "merge": sh.merge_at(c).map(|m| m.a1()),
         "comment": sh.comments.get(&c),
         "hyperlink": crate::links::cell_link(&d.wb, sheet, c),

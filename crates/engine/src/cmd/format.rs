@@ -537,6 +537,17 @@ fn borders(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// Serialize a complete style for Format Cells, where an omitted key leaves the target unchanged.
+pub fn format_cells_style_json(style: &Style) -> serde_json::Result<Json> {
+    let mut value = serde_json::to_value(style)?;
+    if let Some(font) = value.get_mut("font").and_then(Json::as_object_mut) {
+        for (key, enabled) in [("shadow", style.font.shadow), ("condense", style.font.condense), ("extend", style.font.extend)] {
+            font.insert(key.into(), Json::Bool(enabled));
+        }
+    }
+    Ok(value)
+}
+
 fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(patch) = p.get("style").map(snake_case_keys) else {
         // Menu invocation without params: the UI opens the dialog.
@@ -1111,6 +1122,47 @@ mod tests {
         s.execute("home.formatCells", json!({"range": "A1:B1", "style": style})).unwrap();
         let font = s.execute("cell.get", json!({"cell": "B1"})).unwrap()["style"]["font"].clone();
         assert_eq!((font["bold"].clone(), font["outline"].clone()), (json!(false), json!(false)));
+    }
+
+    #[test]
+    fn format_cells_whole_style_clears_font_effects_and_partial_patches_preserve_them() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute("cell.set", json!({"cell": "A1", "input": "plain"})).unwrap();
+        s.execute("cell.set", json!({"cell": "B1", "input": "effects"})).unwrap();
+        let inspect = |s: &mut crate::Session, cell| s.execute("cell.get", json!({"cell": cell})).unwrap()["style"].clone();
+        let effects = ["shadow", "condense", "extend"];
+        s.execute("home.formatCells", json!({"range": "B1", "style": {"font": {"shadow": true, "condense": true, "extend": true}}})).unwrap();
+        let complete = inspect(&mut s, "A1");
+
+        // A patch may include every required font key and still intend to leave effects alone.
+        let mut partial = complete["font"].clone();
+        for effect in effects {
+            partial.as_object_mut().unwrap().remove(effect);
+        }
+        s.execute("home.formatCells", json!({"range": "B1", "style": {"font": partial}})).unwrap();
+        for effect in effects {
+            assert_eq!(inspect(&mut s, "B1")["font"][effect], true, "{effect} in a partial patch");
+        }
+
+        s.execute("home.formatCells", json!({"range": "B1", "style": {"font": {"shadow": false}}})).unwrap();
+        let font = inspect(&mut s, "B1")["font"].clone();
+        assert_eq!(font["shadow"], false);
+        assert_eq!(font["condense"], true);
+        assert_eq!(font["extend"], true);
+        s.execute("home.formatCells", json!({"range": "B1", "style": {"font": {"shadow": true}}})).unwrap();
+
+        s.execute("home.formatCells", json!({"range": "A1:B1", "style": complete})).unwrap();
+        let font = inspect(&mut s, "B1")["font"].clone();
+        for effect in effects {
+            assert_eq!(font[effect], false, "{effect} remains set after applying the copied whole style");
+        }
+
+        let xlsx = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+        let (reopened, _) = gridcraft_xlsx::read_xlsx(&xlsx).unwrap();
+        let sheet = reopened.sheet(0).unwrap();
+        let font = &reopened.styles.get(sheet.style_id(CellRef::new(0, 1))).font;
+        assert_eq!((font.shadow, font.condense, font.extend), (false, false, false), "B1 after XLSX reopen");
     }
 
     #[test]
