@@ -393,7 +393,7 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             let opts = gridcraft_xlsx::CsvOptions { delimiter: 0, parse_values: !csv_as_text, ..Default::default() };
             let (mut wb, report) = gridcraft_xlsx::read_csv_with_report(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
             if let Some(sh) = wb.sheet_mut(0)
-                && sh.used_range().is_some_and(|range| report.fields > range.end.col + 1)
+                && report.fields > sh.used_range().map_or(1, |range| range.end.col + 1)
             {
                 sh.csv_min_columns = report.fields;
             }
