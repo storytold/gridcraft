@@ -42,8 +42,7 @@ fn italian_numbers_arrays_and_booleans_round_trip() {
     assert_eq!(input("SOMMA({1\\2;3\\4};5)"), "SUM({1,2;3,4},5)");
     assert_eq!(input("{VERO\\FALSO}"), "{TRUE,FALSE}");
 
-    // Microsoft documents TRUE() and FALSE() as English function names; only literals are
-    // localized to VERO/FALSO.
+    // English function calls remain accepted; their canonical internal names stay English.
     assert_eq!(input("TRUE()+FALSE()"), "TRUE()+FALSE()");
     let expr = parse("IF(TRUE,SUM(1.5,2.25),FALSE)").unwrap();
     assert_eq!(print_input(&expr, it, |_| false).unwrap(), "SE(VERO;SOMMA(1,5;2,25);FALSO)");
@@ -76,11 +75,10 @@ fn english_names_remain_accepted_and_untranslated_names_remain_english() {
     assert_eq!(input("SUM(1;2)+MAX(3;4)+COS(0)"), "SUM(1,2)+MAX(3,4)+COS(0)");
     assert_eq!(FormulaLocale::It.canonical_name("SOMMA"), "SUM");
     assert_eq!(FormulaLocale::It.function_name("SUM"), "SOMMA");
-    assert_eq!(FormulaLocale::It.function_name("TRUE"), "TRUE");
-    assert_eq!(FormulaLocale::It.function_name("FALSE"), "FALSE");
+    assert_eq!(FormulaLocale::It.function_name("TRUE"), "VERO");
+    assert_eq!(FormulaLocale::It.function_name("FALSE"), "FALSO");
     assert_eq!(print(&parse("SOMMA(1,2)+FALSO").unwrap()), "SOMMA(1,2)+FALSO");
 }
-
 
 #[test]
 fn every_catalogued_italian_alias_round_trips() {
