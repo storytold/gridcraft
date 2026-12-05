@@ -6,8 +6,10 @@
 //! SUBTOTAL-style code (1–11): the host resolves eta-reduced lambdas such as `SUM` to the name
 //! text before calling. Custom LAMBDA aggregations are not supported here.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 use gridcraft_core::{Array, CellError, Value, sort_compare};
 
@@ -24,6 +26,37 @@ fn arr_arg(args: &[Arg], i: usize) -> R<Array> {
         return Err(*e);
     }
     Ok(as_array(v).into_owned())
+}
+
+/// Argument `i` as an array, borrowed when it is one; error values propagate.
+fn arr_ref(args: &[Arg], i: usize) -> R<Cow<'_, Array>> {
+    let v = &arg(args, i)?.value;
+    if let Value::Error(e) = v {
+        return Err(*e);
+    }
+    Ok(as_array(v))
+}
+
+/// Appends row `r` of `a` to `out` (blank where the array has no value).
+fn push_row(a: &Array, r: usize, out: &mut Vec<Value>) {
+    match a.data.get(r * a.cols..(r + 1) * a.cols) {
+        Some(cells) => out.extend_from_slice(cells),
+        None => out.extend((0..a.cols).map(|c| a.get(r, c).cloned().unwrap_or(Value::Empty))),
+    }
+}
+
+/// `a`'s rows in the stable order of their keys: `keys` holds `orders.len()` key values per row,
+/// row after row, and the rows are moved once, by index, instead of sorting row copies.
+fn sort_rows(a: &Array, keys: &[Value], orders: &[i64]) -> R<Array> {
+    let k = orders.len();
+    let key = |r: usize| keys.get(r * k..(r + 1) * k).unwrap_or_default();
+    let mut order: Vec<usize> = (0..a.rows).collect();
+    order.sort_by(|&x, &y| cmp_keys(key(x), key(y), orders));
+    let mut data = Vec::with_capacity(a.rows * a.cols);
+    for r in order {
+        push_row(a, r, &mut data);
+    }
+    Array::new(a.rows, a.cols, data).ok_or(CellError::Calc)
 }
 
 fn rows_of(a: &Array) -> Vec<Vec<Value>> {
@@ -71,25 +104,39 @@ fn pad_arg(args: &[Arg], i: usize) -> Value {
     }
 }
 
-/// Hashable key for case-insensitive equality of values.
-fn key_of(v: &Value) -> String {
+/// Appends the hashable key for case-insensitive equality of `v` to `out`.
+fn push_key(v: &Value, out: &mut String) {
     match v {
-        Value::Empty => "e".into(),
-        Value::Number(n) => format!("n{}", if *n == 0.0 { 0u64 } else { n.to_bits() }),
-        Value::Text(t) => format!("t{}", t.to_lowercase()),
-        Value::Bool(b) => format!("b{b}"),
-        Value::Error(e) => format!("x{}", e.code()),
-        Value::Array(a) => key_of(a.data.first().unwrap_or(&Value::Empty)),
+        Value::Empty => out.push('e'),
+        Value::Number(n) => {
+            let _ = write!(out, "n{}", if *n == 0.0 { 0u64 } else { n.to_bits() });
+        }
+        Value::Text(t) => {
+            out.push('t');
+            if t.is_ascii() {
+                out.extend(t.chars().map(|c| c.to_ascii_lowercase()));
+            } else {
+                out.push_str(&t.to_lowercase());
+            }
+        }
+        Value::Bool(b) => {
+            let _ = write!(out, "b{b}");
+        }
+        Value::Error(e) => {
+            let _ = write!(out, "x{}", e.code());
+        }
+        Value::Array(a) => push_key(a.data.first().unwrap_or(&Value::Empty), out),
     }
 }
 
 fn row_key(r: &[Value]) -> String {
     let mut s = String::new();
+    let mut k = String::new();
     for v in r {
-        let k = key_of(v);
+        k.clear();
+        push_key(v, &mut k);
         // Length prefix keeps the encoding unambiguous even when a text value contains the separator.
-        s.push_str(&k.len().to_string());
-        s.push(':');
+        let _ = write!(s, "{}:", k.len());
         s.push_str(&k);
     }
     s
@@ -108,27 +155,34 @@ fn truthy(v: &Value) -> R<bool> {
 // FILTER / SORT / SORTBY / UNIQUE
 
 fn filter(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let a = arr_arg(args, 0)?;
-    let inc = arr_arg(args, 1)?;
+    let a = arr_ref(args, 0)?;
+    let inc = arr_ref(args, 1)?;
     let keep_rows = inc.cols == 1 && inc.rows == a.rows;
     let keep_cols = !keep_rows && inc.rows == 1 && inc.cols == a.cols;
     if !keep_rows && !keep_cols {
         return Err(CellError::Value);
     }
-    let flags: Vec<bool> = inc.data.iter().map(truthy).collect::<R<_>>()?;
-    let grid = rows_of(&a);
-    let out: Vec<Vec<Value>> = if keep_rows {
-        grid.into_iter().zip(flags.iter()).filter(|(_, f)| **f).map(|(r, _)| r).collect()
-    } else {
-        grid.into_iter().map(|r| r.into_iter().zip(flags.iter()).filter(|(_, f)| **f).map(|(v, _)| v).collect::<Vec<_>>()).collect()
-    };
-    if out.is_empty() || out.iter().all(Vec::is_empty) {
+    let mut flags: Vec<bool> = inc.data.iter().map(truthy).collect::<R<_>>()?;
+    flags.truncate(if keep_rows { a.rows } else { a.cols });
+    let kept = flags.iter().filter(|f| **f).count();
+    if kept == 0 {
         if has(args, 2) {
             return Ok(arg(args, 2)?.value.clone());
         }
         return Err(CellError::Calc);
     }
-    from_rows(out, &Value::Empty)
+    let mut data = Vec::with_capacity(kept * if keep_rows { a.cols } else { a.rows });
+    if keep_rows {
+        for (r, _) in flags.iter().enumerate().filter(|(_, f)| **f) {
+            push_row(&a, r, &mut data);
+        }
+        array_val(kept, a.cols, data)
+    } else {
+        for r in 0..a.rows {
+            data.extend(flags.iter().enumerate().filter(|(_, f)| **f).map(|(c, _)| a.get(r, c).cloned().unwrap_or(Value::Empty)));
+        }
+        array_val(a.rows, kept, data)
+    }
 }
 
 /// Compares two key vectors with per-key orders (1 ascending, -1 descending).
@@ -166,9 +220,9 @@ fn int_list(v: &Value) -> R<Vec<i64>> {
 }
 
 fn sort(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let a = arr_arg(args, 0)?;
+    let a = arr_ref(args, 0)?;
     let by_col = opt_bool(args, 3, false)?;
-    let a = if by_col { a.transpose() } else { a };
+    let a = if by_col { Cow::Owned(a.transpose()) } else { a };
     let idx = if has(args, 1) { int_list(&arg(args, 1)?.value)? } else { vec![1] };
     let ord = if has(args, 2) { int_list(&arg(args, 2)?.value)? } else { vec![1] };
     if idx.is_empty() || idx.iter().any(|&i| i < 1 || i > a.cols as i64) || ord.iter().any(|&o| o != 1 && o != -1) {
@@ -182,20 +236,21 @@ fn sort(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     // stay: the keys copied per row are then at most the row itself, however long sort_index is.
     let mut seen = std::collections::HashSet::new();
     let (idx, orders): (Vec<i64>, Vec<i64>) = idx.into_iter().zip(orders).filter(|(i, _)| seen.insert(*i)).unzip();
-    let mut lines: Vec<(Vec<Value>, Vec<Value>)> =
-        rows_of(&a).into_iter().map(|r| (idx.iter().map(|&i| r.get(i as usize - 1).cloned().unwrap_or(Value::Empty)).collect(), r)).collect();
-    lines.sort_by(|x, y| cmp_keys(&x.0, &y.0, &orders));
-    let out = Array::new(a.rows, a.cols, lines.into_iter().flat_map(|(_, r)| r).collect()).ok_or(CellError::Calc)?;
+    let mut keys = Vec::with_capacity(a.rows * idx.len());
+    for r in 0..a.rows {
+        keys.extend(idx.iter().map(|&i| a.get(r, i as usize - 1).cloned().unwrap_or(Value::Empty)));
+    }
+    let out = sort_rows(&a, &keys, &orders)?;
     Ok(Value::from(if by_col { out.transpose() } else { out }))
 }
 
 fn sortby(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let a = arr_arg(args, 0)?;
-    let mut keys: Vec<Array> = Vec::new();
+    let a = arr_ref(args, 0)?;
+    let mut keys: Vec<Cow<'_, Array>> = Vec::new();
     let mut orders: Vec<i64> = Vec::new();
     let mut i = 1;
     while i < args.len() {
-        keys.push(arr_arg(args, i)?);
+        keys.push(arr_ref(args, i)?);
         let o = if has(args, i + 1) { num(args, i + 1)?.trunc() as i64 } else { 1 };
         if o != 1 && o != -1 {
             return Err(CellError::Value);
@@ -215,47 +270,50 @@ fn sortby(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
             return Err(CellError::Value);
         }
     }
-    let base = if by_rows { a } else { a.transpose() };
-    let mut lines: Vec<(Vec<Value>, Vec<Value>)> = rows_of(&base)
-        .into_iter()
-        .enumerate()
-        .map(|(r, row)| (keys.iter().map(|k| k.data.get(r).cloned().unwrap_or(Value::Empty)).collect(), row))
-        .collect();
-    lines.sort_by(|x, y| cmp_keys(&x.0, &y.0, &orders));
-    let out = Array::new(base.rows, base.cols, lines.into_iter().flat_map(|(_, r)| r).collect()).ok_or(CellError::Calc)?;
+    let base = if by_rows { a } else { Cow::Owned(a.transpose()) };
+    let mut flat = Vec::with_capacity(base.rows * keys.len());
+    for r in 0..base.rows {
+        flat.extend(keys.iter().map(|k| k.data.get(r).cloned().unwrap_or(Value::Empty)));
+    }
+    let out = sort_rows(&base, &flat, &orders)?;
     Ok(Value::from(if by_rows { out } else { out.transpose() }))
 }
 
 fn unique(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let a = arr_arg(args, 0)?;
+    let a = arr_ref(args, 0)?;
     let by_col = opt_bool(args, 1, false)?;
     let once = opt_bool(args, 2, false)?;
-    let base = if by_col { a.transpose() } else { a };
-    let lines = rows_of(&base);
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for l in &lines {
-        *counts.entry(row_key(l)).or_insert(0) += 1;
+    let base = if by_col { Cow::Owned(a.transpose()) } else { a };
+    let row = |r: usize| {
+        base.data
+            .get(r * base.cols..(r + 1) * base.cols)
+            .map_or_else(|| Cow::Owned((0..base.cols).map(|c| base.get(r, c).cloned().unwrap_or(Value::Empty)).collect()), Cow::Borrowed)
+    };
+    let keys: Vec<String> = (0..base.rows).map(|r| row_key(&row(r))).collect();
+    let mut counts: HashMap<&str, usize> = HashMap::with_capacity(keys.len());
+    for k in &keys {
+        *counts.entry(k).or_insert(0) += 1;
     }
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for l in lines {
-        let k = row_key(&l);
-        let c = counts.get(&k).copied().unwrap_or(0);
-        if once && c != 1 {
+    let mut seen = HashSet::with_capacity(counts.len());
+    let mut kept = 0;
+    let mut data = Vec::new();
+    for (r, k) in keys.iter().enumerate() {
+        if once && counts.get(k.as_str()).copied() != Some(1) {
             continue;
         }
-        if seen.insert(k) {
-            out.push(l);
+        if seen.insert(k.as_str()) {
+            push_row(&base, r, &mut data);
+            kept += 1;
         }
     }
-    if out.is_empty() {
+    if kept == 0 {
         return Err(CellError::Calc);
     }
-    let v = from_rows(out, &Value::Empty)?;
-    if by_col && let Value::Array(arr) = &v {
-        return Ok(Value::from(arr.transpose()));
+    let out = array_val(kept, base.cols, data)?;
+    match out {
+        Value::Array(arr) if by_col => Ok(Value::from(arr.transpose())),
+        other => Ok(other),
     }
-    Ok(v)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1267,6 +1325,113 @@ mod tests {
         is_err(ev("UNIQUE", vec![av(col(&[1.0, 1.0])), b(false), b(true)]), CellError::Calc);
         let m = arr(vec![vec![nv(1.0), nv(2.0)], vec![nv(1.0), nv(2.0)], vec![nv(1.0), nv(3.0)]]);
         assert_eq!(rows_of(&ev("UNIQUE", vec![av(m)])).len(), 2);
+    }
+
+    /// A 300 x 3 grid of mixed values with many repeats: numbers (0 and -0 among them), text in
+    /// different case (with a final capital sigma), booleans, errors and blanks.
+    fn mixed_grid() -> Vec<Vec<Value>> {
+        let pool = [
+            nv(2.0),
+            nv(-1.5),
+            nv(0.0),
+            nv(-0.0),
+            nv(2.0),
+            tv("b"),
+            tv("B"),
+            tv("ΑΣ"),
+            tv("ασ"),
+            tv("a"),
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Error(CellError::NA),
+            Value::Empty,
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        (0..300)
+            .map(|_| {
+                (0..3)
+                    .map(|_| {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 7;
+                        seed ^= seed << 17;
+                        pool[(seed % pool.len() as u64) as usize].clone()
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn transposed(rows: &[Vec<Value>]) -> Vec<Vec<Value>> {
+        (0..rows[0].len()).map(|c| rows.iter().map(|r| r[c].clone()).collect()).collect()
+    }
+
+    /// The key built per cell before the keys were written into one buffer.
+    fn key_per_cell(v: &Value) -> String {
+        match v {
+            Value::Empty => "e".into(),
+            Value::Number(n) => format!("n{}", if *n == 0.0 { 0u64 } else { n.to_bits() }),
+            Value::Text(t) => format!("t{}", t.to_lowercase()),
+            Value::Bool(b) => format!("b{b}"),
+            Value::Error(e) => format!("x{}", e.code()),
+            Value::Array(a) => key_per_cell(a.data.first().unwrap_or(&Value::Empty)),
+        }
+    }
+
+    #[test]
+    fn row_key_matches_per_cell_keys() {
+        for r in mixed_grid().iter().chain([vec![tv("ÉTÉ ΟΔΟΣ"), tv("İx"), arr(vec![vec![tv("Q")], vec![nv(1.0)]])]].iter()) {
+            let want: String = r.iter().map(key_per_cell).map(|k| format!("{}:{k}", k.len())).collect();
+            assert_eq!(super::row_key(r), want);
+        }
+    }
+
+    /// SORT, SORTBY, UNIQUE and FILTER give what sorting, grouping and filtering copies of the
+    /// rows gives, on both axes, with stable ties.
+    #[test]
+    fn sort_unique_filter_match_row_copies() {
+        let rows = mixed_grid();
+        let flip = |by_col: bool, r: Vec<Vec<Value>>| if by_col { transposed(&r) } else { r };
+        for by_col in [false, true] {
+            let input = if by_col { arr(transposed(&rows)) } else { arr(rows.clone()) };
+            for (idx, ord) in [(vec![1usize], vec![1i64]), (vec![2], vec![-1]), (vec![3, 1], vec![-1, 1])] {
+                let mut want = rows.clone();
+                want.sort_by(|x, y| {
+                    let kx: Vec<Value> = idx.iter().map(|&i| x[i - 1].clone()).collect();
+                    let ky: Vec<Value> = idx.iter().map(|&i| y[i - 1].clone()).collect();
+                    super::cmp_keys(&kx, &ky, &ord)
+                });
+                let fl = |xs: &[i64]| av(row(&xs.iter().map(|&x| x as f64).collect::<Vec<_>>()));
+                let idx_f: Vec<i64> = idx.iter().map(|&i| i as i64).collect();
+                let got = ev("SORT", vec![rf(input.clone()), fl(&idx_f), fl(&ord), b(by_col)]);
+                assert_eq!(rows_of(&got), flip(by_col, want.clone()), "SORT {idx:?} {ord:?} by_col {by_col}");
+                let mut by = vec![rf(input.clone())];
+                for (&i, &o) in idx.iter().zip(&ord) {
+                    let key: Vec<Vec<Value>> = rows.iter().map(|r| vec![r[i - 1].clone()]).collect();
+                    by.push(av(arr(if by_col { transposed(&key) } else { key })));
+                    by.push(n(o as f64));
+                }
+                assert_eq!(rows_of(&ev("SORTBY", by)), flip(by_col, want), "SORTBY {idx:?} {ord:?} by_col {by_col}");
+            }
+            for once in [false, true] {
+                let mut counts = std::collections::HashMap::new();
+                for r in &rows {
+                    *counts.entry(super::row_key(r)).or_insert(0) += 1;
+                }
+                let mut seen = std::collections::HashSet::new();
+                let want: Vec<Vec<Value>> =
+                    rows.iter().filter(|r| (!once || counts[&super::row_key(r)] == 1) && seen.insert(super::row_key(r))).cloned().collect();
+                let got = ev("UNIQUE", vec![rf(input.clone()), b(by_col), b(once)]);
+                if want.is_empty() {
+                    is_err(got, CellError::Calc);
+                } else {
+                    assert_eq!(rows_of(&got), flip(by_col, want), "UNIQUE once {once} by_col {by_col}");
+                }
+            }
+            let flags: Vec<f64> = (0..rows.len()).map(|i| f64::from(i % 3 == 1)).collect();
+            let want: Vec<Vec<Value>> = rows.iter().zip(&flags).filter(|(_, f)| **f != 0.0).map(|(r, _)| r.clone()).collect();
+            let inc = if by_col { av(row(&flags)) } else { av(col(&flags)) };
+            assert_eq!(rows_of(&ev("FILTER", vec![rf(input.clone()), inc])), flip(by_col, want), "FILTER by_col {by_col}");
+        }
     }
 
     #[test]
