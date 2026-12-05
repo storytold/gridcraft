@@ -494,6 +494,34 @@ fn an_incomplete_formula_is_refused_with_an_error_about_what_was_typed() {
 }
 
 #[test]
+fn csv_save_keeps_imported_trailing_fields_until_columns_are_deleted() {
+    const SOURCE: &str = "First;Second;\r\nOriginal;keep;\r\n";
+    let mut s = s();
+    s.execute("file.open", json!({"name": "source.csv", "base64": crate::io::base64_encode(SOURCE.as_bytes())})).unwrap();
+    let save = |s: &mut Session, format| {
+        let reply = s.execute("file.saveBytes", json!({"format": format})).unwrap();
+        String::from_utf8(crate::io::base64_decode(reply["base64"].as_str().unwrap()).unwrap()).unwrap()
+    };
+    s.execute("cell.set", json!({"cell": "A2", "input": "EDITADO"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;Second;\r\nEDITADO;keep;\r\n");
+    assert_eq!(save(&mut s, "tsv"), "First\tSecond\r\nEDITADO\tkeep\r\n");
+
+    s.execute("cell.set", json!({"cell": "D2", "input": "wide"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;Second;;\r\nEDITADO;keep;;wide\r\n");
+    s.execute("edit.clearContents", json!({"range": "D2"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;Second;\r\nEDITADO;keep;\r\n");
+    s.execute("edit.clearContents", json!({"range": "B2"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;Second;\r\nEDITADO;;\r\n");
+
+    s.execute("home.insertColumns", json!({"cols": "B:B"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;;Second;\r\nEDITADO;;;\r\n");
+    s.execute("home.deleteColumns", json!({"cols": "B:B,D:D"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;Second\r\nEDITADO;\r\n");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;;Second;\r\nEDITADO;;;\r\n");
+}
+
+#[test]
 fn undo_redo() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();

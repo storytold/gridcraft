@@ -518,6 +518,22 @@ fn csv_save_keeps_the_separator_it_was_opened_with() {
     assert_eq!(String::from_utf8(save_bytes(&wb, "tabs.csv").unwrap()).unwrap(), tabs);
 }
 
+#[test]
+fn csv_without_trailing_fields_and_fresh_exports_keep_their_used_bounds() {
+    use gridcraft_core::Value;
+
+    for source in ["a;b\r\nc;d\r\n", "a;;b\r\nc;;d\r\n"] {
+        let (wb, _) = open_bytes("source.csv", source.as_bytes()).unwrap();
+        assert_eq!(save_bytes(&wb, "source.csv").unwrap(), source.as_bytes());
+    }
+    let mut fresh = Workbook::new();
+    let sh = fresh.sheet_mut(0).unwrap();
+    sh.set_value(CellRef::new(0, 0), Value::text("a"));
+    sh.set_value(CellRef::new(0, 2), Value::text("c"));
+    assert_eq!(save_bytes(&fresh, "fresh.csv").unwrap(), b"a,,c\r\n");
+    assert_eq!(save_bytes(&fresh, "fresh.tsv").unwrap(), b"a\t\tc\r\n");
+}
+
 /// #1446: File › Open honours Excel's `sep=` first line; saved again, the file opens in the same
 /// columns. A `.txt` file is read with tabs, so its `sep=` line stays data.
 #[test]
