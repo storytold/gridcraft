@@ -1523,7 +1523,8 @@ fn multiple_threads_on_one_cell_keep_their_own_replies_and_placeholders() {
       <Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2017/10/relationships/threadedComment" Target="../threadedComments/threadedComment1.xml"/>
       <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments1.xml"/>
     </Relationships>"#;
-    let book_rels = r#"<Relationship Id="rId2" Type="http://schemas.microsoft.com/office/2017/10/relationships/person" Target="persons/person.xml"/>"#;
+    let book_rels =
+        r#"<Relationship Id="rId2" Type="http://schemas.microsoft.com/office/2017/10/relationships/person" Target="persons/person.xml"/>"#;
     let people = r#"<personList xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments">
       <person id="{10000000-0000-4000-8000-000000000001}" displayName="Rina"/>
       <person id="{10000000-0000-4000-8000-000000000002}" displayName="Pavel"/>
@@ -1558,10 +1559,7 @@ fn multiple_threads_on_one_cell_keep_their_own_replies_and_placeholders() {
     assert_eq!(a1.other_threads.len(), 1);
     let earlier = &a1.other_threads[0];
     assert_eq!((&*earlier.author, &*earlier.text, earlier.resolved), ("Rina", "Earlier thread", true));
-    assert_eq!(
-        earlier.replies,
-        vec![("Pavel".to_string(), "Earlier reply".to_string()), ("Rina".to_string(), "Earlier follow-up".to_string())]
-    );
+    assert_eq!(earlier.replies, vec![("Pavel".to_string(), "Earlier reply".to_string()), ("Rina".to_string(), "Earlier follow-up".to_string())]);
     assert_eq!(earlier.dates, ["2026-02-01T10:00:00", "", "2026-02-01T12:00:00"]);
     assert!(comments[&at("B1")].replies.is_empty());
     assert!(!comments[&at("C1")].threaded);
@@ -1576,8 +1574,7 @@ fn multiple_threads_on_one_cell_keep_their_own_replies_and_placeholders() {
     assert_eq!(roots.len(), 3);
     for root in roots {
         let id = root.attr("id").unwrap();
-        let placeholders: Vec<_> =
-            legacy.child("commentList").unwrap().kids("comment").filter(|el| el.attr("uid") == Some(id)).collect();
+        let placeholders: Vec<_> = legacy.child("commentList").unwrap().kids("comment").filter(|el| el.attr("uid") == Some(id)).collect();
         assert_eq!(placeholders.len(), 1, "missing or duplicate legacy placeholder for {id}");
         assert_eq!(placeholders[0].attr("ref"), root.attr("ref"));
         assert_eq!(authors[placeholders[0].attr_u32("authorId").unwrap() as usize], &format!("tc={id}"));

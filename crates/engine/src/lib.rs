@@ -259,9 +259,10 @@ fn sheet_text_bytes(sheet: &gridcraft_model::Sheet) -> usize {
     let comments = sheet.comments.values().fold(0usize, |sum, c| {
         let primary = comment_text_bytes(&c.author, &c.text, &c.replies, &c.dates);
         let other_storage = c.other_threads.capacity().saturating_mul(std::mem::size_of::<gridcraft_model::CommentThread>());
-        let others = c.other_threads.iter().fold(other_storage, |n, thread| {
-            n.saturating_add(comment_text_bytes(&thread.author, &thread.text, &thread.replies, &thread.dates))
-        });
+        let others = c
+            .other_threads
+            .iter()
+            .fold(other_storage, |n, thread| n.saturating_add(comment_text_bytes(&thread.author, &thread.text, &thread.replies, &thread.dates)));
         sum.saturating_add(std::mem::size_of::<gridcraft_model::Comment>()).saturating_add(primary).saturating_add(others)
     });
     sheet.hyperlinks.values().fold(comments, |sum, h| {

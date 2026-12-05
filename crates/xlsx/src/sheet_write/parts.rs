@@ -505,8 +505,7 @@ pub(super) fn threaded_xml(sheet: &Sheet, ids: &ThreadIds, persons: &mut Vec<Str
     for (cell, cell_ids) in ids {
         let Some(c) = sheet.comments.get(cell) else { continue };
         for (thread, ids) in threads(c).zip(cell_ids) {
-            let entries =
-                std::iter::once((thread.author, thread.text)).chain(thread.replies.iter().map(|(a, t)| (a.as_str(), t.as_str())));
+            let entries = std::iter::once((thread.author, thread.text)).chain(thread.replies.iter().map(|(a, t)| (a.as_str(), t.as_str())));
             for (k, ((author, text), own)) in entries.zip(ids).enumerate() {
                 let date = match thread.dates.get(k).filter(|d| iso_datetime(d)) {
                     Some(d) => format!(" dT=\"{}\"", esc_attr(d)),
