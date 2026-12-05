@@ -112,6 +112,8 @@ pub struct Out {
     overrides: Vec<(String, String)>,
     defaults: BTreeMap<String, String>,
     pub dxfs: Vec<Style>,
+    /// Fonts a worksheet names that no cell format uses (`phoneticPr`), numbered after the ones `styles.xml` builds from the cell formats.
+    pub extra_fonts: Vec<gridcraft_model::Font>,
     /// Number format ids assigned so far (inline `x14:dxf` formats); `styles.xml` adds the rest.
     pub num_fmts: crate::styles::NumFmts,
     /// Excel 2010 conditional format rules written so far (each needs a unique id).
@@ -308,6 +310,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         overrides: vec![],
         defaults: BTreeMap::new(),
         dxfs: vec![],
+        extra_fonts: vec![],
         num_fmts: Default::default(),
         x14_cf_rules: 0,
         sst: Sst::default(),
@@ -357,7 +360,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
             extra_fmts.push(code);
         }
     }
-    let (styles, fmt_ids) = crate::styles::write_styles(wb, &out.dxfs, &extra_fmts, std::mem::take(&mut out.num_fmts));
+    let (styles, fmt_ids) = crate::styles::write_styles(wb, &out.dxfs, &out.extra_fonts, &extra_fmts, std::mem::take(&mut out.num_fmts));
     let fmt_id = |code: &str| crate::tables::builtin_id(code).or_else(|| fmt_ids.get(code).copied());
     pivots.finish(wb, &mut out, &fmt_id);
     crate::passthrough::finish_style_ids(&mut out, &fmt_id);

@@ -30,6 +30,8 @@ pub struct StylesIn {
     pub named: Vec<(String, Style)>,
     /// Custom number formats (`numFmts`) by id.
     pub num_fmts: HashMap<u32, String>,
+    /// Fonts (`fonts`) in file order.
+    pub fonts: Vec<Font>,
 }
 
 pub fn read_color(e: &El, palette: &[u32]) -> Color {
@@ -414,7 +416,7 @@ pub fn read_styles(root: &El, checkboxes: &[bool], minor_font: &str) -> StylesIn
     // Inline dxf format codes are interned: a code repeated by many dxfs is one allocation.
     let mut inline_fmts = HashMap::new();
     let dxfs = root.child("dxfs").map(|d| d.kids("dxf").map(|x| read_dxf(x, &palette, &shared_fmts, &mut inline_fmts)).collect()).unwrap_or_default();
-    StylesIn { xfs, dxfs, palette, named, num_fmts: fmts }
+    StylesIn { xfs, dxfs, palette, named, num_fmts: fmts, fonts }
 }
 
 /// One differential format (`dxf`): the style it sets over a cell's own.
@@ -489,7 +491,7 @@ pub fn color_attrs(c: &Color) -> String {
 
 /// `minor`: the font follows the theme's body font (`<scheme val="minor"/>`). `dxf`: a
 /// differential format's font, which writes only what it states.
-fn font_xml(f: &Font, dxf: Option<&DxfStated>, minor: bool) -> String {
+pub(crate) fn font_xml(f: &Font, dxf: Option<&DxfStated>, minor: bool) -> String {
     let stated = dxf.cloned().unwrap_or_default();
     let mut s = String::from("<font>");
     for (on, said, tag) in [(f.bold, stated.bold, "b"), (f.italic, stated.italic, "i"), (f.strike, stated.strike, "strike")] {
@@ -694,21 +696,37 @@ impl NumFmts {
     }
 }
 
+/// The font table of `styles.xml`: the default style's font first (font 0), then the cell formats' and the named styles' fonts,
+/// then `extra`, the fonts only a worksheet names. Both the styles part and a worksheet that names a font by index use it, so
+/// they agree on the numbers.
+pub(crate) fn font_table(wb: &Workbook, extra: &[Font]) -> (Vec<Font>, HashMap<Font, u32>) {
+    let (mut fonts, mut map) = (vec![], HashMap::new());
+    intern(&mut fonts, &mut map, &wb.styles.get(gridcraft_model::StyleId::DEFAULT).font);
+    for (_, st) in wb.styles.iter() {
+        intern(&mut fonts, &mut map, &st.font);
+    }
+    for (name, st) in &wb.cell_styles {
+        if !name.is_empty() && name != "Normal" {
+            intern(&mut fonts, &mut map, &st.font);
+        }
+    }
+    for f in extra {
+        intern(&mut fonts, &mut map, f);
+    }
+    (fonts, map)
+}
+
 /// `styles.xml` for the workbook: one cell format per model style, in `StyleId` order (so a
 /// cell's `s` attribute is its style id), plus the given differential formats.
 /// `extra_fmts` are number formats used outside cell styles (PivotTable value fields); `nf`
 /// holds the ids worksheets already assigned. The returned map gives the id of every custom
 /// format written.
-pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf: NumFmts) -> (String, HashMap<String, u32>) {
-    let mut fonts: Vec<Font> = vec![];
-    let mut font_map = HashMap::new();
+pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fonts: &[Font], extra_fmts: &[String], mut nf: NumFmts) -> (String, HashMap<String, u32>) {
+    let (mut fonts, mut font_map) = font_table(wb, extra_fonts);
     let mut fills: Vec<Fill> = vec![Fill::default(), Fill { pattern: PatternType::Gray125, fg: Color::Auto, bg: Color::Auto }];
     let mut fill_map: HashMap<Fill, u32> = fills.iter().enumerate().map(|(i, f)| (*f, i as u32)).collect();
     let mut borders: Vec<Borders> = vec![Borders::default()];
     let mut border_map: HashMap<Borders, u32> = HashMap::from([(Borders::default(), 0)]);
-    // The default style's font is font 0.
-    intern(&mut fonts, &mut font_map, &wb.styles.get(gridcraft_model::StyleId::DEFAULT).font);
-
     let mut xfs = String::new();
     let mut count = 0;
     for (_, st) in wb.styles.iter() {
@@ -897,7 +915,7 @@ mod tests {
             let mut wb = Workbook::new();
             wb.styles.intern(styles.xfs[1].clone());
             wb.cell_styles = styles.named.clone();
-            let (xml, _) = write_styles(&wb, &styles.dxfs, &[], NumFmts::default());
+            let (xml, _) = write_styles(&wb, &styles.dxfs, &[], &[], NumFmts::default());
             let root = crate::xml::parse(xml.as_bytes()).unwrap();
             for section in ["dxfs", "cellXfs", "cellStyleXfs"] {
                 let orders: Vec<_> = root
