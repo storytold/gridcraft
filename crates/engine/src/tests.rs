@@ -3947,6 +3947,84 @@ fn show_outline_symbols_toggles() {
     assert!(!on(&s));
 }
 
+/// Show page breaks (Excel: Options › Advanced, per worksheet): off on a new sheet, turned on by
+/// Page Break Preview and kept in Normal view, switched without making the workbook dirty.
+#[test]
+fn page_break_preview_turns_on_show_page_breaks_for_its_sheet() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    let wb = s.doc().unwrap().wb.clone();
+    s.doc_mut().unwrap().saved = wb;
+    let on = |s: &Session, name: &str| s.active().unwrap().wb.sheets.iter().find(|x| x.name == name).unwrap().show_page_breaks;
+    assert!(!on(&s, "Two"));
+    s.execute("view.pageBreakPreview", json!({})).unwrap();
+    s.execute("view.normal", json!({})).unwrap();
+    assert!(on(&s, "Two"), "Normal view keeps the page breaks Page Break Preview showed");
+    assert!(!on(&s, "Sheet1"), "only the previewed sheet");
+    assert_eq!(s.execute("view.showPageBreaks", json!({})).unwrap(), json!({"on": false}));
+    assert!(!on(&s, "Two"));
+    assert_eq!(s.execute("view.showPageBreaks", json!({"on": true})).unwrap(), json!({"on": true}));
+    assert!(on(&s, "Two"));
+    assert!(!s.doc().unwrap().is_dirty(), "a display option, not an edit");
+}
+
+/// Undo and redo swap in another snapshot of the workbook; the page breaks shown stay as they are
+/// (a display option isn't undone), matched by sheet name.
+#[test]
+fn undo_and_redo_keep_show_page_breaks() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("view.pageBreakPreview", json!({})).unwrap();
+    s.execute("view.normal", json!({})).unwrap();
+    let on = |s: &Session| s.active().unwrap().wb.active().unwrap().show_page_breaks;
+    assert!(on(&s));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(on(&s), "undoing the typing leaves the page breaks on");
+    s.execute("view.showPageBreaks", json!({"on": false})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(!on(&s), "redo doesn't bring back the snapshot's page breaks either");
+    assert!(s.active().unwrap().wb.active().unwrap().cell(CellRef::new(0, 0)).is_some(), "the redo itself happened");
+}
+
+/// Undoing a rename brings back a sheet name the current workbook doesn't have: its page breaks
+/// stay as the snapshot has them, not off.
+#[test]
+fn undoing_a_rename_keeps_show_page_breaks() {
+    let mut s = s();
+    s.execute("view.pageBreakPreview", json!({})).unwrap();
+    s.execute("view.normal", json!({})).unwrap();
+    s.execute("sheet.rename", json!({"name": "Renamed"})).unwrap();
+    let on = |s: &Session| s.active().unwrap().wb.active().unwrap().show_page_breaks;
+    assert!(on(&s));
+    s.execute("view.showPageBreaks", json!({"on": false})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_ne!(s.active().unwrap().wb.active().unwrap().name, "Renamed", "the rename was undone");
+    assert!(!on(&s), "the current setting survives the undone rename");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(!on(&s), "the current setting survives the redone rename");
+}
+
+/// A grouped rename can reuse another sheet's name. View state follows identity, not that name.
+#[test]
+fn grouped_renames_keep_page_breaks_on_the_same_sheets() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.grouped("Rename sheets", |s| {
+        s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Temp"}))?;
+        s.execute("sheet.rename", json!({"sheet": "Two", "name": "Sheet1"}))?;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("view.showPageBreaks", json!({"sheet": "Temp", "on": true})).unwrap();
+    let on = |s: &Session, name: &str| s.active().unwrap().wb.sheets.iter().find(|sh| sh.name == name).unwrap().show_page_breaks;
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(on(&s, "Sheet1"));
+    assert!(!on(&s, "Two"));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(on(&s, "Temp"));
+    assert!(!on(&s, "Sheet1"));
+}
+
 fn reopen(s: &mut Session) {
     let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
     let b64 = r["base64"].as_str().unwrap().to_string();
@@ -4042,6 +4120,7 @@ fn every_chart_kind_survives_xlsx() {
         ("combo", ChartKind::Combo),
         ("stock", ChartKind::Stock),
         ("histogram", ChartKind::Histogram),
+        ("pareto", ChartKind::Pareto),
         ("boxWhisker", ChartKind::BoxWhisker),
         ("waterfall", ChartKind::Waterfall),
         ("funnel", ChartKind::Funnel),
@@ -4071,6 +4150,16 @@ fn every_chart_kind_survives_xlsx() {
             }
         }
     }
+}
+
+#[test]
+fn pareto_chart_has_no_legend() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Item", "Count"], ["A", 3], ["B", 2], ["C", 1]]})).unwrap();
+    s.execute("insert.chart", json!({"type": "pareto", "range": "A1:B4"})).unwrap();
+    let c = &s.doc().unwrap().wb.active().unwrap().charts[0];
+    assert_eq!(c.kind, gridcraft_model::ChartKind::Pareto);
+    assert_eq!(c.legend, gridcraft_model::LegendPos::None);
 }
 
 #[test]
@@ -5044,6 +5133,53 @@ fn json_import_rebuilds_cell_store_bands_and_counts() {
 }
 
 #[test]
+fn json_import_orders_ranges_and_repairs_arrays() {
+    // #2160: ranges and arrays were taken from a JSON workbook as written. A merge with its
+    // corners swapped (or off the sheet) wrapped `height()` to about 4.29e9 in release, and an
+    // array shorter than rows x cols was indexed past its end. Like Excel with a damaged file,
+    // the open goes on: ranges are put in order on the sheet, damaged values are dropped.
+    let mut s = s();
+    s.execute("home.mergeCells", json!({"range": "B2:C3"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A5", "input": "keep"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B5", "input": "=LEN(A5)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C5", "input": "7"})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    let good: serde_json::Value = serde_json::to_value(&**wb).unwrap();
+
+    let mut file = good.clone();
+    file["sheets"][0]["merges"][0] = json!({"start": {"row": 4_000_000_000u32, "col": 5}, "end": {"row": 2, "col": 1}});
+    let (back, _) = crate::io::open_bytes("book.json", &serde_json::to_vec(&file).unwrap()).unwrap();
+    let merge = back.active().unwrap().merges[0];
+    assert_eq!(merge, gridcraft_core::RangeRef::parse("B3:F1048576").unwrap());
+    assert_eq!(merge.height(), 1_048_574);
+
+    // B5 (a formula) caches an array that claims a million values and holds none; C5 (a
+    // constant) holds a well-formed array with a damaged one nested in it.
+    let mut file = good;
+    let band = file["sheets"][0]["cells"]["bands"].as_object_mut().unwrap().values_mut().next().unwrap();
+    band["rows"]["4"]["1"]["value"] = json!({"t": "Array", "v": {"rows": 1000, "cols": 1000, "data": []}});
+    let nested = json!({"t": "Array", "v": {"rows": 2, "cols": 2, "data": [{"t": "Number", "v": 1.0}]}});
+    band["rows"]["4"]["2"]["value"] = json!({"t": "Array", "v": {"rows": 1, "cols": 2, "data": [{"t": "Number", "v": 1.0}, nested]}});
+    let bytes = serde_json::to_vec(&file).unwrap();
+    let (back, warnings) = crate::io::open_bytes("book.json", &bytes).unwrap();
+    let sh = back.active().unwrap();
+    let value = |a: &str| sh.cell(CellRef::parse(a).unwrap()).map(|c| c.value.clone());
+    assert_eq!(value("B5"), Some(Value::Empty), "the damaged cached result is dropped");
+    assert_eq!(value("C5"), Some(Value::Empty), "a damaged array nested in another is found");
+    assert_eq!(value("A5"), Some(Value::text("keep")), "the rest of the sheet loads");
+    assert!(sh.cell(CellRef::parse("B5").unwrap()).unwrap().formula.is_some(), "the formula stays");
+    assert_eq!(
+        warnings.iter().filter(|w| w.contains("was damaged")).collect::<Vec<_>>(),
+        [&"The value saved in Sheet1!B5 (and 1 more) was damaged, so it was dropped; the cells with a formula calculate theirs again.".to_string()]
+    );
+
+    // Opened in the session, the formula calculates its value again.
+    s.execute("file.open", json!({"name": "book.json", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    assert_eq!(v(&s, "B5"), Value::Number(4.0));
+    assert_eq!(v(&s, "C5"), Value::Empty);
+}
+
+#[test]
 fn notes_comments_and_links_survive_a_json_save() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
@@ -5254,6 +5390,31 @@ fn links_to_files_are_saved_as_external_relationships() {
         let h = &back.sheet(0).unwrap().hyperlinks[&CellRef::parse(cell).unwrap()];
         assert_eq!((h.target.as_str(), h.external), (target.trim_start_matches('#'), external), "{cell}");
     }
+}
+
+#[test]
+fn evaluate_formula_steps_snap_only_the_root() {
+    // Excel snaps a near-cancelling subtraction only at the root of a formula, so an inner step shows
+    // the IEEE residue while the final result of =(A1-B1) is the same residue, and =A1-B1 shows 0 for both.
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1.0, 1.0 + f64::EPSILON]]})).unwrap();
+    let steps = |s: &mut Session, f: &str| s.execute("formulas.evaluateFormula", json!({"formula": f})).unwrap();
+    let find = |r: &serde_json::Value, expr: &str| {
+        r["steps"].as_array().unwrap().iter().find(|x| x["expression"] == expr).map(|x| x["value"].as_f64().unwrap())
+    };
+
+    let r = steps(&mut s, "=(A1-B1)");
+    assert_eq!(find(&r, "A1-B1"), Some(-f64::EPSILON));
+    assert_eq!(r["result"].as_f64(), Some(-f64::EPSILON));
+
+    let r = steps(&mut s, "=A1-B1");
+    assert_eq!(find(&r, "A1-B1"), Some(0.0), "the root step is the result");
+    assert_eq!(r["result"].as_f64(), Some(0.0));
+
+    // An inner step of a larger formula does not snap, even when it is itself a subtraction.
+    let r = steps(&mut s, "=A1-B1+0");
+    assert_eq!(find(&r, "A1-B1"), Some(-f64::EPSILON));
+    assert_eq!(r["result"].as_f64(), Some(-f64::EPSILON));
 }
 
 #[test]
@@ -7448,6 +7609,120 @@ fn a_saved_workbook_keeps_its_values_until_an_edit_reaches_them() {
 fn unique_nonce() -> u64 {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Protect Sheet's Delete Rows and Delete Columns delete a line only when every cell in it is
+/// unlocked, as Excel does ("You are trying to delete a row that contains a locked cell"). The
+/// line-level check read a line without a format of its own as carrying the default style, which
+/// is locked, so every delete was refused however the permission was set; a cell the sheet does
+/// not store is judged by the format it shows, its row's, then its column's, then the default.
+#[test]
+fn a_protected_sheet_deletes_blank_lines_when_the_normal_style_is_unlocked() {
+    // A file whose Normal style is unlocked leaves every unformatted cell unlocked, stored or not.
+    let mut sess = s();
+    sess.execute("review.protectSheet", json!({})).unwrap();
+    {
+        let d = sess.doc_mut().unwrap();
+        let mut wb = (*d.wb).clone();
+        let mut normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT).clone();
+        normal.protection.locked = false;
+        wb.styles = gridcraft_model::StyleTable::with_default(normal);
+        // The sheet must be protected, or the deletes below would pass without checking anything.
+        let p = wb.sheet_mut(0).and_then(|sh| sh.protection.as_mut()).expect("review.protectSheet protected sheet 0");
+        p.delete_rows = true;
+        p.delete_columns = true;
+        d.wb = std::sync::Arc::new(wb);
+    }
+    sess.execute("selection.set", json!({"range": "A7:A7"})).unwrap();
+    assert!(sess.execute("home.deleteRows", json!({})).is_ok(), "a blank row of unlocked default cells");
+    sess.execute("selection.set", json!({"range": "F1:F1"})).unwrap();
+    assert!(sess.execute("home.deleteColumns", json!({})).is_ok(), "a blank column of unlocked default cells");
+}
+
+#[test]
+fn a_protected_sheet_deletes_lines_when_it_says_so() {
+    fn grant(sess: &mut Session) {
+        let d = sess.doc_mut().unwrap();
+        let mut wb = (*d.wb).clone();
+        if let Some(p) = wb.sheet_mut(0).and_then(|sh| sh.protection.as_mut()) {
+            p.delete_rows = true;
+            p.delete_columns = true;
+        }
+        d.wb = std::sync::Arc::new(wb);
+    }
+    // Values in A1:A3, the given ranges unlocked (or locked again) in order, then protected.
+    let book = |locks: &[(&str, bool)], granted: bool| {
+        let mut sess = s();
+        for (c, v) in [("A1", "1"), ("A2", "2"), ("A3", "3")] {
+            sess.execute("cell.set", json!({"cell": c, "input": v})).unwrap();
+        }
+        for (range, on) in locks {
+            sess.execute("home.lockCell", json!({"range": range, "on": on})).unwrap();
+        }
+        sess.execute("review.protectSheet", json!({})).unwrap();
+        if granted {
+            grant(&mut sess);
+        }
+        sess
+    };
+    let delete = |sess: &mut Session, what: &str, at: &str| {
+        sess.execute("selection.set", json!({"range": format!("{at}:{at}")})).unwrap();
+        sess.execute(what, json!({})).is_ok()
+    };
+    let (rows, cols) = ("home.deleteRows", "home.deleteColumns");
+    const SHEET: &str = "A1:XFD1048576";
+
+    // Granted, over whole rows the user unlocked: the row goes, and the rows below move up.
+    let mut sess = book(&[("A1:XFD10", false)], true);
+    assert!(delete(&mut sess, rows, "A1"), "an unlocked row is deleted");
+    assert_eq!((v(&sess, "A1"), v(&sess, "A2")), (Value::Number(2.0), Value::Number(3.0)));
+    // Its columns still have locked cells below row 10, so a column is not deleted.
+    assert!(!delete(&mut sess, cols, "A1"), "a column with locked cells stays");
+
+    // Granted, over a whole column the user unlocked: the column goes.
+    let mut sess = book(&[("A1:A1048576", false)], true);
+    assert!(delete(&mut sess, cols, "A1"), "an unlocked column is deleted");
+    assert_eq!(v(&sess, "A1"), Value::Empty);
+
+    // Granted, with the whole sheet unlocked: blank lines go too, judged by their columns' format.
+    let mut sess = book(&[(SHEET, false)], true);
+    assert!(delete(&mut sess, rows, "A7"), "a blank row under unlocked columns");
+    assert!(delete(&mut sess, cols, "F1"), "a blank unlocked column");
+
+    // Not granted: refused, and the rows stay.
+    let mut sess = book(&[(SHEET, false)], false);
+    assert!(!delete(&mut sess, rows, "A1"), "Delete rows is off");
+    assert!(!delete(&mut sess, cols, "A1"), "Delete columns is off");
+    assert_eq!(v(&sess, "A1"), Value::Number(1.0));
+
+    // Granted, but only a block of cells is unlocked: the rest of each line is locked by default,
+    // so neither its rows nor its columns are deleted.
+    let mut sess = book(&[("A1:D10", false)], true);
+    assert!(!delete(&mut sess, rows, "A1"), "E1 onwards are locked");
+    assert!(!delete(&mut sess, cols, "A1"), "A11 onwards are locked");
+    assert_eq!(v(&sess, "A1"), Value::Number(1.0));
+
+    // Granted, nothing unlocked: a blank line is locked by the default like any other, and a line
+    // with a locked value in it is refused by that cell.
+    let mut sess = book(&[], true);
+    assert!(!delete(&mut sess, rows, "A7"), "a blank row of default cells is locked");
+    assert!(!delete(&mut sess, cols, "F1"), "a blank column of default cells is locked");
+    assert!(!delete(&mut sess, rows, "A1"), "locked cells are not deleted");
+    assert_eq!(v(&sess, "A1"), Value::Number(1.0));
+
+    // Granted, the sheet unlocked but row 5 locked again by a format of its own: row 5 is refused,
+    // and so is every column, since row 5's format comes before a column's in each cell it crosses.
+    // The format has to go on before the sheet is protected, since changing a format on a
+    // protected sheet is itself refused.
+    let mut sess = book(&[(SHEET, false), ("A5:XFD5", true)], true);
+    assert!(!delete(&mut sess, rows, "A5"), "a locked row format refuses");
+    assert!(!delete(&mut sess, cols, "B1"), "B5 is locked by its row");
+    assert!(delete(&mut sess, rows, "A6"), "the rows beside it are not");
+
+    // An unprotected sheet is untouched by any of this.
+    let mut sess = s();
+    sess.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    sess.execute("home.deleteRows", json!({})).unwrap();
 }
 
 /// Normal, Page Layout and Page Break Preview are not undo steps (as in Excel), so undoing or
