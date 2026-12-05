@@ -493,7 +493,7 @@ fn quitting_asks_about_the_editors_unsaved_steps_first() {
     let sent = request_window_close(&mut h);
     assert!(sent.contains(&egui::ViewportCommand::CancelClose), "{sent:?}");
     assert!(!sent.contains(&egui::ViewportCommand::Close), "{sent:?}");
-    assert!(h.query_by_label_contains("Save changes to macro “Unsaved”").is_some());
+    assert!(asks_about(&h, "Unsaved"));
     // Cancel keeps the app and the draft.
     // The formula bar's Cancel button has the same name; the question's is the button drawn last.
     h.get_all_by_role_and_label(egui::Role::Button, "Cancel").last().unwrap().click();
@@ -522,7 +522,7 @@ fn quitting_with_the_editor_open_still_asks_about_unsaved_workbooks() {
     assert!(h.state().macros.editor.is_none());
     assert!(sent.contains(&egui::ViewportCommand::Close), "{sent:?}");
     request_window_close(&mut h);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+    assert!(h.state().framework_dialogs.is_open::<craft_ui::dialog::UnsavedChangesDialog>());
 }
 
 #[test]
@@ -634,8 +634,14 @@ fn is_open(h: &Harness, uid: u64) -> bool {
     h.state().session.documents().iter().any(|d| d.uid == uid)
 }
 
+/// Whether the shared unsaved-changes question is asking about the macro `name`.
 fn asks_about(h: &Harness, name: &str) -> bool {
-    h.query_by_label_contains(&format!("Save changes to macro “{name}”")).is_some()
+    h.query_by_label_contains(&question_about(name)).is_some()
+}
+
+/// The words of the unsaved-changes question that name the macro, closing or quitting.
+fn question_about(name: &str) -> String {
+    format!("the changes you made to “{name}”")
 }
 
 #[test]
@@ -687,7 +693,7 @@ fn save_in_the_question_saves_the_macro_then_the_workbook_asks_about_itself() {
     // The macro is in the workbook now, which makes it unsaved: closing it goes on and asks.
     assert!(h.state().macros.editor.is_none());
     assert_eq!(h.state().session.active().unwrap().wb.macros.len(), 1);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+    assert!(h.state().framework_dialogs.is_open::<craft_ui::dialog::UnsavedChangesDialog>());
     h.get_all_by_role_and_label(egui::Role::Button, "Save").last().unwrap().click();
     h.run_steps(4);
     assert!(!is_open(&h, book));
@@ -697,6 +703,38 @@ fn save_in_the_question_saves_the_macro_then_the_workbook_asks_about_itself() {
     assert_eq!(wb.macros.len(), 1);
     assert_eq!(wb.macros[0].steps.len(), 1);
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn the_editors_question_is_the_shared_one_and_enter_saves_the_draft() {
+    let mut h = harness();
+    edited_new_macro(&mut h);
+    let name = h.state().macros.editor.as_ref().unwrap().draft.name.clone();
+    let book = h.state().session.active().unwrap().uid;
+    h.state_mut().run("file.close", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(asks_about(&h, &name));
+    // The question's buttons are drawn last (the formula bar has a Cancel and the editor a Save).
+    let button = |label: &'static str| h.get_all_by_role_and_label(egui::Role::Button, label).last().unwrap();
+    let (dont_save, cancel, save) = (button("Don't Save").rect(), button("Cancel").rect(), button("Save").rect());
+    // The order the workbook's question and every Craft dialog use on the platform: Save first on
+    // Windows; Don't Save, Cancel, Save elsewhere. The footer orders by the OS the craft shell runs
+    // on, which need not be the machine running the test.
+    let platform_order = if craft_ui::runtime::windows::os_of(&h.ctx) == craft_host::target::Os::Windows {
+        save.min.x < dont_save.min.x && dont_save.min.x < cancel.min.x
+    } else {
+        dont_save.min.x < cancel.min.x && cancel.min.x < save.min.x
+    };
+    assert!(platform_order, "Don't Save {dont_save:?}, Cancel {cancel:?}, Save {save:?}");
+    // Save has the focus first and Enter answers it: neither discards the draft.
+    assert!(button("Save").is_focused(), "the question starts on Save");
+    assert!(!button("Don't Save").is_focused());
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().macros.editor.is_none());
+    let wb = &h.state().session.documents().iter().find(|d| d.uid == book).expect("the workbook asks about itself next").wb;
+    assert_eq!(wb.macros.iter().map(|m| m.steps.len()).collect::<Vec<_>>(), [1], "Enter saved the draft into the workbook");
+    assert!(h.state().framework_dialogs.is_open::<craft_ui::dialog::UnsavedChangesDialog>());
 }
 
 #[test]
@@ -920,7 +958,7 @@ fn a_close_request_during_the_editors_save_dialog_waits_for_it() {
     let r = h.state_mut().run("window.close", json!({"window": home})).unwrap();
     assert_eq!(r["closed"], false);
     h.run_steps(3);
-    assert_eq!(h.get_all_by_label_contains("Save changes to macro").count(), 1, "one question");
+    assert_eq!(h.get_all_by_label_contains(&question_about(&name)).count(), 1, "one question");
     assert!(is_open(&h, book1) && is_open(&h, book2));
     assert!(h.state().message.is_none(), "{:?}", h.state().message);
     let pending = h.state().macros.editor.as_ref().and_then(|e| e.then_close.as_ref()).expect("the close waits");
@@ -954,7 +992,7 @@ fn a_different_close_during_the_editors_question_is_refused_until_it_is_answered
     let e = h.state_mut().run("file.close", json!({"document": true})).unwrap_err();
     assert!(e.contains("asking whether to save") && e.contains("its window closes"), "{e}");
     h.run_steps(2);
-    assert_eq!(h.get_all_by_label_contains("Save changes to macro").count(), 1, "one question");
+    assert_eq!(h.get_all_by_label_contains(&question_about(&name)).count(), 1, "one question");
     assert!(is_open(&h, book));
     assert_eq!(h.state().session.windows().len(), 2);
     // Don't Save closes the editor's window alone, as the question was asked for.
@@ -996,7 +1034,6 @@ fn quitting_with_a_draft_in_one_window_and_unsaved_cells_in_another_asks_in_orde
     h.state_mut().run("cell.set", json!({"cell": "Z9", "input": "unsaved"})).unwrap();
     h.run_steps(2);
     let book2 = h.state().session.active().unwrap().uid;
-    let title2 = h.state().session.active().unwrap().display_title();
     let b = h.state().session.active_window().unwrap();
     assert_ne!(a, b);
     let both_open =
@@ -1016,17 +1053,15 @@ fn quitting_with_a_draft_in_one_window_and_unsaved_cells_in_another_asks_in_orde
     request_window_close(&mut h);
     // Book2 is asked about next, in its window, as the quit's question.
     assert_eq!(h.state().session.active_window(), Some(b), "the unsaved workbook's window comes forward");
-    let d = h.state().dialog.as_ref().expect("Book2 is asked about");
-    assert_eq!(d.name(), "saveChanges");
-    assert_eq!(d.values.get("title").and_then(serde_json::Value::as_str), Some(title2.as_str()));
-    assert_eq!(d.values.get("quit"), Some(&json!(true)), "{:?}", d.values);
+    assert!(h.state().framework_dialogs.is_open::<craft_ui::dialog::UnsavedChangesDialog>(), "Book2 is asked about");
+    assert!(h.state().unsaved_prompt.as_ref().is_some_and(|p| p.quitting));
     assert!(both_open(&h));
     // Cancel: the quit stops with both windows and workbooks open and Book2's changes kept; the
     // draft the person discarded stays discarded.
     h.get_all_by_role_and_label(egui::Role::Button, "Cancel").last().unwrap().click();
     let sent = step_commands(&mut h);
     assert!(!sent.contains(&egui::ViewportCommand::Close) && !h.state().allow_close, "{sent:?}");
-    assert!(h.state().dialog.is_none());
+    assert!(!h.state().framework_dialogs.is_open::<craft_ui::dialog::UnsavedChangesDialog>());
     assert!(both_open(&h));
     assert!(h.state().session.documents().iter().find(|d| d.uid == book2).unwrap().is_dirty());
     assert!(h.state().macros.editor.is_none());

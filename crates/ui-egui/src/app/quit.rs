@@ -1,7 +1,10 @@
+use craft_quit::{CloseAnswer, CloseScope};
+use craft_ui::dialog::{DialogResult, UnsavedAnswer, UnsavedChangesDialog};
 use craft_ui::shell::embed::CloseDecision;
 use gridcraft_engine::cmd::file::{SaveLosses, save_losses, xlsx_save_losses};
 
 use super::{AfterSave, Json, PendingSave, SaveAnswer, SaveLossAnswer, SaveRequest, SheetApp, json};
+use crate::state::UnsavedPrompt;
 
 impl SheetApp {
     /// The root window was asked to close (the close button, Alt+F4, the OS quitting the app): whether it closes
@@ -31,12 +34,11 @@ impl SheetApp {
         if !self.session.documents().iter().any(|d| d.is_dirty()) {
             return CloseDecision::Close;
         }
-        match self.dialog.as_mut() {
+        if self.framework_dialogs.is_open::<UnsavedChangesDialog>() {
             // Already asking about a workbook (File › Close): answering it now goes on to quit.
-            Some(d) if d.name() == "saveChanges" => {
-                d.values.insert("quit".into(), json!(true));
-            }
-            _ => self.continue_quit(ctx),
+            self.promote_unsaved_to_quit();
+        } else {
+            self.continue_quit(ctx);
         }
         CloseDecision::Hold
     }
@@ -233,12 +235,106 @@ impl SheetApp {
             crate::macro_editor::request_close(self, true);
             return;
         }
-        if let Some(d) = self.dialog.as_mut().filter(|d| d.name() == "saveChanges") {
+        if self.framework_dialogs.is_open::<UnsavedChangesDialog>() {
             // Already asking about a workbook (File › Close): answering it goes on to quit.
-            d.values.insert("quit".into(), json!(true));
+            self.promote_unsaved_to_quit();
             return;
         }
         self.continue_quit(ctx);
+    }
+
+    /// Opens the shared unsaved-changes dialog on `framework_dialogs` for the active workbook.
+    pub(crate) fn open_unsaved_changes(&mut self, params: &Json) {
+        if self.dialog.as_ref().is_some_and(|d| d.name == "macroEditor") {
+            self.message = Some((
+                "Macro".into(),
+                "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost.".into(),
+            ));
+            return;
+        }
+        if let Some(mut old) = self.dialog.take() {
+            let _ = old.end_pick(self);
+        }
+        let Some(doc) = self.session.active().map(|d| d.uid) else { return };
+        let title = params
+            .get("title")
+            .and_then(Json::as_str)
+            .map(str::to_owned)
+            .or_else(|| self.session.active().map(|d| d.display_title()))
+            .unwrap_or_else(|| "this workbook".into());
+        let quitting = params.get("quit").and_then(Json::as_bool) == Some(true);
+        let scope = if quitting { CloseScope::Quit } else { CloseScope::Close };
+        self.unsaved_prompt = Some(UnsavedPrompt { doc, window: self.ui_window(), quitting });
+        self.framework_dialogs.open(UnsavedChangesDialog::new(scope, title).document_wording(true));
+        // A replaced question leaves a Cancel result; it is not the new question's answer.
+        let _ = self.framework_dialogs.take::<UnsavedChangesDialog>();
+    }
+
+    fn promote_unsaved_to_quit(&mut self) {
+        if let Some(prompt) = self.unsaved_prompt.as_mut()
+            && !prompt.quitting
+        {
+            prompt.quitting = true;
+            let title =
+                self.session.documents().iter().find(|d| d.uid == prompt.doc).map(|d| d.display_title()).unwrap_or_else(|| "this workbook".into());
+            self.framework_dialogs.open(UnsavedChangesDialog::new(CloseScope::Quit, title).document_wording(true));
+            // The question it replaced left a Cancel as its result; it was not answered, and the
+            // quit's question asks on.
+            let _ = self.framework_dialogs.take::<UnsavedChangesDialog>();
+        }
+    }
+
+    /// A forced close can remove the workbook and its window while the question is open. Retire
+    /// that question and continue a pending quit without applying its answer to another workbook.
+    pub(crate) fn retire_closed_unsaved_prompt(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = self.unsaved_prompt.as_ref() else { return };
+        if self.session.documents().iter().any(|doc| doc.uid == prompt.doc) {
+            return;
+        }
+        let quitting = prompt.quitting;
+        self.unsaved_prompt = None;
+        self.framework_dialogs.cancel::<UnsavedChangesDialog>(ctx);
+        let _ = self.framework_dialogs.take::<UnsavedChangesDialog>();
+        if quitting {
+            self.continue_quit(ctx);
+        }
+    }
+
+    /// Reads the answer from an open [`UnsavedChangesDialog`] and continues closing or quitting.
+    pub(crate) fn take_unsaved_changes_dialog(&mut self, ctx: &egui::Context) {
+        let Some(result) = self.framework_dialogs.take::<UnsavedChangesDialog>() else {
+            return;
+        };
+        let Some(prompt) = self.unsaved_prompt.take() else {
+            return;
+        };
+        let answer = match result {
+            DialogResult::Ok(UnsavedAnswer { answer: CloseAnswer::DontSave, .. }) => SaveAnswer::DontSave,
+            DialogResult::Ok(UnsavedAnswer { answer: CloseAnswer::Save, .. }) => SaveAnswer::Save,
+            DialogResult::Ok(UnsavedAnswer { answer: CloseAnswer::Cancel, .. }) | DialogResult::Cancel | _ => SaveAnswer::Cancel,
+        };
+        if answer == SaveAnswer::Cancel {
+            return;
+        }
+        if let Some(w) = prompt.window.filter(|w| self.session.window(*w).is_some())
+            && self.ui_window() != Some(w)
+        {
+            self.enter_window(w);
+        }
+        if self.session.active().map(|d| d.uid) != Some(prompt.doc) {
+            // A completed answer for a workbook closed in the same frame cannot apply to the
+            // replacement workbook; a pending quit still needs to ask about what remains.
+            if prompt.quitting && !self.session.documents().iter().any(|doc| doc.uid == prompt.doc) {
+                self.continue_quit(ctx);
+            }
+            return;
+        }
+        if !self.answer_save_changes(answer, prompt.quitting, ctx) {
+            let title = self.session.active().map(|d| d.display_title()).unwrap_or_default();
+            let scope = if prompt.quitting { CloseScope::Quit } else { CloseScope::Close };
+            self.unsaved_prompt = Some(prompt);
+            self.framework_dialogs.open(UnsavedChangesDialog::new(scope, title).document_wording(true));
+        }
     }
 }
 

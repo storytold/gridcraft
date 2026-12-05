@@ -328,7 +328,7 @@ pub(super) fn fill_options_tag(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo,
         app.grid.fill_tag = None;
         return;
     }
-    if app.editor.is_some() || app.dialog.is_some() || app.grid.drag != Drag::None {
+    if app.editor.is_some() || app.modal_open() || app.grid.drag != Drag::None {
         return;
     }
     let size = vec2(18.0, 18.0);
@@ -471,7 +471,7 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
 /// The warning button beside an active cell holding a number stored as text, as in Excel: its
 /// menu names the problem and offers Convert to Number for the selection (#1994).
 pub(super) fn error_check_tag(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &Sheet) {
-    if app.editor.is_some() || app.dialog.is_some() || sh.show_formulas || app.grid.drag != Drag::None {
+    if app.editor.is_some() || app.modal_open() || sh.show_formulas || app.grid.drag != Drag::None {
         return;
     }
     let Some(active) = app.session.active().map(|d| d.selection.active) else { return };

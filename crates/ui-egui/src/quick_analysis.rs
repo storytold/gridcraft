@@ -167,7 +167,7 @@ pub fn is_hidden(app: &SheetApp, geo: &Geo, sh: &Sheet) -> bool {
     d.selection.ranges.len() > 1
         || d.selection.current().is_single()
         || app.editor.is_some()
-        || app.dialog.is_some()
+        || app.modal_open()
         || app.text_box_editor.is_some()
         || app.grid.context_menu.is_some()
         || geo.paper.is_some()

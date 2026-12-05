@@ -19,7 +19,7 @@ fn keyboard_elsewhere(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response
     // So do the fill menu (its Esc closes it, not the copy) and the right-drag that opens it (an
     // arrow key would move the selection the menu fills from), and a macro's question.
     editing
-        || app.dialog.is_some()
+        || app.modal_open()
         || other_focus
         || app.message.is_some()
         || app.grid.filter_menu.is_some()

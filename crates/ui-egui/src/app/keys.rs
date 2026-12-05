@@ -4,7 +4,7 @@ impl SheetApp {
     pub(super) fn ribbon_keys(&mut self, ctx: &egui::Context) {
         let before = self.keytips.prefix().map(str::to_string);
         let enabled = self.editor.is_none()
-            && self.dialog.is_none()
+            && !self.modal_open()
             && self.message.is_none()
             && self.name_box.is_none()
             && !ctx.text_edit_focused()
