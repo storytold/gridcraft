@@ -503,11 +503,15 @@ pub fn bind_faces(fonts: &mut egui::FontDefinitions, family: &str, faces: &[Face
             }
         }
         let Some(drawn) = drawn else { continue };
-        // Imitate what the drawn face lacks: italic when it is upright; bold when it is the family's
-        // plain face (the family has no bold of its own, or the bold file couldn't be read).
-        let own_bold = pick_face(faces, false, italic).is_none_or(|plain| face_key(plain) != face_key(primary));
+        // Imitate bold only when the resolved plain role uses the same readable face.
+        let plain_role = role_key(family, false, italic);
+        let plain_uses_drawn_face = fonts
+            .families
+            .get(&egui::FontFamily::Name(plain_role.into()))
+            .and_then(|chain| chain.first())
+            .is_some_and(|key| key == &face_key(drawn));
         set_synthetic(&role, SLANT, italic && !drawn.italic);
-        set_synthetic(&role, BOLD, bold && (face_key(drawn) != face_key(primary) || !own_bold));
+        set_synthetic(&role, BOLD, bold && plain_uses_drawn_face);
         chain.extend(base.iter().cloned());
         fonts.families.insert(egui::FontFamily::Name(role.clone().into()), chain);
         bound.push(role);
@@ -837,6 +841,31 @@ mod tests {
             "native bold should take priority over fallback"
         );
 
+        // If regular is unreadable, both roles can resolve to the readable bold face.
+        // The bold role must still be synthetically emboldened in that case.
+        let unreadable_regular = [
+            Face {
+                path: dir.join("missing-regular.ttf"),
+                ..face("Unreadable Regular", "regular-fixture.ttf", 400.0, false)
+            },
+            face("Unreadable Regular", "readable-bold.ttf", 700.0, false),
+        ];
+        let readable_bold_key = face_key(&unreadable_regular[1]);
+        bound.extend(bind_faces(&mut fonts, "Unreadable Regular", &unreadable_regular));
+
+        let plain_role = role_key("Unreadable Regular", false, false);
+        let plain_chain = fonts
+            .families
+            .get(&egui::FontFamily::Name(plain_role.into()))
+            .expect("plain role should recover to the readable bold face");
+        let bold_role = role_key("Unreadable Regular", true, false);
+        let bold_chain = fonts
+            .families
+            .get(&egui::FontFamily::Name(bold_role.into()))
+            .expect("bold role should use its readable native face");
+        assert_eq!(plain_chain.first(), Some(&readable_bold_key));
+        assert_eq!(bold_chain.first(), Some(&readable_bold_key));
+
         set_bound(bound);
         assert!(is_slanted("One Face", false) && is_slanted("One Face", true));
         assert!(is_emboldened("One Face", false) && is_emboldened("One Face", true));
@@ -845,6 +874,10 @@ mod tests {
         assert!(
             is_emboldened("Unreadable Upright", false),
             "the readable fallback must be synthetically emboldened for the bold upright role"
+        );
+        assert!(
+            is_emboldened("Unreadable Regular", false),
+            "the bold role must be synthetically emboldened when both roles resolve to the bold face"
         );
         assert!(!is_slanted("Full", false) && !is_slanted("Full", true), "its own italic faces are drawn as they are");
         assert!(!is_emboldened("Full", false) && !is_emboldened("Full", true), "its own bold faces are drawn as they are");
