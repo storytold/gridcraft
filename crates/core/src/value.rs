@@ -103,6 +103,10 @@ impl fmt::Display for CellError {
 }
 
 /// A 2-D array of values (row-major). Always at least 1×1.
+///
+/// Indexing assumes `data` holds `rows × cols` values. Loading doesn't check that (the fields are
+/// public, so a file can say anything): whoever loads values from a file checks them with
+/// [`Value::is_well_formed`] and repairs what fails (#2160).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Array {
     pub rows: usize,
@@ -208,6 +212,23 @@ impl From<Array> for Value {
 }
 
 impl Value {
+    /// Whether every array in this value, including arrays nested in another array's values, is
+    /// at least 1×1 and holds exactly `rows × cols` values, as indexing assumes. Values built in
+    /// code always are; values loaded from a file may not be (#2160). Walks without recursion,
+    /// so a deeply nested value can't overflow the stack.
+    pub fn is_well_formed(&self) -> bool {
+        let mut pending = vec![self];
+        while let Some(v) = pending.pop() {
+            if let Value::Array(a) = v {
+                if a.rows == 0 || a.cols == 0 || a.rows.checked_mul(a.cols) != Some(a.data.len()) {
+                    return false;
+                }
+                pending.extend(a.data.iter().filter(|x| matches!(x, Value::Array(_))));
+            }
+        }
+        true
+    }
+
     /// A number, or `#NUM!` when it is NaN or infinite (Excel never stores those).
     pub fn number(v: f64) -> Value {
         if v.is_finite() { Value::Number(if v == 0.0 { 0.0 } else { v }) } else { Value::Error(CellError::Num) }
@@ -434,12 +455,16 @@ fn secondary_weights(s: &str) -> impl Iterator<Item = u16> + '_ {
 }
 
 /// Sorting order used by Sort (ascending): numbers, text, booleans, errors, then blanks last.
+/// Numbers compare exactly, not at the 15 digits of [`compare`]. Observed in Excel 365: SORT,
+/// SORTBY, Data > Sort, the AutoFilter sort and table sort all put 0.3 before `=0.1+0.2`
+/// (0.30000000000000004) ascending and after it descending, whatever the input order.
 pub fn sort_compare(a: &Value, b: &Value) -> Ordering {
     match (a, b) {
         (Value::Empty, Value::Empty) => Ordering::Equal,
         (Value::Empty, _) => Ordering::Greater,
         (_, Value::Empty) => Ordering::Less,
         (Value::Error(_), Value::Error(_)) => Ordering::Equal,
+        (Value::Number(x), Value::Number(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
         _ => compare(a, b),
     }
 }
@@ -497,9 +522,56 @@ pub fn sci_text(n: f64, sig: usize) -> String {
     format!("{}E{}{:02}", mant, if e < 0 { '-' } else { '+' }, e.abs())
 }
 
+/// Longest text a cell can hold, in UTF-16 code units: Excel's limit,
+/// [`MAX_CELL_CHARS`](crate::addr::MAX_CELL_CHARS), as a `usize`.
+pub const MAX_TEXT_CHARS: usize = crate::addr::MAX_CELL_CHARS as usize;
+
+/// `s` cut to [`MAX_TEXT_CHARS`] UTF-16 code units without splitting a Unicode scalar value.
+pub fn cap_text(mut s: String) -> String {
+    if s.len() > MAX_TEXT_CHARS {
+        let mut units = 0;
+        if let Some((i, _)) = s.char_indices().find(|(_, c)| {
+            units += c.len_utf16();
+            units > MAX_TEXT_CHARS
+        }) {
+            s.truncate(i);
+        }
+    }
+    s
+}
+
+/// `v` with text cut to [`MAX_TEXT_CHARS`] UTF-16 code units; other values pass through.
+pub fn cap_value(v: Value) -> Value {
+    match v {
+        Value::Text(t) if t.len() > MAX_TEXT_CHARS => Value::text(cap_text(t.to_string())),
+        v => v,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loaded_array_is_checked_by_is_well_formed() {
+        // #2160: indexing assumes `data.len() == rows * cols`. A file can say otherwise; loading
+        // keeps what it says and `is_well_formed` tells the loader to repair it.
+        let number = |n: f64| Value::Number(n);
+        let loaded = |json: &str| serde_json::from_str::<Value>(json).unwrap();
+        for bad in [
+            r#"{"t":"Array","v":{"rows":3,"cols":2,"data":[{"t":"Number","v":1.0}]}}"#,
+            r#"{"t":"Array","v":{"rows":0,"cols":1,"data":[]}}"#,
+            r#"{"t":"Array","v":{"rows":18446744073709551615,"cols":2,"data":[]}}"#,
+            // Nested in a well-formed array.
+            r#"{"t":"Array","v":{"rows":1,"cols":2,"data":[{"t":"Number","v":1.0},{"t":"Array","v":{"rows":2,"cols":2,"data":[]}}]}}"#,
+        ] {
+            assert!(!loaded(bad).is_well_formed(), "{bad}");
+        }
+        let ok = Value::from(Array::new(1, 2, vec![number(1.0), Value::from(Array::scalar(number(2.0)))]).unwrap());
+        let back = loaded(&serde_json::to_string(&ok).unwrap());
+        assert_eq!(back, ok, "what is saved loads back unchanged");
+        assert!(back.is_well_formed() && number(1.0).is_well_formed() && Value::Empty.is_well_formed());
+    }
 
     #[test]
     fn number_text() {
@@ -578,6 +650,16 @@ mod tests {
         assert_eq!(compare(&Value::from("z"), &Value::Bool(false)), Ordering::Less);
         assert_eq!(compare(&Value::Empty, &Value::Number(0.0)), Ordering::Equal);
         assert_eq!(sort_compare(&Value::Empty, &Value::Number(1.0)), Ordering::Greater);
+    }
+
+    #[test]
+    fn cap_text_uses_utf16_units_without_splitting_surrogate_pairs() {
+        let face = "😀";
+        assert_eq!(cap_text("x".repeat(MAX_TEXT_CHARS)), "x".repeat(MAX_TEXT_CHARS));
+        assert_eq!(cap_text("x".repeat(MAX_TEXT_CHARS + 1)), "x".repeat(MAX_TEXT_CHARS));
+        assert_eq!(cap_text(format!("{}{}", "x".repeat(MAX_TEXT_CHARS - 2), face)), format!("{}{}", "x".repeat(MAX_TEXT_CHARS - 2), face));
+        assert_eq!(cap_text(format!("{}{}", "x".repeat(MAX_TEXT_CHARS - 1), face)), "x".repeat(MAX_TEXT_CHARS - 1));
+        assert_eq!(cap_text(face.repeat(16_384)), face.repeat(16_383));
     }
 
     #[test]
@@ -773,6 +855,19 @@ mod tests {
         assert_ne!(compare(&num(0.1 + 0.2), &num(0.3)), Ordering::Greater);
         assert_eq!(compare(&num(1.0), &num(1.00000000000001)), Ordering::Less);
         assert_eq!(compare(&num(1.0), &num(2.0)), Ordering::Less);
+    }
+
+    #[test]
+    fn sort_orders_numbers_exactly() {
+        let num = Value::Number;
+        let e = 0.1 + 0.2;
+        assert_eq!(sort_compare(&num(0.3), &num(e)), Ordering::Less);
+        assert_eq!(sort_compare(&num(e), &num(0.3)), Ordering::Greater);
+        assert_eq!(sort_compare(&num(100.0), &num(100.0 + 1e-14)), Ordering::Less);
+        assert_eq!(sort_compare(&num(0.0), &num(-0.0)), Ordering::Equal);
+        assert_eq!(sort_compare(&num(1.0), &Value::from("a")), Ordering::Less);
+        // `=` keeps its 15-digit comparison.
+        assert_eq!(compare(&num(0.3), &num(e)), Ordering::Equal);
     }
 
     #[test]

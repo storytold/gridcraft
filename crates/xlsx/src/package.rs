@@ -23,7 +23,8 @@ pub struct Package<'a> {
     craft: craft_xlsx::Package<'a>,
     /// The bytes of the parts several readers look up, read so far, by normalized name:
     /// relationships (a sheet's: its cells, its PivotTables, pass-through), VML drawings (notes,
-    /// form controls, pass-through) and form-control properties (form controls, pass-through).
+    /// form controls, pass-through), form-control properties (form controls, pass-through),
+    /// charts (the chart reader, pass-through) and data connections (PivotTables, pass-through).
     /// `craft-opc` charges every read to the package total, so each is read and charged once.
     /// With the pictures read once too (`Ctx::pictures`), the writer's check of what a package
     /// unpacks to (`write.rs`, #3817) is what the reader charges.
@@ -36,9 +37,14 @@ thread_local! {
     pub static READS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Whether a part is one several readers look up (see `Package::shared`).
+/// Whether a part is one several readers look up (see `Package::shared`). Chart parts are read
+/// for the chart and again by pass-through, which keeps their original XML for saving, and the
+/// data connections for PivotTable caches and again by pass-through.
 fn is_shared(name: &str) -> bool {
-    name.ends_with(".rels") || name.ends_with(".vml") || name.split('/').any(|dir| dir == "ctrlprops")
+    name.ends_with(".rels")
+        || name.ends_with(".vml")
+        || name.ends_with("/connections.xml")
+        || name.split('/').any(|dir| dir == "ctrlprops" || dir == "charts")
 }
 
 /// A relationship.

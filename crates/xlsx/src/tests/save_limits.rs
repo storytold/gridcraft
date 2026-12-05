@@ -27,7 +27,7 @@ fn part_sizes(bytes: &[u8]) -> Vec<(String, u64)> {
             let mut f = zip.by_index(i).unwrap();
             let mut data = Vec::new();
             f.read_to_end(&mut data).unwrap();
-            (f.name().to_string(), data.len() as u64)
+            (f.name().unwrap().to_string(), data.len() as u64)
         })
         .collect()
 }

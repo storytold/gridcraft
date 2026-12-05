@@ -568,8 +568,12 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
             resp.request_focus();
         }
         ed.request_focus = false;
-        // Closing a dialog that changed nothing (Cancel) gives the selection back as it was.
-        let range = if ed.keep_selection && !ed.sync_caret {
+        // Closing a dialog that changed nothing (Cancel) gives the selection back as it was, and
+        // AutoSum's proposed range comes selected (`select_from`).
+        let range = if let Some(from) = ed.select_from.take() {
+            ed.anchor = from;
+            egui::text::CCursorRange::two(egui::text::CCursor::new(from), egui::text::CCursor::new(ed.caret))
+        } else if ed.keep_selection && !ed.sync_caret {
             egui::text::CCursorRange::two(egui::text::CCursor::new(ed.anchor), egui::text::CCursor::new(ed.caret))
         } else {
             ed.anchor = ed.caret;
@@ -823,6 +827,13 @@ fn editor_arrow_keys(
 fn editor_other_shortcuts(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, ed: &mut crate::editor::EditState) {
     if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F4)) {
         cycle_anchor(ed);
+    }
+    if ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, Key::F3)) {
+        app.editor = Some(ed.clone());
+        app.open_dialog("insertFunction", json!({}));
+        if let Some(back) = app.editor.take() {
+            *ed = back;
+        }
     }
     if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F3)) {
         app.open_dialog("pasteName", json!({"shortcut": true}));
