@@ -1,3 +1,5 @@
+use gridcraft_model::Hyperlink;
+
 use super::cell::input_to_cell;
 use super::paste_special::paste_special;
 use super::{
@@ -323,10 +325,36 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
             for (ci, v) in row.iter().enumerate() {
                 let Some(c) = at.offset(ri as i64, ci as i64) else { continue };
                 let mut cell = input_to_cell(v, sheet, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(v.as_str()))));
+                let existing = cx.wb.sheet(sheet).and_then(|sh| sh.hyperlinks.get(&c));
+                let was_auto_pasted = existing.is_some_and(|link| link.auto_pasted);
+                let may_auto_link = existing.is_none() || was_auto_pasted;
+                let mut hyperlink = None;
                 if let Some(cl) = cell.as_mut() {
                     numeric_from_html(cl, v, html.get(ri).and_then(|r| r.get(ci)), &mut cx.wb);
+                    if may_auto_link
+                        && h == 1
+                        && w == 1
+                        && text.trim_end_matches(['\r', '\n']) == v.as_str()
+                        && matches!(&cl.value, Value::Text(value) if value.as_ref() == v.as_str())
+                        && crate::links::is_pasted_web_address(v)
+                    {
+                        cl.style = crate::links::hyperlink_style(&mut cx.wb, cl.style);
+                        hyperlink = Some(Hyperlink { target: v.clone(), tooltip: None, external: true, auto_pasted: true });
+                    }
                 }
                 let sh = cx.sheet_mut(sheet)?;
+                if let Some(hyperlink) = hyperlink {
+                    sh.hyperlinks.insert(c, hyperlink);
+                } else if was_auto_pasted
+                    && let Some(link) = sh.hyperlinks.get(&c)
+                    && !cell.as_ref().is_some_and(|next| {
+                        next.formula.is_none() && matches!(&next.value, Value::Text(label) if label.as_ref() == link.target.as_str())
+                    })
+                {
+                    // Incoming multi-cell addresses stay plain text. Keep an existing automatic
+                    // link only if the pasted value still displays that same address.
+                    sh.hyperlinks.remove(&c);
+                }
                 match cell {
                     Some(cell) => sh.set_cell(c, cell),
                     None => {
