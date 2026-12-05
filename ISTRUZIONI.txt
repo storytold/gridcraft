@@ -1,19 +1,31 @@
-MODIFICHE PER LE FORMULE IN ITALIANO - GRIDCRAFT
+# MODIFICHE PER LE FORMULE IN ITALIANO - GRIDCRAFT
 
 Questo archivio contiene SOLO i file modificati o aggiunti. Non contiene una copia completa del progetto.
 
-COME APPLICARLO
+## COME APPLICARLO
+
 1. Chiudi GridCraft, se è aperto.
-2. Apri la cartella del clone GridCraft sul PC: quella in cui vedi direttamente Cargo.toml, crates e docs.
-3. Estrai qui dentro il contenuto di questo archivio (non dentro la cartella crates).
-4. Se Windows chiede di sostituire file esistenti, scegli di sostituirli.
-5. Apri GitHub Desktop: dovresti vedere i file modificati nella sezione Changes.
+2. Apri la cartella del clone GridCraft sul PC: quella in cui vedi direttamente `Cargo.toml`, `crates` e `docs`.
+3. **Prima di estrarre l'archivio, controlla in GitHub Desktop se hai modifiche locali non salvate o non ancora registrate.** Salvale con un commit, oppure copiale in una cartella separata, per evitare che vengano sovrascritte.
+4. Estrai qui dentro il contenuto di questo archivio (non dentro la cartella `crates`).
+5. Se Windows chiede di sostituire file esistenti, scegli di sostituirli solo dopo aver verificato e salvato le eventuali modifiche locali.
+6. Apri GitHub Desktop: dovresti vedere i file modificati nella sezione Changes.
 
-IMPORTANTE SUI TEST
-I test automatici Rust NON sono stati eseguiti durante la preparazione di questo archivio: in questo ambiente non è disponibile il compilatore/toolchain Rust. Non considerare quindi la modifica già verificata o pronta per essere pubblicata.
+## IMPORTANTE SUI TEST
 
-Se sul PC è installato Rust 1.95 o successivo, dalla cartella principale del progetto si possono eseguire:
-  cargo test -p gridcraft-formula
-  cargo test -p gridcraft-ui-egui
+I test di localizzazione italiana sono stati eseguiti con:
 
-Non fare ancora Push né aprire una Pull Request finché i test non sono stati eseguiti e controllati. Se non sai come eseguirli, fermati dopo aver applicato l'archivio e condividi uno screenshot della schermata Changes di GitHub Desktop.
+`cargo test -p gridcraft-formula --test it`
+
+Risultato: **17 test superati, 0 falliti e 1 ignorato**. Il test ignorato richiede la variabile `GRIDCRAFT_ADJUST_CORPUS`.
+
+Questo risultato riguarda il test di integrazione italiano: non significa che tutti i test dell'intero progetto siano stati superati.
+
+Per ulteriori verifiche, dalla cartella principale del progetto si possono eseguire:
+
+```bash
+cargo test -p gridcraft-formula
+cargo test -p gridcraft-ui-egui
+```
+
+Prima di fare Push o aprire una Pull Request, controlla i risultati dei test e verifica le modifiche mostrate in GitHub Desktop.
