@@ -59,6 +59,18 @@ impl SheetApp {
         }
         let before = self.session.active_window();
         let zoom_from = matches!(id, "view.zoom" | "view.zoom100" | "view.zoomToSelection").then(|| crate::grid::Trace::key(self));
+        let mut params = params;
+        if id == "view.zoomToSelection"
+            && crate::grid::DISPLAY_SCALE > crate::grid::COMPACT_DISPLAY_SCALE
+            && params.get("fitZoomMultiplier").is_none()
+        {
+            // Fitting is about how big the selection looks, not the percentage on the status bar.
+            // Keep the historical fitted screen scale without changing a manually chosen zoom.
+            if !params.is_object() {
+                params = json!({});
+            }
+            params["fitZoomMultiplier"] = json!(f64::from(crate::grid::COMPACT_DISPLAY_SCALE) / f64::from(crate::grid::DISPLAY_SCALE));
+        }
         let r = self.session.run(id, params);
         if let Some(from) = zoom_from {
             crate::grid::Trace::keep_through_zoom(self, from);
