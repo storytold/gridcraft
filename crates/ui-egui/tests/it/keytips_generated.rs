@@ -1103,6 +1103,13 @@ fn keytip_hx_() {
 }
 
 #[test]
+fn keytip_nbu_() {
+    let mut h = harness(blank());
+    sequence(&mut h, "NBU", false);
+    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.button"), "NBU must journal insert.button");
+}
+
+#[test]
 fn keytip_nc1_() {
     let mut h = harness(blank());
     sequence(&mut h, "NC1", false);
@@ -1307,6 +1314,13 @@ fn keytip_nsa_() {
 }
 
 #[test]
+fn keytip_nsb_() {
+    let mut h = harness(blank());
+    sequence(&mut h, "NSB", false);
+    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.spinButton"), "NSB must journal insert.spinButton");
+}
+
+#[test]
 fn keytip_nsc_() {
     let mut h = harness(blank());
     sequence(&mut h, "NSC", false);
@@ -1335,6 +1349,13 @@ fn keytip_nsh_() {
     let mut h = harness(blank());
     sequence(&mut h, "NSH", false);
     assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.shape"), "NSH must journal insert.shape");
+}
+
+#[test]
+fn keytip_nsl_() {
+    let mut h = harness(blank());
+    sequence(&mut h, "NSL", false);
+    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.slider"), "NSL must journal insert.slider");
 }
 
 #[test]
@@ -1396,10 +1417,7 @@ fn keytip_nv_() {
 fn keytip_nw_() {
     let mut h = harness(blank());
     sequence(&mut h, "NW", false);
-    assert!(h.state().dialog.is_none(), "NW must not open a dialog");
-    assert!(h.state().message.is_none(), "NW must not open a message box");
-    assert!(h.state().toast.is_none(), "NW must not raise a toast");
-    assert!(h.state().session.journal.is_empty(), "NW must not journal");
+    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.wordArt"), "NW must journal insert.wordArt");
 }
 
 #[test]
@@ -2073,6 +2091,16 @@ fn keytip_apn_() {
     let mut h = harness(blank());
     sequence(&mut h, "APN", false);
     assert_eq!(h.state().keytips.prefix(), Some("APN"), "APN must stay armed waiting for more input");
+}
+
+#[test]
+fn keytip_apnc_() {
+    let mut h = harness(blank());
+    sequence(&mut h, "APNC", false);
+    assert!(
+        h.state().message.as_ref().is_some_and(|(_, m)| m.contains("clipboard")),
+        "APNC must open From Clipboard, which says there is no clipboard here"
+    );
 }
 
 #[test]
@@ -3068,7 +3096,7 @@ fn keytip_q_() {
 
 #[test]
 fn generated_test_count_matches_the_table() {
-    const EXPECTED: usize = 410;
+    const EXPECTED: usize = 414;
     assert_eq!(gridcraft_ui_egui::keytips::keytip_table::SEQUENCES.len(), EXPECTED);
 }
 
