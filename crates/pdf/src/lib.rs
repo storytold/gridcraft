@@ -1170,10 +1170,11 @@ impl Page {
             }
         };
         let s = format!("q {} 0 0 {} {} {} cm /Im{} Do Q", n(w), n(h), n(x), n(self.y(y + h)), idx + 1);
-        let pixels = self.marks.is_some().then(|| self.mark_pixels.entry(idx).or_insert_with(|| rgba.get(..px * 4).unwrap_or_default().into()).clone());
         let before = self.content.len();
         self.op(&s);
-        if let Some(rgba) = pixels {
+        // The pixels are kept only for a draw the content took: a refused one leaves nothing behind.
+        if self.marks.is_some() && self.content.len() > before {
+            let rgba = self.mark_pixels.entry(idx).or_insert_with(|| rgba.get(..px * 4).unwrap_or_default().into()).clone();
             self.keep(before, || Mark::Image { rect: destination, rgba, size: pixel_size });
         }
     }
