@@ -1,0 +1,19 @@
+MODIFICHE PER LE FORMULE IN ITALIANO - GRIDCRAFT
+
+Questo archivio contiene SOLO i file modificati o aggiunti. Non contiene una copia completa del progetto.
+
+COME APPLICARLO
+1. Chiudi GridCraft, se è aperto.
+2. Apri la cartella del clone GridCraft sul PC: quella in cui vedi direttamente Cargo.toml, crates e docs.
+3. Estrai qui dentro il contenuto di questo archivio (non dentro la cartella crates).
+4. Se Windows chiede di sostituire file esistenti, scegli di sostituirli.
+5. Apri GitHub Desktop: dovresti vedere i file modificati nella sezione Changes.
+
+IMPORTANTE SUI TEST
+I test automatici Rust NON sono stati eseguiti durante la preparazione di questo archivio: in questo ambiente non è disponibile il compilatore/toolchain Rust. Non considerare quindi la modifica già verificata o pronta per essere pubblicata.
+
+Se sul PC è installato Rust 1.95 o successivo, dalla cartella principale del progetto si possono eseguire:
+  cargo test -p gridcraft-formula
+  cargo test -p gridcraft-ui-egui
+
+Non fare ancora Push né aprire una Pull Request finché i test non sono stati eseguiti e controllati. Se non sai come eseguirli, fermati dopo aver applicato l'archivio e condividi uno screenshot della schermata Changes di GitHub Desktop.

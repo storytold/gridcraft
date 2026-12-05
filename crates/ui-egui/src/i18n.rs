@@ -190,6 +190,7 @@ impl Language {
         match self {
             Self::Es => gridcraft_engine::formula::FormulaLocale::Es,
             Self::Pl => gridcraft_engine::formula::FormulaLocale::Pl,
+            Self::It => gridcraft_engine::formula::FormulaLocale::It,
             _ => gridcraft_engine::formula::FormulaLocale::En,
         }
     }
@@ -830,4 +831,10 @@ mod tests {
         assert!(keys.windows(2).all(|w| w[0] <= w[1]), "{keys:?}");
         assert_eq!(name_sort_key("Čeština"), "cestina");
     }
+
+    #[test]
+    fn italian_interface_selects_italian_formula_syntax() {
+        assert_eq!(Language::It.formula_locale(), gridcraft_engine::formula::FormulaLocale::It);
+    }
+
 }

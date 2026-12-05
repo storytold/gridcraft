@@ -1,8 +1,6 @@
 # Formula language
 
-View → Interface language is the existing, persisted language preference. Choose **Español**
-for Spanish formula entry and display. On first run the preference follows the system language.
-English and the other interface languages currently use the English formula table and separators.
+View → Interface language is the existing, persisted language preference. Choose **Español**, **Polski**, or **Italiano** for localized formula entry and display. On first run the preference follows the system language. English and interface languages without a formula catalogue use the English formula table and separators.
 
 | Spanish | Canonical English |
 | --- | --- |
@@ -20,6 +18,9 @@ Names are case-insensitive. Spanish formulas use decimal commas (`1,5`), semicol
 and reference unions, and backslashes between array columns (`{1\2;3\4}`). For example,
 `=SI(VERDADERO;SUMA(1,5;2,25);0)` evaluates to 3.75. English mode retains comma arguments,
 decimal points and comma array columns; it does not silently translate Spanish aliases.
+
+
+**Italian** (`FormulaLocale::It`, selected by the Italian interface language) uses the Italian names documented in Microsoft's [Italian Excel function catalogue](https://support.microsoft.com/it-it/excel/excel-functions-alphabetical), including `SOMMA`, `MEDIA`, `SE`, `CONTA.NUMERI`, `CONTA.SE`, `SOMMA.SE`, `CERCA.VERT`, `CERCA.X`, `OGGI`, `DATI.ORDINA`, and `DIVIDI.TESTO`. Names that Microsoft lists in English remain English (for example `MAX`, `COS`, `LET`, `LAMBDA`, `TRUE` and `FALSE` as function calls). English function names remain accepted as input. Boolean literals display as `VERO` and `FALSO`; English `TRUE`/`FALSE` literals are accepted too. Italian formulas use decimal commas, semicolon argument/reference-union separators, and backslashes between array columns. Error spellings follow Microsoft's Italian help (`#NULLO!`, `#VALORE!`, `#RIF!`, `#NOME?`, `#N/D`, and documented equivalents); error names not documented in Italian remain English. Microsoft's Italian structured-reference examples retain English item tokens such as `#All`, `#Data`, `#Headers`, `#Totals` and `#This Row`, and commas between structured-reference parts, so GridCraft does not translate those tokens.
 
 **Polish** (`FormulaLocale::Pl`, selected by the Polish interface language) follows Polish Excel:
 434 Polish function names (`SUMA`, `JEŻELI`, `WYSZUKAJ.PIONOWO`, `X.WYSZUKAJ`…; the other
