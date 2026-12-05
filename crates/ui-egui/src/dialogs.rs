@@ -8,6 +8,7 @@ use egui::{Color32, Key, Sense, Stroke, StrokeKind, vec2};
 
 use crate::icons::{self, Icon};
 use gridcraft_engine::core::{CellRef, RangeRef};
+use gridcraft_engine::model::Visibility;
 use serde_json::{Map, Value as Json, json};
 
 use crate::SheetApp;
@@ -52,6 +53,7 @@ pub enum Field {
     Password { key: &'static str, label: &'static str },
     Number { key: &'static str, label: &'static str },
     Choice { key: &'static str, label: &'static str, options: Vec<(&'static str, &'static str)> },
+    SheetPicker { key: &'static str, label: &'static str, options: Vec<String> },
     Check { key: &'static str, label: &'static str },
     Note(String),
 }
@@ -139,6 +141,18 @@ impl Dialog {
                     self.values.insert("preset".into(), json!(zoom_preset(value.as_f64().unwrap_or(0.0))));
                 }
                 _ => {}
+            }
+        }
+        if self.name == "unhideSheet"
+            && let Some(selected) = value.as_str()
+            && let Some(options) = self.fields.iter().find_map(|field| match field {
+                Field::SheetPicker { key: picker_key, options, .. } if *picker_key == key => Some(options),
+                _ => None,
+            })
+        {
+            let query = self.search.to_lowercase();
+            if let Some(index) = options.iter().filter(|name| name.to_lowercase().contains(&query)).position(|name| name == selected) {
+                self.list_index = index;
             }
         }
         // Typing a separator in From Clipboard's Other box chooses Other.
@@ -517,16 +531,23 @@ impl Dialog {
             ),
             "unhideSheet" => {
                 let opts: Vec<String> =
-                    p("sheets").as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                    p("sheets").as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_else(|| {
+                        app.session
+                            .active()
+                            .map(|d| {
+                                d.wb.sheets.iter().filter(|sheet| sheet.visibility == Visibility::Hidden).map(|sheet| sheet.name.clone()).collect()
+                            })
+                            .unwrap_or_default()
+                    });
+                if opts.is_empty() {
+                    return None;
+                }
                 let first = opts.first().cloned().unwrap_or_default();
                 let mut d = Dialog::form(
                     "unhideSheet",
                     "Unhide",
                     "sheet.unhide",
-                    vec![
-                        Text { key: "sheet", label: "Unhide sheet:" },
-                        Note(app.ui.language.tr_fill("Hidden: {sheets}", &[("sheets", &opts.join(", "))])),
-                    ],
+                    vec![SheetPicker { key: "sheet", label: "Unhide sheet:", options: opts.clone() }],
                     json!({"sheet": first}),
                 );
                 d.values.insert("sheet".into(), json!(first));
@@ -1209,15 +1230,16 @@ mod tests {
         app.run("home.insertSheet", json!({})).unwrap();
         let unhide = json!({"sheets": ["Sheet2"]});
         assert_eq!(note(&Dialog::open(&mut app, "moveSheet", json!({})).unwrap()), "Sheets: Sheet1, Sheet2");
-        assert_eq!(note(&Dialog::open(&mut app, "unhideSheet", unhide.clone()).unwrap()), "Hidden: Sheet2");
         let it = Language::It;
         app.ui.language = it;
         let moved = note(&Dialog::open(&mut app, "moveSheet", json!({})).unwrap());
         assert_eq!(moved, it.tr("Sheets: {sheets}").replace("{sheets}", "Sheet1, Sheet2"));
         assert!(!moved.starts_with("Sheets"));
-        let hidden = note(&Dialog::open(&mut app, "unhideSheet", unhide).unwrap());
-        assert_eq!(hidden, it.tr("Hidden: {sheets}").replace("{sheets}", "Sheet2"));
-        assert!(!hidden.starts_with("Hidden"));
+        // Unhide lists the hidden sheets in its picker, not in a note that can run wider than the window (#2700).
+        let hidden = Dialog::open(&mut app, "unhideSheet", unhide).unwrap();
+        assert!(note(&hidden).is_empty());
+        let options = hidden.fields.iter().find_map(|f| if let Field::SheetPicker { options, .. } = f { Some(options.clone()) } else { None });
+        assert_eq!(options, Some(vec!["Sheet2".to_string()]));
     }
 
     #[test]
