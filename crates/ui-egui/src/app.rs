@@ -48,6 +48,18 @@ impl SheetApp {
             synthetic_pending: false,
             synthetic_injected_at_pass: None,
             control_rx: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_input: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_changed: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_seen: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_draft: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_seen_draft: None,
             grid: grid::GridState {
                 last_border: "bottom".into(),
                 last_fill: "#FFFF00".into(),
@@ -115,6 +127,9 @@ impl SheetApp {
 
     /// Per-frame logic (control channel, screenshots). Call before `ui`.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        // A completed answer wins over a concurrent forced close; otherwise retire an orphan.
+        self.take_unsaved_changes_dialog(ctx);
+        self.retire_closed_unsaved_prompt(ctx);
         self.ensure_text_width(ctx);
         // A keytip control request lives one frame: the ribbon consumes it during `ui`, and
         // anything that never reached a control (collapsed ribbon, tab switch) is dropped. One
@@ -142,6 +157,8 @@ impl SheetApp {
         // issues the capture command (after every widget, so a command cannot be missed).
         control::drain_screenshots(self, ctx);
         control::poll(self, ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        control::poll_agents(self, ctx);
         // Printing feedback is polled once per frame, here, so hidden windows and logic-only
         // frames still see worker completion. `ui` and the desktop app no longer poll it.
         self.poll_printing(ctx);

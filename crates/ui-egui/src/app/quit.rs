@@ -284,6 +284,22 @@ impl SheetApp {
         }
     }
 
+    /// A forced close can remove the workbook and its window while the question is open. Retire
+    /// that question and continue a pending quit without applying its answer to another workbook.
+    pub(crate) fn retire_closed_unsaved_prompt(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = self.unsaved_prompt.as_ref() else { return };
+        if self.session.documents().iter().any(|doc| doc.uid == prompt.doc) {
+            return;
+        }
+        let quitting = prompt.quitting;
+        self.unsaved_prompt = None;
+        self.framework_dialogs.cancel::<UnsavedChangesDialog>(ctx);
+        let _ = self.framework_dialogs.take::<UnsavedChangesDialog>();
+        if quitting {
+            self.continue_quit(ctx);
+        }
+    }
+
     /// Reads the answer from an open [`UnsavedChangesDialog`] and continues closing or quitting.
     pub(crate) fn take_unsaved_changes_dialog(&mut self, ctx: &egui::Context) {
         let Some(result) = self.framework_dialogs.take::<UnsavedChangesDialog>() else {
@@ -306,6 +322,11 @@ impl SheetApp {
             self.enter_window(w);
         }
         if self.session.active().map(|d| d.uid) != Some(prompt.doc) {
+            // A completed answer for a workbook closed in the same frame cannot apply to the
+            // replacement workbook; a pending quit still needs to ask about what remains.
+            if prompt.quitting && !self.session.documents().iter().any(|doc| doc.uid == prompt.doc) {
+                self.continue_quit(ctx);
+            }
             return;
         }
         if !self.answer_save_changes(answer, prompt.quitting, ctx) {

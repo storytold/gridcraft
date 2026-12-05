@@ -289,6 +289,26 @@ fn quit_asks_about_each_unsaved_workbook_in_its_window_and_cancel_stops() {
 }
 
 #[test]
+fn quit_continues_when_automation_closes_the_prompted_workbook() {
+    let mut desk = Desk::new(true);
+    desk.app.run("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    let first = desk.app.session.active().unwrap().uid;
+    desk.app.run("file.new", json!({})).unwrap();
+    desk.app.run("cell.set", json!({"cell": "A1", "input": "2"})).unwrap();
+    let second = desk.app.session.active().unwrap().uid;
+    desk.frames(3);
+    desk.frame_with(|app, ctx| app.request_quit(ctx));
+    assert!(desk.app.unsaved_prompt.as_ref().is_some_and(|p| p.doc == first && p.quitting));
+    desk.app.run("file.close", json!({"force": true, "document": true})).unwrap();
+    desk.frames(3);
+    assert!(desk.app.unsaved_prompt.as_ref().is_some_and(|p| p.doc == second && p.quitting), "quit asks the remaining workbook");
+    assert!(desk.app.session.active().is_some_and(|doc| doc.uid == second && doc.is_dirty()));
+    let sent = desk.answer(SaveAnswer::Cancel);
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close), "Cancel still stops quit");
+    assert!(desk.app.session.active().is_some_and(|doc| doc.uid == second && doc.is_dirty()));
+}
+
+#[test]
 fn a_quit_question_brings_its_window_to_the_front_from_the_background() {
     // A Dock quit reaches the app while it is behind other apps, hidden or minimized.
     let mut desk = Desk::new(true);
