@@ -675,3 +675,22 @@ fn paste_data_in_the_cell_menu_splits_the_clipboard_text_into_columns_at_the_cel
     assert_eq!(value_at(&h, "C4"), Some(Value::number(1.0)));
     assert_eq!(value_at(&h, "D4"), Some(Value::from("a; b")));
 }
+
+#[test]
+fn paste_special_pastes_text_copied_in_another_program() {
+    // Nothing copied in GridCraft, text copied in another program: OK pastes that text.
+    let (_clipboard, services) = system_clipboard("Name\tQty\nApple\t3");
+    let mut h = harness(services);
+    assert!(h.state().session.clipboard.is_none());
+    h.state_mut().run("selection.set", json!({"cell": "D4"})).unwrap();
+    h.state_mut().open_dialog("pasteSpecial", json!({}));
+    h.run_steps(3);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+    assert!(h.state().message.is_none(), "{:?}", h.state().message);
+    assert_eq!(value_at(&h, "D4"), Some(Value::from("Name")));
+    assert_eq!(value_at(&h, "E4"), Some(Value::from("Qty")));
+    assert_eq!(value_at(&h, "D5"), Some(Value::from("Apple")));
+    assert_eq!(value_at(&h, "E5"), Some(Value::number(3.0)));
+}

@@ -74,6 +74,22 @@ pub(super) fn paste_special(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
             }
         });
     });
+    // Text copied in another program (newer than GridCraft's copy) is pasted instead.
+    if *confirm {
+        match app.paste_special_external(&super::build_params(d)) {
+            Ok(true) => {
+                *confirm = false;
+                *open = false;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                *confirm = false;
+                // Paste Link has no box to clear, so it doesn't stay chosen for the next OK.
+                d.values.remove("link");
+                app.message = Some((lang.tr("Paste Special").into(), lang.tr(&e).into()));
+            }
+        }
+    }
 }
 
 /// Set by the Paste Link access key for the next frame of the dialog, which then pastes.
