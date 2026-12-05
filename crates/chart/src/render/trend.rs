@@ -1,7 +1,7 @@
 use super::frame::{Bx, value_range};
 use super::lines::decimate;
 use super::{
-    ChartKind, Ctx, HAlign, LABEL_SIZE, LineDash, MAX_CATS, MAX_LINE_PTS, MAX_TRENDLINES, Prim, SeriesData, TEXT, TrendlineKind, VAlign,
+    ChartKind, Ctx, HAlign, LABEL_SIZE, LineDash, MAX_LINE_PTS, MAX_POINTS, MAX_TRENDLINES, Prim, SeriesData, TEXT, TrendlineKind, VAlign,
     fit_trendline, moving_average,
 };
 
@@ -23,10 +23,10 @@ fn forecast(v: f64) -> f64 {
 }
 
 /// Most empty category slots a forward forecast may add after `ncat` categories: four times the
-/// data (at least 32), and never past `MAX_CATS` in total. A larger forecast would shrink every
-/// column to nothing.
+/// data (at least 32), and never past `MAX_POINTS` (the most points a series keeps) in total. A
+/// larger forecast would shrink every column to nothing.
 pub(super) fn max_forward_slots(ncat: usize) -> f64 {
-    (ncat.saturating_mul(4).max(32)).min(MAX_CATS.saturating_sub(ncat)) as f64
+    (ncat.saturating_mul(4).max(32)).min(MAX_POINTS.saturating_sub(ncat)) as f64
 }
 
 /// Longest forward forecast among `s`'s regression trendlines.
