@@ -1,9 +1,9 @@
 # gridcraft-pdf
 
-A small PDF 1.7 writer for vector drawing and RGBA images.
+A small PDF 1.7 writer for shaped Arabic text, vector drawing and RGBA images.
 
 Native exports embed an available TrueType font for characters missing from WinAnsi,
-including Romanian letters. The embedded outlines and ToUnicode map preserve both
+including Romanian letters beyond Latin Extended-A. The embedded outlines and ToUnicode map preserve both
 printing and text extraction. Font metrics come from `ttf-parser`. No font files are
 distributed in this repository. The loader checks Windows Arial, Linux Liberation Sans,
 and macOS Arial; `GRIDCRAFT_PDF_FONT_DIR` can supply those font files explicitly.
@@ -13,8 +13,8 @@ remains; that fallback does not cover every Unicode character.
 
 ## Installed workbook fonts
 Native spreadsheet printing resolves the workbook's family name and bold/italic style against
-installed standalone TrueType files. Supported faces are embedded for all characters, and
-layout uses their advance widths. The lookup reads internal family names from system/user
+installed standalone TrueType files. Supported glyphs use that face and its advances.
+Arabic text uses the shaped Arabic path when available. The lookup reads internal family names from system/user
 font folders and `GRIDCRAFT_PDF_FONT_DIR`; it does not construct paths from workbook names.
 The explicit directory override is searched before system/user roots. Missing Unicode glyphs
 use a fallback matching the selected face's bold/italic style. Glyph metrics and missing-glyph
@@ -27,7 +27,9 @@ per document; further characters use the existing fallback path.
 No installed font bytes are added to this repository. Faces must permit outline embedding.
 The native resolver currently supports at most 32 named faces per process, up to 16 MiB per
 file. TrueType collections, CFF outlines and variable-font instance selection are not yet
-supported. Missing/unsupported faces and WASM retain the standard-family fallback.
+supported. Missing or unsupported faces and WASM can use the standard-family fallback.
+The standard Type1 fonts and the Adobe-GB1 fallback are not embedded, so output that
+uses these resources can fail a PDF/A font-embedding check.
 
 Named-font loading does not hold the shared font-cache lock during filesystem access.
 Up to 256 missing family/style combinations are cached for the process lifetime,

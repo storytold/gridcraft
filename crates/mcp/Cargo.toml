@@ -9,6 +9,17 @@ description = "GridCraft MCP server: JSON-RPC 2.0 over stdio, driving a running 
 workspace = true
 
 [dependencies]
+craft-mcp-server = { workspace = true }
+# The ArtCraft Launcher's switch, the connection file and the live client (`agents`), and the
+# challenge handshake's proofs (`security`): plain `mcp` finds the open window with them.
+craft-control = { workspace = true, features = ["agents"] }
+craft-automation = { workspace = true, features = ["agents"] }
 gridcraft-engine = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
+
+[dev-dependencies]
+# The framework's control server, which the desktop app's agent link runs, for the window tests.
+craft-automation = { workspace = true, features = ["agents", "ui"] }
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+egui = { workspace = true }

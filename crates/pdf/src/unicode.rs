@@ -164,10 +164,16 @@ fn scan_fonts(dirs: Vec<std::path::PathBuf>) -> Vec<CatalogFace> {
 /// Reject oversized font files before allocating their contents.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_font(path: &std::path::Path) -> Option<Vec<u8>> {
-    if !std::fs::metadata(path).is_ok_and(|m| m.len() <= 16 * 1024 * 1024) {
+    use std::io::Read as _;
+    const MAX_FONT_BYTES: u64 = 16 * 1024 * 1024;
+    let file = std::fs::File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_FONT_BYTES {
         return None;
     }
-    std::fs::read(path).ok()
+    let mut bytes = Vec::new();
+    file.take(MAX_FONT_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_FONT_BYTES).then_some(bytes)
 }
 
 /// Require TrueType outlines and permission to embed them in printable documents.
@@ -231,20 +237,9 @@ fn load() -> [Option<Arc<UnicodeFont>>; 4] {
         for dir in &dirs {
             for name in names[style] {
                 let path = dir.join(name);
-                // Bound allocations before reading a font supplied by the environment.
-                if !std::fs::metadata(&path).is_ok_and(|m| m.len() <= 16 * 1024 * 1024) {
-                    continue;
-                }
-                let Ok(bytes) = std::fs::read(path) else { continue };
+                let Some(bytes) = read_font(&path) else { continue };
                 let Ok(face) = ttf_parser::Face::parse(&bytes, 0) else { continue };
-                if face.tables().glyf.is_some()
-                    && face.glyph_index('ă').is_some()
-                    && face.is_outline_embedding_allowed()
-                    && matches!(
-                        face.permissions(),
-                        Some(ttf_parser::Permissions::Installable | ttf_parser::Permissions::PreviewAndPrint | ttf_parser::Permissions::Editable)
-                    )
-                {
+                if embeddable(&face) && face.glyph_index('ă').is_some() {
                     return Some(Arc::new(UnicodeFont::new(bytes)));
                 }
             }
@@ -291,8 +286,8 @@ impl UnicodeFont {
     }
 
     /// Seven consecutive objects: Type0, descendant, descriptor, file, widths, ToUnicode, CID-to-glyph map.
-    pub(super) fn objects(&self, id: u32, glyphs: &BTreeMap<u16, char>) -> Vec<(u32, Vec<u8>)> {
-        let Some(face) = self.face() else { return Vec::new() };
+    pub(super) fn write_objects(&self, out: &mut craft_pdf::classic::Writer, id: u32, glyphs: &BTreeMap<u16, char>) -> Result<(), super::Error> {
+        let face = self.face().ok_or_else(|| super::Error("Invalid embedded PDF font".into()))?;
         let name = face
             .names()
             .into_iter()
@@ -331,24 +326,20 @@ impl UnicodeFont {
         }
         w.push(']');
         cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
-        vec![
-            (id, format!("<< /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /Identity-H /DescendantFonts [{cid} 0 R] /ToUnicode {unicode} 0 R >>").into_bytes()),
-            (cid, format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {desc} 0 R /CIDToGIDMap {gid_map} 0 R /W {widths} 0 R >>").into_bytes()),
-            (desc, format!("<< /Type /FontDescriptor /FontName /{name} /Flags 32 /FontBBox [{} {} {} {}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV 80 /FontFile2 {file} 0 R >>",metric(bbox.x_min),metric(bbox.y_min),metric(bbox.x_max),metric(bbox.y_max),face.italic_angle(),metric(face.ascender()),metric(face.descender()),metric(face.capital_height().unwrap_or(face.ascender()))).into_bytes()),
-            (file, stream(&self.bytes, &format!(" /Length1 {}",self.bytes.len()))),
-            (widths, w.into_bytes()),
-            (unicode, stream(cmap.as_bytes(), "")),
-            (gid_map, stream(&gids, "")),
-        ]
+        out.object(
+            id,
+            &format!(
+                "<< /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /Identity-H /DescendantFonts [{cid} 0 R] /ToUnicode {unicode} 0 R >>"
+            ),
+        )?;
+        out.object(cid, &format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {desc} 0 R /CIDToGIDMap {gid_map} 0 R /W {widths} 0 R >>"))?;
+        out.object(desc, &format!("<< /Type /FontDescriptor /FontName /{name} /Flags 32 /FontBBox [{} {} {} {}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV 80 /FontFile2 {file} 0 R >>", metric(bbox.x_min), metric(bbox.y_min), metric(bbox.x_max), metric(bbox.y_max), face.italic_angle(), metric(face.ascender()), metric(face.descender()), metric(face.capital_height().unwrap_or(face.ascender()))))?;
+        out.stream(file, &format!("/Length1 {}", self.bytes.len()), &self.bytes)?;
+        out.object(widths, &w)?;
+        out.stream(unicode, "", cmap.as_bytes())?;
+        out.stream(gid_map, "", &gids)?;
+        Ok(())
     }
-}
-
-/// Serialize a PDF stream with byte-accurate length and optional dictionary entries.
-fn stream(bytes: &[u8], extra: &str) -> Vec<u8> {
-    let mut out = format!("<< /Length {}{extra} >>\nstream\n", bytes.len()).into_bytes();
-    out.extend_from_slice(bytes);
-    out.extend_from_slice(b"\nendstream");
-    out
 }
 
 #[cfg(test)]

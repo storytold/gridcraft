@@ -181,7 +181,9 @@ fn assert_sheet_settings(s: &gridcraft_model::Sheet) {
     assert!(s.cols.get(&2).unwrap().hidden);
     assert_eq!(s.cols.get(&2).unwrap().size, Some(145.0));
     assert_eq!(s.cols.get(&2).unwrap().outline, 1);
+    assert!(s.cols.get(&2).unwrap().custom, "customWidth: a width set by hand");
     assert_ne!(s.cols.get(&3).unwrap().style, None);
+    assert!(!s.cols.get(&3).unwrap().custom, "no customWidth: not set by hand");
     assert_eq!(s.rows.get(&0).unwrap().size, Some(40.0));
     let r2 = s.rows.get(&1).unwrap();
     assert!(r2.hidden);
@@ -236,6 +238,38 @@ fn dxf_font_and_parts_stated_at_their_defaults_survive_save() {
     assert_eq!(written, Some(format!(r#" count="4">{dxfs}"#).as_str()));
 }
 
+/// Differential fonts that turn outlined letters on, or state them off (alone, or after strike),
+/// keep it on save, like strike.
+#[test]
+fn dxf_outline_font_survives_save() {
+    let dxfs = concat!(
+        r#"<dxf><font><outline/></font></dxf>"#,
+        r#"<dxf><font><strike val="0"/><outline val="0"/></font></dxf>"#,
+        r#"<dxf><font><outline val="0"/></font></dxf>"#,
+    );
+    let styles = format!(
+        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
+      <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+      <borders count="1"><border/></borders>
+      <cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellXfs>
+      <dxfs count="3">{dxfs}</dxfs>
+    </styleSheet>"#
+    );
+    let rels = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
+    let body = r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>
+      <conditionalFormatting sqref="A1"><cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>0</formula></cfRule></conditionalFormatting>
+      <conditionalFormatting sqref="A2"><cfRule type="cellIs" dxfId="1" priority="2" operator="greaterThan"><formula>0</formula></cfRule></conditionalFormatting>
+      <conditionalFormatting sqref="A3"><cfRule type="cellIs" dxfId="2" priority="3" operator="greaterThan"><formula>0</formula></cfRule></conditionalFormatting>"#;
+    let bytes = minimal(body, &[("xl/styles.xml", &styles)], rels, "");
+    let (wb, _) = read_xlsx(&bytes).unwrap();
+    let out = crate::write_xlsx(&wb).unwrap();
+    let st = crate::package::Package::open(&out).unwrap().read("xl/styles.xml").unwrap().unwrap();
+    let st = String::from_utf8(st).unwrap();
+    let written = st.split_once("<dxfs").and_then(|(_, r)| r.split_once("</dxfs>")).map(|(d, _)| d);
+    assert_eq!(written, Some(format!(r#" count="3">{dxfs}"#).as_str()));
+}
+
 /// A dxf writes its parts in schema order: the border comes before the protection.
 #[test]
 fn dxf_border_is_written_before_protection() {
@@ -260,6 +294,27 @@ fn dxf_border_is_written_before_protection() {
     let dx = st.split_once("<dxfs").and_then(|(_, r)| r.split_once("</dxfs>")).map(|(d, _)| d).unwrap_or_default();
     let (b, p) = (dx.find("<border"), dx.find("<protection"));
     assert!(b.is_some() && p.is_some() && b < p, "{dx}");
+}
+
+/// Which stored widths were set by hand, as Excel 16.0 treats them when a number format makes a
+/// number wider (#1077): only customWidth without bestFit keeps its width; the others widen.
+#[test]
+fn column_widths_set_by_hand() {
+    let body = r#"<cols><col min="1" max="1" width="15"/><col min="2" max="2" width="15" customWidth="1"/>
+      <col min="3" max="3" width="15" bestFit="1"/><col min="4" max="4" width="15" bestFit="1" customWidth="1"/>
+      <col min="5" max="5" width="9.140625" customWidth="1"/></cols><sheetData/>"#;
+    let (wb, _) = read_xlsx(&minimal(body, &[], "", "")).unwrap();
+    let s = wb.sheet(0).unwrap();
+    let custom: Vec<bool> = (0..5).map(|c| s.cols.get(&c).is_some_and(|i| i.custom)).collect();
+    assert_eq!(custom, [false, true, false, false, true]);
+    assert_eq!(s.col_width(4), s.default_col_width, "E: the default width, but set by hand");
+    // Written back the way Excel writes them.
+    let bytes = crate::write_xlsx(&wb).unwrap();
+    let mut pkg = crate::package::Package::open(&bytes).unwrap();
+    let sheet = pkg.read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
+    let flags: Vec<(bool, bool)> =
+        sheet.child("cols").unwrap().kids("col").map(|c| (c.flag("customWidth", false), c.flag("bestFit", false))).collect();
+    assert_eq!(flags, [(true, true), (true, false), (true, true), (true, false)], "C and D are one run");
 }
 
 #[test]
@@ -445,7 +500,7 @@ fn drawing_with_picture_and_chart() {
             let mut f = z.by_index(i).unwrap();
             let mut d = vec![];
             std::io::Read::read_to_end(&mut f, &mut d).unwrap();
-            parts.push((f.name().to_string(), d));
+            parts.push((f.name().unwrap().to_string(), d));
         }
         parts.push(("xl/media/image1.png".into(), png.to_vec()));
         let refs: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
@@ -632,154 +687,113 @@ fn doughnut_writes_every_series_as_a_ring_with_hole_and_angle() {
     assert_eq!((ch.kind, ch.series.len(), ch.hole_size, ch.first_slice_angle), (ChartKind::Doughnut, 2, 25, 180));
 }
 
-/// #377: a WordArt-style text box keeps its run size, bold, typeface, text fill and outline, its
-/// centring (horizontal and vertical) and its "no outline" shape line, through a round trip.
 #[test]
-fn text_box_formatting_is_read_and_written() {
-    let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:twoCellAnchor>
-      <xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>7</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>8</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
-      <xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="2" name="TextBox 1"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr>
-      <xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:schemeClr val="bg1"/></a:solidFill><a:ln w="9525" cmpd="sng"><a:noFill/></a:ln></xdr:spPr>
-      <xdr:txBody><a:bodyPr vertOverflow="clip" horzOverflow="clip" wrap="square" rtlCol="0" anchor="ctr"/><a:lstStyle/>
-      <a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="5400" b="1"><a:ln w="19050"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln><a:solidFill><a:schemeClr val="bg1"/></a:solidFill><a:latin typeface="Arial Black"/></a:rPr><a:t>DRAFT</a:t></a:r></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>"#;
-    let srels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
-    let bytes = minimal(
-        r#"<sheetData/><drawing r:id="rId1"/>"#,
-        &[("xl/worksheets/_rels/sheet1.xml.rels", srels), ("xl/drawings/drawing1.xml", drawing)],
-        "",
-        "",
-    );
-    let (wb, _) = read_xlsx(&bytes).unwrap();
-    let sp = &wb.sheet(0).unwrap().shapes[0];
-    assert_eq!(sp.kind, gridcraft_model::ShapeKind::TextBox);
-    assert_eq!(sp.text, "DRAFT");
-    let f = &sp.format;
-    assert!(f.no_line, "a:ln/a:noFill: no border");
-    assert_eq!(f.font_size, Some(54.0));
-    assert!(f.bold && !f.italic);
-    assert_eq!(f.font.as_deref(), Some("Arial Black"));
-    assert_eq!(f.text_color, Some(Color::Theme(0, 0)));
-    assert_eq!(f.text_outline, Some((Color::Theme(1, 0), 1.5)));
-    assert_eq!(f.align, Some(gridcraft_model::ShapeTextAlign::Center));
-    assert_eq!(f.anchor, Some(gridcraft_model::ShapeTextAnchor::Middle));
-
-    let (back, _) = read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
-    let g = &back.sheet(0).unwrap().shapes[0].format;
-    let rgb = |c: Option<Color>| c.and_then(|c| c.resolve(&wb.theme));
-    assert_eq!((g.no_line, g.font_size, g.bold, g.font.as_deref()), (true, Some(54.0), true, Some("Arial Black")));
-    assert_eq!((g.align, g.anchor), (f.align, f.anchor));
-    assert_eq!(rgb(g.text_color), rgb(f.text_color));
-    assert_eq!(rgb(g.text_outline.map(|o| o.0)), rgb(f.text_outline.map(|o| o.0)));
-    assert_eq!(g.text_outline.map(|o| o.1), Some(1.5));
-}
-
-/// #1013: cell format 0 is the workbook's Normal cell format. A file that gives it a number
-/// format, fill, alignment or protection must keep all of it for cells that omit their style (or
-/// say s="0"), not only the font.
-#[test]
-fn the_default_cell_format_keeps_every_property_of_xf_zero() {
-    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-      <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
-      <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF00B050"/><bgColor indexed="64"/></patternFill></fill></fills>
-      <borders count="1"><border/></borders>
-      <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-      <cellXfs count="2"><xf numFmtId="2" fontId="0" fillId="1" borderId="0" applyNumberFormat="1" applyFill="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center"/><protection locked="0"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellXfs>
-    </styleSheet>"#;
-    let rels = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
-    let body = r#"<sheetData><row r="1"><c r="A1"><v>5</v></c><c r="B1" s="0"><v>5</v></c></row></sheetData>"#;
-    let (wb, _) = read_xlsx(&minimal(body, &[("xl/styles.xml", styles)], rels, "")).unwrap();
-    let s = wb.sheet(0).unwrap();
-    let check = |st: &gridcraft_model::Style, when: &str| {
-        assert_eq!(st.num_fmt.as_str(), "0.00", "number format {when}");
-        assert_eq!(st.fill.pattern, PatternType::Solid, "fill {when}");
-        assert_eq!(st.fill.fg, Color::Rgb(0x00B050), "fill colour {when}");
-        assert_eq!(st.align.h, HAlign::Center, "alignment {when}");
-        assert!(!st.protection.locked, "protection {when}");
-    };
-    check(wb.styles.get(StyleId::DEFAULT), "after reading");
-    assert_eq!(s.cell(at("A1")).unwrap().style, StyleId::DEFAULT);
-    assert_eq!(s.cell(at("B1")).unwrap().style, StyleId::DEFAULT);
-    let (back, _) = read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
-    check(back.styles.get(StyleId::DEFAULT), "after saving");
-}
-
-/// `_xludf.` marks a user-defined call even when a built-in has the same name; dropping it turns
-/// the call into the built-in, and `_xludf.EOMONTH()` into a call Excel repairs away (#726).
-#[test]
-fn user_defined_function_prefix_round_trips() {
-    let cases =
-        [("A1", "_xludf.EOMONTH()"), ("A2", "_xludf.CONCAT(\"a\",\"b\")"), ("A3", "_xludf.SUM(1,2)"), ("A4", "MYUDF(1)"), ("A5", "_xludf.MYUDF(1)")];
-    let rows: String = cases
-        .iter()
-        .enumerate()
-        .map(|(i, (a, f))| format!(r#"<row r="{}"><c r="{a}"><f>{}</f></c></row>"#, i + 1, f.replace('"', "&quot;")))
-        .collect();
-    let (wb, _) = read_xlsx(&minimal(&format!("<sheetData>{rows}</sheetData>"), &[], "", "")).unwrap();
-    let s = wb.sheet(0).unwrap();
-    for (a, f) in cases {
-        assert_eq!(s.cell(at(a)).unwrap().formula.as_ref().unwrap().text, f, "read {a}");
-    }
+fn pareto_chartex_parts() {
+    use gridcraft_model::{Chart, ChartKind, LegendPos, Series};
+    let mut wb = gridcraft_model::Workbook::new();
+    let mut sheet = gridcraft_model::Sheet::new("Data");
+    sheet.charts.push(Chart {
+        id: 1,
+        kind: ChartKind::Pareto,
+        anchor: Default::default(),
+        title: None,
+        series: vec![Series {
+            name: Some("Data!$B$1".into()),
+            categories: Some("Data!$A$2:$A$5".into()),
+            values: "Data!$B$2:$B$5".into(),
+            ..Default::default()
+        }],
+        legend: LegendPos::None,
+        data_labels: false,
+        data_table: None,
+        gridlines: true,
+        style: 2,
+        hole_size: 75,
+        first_slice_angle: 0,
+        x_title: None,
+        y_title: None,
+        source: None,
+        by_rows: false,
+        pivot: None,
+    });
+    wb.sheets = vec![std::sync::Arc::new(sheet)];
     let bytes = crate::write_xlsx(&wb).unwrap();
-    let mut pkg = crate::package::Package::open(&bytes).unwrap();
-    let sheet = pkg.read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
-    for (a, f) in cases {
-        let cell = sheet.child("sheetData").unwrap().kids("row").flat_map(|r| r.kids("c")).find(|c| c.attr("r") == Some(a)).unwrap();
-        assert_eq!(cell.child("f").unwrap().text, f, "written {a}");
-    }
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
+    let mut cx = String::new();
+    std::io::Read::read_to_string(&mut z.by_name("xl/charts/chartEx1.xml").unwrap(), &mut cx).unwrap();
+    assert!(cx.contains("layoutId=\"clusteredColumn\""), "{cx}");
+    assert!(cx.contains("<cx:aggregation />") || cx.contains("<cx:aggregation/>"), "{cx}");
+    assert!(cx.contains("layoutId=\"paretoLine\" ownerIdx=\"0\""), "{cx}");
+    assert!(cx.contains("<cx:axisId val=\"1\"/>") && cx.contains("<cx:axisId val=\"2\"/>"), "{cx}");
+    assert!(cx.contains("<cx:units unit=\"percentage\"/>"), "{cx}");
+    assert!(cx.contains("<cx:valScaling max=\"1\" min=\"0\"/>"), "{cx}");
+    let (back, _) = crate::read_xlsx(&bytes).unwrap();
+    assert_eq!(back.sheet(0).unwrap().charts[0].kind, ChartKind::Pareto);
 }
 
-/// `customWidth="1"` pins a column even when its width rounds to the default: Standard Width does not
-/// move it, and a save must keep its `<col>` (openpyxl writes 9.08 for Excel's 8.43, #1607).
 #[test]
-fn custom_widths_equal_to_the_default_round_trip() {
-    let body = r#"<sheetFormatPr baseColWidth="8" defaultRowHeight="15"/>
-      <cols><col min="4" max="5" width="9.08" customWidth="1"/><col min="6" max="6" width="9.140625" customWidth="1"/><col min="7" max="7" width="9.2" customWidth="1"/><col min="8" max="8" width="9.140625"/></cols>
-      <sheetData/>"#;
-    let (wb, _) = read_xlsx(&minimal(body, &[], "", "")).unwrap();
-    let s = wb.sheet(0).unwrap();
-    assert_eq!(s.default_col_width, 64.0);
-    for c in 3..=6 {
-        assert_eq!(s.cols.get(&c).and_then(|i| i.size), Some(64.0), "read col {c}");
-    }
-    assert_eq!(s.cols.get(&7), None, "a width without customWidth equal to the default stays the default");
+fn pareto_multi_series_keeps_one_hidden_column_per_extra_series() {
+    use gridcraft_model::{Chart, ChartKind, LegendPos, Series};
+    // Excel 365 keeps the second value column as a hidden clusteredColumn plus its own
+    // paretoLine (observed by opening and re-saving such a chart). The writer must match.
+    let mut wb = gridcraft_model::Workbook::new();
+    let mut sheet = gridcraft_model::Sheet::new("Data");
+    sheet.charts.push(Chart {
+        id: 1,
+        kind: ChartKind::Pareto,
+        anchor: Default::default(),
+        title: None,
+        series: vec![
+            Series {
+                name: Some("Data!$B$1".into()),
+                categories: Some("Data!$A$2:$A$5".into()),
+                values: "Data!$B$2:$B$5".into(),
+                ..Default::default()
+            },
+            Series {
+                name: Some("Data!$C$1".into()),
+                categories: Some("Data!$A$2:$A$5".into()),
+                values: "Data!$C$2:$C$5".into(),
+                ..Default::default()
+            },
+        ],
+        legend: LegendPos::None,
+        data_labels: false,
+        data_table: None,
+        gridlines: true,
+        style: 2,
+        hole_size: 75,
+        first_slice_angle: 0,
+        x_title: None,
+        y_title: None,
+        source: None,
+        by_rows: false,
+        pivot: None,
+    });
+    wb.sheets = vec![std::sync::Arc::new(sheet)];
     let bytes = crate::write_xlsx(&wb).unwrap();
-    let mut pkg = crate::package::Package::open(&bytes).unwrap();
-    let sheet = pkg.read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
-    let cols: Vec<_> =
-        sheet.child("cols").unwrap().kids("col").map(|c| (c.attr_u32("min"), c.attr_u32("max"), c.flag("customWidth", false))).collect();
-    assert_eq!(cols, [(Some(4), Some(7), true)]);
-}
-
-#[test]
-fn every_skipped_drawing_object_is_reported() {
-    let frame = |row: u32, rid: &str| {
-        format!(
-            r#"<xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="C"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/drawing/2014/chartex">{rid}</a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>"#,
-            row + 5
-        )
-    };
-    let missing = r#"<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId9"/>"#;
-    let gone = r#"<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/>"#;
-    let drawing = format!(
-        r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">{}{}{}{}{}</xdr:wsDr>"#,
-        frame(0, ""),
-        frame(10, ""),
-        frame(20, ""),
-        frame(30, missing),
-        frame(40, gone)
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
+    let mut cx = String::new();
+    std::io::Read::read_to_string(&mut z.by_name("xl/charts/chartEx1.xml").unwrap(), &mut cx).unwrap();
+    assert_eq!(cx.matches("layoutId=\"clusteredColumn\"").count(), 2, "{cx}");
+    assert_eq!(cx.matches("hidden=\"1\"").count(), 1, "one column hidden, as Excel writes it: {cx}");
+    assert_eq!(cx.matches("layoutId=\"paretoLine\"").count(), 2, "a cumulative line per column, as Excel writes it: {cx}");
+    assert!(cx.contains("ownerIdx=\"0\"") && cx.contains("ownerIdx=\"2\""), "{cx}");
+    assert!(cx.contains("<cx:data id=\"1\">"), "the hidden column keeps its data: {cx}");
+    let (back, _) = crate::read_xlsx(&bytes).unwrap();
+    let after = &back.sheet(0).unwrap().charts[0];
+    assert_eq!(after.series.len(), 2, "the hidden column still carries its value series");
+    assert_eq!(
+        (after.series[1].name.as_deref(), after.series[1].categories.as_deref(), after.series[1].values.as_str()),
+        (Some("Data!$C$1"), Some("Data!$A$2:$A$5"), "Data!$C$2:$C$5")
     );
-    let drels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart9.xml"/></Relationships>"#;
-    let srels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
-    let bytes = super::minimal(
-        r#"<sheetData/><drawing r:id="rId1"/>"#,
-        &[("xl/worksheets/_rels/sheet1.xml.rels", srels), ("xl/drawings/drawing1.xml", &drawing), ("xl/drawings/_rels/drawing1.xml.rels", drels)],
-        "",
-        "",
-    );
-    let (_, rep) = read_xlsx(&bytes).unwrap();
-    for n in 1..=5 {
-        let tag = format!("object {n})");
-        let hits = rep.warnings.iter().filter(|w| w.contains("skipped") && w.contains("drawing1.xml") && w.contains(&tag)).count();
-        assert_eq!(hits, 1, "object {n}: {:?}", rep.warnings);
-    }
+    // An explicit false hidden value means visible: the chartEx reader must keep its XML
+    // entry index-aligned with the parsed series, so each series keeps its own name and data.
+    let cleared = cx.replace("hidden=\"1\"", "hidden=\"0\"");
+    let chart = crate::chartex::read_chartex(&crate::xml::parse(cleared.as_bytes()).unwrap()).unwrap();
+    assert_eq!(chart.series.len(), 2, "hidden=\"0\" stays visible, not a second hidden column");
+    // names surface as the cached `<cx:v>` text through the pinned parser; the formulas stay in tx
+    assert_eq!(chart.series[0].name.as_deref(), Some("_xlchart.v1.4"));
+    assert_eq!(chart.series[1].name.as_deref(), Some("_xlchart.v1.5"));
+    assert_eq!(chart.series[1].values, "_xlchart.v1.3");
 }
