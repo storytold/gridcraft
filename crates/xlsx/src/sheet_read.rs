@@ -1187,6 +1187,8 @@ fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, cf_kept_cells: &mut u64
             }
         }
     }
+    // what the writer compares against: raw x14 settings are written back only while no rule changed
+    sheet.cf_fingerprint = gridcraft_model::SheetFingerprint(Some(gridcraft_model::cf_fingerprint(sheet)));
 }
 
 #[cfg(test)]

@@ -1137,6 +1137,25 @@ fn x14_conditional_formats_are_read() {
     assert_eq!(rep.warnings.iter().filter(|w| w.contains("conditional format")).count(), 2, "{:?}", rep.warnings);
 }
 
+/// x14 settings the model does not hold (a bar's lengths and gradient, an icon set that exists only in
+/// the 2010 extension list) are written back as the file had them while the sheet's rules are unchanged;
+/// once a rule changes, the model's own form is written instead, so nothing stale survives.
+#[test]
+fn x14_settings_survive_a_save_until_the_rule_changes() {
+    let (mut wb, _) = read_xlsx(&super::minimal(X14_CF_SHEET, &[], "", "")).unwrap();
+    let bytes = write_xlsx(&wb).unwrap();
+    let (xml, _) = sheet1_xml(&bytes);
+    assert!(xml.contains(r#"<x14:dataBar minLength="0" maxLength="100" gradient="0">"#), "{xml}");
+    assert!(xml.contains(r#"<x14:cfRule type="iconSet" priority="4" id="{00000000-0000-0000-0000-000000000003}">"#), "{xml}");
+    assert!(xml.contains("<xm:sqref>D1:D3</xm:sqref>"), "{xml}");
+    assert!(xml.contains(r#"<x14:id>{00000000-0000-0000-0000-00000000000A}</x14:id>"#), "the bar links to its kept rule: {xml}");
+    wb.sheet_mut(0).unwrap().cond_formats.retain(|cf| cf.priority != 2);
+    let bytes = write_xlsx(&wb).unwrap();
+    let (xml, _) = sheet1_xml(&bytes);
+    assert!(!xml.contains("minLength=\"0\""), "a changed sheet carries none of the file's raw x14 settings: {xml}");
+    assert!(!xml.contains("D1:D3"), "{xml}");
+}
+
 /// A rule referring to another sheet is written in the x14 extension (as the LibreOffice-saved
 /// file that motivated this places it), ahead of the sparklines in the one `extLst`; other rules
 /// stay in the main section, and so does a rule with a 3-D span, which MS-XLSX 2.6.27 forbids in

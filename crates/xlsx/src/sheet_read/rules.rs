@@ -166,21 +166,32 @@ pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept_cell
             let ty = r.attr("type").unwrap_or("");
             let linked = r.attr("id").and_then(|id| cx.cf_ext_ids.iter().find(|(i, _)| i == id.trim())).map(|(_, n)| *n);
             if let Some(n) = linked {
-                match (sheet.cond_formats.get_mut(n), r.child("dataBar")) {
+                // What the model does not hold (borders, lengths, axis positions, negative colours, custom
+                // icons) stays with the sheet as the file wrote it (`Sheet::x14_cf_rules`): rendering is still
+                // approximate, but a save keeps these settings until the rule itself changes.
+                let unmodelled = match (sheet.cond_formats.get_mut(n), r.child("dataBar")) {
                     (Some(CondFormat { rule: CfRule::DataBar { gradient, .. }, .. }), Some(db)) => {
                         *gradient = db.flag("gradient", true);
-                        // Only the fill style is modelled, with negatives in the bar's colour and no axis;
-                        // borders, lengths, other axis positions or negative colours are lost.
                         let modelled = |k: &str, v: &str| {
                             k == "gradient"
                                 || (k == "axisPosition" && v == "none")
                                 || (k == "negativeBarColorSameAsPositive" && matches!(v, "1" | "true"))
                         };
-                        if db.attrs.iter().any(|(k, v)| !modelled(k, v)) || db.children.iter().any(|k| k.name != "cfvo") {
-                            cx.warn(format!("Excel 2010 conditional format extension \"{ty}\" was partly skipped (only its solid fill is kept)"));
+                        let unmodelled = db.attrs.iter().any(|(k, v)| !modelled(k, v)) || db.children.iter().any(|k| k.name != "cfvo");
+                        if unmodelled {
+                            cx.warn(format!(
+                                "Excel 2010 conditional format extension \"{ty}\" is drawn approximately (its other settings are kept on save)"
+                            ));
                         }
+                        unmodelled
                     }
-                    _ => cx.warn(format!("Excel 2010 conditional format extension \"{ty}\" was skipped")),
+                    _ => {
+                        cx.warn(format!("Excel 2010 conditional format extension \"{ty}\" is drawn approximately (kept on save)"));
+                        true
+                    }
+                };
+                if unmodelled && let Some(id) = r.attr("id").map(|i| i.trim().to_string()).filter(|i| !i.is_empty()) {
+                    sheet.x14_cf_rules.push((n, gridcraft_model::X14Kept { id, xml: crate::x14raw::element_xml(r) }));
                 }
                 continue;
             }
@@ -204,7 +215,10 @@ pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept_cell
                     | "timePeriod"
             );
             if !supported {
-                cx.warn(format!("Excel 2010 conditional format extension \"{ty}\" was skipped"));
+                cx.warn(format!("Excel 2010 conditional format extension \"{ty}\" is drawn approximately (kept on save)"));
+                if let Some(sq) = cf.child("sqref").map(|q| q.text.trim().to_string()).filter(|q| !q.is_empty()) {
+                    sheet.x14_cf_extra.push((sq, crate::x14raw::element_xml(r)));
+                }
                 continue;
             }
             let style = Box::new(r.child("dxf").map(|x| crate::styles::read_x14_dxf(x, &cx.palette, &cx.num_fmts)).unwrap_or_default());
