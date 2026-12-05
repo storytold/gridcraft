@@ -135,6 +135,15 @@ fn a_pie_of_slices_too_thin_to_draw_alone_still_closes() {
 }
 
 #[test]
+fn thin_pie_slices_with_visible_arcs_are_drawn() {
+    let d = data(vec![series("P", &vec![1.0; 100_000], BLUE, ChartKind::Pie)]);
+    // At this chart size each slice reaches a full unit of outer arc despite its small angle.
+    let prims = render(&plain(ChartKind::Pie), &d, 40_000.0, 40_000.0, &ApproxMeasure);
+    let cover: f64 = prims.iter().filter_map(|p| if let Prim::Wedge { a0, a1, .. } = p { Some(f64::from(a1 - a0)) } else { None }).sum();
+    assert!((cover - std::f64::consts::TAU).abs() < 0.01, "the slices cover {cover} radians");
+}
+
+#[test]
 fn merged_shapes_keep_the_picture_with_fewer_shapes() {
     let n = 5_000;
     let wave = |j: usize, k: f64| 50.0 + 20.0 * (j as f64 / 300.0).sin() + k;

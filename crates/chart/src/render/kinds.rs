@@ -380,6 +380,8 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
 
 // ---------------------------------------------------------------- pie, doughnut, sunburst
 
+const MIN_SLICE_SWEEP: f32 = 1e-4;
+
 /// At most `cap` of the largest values, in category order. When a ring has more categories than
 /// its share of the wedge budget allows, the big slices survive rather than the first ones.
 fn largest_slices(vals: &[f64], cap: usize) -> Vec<(usize, f64)> {
@@ -405,9 +407,6 @@ struct Ring {
 /// A wedge of `ring`, split at 12 o'clock when it crosses the end of the circle.
 fn wedge(ctx: &mut Ctx, ring: &Ring, a0: f32, sweep: f32, fill: Rgba) {
     let Ring { cx, cy, outer, inner, stroke } = *ring;
-    if sweep <= 1e-4 {
-        return;
-    }
     // A slice that starts past 12 o'clock still has to be split against 12 o'clock, not against
     // its unwrapped start: otherwise the half after TAU is drawn from 0 over its neighbours.
     let a0 = a0.rem_euclid(TAU);
@@ -463,13 +462,16 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
     let mut thin: Option<(f32, f32, usize, f64)> = None;
     let thin_ring = Ring { stroke: None, ..ring };
     let draw_thin = |ctx: &mut Ctx, t: Option<(f32, f32, usize, f64)>| {
-        if let Some((a0, sweep, j, _)) = t {
+        // Even a small angle can span a pixel at a large radius.
+        if let Some((a0, sweep, j, _)) = t
+            && (sweep > MIN_SLICE_SWEEP || sweep * r >= 1.0)
+        {
             wedge(ctx, &thin_ring, a0, sweep, point_color(data, j));
         }
     };
     for (j, v) in vals.iter().enumerate() {
         let sweep = (*v / total) as f32 * TAU;
-        if sweep <= 1e-4 {
+        if sweep <= MIN_SLICE_SWEEP {
             if sweep > 0.0 {
                 let t = thin.get_or_insert((a, 0.0, j, *v));
                 t.1 += sweep;
@@ -558,7 +560,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
         let mut a = start;
         for (j, v) in slices {
             let sweep = (v / total) as f32 * TAU;
-            if sweep > 1e-4 {
+            if sweep > MIN_SLICE_SWEEP {
                 let fill = point_color(data, j);
                 wedge(ctx, &ring, a, sweep, fill);
                 if chart.data_labels && n <= MAX_LABELS {
