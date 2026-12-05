@@ -85,6 +85,35 @@ pub struct PreservedChart {
     pub parts: Vec<PreservedPart>,
 }
 
+/// The XLSX custom table styles and the original formatting they refer to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PreservedTableStyles {
+    pub default_table: Option<String>,
+    pub default_pivot: Option<String>,
+    pub styles: Vec<PreservedTableStyle>,
+    /// XML for each referenced differential format, with its resolved number format if stated.
+    pub dxfs: Vec<(String, Option<crate::NumFmt>)>,
+    /// Prefixed namespace declarations inherited from the source style sheet and DXF list.
+    pub dxf_namespaces: Vec<(String, String)>,
+    pub indexed_colors: Vec<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreservedTableStyle {
+    pub name: String,
+    pub table: Option<bool>,
+    pub pivot: Option<bool>,
+    pub elements: Vec<PreservedTableStyleElement>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreservedTableStyleElement {
+    pub kind: String,
+    pub size: Option<u32>,
+    /// Index into the kept differential formats, when the element has formatting.
+    pub dxf: Option<usize>,
+}
+
 /// Unmodelled content kept for one owner (the workbook, which also holds package-root content,
 /// or one sheet).
 #[derive(Clone, Debug, Default, PartialEq)]
