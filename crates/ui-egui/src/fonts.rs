@@ -445,13 +445,7 @@ fn pick_face(faces: &[Face], bold: bool, italic: bool) -> Option<&Face> {
         (false, false) => None,
     })
     .or_else(regular)
-    .or_else(|| {
-        if !bold && !italic {
-            faces.iter().find(|f| !f.italic)
-        } else {
-            None
-        }
-    })
+    .or_else(|| if !italic { faces.iter().find(|f| !f.italic) } else { None })
     .or_else(|| faces.first())
 }
 
@@ -768,10 +762,30 @@ mod tests {
         let gone = |file: &str, weight: f32, italic: bool| Face { path: dir.join(file), ..face("Gone", "gone.ttf", weight, italic) };
         let broken = [face("Gone", "gone.ttf", 400.0, false), gone("missing-b.ttf", 700.0, false), gone("missing-i.ttf", 400.0, true)];
         bound.extend(bind_faces(&mut fonts, "Gone", &broken));
+
+        // When regular upright is absent, prefer upright medium over an
+        // italic regular face, including when selecting the bold upright role.
+        let upright_fallback =
+            [face("Upright Fallback", "fallback-i.ttf", 400.0, true), face("Upright Fallback", "fallback-medium.ttf", 500.0, false)];
+        assert_eq!(
+            pick_face(&upright_fallback, true, false).map(|f| f.path.as_path()),
+            Some(upright_fallback[1].path.as_path()),
+            "bold upright should fall back to upright medium, not italic regular"
+        );
+        bound.extend(bind_faces(&mut fonts, "Upright Fallback", &upright_fallback));
+
+        // Exact native bold remains preferred when it exists.
+        assert_eq!(
+            pick_face(&full, true, false).map(|f| f.path.as_path()),
+            Some(full[1].path.as_path()),
+            "native bold should take priority over fallback"
+        );
+
         set_bound(bound);
         assert!(is_slanted("One Face", false) && is_slanted("One Face", true));
         assert!(is_emboldened("One Face", false) && is_emboldened("One Face", true));
         assert!(is_slanted("Gone", false) && is_emboldened("Gone", false), "the regular face stands in, imitated");
+        assert!(is_emboldened("Upright Fallback", false), "upright medium must be synthetically emboldened when no native bold exists");
         assert!(!is_slanted("Full", false) && !is_slanted("Full", true), "its own italic faces are drawn as they are");
         assert!(!is_emboldened("Full", false) && !is_emboldened("Full", true), "its own bold faces are drawn as they are");
         assert!(!is_slanted("Not Bound", false) && !is_emboldened("Not Bound", false));
