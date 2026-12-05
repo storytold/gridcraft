@@ -1,68 +1,151 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
-use gridcraft_model::Style;
+use craft_xlsx::ns::{MAIN, MAIN_STRICT};
+use craft_xml::{El, Node};
+use gridcraft_model::NumFmt;
 use gridcraft_model::preserved::{PreservedTableStyle, PreservedTableStyleElement, PreservedTableStyles};
 
 use crate::styles::NumFmts;
-use crate::xml::{El, esc_attr};
+use crate::tables::builtin_format;
+use crate::xml::esc_attr;
 
-pub(super) fn read(root: &El, dxfs: &[Style], palette: &[u32]) -> Option<PreservedTableStyles> {
-    let collection = root.child("tableStyles")?;
-    let mut source_styles = collection.kids("tableStyle").filter(|style| style.attr("name").is_some_and(|name| !name.is_empty())).peekable();
-    source_styles.peek()?;
-    let source_dxfs: Vec<_> = root.child("dxfs").into_iter().flat_map(|node| node.kids("dxf")).collect();
+fn namespace<'a>(element: &'a El, prefix: &str) -> Option<&'a str> {
+    element.ns_decls().find_map(|(key, uri)| (key == prefix).then_some(uri))
+}
+
+fn spreadsheet_name<'a>(element: &El, local: &str, inherited: impl FnOnce(&str) -> Option<&'a str>) -> bool {
+    if element.local() != local {
+        return false;
+    }
+    let prefix = element.prefix();
+    matches!(namespace(element, prefix).or_else(|| inherited(prefix)), Some(MAIN | MAIN_STRICT))
+}
+
+fn output_namespace(uri: &str) -> &str {
+    if uri == MAIN_STRICT { MAIN } else { uri }
+}
+
+// GridCraft writes Transitional SpreadsheetML. Preserve the names and foreign bindings.
+fn normalize_dxf_namespaces(element: &mut El) {
+    for (name, uri) in &mut element.attrs {
+        if uri == MAIN_STRICT && (name == "xmlns" || name.starts_with("xmlns:")) {
+            MAIN.clone_into(uri);
+        }
+    }
+    for child in element.elements_mut() {
+        normalize_dxf_namespaces(child);
+    }
+}
+
+pub(super) fn read(bytes: &[u8], palette: &[u32]) -> Result<Option<PreservedTableStyles>, craft_xml::Error> {
+    // The ordinary style reader strips prefixes. Preserve qualified names and declarations here.
+    let root = craft_xml::parse(bytes)?;
+    let root_ns = |prefix: &str| namespace(&root, prefix);
+    let Some(collection) = root.elements().find(|e| spreadsheet_name(e, "tableStyles", root_ns)) else { return Ok(None) };
+    let collection_ns = |prefix: &str| namespace(collection, prefix).or_else(|| root_ns(prefix));
+    let dxfs = root.elements().find(|e| spreadsheet_name(e, "dxfs", root_ns));
+    let dxf_ns = |prefix: &str| dxfs.and_then(|e| namespace(e, prefix)).or_else(|| root_ns(prefix));
+    let source_dxfs: Vec<_> = dxfs.into_iter().flat_map(El::elements).filter(|e| spreadsheet_name(e, "dxf", dxf_ns)).collect();
+    let custom_formats: HashMap<_, _> = root
+        .elements()
+        .find(|e| spreadsheet_name(e, "numFmts", root_ns))
+        .into_iter()
+        .flat_map(|list| list.elements().filter(move |e| spreadsheet_name(e, "numFmt", |p| namespace(list, p).or_else(|| root_ns(p)))))
+        .filter_map(|e| Some((e.attr_u32("numFmtId")?, e.attr("formatCode")?)))
+        .collect();
+
     let mut kept = PreservedTableStyles {
         default_table: collection.attr("defaultTableStyle").map(str::to_owned),
         default_pivot: collection.attr("defaultPivotStyle").map(str::to_owned),
         ..Default::default()
     };
     let mut local_ids = HashMap::new();
-    for source in source_styles {
-        let mut style = PreservedTableStyle {
-            name: source.attr("name").unwrap_or_default().to_owned(),
-            table: source.attr_bool("table"),
-            pivot: source.attr_bool("pivot"),
-            elements: Vec::new(),
-        };
-        for element in source.kids("tableStyleElement") {
-            let (Some(kind), Some(id)) = (element.attr("type"), element.attr_u32("dxfId")) else { continue };
-            let (Some(dxf), Some(format)) = (source_dxfs.get(id as usize), dxfs.get(id as usize)) else { continue };
-            let dxf = *local_ids.entry(id).or_insert_with(|| {
-                let local = kept.dxfs.len();
-                // Keep the XML: the cell rendering model approximates gradient fills, for example.
-                let xml = crate::chart::to_craft_el(dxf).to_xml();
-                let number_format = dxf.child("numFmt").map(|_| format.num_fmt.clone());
-                kept.dxfs.push((xml, number_format));
-                local
-            });
+    let mut codes = HashMap::new();
+    for source in collection.elements().filter(|e| spreadsheet_name(e, "tableStyle", collection_ns)) {
+        let Some(name) = source.attr("name").filter(|name| !name.is_empty()) else { continue };
+        let style_ns = |prefix: &str| namespace(source, prefix).or_else(|| collection_ns(prefix));
+        let mut style =
+            PreservedTableStyle { name: name.to_owned(), table: source.attr_bool("table"), pivot: source.attr_bool("pivot"), elements: Vec::new() };
+        for element in source.elements().filter(|e| spreadsheet_name(e, "tableStyleElement", style_ns)) {
+            let Some(kind) = element.attr("type") else { continue };
+            let dxf = match element.attr("dxfId") {
+                None => None,
+                Some(id) => {
+                    let Some(id) = craft_xml::value::to_u32(id) else { continue };
+                    let Some(dxf) = source_dxfs.get(id as usize) else { continue };
+                    Some(*local_ids.entry(id).or_insert_with(|| {
+                        let num_fmt = dxf.elements().find(|e| spreadsheet_name(e, "numFmt", |p| namespace(dxf, p).or_else(|| dxf_ns(p))));
+                        let number_format = num_fmt.map(|e| {
+                            let code = e
+                                .attr("formatCode")
+                                .or_else(|| {
+                                    let id = e.attr_u32("numFmtId")?;
+                                    custom_formats.get(&id).copied().or_else(|| builtin_format(id))
+                                })
+                                .unwrap_or("General");
+                            codes.entry(code).or_insert_with(|| NumFmt::new(code)).clone()
+                        });
+                        // The new list has SpreadsheetML as its default. Keep a different source default on this fragment.
+                        let mut fragment = (*dxf).clone();
+                        normalize_dxf_namespaces(&mut fragment);
+                        let default_ns = output_namespace(dxf_ns("").unwrap_or_default());
+                        if default_ns != MAIN && namespace(&fragment, "").is_none() {
+                            fragment.set_attr("xmlns", default_ns);
+                        }
+                        let local = kept.dxfs.len();
+                        kept.dxfs.push((fragment.to_xml(), number_format));
+                        local
+                    }))
+                }
+            };
             style.elements.push(PreservedTableStyleElement { kind: kind.to_owned(), size: element.attr_u32("size"), dxf });
         }
         kept.styles.push(style);
     }
     if kept.styles.is_empty() {
-        return None;
+        return Ok(None);
     }
-    if root.path(&["colors", "indexedColors"]).is_some() {
+    if !kept.dxfs.is_empty() {
+        // Keep shared ancestor bindings on the list and any local overrides on the fragments.
+        let inherited: BTreeMap<_, _> = root.ns_decls().chain(dxfs.into_iter().flat_map(El::ns_decls)).collect();
+        kept.dxf_namespaces = inherited
+            .into_iter()
+            .filter(|(prefix, _)| !prefix.is_empty())
+            .map(|(prefix, uri)| (prefix.to_owned(), output_namespace(uri).to_owned()))
+            .collect();
+    }
+    if root.path(&[craft_xml::Local("colors"), craft_xml::Local("indexedColors")]).is_some() {
         kept.indexed_colors = palette.to_vec();
     }
-    Some(kept)
+    Ok(Some(kept))
 }
 
 /// Append these formats after all formats the sheet and pivot writers already assigned.
 pub(super) fn write_dxfs(styles: &PreservedTableStyles, xml: &mut String, formats: &mut NumFmts) {
-    for (dxf, number_format) in &styles.dxfs {
-        if let Some(number_format) = number_format
-            && let Ok(mut dxf) = craft_xml::parse(dxf.as_bytes())
-            && let Some(num_fmt) = dxf.child_mut("numFmt")
-        {
-            let code = number_format.as_str();
-            num_fmt.set_attr("numFmtId", formats.id(code));
-            num_fmt.set_attr("formatCode", code);
-            dxf.write_xml(xml);
-        } else {
-            xml.push_str(dxf);
+    let list_ns = |prefix: &str| {
+        if prefix.is_empty() {
+            return Some(MAIN);
         }
+        styles.dxf_namespaces.iter().find_map(|(key, uri)| (key == prefix).then_some(uri.as_str()))
+    };
+    for (source, number_format) in &styles.dxfs {
+        if let Some(number_format) = number_format
+            && let Ok(mut dxf) = craft_xml::parse(source.as_bytes())
+        {
+            let position = dxf
+                .children
+                .iter()
+                .position(|node| matches!(node, Node::El(e) if spreadsheet_name(e, "numFmt", |p| namespace(&dxf, p).or_else(|| list_ns(p)))));
+            if let Some(Node::El(num_fmt)) = position.and_then(|i| dxf.children.get_mut(i)) {
+                let code = number_format.as_str();
+                num_fmt.set_attr("numFmtId", formats.id(code));
+                num_fmt.set_attr("formatCode", code);
+                dxf.write_xml(xml);
+                continue;
+            }
+        }
+        xml.push_str(source);
     }
 }
 
@@ -86,7 +169,10 @@ pub(super) fn write(styles: &PreservedTableStyles, first_dxf: usize, xml: &mut S
         }
         xml.push('>');
         for element in &style.elements {
-            let _ = write!(xml, "<tableStyleElement type=\"{}\" dxfId=\"{}\"", esc_attr(&element.kind), first_dxf + element.dxf);
+            let _ = write!(xml, "<tableStyleElement type=\"{}\"", esc_attr(&element.kind));
+            if let Some(dxf) = element.dxf {
+                let _ = write!(xml, " dxfId=\"{}\"", first_dxf + dxf);
+            }
             if let Some(size) = element.size {
                 let _ = write!(xml, " size=\"{size}\"");
             }

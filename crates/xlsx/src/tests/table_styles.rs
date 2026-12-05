@@ -17,24 +17,34 @@ fn table(id: u32, name: &str, range: &str, style: &str) -> String {
 
 #[test]
 fn named_table_style_and_its_formats_survive_an_xlsx_save() {
+    for namespace in [MAIN, craft_xlsx::ns::MAIN_STRICT] {
+        assert_table_style_roundtrip(namespace);
+    }
+}
+
+fn assert_table_style_roundtrip(input_main: &str) {
+    // Extend this generated fixture with bindings inherited from both DXF ancestors.
     let styles = format!(
-        r#"<styleSheet xmlns="{MAIN}">
+        r#"<styleSheet xmlns="{input_main}" xmlns:s="{input_main}" xmlns:fx="urn:gridcraft:format-extension">
         <numFmts count="2"><numFmt numFmtId="177" formatCode="0.000"/><numFmt numFmtId="178" formatCode="0.00000"/></numFmts>
         <fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
           <fill><patternFill patternType="solid"><fgColor rgb="FF445566"/></patternFill></fill></fills>
         <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
           <xf numFmtId="178" fontId="0" fillId="2" borderId="0" applyNumberFormat="1" applyFill="1"/></cellXfs>
-        <dxfs count="3">
+        <dxfs count="3" xmlns:meta="urn:gridcraft:format-metadata">
           <dxf><fill><patternFill><bgColor rgb="FFAA2233"/></patternFill></fill></dxf>
-          <dxf><numFmt numFmtId="177"/><fill><gradientFill degree="45">
+          <dxf><fx:numFmt numFmtId="190" formatCode="extension-code"/><s:numFmt numFmtId="177"/><fill><core:gradientFill xmlns:core="{input_main}" degree="45">
             <stop position="0"><color rgb="FF111111"/></stop><stop position="1"><color rgb="FF222222"/></stop>
-          </gradientFill></fill></dxf>
+          </core:gradientFill></fill><extLst><ext uri="urn:gridcraft:format-extension"><fx:payload meta:hint="kept"/></ext></extLst></dxf>
           <dxf><fill><patternFill><bgColor rgb="FF239AC1"/></patternFill></fill></dxf>
         </dxfs>
         <tableStyles count="1" defaultTableStyle="HuntAccent" defaultPivotStyle="PivotStyleLight16">
-          <tableStyle name="HuntAccent" table="1" pivot="0" count="2">
+          <tableStyle name="HuntAccent" table="1" pivot="0" count="5">
             <tableStyleElement type="wholeTable" dxfId="2"/>
             <tableStyleElement type="firstRowStripe" size="2" dxfId="1"/>
+            <tableStyleElement type="secondRowStripe" size="3"/>
+            <tableStyleElement type="firstColumn" dxfId="99"/>
+            <tableStyleElement type="lastColumn" dxfId="bad"/>
           </tableStyle>
         </tableStyles></styleSheet>"#
     );
@@ -76,16 +86,25 @@ fn named_table_style_and_its_formats_survive_an_xlsx_save() {
 
     let mut package = Package::open(&saved).unwrap();
     let sheet_xml = package.read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
-    let styles = package.read_xml("xl/styles.xml").unwrap().unwrap();
-    let dxfs: Vec<_> = styles.child("dxfs").unwrap().kids("dxf").collect();
+    let namespaces = craft_xml::Canonical::new(&[("", MAIN), ("fx", "urn:gridcraft:format-extension"), ("meta", "urn:gridcraft:format-metadata")]);
+    let bytes = package.read("xl/styles.xml").unwrap().unwrap();
+    let styles = craft_xml::Options::canonical(&namespaces).parse(&bytes).unwrap();
+    let dxfs: Vec<_> = styles.child("dxfs").unwrap().children("dxf").collect();
     let collection = styles.child("tableStyles").unwrap();
     assert_eq!(collection.attr("defaultTableStyle"), Some("HuntAccent"));
     assert_eq!(collection.attr_u32("count"), Some(1));
     let style = collection.child("tableStyle").unwrap();
     assert_eq!(style.attr("name"), Some("HuntAccent"));
     assert_eq!((style.attr_bool("table"), style.attr_bool("pivot")), (Some(true), Some(false)));
+    let element = |region| style.children("tableStyleElement").find(|element| element.attr("type") == Some(region));
+    assert_eq!(style.attr_u32("count"), Some(3));
+    let second_stripe = element("secondRowStripe").unwrap();
+    assert_eq!(second_stripe.attr_u32("size"), Some(3));
+    assert_eq!(second_stripe.attr("dxfId"), None);
+    assert!(element("firstColumn").is_none());
+    assert!(element("lastColumn").is_none());
     let dxf = |region| {
-        let element = style.kids("tableStyleElement").find(|element| element.attr("type") == Some(region)).unwrap();
+        let element = element(region).unwrap();
         (element, dxfs[element.attr_u32("dxfId").unwrap() as usize])
     };
     let (_, whole_table) = dxf("wholeTable");
@@ -94,13 +113,22 @@ fn named_table_style_and_its_formats_survive_an_xlsx_save() {
     let (stripe, stripe_format) = dxf("firstRowStripe");
     assert_eq!(stripe.attr_u32("size"), Some(2));
     let gradient = stripe_format.path(&["fill", "gradientFill"]).unwrap();
-    let stops: Vec<_> = gradient.kids("stop").map(|stop| stop.child("color").unwrap().attr("rgb").unwrap()).collect();
+    let stops: Vec<_> = gradient.children("stop").map(|stop| stop.child("color").unwrap().attr("rgb").unwrap()).collect();
     assert_eq!(stops, ["FF111111", "FF222222"]);
     assert_eq!(gradient.attr("degree"), Some("45"));
     let num_fmt = stripe_format.child("numFmt").unwrap();
     let fmt_id = num_fmt.attr_u32("numFmtId").unwrap();
-    let global_fmt = styles.child("numFmts").unwrap().kids("numFmt").find(|fmt| fmt.attr_u32("numFmtId") == Some(fmt_id)).unwrap();
+    let global_fmt = styles.child("numFmts").unwrap().children("numFmt").find(|fmt| fmt.attr_u32("numFmtId") == Some(fmt_id)).unwrap();
+    assert_eq!(num_fmt.attr("formatCode"), global_fmt.attr("formatCode"));
     assert_eq!(global_fmt.attr("formatCode"), Some("0.000"));
+    let foreign = stripe_format.child("fx:numFmt").unwrap();
+    assert_eq!((foreign.attr("numFmtId"), foreign.attr("formatCode")), (Some("190"), Some("extension-code")));
+    let payload = stripe_format.path(&["extLst", "ext", "fx:payload"]).unwrap();
+    assert_eq!(payload.attr("meta:hint"), Some("kept"));
+
+    let kept = reopened.preserved_table_styles.as_ref().unwrap();
+    let stripe = kept.styles[0].elements.iter().find(|element| element.kind == "secondRowStripe").unwrap();
+    assert_eq!((stripe.size, stripe.dxf), (Some(3), None));
 
     let rule = sheet_xml.path(&["conditionalFormatting", "cfRule"]).unwrap();
     let cf_dxf = dxfs[rule.attr_u32("dxfId").unwrap() as usize];

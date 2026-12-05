@@ -93,6 +93,8 @@ pub struct PreservedTableStyles {
     pub styles: Vec<PreservedTableStyle>,
     /// XML for each referenced differential format, with its resolved number format if stated.
     pub dxfs: Vec<(String, Option<crate::NumFmt>)>,
+    /// Prefixed namespace declarations inherited from the source style sheet and DXF list.
+    pub dxf_namespaces: Vec<(String, String)>,
     pub indexed_colors: Vec<u32>,
 }
 
@@ -108,8 +110,8 @@ pub struct PreservedTableStyle {
 pub struct PreservedTableStyleElement {
     pub kind: String,
     pub size: Option<u32>,
-    /// Index into the kept differential formats, independent of any file's ids.
-    pub dxf: usize,
+    /// Index into the kept differential formats, when the element has formatting.
+    pub dxf: Option<usize>,
 }
 
 /// Unmodelled content kept for one owner (the workbook, which also holds package-root content,

@@ -154,7 +154,12 @@ impl Ctx<'_> {
     }
     /// Reads and parses an optional part: problems other than size limits become warnings.
     pub fn optional_xml(&mut self, part: &str) -> Result<Option<El>, IoError> {
-        match self.pkg.read_xml(part) {
+        let read = self.pkg.read_xml(part);
+        self.optional_part(part, read)
+    }
+
+    fn optional_part<T>(&mut self, part: &str, read: Result<Option<T>, IoError>) -> Result<Option<T>, IoError> {
+        match read {
             Ok(Some(e)) => Ok(Some(e)),
             Ok(None) => {
                 self.warn(format!("missing part {part}"));
@@ -229,8 +234,15 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
         checkboxes = crate::feature_bags::checkbox_complements(&x);
     }
     if let Some(r) = find_rel(wb_rels, "styles").cloned() {
-        if let Some(x) = cx.optional_xml(&r.target)? {
-            let StylesIn { xfs, dxfs, table_styles, palette, named, num_fmts } = read_styles(&x, &checkboxes, &wb.theme.minor_font);
+        let part = cx.pkg.read_xml_with_source(&r.target);
+        if let Some((x, bytes)) = cx.optional_part(&r.target, part)? {
+            let StylesIn { xfs, dxfs, palette, named, num_fmts } = read_styles(&x, &checkboxes, &wb.theme.minor_font);
+            if x.child("tableStyles").and_then(|styles| styles.child("tableStyle")).is_some() {
+                match crate::table_styles::read(&bytes, &palette) {
+                    Ok(styles) => wb.preserved_table_styles = styles.map(Arc::new),
+                    Err(e) => cx.warn(format!("skipped custom table styles in {}: {e}", r.target)),
+                }
+            }
             cx.num_fmts = num_fmts;
             // Cell format 0 is the Normal cell format: everything on it (font, number format,
             // fill, borders, alignment, protection) is what a cell without its own format shows
@@ -242,7 +254,6 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
             cx.dxfs = dxfs;
             cx.palette = palette;
             wb.cell_styles = named;
-            wb.preserved_table_styles = table_styles.map(Arc::new);
         }
     } else {
         cx.warn("no styles part");

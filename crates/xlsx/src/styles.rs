@@ -4,7 +4,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use gridcraft_model::preserved::PreservedTableStyles;
 use gridcraft_model::style::{DxfStated, Protection};
 use gridcraft_model::{
     Alignment, BorderLine, BorderStyle, Borders, Color, Fill, Font, HAlign, NumFmt, PatternType, ReadingOrder, Style, Underline, VAlign, VertAlign,
@@ -26,7 +25,6 @@ pub struct StylesIn {
     pub xfs: Vec<Style>,
     /// Differential formats (`dxfs`) in file order.
     pub dxfs: Vec<Style>,
-    pub table_styles: Option<PreservedTableStyles>,
     pub palette: Vec<u32>,
     /// Named cell styles (`cellStyles` with their `cellStyleXfs`).
     pub named: Vec<(String, Style)>,
@@ -417,8 +415,7 @@ pub fn read_styles(root: &El, checkboxes: &[bool], minor_font: &str) -> StylesIn
     let mut inline_fmts = HashMap::new();
     let dxfs: Vec<_> =
         root.child("dxfs").map(|d| d.kids("dxf").map(|x| read_dxf(x, &palette, &shared_fmts, &mut inline_fmts)).collect()).unwrap_or_default();
-    let table_styles = crate::table_styles::read(root, &dxfs, &palette);
-    StylesIn { xfs, dxfs, table_styles, palette, named, num_fmts: fmts }
+    StylesIn { xfs, dxfs, palette, named, num_fmts: fmts }
 }
 
 /// One differential format (`dxf`): the style it sets over a cell's own.
@@ -821,7 +818,15 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
     let _ = write!(s, "<cellXfs count=\"{count}\">{xfs}</cellXfs>");
     let _ = write!(s, "<cellStyles count=\"{named}\">{cell_styles}</cellStyles>");
     let dxf_count = dxfs.len() + table_styles.map_or(0, |styles| styles.dxfs.len());
-    let _ = write!(s, "<dxfs count=\"{dxf_count}\">{dx}</dxfs>");
+    let _ = write!(s, "<dxfs count=\"{dxf_count}\"");
+    if let Some(styles) = table_styles {
+        for (prefix, uri) in &styles.dxf_namespaces {
+            if craft_xml::is_name(prefix) && !prefix.contains(':') {
+                let _ = write!(s, " xmlns:{prefix}=\"{}\"", esc_attr(uri));
+            }
+        }
+    }
+    let _ = write!(s, ">{dx}</dxfs>");
     if let Some(styles) = table_styles {
         crate::table_styles::write(styles, dxfs.len(), &mut s);
     } else {
