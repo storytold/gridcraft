@@ -31,12 +31,15 @@ fn index_spills<'a>(batch: usize, on_sheet: usize, areas: impl ExactSizeIterator
 
 mod graph;
 mod pass_host;
+mod saved_formulas;
 
 #[cfg(test)]
 use graph::Intervals;
 pub use graph::{FxHasher, Graph, Key};
 use graph::{HashMap, HashSet, Node, Taken};
 use pass_host::{PassHost, spills_as_before};
+pub use saved_formulas::SavedFormulaReason;
+use saved_formulas::SavedFormula;
 
 /// Calculation state kept beside a workbook.
 #[derive(Clone, Debug)]
@@ -55,6 +58,7 @@ pub struct Calc {
     /// `rebuild`, kept up to date by `cells_changed` and by the write-back of a run; an entry is
     /// always checked against the workbook before it is used.
     spill_errors: SpillErrors,
+    saved_formulas: HashMap<Key, SavedFormula>,
 }
 
 /// Who gets the cells when two arrays want the same ones. Excel (measured by a reviewer on
@@ -163,6 +167,7 @@ impl Default for Calc {
             last_recalc_cells: 0,
             standing: Standing::default(),
             spill_errors: SpillErrors::default(),
+            saved_formulas: HashMap::default(),
         }
     }
 }
@@ -236,6 +241,28 @@ impl Calc {
         Self::default()
     }
 
+    /// Recalculates a loaded workbook while keeping saved scalar results for cells that
+    /// need an unavailable external workbook or function. Call before normal calculation
+    /// can overwrite the saved results. Returns each retained cell and the reason.
+    /// Later calculations retain those inputs until the formula or value changes or a
+    /// missing function becomes available. The workbook still holds the original formulas
+    /// for saving. Legacy arrays and anchors with saved spills use normal calculation.
+    pub fn recalc_all_with_saved_unavailable(&mut self, wb: &mut Workbook) -> Vec<(Key, SavedFormulaReason)> {
+        self.saved_formulas.clear();
+        let mut retained = Vec::new();
+        for (sheet, sh) in wb.sheets.iter().enumerate() {
+            for (at, cell) in sh.cells.iter() {
+                if let Some(saved) = SavedFormula::capture(wb, sheet, at, cell) {
+                    retained.push(((sheet, at), saved.reason));
+                    self.saved_formulas.insert((sheet, at), saved);
+                }
+            }
+        }
+        retained.sort_by_key(|&((sheet, at), _)| (sheet, at.row, at.col));
+        self.recalc_all(wb);
+        retained
+    }
+
     fn now(&self) -> f64 {
         if let Some(n) = self.fixed_now {
             return n;
@@ -245,11 +272,16 @@ impl Calc {
 
     /// Rebuilds the graph from scratch.
     pub fn rebuild(&mut self, wb: &Workbook) {
+        self.saved_formulas.retain(|&key, saved| saved.still_unavailable(wb, key));
+        let has_saved = !self.saved_formulas.is_empty();
         self.graph = Graph::default();
         let mut circ = Vec::new();
         self.spill_errors.clear();
         for (si, sheet) in wb.sheets.iter().enumerate() {
             for (c, cell) in sheet.cells.iter() {
+                if has_saved && self.saved_formulas.contains_key(&(si, c)) {
+                    continue;
+                }
                 if cell.value == Value::Error(CellError::Spill) {
                     self.spill_errors.insert((si, c));
                 }
@@ -364,6 +396,12 @@ impl Calc {
     pub fn cells_changed(&mut self, wb: &mut Workbook, changed: &[Key]) {
         let mut cleared: Vec<(usize, RangeRef)> = Vec::new();
         for &k in changed {
+            if let Some(saved) = self.saved_formulas.get(&k) {
+                if saved.still_unavailable(wb, k) {
+                    continue;
+                }
+                self.saved_formulas.remove(&k);
+            }
             if wb.sheet(k.0).and_then(|s| s.cell(k.1)).is_some_and(|c| c.value == Value::Error(CellError::Spill)) {
                 self.spill_errors.insert(k);
             } else {
