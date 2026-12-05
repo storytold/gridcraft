@@ -102,7 +102,7 @@ fn report_external(root: &Path, inventory: &BTreeSet<String>, argument_help: &BT
 
 fn render_external(i18n: &I18n, locales: &[String], inventory: &BTreeSet<String>, argument_help: &BTreeSet<String>) -> String {
     let mut out = format!(
-        "i18n-report: {} GridCraft interface strings across {} craft-i18n catalogs; missing rows show in English\n",
+        "i18n-report: {} GridCraft interface strings across {} craft-i18n catalogs; missing rows show in English (legacy Rust fallback is not counted)\n",
         inventory.len(),
         locales.len()
     );
@@ -111,7 +111,7 @@ fn render_external(i18n: &I18n, locales: &[String], inventory: &BTreeSet<String>
             let _ = writeln!(out, "  {code}: not offered by craft-i18n");
             continue;
         };
-        let missing: Vec<_> = inventory.iter().filter(|key| !external_translation_exists(i18n, language, key)).collect();
+        let missing: Vec<_> = inventory.iter().filter(|key| !external_translation_exists(i18n, language, key, true)).collect();
         let _ = writeln!(out, "  {code}: {} missing", missing.len());
         list(&mut out, missing.iter().map(|key| key.as_str()), missing.len());
     }
@@ -123,7 +123,7 @@ fn render_external(i18n: &I18n, locales: &[String], inventory: &BTreeSet<String>
         );
         for code in locales {
             let Some(language) = i18n.from_code(code) else { continue };
-            let missing: Vec<_> = argument_help.iter().filter(|key| !external_translation_exists(i18n, language, key)).collect();
+            let missing: Vec<_> = argument_help.iter().filter(|key| !external_translation_exists(i18n, language, key, false)).collect();
             let _ = writeln!(out, "    {code}: {} missing", missing.len());
             list(&mut out, missing.iter().map(|key| key.as_str()), missing.len());
         }
@@ -131,11 +131,12 @@ fn render_external(i18n: &I18n, locales: &[String], inventory: &BTreeSet<String>
     out
 }
 
-fn external_translation_exists(i18n: &I18n, language: craft_i18n::Lang, key: &str) -> bool {
+fn external_translation_exists(i18n: &I18n, language: craft_i18n::Lang, key: &str, include_messages: bool) -> bool {
     let (context, source) = key.split_once('|').unwrap_or(("", key));
     i18n.get(language, context, source).is_some()
         || i18n.get(language, "", source).is_some()
-        || (context.is_empty()
+        || (include_messages
+            && context.is_empty()
             && (i18n.message_exact(language, source).is_some() || (source.contains('{') && i18n.message(language, source) != source)))
 }
 
@@ -412,12 +413,12 @@ pub(super) const INTERFACE: &[&str] = &[
         let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
         let inventory = BTreeSet::from(["Open".into(), "dialog|Save".into(), "menu|Save".into(), "Bad {name}".into(), "Missing".into()]);
-        let argument_help = BTreeSet::from(["Open".into(), "Save".into(), "Missing help".into()]);
+        let argument_help = BTreeSet::from(["Open".into(), "Save".into(), "Bad {name}".into(), "Missing help".into()]);
         let report = render_external(&i18n, &["fr".into()], &inventory, &argument_help);
         assert!(report.starts_with("i18n-report: 5 GridCraft interface strings across 1 craft-i18n catalogs"), "{report}");
         assert!(report.contains("  fr: 2 missing\n      \"Missing\"\n      \"dialog|Save\"\n"), "{report}");
-        assert!(report.contains("function argument help: 3 English keys"), "{report}");
-        assert!(report.contains("    fr: 1 missing\n      \"Missing help\"\n"), "{report}");
+        assert!(report.contains("function argument help: 4 English keys"), "{report}");
+        assert!(report.contains("    fr: 3 missing\n      \"Bad {name}\"\n      \"Missing help\"\n      \"Save\"\n"), "{report}");
     }
 
     #[test]

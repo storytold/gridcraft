@@ -206,7 +206,7 @@ impl Language {
 
     /// Looks up a registered craft-i18n catalog, then the existing Rust catalog.
     pub fn tr_owned(self, text: &str) -> String {
-        external::translation(self, text).unwrap_or_else(|| self.tr(text).to_owned())
+        external::owned(self, text, || self.tr(text).to_owned())
     }
 
     /// A borrowed ribbon tab name from the existing Rust catalogs. Where a language names the tab differently from a command with the
@@ -218,7 +218,11 @@ impl Language {
 
     /// Looks up a contextual ribbon tab in craft-i18n, then the existing Rust catalogs.
     pub fn tr_tab_owned(self, tab: &str) -> String {
-        external::translation(self, &format!("Tab|{tab}")).unwrap_or_else(|| self.tr_tab(tab).to_owned())
+        self.tr_tab_owned_with(tab, || external::translation(self, &format!("Tab|{tab}")))
+    }
+
+    fn tr_tab_owned_with(self, tab: &str, external: impl FnOnce() -> Option<String>) -> String {
+        external().unwrap_or_else(|| self.tr_tab(tab).to_owned())
     }
 
     /// The entry in this language's existing Rust catalog, if present.
@@ -253,11 +257,19 @@ impl Language {
     /// Translates an import warning for display in the interface. File-format and engine layers
     /// retain canonical English for the CLI, control channel and MCP.
     pub(crate) fn open_warning(self, warning: &str) -> String {
+        self.open_warning_with(warning, |key| external::translation(self, key))
+    }
+
+    fn open_warning_with(self, warning: &str, mut external: impl FnMut(&str) -> Option<String>) -> String {
         if let Some(target) = warning.strip_prefix("missing picture ") {
-            return self.tr_owned("missing picture {target}").replace("{target}", target);
+            return external("missing picture {target}")
+                .unwrap_or_else(|| self.tr("missing picture {target}").to_owned())
+                .replace("{target}", target);
         }
         if let Some(target) = warning.strip_prefix("chart ").and_then(|s| s.strip_suffix(" has no supported plot and was skipped")) {
-            return self.tr_owned("chart {target} has no supported plot and was skipped").replace("{target}", target);
+            return external("chart {target} has no supported plot and was skipped")
+                .unwrap_or_else(|| self.tr("chart {target} has no supported plot and was skipped").to_owned())
+                .replace("{target}", target);
         }
         const DRAWING_WARNINGS: [(&str, &str); 2] = [
             (
@@ -271,7 +283,7 @@ impl Language {
                 && suffix.starts_with(" (")
                 && suffix.ends_with(')')
             {
-                let translated = external::translation(self, key).or_else(|| self.translation(key).map(str::to_owned));
+                let translated = external(key).or_else(|| self.translation(key).map(str::to_owned));
                 return format!("{}{suffix}", translated.as_deref().unwrap_or(base));
             }
         }
@@ -282,10 +294,10 @@ impl Language {
         {
             let key = "an embedded object (diagram, OLE…) was skipped";
             let original = warning.strip_suffix(suffix).unwrap_or(key);
-            let translated = external::translation(self, key).or_else(|| self.translation(key).map(str::to_owned));
+            let translated = external(key).or_else(|| self.translation(key).map(str::to_owned));
             return format!("{}{suffix}", translated.as_deref().unwrap_or(original));
         }
-        external::translation(self, warning)
+        external(warning)
             .or_else(|| self.translation(warning).map(str::to_owned))
             .or_else(|| warning.rsplit_once('|').and_then(|(_, label)| self.translation(label)).map(str::to_owned))
             .unwrap_or_else(|| warning.to_owned())
@@ -541,7 +553,11 @@ mod tests {
         // The Insert tab and the Insert command have different Russian names; elsewhere the tab
         // name is the plain label.
         assert_eq!(Language::Ru.tr_tab("Insert"), "Вставка");
-        assert_eq!(Language::Ru.tr_tab_owned("Data"), Language::Ru.tr_tab("Data"));
+        assert_eq!(Language::Ru.tr_tab_owned_with("Data", || None), Language::Ru.tr_tab("Data"));
+        static CATALOGS: &craft_i18n::Embedded = &[("ru", "", "Tab\tInsert\tВставка из каталога\n")];
+        let (i18n, problems) = craft_i18n::I18n::new(CATALOGS, &["ru"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(Language::Ru.tr_tab_owned_with("Insert", || external::translation_in(&i18n, Language::Ru, "Tab|Insert")), "Вставка из каталога");
         assert_eq!(Language::Ru.tr("Insert"), "Вставить");
         assert_eq!(Language::Ru.tr_tab("Data"), "Данные");
         assert_eq!(Language::Es.tr_tab("Insert"), Language::Es.tr("Insert"));
@@ -562,19 +578,26 @@ mod tests {
             ("missing picture {target}", "Image manquante : {target}"),
             ("grouped shapes are not supported and were skipped", "Les formes groupées ne sont pas prises en charge."),
         ]);
-        assert_eq!(Language::Fr.open_warning("missing picture logo{target}.png"), "Image manquante : logo{target}.png");
+        assert_eq!(Language::Fr.open_warning_with("missing picture logo{target}.png", |_| None), "Image manquante : logo{target}.png");
         let suffix = " (xl/drawings/drawing1.xml, object 7)";
         assert_eq!(
-            Language::Fr.open_warning(&format!("grouped shapes are not supported and were skipped{suffix}")),
+            Language::Fr.open_warning_with(&format!("grouped shapes are not supported and were skipped{suffix}"), |_| None),
             format!("Les formes groupées ne sont pas prises en charge.{suffix}")
         );
-        assert_eq!(Language::Fr.open_warning("Archive|Open"), Language::Fr.tr_owned("Open"));
-        assert_eq!(Language::Fr.open_warning("Archive|Impossible failure xyz"), "Archive|Impossible failure xyz");
+        assert_eq!(Language::Fr.open_warning_with("Archive|Open", |_| None), Language::Fr.tr("Open"));
+        assert_eq!(Language::Fr.open_warning_with("Archive|Impossible failure xyz", |_| None), "Archive|Impossible failure xyz");
         assert_eq!(
-            Language::En.open_warning("an embedded object (SmartArt, OLE…) was skipped (xl/drawings/drawing1.xml, object 7)"),
+            Language::En.open_warning_with("an embedded object (SmartArt, OLE…) was skipped (xl/drawings/drawing1.xml, object 7)", |_| None),
             "an embedded object (SmartArt, OLE…) was skipped (xl/drawings/drawing1.xml, object 7)"
         );
-        assert_eq!(Language::Fr.open_warning("Open"), "Ouvrir");
+        assert_eq!(Language::Fr.open_warning_with("Open", |_| None), "Ouvrir");
+        static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "\tmissing picture {target}\tExterne : {target}\n")];
+        let (i18n, problems) = craft_i18n::I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            Language::Fr.open_warning_with("missing picture logo.png", |key| external::translation_in(&i18n, Language::Fr, key)),
+            "Externe : logo.png"
+        );
         set_test_catalog(&[]);
     }
 

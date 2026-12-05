@@ -41,6 +41,9 @@ fn emit_craft_i18n() {
     let mut source = String::from("pub static CRAFT_I18N: &craft_i18n::Embedded = &[\n");
     match std::env::var_os("CRAFT_I18N_DIR").map(std::path::PathBuf::from) {
         Some(dir) => match craft_i18n_catalogs(&dir) {
+            Ok(rows) if required && rows.is_empty() => {
+                println!("cargo::error=CRAFT_I18N_REQUIRED=1 found no locale/gridcraft.tsv catalogs in {}", dir.display());
+            }
             Ok(rows) => source.push_str(&rows),
             Err(error) if required => println!("cargo::error=CRAFT_I18N_DIR={}: {error}", dir.display()),
             Err(error) => println!("cargo::warning=building without craft-i18n: CRAFT_I18N_DIR={}: {error}", dir.display()),
@@ -72,7 +75,7 @@ fn craft_i18n_catalogs(dir: &std::path::Path) -> Result<String, String> {
             return Err(format!("invalid locale directory name: {}", locale.display()));
         };
         let app = locale.join("gridcraft.tsv");
-        if !app.is_file() {
+        if !app.is_file() || std::fs::metadata(&app).map_err(|error| format!("{}: {error}", app.display()))?.len() == 0 {
             continue;
         }
         let common = locale.join("common.tsv");

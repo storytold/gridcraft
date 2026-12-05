@@ -34,17 +34,23 @@ fn locale(i18n: &I18n, language: Language) -> Option<Lang> {
 
 pub(super) fn translation(language: Language, key: &str) -> Option<String> {
     let i18n = registry();
-    let language = locale(i18n, language)?;
-    lookup(i18n, language, key)
+    translation_in(i18n, language, key)
+}
+
+pub(super) fn translation_in(i18n: &I18n, language: Language, key: &str) -> Option<String> {
+    lookup(i18n, locale(i18n, language)?, key)
+}
+
+pub(super) fn owned(language: Language, key: &str, fallback: impl FnOnce() -> String) -> String {
+    owned_in(registry(), language, key, fallback)
+}
+
+fn owned_in(i18n: &I18n, language: Language, key: &str, fallback: impl FnOnce() -> String) -> String {
+    translation_in(i18n, language, key).unwrap_or_else(fallback)
 }
 
 fn literal_translation(i18n: &I18n, language: Lang, key: &str) -> Option<String> {
     i18n.get(language, "", key).map(str::to_owned)
-}
-
-pub(super) fn literal(language: Language, key: &str) -> Option<String> {
-    let i18n = registry();
-    literal_translation(i18n, locale(i18n, language)?, key)
 }
 
 fn lookup(i18n: &I18n, language: Lang, key: &str) -> Option<String> {
@@ -58,21 +64,24 @@ fn lookup(i18n: &I18n, language: Lang, key: &str) -> Option<String> {
 }
 
 pub(super) fn message(language: Language, message: &str) -> String {
-    let i18n = registry();
-    let Some(locale) = locale(i18n, language) else { return message.to_owned() };
-    i18n.message_with(locale, message, &|matched, key, value| captured(language, matched, key, value))
+    message_in(registry(), language, message)
 }
 
-fn captured(language: Language, matched: &MessageMatch<'_>, key: &str, value: &str) -> Option<String> {
+fn message_in(i18n: &I18n, language: Language, message: &str) -> String {
+    let Some(locale) = locale(i18n, language) else { return message.to_owned() };
+    i18n.message_with(locale, message, &|matched, key, value| captured(i18n, language, matched, key, value))
+}
+
+fn captured(i18n: &I18n, language: Language, matched: &MessageMatch<'_>, key: &str, value: &str) -> Option<String> {
     Some(match key {
         "function" => language.formula_locale().function_name(value).to_owned(),
         "signature" => {
             let function = matched.captures.iter().find(|(name, _)| *name == "function")?.1;
             crate::formula_locale::signature(function, language.formula_locale(), language).unwrap_or_else(|| value.to_owned())
         }
-        "token" | "expected" | "actual" => {
-            literal(language, value).or_else(|| language.translation(value).map(str::to_owned)).unwrap_or_else(|| value.to_owned())
-        }
+        "token" | "expected" | "actual" => literal_translation(i18n, locale(i18n, language)?, value)
+            .or_else(|| language.translation(value).map(str::to_owned))
+            .unwrap_or_else(|| value.to_owned()),
         _ => value.to_owned(),
     })
 }
@@ -124,10 +133,26 @@ mod tests {
 
     #[test]
     fn registered_gridcraft_catalog_is_visible_through_the_language_api() {
-        let key = "Quick Analysis (Ctrl+Q)";
-        let i18n = registry();
-        let expected = locale(i18n, Language::Fr).and_then(|language| lookup(i18n, language, key)).unwrap_or_else(|| Language::Fr.tr(key).to_owned());
-        assert_eq!(Language::Fr.tr_owned(key), expected);
+        static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "\tQuick Analysis (Ctrl+Q)\tOuverture rapide\n")];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let translated = owned_in(&i18n, Language::Fr, "Quick Analysis (Ctrl+Q)", || "Quick Analysis (Ctrl+Q)".into());
+        assert_eq!(translated, "Ouverture rapide");
+    }
+
+    #[test]
+    fn external_message_runtime_preserves_captured_pipe_values() {
+        static CATALOGS: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msg\texpected {expected}, found {actual}\tattendu {expected}, obtenu {actual}\n@msg\tunexpected {token}\tInattendu : {token}\n",
+        )];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let message = r#"unexpected Text("a|b")"#;
+        assert_eq!(message_in(&i18n, Language::Fr, message), r#"Inattendu : Text("a|b")"#);
+        let message = "expected {token}`a|b`, found Text(\"c|d\")";
+        assert_eq!(message_in(&i18n, Language::Fr, message), "attendu {token}`a|b`, obtenu Text(\"c|d\")");
     }
 
     #[test]
