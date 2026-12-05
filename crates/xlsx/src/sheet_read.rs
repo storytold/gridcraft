@@ -533,6 +533,7 @@ fn apply_xml_cols(cx: &Ctx<'_>, sp: &CraftSheetPart, sheet: &mut Sheet) -> Resul
 }
 
 fn apply_craft_view(v: &craft_xlsx::SheetView, sheet: &mut Sheet) {
+    sheet.tab_selected = v.tab_selected.unwrap_or(false);
     sheet.show_gridlines = v.show_grid_lines.unwrap_or(true);
     sheet.show_headings = v.show_row_col_headers.unwrap_or(true);
     sheet.show_formulas = v.show_formulas.unwrap_or(false);

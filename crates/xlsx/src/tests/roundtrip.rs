@@ -2620,3 +2620,161 @@ fn issue_778_full_workbook_import_save_reopen_roundtrip() {
     let out_chart = read_part("xl/charts/chart1.xml");
     assert!(out_chart.contains("<c:numCache>") && out_chart.contains("<c:v>42.5</c:v>"), "{out_chart}");
 }
+
+fn xlsx_with_sheet_views(active_tab: usize, sheets: &[(&str, &str, &str)]) -> Vec<u8> {
+    let mut wb_rels = String::new();
+    let mut wb_sheets = String::new();
+    let mut ct_overrides = String::new();
+    for (i, (name, _, _)) in sheets.iter().enumerate() {
+        let n = i + 1;
+        wb_rels.push_str(&format!(
+            r#"<Relationship Id="rId{n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{n}.xml"/>"#
+        ));
+        wb_sheets.push_str(&format!(r#"<sheet name="{name}" sheetId="{n}" r:id="rId{n}"/>"#));
+        ct_overrides.push_str(&format!(
+            r#"<Override PartName="/xl/worksheets/sheet{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#
+        ));
+    }
+    let mut buf = std::io::Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(&mut buf);
+    let opts = zip::write::SimpleFileOptions::default();
+    let mut put = |path: &str, body: &str| {
+        zip.start_file(path, opts).unwrap();
+        std::io::Write::write_all(&mut zip, body.as_bytes()).unwrap();
+    };
+    put(
+        "[Content_Types].xml",
+        &format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>{ct_overrides}</Types>"#
+        ),
+    );
+    put(
+        "_rels/.rels",
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#,
+    );
+    put(
+        "xl/_rels/workbook.xml.rels",
+        &format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{wb_rels}</Relationships>"#
+        ),
+    );
+    put(
+        "xl/workbook.xml",
+        &format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="{active_tab}"/></bookViews><sheets>{wb_sheets}</sheets></workbook>"#
+        ),
+    );
+    for (i, (_, view_attrs, val)) in sheets.iter().enumerate() {
+        let n = i + 1;
+        put(
+            &format!("xl/worksheets/sheet{n}.xml"),
+            &format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView {view_attrs} workbookViewId="0"/></sheetViews><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>{val}</t></is></c></row></sheetData></worksheet>"#
+            ),
+        );
+    }
+    zip.finish().unwrap();
+    buf.into_inner()
+}
+
+fn sheet_tab_selected_flags(xlsx: &[u8], count: usize) -> Vec<bool> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(xlsx)).unwrap();
+    (1..=count)
+        .map(|n| {
+            let mut xml = String::new();
+            zip.by_name(&format!("xl/worksheets/sheet{n}.xml")).unwrap().read_to_string(&mut xml).unwrap();
+            xml.contains("tabSelected=\"1\"")
+        })
+        .collect()
+}
+
+#[test]
+fn worksheet_group_tab_selected_survives_xlsx_roundtrip() {
+    let cases = [
+        // Non-adjacent group: Alpha and Last selected, Last active.
+        (2, [("Alpha", "tabSelected=\"1\"", "a1"), ("Middle", "", "m1"), ("Last", "tabSelected=\"1\"", "l1")], vec![true, false, true]),
+        // Adjacent group: Middle and Last selected, Last active.
+        (
+            2,
+            [("Alpha", "tabSelected=\"0\"", "a2"), ("Middle", "tabSelected=\"1\"", "m2"), ("Last", "tabSelected=\"1\"", "l2")],
+            vec![false, true, true],
+        ),
+        // Single selected active worksheet (ungrouped).
+        (2, [("Alpha", "", "a3"), ("Middle", "", "m3"), ("Last", "tabSelected=\"1\"", "l3")], vec![false, false, true]),
+        // All worksheets selected.
+        (
+            1,
+            [("Alpha", "tabSelected=\"1\"", "a4"), ("Middle", "tabSelected=\"1\"", "m4"), ("Last", "tabSelected=\"1\"", "l4")],
+            vec![true, true, true],
+        ),
+        // Missing tabSelected on active sheet still marks active sheet selected on write.
+        (2, [("Alpha", "", "a5"), ("Middle", "", "m5"), ("Last", "", "l5")], vec![false, false, true]),
+    ];
+
+    for (active, sheets, expected_selected) in cases {
+        let input = xlsx_with_sheet_views(active, &sheets);
+        let (wb1, _) = read_xlsx(&input).unwrap();
+        let saved1 = write_xlsx(&wb1).unwrap();
+        assert_eq!(sheet_tab_selected_flags(&saved1, sheets.len()), expected_selected, "first save (active={active})");
+
+        let (wb2, _) = read_xlsx(&saved1).unwrap();
+        assert_eq!(wb2.active_sheet(), active);
+        assert_eq!(wb2.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Alpha", "Middle", "Last"]);
+        for (i, (_, _, val)) in sheets.iter().enumerate() {
+            assert_eq!(wb2.sheets[i].value(at("A1")), Value::Text((*val).into()));
+        }
+
+        // Repeated round-trip preserves selection flags, active sheet, and values.
+        let saved2 = write_xlsx(&wb2).unwrap();
+        assert_eq!(sheet_tab_selected_flags(&saved2, sheets.len()), expected_selected, "second save (active={active})");
+    }
+
+    // Newly created ungrouped workbook marks only its active sheet selected.
+    let mut fresh = Workbook::new();
+    fresh.sheets.push(std::sync::Arc::new(Sheet::new("Sheet2")));
+    fresh.set_active_sheet(1);
+    let fresh_saved = write_xlsx(&fresh).unwrap();
+    assert_eq!(sheet_tab_selected_flags(&fresh_saved, 2), vec![false, true]);
+}
+
+#[test]
+fn switching_active_sheet_does_not_create_accidental_worksheet_group() {
+    // 1. Ordinary workbook: Alpha is active and selected; switching to Middle must not group Alpha + Middle.
+    let ordinary = xlsx_with_sheet_views(0, &[("Alpha", "tabSelected=\"1\"", "a"), ("Middle", "", "m"), ("Last", "", "l")]);
+    let (wb, _) = read_xlsx(&ordinary).unwrap();
+    wb.set_active_sheet(1);
+    let saved = write_xlsx(&wb).unwrap();
+    assert_eq!(sheet_tab_selected_flags(&saved, 3), vec![false, true, false], "switching to Middle must not group Alpha");
+    let (reopened, _) = read_xlsx(&saved).unwrap();
+    assert_eq!(reopened.active_sheet(), 1);
+
+    // 2. Existing group (Alpha + Last, Last active): switching to Alpha (in group) keeps the group.
+    let grouped = xlsx_with_sheet_views(2, &[("Alpha", "tabSelected=\"1\"", "a"), ("Middle", "", "m"), ("Last", "tabSelected=\"1\"", "l")]);
+    let (wb_in, _) = read_xlsx(&grouped).unwrap();
+    wb_in.set_active_sheet(0);
+    let saved_in = write_xlsx(&wb_in).unwrap();
+    assert_eq!(sheet_tab_selected_flags(&saved_in, 3), vec![true, false, true], "switching within group preserves Alpha + Last");
+    let (reopened_in, _) = read_xlsx(&saved_in).unwrap();
+    assert_eq!(reopened_in.active_sheet(), 0);
+
+    // 3. Existing group (Alpha + Last, Last active): switching to Middle (outside group) ungroups.
+    let (wb_out, _) = read_xlsx(&grouped).unwrap();
+    wb_out.set_active_sheet(1);
+    let saved_out = write_xlsx(&wb_out).unwrap();
+    assert_eq!(sheet_tab_selected_flags(&saved_out, 3), vec![false, true, false], "switching outside group selects only Middle");
+
+    // 4. Duplicating an ordinary workbook's active sheet must not create a group.
+    let (mut wb_dup, _) = read_xlsx(&ordinary).unwrap();
+    let mut copy = (*wb_dup.sheets[0]).clone();
+    copy.name = "Alpha (2)".into();
+    wb_dup.sheets.push(std::sync::Arc::new(copy));
+    wb_dup.set_active_sheet(3);
+    let saved_dup = write_xlsx(&wb_dup).unwrap();
+    assert_eq!(sheet_tab_selected_flags(&saved_dup, 4), vec![false, false, false, true]);
+
+    // 5. Hiding a selected non-active sheet drops tabSelected from the hidden sheet.
+    let (mut wb_hide, _) = read_xlsx(&grouped).unwrap();
+    std::sync::Arc::make_mut(&mut wb_hide.sheets[0]).visibility = Visibility::Hidden;
+    let saved_hide = write_xlsx(&wb_hide).unwrap();
+    assert_eq!(sheet_tab_selected_flags(&saved_hide, 3), vec![false, false, true]);
+}
