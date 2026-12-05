@@ -301,6 +301,7 @@ impl SheetApp {
                 self.ui.autocomplete = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.autocomplete);
                 Ok(json!({"on": self.ui.autocomplete}))
             }
+            "options.agents" => self.agents_option(p),
             "options.highlightActiveRow" => {
                 self.ui.highlight_active_row = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.highlight_active_row);
                 Ok(json!({"on": self.ui.highlight_active_row}))
@@ -326,6 +327,8 @@ impl SheetApp {
                 match i18n::Language::parse(code) {
                     Some(l) => {
                         self.ui.language = l;
+                        // Chart text is translated: cached primitives hold the old language.
+                        self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
                         Ok(json!({"language": l}))
                     }
                     None => Err(format!("unknown language {code:?} (use one of {})", i18n::Language::code_list(", "))),
@@ -333,10 +336,12 @@ impl SheetApp {
             }
             "app.language.english" => {
                 self.ui.language = i18n::Language::En;
+                self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
                 Ok(json!({"language": i18n::Language::En}))
             }
             "app.language.japanese" => {
                 self.ui.language = i18n::Language::Ja;
+                self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
                 Ok(json!({"language": i18n::Language::Ja}))
             }
             "ui.quickAnalysis" => crate::quick_analysis::toggle(self, p.get("open").and_then(Json::as_bool)),
@@ -548,6 +553,42 @@ impl SheetApp {
         match &mut self.backstage {
             Some(b) => b.page = page,
             None => self.backstage = Some(backstage::Backstage::new(page)),
+        }
+    }
+}
+
+impl SheetApp {
+    /// `options.agents`: the agent settings of File › Options, the agents link's status and the
+    /// launcher's switch. `{controlPort?, readRoot?, writeRoot?, whenAppClosed?}` changes and saves
+    /// those settings first. Agents can't change them: their requests run confined to the agent
+    /// folders, and widening those is the person's choice.
+    fn agents_option(&mut self, p: &Json) -> Result<Json, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = p;
+            Err("agents in the open window need the desktop app".into())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            const KEYS: [&str; 4] = ["controlPort", "readRoot", "writeRoot", "whenAppClosed"];
+            let Some(agents) = self.agents.as_mut() else {
+                return Err("agents can't use this window: it has no settings folder, or it is a nightly".into());
+            };
+            if let Some(unknown) = p.as_object().and_then(|o| o.keys().find(|k| !KEYS.contains(&k.as_str()))) {
+                return Err(format!("unknown agent setting `{unknown}` ({})", KEYS.join(", ")));
+            }
+            if p.as_object().is_some_and(|o| !o.is_empty()) {
+                if gridcraft_engine::file_access::current().is_some() {
+                    return Err("agents can't change the agent settings: the person sets them in File › Options".into());
+                }
+                let mut next = serde_json::to_value(agents.settings()).map_err(|e| e.to_string())?;
+                if let (Some(next), Some(given)) = (next.as_object_mut(), p.as_object()) {
+                    next.extend(given.clone());
+                }
+                let next = serde_json::from_value(next).map_err(|e| format!("bad agent setting: {e}"))?;
+                agents.set(next)?;
+            }
+            Ok(json!({"settings": agents.settings(), "status": agents.status(), "allowed": agents.allowed(), "mcpFlag": agents.mcp_flag()}))
         }
     }
 }

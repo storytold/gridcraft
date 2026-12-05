@@ -4,7 +4,8 @@ use super::{
 };
 
 /// Switches a sheet's view. Like zoom, the view is saved with the file but is not an edit: it
-/// neither records an undo step nor marks a clean workbook as changed.
+/// neither records an undo step nor marks a clean workbook as changed. Page Break Preview also
+/// turns on the sheet's page breaks, which Normal view then keeps showing (as in Excel).
 pub(super) fn set_view(s: &mut Session, p: &Json, mode: SheetViewMode) -> Result<Json> {
     let si = target_sheet(s, p)?;
     let d = s.doc_mut()?;
@@ -12,6 +13,9 @@ pub(super) fn set_view(s: &mut Session, p: &Json, mode: SheetViewMode) -> Result
     let wb = std::sync::Arc::make_mut(&mut d.wb);
     if let Some(sh) = wb.sheet_mut(si) {
         sh.view = mode;
+        if mode == SheetViewMode::PageBreakPreview {
+            sh.show_page_breaks = true;
+        }
     }
     if !dirty {
         d.saved = d.wb.clone();
@@ -36,6 +40,35 @@ pub(crate) fn keep_watch_list(from: &Workbook, to: &mut std::sync::Arc<Workbook>
     let wb = std::sync::Arc::make_mut(to);
     wb.names.retain(|n| n.name != WATCH_NAME);
     wb.names.extend(keep);
+}
+
+/// Show page breaks is a view setting: keep it on each surviving sheet across undo and redo.
+/// Sheet identities persist through renames and moves; a restored sheet with no current identity
+/// keeps its own snapshot value. A kept setting does not make a saved workbook dirty.
+pub(crate) fn keep_page_breaks(d: &mut crate::DocState, from: &Workbook) {
+    let changed: Vec<_> =
+        d.wb.sheets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, sh)| {
+                let on = from.sheets.iter().find(|f| f.uid.get() == sh.uid.get()).map_or(sh.show_page_breaks, |f| f.show_page_breaks);
+                (sh.show_page_breaks != on).then_some((i, on))
+            })
+            .collect();
+    if changed.is_empty() {
+        return;
+    }
+    let dirty = d.is_dirty();
+    let wb = std::sync::Arc::make_mut(&mut d.wb);
+    // Only the sheets that differ are copied (`sheet_mut` unshares the sheet).
+    for (i, on) in changed {
+        if let Some(sh) = wb.sheet_mut(i) {
+            sh.show_page_breaks = on;
+        }
+    }
+    if !dirty {
+        d.saved = d.wb.clone();
+    }
 }
 
 /// Normal, Page Layout and Page Break Preview belong to the window, not to the edits: Excel doesn't
