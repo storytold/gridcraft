@@ -58,6 +58,11 @@ pub use show::show;
 use tables::filter_table_range;
 pub use tables::{TableHeading, filter_button_rect, heading_table, table_headings};
 
+/// Whether the worksheet's resolved number format draws a checkbox for a Boolean or empty value.
+pub(crate) fn has_checkbox_format(wb: &Workbook, sheet_index: usize, sheet: &Sheet, cell: CellRef, cf: &mut CfCache) -> bool {
+    cell_paint::look(wb, sheet_index, sheet, cell, cf).0.style.num_fmt.as_str() == "checkbox"
+}
+
 pub const COL_HEADER_H: f32 = 21.0;
 /// Sheet units are 96-dpi pixels (as in XLSX); on screen one unit is drawn at this many points,
 /// which matches desktop spreadsheet density (a default 20 px row is 16 pt tall).
