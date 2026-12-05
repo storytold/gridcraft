@@ -529,28 +529,30 @@ pub(super) fn found_elsewhere(fixed: &[(String, u32)], found: &FoundFonts) -> Ve
     out
 }
 
-/// Role font files found under the system's font directories, scanned once per process (fonts
-/// installed mid-session are seen on the next launch).
+/// Role and script-fallback font files found under the system's font directories, scanned once per
+/// process (fonts installed mid-session are seen on the next launch).
 #[cfg(all(unix, not(target_os = "macos")))]
 fn system_font_files() -> &'static FoundFonts {
     static FOUND: std::sync::OnceLock<FoundFonts> = std::sync::OnceLock::new();
     FOUND.get_or_init(|| {
-        let lists: Vec<Vec<(String, u32)>> = ROLES.iter().map(|role| candidates(role)).collect();
+        let lists: Vec<Vec<(String, u32)>> = ROLES
+            .iter()
+            .map(|role| candidates(role))
+            .chain(super::font_fallback::fallback_faces(HanOrder::Chinese).into_iter().map(|(_, cands)| cands))
+            .collect();
         let wanted = lists.iter().flatten().filter_map(|(path, _)| linux_file_name(path)).collect();
         find_font_files(&craft_font_catalog::font_dirs(&craft_font_catalog::FontEnv::from_process()), &wanted)
     })
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn load_found_elsewhere(fixed: &[(String, u32)]) -> Option<FontData> {
-    let elsewhere = found_elsewhere(fixed, system_font_files());
-    let refs: Vec<(&str, u32)> = elsewhere.iter().map(|(p, i)| (p.as_str(), *i)).collect();
-    try_load(&refs)
+pub(super) fn elsewhere_on_system(fixed: &[(String, u32)]) -> Vec<(String, u32)> {
+    found_elsewhere(fixed, system_font_files())
 }
 
 #[cfg(not(all(unix, not(target_os = "macos"))))]
-fn load_found_elsewhere(_fixed: &[(String, u32)]) -> Option<FontData> {
-    None
+pub(super) fn elsewhere_on_system(_fixed: &[(String, u32)]) -> Vec<(String, u32)> {
+    Vec::new()
 }
 
 /// Builds the font set from system fonts (with egui's defaults as fallback), with the default
@@ -673,7 +675,15 @@ fn build_role_chain(
     let paths = candidates(role);
     let refs: Vec<(&str, u32)> = paths.iter().map(|(p, i)| (p.as_str(), *i)).collect();
     let mut chain: Vec<String> = Vec::new();
-    let loaded = if system { try_load(&refs).or_else(|| load_found_elsewhere(&paths)) } else { None };
+    let loaded = if system {
+        try_load(&refs).or_else(|| {
+            let elsewhere = elsewhere_on_system(&paths);
+            let refs: Vec<(&str, u32)> = elsewhere.iter().map(|(p, i)| (p.as_str(), *i)).collect();
+            try_load(&refs)
+        })
+    } else {
+        None
+    };
     if let Some(mut fd) = loaded {
         // Helvetica Neue Bold's own TrueType hints close Cyrillic е into ө at 13 pt on a Retina
         // screen (#1184). Core Text never runs them, so this draws it the way macOS does.

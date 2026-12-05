@@ -259,7 +259,7 @@ fn fallback_covers_its_script() {
             for (key, cands, sample) in &cases {
                 // A script runs when a system face or the optional craft-fonts input provides
                 // one. The skip is printed: a missing fixture is a recorded gate, not a pass.
-                let system = cands.iter().any(|(p, _)| std::path::Path::new(p).exists());
+                let system = cands.iter().any(|(p, _)| std::path::Path::new(p).exists()) || !elsewhere_on_system(cands).is_empty();
                 if !system && !craft_fonts_cover(sample) {
                     eprintln!("skipped {key}: no system face and no craft-fonts face for {sample:?}");
                     continue;
@@ -663,6 +663,68 @@ fn a_linked_font_folder_is_read_once() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn script_faces_outside_the_fixed_folders_are_loaded() {
+    use std::collections::BTreeSet;
+    let root = role_test_dir("script-fallback");
+
+    let flatpak_thai = root.join("run/host/fonts/truetype");
+    let conf_d = root.join("etc/fonts/conf.d");
+    let store_dejavu = root.join("nix/store/x-dejavu/share/fonts/truetype");
+    std::fs::create_dir_all(&flatpak_thai).expect("flatpak thai");
+    std::fs::create_dir_all(&conf_d).expect("conf.d");
+    std::fs::create_dir_all(&store_dejavu).expect("store dejavu");
+
+    std::fs::write(root.join("etc/fonts/fonts.conf"), "<fontconfig><include ignore_missing=\"yes\">conf.d</include></fontconfig>")
+        .expect("fonts.conf");
+    std::fs::write(conf_d.join("00-nixos.conf"), "<fontconfig><dir>/nix/store/x-dejavu</dir></fontconfig>").expect("00-nixos.conf");
+
+    let thai_file = flatpak_thai.join("NotoSansThai-Regular.ttf");
+    let dejavu_file = store_dejavu.join("DejaVuSans.ttf");
+    let symbols2_file = store_dejavu.join("NotoSansSymbols2-Regular.otf");
+    std::fs::write(&thai_file, epaint_default_fonts::UBUNTU_LIGHT).expect("write thai");
+    std::fs::write(&dejavu_file, epaint_default_fonts::UBUNTU_LIGHT).expect("write dejavu");
+    std::fs::write(&symbols2_file, epaint_default_fonts::UBUNTU_LIGHT).expect("write symbols2");
+
+    let env = craft_font_catalog::FontEnv { os: craft_font_catalog::Os::Unix, root: root.clone(), ..Default::default() };
+    let dirs = craft_font_catalog::font_dirs(&env);
+    let real_faces = fallback_faces(HanOrder::Chinese);
+    let wanted: BTreeSet<&str> = real_faces.iter().flat_map(|(_, cands)| cands.iter()).filter_map(|(p, _)| linux_file_name(p)).collect();
+
+    let found = find_font_files(&dirs, &wanted);
+    // Use nonexistent fixed paths so host /usr/share/fonts never masks the discovered paths on CI.
+    let synthetic_faces = vec![
+        ("sys-thai", vec![("/usr/share/fonts/missing/NotoSansThai-Regular.ttf".into(), 0)]),
+        ("sys-hebrew", vec![("/usr/share/fonts/missing/DejaVuSans.ttf".into(), 0)]),
+        ("sys-symbols", vec![("/usr/share/fonts/missing/DejaVuSans.ttf".into(), 0)]),
+        ("sys-symbols-2", vec![("/usr/share/fonts/missing/NotoSansSymbols2-Regular.otf".into(), 0)]),
+    ];
+    let with_extra = with_elsewhere(synthetic_faces, |fixed| found_elsewhere(fixed, &found));
+    let mut fonts = FontDefinitions::default();
+    let loaded = load_faces(&mut fonts, with_extra, Vec::new());
+
+    assert_eq!(loaded, ["sys-thai", "sys-hebrew", "sys-symbols-2"], "shared DejaVuSans.ttf must load once across sys-hebrew and sys-symbols");
+    assert!(fonts.font_data.contains_key("sys-thai"));
+    assert!(fonts.font_data.contains_key("sys-hebrew"));
+    assert!(fonts.font_data.contains_key("sys-symbols-2"));
+    assert!(!fonts.font_data.contains_key("sys-symbols"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_discovered_cjk_collection_keeps_each_scripts_face() {
+    let mut found = std::collections::BTreeMap::new();
+    let cjk = "/nix/store/x-cjk/share/fonts/opentype/noto-cjk/NotoSansCJK-Regular.ttc".to_owned();
+    found.insert("NotoSansCJK-Regular.ttc".to_owned(), vec![cjk.clone()]);
+
+    assert_eq!(found_elsewhere(&cjk_han_japanese(), &found), vec![(cjk.clone(), 0)]);
+    assert_eq!(found_elsewhere(&cjk_han_simplified(), &found), vec![(cjk.clone(), 2)]);
+    assert_eq!(found_elsewhere(&cjk_hangul(), &found), vec![(cjk, 1)]);
+}
+
 #[test]
 fn page_breaks_stand_out_from_the_grid_in_both_themes() {
     // WCAG 1.4.11 asks 3:1 for graphical objects; the grid stays white in dark mode too.
@@ -685,7 +747,10 @@ fn indic_text_is_shaped_not_drawn_letter_by_letter() {
         let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), FontId::proportional(14.0), Color32::BLACK));
         galley.rows.iter().flat_map(|r| r.glyphs.iter()).filter(|g| g.uv_rect.size.x > 0.0).count()
     };
-    let has = |script| indic(script).iter().any(|(p, _)| std::path::Path::new(p).exists());
+    let has = |script| {
+        let cands = indic(script);
+        cands.iter().any(|(p, _)| std::path::Path::new(p).exists()) || !elsewhere_on_system(&cands).is_empty()
+    };
     if has(Indic::Devanagari) {
         assert_eq!(drawn("क्ष"), 1, "क + virama + ष forms the conjunct क्ष");
     }
