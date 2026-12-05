@@ -5544,8 +5544,9 @@ fn xlsx_roundtrip_keeps_unedited_column_widths_and_writes_resizes() {
     let mut package = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..originals.len() {
         let mut part = originals.by_index(index).unwrap();
-        package.start_file(part.name(), zip::write::SimpleFileOptions::default()).unwrap();
-        if part.name() == SHEET {
+        let name = part.name().unwrap().into_owned();
+        package.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+        if name == SHEET {
             package.write_all(worksheet.as_bytes()).unwrap();
         } else {
             std::io::copy(&mut part, &mut package).unwrap();
