@@ -23,6 +23,16 @@ jobs:
     with:
       # The same craft-fonts commit as release.yml and freebsd.yml, so the gate tests the fonts that ship.
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      # Only pushes to main pay for macOS. On PRs the shared selector adds Windows when
+      # platform code, its dependents, the build setup or one of these paths changes.
+      os: ${{ github.event_name == 'push' && '["ubuntu-24.04", "windows-latest", "macos-latest"]' || '["ubuntu-24.04", "windows-latest"]' }}
+      select-os: '["windows-latest"]'
+      select-paths: |
+        crates/sandbox/**
+        crates/engine/src/io.rs
+        crates/ui-egui/src/fonts.rs
+        apps/gridcraft/src/native_menu.rs
+        packaging/windows/**
       packages: >-
         pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
         libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
