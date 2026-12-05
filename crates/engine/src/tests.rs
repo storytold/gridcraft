@@ -8233,6 +8233,70 @@ fn history_charges_a_changed_sheets_comment_text() {
 }
 
 #[test]
+fn history_charges_formatted_note_text_once_after_its_last_live_copy_is_cleared() {
+    use std::sync::Arc;
+
+    use gridcraft_model::preserved::PreservedNoteText;
+
+    let mut s = s();
+    let cells = ["A1", "B1", "C1"].map(|cell| CellRef::parse(cell).unwrap());
+    for cell in ["A1", "B1", "C1"] {
+        s.execute("review.newNote", json!({"cell": cell, "author": "A", "text": "Original"})).unwrap();
+    }
+    let mut xml = String::with_capacity(30_000);
+    xml.push_str("<text><r><rPr><b/></rPr><t>Original</t></r></text>");
+    let kept = Arc::new(PreservedNoteText { author: "A".into(), text: "Original".into(), xml });
+    let sheet = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    let [a, b, c] = cells;
+    for (cell, format) in [(a, kept.clone()), (b, kept.clone()), (c, Arc::new((*kept).clone()))] {
+        sheet.comments.get_mut(&cell).unwrap().preserved_note_text = Some(format);
+    }
+    let mut without_shared_format = (*s.doc().unwrap().wb).clone();
+    let baseline = without_shared_format.sheet_mut(0).unwrap();
+    for cell in [a, b] {
+        baseline.comments.get_mut(&cell).unwrap().preserved_note_text = None;
+    }
+
+    s.execute("review.newNote", json!({"cell": "A1", "text": "Edited"})).unwrap();
+    let doc = s.doc().unwrap();
+    let sheet = doc.wb.active().unwrap();
+    assert!(sheet.comments[&a].preserved_note_text.is_none());
+    assert!(Arc::ptr_eq(sheet.comments[&b].preserved_note_text.as_ref().unwrap(), &kept));
+    let baseline_bytes = crate::history_retained_bytes(&without_shared_format, &doc.wb);
+    assert_eq!(doc.undo.last().unwrap().retained_bytes, baseline_bytes, "B1 still shares the allocation");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.clearComments", json!({"range": "A1:B1"})).unwrap();
+    let doc = s.doc().unwrap();
+    let sheet = doc.wb.active().unwrap();
+    assert!(!sheet.comments.contains_key(&a) && !sheet.comments.contains_key(&b));
+    assert_eq!(sheet.comments[&c].preserved_note_text.as_deref(), Some(kept.as_ref()));
+    let baseline_bytes = crate::history_retained_bytes(&without_shared_format, &doc.wb);
+    let format_bytes = std::mem::size_of_val(&*kept) + kept.author.capacity() + kept.text.capacity() + kept.xml.capacity();
+    assert_eq!(doc.undo.last().unwrap().retained_bytes, baseline_bytes + format_bytes, "C1 has equal text in a separate allocation");
+
+    let older = &doc.undo.last().unwrap().wb;
+    let mut moved = (*doc.wb).clone();
+    let mut other = gridcraft_model::Sheet::new("Other");
+    other.comments.insert(CellRef::new(1, 2), older.active().unwrap().comments[&a].clone());
+    moved.sheets.push(Arc::new(other));
+    assert_eq!(crate::history_retained_bytes(older, &moved), baseline_bytes, "a move to another sheet keeps the allocation live");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    let doc = s.doc().unwrap();
+    for cell in [a, b] {
+        let format = doc.wb.active().unwrap().comments[&cell].preserved_note_text.as_ref().unwrap();
+        assert!(Arc::ptr_eq(format, &kept));
+    }
+    let (reopened, _) = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(&doc.wb).unwrap()).unwrap();
+    for cell in [a, b] {
+        let note = &reopened.active().unwrap().comments[&cell];
+        assert_eq!(note.text, "Original");
+        assert!(note.preserved_note_text.as_ref().unwrap().xml.contains("<b"));
+    }
+}
+
+#[test]
 fn history_charges_the_storage_of_empty_comment_replies() {
     let mut s = s();
     s.execute("review.newComment", json!({"cell": "A1", "text": "c", "author": "Ann"})).unwrap();
