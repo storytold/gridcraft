@@ -629,6 +629,17 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
             gridcraft_engine::Mode::Edit
         };
     }
+    if !on_sheet && mine && !dialog_open {
+        egui::Popup::context_menu(&resp).id(id.with("text_copy")).show(|ui| {
+            if ui.add_enabled(ed.anchor != ed.caret, egui::Button::new(app.ui.language.tr("Copy"))).clicked() {
+                let start = ed.anchor.min(ed.caret);
+                let end = ed.anchor.max(ed.caret);
+                ui.ctx().copy_text(ed.text.chars().skip(start).take(end - start).collect());
+                ui.close();
+                resp.request_focus();
+            }
+        });
+    }
     show_editor_suggestions(ui, EditorSuggestion { app, id, resp: &resp, ed: &mut ed, galley: &output.galley, tokens: &t, mine });
     let lines = output.galley.rows.len().max(1);
     let caret = Some(output.galley.pos_from_cursor(egui::text::CCursor::new(ed.caret)).translate(output.galley_pos.to_vec2()));
@@ -670,8 +681,8 @@ fn editor_shortcuts(
     has_focus: bool,
 ) -> EditorKeyOutcome {
     let mut outcome = EditorKeyOutcome { action: None, arrow: false, cancel: false, to_python: false };
-    // A message or dialog owns Enter and Escape until it closes.
-    if !has_focus || !mine || app.message.is_some() || app.dialog.is_some() {
+    // A message, dialog or the editor's menu owns Enter and Escape until it closes.
+    if !has_focus || !mine || app.message.is_some() || app.dialog.is_some() || egui::Popup::is_id_open(ui.ctx(), id.with("text_copy")) {
         return outcome;
     }
     // Ctrl+Alt+Shift+P turns the edit into Python code.
