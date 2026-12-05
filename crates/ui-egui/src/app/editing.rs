@@ -57,7 +57,7 @@ impl SheetApp {
         if text.is_none() && gridcraft_engine::display::formula_hidden(&d.wb, sh, at) {
             return;
         }
-        let locale = self.ui.language.formula_locale();
+        let locale = self.formula_locale();
         let current = if sh.cell_pictures.contains_key(&at) {
             String::new()
         } else {
