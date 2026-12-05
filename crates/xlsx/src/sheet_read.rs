@@ -1074,9 +1074,10 @@ fn read_craft_formula_text(
     }
 }
 
-/// `2024-03-15`, `2024-03-15T10:30:00Z`, `10:30:00` → serial.
+/// `2024-03-15`, `2024-03-15T10:30:00Z`, `10:30:00` → serial. A date before 1900 has no serial, so
+/// it is `None` (the reader reports it) and not `DATE()`'s year 1800 → 3700.
 pub fn parse_iso_datetime(s: &str, sys: DateSystem) -> Option<f64> {
-    parse_iso_datetime_with(s, |y, m, d| serial_from_ymd(sys, y, m, d))
+    parse_iso_datetime_with(s, |y, m, d| if y < 1900 { None } else { serial_from_ymd(sys, y, m, d) })
 }
 
 /// [`parse_iso_datetime`] with `ymd` turning the date part (year, month 1–12, day 1–31) into a serial.
@@ -1254,6 +1255,18 @@ mod tests {
         assert_eq!(parse_iso_datetime("06:00:00", DateSystem::D1900), Some(0.25));
         assert_eq!(parse_iso_datetime("garbage", DateSystem::D1900), None);
         assert_eq!(parse_iso_datetime("2024-13-01", DateSystem::D1900), None);
+    }
+
+    /// #4457: a typed date before 1900 has no serial; it used to land 1900 years late
+    /// (1800-01-02 became 3700-01-02, 0026-01-02 became 1926-01-02).
+    #[test]
+    fn iso_dates_before_1900_are_not_moved_on() {
+        for date in ["1800-01-02", "1899-12-31", "0026-01-02", "0001-01-01T12:00:00Z"] {
+            assert_eq!(parse_iso_datetime(date, DateSystem::D1900), None, "{date}");
+        }
+        assert_eq!(parse_iso_datetime("1900-01-01", DateSystem::D1900), Some(1.0));
+        // The 1904 system starts four years on.
+        assert_eq!(parse_iso_datetime("1903-12-31", DateSystem::D1904), None);
     }
 
     fn ctx(pkg: crate::package::Package<'_>) -> Ctx<'_> {
