@@ -77,7 +77,7 @@ fn report_external(root: &Path, inventory: &BTreeSet<String>, argument_help: &BT
             return Err(format!("invalid locale directory name: {}", path.display()));
         };
         let app_path = path.join("gridcraft.tsv");
-        if !app_path.is_file() {
+        if !app_path.is_file() || std::fs::metadata(&app_path).map_err(|e| format!("can't read {}: {e}", app_path.display()))?.len() == 0 {
             continue;
         }
         let common_path = path.join("common.tsv");
@@ -432,5 +432,20 @@ pub(super) const INTERFACE: &[&str] = &[
         std::fs::remove_dir_all(&root).unwrap();
 
         assert!(result.unwrap_err().contains("placeholders differ"));
+    }
+
+    #[test]
+    fn external_report_ignores_common_rows_when_application_catalog_is_empty() {
+        let root = env::temp_dir().join(format!("gridcraft-i18n-empty-app-{}", std::process::id()));
+        let locale = root.join("locales/fr");
+        std::fs::create_dir_all(&locale).unwrap();
+        std::fs::write(locale.join("gridcraft.tsv"), "").unwrap();
+        std::fs::write(locale.join("common.tsv"), "\tPaste\tColler\n").unwrap();
+
+        let report = report_external(&root, &BTreeSet::from(["Paste".to_owned()]), &BTreeSet::new()).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(report.starts_with("i18n-report: 1 GridCraft interface strings across 0 craft-i18n catalogs"), "{report}");
+        assert!(!report.contains("Coller"), "{report}");
     }
 }
