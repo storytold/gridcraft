@@ -55,3 +55,57 @@ fn each_workbook_shows_its_own_picture() {
     h.run_steps(4);
     assert_eq!(picture_textures(&h), first);
 }
+
+fn picture_meshes(h: &egui_kittest::Harness<'static, SheetApp>) -> Vec<(TextureId, egui::Rect)> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() => Some((mesh.texture_id, mesh.calc_bounds())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A picture larger than its drawn size lands on whole physical pixels with a 1:1 texture, on
+/// both normal and right-to-left sheets at fractional DPI scaling.
+#[test]
+fn floating_picture_lands_on_whole_pixels_with_matching_texture() {
+    let ppp = 1.25_f32;
+    let img = image::RgbaImage::from_pixel(300, 180, image::Rgba([20, 100, 210, 255]));
+    let mut bytes = Cursor::new(Vec::new());
+    img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let b64 = gridcraft_engine::io::base64_encode(&bytes.into_inner());
+
+    let mut s = gridcraft_engine::Session::new();
+    s.new_workbook();
+    // 1201.0 * 1.25 = 1501.25 ensures a fractional physical viewport width / RTL mirror axis.
+    let mut h = crate::common::builder().with_pixels_per_point(ppp).with_size(egui::vec2(1201.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(s),
+    );
+    h.state_mut().run("insert.picture", json!({"base64": b64, "at": "B2", "width": 95.3, "height": 57.7})).unwrap();
+    h.run_steps(4);
+
+    let check = |h: &egui_kittest::Harness<'static, SheetApp>, label: &str| {
+        let meshes = picture_meshes(h);
+        assert_eq!(meshes.len(), 1, "{label}: one picture mesh");
+        let (id, rect) = meshes[0];
+        let min_px = rect.min.to_vec2() * ppp;
+        let size_px = rect.size() * ppp;
+        assert!((min_px.x - min_px.x.round()).abs() < 1e-3, "{label}: min_px.x={}", min_px.x);
+        assert!((min_px.y - min_px.y.round()).abs() < 1e-3, "{label}: min_px.y={}", min_px.y);
+        assert!((size_px.x - size_px.x.round()).abs() < 1e-3, "{label}: size_px.x={}", size_px.x);
+        assert!((size_px.y - size_px.y.round()).abs() < 1e-3, "{label}: size_px.y={}", size_px.y);
+        let tex_size = h.ctx.tex_manager().read().meta(id).expect("picture texture registered").size;
+        assert_eq!(tex_size, [size_px.x.round() as usize, size_px.y.round() as usize], "{label}: texture matches drawn pixels");
+    };
+
+    check(&h, "LTR");
+    h.state_mut().run("view.rightToLeft", json!({"on": true})).unwrap();
+    h.run_steps(4);
+    check(&h, "RTL");
+}

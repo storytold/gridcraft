@@ -400,13 +400,14 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         if !r.intersects(p.clip_rect()) {
             continue;
         }
+        let at = geo.mirror_rect(crate::floating_pictures::snapped(geo.mirror_rect(r), p.pixels_per_point()));
         let start = p.add(egui::Shape::Noop);
-        if let Some(tex) = crate::floating_pictures::texture(p.ctx(), doc, im, r) {
-            p.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        if let Some(tex) = crate::floating_pictures::texture(p.ctx(), doc, im, at) {
+            p.image(tex.id(), at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         } else {
-            p.rect_filled(r, 0.0, Tokens::get(p.ctx()).sheet_track);
+            p.rect_filled(at, 0.0, Tokens::get(p.ctx()).sheet_track);
         }
-        done(start, r);
+        done(start, at);
     }
     for (ci, ch) in sh.charts.iter().enumerate() {
         let r = anchor_rect(geo, sh, &ch.anchor);
