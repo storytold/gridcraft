@@ -41,6 +41,21 @@ pub(crate) fn read_font(_path: &std::path::Path) -> Option<Vec<u8>> {
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_FAMILY_NAMES: usize = 16;
 
+/// The relative width of a font face, from OpenType OS/2.usWidthClass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontWidth {
+    UltraCondensed,
+    ExtraCondensed,
+    Condensed,
+    SemiCondensed,
+    Normal,
+    SemiExpanded,
+    Expanded,
+    ExtraExpanded,
+    UltraExpanded,
+    Unknown,
+}
+
 /// One face of one installed font file.
 #[derive(Clone, Debug)]
 pub struct Face {
@@ -59,6 +74,8 @@ pub struct Face {
     pub weight: f32,
     /// Whether the style name reads as italic or oblique.
     pub italic: bool,
+    /// Width classification from the OpenType OS/2 table.
+    pub width: FontWidth,
 }
 
 /// The font folders of the platform (the system's and the user's). Empty on wasm.
@@ -129,11 +146,28 @@ fn style_italic(style: &str) -> bool {
     s.contains("italic") || s.contains("oblique")
 }
 
-/// Every face in `data` as `(index, family, names, style)`, where `names` holds every family name
+/// Width classification from OpenType OS/2.usWidthClass.
+#[cfg(not(target_arch = "wasm32"))]
+fn width_class(class: u16) -> FontWidth {
+    match class {
+        1 => FontWidth::UltraCondensed,
+        2 => FontWidth::ExtraCondensed,
+        3 => FontWidth::Condensed,
+        4 => FontWidth::SemiCondensed,
+        5 => FontWidth::Normal,
+        6 => FontWidth::SemiExpanded,
+        7 => FontWidth::Expanded,
+        8 => FontWidth::ExtraExpanded,
+        9 => FontWidth::UltraExpanded,
+        _ => FontWidth::Unknown,
+    }
+}
+
+/// Every face in `data` as `(index, family, names, style, width)`, where `names` holds every family name
 /// (see [`Face::names`]). Damaged data yields nothing, never a panic.
 #[cfg(not(target_arch = "wasm32"))]
-fn file_faces(data: &[u8]) -> Vec<(u32, String, Vec<String>, String)> {
-    use skrifa::raw::FileRef;
+fn file_faces(data: &[u8]) -> Vec<(u32, String, Vec<String>, String, FontWidth)> {
+    use skrifa::raw::{FileRef, TableProvider};
     use skrifa::{MetadataProvider, string::StringId};
     let count = match FileRef::new(data) {
         Ok(FileRef::Font(_)) => 1,
@@ -159,7 +193,8 @@ fn file_faces(data: &[u8]) -> Vec<(u32, String, Vec<String>, String)> {
                 }
             }
             let style = name(&f, &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME, StringId::SUBFAMILY_NAME]).unwrap_or_else(|| "Regular".into());
-            Some((i, family, names, style))
+            let width = f.os2().map(|os2| width_class(os2.us_width_class())).unwrap_or(FontWidth::Unknown);
+            Some((i, family, names, style, width))
         })
         .collect()
 }
@@ -191,8 +226,8 @@ pub fn scan_dirs(dirs: &[PathBuf]) -> Vec<Face> {
                 continue;
             }
             let Some(data) = read_font(&path) else { continue };
-            for (index, family, names, style) in file_faces(&data) {
-                out.push(Face { family, names, path: path.clone(), index, weight: style_weight(&style), italic: style_italic(&style) });
+            for (index, family, names, style, width) in file_faces(&data) {
+                out.push(Face { family, names, path: path.clone(), index, weight: style_weight(&style), italic: style_italic(&style), width });
             }
         }
     }
@@ -470,6 +505,22 @@ mod tests {
         assert!(!is_bound(&k));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn width_class_maps_open_type_values() {
+        assert_eq!(width_class(1), FontWidth::UltraCondensed);
+        assert_eq!(width_class(2), FontWidth::ExtraCondensed);
+        assert_eq!(width_class(3), FontWidth::Condensed);
+        assert_eq!(width_class(4), FontWidth::SemiCondensed);
+        assert_eq!(width_class(5), FontWidth::Normal);
+        assert_eq!(width_class(6), FontWidth::SemiExpanded);
+        assert_eq!(width_class(7), FontWidth::Expanded);
+        assert_eq!(width_class(8), FontWidth::ExtraExpanded);
+        assert_eq!(width_class(9), FontWidth::UltraExpanded);
+        assert_eq!(width_class(0), FontWidth::Unknown);
+        assert_eq!(width_class(10), FontWidth::Unknown);
+    }
+
     #[test]
     fn damaged_or_non_font_files_contribute_nothing() {
         assert!(file_faces(b"ttcf\x00\x01\x00\x00\xff\xff\xff\xff").is_empty());
@@ -515,7 +566,8 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("Ubuntu-Light.ttf");
         std::fs::write(&path, epaint_default_fonts::UBUNTU_LIGHT).expect("write");
-        let face = Face { family: "Ubuntu".into(), names: vec!["Ubuntu".into()], path, index: 0, weight: 300.0, italic: false };
+        let face =
+            Face { family: "Ubuntu".into(), names: vec!["Ubuntu".into()], path, index: 0, weight: 300.0, italic: false, width: FontWidth::Unknown };
 
         let mut fonts = egui::FontDefinitions::default();
         let bound = bind_faces(&mut fonts, "Ubuntu", std::slice::from_ref(&face));
@@ -541,7 +593,7 @@ mod tests {
         let face = |family: &str, file: &str, weight: f32, italic: bool| {
             let path = dir.join(file);
             std::fs::write(&path, epaint_default_fonts::UBUNTU_LIGHT).expect("write");
-            Face { family: family.into(), names: vec![family.into()], path, index: 0, weight, italic }
+            Face { family: family.into(), names: vec![family.into()], path, index: 0, weight, italic, width: FontWidth::Unknown }
         };
         let mut fonts = egui::FontDefinitions::default();
         // Like Arial Black: one face, whatever its weight.
@@ -606,7 +658,15 @@ mod tests {
     const KO: u16 = 0x0412;
 
     fn face(family: &str, names: &[&str], path: &str, weight: f32) -> Face {
-        Face { family: family.into(), names: names.iter().map(|s| s.to_string()).collect(), path: path.into(), index: 0, weight, italic: false }
+        Face {
+            family: family.into(),
+            names: names.iter().map(|s| s.to_string()).collect(),
+            path: path.into(),
+            index: 0,
+            weight,
+            italic: false,
+            width: FontWidth::Unknown,
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -616,14 +676,15 @@ mod tests {
         let font = font_with_names(&[(EN, 1, "Malgun Gothic"), (EN, 2, "Regular"), (KO, 1, "맑은 고딕"), (KO, 2, "보통")]);
         let faces = file_faces(&font);
         assert_eq!(faces.len(), 1);
-        let (_, family, names, style) = &faces[0];
+        let (_, family, names, style, width) = &faces[0];
         assert_eq!(family, "Malgun Gothic", "the font list keeps the English name");
         assert_eq!(names, &["Malgun Gothic", "맑은 고딕"]);
         assert_eq!(style, "Regular");
+        assert_eq!(*width, FontWidth::Unknown);
 
         // Both name IDs are kept: a legacy family name (ID 1) names a single face (#1606).
         let font = font_with_names(&[(EN, 1, "Noto Sans KR Medium"), (EN, 2, "Regular"), (EN, 16, "Noto Sans KR"), (EN, 17, "Medium")]);
-        let (_, family, names, _) = &file_faces(&font)[0];
+        let (_, family, names, _, _) = &file_faces(&font)[0];
         assert_eq!(family, "Noto Sans KR");
         assert_eq!(names, &["Noto Sans KR", "Noto Sans KR Medium"]);
     }
@@ -633,7 +694,7 @@ mod tests {
     fn a_name_table_full_of_names_is_capped() {
         let texts: Vec<String> = (0..100).map(|i| format!("Family {i}")).collect();
         let records: Vec<(u16, u16, &str)> = texts.iter().enumerate().map(|(i, t)| (0x0400 + i as u16, 1, t.as_str())).collect();
-        let (_, _, names, _) = &file_faces(&font_with_names(&records))[0];
+        let (_, _, names, _, _) = &file_faces(&font_with_names(&records))[0];
         assert_eq!(names.len(), MAX_FAMILY_NAMES);
     }
 
@@ -693,7 +754,15 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("Ubuntu-Light.ttf");
         std::fs::write(&path, epaint_default_fonts::UBUNTU_LIGHT).expect("write");
-        let f = Face { family: "Ubuntu".into(), names: vec!["Ubuntu".into(), "우분투".into()], path, index: 0, weight: 300.0, italic: false };
+        let f = Face {
+            family: "Ubuntu".into(),
+            names: vec!["Ubuntu".into(), "우분투".into()],
+            path,
+            index: 0,
+            weight: 300.0,
+            italic: false,
+            width: FontWidth::Unknown,
+        };
 
         let mut fonts = egui::FontDefinitions::default();
         let before = fonts.font_data.len();
@@ -712,6 +781,6 @@ mod tests {
         let root = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Windows"));
         let Ok(data) = std::fs::read(root.join("Fonts").join("malgun.ttf")) else { return };
         let faces = file_faces(&data);
-        assert!(faces.iter().any(|(_, family, names, _)| family == "Malgun Gothic" && names.iter().any(|n| n == "맑은 고딕")), "{faces:?}");
+        assert!(faces.iter().any(|(_, family, names, _, _)| family == "Malgun Gothic" && names.iter().any(|n| n == "맑은 고딕")), "{faces:?}");
     }
 }
