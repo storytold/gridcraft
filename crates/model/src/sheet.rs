@@ -96,6 +96,10 @@ pub struct Sheet {
     #[serde(skip)]
     pub file_id: u32,
     pub cells: CellStore,
+    /// Imported CSV width when empty trailing fields extend beyond the used range.
+    /// This constrains CSV saves without making empty fields into cells.
+    #[serde(skip)]
+    pub csv_min_columns: u32,
     /// Static pictures are sparse rich content. Ordinary cells carry no picture pointer.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "picture_map")]
     pub cell_pictures: BTreeMap<CellRef, Arc<CellPicture>>,
@@ -196,6 +200,7 @@ impl Sheet {
             uid: SheetUid::fresh(),
             file_id: 0,
             cells: CellStore::new(),
+            csv_min_columns: 0,
             cell_pictures: BTreeMap::new(),
             spill: BTreeMap::new(),
             spill_ranges: BTreeMap::new(),
