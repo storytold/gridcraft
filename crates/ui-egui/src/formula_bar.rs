@@ -984,7 +984,7 @@ mod spill_tests {
         let mut app = app();
         let put = |app: &mut SheetApp, cell: &str, alt: &str| {
             let at = CellRef::parse(cell).unwrap();
-            let picture = std::sync::Arc::new(CellPicture { data: vec![], mime: "image/png".into(), alt: alt.into() });
+            let picture = std::sync::Arc::new(CellPicture { data: vec![], mime: "image/png".into(), alt: alt.into(), sizing: Default::default() });
             std::sync::Arc::make_mut(&mut app.session.active_mut().unwrap().wb).sheet_mut(0).unwrap().set_picture(at, picture);
         };
         put(&mut app, "A1", "");
