@@ -716,22 +716,28 @@ fn cf_menu(app: &mut SheetApp, ui: &mut Ui) {
             app.open_dialog("cfQuick", json!({"type": "timePeriod", "title": "A Date Occurring"}));
         }
         if ui.button("Duplicate Values…").clicked() {
-            act(app, "home.conditionalFormat", json!({"rule": {"type": "duplicate"}}));
+            app.open_dialog("cfQuick", json!({"type": "duplicate", "title": "Duplicate Values"}));
         }
     });
     ui.menu_button("Top/Bottom Rules", |ui| {
-        menu_items(
-            app,
-            ui,
-            &[
-                ("Top 10 Items", "home.conditionalFormat", json!({"rule": {"type": "top10", "rank": 10}})),
-                ("Top 10%", "home.conditionalFormat", json!({"rule": {"type": "top10", "rank": 10, "percent": true}})),
-                ("Bottom 10 Items", "home.conditionalFormat", json!({"rule": {"type": "top10", "rank": 10, "bottom": true}})),
-                ("Bottom 10%", "home.conditionalFormat", json!({"rule": {"type": "top10", "rank": 10, "bottom": true, "percent": true}})),
-                ("Above Average", "home.conditionalFormat", json!({"rule": {"type": "aboveAverage"}})),
-                ("Below Average", "home.conditionalFormat", json!({"rule": {"type": "aboveAverage", "below": true}})),
-            ],
-        );
+        if ui.button("Top 10 Items…").clicked() {
+            app.open_dialog("cfQuick", json!({"type": "top10", "rank": 10, "bottom": false, "percent": false, "title": "Top 10 Items"}));
+        }
+        if ui.button("Top 10%…").clicked() {
+            app.open_dialog("cfQuick", json!({"type": "top10", "rank": 10, "bottom": false, "percent": true, "title": "Top 10%"}));
+        }
+        if ui.button("Bottom 10 Items…").clicked() {
+            app.open_dialog("cfQuick", json!({"type": "top10", "rank": 10, "bottom": true, "percent": false, "title": "Bottom 10 Items"}));
+        }
+        if ui.button("Bottom 10%…").clicked() {
+            app.open_dialog("cfQuick", json!({"type": "top10", "rank": 10, "bottom": true, "percent": true, "title": "Bottom 10%"}));
+        }
+        if ui.button("Above Average…").clicked() {
+            app.open_dialog("cfQuick", json!({"type": "aboveAverage", "below": false, "title": "Above Average"}));
+        }
+        if ui.button("Below Average…").clicked() {
+            app.open_dialog("cfQuick", json!({"type": "aboveAverage", "below": true, "title": "Below Average"}));
+        }
     });
     ui.menu_button("Data Bars", |ui| {
         for (label, c) in
