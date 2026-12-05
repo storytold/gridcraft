@@ -15,6 +15,7 @@
 //! - Coordinates are points with a **top-left origin** (y grows down); text `y` is the baseline.
 //!
 //! - Native exports can embed installed TrueType faces and use their advance widths.
+//!
 //! Streams are written uncompressed (images use the RunLengthDecode filter).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
