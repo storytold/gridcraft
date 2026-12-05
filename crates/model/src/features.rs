@@ -347,6 +347,35 @@ pub struct CondFormat {
     pub stop_if_true: bool,
 }
 
+/// An x14 conditional-format element kept verbatim (see `Sheet::x14_cf_rules`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct X14Kept {
+    pub id: String,
+    pub xml: String,
+}
+
+/// A value that tells whether the conditional formats of a sheet are still what the file loaded: rules
+/// unchanged and in the same order. The writer keeps the raw x14 settings only while it matches.
+pub fn cf_fingerprint(sheet: &crate::Sheet) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for cf in &sheet.cond_formats {
+        format!("{cf:?}").hash(&mut h);
+    }
+    sheet.x14_cf_extra.len().hash(&mut h);
+    for (sqref, xml) in &sheet.x14_cf_extra {
+        sqref.hash(&mut h);
+        xml.hash(&mut h);
+    }
+    sheet.x14_cf_rules.len().hash(&mut h);
+    for (i, kept) in &sheet.x14_cf_rules {
+        i.hash(&mut h);
+        kept.id.hash(&mut h);
+        kept.xml.hash(&mut h);
+    }
+    h.finish()
+}
+
 // ---------------------------------------------------------------- data validation
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

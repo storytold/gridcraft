@@ -79,6 +79,17 @@ impl Default for SheetUid {
     }
 }
 
+/// The value [`cf_fingerprint`](crate::features::cf_fingerprint) had when the file was read; not content,
+/// so any two compare equal.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SheetFingerprint(pub Option<u64>);
+
+impl PartialEq for SheetFingerprint {
+    fn eq(&self, _: &SheetFingerprint) -> bool {
+        true
+    }
+}
+
 impl PartialEq for SheetUid {
     fn eq(&self, _: &SheetUid) -> bool {
         true
@@ -137,6 +148,22 @@ pub struct Sheet {
     pub show_page_breaks: bool,
     pub zoom: u16,
     pub cond_formats: Vec<CondFormat>,
+    /// x14 settings of modelled rules the model does not hold (a bar's border, axis, negative colours,
+    /// lengths; a custom icon pick), by rule index: `id` is the GUID the rule's `extLst` links to and
+    /// `xml` the `<x14:cfRule>` element. The **index** is safe because the raw rules are written back only
+    /// while the sheet's rules are unchanged (`cf_fingerprint`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub x14_cf_rules: Vec<(usize, crate::X14Kept)>,
+    /// x14 conditional-format rules the model does not hold at all (an icon set or colour scale that
+    /// exists only in the 2010 extension), kept as `(xm:sqref, <x14:cfRule> XML)` and written back
+    /// while the sheet's conditional formats are unchanged (`cf_fingerprint`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub x14_cf_extra: Vec<(String, String)>,
+    /// `cf_fingerprint` when the file was read: the writer keeps the raw x14 settings only while this
+    /// still matches (the user has not changed a rule since). Unlike content, two sheets compare equal
+    /// on it ([`SheetFingerprint`]); it is not in JSON (a workbook re-read starts from its file).
+    #[serde(default, skip)]
+    pub cf_fingerprint: SheetFingerprint,
     pub validations: Vec<Validation>,
     pub tables: Vec<Table>,
     pub autofilter: Option<AutoFilter>,
@@ -218,6 +245,9 @@ impl Sheet {
             show_page_breaks: false,
             zoom: 100,
             cond_formats: vec![],
+            x14_cf_rules: vec![],
+            x14_cf_extra: vec![],
+            cf_fingerprint: SheetFingerprint(None),
             validations: vec![],
             tables: vec![],
             autofilter: None,
