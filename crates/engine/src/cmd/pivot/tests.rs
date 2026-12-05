@@ -2087,3 +2087,20 @@ fn renaming_a_defined_name_leaves_a_table_source_on_its_table() {
     let gt = find_row(&s, "Grand Total").unwrap();
     assert_eq!(val(&s, &CellRef::new(gt, 1).a1()), Value::Number(72.0));
 }
+
+#[test]
+fn a_rename_cannot_disconnect_a_pivottable_from_its_named_source() {
+    let mut s = sales();
+    s.execute("formulas.defineName", json!({"name": "SalesData", "refersTo": "=Sheet1!$A$1:$E$13"})).unwrap();
+    s.execute("insert.pivotTable", json!({"source": "SalesData", "rows": ["Product"], "values": ["Units"]})).unwrap();
+    let pivot_sheet = s.doc().unwrap().wb.active().unwrap().name.clone();
+    s.execute("formulas.defineName", json!({"name": "RenamedData", "scope": pivot_sheet, "refersTo": "=Sheet1!$A$1:$E$3"})).unwrap();
+
+    let before = s.doc().unwrap().wb.clone();
+    let result = s.execute("formulas.defineName", json!({"name": "RenamedData", "oldName": "SalesData", "refersTo": "=Sheet1!$A$1:$E$13"}));
+    assert!(result.unwrap_err().to_string().contains(pt(&s).name.as_str()));
+    assert_eq!(*s.doc().unwrap().wb, *before);
+    s.execute("pivot.refresh", json!({})).unwrap();
+    let gt = find_row(&s, "Grand Total").unwrap();
+    assert_eq!(val(&s, &CellRef::new(gt, 1).a1()), Value::Number(72.0));
+}

@@ -520,20 +520,13 @@ impl<'h> Evaluator<'h> {
     }
 
     fn name(&mut self, n: &str) -> Ev {
-        if let Some((_, v)) = self.env.iter().rev().find(|(k, _)| gridcraft_formula::same_name(k, n)) {
+        let workbook_name = n.starts_with(gridcraft_formula::WORKBOOK_NAME_PREFIX);
+        if !workbook_name && let Some((_, v)) = self.env.iter().rev().find(|(k, _)| gridcraft_formula::same_name(k, n)) {
             return v.clone();
         }
         let wb = self.host.workbook();
-        // Sheet-qualified `Sheet1!Name`. The parser stores the sheet unquoted, so it is used as
-        // is (`' Sales '` keeps its spaces) and split at the last `!` (`'a!b'!Name`).
-        let (scope_sheet, bare) = match n.rsplit_once('!') {
-            Some((s, b)) => match wb.sheet_index(s) {
-                Some(i) => (i, b),
-                None => return err(CellError::Name),
-            },
-            None => (self.sheet, n),
-        };
-        if let Some(def) = wb.name(bare, scope_sheet) {
+        let Some((_, bare, definition)) = wb.parsed_name_reference(self.sheet, n) else { return err(CellError::Name) };
+        if let Some(def) = definition {
             let text = def.formula.clone();
             let scope = def.scope.unwrap_or(self.sheet);
             // Each use parses and evaluates the definition again: names that each use the one
@@ -567,7 +560,8 @@ impl<'h> Evaluator<'h> {
             };
         }
         // A table name alone means its data body.
-        if let Some((si, ti)) = wb.table(bare)
+        if !workbook_name
+            && let Some((si, ti)) = wb.table(bare)
             && let Some(t) = wb.sheet(si).and_then(|s| s.tables.get(ti))
             && let Some(d) = t.data_range()
         {
