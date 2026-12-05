@@ -56,6 +56,24 @@ pub enum FontWidth {
     Unknown,
 }
 
+/// Raw font attributes read from OpenType tables.
+///
+/// Keep the source values intact so font selection can interpret them
+/// independently of the discovery process.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FontMetadata {
+    /// OS/2 usWeightClass (typically 100–900).
+    pub os2_weight_class: Option<u16>,
+    /// OS/2 usWidthClass (1–9).
+    pub os2_width_class: Option<u16>,
+    /// Raw OS/2 fsSelection flags.
+    pub os2_selection: Option<u16>,
+    /// Raw head.macStyle flags.
+    pub head_mac_style: Option<u16>,
+    /// post.italicAngle, in degrees.
+    pub post_italic_angle: Option<f32>,
+}
+
 /// One face of one installed font file.
 #[derive(Clone, Debug)]
 pub struct Face {
@@ -66,16 +84,21 @@ pub struct Face {
     /// legacy family names (`"Malgun Gothic"`, `"맑은 고딕"`). A workbook may name the font by any of
     /// them: Korean Excel saves `맑은 고딕` (#1898).
     pub names: Vec<String>,
+    /// Descriptive subfamily name from the font, e.g. "Regular", "Light" or "Bold".
+    /// This is for display only; weight and italic are derived from OpenType metadata.
+    pub style: String,
     /// The file the face lives in.
     pub path: PathBuf,
     /// Face index within the file (collections hold several, e.g. a family's Regular and Bold).
     pub index: u32,
-    /// Weight implied by the face's style name (400 = regular).
+    /// Numeric weight from OpenType OS/2.usWeightClass (400 = regular).
     pub weight: f32,
-    /// Whether the style name reads as italic or oblique.
+    /// Whether OpenType metadata marks the face italic or oblique.
     pub italic: bool,
     /// Width classification from the OpenType OS/2 table.
     pub width: FontWidth,
+    /// Raw attributes extracted from the font's OpenType tables.
+    pub metadata: FontMetadata,
 }
 
 /// The font folders of the platform (the system's and the user's). Empty on wasm.
@@ -110,40 +133,11 @@ pub fn system_font_dirs() -> Vec<PathBuf> {
     }
 }
 
-/// Weight implied by a style name (`"Bold"` → 700, `"Light"` → 300).
-#[cfg(not(target_arch = "wasm32"))]
-fn style_weight(style: &str) -> f32 {
-    let s: String = style.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
-    const TABLE: &[(&str, f32)] = &[
-        ("hairline", 100.0),
-        ("thin", 100.0),
-        ("extralight", 200.0),
-        ("ultralight", 200.0),
-        ("light", 300.0),
-        ("medium", 500.0),
-        ("demibold", 600.0),
-        ("semibold", 600.0),
-        ("extrabold", 800.0),
-        ("ultrabold", 800.0),
-        ("bold", 700.0),
-        ("black", 900.0),
-        ("heavy", 900.0),
-    ];
-    TABLE.iter().find(|(k, _)| s.contains(k)).map(|(_, w)| *w).unwrap_or(400.0)
-}
-
 impl Face {
     /// Whether the face goes by `name` in any language.
     pub fn answers_to(&self, name: &str) -> bool {
         self.names.iter().any(|n| n.eq_ignore_ascii_case(name))
     }
-}
-
-/// Whether a style name reads as italic or oblique.
-#[cfg(not(target_arch = "wasm32"))]
-fn style_italic(style: &str) -> bool {
-    let s: String = style.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
-    s.contains("italic") || s.contains("oblique")
 }
 
 /// Width classification from OpenType OS/2.usWidthClass.
@@ -163,25 +157,78 @@ fn width_class(class: u16) -> FontWidth {
     }
 }
 
-/// Every face in `data` as `(index, family, names, style, width)`, where `names` holds every family name
-/// (see [`Face::names`]). Damaged data yields nothing, never a panic.
+/// Interpret OS/2 weight, falling back to the head table's Bold flag.
 #[cfg(not(target_arch = "wasm32"))]
-fn file_faces(data: &[u8]) -> Vec<(u32, String, Vec<String>, String, FontWidth)> {
+fn metadata_weight(metadata: &FontMetadata) -> f32 {
+    metadata
+        .os2_weight_class
+        .filter(|&weight| (1..=1000).contains(&weight))
+        .map(f32::from)
+        .unwrap_or_else(|| {
+            if metadata.head_mac_style.map_or(false, |flags| flags & 0x0001 != 0) {
+                700.0
+            } else {
+                400.0
+            }
+        })
+}
+
+/// Interpret OS/2 italic/oblique flags, falling back to head.macStyle.
+#[cfg(not(target_arch = "wasm32"))]
+fn metadata_italic(metadata: &FontMetadata) -> bool {
+    metadata.os2_selection.map_or_else(
+        || metadata.head_mac_style.map_or(false, |flags| flags & 0x0002 != 0),
+        |flags| flags & (0x0001 | 0x0200) != 0,
+    )
+}
+
+/// Interpret OS/2 width class. There is no reliable head-table fallback.
+#[cfg(not(target_arch = "wasm32"))]
+fn metadata_width(metadata: &FontMetadata) -> FontWidth {
+    metadata.os2_width_class.map(width_class).unwrap_or(FontWidth::Unknown)
+}
+
+/// Metadata discovered for one face in a font file.
+#[cfg(not(target_arch = "wasm32"))]
+struct ScannedFace {
+    index: u32,
+    family: String,
+    names: Vec<String>,
+    style: String,
+    weight: f32,
+    italic: bool,
+    width: FontWidth,
+    metadata: FontMetadata,
+}
+
+/// Every face in `data`. Damaged data yields nothing, never a panic.
+#[cfg(not(target_arch = "wasm32"))]
+fn file_faces(data: &[u8]) -> Vec<ScannedFace> {
     use skrifa::raw::{FileRef, TableProvider};
     use skrifa::{MetadataProvider, string::StringId};
+
     let count = match FileRef::new(data) {
         Ok(FileRef::Font(_)) => 1,
         Ok(FileRef::Collection(c)) => c.len(),
         Err(_) => return Vec::new(),
     };
+
     let name = |f: &skrifa::FontRef<'_>, ids: &[StringId]| -> Option<String> {
-        ids.iter().find_map(|id| f.localized_strings(*id).english_or_first().map(|s| s.to_string()).filter(|s| !s.is_empty()))
+        ids.iter().find_map(|id| {
+            f.localized_strings(*id)
+                .english_or_first()
+                .map(|s| s.to_string())
+                .filter(|s| !s.is_empty())
+        })
     };
+
     let family_ids = [StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME];
+
     (0..count)
         .filter_map(|i| {
             let f = skrifa::FontRef::from_index(data, i).ok()?;
             let family = name(&f, &family_ids)?;
+
             let mut names = vec![family.clone()];
             for s in family_ids.iter().flat_map(|id| f.localized_strings(*id)) {
                 if names.len() >= MAX_FAMILY_NAMES {
@@ -192,9 +239,41 @@ fn file_faces(data: &[u8]) -> Vec<(u32, String, Vec<String>, String, FontWidth)>
                     names.push(s);
                 }
             }
-            let style = name(&f, &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME, StringId::SUBFAMILY_NAME]).unwrap_or_else(|| "Regular".into());
-            let width = f.os2().map(|os2| width_class(os2.us_width_class())).unwrap_or(FontWidth::Unknown);
-            Some((i, family, names, style, width))
+
+            let style = name(
+                &f,
+                &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME, StringId::SUBFAMILY_NAME],
+            )
+            .unwrap_or_else(|| "Regular".into());
+
+            let os2 = f.os2().ok();
+            let head = f.head().ok();
+            let post = f.post().ok();
+
+            let metadata = FontMetadata {
+                os2_weight_class: os2.as_ref().map(|table| table.us_weight_class()),
+                os2_width_class: os2.as_ref().map(|table| table.us_width_class()),
+                os2_selection: os2.as_ref().map(|table| table.fs_selection().bits()),
+                head_mac_style: head.as_ref().map(|table| table.mac_style().bits()),
+                post_italic_angle: post
+                    .as_ref()
+                    .map(|table| table.italic_angle().to_f64() as f32),
+            };
+
+            let weight = metadata_weight(&metadata);
+            let italic = metadata_italic(&metadata);
+            let width = metadata_width(&metadata);
+
+            Some(ScannedFace {
+                index: i,
+                family,
+                names,
+                style,
+                weight,
+                italic,
+                width,
+                metadata,
+            })
         })
         .collect()
 }
@@ -226,8 +305,18 @@ pub fn scan_dirs(dirs: &[PathBuf]) -> Vec<Face> {
                 continue;
             }
             let Some(data) = read_font(&path) else { continue };
-            for (index, family, names, style, width) in file_faces(&data) {
-                out.push(Face { family, names, path: path.clone(), index, weight: style_weight(&style), italic: style_italic(&style), width });
+            for face in file_faces(&data) {
+                out.push(Face {
+                    family: face.family,
+                    names: face.names,
+                    style: face.style,
+                    path: path.clone(),
+                    index: face.index,
+                    weight: face.weight,
+                    italic: face.italic,
+                    width: face.width,
+                    metadata: face.metadata,
+                });
             }
         }
     }
@@ -474,15 +563,77 @@ mod tests {
     use super::*;
 
     #[test]
-    fn style_names_map_to_weight_and_slant() {
-        assert_eq!(style_weight("Bold"), 700.0);
-        assert_eq!(style_weight("SemiBold Italic"), 600.0);
-        assert_eq!(style_weight("Regular"), 400.0);
-        assert_eq!(style_weight("Light Oblique"), 300.0);
-        assert!(style_italic("Bold Italic") && style_italic("Oblique"));
-        assert!(!style_italic("Bold"));
-        // The weight table is checked in order, so "extralight" wins over "light".
-        assert_eq!(style_weight("ExtraLight"), 200.0);
+    fn os2_metadata_takes_precedence_over_head_flags() {
+        let metadata = FontMetadata {
+            os2_weight_class: Some(300),
+            os2_width_class: Some(5),
+            os2_selection: Some(0),
+            head_mac_style: Some(0x0003),
+            ..FontMetadata::default()
+        };
+
+        assert_eq!(metadata_weight(&metadata), 300.0);
+        assert!(!metadata_italic(&metadata));
+        assert_eq!(metadata_width(&metadata), FontWidth::Normal);
+    }
+
+    #[test]
+    fn os2_italic_and_oblique_flags_are_recognised() {
+        for flag in [0x0001, 0x0200] {
+            let metadata = FontMetadata {
+                os2_selection: Some(flag),
+                ..FontMetadata::default()
+            };
+            assert!(metadata_italic(&metadata), "flag {flag:#06x}");
+        }
+    }
+
+    #[test]
+    fn head_flags_are_used_when_os2_metadata_is_absent() {
+        let metadata = FontMetadata {
+            head_mac_style: Some(0x0003),
+            ..FontMetadata::default()
+        };
+
+        assert_eq!(metadata_weight(&metadata), 700.0);
+        assert!(metadata_italic(&metadata));
+
+        let regular = FontMetadata {
+            head_mac_style: Some(0),
+            ..FontMetadata::default()
+        };
+        assert_eq!(metadata_weight(&regular), 400.0);
+        assert!(!metadata_italic(&regular));
+    }
+
+    #[test]
+    fn invalid_os2_weight_falls_back_to_head_flags() {
+        for invalid_weight in [0, 1001, u16::MAX] {
+            let metadata = FontMetadata {
+                os2_weight_class: Some(invalid_weight),
+                head_mac_style: Some(0x0001),
+                ..FontMetadata::default()
+            };
+
+            assert_eq!(metadata_weight(&metadata), 700.0);
+        }
+
+        let metadata = FontMetadata {
+            os2_weight_class: Some(0),
+            head_mac_style: Some(0),
+            ..FontMetadata::default()
+        };
+
+        assert_eq!(metadata_weight(&metadata), 400.0);
+    }
+
+    #[test]
+    fn missing_metadata_uses_regular_defaults() {
+        let metadata = FontMetadata::default();
+
+        assert_eq!(metadata_weight(&metadata), 400.0);
+        assert!(!metadata_italic(&metadata));
+        assert_eq!(metadata_width(&metadata), FontWidth::Unknown);
     }
 
     #[test]
@@ -567,7 +718,7 @@ mod tests {
         let path = dir.join("Ubuntu-Light.ttf");
         std::fs::write(&path, epaint_default_fonts::UBUNTU_LIGHT).expect("write");
         let face =
-            Face { family: "Ubuntu".into(), names: vec!["Ubuntu".into()], path, index: 0, weight: 300.0, italic: false, width: FontWidth::Unknown };
+            Face { family: "Ubuntu".into(), names: vec!["Ubuntu".into()], style: "Light".into(), path, index: 0, weight: 300.0, italic: false, width: FontWidth::Unknown, metadata: FontMetadata::default() };
 
         let mut fonts = egui::FontDefinitions::default();
         let bound = bind_faces(&mut fonts, "Ubuntu", std::slice::from_ref(&face));
@@ -593,7 +744,7 @@ mod tests {
         let face = |family: &str, file: &str, weight: f32, italic: bool| {
             let path = dir.join(file);
             std::fs::write(&path, epaint_default_fonts::UBUNTU_LIGHT).expect("write");
-            Face { family: family.into(), names: vec![family.into()], path, index: 0, weight, italic, width: FontWidth::Unknown }
+            Face { family: family.into(), names: vec![family.into()], style: "Fixture".into(), path, index: 0, weight, italic, width: FontWidth::Unknown, metadata: FontMetadata::default() }
         };
         let mut fonts = egui::FontDefinitions::default();
         // Like Arial Black: one face, whatever its weight.
@@ -661,11 +812,13 @@ mod tests {
         Face {
             family: family.into(),
             names: names.iter().map(|s| s.to_string()).collect(),
+            style: "Fixture".into(),
             path: path.into(),
             index: 0,
             weight,
             italic: false,
             width: FontWidth::Unknown,
+            metadata: FontMetadata::default(),
         }
     }
 
@@ -676,15 +829,23 @@ mod tests {
         let font = font_with_names(&[(EN, 1, "Malgun Gothic"), (EN, 2, "Regular"), (KO, 1, "맑은 고딕"), (KO, 2, "보통")]);
         let faces = file_faces(&font);
         assert_eq!(faces.len(), 1);
-        let (_, family, names, style, width) = &faces[0];
+        let face = &faces[0];
+        let family = &face.family;
+        let names = &face.names;
+        let style = &face.style;
         assert_eq!(family, "Malgun Gothic", "the font list keeps the English name");
         assert_eq!(names, &["Malgun Gothic", "맑은 고딕"]);
         assert_eq!(style, "Regular");
-        assert_eq!(*width, FontWidth::Unknown);
+        assert_eq!(face.width, FontWidth::Unknown);
+        assert_eq!(face.weight, 400.0);
+        assert!(!face.italic);
+        assert_eq!(face.metadata, FontMetadata::default());
 
         // Both name IDs are kept: a legacy family name (ID 1) names a single face (#1606).
         let font = font_with_names(&[(EN, 1, "Noto Sans KR Medium"), (EN, 2, "Regular"), (EN, 16, "Noto Sans KR"), (EN, 17, "Medium")]);
-        let (_, family, names, _, _) = &file_faces(&font)[0];
+        let face = &file_faces(&font)[0];
+        let family = &face.family;
+        let names = &face.names;
         assert_eq!(family, "Noto Sans KR");
         assert_eq!(names, &["Noto Sans KR", "Noto Sans KR Medium"]);
     }
@@ -694,8 +855,8 @@ mod tests {
     fn a_name_table_full_of_names_is_capped() {
         let texts: Vec<String> = (0..100).map(|i| format!("Family {i}")).collect();
         let records: Vec<(u16, u16, &str)> = texts.iter().enumerate().map(|(i, t)| (0x0400 + i as u16, 1, t.as_str())).collect();
-        let (_, _, names, _, _) = &file_faces(&font_with_names(&records))[0];
-        assert_eq!(names.len(), MAX_FAMILY_NAMES);
+        let face = &file_faces(&font_with_names(&records))[0];
+        assert_eq!(face.names.len(), MAX_FAMILY_NAMES);
     }
 
     #[test]
@@ -757,11 +918,13 @@ mod tests {
         let f = Face {
             family: "Ubuntu".into(),
             names: vec!["Ubuntu".into(), "우분투".into()],
+            style: "Light".into(),
             path,
             index: 0,
             weight: 300.0,
             italic: false,
             width: FontWidth::Unknown,
+            metadata: FontMetadata::default(),
         };
 
         let mut fonts = egui::FontDefinitions::default();
@@ -781,6 +944,6 @@ mod tests {
         let root = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Windows"));
         let Ok(data) = std::fs::read(root.join("Fonts").join("malgun.ttf")) else { return };
         let faces = file_faces(&data);
-        assert!(faces.iter().any(|(_, family, names, _, _)| family == "Malgun Gothic" && names.iter().any(|n| n == "맑은 고딕")), "{faces:?}");
+        assert!(faces.iter().any(|face| face.family == "Malgun Gothic" && face.names.iter().any(|n| n == "맑은 고딕")), "{faces:?}");
     }
 }
