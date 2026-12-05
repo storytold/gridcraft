@@ -4,7 +4,7 @@ use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::{
     Node,
-    kittest::{By, NodeT, Queryable},
+    kittest::{NodeT, Queryable},
 };
 use gridcraft_engine::Session;
 use gridcraft_engine::core::CellRef;
@@ -53,12 +53,15 @@ fn comments_pane(h: &Harness) -> Node<'_> {
 fn assert_pane_label(h: &Harness, text: &str, expected: usize) {
     let pane = comments_pane(h);
     // An egui selectable label also has TextRun children with the same text.
-    let labels = pane.query_all_by(By::new().role(Role::Label).value(text)).count();
+    let labels = pane.query_all_by(move |node| node.role() == Role::Label && node.value().as_deref() == Some(text)).count();
     assert_eq!(labels, expected, "pane label {text:?}, value matches: {:?}", pane.query_all_by_value(text).collect::<Vec<_>>());
 }
 
 fn comment_card<'a>(h: &'a Harness, thread: &'static str) -> Node<'a> {
-    comments_pane(h).get(By::new().role(Role::Label).value(thread)).parent().expect("the thread label is inside its card")
+    comments_pane(h)
+        .get_by(move |node| node.role() == Role::Label && node.value().as_deref() == Some(thread))
+        .parent()
+        .expect("the thread label is inside its card")
 }
 
 fn reply_field<'a>(h: &'a Harness, thread: &'static str) -> Node<'a> {
