@@ -107,6 +107,67 @@ fn bar_grows_to_five_lines_then_scrolls_with_name_box_pinned() {
 }
 
 #[test]
+fn dragging_the_formula_display_selects_text_for_delete_and_cut() {
+    use egui::{OutputCommand, PointerButton, text::CCursor};
+
+    #[derive(Clone, Copy)]
+    enum Action {
+        Delete,
+        Cut,
+    }
+
+    let original = "AAAA Entertainment ZZZZ";
+    let target = "Entertainment";
+    let edited = "AAAA  ZZZZ";
+    let cell = CellRef::parse("A1").unwrap();
+    for (reverse, action) in [(false, Action::Delete), (true, Action::Cut)] {
+        let mut session = blank();
+        session.execute("cell.set", json!({"cell": "A1", "input": original})).unwrap();
+        let mut h = harness(session);
+        assert!(h.state().editor.is_none(), "start at the displayed text, before editing");
+        let field = layout(&h).field;
+        let font = theme::ui_font(13.0);
+        let galley = h.ctx.fonts_mut(|fonts| fonts.layout_no_wrap(original.into(), font, egui::Color32::BLACK));
+        let point = |index: usize| egui::pos2(field.left() + 6.0 + galley.pos_from_cursor(CCursor::new(index)).center().x, field.center().y);
+        let (anchor, caret) = if reverse { (18, 5) } else { (5, 18) };
+        let (start, end) = (point(anchor), point(caret));
+        h.input_mut().events.extend([
+            Event::PointerMoved(start),
+            Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        ]);
+        h.step();
+        h.input_mut().events.push(Event::PointerMoved(end));
+        h.run_steps(2);
+        h.input_mut().events.push(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(3);
+
+        let id = egui::Id::unique("gridcraft.formula_bar");
+        assert_eq!(h.ctx.memory(|mem| mem.focused()), Some(id));
+        let editor = h.state().editor.as_ref().expect("the formula bar owns the draft");
+        assert!(editor.from_formula_bar);
+        assert_eq!((editor.anchor, editor.caret), (anchor, caret));
+        assert_eq!(editor.text, original);
+        h.check_accessibility();
+
+        match action {
+            Action::Delete => h.input_mut().events.extend(key(Key::Delete, Modifiers::NONE)),
+            Action::Cut => h.input_mut().events.push(Event::Cut),
+        }
+        h.step();
+        if matches!(action, Action::Cut) {
+            assert!(h.output().platform_output.commands.iter().any(|command| matches!(command, OutputCommand::CopyText(text) if text == target)));
+        }
+        assert_eq!(h.state().editor.as_ref().unwrap().text, edited);
+        assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().value(cell), Value::from(original));
+        h.input_mut().events.extend(key(Key::Enter, Modifiers::NONE));
+        h.run_steps(3);
+        assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().value(cell), Value::from(edited));
+        h.state_mut().session.execute("edit.undo", json!({"steps": 1})).unwrap();
+        assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().value(cell), Value::from(original));
+    }
+}
+
+#[test]
 fn enter_that_closes_a_message_box_adds_no_line_to_the_entry() {
     // A message box over the editor (a data validation alert) takes Enter to close. The bar's
     // field is multi-line, and a field of its own would add a line on that Enter; the editor
