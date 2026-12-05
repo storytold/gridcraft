@@ -503,7 +503,7 @@ pub fn bind_faces(fonts: &mut egui::FontDefinitions, family: &str, faces: &[Face
             }
         }
         let Some(drawn) = drawn else { continue };
-        // Imitate bold only when the resolved plain role uses the same readable face.
+        // Imitate bold when the resolved plain role uses this face, or the drawn face is not bold.
         let plain_role = role_key(family, false, italic);
         let plain_uses_drawn_face = fonts
             .families
@@ -511,7 +511,11 @@ pub fn bind_faces(fonts: &mut egui::FontDefinitions, family: &str, faces: &[Face
             .and_then(|chain| chain.first())
             .is_some_and(|key| key == &face_key(drawn));
         set_synthetic(&role, SLANT, italic && !drawn.italic);
-        set_synthetic(&role, BOLD, bold && plain_uses_drawn_face);
+        set_synthetic(
+            &role,
+            BOLD,
+            bold && (plain_uses_drawn_face || drawn.weight < 600.0),
+        );
         chain.extend(base.iter().cloned());
         fonts.families.insert(egui::FontFamily::Name(role.clone().into()), chain);
         bound.push(role);
@@ -866,7 +870,42 @@ mod tests {
         assert_eq!(plain_chain.first(), Some(&readable_bold_key));
         assert_eq!(bold_chain.first(), Some(&readable_bold_key));
 
+        // An unreadable bold-italic face falls back to regular upright,
+        // while plain italic continues to use its readable italic face.
+        let unreadable_bold_italic = [
+            face("Unreadable Bold Italic", "bi-regular.ttf", 400.0, false),
+            face("Unreadable Bold Italic", "bi-italic.ttf", 400.0, true),
+            Face {
+                path: dir.join("missing-bi-bold-italic.ttf"),
+                ..face("Unreadable Bold Italic", "bi-bold-italic-fixture.ttf", 700.0, true)
+            },
+        ];
+        let regular_key = face_key(&unreadable_bold_italic[0]);
+        let italic_key = face_key(&unreadable_bold_italic[1]);
+        bound.extend(bind_faces(
+            &mut fonts,
+            "Unreadable Bold Italic",
+            &unreadable_bold_italic,
+        ));
+
+        let plain_italic_role = role_key("Unreadable Bold Italic", false, true);
+        let plain_italic_chain = fonts
+            .families
+            .get(&egui::FontFamily::Name(plain_italic_role.into()))
+            .expect("plain italic role should use its readable italic face");
+        let bold_italic_role = role_key("Unreadable Bold Italic", true, true);
+        let bold_italic_chain = fonts
+            .families
+            .get(&egui::FontFamily::Name(bold_italic_role.into()))
+            .expect("bold italic role should recover to regular upright");
+        assert_eq!(plain_italic_chain.first(), Some(&italic_key));
+        assert_eq!(bold_italic_chain.first(), Some(&regular_key));
+
         set_bound(bound);
+        assert!(
+            is_emboldened("Unreadable Bold Italic", true),
+            "bold italic must be synthetically emboldened when its unreadable bold face falls back to regular upright"
+        );
         assert!(is_slanted("One Face", false) && is_slanted("One Face", true));
         assert!(is_emboldened("One Face", false) && is_emboldened("One Face", true));
         assert!(is_slanted("Gone", false) && is_emboldened("Gone", false), "the regular face stands in, imitated");
