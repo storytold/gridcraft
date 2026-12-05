@@ -19,6 +19,8 @@ mod external;
 mod fr;
 mod it;
 mod ja;
+#[cfg(test)]
+mod keys;
 mod ko;
 mod nl;
 mod pl;
@@ -309,14 +311,14 @@ impl Language {
     }
 
     pub(crate) fn tr_error(self, message: &str) -> String {
-        self.tr_error_with(message, |message| external::message(self, message), |key| external::translation(self, key))
+        self.tr_error_with(message, |message| external::message(self, message), |key| external::exact_translation(self, key))
     }
 
     fn tr_error_with(
         self,
         message: &str,
         external_message: impl Fn(&str) -> String,
-        external_translation: impl Fn(&str) -> Option<String>,
+        exact_external_translation: impl Fn(&str) -> Option<String>,
     ) -> String {
         let original_parameters = message.starts_with("invalid parameters for `").then_some(message);
         let message = if message.starts_with("command `") || message.starts_with("invalid parameters for `") {
@@ -325,6 +327,9 @@ impl Language {
             message.to_owned()
         };
 
+        if let Some(external) = exact_external_translation(&message) {
+            return external;
+        }
         let external = external_message(&message);
         if external != message {
             return external;
@@ -332,7 +337,7 @@ impl Language {
         if let Some(detail) = message.strip_prefix("There's a problem with this formula: ") {
             let translated = external_message(detail);
             if translated != detail {
-                let prefix = external_translation("There's a problem with this formula:")
+                let prefix = exact_external_translation("There's a problem with this formula:")
                     .or_else(|| self.translation("There's a problem with this formula:").map(str::to_owned))
                     .unwrap_or_else(|| "There's a problem with this formula:".to_owned());
                 return format!("{prefix} {translated}");
@@ -519,6 +524,30 @@ fn name_sort_key(name: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn interface_inventory_includes_quick_analysis_and_dialog_labels() {
+        for key in [
+            "% Total",
+            "Blue-White-Red Scale",
+            "By Column",
+            "By Row",
+            "Color Scale",
+            "Context",
+            "Formula result =",
+            "Green Data Bars",
+            "Icon Set",
+            "Quick Analysis (Ctrl+Q)",
+            "Left to right",
+            "Reading direction",
+            "Right to left",
+            "Running Total",
+            "This function takes no arguments.",
+            "White-Green Scale",
+        ] {
+            assert!(keys::INTERFACE.contains(&key), "missing interface key: {key}");
+        }
+    }
+
     /// Every shipped catalog names GridCraft's own Diagram and Decorative Text features, and
     /// Diagram never repeats that catalog's chart word (both sit on the Insert tab).
     #[test]
@@ -583,9 +612,23 @@ mod tests {
         // A `context|label` key shows only its label in English.
         assert_eq!(Language::En.tr("Page Layout|Orientation"), "Orientation");
         // Errors drop the `command `id`:` prefix before translating; an untranslated one stays whole.
-        assert_eq!(Language::PtBr.tr_error("command `chart`: Select a chart first."), Language::PtBr.tr("Select a chart first."));
-        assert_eq!(Language::PtBr.tr_error("Sheet|Unknown failure"), "Sheet|Unknown failure");
-        assert_eq!(Language::PtBr.tr_error("Printer Office: permission denied"), "Printer Office: permission denied");
+        assert_eq!(
+            Language::PtBr.tr_error_with("command `chart`: Select a chart first.", str::to_owned, |_| None),
+            Language::PtBr.tr("Select a chart first.")
+        );
+        static ERROR_CATALOG: &craft_i18n::Embedded = &[("pt-br", "", "\tSelect a chart first.\tSelect a chart first.\n")];
+        let (i18n, problems) = craft_i18n::I18n::new(ERROR_CATALOG, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            Language::PtBr.tr_error_with(
+                "Select a chart first.",
+                |message| external::message_in(&i18n, Language::PtBr, message),
+                |key| external::translation_in(&i18n, Language::PtBr, key)
+            ),
+            "Select a chart first."
+        );
+        assert_eq!(Language::PtBr.tr_error_with("Sheet|Unknown failure", str::to_owned, |_| None), "Sheet|Unknown failure");
+        assert_eq!(Language::PtBr.tr_error_with("Printer Office: permission denied", str::to_owned, |_| None), "Printer Office: permission denied");
         assert_eq!(Language::parse("xx"), None);
     }
 

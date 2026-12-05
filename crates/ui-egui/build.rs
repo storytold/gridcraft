@@ -13,6 +13,8 @@ use serde_json::Value;
 
 #[path = "src/craft_fonts_policy.rs"]
 mod craft_fonts_policy;
+#[path = "src/craft_i18n_policy.rs"]
+mod craft_i18n_policy;
 
 /// Build script: reads the contributor JSON/TOML and writes generated `credits.rs`, then emits `craft_fonts.rs`; missing or malformed optional inputs warn, while required mode reports build errors.
 fn main() {
@@ -62,7 +64,8 @@ fn craft_i18n_catalogs(dir: &std::path::Path) -> Result<String, String> {
     if !dir.is_absolute() {
         return Err("the checkout path must be absolute".into());
     }
-    let locales = dir.join("locales");
+    let root = dir.canonicalize().map_err(|error| format!("{}: {error}", dir.display()))?;
+    let locales = craft_i18n_policy::inside(&root, &root.join("locales"))?;
     println!("cargo::rerun-if-changed={}", locales.display());
     let mut dirs: Vec<_> = std::fs::read_dir(&locales)
         .map_err(|error| format!("{}: {error}", locales.display()))?
@@ -71,6 +74,7 @@ fn craft_i18n_catalogs(dir: &std::path::Path) -> Result<String, String> {
     dirs.sort();
     let mut rows = String::new();
     for locale in dirs.into_iter().filter(|path| path.is_dir()) {
+        let locale = craft_i18n_policy::inside(&root, &locale)?;
         let Some(code) = locale.file_name().and_then(std::ffi::OsStr::to_str) else {
             return Err(format!("invalid locale directory name: {}", locale.display()));
         };
@@ -78,12 +82,16 @@ fn craft_i18n_catalogs(dir: &std::path::Path) -> Result<String, String> {
         if !app.is_file() || std::fs::metadata(&app).map_err(|error| format!("{}: {error}", app.display()))?.len() == 0 {
             continue;
         }
+        let app = craft_i18n_policy::inside(&root, &app)?;
         let common = locale.join("common.tsv");
         println!("cargo::rerun-if-changed={}", app.display());
-        if common.is_file() {
+        let common = if common.is_file() {
+            let common = craft_i18n_policy::inside(&root, &common)?;
             println!("cargo::rerun-if-changed={}", common.display());
-        }
-        let common = if common.is_file() { format!("include_str!({:?})", common.display().to_string()) } else { "\"\"".into() };
+            format!("include_str!({:?})", common.display().to_string())
+        } else {
+            "\"\"".into()
+        };
         let _ = writeln!(rows, "    ({code:?}, {common}, include_str!({:?})),", app.display().to_string());
     }
     Ok(rows)

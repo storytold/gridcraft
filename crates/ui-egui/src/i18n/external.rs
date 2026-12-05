@@ -53,6 +53,11 @@ fn literal_translation(i18n: &I18n, language: Lang, key: &str) -> Option<String>
     i18n.get(language, "", key).map(str::to_owned)
 }
 
+pub(super) fn exact_translation(language: Language, key: &str) -> Option<String> {
+    let i18n = registry();
+    literal_translation(i18n, locale(i18n, language)?, key)
+}
+
 fn lookup(i18n: &I18n, language: Lang, key: &str) -> Option<String> {
     let (context, source) = key.split_once('|').unwrap_or(("", key));
     let translation = i18n.tc(language, context, source);

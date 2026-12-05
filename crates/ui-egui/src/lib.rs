@@ -27,6 +27,8 @@ mod combo_menu;
 pub mod control;
 pub mod control_ui;
 mod craft_fonts_policy;
+#[cfg(test)]
+mod craft_i18n_policy;
 pub mod credits;
 pub mod dialogs;
 pub mod dnd;
