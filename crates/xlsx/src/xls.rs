@@ -259,6 +259,10 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
         sheet.show_headings = v.show_headings;
         sheet.show_zeros = v.show_zeros;
         sheet.right_to_left = v.right_to_left;
+        if let Some(zoom) = v.zoom {
+            sheet.zoom = zoom;
+        }
+        sheet.freeze = v.freeze.filter(|&(rows, cols)| rows > 0 || cols > 0);
     }
     sheet.validations = s.validations.iter().filter_map(validation_of).collect();
     if let Some(text) = &s.print_area {
