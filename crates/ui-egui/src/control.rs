@@ -262,6 +262,11 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             for (id, label, params) in [
                 ("ui.ribbonTab", "Ribbon Tab", ""),
                 ("app.checkForUpdates", "Check for Updates…", ""),
+                (
+                    "data.fromClipboard",
+                    "From Clipboard",
+                    "{delimiter?, at?} → as data.fromTextCsv {text, delimiter?, at?} with the text on the system clipboard: into a new sheet, or at the cell `at`",
+                ),
                 ("view.collapseRibbon", "Collapse Ribbon", ""),
                 (
                     "view.expandFormulaBar",
@@ -274,6 +279,11 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                 ("view.animations", "Animations", "{on?: bool} (toggles without it) → {on}"),
                 ("options.autoComplete", "Enable AutoComplete for cell values", "{on?: bool} (toggles without it) → {on}"),
                 ("options.highlightActiveRow", "Highlight the active cell's row", "{on?: bool} (toggles without it) → {on}"),
+                (
+                    "options.agents",
+                    "Agents",
+                    "{controlPort?: int, readRoot?: string, writeRoot?: string, whenAppClosed?: launch|headless|error} saves those settings → {settings, status, allowed, mcpFlag}",
+                ),
                 ("view.interfaceScale", "Interface Size", "{percent: 75–200 | \"auto\"} (100 = auto; clamped)"),
                 ("ui.window.minimize", "Minimize Window", ""),
                 ("ui.window.maximize", "Maximize Window", "{on: bool}"),
@@ -529,12 +539,117 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
             Outcome::Done(v) => {
                 let _ = req.reply.send(v);
             }
-            Outcome::Screenshot { path } => admit(app, ctx, path, req.reply),
+            Outcome::Screenshot { path } => admit(app, ctx, path, req.reply, None),
         }
     }
     app.control_rx = Some(rx);
     if !app.synthetic.is_empty() {
         ctx.request_repaint();
+    }
+}
+
+/// Runs the requests agents sent through the ArtCraft Launcher's switch (`crate::agents`): the same
+/// methods as the `--control` channel, with file commands confined to the agent folders. A
+/// screenshot is written only inside the write folder.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
+    use gridcraft_engine::file_access;
+    let Some(agents) = app.agents.as_mut() else { return };
+    agents.sync(&craft_ui::runtime::windows::WindowHost::of(ctx));
+    // What the agent's queued input changed in the frames since the last look is the agent's too,
+    // and so is a cell draft it left open: committed later by anyone, it is still the agent's edit.
+    if let Some(roots) = app.agent_input.clone() {
+        let seen = std::mem::take(&mut app.agent_seen);
+        mark_agent_changes(app, &seen, &roots);
+        // Only a draft the input opened or changed is the agent's; a pointer move over the person's
+        // open draft leaves it theirs.
+        let draft = app.editor.as_ref().map(|e| e.text.clone());
+        if draft.is_some() && draft != app.agent_seen_draft && app.agent_draft.is_none() {
+            app.agent_draft = Some((roots, workbooks(app)));
+        }
+        app.agent_seen_draft = draft;
+    }
+    if let Some((roots, before)) = app.agent_draft.take() {
+        if app.editor.is_some() {
+            app.agent_draft = Some((roots, before));
+        } else {
+            mark_agent_changes(app, &before, &roots);
+        }
+    }
+    // The agent's queued input has been applied: the frames that follow are the person's again,
+    // and the workbook snapshots kept to compare against are let go.
+    if app.synthetic.is_empty() && !app.synthetic_pending {
+        app.agent_input = None;
+        app.agent_seen.clear();
+        app.agent_seen_draft = None;
+    }
+    while let Some((req, roots)) = app.agents.as_mut().and_then(crate::agents::Agents::next_request) {
+        if req.method == crate::agents::FOLDERS_METHOD {
+            let _ = req.reply.send(json!({"ok": true, "result": crate::agents::folders_answer(&roots)}));
+            continue;
+        }
+        let queued = app.synthetic.len();
+        let before = workbooks(app);
+        let draft_before = app.editor.as_ref().map(|e| e.text.clone());
+        let outcome = file_access::confine(Some(&roots), || handle(app, ctx, &req.method, &req.params));
+        mark_agent_changes(app, &before, &roots);
+        // A cell draft this request opened or changed (`ui.edit.begin`, `ui.edit.text`) is the
+        // agent's, whoever commits it later. A draft the person opened stays theirs until an agent
+        // request really changes it; a refused one leaves it as it was.
+        let draft_after = app.editor.as_ref().map(|e| e.text.clone());
+        if app.agent_draft.is_none() && draft_after.is_some() && draft_after != draft_before {
+            app.agent_draft = Some((roots.clone(), before));
+        }
+        // Input an agent queued is applied in later passes, outside this call: those passes run
+        // with the agent folders too (`SheetApp::agent_input`), so a key or click the agent sends
+        // can't save outside them or change the agent settings.
+        if app.synthetic.len() > queued {
+            if app.agent_input.is_none() {
+                app.agent_seen_draft = app.editor.as_ref().map(|e| e.text.clone());
+            }
+            app.agent_input = Some(roots.clone());
+            app.agent_seen = workbooks(app);
+        }
+        match outcome {
+            Outcome::Done(v) => {
+                let _ = req.reply.send(v);
+            }
+            Outcome::Screenshot { path } => match path.as_deref().map(|p| roots.check(p, file_access::Access::Write)) {
+                Some(Err(e)) => {
+                    let _ = req.reply.send(json!({"ok": false, "error": e}));
+                }
+                _ => admit(app, ctx, path, req.reply, Some(roots.clone())),
+            },
+        }
+    }
+    if !app.synthetic.is_empty() {
+        ctx.request_repaint();
+    }
+}
+
+/// Each open workbook by document uid, to see later which ones changed.
+#[cfg(not(target_arch = "wasm32"))]
+fn workbooks(app: &SheetApp) -> Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)> {
+    app.session.documents().iter().map(|d| (d.uid, d.wb.clone())).collect()
+}
+
+/// Workbooks that changed since `before` are an agent's changes: AutoSave writes them only inside
+/// `roots` until they are saved (`SheetApp::agent_changed`). While queued agent input remains, the
+/// current state is kept for the next look.
+#[cfg(not(target_arch = "wasm32"))]
+fn mark_agent_changes(
+    app: &mut SheetApp,
+    before: &[(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)],
+    roots: &std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>,
+) {
+    for d in app.session.documents() {
+        let unchanged = before.iter().any(|(uid, wb)| *uid == d.uid && std::sync::Arc::ptr_eq(wb, &d.wb));
+        if !unchanged && d.is_dirty() {
+            app.agent_changed.insert(d.uid, roots.clone());
+        }
+    }
+    if app.agent_input.is_some() {
+        app.agent_seen = workbooks(app);
     }
 }
 
@@ -559,7 +674,15 @@ fn next_token(app: &mut SheetApp) -> u64 {
 
 /// Admit one screenshot request against the count and byte budgets **before** any capture is
 /// issued. A rejected request gets one error reply and never evicts an earlier request.
-fn admit(app: &mut SheetApp, ctx: &egui::Context, path: Option<String>, reply: Sender<ControlResponse>) {
+/// Queues a screenshot. `roots` are an agent's folders: its PNG is written through them when the
+/// capture completes, not by reopening the path (`save_image`).
+fn admit(
+    app: &mut SheetApp,
+    ctx: &egui::Context,
+    path: Option<String>,
+    reply: Sender<ControlResponse>,
+    roots: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+) {
     let token = next_token(app);
     let geometry = current_capture_geometry(app, ctx);
     let expected = geometry.expected_size();
@@ -623,6 +746,7 @@ fn admit(app: &mut SheetApp, ctx: &egui::Context, path: Option<String>, reply: S
     app.shots.requests.push(Shot {
         token,
         path,
+        roots,
         reply,
         deadline: now + 8000.0,
         ready_at: now + 100.0,
