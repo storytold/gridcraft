@@ -886,9 +886,19 @@ fn custom_widths_equal_to_the_default_round_trip() {
     let bytes = crate::write_xlsx(&wb).unwrap();
     let mut pkg = crate::package::Package::open(&bytes).unwrap();
     let sheet = pkg.read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
-    let cols: Vec<_> =
-        sheet.child("cols").unwrap().kids("col").map(|c| (c.attr_u32("min"), c.attr_u32("max"), c.flag("customWidth", false))).collect();
-    assert_eq!(cols, [(Some(4), Some(7), true)]);
+    // Equal displayed widths still need separate runs when their stored widths differ.
+    let cols: Vec<_> = sheet
+        .child("cols")
+        .unwrap()
+        .kids("col")
+        .map(|c| (c.attr_u32("min"), c.attr_u32("max"), c.attr("width"), c.flag("customWidth", false), c.flag("bestFit", false)))
+        .collect();
+    let expected = [
+        (Some(4), Some(5), Some("9.08"), true, false),
+        (Some(6), Some(6), Some("9.140625"), true, false),
+        (Some(7), Some(7), Some("9.2"), true, false),
+    ];
+    assert_eq!(cols, expected);
 }
 
 #[test]
