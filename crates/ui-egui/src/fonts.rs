@@ -475,10 +475,14 @@ pub fn bind_faces(fonts: &mut egui::FontDefinitions, family: &str, faces: &[Face
         let mut chain: Vec<String> = Vec::new();
         // The face the role's text is actually drawn in: the first one whose file could be read.
         let mut drawn: Option<&Face> = None;
-        for face in [Some(primary), pick_face(faces, false, false)] {
-            let Some(face) = face else { continue };
+        let mut tried = HashSet::new();
+        let candidates = std::iter::once((primary, false))
+            .chain(pick_face(faces, false, false).map(|face| (face, false)))
+            .chain(faces.iter().map(|face| (face, true)));
+
+        for (face, recovery) in candidates {
             let key = face_key(face);
-            if chain.contains(&key) {
+            if !tried.insert(key.clone()) {
                 continue;
             }
             if !fonts.font_data.contains_key(&key) {
@@ -489,6 +493,10 @@ pub fn bind_faces(fonts: &mut egui::FontDefinitions, family: &str, faces: &[Face
             }
             chain.push(key);
             drawn.get_or_insert(face);
+
+            if recovery {
+                break;
+            }
         }
         let Some(drawn) = drawn else { continue };
         // Imitate what the drawn face lacks: italic when it is upright; bold when it is the family's
@@ -774,6 +782,34 @@ mod tests {
         );
         bound.extend(bind_faces(&mut fonts, "Upright Fallback", &upright_fallback));
 
+        // If the preferred upright medium file cannot be read, recover using
+        // the readable italic face rather than leaving the upright roles unbound.
+        let unreadable_upright = [
+            face("Unreadable Upright", "unreadable-i.ttf", 400.0, true),
+            Face {
+                path: dir.join("missing-medium.ttf"),
+                ..face("Unreadable Upright", "medium-fixture.ttf", 500.0, false)
+            },
+        ];
+        let readable_italic_key = face_key(&unreadable_upright[0]);
+        let missing_medium_key = face_key(&unreadable_upright[1]);
+        bound.extend(bind_faces(&mut fonts, "Unreadable Upright", &unreadable_upright));
+
+        let bold_role = role_key("Unreadable Upright", true, false);
+        let bold_chain = fonts
+            .families
+            .get(&egui::FontFamily::Name(bold_role.into()))
+            .expect("bold upright role should remain bound");
+        assert_eq!(
+            bold_chain.first(),
+            Some(&readable_italic_key),
+            "readable italic face should be used when upright medium cannot be read"
+        );
+        assert!(
+            !bold_chain.contains(&missing_medium_key),
+            "unreadable upright medium must not enter the font chain"
+        );
+
         // Exact native bold remains preferred when it exists.
         assert_eq!(
             pick_face(&full, true, false).map(|f| f.path.as_path()),
@@ -786,6 +822,10 @@ mod tests {
         assert!(is_emboldened("One Face", false) && is_emboldened("One Face", true));
         assert!(is_slanted("Gone", false) && is_emboldened("Gone", false), "the regular face stands in, imitated");
         assert!(is_emboldened("Upright Fallback", false), "upright medium must be synthetically emboldened when no native bold exists");
+        assert!(
+            is_emboldened("Unreadable Upright", false),
+            "the readable fallback must be synthetically emboldened for the bold upright role"
+        );
         assert!(!is_slanted("Full", false) && !is_slanted("Full", true), "its own italic faces are drawn as they are");
         assert!(!is_emboldened("Full", false) && !is_emboldened("Full", true), "its own bold faces are drawn as they are");
         assert!(!is_slanted("Not Bound", false) && !is_emboldened("Not Bound", false));
