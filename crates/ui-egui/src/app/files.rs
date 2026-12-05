@@ -56,9 +56,12 @@ impl SheetApp {
             self.notice = Some(Notice { text: text.into(), kind: NoticeKind::Warning, action: Some(("What this means".into(), "macros".into())) });
         } else {
             let text = if msgs.len() == 1 {
-                msgs[0].to_string()
+                self.ui.language.open_warning(msgs[0])
             } else {
-                format!("{} items in this file were handled differently. First: {}", msgs.len(), msgs[0])
+                self.ui.language.tr_fill(
+                    "{count} items in this file were handled differently. First: {warning}",
+                    &[("count", &msgs.len().to_string()), ("warning", &self.ui.language.open_warning(msgs[0]))],
+                )
             };
             self.notice = Some(Notice { text, kind: NoticeKind::Info, action: None });
         }
@@ -172,5 +175,24 @@ impl SheetApp {
     /// preferences, so it stays as the user left it across restarts (#1901).
     pub fn toggle_autosave(&mut self) {
         self.ui.autosave = !self.ui.autosave;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_notices_translate_single_and_first_of_multiple_warnings() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.ui.language = crate::i18n::Language::Fr;
+
+        app.show_open_warnings(&json!({"warnings": ["Open"]}));
+        assert_eq!(app.notice.as_ref().map(|notice| notice.text.as_str()), Some("Ouvrir"));
+
+        app.show_open_warnings(&json!({"warnings": ["Open", "Other warning"]}));
+        assert_eq!(app.notice.as_ref().map(|notice| notice.text.as_str()), Some("2 items in this file were handled differently. First: Ouvrir"));
     }
 }
