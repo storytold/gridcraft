@@ -107,6 +107,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Go To Special…" => "Đi tới đặc biệt…",
         "PivotTable" => "Bảng tổng hợp",
         "Recommended\nCharts" => "Biểu đồ\nđề xuất",
+        "Hierarchy" => "Hệ thống phân cấp",
         "Table" => "Bảng",
         "Pictures" => "Hình ảnh",
         "Shapes" => "Hình dạng",
