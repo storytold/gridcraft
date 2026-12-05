@@ -815,14 +815,13 @@ pub(super) fn pdf_text_for_assertions(pdf: &[u8]) -> String {
     let mut cmap = None;
     for line in pdf.lines() {
         let mut operand = line;
-        if let Some((head, tail)) = line.split_once(" Tf") {
-            if let Some((font, size)) = head.split_once(' ')
-                && font.starts_with("/F")
-                && size.parse::<f32>().is_ok()
-            {
-                cmap = font_maps.get(font);
-                operand = tail.trim_start();
-            }
+        if let Some((head, tail)) = line.split_once(" Tf")
+            && let Some((font, size)) = head.split_once(' ')
+            && font.starts_with("/F")
+            && size.parse::<f32>().is_ok()
+        {
+            cmap = font_maps.get(font);
+            operand = tail.trim_start();
         }
         let decoded = cmap.and_then(|map| {
             let codes = operand.strip_prefix('<')?.strip_suffix("> Tj")?;
