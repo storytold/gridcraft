@@ -190,6 +190,7 @@ fn metadata_width(metadata: &FontMetadata) -> FontWidth {
 
 /// Metadata discovered for one face in a font file.
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
 struct ScannedFace {
     index: u32,
     family: String,
@@ -444,6 +445,13 @@ fn pick_face(faces: &[Face], bold: bool, italic: bool) -> Option<&Face> {
         (false, false) => None,
     })
     .or_else(regular)
+    .or_else(|| {
+        if !bold && !italic {
+            faces.iter().find(|f| !f.italic)
+        } else {
+            None
+        }
+    })
     .or_else(|| faces.first())
 }
 
@@ -857,6 +865,27 @@ mod tests {
         let records: Vec<(u16, u16, &str)> = texts.iter().enumerate().map(|(i, t)| (0x0400 + i as u16, 1, t.as_str())).collect();
         let face = &file_faces(&font_with_names(&records))[0];
         assert_eq!(face.names.len(), MAX_FAMILY_NAMES);
+    }
+
+    #[test]
+    fn plain_role_prefers_upright_face_over_italic_when_regular_is_missing() {
+        let upright_medium = face("Example", &["Example"], "Example-Medium.ttf", 500.0);
+        let mut italic_regular = face("Example", &["Example"], "Example-Italic.ttf", 400.0);
+        italic_regular.italic = true;
+
+        let faces = [italic_regular.clone(), upright_medium.clone()];
+
+        assert_eq!(
+            pick_face(&faces, false, false).map(|f| f.path.as_path()),
+            Some(upright_medium.path.as_path()),
+            "plain text should prefer upright weight 500 over italic weight 400",
+        );
+
+        assert_eq!(
+            pick_face(&[italic_regular.clone()], false, false).map(|f| f.path.as_path()),
+            Some(italic_regular.path.as_path()),
+            "retain the existing fallback when no upright face exists",
+        );
     }
 
     #[test]
