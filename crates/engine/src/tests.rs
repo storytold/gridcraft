@@ -5301,6 +5301,34 @@ fn print_titles_keeps_the_axis_it_is_not_given() {
     assert_eq!(titles(&s), (Some((1, 1)), None));
 }
 
+/// Print titles are whole rows or columns, so inserting or deleting rows or columns moves them as
+/// it moves the print area: the repeated header stays on the header after an edit above it.
+#[test]
+fn print_titles_follow_inserted_and_deleted_rows_and_columns() {
+    let mut s = s();
+    let titles = |s: &Session| {
+        let d = s.doc().unwrap();
+        let sh = d.wb.active().unwrap();
+        (sh.print.title_rows, sh.print.title_cols)
+    };
+    s.execute("pageLayout.printTitles", json!({"rows": "1:1", "cols": "A:A"})).unwrap();
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    assert_eq!(titles(&s), (Some((1, 1)), Some((0, 0))), "a row inserted above moves the title row; the columns stay");
+    s.execute("home.insertColumns", json!({"cols": "A:A"})).unwrap();
+    assert_eq!(titles(&s), (Some((1, 1)), Some((1, 1))), "a column inserted before moves the title column; the rows stay");
+    // Below or after the titles: nothing moves.
+    s.execute("home.insertRows", json!({"rows": "5:6"})).unwrap();
+    s.execute("home.insertColumns", json!({"cols": "D:D"})).unwrap();
+    assert_eq!(titles(&s), (Some((1, 1)), Some((1, 1))));
+    // Deleting above moves them back; deleting the titles themselves clears them.
+    s.execute("home.deleteRows", json!({"rows": "1:1"})).unwrap();
+    s.execute("home.deleteColumns", json!({"cols": "A:A"})).unwrap();
+    assert_eq!(titles(&s), (Some((0, 0)), Some((0, 0))));
+    s.execute("home.deleteRows", json!({"rows": "1:1"})).unwrap();
+    s.execute("home.deleteColumns", json!({"cols": "A:A"})).unwrap();
+    assert_eq!(titles(&s), (None, None));
+}
+
 /// Sorting and removing duplicates rewrite the rows of a range. The cells, pictures, row heights
 /// and anchors travel with them, but the notes and hyperlinks hung off their old cells: a note
 /// describing one record ended up annotating whatever landed on that row, and on a removed row it
