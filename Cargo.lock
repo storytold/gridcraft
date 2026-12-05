@@ -3047,6 +3047,7 @@ name = "gridcraft-ui-egui"
 version = "0.20.0"
 dependencies = [
  "craft-behavior",
+ "craft-font-catalog",
  "craft-host",
  "craft-keymap",
  "craft-print",

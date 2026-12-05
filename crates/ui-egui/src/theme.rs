@@ -30,7 +30,7 @@ use font_fallback::{
     preferred_file, symbols_more, thai,
 };
 #[cfg(all(test, unix, not(target_os = "macos")))]
-use font_fallback::{covers_arabic, fontconfig_arabic, parse_fc_match};
+use font_fallback::{covers_arabic, fontconfig_arabic, parse_fc_match, with_elsewhere};
 use font_setup::pick;
 pub use font_setup::{
     CELL, CELL_BOLD, CELL_BOLD_ITALIC, CELL_ITALIC, CraftFont, HanOrder, MATH, MATH_BOLD, MATH_ITALIC, MONO, SERIF, UI, UI_BOLD, available_text,
@@ -38,9 +38,11 @@ pub use font_setup::{
     font_definitions, font_definitions_for_language, font_definitions_with, pinned_font_definitions, symbol_fallback, ui_bold, ui_font,
 };
 #[cfg(test)]
-use font_setup::{candidates, craft_font_faces, font_definitions_impl, try_load};
+use font_setup::{candidates, craft_font_faces, elsewhere_on_system, font_definitions_impl, try_load};
 #[cfg(test)]
 pub(crate) use font_setup::{drop_unparseable_fonts, font_parses};
+#[cfg(all(test, unix, not(target_os = "macos")))]
+use font_setup::{find_font_files, found_elsewhere, linux_file_name};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tokens {

@@ -3,7 +3,7 @@ use super::Arc;
 use super::FontDefinitions;
 use super::font_setup::HanOrder;
 #[cfg(not(target_arch = "wasm32"))]
-use super::font_setup::{in_dirs, try_load};
+use super::font_setup::{elsewhere_on_system, in_dirs, try_load};
 
 /// Loads the system non-Latin fallback faces (one file per script family) and returns their keys so
 /// every family can carry them as fallback. egui's bundled fonts have no coverage beyond Latin, so
@@ -13,7 +13,24 @@ use super::font_setup::{in_dirs, try_load};
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn load_fallback(fonts: &mut FontDefinitions, han: HanOrder) -> Vec<String> {
     let loaded = preferred_file(fonts, fontconfig_arabic());
-    load_faces(fonts, fallback_faces(han), loaded)
+    load_faces(fonts, with_elsewhere(fallback_faces(han), elsewhere_on_system), loaded)
+}
+
+/// Appends candidates found outside the fixed Linux directories to each script face's candidate
+/// list, preserving fixed-path priority and [`load_faces`]'s single-load rule per file.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn with_elsewhere(
+    faces: Vec<(&'static str, Vec<(String, u32)>)>,
+    elsewhere: impl Fn(&[(String, u32)]) -> Vec<(String, u32)>,
+) -> Vec<(&'static str, Vec<(String, u32)>)> {
+    faces
+        .into_iter()
+        .map(|(key, mut cands)| {
+            let extra = elsewhere(&cands);
+            cands.extend(extra);
+            (key, cands)
+        })
+        .collect()
 }
 
 /// The preferred Arabic file, once [`load_preferred_arabic`] has loaded it: a file that failed to
@@ -275,7 +292,7 @@ pub(super) fn thai() -> Vec<(String, u32)> {
         // Leelawadee UI, Tahoma, Microsoft Sans Serif
         &["LeelawUI.ttf", "tahoma.ttf", "micross.ttf"],
         &["/System/Library/Fonts/Supplemental/Thonburi.ttc", "/System/Library/Fonts/SukhumvitSet.ttc"],
-        &["NotoSansThai-Regular.ttf", "tlwg/Garuda.ttf", "garuda/Garuda.ttf"],
+        &["NotoSansThai-Regular.ttf", "tlwg/Garuda.ttf", "garuda/Garuda.ttf", "NotoSansThai.ttf"],
         // Fedora ships the variable Noto Sans Thai; its default instance is Regular.
         "/usr/share/fonts/google-noto-vf/NotoSansThai[wght].ttf",
     )
@@ -298,6 +315,9 @@ pub(super) fn lao() -> Vec<(String, u32)> {
         v.push((format!("{d}/NotoSansLao-Regular.ttf"), 0));
         v.push((format!("{d}/lao/Phetsarath_OT.ttf"), 0));
         v.push((format!("{d}/Phetsarath_OT.ttf"), 0));
+    }
+    for d in lin {
+        v.push((format!("{d}/NotoSansLao.ttf"), 0));
     }
     v
 }
@@ -330,7 +350,13 @@ pub(super) fn arabic() -> Vec<(String, u32)> {
     let mut v = script_fonts(
         &["tahoma.ttf", "arial.ttf", "segoeui.ttf"],
         &["/System/Library/Fonts/GeezaPro.ttc", "/System/Library/Fonts/Supplemental/GeezaPro.ttc"],
-        &["NotoSansArabic-Regular.ttf", "NotoNaskhArabic-Regular.ttf", "noto/NotoSansArabic-Regular.ttf", "noto/NotoNaskhArabic-Regular.ttf"],
+        &[
+            "NotoSansArabic-Regular.ttf",
+            "NotoNaskhArabic-Regular.ttf",
+            "noto/NotoSansArabic-Regular.ttf",
+            "noto/NotoNaskhArabic-Regular.ttf",
+            "NotoSansArabic.ttf",
+        ],
         "/usr/share/fonts/google-noto-vf/NotoSansArabic[wght].ttf",
     );
     for family in ["Noto Sans Arabic", "Noto Naskh Arabic", "Amiri"] {
@@ -411,6 +437,7 @@ pub(super) fn indic(script: Indic) -> Vec<(String, u32)> {
     }
     // Fedora ships the variable Noto Sans faces; their default instance is Regular.
     linux.push(format!("google-noto-vf/NotoSans{noto}[wght].ttf"));
+    linux.push(format!("noto/NotoSans{noto}.ttf"));
     let (dir, file) = lohit;
     for d in ["truetype/", ""] {
         linux.push(format!("{d}{dir}/{file}.ttf"));
@@ -453,8 +480,7 @@ fn symbols() -> Vec<(String, u32)> {
 /// Symbols 2 where it is installed, or Segoe UI Symbol behind Segoe UI.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn symbols_more() -> Vec<(String, u32)> {
-    let mut v: Vec<(String, u32)> = Vec::new();
-    for d in [
+    const DIRS: [&str; 7] = [
         "/usr/share/fonts/noto",
         "/usr/share/fonts/truetype/noto",
         "/usr/share/fonts/opentype/noto",
@@ -462,8 +488,12 @@ pub(super) fn symbols_more() -> Vec<(String, u32)> {
         "/usr/share/fonts/google-noto",
         "/usr/local/share/fonts/noto",
         "/usr/share/fonts/chromeos/noto",
-    ] {
-        v.push((format!("{d}/NotoSansSymbols2-Regular.ttf"), 0));
+    ];
+    let mut v: Vec<(String, u32)> = Vec::new();
+    for file in ["NotoSansSymbols2-Regular.ttf", "NotoSansSymbols2-Regular.otf"] {
+        for d in DIRS {
+            v.push((format!("{d}/{file}"), 0));
+        }
     }
     v
 }
@@ -472,7 +502,11 @@ pub(super) fn symbols_more() -> Vec<(String, u32)> {
 pub fn symbol_face_installed() -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        symbols().iter().chain(symbols_more().iter()).any(|(p, _)| std::path::Path::new(p).exists())
+        let sym = symbols();
+        let more = symbols_more();
+        sym.iter().chain(more.iter()).any(|(p, _)| std::path::Path::new(p).exists())
+            || !elsewhere_on_system(&sym).is_empty()
+            || !elsewhere_on_system(&more).is_empty()
     }
     #[cfg(target_arch = "wasm32")]
     {
