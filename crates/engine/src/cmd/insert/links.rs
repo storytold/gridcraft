@@ -104,6 +104,9 @@ pub(super) fn comment(s: &mut Session, p: &Json, threaded: bool) -> Result<Json>
         // Writing a note on a cell that has one edits it, as Excel's Edit Note does: the box, the
         // replies, the dates and who wrote it stay. A note replaces a comment and vice versa.
         if let Some(c) = comments.get_mut(&at).filter(|c| c.threaded == threaded) {
+            if c.text != text || named.as_ref().is_some_and(|author| author != &c.author) {
+                c.preserved_note_text = None;
+            }
             c.text = text.clone();
             if let Some(author) = named.clone() {
                 c.author = author;
@@ -121,6 +124,7 @@ pub(super) fn comment(s: &mut Session, p: &Json, threaded: bool) -> Result<Json>
                 visible: false,
                 dates: vec![],
                 note_box: None,
+                preserved_note_text: None,
             },
         );
         Ok(json!({"cell": at.a1()}))
