@@ -32,6 +32,8 @@ pub struct StylesIn {
     pub num_fmts: HashMap<u32, String>,
 }
 
+/// Reads a color definition from an XML element, resolving auto, rgb, theme,
+/// or indexed colors against the supplied palette according to ECMA-376 specifications.
 pub fn read_color(e: &El, palette: &[u32]) -> Color {
     if e.flag("auto", false) {
         return Color::Auto;
@@ -47,6 +49,13 @@ pub fn read_color(e: &El, palette: &[u32]) -> Color {
         return Color::Theme(t as u8, tint);
     }
     if let Some(i) = e.attr_u32("indexed") {
+        // ECMA-376 Part 1 §18.8.27: 64 is system foreground (auto/black), 65 is system background (white).
+        if i == 64 {
+            return Color::Auto;
+        }
+        if i == 65 {
+            return Color::Rgb(0xFFFFFF);
+        }
         return palette.get(i as usize).map(|&c| Color::Rgb(c)).unwrap_or(Color::Auto);
     }
     Color::Auto
@@ -914,5 +923,33 @@ mod tests {
             assert_eq!(reopened.named, styles.named);
             assert_eq!(reopened.dxfs, styles.dxfs);
         }
+    }
+
+    #[test]
+    fn indexed_system_colors_override_the_palette() {
+        // Explicit test palette with sentinel values at 64 and 65 to prove special-casing
+        let mut palette = vec![0x000000; 66];
+        palette[1] = 0x123456;
+        palette[63] = 0xABCDEF;
+        palette[64] = 0x111111; // Sentinel: indexed 64 should map to Auto, not this RGB
+        palette[65] = 0x222222; // Sentinel: indexed 65 should map to 0xFFFFFF, not this RGB
+
+        let el_1 = crate::xml::parse(b"<color indexed=\"1\"/>").unwrap();
+        assert_eq!(read_color(&el_1, &palette), Color::Rgb(0x123456));
+
+        let el_63 = crate::xml::parse(b"<color indexed=\"63\"/>").unwrap();
+        assert_eq!(read_color(&el_63, &palette), Color::Rgb(0xABCDEF));
+
+        let el_64 = crate::xml::parse(b"<color indexed=\"64\"/>").unwrap();
+        assert_eq!(read_color(&el_64, &palette), Color::Auto);
+
+        let el_65 = crate::xml::parse(b"<color indexed=\"65\"/>").unwrap();
+        assert_eq!(read_color(&el_65, &palette), Color::Rgb(0xFFFFFF));
+
+        let el_66 = crate::xml::parse(b"<color indexed=\"66\"/>").unwrap();
+        assert_eq!(read_color(&el_66, &palette), Color::Auto);
+
+        let el_oob = crate::xml::parse(b"<color indexed=\"999\"/>").unwrap();
+        assert_eq!(read_color(&el_oob, &palette), Color::Auto);
     }
 }
