@@ -105,6 +105,17 @@ fn contains_unknown_call(wb: &Workbook, sheet: usize, root: &Expr) -> bool {
                 }
             }
             Expr::Call(name, args) => {
+                // A literal Boolean condition always takes the scalar IF path. Conditions
+                // that can change or produce an array keep the conservative scan of both arms.
+                if name == "IF"
+                    && let [Expr::Bool(condition), arms @ ..] = args.as_slice()
+                    && arms.len() <= 2
+                {
+                    if let Some(arm) = arms.get(usize::from(!*condition)) {
+                        pending.push(Visit::Expr(arm));
+                    }
+                    continue;
+                }
                 if !is_known_function(name) && !locals.iter().any(|local| same_name(local, name)) {
                     let visible_name = if let Some((scope, bare)) = name.rsplit_once('!') {
                         wb.sheet_index(scope).and_then(|sheet| wb.name(bare, sheet))

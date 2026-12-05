@@ -3871,3 +3871,30 @@ fn opt_in_keeps_saved_unavailable_results_and_recalculates_dependents() {
     assert_eq!(t.num("B7"), 19.0);
     assert_eq!(t.get("B2"), Value::text("saved text"));
 }
+
+#[test]
+fn opt_in_keeps_dynamic_and_array_if_conditions_conservative() {
+    use crate::SavedFormulaReason::UnknownFunction;
+
+    let mut t = T::new();
+    let sh = t.wb.sheet_mut(0).unwrap();
+    sh.set_value(c("A1"), Value::Bool(false));
+    for (at, formula, cached) in [("B1", "=IF(A1,AddInFunction(),7)", 13.0), ("B2", "=IF({FALSE,TRUE},AddInFunction(),7)", 23.0)] {
+        sh.cells.set(c(at), Cell { value: Value::Number(cached), ..Cell::formula(Formula::new(formula)) });
+    }
+
+    let mut ordinary = t.wb.clone();
+    let mut normal = Calc::new();
+    normal.recalc_all(&mut ordinary);
+    assert_eq!(ordinary.sheet(0).unwrap().value(c("B1")), Value::Number(7.0));
+    assert_eq!(ordinary.sheet(0).unwrap().value(c("B2")), Value::Number(7.0));
+    assert_eq!(ordinary.sheet(0).unwrap().value(c("C2")), Value::Error(CellError::Name));
+    ordinary.sheet_mut(0).unwrap().set_value(c("A1"), Value::Bool(true));
+    normal.cells_changed(&mut ordinary, &[(0, c("A1"))]);
+    assert_eq!(ordinary.sheet(0).unwrap().value(c("B1")), Value::Error(CellError::Name));
+
+    let retained = t.calc.recalc_all_with_saved_unavailable(&mut t.wb);
+    assert_eq!(retained, [((0, c("B1")), UnknownFunction), ((0, c("B2")), UnknownFunction)]);
+    assert_eq!(t.num("B1"), 13.0);
+    assert_eq!(t.num("B2"), 23.0);
+}
