@@ -202,17 +202,14 @@ mod tests {
         let ctx = egui::Context::default();
         install_headless(&ctx);
         app.before_input(&ctx);
-        let mut harness = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(800.0, 600.0))
-            .with_context(ctx)
-            .build_ui_state(
-                |ui, app: &mut SheetApp| {
-                    // An earlier widget may also have emitted this URL. It is not the prompt's request.
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(RELEASE_URL));
-                    app.run_framework_dialogs(ui);
-                },
-                app,
-            );
+        let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)).with_context(ctx).build_ui_state(
+            |ui, app: &mut SheetApp| {
+                // An earlier widget may also have emitted this URL. It is not the prompt's request.
+                ui.ctx().open_url(egui::OpenUrl::new_tab(RELEASE_URL));
+                app.run_framework_dialogs(ui);
+            },
+            app,
+        );
         harness.run_steps(4);
         assert!(opened.borrow().is_empty());
 
@@ -227,9 +224,12 @@ mod tests {
         assert_eq!(opened.borrow().as_slice(), [RELEASE_URL]);
         assert!(harness.state().framework_dialogs.is_open::<UpdatePromptDialog>());
 
-        let remaining = harness.output().platform_output.commands.iter().filter(|command| {
-            matches!(command, egui::OutputCommand::OpenUrl(open) if open.url == RELEASE_URL)
-        });
+        let remaining = harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .filter(|command| matches!(command, egui::OutputCommand::OpenUrl(open) if open.url == RELEASE_URL));
         assert_eq!(remaining.count(), 1, "the command from the earlier widget is still pending");
     }
 }
