@@ -730,7 +730,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
                 })
             })
             .or_else(|| (1..=48).contains(&dc.style).then_some(dc.style))
-            .unwrap_or(2),
+            .unwrap_or(Chart::DEFAULT_STYLE),
         hole_size,
         first_slice_angle: dc.first_slice_angle,
         x_title: axis_titles.0,
