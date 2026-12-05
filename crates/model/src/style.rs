@@ -203,12 +203,11 @@ pub struct Font {
     #[serde(default)]
     pub outline: bool,
     /// XLSX font effects kept through open and save; rendering is not implemented yet.
-    /// Like `outline`, explicit false values let whole-style edits clear these flags.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shadow: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub condense: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub extend: bool,
 }
 
@@ -441,11 +440,11 @@ pub struct DxfStated {
     #[serde(default)]
     pub outline: bool,
     /// The corresponding font effect explicitly stated off, rather than absent.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shadow: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub condense: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub extend: bool,
     pub underline: bool,
     pub size: bool,
@@ -568,18 +567,19 @@ mod tests {
         assert!(!t.get(StyleId(999)).font.bold);
     }
 
-    /// Font effects distinguish interned styles and survive native JSON, including an
-    /// explicit false used to clear one. JSON saved before a flag existed reads it as off.
+    /// Font effects distinguish interned styles and survive native JSON.
     #[test]
     fn font_effects_make_distinct_styles() -> Result<(), Box<dyn std::error::Error>> {
-        type Effect = (&'static str, fn(&mut Font, bool));
+        use serde_json::Value::Bool;
+
+        type Effect = (&'static str, fn(&mut Font, bool), fn(&mut DxfStated));
         let effects: [Effect; 4] = [
-            ("outline", |f, on| f.outline = on),
-            ("shadow", |f, on| f.shadow = on),
-            ("condense", |f, on| f.condense = on),
-            ("extend", |f, on| f.extend = on),
+            ("outline", |f, on| f.outline = on, |d| d.outline = true),
+            ("shadow", |f, on| f.shadow = on, |d| d.shadow = true),
+            ("condense", |f, on| f.condense = on, |d| d.condense = true),
+            ("extend", |f, on| f.extend = on, |d| d.extend = true),
         ];
-        for (name, set) in effects {
+        for (name, set, state_off) in effects {
             let mut t = StyleTable::default();
             let effect = t.derive(StyleId::DEFAULT, |s| set(&mut s.font, true));
             assert_ne!(effect, StyleId::DEFAULT, "{name}");
@@ -587,15 +587,33 @@ mod tests {
             set(&mut font, true);
             assert_ne!(font, Font::default(), "{name}");
             assert_eq!(t.derive(effect, |s| set(&mut s.font, false)), StyleId::DEFAULT, "{name}");
-            let mut json = serde_json::to_value(Font::default())?;
-            assert_eq!(json.get(name), Some(&serde_json::Value::Bool(false)), "{name}");
-            assert!(json.as_object_mut().ok_or("none")?.remove(name).is_some());
-            assert_eq!(serde_json::from_value::<Font>(json)?, Font::default(), "{name}");
-            let on = serde_json::to_value(font)?;
-            assert_eq!(on.get(name), Some(&serde_json::Value::Bool(true)), "{name}");
-            let mut stated = serde_json::to_value(DxfStated::default())?;
-            assert!(stated.as_object_mut().ok_or("none")?.remove(name).is_some());
-            assert_eq!(serde_json::from_value::<DxfStated>(stated)?, DxfStated::default(), "{name}");
+
+            let off_value = Bool(false);
+            let default_flag = (name == "outline").then_some(&off_value);
+            let mut default_font = serde_json::to_value(Font::default())?;
+            let mut default_presence = serde_json::to_value(DxfStated::default())?;
+            assert_eq!(default_font.get(name), default_flag, "{name}");
+            assert_eq!(default_presence.get(name), default_flag, "{name}");
+            default_font.as_object_mut().ok_or("font object")?.remove(name);
+            default_presence.as_object_mut().ok_or("differential presence object")?.remove(name);
+            assert_eq!(serde_json::from_value::<Font>(default_font.clone())?, Font::default(), "{name}");
+            assert_eq!(serde_json::from_value::<DxfStated>(default_presence.clone())?, DxfStated::default(), "{name}");
+            default_font.as_object_mut().ok_or("font object")?.insert(name.into(), Bool(false));
+            default_presence.as_object_mut().ok_or("differential presence object")?.insert(name.into(), Bool(false));
+            assert_eq!(serde_json::from_value::<Font>(default_font)?, Font::default(), "{name}");
+            assert_eq!(serde_json::from_value::<DxfStated>(default_presence)?, DxfStated::default(), "{name}");
+
+            let on = serde_json::to_value(&font)?;
+            assert_eq!(on.get(name), Some(&Bool(true)), "{name}");
+            assert_eq!(serde_json::from_value::<Font>(on)?, font, "{name}");
+
+            // Differential off is represented by a false value and a true presence flag.
+            let mut off = Style::default();
+            state_off(&mut off.dxf_stated);
+            let saved_off = serde_json::to_value(&off)?;
+            assert_eq!(saved_off["font"].get(name), default_flag, "{name}");
+            assert_eq!(saved_off["dxf_stated"].get(name), Some(&Bool(true)), "{name}");
+            assert_eq!(serde_json::from_value::<Style>(saved_off)?, off, "{name}");
         }
         Ok(())
     }
