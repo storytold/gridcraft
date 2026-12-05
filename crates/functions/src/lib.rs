@@ -78,9 +78,13 @@ pub(crate) mod special;
 pub(crate) mod stat;
 pub(crate) mod text;
 pub(crate) mod util;
+pub(crate) mod web;
+pub(crate) mod xml;
+pub(crate) mod xpath;
 
 pub use ets::Timeline;
 pub use stat::{aggregate_values, aggregate_values_k};
+pub use web::WebFetcher;
 
 /// The numbers `SUM` adds from `args`, in order, with its coercion and error rules: numbers in a
 /// reference or array count, text and booleans there are skipped, a typed scalar is coerced.
@@ -135,6 +139,11 @@ pub trait Ctx {
     /// Calls that LAMBDA with `arg` (one group's values) and returns its single result; `None` when
     /// there is no lambda.
     fn call_lambda(&mut self, _arg: Value) -> Option<Value> {
+        None
+    }
+    /// For WEBSERVICE: the response body for a validated `http`/`https` URL. `None` when the host
+    /// has no [`WebFetcher`] or the request fails.
+    fn web_get(&mut self, _url: &str) -> Option<String> {
         None
     }
 }
