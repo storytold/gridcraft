@@ -123,7 +123,8 @@ pub fn render_sparkline(kind: SparklineKind, values: &[Option<f64>], color: Rgba
             });
             let rect =
                 |neg: bool, [x, y, w, h]: [f32; 4]| Prim::Rect { x, y, w, h, fill: Some(if neg { DOWN } else { color }), stroke: None, radius: 0.0 };
-            if slot * 0.8 >= MIN_BAR_W {
+            // Overlapping translucent bars build up opacity when painted separately.
+            if slot * 0.8 >= MIN_BAR_W || color[3] < 255 {
                 out.extend(bars.map(|(neg, b)| rect(neg, b)));
             } else {
                 // Bars at the minimum width touch or overlap their neighbours: draw the bars of

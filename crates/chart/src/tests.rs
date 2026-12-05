@@ -1364,6 +1364,18 @@ fn dense_column_sparklines_merge_per_pixel_column_and_keep_their_tallest_bar() {
     assert_eq!((merged.len() <= 62, top), (true, 2.0));
 }
 
+#[test]
+fn dense_translucent_sparklines_keep_each_bar_for_compositing() {
+    let color = [10, 120, 200, 96];
+    let values = [Some(1.0), Some(-1.0), None].repeat(512);
+    let expected: Vec<_> = values.iter().flatten().map(|&v| Some(if v < 0.0 { DOWN } else { color })).collect();
+    for kind in [SparklineKind::Column, SparklineKind::WinLoss] {
+        let prims = render_sparkline(kind, &values, color, false, 64.0, 25.0);
+        let fills: Vec<_> = prims.iter().filter_map(|p| if let Prim::Rect { fill, .. } = p { Some(*fill) } else { None }).collect();
+        assert_eq!(fills, expected, "{kind:?}: every bar is painted separately, in input order");
+    }
+}
+
 // ---------------------------------------------------------------- trendlines
 
 fn close(a: f64, b: f64) -> bool {
