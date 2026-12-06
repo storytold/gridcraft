@@ -139,6 +139,16 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
             Axis::Cols => map_line(c.col).map(|x| CellRef::new(c.row, x)),
         }
     };
+    sh.spill = std::mem::take(&mut sh.spill)
+        .into_iter()
+        .filter_map(|(c, v)| map_cell(c).map(|c| (c, v)))
+        .collect();
+    sh.spill_ranges = std::mem::take(&mut sh.spill_ranges)
+        .into_iter()
+        .filter_map(|(anchor, range)| {
+            map_cell(anchor).zip(map_range(range)).map(|(anchor, range)| (anchor, range))
+        })
+        .collect();
     // Floating objects: snapshot their bottom-right corners against the pre-shift geometry, so a
     // re-fit after the shift measures against the grid the object actually lands on.
     let obj_corners: Vec<(u32, u32, f32, f32)> = sh.object_anchors().map(|a| anchor_corner(sh, a)).collect();

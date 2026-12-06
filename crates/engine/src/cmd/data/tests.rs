@@ -391,6 +391,32 @@ fn single_row_and_column_parameters() {
 }
 
 #[test]
+fn inserting_row_moves_external_spill_layout() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let anchor = CellRef::new(0, 0);
+    let range = RangeRef::new(anchor, CellRef::new(1, 1));
+    let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    sh.cells.set(
+        anchor,
+        Cell {
+            value: Value::Number(42.0),
+            formula: Some(Arc::new(Formula::new("='[Source.xlsx]Sheet1'!A1:A4"))),
+            ..Cell::default()
+        },
+    );
+    sh.spill_ranges.insert(anchor, range);
+    sh.spill.insert(CellRef::new(0, 1), Value::Number(43.0));
+
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    let shifted_anchor = CellRef::new(1, 0);
+    assert_eq!(sh.spill_ranges.get(&shifted_anchor), Some(&RangeRef::new(shifted_anchor, CellRef::new(2, 1))));
+    assert_eq!(sh.spill.get(&CellRef::new(1, 1)), Some(&Value::Number(43.0)));
+}
+
+#[test]
 fn t2c_fixed_widths_are_positions_in_any_order_without_duplicates() {
     let cases: [(Json, [&str; 4]); 5] = [
         (json!([6, 3]), ["abc", "def", "ghij", ""]),
