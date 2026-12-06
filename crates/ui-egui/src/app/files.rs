@@ -44,7 +44,14 @@ impl SheetApp {
             self.notice = None;
             return;
         }
-        let vba: Vec<&str> = msgs.iter().copied().filter(|m| m.to_lowercase().contains("macro") || m.contains("VBA")).collect();
+        let vba: Vec<&str> = msgs
+            .iter()
+            .copied()
+            .filter(|m| {
+                // The Sheets advisory can include a worksheet or function name containing these words.
+                !m.starts_with("Some Google Sheets formulas ") && (m.to_lowercase().contains("macro") || m.contains("VBA"))
+            })
+            .collect();
         if !vba.is_empty() {
             // The reader says "dropped" when the VBA project was missing or unreadable; never promise to keep it then.
             let dropped = vba.iter().any(|m| m.contains("dropped"));
@@ -172,5 +179,24 @@ impl SheetApp {
     /// preferences, so it stays as the user left it across restarts (#1901).
     pub fn toggle_autosave(&mut self) {
         self.ui.autosave = !self.ui.autosave;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn google_sheets_warning_uses_the_regular_file_open_notice() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        let warning = "Some Google Sheets formulas could not be restored. Affected cells (1 total): 'VBA macros'!A1.";
+        app.show_open_warnings(&json!({"warnings": [warning]}));
+        assert_eq!(app.notice.as_ref().unwrap().text, warning);
+        assert!(app.notice.as_ref().unwrap().action.is_none());
+
+        app.show_open_warnings(&json!({"warnings": [warning, "macros (VBA project) were kept but not executed"]}));
+        assert_eq!(app.notice.as_ref().unwrap().action.as_ref().map(|(_, action)| action.as_str()), Some("macros"));
     }
 }
