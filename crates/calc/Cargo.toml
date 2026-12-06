@@ -9,6 +9,7 @@ description = "GridCraft calculation engine: dependency graph, recalculation, ev
 workspace = true
 
 [dependencies]
+craft-wingman.workspace = true
 gridcraft-core = { workspace = true }
 gridcraft-formula = { workspace = true }
 gridcraft-functions = { workspace = true }
