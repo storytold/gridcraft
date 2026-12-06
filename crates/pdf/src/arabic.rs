@@ -10,7 +10,7 @@ use skrifa::{
 };
 use unicode_bidi::BidiInfo;
 
-use crate::{CID_FONT, EXT_FONT, Error, FONT_COUNT, Font, Run, TextDirection, n, pdf_ext_string, pdf_string, pdf_utf16_string, run_kind};
+use crate::{Error, Font, Run, TextDirection, n, run_kind};
 
 include!(concat!(env!("OUT_DIR"), "/arabic_fonts.rs"));
 
@@ -44,26 +44,19 @@ pub(crate) fn shaped(font: Font, text: &str) -> bool {
 }
 
 pub(crate) fn needed(text: &str) -> bool {
-    text.chars().any(|ch| matches!(ch as u32, 0x0600..=0x06ff | 0x0750..=0x077f | 0x0870..=0x089f | 0x08a0..=0x08ff | 0xfb50..=0xfdff | 0xfe70..=0xfefc | 0x10e60..=0x10e7f | 0x1ee00..=0x1eeff))
+    text.chars().any(needed_char)
+}
+
+fn needed_char(ch: char) -> bool {
+    matches!(ch as u32, 0x0600..=0x06ff | 0x0750..=0x077f | 0x0870..=0x089f | 0x08a0..=0x08ff | 0xfb50..=0xfdff | 0xfe70..=0xfefc | 0x10e60..=0x10e7f | 0x1ee00..=0x1eeff)
 }
 
 fn bold(font: Font) -> bool {
-    matches!(
-        font,
-        Font::HelveticaBold | Font::HelveticaBoldOblique | Font::TimesBold | Font::TimesBoldItalic | Font::CourierBold | Font::CourierBoldOblique
-    )
+    font.fallback_style() & 1 != 0
 }
 
 fn italic(font: Font) -> bool {
-    matches!(
-        font,
-        Font::HelveticaOblique
-            | Font::HelveticaBoldOblique
-            | Font::TimesItalic
-            | Font::TimesBoldItalic
-            | Font::CourierOblique
-            | Font::CourierBoldOblique
-    )
+    font.fallback_style() & 2 != 0
 }
 
 struct Face {
@@ -250,7 +243,8 @@ pub(crate) fn layout(font: Font, text: &str, direction: TextDirection) -> Result
             let mut start = 0;
             let mut embedded = None;
             for (i, ch) in run_text.char_indices() {
-                let supported = embeddable(raw.charmap().map(ch).is_some(), ch);
+                let workbook_glyph = matches!(font, Font::Embedded(_)) && !needed_char(ch) && !is_control(ch) && font.can_encode(ch);
+                let supported = !workbook_glyph && embeddable(raw.charmap().map(ch).is_some(), ch);
                 if embedded.is_some_and(|v| v != supported) {
                     spans.push((start..i, embedded.unwrap_or(false)));
                     start = i;
@@ -428,10 +422,6 @@ pub(crate) struct Subset {
     keys: BTreeMap<(u32, bool, bool, String), usize>,
     glyphs: Vec<Glyph>,
     bytes: usize,
-    /// Some text on the page set a run in the CJK CID font, so the page must declare it.
-    pub(crate) uses_cid: bool,
-    /// The faces (by [`Font::index`]) whose Latin Extended-A font some text on the page used.
-    pub(crate) uses_ext: [bool; FONT_COUNT],
 }
 
 struct Glyph {
@@ -481,7 +471,14 @@ impl Subset {
         Ok(index)
     }
 
-    pub(crate) fn text(&mut self, font: Font, text: &str, size: f32, direction: TextDirection) -> Result<String, Error> {
+    pub(crate) fn text(
+        &mut self,
+        font: Font,
+        text: &str,
+        size: f32,
+        direction: TextDirection,
+        mut draw_fallback: impl FnMut(&mut String, &str, f32),
+    ) -> Result<String, Error> {
         let layout = layout(font, text, direction)?;
         let mut out = format!("/Span << /ActualText {} >> BDC\nBT\n", unicode_string(text, true));
         for item in layout.items {
@@ -498,25 +495,8 @@ impl Subset {
                         index % 255 + 1
                     );
                 }
-                Item::Latin { text, x } => {
-                    let _ = writeln!(out, "/F{} {} Tf 1 0 0 1 {} 0 Tm {} Tj", font.index() + 1, n(size), n(x * size / 1000.0), pdf_string(&text));
-                }
-                Item::Ext { text, x } => {
-                    if let Some(used) = self.uses_ext.get_mut(font.index()) {
-                        *used = true;
-                    }
-                    let _ = writeln!(
-                        out,
-                        "/F{} {} Tf 1 0 0 1 {} 0 Tm {} Tj",
-                        EXT_FONT + font.index() + 1,
-                        n(size),
-                        n(x * size / 1000.0),
-                        pdf_ext_string(&text)
-                    );
-                }
-                Item::Cid { text, x } => {
-                    self.uses_cid = true;
-                    let _ = writeln!(out, "/F{} {} Tf 1 0 0 1 {} 0 Tm {} Tj", CID_FONT + 1, n(size), n(x * size / 1000.0), pdf_utf16_string(&text));
+                Item::Latin { text, x } | Item::Ext { text, x } | Item::Cid { text, x } => {
+                    draw_fallback(&mut out, &text, x);
                 }
             }
         }
