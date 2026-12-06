@@ -8764,3 +8764,65 @@ fn a_refused_cut_paste_leaves_the_cut_to_paste_plainly() {
     s.execute("edit.paste", json!({})).unwrap();
     assert_eq!((v(&s, "E1"), v(&s, "C3"), v(&s, "D3")), (Value::Empty, Value::Number(1.0), Value::Number(2.0)));
 }
+
+#[test]
+fn opt_in_recalculates_manual_xlsx_if_when_the_unavailable_arm_is_skipped() {
+    use gridcraft_calc::{Calc, SavedFormulaReason};
+    use gridcraft_core::CellError;
+    use gridcraft_model::{CalcMode, Cell, Formula, Workbook};
+
+    let at = |name| CellRef::parse(name).unwrap();
+    let mut source = Workbook::new();
+    source.calc.mode = CalcMode::Manual;
+    let sheet = source.sheet_mut(0).unwrap();
+    sheet.set_value(at("A1"), Value::Number(4.0));
+    for (name, formula, cached) in [
+        ("B1", "=IF(FALSE,AddInFunction(),A1)", 4.0),
+        ("C1", "=IF(TRUE,AddInFunction(),A1)", 12.0),
+        ("D1", "=A1*2", 8.0),
+        ("E1", "=IF(TRUE,A1,AddInFunction())", 4.0),
+    ] {
+        sheet.cells.set(at(name), Cell { value: Value::Number(cached), ..Cell::formula(Formula::new(formula)) });
+    }
+    // A manual edit leaves the old formula results in the saved XLSX.
+    sheet.set_value(at("A1"), Value::Number(7.0));
+    let bytes = gridcraft_xlsx::write_xlsx(&source).unwrap();
+    let (mut loaded, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let value = |book: &Workbook, name| book.sheet(0).unwrap().value(at(name));
+    assert_eq!(loaded.calc.mode, CalcMode::Manual);
+    assert_eq!(value(&loaded, "A1"), Value::Number(7.0));
+    assert_eq!(value(&loaded, "B1"), Value::Number(4.0));
+    assert_eq!(value(&loaded, "C1"), Value::Number(12.0));
+
+    let mut ordinary = loaded.clone();
+    Calc::new().recalc_all(&mut ordinary);
+    assert_eq!(value(&ordinary, "B1"), Value::Number(7.0));
+    assert_eq!(value(&ordinary, "C1"), Value::Error(CellError::Name));
+    assert_eq!(value(&ordinary, "D1"), Value::Number(14.0));
+    assert_eq!(value(&ordinary, "E1"), Value::Number(7.0));
+
+    let mut calc = Calc::new();
+    let retained = calc.recalc_all_with_saved_unavailable(&mut loaded);
+    assert_eq!(value(&loaded, "B1"), Value::Number(7.0), "the stale saved result must not hide the local arm");
+    assert_eq!(value(&loaded, "C1"), Value::Number(12.0));
+    assert_eq!(value(&loaded, "D1"), Value::Number(14.0));
+    assert_eq!(value(&loaded, "E1"), Value::Number(7.0));
+    assert_eq!(retained, [((0, at("C1")), SavedFormulaReason::UnknownFunction)]);
+
+    loaded.sheet_mut(0).unwrap().set_value(at("A1"), Value::Number(9.0));
+    calc.cells_changed(&mut loaded, &[(0, at("A1"))]);
+    assert_eq!(value(&loaded, "B1"), Value::Number(7.0));
+    calc.recalc_all(&mut loaded);
+    assert_eq!(value(&loaded, "B1"), Value::Number(9.0));
+    assert_eq!(value(&loaded, "C1"), Value::Number(12.0));
+    assert_eq!(value(&loaded, "D1"), Value::Number(18.0));
+    assert_eq!(value(&loaded, "E1"), Value::Number(9.0));
+
+    loaded.calc.mode = CalcMode::Automatic;
+    loaded.sheet_mut(0).unwrap().set_value(at("A1"), Value::Number(11.0));
+    calc.cells_changed(&mut loaded, &[(0, at("A1"))]);
+    assert_eq!(value(&loaded, "B1"), Value::Number(11.0), "the local arm remains in the graph");
+    assert_eq!(value(&loaded, "C1"), Value::Number(12.0));
+    assert_eq!(value(&loaded, "D1"), Value::Number(22.0));
+    assert_eq!(value(&loaded, "E1"), Value::Number(11.0));
+}
