@@ -460,6 +460,7 @@ fn move_columns(s: &mut Session, p: &Json) -> Result<Json> {
             sh.cells.shift_cols(before, count as i64);
             shift_sheet_features(sh, Axis::Cols, before, count, true);
         }
+        cx.spill_line_edits.push((sheet, insert.clone()));
         rewrite(cx, &name, &insert)?;
 
         let mut touched = Vec::new();
@@ -468,11 +469,34 @@ fn move_columns(s: &mut Session, p: &Json) -> Result<Json> {
             let sh = cx.sheet_mut(sheet)?;
             let pictures: Vec<_> =
                 sh.cell_pictures.iter().filter(|(cell, _)| source.contains(**cell)).map(|(cell, picture)| (*cell, picture.clone())).collect();
-            let cells = sh.take_cells(source);
             let moved_lines: Vec<_> = (0..count).filter_map(|offset| sh.cols.remove(&(moved_from + offset)).map(|info| (offset, info))).collect();
             let movement = Edit::Move { from: source, to_row: 0, to_col: destination };
             // (Its conditional formats and validation no longer touch the moved columns.)
             shift_cell_features(sh, &movement);
+            let partial: Vec<(CellRef, RangeRef)> = sh
+                .spill_ranges
+                .iter()
+                .filter(|(_, range)| range.intersects(&source) && !(source.contains(range.start) && source.contains(range.end)))
+                .map(|(anchor, range)| (*anchor, *range))
+                .collect();
+            for (anchor, range) in partial {
+                sh.clear_spill(range);
+                sh.spill_ranges.remove(&anchor);
+                if let Some(cell) = sh.cells.get_mut(anchor) {
+                    cell.value = gridcraft_core::Value::Error(gridcraft_core::CellError::Ref);
+                }
+            }
+            let cells = sh.take_cells(source);
+            sh.spill = std::mem::take(&mut sh.spill)
+                .into_iter()
+                .filter_map(|(cell, value)| map_range(RangeRef::cell(cell), &movement).map(|range| (range.start, value)))
+                .collect();
+            sh.spill_ranges = std::mem::take(&mut sh.spill_ranges)
+                .into_iter()
+                .filter_map(|(anchor, range)| {
+                    map_range(RangeRef::cell(anchor), &movement).zip(map_range(range, &movement)).map(|(anchor, range)| (anchor.start, range))
+                })
+                .collect();
             for object in sh
                 .charts
                 .iter_mut()
@@ -500,14 +524,18 @@ fn move_columns(s: &mut Session, p: &Json) -> Result<Json> {
         for cell in touched {
             cx.touch(sheet, cell);
         }
-        rewrite(cx, &name, &Edit::Move { from: source, to_row: 0, to_col: destination })?;
+        let movement = Edit::Move { from: source, to_row: 0, to_col: destination };
+        cx.spill_line_edits.push((sheet, movement.clone()));
+        rewrite(cx, &name, &movement)?;
 
         {
             let sh = cx.sheet_mut(sheet)?;
             sh.cells.shift_cols(delete_at + count, -(count as i64));
             shift_sheet_features(sh, Axis::Cols, delete_at, count, false);
         }
-        rewrite(cx, &name, &Edit::Delete { axis: Axis::Cols, at: delete_at, count })?;
+        let delete = Edit::Delete { axis: Axis::Cols, at: delete_at, count };
+        cx.spill_line_edits.push((sheet, delete.clone()));
+        rewrite(cx, &name, &delete)?;
         *cx.sel = crate::Selection {
             active: CellRef::new(active_row, final_start),
             anchor: CellRef::new(active_row, final_start),
