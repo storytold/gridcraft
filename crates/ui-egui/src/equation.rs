@@ -177,6 +177,20 @@ fn parse_error_message(lang: crate::i18n::Language, message: &str) -> String {
 }
 
 fn parse_error_message_with(lang: crate::i18n::Language, message: &str, external: Option<String>) -> String {
+    parse_error_message_with_template(lang, message, external, |template, values| lang.tr_fill(template, values))
+}
+
+#[cfg(test)]
+fn parse_error_message_with_legacy(lang: crate::i18n::Language, message: &str, external: Option<String>) -> String {
+    parse_error_message_with_template(lang, message, external, |template, values| crate::i18n::fill(lang.tr(template), values))
+}
+
+fn parse_error_message_with_template(
+    lang: crate::i18n::Language,
+    message: &str,
+    external: Option<String>,
+    fill_template: impl Fn(&str, &[(&str, &str)]) -> String,
+) -> String {
     if let Some(external) = external {
         return external;
     }
@@ -186,7 +200,7 @@ fn parse_error_message_with(lang: crate::i18n::Language, message: &str, external
     }
     RATEX_TEMPLATES
         .iter()
-        .find_map(|template| crate::i18n::unfill(template, message).map(|values| lang.tr_fill(template, &values)))
+        .find_map(|template| crate::i18n::unfill(template, message).map(|values| fill_template(template, &values)))
         .unwrap_or(translated)
 }
 
@@ -677,7 +691,7 @@ mod tests {
             assert_eq!(&message, english, "{src:?}");
             assert_eq!(parse_error_message_with(Language::En, &message, None), message, "English stays as RaTeX wrote it");
             let want = values.iter().fold(it.tr(template).to_string(), |text, (name, value)| text.replace(&format!("{{{name}}}"), value));
-            assert_eq!(parse_error_message_with(it, &message, None), want, "{src:?}");
+            assert_eq!(parse_error_message_with_legacy(it, &message, None), want, "{src:?}");
             assert_ne!(want, message, "{src:?} stays English in Italian");
         }
         let want = it.tr("Error at character {position}: {message}").replace("{position}", "2").replace("{message}", it.tr("Double superscript"));
@@ -708,8 +722,8 @@ mod tests {
                 let text = language.tr(template);
                 assert_eq!(placeholders(text), placeholders(template), "{}: {template:?} => {text:?}", language.code());
                 assert!(!text.contains('\n'), "{}: {template:?} => {text:?}", language.code());
-                assert_eq!(parse_error_message_with(language, &message, None), fill(text, &values), "{}", language.code());
-                assert_ne!(parse_error_message_with(language, &message, None), message, "{} leaves {template:?} in English", language.code());
+                assert_eq!(parse_error_message_with_legacy(language, &message, None), fill(text, &values), "{}", language.code());
+                assert_ne!(parse_error_message_with_legacy(language, &message, None), message, "{} leaves {template:?} in English", language.code());
             }
         }
         for message in RATEX_MESSAGES {

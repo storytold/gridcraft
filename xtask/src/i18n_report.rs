@@ -323,6 +323,8 @@ fn diagnostic_template_keys() -> BTreeSet<String> {
     keys.insert("unexpected end of formula".to_owned());
     keys.insert("Select a chart first.".to_owned());
     keys.insert("missing `area` (rows|columns|values|filters)".to_owned());
+    keys.insert("The formula is empty.".to_owned());
+    keys.insert("a linked (not embedded) picture was skipped".to_owned());
     keys
 }
 
@@ -749,6 +751,21 @@ pub(super) const INTERFACE: &[&str] = &[
         let fr = i18n.from_code("fr").unwrap();
         assert!(external_translation_exists_test(&i18n, fr, "Double superscript", true, &diagnostic_template_keys()));
         assert!(external_translation_exists_test(&i18n, fr, "Expected URL", true, &diagnostic_template_keys()));
+    }
+
+    #[test]
+    fn exact_message_rows_for_formula_and_import_warnings_are_counted() {
+        static CATALOGS: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msg\tThe formula is empty.\tLa formule est vide.\n@msg\ta linked (not embedded) picture was skipped\tUne image liée a été ignorée.\n",
+        )];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        let diagnostics = diagnostic_template_keys();
+        assert!(external_translation_exists_test(&i18n, fr, "The formula is empty.", true, &diagnostics));
+        assert!(external_translation_exists_test(&i18n, fr, "a linked (not embedded) picture was skipped", true, &diagnostics));
     }
 
     #[test]

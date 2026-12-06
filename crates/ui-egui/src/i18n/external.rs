@@ -11,13 +11,26 @@ static MESSAGE_REGISTRIES: OnceLock<HashMap<String, (I18n, Lang)>> = OnceLock::n
 
 fn registry() -> &'static I18n {
     REGISTRY.get_or_init(|| {
-        let offered: Vec<_> = Language::ALL.iter().copied().map(catalog_code).collect();
+        let offered = offered_locales(CRAFT_I18N);
         let (i18n, problems) = I18n::new(CRAFT_I18N, &offered);
         for problem in problems {
             log::warn!("craft-i18n: {problem}");
         }
         i18n
     })
+}
+
+fn offered_locales(catalogs: &'static craft_i18n::Embedded) -> Vec<&'static str> {
+    let mut offered: Vec<_> = Language::ALL.iter().copied().map(catalog_code).collect();
+    for language in Language::ALL {
+        if let Some(parent) = regional_parent(catalog_code(language))
+            && catalogs.iter().any(|(code, _, _)| code.eq_ignore_ascii_case(parent))
+            && !offered.contains(&parent)
+        {
+            offered.push(parent);
+        }
+    }
+    offered
 }
 
 fn catalog_code(language: Language) -> &'static str {
@@ -30,7 +43,15 @@ fn catalog_code(language: Language) -> &'static str {
 }
 
 fn locale(i18n: &I18n, language: Language) -> Option<Lang> {
-    i18n.from_code(catalog_code(language))
+    let code = catalog_code(language);
+    i18n.from_code(code).or_else(|| regional_parent(code).and_then(|parent| i18n.from_code(parent)))
+}
+
+fn regional_parent(code: &str) -> Option<&str> {
+    let (parent, region) = code.rsplit_once('-')?;
+    ((region.len() == 2 && region.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        || (region.len() == 3 && region.bytes().all(|byte| byte.is_ascii_digit())))
+    .then_some(parent)
 }
 
 pub(super) fn translation(language: Language, key: &str) -> Option<String> {
@@ -276,6 +297,19 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
         let language = i18n.from_code("pt-br");
         assert_eq!(language.and_then(|lang| lookup(&i18n, lang, "menu|Open")), Some("Abrir regional".into()));
+    }
+
+    #[test]
+    fn regional_language_uses_parent_catalog_when_its_catalog_is_absent() {
+        static CATALOGS: &craft_i18n::Embedded = &[("pt", "", "\tOpen\tAbrir\n@msg\tmissing {parameter}\tFalta {parameter}\n")];
+        let offered = offered_locales(CATALOGS);
+        assert!(offered.contains(&"pt"));
+        let (i18n, problems) = I18n::new(CATALOGS, &offered);
+        assert!(problems.is_empty(), "{problems:?}");
+
+        assert_eq!(translation_in(&i18n, Language::PtBr, "Open"), Some("Abrir".into()));
+        assert_eq!(exact_translation_in(&i18n, Language::PtBr, "Open"), Some("Abrir".into()));
+        assert_eq!(message_translation_in(&i18n, Language::PtBr, "missing area").as_deref(), Some("Falta area"));
     }
 
     #[test]
