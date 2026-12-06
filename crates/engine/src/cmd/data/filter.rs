@@ -108,7 +108,10 @@ fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
         let sh = d.wb.active().ok_or(EngineError::NoDocument)?;
         // A PivotTable report has its own filters: Excel turns AutoFilter off inside one.
         if p.get("range").is_none() && sh.pivots.iter().any(|pt| pt.last_range.is_some_and(|lr| lr.contains(d.selection.active))) {
-            return Err(bad("data.filter", "a PivotTable report can't take an AutoFilter; use the PivotTable's own filters, or start from a cell outside it"));
+            return Err(bad(
+                "data.filter",
+                "a PivotTable report can't take an AutoFilter; use the PivotTable's own filters, or start from a cell outside it",
+            ));
         }
         if p.get("range").is_none() && sh.table_at(d.selection.active).is_none() && d.selection.current().is_single() {
             r = crate::selection::current_region_outside_tables(sh, d.selection.active);
@@ -160,19 +163,20 @@ fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
 /// the one with its column labels, as in Excel: the report filters, the blank row and the caption
 /// rows above it are not the filter's header.
 fn below_pivot_captions(wb: &Workbook, sheet: usize, sh: &Sheet, r: RangeRef) -> RangeRef {
-    let mut start = r.start.row;
-    for pt in &sh.pivots {
-        let Some(lr) = pt.last_range.filter(|lr| lr.intersects(&r)) else { continue };
-        // The header rows depend on the fields and the layout only, so a report that is out of
-        // date still gives them.
-        let Ok(out) = crate::pivot::compute(wb, pt, sheet) else { continue };
-        let Some(last) = out.row_kinds.iter().rposition(|k| *k == crate::pivot::RowKind::Header) else { continue };
-        let header = lr.start.row + last as u32;
-        if header > start && header < r.end.row {
-            start = header;
-        }
-    }
-    RangeRef::new(CellRef::new(start, r.start.col), r.end)
+    // Only the topmost report the region takes in: a lower one sits below rows already in it.
+    let Some((pt, lr)) =
+        sh.pivots.iter().filter_map(|pt| Some((pt, pt.last_range.filter(|lr| lr.intersects(&r))?))).min_by_key(|(_, lr)| lr.start.row)
+    else {
+        return r;
+    };
+    // The header rows as laid out now; a report whose height has changed since its last refresh
+    // may have them elsewhere on the sheet, so the region is left as it is.
+    let Ok(out) = crate::pivot::compute(wb, pt, sheet) else { return r };
+    let Some(last) = out.row_kinds.iter().rposition(|k| *k == crate::pivot::RowKind::Header).filter(|_| out.height() == lr.height()) else {
+        return r;
+    };
+    let header = lr.start.row + last as u32;
+    if header > r.start.row && header < r.end.row { RangeRef::new(CellRef::new(header, r.start.col), r.end) } else { r }
 }
 
 /// Applies, updates, or clears an AutoFilter criterion on a column.
