@@ -11,6 +11,7 @@
 //! version the app answers `--version` with. Anything else than `stable`, empty or `nightly-v1`
 //! is a build error, so a typo cannot silently ship the wrong channel.
 
+craft_wingman::host! {
 #[path = "src/build_channel.rs"]
 mod build_channel;
 
@@ -32,7 +33,6 @@ fn main() {
     };
     println!("cargo:rerun-if-changed=../../assets/app-icon/gridcraft.ico");
     println!("cargo:rerun-if-changed=../../assets/app-icon/gridcraft-nightly.ico");
-    println!("cargo:rerun-if-changed=../../assets/wingman/artcraft-ai.ico");
     println!("cargo:rerun-if-env-changed=GRIDCRAFT_REQUIRE_WINRES");
     println!("cargo:rerun-if-env-changed=GRIDCRAFT_VERSION");
     let built_version = if nightly {
@@ -53,7 +53,6 @@ fn main() {
     }
     let mut res = winresource::WindowsResource::new();
     res.set_icon(build_channel::windows_icon_path(nightly))
-        .set_icon_with_id("../../assets/wingman/artcraft-ai.ico", "2")
         .set("ProductName", if nightly { "GridCraft Nightly" } else { "GridCraft" })
         .set("FileDescription", if nightly { "GridCraft Nightly spreadsheet" } else { "GridCraft spreadsheet" })
         .set("CompanyName", "Learning Machines LLC")
@@ -72,3 +71,4 @@ fn main() {
         println!("cargo:warning=gridcraft.exe built without icon/version resources: {e}");
     }
 }
+} // wingman:host

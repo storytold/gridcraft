@@ -151,7 +151,6 @@ impl<T: Copy + Ord> Intervals<T> {
         self.walk(1, 0, self.max_end.len() / 2, p, a, f)
     }
 
-
     /// [`Intervals::query`] that skips entries an earlier call with the same `taken` already
     /// took (and whole subtrees of them), so that a series of queries lists each interval once in
     /// all. `f` answers whether it took the entry; one it declines is offered again later.
@@ -241,8 +240,6 @@ pub struct Graph {
 
 /// A formula's precedents split by shape: single cells, column intervals and wide ranges.
 type Entries = (Vec<Key>, Vec<(usize, u32, u32, u32)>, Vec<(usize, RangeRef)>);
-
-craft_wingman::bind!(gridcraft_dependencies);
 
 impl Graph {
     pub fn len(&self) -> usize {
@@ -428,5 +425,4 @@ impl Graph {
     pub fn precedents_of(&self, k: Key) -> Vec<Area> {
         self.nodes.get(&k).map(|n| n.areas.clone()).unwrap_or_default()
     }
-
 }

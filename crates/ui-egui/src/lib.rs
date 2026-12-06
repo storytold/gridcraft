@@ -6,6 +6,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+craft_wingman::host! {
 /// GridCraft as craft-update knows it, with its 128 px icon and accent colour: the update
 /// prompt shows both, and an AppImage's menu entry gets the icon.
 #[cfg(not(target_arch = "wasm32"))]
@@ -70,8 +71,6 @@ mod updates_ui;
 mod viewports;
 pub mod widgets;
 mod window_ui;
-#[cfg(not(target_arch = "wasm32"))]
-craft_wingman::bind!(gridcraft);
 pub mod wordart;
 
 pub use window_ui::WindowUi;
@@ -118,8 +117,6 @@ pub struct UiState {
     pub system_theme: bool,
     pub ribbon_tab: String,
     pub ribbon_collapsed: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub show_wingman_pane: bool,
     pub formula_bar_expanded: bool,
     /// Lines the expanded formula bar shows: the height its bottom edge was last dragged to.
     /// Expanding it again (the chevron, Ctrl+Shift+U) returns to that height.
@@ -160,8 +157,6 @@ pub struct UiState {
 
 pub const INTERFACE_SCALE_MIN: u16 = 75;
 pub const INTERFACE_SCALE_MAX: u16 = 200;
-/// The interface sizes offered in the View tab and in File › Options, Auto (100) first.
-pub const INTERFACE_SCALE_CHOICES: [u16; 8] = [100, 75, 90, 110, 125, 150, 175, 200];
 
 /// A requested interface size, rounded and clamped to the supported range; `None` when it isn't
 /// a finite number.
@@ -181,8 +176,6 @@ impl Default for UiState {
             system_theme: false,
             ribbon_tab: "Home".into(),
             ribbon_collapsed: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            show_wingman_pane: false,
             formula_bar_expanded: false,
             formula_bar_lines: formula_bar::MAX_LINES,
             status_bar: true,
@@ -260,8 +253,6 @@ pub(crate) type AgentRoots = std::sync::Arc<gridcraft_engine::file_access::Autom
 pub(crate) type WorkbookSnapshot = Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>;
 
 pub struct SheetApp {
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) wingman: wingman::PanelState,
     pub session: Session,
     pub ui: UiState,
     /// The window chrome to draw (see [`Chrome`]).
@@ -453,3 +444,4 @@ mod viewport_command_tests {
         assert!(a.run("ui.window.beginResize", serde_json::json!({"direction": "diagonal"})).is_err());
     }
 }
+} // wingman:host

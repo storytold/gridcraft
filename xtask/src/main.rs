@@ -5,6 +5,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+craft_wingman::host! {
 mod assets;
 mod bench;
 mod i18n_report;
@@ -15,8 +16,6 @@ mod layers;
 mod parity;
 mod stats;
 mod version;
-#[cfg(feature = "engine")]
-craft_wingman::bind!(gridcraft_index);
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -26,7 +25,7 @@ usage: cargo xtask <command>
 
 commands:
   ci              i18n-report, fmt --check, clippy -D warnings, test, doctest, assets, layers, wasm,
-                  parity --check, keytips --check, wingman-commands --check (stops at the first failure; the parity check runs
+                  parity --check, keytips --check (stops at the first failure; the parity check runs
                   only if docs/parity-checklist.md exists)
   test            workspace tests (cargo nextest when installed, else cargo test), then doctests
   assets          check that every icon/image/font/sample file is attributed in ATTRIBUTION.md
@@ -35,8 +34,6 @@ commands:
   wasm            cargo check --target wasm32-unknown-unknown for the L0-L5 crates (+ gridcraft-web), one call
   parity [--check] [--out PATH]
                   write docs/parity-checklist.md from gridcraft_engine::catalog (implemented vs missing ids)
-  wingman-commands [--check]
-                  write the command index to target/wingman (--check compares with the pinned index)
   keytips [--check]
                   regenerate crates/ui-egui/src/keytips/generated.rs from keytips.json (--check: fail if stale)
   version [set X.Y.Z[-pre]]
@@ -62,8 +59,6 @@ fn main() -> ExitCode {
         Some("bench") => bench::run(&root(), &rest),
         Some("stats") => stats::run(&root(), rest.contains(&"--exact")),
         Some("parity") => parity::run(&root(), &rest),
-        #[cfg(feature = "engine")]
-        Some("wingman-commands") => wingman_commands::run(&root(), &rest),
         Some("keytips") => keytips::run(&root(), &rest),
         Some("ico") => ico::run(&rest),
         Some("version") => version::run(&root(), &rest),
@@ -243,8 +238,6 @@ fn cmd_ci() -> Result<(), String> {
             }),
         ),
         ("keytips", Box::new(|| keytips::run(&root(), &["--check"]))),
-        #[cfg(feature = "engine")]
-        ("wingman-commands", Box::new(|| wingman_commands::run(&root(), &["--check"]))),
     ];
     let mut done = Vec::new();
     for (name, f) in &steps {
@@ -265,3 +258,4 @@ fn cmd_ci() -> Result<(), String> {
     println!("\nCI summary: all {} steps passed ({})", done.len(), done.join(", "));
     Ok(())
 }
+} // wingman:host

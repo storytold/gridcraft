@@ -13,6 +13,7 @@
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+craft_wingman::host! {
 mod app_dirs;
 #[cfg(target_os = "macos")]
 mod apple_events;
@@ -585,9 +586,6 @@ fn main() -> eframe::Result<()> {
     {
         log::warn!("sample {s}: {e}");
     }
-    if let Some(dir) = config_dir() {
-        gridcraft_ui_egui::wingman::set_config_dir(dir);
-    }
     let mut app = SheetApp::new(session, services());
     app.watch_desktop_theme();
     // The updater is a stable-only service: a nightly is installed, replaced and updated by the
@@ -856,3 +854,4 @@ mod launch_separator_tests {
         assert!(!refusal_dialog(BuildFlavor::Stable, true, false), "only a nightly refusal explains itself in a box");
     }
 }
+} // wingman:host
