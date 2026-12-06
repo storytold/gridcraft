@@ -1645,3 +1645,23 @@ fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
     assert_eq!(pages, 1);
     assert!(contains(&pdf, "/MediaBox [0 0 498.9 708.66]"));
 }
+
+#[test]
+fn printed_cells_are_formatted_once_with_the_same_text() {
+    // A non-General cell was formatted for its colour and again for its text.
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1.5, 45000, "text", 7, -2, 12]]})).unwrap();
+    let codes = ["0.00", "m/d/yyyy", "@", "0.0 \"kg\"", "[Red]0.0;[Blue]-0.0", "0*-"];
+    for (col, code) in ["A1", "B1", "C1", "D1", "E1", "F1"].iter().zip(codes) {
+        s.execute("home.numberFormat", json!({"range": col, "code": code})).unwrap();
+    }
+    super::text::FORMAT_CALLS.with(|n| n.set(0));
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert_eq!(super::text::FORMAT_CALLS.with(std::cell::Cell::get), codes.len());
+    let wb = &s.doc().unwrap().wb;
+    for (col, code) in codes.iter().enumerate() {
+        let v = wb.active().unwrap().value(CellRef::new(0, col as u32));
+        let shown = crate::display::value_text_as(wb, &v, code);
+        assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
+    }
+}
