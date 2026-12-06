@@ -521,7 +521,8 @@ pub fn workbook_elements(wb: &Workbook, slot: &str) -> String {
 }
 
 /// Adds the kept package-root relationships (custom properties…) to `_rels/.rels`.
-pub fn write_package_rels(root: &mut Rels, out: &mut Out) {
+pub fn write_package_rels(wb: &Workbook, root: &mut Rels, out: &mut Out) {
+    crate::document_properties::write(wb, root, out);
     for (ty, target, external) in std::mem::take(&mut out.kept.root) {
         root.add_raw(&ty, &target, external);
     }
