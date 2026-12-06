@@ -1,11 +1,15 @@
 use super::controls::{act, anchor_keytip, control_keytip, menu_items, sep};
 use super::{Icon, SheetApp, Stroke, StrokeKind, Tokens, Ui, big_button, json, small_button};
-
 pub(super) fn review(app: &mut SheetApp, ui: &mut Ui) {
     let __k = big_button(ui, Icon::Spell, "Spelling", "Spelling (F7)", false);
     control_keytip(app, ui, &__k, "dialog:spelling");
     if __k.clicked() {
         app.open_dialog("spelling", json!({}));
+    }
+    let __k = big_button(ui, Icon::Book, "Thesaurus", "Thesaurus", false);
+    control_keytip(app, ui, &__k, "review.thesaurus");
+    if __k.clicked() {
+        act(app, "review.thesaurus", json!({}));
     }
     let __k = big_button(ui, Icon::Calc, "Workbook\nStatistics", "Workbook Statistics", false);
     control_keytip(app, ui, &__k, "statistics");

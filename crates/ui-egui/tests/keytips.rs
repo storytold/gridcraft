@@ -828,6 +828,27 @@ fn borders_keytip_opens_the_borders_menu() {
     assert!(!egui::Popup::is_any_open(&h.ctx), "and closes the menu");
 }
 
+/// The Insert ▸ Charts category keytips (NI1, NSD) open their menus, so keyboard users reach the
+/// chart types rather than firing a command with no type. The generated suite only proves they
+/// route to a control without an error box.
+#[test]
+fn chart_category_keytips_open_their_menus() {
+    let mut h = harness(blank());
+    sequence(&mut h, &[Key::N, Key::I, Key::Num1], false);
+    h.run_steps(3);
+    assert!(h.state().message.is_none() && h.state().toast.is_none());
+    assert!(h.query_by_label("Funnel").is_some(), "NI1 opens the Waterfall, Funnel, Stock or Radar menu");
+    assert!(h.query_by_label("Radar").is_some());
+
+    let mut h = harness(blank());
+    sequence(&mut h, &[Key::N, Key::S, Key::D], false);
+    h.run_steps(3);
+    assert!(h.state().message.is_none() && h.state().toast.is_none());
+    // The closed launcher is named from its tooltip "Combo"; the open menu's only item adds a
+    // second match, so two prove the popup opened.
+    assert!(h.query_all_by_label("Combo").count() >= 2, "NSD opens the Combo menu");
+}
+
 #[test]
 fn get_data_key_tips_open_its_menu_and_arrows_move_through_it() {
     let mut h = harness(blank());
