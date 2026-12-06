@@ -76,9 +76,13 @@ fn literal_translation(i18n: &I18n, language: Lang, key: &str) -> Option<String>
 }
 
 pub(super) fn exact_translation(language: Language, key: &str) -> Option<String> {
-    exact_translation_in(registry(), language, key)
+    let registries = message_registries();
+    let locales: Vec<_> =
+        message_catalog_chain(language).into_iter().filter_map(|code| registries.get(&code).map(|(i18n, locale)| (i18n, *locale))).collect();
+    exact_translation_chain(&locales, key)
 }
 
+#[cfg(test)]
 pub(super) fn exact_translation_in(i18n: &I18n, language: Language, key: &str) -> Option<String> {
     let locale = locale(i18n, language)?;
     literal_translation(i18n, locale, key).or_else(|| i18n.message_exact(locale, key))
@@ -95,7 +99,14 @@ fn lookup(i18n: &I18n, language: Lang, key: &str) -> Option<String> {
 }
 
 pub(super) fn message_translation(language: Language, message: &str) -> Option<String> {
-    let registries = MESSAGE_REGISTRIES.get_or_init(|| {
+    let registries = message_registries();
+    let locales: Vec<_> =
+        message_catalog_chain(language).into_iter().filter_map(|code| registries.get(&code).map(|(i18n, locale)| (i18n, *locale))).collect();
+    message_translation_chain(locales, language, message)
+}
+
+fn message_registries() -> &'static HashMap<String, (I18n, Lang)> {
+    MESSAGE_REGISTRIES.get_or_init(|| {
         CRAFT_I18N
             .iter()
             .filter_map(|catalog| {
@@ -108,10 +119,7 @@ pub(super) fn message_translation(language: Language, message: &str) -> Option<S
                 Some((code, (i18n, locale)))
             })
             .collect()
-    });
-    let locales: Vec<_> =
-        message_catalog_chain(language).into_iter().filter_map(|code| registries.get(&code).map(|(i18n, locale)| (i18n, *locale))).collect();
-    message_translation_chain(locales, language, message)
+    })
 }
 
 #[cfg(test)]
@@ -164,6 +172,10 @@ fn message_translation_chain<'a>(locales: impl IntoIterator<Item = (&'a I18n, La
     locales.iter().find_map(|(i18n, locale)| message_translation_in_locale(i18n, language, *locale, message, &locales))
 }
 
+fn exact_translation_chain(locales: &[(&I18n, Lang)], key: &str) -> Option<String> {
+    locales.iter().find_map(|(i18n, locale)| literal_translation(i18n, *locale, key).or_else(|| i18n.message_exact(*locale, key)))
+}
+
 fn captured(locales: &[(&I18n, Lang)], language: Language, matched: &MessageMatch<'_>, key: &str, value: &str) -> Option<String> {
     Some(match key {
         "function" => language.formula_locale().function_name(value).to_owned(),
@@ -171,11 +183,9 @@ fn captured(locales: &[(&I18n, Lang)], language: Language, matched: &MessageMatc
             let function = matched.captures.iter().find(|(name, _)| *name == "function")?.1;
             crate::formula_locale::signature(function, language.formula_locale(), language).unwrap_or_else(|| value.to_owned())
         }
-        "token" | "expected" | "actual" => locales
-            .iter()
-            .find_map(|(i18n, locale)| literal_translation(i18n, *locale, value))
-            .or_else(|| language.translation(value).map(str::to_owned))
-            .unwrap_or_else(|| value.to_owned()),
+        "token" | "expected" | "actual" => {
+            exact_translation_chain(locales, value).or_else(|| language.translation(value).map(str::to_owned)).unwrap_or_else(|| value.to_owned())
+        }
         _ => value.to_owned(),
     })
 }
@@ -310,6 +320,36 @@ mod tests {
         assert_eq!(translation_in(&i18n, Language::PtBr, "Open"), Some("Abrir".into()));
         assert_eq!(exact_translation_in(&i18n, Language::PtBr, "Open"), Some("Abrir".into()));
         assert_eq!(message_translation_in(&i18n, Language::PtBr, "missing area").as_deref(), Some("Falta area"));
+    }
+
+    #[test]
+    fn exact_lookup_prefers_each_locale_before_advancing_to_its_parent() {
+        static REGIONAL_MESSAGE: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tno styles part\tRegional exact\n")];
+        static REGIONAL_PLAIN: &craft_i18n::Embedded = &[("pt-br", "", "\tno styles part\tRegional plain\n")];
+        static PARENT_PLAIN: &craft_i18n::Embedded = &[("pt", "", "\tno styles part\tParent plain\n")];
+        static PARENT_MESSAGE: &craft_i18n::Embedded = &[("pt", "", "@msg\tno styles part\tParent exact\n")];
+        let (regional_message, problems) = I18n::new(REGIONAL_MESSAGE, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let (regional_plain, problems) = I18n::new(REGIONAL_PLAIN, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let (parent_plain, problems) = I18n::new(PARENT_PLAIN, &["pt"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let (parent_message, problems) = I18n::new(PARENT_MESSAGE, &["pt"]);
+        assert!(problems.is_empty(), "{problems:?}");
+
+        let chain = [(&regional_message, regional_message.from_code("pt-br").unwrap()), (&parent_plain, parent_plain.from_code("pt").unwrap())];
+        assert_eq!(exact_translation_chain(&chain, "no styles part").as_deref(), Some("Regional exact"));
+        let chain = [(&regional_plain, regional_plain.from_code("pt-br").unwrap()), (&parent_message, parent_message.from_code("pt").unwrap())];
+        assert_eq!(exact_translation_chain(&chain, "no styles part").as_deref(), Some("Regional plain"));
+    }
+
+    #[test]
+    fn captured_tokens_use_exact_message_rows_before_legacy_fallback() {
+        static CATALOGS: &craft_i18n::Embedded =
+            &[("fr", "", "@msg\tunexpected {token}\tInattendu : {token}\n@msg\tend of formula\tfin de la formule\n")];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(message_translation_in(&i18n, Language::Fr, "unexpected end of formula").as_deref(), Some("Inattendu : fin de la formule"));
     }
 
     #[test]

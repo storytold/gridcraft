@@ -347,6 +347,7 @@ fn diagnostic_template_keys() -> BTreeSet<String> {
     keys.insert("Select a chart first.".to_owned());
     keys.insert("missing `area` (rows|columns|values|filters)".to_owned());
     keys.insert("The formula is empty.".to_owned());
+    keys.insert("The workbook is protected and cannot be changed.".to_owned());
     keys.insert("a linked (not embedded) picture was skipped".to_owned());
     keys.insert("There's a problem with this formula:".to_owned());
     keys.extend(
@@ -785,13 +786,15 @@ pub(super) const INTERFACE: &[&str] = &[
         static CATALOGS: &craft_i18n::Embedded = &[(
             "fr",
             "",
-            "@msg\tThe formula is empty.\tLa formule est vide.\n@msg\ta linked (not embedded) picture was skipped\tUne image liée a été ignorée.\n@msg\tThere's a problem with this formula:\tProblème dans la formule :\n@msg\tarray rows must have the same length\tLes lignes du tableau doivent avoir la même longueur\n@msg\tformula is nested too deeply\tLa formule est trop imbriquée\n@msg\tinvalid 3-D reference\tRéférence 3D invalide\n@msg\ttoo many arguments\tTrop d'arguments\n",
+            "@msg\tThe formula is empty.\tLa formule est vide.\n@msg\tThe workbook is protected and cannot be changed.\tLe classeur est protégé et ne peut pas être modifié.\n@msg\ta linked (not embedded) picture was skipped\tUne image liée a été ignorée.\n@msg\tThere's a problem with this formula:\tProblème dans la formule :\n@msg\tarray rows must have the same length\tLes lignes du tableau doivent avoir la même longueur\n@msg\tformula is nested too deeply\tLa formule est trop imbriquée\n@msg\tinvalid 3-D reference\tRéférence 3D invalide\n@msg\ttoo many arguments\tTrop d'arguments\n",
         )];
         let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
         let fr = i18n.from_code("fr").unwrap();
         let diagnostics = diagnostic_template_keys();
         assert!(external_translation_exists_test(&i18n, fr, "The formula is empty.", true, &diagnostics));
+        assert!(diagnostics.contains("The workbook is protected and cannot be changed."));
+        assert!(external_translation_exists_test(&i18n, fr, "The workbook is protected and cannot be changed.", true, &diagnostics));
         assert!(external_translation_exists_test(&i18n, fr, "a linked (not embedded) picture was skipped", true, &diagnostics));
         assert!(external_translation_exists_test(&i18n, fr, "There's a problem with this formula:", true, &diagnostics));
         for key in ["array rows must have the same length", "formula is nested too deeply", "invalid 3-D reference", "too many arguments"] {
