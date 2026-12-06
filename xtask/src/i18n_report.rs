@@ -241,6 +241,9 @@ fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key:
     let equation_template = equation_template_keys().contains(key);
     let message = if equation_template { fill_template_with_sample(key) } else { key.to_owned() };
     for (code, i18n, language) in chain {
+        if equation_template && !known_template_matches(i18n, *language, code, templates, &message) {
+            continue;
+        }
         if !dynamic_template && let Some(exact) = i18n.get(*language, "", key) {
             return exact != key;
         }
@@ -248,9 +251,13 @@ fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key:
             return exact != key;
         }
         let template_match = Cell::new(false);
-        let translated = i18n.message_with(*language, &message, &|_, _, value| {
+        let translated = i18n.message_with(*language, &message, &|_, capture, value| {
             template_match.set(true);
-            chain.iter().find_map(|(_, catalog, locale)| catalog.get(*locale, "", value).map(str::to_owned)).or_else(|| Some(value.to_owned()))
+            if equation_template || !matches!(capture, "token" | "expected" | "actual") {
+                Some(value.to_owned())
+            } else {
+                chain.iter().find_map(|(_, catalog, locale)| catalog.get(*locale, "", value).map(str::to_owned)).or_else(|| Some(value.to_owned()))
+            }
         });
         if translated != message {
             return true;
@@ -786,6 +793,19 @@ pub(super) const INTERFACE: &[&str] = &[
         assert!(problems.is_empty(), "{problems:?}");
         let fr = i18n.from_code("fr").unwrap();
         assert!(external_translation_exists_test(&i18n, fr, template, true, &diagnostic_template_keys()));
+
+        static FIXED: &craft_i18n::Embedded = &[("fr", "", "@msg\tUndefined control sequence: sample\tSéquence inconnue : sample\n")];
+        let (i18n, problems) = I18n::new(FIXED, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        assert!(!external_translation_exists_test(&i18n, fr, template, true, &diagnostic_template_keys()));
+
+        static IDENTITY_WITH_CAPTURE_TRANSLATION: &craft_i18n::Embedded =
+            &[("fr", "", "@msg\tUndefined control sequence: {name}\tUndefined control sequence: {name}\n\tsample\téchantillon\n")];
+        let (i18n, problems) = I18n::new(IDENTITY_WITH_CAPTURE_TRANSLATION, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        assert!(!external_translation_exists_test(&i18n, fr, template, true, &diagnostic_template_keys()));
     }
 
     #[test]
