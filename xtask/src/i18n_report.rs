@@ -241,8 +241,8 @@ fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key:
     let equation_template = equation_template_keys().contains(key);
     let message = key.to_owned();
     for (code, i18n, language) in chain {
-        if equation_template {
-            if equation_template_translated(i18n, *language, key) {
+        if equation_template || dynamic_template {
+            if dynamic_template_translated(i18n, *language, key) {
                 return true;
             }
             continue;
@@ -275,7 +275,7 @@ fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key:
     false
 }
 
-fn equation_template_translated(i18n: &I18n, language: craft_i18n::Lang, template: &str) -> bool {
+fn dynamic_template_translated(i18n: &I18n, language: craft_i18n::Lang, template: &str) -> bool {
     ["__gridcraft_report_probe_a_7f3c__", "__gridcraft_report_probe_b_9d2e__"].iter().all(|sample| {
         let message = fill_template_with_sample(template, sample);
         i18n.message_with(language, &message, &|_, _, value| Some(value.to_owned())) != message
@@ -335,6 +335,7 @@ fn diagnostic_template_keys() -> BTreeSet<String> {
     keys.insert("missing `area` (rows|columns|values|filters)".to_owned());
     keys.insert("The formula is empty.".to_owned());
     keys.insert("a linked (not embedded) picture was skipped".to_owned());
+    keys.insert("There's a problem with this formula:".to_owned());
     keys
 }
 
@@ -768,7 +769,7 @@ pub(super) const INTERFACE: &[&str] = &[
         static CATALOGS: &craft_i18n::Embedded = &[(
             "fr",
             "",
-            "@msg\tThe formula is empty.\tLa formule est vide.\n@msg\ta linked (not embedded) picture was skipped\tUne image liée a été ignorée.\n",
+            "@msg\tThe formula is empty.\tLa formule est vide.\n@msg\ta linked (not embedded) picture was skipped\tUne image liée a été ignorée.\n@msg\tThere's a problem with this formula:\tProblème dans la formule :\n",
         )];
         let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
@@ -776,6 +777,7 @@ pub(super) const INTERFACE: &[&str] = &[
         let diagnostics = diagnostic_template_keys();
         assert!(external_translation_exists_test(&i18n, fr, "The formula is empty.", true, &diagnostics));
         assert!(external_translation_exists_test(&i18n, fr, "a linked (not embedded) picture was skipped", true, &diagnostics));
+        assert!(external_translation_exists_test(&i18n, fr, "There's a problem with this formula:", true, &diagnostics));
     }
 
     #[test]
@@ -848,6 +850,24 @@ pub(super) const INTERFACE: &[&str] = &[
         static CATALOG: &craft_i18n::Embedded =
             &[("fr", "", "@msg\tGot function '{function}' with no arguments as \\\\tag\tFonction '{function}' sans argument en \\\\tag\n")];
         let (i18n, problems) = I18n::new(CATALOG, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        assert!(external_translation_exists_test(&i18n, fr, template, true, &diagnostic_template_keys()));
+    }
+
+    #[test]
+    fn dynamic_engine_template_coverage_uses_filled_messages() {
+        let template = "no sheet named `{sheet}`";
+        assert!(diagnostic_template_keys().contains(template));
+
+        static LITERAL: &craft_i18n::Embedded = &[("fr", "", "@msg\tno sheet named `{{sheet}}`\tAucune feuille littérale\n")];
+        let (i18n, problems) = I18n::new(LITERAL, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        assert!(!external_translation_exists_test(&i18n, fr, template, true, &diagnostic_template_keys()));
+
+        static MESSAGE: &craft_i18n::Embedded = &[("fr", "", "@msg\tno sheet named `{name}`\tFeuille inconnue : `{name}`\n")];
+        let (i18n, problems) = I18n::new(MESSAGE, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
         let fr = i18n.from_code("fr").unwrap();
         assert!(external_translation_exists_test(&i18n, fr, template, true, &diagnostic_template_keys()));

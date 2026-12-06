@@ -61,7 +61,7 @@ fn fill(
     let mut rendered = Vec::with_capacity(values.len());
     for (name, value) in &values {
         let value = match *name {
-            "token" => translate_token(value).unwrap_or_else(|| language.translation(value).unwrap_or(value).to_owned()),
+            "token" | "expected" | "actual" => translate_token(value).unwrap_or_else(|| language.translation(value).unwrap_or(value).to_owned()),
             "function" => locale.function_name(value).to_string(),
             "signature" => {
                 let function = values.iter().find(|(key, _)| *key == "function")?.1;
@@ -183,8 +183,11 @@ mod tests {
 
     #[test]
     fn legacy_formula_template_uses_external_translation_for_captured_token() {
-        crate::i18n::set_test_catalog(&[("unexpected {token}", "Неожиданный элемент: {token}")]);
-        static CATALOGS: &craft_i18n::Embedded = &[("ru", "", "\tend of formula\tконец формулы\n")];
+        crate::i18n::set_test_catalog(&[
+            ("unexpected {token}", "Неожиданный элемент: {token}"),
+            ("expected {expected}, found {actual}", "Ожидалось {expected}, найдено {actual}"),
+        ]);
+        static CATALOGS: &craft_i18n::Embedded = &[("ru", "", "\tend of formula\tконец формулы\n\tnumber\tчисло\n")];
         let (i18n, problems) = craft_i18n::I18n::new(CATALOGS, &["ru"]);
         assert!(problems.is_empty(), "{problems:?}");
         let message = "There's a problem with this formula: unexpected end of formula";
@@ -194,6 +197,13 @@ mod tests {
             |key| crate::i18n::external::exact_translation_in(&i18n, crate::i18n::Language::Ru, key),
         );
         assert_eq!(translated, "There's a problem with this formula: Неожиданный элемент: конец формулы");
+        let message = "There's a problem with this formula: expected number, found end of formula";
+        let translated = crate::i18n::Language::Ru.tr_error_with(
+            message,
+            |message| crate::i18n::external::message_translation_in(&i18n, crate::i18n::Language::Ru, message),
+            |key| crate::i18n::external::exact_translation_in(&i18n, crate::i18n::Language::Ru, key),
+        );
+        assert_eq!(translated, "There's a problem with this formula: Ожидалось число, найдено конец формулы");
         crate::i18n::set_test_catalog(&[]);
     }
 
