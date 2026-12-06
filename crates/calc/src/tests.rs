@@ -137,6 +137,24 @@ fn external_workbook_reference_through_scoped_defined_name_keeps_cached_value() 
 }
 
 #[test]
+fn external_reference_in_defined_name_union_keeps_cached_value() {
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalUnion".into(),
+        scope: None,
+        formula: "'[Source.xlsx]Sheet1'!$A$1,Sheet1!$B$1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=ExternalUnion"))), ..Cell::default() });
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+}
+
+#[test]
 fn external_workbook_dynamic_spill_is_preserved_on_full_recalculation() {
     let mut t = T::new();
     let anchor = c("A1");

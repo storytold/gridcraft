@@ -55,8 +55,9 @@ impl ExternalReferenceTraversal<'_> {
     fn inspect_expr(&mut self, sheet: usize, expr: &Expr) -> bool {
         let mut external = self.inspect_body(sheet, expr);
         while let Some((sheet, formula)) = self.pending.pop() {
-            let body = gridcraft_model::Formula::new(&formula);
-            external |= body.with_expr(|expr| self.inspect_body(sheet, expr)).unwrap_or(false);
+            if let Ok(body) = gridcraft_formula::parse_name(formula.trim_start_matches('=')) {
+                external |= self.inspect_body(sheet, &body);
+            }
         }
         external
     }
@@ -519,8 +520,8 @@ impl Calc {
                 continue;
             }
             let mut traversal = ExternalReferenceTraversal::new(before);
-            let body = gridcraft_model::Formula::new(&definition.formula);
-            body.with_expr(|expr| traversal.inspect_expr(scope.unwrap_or(sheet), expr));
+            let Ok(body) = gridcraft_formula::parse_name(definition.formula.trim_start_matches('=')) else { continue };
+            traversal.inspect_expr(scope.unwrap_or(sheet), &body);
             if traversal.name_signature.iter().any(|(s, _, name, _)| *s == scope && name == &old_folded) {
                 continue;
             }
