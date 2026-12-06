@@ -451,6 +451,25 @@ impl Calc {
         self.circular = if wb.calc.iterative { Vec::new() } else { self.loops_among(&circ) };
     }
 
+    /// Rebuilds after restoring a complete workbook snapshot, whose spill values are authoritative.
+    pub fn rebuild_from_snapshot(&mut self, wb: &Workbook) {
+        self.external_spills.clear();
+        self.invalid_external_spills.clear();
+        self.local_spills.clear();
+        self.rebuild(wb);
+        self.remember_local_spills(wb);
+    }
+
+    /// Moves spill tracking with anchors during a structural edit.
+    pub fn remap_spill_anchors(&mut self, map: impl Fn(Key) -> Option<Key>) {
+        self.external_spills = std::mem::take(&mut self.external_spills)
+            .into_iter()
+            .filter_map(|(key, identity)| map(key).map(|key| (key, identity)))
+            .collect();
+        self.invalid_external_spills = std::mem::take(&mut self.invalid_external_spills).into_iter().filter_map(&map).collect();
+        self.local_spills = std::mem::take(&mut self.local_spills).into_iter().filter_map(&map).collect();
+    }
+
     /// The circular references of a rebuilt workbook (after undo, redo or a rollback, which put
     /// back cells without calculating them), from the formulas whose cached value is `#CIRC!`:
     /// the listed cells still on a loop, and one cell of each loop none of them is on.

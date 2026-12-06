@@ -417,6 +417,44 @@ fn inserting_row_moves_external_spill_layout() {
 }
 
 #[test]
+fn inserting_row_preserves_stacked_external_spills_through_undo_redo() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let d = s.doc_mut().unwrap();
+    let wb = Arc::make_mut(&mut d.wb);
+    let sh = wb.sheet_mut(0).unwrap();
+    for (row, file) in [(0, "First"), (1, "Second")] {
+        let anchor = CellRef::new(row, 0);
+        sh.cells.set(
+            anchor,
+            Cell {
+                value: Value::Number(10.0 + f64::from(row)),
+                formula: Some(Arc::new(Formula::new(&format!("='[{file}.xlsx]Sheet1'!A1:B1")))),
+                ..Cell::default()
+            },
+        );
+        sh.spill_ranges.insert(anchor, RangeRef::new(anchor, CellRef::new(row, 1)));
+        sh.spill.insert(CellRef::new(row, 1), Value::Number(20.0 + f64::from(row)));
+    }
+    d.calc.rebuild(&d.wb);
+
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    let values = |s: &Session, offset| {
+        let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+        [sh.value(CellRef::new(offset, 1)), sh.value(CellRef::new(offset + 1, 1))]
+    };
+    assert_eq!(values(&s, 1), [Value::Number(20.0), Value::Number(21.0)]);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(values(&s, 0), [Value::Number(20.0), Value::Number(21.0)]);
+    s.execute("edit.redo", json!({})).unwrap();
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(values(&s, 1), [Value::Number(20.0), Value::Number(21.0)]);
+    s.execute("home.deleteRows", json!({"rows": "1:1"})).unwrap();
+    assert_eq!(values(&s, 0), [Value::Number(20.0), Value::Number(21.0)]);
+}
+
+#[test]
 fn deleting_row_removes_deleted_external_spill_values() {
     let mut s = Session::new();
     s.new_workbook();

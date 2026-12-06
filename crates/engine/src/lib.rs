@@ -342,7 +342,7 @@ impl DocState {
     /// is as for [`DocState::new`].
     pub fn from_saved(wb: Workbook, path: Option<String>, title: String, trust: Trust) -> DocState {
         let mut calc = Calc::new();
-        calc.rebuild(&wb);
+        calc.rebuild_from_snapshot(&wb);
         Self::with_calc(wb, calc, path, title, trust)
     }
     fn with_calc(mut wb: Workbook, calc: Calc, path: Option<String>, title: String, trust: Trust) -> DocState {
@@ -808,7 +808,7 @@ impl Session {
                         push_entry(&mut d.undo, label, wb, &d.wb, selection);
                         d.redo.clear();
                     }
-                    d.calc.rebuild(&d.wb);
+                    d.calc.rebuild_from_snapshot(&d.wb);
                 }
                 if self.journal_paused != paused_before {
                     self.journal_paused = paused_before;
@@ -1070,7 +1070,7 @@ impl Session {
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == g.doc) else { return Ok(()) };
         if !Arc::ptr_eq(&d.wb, &g.wb) {
             d.wb = g.wb;
-            d.calc.rebuild(&d.wb);
+            d.calc.rebuild_from_snapshot(&d.wb);
         }
         d.selection = g.selection;
         d.undo.truncate(g.start);

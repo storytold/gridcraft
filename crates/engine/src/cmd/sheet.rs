@@ -331,6 +331,7 @@ fn insert_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
             inherit_line_format(sh, axis, at, count);
         }
         rewrite(cx, &name, &Edit::Insert { axis, at, count })?;
+        cx.spill_line_edits.push((sheet, Edit::Insert { axis, at, count }));
         cx.structural = true;
         Ok(Json::Null)
     })?;
@@ -395,6 +396,7 @@ fn delete_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
         }
         let edits: Vec<Edit> = areas.iter().map(|&(at, count)| Edit::Delete { axis, at, count }).collect();
         rewrite_many(cx, &name, &edits)?;
+        cx.spill_line_edits.extend(edits.into_iter().map(|edit| (sheet, edit)));
         cx.structural = true;
         Ok(Json::Null)
     })?;
