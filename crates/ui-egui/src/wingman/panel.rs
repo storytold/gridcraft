@@ -1,12 +1,9 @@
-use super::{AgentKey, Approval, Mode, PanelState, ToolRounds, chat::CallPolicy, provider};
 use crate::{SheetApp, i18n::Language, theme::Tokens};
-use craft_wingman::message_parts;
-use egui::{Align, Align2, Button, Context, Layout, Rect, ScrollArea, Stroke, StrokeKind, Ui, pos2, vec2};
+use craft_wingman::ICON_BYTES as ICON;
+use egui::{Align2, Button, Context, Rect, ScrollArea, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
 
-const ICON: &[u8] = include_bytes!("../../../../assets/wingman/artcraft-ai-256.png");
-
-fn visual_approval(ctx: &Context, app: &SheetApp, target: &super::Target, arguments: &str) -> Result<String, String> {
+pub(super) fn visual_approval(ctx: &Context, app: &SheetApp, target: &super::Target, arguments: &str) -> Result<String, String> {
     if !target.matches(app) {
         return Err("The workbook target changed. Send a new request.".into());
     }
@@ -45,7 +42,7 @@ pub(super) struct RibbonGuide {
 }
 
 impl RibbonGuide {
-    fn show(&mut self, ui: &mut Ui, l: Language) {
+    pub(super) fn show(&mut self, ui: &mut Ui, l: Language) {
         ui.collapsing(l.tr("Ribbon guide"), |ui| {
             let Ok(sections) = super::workbook::menu::sections() else {
                 ui.label(l.tr("The ribbon guide is unavailable."));
@@ -103,24 +100,6 @@ impl RibbonGuide {
             });
         });
     }
-}
-
-fn context_picker(ui: &mut Ui, l: Language, agent: &mut provider::Agent) {
-    let label = ui.label(l.tr("Context limit"));
-    let auto = format!("{} · {}", l.tr(if agent.known_context().is_some() { "Automatic" } else { "Local estimate" }), agent.default_context());
-    egui::ComboBox::from_id_salt("wingman_context_limit")
-        .width(ui.available_width().min(170.0))
-        .truncate()
-        .selected_text(agent.context_choice.map_or_else(|| auto.clone(), |n| n.to_string()))
-        .show_ui(ui, |ui| {
-            ui.selectable_value(&mut agent.context_choice, None, auto);
-            for n in agent.context_choices() {
-                ui.selectable_value(&mut agent.context_choice, Some(n), n.to_string());
-            }
-        })
-        .response
-        .labelled_by(label.id)
-        .on_hover_text(l.tr("Token budget for conversation and reply. This changes when Wingman compacts history, not the model server's capacity. Set context_window in wingman.json for a persistent limit."));
 }
 
 fn icon(ctx: &Context) -> Option<egui::TextureHandle> {
@@ -193,9 +172,9 @@ pub(crate) fn show(app: &mut SheetApp, ui: &mut Ui) {
     }
     // Workbook actions need the ordinary &mut SheetApp dispatch path. This panel is restored
     // before grid rendering and parks with the other per-window UI in multi-window mode.
-    let mut state = std::mem::take(&mut app.wingman);
+    let mut runtime = std::mem::take(&mut app.wingman.runtime);
     let ctx = ui.ctx().clone();
-    state.tick(app, &ctx);
+    let l = app.ui.language;
     let t = Tokens::get(&ctx);
     let max = (ui.available_width() * 0.65).max(160.0);
     let panel = egui::Panel::right("wingman")
@@ -205,443 +184,62 @@ pub(crate) fn show(app: &mut SheetApp, ui: &mut Ui) {
         .resizable(true)
         .frame(egui::Frame::NONE.fill(t.ribbon).inner_margin(8))
         .show(ui, |ui| {
-            super::history::shortcuts(app, ui, &state.composer);
-            state.transcript_shortcuts(app, ui);
-            state.draw(app, ui);
-        });
-    state.dock_rect = Some(panel.response.rect);
-    app.wingman = state;
-}
-
-impl PanelState {
-    fn header(&mut self, ui: &mut Ui, l: Language) {
-        let actions = |ui: &mut Ui| {
-            if ui.button(l.tr("Close")).clicked() {
-                let _ = self.toggle(&json!({"on":false}));
-                if let Some(id) = self.launcher_id {
+            super::history::shortcuts(app, ui, runtime.composer());
+            if runtime.show_localized(ui, app, l) {
+                app.wingman.open = false;
+                if let Some(id) = app.wingman.launcher_id {
                     ui.memory_mut(|m| m.request_focus(id));
                 }
             }
-            if ui.button(l.tr("New")).on_hover_text(l.tr("Keep this thread and start another")).clicked() {
-                self.fresh();
-            }
-            self.thread_menu(ui, l);
-        };
-        if ui.available_width() < 245.0 {
-            ui.heading(l.tr("Wingman"));
-            ui.horizontal_wrapped(actions);
-        } else {
-            ui.horizontal(|ui| {
-                ui.heading(l.tr("Wingman"));
-                ui.with_layout(Layout::right_to_left(Align::Center), actions);
-            });
-        }
-    }
-
-    fn draw(&mut self, app: &mut SheetApp, ui: &mut Ui) {
-        let l = app.ui.language;
-        self.header(ui, l);
-        if !self.open {
-            return;
-        }
-        ui.separator();
-        self.settings(ui, l, !app.synthetic_pending);
-        self.guide.show(ui, l);
-        if let Some(t) = self.turn.as_ref().filter(|t| t.agent.supports_tools && self.mode != Mode::Chat) {
-            let (tab, group) = t.ribbon.location();
-            let path = group.map_or_else(|| l.tr(tab).to_owned(), |g| format!("{} › {}", l.tr(tab), l.tr(g)));
-            ui.weak(format!("{}: {path}", l.tr("Agent ribbon")));
-        }
-        if !self.note.is_empty() {
-            status(ui, &self.note);
-        }
-        if self.agents.is_empty() {
-            ui.separator();
-            ui.label(l.tr("Choose a provider and model in wingman.json, then reload. For discovery-only servers, choose Find models."));
-            return;
-        }
-        ui.separator();
-        let display_focus = self.transcript_controls(ui, l);
-        let composing = self.turn.is_none();
-        let h = ui.available_height();
-        egui::Panel::bottom("wingman_input").frame(egui::Frame::NONE).max_size((h * 0.65).max(120.0)).show(ui, |ui| {
-            self.input(app, ui, l);
         });
-        if composing && self.turn.is_some() {
-            // The composer disappears while waiting, but the transcript shortcuts stay available.
-            ui.memory_mut(|m| m.request_focus(display_focus));
-        }
-        ScrollArea::vertical().id_salt("wingman_transcript").stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
-            ui.set_max_width(ui.available_width());
-            if self.thread.log.is_empty() {
-                ui.label(l.tr("What would you like to do with this workbook?"));
-                ui.weak(l.tr("Type @ to attach cells or / for panel commands."));
-            }
-            for line in &mut self.thread.log {
-                if line.speaker == "Thinking" && !self.show_thinking {
-                    continue;
-                }
-                ui.push_id(line.view.id, |ui| {
-                    if let Some(detail) = &mut line.detail {
-                        detail.show(ui, l, l.tr(line.speaker), &line.text, self.expand_tools);
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui.strong(l.tr(line.speaker));
-                            if ui.small_button(l.tr("Copy")).clicked() {
-                                ui.ctx().copy_text(line.text.clone());
-                            }
-                            if line.speaker == "You"
-                                && self.turn.is_none()
-                                && self.composer.text.is_empty()
-                                && ui.small_button(l.tr("Use as draft")).clicked()
-                            {
-                                self.composer.text.clone_from(&line.text);
-                                self.composer.request_focus();
-                            }
-                        });
-                        message(ui, l, &line.text, true, &line.references, &mut line.view);
-                    }
-                    ui.separator();
-                });
-            }
-            if let Some(t) = &mut self.turn {
-                let (thinking, answer) = super::transcript::assistant_parts(&t.partial_thinking, &t.partial, false);
-                if self.show_thinking && !thinking.is_empty() {
-                    ui.strong(l.tr("Thinking"));
-                    ui.push_id(t.live_views.thinking.id, |ui| message(ui, l, thinking, false, &[], &mut t.live_views.thinking));
-                }
-                if !answer.is_empty() {
-                    ui.push_id(t.live_views.answer.id, |ui| message(ui, l, answer, false, &[], &mut t.live_views.answer));
-                }
-            }
-        });
-    }
-
-    fn thread_menu(&mut self, ui: &mut Ui, l: Language) {
-        let mut restore = None;
-        let current = self.agents.get(self.selected).map(AgentKey::from);
-        ui.menu_button(l.tr("Threads"), |ui| {
-            let mut listed = false;
-            for (i, thread) in self.archives.iter().enumerate().filter(|(_, t)| t.owner == current) {
-                listed = true;
-                if ui.button(&thread.title).clicked() {
-                    restore = Some(i);
-                    ui.close();
-                }
-            }
-            if !listed {
-                ui.weak(l.tr("No earlier threads for this agent."));
-            }
-        });
-        if let Some(thread) = restore.and_then(|i| self.archives.remove(i)) {
-            self.fresh();
-            self.thread = thread;
-        }
-    }
-
-    fn settings(&mut self, ui: &mut Ui, l: Language, physical: bool) {
-        let busy = self.turn.is_some() || self.discovery.is_some();
-        ui.add_enabled_ui(!busy, |ui| {
-            if !self.agents.is_empty() {
-                let mut index = self.selected;
-                egui::ComboBox::from_label(l.tr("Agent")).selected_text(&self.agents[index].name).show_ui(ui, |ui| {
-                    for (i, a) in self.agents.iter().enumerate() {
-                        ui.selectable_value(&mut index, i, &a.name).on_hover_text(format!("{} · {}", a.provider, a.model));
-                    }
-                });
-                if index != self.selected {
-                    self.fresh();
-                    self.selected = index;
-                    self.mode = Mode::initial(self.agents.get(index));
-                }
-                if let Some(a) = self.agents.get_mut(self.selected) {
-                    ui.weak(format!("{} · {}", a.model, a.endpoint));
-                    if !a.is_loopback {
-                        ui.label(l.tr("Remote provider: messages and attached workbook data are sent to this endpoint."));
-                    }
-                    let mut mode = self.mode;
-                    let supports_tools = a.supports_tools;
-                    let mut access = |ui: &mut Ui| {
-                        let label = ui.label(l.tr("Access"));
-                        if supports_tools {
-                            let selected = l.tr(mode.label());
-                            egui::ComboBox::from_id_salt("wingman_access")
-                                .width(ui.available_width().min(170.0))
-                                .truncate()
-                                .selected_text(selected)
-                                .show_ui(ui, |ui| {
-                                    for m in [Mode::Chat, Mode::Read, Mode::Edit, Mode::Mcp] {
-                                        ui.selectable_value(&mut mode, m, l.tr(m.label()));
-                                    }
-                                })
-                                .response
-                                .labelled_by(label.id);
-                        } else {
-                            ui.weak(l.tr("Chat only")).on_hover_text(l.tr("Text only · explicitly attached context is available"));
-                        }
-                    };
-                    if ui.available_width() >= 495.0 {
-                        ui.columns(3, |col| {
-                            access(&mut col[0]);
-                            a.thinking.picker(&mut col[1], l);
-                            context_picker(&mut col[2], l, a);
-                        });
-                    } else if ui.available_width() >= 310.0 {
-                        ui.columns(2, |col| {
-                            access(&mut col[0]);
-                            a.thinking.picker(&mut col[1], l);
-                        });
-                        context_picker(ui, l, a);
-                    } else {
-                        access(ui);
-                        a.thinking.picker(ui, l);
-                        context_picker(ui, l, a);
-                    }
-                    if supports_tools {
-                        self.change_mode(mode);
-                        self.turn_controls(ui, l, physical);
-                        if self.mode == Mode::Mcp {
-                            self.mcp.ui(ui, l, physical);
-                        }
-                    }
-                }
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(l.tr("Open JSON")).clicked() {
-                    self.note = match provider::open_config() {
-                        Ok(()) => l.tr("Save the JSON, then choose Reload.").into(),
-                        Err(e) => e,
-                    };
-                }
-                if ui.button(l.tr("Reload")).clicked() {
-                    self.reload();
-                }
-                if ui.button(l.tr("Find models")).clicked() {
-                    match provider::discover(ui.ctx().clone()) {
-                        Ok(d) => {
-                            self.discovery = Some(d);
-                            self.note.clear();
-                        }
-                        Err(e) => self.note = e,
-                    }
-                }
-            });
-        });
-        if self.discovery.is_some() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(l.tr("Finding models…"));
-                if ui.button(l.tr("Cancel")).clicked() {
-                    self.discovery = None;
-                }
-            });
-        }
-    }
-
-    fn turn_controls(&mut self, ui: &mut Ui, l: Language, physical: bool) {
-        let rounds = |ui: &mut Ui, budget: &mut ToolRounds| {
-            let label = ui.label(l.tr("Tool rounds"));
-            let caption = |n: Option<usize>| n.map_or_else(|| l.tr("Unlimited").to_owned(), |n| n.to_string());
-            egui::ComboBox::from_id_salt("wingman_rounds")
-                .width(ui.available_width().min(170.0))
-                .truncate()
-                .selected_text(caption(budget.0))
-                .show_ui(ui, |ui| {
-                    for n in [Some(4), Some(8), Some(12), Some(24), Some(48), Some(96), None] {
-                        ui.selectable_value(budget, ToolRounds(n), caption(n));
-                    }
-                })
-                .response
-                .labelled_by(label.id)
-                .on_hover_text(l.tr("Finite limits reserve the last round for an answer. Unlimited runs until the model finishes or you stop it."));
-        };
-        let may_change_approval = physical && self.mode.writes();
-        let approvals = |ui: &mut Ui, approval: &mut Approval| {
-            let label = ui.label(l.tr("Approval"));
-            let mut choice = *approval;
-            ui.add_enabled_ui(may_change_approval, |ui| {
-                    egui::ComboBox::from_id_salt("wingman_approval")
-                        .width(ui.available_width().min(170.0))
-                        .truncate()
-                        .selected_text(l.tr(choice.label()))
-                        .show_ui(ui, |ui| {
-                            for value in [Approval::Ask, Approval::AlwaysAllow] {
-                                ui.selectable_value(&mut choice, value, l.tr(value.label()));
-                            }
-                        })
-                        .response
-                        .labelled_by(label.id)
-                        .on_hover_text(l.tr(
-                            "Always allow skips confirmations for edits and connected MCP tools in this thread and access mode. Wingman still asks before sending each workbook image.",
-                        ))
-                        .on_disabled_hover_text(l.tr("Wingman asks before sending each workbook image."));
-                });
-            if may_change_approval {
-                *approval = choice;
-            }
-        };
-        let mut approval = self.approval;
-        if ui.available_width() >= 275.0 {
-            ui.columns(2, |cols| {
-                rounds(&mut cols[0], &mut self.tool_rounds);
-                approvals(&mut cols[1], &mut approval);
-            });
-        } else {
-            rounds(ui, &mut self.tool_rounds);
-            approvals(ui, &mut approval);
-        }
-        self.set_approval(approval);
-        if self.approval == Approval::AlwaysAllow && self.mode == Mode::Mcp {
-            ui.weak(l.tr("Connected tools can act without another prompt. GridCraft cannot undo external actions."));
-        }
-    }
-
-    fn input(&mut self, app: &mut SheetApp, ui: &mut Ui, l: Language) {
-        let ctx = ui.ctx().clone();
-        ui.separator();
-        if self.turn.is_some() {
-            let waiting = self
-                .turn
-                .as_ref()
-                .filter(|t| t.external.is_none())
-                .and_then(|t| t.queue.front().filter(|c| self.call_policy(t, c) == CallPolicy::Review).map(|c| (c, t.offered.get(&c.name))));
-            if let Some((call, external)) = waiting {
-                let visual = call.name == "inspect_visual" && external.is_none();
-                status(
-                    ui,
-                    l.tr(if visual {
-                        "Review visual inspection"
-                    } else if external.is_some() {
-                        "Review external tool call"
-                    } else {
-                        "Review workbook edit"
-                    }),
-                );
-                let mut can_send = !app.synthetic_pending;
-                if visual && let Some(t) = &self.turn {
-                    ui.weak(format!("{}: {} / {}", l.tr("Send workbook pixels to the configured model"), t.agent.provider, t.agent.model));
-                    match visual_approval(&ctx, app, &t.target, &call.arguments) {
-                        Ok(description) => {
-                            status(ui, &format!("{}: {description}", l.tr("Image to send")));
-                        }
-                        Err(reason) => {
-                            status(ui, &format!("{}: {reason}", l.tr("Cannot send this image")));
-                            can_send = false;
-                        }
-                    }
-                }
-                if let Some(e) = external {
-                    ui.strong(e.label());
-                    ui.weak(l.tr("These arguments go to this server. External actions cannot be undone by GridCraft."));
-                }
-                if !visual
-                    && let Some(d) = app.session.active()
-                    && let Some(s) = d.wb.active()
-                {
-                    ui.weak(format!("{}: {} · {}!{}", l.tr("Current selection"), d.display_title(), s.name, d.selection.current().a1()));
-                }
-                ui.monospace(&call.name);
-                if call.name == "comments_to_column" {
-                    ui.weak(l.tr(
-                        "Copy keeps the original notes and threads. Move removes them after writing their text. Undo restores the entire change.",
-                    ));
-                }
-                ScrollArea::vertical().id_salt("wingman_args").max_height((ctx.content_rect().height() * 0.22).max(48.0)).show(ui, |ui| {
-                    if call.name == "apply_edits" && external.is_none() {
-                        ui.label(l.tr("One approval and one undo step. If a step fails, the plan is rolled back."));
-                        ui.monospace(call.plan_outline());
-                        ui.collapsing(l.tr("Exact arguments"), |ui| ui.monospace(call.preview()));
-                    } else {
-                        ui.monospace(call.preview());
-                    }
-                });
-                let label = if visual {
-                    "Send image"
-                } else if external.is_some() {
-                    "Allow call"
-                } else {
-                    "Apply edit"
-                };
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(can_send, Button::new(l.tr(label))).clicked() {
-                        self.decision(app, true, &ctx);
-                    }
-                    if ui.button(l.tr("Deny")).clicked() {
-                        self.decision(app, false, &ctx);
-                    }
-                    if ui.button(l.tr("Stop")).clicked() {
-                        self.stop();
-                    }
-                });
-            } else {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(l.tr(if self.turn.as_ref().is_some_and(|t| t.search.is_some()) { "Searching workbook…" } else { "Working…" }));
-                    if ui.button(l.tr("Stop")).clicked() {
-                        self.stop();
-                    }
-                });
-            }
-            return;
-        }
-        let enabled = self.discovery.is_none();
-        let mut submitted = self.composer.show(ui, enabled, l, app);
-        ui.horizontal(|ui| {
-            if ui.add_enabled(enabled && !self.composer.text.trim().is_empty(), Button::new(l.tr("Send"))).clicked() {
-                submitted = self.composer.take_draft();
-            }
-            ui.weak(l.tr("Shift+Enter for a new line"));
-        });
-        if let Some(text) = submitted
-            && let Err(e) = self.submit(app, text.clone(), &ctx)
-        {
-            self.composer.text = text;
-            self.note = e;
-            self.composer.request_focus();
-        }
-    }
-}
-
-fn message(ui: &mut Ui, l: Language, text: &str, finished: bool, references: &[std::ops::Range<usize>], view: &mut super::message_view::MessageView) {
-    let mut previews_left = 32;
-    message_parts(text, |language, start, value, closed| {
-        ui.push_id(start, |ui| match language {
-            Some(language) => {
-                view.code_block(ui, l, super::message_view::Fence { start, language, body: value, closed, finished }, &mut previews_left)
-            }
-            None => super::message_view::prose(ui, l, value, start, references, &mut previews_left),
-        });
-    });
-}
-
-fn status(ui: &mut Ui, text: &str) {
-    let id = ui.label(text).id;
-    ui.ctx().accesskit_node_builder(id, |node| {
-        node.set_role(egui::Role::Status);
-        node.set_live(egui::accesskit::Live::Polite);
-    });
+    app.wingman.dock_rect = app.wingman.open.then_some(panel.response.rect);
+    app.wingman.runtime = runtime;
 }
 
 #[cfg(test)]
-mod message_tests {
+mod shortcut_tests {
     #[test]
-    fn copyable_blocks_keep_source_and_exclude_surrounding_prose() {
-        let mut parts = Vec::new();
-        super::message_parts("First\n````vba\r\nSub Update()\r\n  ' ```\r\nEnd Sub\r\n````\r\nNext\n~~~\n  x\n~~~\nLast", |lang, _, s, closed| {
-            parts.push((lang, s, closed));
-        });
-        assert_eq!(
-            parts,
-            vec![
-                (None, "First\n", true),
-                (Some("vba"), "Sub Update()\r\n  ' ```\r\nEnd Sub\r\n", true),
-                (None, "Next\n", true),
-                (Some(""), "  x\n", true),
-                (None, "Last", true)
-            ]
+    fn editor_shortcuts_consume_only_the_chat_key_and_leave_other_editors_alone() {
+        use crate::SheetApp;
+        use craft_wingman::{Composer, Host, Wingman};
+        use egui::{Event, Id, Key};
+        #[derive(Default)]
+        struct Widgets {
+            panel: Wingman<super::super::host::WorkbookTurn>,
+            chat: String,
+            other: String,
+            unhandled: Vec<Key>,
+        }
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let app = SheetApp::new(session, crate::Services::default());
+        let other_id = Id::unique("wingman.fixture.other_text");
+        let mut h = egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).build_ui_state(
+            move |ui, w: &mut Widgets| {
+                ui.vertical(|ui| {
+                    w.panel.transcript_shortcuts(app.shortcuts_available(), ui);
+                    for key in [Key::O, Key::T] {
+                        if ui.input(|i| i.key_pressed(key)) {
+                            w.unhandled.push(key);
+                        }
+                    }
+                    ui.add(egui::TextEdit::singleline(&mut w.chat).id(Composer::id()));
+                });
+                ui.add(egui::TextEdit::singleline(&mut w.other).id(other_id));
+            },
+            Widgets::default(),
         );
-        parts.clear();
-        super::message_parts("```vb\nSub Pending()", |lang, _, s, closed| parts.push((lang, s, closed)));
-        assert_eq!(parts, vec![(Some("vb"), "Sub Pending()", false)]);
+        let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::CTRL };
+        h.ctx.memory_mut(|m| m.request_focus(Composer::id()));
+        h.event(key(Key::O));
+        h.event(key(Key::T));
+        h.run_steps(2);
+        assert!(h.state().panel.transcript_preferences() == (true, true));
+        assert!(h.state().unhandled.is_empty());
+        h.ctx.memory_mut(|m| m.request_focus(other_id));
+        h.event(key(Key::T));
+        h.run_steps(2);
+        assert!(h.state().panel.transcript_preferences().1);
+        assert_eq!(h.state().unhandled, [Key::T]);
     }
 }

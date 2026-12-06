@@ -48,16 +48,16 @@ pub(super) fn edit(app: &mut SheetApp, id: &'static str, args: Value) -> Result<
     Ok((result, undo_label))
 }
 
-pub(super) fn shortcuts(app: &mut SheetApp, ui: &Ui, composer: &super::composer::Composer) {
+pub(super) fn shortcuts(app: &mut SheetApp, ui: &Ui, composer: &craft_wingman::Composer) {
     let ctx = ui.ctx();
     if !ui.input(|i| i.key_pressed(Key::Z) || i.key_pressed(Key::Y)) {
         return;
     }
     let Some(id) = ctx.memory(|m| m.focused()) else { return };
-    let sent = id == super::composer::Composer::id()
-        && composer.workbook_owns_undo()
+    let sent = id == craft_wingman::Composer::id()
+        && composer.document_owns_undo()
         && !ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_) | egui::Event::Text(_) | egui::Event::Ime(_))));
-    if ((id == super::composer::Composer::id() || ctx.text_edit_focused()) && !sent)
+    if ((id == craft_wingman::Composer::id() || ctx.text_edit_focused()) && !sent)
         || app.editor.is_some()
         || app.text_box_editor.is_some()
         || app.message.is_some()
@@ -88,20 +88,7 @@ pub(super) fn shortcuts(app: &mut SheetApp, ui: &Ui, composer: &super::composer:
     }
 }
 
-// Follow widget ownership, not pointer location: the sheet and adjacent panes keep their shortcuts.
-pub(super) fn dock_owns_focus(ui: &Ui, mut id: egui::Id) -> bool {
-    for _ in 0..64 {
-        if id == ui.unique_id() {
-            return true;
-        }
-        let Some(widget) = ui.ctx().widget_rect_last_pass(id) else { break };
-        if widget.parent_id == id {
-            break;
-        }
-        id = widget.parent_id;
-    }
-    false
-}
+use craft_wingman::dock_owns_focus;
 
 #[cfg(test)]
 mod tests {
