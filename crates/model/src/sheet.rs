@@ -110,6 +110,10 @@ pub struct Sheet {
     /// Default column width and row height in pixels at 96 dpi (a file stores row heights in points).
     pub default_col_width: f32,
     pub default_row_height: f32,
+    /// Imported default row height (pixels) and `sheetFormatPr customHeight` flag.
+    /// An omitted or false flag applies only while the height is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_row_height_custom: Option<(f64, bool)>,
     pub merges: Vec<RangeRef>,
     /// Frozen rows and columns (top/left).
     pub freeze: Option<(u32, u32)>,
@@ -203,6 +207,7 @@ impl Sheet {
             rows: BTreeMap::new(),
             default_col_width: DEFAULT_COL_WIDTH,
             default_row_height: DEFAULT_ROW_HEIGHT,
+            default_row_height_custom: None,
             merges: vec![],
             freeze: None,
             tab_color: None,
