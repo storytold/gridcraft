@@ -799,11 +799,11 @@ fn rich_sheet_renders() {
     s.execute("file.new", json!({"sample": "sales"})).unwrap();
     s.execute("range.setValues", json!({"range": "H1", "values": [["A long piece of text that overflows into neighbours"]]})).unwrap();
     s.execute("cell.set", json!({"cell": "H3", "input": "Wrapped text across several lines in a narrow cell"})).unwrap();
-    s.execute("home.wrapText", json!({"range": "H3"})).unwrap_or_default();
+    s.execute("home.wrapText", json!({"range": "H3"})).unwrap();
     s.execute("selection.set", json!({"range": "J5:K6"})).unwrap();
     s.execute("home.mergeCenter", json!({})).unwrap();
     s.execute("cell.set", json!({"cell": "J5", "input": "Merged"})).unwrap();
-    s.execute("home.borders", json!({"range": "J5:K6", "preset": "outside", "style": "thick"})).unwrap_or_default();
+    s.execute("home.borders", json!({"range": "J5:K6", "preset": "outside", "style": "thick"})).unwrap();
     let (pdf, pages) = pdf_of(&mut s, json!({"sheets": "all"}));
     assert!(pages >= 1);
     assert!(contains(&pdf, "(Merged) Tj"));
@@ -814,8 +814,8 @@ fn rich_sheet_renders() {
 fn charts_and_images_are_drawn() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Fruit", "Qty"], ["Apples", 3], ["Pears", 5]]})).unwrap();
-    s.execute("insert.chart", json!({"range": "A1:B3", "type": "pie"})).unwrap_or_default();
-    s.execute("insert.chart", json!({"range": "A1:B3"})).unwrap_or_default();
+    s.execute("insert.chart", json!({"range": "A1:B3", "type": "pie"})).unwrap();
+    s.execute("insert.chart", json!({"range": "A1:B3"})).unwrap();
     // A 2×2 PNG with transparency.
     let mut png = Vec::new();
     let img = image::RgbaImage::from_raw(2, 2, vec![255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 0, 0, 0, 0]).unwrap();
@@ -1111,7 +1111,7 @@ fn hostile_settings_never_panic_and_cap_pages() {
     assert_eq!(r["pages"], 1);
     // Weird row sizes and huge fonts.
     s.execute("pageLayout.pageSetup", json!({"fitToPage": false, "scale": 10, "printArea": "A1:B3", "titleRows": "", "titleCols": ""})).unwrap();
-    s.execute("home.fontSize", json!({"range": "A1", "size": 409})).unwrap_or_default();
+    s.execute("home.fontSize", json!({"range": "A1", "size": 409})).unwrap();
     assert!(s.execute("file.exportPdf", json!({})).is_ok());
 }
 
