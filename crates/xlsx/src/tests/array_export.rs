@@ -87,7 +87,7 @@ fn dynamic_spill_child_before_anchor_is_owned_by_spill() {
     let (wb, _) = read_xlsx(&source).unwrap();
     let sh = wb.sheet(0).unwrap();
     assert_eq!(sh.spill.get(&at("B1")), Some(&Value::Number(43.0)));
-    assert!(sh.cell(at("B1")).is_none_or(|cell| cell.value.is_empty()));
+    assert!(sh.cell(at("B1")).is_none());
 }
 
 #[test]

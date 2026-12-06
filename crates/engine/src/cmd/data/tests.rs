@@ -397,14 +397,8 @@ fn inserting_row_moves_external_spill_layout() {
     let anchor = CellRef::new(0, 0);
     let range = RangeRef::new(anchor, CellRef::new(1, 1));
     let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
-    sh.cells.set(
-        anchor,
-        Cell {
-            value: Value::Number(42.0),
-            formula: Some(Arc::new(Formula::new("='[Source.xlsx]Sheet1'!A1:A4"))),
-            ..Cell::default()
-        },
-    );
+    sh.cells
+        .set(anchor, Cell { value: Value::Number(42.0), formula: Some(Arc::new(Formula::new("='[Source.xlsx]Sheet1'!A1:A4"))), ..Cell::default() });
     sh.spill_ranges.insert(anchor, range);
     sh.spill.insert(CellRef::new(0, 1), Value::Number(43.0));
 
@@ -474,11 +468,7 @@ fn inserting_sheet_preserves_external_spills_on_existing_sheets() {
         let anchor = CellRef::new(0, 0);
         sh.cells.set(
             anchor,
-            Cell {
-                value: Value::Number(10.0 + sheet as f64),
-                formula: Some(Arc::new(Formula::new("=ExternalAlias"))),
-                ..Cell::default()
-            },
+            Cell { value: Value::Number(10.0 + sheet as f64), formula: Some(Arc::new(Formula::new("=ExternalAlias"))), ..Cell::default() },
         );
         sh.spill_ranges.insert(anchor, RangeRef::new(anchor, CellRef::new(0, 1)));
         sh.spill.insert(CellRef::new(0, 1), Value::Number(20.0 + sheet as f64));
@@ -487,6 +477,13 @@ fn inserting_sheet_preserves_external_spills_on_existing_sheets() {
     s.execute("home.insertSheet", json!({"name": "Blank", "before": 0})).unwrap();
     for (sheet, expected) in [(1, 20.0), (2, 21.0)] {
         assert_eq!(s.doc().unwrap().wb.sheet(sheet).unwrap().value(CellRef::new(0, 1)), Value::Number(expected));
+    }
+    s.execute("sheet.move", json!({"sheet": "Second", "to": 0})).unwrap();
+    s.execute("home.deleteSheet", json!({"sheet": "Blank"})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    for (name, expected) in [("Sheet1", 20.0), ("Second", 21.0)] {
+        let sh = wb.sheet(wb.sheet_index(name).unwrap()).unwrap();
+        assert_eq!(sh.value(CellRef::new(0, 1)), Value::Number(expected));
     }
 }
 
@@ -510,15 +507,21 @@ fn renaming_external_defined_name_preserves_its_saved_spill() {
     sh.spill.insert(CellRef::new(0, 1), Value::Number(43.0));
     d.calc.rebuild(&d.wb);
 
-    s.execute("formulas.defineName", json!({
-        "oldName": "ExternalAlias", "name": "OtherAlias", "refersTo": "='[Source.xlsx]Sheet1'!$A$1:$B$1"
-    }))
+    s.execute(
+        "formulas.defineName",
+        json!({
+            "oldName": "ExternalAlias", "name": "OtherAlias", "refersTo": "='[Source.xlsx]Sheet1'!$A$1:$B$1"
+        }),
+    )
     .unwrap();
     let value = |s: &Session| s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::new(0, 1));
     assert_eq!(value(&s), Value::Number(43.0));
-    s.execute("formulas.defineName", json!({
-        "oldName": "OtherAlias", "name": "OtherAlias", "refersTo": "='[Other.xlsx]Sheet1'!$A$1:$B$1"
-    }))
+    s.execute(
+        "formulas.defineName",
+        json!({
+            "oldName": "OtherAlias", "name": "OtherAlias", "refersTo": "='[Other.xlsx]Sheet1'!$A$1:$B$1"
+        }),
+    )
     .unwrap();
     assert_eq!(value(&s), Value::Empty);
     s.execute("edit.undo", json!({})).unwrap();
@@ -544,16 +547,16 @@ fn renaming_external_name_does_not_preserve_spill_if_new_name_changes_formula() 
     });
     let sh = wb.sheet_mut(0).unwrap();
     let anchor = CellRef::new(0, 0);
-    sh.cells.set(
-        anchor,
-        Cell { value: Value::Number(42.0), formula: Some(Arc::new(Formula::new("=ExternalAlias+OtherAlias"))), ..Cell::default() },
-    );
+    sh.cells.set(anchor, Cell { value: Value::Number(42.0), formula: Some(Arc::new(Formula::new("=ExternalAlias+OtherAlias"))), ..Cell::default() });
     sh.spill_ranges.insert(anchor, RangeRef::new(anchor, CellRef::new(0, 1)));
     sh.spill.insert(CellRef::new(0, 1), Value::Number(43.0));
     d.calc.rebuild(&d.wb);
-    s.execute("formulas.defineName", json!({
-        "oldName": "ExternalAlias", "name": "OtherAlias", "refersTo": "='[Source.xlsx]Sheet1'!$A$1"
-    }))
+    s.execute(
+        "formulas.defineName",
+        json!({
+            "oldName": "ExternalAlias", "name": "OtherAlias", "refersTo": "='[Source.xlsx]Sheet1'!$A$1"
+        }),
+    )
     .unwrap();
     assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::new(0, 1)), Value::Empty);
 }
@@ -591,9 +594,12 @@ fn changing_local_name_to_external_clears_spill_and_updates_dependents() {
         [sh.value(CellRef::new(0, 1)), sh.value(CellRef::new(0, 2))]
     };
     assert_eq!(values(&s), [Value::Number(2.0), Value::Number(3.0)]);
-    s.execute("formulas.defineName", json!({
-        "oldName": "DataAlias", "name": "DataAlias", "refersTo": "='[Source.xlsx]Sheet1'!$A$1:$B$1"
-    }))
+    s.execute(
+        "formulas.defineName",
+        json!({
+            "oldName": "DataAlias", "name": "DataAlias", "refersTo": "='[Source.xlsx]Sheet1'!$A$1:$B$1"
+        }),
+    )
     .unwrap();
     assert_eq!(values(&s), [Value::Empty, Value::Number(1.0)]);
     s.execute("edit.undo", json!({})).unwrap();
@@ -611,14 +617,8 @@ fn deleting_row_removes_deleted_external_spill_values() {
     let anchor = CellRef::new(0, 0);
     let range = RangeRef::new(anchor, CellRef::new(1, 1));
     let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
-    sh.cells.set(
-        anchor,
-        Cell {
-            value: Value::Number(42.0),
-            formula: Some(Arc::new(Formula::new("='[Source.xlsx]Sheet1'!A1:A4"))),
-            ..Cell::default()
-        },
-    );
+    sh.cells
+        .set(anchor, Cell { value: Value::Number(42.0), formula: Some(Arc::new(Formula::new("='[Source.xlsx]Sheet1'!A1:A4"))), ..Cell::default() });
     sh.spill_ranges.insert(anchor, range);
     sh.spill.insert(CellRef::new(0, 1), Value::Number(43.0));
     sh.spill.insert(CellRef::new(1, 1), Value::Number(44.0));

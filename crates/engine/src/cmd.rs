@@ -397,6 +397,7 @@ pub struct Ctx<'a> {
     pub edits: Vec<(String, gridcraft_formula::adjust::Edit)>,
     /// Line edits that also moved cached spill layouts.
     pub spill_line_edits: Vec<(usize, gridcraft_formula::adjust::Edit)>,
+    /// An unchanged name whose references were rewritten after a rename.
     pub spill_name_rename: Option<(String, Option<usize>, String)>,
 }
 
@@ -437,7 +438,18 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     };
     let r = f(&mut ctx)?;
     let Ctx {
-        mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, spill_line_edits, spill_name_rename, ..
+        mut wb,
+        mut changed,
+        structural,
+        recalc_all,
+        mut fit_rows,
+        protection_checked,
+        edits,
+        rebuild_deps,
+        grown,
+        spill_line_edits,
+        spill_name_rename,
+        ..
     } = ctx;
     // Equations whose source changed (or that arrived without a layout, as from a paste) are
     // laid out here, so painting only ever reads the cache.

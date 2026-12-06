@@ -463,10 +463,8 @@ impl Calc {
 
     /// Moves spill tracking with anchors during a structural edit.
     pub fn remap_spill_anchors(&mut self, map: impl Fn(Key) -> Option<Key>) {
-        self.external_spills = std::mem::take(&mut self.external_spills)
-            .into_iter()
-            .filter_map(|(key, identity)| map(key).map(|key| (key, identity)))
-            .collect();
+        self.external_spills =
+            std::mem::take(&mut self.external_spills).into_iter().filter_map(|(key, identity)| map(key).map(|key| (key, identity))).collect();
         self.invalid_external_spills = std::mem::take(&mut self.invalid_external_spills).into_iter().filter_map(&map).collect();
         self.local_spills = std::mem::take(&mut self.local_spills).into_iter().filter_map(&map).collect();
     }
@@ -509,7 +507,8 @@ impl Calc {
             return;
         }
         let Some(definition) = before.names.iter().find(|name| name.scope == scope && gridcraft_formula::same_name(&name.name, old)) else { return };
-        if !after.names.iter().any(|name| name.scope == scope && gridcraft_formula::same_name(&name.name, new) && name.formula == definition.formula) {
+        if !after.names.iter().any(|name| name.scope == scope && gridcraft_formula::same_name(&name.name, new) && name.formula == definition.formula)
+        {
             return;
         }
         for (&(sheet, anchor), identity) in &mut self.external_spills {

@@ -396,10 +396,10 @@ fn external_name_chain_does_not_overflow_small_stack() {
                     hidden: false,
                 });
             }
-            t.wb.sheet_mut(0).unwrap().cells.set(
-                c("A1"),
-                Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=Link_1499"))), ..Cell::default() },
-            );
+            t.wb.sheet_mut(0)
+                .unwrap()
+                .cells
+                .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=Link_1499"))), ..Cell::default() });
             t.calc.recalc_all(&mut t.wb);
             assert_eq!(t.get("A1"), Value::Number(42.0));
         })
@@ -442,8 +442,7 @@ fn repeated_rebuilds_do_not_accept_replaced_external_spill() {
     sh.spill.insert(c("B1"), Value::Number(43.0));
     t.calc.recalc_all(&mut t.wb);
 
-    t.wb.sheet_mut(0).unwrap().cells.get_mut(anchor).unwrap().formula =
-        Some(std::sync::Arc::new(Formula::new("='[Other.xlsx]Sheet1'!A1:B1")));
+    t.wb.sheet_mut(0).unwrap().cells.get_mut(anchor).unwrap().formula = Some(std::sync::Arc::new(Formula::new("='[Other.xlsx]Sheet1'!A1:B1")));
     t.calc.rebuild(&t.wb);
     t.calc.recalc_all(&mut t.wb);
     assert_eq!(t.get("B1"), Value::Empty);
