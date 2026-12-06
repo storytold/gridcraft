@@ -262,6 +262,9 @@ pub fn password_hash(pw: &str) -> u64 {
 pub struct LineInfo {
     /// Size in pixels at 96 dpi; `None` = default (rows auto-fit to content).
     pub size: Option<f32>,
+    /// An imported XLSX column width when converting it to pixels loses precision.
+    #[serde(skip)]
+    pub xlsx_width: Option<f64>,
     pub hidden: bool,
     pub outline: u8,
     pub collapsed: bool,
@@ -270,6 +273,14 @@ pub struct LineInfo {
     /// without it widen when a number format makes their numbers wider (`home.increaseDecimal`…).
     #[serde(default)]
     pub custom: bool,
+}
+
+impl LineInfo {
+    /// A size edit replaces the original file width, including edits that land on the same pixel.
+    pub fn set_size(&mut self, size: Option<f32>) {
+        self.size = size;
+        self.xlsx_width = None;
+    }
 }
 
 #[cfg(test)]

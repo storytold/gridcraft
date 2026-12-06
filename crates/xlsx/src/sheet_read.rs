@@ -21,7 +21,7 @@ use crate::fmla::{from_file, unwrap_google_sheets};
 use crate::package::{Rel, craft_error};
 use crate::read::Ctx;
 use crate::styles::read_color;
-use crate::tables::{col_width_to_px, paper_name, pt_to_px};
+use crate::tables::{col_width_to_px, paper_name, pt_to_px, px_to_col_width};
 use crate::xml::{self, El};
 
 mod parts;
@@ -308,6 +308,9 @@ fn apply_craft_sheet_part(
             let px = col_width_to_px(w);
             if px > 0.0 {
                 sheet.default_col_width = px;
+                if (0.0..65_536.0).contains(&w) && (px == gridcraft_model::DEFAULT_COL_WIDTH || px_to_col_width(px) != w) {
+                    sheet.xlsx_default_col_width = Some(w);
+                }
             }
         } else if let Some(b) = fmt.base_col_width {
             let px = ((f64::from(b.min(255)) * 7.0 + 5.0) / 8.0).ceil() * 8.0;
@@ -464,6 +467,10 @@ fn apply_col_entry(cx: &Ctx<'_>, c: RawCol, remaining: &mut u64, sheet: &mut She
         info.custom = c.custom_width && !c.best_fit;
         if c.custom_width || px != sheet.default_col_width {
             info.size = Some(px);
+            // Canonical widths need no extra metadata: the existing conversion already retains them.
+            if (0.0..=255.0).contains(&w) && px_to_col_width(px) != w {
+                info.xlsx_width = Some(w);
+            }
         }
     }
     info.hidden = c.hidden;

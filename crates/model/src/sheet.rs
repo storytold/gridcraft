@@ -109,6 +109,9 @@ pub struct Sheet {
     pub rows: BTreeMap<u32, LineInfo>,
     /// Default column width and row height in pixels at 96 dpi (a file stores row heights in points).
     pub default_col_width: f32,
+    /// The XLSX default column width when saving the pixel value would change or omit it.
+    #[serde(skip)]
+    pub xlsx_default_col_width: Option<f64>,
     pub default_row_height: f32,
     pub merges: Vec<RangeRef>,
     /// Frozen rows and columns (top/left).
@@ -202,6 +205,7 @@ impl Sheet {
             cols: BTreeMap::new(),
             rows: BTreeMap::new(),
             default_col_width: DEFAULT_COL_WIDTH,
+            xlsx_default_col_width: None,
             default_row_height: DEFAULT_ROW_HEIGHT,
             merges: vec![],
             freeze: None,
