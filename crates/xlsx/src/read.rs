@@ -555,6 +555,8 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     // PivotChart series whose references don't hold their cached points plot the cache.
     crate::chart::plot_pivot_caches(&mut wb, &cx.pivot_charts);
 
+    wb.external_books = Arc::new(crate::external::read(&mut cx, &wb_xml, &wb_rels)?);
+
     // Defined names. Chartex parts refer to their data through hidden `_xlchart.*` names.
     let mut chart_names: Vec<(String, String)> = vec![];
     if let Some(dn) = wb_xml.child("definedNames") {

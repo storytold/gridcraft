@@ -674,6 +674,8 @@ fn xlsb_external_link_ordinals_preserve_missing_slots_on_xlsx_save() {
     assert!(report.warnings.iter().any(|w| w.contains("replaced with their cached values")), "{:?}", report.warnings);
     assert!(wb.sheets[0].cell(CellRef::new(0, 0)).is_some_and(|c| c.formula.is_none() && c.value == Value::Number(11.0)));
     assert_eq!(wb.sheets[0].cell(CellRef::new(0, 1)).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("[1]SheetA!$A$1"));
+    let formula = wb.sheets[0].cell(CellRef::new(0, 1)).unwrap().formula.as_ref().unwrap();
+    assert_eq!(gridcraft_formula::print(&formula.expr().unwrap()), "[1]SheetA!$A$1");
 
     // Also verify numeric structured-table headers like `SUM(Sales[2024])` are not mistaken for
     // external ordinals when an omitted DDE link triggers ordinal remapping.

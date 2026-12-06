@@ -1,5 +1,5 @@
 use super::graph::{HashMap, HashSet, Key};
-use super::{Evaluator, Host, Workbook, stack_position};
+use super::{Evaluator, Host, Workbook, reads_linked, stack_position};
 use crate::spill_index::{Cover, SpillIndex};
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
@@ -23,6 +23,8 @@ pub(super) struct PassHost<'a> {
     pub(super) results: HashMap<Key, Value>,
     pending: HashSet<Key>,
     in_progress: HashSet<Key>,
+    /// Values formulas showed before this pass cleared spill layout.
+    saved: Option<&'a HashMap<Key, Value>>,
     /// New spills found during the pass: anchor → array.
     pub(super) spills: HashMap<Key, std::sync::Arc<Array>>,
     /// Where the areas in `spills` are, so a read finds the ones it meets without scanning them all.
@@ -75,6 +77,14 @@ pub(super) struct PassHost<'a> {
     pub(super) tainted: HashSet<Key>,
     /// Whether the formula being evaluated has read a previous value.
     taint: bool,
+    /// Whether the formula being evaluated used something in a linked workbook that can't be
+    /// calculated from the link's saved values ([`Host::note_unknown_link`]).
+    unknown_link: bool,
+    /// After an edit, the formulas that read a changed cell, directly or through other formulas
+    /// (see [`Calc::readers`]). A formula over something uncalculable in a linked workbook keeps
+    /// the value it showed unless it is one of them; then it is calculated, the uncalculable part
+    /// being `#REF!`. `None` (loading, F9): every such formula keeps its value.
+    pub(super) reached: Option<&'a HashSet<Key>>,
     /// "Set precision as displayed" is on: results are rounded to their cells' formats before
     /// they are stored or read by other formulas.
     precision: Option<crate::DisplayedPrecision>,
@@ -93,13 +103,20 @@ pub(super) struct PassHost<'a> {
 }
 
 impl<'a> PassHost<'a> {
-    pub(super) fn new(wb: &'a Workbook, exprs: &'a HashMap<Key, std::sync::Arc<Expr>>, rng: &'a mut u64, now: f64) -> Self {
+    pub(super) fn new(
+        wb: &'a Workbook,
+        exprs: &'a HashMap<Key, std::sync::Arc<Expr>>,
+        rng: &'a mut u64,
+        now: f64,
+        saved: Option<&'a HashMap<Key, Value>>,
+    ) -> Self {
         PassHost {
             wb,
             exprs,
             results: HashMap::with_capacity_and_hasher(exprs.len(), Default::default()),
             pending: exprs.keys().copied().collect(),
             in_progress: HashSet::default(),
+            saved,
             spills: HashMap::default(),
             spill_index: SpillIndex::default(),
             used: HashMap::default(),
@@ -126,6 +143,8 @@ impl<'a> PassHost<'a> {
             members: HashSet::default(),
             tainted: HashSet::default(),
             taint: false,
+            unknown_link: false,
+            reached: None,
             precision: wb.calc.precision_as_displayed.then(crate::DisplayedPrecision::new),
             stack_top: 0,
             out_of_stack: false,
@@ -353,12 +372,14 @@ impl PassHost<'_> {
             self.stack.push(k);
         }
         let expr = std::sync::Arc::clone(expr);
+        let outer_unknown = std::mem::replace(&mut self.unknown_link, false);
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
         let v = {
             let mut ev = Evaluator::new(self, k.0, k.1);
             ev.value_root(&expr)
         };
         let out_of_stack = std::mem::replace(&mut self.out_of_stack, outer_out_of_stack);
+        let unknown = std::mem::replace(&mut self.unknown_link, outer_unknown);
         if out_of_stack && self.depth > 1 && self.suspend.is_none() {
             // It ran out of the stack left below the formulas that read it: it is calculated
             // from the top instead, as a formula needed at `MAX_NESTED` levels deep is.
@@ -382,11 +403,16 @@ impl PassHost<'_> {
             self.taint = outer_taint;
             return Value::Error(CellError::Calc);
         }
+        // Excel keeps showing what it saved for a formula over a linked value it can't calculate,
+        // until the formula has to be calculated again.
+        let saved = if unknown && !self.reached.is_some_and(|r| r.contains(&k)) { self.saved_value(k) } else { None };
         // A legacy array formula fills the range it was entered in.
         let legacy = self.wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_ref()).and_then(|f| f.array);
-        let v = match legacy {
-            Some(range) => fit_to_range(v, range),
-            None => v,
+        let keep_saved = saved.is_some();
+        let v = match (saved, legacy) {
+            (Some(saved), _) => saved,
+            (None, Some(range)) => fit_to_range(v, range),
+            (None, None) => v,
         };
         self.depth -= 1;
         self.in_progress.remove(&k);
@@ -403,7 +429,7 @@ impl PassHost<'_> {
         // A blank cell shows as 0 in a formula's result, inside an array as well (`=A1:A3`,
         // FILTER or SORT of a range with blanks). GROUPBY and PIVOTBY lay out blank cells
         // of their own, which stay blank.
-        let keep_blanks = matches!(&*expr, Expr::Call(n, _) if matches!(n.as_str(), "GROUPBY" | "PIVOTBY"));
+        let keep_blanks = keep_saved || matches!(&*expr, Expr::Call(n, _) if matches!(n.as_str(), "GROUPBY" | "PIVOTBY"));
         let v = match v {
             Value::Array(a) => {
                 let a = if keep_blanks || !a.data.iter().any(|x| matches!(x, Value::Empty)) {
@@ -455,6 +481,24 @@ impl PassHost<'_> {
         };
         self.results.insert(k, v.clone());
         v
+    }
+
+    /// The value a formula showed before this pass, if any: what it was saved with, or last
+    /// calculated to. A spilled array, or a legacy array formula's range, comes back whole. A
+    /// blank formula cell has none (a typed formula, or one a structural edit made read other
+    /// cells): formulas show 0 for blank.
+    fn saved_value(&self, k @ (sheet, at): Key) -> Option<Value> {
+        if let Some(v) = self.saved.and_then(|saved| saved.get(&k)) {
+            return Some(v.clone());
+        }
+        let sh = self.wb.sheet(sheet)?;
+        if sh.value(at).is_empty() {
+            return None;
+        }
+        if let Some(range) = sh.spill_ranges.get(&at).copied().filter(|r| r.count() <= crate::eval::MAX_CELLS && !r.is_single()) {
+            return cached_array(sh, range);
+        }
+        Some(sh.value(at))
     }
 
     /// A Python cell's kept result as its value: an array spills from the cell unless it is
@@ -583,6 +627,9 @@ fn fit_to_range(v: Value, range: RangeRef) -> Value {
 impl Host for PassHost<'_> {
     fn workbook(&self) -> &Workbook {
         self.wb
+    }
+    fn note_unknown_link(&mut self) {
+        self.unknown_link = true;
     }
     fn stack_top(&self) -> Option<usize> {
         (self.depth > 1).then_some(self.stack_top)
@@ -809,7 +856,7 @@ impl Host for PassHost<'_> {
     }
     fn used_range(&mut self, sheet: usize) -> Option<RangeRef> {
         let wb = self.wb;
-        *self.used.entry(sheet).or_insert_with(|| wb.sheet(sheet).and_then(|s| s.used_range()))
+        *self.used.entry(sheet).or_insert_with(|| crate::eval::used_range_of(wb, sheet))
     }
     fn now_serial(&self) -> f64 {
         self.now
@@ -823,4 +870,33 @@ impl Host for PassHost<'_> {
         *self.rng = x;
         (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
     }
+}
+
+/// The arrays formulas into linked workbooks showed before a full recalculation clears spill
+/// layout, by anchor: what `PassHost::saved_value` hands back for them. Empty without links.
+pub(super) fn saved_arrays(wb: &Workbook) -> HashMap<Key, Value> {
+    if wb.external_books.is_empty() {
+        return HashMap::default();
+    }
+    let mut saved = HashMap::default();
+    for (si, sheet) in wb.sheets.iter().enumerate() {
+        for (&anchor, &range) in &sheet.spill_ranges {
+            if range.is_single() || range.count() > crate::eval::MAX_CELLS {
+                continue;
+            }
+            let Some(cell) = sheet.cells.get(anchor).filter(|cell| !cell.value.is_empty()) else { continue };
+            let Some(formula) = &cell.formula else { continue };
+            if reads_linked(wb, si, formula)
+                && let Some(array) = cached_array(sheet, range)
+            {
+                saved.insert((si, anchor), array);
+            }
+        }
+    }
+    saved
+}
+
+fn cached_array(sheet: &gridcraft_model::Sheet, range: RangeRef) -> Option<Value> {
+    let data = range.iter().map(|c| sheet.value(c)).collect();
+    Array::new(range.height() as usize, range.width() as usize, data).map(Value::from)
 }
