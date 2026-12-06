@@ -422,7 +422,7 @@ impl CfCache {
 
 /// Adds the parts `lower` sets that `style` leaves unset (differential styles: default parts
 /// are unset).
-pub(crate) fn layer_under(style: &mut Style, lower: &Style) {
+fn layer_under(style: &mut Style, lower: &Style) {
     if style.align.reading_order.is_none() {
         style.align.reading_order = lower.align.reading_order;
     }

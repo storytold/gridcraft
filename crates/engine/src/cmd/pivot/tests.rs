@@ -541,6 +541,20 @@ fn a_custom_style_from_the_file_paints_the_refreshed_report() {
     // A style the file keeps for tables is not a PivotTable's.
     edit_pt(&mut s, |pt| pt.style = "Tables only".into());
     assert_ne!(at(&s, "A3").fill, red);
+    // A part that turns bold off wins over a bold whole table, and a style's number format
+    // doesn't replace the report's.
+    let bold = Style { font: Font { bold: true, ..Font::default() }, num_fmt: gridcraft_model::NumFmt::new("0.0%"), ..Style::default() };
+    let not_bold = Style { dxf_stated: gridcraft_model::style::DxfStated { bold: true, ..Default::default() }, ..Style::default() };
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let elements = vec![("wholeTable".into(), bold), ("headerRow".into(), not_bold)];
+        wb.custom_table_styles.push(CustomTableStyle { name: "Plain header".into(), pivot: true, elements });
+    }
+    edit_pt(&mut s, |pt| pt.style = "Plain header".into());
+    assert!(!at(&s, "A3").font.bold);
+    assert!(at(&s, "A4").font.bold);
+    assert_ne!(at(&s, "B4").num_fmt.as_str(), "0.0%");
 }
 
 /// Edits the active sheet's last PivotTable in the model (settings only a file sets) and
