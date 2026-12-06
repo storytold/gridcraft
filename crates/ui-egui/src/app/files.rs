@@ -1,4 +1,4 @@
-use super::{Json, Notice, NoticeKind, OpenWindow, SheetApp, clean_error, json};
+use super::{Json, Notice, NoticeKind, OpenWindow, SaveRequest, SheetApp, clean_error, json};
 
 impl SheetApp {
     pub fn open_path(&mut self, path: &str) {
@@ -115,8 +115,15 @@ impl SheetApp {
     /// `logic` so a hidden or logic-only frame still saves; the batch is forgotten once saved, so
     /// a forced hidden UI pass does not save the same change twice.
     pub(super) fn autosave(&mut self, ctx: &egui::Context) {
+        // A workbook saved since an agent changed it is the person's again.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let session = &self.session;
+            self.agent_changed.retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid && d.is_dirty()));
+        }
         let active = self.session.active().filter(|d| d.is_dirty() && d.path.as_deref().is_some_and(is_xlsx)).map(|d| (d.uid, d.revision));
         let Some((uid, revision)) = active.filter(|_| self.ui.autosave) else {
+            self.end_autosave_hold();
             self.grid.autosave_batch = None;
             return;
         };
@@ -133,15 +140,62 @@ impl SheetApp {
         // A cell or text box still being edited is saved with the next batch, once it is committed.
         if due && self.editor.is_none() && self.text_box_editor.is_none() {
             self.grid.last_autosave = now;
+            // AutoSave never drops something on its own: it waits for a Save, which asks.
+            if self.hold_autosave_for_losses() {
+                return;
+            }
             self.grid.autosave_batch = None;
-            self.store_view_state();
-            if let Err(e) = self.session.run("file.save", json!({})) {
+            if let Err(e) = self.autosave_save() {
                 self.autosave_failed(&e);
             }
         } else {
             // Keep checking even when no input arrives while the window is hidden.
             let left = (AUTOSAVE_DELAY_MS - waited).max(AUTOSAVE_RECHECK_MS);
             ctx.request_repaint_after(std::time::Duration::from_millis(left as u64));
+        }
+    }
+
+    /// Whether AutoSave holds the active workbook because saving it would drop something whose loss
+    /// wasn't agreed to. The hold is said once, in a notice whose button asks about it.
+    fn hold_autosave_for_losses(&mut self) -> bool {
+        let losses = self.save_losses_to_ask(&SaveRequest::Command { id: "file.save".into(), params: json!({}) });
+        if losses.is_empty() {
+            self.end_autosave_hold();
+            return false;
+        }
+        let uid = self.session.active().map(|d| d.uid).unwrap_or_default();
+        if self.held_losses.get(&uid) != Some(&losses) {
+            let text = format!("AutoSave is on hold for this workbook. {}", losses.messages().join(" "));
+            self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("Save…".into(), "saveLoss".into())) });
+            self.held_losses.insert(uid, losses);
+        }
+        true
+    }
+
+    /// Saves the active workbook for AutoSave. Changes an agent made are saved only inside its
+    /// folders (an agent's edit to a workbook the person opened elsewhere waits for the person's
+    /// own Save).
+    fn autosave_save(&mut self) -> Result<Json, String> {
+        self.store_view_state();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let roots = self.session.active().and_then(|d| self.agent_changed.get(&d.uid).cloned());
+            let session = &mut self.session;
+            gridcraft_engine::file_access::confine(roots.as_ref(), || session.run("file.save", json!({})))
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.session.run("file.save", json!({}))
+    }
+
+    /// AutoSave's hold on the active workbook lasts while AutoSave is on and the workbook has
+    /// changes whose loss wasn't agreed to. When it ends, so does its notice (another notice stays),
+    /// and a later hold is said again.
+    fn end_autosave_hold(&mut self) {
+        let Some(uid) = self.session.active().map(|d| d.uid) else { return };
+        if self.held_losses.remove(&uid).is_some()
+            && self.notice.as_ref().is_some_and(|n| n.action.as_ref().is_some_and(|(_, dialog)| dialog == "saveLoss"))
+        {
+            self.notice = None;
         }
     }
 
@@ -206,8 +260,11 @@ impl SheetApp {
         if !self.autosave_active() || self.settle_drafts().is_err() {
             return false;
         }
-        self.store_view_state();
-        let saved = self.session.run("file.save", json!({}));
+        // Something a save would drop is asked about, as AutoSave's batches wait for it.
+        if !self.save_losses_to_ask(&SaveRequest::Command { id: "file.save".into(), params: json!({}) }).is_empty() {
+            return false;
+        }
+        let saved = self.autosave_save();
         self.grid.autosave_batch = None;
         if let Err(e) = saved {
             self.autosave_failed(&e);
