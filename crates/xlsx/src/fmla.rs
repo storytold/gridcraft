@@ -396,6 +396,12 @@ mod tests {
         assert_eq!(to_file(&Formula::new("VSTACK(B6.:.B16,C6.:.C16)")), "_xlfn.VSTACK(_xlfn._TRO_ALL(B6:B16),_xlfn._TRO_ALL(C6:C16))");
         assert_eq!(from_file("VSTACK(_xlfn._TRO_ALL(B6:B16),_xlfn._TRO_ALL(C6:C16))"), "VSTACK(B6.:.B16,C6.:.C16)");
         assert_eq!(from_file("SUM(_xlfn._TRO_TRAILING(A1:E10))+_xlfn._TRO_ALL($A:$B)"), "SUM(A1:.E10)+$A.:.$B");
+        // A quoted sheet name on the right end of a trim operator still round-trips
+        // (CodeRabbit review on #5146).
+        for text in ["SUM(INDEX('My Sheet'!A:A,1).:.'My Sheet'!B1)", "A1:.'My Sheet'!B10"] {
+            let f = Formula::new(text);
+            assert_eq!(from_file(&to_file(&f)), text);
+        }
     }
 
     #[test]
