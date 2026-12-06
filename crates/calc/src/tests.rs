@@ -189,6 +189,55 @@ fn called_external_named_lambda_keeps_and_invalidates_saved_spill() {
 }
 
 #[test]
+fn review_named_lambda_captures_caller_binding() {
+    let mut t = T::new();
+    for (name, formula) in [("ExternalRate", "'[Source.xlsx]Sheet1'!A1"), ("AddRate", "LAMBDA(x,ExternalRate+x)")] {
+        t.wb.names.push(gridcraft_model::DefinedName {
+            name: name.into(),
+            scope: None,
+            formula: formula.into(),
+            comment: String::new(),
+            hidden: false,
+        });
+    }
+    t.set("A1", "5");
+    t.set("B1", "=LET(ExternalRate,2,AddRate(A1))");
+    assert_eq!(t.get("B1"), Value::Number(7.0));
+    t.set("A1", "6");
+    assert_eq!(t.get("B1"), Value::Number(8.0));
+    t.wb.sheet_mut(0).unwrap().cells.set(
+        c("C1"),
+        Cell {
+            value: Value::Number(42.0),
+            formula: Some(std::sync::Arc::new(Formula::new("=LET(ExternalRate,2,AddRate(A1))+AddRate(A1)"))),
+            ..Cell::default()
+        },
+    );
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.get("C1"), Value::Number(42.0));
+}
+
+#[test]
+fn review_distinct_unicode_defined_names_are_expanded_separately() {
+    let mut t = T::new();
+    for (name, formula) in [("Straße", "1"), ("Strasse", "'[Source.xlsx]Sheet1'!A1")] {
+        t.wb.names.push(gridcraft_model::DefinedName {
+            name: name.into(),
+            scope: None,
+            formula: formula.into(),
+            comment: String::new(),
+            hidden: false,
+        });
+    }
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=Straße+Strasse"))), ..Cell::default() });
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+}
+
+#[test]
 fn builtins_and_local_lambda_calls_do_not_use_external_workbook_names() {
     let mut t = T::new();
     for name in ["SUM", "ExternalFn"] {
@@ -459,6 +508,49 @@ fn external_name_chain_does_not_overflow_small_stack() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn branching_named_lambdas_stop_at_the_external_traversal_limit() {
+    let mut t = T::new();
+    for i in 0..18 {
+        let body = if i == 0 {
+            "LAMBDA(arg,'[Source.xlsx]Sheet1'!A1:B1)".to_string()
+        } else {
+            format!("LAMBDA(arg,Branch_{}(arg)+LET(local_{i},1,Branch_{}(arg)))", i - 1, i - 1)
+        };
+        t.wb.names.push(gridcraft_model::DefinedName {
+            name: format!("Branch_{i}"),
+            scope: None,
+            formula: body,
+            comment: String::new(),
+            hidden: false,
+        });
+    }
+
+    t.set("A1", "=Branch_17(1)");
+    assert_eq!(t.get("A1"), Value::Error(CellError::Calc));
+    t.set("C1", "=A1+1");
+    assert_eq!(t.get("C1"), Value::Error(CellError::Calc));
+
+    let sheet = t.wb.sheet_mut(0).unwrap();
+    sheet.cells.get_mut(c("A1")).unwrap().value = Value::Number(42.0);
+    sheet.spill_ranges.insert(c("A1"), RangeRef::new(c("A1"), c("B1")));
+    sheet.spill.insert(c("B1"), Value::Number(43.0));
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.get("A1"), Value::Error(CellError::Calc));
+    assert_eq!(t.get("B1"), Value::Empty);
+    assert_eq!(t.get("C1"), Value::Error(CellError::Calc));
+
+    let sheet = t.wb.sheet_mut(0).unwrap();
+    sheet.cells.get_mut(c("A1")).unwrap().value = Value::Number(42.0);
+    sheet.spill_ranges.insert(c("A1"), RangeRef::new(c("A1"), c("B1")));
+    sheet.spill.insert(c("B1"), Value::Number(43.0));
+    t.calc.rebuild(&t.wb);
+    t.set("D1", "1");
+    assert_eq!(t.get("A1"), Value::Error(CellError::Calc));
+    assert_eq!(t.get("B1"), Value::Empty);
+    assert_eq!(t.get("C1"), Value::Error(CellError::Calc));
 }
 
 #[test]

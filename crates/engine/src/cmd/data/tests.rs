@@ -410,6 +410,350 @@ fn inserting_row_moves_external_spill_layout() {
     assert_eq!(sh.spill.get(&CellRef::new(1, 1)), Some(&Value::Number(43.0)));
 }
 
+fn review_saved_spill(s: &mut Session, sheet: usize, formula: &str) {
+    let d = s.doc_mut().unwrap();
+    let sh = Arc::make_mut(&mut d.wb).sheet_mut(sheet).unwrap();
+    let anchor = CellRef::new(0, 0);
+    sh.cells.set(anchor, Cell { value: Value::Number(42.0), formula: Some(Arc::new(Formula::new(formula))), ..Cell::default() });
+    sh.spill_ranges.insert(anchor, RangeRef::new(anchor, CellRef::new(0, 1)));
+    sh.spill.insert(CellRef::new(0, 1), Value::Number(43.0));
+    d.calc.rebuild(&d.wb);
+}
+
+#[test]
+fn review_row_insert_preserves_spill_with_moved_local_reference() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "D1", "input": "1"})).unwrap();
+    review_saved_spill(&mut s, 0, "='[Source.xlsx]Sheet1'!A1:B1+$D$1");
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::new(1, 1)), Value::Number(43.0));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::new(0, 1)), Value::Number(43.0));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::new(1, 1)), Value::Number(43.0));
+}
+
+#[test]
+fn review_row_insert_invalidates_position_dependent_spill() {
+    let mut s = Session::new();
+    s.new_workbook();
+    review_saved_spill(&mut s, 0, "='[Source.xlsx]Sheet1'!A1:B1+ROW()");
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::new(1, 0)), Value::Error(gridcraft_core::CellError::Ref));
+    assert_eq!(sh.value(CellRef::new(1, 1)), Value::Empty);
+}
+
+#[test]
+fn review_row_insert_invalidates_changed_reference_shape() {
+    let mut s = Session::new();
+    s.new_workbook();
+    review_saved_spill(&mut s, 0, "='[Source.xlsx]Sheet1'!A1:B1+$D$1:$D$3");
+    s.execute("home.insertRows", json!({"rows": "2:2"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::Error(gridcraft_core::CellError::Ref));
+    assert_eq!(sh.value(CellRef::new(0, 1)), Value::Empty);
+}
+
+#[test]
+fn review_row_delete_invalidates_deleted_reference() {
+    let mut s = Session::new();
+    s.new_workbook();
+    review_saved_spill(&mut s, 0, "='[Source.xlsx]Sheet1'!A1:B1+$D$2");
+    s.execute("home.deleteRows", json!({"rows": "2:2"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::Error(gridcraft_core::CellError::Ref));
+    assert_eq!(sh.value(CellRef::new(0, 1)), Value::Empty);
+}
+
+#[test]
+fn review_row_insert_invalidates_unshifted_workbook_name() {
+    let mut s = Session::new();
+    s.new_workbook();
+    Arc::make_mut(&mut s.doc_mut().unwrap().wb).names.push(gridcraft_model::DefinedName {
+        name: "LocalRate".into(),
+        scope: None,
+        formula: "$D$2".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    review_saved_spill(&mut s, 0, "='[Source.xlsx]Sheet1'!A1:B1+LocalRate");
+    s.execute("home.insertRows", json!({"rows": "2:2"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::Error(gridcraft_core::CellError::Ref));
+    assert_eq!(sh.value(CellRef::new(0, 1)), Value::Empty);
+}
+
+#[test]
+fn review_column_insert_invalidates_expanded_spill_layout() {
+    let mut s = Session::new();
+    s.new_workbook();
+    review_saved_spill(&mut s, 0, "='[Source.xlsx]Sheet1'!A1:B1");
+    s.execute("home.insertColumns", json!({"cols": "B:B"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::Error(gridcraft_core::CellError::Ref));
+    assert_eq!(sh.value(CellRef::new(0, 1)), Value::Empty);
+    assert_eq!(sh.value(CellRef::new(0, 2)), Value::Empty);
+}
+
+#[test]
+fn review_row_insert_preserves_rewritten_scoped_name() {
+    let mut s = Session::new();
+    s.new_workbook();
+    Arc::make_mut(&mut s.doc_mut().unwrap().wb).names.push(gridcraft_model::DefinedName {
+        name: "LocalRate".into(),
+        scope: Some(0),
+        formula: "$D$1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    review_saved_spill(&mut s, 0, "='[Source.xlsx]Sheet1'!A1:B1+LocalRate");
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::new(1, 1)), Value::Number(43.0));
+}
+
+#[test]
+fn review_move_columns_preserves_adjacent_external_spills() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let d = s.doc_mut().unwrap();
+    let sh = Arc::make_mut(&mut d.wb).sheet_mut(0).unwrap();
+    for (col, file) in [(0, "First"), (1, "Second")] {
+        let anchor = CellRef::new(0, col);
+        sh.cells.set(
+            anchor,
+            Cell {
+                value: Value::Number(10.0 + f64::from(col)),
+                formula: Some(Arc::new(Formula::new(&format!("='[{file}.xlsx]Sheet1'!A1:A2")))),
+                ..Cell::default()
+            },
+        );
+        sh.spill_ranges.insert(anchor, RangeRef::new(anchor, CellRef::new(1, col)));
+        sh.spill.insert(CellRef::new(1, col), Value::Number(20.0 + f64::from(col)));
+    }
+    d.calc.rebuild(&d.wb);
+    s.execute("sheet.moveColumns", json!({"cols": "C", "before": 0})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::new(1, 1)), Value::Number(20.0));
+    assert_eq!(sh.value(CellRef::new(1, 2)), Value::Number(21.0));
+}
+
+#[test]
+fn review_move_columns_preserves_spill_in_moved_column() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let d = s.doc_mut().unwrap();
+    let sh = Arc::make_mut(&mut d.wb).sheet_mut(0).unwrap();
+    let anchor = CellRef::new(0, 1);
+    sh.cells
+        .set(anchor, Cell { value: Value::Number(42.0), formula: Some(Arc::new(Formula::new("='[Source.xlsx]Sheet1'!A1:A2"))), ..Cell::default() });
+    sh.spill_ranges.insert(anchor, RangeRef::new(anchor, CellRef::new(1, 1)));
+    sh.spill.insert(CellRef::new(1, 1), Value::Number(43.0));
+    d.calc.rebuild(&d.wb);
+    s.execute("sheet.moveColumns", json!({"cols": "B", "before": 0})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::new(1, 0)), Value::Number(43.0));
+    assert_eq!(sh.value(CellRef::new(1, 1)), Value::Empty);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::new(1, 1)), Value::Number(43.0));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::new(1, 0)), Value::Number(43.0));
+}
+
+#[test]
+fn review_move_columns_invalidates_partially_moved_external_spill() {
+    let mut s = Session::new();
+    s.new_workbook();
+    review_saved_spill(&mut s, 0, "='[Source.xlsx]Sheet1'!A1:B1");
+    s.execute("sheet.moveColumns", json!({"cols": "A", "before": 3})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::Empty);
+    assert_eq!(sh.value(CellRef::new(0, 2)), Value::Error(gridcraft_core::CellError::Ref));
+}
+
+#[test]
+fn review_move_columns_invalidates_position_dependent_external_spill() {
+    let mut s = Session::new();
+    s.new_workbook();
+    review_saved_spill(&mut s, 0, "='[Source.xlsx]Sheet1'!A1:B1+COLUMN()");
+    s.execute("sheet.moveColumns", json!({"cols": "A:B", "before": 3})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 1)), Value::Error(gridcraft_core::CellError::Ref));
+    assert_eq!(sh.value(CellRef::new(0, 2)), Value::Empty);
+}
+
+#[test]
+fn review_sheet_rename_preserves_cross_sheet_scoped_name_spill() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.insertSheet", json!({"name": "Second"})).unwrap();
+    Arc::make_mut(&mut s.doc_mut().unwrap().wb).names.push(gridcraft_model::DefinedName {
+        name: "ExternalAlias".into(),
+        scope: Some(0),
+        formula: "'[Source.xlsx]Sheet1'!$A$1:$B$1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    review_saved_spill(&mut s, 1, "=Sheet1!ExternalAlias");
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Renamed"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(1).unwrap().value(CellRef::new(0, 1)), Value::Number(43.0));
+}
+
+#[test]
+fn review_sheet_rename_preserves_spill_on_renamed_sheet() {
+    let mut s = Session::new();
+    s.new_workbook();
+    review_saved_spill(&mut s, 0, "='[Source.xlsx]Sheet1'!A1:B1");
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Renamed"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::new(0, 1)), Value::Number(43.0));
+}
+
+#[test]
+fn review_sheet_rename_invalidates_dynamic_reference_spill() {
+    let mut s = Session::new();
+    s.new_workbook();
+    review_saved_spill(&mut s, 0, "='[Source.xlsx]Sheet1'!A1:B1+INDIRECT(\"Sheet1!D1\")");
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Renamed"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::Error(gridcraft_core::CellError::Ref));
+    assert_eq!(sh.value(CellRef::new(0, 1)), Value::Empty);
+}
+
+#[test]
+fn review_sheet_rename_preserves_rewritten_named_dependency() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.insertSheet", json!({"name": "Second"})).unwrap();
+    Arc::make_mut(&mut s.doc_mut().unwrap().wb).names.push(gridcraft_model::DefinedName {
+        name: "ExternalAlias".into(),
+        scope: Some(0),
+        formula: "'[Source.xlsx]Sheet1'!$A$1:$B$1+Sheet1!$D$1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    review_saved_spill(&mut s, 1, "=Sheet1!ExternalAlias");
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Renamed"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(1).unwrap().value(CellRef::new(0, 1)), Value::Number(43.0));
+}
+
+#[test]
+fn review_sheet_rename_invalidates_newly_resolved_name() {
+    let mut s = Session::new();
+    s.new_workbook();
+    Arc::make_mut(&mut s.doc_mut().unwrap().wb).names.push(gridcraft_model::DefinedName {
+        name: "LocalRate".into(),
+        scope: Some(0),
+        formula: "1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    review_saved_spill(&mut s, 0, "='[Source.xlsx]Sheet1'!A1:B1+Renamed!LocalRate");
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Renamed"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::Error(gridcraft_core::CellError::Ref));
+    assert_eq!(sh.value(CellRef::new(0, 1)), Value::Empty);
+}
+
+#[test]
+fn review_scoped_name_rename_ignores_unrelated_sheet_name() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.insertSheet", json!({"name": "Second"})).unwrap();
+    let wb = Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    for (name, scope) in [("OldAlias", 0), ("NewAlias", 1)] {
+        wb.names.push(gridcraft_model::DefinedName {
+            name: name.into(),
+            scope: Some(scope),
+            formula: "'[Source.xlsx]Sheet1'!$A$1:$B$1".into(),
+            comment: String::new(),
+            hidden: false,
+        });
+    }
+    review_saved_spill(&mut s, 0, "=OldAlias");
+    s.execute(
+        "formulas.defineName",
+        json!({"oldName": "OldAlias", "oldScope": "Sheet1", "scope": "Sheet1", "name": "NewAlias", "refersTo": "='[Source.xlsx]Sheet1'!$A$1:$B$1"}),
+    )
+    .unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::new(0, 1)), Value::Number(43.0));
+}
+
+#[test]
+fn review_name_rename_invalidates_unresolved_qualified_reference() {
+    let mut s = Session::new();
+    s.new_workbook();
+    Arc::make_mut(&mut s.doc_mut().unwrap().wb).names.push(gridcraft_model::DefinedName {
+        name: "OldRate".into(),
+        scope: None,
+        formula: "1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    review_saved_spill(&mut s, 0, "='[Source.xlsx]Sheet1'!A1:B1+OldRate+Sheet1!OldRate");
+    s.execute("formulas.defineName", json!({"oldName": "OldRate", "name": "NewRate", "refersTo": "=1"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::new(0, 1)), Value::Empty);
+}
+
+#[test]
+fn review_name_rename_invalidates_dynamic_name_references() {
+    for formula in ["='[Source.xlsx]Sheet1'!A1:B1+INDIRECT(\"OldRate\")", "='[Source.xlsx]Sheet1'!A1:B1+OldRate+INDIRECT(\"OldRate\")"] {
+        let mut s = Session::new();
+        s.new_workbook();
+        Arc::make_mut(&mut s.doc_mut().unwrap().wb).names.push(gridcraft_model::DefinedName {
+            name: "OldRate".into(),
+            scope: None,
+            formula: "1".into(),
+            comment: String::new(),
+            hidden: false,
+        });
+        review_saved_spill(&mut s, 0, formula);
+        s.execute("formulas.defineName", json!({"oldName": "OldRate", "name": "NewRate", "refersTo": "=1"})).unwrap();
+        let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+        assert_eq!(sh.value(CellRef::new(0, 0)), Value::Error(gridcraft_core::CellError::Ref), "{formula}");
+        assert_eq!(sh.value(CellRef::new(0, 1)), Value::Empty, "{formula}");
+    }
+}
+
+#[test]
+fn review_name_edit_invalidates_dynamic_name_reference() {
+    let mut s = Session::new();
+    s.new_workbook();
+    Arc::make_mut(&mut s.doc_mut().unwrap().wb).names.push(gridcraft_model::DefinedName {
+        name: "Rate".into(),
+        scope: None,
+        formula: "1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    review_saved_spill(&mut s, 0, "='[Source.xlsx]Sheet1'!A1:B1+INDIRECT(\"Rate\")");
+    s.execute("formulas.defineName", json!({"oldName": "Rate", "name": "Rate", "refersTo": "=2"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::Error(gridcraft_core::CellError::Ref));
+    assert_eq!(sh.value(CellRef::new(0, 1)), Value::Empty);
+}
+
+#[test]
+fn review_changed_external_name_invalidates_anchor_and_dependents() {
+    let mut s = Session::new();
+    s.new_workbook();
+    Arc::make_mut(&mut s.doc_mut().unwrap().wb).names.push(gridcraft_model::DefinedName {
+        name: "ExternalAlias".into(),
+        scope: None,
+        formula: "'[Source.xlsx]Sheet1'!$A$1:$B$1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    review_saved_spill(&mut s, 0, "=ExternalAlias");
+    s.execute("cell.set", json!({"cell": "C1", "input": "=A1+1"})).unwrap();
+    s.execute("formulas.defineName", json!({"oldName": "ExternalAlias", "name": "ExternalAlias", "refersTo": "='[Other.xlsx]Sheet1'!$A$1:$B$1"}))
+        .unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::Error(gridcraft_core::CellError::Ref));
+    assert_eq!(sh.value(CellRef::new(0, 2)), Value::Error(gridcraft_core::CellError::Ref));
+    assert_eq!(sh.value(CellRef::new(0, 1)), Value::Empty);
+}
+
 #[test]
 fn inserting_row_preserves_stacked_external_spills_through_undo_redo() {
     let mut s = Session::new();
