@@ -1,4 +1,16 @@
 use super::{Dialog, Key, SheetApp, json, vec2};
+use crate::i18n::Language;
+
+/// Whether a command matches the lowercased `query`: by its English label, its label in
+/// `language` or its id, so English searches keep working in every language.
+fn matches(language: Language, query: &str, id: &str, label: &str) -> bool {
+    query.is_empty() || label.to_lowercase().contains(query) || language.tr(label).to_lowercase().contains(query) || id.to_lowercase().contains(query)
+}
+
+/// A command's ribbon placement in `language`, `Tab › Group`: the first part is a tab name.
+fn menu_path(language: Language, menu: &[&str]) -> String {
+    menu.iter().enumerate().map(|(i, part)| if i == 0 { language.tr_tab(part) } else { language.tr(part) }).collect::<Vec<_>>().join(" › ")
+}
 
 /// Shows enabled commands and their shortcuts from engine metadata.
 pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool) {
@@ -12,8 +24,10 @@ pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
             i.consume_key(egui::Modifiers::NONE, Key::PageDown),
         )
     });
+    let language = crate::i18n::current(ui.ctx());
     let width = ui.available_width();
-    let r = ui.add(egui::TextEdit::singleline(&mut d.search).desired_width(width).hint_text("Type a command, e.g. freeze, chart, bold…"));
+    let r =
+        ui.add(egui::TextEdit::singleline(&mut d.search).desired_width(width).hint_text(language.tr("Type a command, e.g. freeze, chart, bold…")));
 
     if !d.focus_initialized {
         r.request_focus();
@@ -21,14 +35,14 @@ pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
     }
 
     let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
-    let q = d.search.to_ascii_lowercase();
+    let q = d.search.to_lowercase();
     let cmds: Vec<(String, String, String, Option<String>)> = app
         .session
         .commands()
         .into_iter()
         .filter(|c| c.enabled)
-        .filter(|c| q.is_empty() || c.label.to_ascii_lowercase().contains(&q) || c.id.to_ascii_lowercase().contains(&q))
-        .map(|c| (c.id.to_string(), c.label.to_string(), c.menu.join(" › "), c.shortcut_for_platform(mac)))
+        .filter(|c| matches(language, &q, c.id, c.label))
+        .map(|c| (c.id.to_string(), language.tr(c.label).to_string(), menu_path(language, &c.menu), c.shortcut_for_platform(mac)))
         .take(40)
         .collect();
 
@@ -90,5 +104,28 @@ pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
         let id = id.clone();
         app.dialog = None;
         app.run_or_alert(&id, json!({}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Language, matches, menu_path};
+
+    #[test]
+    fn search_matches_the_translated_and_the_english_label() {
+        assert!(matches(Language::Ru, "полуж", "home.bold", "Bold"));
+        assert!(matches(Language::Ru, "bold", "home.bold", "Bold"));
+        assert!(matches(Language::Ru, "home.b", "home.bold", "Bold"));
+        assert!(!matches(Language::Ru, "курсив", "home.bold", "Bold"));
+        assert!(matches(Language::En, "", "home.bold", "Bold"));
+        assert!(!matches(Language::En, "полуж", "home.bold", "Bold"));
+    }
+
+    #[test]
+    fn menu_path_names_the_tab_as_the_ribbon_does() {
+        assert_eq!(menu_path(Language::Ru, &["Home", "Font"]), "Главная › Шрифт");
+        assert_eq!(menu_path(Language::Ru, &["Insert", "Charts"]).split(" › ").next(), Some("Вставка"));
+        assert_eq!(menu_path(Language::En, &["Insert", "Charts"]), "Insert › Charts");
+        assert_eq!(menu_path(Language::Ru, &[]), "");
     }
 }
