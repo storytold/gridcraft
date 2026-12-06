@@ -226,3 +226,117 @@ fn a_mark_on_the_first_letter_keeps_single_line_right_to_left_text_flush_right()
         }
     }
 }
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn cell_box(h: &Harness) -> egui::Rect {
+    let app = h.state();
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    app.grid.geo.as_ref().unwrap().screen_cell_rect(sheet, CellRef::new(1, 1))
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn cell_text<'a>(h: &'a Harness, text: &str) -> (&'a egui::epaint::TextShape, egui::Rect) {
+    let cell = cell_box(h);
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == text && s.clip_rect.bottom() > cell.top() && s.clip_rect.top() < cell.bottom() => {
+                Some((t, s.clip_rect))
+            }
+            _ => None,
+        })
+        .max_by(|a, b| a.0.pos.y.total_cmp(&b.0.pos.y))
+        .unwrap()
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn near_anchor(actual: f32, expected: f32) {
+    assert!((actual - expected).abs() <= 0.02, "logical anchor {actual}, expected {expected}");
+}
+
+#[test]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn unwrapped_text_anchors_to_the_logical_cell_box_not_glyph_ink() {
+    for (text, order) in [("بَاب", "RightToLeft"), ("باب", "Context"), (" jT", "LeftToRight"), ("jT ", "LeftToRight")] {
+        for sheet_rtl in [false, true] {
+            let mut h = app(text, order, sheet_rtl);
+            for page_layout in [false, true] {
+                if page_layout {
+                    h.state_mut().run("view.pageLayout", json!({})).unwrap();
+                    h.run_steps(4);
+                }
+                for zoom in [80, 100] {
+                    h.state_mut().run("view.zoom", json!({"percent": zoom})).unwrap();
+                    for align in ["Left", "Right", "Center"] {
+                        h.state_mut().run("home.formatCells", json!({"range": "B2", "style": {"align": {"h": align}}})).unwrap();
+                        h.run_steps(2);
+                        let (painted, _) = cell_text(&h, text);
+                        assert_eq!(painted.galley.rows.len(), 1);
+                        assert_eq!(painted.galley.rows[0].rtl_paragraph, order != "LeftToRight");
+                        let logical = painted.galley.rect.translate(painted.pos.to_vec2());
+                        let cell = cell_box(&h);
+                        let pad = 2.5 * (cell.width() / 64.0);
+                        match align {
+                            "Left" => near_anchor(logical.left(), cell.left() + pad),
+                            "Right" => near_anchor(logical.right(), cell.right() - pad),
+                            _ => near_anchor(logical.center().x, cell.center().x),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn unwrapped_rtl_overflow_keeps_the_anchor_and_the_frozen_pane_clip() {
+    let text = "بَاب طويل ومثال عربي يذهب إلى الخلايا المجاورة";
+    let mut h = app(text, "RightToLeft", true);
+    h.state_mut().session.execute("cell.set", json!({"cell": "D2", "input": "stop"})).unwrap();
+    h.state_mut().run("view.freezePanes", json!({"cell": "B2"})).unwrap();
+    h.state_mut().view_mut().unwrap().scroll.x = 8.0;
+    h.run_steps(4);
+    let app = h.state();
+    let geo = app.grid.geo.as_ref().unwrap();
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    assert_eq!(geo.fc, 1);
+    assert!(geo.scroll.x > 0.0);
+    let frozen = geo.screen_cell_rect(sheet, CellRef::new(1, 0));
+    let blank = geo.screen_cell_rect(sheet, CellRef::new(1, 2));
+    let blocker = geo.screen_cell_rect(sheet, CellRef::new(1, 3));
+    let (painted, clip) = cell_text(&h, text);
+    let logical = painted.galley.rect.translate(painted.pos.to_vec2());
+    near_anchor(logical.right(), cell_box(&h).right() - 2.5 * geo.z);
+    let displayed = painted.visual_bounding_rect().intersect(clip);
+    assert!(displayed.intersects(blank.shrink(1.0)), "overflow should be visible in the blank cell");
+    assert!(!clip.intersects(frozen.shrink(1.0)), "clip must stay out of the frozen pane");
+    assert!(!clip.intersects(blocker.shrink(1.0)), "clip must stop at the occupied cell");
+    let shape = h.output().shapes.iter().find(|s| matches!(&s.shape, Shape::Text(t) if std::ptr::eq(t, painted))).unwrap();
+    let primitives = h.ctx.tessellate(vec![shape.clone()], h.output().pixels_per_point);
+    assert!(
+        primitives.iter().any(|p| {
+            matches!(&p.primitive, egui::epaint::Primitive::Mesh(mesh) if mesh.calc_bounds().intersect(p.clip_rect).intersects(blank.shrink(1.0)))
+        }),
+        "tessellated ink should reach the blank cell inside the clip"
+    );
+}
+
+#[test]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn unwrapped_rtl_styled_text_and_underline_share_a_logical_anchor() {
+    let text = "بَاب";
+    let mut h = app(text, "RightToLeft", true);
+    h.state_mut().run("home.formatCells", json!({"range": "B2", "style": {"font": {"italic": true, "bold": true, "underline": "Single"}}})).unwrap();
+    h.run_steps(3);
+    let (painted, clip) = cell_text(&h, text);
+    let logical = painted.galley.rect.translate(painted.pos.to_vec2());
+    let right = cell_box(&h).right() - 2.5;
+    near_anchor(logical.right(), right);
+    let underline = h.output().shapes.iter().any(|s| {
+        let Shape::LineSegment { points: [a, b], .. } = &s.shape else { return false };
+        s.clip_rect == clip && a.y == b.y && (a.x.max(b.x) - right).abs() <= 0.02 && (a.x.min(b.x) - logical.left()).abs() <= 0.02
+    });
+    assert!(underline, "the underline must use the same logical horizontal bounds as text");
+}
