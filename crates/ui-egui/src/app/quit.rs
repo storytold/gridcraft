@@ -103,14 +103,18 @@ impl SheetApp {
     }
 
     /// Runs a menu-style `file.save` or `file.saveAs`: one that would lose something asks first
-    /// ([`Self::hold_save`]). Returns whether the workbook's file was written; one never saved has
-    /// none, so Save asks where to put it.
+    /// ([`Self::hold_save`]). Returns whether it wrote the workbook's own file. One never saved has
+    /// none, so Save asks where to put it; a save to another file (a .pdf or .csv picked for the
+    /// .json answer) leaves the workbook's own file as it was.
     pub(super) fn run_save(&mut self, id: &str, params: Json) -> bool {
         if self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() }) {
             return false;
         }
+        let own = self.session.active().and_then(|d| d.path.clone());
+        let target = params.get("path").and_then(Json::as_str).map(str::to_string).or_else(|| own.clone());
+        let to_own_file = own.is_some() && target == own;
         match self.run(id, params) {
-            Ok(answer) => answer.get("bytes").is_some(),
+            Ok(answer) => to_own_file && answer.get("bytes").is_some(),
             // A refused cell draft already shows its own message (with the rule's title).
             Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => false,
             Err(e) => {

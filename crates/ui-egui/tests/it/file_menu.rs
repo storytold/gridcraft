@@ -484,7 +484,8 @@ fn file_close_then_a_failed_save_keeps_the_csv_open() {
     click(&mut h, "Save");
     assert!(is_open(&h, &path), "a failed save keeps the workbook open");
     assert!(h.state().session.active().unwrap().is_dirty(), "and its edit");
-    assert!(h.state().message.is_some(), "the failure is shown");
+    let message = h.state().message.as_ref().map(|(_, m)| m.clone()).unwrap_or_default();
+    assert!(message.contains("data.csv"), "the save's own failure is shown: {message:?}");
     assert_eq!(std::fs::read_to_string(std::path::Path::new(&path).join("keep.txt")).unwrap(), "x", "nothing was written there");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -539,6 +540,32 @@ fn save_keeps_a_csv_with_more_sheets_open_and_says_why() {
     assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
     click(&mut h, "Don't Save");
     assert!(!is_open(&h, &path), "Don't Save closes it");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Save in the close question closes a one sheet workbook only once its own file is written. A
+/// save to another file (a .csv picked for the GridCraft Workbook answer of the save loss
+/// question) leaves that file as it was, so the workbook stays open with its edits.
+#[test]
+fn file_close_then_a_save_to_another_file_keeps_the_workbook_open() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-close-other-file-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (path, other) = (dir.join("Book.xlsx").to_string_lossy().into_owned(), dir.join("Other.csv").to_string_lossy().into_owned());
+    let target = other.clone();
+    let mut h = marked_after_saving(Services { pick_save: Some(Box::new(move |_| Some(target.clone()))), ..Default::default() }, &path);
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(h.state().session.active().unwrap().wb.sheets.len(), 1);
+
+    h.state_mut().run_or_alert("file.close", serde_json::json!({}));
+    h.run_steps(3);
+    assert_eq!(dialog(&h).as_deref(), Some("saveChanges"));
+    click(&mut h, "Save");
+    assert_eq!(dialog(&h).as_deref(), Some("saveLoss"));
+    click(&mut h, "Save as GridCraft Workbook…");
+    assert!(std::fs::metadata(&other).is_ok(), "the picked file was written");
+    assert!(is_open(&h, &path), "the workbook's own file wasn't, so it stays open");
+    assert!(h.state().session.active().unwrap().is_dirty(), "with its edits");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
