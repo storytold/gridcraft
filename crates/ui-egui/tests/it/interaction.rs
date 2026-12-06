@@ -1,6 +1,6 @@
 //! UI interaction tests: real egui input through the whole app (no GPU needed).
 
-use egui::{Event, Key, Modifiers, PointerButton};
+use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, TouchPhase, accesskit::Role, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, Value};
@@ -832,6 +832,249 @@ fn select_data_dialog_sets_the_category_axis_labels() {
     assert_eq!(chart.series.len(), 1);
     assert_eq!(chart.series[0].categories.as_deref(), Some("Sheet1!$A$2:$A$4"));
     assert_eq!(chart.series[0].values, "Sheet1!$B$2:$B$4");
+}
+
+#[test]
+fn check_performance_dialog_reports_optimizable_cells_and_goes_to_one() {
+    let mut s = blank();
+    s.execute("home.bold", json!({"range": "B2"})).unwrap();
+    let mut h = harness(s);
+    h.state_mut().ui.ribbon_tab = "Review".into();
+    h.run_steps(2);
+    h.state_mut().open_dialog("checkPerformance", json!({}));
+    h.run_steps(2);
+    let d = h.state().dialog.as_ref().expect("the Workbook Performance pane opens");
+    assert_eq!(d.title, "Workbook Performance");
+    let report = d.result.as_ref().unwrap();
+    assert_eq!((report["usedCells"].as_u64(), report["optimizableCells"].as_u64()), (Some(1), Some(1)));
+    assert_eq!(report["cells"][0]["cell"], "B2");
+    assert!(h.query_by_label("1 cells used · 1 can be optimized").is_some());
+    h.get_by_label("Go To").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::new(1, 1));
+    assert!(h.state().dialog.is_some(), "Go To keeps the pane open, as Excel does");
+}
+
+#[test]
+/// A pane belongs to the window it was opened in: switching to another workbook's window leaves
+/// it there, reporting and optimizing its own workbook, never the one in front.
+fn check_performance_stays_with_its_workbook_window() {
+    let mut s = blank();
+    s.execute("home.bold", json!({"range": "B2"})).unwrap();
+    let mut h = harness(s);
+    h.state_mut().open_dialog("checkPerformance", json!({}));
+    h.run_steps(2);
+    assert!(h.query_by_label("1 cells used · 1 can be optimized").is_some());
+
+    h.state_mut().run("file.new", json!({})).unwrap();
+    h.state_mut().run("home.bold", json!({"range": "C3"})).unwrap();
+    h.run_steps(2);
+    assert!(h.state().dialog.is_none(), "another window starts without the pane");
+
+    h.state_mut().run("window.activate", json!({"index": 0})).unwrap();
+    h.run_steps(2);
+    let report = h.state().dialog.as_ref().expect("the pane stayed in its window").result.clone().unwrap();
+    assert_eq!(report["cells"][0]["cell"], "B2", "the report describes its own workbook");
+    assert_eq!(report["optimizableCells"].as_u64(), Some(1));
+
+    h.get_by_label("Optimize all").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.documents().len(), 2);
+    let bold = |h: &mut egui_kittest::Harness<'static, SheetApp>, doc: usize, cell: &str| {
+        h.state_mut().run("window.activate", json!({"index": doc})).unwrap();
+        h.state_mut().run("cell.get", json!({"cell": cell})).unwrap()["style"]["font"]["bold"].clone()
+    };
+    assert_eq!(bold(&mut h, 0, "B2"), json!(false), "the workbook the pane belongs to was optimized");
+    assert_eq!(bold(&mut h, 1, "C3"), json!(true), "the other workbook keeps its formatting");
+}
+
+#[test]
+fn check_performance_dialog_says_when_there_is_nothing_to_fix() {
+    let mut h = harness(blank());
+    h.state_mut().open_dialog("checkPerformance", json!({}));
+    h.run_steps(2);
+    assert!(h.query_by_label("0 cells used · 0 can be optimized").is_some());
+    assert!(h.query_by_label("No performance issues found.").is_some());
+}
+
+#[test]
+fn check_performance_dialog_labels_come_from_the_translation_catalog() {
+    let mut s = blank();
+    s.execute("home.bold", json!({"range": "B2"})).unwrap();
+    let mut h = harness(s);
+    h.state_mut().run("app.language.set", json!({"language": "pt"})).unwrap();
+    h.state_mut().open_dialog("checkPerformance", json!({}));
+    h.run_steps(2);
+    assert!(h.query_by_label("1 células usadas · 1 podem ser otimizadas").is_some(), "the counts are translated");
+    assert!(h.query_by_label("Otimizar tudo").is_some());
+    assert!(h.query_by_label("Otimizar planilha").is_some());
+    assert!(h.query_by_label("Células a otimizar").is_some());
+    assert!(h.query_by_label("Ir para").is_some());
+    assert!(
+        h.query_by_label("Otimizar também limpa a formatação definida em células vazias, como preenchimentos, bordas e formatos de número.")
+            .is_some(),
+        "the warning about deliberate formatting is translated"
+    );
+    h.get_by_label("Otimizar tudo").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Nenhum problema de desempenho encontrado.").is_some());
+}
+
+#[test]
+fn check_performance_optimize_all_clears_unused_formatting_and_refreshes() {
+    let mut s = blank();
+    s.execute("home.bold", json!({"range": "A1"})).unwrap();
+    let mut h = harness(s);
+    h.state_mut().open_dialog("checkPerformance", json!({}));
+    h.run_steps(2);
+    assert!(h.query_by_label("1 cells used · 1 can be optimized").is_some());
+    assert!(h.query_by_label("Optimize sheet").is_some());
+    h.get_by_label("Optimize all").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("No performance issues found.").is_some());
+}
+
+#[test]
+fn check_performance_optimize_sheet_clears_only_that_sheet() {
+    let mut s = blank();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    for (sheet, cell) in [(0, "A1"), (1, "B2")] {
+        s.execute("home.bold", json!({"sheet": sheet, "range": cell, "on": true})).unwrap();
+    }
+    let mut h = harness(s);
+    h.state_mut().open_dialog("checkPerformance", json!({}));
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("Optimize sheet").count(), 2);
+    h.get_all_by_label("Optimize sheet").next().expect("a sheet row").click();
+    h.run_steps(3);
+    let report = h.state().dialog.as_ref().unwrap().result.clone().unwrap();
+    assert_eq!(report["optimizableCells"], 1);
+    assert_eq!((report["sheets"][0]["optimizableCells"].as_u64(), report["sheets"][1]["optimizableCells"].as_u64()), (Some(0), Some(1)));
+}
+
+/// The pane keeps pointing at the sheet each row was drawn for when sheets move underneath it: a
+/// positional index would clear the formatting of whichever sheet took that place.
+#[test]
+fn check_performance_optimize_sheet_follows_its_sheet_when_sheets_move() {
+    let mut s = blank();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    for (sheet, cell) in [(0, "A1"), (1, "B2")] {
+        s.execute("home.bold", json!({"sheet": sheet, "range": cell, "on": true})).unwrap();
+    }
+    let mut h = harness(s);
+    h.state_mut().open_dialog("checkPerformance", json!({}));
+    h.run_steps(2);
+    // Sheet1 now sits at index 1, but the open pane still lists it first.
+    h.state_mut().session.execute("sheet.move", json!({"sheet": 0, "to": 1})).unwrap();
+    h.run_steps(2);
+    h.get_all_by_label("Optimize sheet").next().expect("the Sheet1 row").click();
+    h.run_steps(3);
+    let report = h.state().dialog.as_ref().unwrap().result.clone().unwrap();
+    let rows = report["sheets"].as_array().unwrap().clone();
+    let optimizable = |name: &str| rows.iter().find(|s| s["name"] == name).unwrap()["optimizableCells"].as_u64();
+    assert_eq!(optimizable("Sheet1"), Some(0), "the sheet the row was drawn for was optimized");
+    assert_eq!(optimizable("Two"), Some(1), "the sheet that took index 0 keeps its formatting");
+}
+
+/// A row sends the name it was drawn for, so two sheets trading names while the pane is open
+/// would retarget Optimize sheet. The pane rebuilds its report when the workbook's sheet names
+/// change, so the row still names the sheet it was drawn for.
+#[test]
+fn check_performance_optimize_sheet_targets_the_sheet_it_was_drawn_for_after_a_rename() {
+    let mut s = blank();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    for (sheet, cell) in [(0, "A1"), (1, "B2")] {
+        s.execute("home.bold", json!({"sheet": sheet, "range": cell, "on": true})).unwrap();
+    }
+    let mut h = harness(s);
+    h.state_mut().open_dialog("checkPerformance", json!({}));
+    h.run_steps(2);
+    // Sheet1 becomes Original and Two takes the name Sheet1, which the pane still lists first.
+    h.state_mut().session.execute("sheet.rename", json!({"sheet": 0, "name": "Original"})).unwrap();
+    h.state_mut().session.execute("sheet.rename", json!({"sheet": 1, "name": "Sheet1"})).unwrap();
+    h.run_steps(2);
+    let report = h.state().dialog.as_ref().unwrap().result.clone().unwrap();
+    assert_eq!(report["sheets"][0]["name"], "Original", "the report was rebuilt after the renames");
+    h.get_all_by_label("Optimize sheet").next().expect("the Original row").click();
+    h.run_steps(3);
+    let report = h.state().dialog.as_ref().unwrap().result.clone().unwrap();
+    let rows = report["sheets"].as_array().unwrap().clone();
+    let optimizable = |name: &str| rows.iter().find(|s| s["name"] == name).unwrap()["optimizableCells"].as_u64();
+    assert_eq!(optimizable("Original"), Some(0), "the sheet the row was drawn for was optimized");
+    assert_eq!(optimizable("Sheet1"), Some(1), "the sheet that took the old name keeps its formatting");
+}
+
+/// The cell row does not wrap and its scroll area scrolls only vertically: with a sheet name at
+/// Excel's 31-character limit, the labels must give up their width so Go To stays inside the pane
+/// instead of being pushed past the edge no scroll can reach.
+#[test]
+fn check_performance_go_to_stays_inside_the_pane_next_to_a_long_sheet_name() {
+    let mut s = blank();
+    s.execute("sheet.rename", json!({"sheet": 0, "name": "ABCDEFGHIJKLMNOPQRSTUVWXYZ01234"})).unwrap();
+    s.execute("home.bold", json!({"range": "B2"})).unwrap();
+    // Narrower than the pane's 560 points: the window clamps to the screen, so the row has less
+    // room than its labels and the button together want.
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(vec2(480.0, 800.0)), crate::common::app(s), 4);
+    h.state_mut().open_dialog("checkPerformance", json!({}));
+    h.run_steps(2);
+    let window = h.get_by_role_and_label(Role::Window, "Workbook Performance").rect();
+    let go_to = h.get_by_label("Go To").rect();
+    assert!(window.contains_rect(go_to), "Go To {go_to:?} stays inside the pane {window:?}");
+    h.get_by_label("Go To").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::new(1, 1), "the reachable Go To still navigates");
+}
+
+/// The pane's two lists keep their own scroll state and their scrollbars carry translated names:
+/// scrolling the cell list must leave the sheet list where it was, and each bar must be named.
+#[test]
+fn check_performance_lists_scroll_independently_and_name_their_scrollbars() {
+    let mut s = blank();
+    for i in 1..=20 {
+        s.execute("home.insertSheet", json!({"name": format!("List{i:02}")})).unwrap();
+    }
+    // `on` is explicit: without it the toggle reads the active cell, and the first bold would turn
+    // every later call off again.
+    for row in 1..=30 {
+        s.execute("home.bold", json!({"range": format!("A{row}"), "on": true})).unwrap();
+    }
+    let mut h = harness(s);
+    h.state_mut().open_dialog("checkPerformance", json!({}));
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::ScrollBar, "Sheets").is_some(), "the sheet list's scrollbar is named");
+    assert!(h.query_by_role_and_label(Role::ScrollBar, "Cells to optimize").is_some(), "the cell list's scrollbar is named");
+    let window = h.get_by_role_and_label(Role::Window, "Workbook Performance").rect();
+    let sheet_row = |h: &egui_kittest::Harness<'static, SheetApp>| {
+        h.query_all_by_label("List01").map(|n| n.rect()).find(|r| window.contains(r.center())).expect("the first sheet row is in the pane")
+    };
+    let first = sheet_row(&h);
+    // The bolded cells are on whichever sheet is active; that sheet's rows are the cell list's.
+    let first_cell_label = format!("{}!A1", h.state().session.active().unwrap().wb.active().unwrap().name);
+    let first_cell = h.query_by_label(&first_cell_label).expect("the first cell row").rect();
+    // The wheel lands on the cell list; without its own scroll state it would drag the sheet list
+    // along with it.
+    h.input_mut().events.push(Event::PointerMoved(first_cell.center()));
+    h.run_steps(2);
+    h.input_mut().events.push(Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        source: MouseWheelSource::Unknown,
+        delta: vec2(0.0, -3.0),
+        phase: TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(20);
+    let scrolled = h.query_by_label(&first_cell_label).map(|n| n.rect().top());
+    assert!(scrolled.is_none_or(|top| top < first_cell.top() - 20.0), "the wheel scrolled the cell list: {first_cell:?} then {scrolled:?}");
+    // The pane may re-place its window between the two readings, so the row is compared against
+    // the window it sits in: only a scroll of the sheet list moves it within the pane.
+    let window_now = h.get_by_role_and_label(Role::Window, "Workbook Performance").rect();
+    let row_now = sheet_row(&h);
+    let offset_before = first.top() - window.top();
+    let offset_now = row_now.top() - window_now.top();
+    assert!(
+        (offset_now - offset_before).abs() < 0.5,
+        "scrolling the cell list leaves the sheet list where it was: at {offset_before} from the pane top, now {offset_now} ({window:?} then {window_now:?})"
+    );
 }
 
 #[test]
