@@ -63,7 +63,7 @@ pub(super) fn exact_translation_in(i18n: &I18n, language: Language, key: &str) -
 }
 
 fn lookup(i18n: &I18n, language: Lang, key: &str) -> Option<String> {
-    let (context, source) = key.split_once('|').unwrap_or(("", key));
+    let (context, source) = key.rsplit_once('|').unwrap_or(("", key));
     let translation = i18n.tc(language, context, source);
     if translation != source || i18n.get(language, context, source).is_some() || i18n.get(language, "", source).is_some() {
         Some(translation.to_owned())
@@ -118,6 +118,14 @@ mod tests {
         assert_eq!(language.and_then(|lang| lookup(&i18n, lang, "menu|Open")), Some("Ouvrir menu".into()));
         assert_eq!(language.and_then(|lang| lookup(&i18n, lang, "other|Open")), Some("Ouvrir".into()));
         assert_eq!(language.and_then(|lang| lookup(&i18n, lang, "Missing")), None);
+    }
+
+    #[test]
+    fn multi_pipe_context_uses_the_final_separator() {
+        static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "format|number\tdecimal\tDécimal\n")];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(translation_in(&i18n, Language::Fr, "format|number|decimal"), Some("Décimal".into()));
     }
 
     #[test]

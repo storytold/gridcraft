@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 
 use craft_i18n::I18n;
 
+#[path = "../../crates/ui-egui/src/craft_i18n_policy.rs"]
+mod craft_i18n_policy;
+
 /// Missing keys listed per language; the rest are counted.
 const LIST_CAP: usize = 50;
 
@@ -66,7 +69,8 @@ fn report_external(root: &Path, inventory: &BTreeSet<String>, argument_help: &BT
     if !root.is_absolute() {
         return Err("CRAFT_I18N_DIR must be an absolute path".into());
     }
-    let locales_dir = root.join("locales");
+    let root = root.canonicalize().map_err(|e| format!("can't resolve {}: {e}", root.display()))?;
+    let locales_dir = craft_i18n_policy::inside(&root, &root.join("locales"))?;
     let entries = std::fs::read_dir(&locales_dir).map_err(|e| format!("can't read {}: {e}", locales_dir.display()))?;
     let mut locales = Vec::new();
     for entry in entries {
@@ -77,13 +81,16 @@ fn report_external(root: &Path, inventory: &BTreeSet<String>, argument_help: &BT
         let Some(code) = path.file_name().and_then(std::ffi::OsStr::to_str).map(str::to_owned) else {
             return Err(format!("invalid locale directory name: {}", path.display()));
         };
+        let path = craft_i18n_policy::inside(&root, &path)?;
         let app_path = path.join("gridcraft.tsv");
         if !app_path.is_file() || std::fs::metadata(&app_path).map_err(|e| format!("can't read {}: {e}", app_path.display()))?.len() == 0 {
             continue;
         }
+        let app_path = craft_i18n_policy::inside(&root, &app_path)?;
         let common_path = path.join("common.tsv");
         let app = std::fs::read_to_string(&app_path).map_err(|e| format!("can't read {}: {e}", app_path.display()))?;
         let common = if common_path.is_file() {
+            let common_path = craft_i18n_policy::inside(&root, &common_path)?;
             std::fs::read_to_string(&common_path).map_err(|e| format!("can't read {}: {e}", common_path.display()))?
         } else {
             String::new()
@@ -102,6 +109,7 @@ fn report_external(root: &Path, inventory: &BTreeSet<String>, argument_help: &BT
 }
 
 fn render_external(i18n: &I18n, locales: &[String], inventory: &BTreeSet<String>, argument_help: &BTreeSet<String>) -> String {
+    let diagnostics = diagnostic_template_keys();
     let mut out = format!(
         "i18n-report: {} GridCraft interface strings across {} craft-i18n catalogs; missing rows show in English (legacy Rust fallback is not counted)\n",
         inventory.len(),
@@ -112,7 +120,7 @@ fn render_external(i18n: &I18n, locales: &[String], inventory: &BTreeSet<String>
             let _ = writeln!(out, "  {code}: not offered by craft-i18n");
             continue;
         };
-        let missing: Vec<_> = inventory.iter().filter(|key| !external_translation_exists(i18n, language, key, true)).collect();
+        let missing: Vec<_> = inventory.iter().filter(|key| !external_translation_exists(i18n, language, key, true, &diagnostics)).collect();
         let _ = writeln!(out, "  {code}: {} missing", missing.len());
         list(&mut out, missing.iter().map(|key| key.as_str()), missing.len());
     }
@@ -124,7 +132,7 @@ fn render_external(i18n: &I18n, locales: &[String], inventory: &BTreeSet<String>
         );
         for code in locales {
             let Some(language) = i18n.from_code(code) else { continue };
-            let missing: Vec<_> = argument_help.iter().filter(|key| !external_translation_exists(i18n, language, key, false)).collect();
+            let missing: Vec<_> = argument_help.iter().filter(|key| !external_translation_exists(i18n, language, key, false, &diagnostics)).collect();
             let _ = writeln!(out, "    {code}: {} missing", missing.len());
             list(&mut out, missing.iter().map(|key| key.as_str()), missing.len());
         }
@@ -132,7 +140,7 @@ fn render_external(i18n: &I18n, locales: &[String], inventory: &BTreeSet<String>
     out
 }
 
-fn external_translation_exists(i18n: &I18n, language: craft_i18n::Lang, key: &str, include_messages: bool) -> bool {
+fn external_translation_exists(i18n: &I18n, language: craft_i18n::Lang, key: &str, include_messages: bool, diagnostics: &BTreeSet<String>) -> bool {
     let uses_message_lookup = include_messages
         && !matches!(
             key,
@@ -145,10 +153,20 @@ fn external_translation_exists(i18n: &I18n, language: craft_i18n::Lang, key: &st
     if key == "missing `area` (rows|columns|values|filters)" {
         return i18n.get(language, "", key).is_some() || i18n.message_exact(language, key).is_some();
     }
-    let (context, source) = key.split_once('|').unwrap_or(("", key));
+    if uses_message_lookup && diagnostics.contains(key) {
+        return i18n.message_exact(language, key).is_some() || i18n.message(language, key) != key;
+    }
+    let (context, source) = key.rsplit_once('|').unwrap_or(("", key));
     i18n.get(language, context, source).is_some()
         || i18n.get(language, "", source).is_some()
         || (uses_message_lookup && context.is_empty() && (i18n.message_exact(language, source).is_some() || i18n.message(language, source) != source))
+}
+
+fn diagnostic_template_keys() -> BTreeSet<String> {
+    let templates = include_str!("../../crates/ui-egui/src/i18n/error_templates.rs")
+        .split_once("const TEMPLATES: &[&str] = &[")
+        .and_then(|(_, source)| source.split_once("];").map(|(templates, _)| templates));
+    templates.map_or_else(BTreeSet::new, |source| literals(source).into_iter().map(|(key, _, _)| key).collect())
 }
 
 /// Per language: how many reference keys it lacks, then the first [`LIST_CAP`] of them.
@@ -350,16 +368,41 @@ mod tests {
         let (i18n, problems) = I18n::new(catalogs, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
         let fr = i18n.from_code("fr").unwrap();
+        let diagnostics = diagnostic_template_keys();
+        assert_eq!(diagnostics.len(), 18);
         assert_eq!(i18n.message_exact(fr, "missing `area` (rows|columns|values|filters)"), Some("Zone manquante".to_owned()));
-        assert!(external_translation_exists(&i18n, fr, "menu|Save", true));
-        assert!(external_translation_exists(&i18n, fr, "missing `area` (rows|columns|values|filters)", true));
-        assert!(!external_translation_exists(&i18n, fr, "missing picture {target}", true));
-        assert!(external_translation_exists(&i18n, fr, "unexpected end of formula", true));
+        assert!(external_translation_exists(&i18n, fr, "menu|Save", true, &diagnostics));
+        assert!(external_translation_exists(&i18n, fr, "missing `area` (rows|columns|values|filters)", true, &diagnostics));
+        assert!(!external_translation_exists(&i18n, fr, "missing picture {target}", true, &diagnostics));
+        assert!(external_translation_exists(&i18n, fr, "unexpected end of formula", true, &diagnostics));
+
+        let plain_templates: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "\tbad number `{number}`\tNombre erroné `{number}`\n\tUI format {name}\tFormat {name}\n\tSelect a chart first.\tSélectionnez un graphique.\n",
+        )];
+        let (plain_i18n, problems) = I18n::new(plain_templates, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = plain_i18n.from_code("fr").unwrap();
+        assert!(!external_translation_exists(&plain_i18n, fr, "bad number `{number}`", true, &diagnostics));
+        assert!(external_translation_exists(&plain_i18n, fr, "UI format {name}", true, &diagnostics));
+        assert!(external_translation_exists(&plain_i18n, fr, "Select a chart first.", true, &diagnostics));
+
+        let message_templates: &craft_i18n::Embedded = &[("fr", "", "@msg\tbad number `{number}`\tNombre erroné `{number}`\n")];
+        let (message_i18n, problems) = I18n::new(message_templates, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(external_translation_exists(&message_i18n, message_i18n.from_code("fr").unwrap(), "bad number `{number}`", true, &diagnostics));
 
         let plain_catalog: &craft_i18n::Embedded = &[("fr", "", "\tmissing `area` (rows|columns|values|filters)\tZone simple\n")];
         let (plain_i18n, problems) = I18n::new(plain_catalog, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
-        assert!(external_translation_exists(&plain_i18n, plain_i18n.from_code("fr").unwrap(), "missing `area` (rows|columns|values|filters)", true));
+        assert!(external_translation_exists(
+            &plain_i18n,
+            plain_i18n.from_code("fr").unwrap(),
+            "missing `area` (rows|columns|values|filters)",
+            true,
+            &diagnostics
+        ));
     }
 
     #[cfg(feature = "engine")]
@@ -480,5 +523,27 @@ pub(super) const INTERFACE: &[&str] = &[
 
         assert!(report.starts_with("i18n-report: 1 GridCraft interface strings across 0 craft-i18n catalogs"), "{report}");
         assert!(!report.contains("Coller"), "{report}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_report_rejects_locale_symlinks_outside_checkout() {
+        use std::os::unix::fs::symlink;
+
+        let suffix = std::process::id();
+        let root = env::temp_dir().join(format!("gridcraft-i18n-report-link-{suffix}"));
+        let outside = env::temp_dir().join(format!("gridcraft-i18n-report-outside-{suffix}"));
+        let locales = root.join("locales");
+        let external_locale = outside.join("fr");
+        std::fs::create_dir_all(&locales).unwrap();
+        std::fs::create_dir_all(&external_locale).unwrap();
+        std::fs::write(external_locale.join("gridcraft.tsv"), "\tPaste\tColler\n").unwrap();
+        symlink(&external_locale, locales.join("fr")).unwrap();
+
+        let result = report_external(&root, &BTreeSet::new(), &BTreeSet::new());
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
+
+        assert!(result.unwrap_err().contains("outside"));
     }
 }
