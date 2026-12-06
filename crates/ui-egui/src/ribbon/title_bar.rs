@@ -226,6 +226,9 @@ pub fn window_frame(app: &mut SheetApp, ctx: &egui::Context) {
     let t = Tokens::get(ctx);
     let screen = ctx.content_rect();
     let controls = egui::Rect::from_min_size(egui::pos2(screen.max.x - 3.0 * CONTROL_W, screen.min.y), egui::vec2(3.0 * CONTROL_W, CONTROL_TITLE_H));
+    // The outer RESIZE_BAND of the window (top and right here) belongs to edge resizing even where
+    // the buttons sit, so the top-right corner can be grabbed like the rest of the border.
+    let in_edge = |p: egui::Pos2| !maximized && (p.x >= screen.max.x - RESIZE_BAND || p.y <= screen.min.y + RESIZE_BAND);
     egui::Area::new(egui::Id::unique("gc_window_controls")).order(egui::Order::Foreground).fixed_pos(controls.min).show(ctx, |ui| {
         ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
         ui.horizontal(|ui| {
@@ -237,7 +240,8 @@ pub fn window_frame(app: &mut SheetApp, ctx: &egui::Context) {
                     "maximize" => "Maximize",
                     _ => "Close",
                 });
-                let hot = resp.hovered() || resp.is_pointer_button_down_on();
+                let on_edge = ctx.input(|i| i.pointer.hover_pos()).is_some_and(in_edge);
+                let hot = (resp.hovered() || resp.is_pointer_button_down_on()) && !on_edge;
                 if hot {
                     ui.painter().rect_filled(
                         r,
@@ -272,7 +276,7 @@ pub fn window_frame(app: &mut SheetApp, ctx: &egui::Context) {
                         ui.painter().line_segment([m + egui::vec2(5.0, -5.0), m - egui::vec2(5.0, -5.0)], stroke);
                     }
                 }
-                if resp.on_hover_text(label).clicked() {
+                if resp.on_hover_text(label).clicked() && !on_edge {
                     match kind {
                         "minimize" => app.run_or_alert("ui.window.minimize", json!({})),
                         "maximize" => app.run_or_alert("ui.window.maximize", json!({"on": !maximized})),
@@ -286,6 +290,10 @@ pub fn window_frame(app: &mut SheetApp, ctx: &egui::Context) {
     if maximized {
         return;
     }
+    // Without the system frame there is no outline or shadow: draw a 1 px border so the window's
+    // edge stays visible against the desktop and other windows.
+    ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("gc_window_border")))
+        .rect_stroke(screen, 0.0, egui::Stroke::new(1.0, t.ribbon_border), egui::StrokeKind::Inside);
     let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
         return;
     };
@@ -304,9 +312,21 @@ pub fn window_frame(app: &mut SheetApp, ctx: &egui::Context) {
         (_, _, false, true) => Some(egui::viewport::ResizeDirection::South),
         _ => None,
     };
+    // Show the resize cursor over the edge band, as a system frame would.
+    if let Some(dir) = dir
+        && (!controls.contains(pos) || in_edge(pos))
+    {
+        use egui::viewport::ResizeDirection as D;
+        ctx.set_cursor_icon(match dir {
+            D::North | D::South => egui::CursorIcon::ResizeVertical,
+            D::East | D::West => egui::CursorIcon::ResizeHorizontal,
+            D::NorthWest | D::SouthEast => egui::CursorIcon::ResizeNwSe,
+            D::NorthEast | D::SouthWest => egui::CursorIcon::ResizeNeSw,
+        });
+    }
     if let Some(dir) = dir
         && ctx.input(|i| i.pointer.primary_pressed())
-        && !controls.contains(pos)
+        && (!controls.contains(pos) || in_edge(pos))
     {
         let direction = match dir {
             egui::ResizeDirection::North => "north",
