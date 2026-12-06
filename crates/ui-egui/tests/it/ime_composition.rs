@@ -59,6 +59,28 @@ fn grid_publishes_ime_request_before_the_first_keystroke() {
     assert!(ime.context_generation > 0, "egui 0.37 needs a non-zero IME context generation");
 }
 
+#[test]
+fn touch_first_host_requests_ime_only_when_editing() {
+    for from_formula_bar in [false, true] {
+        let builder = crate::common::builder().with_size(egui::vec2(1200.0, 800.0));
+        let mut app = crate::common::app(crate::support::blank_session());
+        app.suppress_passive_grid_ime = true;
+        let mut h = crate::common::harness_with(builder, app, 4);
+        assert!(h.output().platform_output.ime.is_none(), "startup does not request the keyboard");
+
+        h.state_mut().session.execute("selection.set", json!({"cell": "B2"})).unwrap();
+        h.run_steps(2);
+        assert!(h.output().platform_output.ime.is_none(), "selecting a cell does not request the keyboard");
+
+        h.state_mut().begin_edit(None, from_formula_bar);
+        h.run_steps(3);
+        assert!(h.output().platform_output.ime.is_some(), "opening either editor requests the keyboard");
+        h.input_mut().events.push(Event::Text("text".into()));
+        h.run_steps(2);
+        assert_eq!(editor_text(&h).as_deref(), Some("text"));
+    }
+}
+
 /// When a dialog takes the keyboard, `PlatformOutput` must stop advertising a grid IME owner.
 /// The output is rebuilt each frame, so an early return is what turns IME off.
 #[test]
