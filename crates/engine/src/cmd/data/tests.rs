@@ -523,6 +523,52 @@ fn renaming_external_name_does_not_preserve_spill_if_new_name_changes_formula() 
 }
 
 #[test]
+fn opening_external_dynamic_spill_preserves_values_through_recalculation() {
+    let mut wb = Workbook::new();
+    let sh = wb.sheet_mut(0).unwrap();
+    let anchor = CellRef::new(0, 0);
+    let mut formula = Formula::new("='[Source.xlsx]Sheet1'!A1:B1");
+    formula.dynamic = true;
+    sh.cells.set(anchor, Cell { value: Value::Number(42.0), formula: Some(Arc::new(formula)), ..Cell::default() });
+    sh.spill_ranges.insert(anchor, RangeRef::new(anchor, CellRef::new(0, 1)));
+    sh.spill.insert(CellRef::new(0, 1), Value::Number(43.0));
+    sh.cells.set(CellRef::new(0, 2), Cell::formula(Formula::new("=B1+1")));
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+
+    let mut s = Session::new();
+    s.execute("file.open", json!({"name": "external.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 1)), Value::Number(43.0));
+    assert_eq!(sh.value(CellRef::new(0, 2)), Value::Number(44.0));
+}
+
+#[test]
+fn changing_local_name_to_external_clears_spill_and_updates_dependents() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("formulas.defineName", json!({"name": "DataAlias", "refersTo": "=SEQUENCE(1,2)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=DataAlias"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "=B1+1"})).unwrap();
+    let values = |s: &Session| {
+        let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+        [sh.value(CellRef::new(0, 1)), sh.value(CellRef::new(0, 2))]
+    };
+    assert_eq!(values(&s), [Value::Number(2.0), Value::Number(3.0)]);
+    s.execute("formulas.defineName", json!({
+        "oldName": "DataAlias", "name": "DataAlias", "refersTo": "='[Source.xlsx]Sheet1'!$A$1:$B$1"
+    }))
+    .unwrap();
+    assert_eq!(values(&s), [Value::Empty, Value::Number(1.0)]);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(values(&s), [Value::Number(2.0), Value::Number(3.0)]);
+    s.execute("edit.redo", json!({})).unwrap();
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(values(&s), [Value::Empty, Value::Number(1.0)]);
+}
+
+#[test]
 fn deleting_row_removes_deleted_external_spill_values() {
     let mut s = Session::new();
     s.new_workbook();
