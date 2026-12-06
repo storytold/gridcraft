@@ -333,6 +333,7 @@ fn apply_craft_sheet_part(
     let mut fit_to_page = false;
     let mut cf_kept_cells = 0u64;
     cx.cf_ext_ids.clear();
+    read_sheet_slicer_defs(cx, rels)?;
     for cf in &sp.features.conditional_formats {
         read_cf(cx, &from_craft_el(&cf.to_el()), sheet, &mut cf_kept_cells);
     }
@@ -418,6 +419,7 @@ fn read_sheet_notes_and_tables(cx: &mut Ctx<'_>, sp: &CraftSheetPart, rels: &[Re
     for (part, t) in tables {
         let mut model = parts::from_craft_table(cx, &t);
         parts::read_query_table(cx, &part, &t, &mut model);
+        record_file_table(cx, &t, &model);
         model.id = cx.next_object_id();
         sheet.tables.push(model);
     }
@@ -1189,6 +1191,48 @@ fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, cf_kept_cells: &mut u64
     }
 }
 
+/// Reads worksheet-level `slicer` parts and stores their `(cache, caption, columnCount)` definitions on `cx`.
+fn read_sheet_slicer_defs(cx: &mut Ctx<'_>, rels: &[crate::package::Rel]) -> Result<(), IoError> {
+    cx.sheet_slicer_defs.clear();
+    cx.sheet_slicer_frames.clear();
+    if cx.slicer_caches.is_empty() {
+        return Ok(());
+    }
+    let remaining = crate::read::MAX_TABLE_SLICERS.saturating_sub(cx.pending_slicers.len());
+    for rel in rels.iter().filter(|r| !r.external && r.kind.eq_ignore_ascii_case("slicer")) {
+        if cx.sheet_slicer_defs.len() >= remaining {
+            cx.warn_table_slicer_limit();
+            break;
+        }
+        if let Some(x) = cx.optional_xml(&rel.target)?
+            && x.name == "slicers"
+        {
+            for s in x.kids("slicer") {
+                if let Some(sname) = s.attr("name").filter(|n| !n.is_empty()) {
+                    if cx.sheet_slicer_defs.len() >= remaining {
+                        cx.warn_table_slicer_limit();
+                        return Ok(());
+                    }
+                    let cache = s.attr("cache").unwrap_or("").to_string();
+                    let caption = xml::decode_xstring(s.attr("caption").unwrap_or(""));
+                    let cols = s.attr_u32("columnCount").unwrap_or(1).clamp(1, 20_000);
+                    cx.sheet_slicer_defs.insert(sname.to_string(), (cache, caption, cols));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Records a table's numeric `id`, name, and `tableColumn` id-to-name map on `cx` for `x15:tableSlicerCache` resolution.
+fn record_file_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table, model: &gridcraft_model::Table) {
+    if model.id == 0 || cx.slicer_caches.is_empty() {
+        return;
+    }
+    let col_map = t.columns.iter().zip(&model.columns).filter_map(|(file, col)| Some((file.id?, col.name.clone()))).collect();
+    cx.file_tables.insert(model.id, (model.name.clone(), col_map));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1283,6 +1327,12 @@ mod tests {
             legacy_formulas: vec![],
             pivot_charts: vec![],
             chart_budget: crate::chart::ChartReadBudget::new(),
+            file_tables: Default::default(),
+            slicer_caches: Default::default(),
+            sheet_slicer_defs: Default::default(),
+            sheet_slicer_frames: Default::default(),
+            pending_slicers: Default::default(),
+            table_slicer_limit_warned: false,
         }
     }
 
