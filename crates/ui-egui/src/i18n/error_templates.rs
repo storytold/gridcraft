@@ -165,6 +165,28 @@ mod tests {
         );
         assert_eq!(result, "There's a problem with this formula: Неожиданный элемент: end of formula");
     }
+
+    #[test]
+    fn external_formula_prefix_is_kept_with_a_legacy_detail() {
+        crate::i18n::set_test_catalog(&[("unexpected {token}", "Неожиданный элемент: {token}"), ("Double superscript", "Два верхних индекса")]);
+        static CATALOGS: &craft_i18n::Embedded = &[("ru", "", "\tThere's a problem with this formula:\tОшибка внешнего каталога\n")];
+        let (i18n, problems) = craft_i18n::I18n::new(CATALOGS, &["ru"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        for (detail, expected) in
+            [("unexpected end of formula", "Неожиданный элемент: end of formula"), ("Double superscript", "Два верхних индекса")]
+        {
+            let message = format!("There's a problem with this formula: {detail}");
+            assert_eq!(
+                crate::i18n::Language::Ru.tr_error_with(
+                    &message,
+                    |detail| crate::i18n::external::message_translation_in(&i18n, crate::i18n::Language::Ru, detail),
+                    |key| crate::i18n::external::exact_translation_in(&i18n, crate::i18n::Language::Ru, key)
+                ),
+                format!("Ошибка внешнего каталога {expected}")
+            );
+        }
+        crate::i18n::set_test_catalog(&[]);
+    }
 }
 
 #[cfg(test)]

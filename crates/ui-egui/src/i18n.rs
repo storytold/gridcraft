@@ -330,10 +330,19 @@ impl Language {
         external_message: impl Fn(&str) -> Option<String>,
         exact_external_translation: impl Fn(&str) -> Option<String>,
     ) -> String {
-        if let Some(external) = self.tr_error_external_with(message, external_message, exact_external_translation) {
+        if let Some(external) = self.tr_error_external_with(message, &external_message, &exact_external_translation) {
             return external;
         }
-        self.tr_error_legacy(message)
+        let message = normalized_error(message);
+        if let Some(detail) = message.strip_prefix("There's a problem with this formula: ")
+            && let Some(translated) = self.translation(detail).map(str::to_owned).or_else(|| error_templates::format_message(detail, self))
+        {
+            let prefix = exact_external_translation("There's a problem with this formula:")
+                .or_else(|| self.translation("There's a problem with this formula:").map(str::to_owned))
+                .unwrap_or_else(|| "There's a problem with this formula:".to_owned());
+            return format!("{prefix} {translated}");
+        }
+        self.tr_error_legacy(&message)
     }
 
     fn tr_error_external_with(
