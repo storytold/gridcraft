@@ -1432,14 +1432,25 @@ mod agent_autosave {
         let saved = std::fs::read(&outside).unwrap();
         app.ui.autosave = true;
         app.run("cell.set", json!({"cell": "A1", "input": "mine"})).unwrap();
+        app.agents = Some(agents(&dir, true, &folder));
+        // The agent's input is queued after the person's change, which stays theirs.
+        app.agent_seen = workbooks(&app);
         app.agent_input = gridcraft_engine::file_access::AutomationRoots::new(Some(&folder), Some(&folder)).unwrap();
         let ctx = egui::Context::default();
         make_autosave_batch_due(&mut app);
+        app.synthetic_pending = true;
         app.with_agent_input(|app| app.logic(&ctx));
         assert_eq!(std::fs::read(&outside).unwrap(), saved, "nothing is written while the agent's folders are in force");
         assert!(app.ui.autosave && app.message.is_none(), "the save waits: AutoSave stays on and says nothing");
-        app.agent_input = None;
-        app.logic(&ctx);
+        // The queue empties: `poll_agents` lets the input go during the pass, which still runs
+        // confined to the agent's folders, so the save still waits.
+        app.synthetic.clear();
+        app.synthetic_pending = false;
+        app.with_agent_input(|app| app.logic(&ctx));
+        assert!(app.agent_input.is_none(), "the pass let the agent's input go");
+        assert_eq!(std::fs::read(&outside).unwrap(), saved, "the pass that empties the queue is still confined");
+        assert!(app.ui.autosave && app.message.is_none(), "and AutoSave stays on");
+        app.with_agent_input(|app| app.logic(&ctx));
         assert_ne!(std::fs::read(&outside).unwrap(), saved, "a pass without the agent's input saves the person's change");
     }
 }

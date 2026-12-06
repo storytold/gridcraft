@@ -798,6 +798,8 @@ mod lifecycle_tests {
         app.run("file.new", serde_json::json!({})).unwrap();
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
         let front = app.session.active().unwrap().uid;
+        // A message is already on screen in front.
+        app.message = Some(("Open".into(), "That file could not be opened.".into()));
         // Its folder is gone: the save can't write the file.
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         let revision = app.session.documents().iter().find(|d| d.uid == first).unwrap().revision;
@@ -807,8 +809,9 @@ mod lifecycle_tests {
         assert!(!app.ui.autosave, "AutoSave is turned off");
         assert_eq!(app.session.active().map(|d| d.uid), Some(front), "the workbook in front stays in front");
         let (title, text) = app.message.clone().expect("the window in front says why");
-        assert_eq!(title, "AutoSave");
-        assert!(text.contains("book.xlsx"), "it names the workbook that failed: {text}");
+        assert_eq!(title, "Open", "the message already on screen stays");
+        assert!(text.starts_with("That file could not be opened."), "{text}");
+        assert!(text.contains("AutoSave was turned off because book.xlsx"), "it names the workbook that failed: {text}");
     }
 
     #[test]

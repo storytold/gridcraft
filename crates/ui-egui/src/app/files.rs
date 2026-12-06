@@ -167,13 +167,14 @@ impl SheetApp {
         }
         let (Some(back), Some(window)) = (self.session.active_window(), self.session.doc_window(uid)) else { return true };
         self.show_window(window);
+        let shown = self.message.take();
         let waiting = self.autosave_active_batch();
         // A failed save turned AutoSave off: it is said in the window in front, which shows the
         // switch off, rather than out of sight in the workbook's own window.
-        let failed = if self.ui.autosave { None } else { self.message.take() };
+        let failed = std::mem::replace(&mut self.message, shown);
         self.show_window(back);
-        if failed.is_some() {
-            self.message = failed;
+        if let Some((title, text)) = failed {
+            self.add_message(title, text);
         }
         waiting
     }
@@ -200,14 +201,15 @@ impl SheetApp {
 
     /// Whether saving the active workbook waits because the folders the save would run within are
     /// known not to hold its file: those of the agent that changed it (see [`Self::autosave_save`]),
-    /// which wait for the person's Save, else those of the agent whose queued input this pass
-    /// applies, which wait for a pass without it. A file that can't be checked is tried, so a
-    /// failure is said rather than waited on.
+    /// which wait for the person's Save, else those this pass runs confined to (an agent's queued
+    /// input, until the pass ends, also the one that empties the queue), which wait for a pass
+    /// without them. A file that can't be checked is tried, so a failure is said rather than
+    /// waited on.
     fn autosave_waits_for_scope(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(d) = self.session.active()
             && let Some(path) = d.path.as_deref()
-            && let Some(roots) = self.agent_changed.get(&d.uid).or(self.agent_input.as_ref())
+            && let Some(roots) = self.agent_changed.get(&d.uid).cloned().or_else(gridcraft_engine::file_access::current)
         {
             return roots.outside(path, gridcraft_engine::file_access::Access::Write);
         }
@@ -357,7 +359,15 @@ impl SheetApp {
     fn autosave_failed(&mut self, e: &str) {
         self.ui.autosave = false;
         let title = self.session.active().map(|d| d.display_title()).unwrap_or_else(|| "the workbook".into());
-        self.message = Some(("AutoSave".into(), format!("AutoSave was turned off because {title} could not be saved: {}", clean_error(e))));
+        self.add_message("AutoSave".into(), format!("AutoSave was turned off because {title} could not be saved: {}", clean_error(e)));
+    }
+
+    /// Shows a message without dropping one still on screen: the new text goes below it.
+    fn add_message(&mut self, title: String, text: String) {
+        self.message = Some(match self.message.take() {
+            Some((shown, before)) => (shown, format!("{before}\n\n{text}")),
+            None => (title, text),
+        });
     }
 
     /// Whether the active workbook has an .xlsx file AutoSave can write to.
