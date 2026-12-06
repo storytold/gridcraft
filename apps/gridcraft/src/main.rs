@@ -13,7 +13,7 @@
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-craft_wingman::host! {
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 mod app_dirs;
 #[cfg(target_os = "macos")]
 mod apple_events;
@@ -854,4 +854,4 @@ mod launch_separator_tests {
         assert!(!refusal_dialog(BuildFlavor::Stable, true, false), "only a nightly refusal explains itself in a box");
     }
 }
-} // wingman:host
+}} // wingman:host

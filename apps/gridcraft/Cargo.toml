@@ -11,7 +11,7 @@ description = "GridCraft desktop app"
 workspace = true
 
 [dependencies]
-craft-wingman.workspace = true
+craft-ai-agents.workspace = true
 gridcraft-engine = { workspace = true }
 gridcraft-ui-egui = { workspace = true }
 gridcraft-sandbox = { workspace = true }
@@ -23,7 +23,6 @@ image = { workspace = true }
 chrono = { workspace = true }
 
 [build-dependencies]
-craft-wingman.workspace = true
 # Icon + VERSIONINFO for gridcraft.exe; build.rs only uses it when the target is Windows.
 winresource = "0.1"
 

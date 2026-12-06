@@ -5,7 +5,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-craft_wingman::host! {
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 mod assets;
 mod bench;
 mod i18n_report;
@@ -258,4 +258,4 @@ fn cmd_ci() -> Result<(), String> {
     println!("\nCI summary: all {} steps passed ({})", done.len(), done.join(", "));
     Ok(())
 }
-} // wingman:host
+}} // wingman:host

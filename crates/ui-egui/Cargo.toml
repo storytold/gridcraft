@@ -9,7 +9,7 @@ description = "GridCraft egui frontend (Excel-style UI); swappable — nothing b
 workspace = true
 
 [dependencies]
-craft-wingman.workspace = true
+craft-ai-agents = { workspace = true, default-features = true }
 # The UI runtime that hosts this egui UI (`src/framework.rs`) and the framework dialogs, from the
 # one craft-libs revision every craft-libs dependency uses (see the root Cargo.toml).
 craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
@@ -46,9 +46,7 @@ epaint_default_fonts = { workspace = true }
 gridcraft-xlsx = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-craft-wingman = { workspace = true, features = ["panel"] }
 craft-update = { workspace = true }
-regex = { workspace = true }
 # Agents in the open window (`agents`): the ArtCraft Launcher's switch, the link host with its
 # control server, and the Agents page of File › Options.
 craft-automation = { workspace = true, features = ["agents", "ui"] }

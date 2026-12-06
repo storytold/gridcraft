@@ -11,11 +11,14 @@
 //! version the app answers `--version` with. Anything else than `stable`, empty or `nightly-v1`
 //! is a build error, so a typo cannot silently ship the wrong channel.
 
-craft_wingman::host! {
+#[path = "../../build-support/wingman.rs"]
+mod wingman_build;
+
 #[path = "src/build_channel.rs"]
 mod build_channel;
 
 fn main() {
+    wingman_build::main();
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=GRIDCRAFT_BUILD_CHANNEL");
     println!("cargo:rustc-check-cfg=cfg(gridcraft_nightly_v1)");
@@ -59,6 +62,11 @@ fn main() {
         .set("LegalCopyright", "Copyright (c) the GridCraft authors. MIT OR Apache-2.0.")
         .set("OriginalFilename", "gridcraft.exe")
         .set("InternalName", "gridcraft");
+    println!("cargo:rerun-if-env-changed=DEP_CRAFT_WINGMAN_EDITOR_ICON");
+    if let Ok(icon) = std::env::var("DEP_CRAFT_WINGMAN_EDITOR_ICON") {
+        println!("cargo:rerun-if-changed={icon}");
+        res.set_icon_with_id(&icon, "2");
+    }
     if nightly {
         // The Launcher compares the PE ProductVersion with the exact feed identity.
         res.set("ProductVersion", &built_version);
@@ -71,4 +79,3 @@ fn main() {
         println!("cargo:warning=gridcraft.exe built without icon/version resources: {e}");
     }
 }
-} // wingman:host

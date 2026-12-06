@@ -1764,47 +1764,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "craft-wingman"
-version = "0.1.0"
-source = "git+https://github.com/CommanderTurtle/craft-libs?rev=b05483da1d68e22bc0462163dfb6b9598fefe11d#b05483da1d68e22bc0462163dfb6b9598fefe11d"
-dependencies = [
- "base64 0.22.1",
- "craft-wingman-hosts",
- "craft-wingman-source",
- "egui",
- "egui_extras",
- "futures-util",
- "image",
- "open",
- "pulldown-cmark",
- "ratex-font",
- "ratex-layout",
- "ratex-parser",
- "ratex-types",
- "reqwest",
- "rmcp",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "tokio",
-]
-
-[[package]]
-name = "craft-wingman-hosts"
-version = "0.1.0"
-source = "git+https://github.com/CommanderTurtle/craft-libs?rev=b05483da1d68e22bc0462163dfb6b9598fefe11d#b05483da1d68e22bc0462163dfb6b9598fefe11d"
-
-[[package]]
-name = "craft-wingman-source"
-version = "0.1.0"
-source = "git+https://github.com/CommanderTurtle/craft-libs?rev=b05483da1d68e22bc0462163dfb6b9598fefe11d#b05483da1d68e22bc0462163dfb6b9598fefe11d"
-dependencies = [
- "craft-wingman-hosts",
- "junction",
- "sha2 0.11.1",
-]
-
-[[package]]
 name = "craft-winprint-gdi"
 version = "0.1.0"
 source = "git+https://github.com/storytold/winprint.rs?rev=64e7afd4d1483512385012c340ecaaaf0f3beb7f#64e7afd4d1483512385012c340ecaaaf0f3beb7f"
@@ -2280,7 +2239,6 @@ dependencies = [
  "ahash",
  "egui",
  "enum-map",
- "image",
  "itertools 0.15.0",
  "log",
  "profiling",
@@ -2696,21 +2654,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
-name = "futures"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3"
-dependencies = [
- "futures-channel",
- "futures-core",
- "futures-executor",
- "futures-io",
- "futures-sink",
- "futures-task",
- "futures-util",
-]
-
-[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2725,17 +2668,6 @@ name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
-
-[[package]]
-name = "futures-executor"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "031b47cf1a3c6cc8bc2fc76cd437f521619387907d469316e7c0bc278f1f5432"
-dependencies = [
- "futures-core",
- "futures-task",
- "futures-util",
-]
 
 [[package]]
 name = "futures-io"
@@ -2785,7 +2717,6 @@ version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
- "futures-channel",
  "futures-core",
  "futures-io",
  "futures-macro",
@@ -3030,13 +2961,13 @@ version = "0.20.0"
 dependencies = [
  "arboard",
  "chrono",
+ "craft-ai-agents",
  "craft-automation",
  "craft-control",
  "craft-nightly",
  "craft-print",
  "craft-ui",
  "craft-update",
- "craft-wingman",
  "eframe",
  "egui",
  "fmv-macos-events",
@@ -3061,7 +2992,7 @@ dependencies = [
 name = "gridcraft-calc"
 version = "0.20.0"
 dependencies = [
- "craft-wingman",
+ "craft-ai-agents",
  "gridcraft-core",
  "gridcraft-formula",
  "gridcraft-functions",
@@ -3122,9 +3053,9 @@ name = "gridcraft-engine"
 version = "0.20.0"
 dependencies = [
  "cap-std",
+ "craft-ai-agents",
  "craft-csv",
  "craft-gridcraft-format",
- "craft-wingman",
  "getrandom 0.4.3",
  "gridcraft-calc",
  "gridcraft-chart",
@@ -3151,7 +3082,7 @@ dependencies = [
 name = "gridcraft-formula"
 version = "0.20.0"
 dependencies = [
- "craft-wingman",
+ "craft-ai-agents",
  "gridcraft-core",
  "serde",
  "thiserror 2.0.21",
@@ -3193,7 +3124,7 @@ dependencies = [
 name = "gridcraft-model"
 version = "0.20.0"
 dependencies = [
- "craft-wingman",
+ "craft-ai-agents",
  "gridcraft-core",
  "gridcraft-formula",
  "gridcraft-math",
@@ -3238,6 +3169,7 @@ dependencies = [
 name = "gridcraft-ui-egui"
 version = "0.20.0"
 dependencies = [
+ "craft-ai-agents",
  "craft-automation",
  "craft-behavior",
  "craft-control",
@@ -3248,7 +3180,6 @@ dependencies = [
  "craft-ui",
  "craft-update",
  "craft-window",
- "craft-wingman",
  "egui",
  "egui_extras",
  "egui_kittest",
@@ -3258,7 +3189,6 @@ dependencies = [
  "gridcraft-xlsx",
  "image",
  "log",
- "regex",
  "serde",
  "serde_json",
  "skrifa 0.44.0",
@@ -3896,8 +3826,6 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.1",
- "serde",
- "serde_core",
 ]
 
 [[package]]
@@ -3990,41 +3918,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
-name = "jiff"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f"
-dependencies = [
- "jiff-core",
- "jiff-static",
- "log",
- "portable-atomic",
- "portable-atomic-util",
- "serde_core",
-]
-
-[[package]]
-name = "jiff-core"
-version = "1.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d44c923edf2bf456a982253f1a9ee1f6e89e421dffd0065d9b9a581da0def58f"
-dependencies = [
- "log",
-]
-
-[[package]]
-name = "jiff-static"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4996f71e569e3a3e32b925c28ef8f0027dc30bb1d594b33eeda409eea185f5c8"
-dependencies = [
- "jiff-core",
- "proc-macro2",
- "quote",
- "syn 3.0.6",
-]
-
-[[package]]
 name = "jni"
 version = "0.22.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4101,16 +3994,6 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "junction"
-version = "2.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cde48f36530cbd91b65f050101e6c056d6eb743cea2a8f0f19beef69c6742ff8"
-dependencies = [
- "scopeguard",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5548,35 +5431,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "process-wrap"
-version = "10.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89291549ac1d51b93677833a3de18d4ad0bc97b25cbea8a7b3dc5377c3990dab"
-dependencies = [
- "futures",
- "indexmap",
- "nix",
- "tokio",
- "tracing",
- "windows",
-]
-
-[[package]]
 name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
-
-[[package]]
-name = "pulldown-cmark"
-version = "0.13.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
-dependencies = [
- "bitflags 2.13.2",
- "memchr",
- "unicase",
-]
 
 [[package]]
 name = "pxfm"
@@ -5976,14 +5834,12 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
- "tokio-util",
  "tower",
  "tower-http",
  "tower-service",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasm-streams",
  "web-sys",
 ]
 
@@ -6050,36 +5906,6 @@ dependencies = [
  "libc",
  "untrusted 0.9.0",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "rmcp"
-version = "3.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc4fa9a7558c480e1817c0f02e9a73782001ac1f47fb9d26cc073915963282ea"
-dependencies = [
- "base64 0.23.1",
- "bytes",
- "futures",
- "http",
- "indexmap",
- "jiff",
- "libc",
- "percent-encoding",
- "pin-project-lite",
- "process-wrap",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "sse-stream",
- "thiserror 2.0.21",
- "tokio",
- "tokio-stream",
- "tokio-util",
- "tracing",
- "unicode-general-category",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -6842,19 +6668,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sse-stream"
-version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c25ac7aff0abd1dbc474536e40416e1102c7dd9bfba0b9861c6d357f835dcfb4"
-dependencies = [
- "bytes",
- "futures-util",
- "http-body",
- "http-body-util",
- "pin-project-lite",
-]
-
-[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7232,21 +7045,8 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
- "signal-hook-registry",
  "socket2",
- "tokio-macros",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "tokio-macros"
-version = "2.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.6",
 ]
 
 [[package]]
@@ -7256,17 +7056,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
 dependencies = [
  "rustls",
- "tokio",
-]
-
-[[package]]
-name = "tokio-stream"
-version = "0.1.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a3d06f0b082ba57c26b79407372e57cf2a1e28124f78e9479fe80322cf53420b"
-dependencies = [
- "futures-core",
- "pin-project-lite",
  "tokio",
 ]
 
@@ -7469,12 +7258,6 @@ dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "unicase"
-version = "2.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-bidi"
@@ -7780,19 +7563,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23f0c9c52aa7cd7d77769a4cfe2a9adb1b331f489a41d912ce14513d5ab995c6"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "wasm-streams"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d1ec4f6517c9e11ae630e200b2b65d193279042e28edd4a2cda233e46670bbb"
-dependencies = [
- "futures-util",
- "js-sys",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]
@@ -8697,7 +8467,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xtask"
 version = "0.20.0"
 dependencies = [
- "craft-wingman",
+ "craft-ai-agents",
  "gridcraft-engine",
  "serde_json",
  "syn 2.0.119",

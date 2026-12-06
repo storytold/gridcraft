@@ -16,7 +16,7 @@ default = ["engine"]
 engine = ["dep:gridcraft-engine", "dep:syn"]
 
 [dependencies]
-craft-wingman.workspace = true
+craft-ai-agents.workspace = true
 serde_json = { workspace = true }
 gridcraft-engine = { workspace = true, optional = true }
 syn = { version = "2", features = ["full", "visit"], optional = true }
