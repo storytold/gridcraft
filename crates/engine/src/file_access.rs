@@ -245,10 +245,21 @@ pub(crate) fn open_read(path: &str) -> Result<std::fs::File, String> {
             root.dir.open(relative).map(cap_std::fs::File::into_std)
         }
         None => {
+            // Checked before opening: opening a FIFO nobody writes to blocks the calling (GUI)
+            // thread. The open itself is non-blocking where the platform's flag is known, so a FIFO
+            // swapped in after this check cannot block it either; the caller checks the handle.
             if !std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?.is_file() {
                 return Err(format!("{path}: only regular files can be opened"));
             }
-            std::fs::File::open(path)
+            match crate::io::open_nonblocking(Path::new(path)) {
+                // A conflicting lease (Samba, NFS) refuses a non-blocking open until its holder lets
+                // go. A plain (blocking) retry would wait on a FIFO swapped in meanwhile, so report
+                // it instead: the refused open has asked the holder to let go, and a later open succeeds.
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    return Err(format!("{path}: another program is using this file; try again"));
+                }
+                r => r,
+            }
         }
     };
     result.map_err(|e| format!("{path}: {e}"))
