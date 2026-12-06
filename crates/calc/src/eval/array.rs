@@ -217,15 +217,12 @@ fn concat_arrays(x: &Value, y: &Value, sys: gridcraft_core::DateSystem, budget: 
 }
 
 fn binary_scalar(op: BinOp, a: &Value, b: &Value, sys: gridcraft_core::DateSystem) -> Value {
-    if let Value::Error(e) = a {
-        return Value::Error(*e);
-    }
-    if let Value::Error(e) = b {
-        return Value::Error(*e);
-    }
-    let num = |f: fn(f64, f64) -> Value| match (a.to_number_in(sys), b.to_number_in(sys)) {
-        (Ok(x), Ok(y)) => f(x, y),
-        (Err(e), _) | (_, Err(e)) => Value::Error(e),
+    let num = |f: fn(f64, f64) -> Value| match a.to_number_in(sys) {
+        Err(e) => Value::Error(e),
+        Ok(x) => match b.to_number_in(sys) {
+            Err(e) => Value::Error(e),
+            Ok(y) => f(x, y),
+        },
     };
     use std::cmp::Ordering::*;
     match op {
@@ -242,16 +239,40 @@ fn binary_scalar(op: BinOp, a: &Value, b: &Value, sys: gridcraft_core::DateSyste
                 Value::number(x.powf(y))
             }
         }),
-        BinOp::Concat => match (a.to_text(), b.to_text()) {
-            (Ok(x), Ok(y)) => Value::text(gridcraft_core::cap_text(x + &y)),
-            (Err(e), _) | (_, Err(e)) => Value::Error(e),
-        },
-        BinOp::Eq => Value::Bool(compare(a, b) == Equal),
-        BinOp::Ne => Value::Bool(compare(a, b) != Equal),
-        BinOp::Lt => Value::Bool(compare(a, b) == Less),
-        BinOp::Gt => Value::Bool(compare(a, b) == Greater),
-        BinOp::Le => Value::Bool(compare(a, b) != Greater),
-        BinOp::Ge => Value::Bool(compare(a, b) != Less),
+        BinOp::Concat => {
+            // Text coercion cannot fail, so avoid copying the left text when the right is an error.
+            if let (Value::Text(_), Value::Error(e)) = (a, b) {
+                return Value::Error(*e);
+            }
+            match a.to_text() {
+                Err(e) => Value::Error(e),
+                Ok(x) => match b.to_text() {
+                    Err(e) => Value::Error(e),
+                    Ok(y) => Value::text(gridcraft_core::cap_text(x + &y)),
+                },
+            }
+        }
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {
+            if let Value::Error(e) = a {
+                return Value::Error(*e);
+            }
+            if let Value::Error(e) = b {
+                return Value::Error(*e);
+            }
+            let ord = compare(a, b);
+            let matched = match op {
+                BinOp::Eq => ord == Equal,
+                BinOp::Ne => ord != Equal,
+                BinOp::Lt => ord == Less,
+                BinOp::Gt => ord == Greater,
+                BinOp::Le => ord != Greater,
+                BinOp::Ge => ord != Less,
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Pow | BinOp::Concat | BinOp::Range | BinOp::Union | BinOp::Intersect => {
+                    false
+                }
+            };
+            Value::Bool(matched)
+        }
         BinOp::Range | BinOp::Union | BinOp::Intersect => Value::Error(CellError::Value),
     }
 }
@@ -286,6 +307,22 @@ mod tests {
         // Through the operator, a small result is unaffected.
         let r = super::binary_values(BinOp::Concat, &col, &Value::text("a"), sys);
         assert!(matches!(&r, Value::Array(a) if a.data.first() == Some(&Value::text("0a"))), "{r:?}");
+    }
+
+    #[test]
+    fn concat_propagates_errors_per_cell_with_left_precedence() {
+        let sys = gridcraft_core::DateSystem::default();
+        let concat = |a: &Value, b: &Value| super::binary_values(BinOp::Concat, a, b, sys);
+        let text = Value::text("item");
+        let left_error = Value::Error(CellError::Ref);
+        let right_error = Value::Error(CellError::NA);
+        assert_eq!(concat(&text, &right_error), right_error);
+        assert_eq!(concat(&left_error, &right_error), left_error);
+
+        let right = Value::from(Array::column(vec![right_error.clone(), Value::Number(2.0)]));
+        assert_eq!(concat(&text, &right), Value::from(Array::column(vec![right_error.clone(), Value::text("item2")])));
+        let left = Value::from(Array::column(vec![left_error.clone(), text]));
+        assert_eq!(concat(&left, &right_error), Value::from(Array::column(vec![left_error, right_error.clone()])));
     }
 
     #[test]
