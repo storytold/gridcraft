@@ -19,6 +19,9 @@ pub fn active_pivot(app: &SheetApp) -> Option<String> {
 
 /// Draws the PivotTable Fields pane: add/remove fields, move them between areas, sort/group/value settings, refresh, calculated field and report layout.
 pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+    if app.session.field_list_hidden {
+        return;
+    }
     let Some(name) = active_pivot(app) else { return };
     let t = Tokens::get(ui.ctx());
     let lang = i18n::current(ui.ctx());
@@ -32,7 +35,15 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     }
     let Some((_, info)) = app.grid.pivot_fields.clone() else { return };
     egui::Panel::right("pivot_pane").default_size(280.0).resizable(true).frame(egui::Frame::NONE.fill(t.ribbon).inner_margin(10)).show(ui, |ui| {
-        ui.label(egui::RichText::new(lang.tr("PivotTable Fields")).font(theme::ui_bold(15.0)));
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(lang.tr("PivotTable Fields")).font(theme::ui_bold(15.0)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Excel's pane closes from its corner; Field List (right-click, or PivotTable Analyze) shows it again.
+                if crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Close", vec2(22.0, 22.0)).clicked() {
+                    app.run_or_alert("pivot.fieldList", json!({"on": false}));
+                }
+            });
+        });
         ui.label(egui::RichText::new(lang.tr("Choose fields to add to report:")).small().color(t.text_dim));
         ui.add_space(4.0);
         let fields = info["fields"].as_array().cloned().unwrap_or_default();

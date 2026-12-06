@@ -171,6 +171,11 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                 items.insert(i + 1, ("-", ""));
                 items.insert(i + 2, ("Show Details", "pivot.showDetails"));
             }
+            // In a PivotTable report Excel's cell menu shows or hides the PivotTable Fields pane.
+            if crate::pivot_pane::active_pivot(app).is_some() {
+                items.push(("-", ""));
+                items.push((if app.session.field_list_hidden { "Show Field List" } else { "Hide Field List" }, "pivot.fieldList"));
+            }
             let lang = crate::i18n::current(ui.ctx());
             for (label, id) in items {
                 if label == "-" {
@@ -558,6 +563,11 @@ pub(super) fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool)
             };
             if let Some(item) = insert_copied {
                 items.insert(5, item);
+            }
+            // In a PivotTable report Excel's cell menu shows or hides the PivotTable Fields pane.
+            if crate::pivot_pane::active_pivot(app).is_some() {
+                items.push(("-", ""));
+                items.push((if app.session.field_list_hidden { "Show Field List" } else { "Hide Field List" }, "pivot.fieldList"));
             }
             let lang = crate::i18n::current(ui.ctx());
             for (label, id) in items {
