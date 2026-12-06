@@ -336,9 +336,13 @@ fn field_ref(cx: &mut Ctx<'_>, cache: &CacheIn, i: usize) -> Option<(String, Piv
         return None;
     }
     match &f.group {
-        Some((base, by, _)) => {
+        Some((base, by, group_items)) => {
             let by = match by {
                 Some(b) => *b,
+                // An automatically grouped date field keeps only `<fieldGroup par="…"/>`: its Years,
+                // Quarters and Months levels are separate cache fields that point back to it with
+                // `base` (#5139). It has no grouping of its own, so it is the plain dates level.
+                None if f.database && base.is_none() && group_items.is_empty() => PivotDateGroup::None,
                 None => {
                     cx.warn(format!("PivotTable grouping of \"{}\" is not supported; the field is ungrouped", f.name));
                     PivotDateGroup::None
