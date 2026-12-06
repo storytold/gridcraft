@@ -77,6 +77,20 @@ fn repeated_empty_dynamic_spill_child_replaces_cached_value() {
 }
 
 #[test]
+fn dynamic_spill_child_before_anchor_is_owned_by_spill() {
+    let source = super::minimal(
+        r#"<sheetData><row r="1"><c r="B1"><v>43</v></c><c r="A1" cm="1"><f t="array" ref="A1:B1">'[Source.xlsx]Sheet1'!A1:B1</f><v>42</v></c></row></sheetData>"#,
+        &[],
+        "",
+        "",
+    );
+    let (wb, _) = read_xlsx(&source).unwrap();
+    let sh = wb.sheet(0).unwrap();
+    assert_eq!(sh.spill.get(&at("B1")), Some(&Value::Number(43.0)));
+    assert!(sh.cell(at("B1")).is_none_or(|cell| cell.value.is_empty()));
+}
+
+#[test]
 fn nonspilling_formulas_preserve_array_evaluation_and_metadata() {
     let mut wb = Workbook::new();
     let data = wb.sheet_mut(0).unwrap();

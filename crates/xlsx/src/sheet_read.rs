@@ -1,6 +1,6 @@
 //! Reading worksheet parts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use craft_xlsx::{
@@ -60,6 +60,8 @@ struct RowState {
     /// The cell being read lost its shared formula to a copy limit: its cached value is kept, even
     /// inside an array range (where a formula's cached values otherwise give way to the spill).
     shared_copy_refused: bool,
+    /// Cells whose cached values were retained because their shared formula exceeded the copy budget.
+    retained_shared: HashSet<CellRef>,
     /// Cells and row properties read again where one was already read (see `read_craft_row`).
     repeated: u64,
     /// Cells placed out of column order or in another row's element.
@@ -133,6 +135,40 @@ fn record_python_spill(st: &mut RowState, sheet: &mut Sheet, pos: CellRef) {
     let Some(r) = st.dynamic.iter().rev().find(|r| r.start == pos).copied() else { return };
     if r.count() > 1 && r.count() <= gridcraft_model::python::MAX_RESULT_CELLS as u64 {
         sheet.spill_ranges.insert(pos, r);
+    }
+}
+
+fn reconcile_dynamic_spill_children(st: &RowState, sheet: &mut Sheet) {
+    if st.dynamic_checks > MAX_DYNAMIC_CHECKS {
+        return;
+    }
+    for &range in &st.dynamic {
+        let anchor = range.start;
+        if sheet.spill_ranges.get(&anchor) != Some(&range)
+            || !sheet.cells.get(anchor).and_then(|cell| cell.formula.as_ref()).is_some_and(|formula| formula.dynamic && formula.array.is_none())
+        {
+            continue;
+        }
+        let children: Vec<CellRef> = sheet
+            .cells
+            .iter_range(range)
+            .filter(|(pos, cell)| {
+                *pos != anchor
+                    && !st.retained_shared.contains(pos)
+                    && !sheet.cell_pictures.contains_key(pos)
+                    && cell.formula.is_none()
+                    && cell.py.is_none()
+                    && !cell.value.is_empty()
+            })
+            .map(|(pos, _)| pos)
+            .collect();
+        for pos in children {
+            if let Some(mut cell) = sheet.cells.remove(pos) {
+                let value = std::mem::replace(&mut cell.value, Value::Empty);
+                sheet.cells.set(pos, cell);
+                sheet.spill.insert(pos, value);
+            }
+        }
     }
 }
 
@@ -274,6 +310,7 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     for w in new_warnings {
         cx.warn(w);
     }
+    reconcile_dynamic_spill_children(&st, &mut sheet);
     settle_python_spills_past_budget(&st, &mut sheet);
     warn_row_state(cx, name, &st);
 
@@ -919,6 +956,7 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
         picture
     });
     if let Some(picture) = picture {
+        st.retained_shared.remove(&pos);
         if c.formula.is_some() {
             cx.warn("formula-generated cell pictures were imported as static pictures; their formulas were not retained");
         }
@@ -929,6 +967,11 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
     let dynamic = c.cell_metadata.is_some();
     st.shared_copy_refused = false;
     let formula = c.formula.as_ref().and_then(|f| read_craft_formula(cx, st, f, pos, dynamic));
+    if st.shared_copy_refused {
+        st.retained_shared.insert(pos);
+    } else {
+        st.retained_shared.remove(&pos);
+    }
     let py = match (&formula, &c.formula) {
         (Some(fm), Some(f)) => crate::python_part::cell_code(&mut cx.python, fm, &f.text),
         _ => crate::python_part::PyFormula::Not,
