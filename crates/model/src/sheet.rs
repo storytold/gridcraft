@@ -114,6 +114,9 @@ pub struct Sheet {
     /// Frozen rows and columns (top/left).
     pub freeze: Option<(u32, u32)>,
     pub tab_color: Option<Color>,
+    /// Whether this worksheet is selected in a multi-tab group (`sheetView tabSelected="1"`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tab_selected: bool,
     pub visibility: Visibility,
     pub show_gridlines: bool,
     pub show_headings: bool,
@@ -206,6 +209,7 @@ impl Sheet {
             merges: vec![],
             freeze: None,
             tab_color: None,
+            tab_selected: false,
             visibility: Visibility::Visible,
             show_gridlines: true,
             show_outline_symbols: true,

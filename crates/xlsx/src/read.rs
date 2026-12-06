@@ -399,9 +399,25 @@ fn read_workbook_properties(cx: &mut Ctx<'_>, wb: &mut Workbook, xml: &El) {
 
 /// The single window modelled by GridCraft: prefer the first visible window,
 /// including the format's default visibility, and otherwise retain the first one.
-fn selected_workbook_view(workbook: &El) -> Option<&El> {
+fn normalize_sheet_group(sheets: &mut [Arc<Sheet>]) {
+    // A single selected tab is just the active sheet, not a multi-tab group.
+    if sheets.iter().filter(|s| s.tab_selected).count() <= 1 {
+        for sh in sheets {
+            if sh.tab_selected {
+                Arc::make_mut(sh).tab_selected = false;
+            }
+        }
+    }
+}
+
+fn selected_workbook_view(workbook: &El) -> Option<(u32, &El)> {
     let views = workbook.child("bookViews")?;
-    views.kids("workbookView").find(|view| view.attr("visibility").unwrap_or("visible") == "visible").or_else(|| views.child("workbookView"))
+    views
+        .kids("workbookView")
+        .enumerate()
+        .find(|(_, view)| view.attr("visibility").unwrap_or("visible") == "visible")
+        .or_else(|| views.kids("workbookView").enumerate().next())
+        .map(|(i, v)| (i as u32, v))
 }
 
 pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(Workbook, ReadReport), IoError> {
@@ -466,7 +482,10 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     }
 
     read_workbook_properties(&mut cx, &mut wb, &wb_xml);
-    let view_el = selected_workbook_view(&wb_xml);
+    let (view_id, view_el) = match selected_workbook_view(&wb_xml) {
+        Some((id, v)) => (id, Some(v)),
+        None => (0, None),
+    };
     let active_tab = view_el.and_then(|v| v.attr_u32("activeTab")).unwrap_or(0) as usize;
     if let Some(v) = view_el {
         // The window's display settings (Excel's "Display options for this workbook").
@@ -516,7 +535,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         }
         let name = names.unique(&name, i);
         cx.legacy_formulas.clear();
-        let (mut sheet, read_controls) = match crate::sheet_read::read_sheet(&mut cx, &rel.target, &name) {
+        let (mut sheet, read_controls) = match crate::sheet_read::read_sheet(&mut cx, &rel.target, &name, view_id) {
             Ok(s) => s,
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
             Err(e) => {
@@ -552,6 +571,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         wb.sheets.push(Arc::new(Sheet::new("Sheet1")));
     }
     wb.set_active_sheet(file_to_model.get(active_tab).copied().flatten().unwrap_or(0));
+    normalize_sheet_group(&mut wb.sheets);
     // PivotChart series whose references don't hold their cached points plot the cache.
     crate::chart::plot_pivot_caches(&mut wb, &cx.pivot_charts);
 

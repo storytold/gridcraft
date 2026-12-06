@@ -577,9 +577,11 @@ fn write_sheets(
     let mut sheets_xml = String::new();
     let any_visible = wb.sheets.iter().any(|s| s.visibility == Visibility::Visible);
     let mut ids = crate::passthrough::SheetIds::new(wb, &kept);
+    let group_active = wb.sheets.get(active).is_some_and(|s| s.tab_selected);
     for (i, sheet) in wb.sheets.iter().enumerate() {
         sheets_xml.push_str(&kept.sheet_entries(i, false, &mut ids));
-        let (xml, mut rels) = crate::sheet_write::write_sheet(wb, i, i == active, out);
+        let selected = i == active || (group_active && sheet.tab_selected && sheet.visibility == Visibility::Visible);
+        let (xml, mut rels) = crate::sheet_write::write_sheet(wb, i, selected, out);
         pivots.add_sheet(wb, i, out, &mut rels);
         let name = format!("xl/worksheets/sheet{}.xml", i + 1);
         out.part(&name, Some(CT_WORKSHEET), xml.into_bytes());
