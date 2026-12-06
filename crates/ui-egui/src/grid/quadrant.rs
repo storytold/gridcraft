@@ -521,23 +521,25 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
         let pos = rotated_text_pos(*rect, galley.size(), angle, halign, st.align.v, pad, indent);
         paint_rotated_galley(&cp, pos, galley, color, angle, bold_dx(font.size));
     } else {
-        // The RTL pass reflects text around its ink bounds. For unwrapped cells at the new
-        // worksheet density, cancel the ink's offset from the layout box before reflection:
-        // bearings and combining marks must not move the cell's logical alignment anchor.
-        // Keep the old reflection on compact-platform worksheets and for non-cell shapes.
-        let text_x = if geo.rtl && super::DISPLAY_SCALE == 1.0 && galley.mesh_bounds.is_finite() {
-            let ink = galley.mesh_bounds;
-            let layout = galley.rect;
-            x + (layout.left() + layout.right()) - (ink.left() + ink.right())
-        } else {
-            x
-        };
+        let text_x = unwrapped_cell_text_x(x, &galley, geo.rtl);
         paint_cell_galley(&cp, pos2(text_x, y), galley.clone(), color, bold_dx(font.size));
     }
     paint_text_decorations(
         &cp,
         TextDecoration { x, y: y + text_top, width: w, height: text_height, color, underline: st.font.underline, strike: st.font.strike },
     );
+}
+
+/// Cancel the RTL paint pass's ink offset so it reflects the logical alignment box.
+/// Compact-platform worksheets keep their existing reflection.
+fn unwrapped_cell_text_x(x: f32, galley: &egui::Galley, rtl: bool) -> f32 {
+    if rtl && super::DISPLAY_SCALE == 1.0 && galley.mesh_bounds.is_finite() {
+        let ink = galley.mesh_bounds;
+        let layout = galley.rect;
+        x + (layout.left() + layout.right()) - (ink.left() + ink.right())
+    } else {
+        x
+    }
 }
 
 /// Paints rotated cell text; `bold_dx` > 0 first paints it that far along the text's own
