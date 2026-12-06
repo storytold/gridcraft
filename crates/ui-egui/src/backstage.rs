@@ -24,7 +24,7 @@ mod options;
 mod print;
 
 use options::{options, platform};
-use print::print;
+use print::{preview_pane, print};
 
 /// Width of the navigation column.
 const NAV_W: f32 = 196.0;
@@ -121,6 +121,28 @@ impl PrintScope {
             PrintScope::Selection => "Print Selection",
         }
     }
+
+    /// Its name under File › Export › Create PDF › Publish What.
+    fn publish_label(self) -> &'static str {
+        match self {
+            PrintScope::ActiveSheets => "Active Sheet",
+            PrintScope::EntireWorkbook => "Entire Workbook",
+            PrintScope::Selection => "Selection",
+        }
+    }
+
+    /// The `file.printPreview` / `file.print` / `file.exportPdf` parameters that lay out this
+    /// scope's pages: the active sheet or every visible one, and the selected range for
+    /// [`PrintScope::Selection`] (the active sheet's selected areas, as A1 text).
+    fn params(self, app: &SheetApp) -> Json {
+        let mut params = json!({"sheets": if self == PrintScope::EntireWorkbook { "all" } else { "active" }});
+        if self == PrintScope::Selection
+            && let Some(d) = app.session.active()
+        {
+            params["range"] = json!(d.selection.a1());
+        }
+        params
+    }
 }
 
 /// Document properties shown on the Info page: (`file.properties` key, label).
@@ -149,11 +171,22 @@ pub struct Backstage {
     preview_page: usize,
     /// Print: the preview for (document, revision, scope, the selection when it is the scope, fit to page).
     preview: Option<(PreviewKey, Json)>,
+    /// Export › Create PDF: what it publishes ("Publish What"), chosen apart from Print's.
+    pub publish: PrintScope,
+    /// Export › Create PDF: the previewed page (0-based).
+    export_page: usize,
+    /// Export › Create PDF: the pages it would export, or why they couldn't be laid out.
+    export_preview: Option<(ExportKey, Result<Vec<Json>, String>)>,
     /// Save As: the chosen file type (an extension from [`SAVE_TYPES`]).
     pub save_format: &'static str,
     /// Home and Open: when the recent workbooks were last changed.
     recent: RecentFiles,
 }
+
+/// What the Create PDF preview was laid out for: (document, revision, active sheet, the
+/// `file.exportPdf` parameters). The active sheet is part of it because Create PDF exports that
+/// sheet, and a workbook's revision does not change when another sheet is activated.
+type ExportKey = (u64, u64, usize, Json);
 
 /// Save As file types: (extension, label). The first is the workbook itself; the others are
 /// exports that leave the workbook's own file and unsaved state alone.
@@ -170,6 +203,9 @@ impl Backstage {
             fit_to_page: false,
             preview_page: 0,
             preview: None,
+            publish: PrintScope::ActiveSheets,
+            export_page: 0,
+            export_preview: None,
             save_format: "xlsx",
             recent: RecentFiles::default(),
         }
@@ -250,7 +286,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                     Page::Info => info(app, ui, &mut bs),
                     Page::SaveAs => save_as(app, ui, &mut bs, &mut out),
                     Page::Print => print(app, ui, &mut bs, &mut out),
-                    Page::Export => export(app, ui, &mut out),
+                    Page::Export => export(app, ui, &mut bs, &mut out),
                     Page::Options => options(app, ui),
                     Page::Account => account(app, ui),
                 }
@@ -547,11 +583,13 @@ fn action_row(ui: &mut Ui, icon: Icon, title: &str, detail: &str) -> egui::Respo
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 56.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     let p = ui.painter();
-    if resp.hovered() {
+    // A disabled row (Create PDF with nothing to export) is drawn dimmed and doesn't highlight.
+    let ink = if ui.is_enabled() { t.text } else { t.text_dim };
+    if ui.is_enabled() && resp.hovered() {
         p.rect_filled(rect, 4.0, t.hover);
     }
-    icons::paint(p, Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(24.0, 24.0)), icon, t.text);
-    p.text(pos2(rect.left() + 52.0, rect.center().y - 9.0), Align2::LEFT_CENTER, title, theme::ui_bold(13.5), t.text);
+    icons::paint(p, Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(24.0, 24.0)), icon, ink);
+    p.text(pos2(rect.left() + 52.0, rect.center().y - 9.0), Align2::LEFT_CENTER, title, theme::ui_bold(13.5), ink);
     p.text(pos2(rect.left() + 52.0, rect.center().y + 10.0), Align2::LEFT_CENTER, detail, theme::ui_font(12.0), t.text_dim);
     resp
 }
@@ -736,13 +774,50 @@ fn save_as(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcom
     dim(ui, lang.tr("A CSV file, web page or PDF is a copy: the workbook keeps its own file."));
 }
 
-fn export(app: &mut SheetApp, ui: &mut Ui, out: &mut Outcome) {
+/// File › Export. Create PDF publishes what "Publish What" names; beside it, its pages are
+/// previewed through `file.printPreview` with the parameters it exports with.
+/// `file.printPreview` lays pages out as `file.exportPdf` does, so the preview shows the pages
+/// the PDF will hold.
+fn export(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome) {
+    let t = Tokens::get(ui.ctx());
     let lang = app.ui.language;
-    if action_row(ui, Icon::Paper, lang.tr("Create PDF"), lang.tr("Save the sheet as a PDF document that keeps its page layout.")).clicked()
-        && export_as(app, "pdf")
-    {
+    let params = bs.publish.params(app);
+    refresh_export_preview(app, bs, params.clone());
+    // Create PDF is offered only when the preview has pages: with nothing to export, a layout
+    // error or no workbook open it would write nothing.
+    let can_export = matches!(bs.export_preview.as_ref(), Some((_, Ok(pages))) if !pages.is_empty());
+    let row = ui.add_enabled_ui(can_export, |ui| {
+        action_row(ui, Icon::Paper, lang.tr("Create PDF"), lang.tr("Save the sheet as a PDF document that keeps its page layout."))
+    });
+    if row.inner.clicked() && export_pdf(app, params) {
         out.close = true;
     }
+    ui.horizontal_top(|ui| {
+        // In line with the row's title, under its icon.
+        ui.add_space(52.0);
+        ui.vertical(|ui| {
+            ui.set_width(180.0);
+            ui.label(RichText::new(lang.tr("Publish What")).font(theme::ui_bold(12.5)).color(t.text));
+            ui.add_space(4.0);
+            for what in PrintScope::ALL {
+                if ui.radio(bs.publish == what, lang.tr(what.publish_label())).clicked() && bs.publish != what {
+                    bs.publish = what;
+                    bs.export_page = 0;
+                }
+            }
+        });
+        ui.add_space(16.0);
+        ui.vertical(|ui| {
+            match bs.export_preview.as_ref().map(|(_, pages)| pages) {
+                Some(Ok(pages)) => preview_pane(app, ui, pages, &mut bs.export_page, vec2(300.0, 380.0), lang.tr("Nothing to export.")),
+                // A layout error blocks the export, so it reads as one.
+                Some(Err(e)) => {
+                    ui.label(RichText::new(e.as_str()).font(theme::ui_font(12.5)).color(t.danger));
+                }
+                None => dim(ui, lang.tr("No workbook is open.")),
+            }
+        });
+    });
     ui.add_space(14.0);
     section(ui, lang, "Change File Type");
     for (fmt, icon, title, detail) in [
@@ -755,14 +830,65 @@ fn export(app: &mut SheetApp, ui: &mut Ui, out: &mut Outcome) {
     }
 }
 
+/// Lays out Create PDF's pages for `params` again only when the document, its revision, its
+/// active sheet or `params` changed since the last frame; with no workbook open there is no
+/// preview.
+fn refresh_export_preview(app: &mut SheetApp, bs: &mut Backstage, params: Json) {
+    let Some(key) = app.session.active().map(|d| (d.uid, d.revision, d.wb.active_sheet(), params)) else {
+        bs.export_preview = None;
+        bs.export_page = 0;
+        return;
+    };
+    if bs.export_preview.as_ref().is_some_and(|(k, _)| *k == key) {
+        return;
+    }
+    // Another workbook, sheet or parameters start at the first page; an edit (a new revision)
+    // keeps the page being looked at, clamped to the new page count.
+    if !bs.export_preview.as_ref().is_some_and(|(k, _)| k.0 == key.0 && k.2 == key.2 && k.3 == key.3) {
+        bs.export_page = 0;
+    }
+    let pages = app
+        .session
+        .run("file.printPreview", key.3.clone())
+        .map_err(|e| crate::clean_error(&e))
+        .map(|r| r.get("pageList").and_then(Json::as_array).cloned().unwrap_or_default());
+    bs.export_preview = Some((key, pages));
+}
+
+/// Create PDF: writes `file.exportPdf` with `params` through the save picker on the desktop, or
+/// hands it to the browser as a download on the web. Returns whether a file was written or
+/// handed over; a failure shows its message.
+fn export_pdf(app: &mut SheetApp, params: Json) -> bool {
+    if !app.commit_edit(0, 0, false, false) {
+        return false;
+    }
+    if app.services.pick_save.is_some() {
+        return app.export_pdf_with_picker(params);
+    }
+    if app.services.download.is_none() {
+        app.message = Some(("GridCraft".into(), "Exporting needs a file picker, which this window doesn't have.".into()));
+        return false;
+    }
+    // Without a path the PDF comes back as bytes, which `SheetApp::run` hands to the browser.
+    match app.run("file.exportPdf", params) {
+        Ok(_) => true,
+        Err(e) => {
+            app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
+            false
+        }
+    }
+}
+
 /// Exports the active workbook as `pdf`, `csv` or `html`: through the save picker on the desktop,
 /// as a browser download on the web. Returns whether a file was written or handed over.
 pub fn export_as(app: &mut SheetApp, fmt: &str) -> bool {
+    if fmt == "pdf" {
+        return export_pdf(app, json!({}));
+    }
     if !app.commit_edit(0, 0, false, false) {
         return false;
     }
     let id = match fmt {
-        "pdf" => "file.exportPdf",
         "csv" => "file.exportCsv",
         "html" => "file.exportHtml",
         _ => return false,
@@ -784,16 +910,6 @@ pub fn export_as(app: &mut SheetApp, fmt: &str) -> bool {
     if app.services.download.is_none() {
         app.message = Some(("GridCraft".into(), "Exporting needs a file picker, which this window doesn't have.".into()));
         return false;
-    }
-    if fmt == "pdf" {
-        // Without a path the PDF comes back as bytes, which `SheetApp::run` hands to the browser.
-        return match app.run(id, json!({})) {
-            Ok(_) => true,
-            Err(e) => {
-                app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
-                false
-            }
-        };
     }
     app.store_view_state();
     match app.session.run("file.saveBytes", json!({"format": fmt})) {
