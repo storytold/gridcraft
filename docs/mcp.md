@@ -72,7 +72,8 @@ Get `gridcraft-cli` one of two ways:
 folders that already exist, given as absolute paths: the agent may open files from the read folder
 and save only into the write folder (one folder for both is fine; see
 [folder access](#restrict-file-access-to-a-folder)). Without root options it opens and saves
-nothing except the `--in FILE` it names, which is opened before that applies.
+nothing except the `--in FILE` it names, which is opened before that applies; without a write
+root that file can't be saved either.
 
 ```json
 {
