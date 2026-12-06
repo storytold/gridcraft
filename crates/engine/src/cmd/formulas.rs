@@ -408,6 +408,11 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
         }
         None => None,
     };
+    let unchanged_rename = old.as_ref().is_some_and(|(old_name, old_scope)| {
+        !old_name.eq_ignore_ascii_case(&name)
+            && *old_scope == scope
+            && d.wb.names.iter().any(|n| n.name.eq_ignore_ascii_case(old_name) && n.scope == *old_scope && n.formula == refers)
+    });
     edit(s, |cx| {
         if let Some((old_name, old_scope)) = &old {
             // Formulas are renamed while the old name is still defined, so a chart series named
@@ -419,6 +424,9 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
         }
         cx.wb.names.retain(|n| !(n.name.eq_ignore_ascii_case(&name) && n.scope == scope));
         cx.wb.names.push(DefinedName { name: name.clone(), scope, formula: refers.clone(), comment: comment.clone(), hidden: false });
+        if unchanged_rename && let Some((old_name, old_scope)) = &old {
+            cx.spill_name_rename = Some((old_name.clone(), *old_scope, name.clone()));
+        }
         cx.structural = true;
         Ok(json!({"name": name, "refersTo": format!("={refers}")}))
     })

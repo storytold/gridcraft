@@ -455,6 +455,74 @@ fn inserting_row_preserves_stacked_external_spills_through_undo_redo() {
 }
 
 #[test]
+fn renaming_external_defined_name_preserves_its_saved_spill() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let d = s.doc_mut().unwrap();
+    let wb = Arc::make_mut(&mut d.wb);
+    wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalAlias".into(),
+        scope: None,
+        formula: "'[Source.xlsx]Sheet1'!$A$1:$B$1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    let sh = wb.sheet_mut(0).unwrap();
+    let anchor = CellRef::new(0, 0);
+    sh.cells.set(anchor, Cell { value: Value::Number(42.0), formula: Some(Arc::new(Formula::new("=ExternalAlias"))), ..Cell::default() });
+    sh.spill_ranges.insert(anchor, RangeRef::new(anchor, CellRef::new(0, 1)));
+    sh.spill.insert(CellRef::new(0, 1), Value::Number(43.0));
+    d.calc.rebuild(&d.wb);
+
+    s.execute("formulas.defineName", json!({
+        "oldName": "ExternalAlias", "name": "OtherAlias", "refersTo": "='[Source.xlsx]Sheet1'!$A$1:$B$1"
+    }))
+    .unwrap();
+    let value = |s: &Session| s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::new(0, 1));
+    assert_eq!(value(&s), Value::Number(43.0));
+    s.execute("formulas.defineName", json!({
+        "oldName": "OtherAlias", "name": "OtherAlias", "refersTo": "='[Other.xlsx]Sheet1'!$A$1:$B$1"
+    }))
+    .unwrap();
+    assert_eq!(value(&s), Value::Empty);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(value(&s), Value::Number(43.0));
+    s.execute("edit.redo", json!({})).unwrap();
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(value(&s), Value::Empty);
+}
+
+#[test]
+fn renaming_external_name_does_not_preserve_spill_if_new_name_changes_formula() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let d = s.doc_mut().unwrap();
+    let wb = Arc::make_mut(&mut d.wb);
+    wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalAlias".into(),
+        scope: None,
+        formula: "'[Source.xlsx]Sheet1'!$A$1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    let sh = wb.sheet_mut(0).unwrap();
+    let anchor = CellRef::new(0, 0);
+    sh.cells.set(
+        anchor,
+        Cell { value: Value::Number(42.0), formula: Some(Arc::new(Formula::new("=ExternalAlias+OtherAlias"))), ..Cell::default() },
+    );
+    sh.spill_ranges.insert(anchor, RangeRef::new(anchor, CellRef::new(0, 1)));
+    sh.spill.insert(CellRef::new(0, 1), Value::Number(43.0));
+    d.calc.rebuild(&d.wb);
+    s.execute("formulas.defineName", json!({
+        "oldName": "ExternalAlias", "name": "OtherAlias", "refersTo": "='[Source.xlsx]Sheet1'!$A$1"
+    }))
+    .unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::new(0, 1)), Value::Empty);
+}
+
+#[test]
 fn deleting_row_removes_deleted_external_spill_values() {
     let mut s = Session::new();
     s.new_workbook();

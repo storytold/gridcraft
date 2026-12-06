@@ -397,6 +397,7 @@ pub struct Ctx<'a> {
     pub edits: Vec<(String, gridcraft_formula::adjust::Edit)>,
     /// Line edits that also moved cached spill layouts.
     pub spill_line_edits: Vec<(usize, gridcraft_formula::adjust::Edit)>,
+    pub spill_name_rename: Option<(String, Option<usize>, String)>,
 }
 
 pub(crate) fn edit<R>(s: &mut Session, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<R> {
@@ -429,12 +430,15 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         protection_checked: false,
         edits: Vec::new(),
         spill_line_edits: Vec::new(),
+        spill_name_rename: None,
         rebuild_deps: false,
         grown: Vec::new(),
         entry: false,
     };
     let r = f(&mut ctx)?;
-    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, spill_line_edits, .. } = ctx;
+    let Ctx {
+        mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, spill_line_edits, spill_name_rename, ..
+    } = ctx;
     // Equations whose source changed (or that arrived without a layout, as from a paste) are
     // laid out here, so painting only ever reads the cache.
     wb.refresh_equations();
@@ -464,6 +468,9 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         eprintln!("commit: edit {:?}, {} changed", since(t0), changed.len());
     }
     if structural || recalc_all {
+        if let Some((old, scope, new)) = &spill_name_rename {
+            d.calc.rename_spill_name(&d.wb, &wb, old, *scope, new);
+        }
         for (sheet, edit) in &spill_line_edits {
             d.calc.remap_spill_anchors(|(si, cell)| {
                 if si == *sheet { sheet::map_range(RangeRef::cell(cell), edit).map(|range| (si, range.start)) } else { Some((si, cell)) }

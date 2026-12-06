@@ -470,6 +470,46 @@ impl Calc {
         self.local_spills = std::mem::take(&mut self.local_spills).into_iter().filter_map(&map).collect();
     }
 
+    /// Updates saved identities after an unchanged defined name is renamed.
+    pub fn rename_spill_name(&mut self, before: &Workbook, after: &Workbook, old: &str, scope: Option<usize>, new: &str) {
+        let old_folded = gridcraft_formula::fold_name(old);
+        let new_folded = gridcraft_formula::fold_name(new);
+        if before.names.iter().any(|name| gridcraft_formula::same_name(&name.name, new)) {
+            return;
+        }
+        let Some(definition) = before.names.iter().find(|name| name.scope == scope && gridcraft_formula::same_name(&name.name, old)) else { return };
+        if !after.names.iter().any(|name| name.scope == scope && gridcraft_formula::same_name(&name.name, new) && name.formula == definition.formula) {
+            return;
+        }
+        for (&(sheet, anchor), identity) in &mut self.external_spills {
+            if self.invalid_external_spills.contains(&(sheet, anchor))
+                || !identity.name_signature.iter().any(|(s, _, name, _)| *s == scope && name == &old_folded)
+                || identity.name_signature.iter().any(|(_, _, name, _)| name == &new_folded)
+            {
+                continue;
+            }
+            let mut traversal = ExternalReferenceTraversal::new(before);
+            let body = gridcraft_model::Formula::new(&definition.formula);
+            body.with_expr(|expr| traversal.inspect_expr(scope.unwrap_or(sheet), expr));
+            if traversal.name_signature.iter().any(|(s, _, name, _)| *s == scope && name == &old_folded) {
+                continue;
+            }
+            let old_formula = before.sheet(sheet).and_then(|sh| sh.cell(anchor)).and_then(|cell| cell.formula.as_ref());
+            if old_formula.and_then(|formula| external_spill_identity(before, sheet, formula)).as_ref() != Some(identity) {
+                continue;
+            }
+            if let Some(new_identity) = after
+                .sheet(sheet)
+                .filter(|sh| sh.spill_ranges.contains_key(&anchor))
+                .and_then(|sh| sh.cell(anchor))
+                .and_then(|cell| cell.formula.as_ref())
+                .and_then(|formula| external_spill_identity(after, sheet, formula))
+            {
+                *identity = new_identity;
+            }
+        }
+    }
+
     /// The circular references of a rebuilt workbook (after undo, redo or a rollback, which put
     /// back cells without calculating them), from the formulas whose cached value is `#CIRC!`:
     /// the listed cells still on a loop, and one cell of each loop none of them is on.
