@@ -471,7 +471,7 @@ fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut R
             drels.add_uri(crate::chartex::REL_CHARTEX, &format!("../charts/chartEx{n}.xml"))
         } else {
             let name = format!("xl/charts/chart{}.xml", out.charts);
-            match crate::passthrough::kept_chart(wb, sheet, ch) {
+            match crate::passthrough::kept_chart(wb, si, sheet, ch, &mut out.kept) {
                 // Unchanged since it was read: the original part, with what the model doesn't hold.
                 Some(k) => crate::passthrough::write_kept_chart(k, &name, &mut drels, out),
                 None => {

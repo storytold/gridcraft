@@ -552,11 +552,8 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         wb.sheets.push(Arc::new(Sheet::new("Sheet1")));
     }
     wb.set_active_sheet(file_to_model.get(active_tab).copied().flatten().unwrap_or(0));
-    // PivotChart series whose references don't hold their cached points plot the cache.
-    crate::chart::plot_pivot_caches(&mut wb, &cx.pivot_charts);
-
     // Defined names. Chartex parts refer to their data through hidden `_xlchart.*` names.
-    let mut chart_names: Vec<(String, String)> = vec![];
+    let mut chart_names = Vec::new();
     if let Some(dn) = wb_xml.child("definedNames") {
         for d in dn.kids("definedName") {
             let Some(name) = d.attr("name") else { continue };
@@ -573,7 +570,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
                 continue;
             }
             if lname.starts_with("_xlchart.") {
-                chart_names.push((lname, crate::fmla::from_file(&crate::chart::chart_ref_from_file(text))));
+                chart_names.push((lname, scope, crate::fmla::from_file(&crate::chart::chart_ref_from_file(text))));
                 continue;
             }
             if lname == "_xlnm.print_area" || lname == "_xlnm.print_titles" {
@@ -601,12 +598,16 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     }
 
     if !chart_names.is_empty() {
-        let resolve = |f: &mut String| {
-            if let Some((_, r)) = chart_names.iter().find(|(n, _)| f.eq_ignore_ascii_case(n)) {
-                *f = r.clone();
-            }
-        };
-        for sheet in wb.sheets.iter_mut().filter(|s| !s.charts.is_empty()) {
+        for (si, sheet) in wb.sheets.iter_mut().enumerate().filter(|(_, s)| !s.charts.is_empty()) {
+            let resolve = |f: &mut String| {
+                let workbook_name = f.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX);
+                let lookup = workbook_name.unwrap_or(f);
+                let find = |wanted| chart_names.iter().find(|(name, scope, _)| lookup.eq_ignore_ascii_case(name) && *scope == wanted);
+                let found = if workbook_name.is_some() { find(None) } else { find(Some(si)).or_else(|| find(None)) };
+                if let Some((_, _, range)) = found {
+                    *f = range.clone();
+                }
+            };
             for ch in Arc::make_mut(sheet).charts.iter_mut() {
                 for s in ch.series.iter_mut() {
                     resolve(&mut s.values);
@@ -616,6 +617,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             }
         }
     }
+
+    // Names and hidden chart-name references are ready before deciding which caches to plot.
+    crate::chart::plot_pivot_caches(&mut wb, &cx.pivot_charts);
 
     // Document properties.
     if let Some(r) = find_rel(&root_rels, "core-properties").cloned()

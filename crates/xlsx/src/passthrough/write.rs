@@ -19,6 +19,8 @@ pub struct KeptOut {
     /// only by id is written only when its cache is among them.
     pub(super) cache_ids: HashSet<u32>,
     patches: StylePatches,
+    /// One point budget for rechecking kept PivotChart caches throughout this save.
+    chart_cache_budget: Option<crate::chart::ChartReadBudget>,
 }
 
 impl KeptOut {
@@ -412,14 +414,39 @@ fn chart_sheet_usable(wb: &Workbook, p: &Preserved, s: &PreservedSheet, usable: 
 /// GridCraft's chart part: the chart is unchanged since it was read (moving or resizing it only
 /// changes the drawing, which GridCraft writes), every sheet the kept formulas name still exists
 /// under the same name (a rename or delete would leave them pointing at nothing), and the kept
-/// XML still parses. `None` means: write the chart from the model.
-pub fn kept_chart<'a>(wb: &Workbook, sheet: &'a Sheet, ch: &Chart) -> Option<&'a PreservedChart> {
+/// XML still parses. When its caches can be fully compared within the cache budget, a
+/// PivotChart's caches must also still match its live source cells: reopening stale caches
+/// would replace the edited data with literals. `None` means: write the chart from the model,
+/// with fresh caches. An incomplete comparison keeps the original XML.
+pub fn kept_chart<'a>(wb: &Workbook, si: usize, sheet: &'a Sheet, ch: &Chart, out: &mut KeptOut) -> Option<&'a PreservedChart> {
     let k = sheet.preserved.as_deref()?.charts.iter().find(|k| k.id == ch.id)?;
     if unplaced(ch) != k.chart || !k.parts.iter().any(|q| normalize(&q.name) == normalize(&k.part)) {
         return None;
     }
     let names: Vec<Vec<String>> = k.parts.iter().map(plotted_sheets).collect::<Option<_>>()?;
-    names.iter().flatten().all(|n| wb.sheets.iter().any(|w| same_sheet(&w.name, n))).then_some(k)
+    if !names.iter().flatten().all(|n| wb.sheets.iter().any(|w| same_sheet(&w.name, n))) {
+        return None;
+    }
+    if ch.pivot.is_some() {
+        let budget = out.chart_cache_budget.get_or_insert_with(crate::chart::ChartReadBudget::new);
+        if budget.exceeded {
+            return Some(k);
+        }
+        let part = k.parts.iter().find(|q| normalize(&q.name) == normalize(&k.part))?;
+        let root = xml::parse(&part.data).ok()?;
+        let (_, caches) = crate::chart::read_chart_with_budget(&root, budget)?;
+        // A shortened cache can appear stale only because it no longer covers its range.
+        // Keep the original when the bounded comparison could not read every cached point.
+        if budget.exceeded {
+            return Some(k);
+        }
+        let mut plotted = ch.clone();
+        crate::chart::plot_cached(wb, si, &mut plotted, &caches);
+        if plotted != *ch {
+            return None;
+        }
+    }
+    Some(k)
 }
 
 /// Writes a kept chart (see [`kept_chart`]): the chart part as `name` (the name GridCraft's writer
