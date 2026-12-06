@@ -11,6 +11,7 @@ pub enum FormulaLocale {
     En,
     Es,
     Pl,
+    It,
 }
 
 const SPANISH: &[(&str, &str)] = &[
@@ -32,6 +33,7 @@ const SPANISH: &[(&str, &str)] = &[
     ("FALSE", "FALSO"),
 ];
 
+mod it;
 mod pl;
 
 impl FormulaLocale {
@@ -41,14 +43,23 @@ impl FormulaLocale {
             Self::En => &[],
             Self::Es => SPANISH,
             Self::Pl => pl::FUNCTIONS,
+            Self::It => it::FUNCTIONS,
         }
     }
-    /// Localized error values, shown and accepted (Spanish keeps the English spellings).
+    /// Localized error values, shown and accepted.
     fn error_names(self) -> &'static [(CellError, &'static str)] {
-        if self == Self::Pl { pl::ERRORS } else { &[] }
+        match self {
+            Self::Pl => pl::ERRORS,
+            Self::It => it::ERRORS,
+            _ => &[],
+        }
     }
     fn table_items(self) -> &'static [(&'static str, &'static str)] {
-        if self == Self::Pl { pl::TABLE_ITEMS } else { &[] }
+        match self {
+            Self::Pl => pl::TABLE_ITEMS,
+            Self::It => it::TABLE_ITEMS,
+            _ => &[],
+        }
     }
     pub fn error_name(self, error: CellError) -> &'static str {
         self.error_names().iter().find(|(e, _)| *e == error).map(|(_, local)| *local).unwrap_or(error.as_str())
@@ -140,6 +151,7 @@ impl FormulaLocale {
             Self::En => ("TRUE", "FALSE"),
             Self::Es => ("VERDADERO", "FALSO"),
             Self::Pl => ("PRAWDA", "FAŁSZ"),
+            Self::It => ("VERO", "FALSO"),
         }
     }
     pub fn list_separator(self) -> char {
