@@ -65,7 +65,10 @@ pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
 /// agents use this window, off by default) with where the link stands, then the shared Agents page
 /// (Allow Agent Control and Control Port). With the flag the ArtCraft Launcher's switch decides and
 /// the shared page shows the folders and the closed-app choice instead. A change runs
-/// `options.agents`, which saves it where `gridcraft-cli mcp` reads it.
+/// `options.agents`, which saves it where `gridcraft-cli mcp` reads it. In a frame that applies
+/// input an agent sent (over the agent link or `--control`), the section ignores its own changes:
+/// an agent can't tick the consent or change the agent settings by clicking them (the command
+/// refuses confined requests too).
 #[cfg(not(target_arch = "wasm32"))]
 fn agents_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
     use craft_automation::agents::AgentSettings;
@@ -73,12 +76,13 @@ fn agents_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
     use craft_ui::patterns::preferences::SettingsDraft;
     const PAGE: &str = "integrations";
     let Some(agents) = app.agents.as_ref() else { return };
+    let agent_frame = gridcraft_engine::file_access::current().is_some();
     let (settings, status, mcp_flag, connect) = (agents.settings().clone(), agents.status().clone(), agents.mcp_flag(), agents.connect_agents());
     ui.add_space(18.0);
     section(ui, lang, "Agents");
     if !mcp_flag {
         let mut on = connect;
-        if ui.checkbox(&mut on, lang.tr("Let AI agents use this window")).changed() {
+        if ui.checkbox(&mut on, lang.tr("Let AI agents use this window")).changed() && !agent_frame {
             app.run_or_alert("options.agents", json!({"connectAgents": on}));
         }
         dim(ui, lang.tr("AI apps on this computer connect through `gridcraft-cli mcp` and open and save files only in the agent folders."));
@@ -104,7 +108,7 @@ fn agents_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
         return;
     }
     let out = AgentsPage::new(PAGE, &mut draft, &status).mcp_flag(mcp_flag).show(ui);
-    if !out.changed {
+    if !out.changed || agent_frame {
         return;
     }
     let Some(next) = draft.get::<AgentSettings>(PAGE).filter(|next| *next != settings) else { return };

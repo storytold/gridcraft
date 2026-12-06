@@ -1396,6 +1396,26 @@ mod agents {
         assert_eq!(saves.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing was saved");
     }
 
+    /// Frames that apply input an agent sent run confined to its folders (`with_agent_input`):
+    /// the consent checkbox's command run there can't let agents in.
+    #[test]
+    fn agent_driven_frames_cant_tick_the_consent() {
+        let dir = temp("agent-frame");
+        let mut app = test_app();
+        let switch = craft_control::agents::AgentSwitch::fixed(false, false);
+        let settings = craft_control::agents::AgentSettings::default();
+        app.agents = Some(
+            crate::agents::Agents::new(Some(dir.clone()), "GridCraft test".into(), switch, settings, false, Box::new(|_, _| Ok(())))
+                .with_default_folder(None),
+        );
+        app.agent_input = Some(gridcraft_engine::file_access::AutomationRoots::none());
+        let ticked = app.with_agent_input(|app| app.run("options.agents", serde_json::json!({"connectAgents": true})));
+        assert!(ticked.is_err_and(|e| e.contains("can't change")));
+        let ctx = egui::Context::default();
+        poll_agents(&mut app, &ctx);
+        assert!(!app.agents.as_ref().unwrap().connect_agents() && read_connection(&dir).unwrap().is_none(), "agents stay out");
+    }
+
     #[test]
     fn agent_requests_stay_in_the_agent_folders() {
         let dir = temp("folders");
