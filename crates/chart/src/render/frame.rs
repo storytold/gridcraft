@@ -139,6 +139,9 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         }
         minor_gridlines(ctx, plot, y.scale, false, grid.minor);
         category_gridlines(ctx, plot, category_count.unwrap_or(0), false, grid.minor_category);
+        if let CatAxis::Numeric(s, _) = cat {
+            minor_gridlines(ctx, plot, s, true, grid.minor_category);
+        }
         for (v, t) in &ylabels {
             let yy = plot.bottom() - y.scale.frac(*v) * plot.h;
             if grid.major {

@@ -1602,7 +1602,12 @@ fn category_minor_gridlines_follow_category_axis_orientation() {
             .count()
     };
 
-    for (kind, vertical) in [(ChartKind::ColumnClustered, true), (ChartKind::BarClustered, false)] {
+    for (kind, vertical) in [
+        (ChartKind::ColumnClustered, true),
+        (ChartKind::BarClustered, false),
+        (ChartKind::Scatter, true),
+        (ChartKind::Bubble, true),
+    ] {
         let data = sample(kind);
         let mut c = chart(kind);
         let off = render(&c, &data, 500.0, 350.0, &ApproxMeasure);
