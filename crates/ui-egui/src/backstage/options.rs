@@ -31,6 +31,8 @@ pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
     if ui.checkbox(&mut autosave, lang.tr("Save .xlsx workbooks automatically after every change")).changed() {
         app.toggle_autosave();
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    agents_options(app, ui, lang);
     let Some((calc, view)) = app.session.active().map(|d| (d.wb.calc.clone(), d.wb.view)) else { return };
     ui.add_space(18.0);
     // Excel's Advanced › Display options for this workbook: saved with the workbook (#3101).
@@ -46,11 +48,45 @@ pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
         }
     }
     ui.add_space(18.0);
+    section(ui, lang, "Display options for this worksheet");
+    let mut page_breaks = app.session.active().and_then(|d| d.wb.active().map(|s| s.show_page_breaks)).unwrap_or(false);
+    if ui.checkbox(&mut page_breaks, lang.tr("Show page breaks")).changed() {
+        app.run_or_alert("view.showPageBreaks", json!({"on": page_breaks}));
+    }
+    ui.add_space(18.0);
     section(ui, lang, "Formulas");
     ui.label(lang.tr("Workbook calculation"));
     calc_options(app, ui, lang, &calc);
     ui.add_space(6.0);
     dim(ui, lang.tr("Calculation settings are saved with the workbook."));
+}
+
+/// The Agents section: the shared Agents page over the saved agent settings, with the suite's
+/// `AI-MCP` flag (the ArtCraft Launcher's switch decides; the page has no switch of its own).
+/// A change runs `options.agents`, which saves it where `gridcraft-cli mcp` reads it.
+#[cfg(not(target_arch = "wasm32"))]
+fn agents_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
+    use craft_automation::agents::AgentSettings;
+    use craft_automation::ui::agents::AgentsPage;
+    use craft_ui::patterns::preferences::SettingsDraft;
+    const PAGE: &str = "integrations";
+    let Some(agents) = app.agents.as_ref().filter(|a| a.mcp_flag()) else { return };
+    let (settings, status) = (agents.settings().clone(), agents.status().clone());
+    ui.add_space(18.0);
+    section(ui, lang, "Agents");
+    let mut draft = SettingsDraft::default();
+    if draft.replace(&json!({ PAGE: &settings })).is_err() {
+        return;
+    }
+    let out = AgentsPage::new(PAGE, &mut draft, &status).mcp_flag(true).show(ui);
+    if !out.changed {
+        return;
+    }
+    let Some(next) = draft.get::<AgentSettings>(PAGE).filter(|next| *next != settings) else { return };
+    app.run_or_alert(
+        "options.agents",
+        json!({"controlPort": next.control_port, "readRoot": next.read_root, "writeRoot": next.write_root, "whenAppClosed": next.when_app_closed}),
+    );
 }
 
 /// The display theme and interface language controls of the General section.
