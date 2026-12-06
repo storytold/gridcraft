@@ -297,6 +297,27 @@ fn chart_category_axis_from_blank_corner_and_select_data() {
     assert_eq!(series(&s), [(None, "Sheet1!$E$2:$E$4".to_string())]);
 }
 
+/// #4430: `=A1` (or `=A1+7`) where A1 holds a date showed the date's serial number; as in Excel,
+/// such a formula takes the referenced cell's date format. Other formulas stay General.
+#[test]
+fn a_formula_starting_from_a_date_cell_shows_a_date() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "11/17/2026"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "5"})).unwrap();
+    for (cell, input) in [("B1", "=A1"), ("B2", "=A1+7"), ("B3", "=A1*2"), ("B4", "=A2")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    let fmt = |s: &Session, a: &str| {
+        let d = s.doc().unwrap();
+        d.wb.styles.get(d.wb.active().unwrap().style_id(CellRef::parse(a).unwrap())).num_fmt.as_str().to_string()
+    };
+    assert_ne!(fmt(&s, "A1"), "General", "typing a date gives A1 a date format");
+    assert_eq!(fmt(&s, "B1"), fmt(&s, "A1"));
+    assert_eq!(fmt(&s, "B2"), fmt(&s, "A1"));
+    assert_eq!(fmt(&s, "B3"), "General", "only + and - keep a date a date");
+    assert_eq!(fmt(&s, "B4"), "General", "a number cell passes no format on");
+}
+
 #[test]
 fn entry_and_text_paste_use_inherited_formats_and_cell_overrides() {
     let mut s = s();
