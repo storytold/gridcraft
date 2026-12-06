@@ -1,7 +1,9 @@
+use super::draw::cell_look;
 use super::header_footer::HF_FIXED_SIDE_MARGIN;
+use super::text::{PAD_PX, empty_for_overflow, font_for};
 use super::{
-    Anchor, CellRef, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PrintSettings, RangeRef, Result, Sheet, Visibility,
-    Workbook, bad, bool_param, split_sheet, str_param,
+    Anchor, CellRef, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PrintSettings, RangeRef, Result, Sheet, Value,
+    Visibility, Workbook, bad, bool_param, split_sheet, str_param,
 };
 
 /// Cells in a page block above which only stored cells are visited (not every grid position).
@@ -151,6 +153,60 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     r
 }
 
+/// Widens the used range to the right so that plain text overflowing past its last column is not clipped (#2333).
+/// A print area set by the user is kept as it is.
+fn grow_for_overflow(wb: &Workbook, si: usize, sh: &Sheet, r: RangeRef) -> RangeRef {
+    let last = r.end.col;
+    if sh.print.print_area.is_some() || sh.show_formulas || last + 1 >= MAX_COLS {
+        return r;
+    }
+    let mut cf = crate::cf::CfCache::new();
+    let mut extra = 0.0f32;
+    for (c, _) in sh.cells.iter_range(r) {
+        let v = sh.value(c);
+        // draw_block skips text whose cell has no width or height, so hidden rows and columns cannot widen the range.
+        if v.is_empty() || matches!(v, Value::Number(_)) || sh.row_height(c.row) <= 0.0 || sh.col_width(c.col) <= 0.0 {
+            continue;
+        }
+        // The look the cell is drawn with: table style and conditional formats can change the font.
+        let look = cell_look(wb, si, sh, c, &mut cf);
+        let st = &look.style;
+        let a = &st.align;
+        if a.wrap
+            || a.shrink
+            || a.rotation != 0
+            || matches!(a.h, HAlign::Right | HAlign::CenterAcross)
+            || look.cf.as_ref().is_some_and(|l| l.hide_value)
+            || sh.merges.iter().any(|m| m.contains(c))
+        {
+            continue;
+        }
+        let text = crate::display::value_text_as(wb, &v, st.num_fmt.as_str()).replace(['\n', '\r'], " ");
+        let tw = gridcraft_pdf::text_width(font_for(st), st.font.size.clamp(1.0, 409.0), &text) / PX_TO_PT;
+        let mut need = tw + 2.0 * PAD_PX + f32::from(a.indent) * 9.0 - sh.col_width(c.col);
+        let general_centered = a.h == HAlign::General && matches!(v, Value::Bool(_) | Value::Error(_));
+        if general_centered || matches!(a.h, HAlign::Center | HAlign::Distributed) {
+            need /= 2.0;
+        }
+        // Text stops at the first non-empty neighbour, as draw_text does.
+        let mut col = c.col;
+        while need > 0.0 && col < last {
+            col += 1;
+            if !empty_for_overflow(sh, CellRef::new(c.row, col), &sh.merges) {
+                need = 0.0;
+            }
+            need -= sh.col_width(col);
+        }
+        extra = extra.max(need);
+    }
+    let mut end = last;
+    while extra > 0.0 && end + 1 < MAX_COLS && end - last < 255 {
+        end += 1;
+        extra -= sh.col_width(end);
+    }
+    RangeRef::new(r.start, CellRef::new(r.end.row, end))
+}
+
 /// Whole rows/columns are trimmed to the used range.
 fn trim_full(sh: &Sheet, r: RangeRef) -> RangeRef {
     if !(r.is_full_cols() || r.is_full_rows()) {
@@ -223,7 +279,7 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
     }
     let area = match range_override {
         Some(r) => trim_full(sh, r),
-        None => print_range(sh).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
+        None => print_range(sh).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
     };
     // A print area from a file or JSON can name coordinates past the grid; pagination walks every
     // line of the area (zero-height rows never fill a band), so it is held to the grid first.
@@ -309,7 +365,7 @@ pub(crate) fn page_sequence(rows: usize, cols: usize, order: PageOrder, cap: usi
 }
 
 /// Inclusive-start/end index spans of the pages along one axis.
-pub(crate) type Bands = Vec<(u32, u32)>;
+pub type Bands = Vec<(u32, u32)>;
 
 /// Splits a layout's area into row and column bands that fit its pages (at most `cap` of each),
 /// honouring manual breaks (when `lay.manual_breaks`), print headings and repeated titles. The
@@ -340,6 +396,24 @@ pub(crate) fn split_bands(sh: &Sheet, lay: &SheetLayout, cap: usize) -> (Bands, 
     let rows = bands(area.start.row, area.end.row, |r| sh.row_height(r), |start| (ah - lay.heading_h - title_h(start)).max(1.0), &rb, cap);
     let cols = bands(area.start.col, area.end.col, |c| sh.col_width(c), |start| (aw - lay.heading_w - title_w(start)).max(1.0), &cb, cap);
     (rows, cols)
+}
+
+/// Page bands for the grid's editing overlay, extending only the last printed bands to their
+/// actual printable capacity. The original layout, print area, scale and page sequence stay intact.
+pub fn page_break_bands(sh: &Sheet, lay: &SheetLayout) -> (Bands, Bands) {
+    let (Some(row), Some(col)) = (lay.row_bands.last(), lay.col_bands.last()) else { return (Vec::new(), Vec::new()) };
+    let mut tail = lay.clone();
+    tail.area = RangeRef::new(CellRef::new(row.0, col.0), CellRef::new(MAX_ROWS - 1, MAX_COLS - 1));
+    let (rows, cols) = split_bands(sh, &tail, 1);
+    let mut out_rows = lay.row_bands.clone();
+    let mut out_cols = lay.col_bands.clone();
+    if let (Some(last), Some(extended)) = (out_rows.last_mut(), rows.first()) {
+        *last = *extended;
+    }
+    if let (Some(last), Some(extended)) = (out_cols.last_mut(), cols.first()) {
+        *last = *extended;
+    }
+    (out_rows, out_cols)
 }
 
 /// Lays out every sheet a print command covers.

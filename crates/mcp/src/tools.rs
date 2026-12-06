@@ -107,7 +107,8 @@ const BORDER_PRESETS: &[&str] = &[
 ];
 
 /// Tools that don't act on one workbook, so they take no `window`/`doc` target.
-const UNTARGETED: &[&str] = &["list_commands", "list_functions", "list_windows", "new_workbook", "open_workbook", "screenshot"];
+const UNTARGETED: &[&str] =
+    &["list_commands", "list_functions", "list_windows", "new_workbook", "open_workbook", "screenshot", craft_control::agents::FOLDERS_TOOL];
 
 /// All tools, in `tools/list` order. Tools that act on a workbook take an optional `window` or
 /// `doc` id (from list_windows) and default to the active window.
@@ -388,7 +389,7 @@ fn base_tool_definitions() -> Vec<Value> {
         tool(
             "screenshot",
             "Screenshot",
-            "Save a PNG screenshot of the GridCraft window to `path`. Desktop app only (`gridcraft-cli mcp --connect 7979`).",
+            "Save a PNG screenshot of the GridCraft window to `path` (inside the agent folders: see agent_folders). Needs the open              window: AI agents on in ArtCraft Launcher › Settings › AI agents.",
             obj(json!({"path": string("Output PNG path")}), &["path"]),
             true,
         ),
@@ -402,6 +403,7 @@ fn base_tool_definitions() -> Vec<Value> {
             ),
             true,
         ),
+        tool(craft_control::agents::FOLDERS_TOOL, "Agent folders", craft_control::agents::FOLDERS_TOOL_DESCRIPTION, obj(json!({}), &[]), true),
     ]
 }
 
@@ -663,6 +665,7 @@ fn dispatch(b: &mut dyn Backend, name: &str, a: &Args) -> Result<Value, String> 
         "redo" => exec(b, "edit.redo", pick(a, &["steps"])),
         "screenshot" => screenshot(b, a),
         "list_functions" => exec(b, "formulas.functions", pick(a, &["search", "category"])),
+        craft_control::agents::FOLDERS_TOOL => b.call(crate::agents::FOLDERS_METHOD, json!({})),
         other => Err(format!("unknown tool `{other}`")),
     }
 }

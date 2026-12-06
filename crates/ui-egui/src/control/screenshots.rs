@@ -255,6 +255,8 @@ pub(super) fn check_peak_budget(reserved: usize, expected: [usize; 2], base64: b
 pub(super) struct Shot {
     pub(super) token: u64,
     pub(super) path: Option<String>,
+    /// An agent's folders: the PNG is written through them (`save_image`).
+    pub(super) roots: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
     pub(super) reply: Sender<ControlResponse>,
     /// Monotonic deadline for the whole request, including retries.
     pub(super) deadline: f64,
@@ -624,7 +626,7 @@ fn drain_image(r: &mut Shot, image: std::sync::Arc<egui::ColorImage>, now: f64, 
             drop(image);
             DrainAction::Restart
         }
-        Ok(()) => DrainAction::Remove(save_image(image, r.path.as_deref())),
+        Ok(()) => DrainAction::Remove(save_image(image, r.path.as_deref(), r.roots.as_ref())),
     }
 }
 
@@ -688,7 +690,15 @@ fn retry_capture(app: &mut SheetApp, i: usize, geometry: CaptureGeometry, epoch:
 /// straight to the file. A base64 reply is length-checked against
 /// [`SCREENSHOT_MAX_BASE64_BYTES`] *before* the string is allocated, so one admitted capture cannot
 /// retain an unbounded reply alongside its image.
-pub fn save_image(image: std::sync::Arc<egui::ColorImage>, path: Option<&str>) -> Json {
+///
+/// With an agent's `roots`, the PNG is encoded first and written through the engine's confined
+/// writer, relative to the write folder it opened: the path is checked again as it is written, so
+/// an entry replaced after admission (a link to somewhere else) can't redirect it.
+pub fn save_image(
+    image: std::sync::Arc<egui::ColorImage>,
+    path: Option<&str>,
+    roots: Option<&std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+) -> Json {
     use image::ImageEncoder as _;
     let [w, h] = image.size;
     let Some(capacity) = w.checked_mul(h).and_then(|p| p.checked_mul(4)) else { return json!({"ok": false, "error": "bad image"}) };
@@ -703,6 +713,18 @@ pub fn save_image(image: std::sync::Arc<egui::ColorImage>, path: Option<&str>) -
         rgba.extend_from_slice(&p.to_array());
     }
     drop(image);
+    if let (Some(p), Some(roots)) = (path, roots) {
+        let mut png = Vec::new();
+        let encoder = image::codecs::png::PngEncoder::new(&mut png);
+        if let Err(e) = encoder.write_image(&rgba, width, height, image::ExtendedColorType::Rgba8) {
+            return json!({"ok": false, "error": e.to_string()});
+        }
+        drop(rgba);
+        return match gridcraft_engine::file_access::confine(Some(roots), || gridcraft_engine::io::write_file(p, &png)) {
+            Ok(()) => json!({"ok": true, "result": {"path": p, "width": w, "height": h}}),
+            Err(e) => json!({"ok": false, "error": e.to_string()}),
+        };
+    }
     match path {
         Some(p) => match std::fs::File::create(p) {
             Ok(file) => {
