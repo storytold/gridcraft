@@ -133,7 +133,18 @@ fn error_literal(
     out: &mut Vec<Token>,
 ) -> Result<usize, LexError> {
     let rest = src.get(start..).unwrap_or("");
-    let (error, len) = locale.error_prefix(rest).ok_or_else(|| LexError { msg: "unknown error literal".into(), pos: start })?;
+    let mut found = CellError::ALL
+        .iter()
+        .copied()
+        .find(|error| rest.get(..error.as_str().len()).is_some_and(|text| text.eq_ignore_ascii_case(error.as_str())))
+        .map(|error| (error, error.as_str().chars().count()));
+    // The language's own spelling (`#NV`, `#Н/Д`); the longer match wins.
+    if let Some((error, len)) = locale.error_prefix(rest)
+        && found.is_none_or(|(_, english)| len > english)
+    {
+        found = Some((error, len));
+    }
+    let (error, len) = found.ok_or_else(|| LexError { msg: "unknown error literal".into(), pos: start })?;
     let end = i + len;
     emit(src, chars, out, Tok::Error(error), start, end);
     Ok(end)
@@ -168,7 +179,8 @@ fn structured_ref(
         }
     }
     let inner = src.get(byte_pos(src, chars, i + 1)..byte_pos(src, chars, j.saturating_sub(1))).unwrap_or("");
-    emit(src, chars, out, Tok::Struct(locale.table_reference(inner, false)), start, j);
+    let inner = if locale == crate::FormulaLocale::En { inner.to_string() } else { locale.struct_to_canonical(inner) };
+    emit(src, chars, out, Tok::Struct(inner), start, j);
     Ok(j)
 }
 
