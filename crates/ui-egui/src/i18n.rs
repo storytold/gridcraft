@@ -623,7 +623,18 @@ mod tests {
             Language::PtBr.tr_error_with(
                 "Select a chart first.",
                 |message| external::message_in(&i18n, Language::PtBr, message),
-                |key| external::translation_in(&i18n, Language::PtBr, key)
+                |key| external::exact_translation_in(&i18n, Language::PtBr, key)
+            ),
+            "Select a chart first."
+        );
+        static IDENTITY_MESSAGE_CATALOG: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tSelect a chart first.\tSelect a chart first.\n")];
+        let (i18n, problems) = craft_i18n::I18n::new(IDENTITY_MESSAGE_CATALOG, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            Language::PtBr.tr_error_with(
+                "Select a chart first.",
+                |message| external::message_in(&i18n, Language::PtBr, message),
+                |key| external::exact_translation_in(&i18n, Language::PtBr, key)
             ),
             "Select a chart first."
         );

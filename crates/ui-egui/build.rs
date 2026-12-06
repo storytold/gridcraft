@@ -65,6 +65,7 @@ fn craft_i18n_catalogs(dir: &std::path::Path) -> Result<String, String> {
         return Err("the checkout path must be absolute".into());
     }
     let root = dir.canonicalize().map_err(|error| format!("{}: {error}", dir.display()))?;
+    println!("cargo::rerun-if-changed={}", root.display());
     let locales = craft_i18n_policy::inside(&root, &root.join("locales"))?;
     println!("cargo::rerun-if-changed={}", locales.display());
     let mut dirs: Vec<_> = std::fs::read_dir(&locales)

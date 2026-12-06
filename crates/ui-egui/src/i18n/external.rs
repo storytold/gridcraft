@@ -54,8 +54,12 @@ fn literal_translation(i18n: &I18n, language: Lang, key: &str) -> Option<String>
 }
 
 pub(super) fn exact_translation(language: Language, key: &str) -> Option<String> {
-    let i18n = registry();
-    literal_translation(i18n, locale(i18n, language)?, key)
+    exact_translation_in(registry(), language, key)
+}
+
+pub(super) fn exact_translation_in(i18n: &I18n, language: Language, key: &str) -> Option<String> {
+    let locale = locale(i18n, language)?;
+    literal_translation(i18n, locale, key).or_else(|| i18n.message_exact(locale, key))
 }
 
 fn lookup(i18n: &I18n, language: Lang, key: &str) -> Option<String> {
