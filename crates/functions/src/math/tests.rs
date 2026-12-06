@@ -353,6 +353,36 @@ fn minverse_scale_relative() {
 }
 
 #[test]
+fn minverse_times_matrix_is_identity() {
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for n in (1..=24).chain([40, 64]) {
+        let m: Vec<f64> = (0..n * n).map(|_| (next() >> 11) as f64 / (1u64 << 53) as f64 * 10.0 - 5.0).collect();
+        let grid = arr(m.chunks(n).map(|r| r.iter().map(|&x| nv(x)).collect()).collect());
+        let inv: Vec<f64> = rows_of(&ev("MINVERSE", vec![av(grid)]))
+            .concat()
+            .iter()
+            .map(|v| match v {
+                Value::Number(x) => *x,
+                other => panic!("size {n}: {other:?}"),
+            })
+            .collect();
+        for i in 0..n {
+            for j in 0..n {
+                let dot: f64 = (0..n).map(|k| m[i * n + k] * inv[k * n + j]).sum();
+                let want = if i == j { 1.0 } else { 0.0 };
+                assert!((dot - want).abs() < 1e-8, "size {n} at {i},{j}: {dot}");
+            }
+        }
+    }
+}
+
+#[test]
 fn matrices() {
     let a = arr(vec![vec![nv(1.0), nv(2.0)], vec![nv(3.0), nv(4.0)]]);
     let b2 = arr(vec![vec![nv(5.0), nv(6.0)], vec![nv(7.0), nv(8.0)]]);
@@ -377,6 +407,26 @@ fn matrices() {
     close(r[1][0].clone(), -1.0);
     close(r[1][1].clone(), 2.0);
     is_err(ev("MINVERSE", vec![av(arr(vec![vec![nv(1.0), nv(2.0)], vec![nv(2.0), nv(4.0)]]))]), Num);
+    // MINVERSE matches Excel 365: only an exactly zero pivot is singular (#NUM!).
+    is_err(ev("MINVERSE", vec![av(arr(vec![vec![nv(1.0), nv(2.0)], vec![nv(0.0), nv(0.0)]]))]), Num);
+    let r = rows_of(&ev("MINVERSE", vec![av(arr(vec![vec![nv(1.0), nv(0.0)], vec![nv(0.0), nv(1e-16)]]))]));
+    assert_eq!(r, vec![vec![nv(1.0), nv(0.0)], vec![nv(0.0), nv(1e16)]]);
+    let r = rows_of(&ev("MINVERSE", vec![av(arr(vec![vec![nv(4e8), nv(2.0)], vec![nv(2.0), nv(3e-8)]]))]));
+    close(r[0][0].clone(), 3.75e-9);
+    close(r[0][1].clone(), -0.25);
+    close(r[1][0].clone(), -0.25);
+    close(r[1][1].clone(), 5e7);
+    // Excel returns a huge inverse for this matrix, not #NUM!. Its values are shown to five
+    // significant digits, so they are compared to a relative 1e-3.
+    let nine = arr(vec![vec![nv(1.0), nv(2.0), nv(3.0)], vec![nv(4.0), nv(5.0), nv(6.0)], vec![nv(7.0), nv(8.0), nv(9.0)]]);
+    let r = rows_of(&ev("MINVERSE", vec![av(nine)]));
+    let excel = [[-4.5036e15, 9.01e15, -4.5e15], [9.0072e15, -1.8e16, 9.01e15], [-4.5036e15, 9.01e15, -4.5e15]];
+    for (row, want) in r.iter().zip(excel) {
+        for (got, w) in row.iter().zip(want) {
+            let Value::Number(g) = got else { panic!("not a number: {got:?}") };
+            assert!((g - w).abs() <= w.abs() * 1e-3, "{g} vs {w}");
+        }
+    }
     assert_eq!(rows_of(&ev1("MUNIT", 2.0)), vec![vec![nv(1.0), nv(0.0)], vec![nv(0.0), nv(1.0)]]);
     is_err(ev1("MUNIT", 0.0), CellError::Value);
     is_err(ev1("MUNIT", 1e6), Num);
