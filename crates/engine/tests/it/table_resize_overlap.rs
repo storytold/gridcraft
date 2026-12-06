@@ -240,7 +240,8 @@ fn resized_picture_header_is_replaced_and_its_picture_removed() {
     let mut s = with_headers("A1:B3", &["x", "y"]);
     {
         let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
-        let picture = gridcraft_engine::model::CellPicture { data: vec![1, 2, 3], mime: "image/png".into(), alt: String::new() };
+        let picture =
+            gridcraft_engine::model::CellPicture { data: vec![1, 2, 3], mime: "image/png".into(), alt: String::new(), sizing: Default::default() };
         std::sync::Arc::make_mut(&mut wb.sheets[0]).set_picture(gridcraft_core::CellRef::new(0, 2), std::sync::Arc::new(picture));
     }
     s.execute("table.resize", json!({"table": "T", "range": "A1:C3"})).unwrap();
