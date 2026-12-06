@@ -537,6 +537,32 @@ fn printed_colours(s: &mut Session) -> Vec<&'static str> {
 }
 
 #[test]
+/// Each previewed page is the printed page at its place: its fill, its label and its footer, in
+/// the order the PDF prints them.
+fn preview_pages_draw_what_each_printed_page_draws() {
+    use gridcraft_pdf::Mark;
+    let mut s = two_by_two_pages();
+    s.execute("pageLayout.pageSetup", json!({"pageOrder": "overThenDown"})).unwrap();
+    let printed = printed_colours(&mut s);
+    let colours = [("red", [255, 0, 0]), ("green", [0, 255, 0]), ("blue", [0, 0, 255]), ("yellow", [255, 255, 0])];
+    let mut previewed = Vec::new();
+    for page in 0..printed.len() {
+        let view = preview(&s, &json!({}), page).unwrap().expect("a page the PDF prints");
+        let texts: Vec<&str> = view.marks.iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(text.as_str()) } else { None }).collect();
+        assert!(texts.contains(&format!("Page {} of {}", page + 1, printed.len()).as_str()), "page {}: {texts:?}", page + 1);
+        let found: Vec<&str> = colours
+            .iter()
+            .filter(|(label, rgb)| texts.contains(label) && view.marks.iter().any(|m| matches!(m, Mark::Fill { color, .. } if color == rgb)))
+            .map(|(label, _)| *label)
+            .collect();
+        assert_eq!(found.len(), 1, "page {}: {found:?}", page + 1);
+        previewed.push(found[0]);
+    }
+    assert_eq!(previewed, printed);
+    assert!(preview(&s, &json!({}), printed.len()).unwrap().is_none(), "no page past the last");
+}
+
+#[test]
 fn page_order_sets_the_sequence_of_the_pages_as_measured_in_excel() {
     let mut s = two_by_two_pages();
     // Down, then over is the default: down the first column of pages, then the next.

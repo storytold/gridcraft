@@ -149,6 +149,8 @@ pub struct Backstage {
     preview_page: usize,
     /// Print: the preview for (document, revision, scope, the selection when it is the scope, fit to page).
     preview: Option<(PreviewKey, Json)>,
+    /// Print: the previewed page's drawing for (the preview's key, the page), as it prints.
+    page_view: Option<(PreviewKey, usize, Option<Arc<print::PageView>>)>,
     /// Save As: the chosen file type (an extension from [`SAVE_TYPES`]).
     pub save_format: &'static str,
     /// Home and Open: when the recent workbooks were last changed.
@@ -170,6 +172,7 @@ impl Backstage {
             fit_to_page: false,
             preview_page: 0,
             preview: None,
+            page_view: None,
             save_format: "xlsx",
             recent: RecentFiles::default(),
         }

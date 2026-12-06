@@ -6,6 +6,31 @@ mod reference;
 use reference::{OldPage, interpret};
 
 #[test]
+fn recorded_marks_hold_what_the_pdf_draws() {
+    // The preview replays these marks, so each must say what the content stream does.
+    let mut doc = PdfDoc::new();
+    doc.record_marks();
+    let page = doc.add_page(200.0, 200.0);
+    let long = [2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 20.0, 20.0];
+    page.polyline(&[[0.0, 0.0], [100.0, 0.0]], 1.0, [0, 0, 0], &long);
+    page.polyline(&[[0.0, 10.0], [100.0, 10.0]], 1.0, [0, 0, 0], &[f32::NAN, 2.0]);
+    page.text_with_direction(Point::new(10.0, 50.0), 10.0, Font::Helvetica, [0, 0, 0], "ABC !", TextDirection::RightToLeft);
+    let rgba = [255u8, 0, 0, 255].repeat(4);
+    page.image_rgba(Rect::new(0.0, 100.0, 10.0, 10.0), &rgba, [2, 2]);
+    page.image_rgba(Rect::new(20.0, 100.0, 10.0, 10.0), &rgba, [2, 2]);
+    let marks = doc.marks(0);
+    let dashes: Vec<&[f32]> = marks.iter().filter_map(|m| if let Mark::Line { dash, .. } = m { Some(dash.as_slice()) } else { None }).collect();
+    assert_eq!(dashes, [&long[..8], &[][..]], "the dash the PDF strokes: its first eight lengths, or solid");
+    assert!(
+        marks.iter().any(|m| matches!(m, Mark::Text { direction: TextDirection::RightToLeft, .. })),
+        "explicit right-to-left text keeps its direction"
+    );
+    let pixels: Vec<&std::sync::Arc<[u8]>> = marks.iter().filter_map(|m| if let Mark::Image { rgba, .. } = m { Some(rgba) } else { None }).collect();
+    assert_eq!(pixels.len(), 2);
+    assert!(std::sync::Arc::ptr_eq(pixels[0], pixels[1]), "a picture drawn twice shares its pixels");
+}
+
+#[test]
 fn rtl_marked_text_limit_fails_without_appending_partial_content() {
     let mut doc = PdfDoc::new();
     let page = doc.add_page(600.0, 300.0);
