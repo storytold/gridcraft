@@ -1,3 +1,7 @@
+use std::collections::HashMap;
+
+use gridcraft_model::DrawingRef;
+
 use super::{Arc, Ctx, EngineError, Json, Result, Session, Sheet, Visibility, bad, bool_param, edit, json, ok, str_param, target_sheet};
 
 pub(super) fn insert_sheet(s: &mut Session, p: &Json) -> Result<Json> {
@@ -161,18 +165,12 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             // Object ids are unique across the workbook (selection and the `{kind, id}` commands
             // rely on it), so the copied objects get fresh ones (free ones, even when a file used
             // the largest id).
-            let count = sh.charts.len() + sh.images.len() + sh.shapes.len() + sh.slicers.len() + sh.controls.len();
+            let count = sh.charts.len() + sh.images.len() + sh.shapes.len() + sh.slicers.len() + sh.controls.len() + sh.groups.len();
             let ids = cx.wb.free_object_ids(count);
             if ids.len() < count {
                 return Err(bad("sheet.move", "no free object ids are left for the copied objects"));
             }
-            let mut ids = ids.into_iter();
-            let mut fresh = || ids.next().unwrap_or(u32::MAX);
-            sh.charts.iter_mut().for_each(|o| o.id = fresh());
-            sh.images.iter_mut().for_each(|o| o.id = fresh());
-            sh.shapes.iter_mut().for_each(|o| o.id = fresh());
-            sh.slicers.iter_mut().for_each(|o| o.id = fresh());
-            sh.controls.iter_mut().for_each(|o| o.id = fresh());
+            reassign_copied_object_ids(&mut sh, ids);
             let at = to.min(n);
             // The copy gets its own copies of the sheet's names, referring to the copy.
             let copies: Vec<gridcraft_model::DefinedName> = cx
@@ -217,6 +215,38 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
         cx.structural = true;
         Ok(Json::Null)
     })
+}
+
+fn reassign_copied_object_ids(sh: &mut Sheet, ids: Vec<u32>) {
+    let mut ids = ids.into_iter();
+    let mut remap = HashMap::new();
+    let grouped = !sh.groups.is_empty();
+    let mut assign = |id: &mut u32, kind: fn(u32) -> DrawingRef, new: u32| {
+        let old = *id;
+        *id = new;
+        if grouped {
+            remap.entry(kind(old)).or_insert_with(|| kind(new));
+        }
+    };
+    sh.charts.iter_mut().zip(&mut ids).for_each(|(o, id)| assign(&mut o.id, DrawingRef::Chart, id));
+    sh.images.iter_mut().zip(&mut ids).for_each(|(o, id)| assign(&mut o.id, DrawingRef::Image, id));
+    sh.shapes.iter_mut().zip(&mut ids).for_each(|(o, id)| assign(&mut o.id, DrawingRef::Shape, id));
+    sh.slicers.iter_mut().zip(&mut ids).for_each(|(o, id)| o.id = id);
+    sh.controls.iter_mut().zip(&mut ids).for_each(|(o, id)| o.id = id);
+    sh.groups.iter_mut().zip(ids).for_each(|(o, id)| assign(&mut o.id, DrawingRef::Group, id));
+    let update = |reference: &mut DrawingRef| {
+        if let Some(&new) = remap.get(reference) {
+            *reference = new;
+        }
+    };
+    for group in &mut sh.groups {
+        group.members.iter_mut().for_each(&update);
+        group.member_rotations.iter_mut().for_each(|(r, _)| update(r));
+        if let Some(file) = &mut group.file {
+            file.members.iter_mut().for_each(|member| update(&mut member.reference));
+            file.member_rotations.iter_mut().for_each(|(r, _)| update(r));
+        }
+    }
 }
 
 pub(super) fn tab_color(s: &mut Session, p: &Json) -> Result<Json> {
