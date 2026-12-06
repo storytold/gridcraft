@@ -74,10 +74,10 @@ fn craft_i18n_catalogs(dir: &std::path::Path) -> Result<String, String> {
     dirs.sort();
     let mut rows = String::new();
     for locale in dirs.into_iter().filter(|path| path.is_dir()) {
-        let locale = craft_i18n_policy::inside(&root, &locale)?;
         let Some(code) = locale.file_name().and_then(std::ffi::OsStr::to_str) else {
             return Err(format!("invalid locale directory name: {}", locale.display()));
         };
+        let locale = craft_i18n_policy::inside(&root, &locale)?;
         let app = locale.join("gridcraft.tsv");
         if !app.is_file() || std::fs::metadata(&app).map_err(|error| format!("{}: {error}", app.display()))?.len() == 0 {
             continue;
