@@ -71,7 +71,7 @@ mod viewports;
 pub mod widgets;
 mod window_ui;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod wingman;
+craft_wingman::bind!(gridcraft);
 pub mod wordart;
 
 pub use window_ui::WindowUi;

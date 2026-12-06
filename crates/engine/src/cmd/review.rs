@@ -7,7 +7,7 @@ use serde_json::{Value as Json, json};
 
 use super::{CommandSpec, DocState, EngineError, Result, Session, bad, bool_param, cmd, edit, has_doc, str_param, target_ranges, target_sheet};
 
-mod comment_column;
+craft_wingman::bind!(gridcraft_comments);
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![

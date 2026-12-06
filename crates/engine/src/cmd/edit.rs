@@ -17,7 +17,7 @@ mod fill;
 mod find;
 mod go_to;
 mod paste_special;
-mod range_transfer;
+craft_wingman::bind!(gridcraft_transfer);
 mod selection;
 
 pub use cell::validate_formula_entry;

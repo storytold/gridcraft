@@ -16,7 +16,7 @@ mod parity;
 mod stats;
 mod version;
 #[cfg(feature = "engine")]
-craft_wingman_hosts::bind!(gridcraft_index);
+craft_wingman::bind!(gridcraft_index);
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
