@@ -168,7 +168,13 @@ impl SheetApp {
         let (Some(back), Some(window)) = (self.session.active_window(), self.session.doc_window(uid)) else { return true };
         self.show_window(window);
         let waiting = self.autosave_active_batch();
+        // A failed save turned AutoSave off: it is said in the window in front, which shows the
+        // switch off, rather than out of sight in the workbook's own window.
+        let failed = if self.ui.autosave { None } else { self.message.take() };
         self.show_window(back);
+        if failed.is_some() {
+            self.message = failed;
+        }
         waiting
     }
 
@@ -179,8 +185,8 @@ impl SheetApp {
             return true;
         }
         // AutoSave never drops something on its own: it waits for a Save, which asks. Nor does it
-        // write an agent's change outside the agent's folders: that waits for the person's Save.
-        if self.hold_autosave_for_losses() || self.agent_change_waits_for_save() {
+        // try a file the folders it would save within don't hold.
+        if self.hold_autosave_for_losses() || self.autosave_waits_for_scope() {
             return false;
         }
         if let Some(uid) = self.session.active().map(|d| d.uid) {
@@ -192,14 +198,18 @@ impl SheetApp {
         false
     }
 
-    /// Whether the active workbook has a change an agent made and its file is outside that
-    /// agent's folders, where AutoSave doesn't write it (see [`Self::autosave_save`]).
-    fn agent_change_waits_for_save(&self) -> bool {
+    /// Whether saving the active workbook waits because the folders the save would run within are
+    /// known not to hold its file: those of the agent that changed it (see [`Self::autosave_save`]),
+    /// which wait for the person's Save, else those of the agent whose queued input this pass
+    /// applies, which wait for a pass without it. A file that can't be checked is tried, so a
+    /// failure is said rather than waited on.
+    fn autosave_waits_for_scope(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(d) = self.session.active()
-            && let (Some(roots), Some(path)) = (self.agent_changed.get(&d.uid), d.path.as_deref())
+            && let Some(path) = d.path.as_deref()
+            && let Some(roots) = self.agent_changed.get(&d.uid).or(self.agent_input.as_ref())
         {
-            return roots.check(path, gridcraft_engine::file_access::Access::Write).is_err();
+            return roots.outside(path, gridcraft_engine::file_access::Access::Write);
         }
         false
     }
@@ -315,8 +325,7 @@ impl SheetApp {
             return false;
         }
         // Something a save would drop is asked about, as AutoSave's batches wait for it.
-        if !self.save_losses_to_ask(&SaveRequest::Command { id: "file.save".into(), params: json!({}) }).is_empty()
-            || self.agent_change_waits_for_save()
+        if !self.save_losses_to_ask(&SaveRequest::Command { id: "file.save".into(), params: json!({}) }).is_empty() || self.autosave_waits_for_scope()
         {
             return false;
         }
@@ -347,7 +356,8 @@ impl SheetApp {
     /// nothing saves.
     fn autosave_failed(&mut self, e: &str) {
         self.ui.autosave = false;
-        self.message = Some(("AutoSave".into(), format!("AutoSave was turned off because the workbook could not be saved: {}", clean_error(e))));
+        let title = self.session.active().map(|d| d.display_title()).unwrap_or_else(|| "the workbook".into());
+        self.message = Some(("AutoSave".into(), format!("AutoSave was turned off because {title} could not be saved: {}", clean_error(e))));
     }
 
     /// Whether the active workbook has an .xlsx file AutoSave can write to.

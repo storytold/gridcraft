@@ -1417,6 +1417,31 @@ mod agent_autosave {
         app.logic(&ctx);
         assert!(app.agent_changed.is_empty());
     }
+
+    /// The person's own change falls due while an agent's queued input confines the pass to the
+    /// agent's folders: AutoSave waits for a pass without that input, rather than failing and
+    /// turning itself off, and saves it then.
+    #[test]
+    fn autosave_waits_for_a_pass_without_an_agents_queued_input() {
+        let dir = temp("input-scope");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.run("cell.set", json!({"cell": "A1", "input": "mine"})).unwrap();
+        app.agent_input = gridcraft_engine::file_access::AutomationRoots::new(Some(&folder), Some(&folder)).unwrap();
+        let ctx = egui::Context::default();
+        make_autosave_batch_due(&mut app);
+        app.with_agent_input(|app| app.logic(&ctx));
+        assert_eq!(std::fs::read(&outside).unwrap(), saved, "nothing is written while the agent's folders are in force");
+        assert!(app.ui.autosave && app.message.is_none(), "the save waits: AutoSave stays on and says nothing");
+        app.agent_input = None;
+        app.logic(&ctx);
+        assert_ne!(std::fs::read(&outside).unwrap(), saved, "a pass without the agent's input saves the person's change");
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

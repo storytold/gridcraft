@@ -788,6 +788,30 @@ mod lifecycle_tests {
     }
 
     #[test]
+    /// A workbook behind that AutoSave can't save turns AutoSave off, and the window in front says
+    /// so, naming that workbook.
+    fn a_failed_save_of_a_workbook_behind_is_said_in_front() {
+        let ctx = egui::Context::default();
+        let (mut app, path) = autosaving_app("behind-fails");
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "1"})).unwrap();
+        let first = app.session.active().unwrap().uid;
+        app.run("file.new", serde_json::json!({})).unwrap();
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        let front = app.session.active().unwrap().uid;
+        // Its folder is gone: the save can't write the file.
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        let revision = app.session.documents().iter().find(|d| d.uid == first).unwrap().revision;
+        let batch = crate::grid::AutosaveBatch { base_revision: revision - 1, since: monotonic_ms() - files::AUTOSAVE_DELAY_MS - 1.0 };
+        app.autosave_batches.insert(first, batch);
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        assert!(!app.ui.autosave, "AutoSave is turned off");
+        assert_eq!(app.session.active().map(|d| d.uid), Some(front), "the workbook in front stays in front");
+        let (title, text) = app.message.clone().expect("the window in front says why");
+        assert_eq!(title, "AutoSave");
+        assert!(text.contains("book.xlsx"), "it names the workbook that failed: {text}");
+    }
+
+    #[test]
     /// The title is sent on the first tick and after a rename, but not on every unchanged frame.
     fn a_logic_only_tick_updates_the_title_once_per_change() {
         let ctx = egui::Context::default();
