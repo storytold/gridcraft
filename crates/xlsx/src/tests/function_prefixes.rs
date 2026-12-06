@@ -19,13 +19,17 @@ fn formulas(bytes: &[u8]) -> std::collections::BTreeMap<String, String> {
 
 /// Two full saves and an unrelated edit must retain the supplied spelling, not only its parsed call.
 fn roundtrip_formula(text: &str) {
+    roundtrip_formula_as(text, text);
+}
+
+fn roundtrip_formula_as(text: &str, expected: &str) {
     let xml = format!(r#"<sheetData><row r="1"><c r="A1"><f>{text}</f><v>7</v></c></row></sheetData>"#);
     let mut bytes = minimal(&xml, &[], "", "");
     for _ in 0..2 {
         let (mut wb, _) = crate::read_xlsx(&bytes).unwrap();
         wb.sheet_mut(0).unwrap().set_value(CellRef::parse("Z20").unwrap(), Value::Number(1.0));
         bytes = crate::write_xlsx(&wb).unwrap();
-        assert_eq!(formulas(&bytes)["A1"], text);
+        assert_eq!(formulas(&bytes)["A1"], expected);
     }
 }
 
@@ -117,7 +121,11 @@ fn unicode_literals_within_character_limit_keep_future_namespaces() {
     let formula = format!("_xlfn.SYNTHETICUNICODE(\"{text}\")");
     assert!(formula.len() > gridcraft_formula::MAX_FORMULA_LEN);
     assert!(formula.chars().count() < gridcraft_formula::MAX_FORMULA_LEN);
-    roundtrip_formula(&formula);
+    // XLSX writes a long scalar string as a concatenation of literals of at most 255 UTF-16 units.
+    let length = text.chars().count();
+    let chunks: Vec<_> = (0..length).step_by(255).map(|start| format!(r#""{}""#, "ț".repeat((length - start).min(255)))).collect();
+    let expected = format!("_xlfn.SYNTHETICUNICODE(({}))", chunks.join("&"));
+    roundtrip_formula_as(&formula, &expected);
 }
 
 /// Legacy implicit-intersection analysis must retain namespaces while adding and removing `@`.

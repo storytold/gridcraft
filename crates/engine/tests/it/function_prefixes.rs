@@ -101,14 +101,16 @@ fn imported_prefix_survives_sort_and_paste_operations() {
 #[test]
 fn imported_prefix_survives_table_and_header_rename() {
     let mut s = session();
-    s.execute("cell.set", json!({"cell":"A1","input":"Amount"})).unwrap();
-    s.execute("cell.set", json!({"cell":"A2","input":"1"})).unwrap();
-    s.execute("insert.table", json!({"range":"A1:A2","header":true,"name":"SyntheticTable"})).unwrap();
+    // Leave a column between the table and B1 so entering the formula does not extend the header.
+    s.execute("cell.set", json!({"cell":"D1","input":"Amount"})).unwrap();
+    s.execute("cell.set", json!({"cell":"D2","input":"1"})).unwrap();
+    s.execute("insert.table", json!({"range":"D1:D2","header":true,"name":"SyntheticTable"})).unwrap();
     s.execute("cell.set", json!({"cell":"B1","input":"=SYNTHETICFUTURE(SyntheticTable[Amount])"})).unwrap();
-    assert!(saved_xml(&mut s).contains("_xlfn.SYNTHETICFUTURE(SyntheticTable[Amount])"));
+    let xml = saved_xml(&mut s);
+    assert!(xml.contains("_xlfn.SYNTHETICFUTURE(SyntheticTable[Amount])"), "{xml}");
     s.execute("table.rename", json!({"table":"SyntheticTable","name":"SyntheticRenamed"})).unwrap();
     assert!(saved_xml(&mut s).contains("_xlfn.SYNTHETICFUTURE(SyntheticRenamed[Amount])"));
-    s.execute("cell.set", json!({"cell":"A1","input":"Changed"})).unwrap();
+    s.execute("cell.set", json!({"cell":"D1","input":"Changed"})).unwrap();
     let xml = saved_xml(&mut s);
     assert!(xml.contains("_xlfn.SYNTHETICFUTURE(SyntheticRenamed[Changed])"), "{xml}");
 }
