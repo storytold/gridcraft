@@ -191,7 +191,8 @@ impl SheetApp {
         if e.contains("is not available right now") {
             self.toast = Some((e, now_ms()));
         } else {
-            self.message = Some(("GridCraft".into(), clean_error(&e)));
+            let error = self.ui.language.tr(&clean_error(&e)).to_string();
+            self.message = Some(("GridCraft".into(), error));
         }
     }
 

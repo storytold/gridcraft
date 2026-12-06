@@ -190,6 +190,7 @@ impl Language {
         match self {
             Self::Es => gridcraft_engine::formula::FormulaLocale::Es,
             Self::Pl => gridcraft_engine::formula::FormulaLocale::Pl,
+            Self::PtBr => gridcraft_engine::formula::FormulaLocale::PtBr,
             _ => gridcraft_engine::formula::FormulaLocale::En,
         }
     }
@@ -200,6 +201,14 @@ impl Language {
     /// "Orientation") is keyed `context|label`: English shows only the part after the `|`.
     pub fn tr(self, text: &str) -> &str {
         self.translated(text).unwrap_or_else(|| text.rsplit_once('|').map_or(text, |(_, label)| label))
+    }
+
+    /// Returns an exact catalog translation without applying the context-label fallback.
+    ///
+    /// History entries can contain user-provided text, including `|` in macro names. Such
+    /// entries must remain verbatim when they are not catalog keys.
+    pub fn tr_exact(self, text: &str) -> Option<&'static str> {
+        self.translated(text)
     }
 
     /// A ribbon tab's name. Where a language names the tab differently from a command with the
@@ -245,6 +254,18 @@ impl Language {
 
     pub(crate) fn tr_error(self, message: &str) -> String {
         let message = if message.starts_with("command `") { crate::clean_error(message) } else { message.to_owned() };
+
+        // Formula argument-count diagnostics include the function signature, so they cannot be
+        // catalogued as one literal string. Translate the stable English parts and preserve the
+        // canonical function name/signature.
+        if self == Self::PtBr {
+            if let Some((function, rest)) = message.split_once(" has too few arguments. Use ") {
+                return format!("{function} tem argumentos insuficientes. Use {rest}");
+            }
+            if let Some((function, rest)) = message.split_once(" has too many arguments. Use ") {
+                return format!("{function} tem argumentos demais. Use {rest}");
+            }
+        }
 
         let translated = self.tr(&message);
         let fallback = message.rsplit_once('|').map_or(message.as_str(), |(_, label)| label);

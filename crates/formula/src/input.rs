@@ -11,6 +11,7 @@ pub enum FormulaLocale {
     En,
     Es,
     Pl,
+    PtBr,
 }
 
 const SPANISH: &[(&str, &str)] = &[
@@ -33,6 +34,7 @@ const SPANISH: &[(&str, &str)] = &[
 ];
 
 mod pl;
+mod pt;
 
 impl FormulaLocale {
     /// `(English, localized)` function names; functions not listed keep their English name.
@@ -41,14 +43,23 @@ impl FormulaLocale {
             Self::En => &[],
             Self::Es => SPANISH,
             Self::Pl => pl::FUNCTIONS,
+            Self::PtBr => pt::FUNCTIONS,
         }
     }
     /// Localized error values, shown and accepted (Spanish keeps the English spellings).
     fn error_names(self) -> &'static [(CellError, &'static str)] {
-        if self == Self::Pl { pl::ERRORS } else { &[] }
+        match self {
+            Self::Pl => pl::ERRORS,
+            Self::PtBr => pt::ERRORS,
+            _ => &[],
+        }
     }
     fn table_items(self) -> &'static [(&'static str, &'static str)] {
-        if self == Self::Pl { pl::TABLE_ITEMS } else { &[] }
+        match self {
+            Self::Pl => pl::TABLE_ITEMS,
+            Self::PtBr => pt::TABLE_ITEMS,
+            _ => &[],
+        }
     }
     pub fn error_name(self, error: CellError) -> &'static str {
         self.error_names().iter().find(|(e, _)| *e == error).map(|(_, local)| *local).unwrap_or(error.as_str())
@@ -56,7 +67,11 @@ impl FormulaLocale {
     /// The error literal `src` starts with in this locale and its length in chars. English
     /// spellings stay accepted, as English function names do.
     pub fn error_prefix(self, src: &str) -> Option<(CellError, usize)> {
-        let aliases = if self == Self::Pl { pl::ERROR_ALIASES } else { &[] };
+        let aliases = match self {
+            Self::Pl => pl::ERROR_ALIASES,
+            Self::PtBr => pt::ERROR_ALIASES,
+            _ => &[],
+        };
         let localized = aliases.iter().chain(self.error_names()).map(|(e, t)| (*e, *t));
         localized.chain(CellError::ALL.iter().map(|e| (*e, e.as_str()))).find_map(|(e, t)| {
             let len = t.chars().count();
@@ -140,6 +155,7 @@ impl FormulaLocale {
             Self::En => ("TRUE", "FALSE"),
             Self::Es => ("VERDADERO", "FALSO"),
             Self::Pl => ("PRAWDA", "FAŁSZ"),
+            Self::PtBr => ("VERDADEIRO", "FALSO"),
         }
     }
     pub fn list_separator(self) -> char {
