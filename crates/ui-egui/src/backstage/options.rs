@@ -28,7 +28,7 @@ pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
     ui.add_space(18.0);
     section(ui, lang, "Options|Save");
     let mut autosave = app.autosave_active();
-    if ui.checkbox(&mut autosave, lang.tr("Save .xlsx workbooks automatically after every change")).changed() {
+    if ui.checkbox(&mut autosave, lang.tr("Save .xlsx workbooks automatically every 10 changes or 30 seconds")).changed() {
         app.toggle_autosave();
     }
     let Some((calc, view)) = app.session.active().map(|d| (d.wb.calc.clone(), d.wb.view)) else { return };

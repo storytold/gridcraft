@@ -136,10 +136,7 @@ impl SheetApp {
             self.grid.autosave_batch = None;
             self.store_view_state();
             if let Err(e) = self.session.run("file.save", json!({})) {
-                // Say so instead of retrying silently: the switch would look on while nothing saves.
-                self.ui.autosave = false;
-                self.message =
-                    Some(("AutoSave".into(), format!("AutoSave was turned off because the workbook could not be saved: {}", clean_error(&e))));
+                self.autosave_failed(&e);
             }
         } else {
             // Keep checking even when no input arrives while the window is hidden.
@@ -202,15 +199,41 @@ impl SheetApp {
 
     /// Closing or quitting with AutoSave on: saves the active workbook to its .xlsx file instead
     /// of asking about its changes, as AutoSave would have a moment later. Returns whether the
-    /// workbook no longer has unsaved changes; when the save fails, the caller asks as before.
+    /// workbook no longer has unsaved changes; otherwise the caller asks as before. A cell or text
+    /// box still being edited is committed first, so the save has it; one that can't be committed
+    /// holds the close. A failed save turns AutoSave off and says why, as a failed batch does.
     pub(crate) fn autosave_before_close(&mut self) -> bool {
-        if !self.autosave_active() {
+        if !self.autosave_active() || self.settle_drafts().is_err() {
             return false;
         }
         self.store_view_state();
-        let saved = self.session.run("file.save", json!({})).is_ok();
+        let saved = self.session.run("file.save", json!({}));
         self.grid.autosave_batch = None;
-        saved && self.session.active().is_some_and(|d| !d.is_dirty())
+        if let Err(e) = saved {
+            self.autosave_failed(&e);
+            return false;
+        }
+        self.session.active().is_some_and(|d| !d.is_dirty())
+    }
+
+    /// A batch starts at the first unsaved change, even one made before the next logic tick, so
+    /// a burst of changes counts in full (see [`Self::autosave`]). Called after each command with
+    /// the active workbook as it was before it.
+    pub(super) fn note_autosave_change(&mut self, before: Option<(u64, u64, bool)>) {
+        let Some((uid, revision, false)) = before else { return };
+        if self.grid.autosave_batch.is_some_and(|b| b.doc == uid) {
+            return;
+        }
+        if self.session.active().is_some_and(|d| d.uid == uid && d.is_dirty()) {
+            self.grid.autosave_batch = Some(crate::grid::AutosaveBatch { doc: uid, base_revision: revision, since: crate::monotonic_ms() });
+        }
+    }
+
+    /// Says AutoSave could not save instead of retrying silently: the switch would look on while
+    /// nothing saves.
+    fn autosave_failed(&mut self, e: &str) {
+        self.ui.autosave = false;
+        self.message = Some(("AutoSave".into(), format!("AutoSave was turned off because the workbook could not be saved: {}", clean_error(e))));
     }
 
     /// Whether the active workbook has an .xlsx file AutoSave can write to.
@@ -226,6 +249,7 @@ pub(crate) const AUTOSAVE_DELAY_MS: f64 = 30_000.0;
 /// The shortest wait between AutoSave checks while a batch is pending.
 const AUTOSAVE_RECHECK_MS: f64 = 1_000.0;
 
+/// Whether `path` names an .xlsx file, whatever the case of its extension (`Book.XLSX`).
 fn is_xlsx(path: &str) -> bool {
-    path.ends_with(".xlsx")
+    std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsx"))
 }
