@@ -990,15 +990,15 @@ mod spill_tests {
         put(&mut app, "A1", "");
         put(&mut app, "A2", "Logo {alt}");
         select(&mut app, "A1");
-        assert_eq!(active_input(&app), "Picture in cell");
+        assert_eq!(active_input(&app), Language::En.tr("Picture in cell"));
         select(&mut app, "A2");
-        assert_eq!(active_input(&app), "Picture: Logo {alt}");
+        assert_eq!(active_input(&app), Language::En.tr_fill("Picture: {alt}", &[("alt", "Logo {alt}")]));
         app.ui.language = Language::It;
         select(&mut app, "A1");
         assert_eq!(active_input(&app), Language::It.tr("Picture in cell"));
         assert_ne!(active_input(&app), "Picture in cell");
         select(&mut app, "A2");
-        assert_eq!(active_input(&app), Language::It.tr("Picture: {alt}").replace("{alt}", "Logo {alt}"));
+        assert_eq!(active_input(&app), Language::It.tr_fill("Picture: {alt}", &[("alt", "Logo {alt}")]));
     }
 
     fn set(app: &mut SheetApp, cell: &str, input: &str) {
