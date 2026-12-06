@@ -28,6 +28,7 @@ impl FieldIn {
 
 #[derive(Clone, Debug, Default)]
 struct CacheIn {
+    id: u32,
     source: String,
     fields: Vec<FieldIn>,
     /// Set when the PivotTables on this cache are kept as they are, not modelled.
@@ -164,7 +165,7 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
             return None;
         };
         let kept = if model { KeptSource::DataModel } else { KeptSource::Connection };
-        return Some(CacheIn { source: String::new(), fields: vec![], kept: Some(kept) });
+        return Some(CacheIn { kept: Some(kept), ..CacheIn::default() });
     }
     if ty != "worksheet" {
         cx.warn(format!("PivotTables with a data source of type \"{ty}\" are not supported; kept as plain cells"));
@@ -178,7 +179,7 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
             cx.warn("a PivotTable's source is in another workbook that its cache doesn't name; kept as plain cells");
             return None;
         }
-        return Some(CacheIn { source: String::new(), fields: vec![], kept: Some(KeptSource::OtherWorkbook) });
+        return Some(CacheIn { kept: Some(KeptSource::OtherWorkbook), ..CacheIn::default() });
     }
     let source = match ws {
         Some(w) if w.attr("name").is_some_and(|n| !n.trim().is_empty()) => w.attr("name").unwrap_or("").trim().to_string(),
@@ -230,7 +231,7 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
         cx.warn("a PivotTable's cache has no fields; kept as plain cells");
         return None;
     }
-    Some(CacheIn { source, fields, kept: None })
+    Some(CacheIn { source, fields, ..CacheIn::default() })
 }
 
 /// Reads the PivotTables related to a worksheet part. Those whose source is in another workbook,
@@ -256,15 +257,16 @@ pub fn read_pivots(cx: &mut Ctx<'_>, caches: &mut CachesIn, sheet_part: &str, sh
             cx.warn(format!("PivotTable in {} has no cache; kept as plain cells", rel.target));
             continue;
         };
-        let cache = match caches.parsed.get(&cache_part) {
-            Some(c) => c.clone(),
-            None => {
-                let c = read_cache(cx, &cache_part, sheet_name, &caches.connections);
-                caches.parsed.insert(cache_part.clone(), c.clone());
-                c
-            }
-        };
-        let Some(cache) = cache else { continue };
+        // Group by the resolved package part, not the file's numeric cacheId. A table can refer
+        // to the same part by its own relationship or via the workbook's cache list.
+        let group_id = caches.parsed.len() as u32 + 1;
+        let cache = caches.parsed.entry(cache_part.clone()).or_insert_with(|| {
+            read_cache(cx, &cache_part, sheet_name, &caches.connections).map(|mut cache| {
+                cache.id = group_id;
+                cache
+            })
+        });
+        let Some(cache) = cache.as_ref() else { continue };
         if let Some(source) = cache.kept {
             let name = x.attr("name").unwrap_or("");
             let from = source.describe();
@@ -274,7 +276,7 @@ pub fn read_pivots(cx: &mut Ctx<'_>, caches: &mut CachesIn, sheet_part: &str, sh
             out.external.push(ExternalPivot { rel_id: rel.id.clone(), cache_part, source });
             continue;
         }
-        if let Some(pt) = read_table(cx, &x, &cache, caches.next_id) {
+        if let Some(pt) = read_table(cx, &x, cache, caches.next_id) {
             caches.next_id = caches.next_id.saturating_add(1);
             out.tables.push(pt);
         }
@@ -356,7 +358,7 @@ fn field_ref(cx: &mut Ctx<'_>, cache: &CacheIn, i: usize) -> Option<(String, Piv
 }
 
 fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<PivotTable> {
-    let mut pt = PivotTable { id, ..PivotTable::default() };
+    let mut pt = PivotTable { id, cache_id: gridcraft_model::PivotCacheId(Some(cache.id)), ..PivotTable::default() };
     if let Some(n) = x.attr("name").filter(|n| !n.trim().is_empty()) {
         pt.name = n.to_string();
     } else {

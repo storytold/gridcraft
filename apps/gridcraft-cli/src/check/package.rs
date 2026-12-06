@@ -11,7 +11,7 @@ const MAX_ENTRIES: usize = 200_000;
 const RELATIONSHIP_BUDGET: u64 = 512 * 1024 * 1024;
 
 /// Relationship kinds (lower case) whose absence after a save isn't a loss: the calculation chain is
-/// a cache Excel rebuilds, and GridCraft never writes it.
+/// a cache Excel rebuilds.
 pub(super) const REBUILT_KINDS: [&str; 1] = ["calcchain"];
 
 // ---------------------------------------------------------------- package validation
@@ -243,13 +243,16 @@ pub fn validate_package(bytes: &[u8]) -> Result<Vec<String>, String> {
                 continue;
             }
             let id = attr(&attrs, "Id").unwrap_or("");
+            let target = attr(&attrs, "Target").unwrap_or("");
+            if id.is_empty() || target.is_empty() {
+                continue;
+            }
             if !ids.insert(id.to_string()) {
                 issues.push(format!("{n}: duplicate relationship id {id}"));
             }
             if attr(&attrs, "TargetMode").is_some_and(|m| m.eq_ignore_ascii_case("External")) {
                 continue;
             }
-            let target = attr(&attrs, "Target").unwrap_or("");
             let resolved = resolve_target(src_dir, target);
             if !parts.contains(&resolved.to_ascii_lowercase()) {
                 let kind = attr(&attrs, "Type").and_then(|t| t.rsplit('/').next()).unwrap_or("?");
@@ -263,14 +266,15 @@ pub fn validate_package(bytes: &[u8]) -> Result<Vec<String>, String> {
 /// Every relationship kind (last segment of the type, the same in the transitional and strict
 /// namespaces) in the package's relationship parts, keyed in lower case. Relationships that carry
 /// nothing are left out, as a save may rightly drop them: a link to a place in the workbook
-/// (`#Sheet1!A1`, written as a cell's `location`) and a target part with nothing in it.
-pub(super) fn relationship_kinds(bytes: &[u8]) -> Result<BTreeMap<String, String>, String> {
-    relationship_kinds_within(bytes, RELATIONSHIP_BUDGET)
+/// (`#Sheet1!A1`, written as a cell's `location`) and a target part with nothing in it. In the
+/// saved package only, a cache marked for refresh on open can stand in for rebuilt records.
+pub(super) fn relationship_kinds(bytes: &[u8], refresh_replaces_records: bool) -> Result<BTreeMap<String, String>, String> {
+    relationship_kinds_within(bytes, RELATIONSHIP_BUDGET, refresh_replaces_records)
 }
 
 /// [`relationship_kinds`] reading at most `budget` decompressed bytes. `Err` once the relationship
 /// parts alone need more: their kinds can't be listed completely.
-fn relationship_kinds_within(bytes: &[u8], mut budget: u64) -> Result<BTreeMap<String, String>, String> {
+fn relationship_kinds_within(bytes: &[u8], mut budget: u64, refresh_replaces_records: bool) -> Result<BTreeMap<String, String>, String> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("not a zip package: {e}"))?;
     let names = zip_names(&mut zip);
     let by_key: HashMap<String, &(usize, String)> = names.iter().map(|e| (part_key(&e.1), e)).collect();
@@ -281,6 +285,7 @@ fn relationship_kinds_within(bytes: &[u8], mut budget: u64) -> Result<BTreeMap<S
     // would otherwise each spend a full per-part allowance.
     let mut verdicts: HashMap<(usize, &'static str), bool> = HashMap::new();
     let mut kinds = BTreeMap::new();
+    let mut refresh_candidates = Vec::new();
     for (i, n) in names.iter().filter(|(_, n)| part_key(n).ends_with(".rels")) {
         let Some(src_dir) = rels_source_dir(&part_key(n)) else { continue };
         let xml = match read_zip_part_within(&mut zip, *i, &mut budget) {
@@ -292,18 +297,29 @@ fn relationship_kinds_within(bytes: &[u8], mut budget: u64) -> Result<BTreeMap<S
         for (_, attrs) in els.iter().filter(|(el, _)| el == "Relationship") {
             let Some(kind) = attr(attrs, "Type").and_then(|t| t.rsplit('/').next()) else { continue };
             let target = attr(attrs, "Target").unwrap_or("");
+            let id = attr(attrs, "Id").unwrap_or("");
+            if id.is_empty() || target.is_empty() {
+                continue;
+            }
             if kind.eq_ignore_ascii_case("hyperlink") && target.starts_with('#') {
                 continue;
             }
             let external = attr(attrs, "TargetMode").is_some_and(|m| m.eq_ignore_ascii_case("External"));
-            if !external
-                && let Some((index, _)) = by_key.get(&resolve_target(&src_dir, target).to_ascii_lowercase())
-                && !holds_something(&mut zip, *index, kind, &mut verdicts, &mut budget)
-            {
-                continue;
+            if !external && let Some((index, _)) = by_key.get(&resolve_target(&src_dir, target).to_ascii_lowercase()) {
+                if !holds_something(&mut zip, *index, kind, &mut verdicts, &mut budget) {
+                    continue;
+                }
+                if refresh_replaces_records && kind.eq_ignore_ascii_case("pivotCacheDefinition") && !kinds.contains_key("pivotcacherecords") {
+                    refresh_candidates.push(*index);
+                }
             }
             kinds.entry(kind.to_ascii_lowercase()).or_insert_with(|| kind.to_string());
         }
+    }
+    if !kinds.contains_key("pivotcacherecords")
+        && refresh_candidates.into_iter().any(|i| holds_something(&mut zip, i, "refreshonload", &mut verdicts, &mut budget))
+    {
+        kinds.insert("pivotcacherecords".to_string(), "pivotCacheRecords".to_string());
     }
     Ok(kinds)
 }
@@ -320,15 +336,11 @@ fn rels_source_dir(key: &str) -> Option<String> {
 /// `verdicts` remembers the answer per (part, named content); `budget` is the decompression this
 /// package's remaining checks may cause, and once it is spent the part counts as having content.
 fn holds_something(zip: &mut Zip<'_>, index: usize, kind: &str, verdicts: &mut HashMap<(usize, &'static str), bool>, budget: &mut u64) -> bool {
-    let wanted: Option<&'static [u8]> = match kind.to_ascii_lowercase().as_str() {
-        "comments" => Some(b"comment"),
-        "vmldrawing" => Some(b"shape"),
-        _ => None,
-    };
-    let marker = match wanted {
-        Some(b"comment") => "comment",
-        Some(_) => "shape",
-        None => "any",
+    let marker = match kind.to_ascii_lowercase().as_str() {
+        "comments" => "comment",
+        "vmldrawing" => "shape",
+        "refreshonload" => "refreshonload",
+        _ => "any",
     };
     if let Some(v) = verdicts.get(&(index, marker)) {
         return *v;
@@ -340,9 +352,12 @@ fn holds_something(zip: &mut Zip<'_>, index: usize, kind: &str, verdicts: &mut H
 
 fn holds_something_uncached(zip: &mut Zip<'_>, index: usize, marker: &'static str, budget: &mut u64) -> bool {
     use quick_xml::events::Event;
-    let Ok(f) = zip.by_index(index) else { return true };
+    // An uncertain content check must not report a loss, but uncertainty is not evidence
+    // that the writer marked its cache to refresh.
+    let unknown = marker != "refreshonload";
+    let Ok(f) = zip.by_index(index) else { return unknown };
     if *budget == 0 {
-        return true;
+        return unknown;
     }
     let take = f.size().min(MAX_XML_PART).min(*budget);
     *budget -= take;
@@ -357,6 +372,13 @@ fn holds_something_uncached(zip: &mut Zip<'_>, index: usize, marker: &'static st
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                if marker == "refreshonload" {
+                    return local_name(e.name().as_ref()) == "pivotCacheDefinition"
+                        && e.attributes()
+                            .with_checks(false)
+                            .flatten()
+                            .any(|a| local_name(a.key.as_ref()) == "refreshOnLoad" && matches!(a.value.as_ref(), "1" | "true"));
+                }
                 let found = match wanted {
                     Some(w) => local_name(e.name().as_ref()) == w,
                     None => in_root,
@@ -368,7 +390,7 @@ fn holds_something_uncached(zip: &mut Zip<'_>, index: usize, marker: &'static st
             }
             Ok(Event::Eof) => return false,
             Ok(_) => {}
-            Err(_) => return true,
+            Err(_) => return unknown,
         }
         buf.clear();
     }
@@ -443,7 +465,7 @@ mod tests {
     #[test]
     fn relationship_kinds_read_parts_with_the_same_decoded_name() {
         let bytes = same_name_rels(&rels_xml(&[("rId1", "custom")]), &rels_xml(&[("rId1", "audio")]));
-        let kinds = relationship_kinds(&bytes).unwrap();
+        let kinds = relationship_kinds(&bytes, false).unwrap();
         assert!(kinds.contains_key("custom"), "{kinds:?}");
         assert!(kinds.contains_key("audio"), "{kinds:?}");
     }
@@ -452,8 +474,24 @@ mod tests {
     fn relationship_parts_count_against_the_decompression_budget() {
         // Each part fits the per-part allowance, but together they need more than the budget.
         let bytes = many_rels(8, 64 * 1024);
-        assert!(relationship_kinds_within(&bytes, 256 * 1024).is_err());
-        let kinds = relationship_kinds_within(&bytes, 1024 * 1024).unwrap();
+        assert!(relationship_kinds_within(&bytes, 256 * 1024, false).is_err());
+        let kinds = relationship_kinds_within(&bytes, 1024 * 1024, false).unwrap();
         assert_eq!(kinds.get("custom").map(String::as_str), Some("custom"));
+    }
+
+    #[test]
+    fn only_a_saved_cache_marked_for_refresh_replaces_missing_records() {
+        for refresh in ["true", "0"] {
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            zip.start_file("xl/_rels/workbook.xml.rels", zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(br#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="pivotCache/cache.xml"/></Relationships>"#).unwrap();
+            zip.start_file("xl/pivotCache/cache.xml", zip::write::SimpleFileOptions::default()).unwrap();
+            write!(zip, r#"<pivotCacheDefinition refreshOnLoad="{refresh}"><cacheSource type="worksheet"/></pivotCacheDefinition>"#).unwrap();
+            let bytes = zip.finish().unwrap().into_inner();
+            let before = relationship_kinds(&bytes, false).unwrap();
+            let after = relationship_kinds(&bytes, true).unwrap();
+            assert!(!before.contains_key("pivotcacherecords"), "{before:?}");
+            assert_eq!(after.contains_key("pivotcacherecords"), refresh == "true", "{after:?}");
+        }
     }
 }
