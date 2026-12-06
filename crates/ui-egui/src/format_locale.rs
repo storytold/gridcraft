@@ -1,6 +1,5 @@
 //! Number-format spelling at the UI boundary. Stored styles and API/XLSX codes stay canonical.
 
-#[cfg(test)]
 use std::collections::HashMap;
 
 /// Locale data for date/time tokens, bracketed colours and the UI's date/time presets.
@@ -77,22 +76,28 @@ impl FormatLocale {
         let original_display = self.display(original);
         let original_brackets = bracket_spans(original);
         let original_display_brackets = bracket_spans(&original_display);
+        let previous_brackets = bracket_spans(previous_display);
         let edited_brackets = bracket_spans(edited);
         let mut preserve = vec![None; edited_brackets.len()];
         let (prefix, suffix) = unchanged_spans(previous_display, edited, previous_cursor);
         let old_len = previous_display.chars().count();
         let new_len = edited.chars().count();
-        for (original, displayed) in original_brackets.iter().zip(&original_display_brackets) {
+        let alignment = align_brackets(&original_brackets, &original_display_brackets, &previous_brackets, self)
+            .unwrap_or_else(|| align_brackets_greedy(&original_brackets, &original_display_brackets, &previous_brackets, self));
+        for ((original, displayed), previous_index) in original_brackets.iter().zip(&original_display_brackets).zip(alignment) {
             if self.bracket(original.content, true) != original.content || self.bracket(original.content, false) == original.content {
                 continue;
             }
-            let mapped_start = if displayed.end_char <= prefix {
-                Some(displayed.start_char)
-            } else if displayed.start_char >= old_len.saturating_sub(suffix) {
-                Some(new_len.saturating_sub(suffix) + displayed.start_char - old_len.saturating_sub(suffix))
-            } else {
-                None
-            };
+            let previous = previous_index.and_then(|index| previous_brackets.get(index));
+            let mapped_start = previous.and_then(|previous| {
+                if previous.end_char <= prefix {
+                    Some(previous.start_char)
+                } else if previous.start_char >= old_len.saturating_sub(suffix) {
+                    Some(new_len.saturating_sub(suffix) + previous.start_char - old_len.saturating_sub(suffix))
+                } else {
+                    None
+                }
+            });
             if let Some(index) = mapped_start.and_then(|start| {
                 edited_brackets.iter().position(|candidate| candidate.start_char == start && candidate.content == displayed.content)
             }) {
@@ -297,6 +302,92 @@ fn unchanged_spans(before: &str, after: &str, cursor: Option<(usize, usize)>) ->
     (prefix, suffix)
 }
 
+fn align_brackets(
+    original: &[BracketSpan<'_>],
+    displayed: &[BracketSpan<'_>],
+    previous: &[BracketSpan<'_>],
+    locale: &FormatLocale,
+) -> Option<Vec<Option<usize>>> {
+    let rows = original.len() + 1;
+    let columns = previous.len() + 1;
+    if rows.saturating_mul(columns) > 1_000_000 {
+        return None;
+    }
+    let mut scores = vec![0usize; rows * columns];
+    let at = |row: usize, column: usize| row * columns + column;
+    for row in (0..original.len()).rev() {
+        for column in (0..previous.len()).rev() {
+            let opaque = locale.bracket(original[row].content, true) == original[row].content
+                && locale.bracket(original[row].content, false) != original[row].content;
+            let match_score = if previous[column].content == original[row].content {
+                Some(if opaque { 8 } else { 6 })
+            } else if !opaque && previous[column].content == displayed[row].content {
+                Some(4)
+            } else {
+                None
+            };
+            scores[at(row, column)] = scores[at(row + 1, column)].max(scores[at(row, column + 1)]);
+            if let Some(match_score) = match_score {
+                scores[at(row, column)] = scores[at(row, column)].max(match_score + scores[at(row + 1, column + 1)]);
+            }
+        }
+    }
+
+    let mut alignment = vec![None; original.len()];
+    let mut row = 0;
+    let mut column = 0;
+    while row < original.len() && column < previous.len() {
+        let opaque = locale.bracket(original[row].content, true) == original[row].content
+            && locale.bracket(original[row].content, false) != original[row].content;
+        let match_score = if previous[column].content == original[row].content {
+            Some(if opaque { 8 } else { 6 })
+        } else if !opaque && previous[column].content == displayed[row].content {
+            Some(4)
+        } else {
+            None
+        };
+        if match_score.is_some_and(|score| score + scores[at(row + 1, column + 1)] == scores[at(row, column)]) {
+            alignment[row] = Some(column);
+            row += 1;
+            column += 1;
+        } else if scores[at(row + 1, column)] >= scores[at(row, column + 1)] {
+            row += 1;
+        } else {
+            column += 1;
+        }
+    }
+    Some(alignment)
+}
+
+fn align_brackets_greedy(
+    original: &[BracketSpan<'_>],
+    displayed: &[BracketSpan<'_>],
+    previous: &[BracketSpan<'_>],
+    locale: &FormatLocale,
+) -> Vec<Option<usize>> {
+    // shortcut: above one million alignment cells, prefer canonical spellings and match in order; increase the DP limit if large edits expose ambiguity.
+    let mut positions = HashMap::<&str, Vec<usize>>::new();
+    for (index, bracket) in previous.iter().enumerate() {
+        positions.entry(bracket.content).or_default().push(index);
+    }
+    let mut next = 0;
+    original
+        .iter()
+        .zip(displayed)
+        .map(|(original, displayed)| {
+            let opaque = locale.bracket(original.content, true) == original.content && locale.bracket(original.content, false) != original.content;
+            let source = original.content;
+            let find =
+                |content: &str| positions.get(content).and_then(|indices| indices.get(indices.partition_point(|index| *index < next)).copied());
+            let matched = find(source).into_iter().chain((!opaque).then(|| find(displayed.content)).flatten()).min();
+            if let Some(index) = matched {
+                next = index + 1;
+            }
+            matched
+        })
+        .collect()
+}
+
 #[cfg(test)]
 fn context_score(source: &BracketSpan<'_>, edited: &BracketSpan<'_>) -> usize {
     let previous = usize::from(source.previous == edited.previous && source.previous.is_some()) * 64;
@@ -394,6 +485,63 @@ mod tests {
         let displayed = locale.display(original);
         assert_eq!(locale.canonical_edit_from("[ч]:мм", original, &displayed, Some((0, 4))), "[h]:mm");
         assert_eq!(locale.canonical_edit_from("0[ч].00", original, &displayed, Some((4, 4))), "0[ч].00");
+    }
+
+    #[test]
+    fn opaque_bracket_offsets_use_the_actual_editor_draft() {
+        let locale = Language::Ru.format_locale();
+        let original = "[Red][ч]";
+        let previous_display = "[Red][ч]";
+        assert_eq!(locale.display(original), "[Красный][ч]");
+        assert_eq!(locale.canonical_edit_from("[Red][ч].00", original, previous_display, Some((8, 8))), "[Red][ч].00");
+
+        let original = "[h][ч]";
+        let previous_display = "[h][ч]";
+        assert_eq!(locale.canonical_edit_from("[h][ч].00", original, previous_display, Some((6, 6))), "[h][ч].00");
+
+        let original = "[h][ч][h]";
+        let previous_display = "[h][ч][ч]";
+        assert_eq!(locale.canonical_edit_from("[h][ч][ч].00", original, previous_display, Some((9, 9))), "[h][ч][h].00");
+    }
+
+    #[test]
+    fn editor_path_preserves_opaque_brackets_across_neighbor_edits() {
+        let locale = Language::Ru.format_locale();
+        let original = "[h]:mm;0[ч]";
+        let previous_display = locale.display(original);
+        assert_eq!(locale.canonical_edit_from("[>=100][ч]:мм;0[ч]", original, &previous_display, Some((0, 0))), "[>=100][h]:mm;0[ч]");
+        assert_eq!(locale.canonical_edit_from("[ч]:мм;0[ч][ч]", original, &previous_display, None), "[h]:mm;0[ч][h]");
+        assert_eq!(locale.canonical_edit_from(":мм;0[ч]", original, &previous_display, None), ":mm;0[ч]");
+        assert_eq!(locale.canonical_edit_from("[ч][ч]:мм;0[ч]", original, &previous_display, None), "[h][h]:mm;0[ч]");
+        assert_eq!(locale.canonical_edit_from("[ч]:мм;1[ч]", original, &previous_display, None), "[h]:mm;1[ч]");
+
+        let duplicate_tokens = "[h][ч]";
+        let displayed = locale.display(duplicate_tokens);
+        assert_eq!(displayed, "[ч][ч]");
+        assert_eq!(locale.canonical_edit_from("[ч]", duplicate_tokens, &displayed, Some((0, 3))), "[ч]");
+        assert_eq!(locale.canonical_edit_from("[ч]", duplicate_tokens, &displayed, Some((3, 6))), "[h]");
+        assert_eq!(locale.canonical_edit_from("[ч][ч][ч]", duplicate_tokens, &displayed, Some((6, 6))), "[h][ч][h]");
+    }
+
+    #[test]
+    fn oversized_bracket_alignment_keeps_opaque_text_without_quadratic_allocation() {
+        let locale = Language::Ru.format_locale();
+        let original = "[ч]".repeat(1_100);
+        let edited = format!("{original}.00");
+        assert_eq!(locale.canonical_edit_from(&edited, &original, &original, Some((3_300, 3_300))), edited);
+        assert_eq!(locale.canonical_edit_from("[ч]:мм", &original, &original, Some((0, 3_300))), "[h]:mm");
+    }
+
+    #[test]
+    fn oversized_alignment_keeps_opaque_brackets_before_a_canonicalized_suffix() {
+        let locale = Language::Ru.format_locale();
+        let suffix = "[h]".repeat(1_000);
+        let original = format!("[h][ч][h]{suffix}");
+        let previous_display = format!("[ч][ч][h]{}", "[ч]".repeat(1_000));
+        let edited = format!("{previous_display}.00");
+        let caret = previous_display.chars().count();
+        let expected = format!("[h][ч][h]{suffix}.00");
+        assert_eq!(locale.canonical_edit_from(&edited, &original, &previous_display, Some((caret, caret))), expected);
     }
 
     #[test]
