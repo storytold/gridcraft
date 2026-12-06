@@ -87,6 +87,29 @@ fn push_fragment_kids(root: &mut craft_xml::El, xml: &str) {
     }
 }
 
+/// The sheet's `phoneticPr` with `fontId` pointing at the font the file named, as `styles.xml` numbers it now.
+fn phonetic_with_font_index(wb: &Workbook, sheet: &Sheet, xml: &str, out: &mut Out) -> String {
+    let font = sheet
+        .preserved
+        .iter()
+        .flat_map(|p| p.elements.iter())
+        .find(|e| e.slot == "phoneticFont")
+        .and_then(|e| crate::xml::parse(e.xml.as_bytes()).ok())
+        .map(|e| crate::styles::read_font(&e, &[]));
+    let Some(font) = font else { return xml.to_string() };
+    if !crate::styles::font_table(wb, &out.extra_fonts).1.contains_key(&font) {
+        out.extra_fonts.push(font.clone());
+    }
+    let id = crate::styles::font_table(wb, &out.extra_fonts).1[&font];
+    match xml.find(" fontId=\"").map(|at| at + 9) {
+        Some(from) => match xml[from..].find('"') {
+            Some(len) => format!("{}{id}{}", &xml[..from], &xml[from + len..]),
+            None => xml.to_string(),
+        },
+        None => xml.to_string(),
+    }
+}
+
 pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (String, Rels) {
     let mut rels = Rels::default();
     let Some(sheet) = wb.sheet(si) else { return (String::new(), rels) };
@@ -191,9 +214,22 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
 
     let rows = build_craft_rows(SheetCellData { workbook: wb, index: si, sheet, overrides: &overrides, extra: &extra, dynamic: &dynamic }, &sid, out);
 
+    // Worksheet settings kept as read. `sheetCalcPr` comes before the sheet protection and the other rules in the schema,
+    // the rest after them.
+    let kept_elements = || sheet.preserved.iter().flat_map(|p| p.elements.iter()).filter(|e| e.slot == "element");
+    for e in kept_elements().filter(|e| e.xml.starts_with("<sheetCalcPr")) {
+        push_fragment_kids(&mut part.root, &e.xml);
+    }
     let (rules_frag, x14_cf) = build_sheet_rules(sheet, &mut part.features, &mut rels, out);
     push_fragment_kids(&mut part.root, &rules_frag);
-
+    for e in kept_elements().filter(|e| !e.xml.starts_with("<sheetCalcPr")) {
+        if e.xml.starts_with("<phoneticPr") {
+            let xml = phonetic_with_font_index(wb, sheet, &e.xml, out);
+            push_fragment_kids(&mut part.root, &xml);
+        } else {
+            push_fragment_kids(&mut part.root, &e.xml);
+        }
+    }
     let kept = build_sheet_printing(sheet, &mut part.features.print, &mut rels, out);
     part.features.drawing = write_sheet_drawing_rel(wb, si, sheet, &mut rels, out);
     let (legacy_rid, notes_frag) = write_sheet_notes_frag(sheet, si, &kept, &mut rels, out);
