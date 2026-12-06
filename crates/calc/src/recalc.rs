@@ -42,8 +42,8 @@ struct ExternalSpillIdentity {
 
 struct ExternalReferenceTraversal<'a> {
     wb: &'a Workbook,
-    seen: HashSet<(Option<usize>, usize, String)>,
-    pending: Vec<(usize, String)>,
+    seen: HashSet<(Option<usize>, usize, String, Vec<String>, bool)>,
+    pending: Vec<(usize, String, Vec<String>, bool)>,
     name_signature: Vec<(Option<usize>, usize, String, Option<String>)>,
 }
 
@@ -53,23 +53,23 @@ impl ExternalReferenceTraversal<'_> {
     }
 
     fn inspect_expr(&mut self, sheet: usize, expr: &Expr) -> bool {
-        let mut external = self.inspect_body(sheet, expr);
-        while let Some((sheet, formula)) = self.pending.pop() {
+        let mut external = self.inspect_body(sheet, expr, &[], false);
+        while let Some((sheet, formula, bindings, capture)) = self.pending.pop() {
             if let Ok(body) = gridcraft_formula::parse_name(formula.trim_start_matches('=')) {
-                external |= self.inspect_body(sheet, &body);
+                external |= self.inspect_body(sheet, &body, &bindings, capture);
             }
         }
         external
     }
 
-    fn inspect_body(&mut self, sheet: usize, expr: &Expr) -> bool {
+    fn inspect_body<'a>(&mut self, sheet: usize, expr: &'a Expr, bindings: &'a [String], capture: bool) -> bool {
         enum Step<'a> {
             Expr(&'a Expr),
             Bind(&'a str),
             Unbind(usize),
         }
         let mut steps = vec![Step::Expr(expr)];
-        let mut local_names: Vec<&str> = Vec::new();
+        let mut local_names: Vec<&str> = bindings.iter().map(String::as_str).collect();
         let mut external = false;
         while let Some(step) = steps.pop() {
             let expr = match step {
@@ -93,7 +93,7 @@ impl ExternalReferenceTraversal<'_> {
                         gridcraft_formula::SheetSel::Current => false,
                     };
                 }
-                Expr::Name(name) => external |= self.inspect_name(sheet, name, &local_names),
+                Expr::Name(name) => external |= self.inspect_name(sheet, name, &local_names, capture),
                 Expr::Array(rows) => steps.extend(rows.iter().rev().flat_map(|row| row.iter().rev()).map(Step::Expr)),
                 Expr::Unary(_, item) | Expr::Paren(item) => steps.push(Step::Expr(item)),
                 Expr::Binary(_, left, right) => {
@@ -123,7 +123,7 @@ impl ExternalReferenceTraversal<'_> {
                 }
                 Expr::Call(name, args) => {
                     if !is_known_function(name) {
-                        external |= self.inspect_name(sheet, name, &local_names);
+                        external |= self.inspect_name(sheet, name, &local_names, true);
                     }
                     steps.extend(args.iter().rev().map(Step::Expr));
                 }
@@ -137,7 +137,7 @@ impl ExternalReferenceTraversal<'_> {
         external
     }
 
-    fn inspect_name(&mut self, sheet: usize, name: &str, local_names: &[&str]) -> bool {
+    fn inspect_name(&mut self, sheet: usize, name: &str, local_names: &[&str], capture: bool) -> bool {
         if name.contains('[') && name.contains(']') && name.contains('!') {
             return true;
         }
@@ -157,10 +157,13 @@ impl ExternalReferenceTraversal<'_> {
         };
         let scope = definition.scope;
         let resolution_sheet = scope.unwrap_or(sheet);
-        let key = (scope, resolution_sheet, definition.name.to_ascii_lowercase());
+        let mut bindings: Vec<String> = if capture { local_names.iter().map(|name| gridcraft_formula::fold_name(name)).collect() } else { Vec::new() };
+        bindings.sort();
+        bindings.dedup();
+        let key = (scope, resolution_sheet, definition.name.to_ascii_lowercase(), bindings.clone(), capture);
         if self.seen.insert(key) {
             self.name_signature.push((scope, resolution_sheet, gridcraft_formula::fold_name(bare), Some(definition.formula.clone())));
-            self.pending.push((resolution_sheet, definition.formula.clone()));
+            self.pending.push((resolution_sheet, definition.formula.clone(), bindings, capture));
         }
         false
     }
