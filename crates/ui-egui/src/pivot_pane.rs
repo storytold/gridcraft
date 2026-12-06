@@ -39,7 +39,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             ui.label(egui::RichText::new(lang.tr("PivotTable Fields")).font(theme::ui_bold(15.0)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Excel's pane closes from its corner; Field List (right-click, or PivotTable Analyze) shows it again.
-                if crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Close", vec2(22.0, 22.0)).clicked() {
+                let close = crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Close", vec2(22.0, 22.0));
+                close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, lang.tr("Close")));
+                if close.clicked() {
                     app.run_or_alert("pivot.fieldList", json!({"on": false}));
                 }
             });
