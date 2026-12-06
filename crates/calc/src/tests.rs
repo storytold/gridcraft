@@ -1,4 +1,4 @@
-use gridcraft_core::{CellError, CellRef, Value};
+use gridcraft_core::{CellError, CellRef, RangeRef, Value};
 use gridcraft_model::{Cell, Formula, Workbook};
 
 use crate::Calc;
@@ -66,6 +66,280 @@ fn spill_range_operator() {
     t.set("A1", "4");
     assert_eq!(t.num("E1"), 100.0);
 }
+
+#[test]
+fn external_workbook_references_keep_their_cached_values_on_recalculation() {
+    let mut t = T::new();
+    let external = Formula::new("'https://d.docs.live.net/account/Folder/[Source.xlsx]Sheet1'!A1");
+    assert!(external.expr.is_some(), "test formula must parse as an external sheet reference");
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(external.clone())), ..Cell::default() });
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=A1+1")));
+
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+    assert_eq!(t.num("B1"), 43.0);
+    assert!(t.wb.sheet(0).unwrap().cell(c("A1")).unwrap().formula.is_some());
+}
+
+#[test]
+fn external_workbook_formula_changes_preserve_cached_value_and_invalidate_dependents() {
+    let mut t = T::new();
+    let external = Formula::new("=IFERROR('[Source.xlsx]Sheet1'!A1,42)");
+    assert!(external.expr.is_some(), "test formula must parse");
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(external.clone())), ..Cell::default() });
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=A1+1")));
+
+    t.calc.recalc_all(&mut t.wb);
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(99.0), formula: Some(std::sync::Arc::new(external)), ..Cell::default() });
+    t.calc.cells_changed(&mut t.wb, &[(0, c("A1"))]);
+
+    assert_eq!(t.get("A1"), Value::Number(99.0));
+    assert_eq!(t.num("B1"), 100.0);
+}
+
+#[test]
+fn external_workbook_reference_through_scoped_defined_name_keeps_cached_value() {
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalAlias".into(),
+        scope: Some(0),
+        formula: "'[Source.xlsx]Sheet1'!A1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalRate".into(),
+        scope: Some(0),
+        formula: "ExternalAlias".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=ExternalRate"))), ..Cell::default() });
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=A1+1")));
+
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+    assert_eq!(t.num("B1"), 43.0);
+}
+
+#[test]
+fn external_workbook_dynamic_spill_is_preserved_on_full_recalculation() {
+    let mut t = T::new();
+    let anchor = c("A1");
+    let range = RangeRef::parse("A1:B2").unwrap();
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(anchor, Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("='[Source.xlsx]Sheet1'!A1:A4"))), ..Cell::default() });
+    let sh = t.wb.sheet_mut(0).unwrap();
+    sh.spill_ranges.insert(anchor, range);
+    sh.spill.insert(c("B1"), Value::Number(43.0));
+
+    t.calc.recalc_all(&mut t.wb);
+
+    let sh = t.wb.sheet(0).unwrap();
+    assert_eq!(sh.spill_ranges.get(&anchor), Some(&range));
+    assert_eq!(sh.spill.get(&c("B1")), Some(&Value::Number(43.0)));
+}
+
+#[test]
+fn let_local_name_does_not_hide_external_workbook_name() {
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalRate".into(),
+        scope: None,
+        formula: "'[Other.xlsx]Sheet1'!A1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell::value(Value::Number(2.0)));
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("B1"), Cell::formula(Formula::new("=LET(ExternalRate,A1,ExternalRate+1)")));
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("B1"), 3.0);
+
+    t.set("A1", "3");
+    assert_eq!(t.num("B1"), 4.0);
+}
+
+#[test]
+fn sheet_qualified_defined_name_detects_external_reference() {
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalAlias".into(),
+        scope: Some(0),
+        formula: "'[Other.xlsx]Sheet1'!A1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=Sheet1!ExternalAlias"))), ..Cell::default() });
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=A1+1")));
+
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+    assert_eq!(t.num("B1"), 43.0);
+}
+
+#[test]
+fn qualified_name_is_not_shadowed_by_let_binding() {
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalAlias".into(),
+        scope: Some(0),
+        formula: "'[Other.xlsx]Sheet1'!A1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=LET(ExternalAlias,1,Sheet1!ExternalAlias)"))), ..Cell::default() });
+
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+}
+
+#[test]
+fn workbook_name_body_does_not_inherit_caller_let_binding() {
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalAlias".into(),
+        scope: None,
+        formula: "'[Other.xlsx]Sheet1'!A1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "GlobalName".into(),
+        scope: None,
+        formula: "ExternalAlias".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=LET(ExternalAlias,1,GlobalName)"))), ..Cell::default() });
+
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+}
+
+#[test]
+fn deep_defined_name_chain_beyond_previous_expansion_cap_is_detected() {
+    let mut t = T::new();
+    let mut last_name = String::new();
+    for i in 0..300 {
+        let mut n = i + 1;
+        let mut suffix = String::new();
+        while n > 0 {
+            n -= 1;
+            suffix.push((b'A' + (n % 26) as u8) as char);
+            n /= 26;
+        }
+        let name = format!("Chain{suffix}");
+        last_name = name.clone();
+        let formula = if i == 0 {
+            "'[Other.xlsx]Sheet1'!A1".into()
+        } else {
+            let mut n = i;
+            let mut previous = String::new();
+            while n > 0 {
+                n -= 1;
+                previous.push((b'A' + (n % 26) as u8) as char);
+                n /= 26;
+            }
+            format!("Chain{previous}")
+        };
+        t.wb.names.push(gridcraft_model::DefinedName {
+            name,
+            scope: None,
+            formula,
+            comment: String::new(),
+            hidden: false,
+        });
+    }
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new(&format!("={last_name}")))), ..Cell::default() });
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+}
+
+#[test]
+fn replacing_external_formula_clears_old_saved_spill() {
+    let mut t = T::new();
+    let anchor = c("A1");
+    let range = RangeRef::parse("A1:B2").unwrap();
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(anchor, Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("='[Source.xlsx]Sheet1'!A1:A4"))), ..Cell::default() });
+    let sh = t.wb.sheet_mut(0).unwrap();
+    sh.spill_ranges.insert(anchor, range);
+    sh.spill.insert(c("B1"), Value::Number(43.0));
+    t.calc.rebuild(&t.wb);
+
+    t.set("A1", "=IFERROR('[Other.xlsx]Sheet1'!A1,7)");
+
+    let sh = t.wb.sheet(0).unwrap();
+    assert!(!sh.spill_ranges.contains_key(&anchor));
+    assert!(!sh.spill.contains_key(&c("B1")));
+}
+
+#[test]
+fn restoring_external_spill_formula_after_local_edit_refreshes_saved_spill() {
+    let mut t = T::new();
+    let anchor = c("A1");
+    let range = RangeRef::parse("A1:B2").unwrap();
+    let external_formula = "='[Source.xlsx]Sheet1'!A1:A4";
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(anchor, Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new(external_formula))), ..Cell::default() });
+    let sh = t.wb.sheet_mut(0).unwrap();
+    sh.spill_ranges.insert(anchor, range);
+    sh.spill.insert(c("B1"), Value::Number(43.0));
+    t.calc.rebuild(&t.wb);
+
+    t.set("A1", "=SEQUENCE(1,2)");
+    let sh = t.wb.sheet(0).unwrap();
+    assert!(sh.spill_ranges.contains_key(&anchor));
+    assert!(sh.spill.contains_key(&c("B1")));
+    t.set("A1", external_formula);
+
+    let sh = t.wb.sheet(0).unwrap();
+    assert!(!sh.spill_ranges.contains_key(&anchor));
+    assert!(!sh.spill.contains_key(&c("B1")));
+}
+
 
 #[test]
 fn arrays_that_spill_as_before_do_not_requeue_their_dependents() {
