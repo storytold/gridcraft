@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::OnceLock};
+use std::{cell::Cell, collections::HashMap, sync::OnceLock};
 
 use craft_i18n::{I18n, Lang, MessageMatch};
 
@@ -114,11 +114,15 @@ fn message_translation_in_locale(i18n: &I18n, language: Language, locale: Lang, 
     if crate::i18n::error_templates::has_ambiguous_capture(message) {
         return None;
     }
-    let translated = i18n.message_with(locale, message, &|matched, key, value| captured(capture_locales, language, matched, key, value));
+    let template_match = Cell::new(false);
+    let translated = i18n.message_with(locale, message, &|matched, key, value| {
+        template_match.set(true);
+        captured(capture_locales, language, matched, key, value)
+    });
     let identity_template = crate::i18n::error_templates::TEMPLATES
         .iter()
         .any(|template| i18n.get(locale, "@msg", template).is_some() && crate::i18n::unfill(template, message).is_some());
-    (translated != message || identity_template).then_some(translated)
+    (translated != message || template_match.get() || identity_template).then_some(translated)
 }
 
 fn message_catalog_chain(language: Language) -> Vec<String> {
@@ -238,6 +242,15 @@ mod tests {
         assert_eq!(message_in(&i18n, Language::Fr, message), r#"Inattendu : Text("a|b")"#);
         let message = "expected {token}`a|b`, found Text(\"c|d\")";
         assert_eq!(message_in(&i18n, Language::Fr, message), "attendu {token}`a|b`, obtenu Text(\"c|d\")");
+    }
+
+    #[test]
+    fn external_identity_row_for_quoted_known_template_is_preserved() {
+        static CATALOGS: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tno sheet named `{sheet}`\tno sheet named `{sheet}`\n")];
+        let (i18n, problems) = I18n::new(CATALOGS, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let message = "no sheet named `Report`";
+        assert_eq!(message_translation_in(&i18n, Language::PtBr, message).as_deref(), Some(message));
     }
 
     #[test]

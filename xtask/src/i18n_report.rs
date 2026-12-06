@@ -238,8 +238,11 @@ fn external_translation_exists_with_chain(
 
 fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key: &str, templates: &BTreeSet<String>) -> bool {
     for (code, i18n, language) in chain {
-        if i18n.get(*language, "", key).is_some() || i18n.message_exact(*language, key).is_some() {
-            return true;
+        if let Some(exact) = i18n.get(*language, "", key) {
+            return exact != key;
+        }
+        if let Some(exact) = i18n.message_exact(*language, key) {
+            return exact != key;
         }
         let translated = i18n.message_with(*language, key, &|_, _, value| {
             chain.iter().find_map(|(_, catalog, locale)| catalog.get(*locale, "", value).map(str::to_owned)).or_else(|| Some(value.to_owned()))
@@ -255,10 +258,14 @@ fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key:
 }
 
 fn known_template_matches(i18n: &I18n, language: craft_i18n::Lang, code: &str, templates: &BTreeSet<String>, key: &str) -> bool {
+    let mut marker = "\u{e000}".to_owned();
+    while key.contains(&marker) {
+        marker.push('\u{e000}');
+    }
     let rows = templates
         .iter()
         .filter(|template| i18n.get(language, "@msg", template).is_some())
-        .map(|template| format!("@msg\t{template}\t{template}\n"))
+        .map(|template| format!("@msg\t{template}\t{marker}{template}\n"))
         .collect::<String>();
     if rows.is_empty() {
         return false;
@@ -268,12 +275,7 @@ fn known_template_matches(i18n: &I18n, language: craft_i18n::Lang, code: &str, t
         return false;
     }
     let Some(language) = catalog.from_code(code) else { return false };
-    let matched = std::cell::Cell::new(false);
-    catalog.message_with(language, key, &|_, _, value| {
-        matched.set(true);
-        Some(value.to_owned())
-    });
-    matched.get()
+    catalog.message_with(language, key, &|_, _, value| Some(value.to_owned())).starts_with(&marker)
 }
 
 fn diagnostic_template_keys() -> BTreeSet<String> {
@@ -282,6 +284,7 @@ fn diagnostic_template_keys() -> BTreeSet<String> {
         .and_then(|(_, source)| source.split_once("];").map(|(templates, _)| templates));
     let mut keys: BTreeSet<String> = templates.map_or_else(BTreeSet::new, |source| literals(source).into_iter().map(|(key, _, _)| key).collect());
     keys.insert("unexpected end of formula".to_owned());
+    keys.insert("Select a chart first.".to_owned());
     keys
 }
 
@@ -485,7 +488,7 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
         let fr = i18n.from_code("fr").unwrap();
         let diagnostics = diagnostic_template_keys();
-        assert_eq!(diagnostics.len(), 19);
+        assert_eq!(diagnostics.len(), 20);
         assert_eq!(i18n.message_exact(fr, "missing `area` (rows|columns|values|filters)"), Some("Zone manquante".to_owned()));
         assert!(external_translation_exists_test(&i18n, fr, "menu|Save", true, &diagnostics));
         assert!(external_translation_exists_test(&i18n, fr, "missing `area` (rows|columns|values|filters)", true, &diagnostics));
@@ -649,6 +652,28 @@ pub(super) const INTERFACE: &[&str] = &[
         assert!(problems.is_empty(), "{problems:?}");
         let chain = [("pt-br", &regional, regional.from_code("pt-br").unwrap()), ("pt", &parent, parent.from_code("pt").unwrap())];
         assert!(!diagnostic_translation_exists(&chain, "unexpected A", &diagnostic_template_keys()));
+    }
+
+    #[test]
+    fn quoted_regional_identity_template_shadows_parent_translation() {
+        static REGIONAL: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tno sheet named `{sheet}`\tno sheet named `{sheet}`\n")];
+        static PARENT: &craft_i18n::Embedded = &[("pt", "", "@msg\tno sheet named `{sheet}`\tPlanilha não encontrada: `{sheet}`\n")];
+        let (regional, problems) = I18n::new(REGIONAL, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let (parent, problems) = I18n::new(PARENT, &["pt"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let chain = [("pt-br", &regional, regional.from_code("pt-br").unwrap()), ("pt", &parent, parent.from_code("pt").unwrap())];
+        assert!(!diagnostic_translation_exists(&chain, "no sheet named `Sheet1`", &diagnostic_template_keys()));
+    }
+
+    #[test]
+    fn exact_message_rows_for_ui_errors_are_counted_as_translations() {
+        static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "@msg\tSelect a chart first.\tSélectionnez un graphique.\n")];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        assert_eq!(i18n.message_exact(fr, "Select a chart first."), Some("Sélectionnez un graphique.".into()));
+        assert!(external_translation_exists_test(&i18n, fr, "Select a chart first.", true, &diagnostic_template_keys()));
     }
 
     #[test]

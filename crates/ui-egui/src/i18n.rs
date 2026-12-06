@@ -60,6 +60,10 @@ pub enum Language {
     Ro,
 }
 
+fn normalized_error(message: &str) -> String {
+    if message.starts_with("command `") || message.starts_with("invalid parameters for `") { crate::clean_error(message) } else { message.to_owned() }
+}
+
 impl Language {
     pub const ALL: [Self; 19] = [
         Self::En,
@@ -316,33 +320,42 @@ impl Language {
         self.tr_error_with(message, |message| external::message_translation(self, message), |key| external::exact_translation(self, key))
     }
 
+    pub(crate) fn tr_error_external(self, message: &str) -> Option<String> {
+        self.tr_error_external_with(message, |message| external::message_translation(self, message), |key| external::exact_translation(self, key))
+    }
+
     fn tr_error_with(
         self,
         message: &str,
         external_message: impl Fn(&str) -> Option<String>,
         exact_external_translation: impl Fn(&str) -> Option<String>,
     ) -> String {
-        let original_parameters = message.starts_with("invalid parameters for `").then_some(message);
-        let message = if message.starts_with("command `") || message.starts_with("invalid parameters for `") {
-            crate::clean_error(message)
-        } else {
-            message.to_owned()
-        };
+        if let Some(external) = self.tr_error_external_with(message, external_message, exact_external_translation) {
+            return external;
+        }
+        self.tr_error_legacy(message)
+    }
 
-        if let Some(external) = external_message(&message) {
-            return external;
-        }
-        if let Some(external) = exact_external_translation(&message) {
-            return external;
-        }
-        if let Some(detail) = message.strip_prefix("There's a problem with this formula: ")
-            && let Some(translated) = external_message(detail)
-        {
+    fn tr_error_external_with(
+        self,
+        message: &str,
+        external_message: impl Fn(&str) -> Option<String>,
+        exact_external_translation: impl Fn(&str) -> Option<String>,
+    ) -> Option<String> {
+        let message = normalized_error(message);
+        external_message(&message).or_else(|| exact_external_translation(&message)).or_else(|| {
+            let detail = message.strip_prefix("There's a problem with this formula: ")?;
+            let translated = external_message(detail)?;
             let prefix = exact_external_translation("There's a problem with this formula:")
                 .or_else(|| self.translation("There's a problem with this formula:").map(str::to_owned))
                 .unwrap_or_else(|| "There's a problem with this formula:".to_owned());
-            return format!("{prefix} {translated}");
-        }
+            Some(format!("{prefix} {translated}"))
+        })
+    }
+
+    pub(crate) fn tr_error_legacy(self, message: &str) -> String {
+        let original_parameters = message.starts_with("invalid parameters for `").then_some(message);
+        let message = normalized_error(message);
         if let Some(translated) = self.translation(&message) {
             return translated.to_owned();
         }
@@ -369,6 +382,11 @@ impl Language {
             _ => None,
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn external_message_in(i18n: &craft_i18n::I18n, language: Language, message: &str) -> Option<String> {
+    external::message_translation_in(i18n, language, message)
 }
 
 /// Fills in the `{name}` placeholders of a translated template in one pass, so a value that itself
@@ -651,6 +669,18 @@ mod tests {
             ),
             "unexpected A"
         );
+        static UNREGISTERED_IDENTITY_TEMPLATE: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tSelect {kind} first.\tSelect {kind} first.\n")];
+        let (i18n, problems) = craft_i18n::I18n::new(UNREGISTERED_IDENTITY_TEMPLATE, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        set_test_catalog(&[("Select a chart first.", "Selecione um gráfico.")]);
+        assert_eq!(
+            Language::PtBr.tr_error_with(
+                "Select a chart first.",
+                |message| external::message_translation_in(&i18n, Language::PtBr, message),
+                |key| external::exact_translation_in(&i18n, Language::PtBr, key)
+            ),
+            "Select a chart first."
+        );
         set_test_catalog(&[]);
         assert_eq!(Language::PtBr.tr_error_with("Sheet|Unknown failure", |_| None, |_| None), "Sheet|Unknown failure");
         assert_eq!(Language::PtBr.tr_error_with("Printer Office: permission denied", |_| None, |_| None), "Printer Office: permission denied");
@@ -692,6 +722,18 @@ mod tests {
                 |key| external::exact_translation_in(&i18n, Language::Fr, key)
             ),
             "Externe : logo.png"
+        );
+        static CONTEXTUAL: &craft_i18n::Embedded = &[("fr", "", "\tOpen\tOuvrir\n@msg\tOpen\tOuvrir\n")];
+        let (contextual, problems) = craft_i18n::I18n::new(CONTEXTUAL, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let warning = "missing part xl/foo|Open";
+        assert_eq!(
+            Language::Fr.open_warning_with(
+                warning,
+                |key| external::translation_in(&contextual, Language::Fr, key),
+                |key| external::exact_translation_in(&contextual, Language::Fr, key)
+            ),
+            warning
         );
         set_test_catalog(&[]);
     }
