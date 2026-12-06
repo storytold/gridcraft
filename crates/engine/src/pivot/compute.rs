@@ -1,10 +1,11 @@
-use super::items::{Acc, ByValue, FieldItems, build_tree, collect_siblings, date_flags, is_collapsed, item_label};
+use super::items::{Acc, ByValue, FieldItems, ShownRow, build_tree, collect_siblings, date_flags, is_collapsed, item_label};
 use super::output::{
     AggMap, CellKind, ColKind, ColSpec, Ctx, Grid, Line, LineKind, Output, RowKind, ValSrc, caption, data_cols_exceed_sheet, flatten_cols,
 };
 use super::{
-    CalcSet, CellError, CellRef, HashMap, HashSet, MAX_AXIS_FIELDS, MAX_COLS, MAX_INDEXED_CELLS, MAX_VALUE_FIELDS, PivotDataCell, PivotDateGroup,
-    PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotShowAs, PivotTable, PivotValue, Source, Value, Workbook, read_source,
+    CalcSet, CellError, CellRef, HashMap, HashSet, MAX_AXIS_FIELDS, MAX_COLS, MAX_INDEXED_CELLS, MAX_OUTPUT_CELLS, MAX_VALUE_FIELDS, PivotDataCell,
+    PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotShowAs, PivotTable, PivotValue, Source, Value, Workbook,
+    read_source,
 };
 
 /// Why Show Details turns a cell down when it isn't a value cell of a PivotTable (the front end
@@ -18,7 +19,7 @@ pub const NOT_A_VALUE_CELL: &str = "select a value cell in a PivotTable";
 pub fn detail_records(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, row: u32, col: u32) -> Result<Option<(Source, Vec<usize>)>, String> {
     let src = read_source(wb, &pt.source, pivot_sheet)?;
     let mut probe = Probe { at: Some((row as usize, col as usize)), hit: None, paths: Some(Vec::new()), cells: None };
-    let out = compute_from(wb, pt, &src, Some(&mut probe))?;
+    let out = compute_from(wb, pt, &src, pivot_sheet, Some(&mut probe))?;
     // Checked first: in a stale report even a cell that computes as a label may show a value.
     check_current(wb, pt, pivot_sheet, &out)?;
     let Some((rp, cp)) = probe.hit else { return Ok(None) };
@@ -33,7 +34,7 @@ pub fn detail_records(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, row: u
 pub fn detail_cells(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<HashSet<(u32, u32)>, String> {
     let src = read_source(wb, &pt.source, pivot_sheet)?;
     let mut probe = Probe { at: None, hit: None, paths: None, cells: Some(HashSet::new()) };
-    let out = compute_from(wb, pt, &src, Some(&mut probe))?;
+    let out = compute_from(wb, pt, &src, pivot_sheet, Some(&mut probe))?;
     check_current(wb, pt, pivot_sheet, &out)?;
     Ok(probe.cells.unwrap_or_default().into_iter().map(|(r, c)| (r as u32, c as u32)).collect())
 }
@@ -547,7 +548,36 @@ fn data_columns(specs: &[ColSpec], has_column_fields: bool, on_rows: bool, value
     Ok(columns)
 }
 
-pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut probe: Option<&mut Probe>) -> Result<Output, String> {
+/// Each text in the report's area on its sheet (lowercased) and the rows it shows on, top down.
+/// `None` for an area larger than a report can be.
+fn shown_labels(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<HashMap<String, Vec<u32>>> {
+    let (r, sh) = pt.last_range.zip(wb.sheet(pivot_sheet))?;
+    if u64::from(r.height()) * u64::from(r.width()) > MAX_OUTPUT_CELLS {
+        return None;
+    }
+    let mut rows: HashMap<String, Vec<u32>> = HashMap::new();
+    for row in r.start.row..=r.end.row {
+        for col in r.start.col..=r.end.col {
+            if let Some(t) = sh.value_ref(CellRef::new(row, col)).and_then(Value::as_text) {
+                let at = rows.entry(t.to_lowercase()).or_default();
+                if at.last() != Some(&row) {
+                    at.push(row);
+                }
+            }
+        }
+    }
+    Some(rows)
+}
+
+/// The report `pt` computes from `src`. Items tied in a sort by value keep the order its report on
+/// `pivot_sheet` shows.
+pub(super) fn compute_from(
+    wb: &Workbook,
+    pt: &PivotTable,
+    src: &Source,
+    pivot_sheet: usize,
+    mut probe: Option<&mut Probe>,
+) -> Result<Output, String> {
     let fmt_of = |c: usize| src.formats.get(c).cloned().unwrap_or_else(|| "General".into());
     let rows: Vec<(usize, &PivotField)> = pt.rows.iter().filter_map(|f| src.col(&f.source_col).map(|c| (c, f))).collect();
     let cols: Vec<(usize, &PivotField)> = pt.columns.iter().filter_map(|f| src.col(&f.source_col).map(|c| (c, f))).collect();
@@ -660,10 +690,15 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
     };
     let row_value = |p: &[u32], other: &[u32], vi: usize| get(p, other, vi).as_ref().and_then(Value::as_f64);
     let col_value = |p: &[u32], other: &[u32], vi: usize| get(other, p, vi).as_ref().and_then(Value::as_f64);
-    let row_by = ByValue { fields: row_fields.iter().map(|f| sorting(f, &cols, &col_items)).collect(), value: &row_value };
-    let col_by = ByValue { fields: col_fields.iter().map(|f| sorting(f, &rows, &row_items)).collect(), value: &col_value };
-    let row_tree = build_tree(&row_paths, 0, &row_fields, &row_items, &row_by);
-    let col_tree = build_tree(&col_paths, 0, &col_fields, &col_items, &col_by);
+    let row_sorts: Vec<_> = row_fields.iter().map(|f| sorting(f, &cols, &col_items)).collect();
+    // Row labels of the report as last laid out on the sheet, for items tied in a sort by value.
+    let shown_rows = row_sorts.iter().any(Option::is_some).then(|| shown_labels(wb, pt, pivot_sheet)).flatten();
+    let top = pt.last_range.map_or(0, |r| r.start.row);
+    let shown = |label: &str, after: u32| shown_rows.as_ref()?.get(&label.to_lowercase())?.iter().copied().find(|r| *r > after);
+    let row_by = ByValue { fields: row_sorts, value: &row_value, shown: shown_rows.is_some().then_some(&shown as ShownRow) };
+    let col_by = ByValue { fields: col_fields.iter().map(|f| sorting(f, &rows, &row_items)).collect(), value: &col_value, shown: None };
+    let row_tree = build_tree(&row_paths, 0, &row_fields, &row_items, &row_by, top);
+    let col_tree = build_tree(&col_paths, 0, &col_fields, &col_items, &col_by, 0);
     let mut siblings: HashMap<Vec<u32>, Vec<u32>> = HashMap::new();
     collect_siblings(&row_tree, &mut Vec::new(), &mut siblings);
     let level0: Vec<u32> = row_tree.iter().map(|n| n.item).collect();

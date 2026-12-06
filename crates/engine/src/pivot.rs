@@ -233,7 +233,7 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
 /// Computes a PivotTable report from the workbook.
 pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Output, String> {
     let src = read_source(wb, &pt.source, pivot_sheet)?;
-    compute_from(wb, pt, &src, None)
+    compute_from(wb, pt, &src, pivot_sheet, None)
 }
 
 /// Recomputes a pivot and writes its report. With `replace` false, refuses when the target area

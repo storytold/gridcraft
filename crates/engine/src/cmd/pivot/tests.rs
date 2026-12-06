@@ -517,6 +517,35 @@ fn edit_pt(s: &mut Session, f: impl FnOnce(&mut gridcraft_model::PivotTable)) {
 }
 
 #[test]
+fn items_tied_in_a_sort_by_value_keep_the_order_the_sheet_shows() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Item", "N"], ["A", 1], ["B", 1], ["C", 2], ["D", 1]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("insert.pivotTable", json!({"rows": ["Item"], "values": ["N"]})).unwrap();
+    s.execute("pivot.sort", json!({"field": "Item", "order": "desc", "by": "Sum of N"})).unwrap();
+    let labels = |s: &Session| [text(s, "A4"), text(s, "A5"), text(s, "A6"), text(s, "A7")];
+    assert_eq!(text(&s, "A4"), "C");
+    // The tied A, B and D as a file from Excel lays them out, in no label order.
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let si = wb.active_sheet();
+        let sh = wb.sheet_mut(si).unwrap();
+        for (row, l) in [(4, "A"), (5, "D"), (6, "B")] {
+            sh.set_value(CellRef::new(row, 0), Value::text(l));
+        }
+    }
+    let shown = labels(&s);
+    // The report is current, so Show Details takes it, and a refresh keeps that order.
+    assert_eq!(s.execute("pivot.showDetails", json!({"cell": "B6"})).unwrap()["records"], 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("pivot.refresh", json!({})).unwrap();
+    assert_eq!(labels(&s), shown);
+}
+
+#[test]
 fn sort_by_value_within_each_parent() {
     let mut s = sales();
     s.execute("insert.pivotTable", json!({"rows": ["Region"], "values": ["Sales"]})).unwrap();
