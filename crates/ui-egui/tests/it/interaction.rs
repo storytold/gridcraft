@@ -686,6 +686,44 @@ fn format_cells_draws_its_labels_in_the_interface_language() {
 }
 
 #[test]
+fn localized_format_code_edit_keeps_its_text_and_caret_between_frames() {
+    let mut h = harness(blank());
+    h.state_mut().run("app.language.set", json!({"language": "ru"})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.state_mut().dialog.as_mut().unwrap().values.insert("style".into(), json!({"num_fmt": "[Red]0"}));
+    h.run_steps(3);
+
+    let label = Language::Ru.tr("Type (custom format code):");
+    h.get_by_label(label).click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    for ch in "[Red]0".chars() {
+        text(&mut h, &ch.to_string());
+    }
+
+    let id = egui::Id::unique("gridcraft.format_cells.number_code");
+    let caret = egui::text_edit::TextEditState::load(&h.ctx, id).unwrap().cursor.char_range().unwrap().primary.index.0;
+    assert_eq!(caret, "[Red]0".chars().count());
+    h.run_steps(2);
+    fn paints(shape: &egui::Shape, text: &str) -> bool {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| paints(shape, text)),
+            egui::Shape::Text(shape) => shape.galley.text() == text,
+            _ => false,
+        }
+    }
+    assert!(h.output().shapes.iter().any(|shape| paints(&shape.shape, "[Red]0")));
+    let caret = egui::text_edit::TextEditState::load(&h.ctx, id).unwrap().cursor.char_range().unwrap().primary.index.0;
+    assert_eq!(caret, "[Red]0".chars().count());
+
+    text(&mut h, "x");
+    assert!(h.output().shapes.iter().any(|shape| paints(&shape.shape, "[Red]0x")));
+    let style = &h.state().dialog.as_ref().unwrap().values["style"];
+    assert_eq!(style["num_fmt"], "[Red]0x");
+}
+
+#[test]
 fn name_manager_new_and_edit_open_the_name_dialog_and_come_back() {
     // #238: New… in the Name Manager did nothing (the manager put itself back over the dialog it
     // had just opened).

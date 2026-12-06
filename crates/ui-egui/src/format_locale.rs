@@ -1,5 +1,6 @@
 //! Number-format spelling at the UI boundary. Stored styles and API/XLSX codes stay canonical.
 
+#[cfg(test)]
 use std::collections::HashMap;
 
 /// Locale data for date/time tokens, bracketed colours and the UI's date/time presets.
@@ -26,6 +27,7 @@ impl FormatLocale {
     }
 
     /// Canonicalizes an edited code while retaining unrecognized bracket text already stored in it.
+    #[cfg(test)]
     pub fn canonical_edit(&self, edited: &str, original: &str, cursor: Option<usize>) -> String {
         let original_display = self.display(original);
         let original_brackets = bracket_spans(original);
@@ -37,7 +39,6 @@ impl FormatLocale {
         }
         let mut preserve = vec![None; edited_brackets.len()];
         let mut edited_start = 0;
-        // Literal neighbors and relative position disambiguate localized tokens that share spelling.
         for (source_index, (original, displayed)) in original_brackets.iter().zip(&original_display_brackets).enumerate() {
             if self.bracket(original.content, true) != original.content || self.bracket(original.content, false) == original.content {
                 continue;
@@ -71,6 +72,36 @@ impl FormatLocale {
         self.translate(edited, false, &mut preserve)
     }
 
+    /// Keeps opaque brackets only when their displayed character spans survived the last edit.
+    pub fn canonical_edit_from(&self, edited: &str, original: &str, previous_display: &str, previous_cursor: Option<(usize, usize)>) -> String {
+        let original_display = self.display(original);
+        let original_brackets = bracket_spans(original);
+        let original_display_brackets = bracket_spans(&original_display);
+        let edited_brackets = bracket_spans(edited);
+        let mut preserve = vec![None; edited_brackets.len()];
+        let (prefix, suffix) = unchanged_spans(previous_display, edited, previous_cursor);
+        let old_len = previous_display.chars().count();
+        let new_len = edited.chars().count();
+        for (original, displayed) in original_brackets.iter().zip(&original_display_brackets) {
+            if self.bracket(original.content, true) != original.content || self.bracket(original.content, false) == original.content {
+                continue;
+            }
+            let mapped_start = if displayed.end_char <= prefix {
+                Some(displayed.start_char)
+            } else if displayed.start_char >= old_len.saturating_sub(suffix) {
+                Some(new_len.saturating_sub(suffix) + displayed.start_char - old_len.saturating_sub(suffix))
+            } else {
+                None
+            };
+            if let Some(index) = mapped_start.and_then(|start| {
+                edited_brackets.iter().position(|candidate| candidate.start_char == start && candidate.content == displayed.content)
+            }) {
+                preserve[index] = Some(original.content.to_owned());
+            }
+        }
+        self.translate(edited, false, &mut preserve)
+    }
+
     /// Chooses a canonical format for a named UI category, leaving programmatic defaults alone.
     pub fn preset<'a>(&self, category: &'a str) -> &'a str {
         match category {
@@ -91,6 +122,7 @@ impl FormatLocale {
     /// Maps only grammar tokens. Quoted/escaped/padded text and non-time brackets are opaque.
     fn translate(&self, code: &str, to_local: bool, preserve: &mut [Option<String>]) -> String {
         let source = if to_local { "General" } else { self.general };
+        let target = if to_local { self.general } else { "General" };
         if code.to_lowercase() == source.to_lowercase() {
             return if to_local { self.general } else { "General" }.to_owned();
         }
@@ -112,6 +144,9 @@ impl FormatLocale {
                 out.push(ch);
             } else if quoted {
                 out.push(ch);
+            } else if rest.get(..source.len()).is_some_and(|text| text.eq_ignore_ascii_case(source)) {
+                out.push_str(target);
+                pos += source.len() - ch.len_utf8();
             } else if ch == '[' {
                 let Some(end) = code.get(pos..).and_then(|tail| tail.find(']')) else {
                     out.push_str(rest);
@@ -182,12 +217,19 @@ impl FormatLocale {
 
 struct BracketSpan<'a> {
     content: &'a str,
+    #[cfg(test)]
     before: &'a str,
+    #[cfg(test)]
     after: &'a str,
+    #[cfg(test)]
     previous: Option<&'a str>,
+    #[cfg(test)]
     next: Option<&'a str>,
+    start_char: usize,
     end_char: usize,
+    #[cfg(test)]
     at_start: bool,
+    #[cfg(test)]
     at_end: bool,
 }
 
@@ -218,22 +260,44 @@ fn bracket_spans(code: &str) -> Vec<BracketSpan<'_>> {
     (0..ranges.len())
         .map(|index| {
             let (start, content_start, content_end, end) = ranges[index];
+            #[cfg(test)]
             let before_start = if index == 0 { 0 } else { ranges[index - 1].3 };
+            #[cfg(test)]
             let after_end = ranges.get(index + 1).map_or(code.len(), |next| next.0);
             BracketSpan {
                 content: &code[content_start..content_end],
+                #[cfg(test)]
                 before: &code[before_start..start],
+                #[cfg(test)]
                 after: &code[end..after_end],
+                #[cfg(test)]
                 previous: index.checked_sub(1).map(|previous| &code[ranges[previous].1..ranges[previous].2]),
+                #[cfg(test)]
                 next: ranges.get(index + 1).map(|next| &code[next.1..next.2]),
+                start_char: code[..start].chars().count(),
                 end_char: code[..end].chars().count(),
+                #[cfg(test)]
                 at_start: start == 0,
+                #[cfg(test)]
                 at_end: end == code.len(),
             }
         })
         .collect()
 }
 
+fn unchanged_spans(before: &str, after: &str, cursor: Option<(usize, usize)>) -> (usize, usize) {
+    let before: Vec<_> = before.chars().collect();
+    let after: Vec<_> = after.chars().collect();
+    let mut prefix = before.iter().zip(&after).take_while(|(a, b)| a == b).count();
+    if let Some((anchor, primary)) = cursor {
+        prefix = prefix.min(anchor.min(primary));
+    }
+    let suffix = before[prefix..].iter().rev().zip(after[prefix..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let suffix = if let Some((anchor, primary)) = cursor { suffix.min(before.len().saturating_sub(anchor.max(primary))) } else { suffix };
+    (prefix, suffix)
+}
+
+#[cfg(test)]
 fn context_score(source: &BracketSpan<'_>, edited: &BracketSpan<'_>) -> usize {
     let previous = usize::from(source.previous == edited.previous && source.previous.is_some()) * 64;
     let next = usize::from(source.next == edited.next && source.next.is_some()) * 64;
@@ -279,6 +343,9 @@ mod tests {
         assert_eq!(locale.canonical("ДД.ММ.ГГГГ ЧЧ:ММ:СС"), "dd.mm.yyyy hh:mm:ss");
         assert_eq!(locale.canonical("dd.mm.yyyy"), "dd.mm.yyyy");
         assert_eq!(locale.display("General"), "Общий");
+        assert_eq!(locale.display("General;[Red]-General"), "Общий;[Красный]-Общий");
+        assert_eq!(locale.canonical("Общий;[Красный]-Общий"), "General;[Red]-General");
+        assert_eq!(locale.display(r#"[Blue]General;"General";\General"#), r#"[Синий]Общий;"General";\General"#);
         for code in ["Общий", "общий", "ОБЩИЙ", "оБщИй"] {
             assert_eq!(locale.canonical(code), "General");
         }
@@ -313,6 +380,20 @@ mod tests {
         assert_eq!(locale.canonical_edit("0[ч].00", "0[ч]", None), "0[ч].00");
         assert_eq!(locale.canonical_edit("[ч]:мм", "0", None), "[h]:mm");
         assert_eq!(locale.canonical_edit("[ч]:мм", r#"0 "[ч]""#, None), "[h]:mm");
+    }
+
+    #[test]
+    fn opaque_brackets_follow_only_text_that_survived_the_edit() {
+        let locale = Language::Ru.format_locale();
+        let original = "[ч][h]:mm";
+        let displayed = locale.display(original);
+        assert_eq!(displayed, "[ч][ч]:мм");
+        assert_eq!(locale.canonical_edit_from("[ч]:мм", original, &displayed, Some((0, 0))), "[h]:mm");
+
+        let original = "0[ч]";
+        let displayed = locale.display(original);
+        assert_eq!(locale.canonical_edit_from("[ч]:мм", original, &displayed, Some((0, 4))), "[h]:mm");
+        assert_eq!(locale.canonical_edit_from("0[ч].00", original, &displayed, Some((4, 4))), "0[ч].00");
     }
 
     #[test]
