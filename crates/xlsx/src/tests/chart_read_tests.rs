@@ -43,6 +43,7 @@ fn scatter_x_axis_minor_gridlines_survive_an_xlsx_round_trip() {
     );
     let chart = read(&xml);
     assert_eq!(chart.kind, ChartKind::Scatter);
+    assert!(!chart.minor_gridlines);
     assert!(chart.minor_category_gridlines);
 
     let written = crate::chart::write_chart(&Workbook::new(), 0, &chart, "Book.xlsx");

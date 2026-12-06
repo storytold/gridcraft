@@ -593,10 +593,12 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
     } else {
         (first_of(&["catAx", "dateAx"], &[]), first_of(&["valAx"], &[]))
     };
-    let primary_y_ax = plot
-        .into_iter()
-        .flat_map(|p| p.children.iter())
-        .find(|a| a.name == "valAx" && a.child_val("axId").is_some_and(|id| primary_axes.contains(&id)));
+    let primary_y_ax = plot.into_iter().flat_map(|p| p.children.iter()).find(|a| {
+        a.name == "valAx"
+            && a.child_val("axId").is_some_and(|id| primary_axes.contains(&id))
+            && (!matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble)
+                || a.child_val("axPos").is_some_and(|pos| matches!(pos, "l" | "r")))
+    });
     let minor_y_ax = primary_y_ax.or(y_ax);
     let title_of = |a: Option<&El>| a.and_then(|a| a.child("title")).map(axis_title);
     let axis_titles = if plot.is_some() { (title_of(x_ax), title_of(y_ax)) } else { dc.axis_titles.clone() };
