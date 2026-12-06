@@ -118,9 +118,14 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             ui.checkbox(&mut st.align.shrink, lang.tr("Shrink to fit"));
         }
         "Font" => {
-            egui::ComboBox::from_label(lang.tr("Font")).selected_text(st.font.name.clone()).show_ui(ui, |ui| {
-                for f in crate::fonts::families() {
-                    ui.selectable_value(&mut st.font.name, f.clone(), f.clone());
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_label(lang.tr("Font")).selected_text(st.font.name.clone()).show_ui(ui, |ui| {
+                    for f in crate::fonts::families() {
+                        ui.selectable_value(&mut st.font.name, f.clone(), f.clone());
+                    }
+                });
+                if app.services.load_system_fonts.is_some() && ui.button(lang.tr("Load System Installed Fonts")).clicked() {
+                    app.run_or_alert("font.loadSystem", json!({}));
                 }
             });
             ui.add(egui::Slider::new(&mut st.font.size, 6.0..=72.0).text(lang.tr("Size")));

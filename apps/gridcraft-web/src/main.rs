@@ -24,13 +24,19 @@
 #[cfg(any(target_arch = "wasm32", test))]
 mod api;
 #[cfg(target_arch = "wasm32")]
+mod font_store;
+#[cfg(target_arch = "wasm32")]
 mod host;
 #[cfg(any(target_arch = "wasm32", test))]
 mod host_save;
 #[cfg(any(target_arch = "wasm32", test))]
 mod hostmode;
+#[cfg(target_arch = "wasm32")]
+mod local_fonts;
 #[cfg(any(target_arch = "wasm32", test))]
 mod prefs;
+#[cfg(any(target_arch = "wasm32", test))]
+mod server_fonts;
 #[cfg(target_arch = "wasm32")]
 mod web;
 

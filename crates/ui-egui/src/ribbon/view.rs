@@ -160,6 +160,11 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui) {
             })
             .response
             .labelled_by(label.id);
+        if app.services.load_system_fonts.is_some()
+            && ui.button(egui::RichText::new(lang.tr("Load System Installed Fonts")).font(theme::ui_font(12.0))).clicked()
+        {
+            act(app, "font.loadSystem", json!({}));
+        }
     });
 }
 

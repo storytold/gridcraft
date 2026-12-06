@@ -78,8 +78,39 @@ impl SheetApp {
             .collect()
     }
 
+    /// Install font bytes at runtime and optionally persist them through `Services::store_font`.
+    pub(super) fn install_runtime_font(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+        persist: bool,
+    ) -> Result<crate::fonts::InstalledFont, crate::fonts::FontInstallError> {
+        let to_store = (persist && self.services.store_font.is_some()).then(|| bytes.clone());
+        let installed = crate::fonts::install_font(name, bytes)?;
+        if let (Some(store), Some(raw)) = (&self.services.store_font, to_store) {
+            store(name, &raw);
+        }
+        Ok(installed)
+    }
+
+    fn handle_dropped_font(&mut self, name: &str, bytes: Vec<u8>) {
+        match self.install_runtime_font(name, bytes, true) {
+            Ok(info) => self.toast = Some((format!("Added font: {}", info.families.join(", ")), super::now_ms())),
+            Err(crate::fonts::FontInstallError::AlreadyAvailable) => {
+                self.toast = Some(("Font is already installed.".into(), super::now_ms()));
+            }
+            Err(e) => self.message = Some(("GridCraft".into(), format!("Could not add font {name}: {e}"))),
+        }
+    }
+
     /// Opens files that arrived asynchronously (web file picker, dropped files).
     pub(super) fn poll_async_opens(&mut self) {
+        if let Some(inbox) = &self.services.status_inbox {
+            let msgs = std::mem::take(&mut *inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+            if let Some(last) = msgs.into_iter().last() {
+                self.toast = Some((last, super::now_ms()));
+            }
+        }
         let arrived: Vec<(String, Vec<u8>)> = self
             .services
             .inbox
@@ -87,6 +118,10 @@ impl SheetApp {
             .map(|i| std::mem::take(&mut *i.lock().unwrap_or_else(std::sync::PoisonError::into_inner)))
             .unwrap_or_default();
         for (name, bytes) in arrived {
+            if crate::fonts::is_font_file_name(&name) {
+                self.handle_dropped_font(&name, bytes);
+                continue;
+            }
             let b64 = gridcraft_engine::io::base64_encode(&bytes);
             match self.run("file.open", json!({"name": &name, "base64": &b64})) {
                 // A file picked from File › Open (web) arrives here: show it, not the Backstage.

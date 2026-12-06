@@ -1,6 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::Blob;
-use super::font_fallback::{load_fallback, load_preferred_arabic};
+use super::font_fallback::{load_fallback, load_preferred_arabic, load_runtime_fallbacks};
 use super::{Arc, Color32, FontData, FontDefinitions, FontFamily, FontId};
 
 /// A font from the optional craft-fonts build input (`CRAFT_FONTS_DIR` at build time; see
@@ -505,23 +505,25 @@ pub(super) fn font_definitions_impl(
     let mut bound: Vec<String> = Vec::new();
     // The non-Latin fallback faces have to sit at the end of each chain: a Latin font owns Latin,
     // and epaint picks the first face that has the glyph, so they only catch their own scripts.
-    let fallback = if system {
-        let mut fallback = load_preferred_arabic(&mut fonts);
-        fallback.extend(load_fallback(&mut fonts, HanOrder::of(language)));
-        fallback
+    let (rt_fallback, fallback) = if system {
+        let rt = load_runtime_fallbacks(&mut fonts, HanOrder::of(language));
+        let mut sys = load_preferred_arabic(&mut fonts);
+        sys.extend(load_fallback(&mut fonts, HanOrder::of(language)));
+        (rt, sys)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let hack = fonts.font_data.contains_key(HACK).then_some(HACK);
+    let fallbacks = RoleFallbacks { base_prop: &base_prop, base_mono: &base_mono, runtime: &rt_fallback, system: &fallback, hack };
     for role in [UI, UI_BOLD, CELL, CELL_BOLD, CELL_ITALIC, CELL_BOLD_ITALIC, SERIF, MONO, MATH, MATH_ITALIC, MATH_BOLD] {
-        let chain = build_role_chain(&mut fonts, role, &base_prop, &base_mono, &fallback, hack, system);
+        let chain = build_role_chain(&mut fonts, role, &fallbacks, system);
         fonts.families.insert(FontFamily::Name(role.into()), chain);
         bound.push(role.to_string());
     }
     // Interface text (formula bar, name box, dialogs) falls back to the cell font before the
     // script faces: whatever a cell can draw, the formula bar can draw too, even where no script
     // fallback face was found (#349: macOS UI font without Hebrew, cells in Arial with it).
-    bind_cell_fallback(&mut fonts, &fallback);
+    bind_cell_fallback(&mut fonts, &rt_fallback, &fallback);
     // Default proportional text in widgets uses the UI font.
     if let Some(ui) = fonts.families.get(&FontFamily::Name(UI.into())).cloned() {
         fonts.families.insert(FontFamily::Proportional, ui);
@@ -549,22 +551,55 @@ pub(super) fn font_definitions_impl(
     fonts
 }
 
-/// Builds one role family's chain: the loaded system face (or its role fallback), egui's bundled
-/// proportional/monospace base, Hack's symbols, then the script fallbacks. Keys without font data
-/// are dropped, as before.
-fn build_role_chain(
-    fonts: &mut FontDefinitions,
-    role: &str,
-    base_prop: &[String],
-    base_mono: &[String],
-    fallback: &[String],
-    hack: Option<&str>,
-    system: bool,
-) -> Vec<String> {
+struct RoleFallbacks<'a> {
+    base_prop: &'a [String],
+    base_mono: &'a [String],
+    runtime: &'a [String],
+    system: &'a [String],
+    hack: Option<&'a str>,
+}
+
+fn runtime_role_spec(role: &str) -> Option<(&'static [&'static str], bool, bool)> {
+    Some(match role {
+        UI => (&["Segoe UI", "Helvetica Neue", "Inter", "Noto Sans", "Liberation Sans", "Carlito"], false, false),
+        UI_BOLD => (&["Segoe UI", "Helvetica Neue", "Inter", "Noto Sans", "Liberation Sans", "Carlito"], true, false),
+        CELL => (&["Calibri", "Carlito", "Arial", "Liberation Sans", "DejaVu Sans"], false, false),
+        CELL_BOLD => (&["Calibri", "Carlito", "Arial", "Liberation Sans", "DejaVu Sans"], true, false),
+        CELL_ITALIC => (&["Calibri", "Carlito", "Arial", "Liberation Sans", "DejaVu Sans"], false, true),
+        CELL_BOLD_ITALIC => (&["Calibri", "Carlito", "Arial", "Liberation Sans", "DejaVu Sans"], true, true),
+        SERIF => (&["Times New Roman", "Caladea", "Cambria", "Liberation Serif", "DejaVu Serif"], false, false),
+        MONO => (&["Consolas", "Liberation Mono", "DejaVu Sans Mono", "Courier New"], false, false),
+        _ => return None,
+    })
+}
+
+fn try_load_runtime_role(role: &str) -> Option<FontData> {
+    let (families, wanted_bold, wanted_italic) = runtime_role_spec(role)?;
+    let faces = crate::fonts::runtime_faces();
+    if faces.is_empty() {
+        return None;
+    }
+    for wanted in families {
+        let picked = faces
+            .iter()
+            .filter(|f| f.answers_to(wanted) && f.italic == wanted_italic && (f.weight >= 600.0) == wanted_bold)
+            .min_by(|a, b| (a.weight - if wanted_bold { 700.0 } else { 400.0 }).abs().total_cmp(&(b.weight - if wanted_bold { 700.0 } else { 400.0 }).abs()));
+        if let Some(face) = picked
+            && let Some(blob) = &face.bytes
+        {
+            return Some(FontData::from_blob(blob.to_blob(), face.index));
+        }
+    }
+    None
+}
+
+/// Builds one role family's chain: the loaded system face (or runtime role face), egui's bundled
+/// proportional/monospace base, Hack's symbols, runtime script fallbacks, then system fallbacks.
+fn build_role_chain(fonts: &mut FontDefinitions, role: &str, fb: &RoleFallbacks<'_>, system: bool) -> Vec<String> {
     let paths = candidates(role);
     let refs: Vec<(&str, u32)> = paths.iter().map(|(p, i)| (p.as_str(), *i)).collect();
     let mut chain: Vec<String> = Vec::new();
-    let loaded = if system { try_load(&refs) } else { None };
+    let loaded = if system { try_load(&refs).or_else(|| try_load_runtime_role(role)) } else { None };
     if let Some(mut fd) = loaded {
         // Helvetica Neue Bold's own TrueType hints close Cyrillic е into ө at 13 pt on a Retina
         // screen (#1184). Core Text never runs them, so this draws it the way macOS does.
@@ -587,24 +622,25 @@ fn build_role_chain(
     if role.starts_with("math") {
         chain.push(format!("sys-{SERIF}"));
     }
-    chain.extend(if role == MONO { base_mono.to_vec() } else { base_prop.to_vec() });
+    chain.extend(if role == MONO { fb.base_mono.to_vec() } else { fb.base_prop.to_vec() });
     // egui bundles Hack, a monospace face rich in arrows, triangles and keyboard symbols, but
     // 0.37 only puts it in the Monospace family. The interface draws ↑, ▲, ▼, ▸, ▾ and ↳ as
     // text (filter menus, ribbon, keytips), so add it behind the UI/cell and emoji faces; it
     // only catches characters those do not have.
-    if let Some(hack) = hack
+    if let Some(hack) = fb.hack
         && !chain.iter().any(|k| k.as_str() == hack)
     {
         chain.push(hack.to_string());
     }
-    chain.extend(fallback.iter().cloned());
+    chain.extend(fb.runtime.iter().cloned());
+    chain.extend(fb.system.iter().cloned());
     chain.retain(|k| fonts.font_data.contains_key(k));
     chain
 }
 
 /// Inserts the loaded cell face before the script fallbacks of the interface families, so the
 /// formula bar and dialogs can draw whatever a cell can (#349).
-fn bind_cell_fallback(fonts: &mut FontDefinitions, fallback: &[String]) {
+fn bind_cell_fallback(fonts: &mut FontDefinitions, rt_fallback: &[String], fallback: &[String]) {
     let cell_key = format!("sys-{CELL}");
     if !fonts.font_data.contains_key(&cell_key) {
         return;
@@ -613,7 +649,7 @@ fn bind_cell_fallback(fonts: &mut FontDefinitions, fallback: &[String]) {
         if let Some(chain) = fonts.families.get_mut(&FontFamily::Name(role.into()))
             && !chain.contains(&cell_key)
         {
-            let at = chain.iter().position(|k| fallback.contains(k)).unwrap_or(chain.len());
+            let at = chain.iter().position(|k| rt_fallback.contains(k) || fallback.contains(k)).unwrap_or(chain.len());
             chain.insert(at, cell_key.clone());
         }
     }

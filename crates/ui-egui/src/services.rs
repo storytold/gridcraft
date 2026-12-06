@@ -5,6 +5,10 @@ type OpenUrl = Box<dyn Fn(&str)>;
 type CopyHtml = Box<dyn FnMut(&str, &str) -> Result<(), String>>;
 type Download = Box<dyn Fn(&str, &[u8])>;
 type PrintPdf = Box<dyn Fn(&[u8])>;
+type StoreFont = Box<dyn Fn(&str, &[u8])>;
+
+/// Shared queue of user-facing status/toast messages sent from background host tasks.
+pub type StatusInbox = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
 
 /// Host services the platform shell provides (file pickers, opening URLs).
 #[derive(Default)]
@@ -44,6 +48,12 @@ pub struct Services {
     /// Web: hand PDF bytes to the browser's print flow directly (no download,
     /// no intermediate file) — opens the system print dialog on that PDF.
     pub print: Option<PrintPdf>,
+    /// Web: persist an added runtime font across reloads (name, bytes).
+    pub store_font: Option<StoreFont>,
+    /// Web: query OS-installed local fonts on explicit user request.
+    pub load_system_fonts: Option<Box<dyn Fn()>>,
+    /// Background status/toast queue drained once per frame.
+    pub status_inbox: Option<StatusInbox>,
 }
 
 /// Shared queue of files read asynchronously (browser file picker, drag and drop).
