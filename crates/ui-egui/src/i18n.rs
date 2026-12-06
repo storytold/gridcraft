@@ -209,6 +209,13 @@ impl Language {
         self.translated(&format!("Tab|{tab}")).unwrap_or_else(|| self.tr(tab))
     }
 
+    /// A title in the macOS menu bar. Where a language names the menu differently from the ribbon
+    /// tab or command with the same English label (Russian: the Edit menu is «Правка», the Edit
+    /// command «Изменение»), its catalog keys the menu `Menu|name`; otherwise the tab's name.
+    pub fn tr_menu(self, menu: &str) -> &str {
+        self.translated(&format!("Menu|{menu}")).unwrap_or_else(|| self.tr_tab(menu))
+    }
+
     /// The catalog entry for `text`, if this language has one.
     fn translated(self, text: &str) -> Option<&'static str> {
         #[cfg(test)]

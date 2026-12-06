@@ -19,7 +19,7 @@ fn main() {
     nsapp.finishLaunching();
 
     let ctx = egui::Context::default();
-    let mut menu = native_menu::NativeMenu::install(&ctx);
+    let mut menu = native_menu::NativeMenu::install(&ctx, gridcraft_ui_egui::i18n::Language::En);
 
     let bar = nsapp.mainMenu().expect("a main menu");
     let tops: Vec<String> = (0..bar.numberOfItems()).filter_map(|i| bar.itemAtIndex(i)?.submenu()).map(|m| m.title().to_string()).collect();
@@ -36,6 +36,19 @@ fn main() {
     assert_eq!(open.len(), 1, "one workbook window");
     let last = windows_menu.itemAtIndex(windows_menu.numberOfItems() - 1).expect("a Window menu item");
     assert_eq!(last.title().to_string(), open[0].label(), "the Window menu lists the open workbook");
+
+    // Switching the interface language relabels the menu bar on the next poll, in the wording of
+    // Russian macOS, and the Window menu stays NSApp's.
+    app.ui.language = gridcraft_ui_egui::i18n::Language::Ru;
+    menu.poll(&mut app, &ctx, egui::ViewportId::ROOT);
+    let tops: Vec<String> = (0..bar.numberOfItems()).filter_map(|i| bar.itemAtIndex(i)?.submenu()).map(|m| m.title().to_string()).collect();
+    assert_eq!(tops, ["GridCraft", "Файл", "Правка", "Вид", "Вставка", "Формат", "Сервис", "Данные", "Окно", "Справка"]);
+    let windows_menu = nsapp.windowsMenu().expect("AppKit still knows the Window menu");
+    assert_eq!(windows_menu.title().to_string(), "Окно");
+    let app_menu = bar.itemAtIndex(0).and_then(|i| i.submenu()).expect("the application menu");
+    let app_items: Vec<String> =
+        (0..app_menu.numberOfItems()).filter_map(|i| app_menu.itemAtIndex(i)).map(|i| i.title().to_string()).filter(|t| !t.is_empty()).collect();
+    assert_eq!(app_items, ["О программе GridCraft", "Службы", "Скрыть GridCraft", "Скрыть остальные", "Показать все", "Завершить GridCraft"]);
 
     println!("mac_menu_appkit: ok");
 }
