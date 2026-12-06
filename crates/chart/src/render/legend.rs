@@ -1,8 +1,10 @@
+use std::borrow::Cow;
+
 use super::frame::Bx;
 use super::trend::supports_trendline;
 use super::{
-    Chart, ChartData, ChartKind, Ctx, DOWN, HAlign, LABEL_SIZE, MAX_CATS, MAX_SERIES, MAX_TRENDLINES, Prim, Rgba, TEXT, Theme, UP, VAlign, auto_name,
-    series_color,
+    Chart, ChartData, ChartKind, Ctx, DOWN, HAlign, LABEL_SIZE, MAX_SERIES, MAX_TRENDLINES, Prim, Rgba, TEXT, Theme, UP, VAlign, auto_name,
+    points_per_series, series_color,
 };
 use gridcraft_model::LegendPos;
 
@@ -27,8 +29,9 @@ fn first_len(data: &ChartData) -> usize {
     data.series.first().map(|s| s.values.len()).unwrap_or(0)
 }
 
-pub(super) fn cat_label(data: &ChartData, j: usize) -> String {
-    data.categories.get(j).cloned().unwrap_or_else(|| (j + 1).to_string())
+/// Label of category `j`: its name, or its number when the chart has no category names.
+pub(super) fn cat_label(data: &ChartData, j: usize) -> Cow<'_, str> {
+    data.categories.get(j).map_or_else(|| Cow::Owned((j + 1).to_string()), |c| Cow::Borrowed(c.as_str()))
 }
 
 /// The cumulative line's colour: the second palette colour, so it stands apart from the bars.
@@ -64,8 +67,8 @@ pub fn legend_entries_with(chart: &Chart, data: &ChartData, labels: &ChartLabels
         // Pie, doughnut (Excel's default `varyColors=1`, so every ring repeats the category colours
         // and the legend names categories rather than series), treemap and sunburst.
         ChartKind::Pie | ChartKind::Doughnut | ChartKind::Treemap | ChartKind::Sunburst => {
-            let n = first_len(data).min(MAX_CATS);
-            (0..n).map(|j| (cat_label(data, j), point_color(data, j), Swatch::Box)).collect()
+            let n = first_len(data).min(points_per_series(data.series.len()));
+            (0..n).map(|j| (cat_label(data, j).into_owned(), point_color(data, j), Swatch::Box)).collect()
         }
         ChartKind::Histogram | ChartKind::Funnel | ChartKind::Stock => vec![],
         ChartKind::Pareto => match data.series.first() {

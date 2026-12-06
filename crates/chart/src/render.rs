@@ -20,6 +20,8 @@ mod trend;
 
 use cartesian::{cartesian, scatter};
 use frame::{Bx, axis_titles, chart_title};
+#[cfg(test)]
+pub(crate) use kinds::UNMERGED;
 use kinds::{box_whisker, doughnut, funnel, histogram, pareto, pie, radar, stock, treemap, waterfall};
 use legend::draw_legend;
 pub use legend::{ChartLabels, Swatch, legend_entries, legend_entries_with};
@@ -37,8 +39,6 @@ pub(crate) const DOWN: Rgba = [0xD6, 0x4F, 0x45, 0xFF];
 const TITLE_SIZE: f32 = 14.0;
 const LABEL_SIZE: f32 = 9.0;
 const AXIS_TITLE_SIZE: f32 = 10.0;
-/// Most categories drawn by category-axis charts.
-const MAX_CATS: usize = 20_000;
 /// Lines with more points than this are decimated (min/max per pixel column).
 pub(crate) const MAX_LINE_PTS: usize = 2000;
 /// Most markers per series (after de-duplicating by pixel).
