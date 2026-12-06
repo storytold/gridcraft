@@ -67,15 +67,15 @@ pub fn hook(ctx: &egui::Context) -> SavePrompt {
     })
 }
 
-/// The one window titled `title`, shown or in the Dock: each window carries its workbook's name.
-/// Two workbooks with the same name are left to the built-in dialog, so Don't Save never answers
-/// for the wrong one.
+/// The one window titled `title`, if it is shown or in the Dock: each window carries its workbook's
+/// name. Two windows with the same name, hidden ones included, are left to the built-in dialog, so
+/// Don't Save never answers for the wrong workbook.
 /// shortcut: matches by title; upgrade to the viewport's own window handle if egui exposes it.
 fn window_titled(mtm: MainThreadMarker, title: &str) -> Option<Retained<NSWindow>> {
     let windows = NSApplication::sharedApplication(mtm).windows();
-    let mut found = windows.iter().filter(|w| (w.isVisible() || w.isMiniaturized()) && w.title().to_string() == title);
+    let mut found = windows.iter().filter(|w| w.title().to_string() == title);
     let window = found.next()?;
-    found.next().is_none().then_some(window)
+    (found.next().is_none() && (window.isVisible() || window.isMiniaturized())).then_some(window)
 }
 
 #[cfg(test)]
