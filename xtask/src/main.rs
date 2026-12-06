@@ -16,7 +16,7 @@ mod parity;
 mod stats;
 mod version;
 #[cfg(feature = "engine")]
-mod wingman_commands;
+craft_wingman_hosts::bind!(gridcraft_index);
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -36,7 +36,7 @@ commands:
   parity [--check] [--out PATH]
                   write docs/parity-checklist.md from gridcraft_engine::catalog (implemented vs missing ids)
   wingman-commands [--check]
-                  index workbook commands, actual desktop menus and Wingman adapters (metadata only)
+                  write the command index to target/wingman (--check compares with the pinned index)
   keytips [--check]
                   regenerate crates/ui-egui/src/keytips/generated.rs from keytips.json (--check: fail if stale)
   version [set X.Y.Z[-pre]]
