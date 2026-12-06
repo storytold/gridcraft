@@ -30,13 +30,15 @@ fn index_spills<'a>(batch: usize, on_sheet: usize, areas: impl ExactSizeIterator
 }
 
 fn has_external_reference(wb: &Workbook, sheet: usize, expr: &Expr) -> bool {
-    let mut state = ExternalReferenceTraversal {
-        wb,
-        memo: HashMap::default(),
-        visiting: Vec::new(),
-        local_names: Vec::new(),
-    };
+    let mut state =
+        ExternalReferenceTraversal { wb, memo: HashMap::default(), visiting: Vec::new(), local_names: Vec::new(), name_signature: Vec::new() };
     state.inspect_expr(sheet, expr)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExternalSpillIdentity {
+    formula: String,
+    name_signature: Vec<(Option<usize>, usize, String, String)>,
 }
 
 struct ExternalReferenceTraversal<'a> {
@@ -44,6 +46,7 @@ struct ExternalReferenceTraversal<'a> {
     memo: HashMap<(Option<usize>, usize, String), bool>,
     visiting: Vec<(Option<usize>, usize, String)>,
     local_names: Vec<String>,
+    name_signature: Vec<(Option<usize>, usize, String, String)>,
 }
 
 impl ExternalReferenceTraversal<'_> {
@@ -87,9 +90,7 @@ impl ExternalReferenceTraversal<'_> {
                 external
             }
             Expr::Call(_, args) => args.iter().any(|item| self.inspect_expr(sheet, item)),
-            Expr::Invoke(callee, args) => {
-                self.inspect_expr(sheet, callee) || args.iter().any(|item| self.inspect_expr(sheet, item))
-            }
+            Expr::Invoke(callee, args) => self.inspect_expr(sheet, callee) || args.iter().any(|item| self.inspect_expr(sheet, item)),
             Expr::Struct(_) | Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => false,
         }
     }
@@ -114,6 +115,7 @@ impl ExternalReferenceTraversal<'_> {
         let scope = definition.scope;
         let resolution_sheet = scope.unwrap_or(sheet);
         let key = (scope, resolution_sheet, gridcraft_formula::fold_name(bare));
+        self.name_signature.push((scope, resolution_sheet, gridcraft_formula::fold_name(bare), definition.formula.clone()));
         if let Some(&external) = self.memo.get(&key) {
             return external;
         }
@@ -124,9 +126,8 @@ impl ExternalReferenceTraversal<'_> {
         }
         self.visiting.push((scope, resolution_sheet, bare.to_string()));
         let saved_local_names = std::mem::take(&mut self.local_names);
-        let external = gridcraft_model::Formula::new(&definition.formula)
-            .with_expr(|body| self.inspect_expr(resolution_sheet, body))
-            .unwrap_or(false);
+        let external =
+            gridcraft_model::Formula::new(&definition.formula).with_expr(|body| self.inspect_expr(resolution_sheet, body)).unwrap_or(false);
         self.local_names = saved_local_names;
         self.visiting.pop();
         self.memo.insert(key, external);
@@ -140,6 +141,20 @@ fn formula_precedents(wb: &Workbook, sheet: usize, formula: &gridcraft_model::Fo
 
 fn formula_has_external_reference(wb: &Workbook, sheet: usize, formula: &gridcraft_model::Formula) -> bool {
     formula.with_expr(|expr| has_external_reference(wb, sheet, expr)).unwrap_or(false)
+}
+
+fn external_spill_identity(wb: &Workbook, sheet: usize, formula: &gridcraft_model::Formula) -> Option<ExternalSpillIdentity> {
+    let mut state =
+        ExternalReferenceTraversal { wb, memo: HashMap::default(), visiting: Vec::new(), local_names: Vec::new(), name_signature: Vec::new() };
+    formula.with_expr(|expr| {
+        if state.inspect_expr(sheet, expr) {
+            state.name_signature.sort();
+            state.name_signature.dedup();
+            Some(ExternalSpillIdentity { formula: formula.text.clone(), name_signature: state.name_signature })
+        } else {
+            None
+        }
+    })?
 }
 
 mod graph;
@@ -169,7 +184,8 @@ pub struct Calc {
     /// always checked against the workbook before it is used.
     spill_errors: SpillErrors,
     /// Formula text for external-reference spill anchors observed at the last graph rebuild.
-    external_spills: HashMap<Key, String>,
+    external_spills: HashMap<Key, ExternalSpillIdentity>,
+    invalid_external_spills: HashSet<Key>,
 }
 
 /// Who gets the cells when two arrays want the same ones. Excel (measured by a reviewer on
@@ -279,6 +295,7 @@ impl Default for Calc {
             standing: Standing::default(),
             spill_errors: SpillErrors::default(),
             external_spills: HashMap::default(),
+            invalid_external_spills: HashSet::default(),
         }
     }
 }
@@ -362,7 +379,8 @@ impl Calc {
     /// Rebuilds the graph from scratch.
     pub fn rebuild(&mut self, wb: &Workbook) {
         self.graph = Graph::default();
-        self.external_spills.clear();
+        let old_external_spills = std::mem::take(&mut self.external_spills);
+        self.invalid_external_spills.clear();
         let mut circ = Vec::new();
         self.spill_errors.clear();
         for (si, sheet) in wb.sheets.iter().enumerate() {
@@ -372,9 +390,20 @@ impl Calc {
                 }
                 if let Some(formula) = cell.formula.as_ref()
                     && sheet.spill_ranges.contains_key(&c)
-                    && formula_has_external_reference(wb, si, formula)
                 {
-                    self.external_spills.insert((si, c), formula.text.clone());
+                    if let Some(identity) = external_spill_identity(wb, si, formula) {
+                        if let Some(old) = old_external_spills.get(&(si, c)) {
+                            if old == &identity {
+                                self.external_spills.insert((si, c), identity);
+                            } else {
+                                self.invalid_external_spills.insert((si, c));
+                            }
+                        } else {
+                            self.external_spills.insert((si, c), identity);
+                        }
+                    } else if old_external_spills.contains_key(&(si, c)) {
+                        self.invalid_external_spills.insert((si, c));
+                    }
                 }
                 if let Some(f) = &cell.formula
                     && let Some((areas, dynamic)) = formula_precedents(wb, si, f)
@@ -482,6 +511,7 @@ impl Calc {
                                 .cell(*anchor)
                                 .and_then(|cell| cell.formula.as_ref())
                                 .is_some_and(|formula| formula_has_external_reference(wb, i, formula))
+                                && !self.invalid_external_spills.contains(&(i, *anchor))
                         })
                         .collect()
                 })
@@ -489,12 +519,17 @@ impl Calc {
             if wb.sheet(i).is_some_and(|s| !s.spill_ranges.is_empty() || !s.spill.is_empty())
                 && let Some(sh) = wb.sheet_mut(i)
             {
-                let local_ranges: Vec<RangeRef> = sh
+                let invalid_ranges: Vec<RangeRef> = sh
                     .spill_ranges
                     .iter()
-                    .filter(|(anchor, _)| !external_anchors.contains(anchor))
+                    .filter(|(anchor, _)| self.invalid_external_spills.contains(&(i, **anchor)))
                     .map(|(_, range)| *range)
                     .collect();
+                for range in invalid_ranges {
+                    sh.clear_spill(range);
+                }
+                let local_ranges: Vec<RangeRef> =
+                    sh.spill_ranges.iter().filter(|(anchor, _)| !external_anchors.contains(anchor)).map(|(_, range)| *range).collect();
                 for range in local_ranges {
                     sh.clear_spill(range);
                 }
@@ -532,12 +567,12 @@ impl Calc {
                     .and_then(|cell| cell.formula.as_ref())
                     .is_some_and(|formula| formula_has_external_reference(wb, k.0, formula)) =>
                 {
-                    let formula_text = wb
+                    let identity = wb
                         .sheet(k.0)
                         .and_then(|sh| sh.cell(k.1))
                         .and_then(|cell| cell.formula.as_ref())
-                        .map(|formula| formula.text.as_str());
-                    let unchanged = formula_text.is_some_and(|text| self.external_spills.get(&k).is_some_and(|old| old == text));
+                        .and_then(|formula| external_spill_identity(wb, k.0, formula));
+                    let unchanged = identity.is_some_and(|current| self.external_spills.get(&k).is_some_and(|old| old == &current));
                     if !unchanged
                         && let Some(sh) = wb.sheet_mut(k.0)
                         && let Some(range) = sh.spill_ranges.remove(&k.1)

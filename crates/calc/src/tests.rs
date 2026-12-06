@@ -141,10 +141,10 @@ fn external_workbook_dynamic_spill_is_preserved_on_full_recalculation() {
     let mut t = T::new();
     let anchor = c("A1");
     let range = RangeRef::parse("A1:B2").unwrap();
-    t.wb.sheet_mut(0)
-        .unwrap()
-        .cells
-        .set(anchor, Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("='[Source.xlsx]Sheet1'!A1:A4"))), ..Cell::default() });
+    t.wb.sheet_mut(0).unwrap().cells.set(
+        anchor,
+        Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("='[Source.xlsx]Sheet1'!A1:A4"))), ..Cell::default() },
+    );
     let sh = t.wb.sheet_mut(0).unwrap();
     sh.spill_ranges.insert(anchor, range);
     sh.spill.insert(c("B1"), Value::Number(43.0));
@@ -166,14 +166,8 @@ fn let_local_name_does_not_hide_external_workbook_name() {
         comment: String::new(),
         hidden: false,
     });
-    t.wb.sheet_mut(0)
-        .unwrap()
-        .cells
-        .set(c("A1"), Cell::value(Value::Number(2.0)));
-    t.wb.sheet_mut(0)
-        .unwrap()
-        .cells
-        .set(c("B1"), Cell::formula(Formula::new("=LET(ExternalRate,A1,ExternalRate+1)")));
+    t.wb.sheet_mut(0).unwrap().cells.set(c("A1"), Cell::value(Value::Number(2.0)));
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=LET(ExternalRate,A1,ExternalRate+1)")));
     t.calc.recalc_all(&mut t.wb);
     assert_eq!(t.num("B1"), 3.0);
 
@@ -191,10 +185,10 @@ fn sheet_qualified_defined_name_detects_external_reference() {
         comment: String::new(),
         hidden: false,
     });
-    t.wb.sheet_mut(0)
-        .unwrap()
-        .cells
-        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=Sheet1!ExternalAlias"))), ..Cell::default() });
+    t.wb.sheet_mut(0).unwrap().cells.set(
+        c("A1"),
+        Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=Sheet1!ExternalAlias"))), ..Cell::default() },
+    );
     t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=A1+1")));
 
     t.calc.recalc_all(&mut t.wb);
@@ -213,10 +207,14 @@ fn qualified_name_is_not_shadowed_by_let_binding() {
         comment: String::new(),
         hidden: false,
     });
-    t.wb.sheet_mut(0)
-        .unwrap()
-        .cells
-        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=LET(ExternalAlias,1,Sheet1!ExternalAlias)"))), ..Cell::default() });
+    t.wb.sheet_mut(0).unwrap().cells.set(
+        c("A1"),
+        Cell {
+            value: Value::Number(42.0),
+            formula: Some(std::sync::Arc::new(Formula::new("=LET(ExternalAlias,1,Sheet1!ExternalAlias)"))),
+            ..Cell::default()
+        },
+    );
 
     t.calc.recalc_all(&mut t.wb);
 
@@ -240,14 +238,41 @@ fn workbook_name_body_does_not_inherit_caller_let_binding() {
         comment: String::new(),
         hidden: false,
     });
-    t.wb.sheet_mut(0)
-        .unwrap()
-        .cells
-        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=LET(ExternalAlias,1,GlobalName)"))), ..Cell::default() });
+    t.wb.sheet_mut(0).unwrap().cells.set(
+        c("A1"),
+        Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=LET(ExternalAlias,1,GlobalName)"))), ..Cell::default() },
+    );
 
     t.calc.recalc_all(&mut t.wb);
 
     assert_eq!(t.get("A1"), Value::Number(42.0));
+}
+
+#[test]
+fn changing_defined_name_body_invalidates_saved_external_spill() {
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalAlias".into(),
+        scope: None,
+        formula: "'[Source.xlsx]Sheet1'!A1:A4".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    let anchor = c("A1");
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(anchor, Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=ExternalAlias"))), ..Cell::default() });
+    t.wb.sheet_mut(0).unwrap().spill_ranges.insert(anchor, RangeRef::parse("A1:B2").unwrap());
+    t.wb.sheet_mut(0).unwrap().spill.insert(c("B1"), Value::Number(43.0));
+
+    t.calc.recalc_all(&mut t.wb);
+    t.wb.names[0].formula = "7".into();
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.num("A1"), 7.0);
+    assert!(!t.wb.sheet(0).unwrap().spill_ranges.contains_key(&anchor));
+    assert!(!t.wb.sheet(0).unwrap().spill.contains_key(&c("B1")));
 }
 
 #[test]
@@ -276,18 +301,12 @@ fn deep_defined_name_chain_beyond_previous_expansion_cap_is_detected() {
             }
             format!("Chain{previous}")
         };
-        t.wb.names.push(gridcraft_model::DefinedName {
-            name,
-            scope: None,
-            formula,
-            comment: String::new(),
-            hidden: false,
-        });
+        t.wb.names.push(gridcraft_model::DefinedName { name, scope: None, formula, comment: String::new(), hidden: false });
     }
-    t.wb.sheet_mut(0)
-        .unwrap()
-        .cells
-        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new(&format!("={last_name}")))), ..Cell::default() });
+    t.wb.sheet_mut(0).unwrap().cells.set(
+        c("A1"),
+        Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new(&format!("={last_name}")))), ..Cell::default() },
+    );
     t.calc.recalc_all(&mut t.wb);
 
     assert_eq!(t.get("A1"), Value::Number(42.0));
@@ -298,10 +317,10 @@ fn replacing_external_formula_clears_old_saved_spill() {
     let mut t = T::new();
     let anchor = c("A1");
     let range = RangeRef::parse("A1:B2").unwrap();
-    t.wb.sheet_mut(0)
-        .unwrap()
-        .cells
-        .set(anchor, Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("='[Source.xlsx]Sheet1'!A1:A4"))), ..Cell::default() });
+    t.wb.sheet_mut(0).unwrap().cells.set(
+        anchor,
+        Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("='[Source.xlsx]Sheet1'!A1:A4"))), ..Cell::default() },
+    );
     let sh = t.wb.sheet_mut(0).unwrap();
     sh.spill_ranges.insert(anchor, range);
     sh.spill.insert(c("B1"), Value::Number(43.0));
@@ -339,7 +358,6 @@ fn restoring_external_spill_formula_after_local_edit_refreshes_saved_spill() {
     assert!(!sh.spill_ranges.contains_key(&anchor));
     assert!(!sh.spill.contains_key(&c("B1")));
 }
-
 
 #[test]
 fn arrays_that_spill_as_before_do_not_requeue_their_dependents() {
