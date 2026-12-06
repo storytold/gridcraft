@@ -470,6 +470,36 @@ impl Calc {
         self.local_spills = std::mem::take(&mut self.local_spills).into_iter().filter_map(&map).collect();
     }
 
+    /// Moves spill tracking and name-resolution contexts when worksheet indices change.
+    pub fn remap_spill_sheets(&mut self, sheets: &[Option<usize>]) {
+        let map_sheet = |sheet: usize| sheets.get(sheet).copied().flatten();
+        self.remap_spill_anchors(|(sheet, cell)| map_sheet(sheet).map(|sheet| (sheet, cell)));
+        let old = std::mem::take(&mut self.external_spills);
+        for (key, mut identity) in old {
+            let mut valid = true;
+            for (scope, sheet, _, _) in &mut identity.name_signature {
+                if let Some(new_sheet) = map_sheet(*sheet) {
+                    *sheet = new_sheet;
+                } else {
+                    valid = false;
+                }
+                if let Some(old_scope) = *scope {
+                    if let Some(new_scope) = map_sheet(old_scope) {
+                        *scope = Some(new_scope);
+                    } else {
+                        valid = false;
+                    }
+                }
+            }
+            if valid {
+                identity.name_signature.sort();
+                self.external_spills.insert(key, identity);
+            } else {
+                self.invalid_external_spills.insert(key);
+            }
+        }
+    }
+
     /// Updates saved identities after an unchanged defined name is renamed.
     pub fn rename_spill_name(&mut self, before: &Workbook, after: &Workbook, old: &str, scope: Option<usize>, new: &str) {
         let old_folded = gridcraft_formula::fold_name(old);

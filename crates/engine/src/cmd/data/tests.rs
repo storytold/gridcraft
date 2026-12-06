@@ -455,6 +455,42 @@ fn inserting_row_preserves_stacked_external_spills_through_undo_redo() {
 }
 
 #[test]
+fn inserting_sheet_preserves_external_spills_on_existing_sheets() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.insertSheet", json!({"name": "Second"})).unwrap();
+    let d = s.doc_mut().unwrap();
+    let wb = Arc::make_mut(&mut d.wb);
+    for (sheet, file) in [(0, "First"), (1, "Second")] {
+        let body = format!("'[{file}.xlsx]Sheet1'!A1:B1");
+        wb.names.push(gridcraft_model::DefinedName {
+            name: "ExternalAlias".into(),
+            scope: Some(sheet),
+            formula: body,
+            comment: String::new(),
+            hidden: false,
+        });
+        let sh = wb.sheet_mut(sheet).unwrap();
+        let anchor = CellRef::new(0, 0);
+        sh.cells.set(
+            anchor,
+            Cell {
+                value: Value::Number(10.0 + sheet as f64),
+                formula: Some(Arc::new(Formula::new("=ExternalAlias"))),
+                ..Cell::default()
+            },
+        );
+        sh.spill_ranges.insert(anchor, RangeRef::new(anchor, CellRef::new(0, 1)));
+        sh.spill.insert(CellRef::new(0, 1), Value::Number(20.0 + sheet as f64));
+    }
+    d.calc.rebuild(&d.wb);
+    s.execute("home.insertSheet", json!({"name": "Blank", "before": 0})).unwrap();
+    for (sheet, expected) in [(1, 20.0), (2, 21.0)] {
+        assert_eq!(s.doc().unwrap().wb.sheet(sheet).unwrap().value(CellRef::new(0, 1)), Value::Number(expected));
+    }
+}
+
+#[test]
 fn renaming_external_defined_name_preserves_its_saved_spill() {
     let mut s = Session::new();
     s.new_workbook();

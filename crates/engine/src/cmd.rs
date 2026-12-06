@@ -468,6 +468,10 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         eprintln!("commit: edit {:?}, {} changed", since(t0), changed.len());
     }
     if structural || recalc_all {
+        if d.wb.sheets.len() != wb.sheets.len() || d.wb.sheets.iter().zip(&wb.sheets).any(|(old, new)| old.name != new.name) {
+            let sheets: Vec<Option<usize>> = d.wb.sheets.iter().map(|old| wb.sheet_index(&old.name)).collect();
+            d.calc.remap_spill_sheets(&sheets);
+        }
         if let Some((old, scope, new)) = &spill_name_rename {
             d.calc.rename_spill_name(&d.wb, &wb, old, *scope, new);
         }
