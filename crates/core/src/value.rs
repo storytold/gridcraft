@@ -315,6 +315,7 @@ impl Value {
     pub fn display(&self) -> String {
         match self {
             Value::Error(e) => e.as_str().to_string(),
+            Value::Array(a) => a.data.first().map(Value::display).unwrap_or_default(),
             v => v.to_text().unwrap_or_default(),
         }
     }
@@ -551,6 +552,13 @@ pub fn cap_value(v: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_of_an_array_shows_a_leading_error() {
+        let a = Value::from(Array::scalar(Value::Error(CellError::Div0)));
+        assert_eq!(a.display(), Value::Error(CellError::Div0).display());
+        assert!(!a.display().is_empty());
+    }
 
     #[test]
     fn a_loaded_array_is_checked_by_is_well_formed() {
