@@ -221,7 +221,7 @@ fn external_spill_identity(wb: &Workbook, sheet: usize, formula: &gridcraft_mode
     })?
 }
 
-fn sheet_rename_safe(expr: &Expr) -> bool {
+fn static_spill_expr(expr: &Expr) -> bool {
     let mut safe = true;
     expr.walk(&mut |node| {
         if matches!(node, Expr::Call(_, _) | Expr::Invoke(_, _) | Expr::Struct(_)) {
@@ -616,14 +616,14 @@ impl Calc {
                 }
                 let old_expr = old_formula.with_expr(Clone::clone)?;
                 let new_expr = new_formula.with_expr(Clone::clone)?;
-                if !sheet_rename_safe(&old_expr) || gridcraft_formula::adjust::rename_sheet(old_expr, old, new) != new_expr {
+                if !static_spill_expr(&old_expr) || gridcraft_formula::adjust::rename_sheet(old_expr, old, new) != new_expr {
                     return None;
                 }
                 let mut expected = identity.name_signature.clone();
                 for (_, _, _, body) in &mut expected {
                     let text = body.as_mut()?;
                     let expr = gridcraft_formula::parse_name(text.trim_start_matches('=')).ok()?;
-                    if !sheet_rename_safe(&expr) {
+                    if !static_spill_expr(&expr) {
                         return None;
                     }
                     let rewritten = gridcraft_formula::adjust::rename_sheet(expr.clone(), old, new);
@@ -641,6 +641,26 @@ impl Calc {
                 *identity = new_identity;
             } else {
                 self.invalid_external_spills.insert(key);
+            }
+        }
+    }
+
+    /// Invalidates spills whose dynamic dependencies may change when workbook names change.
+    pub fn invalidate_dynamic_spill_names(&mut self, wb: &Workbook) {
+        for (&(sheet, anchor), identity) in &self.external_spills {
+            let formula_safe = wb
+                .sheet(sheet)
+                .and_then(|sheet| sheet.cell(anchor))
+                .and_then(|cell| cell.formula.as_ref())
+                .and_then(|formula| formula.with_expr(static_spill_expr))
+                == Some(true);
+            let names_safe = identity.name_signature.iter().all(|(_, _, _, body)| {
+                body.as_ref()
+                    .and_then(|text| gridcraft_formula::parse_name(text.trim_start_matches('=')).ok())
+                    .is_some_and(|expr| static_spill_expr(&expr))
+            });
+            if !formula_safe || !names_safe {
+                self.invalid_external_spills.insert((sheet, anchor));
             }
         }
     }

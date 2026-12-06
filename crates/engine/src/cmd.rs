@@ -484,6 +484,9 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         eprintln!("commit: edit {:?}, {} changed", since(t0), changed.len());
     }
     if structural || recalc_all {
+        if d.wb.names != wb.names {
+            d.calc.invalidate_dynamic_spill_names(&d.wb);
+        }
         if let Some((old, new)) = &spill_sheet_rename {
             d.calc.rename_spill_sheet(&d.wb, &wb, old, new);
         }
