@@ -207,9 +207,10 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         // Step by step: a rename and a new sheet undone together match up only one step apart.
         super::extra::keep_view_modes(d, &cur_wb);
         crate::push_history(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection);
+        // Each step, as separate requests would: a grant whose range a middle step removes goes.
+        crate::cmd::purge_unlock_grants(&mut d.unlocked_ranges, &d.wb);
     }
     super::extra::keep_watch_list(&now, &mut d.wb);
-    crate::cmd::purge_unlock_grants(&mut d.unlocked_ranges, &d.wb);
     d.calc.rebuild(&d.wb);
     d.revision += 1;
     Ok(json!({"undone": label}))
@@ -229,9 +230,10 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
         d.selection = e.selection;
         super::extra::keep_view_modes(d, &cur_wb);
         crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection);
+        // Each step, as separate requests would: a grant whose range a middle step removes goes.
+        crate::cmd::purge_unlock_grants(&mut d.unlocked_ranges, &d.wb);
     }
     super::extra::keep_watch_list(&now, &mut d.wb);
-    crate::cmd::purge_unlock_grants(&mut d.unlocked_ranges, &d.wb);
     d.calc.rebuild(&d.wb);
     d.revision += 1;
     Ok(json!({"redone": label}))
