@@ -387,8 +387,10 @@ mod tests {
 
     #[test]
     fn trim_references() {
-        assert_eq!(to_file(&Formula::new("SUM(A1:.E10)+SUM(Data!A.:A)")), "SUM(_xlfn.TRIMRANGE(A1:E10,2,2))+SUM(_xlfn.TRIMRANGE(Data!A:A,1,1))");
-        assert_eq!(text_to_file("=ROWS(1.:.5)"), "ROWS(_xlfn.TRIMRANGE(1:5,3,3))");
+        assert_eq!(to_file(&Formula::new("SUM(A1:.E10)+SUM(Data!A.:A)")), "SUM(_xlfn._TRO_TRAILING(A1:E10))+SUM(_xlfn._TRO_LEADING(Data!A:A))");
+        assert_eq!(text_to_file("=ROWS(1.:.5)"), "ROWS(_xlfn._TRO_ALL(1:5))");
+        assert_eq!(to_file(&Formula::new("VSTACK(B6.:.B16,C6.:.C16)")), "_xlfn.VSTACK(_xlfn._TRO_ALL(B6:B16),_xlfn._TRO_ALL(C6:C16))");
+        assert_eq!(from_file("VSTACK(_xlfn._TRO_ALL(B6:B16),_xlfn._TRO_ALL(C6:C16))"), "VSTACK(B6.:.B16,C6.:.C16)");
         assert_eq!(from_file("SUM(_xlfn._TRO_TRAILING(A1:E10))+_xlfn._TRO_ALL($A:$B)"), "SUM(A1:.E10)+$A.:.$B");
     }
 
