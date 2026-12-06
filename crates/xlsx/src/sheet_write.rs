@@ -602,6 +602,12 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
         }
     }
     let mut x14_cf = String::new();
+    // The file's own x14 settings (borders, axes, negative colours, custom icons) are written back only while
+    // the rules are exactly as they were read: a changed rule falls back to what the model holds.
+    let keep_raw = sheet.cf_fingerprint.0 == Some(gridcraft_model::cf_fingerprint(sheet));
+    let kept_of = |i: usize| -> Option<&gridcraft_model::X14Kept> {
+        keep_raw.then(|| sheet.x14_cf_rules.iter().find(|(n, _)| *n == i).map(|(_, k)| k)).flatten()
+    };
     for (i, cf) in sheet.cond_formats.iter().enumerate() {
         if cf.ranges.is_empty() {
             continue;
@@ -611,11 +617,14 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
             Some(rule) => Some(rule),
             None => {
                 let xml =
-                    format!("<conditionalFormatting sqref=\"{}\">{}</conditionalFormatting>", sqref(&cf.ranges), cf_rule_xml(cf, priority, out));
+                    format!("<conditionalFormatting sqref=\"{}\">{}</conditionalFormatting>", sqref(&cf.ranges), cf_rule_xml(cf, priority, out, kept_of(i).map(|k| k.id.as_str())));
                 if let Some(el) = parse_craft_fragment(&xml) {
                     features.conditional_formats.push(CraftCf::read(&el));
                 }
-                solid_bar_x14(cf, priority)
+                match kept_of(i) {
+                    Some(kept) => Some(kept.xml.clone()),
+                    None => solid_bar_x14(cf, priority),
+                }
             }
         };
         if let Some(rule) = x14 {
@@ -624,6 +633,12 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
                 "<x14:conditionalFormatting xmlns:xm=\"{XM_NS}\">{rule}<xm:sqref>{}</xm:sqref></x14:conditionalFormatting>",
                 sqref(&cf.ranges)
             );
+        }
+    }
+    if keep_raw {
+        // rules that exist only in the 2010 extension list (an icon set or colour scale with no classic rule)
+        for (sq, rule) in &sheet.x14_cf_extra {
+            let _ = write!(x14_cf, "<x14:conditionalFormatting xmlns:xm=\"{XM_NS}\">{rule}<xm:sqref>{}</xm:sqref></x14:conditionalFormatting>", esc_attr(sq));
         }
     }
     let vals: Vec<&Validation> = sheet.validations.iter().filter(|v| !v.ranges.is_empty()).collect();
