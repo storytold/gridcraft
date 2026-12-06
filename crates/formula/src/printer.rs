@@ -62,7 +62,11 @@ fn range_a1(r: &Reference, sep: &str) -> String {
 
 /// Appends [`range_a1`]`(r, sep)` to `s`.
 fn push_range_a1(s: &mut String, r: &Reference, sep: &str) {
-    match &r.sheet {
+    push_a1_kind(s, &r.sheet, &r.kind, sep);
+}
+
+fn push_a1_kind(s: &mut String, sheet: &SheetSel, kind: &RefKind, sep: &str) {
+    match sheet {
         SheetSel::Current => {}
         SheetSel::Named(n) => {
             s.push_str(&quote_sheet(n));
@@ -71,7 +75,7 @@ fn push_range_a1(s: &mut String, r: &Reference, sep: &str) {
         sheet @ SheetSel::Span(_, _) => s.push_str(&sheet_prefix(sheet)),
     }
     let dollar = |abs: bool| if abs { "$" } else { "" };
-    match &r.kind {
+    match kind {
         RefKind::Cell(a) => push_anchor_a1(s, a),
         RefKind::Range(a, b) => {
             push_anchor_a1(s, a);
@@ -285,6 +289,28 @@ pub fn print(e: &Expr) -> String {
     print_with(e, &A1)
 }
 
+/// Prints an expression in A1 notation with relative references shifted by `(dr, dc)` into `out`,
+/// without cloning the AST. Produces identical output to `print(&shift_relative(e.clone(), dr, dc))`.
+pub fn write_shifted_into(out: &mut String, e: &Expr, dr: i64, dc: i64) {
+    write_expr(out, e, &A1, (dr, dc));
+}
+
+/// Prints an expression in A1 notation with relative references shifted by `(dr, dc)`,
+/// without cloning the AST. Produces identical output to `print(&shift_relative(e.clone(), dr, dc))`.
+pub fn print_shifted(e: &Expr, dr: i64, dc: i64) -> String {
+    let mut s = String::new();
+    write_shifted_into(&mut s, e, dr, dc);
+    s
+}
+
+/// Prints a shifted expression without cloning, using an A1 dialect with standard reference
+/// spelling. The dialect can customize other output, such as the scalar text length limit.
+pub fn print_shifted_with(e: &Expr, dr: i64, dc: i64, d: &dyn Dialect) -> String {
+    let mut s = String::new();
+    write_expr(&mut s, e, d, (dr, dc));
+    s
+}
+
 /// Prints an expression in R1C1 notation relative to `at`.
 pub fn print_r1c1(e: &Expr, at: CellRef) -> String {
     print_with(e, &R1C1(at))
@@ -293,16 +319,16 @@ pub fn print_r1c1(e: &Expr, at: CellRef) -> String {
 /// Prints an expression in another syntax.
 pub fn print_with(e: &Expr, d: &dyn Dialect) -> String {
     let mut s = String::new();
-    write_expr(&mut s, e, d);
+    write_expr(&mut s, e, d, (0, 0));
     s
 }
 
-fn write_list<'e>(s: &mut String, items: impl IntoIterator<Item = &'e Expr>, sep: char, d: &dyn Dialect) {
+fn write_list<'e>(s: &mut String, items: impl IntoIterator<Item = &'e Expr>, sep: char, d: &dyn Dialect, shift: (i64, i64)) {
     for (i, a) in items.into_iter().enumerate() {
         if i > 0 {
             s.push(sep);
         }
-        write_expr(s, a, d);
+        write_expr(s, a, d, shift);
     }
 }
 
@@ -333,7 +359,20 @@ fn write_scalar_text(s: &mut String, t: &str, d: &dyn Dialect) {
     s.push(')');
 }
 
-fn write_expr(s: &mut String, e: &Expr, d: &dyn Dialect) {
+/// Returns false if a shifted reference was replaced by #REF!.
+fn write_reference(s: &mut String, r: &Reference, sep: &str, d: &dyn Dialect, shift: (i64, i64)) -> bool {
+    if shift == (0, 0) {
+        d.reference(s, r, sep);
+    } else if let Some(kind) = crate::adjust::shift_ref_kind(&r.kind, shift.0, shift.1) {
+        push_a1_kind(s, &r.sheet, &kind, sep);
+    } else {
+        s.push_str("#REF!");
+        return false;
+    }
+    true
+}
+
+fn write_expr(s: &mut String, e: &Expr, d: &dyn Dialect, shift: (i64, i64)) {
     let (arg_sep, col_sep, row_sep) = d.separators();
     match e {
         Expr::Number(n) => s.push_str(&number(*n)),
@@ -354,20 +393,22 @@ fn write_expr(s: &mut String, e: &Expr, d: &dyn Dialect) {
                     if let Expr::Text(t) = item {
                         write_text(s, t);
                     } else {
-                        write_expr(s, item, d);
+                        write_expr(s, item, d, shift);
                     }
                 }
             }
             s.push('}');
         }
-        Expr::Ref(r) => d.reference(s, r, ":"),
+        Expr::Ref(r) => {
+            write_reference(s, r, ":", d, shift);
+        }
         Expr::Name(n) => d.name(s, n),
         Expr::Struct(st) => d.struct_ref(s, st),
         Expr::Unary(op, x) => {
             if let Some(f) = d.unary_call(*op) {
                 s.push_str(f);
                 s.push('(');
-                write_expr(s, x, d);
+                write_expr(s, x, d, shift);
                 if let UnOp::Trim(mode) = op {
                     let _ = write!(s, "{arg_sep}{0}{arg_sep}{0}", mode.code());
                 }
@@ -377,41 +418,63 @@ fn write_expr(s: &mut String, e: &Expr, d: &dyn Dialect) {
             match op {
                 UnOp::Neg => {
                     s.push('-');
-                    write_expr(s, x, d);
+                    write_expr(s, x, d, shift);
                 }
                 UnOp::Plus => {
                     s.push('+');
-                    write_expr(s, x, d);
+                    write_expr(s, x, d, shift);
                 }
                 UnOp::At => {
                     s.push('@');
-                    write_expr(s, x, d);
+                    write_expr(s, x, d, shift);
                 }
                 UnOp::Percent => {
-                    write_expr(s, x, d);
+                    write_expr(s, x, d, shift);
                     s.push('%');
                 }
                 UnOp::Spill => {
-                    write_expr(s, x, d);
-                    // A reference that became #REF! (its sheet or cell was deleted) stays `#REF!`.
-                    if !matches!(**x, Expr::Error(_)) {
+                    // A reference that became #REF! stays #REF!.
+                    let valid = if let Expr::Ref(r) = &**x {
+                        write_reference(s, r, ":", d, shift)
+                    } else {
+                        write_expr(s, x, d, shift);
+                        !matches!(**x, Expr::Error(_))
+                    };
+                    if valid {
                         s.push('#');
                     }
                 }
                 UnOp::Trim(mode) => match &**x {
-                    Expr::Ref(r) if !matches!(r.kind, RefKind::Cell(_)) => d.reference(s, r, mode.symbol()),
+                    Expr::Ref(r) if !matches!(r.kind, RefKind::Cell(_)) => {
+                        write_reference(s, r, mode.symbol(), d, shift);
+                    }
                     Expr::Binary(BinOp::Range, a, b) => {
-                        write_expr(s, a, d);
+                        write_expr(s, a, d, shift);
                         s.push_str(mode.symbol());
-                        write_expr(s, b, d);
+                        write_expr(s, b, d, shift);
                     }
                     // A reference that became #REF! stays `#REF!`.
-                    Expr::Error(_) => write_expr(s, x, d),
+                    Expr::Error(_) => write_expr(s, x, d, shift),
                     // No operator form (e.g. a range shrunk to one cell): the equivalent call.
                     other => {
+                        let shifted = if shift != (0, 0)
+                            && let Expr::Ref(r) = other
+                        {
+                            let Some(kind) = crate::adjust::shift_ref_kind(&r.kind, shift.0, shift.1) else {
+                                s.push_str("#REF!");
+                                return;
+                            };
+                            Some((&r.sheet, kind))
+                        } else {
+                            None
+                        };
                         s.push_str(&d.function("TRIMRANGE"));
                         s.push('(');
-                        write_expr(s, other, d);
+                        if let Some((sheet, kind)) = shifted {
+                            push_a1_kind(s, sheet, &kind, ":");
+                        } else {
+                            write_expr(s, other, d, shift);
+                        }
                         let _ = write!(s, "{arg_sep}{0}{arg_sep}{0})", mode.code());
                     }
                 },
@@ -426,28 +489,28 @@ fn write_expr(s: &mut String, e: &Expr, d: &dyn Dialect) {
                 rest.push((op, b));
                 first = a;
             }
-            write_expr(s, first, d);
+            write_expr(s, first, d, shift);
             for (op, right) in rest.into_iter().rev() {
                 s.push_str(d.operator(*op));
-                write_expr(s, right, d);
+                write_expr(s, right, d, shift);
             }
         }
         Expr::Call(name, args) => {
             s.push_str(&d.function(name));
             s.push('(');
-            write_list(s, args, arg_sep, d);
+            write_list(s, args, arg_sep, d, shift);
             s.push(')');
         }
         Expr::Invoke(c, args) => {
-            write_expr(s, c, d);
+            write_expr(s, c, d, shift);
             s.push('(');
-            write_list(s, args, arg_sep, d);
+            write_list(s, args, arg_sep, d, shift);
             s.push(')');
         }
         Expr::Missing => {}
         Expr::Paren(x) => {
             s.push('(');
-            write_expr(s, x, d);
+            write_expr(s, x, d, shift);
             s.push(')');
         }
     }
