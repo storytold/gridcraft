@@ -54,22 +54,41 @@ the Agents page then says the launch options manage the connection.
 
 ## MCP clients
 
-With the ArtCraft Launcher, turn on its AI agents switch: it registers the suite once. Without it,
-add `gridcraft-cli mcp` as a stdio server in the client's MCP settings:
+An MCP client starts `gridcraft-cli mcp` itself and talks to it on stdin/stdout: register that
+command as a stdio server in the client's MCP settings. Give `command` as an absolute path, since a
+client often starts it without your shell's `PATH`.
+
+Get `gridcraft-cli` one of two ways:
+
+- From a checkout, at the repository's root: `cargo install --path apps/gridcraft-cli --locked`.
+  It lands in Cargo's bin folder (`~/.cargo/bin/gridcraft-cli`, on Windows
+  `%USERPROFILE%\.cargo\bin\gridcraft-cli.exe`).
+- From a release build: the `gridcraft-cli` it installs, by its absolute path.
+
+**A session without a window.** The client starts
+`gridcraft-cli mcp --headless --automation-read-root DIR --automation-write-root DIR`, with two
+folders that already exist, given as absolute paths: the agent may open files from the read folder
+and save only into the write folder (one folder for both is fine; see
+[folder access](#restrict-file-access-to-a-folder)). Without root options it opens and saves
+nothing.
 
 ```json
 {
   "mcpServers": {
     "gridcraft": {
-      "command": "gridcraft-cli",
-      "args": ["mcp"]
+      "command": "/home/me/.cargo/bin/gridcraft-cli",
+      "args": ["mcp", "--headless", "--automation-read-root", "/home/me/books", "--automation-write-root", "/home/me/books/out"]
     }
   }
 }
 ```
 
-Use `["mcp", "--headless", "--in", "/path/book.xlsx"]` to start a session without a window with a
-file open.
+Add `"--in", "/home/me/books/budget.xlsx"` to the arguments to start with a workbook open.
+
+**The open window.** Plain `gridcraft-cli mcp` (no `--headless`) reaches the open GridCraft window
+while agents may use it ([agents in the open window](#agents-in-the-open-window)), otherwise it
+serves a session without a window. A window started with `gridcraft --control 7979` is reached with
+`["mcp", "--connect", "7979"]` (deprecated, see the table above).
 
 ## Tools
 
