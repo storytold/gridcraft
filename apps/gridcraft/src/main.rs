@@ -128,7 +128,7 @@ fn config_dir() -> Option<std::path::PathBuf> {
 /// settings folder, where `gridcraft-cli mcp` finds it. A connection file a crashed run left is
 /// removed first. `settings` false (`GRIDCRAFT_NO_PREFS`) reads and saves no agent settings.
 fn agents_for(ctx: &egui::Context, settings: bool) -> gridcraft_ui_egui::agents::Agents {
-    use gridcraft_mcp::agents::{LAUNCHER_APP_ID, read_connect_agents, read_settings, write_settings};
+    use gridcraft_mcp::agents::{LAUNCHER_APP_ID, read_agents_file, write_settings};
     let dir = config_dir().filter(|_| settings);
     if let Some(dir) = &dir {
         craft_control::agents::remove_stale_connection(dir);
@@ -142,8 +142,7 @@ fn agents_for(ctx: &egui::Context, settings: bool) -> gridcraft_ui_egui::agents:
         Some(d) => write_settings(d, s, connect).map_err(|e| format!("couldn't save the agent settings in {}: {e}", d.display())),
         None => Err("this run keeps no settings (GRIDCRAFT_NO_PREFS)".into()),
     });
-    let saved = dir.as_deref().map(read_settings).unwrap_or_default();
-    let connect = dir.as_deref().is_some_and(read_connect_agents);
+    let (saved, connect) = dir.as_deref().map(read_agents_file).unwrap_or_default();
     let version = format!("GridCraft {}", env!("GRIDCRAFT_BUILT_VERSION"));
     gridcraft_ui_egui::agents::Agents::new(dir, version, switch, saved, connect, save)
 }

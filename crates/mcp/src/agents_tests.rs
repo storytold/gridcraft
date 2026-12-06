@@ -13,7 +13,7 @@ use craft_control::agents::WhenAppClosed;
 use serde_json::{Value, json};
 
 use crate::Backend;
-use crate::agents::{LiveBackend, LiveConfig, Window, write_settings};
+use crate::agents::{LiveBackend, LiveConfig, Window, read_agents_file, write_settings};
 
 fn temp(label: &str) -> PathBuf {
     #[allow(clippy::disallowed_methods)] // native-only fixture
@@ -110,6 +110,20 @@ fn without_the_flag_the_saved_consent_reaches_the_window() {
     let mut live = LiveBackend::new(config(&dir, without_flag, WhenAppClosed::Error));
     assert_eq!(live.call("ping", json!({})).unwrap(), json!("window ping"), "and reaches it once it is open");
     assert!(live.has_ui());
+}
+
+/// The consent is the person's own choice: settings saved before it (a Control Port but no
+/// `connectAgents`) leave agents out; only a saved `true` lets them in.
+#[test]
+fn only_a_saved_yes_lets_agents_in() {
+    let dir = temp("old-settings");
+    std::fs::write(dir.join(crate::agents::SETTINGS_FILE), r#"{"controlPort": 4242, "allowAgentControl": true}"#).unwrap();
+    let (settings, connect_agents) = read_agents_file(&dir);
+    assert!(!connect_agents, "older settings don't count as consent");
+    assert_eq!(settings.control_port, 4242, "and keep their port");
+
+    write_settings(&dir, &settings, true).unwrap();
+    assert!(read_agents_file(&dir).1, "a saved yes lets agents in");
 }
 
 #[test]

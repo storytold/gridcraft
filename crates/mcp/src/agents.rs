@@ -37,9 +37,9 @@ pub const APP_EXE: &str = "gridcraft";
 /// [`CONNECT_AGENTS`]. The app writes it when they change, so `gridcraft-cli mcp` reads the current
 /// choice on every tool call.
 pub const SETTINGS_FILE: &str = "agents.json";
-/// The key of the person's own consent in [`SETTINGS_FILE`], saved as PhotoCraft saves it: without
-/// the suite's `AI-MCP` flag, agents may use the open window (File › Options › Agents › Let AI
-/// agents use this window). Off when missing.
+/// The key of the person's own consent in [`SETTINGS_FILE`]: without the suite's `AI-MCP` flag,
+/// agents may use the open window (File › Options › Agents › Let AI agents use this window). Off
+/// unless saved as `true`; settings saved before the key leave it off.
 pub const CONNECT_AGENTS: &str = "connectAgents";
 /// The method the `agent_folders` tool calls: the folders this session's file commands may use.
 pub const FOLDERS_METHOD: &str = "agent.folders";
@@ -68,10 +68,13 @@ pub fn settings_dir() -> Option<PathBuf> {
     settings_dir_for(std::env::consts::OS, &|key| std::env::var_os(key))
 }
 
-/// The agent settings saved in `dir`; the defaults when nothing is saved or the file can't be
-/// read, so neither the app nor the CLI fails over them. One bad value resets only itself.
-pub fn read_settings(dir: &Path) -> AgentSettings {
-    let Some(saved) = read_saved(dir) else { return AgentSettings::default() };
+/// The agent settings and the person's own consent ([`CONNECT_AGENTS`]) saved in `dir`, from one
+/// read of [`SETTINGS_FILE`], so the two never come from different saves. The defaults when nothing
+/// is saved or the file can't be read, so neither the app nor the CLI fails over them; one bad
+/// value resets only itself. The consent is on only when saved as `true`.
+pub fn read_agents_file(dir: &Path) -> (AgentSettings, bool) {
+    let Some(saved) = read_saved(dir) else { return (AgentSettings::default(), false) };
+    let connect_agents = saved.get(CONNECT_AGENTS).and_then(Value::as_bool).unwrap_or(false);
     let mut settings = AgentSettings::default();
     for (key, value) in saved {
         let mut one = serde_json::to_value(&settings).unwrap_or_default();
@@ -84,18 +87,7 @@ pub fn read_settings(dir: &Path) -> AgentSettings {
             }
         }
     }
-    settings
-}
-
-/// The person's own consent saved in `dir` ([`CONNECT_AGENTS`]), read as PhotoCraft reads it: a
-/// saved value wins; without one, a saved usable Control Port (1-65535) counts as on (settings from
-/// before the key); otherwise off.
-pub fn read_connect_agents(dir: &Path) -> bool {
-    let Some(saved) = read_saved(dir) else { return false };
-    match saved.get(CONNECT_AGENTS) {
-        Some(value) => value.as_bool().unwrap_or(false),
-        None => saved.get("controlPort").and_then(Value::as_u64).is_some_and(|port| (1..=65535).contains(&port)),
-    }
+    (settings, connect_agents)
 }
 
 /// The object saved in [`SETTINGS_FILE`], if it can be read.
@@ -353,7 +345,10 @@ pub struct LiveBackend {
 impl LiveBackend {
     pub fn new(cfg: LiveConfig) -> Self {
         let LiveConfig { config_dir, when_closed, read_root, write_root, launch, launch_timeout, allowed, default_folder, prepare } = cfg;
-        let consent = move |dir: &Path| Consent::new(allowed(read_connect_agents(dir)), read_settings(dir));
+        let consent = move |dir: &Path| {
+            let (settings, connect_agents) = read_agents_file(dir);
+            Consent::new(allowed(connect_agents), settings)
+        };
         let connect = |w: &shared::Window| -> Result<SharedWindow, String> {
             let mut window = Window::new(w.port, w.token.clone());
             window.connect()?;
