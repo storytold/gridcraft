@@ -139,6 +139,15 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
             Axis::Cols => map_line(c.col).map(|x| CellRef::new(c.row, x)),
         }
     };
+    let stale_ranges: Vec<RangeRef> = sh
+        .spill_ranges
+        .iter()
+        .filter(|(anchor, range)| map_cell(**anchor).is_none() || map_range(**range).is_none())
+        .map(|(_, range)| *range)
+        .collect();
+    for range in stale_ranges {
+        sh.clear_spill(range);
+    }
     sh.spill = std::mem::take(&mut sh.spill)
         .into_iter()
         .filter_map(|(c, v)| map_cell(c).map(|c| (c, v)))

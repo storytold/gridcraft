@@ -417,6 +417,33 @@ fn inserting_row_moves_external_spill_layout() {
 }
 
 #[test]
+fn deleting_row_removes_deleted_external_spill_values() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let anchor = CellRef::new(0, 0);
+    let range = RangeRef::new(anchor, CellRef::new(1, 1));
+    let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    sh.cells.set(
+        anchor,
+        Cell {
+            value: Value::Number(42.0),
+            formula: Some(Arc::new(Formula::new("='[Source.xlsx]Sheet1'!A1:A4"))),
+            ..Cell::default()
+        },
+    );
+    sh.spill_ranges.insert(anchor, range);
+    sh.spill.insert(CellRef::new(0, 1), Value::Number(43.0));
+    sh.spill.insert(CellRef::new(1, 1), Value::Number(44.0));
+
+    s.execute("home.deleteRows", json!({"rows": "1:1"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert!(!sh.spill_ranges.contains_key(&anchor));
+    assert!(!sh.spill.contains_key(&CellRef::new(0, 1)));
+    assert!(!sh.spill.contains_key(&CellRef::new(1, 1)));
+}
+
+#[test]
 fn t2c_fixed_widths_are_positions_in_any_order_without_duplicates() {
     let cases: [(Json, [&str; 4]); 5] = [
         (json!([6, 3]), ["abc", "def", "ghij", ""]),
