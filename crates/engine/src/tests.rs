@@ -6570,6 +6570,8 @@ fn a_multi_level_pivot_chart_draws_one_label_per_point_after_saves() {
         data_labels: false,
         data_table: None,
         gridlines: true,
+        minor_gridlines: false,
+        minor_category_gridlines: false,
         style: 2,
         x_title: None,
         y_title: None,

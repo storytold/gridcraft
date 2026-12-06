@@ -20,6 +20,22 @@ fn read(xml: &str) -> Chart {
     read_in(&Workbook::new(), xml)
 }
 
+#[test]
+fn minor_axis_gridlines_survive_an_xlsx_round_trip() {
+    let xml = format!(
+        r#"<c:chartSpace {NS}><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:axPos val="b"/><c:minorGridlines/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:axPos val="l"/><c:minorGridlines/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#
+    );
+    let chart = read(&xml);
+    assert!(chart.minor_gridlines);
+    assert!(chart.minor_category_gridlines);
+
+    let written = crate::chart::write_chart(&Workbook::new(), 0, &chart, "Book.xlsx");
+    assert_eq!(written.matches("<c:minorGridlines/>").count(), 2);
+    let reread = read(&written);
+    assert!(reread.minor_gridlines);
+    assert!(reread.minor_category_gridlines);
+}
+
 /// A workbook with one sheet holding `cells` (A1 address, value).
 fn book(name: &str, cells: &[(&str, Value)]) -> Workbook {
     let mut sheet = Sheet::new(name);

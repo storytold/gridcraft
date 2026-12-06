@@ -52,6 +52,8 @@ fn chart(kind: ChartKind) -> Chart {
         data_labels: true,
         data_table: None,
         gridlines: true,
+        minor_gridlines: false,
+        minor_category_gridlines: false,
         style: 0,
         hole_size: 75,
         first_slice_angle: 0,
@@ -1533,6 +1535,81 @@ fn box_and_stock_charts_honour_the_gridlines_flag() {
         let off = render(&c, &d, 500.0, 350.0, &ApproxMeasure);
         assert!(grids(&on) > 0, "{kind:?}: gridlines on must draw lines");
         assert_eq!(grids(&off), 0, "{kind:?}: gridlines off must hide them");
+    }
+}
+
+#[test]
+fn minor_gridlines_are_drawn_only_when_enabled() {
+    let data = sample(ChartKind::ColumnClustered);
+    let mut c = chart(ChartKind::ColumnClustered);
+    let horizontal_lines = |prims: &[Prim]| {
+        prims
+            .iter()
+            .filter(|p| matches!(p, Prim::Line { pts, .. } if pts.len() == 2 && pts[0][1] == pts[1][1] && pts[1][0] - pts[0][0] > 200.0))
+            .count()
+    };
+    let thinner_horizontal_lines = |prims: &[Prim]| {
+        prims
+            .iter()
+            .filter(|p| matches!(p, Prim::Line { pts, width, .. } if *width < 0.75 && pts.len() == 2 && pts[0][1] == pts[1][1] && pts[1][0] - pts[0][0] > 200.0))
+            .count()
+    };
+
+    let off = render(&c, &data, 500.0, 350.0, &ApproxMeasure);
+    c.minor_gridlines = true;
+    let on = render(&c, &data, 500.0, 350.0, &ApproxMeasure);
+
+    assert!(horizontal_lines(&on) > horizontal_lines(&off));
+    assert_eq!(thinner_horizontal_lines(&off), 0);
+    assert!(thinner_horizontal_lines(&on) > 0);
+    let major_shade = on
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Line { pts, color, width, .. } if *width >= 0.75 && pts.len() == 2 && pts[0][1] == pts[1][1] && pts[1][0] - pts[0][0] > 200.0 => {
+                Some(color[0])
+            }
+            _ => None,
+        })
+        .max()
+        .unwrap();
+    let minor_shade = on
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Line { pts, color, width, .. } if *width < 0.75 && pts.len() == 2 && pts[0][1] == pts[1][1] && pts[1][0] - pts[0][0] > 200.0 => {
+                Some(color[0])
+            }
+            _ => None,
+        })
+        .max()
+        .unwrap();
+    assert!(minor_shade > major_shade);
+}
+
+#[test]
+fn category_minor_gridlines_follow_category_axis_orientation() {
+    let line_count = |prims: &[Prim], vertical: bool| {
+        prims
+            .iter()
+            .filter(|p| {
+                matches!(p, Prim::Line { pts, .. }
+                if pts.len() == 2
+                    && if vertical {
+                        pts[0][0] == pts[1][0] && pts[1][1] - pts[0][1] > 200.0
+                    } else {
+                        pts[0][1] == pts[1][1] && pts[1][0] - pts[0][0] > 200.0
+                    })
+            })
+            .count()
+    };
+
+    for (kind, vertical) in [(ChartKind::ColumnClustered, true), (ChartKind::BarClustered, false)] {
+        let data = sample(kind);
+        let mut c = chart(kind);
+        let off = render(&c, &data, 500.0, 350.0, &ApproxMeasure);
+        c.minor_category_gridlines = true;
+        let on = render(&c, &data, 500.0, 350.0, &ApproxMeasure);
+
+        assert!(line_count(&on, vertical) > line_count(&off, vertical), "{kind:?}");
     }
 }
 

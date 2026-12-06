@@ -184,6 +184,8 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         data_labels: dc.data_labels,
         data_table: None,
         gridlines: dc.gridlines,
+        minor_gridlines: false,
+        minor_category_gridlines: false,
         style: 2,
         hole_size: 75,
         first_slice_angle: 0,

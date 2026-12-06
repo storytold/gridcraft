@@ -1,4 +1,6 @@
-use super::{AXIS, AXIS_TITLE_SIZE, Chart, ChartData, Ctx, DARK_TEXT, Fmt, GRID, HAlign, LABEL_SIZE, PI, Prim, Rgba, Scale, TEXT, VAlign, WHITE};
+use super::{
+    AXIS, AXIS_TITLE_SIZE, Chart, ChartData, Ctx, DARK_TEXT, Fmt, GRID, HAlign, LABEL_SIZE, MINOR_GRID, PI, Prim, Rgba, Scale, TEXT, VAlign, WHITE,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Bx {
@@ -92,6 +94,13 @@ pub(super) struct ValAxis<'a> {
     pub(super) fmt: &'a Fmt,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Gridlines {
+    pub(super) major: bool,
+    pub(super) minor: bool,
+    pub(super) minor_category: bool,
+}
+
 impl ValAxis<'_> {
     fn labels(&self) -> Vec<(f64, String)> {
         self.scale.ticks().into_iter().map(|v| (v, self.fmt.format(v, Some(self.scale.step)))).collect()
@@ -99,10 +108,14 @@ impl ValAxis<'_> {
 }
 
 /// Draws gridlines, axis labels and the category axis line; returns the plot rectangle.
-pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis>, horizontal: bool, grid: bool) -> Bx {
+pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis>, horizontal: bool, grid: Gridlines) -> Bx {
     let ls = LABEL_SIZE;
     let lh = ls * 1.4;
     let ylabels = y.labels();
+    let category_count = match &cat {
+        CatAxis::Labels(labels, _) | CatAxis::Table(labels, _) => Some(labels.len()),
+        CatAxis::Numeric(..) => None,
+    };
     let stub = match &cat {
         CatAxis::Table(_, width) => *width,
         _ => 0.0,
@@ -124,9 +137,11 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         if !plot.ok() {
             return plot;
         }
+        minor_gridlines(ctx, plot, y.scale, false, grid.minor);
+        category_gridlines(ctx, plot, category_count.unwrap_or(0), false, grid.minor_category);
         for (v, t) in &ylabels {
             let yy = plot.bottom() - y.scale.frac(*v) * plot.h;
-            if grid {
+            if grid.major {
                 ctx.hline(plot.x, plot.right(), yy, GRID, 0.75);
             }
             ctx.text(plot.x - 4.0, yy, t, ls, TEXT, (HAlign::Right, VAlign::Middle));
@@ -202,12 +217,14 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         if !plot.ok() {
             return plot;
         }
+        minor_gridlines(ctx, plot, y.scale, true, grid.minor);
+        category_gridlines(ctx, plot, category_count.unwrap_or(0), true, grid.minor_category);
         let vw = maxw(ctx, &ylabels);
         let slot = plot.w / ylabels.len().max(1) as f32;
         let k = (((vw + 6.0) / slot.max(1e-3)).ceil() as usize).max(1);
         for (i, (v, t)) in ylabels.iter().enumerate() {
             let xx = plot.x + y.scale.frac(*v) * plot.w;
-            if grid {
+            if grid.major {
                 ctx.vline(xx, plot.y, plot.bottom(), GRID, 0.75);
             }
             if i % k == 0 {
@@ -243,6 +260,46 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
             x1 = x0;
         }
         plot
+    }
+}
+
+fn minor_gridlines(ctx: &mut Ctx, plot: Bx, scale: Scale, horizontal: bool, enabled: bool) {
+    if !enabled {
+        return;
+    }
+    let ticks = scale.ticks();
+    for pair in ticks.windows(2) {
+        let Some((&start, &end)) = pair.first().zip(pair.get(1)) else { continue };
+        for division in 1..5 {
+            let value = start + (end - start) * f64::from(division) / 5.0;
+            let position = scale.frac(value);
+            if horizontal {
+                let x = plot.x + position * plot.w;
+                ctx.vline(x, plot.y, plot.bottom(), MINOR_GRID, 0.5);
+            } else {
+                let y = plot.bottom() - position * plot.h;
+                ctx.hline(plot.x, plot.right(), y, MINOR_GRID, 0.5);
+            }
+        }
+    }
+}
+
+fn category_gridlines(ctx: &mut Ctx, plot: Bx, count: usize, horizontal: bool, enabled: bool) {
+    if !enabled || count == 0 {
+        return;
+    }
+    if horizontal {
+        let slot = plot.h / count as f32;
+        for i in 0..count {
+            let y = plot.bottom() - (i as f32 + 0.5) * slot;
+            ctx.hline(plot.x, plot.right(), y, MINOR_GRID, 0.5);
+        }
+    } else {
+        let slot = plot.w / count as f32;
+        for i in 0..count {
+            let x = plot.x + (i as f32 + 0.5) * slot;
+            ctx.vline(x, plot.y, plot.bottom(), MINOR_GRID, 0.5);
+        }
     }
 }
 
