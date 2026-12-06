@@ -14,7 +14,8 @@ Where tool calls go:
 
 ## Agents in the open window
 
-Turn on **File › Options › Agents › Let AI agents use this window** in GridCraft (off by default).
+Turn on **File › Options › Agents › Let AI agents use this window** in GridCraft (off by default;
+agent settings saved before this checkbox existed leave it off).
 With the suite's `AI-MCP` flag on, the ArtCraft Launcher's switch (Settings › AI agents) decides
 instead, and that checkbox isn't shown. GridCraft itself writes no MCP client configuration.
 
@@ -27,8 +28,8 @@ start, quit or move to another port while the client stays connected. The client
 window first (`auth.challenge`): the window proves it holds the token before the client sends its
 own proof, and the token never crosses the wire. When the switch turns off, the window stops
 listening and removes the file at once, without a restart; a file a crashed run left is removed
-at the next start. **Allow Agent Control** (on by default) off refuses every control server,
-`--control` included.
+at the next start. **Allow Agent Control** (on by default) off stops the link and refuses the requests of every
+control server, `--control` included.
 
 **File › Options › Agents** shows where the link stands and the control port (0 picks a free
 one); with the `AI-MCP` flag also the folders agents may open from and save to, and what
@@ -71,7 +72,7 @@ Get `gridcraft-cli` one of two ways:
 folders that already exist, given as absolute paths: the agent may open files from the read folder
 and save only into the write folder (one folder for both is fine; see
 [folder access](#restrict-file-access-to-a-folder)). Without root options it opens and saves
-nothing.
+nothing except the `--in FILE` it names, which is opened before that applies.
 
 ```json
 {
@@ -86,8 +87,8 @@ nothing.
 
 Add `"--in", "/home/me/books/budget.xlsx"` to the arguments to start with a workbook open.
 
-**The open window.** Turn on File › Options › Agents › Let AI agents use this window in GridCraft,
-then register plain `gridcraft-cli mcp` (no `--headless`) by its absolute path: the client starts
+**The open window.** Turn on File › Options › Agents › Let AI agents use this window in GridCraft
+(with the suite's `AI-MCP` flag on, the ArtCraft Launcher's AI agents switch instead), then register plain `gridcraft-cli mcp` (no `--headless`) by its absolute path: the client starts
 it, and it finds the open window through `agent-connection.json` on every tool call
 ([agents in the open window](#agents-in-the-open-window)). While agents may not use the window it
 serves a session without a window instead.
