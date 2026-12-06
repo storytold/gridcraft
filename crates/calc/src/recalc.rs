@@ -523,6 +523,7 @@ impl Calc {
             let spills = py.and_then(|p| p.result_value()).is_some_and(|v| matches!(v, Value::Array(_)));
             match precedent {
                 Some((areas, dynamic)) => {
+                    self.external_spills.remove(&k);
                     self.graph.insert(k, Node { areas, dynamic });
                 }
                 None if wb
@@ -552,6 +553,7 @@ impl Calc {
                 }
                 // See `rebuild`: its spill is laid out again from its result when it is calculated.
                 None if python => {
+                    self.external_spills.remove(&k);
                     self.graph.insert(k, Node { areas: Vec::new(), dynamic: false });
                     // New code has no result yet: the spill the cell had (its old result's, or a
                     // formula's) goes, and what read it is recalculated, as for a formula
@@ -565,6 +567,7 @@ impl Calc {
                     }
                 }
                 None => {
+                    self.external_spills.remove(&k);
                     self.graph.remove(k);
                     // A formula replaced by a constant (or cleared) takes its spilled values with it.
                     if let Some(sh) = wb.sheet_mut(k.0)
