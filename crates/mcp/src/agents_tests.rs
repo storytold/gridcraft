@@ -13,7 +13,7 @@ use craft_control::agents::WhenAppClosed;
 use serde_json::{Value, json};
 
 use crate::Backend;
-use crate::agents::{LiveBackend, LiveConfig, Window, write_settings};
+use crate::agents::{LiveBackend, LiveConfig, Window, read_agents_file, write_settings};
 
 fn temp(label: &str) -> PathBuf {
     #[allow(clippy::disallowed_methods)] // native-only fixture
@@ -23,7 +23,7 @@ fn temp(label: &str) -> PathBuf {
     dir
 }
 
-fn config(dir: &Path, allowed: fn() -> bool, when_closed: WhenAppClosed) -> LiveConfig {
+fn config(dir: &Path, allowed: fn(bool) -> bool, when_closed: WhenAppClosed) -> LiveConfig {
     let mut cfg = LiveConfig::new(dir.to_path_buf());
     cfg.allowed = allowed;
     cfg.when_closed = Some(when_closed);
@@ -31,11 +31,11 @@ fn config(dir: &Path, allowed: fn() -> bool, when_closed: WhenAppClosed) -> Live
     cfg
 }
 
-fn yes() -> bool {
+fn yes(_: bool) -> bool {
     true
 }
 
-fn no() -> bool {
+fn no(_: bool) -> bool {
     false
 }
 
@@ -67,7 +67,7 @@ fn switch_off_serves_headless_without_the_apps_folders_or_a_start() {
     // (the app doesn't listen then either: `agents_link_follows_the_switch` in the app).
     let mut settings = craft_control::agents::AgentSettings::default();
     settings.read_root = dir.display().to_string();
-    write_settings(&dir, &settings).unwrap();
+    write_settings(&dir, &settings, false).unwrap();
     let mut cfg = config(&dir, no, WhenAppClosed::Launch);
     cfg.launch = Some(Box::new(|| panic!("the switch is off: the app must not be started")));
     let mut live = LiveBackend::new(cfg);
@@ -89,6 +89,43 @@ fn switch_on_reaches_the_window() {
     assert!(live.has_ui());
 }
 
+/// Without the suite's AI-MCP flag the person's own consent, saved by the app (File › Options ›
+/// Agents › Let AI agents use this window), makes plain `mcp` look for the open window and follow
+/// the closed-app choice; off, it serves a session without a window.
+#[test]
+fn without_the_flag_the_saved_consent_reaches_the_window() {
+    let dir = temp("consent");
+    let without_flag = |connect_agents| craft_control::agents::agents_allowed(false, true, connect_agents);
+    let settings = craft_control::agents::AgentSettings::default();
+    write_settings(&dir, &settings, false).unwrap();
+    let mut live = LiveBackend::new(config(&dir, without_flag, WhenAppClosed::Error));
+    assert_eq!(live.call("ping", json!({})).unwrap(), json!("pong"), "not let in: a session without a window");
+
+    write_settings(&dir, &settings, true).unwrap();
+    let err = LiveBackend::new(config(&dir, without_flag, WhenAppClosed::Error)).call("ping", json!({})).unwrap_err();
+    assert!(err.contains("isn't running"), "let in: it looks for the window: {err}");
+
+    let (_server, requests) = window(&dir);
+    serve(requests);
+    let mut live = LiveBackend::new(config(&dir, without_flag, WhenAppClosed::Error));
+    assert_eq!(live.call("ping", json!({})).unwrap(), json!("window ping"), "and reaches it once it is open");
+    assert!(live.has_ui());
+}
+
+/// The consent is the person's own choice: settings saved before it (a Control Port but no
+/// `connectAgents`) leave agents out; only a saved `true` lets them in.
+#[test]
+fn only_a_saved_yes_lets_agents_in() {
+    let dir = temp("old-settings");
+    std::fs::write(dir.join(crate::agents::SETTINGS_FILE), r#"{"controlPort": 4242, "allowAgentControl": true}"#).unwrap();
+    let (settings, connect_agents) = read_agents_file(&dir);
+    assert!(!connect_agents, "older settings don't count as consent");
+    assert_eq!(settings.control_port, 4242, "and keep their port");
+
+    write_settings(&dir, &settings, true).unwrap();
+    assert!(read_agents_file(&dir).1, "a saved yes lets agents in");
+}
+
 #[test]
 fn a_closed_app_follows_the_closed_app_choice() {
     let dir = temp("closed");
@@ -104,7 +141,7 @@ fn a_closed_app_follows_the_closed_app_choice() {
     let mut settings = craft_control::agents::AgentSettings::default();
     settings.read_root = folder.display().to_string();
     settings.write_root = folder.display().to_string();
-    write_settings(&dir, &settings).unwrap();
+    write_settings(&dir, &settings, false).unwrap();
     std::fs::write(dir.join("outside.csv"), "secret,1\n").unwrap();
     let mut live = LiveBackend::new(config(&dir, yes, WhenAppClosed::Headless));
     assert_eq!(live.call("ping", json!({})).unwrap(), json!("pong"));

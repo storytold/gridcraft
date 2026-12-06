@@ -172,8 +172,8 @@ so a Nightly run never touches the stable app's settings, prefs or logs.
 ## For agents: MCP, CLI and the control channel
 
 ```sh
-gridcraft-cli mcp                                              # MCP server: the open window while AI agents are on
-gridcraft-cli mcp --headless                                   # MCP server without a window
+gridcraft-cli mcp                                              # MCP server: the open window while agents may use it
+gridcraft-cli mcp --headless --automation-read-root DIR --automation-write-root DIR   # MCP server without a window
 gridcraft-cli eval '=XLOOKUP("b",{"a","b"},{1,2})'             # → 2
 gridcraft-cli run --sample budget --cmd 'home.bold={"range":"B4:F4"}' --out budget.xlsx
 gridcraft-cli cat budget.xlsx --range B4:F15                   # aligned text table

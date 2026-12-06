@@ -282,7 +282,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                 (
                     "options.agents",
                     "Agents",
-                    "{controlPort?: int, readRoot?: string, writeRoot?: string, whenAppClosed?: launch|headless|error} saves those settings → {settings, status, allowed, mcpFlag}",
+                    "{connectAgents?: bool, allowAgentControl?: bool, controlPort?: int, readRoot?: string, writeRoot?: string, whenAppClosed?: launch|headless|error} saves those settings → {settings, connectAgents, status, allowed, mcpFlag}",
                 ),
                 ("view.interfaceScale", "Interface Size", "{percent: 75–200 | \"auto\"} (100 = auto; clamped)"),
                 ("ui.window.minimize", "Minimize Window", ""),
@@ -548,9 +548,9 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
     }
 }
 
-/// Runs the requests agents sent through the ArtCraft Launcher's switch (`crate::agents`): the same
-/// methods as the `--control` channel, with file commands confined to the agent folders. A
-/// screenshot is written only inside the write folder.
+/// Runs the requests agents sent over the agent link or `--control` (`crate::agents`), with file
+/// commands confined to the agent folders, while Allow Agent Control is on. A screenshot is
+/// written only inside the write folder.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
     use gridcraft_engine::file_access;
@@ -584,6 +584,12 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         app.agent_seen_draft = None;
     }
     while let Some((req, roots)) = app.agents.as_mut().and_then(crate::agents::Agents::next_request) {
+        // Allow Agent Control off refuses every control server's requests: the link stops its own
+        // server, but a `--control` server serves the whole run.
+        if !app.agents.as_ref().is_some_and(|agents| agents.settings().allow_agent_control) {
+            let _ = req.reply.send(json!({"ok": false, "error": "agent control is off: File › Options › Agents › Allow Agent Control"}));
+            continue;
+        }
         if req.method == crate::agents::FOLDERS_METHOD {
             let _ = req.reply.send(json!({"ok": true, "result": crate::agents::folders_answer(&roots)}));
             continue;
