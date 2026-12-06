@@ -1247,3 +1247,27 @@ fn round_as_displayed_matches_excel() {
     assert_eq!(r("0", f64::MAX), f64::MAX);
     assert_eq!(r("0.0E+0", f64::MIN_POSITIVE), 2.2e-308);
 }
+
+#[test]
+fn a_colour_or_condition_alone_shows_general() {
+    assert_eq!(f("[Blue]", 0.0), "0");
+    let blue = full("[Blue]", Value::Number(1234.5678));
+    assert_eq!((blue.text.as_str(), blue.color), ("1234.5678", Some(FormatColor::Blue)));
+    assert_eq!(f("[Blue]", -3.0), "-3");
+    // A second section of only a colour: the absolute value, as General.
+    let red = full("0.00;[Red]", Value::Number(-1234.5678));
+    assert_eq!((red.text.as_str(), red.color), ("1234.5678", Some(FormatColor::Red)));
+    assert_eq!(f("0.00;[Red]", 1.0), "1.00");
+    assert_eq!(f("[>100];0.0", 1234.5678), "1234.5678");
+    assert_eq!(f("[>100];0.0", 1.0), "1.0");
+    let low = full("[Red][<=100];[Blue][>100]", Value::Number(12.5));
+    assert_eq!((low.text.as_str(), low.color), ("12.5", Some(FormatColor::Red)));
+    let high = full("[Red][<=100];[Blue][>100]", Value::Number(125.5));
+    assert_eq!((high.text.as_str(), high.color), ("125.5", Some(FormatColor::Blue)));
+    // Any other tag or any text keeps the section empty.
+    assert_eq!(f("[$-409]", 5.0), "");
+    assert_eq!(f("[$-409][Red]", -5.0), "-");
+    assert_eq!(f("[Red][$-409];0", 5.0), "");
+    assert_eq!(f("[=0]\"\";General", 0.0), "");
+    assert_eq!(f("0.00;;", -1.0), "");
+}
