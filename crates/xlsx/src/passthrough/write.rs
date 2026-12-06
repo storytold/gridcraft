@@ -258,12 +258,13 @@ pub struct WorkbookKept {
     sheets: Vec<KeptSheet>,
     /// Kept pivot caches: (`cacheId`, new relationship id).
     pivot_caches: Vec<(u32, String)>,
+    slicer_cache_ids: Vec<u32>,
 }
 
 impl WorkbookKept {
-    /// The `cacheId`s of the kept pivot caches (written PivotTables must not reuse them).
+    /// Cache IDs of kept PivotTables and their x14 extensions, reserved when writing new pivots.
     pub fn pivot_cache_ids(&self) -> Vec<u32> {
-        self.pivot_caches.iter().map(|(id, _)| *id).collect()
+        self.pivot_caches.iter().map(|(id, _)| *id).chain(self.slicer_cache_ids.iter().copied()).collect()
     }
 
     /// The `<pivotCache>` entries of the kept pivot caches.
@@ -457,6 +458,31 @@ pub fn write_kept_chart(k: &PreservedChart, name: &str, drawing_rels: &mut Rels,
     drawing_rels.add("chart", &format!("/{name}"))
 }
 
+fn kept_slicer_cache_id(bytes: &[u8]) -> Option<u32> {
+    let text = xml::to_utf8(bytes);
+    let mut reader = Reader::from_reader(text.as_ref());
+    let mut depth = 0usize;
+    loop {
+        let event = reader.read_event().ok()?;
+        match &event {
+            Event::Start(tag) | Event::Empty(tag) => {
+                // The x14 pivotCacheDefinition is under the cache's extLst/ext, not the root.
+                if depth == 3
+                    && tag.local_name().as_ref() == "pivotCacheDefinition"
+                    && let Some(attr) = tag.try_get_attribute("pivotCacheId").ok().flatten()
+                    && let Ok(id) = attr.value.trim().parse::<u32>()
+                {
+                    return Some(id);
+                }
+                depth += usize::from(matches!(event, Event::Start(_)));
+            }
+            Event::End(_) => depth -= 1,
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
 /// Writes the workbook's kept parts and relationships. Chart sheets that can't be written back
 /// (see [`chart_sheet_usable`]) are left out with the parts only they reach.
 pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> WorkbookKept {
@@ -521,10 +547,18 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
             Some((x.attr_u32("cacheId")?, ids.get(x.attr("id")?)?.clone()))
         })
         .collect();
+    // A kept definition's x14 pivotCacheId can differ from its workbook cacheId. Read just
+    // that attribute (no cache-field tree) when new slicers will write IDs in the same namespace.
+    let slicer_cache_ids = if out.slicers.has_pivot_slicers() {
+        parts.iter().filter(|p| p.content_type == CT_PIVOT_CACHE_DEF).filter_map(|p| kept_slicer_cache_id(&p.data)).collect()
+    } else {
+        Vec::new()
+    };
     out.kept.wb_names = names;
     out.kept.cache_ids = pivot_caches.iter().map(|(id, _)| *id).collect();
     WorkbookKept {
         pivot_caches,
+        slicer_cache_ids,
         elements: p.elements.iter().filter(|e| e.slot == "externalReferences").filter_map(|e| remap(&e.xml, &ids)).collect(),
         sheets: live
             .iter()

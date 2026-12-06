@@ -1,7 +1,7 @@
 use super::{
     CUSTOM_SUBTOTALS, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError, MAX_FIELDS,
     PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue,
-    RangeRef, VALUES_FIELD, abs_range, func_caption, func_from, number_to_text, quote_sheet, serial_from_iso_ymd,
+    RangeRef, VALUES_FIELD, abs_range, func_caption, func_from, number_to_text, quote_sheet, same, serial_from_iso_ymd,
 };
 
 /// A cache field as read.
@@ -26,12 +26,11 @@ impl FieldIn {
     }
 }
 
-#[derive(Clone, Debug, Default)]
 struct CacheIn {
     source: String,
     fields: Vec<FieldIn>,
-    /// Set when the PivotTables on this cache are kept as they are, not modelled.
-    kept: Option<KeptSource>,
+    /// `x14:pivotCacheDefinition pivotCacheId`: how slicer caches name the cache.
+    slicer_id: Option<u32>,
 }
 
 /// Where the data of a PivotTable GridCraft keeps unchanged (doesn't model) comes from.
@@ -73,11 +72,17 @@ pub struct SheetPivots {
     pub external: Vec<ExternalPivot>,
 }
 
+/// A kept cache is only passed through on save, never used to resolve a local slicer.
+enum ParsedCache {
+    Local(CacheIn),
+    Kept(KeptSource),
+}
+
 /// Workbook-level pivot cache lookup, filled from `<pivotCaches>`; caches are parsed once.
 #[derive(Default)]
 pub struct CachesIn {
     by_id: HashMap<u32, String>,
-    parsed: HashMap<String, Option<CacheIn>>,
+    parsed: HashMap<String, Option<ParsedCache>>,
     next_id: u32,
     /// The workbook's data connections (`connectionId` → whether it is the Data Model's).
     connections: HashMap<u32, bool>,
@@ -112,6 +117,60 @@ impl CachesIn {
             self.connections.insert(id, x15_model || dbpr_model);
         }
     }
+
+    fn slicer_cache(&self, cache_id: u32) -> Option<&CacheIn> {
+        self.parsed.values().flatten().find_map(|c| match c {
+            ParsedCache::Local(cache) if cache.slicer_id == Some(cache_id) => Some(cache),
+            _ => None,
+        })
+    }
+
+    /// Whether a slicer cache id resolves to a parsed local PivotTable cache.
+    pub fn has_slicer_cache(&self, cache_id: u32) -> bool {
+        self.slicer_cache(cache_id).is_some()
+    }
+
+    /// Item captions of field `field` in the cache a slicer cache names by `pivotCacheId`, in
+    /// shared item order (what the slicer cache's `<i x>` indices refer to), and the field's date
+    /// grouping. `None` for a grouping GridCraft can't compute.
+    pub fn slicer_labels(&self, cache_id: u32, field: &str) -> Option<(&[String], PivotDateGroup)> {
+        let cache = self.slicer_cache(cache_id)?;
+        let f = cache.fields.iter().find(|f| f.database && same(&f.name, field))?;
+        let group = match &f.group {
+            None => PivotDateGroup::None,
+            Some((_, by, _)) => (*by)?,
+        };
+        Some((f.labels(), group))
+    }
+
+    /// What `field` names in the cache a slicer cache names by `pivotCacheId`, when it is not a
+    /// source column. `None` when it is one, or the cache isn't known.
+    pub fn slicer_non_source(&self, cache_id: u32, field: &str) -> Option<NonSourceField<'_>> {
+        let cache = self.slicer_cache(cache_id)?;
+        if cache.fields.iter().any(|f| f.database && same(&f.name, field)) {
+            return None;
+        }
+        let base = cache
+            .fields
+            .iter()
+            .find(|f| same(&f.name, field))
+            .and_then(|f| f.group.as_ref())
+            .and_then(|(base, by, _)| by.and((*base).and_then(|b| cache.fields.get(b))))
+            .filter(|b| b.database);
+        Some(match base {
+            Some(b) => NonSourceField::DateLevel { base: &b.name },
+            None => NonSourceField::Other,
+        })
+    }
+}
+
+/// A slicer cache's source field that is not a source column of its pivot cache.
+pub enum NonSourceField<'a> {
+    /// A coarser date level, which Excel keeps in a field of its own when a date is grouped at
+    /// several levels ("Years" over "Date" grouped by years and months), grouping column `base`.
+    DateLevel { base: &'a str },
+    /// Another field (calculated, grouped in a way GridCraft can't compute) or none of that name.
+    Other,
 }
 
 /// Most data connections read from `xl/connections.xml`.
@@ -131,7 +190,7 @@ fn item_label_el(e: &El, sys: DateSystem) -> String {
     }
 }
 
-fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &HashMap<u32, bool>) -> Option<CacheIn> {
+fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &HashMap<u32, bool>) -> Option<ParsedCache> {
     // A cache that can't be read loses its PivotTable: say so instead of dropping it silently.
     // An oversized cache is refused before it inflates, so warning and opening the rest is safe.
     let x = match cx.optional_xml(part) {
@@ -164,7 +223,7 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
             return None;
         };
         let kept = if model { KeptSource::DataModel } else { KeptSource::Connection };
-        return Some(CacheIn { source: String::new(), fields: vec![], kept: Some(kept) });
+        return Some(ParsedCache::Kept(kept));
     }
     if ty != "worksheet" {
         cx.warn(format!("PivotTables with a data source of type \"{ty}\" are not supported; kept as plain cells"));
@@ -178,7 +237,7 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
             cx.warn("a PivotTable's source is in another workbook that its cache doesn't name; kept as plain cells");
             return None;
         }
-        return Some(CacheIn { source: String::new(), fields: vec![], kept: Some(KeptSource::OtherWorkbook) });
+        return Some(ParsedCache::Kept(KeptSource::OtherWorkbook));
     }
     let source = match ws {
         Some(w) if w.attr("name").is_some_and(|n| !n.trim().is_empty()) => w.attr("name").unwrap_or("").trim().to_string(),
@@ -230,7 +289,9 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
         cx.warn("a PivotTable's cache has no fields; kept as plain cells");
         return None;
     }
-    Some(CacheIn { source, fields, kept: None })
+    let slicer_id =
+        x.child("extLst").and_then(|l| l.kids("ext").find_map(|e| e.child("pivotCacheDefinition"))).and_then(|d| d.attr_u32("pivotCacheId"));
+    Some(ParsedCache::Local(CacheIn { source, fields, slicer_id }))
 }
 
 /// Reads the PivotTables related to a worksheet part. Those whose source is in another workbook,
@@ -256,25 +317,21 @@ pub fn read_pivots(cx: &mut Ctx<'_>, caches: &mut CachesIn, sheet_part: &str, sh
             cx.warn(format!("PivotTable in {} has no cache; kept as plain cells", rel.target));
             continue;
         };
-        let cache = match caches.parsed.get(&cache_part) {
-            Some(c) => c.clone(),
-            None => {
-                let c = read_cache(cx, &cache_part, sheet_name, &caches.connections);
-                caches.parsed.insert(cache_part.clone(), c.clone());
-                c
+        let cache = caches.parsed.entry(cache_part.clone()).or_insert_with(|| read_cache(cx, &cache_part, sheet_name, &caches.connections));
+        let cache = match cache.as_ref() {
+            Some(ParsedCache::Local(cache)) => cache,
+            Some(ParsedCache::Kept(source)) => {
+                let name = x.attr("name").unwrap_or("");
+                let from = source.describe();
+                cx.warn(format!(
+                    "PivotTable \"{name}\" on sheet \"{sheet_name}\" gets its data from {from}: it is kept for saving as it is, but can't be edited or refreshed here"
+                ));
+                out.external.push(ExternalPivot { rel_id: rel.id.clone(), cache_part, source: *source });
+                continue;
             }
+            None => continue,
         };
-        let Some(cache) = cache else { continue };
-        if let Some(source) = cache.kept {
-            let name = x.attr("name").unwrap_or("");
-            let from = source.describe();
-            cx.warn(format!(
-                "PivotTable \"{name}\" on sheet \"{sheet_name}\" gets its data from {from}: it is kept for saving as it is, but can't be edited or refreshed here"
-            ));
-            out.external.push(ExternalPivot { rel_id: rel.id.clone(), cache_part, source });
-            continue;
-        }
-        if let Some(pt) = read_table(cx, &x, &cache, caches.next_id) {
+        if let Some(pt) = read_table(cx, &x, cache, caches.next_id) {
             caches.next_id = caches.next_id.saturating_add(1);
             out.tables.push(pt);
         }
@@ -352,6 +409,40 @@ fn field_ref(cx: &mut Ctx<'_>, cache: &CacheIn, i: usize) -> Option<(String, Piv
             None
         }
         None => Some((f.name.clone(), PivotDateGroup::None)),
+    }
+}
+
+/// Hidden items of a field in no area: a slicer's selection on a field the table doesn't show.
+/// A date-grouped cache field keeps its grouping, so the items are its groups.
+fn read_unplaced_filters(
+    cx: &mut Ctx<'_>,
+    cache: &CacheIn,
+    pt: &mut PivotTable,
+    pfs: &[&El],
+    placed: &std::collections::HashSet<i64>,
+    axis_filtered: &mut std::collections::HashSet<String>,
+) {
+    for (i, e) in pfs.iter().enumerate() {
+        if placed.contains(&(i as i64)) {
+            continue;
+        }
+        let items = items_of(e);
+        if !items.iter().any(|it| it.flag("h", false)) {
+            continue;
+        }
+        // Items of a grouping GridCraft can't compute could never match a source value.
+        if let Some(f) = cache.fields.get(i).filter(|f| matches!(f.group, Some((_, None, _)))) {
+            cx.warn(format!("PivotTable \"{}\": the filter on grouped field \"{}\" is not supported and was ignored", pt.name, f.name));
+            continue;
+        }
+        let Some((name, group)) = field_ref(cx, cache, i) else { continue };
+        if !axis_filtered.insert(name.to_lowercase()) {
+            continue;
+        }
+        let labels = cache.fields.get(i).map_or(&[][..], FieldIn::labels);
+        let shown =
+            items.iter().filter(|it| !it.flag("h", false)).filter_map(|it| it.attr_u32("x").and_then(|k| labels.get(k as usize)).cloned()).collect();
+        pt.filters.push(PivotFilter { source_col: name, selected: Some(shown), hidden: true, date_group: group });
     }
 }
 
@@ -484,7 +575,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
                 }
                 if items.iter().any(|it| it.flag("h", false)) && axis_filtered.insert(name.to_lowercase()) {
                     let shown: Vec<String> = items.iter().filter(|it| !it.flag("h", false)).filter_map(|it| lab(it)).collect();
-                    filters.push(PivotFilter { source_col: name.clone(), selected: Some(shown) });
+                    filters.push(PivotFilter { source_col: name.clone(), selected: Some(shown), hidden: false, date_group: group });
                 }
             }
             sort_by.push(by);
@@ -496,7 +587,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
     let mut page_filters = Vec::new();
     for p in &pages {
         let Some(i) = p.attr_i64("fld").filter(|i| *i >= 0).map(|i| i as usize) else { continue };
-        let Some((name, _)) = field_ref(cx, cache, i) else { continue };
+        let Some((name, group)) = field_ref(cx, cache, i) else { continue };
         let labels: &[String] = cache.fields.get(i).map(|f| f.labels()).unwrap_or(&[]);
         let selected = if let Some(k) = p.attr_u32("item") {
             labels.get(k as usize).map(|l| vec![l.clone()])
@@ -512,7 +603,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
                 })
             })
         };
-        page_filters.push(PivotFilter { source_col: name, selected });
+        page_filters.push(PivotFilter { source_col: name, selected, hidden: false, date_group: group });
     }
     let mut axis_filters = Vec::new();
     let (rows, rows_values) = axis(cx, &row_x, &mut axis_filters);
@@ -524,9 +615,13 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
     pt.values_on_rows = rows_values.is_some() || (cols_values.is_none() && x.flag("dataOnRows", false));
     pt.values_position =
         if pt.values_on_rows { rows_values.or_else(|| x.attr_u32("dataPosition").map(|p| p as usize)).filter(|p| *p < pt.rows.len()) } else { None };
+    axis_filtered.extend(page_filters.iter().map(|f| f.source_col.to_lowercase()));
     filters.extend(page_filters);
     filters.extend(axis_filters);
+    let placed: std::collections::HashSet<_> = row_x.iter().chain(&col_x).copied().chain(pages.iter().filter_map(|p| p.attr_i64("fld"))).collect();
     pt.filters = filters;
+    read_unplaced_filters(cx, cache, &mut pt, &pfs, &placed, &mut axis_filtered);
+    pt.normalize_filter_groups();
 
     // Values.
     // dataFields position -> value index.

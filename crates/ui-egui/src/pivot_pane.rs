@@ -67,6 +67,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                 .or(info[key].as_array())
                 .map(|a| {
                     a.iter()
+                        .filter(|x| key != "filters" || x["report"].as_bool().unwrap_or(true))
                         .filter_map(|x| x["name"].as_str().or(x["field"].as_str()).or(x["sourceCol"].as_str()).or(x.as_str()).map(str::to_string))
                         .collect()
                 })

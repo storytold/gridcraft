@@ -677,10 +677,10 @@ fn slicer_groups_whitespace_variants_into_single_tile_2943() {
 
     let wb = &s.doc().unwrap().wb;
     let sl = wb.active().unwrap().slicers.iter().find(|x| x.id == id).unwrap();
-    let tiles = gridcraft_engine::cmd::slicer::slicer_items(wb, 0, sl);
+    let tiles: Vec<_> = gridcraft_engine::cmd::slicer::slicer_items(wb, 0, sl).into_iter().map(|tile| (tile.label, tile.selected)).collect();
     assert_eq!(tiles, vec![("Card".to_string(), true), ("Other".to_string(), true)]);
 
-    s.execute("slicer.toggle", json!({"slicer": id, "value": "Card"})).unwrap();
+    s.execute("slicer.toggle", json!({"slicer": id, "value": " card "})).unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert!(!sh.is_row_hidden(1), "' Card ' row stays visible");
     assert!(!sh.is_row_hidden(2), "'Card' row stays visible");
@@ -711,12 +711,11 @@ fn slicer_groups_unicode_case_variants_into_single_tile_2943() {
     let tiles = gridcraft_engine::cmd::slicer::slicer_items(wb, 0, sl);
     // Unicode case variants 'ÉCOLE' and 'école' must share one tile.
     assert_eq!(tiles.len(), 2, "must produce 2 tiles: ÉCOLE and autre, but was {tiles:?}");
-    assert!(tiles.iter().any(|(t, on)| (t == "ÉCOLE" || t == "école") && *on));
-    assert!(tiles.iter().any(|(t, on)| t == "autre" && *on));
+    assert!(tiles.iter().any(|tile| (tile.label == "ÉCOLE" || tile.label == "école") && tile.selected));
+    assert!(tiles.iter().any(|tile| tile.label == "autre" && tile.selected));
 
     // Selecting the shared tile keeps both 'ÉCOLE' and 'école' visible.
-    let tile_name = tiles.iter().find(|(t, _)| t == "ÉCOLE" || t == "école").unwrap().0.clone();
-    s.execute("slicer.toggle", json!({"slicer": id, "value": tile_name})).unwrap();
+    s.execute("slicer.toggle", json!({"slicer": id, "value": "école"})).unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert!(!sh.is_row_hidden(1), "ÉCOLE row stays visible");
     assert!(!sh.is_row_hidden(2), "école row stays visible");

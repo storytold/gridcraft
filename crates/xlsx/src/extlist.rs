@@ -3,12 +3,11 @@
 //! An extension is kept only when its URI is on an allowlist of entries that are one element
 //! holding attributes and nothing else: no children, no text, no relationship ids, no references
 //! to cells, names or parts GridCraft renumbers. They are rebuilt from the parsed element with the
-//! schema's attributes only, in source order. Extensions that point at other content (slicer
-//! caches and lists, timelines, the data model, PivotTable caches, Google Sheets custom data with
-//! its `r:id`) are left out: GridCraft rewrites or drops what they point at. Extensions GridCraft
-//! models itself (x14 conditional formats, data validations, sparklines) are read into the model
-//! and written by the sheet writer, never kept here. Every other extension is dropped and counted
-//! in a read warning.
+//! schema's attributes only, in source order.
+//!
+//! Extensions that point at other content are not passed through. GridCraft reads and rewrites
+//! supported slicer lists and caches, x14 conditional formats, data validations, and sparklines.
+//! Unmodelled extensions are dropped and counted in a read warning.
 //!
 //! Kept extensions go into the owner's [`Preserved`] as elements of slot `"ext"`: the workbook's
 //! are written by `write.rs`, a sheet's after the extensions the sheet writer emits, skipping any
@@ -70,9 +69,9 @@ const SHEET: &[Allowed] = &[
     Allowed { uri: NS_MX, prefix: "mx", ns: NS_MX, el: "PLV", attrs: &["Mode", "OnePage", "WScale"] },
 ];
 
-/// Sheet extension elements the sheet reader models (x14 conditional formats, data validations,
-/// sparklines).
-const SHEET_MODELLED: &[&str] = &["conditionalFormattings", "dataValidations", "sparklineGroups"];
+/// Extension children consumed by the workbook and sheet readers rather than passed through.
+const WORKBOOK_MODELLED: &[&str] = &["slicerCaches"];
+const SHEET_MODELLED: &[&str] = &["conditionalFormattings", "dataValidations", "sparklineGroups", "slicerList"];
 
 /// Longest attribute value kept (the kept attributes are flags and small numbers).
 const MAX_VALUE: usize = 32;
@@ -156,6 +155,18 @@ fn dropped(list: &mut Vec<String>, uri: &str) {
     }
 }
 
+/// Leaves modelled children to their reader and reports any unmodelled siblings.
+fn modelled(ext: &El, children: &[&str], lost: &mut Vec<String>) -> bool {
+    let known = |c: &El| children.contains(&c.name.as_str());
+    if !ext.children.iter().any(known) {
+        return false;
+    }
+    if ext.children.iter().any(|c| !known(c)) {
+        dropped(lost, uri(ext));
+    }
+    true
+}
+
 /// The read warning naming the dropped extension URIs of `owner` ("the workbook", "sheet \"A\"").
 fn warn_dropped(cx: &mut Ctx<'_>, owner: &str, list: &[String]) {
     if list.is_empty() {
@@ -180,6 +191,9 @@ pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, ext_lst: Option<&El>, libreoffice_
     let mut kept: Vec<String> = vec![];
     let mut lost = vec![];
     for ext in list.kids("ext") {
+        if modelled(ext, WORKBOOK_MODELLED, &mut lost) {
+            continue;
+        }
         let u = uri(ext);
         if kept.iter().any(|k| k.eq_ignore_ascii_case(u)) {
             continue;
@@ -213,11 +227,7 @@ pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, ext_lst: Option<&El>, libreoffice_
 /// [`keep_sheet`] attaches it, or counts it as dropped. Modelled extensions are left to the
 /// sheet reader.
 pub(crate) fn read_sheet_ext(cx: &mut Ctx<'_>, ext: &El) {
-    if ext.children.iter().any(|c| SHEET_MODELLED.contains(&c.name.as_str())) {
-        // The sheet reader keeps its modelled children; any other child of this extension is lost.
-        if ext.children.iter().any(|c| !SHEET_MODELLED.contains(&c.name.as_str())) {
-            dropped(&mut cx.sheet_exts_dropped, uri(ext));
-        }
+    if modelled(ext, SHEET_MODELLED, &mut cx.sheet_exts_dropped) {
         return;
     }
     let u = uri(ext);

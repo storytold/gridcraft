@@ -983,6 +983,59 @@ fn chart_sheets_survive_a_round_trip_in_place() {
     assert_eq!(written_sheets(&again), written_sheets(&u));
 }
 
+/// A slicer cache names its PivotTable's sheet by that sheet's `sheetId`, which counts the chart
+/// sheets kept between the worksheets: "More" is the third sheet in the file.
+#[test]
+fn a_slicer_cache_names_its_pivot_sheet_by_the_written_sheet_id() {
+    use gridcraft_core::{CellRef, Value};
+    use gridcraft_model::{Anchor, PivotField, PivotFunc, PivotTable, PivotValue, Slicer, SlicerCrossFilter, SlicerPivot, SlicerSource};
+    let (mut wb, _) = read_xlsx(&chartsheet_package()).unwrap();
+    let data = wb.sheet_mut(0).unwrap();
+    for (r, (region, sales)) in [("Region", None), ("East", Some(10.0)), ("West", Some(20.0))].into_iter().enumerate() {
+        data.set_value(CellRef::new(r as u32, 0), Value::text(region));
+        data.set_value(CellRef::new(r as u32, 1), sales.map_or(Value::text("Sales"), Value::Number));
+    }
+    let more = wb.sheet_mut(1).unwrap();
+    more.pivots.push(PivotTable {
+        id: 1,
+        name: "P1".into(),
+        source: "Data!$A$1:$B$3".into(),
+        anchor: CellRef::new(3, 0),
+        rows: vec![PivotField { source_col: "Region".into(), ..PivotField::default() }],
+        values: vec![PivotValue { source_col: "Sales".into(), func: PivotFunc::Sum, name: "Sum of Sales".into(), ..PivotValue::default() }],
+        ..PivotTable::default()
+    });
+    more.slicers.push(Slicer {
+        id: 1,
+        source: SlicerSource::Pivot {
+            pivots: vec![SlicerPivot { sheet: "More".into(), name: "P1".into() }],
+            field: "Region".into(),
+            sort: Default::default(),
+            cross_filter: SlicerCrossFilter::default(),
+            show_missing: true,
+        },
+        caption: "Region".into(),
+        anchor: Anchor { cell: CellRef::new(2, 5), dx: 0.0, dy: 0.0, width: 180.0, height: 200.0, mode: Default::default() },
+        columns: 1,
+        name: "Region".into(),
+        style: String::new(),
+        row_height: None,
+    });
+    let out = write_xlsx(&wb).unwrap();
+    let u = Unpacked::new(&out);
+    u.assert_valid();
+    let wbx = xml::parse(u.parts.get("xl/workbook.xml").unwrap()).unwrap();
+    let sheet_id = wbx.child("sheets").unwrap().kids("sheet").find(|s| s.attr("name") == Some("More")).unwrap().attr("sheetId").unwrap().to_string();
+    let cache = u.text("xl/slicerCaches/slicerCache1.xml");
+    assert_eq!(attr_of(&cache, "pivotTable", "tabId"), sheet_id, "{cache}");
+
+    let (back, rep) = read_xlsx(&out).unwrap();
+    assert!(!rep.warnings.iter().any(|w| w.contains("slicer")), "{:?}", rep.warnings);
+    let slicers = &back.sheet(1).unwrap().slicers;
+    assert_eq!(slicers.len(), 1);
+    assert_eq!(slicers[0].source, wb.sheet(1).unwrap().slicers[0].source);
+}
+
 #[test]
 fn a_chart_sheet_whose_data_sheet_was_renamed_is_dropped_with_its_parts() {
     let (mut wb, _) = read_xlsx(&chartsheet_package()).unwrap();
@@ -1380,6 +1433,111 @@ fn written_pivot_caches_do_not_reuse_kept_cache_ids() {
     let (back, _) = read_xlsx(&saved).unwrap();
     assert_eq!(back.sheet(1).unwrap().pivots.len(), 1);
     assert_eq!(written_pivot_tables(&Unpacked::new(&write_xlsx(&back).unwrap()), "Report").len(), 1);
+}
+
+#[test]
+fn pivot_slicer_round_trips_alongside_a_kept_external_pivot() {
+    use gridcraft_core::{CellRef, Value};
+    use gridcraft_model::{Anchor, Cell, PivotField, PivotFilter, PivotTable, PivotValue, Slicer, SlicerPivot, SlicerSource};
+
+    let mut input = Unpacked::new(&ext_pivot_package(false, false, "externalLinkPath"));
+    let kept_ext = r#"<ext uri="{140A7094-0E35-4892-8432-C4D2E57EDEB5}" xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"><x15:workbookPr chartTrackingRefBase="1"/></ext>"#;
+    let workbook = input.text("xl/workbook.xml").replace("</workbook>", &format!("<extLst>{kept_ext}</extLst></workbook>"));
+    input.parts.insert("xl/workbook.xml".into(), workbook.into_bytes());
+    // The kept definition has both a workbook cacheId (1) and an independent x14 ID (2).
+    let kept_cache = ext_cache(EXT_CACHE_RANGE).replace(
+        "</pivotCacheDefinition>",
+        r#"<extLst><ext uri="{725AE2AE-9491-48be-B2B4-4EB974FC3084}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:pivotCacheDefinition pivotCacheId=" 2 "/></ext></extLst></pivotCacheDefinition>"#,
+    );
+    input.parts.insert("xl/pivotCache/pivotCacheDefinition1.xml".into(), kept_cache.as_bytes().to_vec());
+    let parts: Vec<_> = input.parts.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect();
+    let (mut wb, _) = read_xlsx(&make_zip(&parts)).unwrap();
+
+    let more = wb.sheet_mut(1).unwrap();
+    for (a, v) in [
+        ("D1", Value::text("K")),
+        ("E1", Value::text("V")),
+        ("D2", Value::text("a")),
+        ("E2", Value::number(2.0)),
+        ("D3", Value::text("b")),
+        ("E3", Value::number(5.0)),
+    ] {
+        more.cells.set(CellRef::parse(a).unwrap(), Cell::value(v));
+    }
+    let filter = PivotFilter { source_col: "K".into(), selected: Some(vec!["a".into()]), ..Default::default() };
+    let targets: Vec<_> = [(1, "Ours", "H3"), (2, "OursToo", "H8")]
+        .into_iter()
+        .map(|(id, name, at)| {
+            more.pivots.push(PivotTable {
+                id,
+                name: name.into(),
+                source: "More!$D$1:$E$3".into(),
+                anchor: CellRef::parse(at).unwrap(),
+                rows: vec![PivotField { source_col: "K".into(), ..Default::default() }],
+                values: vec![PivotValue { source_col: "V".into(), name: "Sum of V".into(), ..Default::default() }],
+                filters: vec![filter.clone()],
+                ..Default::default()
+            });
+            SlicerPivot { sheet: "More".into(), name: name.into() }
+        })
+        .collect();
+    let source =
+        SlicerSource::Pivot { pivots: targets, field: "K".into(), sort: Default::default(), cross_filter: Default::default(), show_missing: true };
+    more.slicers.push(Slicer {
+        id: 1,
+        name: "K".into(),
+        caption: "K".into(),
+        anchor: Anchor { cell: CellRef::parse("K3").unwrap(), dx: 0.0, dy: 0.0, width: 120.0, height: 120.0, mode: Default::default() },
+        columns: 1,
+        source: source.clone(),
+        style: String::new(),
+        row_height: None,
+    });
+
+    for _ in 0..2 {
+        let saved = write_xlsx(&wb).unwrap();
+        let u = Unpacked::new(&saved);
+        u.assert_valid();
+        let caches = written_pivot_caches(&u);
+        assert_eq!(caches.len(), 2);
+        let caches: HashMap<_, _> = caches.into_iter().collect();
+        let kept = written_pivot_tables(&u, "Report");
+        assert_eq!(kept.len(), 1);
+        let external = u.text(&kept[0]);
+        assert_eq!(attr_of(&external, "pivotTableDefinition", "name"), "Ext1");
+        assert_eq!(attr_of(&external, "pivotTableDefinition", "cacheId"), "1");
+        assert_eq!(u.rels(&kept[0])[0].2, caches["1"]);
+        assert_eq!(u.text(&caches["1"]), kept_cache);
+        let root = xml::parse(u.parts.get("xl/workbook.xml").unwrap()).unwrap();
+        assert_eq!(root.kids("extLst").count(), 1);
+        let exts = root.child("extLst").unwrap();
+        assert!(exts.kids("ext").any(|ext| ext.child("workbookPr").is_some_and(|pr| pr.flag("chartTrackingRefBase", false))));
+        let mut slicer_exts = exts.kids("ext").filter_map(|ext| ext.path(&["slicerCaches", "slicerCache"]));
+        let slicer_ref = slicer_exts.next().unwrap();
+        assert!(slicer_exts.next().is_none());
+        let slicer_part = u.target("xl/workbook.xml", slicer_ref.attr("id").unwrap()).1;
+        let slicer_cache = xml::parse(&u.parts[&slicer_part]).unwrap();
+        let id = slicer_cache.path(&["data", "tabular"]).unwrap().attr("pivotCacheId").unwrap();
+        assert_eq!(id, "3", "avoid both IDs from the kept cache");
+        let local_cache = xml::parse(&u.parts[&caches[id]]).unwrap();
+        assert_eq!(local_cache.path(&["extLst", "ext", "pivotCacheDefinition"]).unwrap().attr("pivotCacheId"), Some(id));
+        let locals = written_pivot_tables(&u, "More");
+        assert_eq!(locals.len(), 2);
+        for local in &locals {
+            assert_eq!(attr_of(&u.text(local), "pivotTableDefinition", "cacheId"), id);
+            assert_eq!(u.rels(local)[0].2, caches[id]);
+        }
+
+        let (reopened, report) = read_xlsx(&saved).unwrap();
+        assert!(report.warnings.iter().any(|w| w.contains("Ext1") && w.contains("another workbook")), "{:?}", report.warnings);
+        assert!(report.warnings.iter().all(|w| !w.contains("slicer") && !w.contains("dropped")), "{:?}", report.warnings);
+        let more = reopened.sheet(1).unwrap();
+        assert_eq!(more.slicers.len(), 1);
+        assert_eq!(more.slicers[0].source, source);
+        assert_eq!(more.pivots.len(), 2);
+        assert!(more.pivots.iter().all(|p| p.filters == std::slice::from_ref(&filter)));
+        wb = reopened;
+    }
 }
 
 #[test]

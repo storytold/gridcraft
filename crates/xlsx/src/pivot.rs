@@ -1,11 +1,11 @@
 //! PivotTables: pivot cache definitions and records (ECMA-376 Part 1 §18.10.1) and PivotTable
 //! definitions (§18.10.1.73), written from the model's [`PivotTable`]s and read back into them.
 //!
-//! Writing: one cache per PivotTable, with a records snapshot of the source list (omitted, with
-//! `saveData="0"`, for very large sources) and `refreshOnLoad="1"` so a reader recomputes the
-//! report from the source on open. Fields used on an axis get shared items (or, for date
-//! grouping, `fieldGroup` group items) so the table's `<items>` can refer to them. The report
-//! cells the engine wrote stay on the sheet as plain cells.
+//! Writing: one cache per PivotTable (the PivotTables a slicer connects share one), with a
+//! records snapshot of the source list (omitted, with `saveData="0"`, for very large sources) and
+//! `refreshOnLoad="1"` so a reader recomputes the report from the source on open. Fields used on
+//! an axis get shared items (or, for date grouping, `fieldGroup` group items) so the table's
+//! `<items>` can refer to them. The report cells the engine wrote stay on the sheet as plain cells.
 //!
 //! Distinct Count: SpreadsheetML's subtotal list has no distinct count (Excel has one only for
 //! PivotTables on its Data Model, whose binary model part we don't write). Such a value field is
@@ -28,7 +28,6 @@
 //! for a PivotTable on the model).
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 
 use gridcraft_core::date::{datetime_from_serial, iso_ymd, serial_from_iso_ymd};
 use gridcraft_core::{CellRef, DateSystem, RangeRef, Value, number_to_text};
@@ -46,8 +45,10 @@ use crate::xml::{El, esc_attr};
 mod read;
 mod write;
 
-pub use read::{CachesIn, ExternalPivot, KeptSource, read_pivots};
-pub use write::PivotWriter;
+pub use read::{CachesIn, ExternalPivot, KeptSource, NonSourceField, read_pivots};
+pub use write::{PivotSlicerInfo, PivotWriter};
+pub(crate) use write::{can_share, slicer_field_ok};
+
 pub const CT_PIVOT_TABLE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml";
 pub const CT_PIVOT_CACHE_DEF: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml";
 pub const CT_PIVOT_CACHE_REC: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml";
@@ -87,6 +88,8 @@ const CUSTOM_SUBTOTALS: [&str; 11] = [
     "varSubtotal",
     "varPSubtotal",
 ];
+/// Extension carrying a cache's id for slicer caches.
+const EXT_X14_CACHE_ID: &str = "{725AE2AE-9491-48be-B2B4-4EB974FC3084}";
 const NS_X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
 /// GridCraft's `dataField` extension: `<gc:summary func="distinctCount"/>` marks a value field
 /// written as `subtotal="count"` as a Distinct Count (see the module documentation).
