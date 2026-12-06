@@ -208,6 +208,8 @@ fn auto_sum(s: &mut Session, p: &Json) -> Result<Json> {
         let Some(writes) = selection_totals(sh, sel, &func)? else { return ok() };
         let sheet = d.wb.active_sheet();
         edit(s, |cx| {
+            // The totals are entered as typed formulas are (one cell goes through `cell.set`).
+            cx.entry = true;
             for (c, f) in &writes {
                 let cell = super::edit::input_to_cell(f, sheet, *c, &mut cx.wb)?.unwrap_or_default();
                 cx.sheet_mut(sheet)?.set_cell(*c, cell);
@@ -985,7 +987,13 @@ fn evaluate_formula(s: &mut Session, p: &Json) -> Result<Json> {
         }
     });
     for e in nodes.into_iter().rev().take(200) {
-        let v = gridcraft_calc::recalc::evaluate_expr(&d.wb, sheet, at, e);
+        // The snap to zero belongs to a formula's root: the root step is the result, an inner one is not.
+        // The root is the one node that is `expr` itself (compared by address, not walked again).
+        let v = if std::ptr::eq(e, &expr) {
+            gridcraft_calc::recalc::evaluate_expr(&d.wb, sheet, at, e)
+        } else {
+            gridcraft_calc::recalc::evaluate_inner_expr(&d.wb, sheet, at, e)
+        };
         steps.push(json!({"expression": gridcraft_formula::print(e), "value": crate::cmd::inspect::value_json(&v)}));
     }
     let result = gridcraft_calc::recalc::evaluate_expr(&d.wb, sheet, at, &expr);
@@ -1049,7 +1057,7 @@ fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
         // values change as soon as it is switched on or off.
         let precision_changed = c.precision_as_displayed != before.precision_as_displayed;
         if mode == Some(CalcMode::Automatic) || (iteration_changed && c.mode != CalcMode::Manual) || precision_changed {
-            cx.structural = true;
+            cx.recalc_all = true;
         }
         Ok(json!({
             "mode": format!("{:?}", c.mode),
@@ -1064,6 +1072,42 @@ fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calculation_options_preserve_numeric_table_headers() {
+        for (mode, precision, params) in [
+            (CalcMode::Automatic, false, json!({"mode": "automatic"})),
+            (CalcMode::Manual, false, json!({"mode": "automatic"})),
+            (CalcMode::Automatic, false, json!({"iterative": true})),
+            (CalcMode::Manual, false, json!({"precisionAsDisplayed": true})),
+            (CalcMode::Manual, true, json!({"precisionAsDisplayed": false})),
+        ] {
+            let mut s = Session::new();
+            s.new_workbook();
+            s.execute("range.setValues", json!({"range": "A1", "values": [["Price", "Qty"], [7, 1]]})).unwrap();
+            s.execute("insert.table", json!({"range": "A1:B2", "header": true})).unwrap();
+            s.execute("cell.set", json!({"cell": "D1", "input": "=SUM(Table1[Price])"})).unwrap();
+
+            let header = CellRef::new(0, 0);
+            let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+            wb.calc.mode = mode;
+            wb.calc.precision_as_displayed = precision;
+            let sheet = wb.sheet_mut(0).unwrap();
+            // A workbook can import a numeric cell with a different table column name.
+            sheet.set_value(header, Value::Number(123.0));
+            sheet.set_value(CellRef::new(1, 0), Value::Number(9.0));
+            assert_eq!(sheet.value(CellRef::new(0, 3)), Value::Number(7.0));
+
+            s.execute("formulas.calculationOptions", params.clone()).unwrap();
+
+            let sheet = s.doc().unwrap().wb.sheet(0).unwrap();
+            assert_eq!(sheet.value(header), Value::Number(123.0), "{params}");
+            assert_eq!(sheet.tables[0].columns[0].name, "Price", "{params}");
+            let result = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+            assert_eq!(result["formula"], "=SUM(Table1[Price])", "{params}");
+            assert_eq!(result["value"], json!(9.0), "{params}");
+        }
+    }
 
     #[test]
     fn names_with_relative_references() {
@@ -1270,5 +1314,21 @@ mod tests {
         empty.new_workbook();
         assert!(empty.execute("formulas.pasteName", json!({"list": true})).is_err());
         assert_eq!(empty.execute("formulas.pasteName", json!({})).unwrap()["names"], json!([]));
+    }
+}
+
+#[cfg(test)]
+mod argument_help_tests {
+    /// Each described parameter is one the function's signature has, so the Function Arguments
+    /// dialog shows every description it holds.
+    #[test]
+    fn argument_descriptions_match_the_signatures() {
+        use gridcraft_functions::params::{Params, described};
+        let list = super::function_list();
+        for (function, param) in described() {
+            let sig = list.iter().find(|f| f["name"] == function).and_then(|f| f["signature"].as_str()).unwrap_or_default();
+            let params = Params::parse(sig);
+            assert!(params.params.iter().any(|p| p.base() == param), "{function}: {param} is not in {sig:?}");
+        }
     }
 }

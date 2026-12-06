@@ -2,13 +2,32 @@
 //!
 //! Internally rows and columns are 0-based (`A1` = row 0, col 0). The sheet is 1,048,576 rows by
 //! 16,384 columns (`XFD1048576`), like Excel.
+//!
+//! # Excel's limits
+//!
+//! The constants below are Excel's documented limits (Microsoft's "Excel specifications and
+//! limits" page, the "Worksheet and workbook specifications" table). They are the size of the grid
+//! and the readers' bound of legitimate input: a file Excel wrote never exceeds them, so a part
+//! that does is malformed or crafted. The XLSX reader drops what the grid can't hold with a
+//! warning, and keeps text longer than a cell allows whole with one, since cutting it would lose
+//! data (the XLSB reader still refuses such text). Excel has raised
+//! these over the years (65,536 × 256 before Excel 2007) and may again; a new value goes here, and
+//! the places that still spell a number out (warning texts, a few function bounds) are pointed at
+//! these constants as they are touched. The old limits need no entry: a file written under them
+//! fits the current ones.
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+/// Rows in a sheet (`1048576` is the last row number).
 pub const MAX_ROWS: u32 = 1_048_576;
+/// Columns in a sheet (`XFD` is the last column).
 pub const MAX_COLS: u32 = 16_384;
+/// Characters in one cell's text, counted in UTF-16 units (a character outside the Basic
+/// Multilingual Plane counts as two). [`MAX_TEXT_CHARS`](crate::value::MAX_TEXT_CHARS), which
+/// `cap_text` and the functions use, is this value as a `usize`.
+pub const MAX_CELL_CHARS: u32 = 32_767;
 
 /// A cell position (0-based).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
@@ -123,9 +142,25 @@ pub fn letters_to_col(s: &str) -> Option<u32> {
 
 /// A rectangular block of cells, inclusive on both ends. Always normalised (`start <= end`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(from = "RangeRefFields")]
 pub struct RangeRef {
     pub start: CellRef,
     pub end: CellRef,
+}
+
+/// A range as stored (`{start, end}`). A file may hold any numbers there, so loading puts the
+/// corners in order and on the sheet: `height()` and `width()` subtract them unchecked (#2160).
+#[derive(Deserialize)]
+struct RangeRefFields {
+    start: CellRef,
+    end: CellRef,
+}
+
+impl From<RangeRefFields> for RangeRef {
+    fn from(r: RangeRefFields) -> Self {
+        let on_sheet = |c: CellRef| CellRef::new(c.row.min(MAX_ROWS - 1), c.col.min(MAX_COLS - 1));
+        RangeRef::new(on_sheet(r.start), on_sheet(r.end))
+    }
 }
 
 impl RangeRef {
@@ -335,6 +370,19 @@ mod tests {
         assert_eq!(split_areas("'O''Brien, Jr'!A1:B2,D4"), ["'O''Brien, Jr'!A1:B2", "D4"]);
         assert_eq!(split_areas("'Q1, Q2'!A1,'Q3, Q4'!B2"), ["'Q1, Q2'!A1", "'Q3, Q4'!B2"]);
         assert_eq!(split_areas(""), [""]);
+    }
+
+    #[test]
+    fn a_loaded_range_is_ordered_and_on_the_sheet() {
+        // #2160: a file can hold any corners; `height()` subtracts them unchecked.
+        let r: RangeRef = serde_json::from_str(r#"{"start":{"row":4000000000,"col":5},"end":{"row":2,"col":1}}"#).unwrap();
+        assert_eq!(r, RangeRef::new(CellRef::new(2, 1), CellRef::new(MAX_ROWS - 1, 5)));
+        assert_eq!((r.height(), r.width()), (MAX_ROWS - 2, 5));
+        let r: RangeRef = serde_json::from_str(r#"{"start":{"row":9,"col":99999},"end":{"row":3,"col":0}}"#).unwrap();
+        assert_eq!(r, RangeRef::new(CellRef::new(3, 0), CellRef::new(9, MAX_COLS - 1)));
+        // What is saved loads back unchanged.
+        let ok = RangeRef::new(CellRef::new(1, 2), CellRef::new(7, 3));
+        assert_eq!(serde_json::from_str::<RangeRef>(&serde_json::to_string(&ok).unwrap()).unwrap(), ok);
     }
 
     #[test]
