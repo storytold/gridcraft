@@ -44,6 +44,27 @@ fn assert_dynamic(sheet: &El, address: &str, reference: &str) {
 }
 
 #[test]
+fn external_dynamic_array_preserves_cached_child_values_on_import() {
+    const METADATA: &str = r#"<?xml version="1.0"?><metadata xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xda="http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray"><metadataTypes count="1"><metadataType name="XLDAPR" minSupportedVersion="120000" cellMeta="1"/></metadataTypes><futureMetadata name="XLDAPR" count="1"><bk><extLst><ext uri="{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}"><xda:dynamicArrayProperties fDynamic="1" fCollapsed="0"/></ext></extLst></bk></futureMetadata><cellMetadata count="1"><bk><rc t="1" v="0"/></bk></cellMetadata></metadata>"#;
+    const METADATA_REL: &str =
+        r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata" Target="metadata.xml"/>"#;
+    let source = super::minimal(
+        r#"<sheetData><row r="1"><c r="A1" cm="1" t="str"><f t="array" ref="A1:B2">'[Source.xlsx]Sheet1'!A1:B2</f><v>42</v></c><c r="B1"><v>43</v></c></row><row r="2"><c r="A2"><v>44</v></c><c r="B2"><v>45</v></c></row></sheetData>"#,
+        &[("xl/metadata.xml", METADATA)],
+        METADATA_REL,
+        "",
+    );
+
+    let (opened, _) = read_xlsx(&source).unwrap();
+    let sh = opened.sheet(0).unwrap();
+    let range = range("A1:B2");
+    assert_eq!(sh.spill_ranges.get(&at("A1")), Some(&range));
+    assert_eq!(sh.spill.get(&at("B1")), Some(&Value::Number(43.0)));
+    assert_eq!(sh.spill.get(&at("A2")), Some(&Value::Number(44.0)));
+    assert_eq!(sh.spill.get(&at("B2")), Some(&Value::Number(45.0)));
+}
+
+#[test]
 fn nonspilling_formulas_preserve_array_evaluation_and_metadata() {
     let mut wb = Workbook::new();
     let data = wb.sheet_mut(0).unwrap();

@@ -963,7 +963,13 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
             Value::Empty
         }
         Some(_) if python_anchor => value,
-        Some(_) => Value::Empty,
+        Some(r) => {
+            if !value.is_empty() {
+                sheet.spill.insert(pos, value);
+            }
+            sheet.spill_ranges.insert(r.start, r);
+            Value::Empty
+        }
         None => value,
     };
     if dynamic
