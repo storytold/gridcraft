@@ -121,7 +121,7 @@ pub fn oversized_part(bytes: &[u8]) -> Option<(String, u64)> {
     craft_opc::declared_oversized(bytes, &LIMITS)
 }
 
-fn prefix(part: &str, e: IoError) -> IoError {
+pub(crate) fn prefix(part: &str, e: IoError) -> IoError {
     match e {
         IoError::Xml(m) => IoError::Xml(format!("{part}: {m}")),
         o => o,
