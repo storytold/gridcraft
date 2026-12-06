@@ -221,14 +221,7 @@ fn external_translation_exists_with_chain(
 ) -> bool {
     let uses_message_lookup = include_messages
         && diagnostics.contains(key)
-        && !matches!(
-            key,
-            "missing picture {target}"
-                | "chart {target} has no supported plot and was skipped"
-                | "a histogram, waterfall, treemap… chart without its chart part was skipped"
-                | "grouped shapes are not supported and were skipped"
-                | "an embedded object (diagram, OLE…) was skipped"
-        );
+        && !matches!(key, "missing picture {target}" | "chart {target} has no supported plot and was skipped");
     if uses_message_lookup && diagnostics.contains(key) {
         return diagnostic_translation_exists(message_chain, key, diagnostics);
     }
@@ -394,6 +387,9 @@ fn diagnostic_template_keys() -> BTreeSet<String> {
     keys.insert("XLSB module sheets were skipped.".to_owned());
     keys.insert("Invalid XLSB merged ranges were skipped.".to_owned());
     keys.insert("There's a problem with this formula:".to_owned());
+    keys.insert("a histogram, waterfall, treemap… chart without its chart part was skipped".to_owned());
+    keys.insert("grouped shapes are not supported and were skipped".to_owned());
+    keys.insert("an embedded object (diagram, OLE…) was skipped".to_owned());
     keys.extend(
         ["array rows must have the same length", "formula is nested too deeply", "invalid 3-D reference", "too many arguments"].map(str::to_owned),
     );
@@ -873,6 +869,27 @@ pub(super) const INTERFACE: &[&str] = &[
         assert!(external_translation_exists_test(&i18n, fr, "There's a problem with this formula:", true, &diagnostics));
         for key in ["array rows must have the same length", "formula is nested too deeply", "invalid 3-D reference", "too many arguments"] {
             assert!(diagnostics.contains(key), "{key} is missing from diagnostic inventory");
+            assert!(external_translation_exists_test(&i18n, fr, key, true, &diagnostics), "{key}");
+        }
+    }
+
+    #[test]
+    fn exact_message_rows_for_fixed_drawing_warnings_are_counted() {
+        static CATALOGS: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msg\ta histogram, waterfall, treemap… chart without its chart part was skipped\tGraphique ignoré\n@msg\tgrouped shapes are not supported and were skipped\tFormes groupées ignorées\n@msg\tan embedded object (diagram, OLE…) was skipped\tObjet incorporé ignoré\n",
+        )];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        let diagnostics = diagnostic_template_keys();
+        for key in [
+            "a histogram, waterfall, treemap… chart without its chart part was skipped",
+            "grouped shapes are not supported and were skipped",
+            "an embedded object (diagram, OLE…) was skipped",
+        ] {
+            assert!(diagnostics.contains(key), "{key} missing from diagnostic inventory");
             assert!(external_translation_exists_test(&i18n, fr, key, true, &diagnostics), "{key}");
         }
     }
