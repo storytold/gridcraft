@@ -249,7 +249,7 @@ fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key:
                 Some(false) => return false,
                 None if dynamic_template
                     && !equation_template
-                    && known_template_matches(i18n, *language, code, templates, &fill_template_with_sample(key, 'a')) =>
+                    && known_template_matches(i18n, *language, code, templates, &fill_template_with_sample(key, 'a', None).0) =>
                 {
                     return false;
                 }
@@ -293,7 +293,7 @@ fn dynamic_template_translated(i18n: &I18n, language: craft_i18n::Lang, template
     let mut translated = true;
     let mut template_matched = false;
     for probe in ['a', 'b'] {
-        let message = fill_template_with_sample(template, probe);
+        let (message, _) = fill_template_with_sample(template, probe, None);
         let matched = Cell::new(false);
         let output = i18n.message_with(language, &message, &|_, _, value| {
             matched.set(true);
@@ -302,10 +302,35 @@ fn dynamic_template_translated(i18n: &I18n, language: craft_i18n::Lang, template
         translated &= output != message;
         template_matched |= matched.get();
     }
-    if translated { Some(true) } else { template_matched.then_some(false) }
+    if translated {
+        return Some(true);
+    }
+    if template_matched {
+        return Some(false);
+    }
+
+    let (_, slots) = fill_template_with_sample(template, 'a', None);
+    for slot in 0..slots {
+        let mut matched_both = true;
+        let mut translated_both = true;
+        for count in [123, 456] {
+            let (message, _) = fill_template_with_sample(template, 'a', Some((slot, count)));
+            let matched = Cell::new(false);
+            let output = i18n.message_with(language, &message, &|_, _, value| {
+                matched.set(true);
+                Some(value.to_owned())
+            });
+            matched_both &= matched.get();
+            translated_both &= output != message;
+        }
+        if matched_both {
+            return Some(translated_both);
+        }
+    }
+    None
 }
 
-fn fill_template_with_sample(template: &str, probe: char) -> String {
+fn fill_template_with_sample(template: &str, probe: char, numeric_slot: Option<(usize, u64)>) -> (String, usize) {
     let mut filled = String::with_capacity(template.len());
     let mut values = BTreeMap::new();
     let mut rest = template;
@@ -314,7 +339,11 @@ fn fill_template_with_sample(template: &str, probe: char) -> String {
         match after.split_once('}').filter(|(name, _)| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_')) {
             Some((name, tail)) => {
                 let index = values.len();
-                let sample = values.entry(name).or_insert_with(|| format!("__gridcraft_report_probe_{probe}_{index}__"));
+                let sample = values.entry(name).or_insert_with(|| {
+                    numeric_slot
+                        .filter(|(slot, _)| *slot == index)
+                        .map_or_else(|| format!("__gridcraft_report_probe_{probe}_{index}__"), |(_, value)| value.to_string())
+                });
                 filled.push_str(sample);
                 rest = tail;
             }
@@ -325,7 +354,7 @@ fn fill_template_with_sample(template: &str, probe: char) -> String {
         }
     }
     filled.push_str(rest);
-    filled
+    (filled, values.len())
 }
 
 fn known_template_matches(i18n: &I18n, language: craft_i18n::Lang, code: &str, templates: &BTreeSet<String>, key: &str) -> bool {
@@ -773,6 +802,20 @@ pub(super) const INTERFACE: &[&str] = &[
         let locale = i18n.from_code("fr").unwrap();
         let chain = [("fr", &i18n, locale)];
         assert!(diagnostic_translation_exists(&chain, "unexpected end of formula", &diagnostic_template_keys()));
+    }
+
+    #[test]
+    fn counted_message_rows_match_numeric_capture_aliases_in_report() {
+        static CATALOGS: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msgplural\tprooftree ended with {n} proof stack item(s), expected 1|prooftree ended with {n} proof stack item(s), expected 1\t{n} élément de pile|{n} éléments de pile\n",
+        )];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        let key = "prooftree ended with {count} proof stack item(s), expected 1";
+        assert!(diagnostic_translation_exists(&[("fr", &i18n, fr)], key, &BTreeSet::from([key.to_owned()])));
     }
 
     #[test]

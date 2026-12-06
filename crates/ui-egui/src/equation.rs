@@ -594,8 +594,8 @@ mod tests {
     #[test]
     fn parse_errors_follow_the_interface_language() {
         use crate::i18n::Language;
-        assert_eq!(parse_error_text(Language::En, Some(3), "Missing }"), "Error at character 3: Missing }");
-        assert_eq!(parse_error_text(Language::En, None, "Empty {group}"), "Empty {group}");
+        assert_eq!(parse_error_text_with(Language::En, Some(3), "Missing }", None), "Error at character 3: Missing }");
+        assert_eq!(parse_error_text_with(Language::En, None, "Empty {group}", None), "Empty {group}");
         let it = Language::It;
         // The message is filled in once: its own `{message}` stays as it is.
         let want = it.tr("Error at character {position}: {message}").replace("{position}", "3").replace("{message}", "Bad {message}");
