@@ -13,6 +13,4 @@ pub(super) const FORMAT: crate::format_locale::FormatLocale = crate::format_loca
         ("Yellow", "Желтый"),
     ],
     general: "Общий",
-    short_date: Some("dd.mm.yyyy"),
-    time: Some("hh:mm:ss"),
 };

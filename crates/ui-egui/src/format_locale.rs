@@ -2,16 +2,14 @@
 
 use std::collections::HashMap;
 
-/// Locale data for date/time tokens, bracketed colours and the UI's date/time presets.
+/// Locale data for date/time tokens and bracketed colours in the format editor.
 pub(crate) struct FormatLocale {
     pub tokens: &'static [(char, char)],
     pub colors: &'static [(&'static str, &'static str)],
     pub general: &'static str,
-    pub short_date: Option<&'static str>,
-    pub time: Option<&'static str>,
 }
 
-pub(crate) const EN: FormatLocale = FormatLocale { tokens: &[], colors: &[], general: "General", short_date: None, time: None };
+pub(crate) const EN: FormatLocale = FormatLocale { tokens: &[], colors: &[], general: "General" };
 
 impl FormatLocale {
     /// Spells a stored format for the editor without changing literals, currency tags or conditions.
@@ -107,23 +105,6 @@ impl FormatLocale {
         self.translate(edited, false, &mut preserve)
     }
 
-    /// Chooses a canonical format for a named UI category, leaving programmatic defaults alone.
-    pub fn preset<'a>(&self, category: &'a str) -> &'a str {
-        match category {
-            "Short Date" if self.short_date.is_some() => self.short_date.unwrap_or("m/d/yyyy"),
-            "Time" if self.time.is_some() => self.time.unwrap_or("h:mm:ss"),
-            _ => gridcraft_engine::cmd::format::format_code_for(category),
-        }
-    }
-
-    /// Uses locale-specific short-date suggestions while retaining every other pattern, including 12-hour time.
-    pub fn suggestion<'a>(&self, code: &'a str) -> &'a str {
-        match code {
-            "m/d/yyyy" => self.short_date.unwrap_or(code),
-            _ => code,
-        }
-    }
-
     /// Maps only grammar tokens. Quoted/escaped/padded text and non-time brackets are opaque.
     fn translate(&self, code: &str, to_local: bool, preserve: &mut [Option<String>]) -> String {
         let source = if to_local { "General" } else { self.general };
@@ -149,9 +130,13 @@ impl FormatLocale {
                 out.push(ch);
             } else if quoted {
                 out.push(ch);
-            } else if rest.get(..source.len()).is_some_and(|text| text.eq_ignore_ascii_case(source)) {
+            } else if rest.get(..source.len()).is_some_and(|text| text.to_lowercase() == source.to_lowercase()) {
                 out.push_str(target);
                 pos += source.len() - ch.len_utf8();
+            } else if to_local && rest.get(..self.general.len()).is_some_and(|text| text.to_lowercase() == self.general.to_lowercase()) {
+                // A legacy localized literal must stay literal when the user edits its format.
+                out.push('\\');
+                out.push(ch);
             } else if ch == '[' {
                 let Some(end) = code.get(pos..).and_then(|tail| tail.find(']')) else {
                     out.push_str(rest);
@@ -209,12 +194,20 @@ impl FormatLocale {
                 return target.to_owned();
             }
         }
-        let normalized: String = content.chars().map(|ch| if to_local { ch.to_ascii_lowercase() } else { self.token(ch, false) }).collect();
+        let trimmed = content.trim();
+        let normalized: String = trimmed.chars().map(|ch| if to_local { ch.to_ascii_lowercase() } else { self.token(ch, false) }).collect();
         if let Some(first) = normalized.chars().next()
             && matches!(first, 'h' | 'm' | 's')
             && normalized.chars().all(|ch| ch == first)
         {
-            return content.chars().map(|ch| self.token(ch, to_local)).collect();
+            let leading = content.len() - content.trim_start().len();
+            let trailing = content.len() - content.trim_end().len();
+            return format!(
+                "{}{}{}",
+                &content[..leading],
+                trimmed.chars().map(|ch| self.token(ch, to_local)).collect::<String>(),
+                &content[content.len() - trailing..]
+            );
         }
         content.to_owned()
     }
@@ -421,6 +414,10 @@ mod tests {
     #[test]
     fn russian_format_tokens_round_trip() {
         let locale = Language::Ru.format_locale();
+        assert_eq!(locale.canonical("ОБЩИЙ;[Красный]-Общий"), "General;[Red]-General");
+        assert_eq!(locale.display("[ h ]:mm"), "[ ч ]:мм");
+        assert_eq!(locale.canonical("[ ч ]:мм"), "[ h ]:mm");
+        assert_eq!(locale.display("0 Общий."), "0 \\Общий.");
         for (canonical, local) in [
             ("dd.mm.yyyy", "дд.мм.гггг"),
             ("hh:mm:ss", "чч:мм:сс"),
@@ -436,14 +433,14 @@ mod tests {
         assert_eq!(locale.display("General"), "Общий");
         assert_eq!(locale.display("General;[Red]-General"), "Общий;[Красный]-Общий");
         assert_eq!(locale.canonical("Общий;[Красный]-Общий"), "General;[Red]-General");
+        assert_eq!(locale.display("0 Общий."), r#"0 \Общий."#);
+        assert_eq!(locale.canonical_edit_from(r#"0 \Общий."#, "0 Общий", r#"0 \Общий"#, None), r#"0 \Общий."#);
         assert_eq!(locale.display(r#"[Blue]General;"General";\General"#), r#"[Синий]Общий;"General";\General"#);
         for code in ["Общий", "общий", "ОБЩИЙ", "оБщИй"] {
             assert_eq!(locale.canonical(code), "General");
         }
         assert_eq!(locale.display("gEnErAl"), "Общий");
         assert_eq!(locale.canonical(r#""общий""#), r#""общий""#);
-        assert_eq!(locale.preset("Time"), "hh:mm:ss");
-        assert_eq!(locale.suggestion("h:mm AM/PM"), "h:mm AM/PM");
     }
 
     /// Format literals, escaped padding, currency tags and conditions must survive verbatim.

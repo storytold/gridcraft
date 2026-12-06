@@ -27,7 +27,19 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
     match d.tab.as_str() {
         "Number" => {
             let mut code = st.num_fmt.as_str().to_string();
-            let mut number_format_edited = false;             let locale = lang.format_locale();
+            let mut number_format_edited = false;
+            let locale = lang.format_locale();
+            if d.format_code_language != Some(lang) {
+                d.format_code_draft = None;
+                d.format_code_cursor = None;
+                d.format_code_history.clear();
+                d.format_code_history_cursor = None;
+                d.format_code_language = Some(lang);
+            }
+            if d.format_code_history.is_empty() {
+                d.format_code_history.push((locale.display(&code), code.clone()));
+                d.format_code_history_cursor = Some(0);
+            }
             ui.columns(2, |cols| {
                 cols[0].label(egui::RichText::new(lang.tr("Category:")).strong());
                 for name in
@@ -36,7 +48,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     let c = if name == "Accounting" {
                         gridcraft_engine::cmd::format::preferred_accounting_format(&app.session.prefs)
                     } else {
-                        locale.preset(name).to_string()
+                        gridcraft_engine::cmd::format::format_code_for(name).to_string()
                     };
                     // Any accounting-style code counts as Accounting, as in the ribbon's Number Format
                     // box, so a cell formatted before the default currency changed stays highlighted.
@@ -48,6 +60,8 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                         number_format_edited = true;
                         d.format_code_draft = Some(locale.display(&code));
                         d.format_code_cursor = None;
+                        d.format_code_history = vec![(locale.display(&code), code.clone())];
+                        d.format_code_history_cursor = Some(0);
                     }
                 }
                 cols[1].label(egui::RichText::new(lang.tr("Sample")).strong());
@@ -57,12 +71,57 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 let label = cols[1].label(lang.tr("Type (custom format code):"));
                 let previous_shown = d.format_code_draft.clone().unwrap_or_else(|| locale.display(&code));
                 let mut shown = previous_shown.clone();
+                let (undo, redo) = cols[1].input(|input| {
+                    input.events.iter().fold((false, false), |(undo, redo), event| match event {
+                        egui::Event::Key { key: egui::Key::Z, pressed: true, modifiers, .. }
+                            if modifiers.matches_logically(egui::Modifiers::SHIFT | egui::Modifiers::COMMAND) =>
+                        {
+                            (undo, true)
+                        }
+                        egui::Event::Key { key: egui::Key::Z, pressed: true, modifiers, .. }
+                            if modifiers.matches_logically(egui::Modifiers::COMMAND) =>
+                        {
+                            (true, redo)
+                        }
+                        egui::Event::Key { key: egui::Key::Y, pressed: true, modifiers, .. }
+                            if modifiers.matches_logically(egui::Modifiers::COMMAND) =>
+                        {
+                            (undo, true)
+                        }
+                        _ => (undo, redo),
+                    })
+                });
                 let output = egui::TextEdit::singleline(&mut shown).id(egui::Id::unique("gridcraft.format_cells.number_code")).show(&mut cols[1]);
                 let changed = output.response.changed();
                 let cursor = output.cursor_range.map(|range| (usize::from(range.secondary.index), usize::from(range.primary.index)));
                 output.response.response.clone().labelled_by(label.id);
                 if changed {
-                    code = locale.canonical_edit_from(&shown, &code, &previous_shown, d.format_code_cursor);
+                    let history_index = if undo {
+                        d.format_code_history_cursor
+                            .and_then(|current| d.format_code_history[..current].iter().rposition(|(draft, _)| draft == &shown))
+                    } else if redo {
+                        d.format_code_history_cursor.and_then(|current| {
+                            d.format_code_history.get(current + 1..)?.iter().position(|(draft, _)| draft == &shown).map(|offset| current + offset + 1)
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(index) = history_index {
+                        code = d.format_code_history[index].1.clone();
+                        d.format_code_history_cursor = Some(index);
+                    } else {
+                        if let Some(current) = d.format_code_history_cursor {
+                            d.format_code_history.truncate(current + 1);
+                        }
+                        code = locale.canonical_edit_from(&shown, &code, &previous_shown, d.format_code_cursor);
+                        d.format_code_history.push((shown.clone(), code.clone()));
+                        d.format_code_history_cursor = Some(d.format_code_history.len() - 1);
+                        // Keep this alongside egui's 100-entry TextEdit undo stack.
+                        if d.format_code_history.len() > 100 {
+                            d.format_code_history.remove(0);
+                            d.format_code_history_cursor = d.format_code_history_cursor.map(|current| current.saturating_sub(1));
+                        }
+                    }
                     number_format_edited = true;
                 }
                 d.format_code_draft = Some(shown);
@@ -85,12 +144,13 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     "[h]:mm:ss",
                     "@",
                 ] {
-                    let c = locale.suggestion(c);
                     if cols[1].small_button(locale.display(c)).clicked() {
                         code = c.to_string();
                         number_format_edited = true;
                         d.format_code_draft = Some(locale.display(c));
                         d.format_code_cursor = None;
+                        d.format_code_history = vec![(locale.display(c), code.clone())];
+                        d.format_code_history_cursor = Some(0);
                     }
                 }
             });
