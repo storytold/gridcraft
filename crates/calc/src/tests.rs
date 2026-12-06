@@ -75,7 +75,7 @@ fn external_workbook_references_keep_their_cached_values_on_recalculation() {
     t.wb.sheet_mut(0)
         .unwrap()
         .cells
-        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(external)), ..Cell::default() });
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(external.clone())), ..Cell::default() });
     t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=A1+1")));
 
     t.calc.recalc_all(&mut t.wb);
@@ -93,14 +93,18 @@ fn external_workbook_formula_changes_preserve_cached_value_and_invalidate_depend
     t.wb.sheet_mut(0)
         .unwrap()
         .cells
-        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(external)), ..Cell::default() });
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(external.clone())), ..Cell::default() });
     t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=A1+1")));
 
     t.calc.recalc_all(&mut t.wb);
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(99.0), formula: Some(std::sync::Arc::new(external)), ..Cell::default() });
     t.calc.cells_changed(&mut t.wb, &[(0, c("A1"))]);
 
-    assert_eq!(t.get("A1"), Value::Number(42.0));
-    assert_eq!(t.num("B1"), 43.0);
+    assert_eq!(t.get("A1"), Value::Number(99.0));
+    assert_eq!(t.num("B1"), 100.0);
 }
 
 #[test]
