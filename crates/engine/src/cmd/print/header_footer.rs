@@ -340,7 +340,8 @@ impl HfImageCache {
                         }
                         Outcome::Image(id)
                     }
-                    None => Outcome::Unreadable,
+                    // The PDF refused this size: a smaller one may still be accepted.
+                    None => Outcome::OverBudget,
                 },
             },
         };
