@@ -36,6 +36,7 @@ fn main() {
     emit_craft_i18n();
 }
 
+// Required mode guarantees that at least one non-empty app catalog is embedded. With CRAFT_I18N_DIR set, `cargo xtask i18n-report` validates external catalog syntax and placeholders using craft-i18n's parser.
 fn emit_craft_i18n() {
     println!("cargo::rerun-if-env-changed=CRAFT_I18N_DIR");
     println!("cargo::rerun-if-env-changed=CRAFT_I18N_REQUIRED");

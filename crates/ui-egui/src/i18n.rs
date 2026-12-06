@@ -333,8 +333,8 @@ impl Language {
         if let Some(external) = self.tr_error_external_with(message, &external_message, &exact_external_translation) {
             return external;
         }
-        let message = normalized_error(message);
-        if let Some(detail) = message.strip_prefix("There's a problem with this formula: ")
+        let normalized = normalized_error(message);
+        if let Some(detail) = normalized.strip_prefix("There's a problem with this formula: ")
             && let Some(translated) = self.translation(detail).map(str::to_owned).or_else(|| error_templates::format_message(detail, self))
         {
             let prefix = exact_external_translation("There's a problem with this formula:")
@@ -342,7 +342,7 @@ impl Language {
                 .unwrap_or_else(|| "There's a problem with this formula:".to_owned());
             return format!("{prefix} {translated}");
         }
-        self.tr_error_legacy(&message)
+        self.tr_error_legacy(message)
     }
 
     fn tr_error_external_with(
@@ -598,6 +598,12 @@ mod tests {
         assert_eq!(Language::Uk.translation("Chart"), Some("Діаграма"));
         assert_eq!(Language::Uk.translation("Insert Chart"), Some("Вставити діаграму"));
         assert_eq!(Language::Uk.translation("Diagram"), Some("Схема"));
+    }
+
+    #[test]
+    fn invalid_parameter_fallback_keeps_the_command_name() {
+        let error = "invalid parameters for `cell.set`: unsupported input";
+        assert_eq!(Language::Fr.tr_error_with(error, |_| None, |_| None), error);
     }
 
     /// Help tables are sorted and unique: lookups binary-search them.
