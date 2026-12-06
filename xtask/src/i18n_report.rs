@@ -283,6 +283,25 @@ fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key:
 }
 
 fn dynamic_template_translated(i18n: &I18n, language: craft_i18n::Lang, template: &str) -> Option<bool> {
+    let (_, slots) = fill_template_with_sample(template, 'a', None);
+    for slot in 0..slots {
+        let mut matched_any = false;
+        let mut translated_every_count = true;
+        for count in 0..=1000 {
+            let (message, _) = fill_template_with_sample(template, 'a', Some((slot, count)));
+            let matched = Cell::new(false);
+            let output = i18n.message_with(language, &message, &|_, _, value| {
+                matched.set(true);
+                Some(value.to_owned())
+            });
+            matched_any |= matched.get() || output != message;
+            translated_every_count &= output != message;
+        }
+        if matched_any {
+            return Some(translated_every_count);
+        }
+    }
+
     let mut translated = true;
     let mut template_matched = false;
     for probe in ['a', 'b'] {
@@ -300,25 +319,6 @@ fn dynamic_template_translated(i18n: &I18n, language: craft_i18n::Lang, template
     }
     if template_matched {
         return Some(false);
-    }
-
-    let (_, slots) = fill_template_with_sample(template, 'a', None);
-    for slot in 0..slots {
-        let mut matched_both = true;
-        let mut translated_both = true;
-        for count in [123, 456] {
-            let (message, _) = fill_template_with_sample(template, 'a', Some((slot, count)));
-            let matched = Cell::new(false);
-            let output = i18n.message_with(language, &message, &|_, _, value| {
-                matched.set(true);
-                Some(value.to_owned())
-            });
-            matched_both &= matched.get() || output != message;
-            translated_both &= output != message;
-        }
-        if matched_both {
-            return Some(translated_both);
-        }
     }
     None
 }
@@ -386,6 +386,7 @@ fn diagnostic_template_keys() -> BTreeSet<String> {
     keys.insert("a linked (not embedded) picture was skipped".to_owned());
     keys.insert("XLSB module sheets were skipped.".to_owned());
     keys.insert("XLSB non-worksheet sheets were skipped.".to_owned());
+    keys.insert("unsupported XLSB future-record and alternate-content blocks were skipped".to_owned());
     keys.insert("Invalid XLSB merged ranges were skipped.".to_owned());
     keys.insert("There's a problem with this formula:".to_owned());
     keys.insert("a histogram, waterfall, treemap… chart without its chart part was skipped".to_owned());
@@ -816,6 +817,21 @@ pub(super) const INTERFACE: &[&str] = &[
     }
 
     #[test]
+    fn translated_text_probe_does_not_hide_identity_counted_template() {
+        static CATALOGS: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msgplural\tExpected {n} item(s)|Expected {n} item(s)\tExpected {n} item(s)|Expected {n} item(s)\n@msg\tExpected {count} item(s)\tCompteur {count} item(s)\n",
+        )];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        assert_eq!(i18n.message(fr, "Expected 2 item(s)"), "Expected 2 item(s)");
+        assert_eq!(i18n.message(fr, "Expected __gridcraft_report_probe_a_0__ item(s)"), "Compteur __gridcraft_report_probe_a_0__ item(s)");
+        assert_eq!(dynamic_template_translated(&i18n, fr, "Expected {count} item(s)"), Some(false));
+    }
+
+    #[test]
     fn counted_message_rows_match_numeric_captures_quoted_in_report() {
         static CATALOGS: &craft_i18n::Embedded =
             &[("fr", "", "@msgplural\tInvalid size: '{n}'|Invalid size: '{n}'\tTaille invalide : '{n}'|Taille invalide : '{n}'\n")];
@@ -885,6 +901,22 @@ pub(super) const INTERFACE: &[&str] = &[
             assert!(diagnostics.contains(key), "{key} is missing from diagnostic inventory");
             assert!(external_translation_exists_test(&i18n, fr, key, true, &diagnostics), "{key}");
         }
+    }
+
+    #[test]
+    fn exact_message_row_for_xlsb_record_warning_is_counted() {
+        static CATALOGS: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msg\tunsupported XLSB future-record and alternate-content blocks were skipped\tLes blocs XLSB non pris en charge ont été ignorés\n",
+        )];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        let key = "unsupported XLSB future-record and alternate-content blocks were skipped";
+        let diagnostics = diagnostic_template_keys();
+        assert!(diagnostics.contains(key));
+        assert!(external_translation_exists_test(&i18n, fr, key, true, &diagnostics));
     }
 
     #[test]

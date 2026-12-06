@@ -134,7 +134,7 @@ fn insert_snippet(ctx: &egui::Context, id: egui::Id, text: &mut String, snippet:
 /// shapes (from `ratex-parser` 0.1.14) and the catalog's template is filled with the same pieces;
 /// RaTeX's fixed messages are plain catalog keys. A shape comes before a shorter one that also
 /// matches its messages, and a message of any other shape stays as RaTeX wrote it.
-const RATEX_TEMPLATES: &[&str] = &[
+pub(crate) const RATEX_TEMPLATES: &[&str] = &[
     "Undefined control sequence: {name}",
     "Expected '{expected}', got '{got}'",
     "Expected group after '{symbol}'",

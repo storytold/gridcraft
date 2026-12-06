@@ -150,6 +150,7 @@ fn message_translation_in_locale(i18n: &I18n, language: Language, locale: Lang, 
     });
     let identity_template = crate::i18n::error_templates::TEMPLATES
         .iter()
+        .chain(crate::equation::RATEX_TEMPLATES.iter())
         .any(|template| i18n.get(locale, "@msg", template).is_some() && crate::i18n::unfill(template, message).is_some());
     (translated != message || template_match.get() || identity_template).then_some(translated)
 }
@@ -281,6 +282,15 @@ mod tests {
         let (i18n, problems) = I18n::new(CATALOGS, &["pt-br"]);
         assert!(problems.is_empty(), "{problems:?}");
         let message = "no sheet named `Report`";
+        assert_eq!(message_translation_in(&i18n, Language::PtBr, message).as_deref(), Some(message));
+    }
+
+    #[test]
+    fn external_identity_row_for_quoted_equation_template_is_preserved() {
+        static CATALOGS: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tInvalid color: '{color}'\tInvalid color: '{color}'\n")];
+        let (i18n, problems) = I18n::new(CATALOGS, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let message = "Invalid color: 'zz!'";
         assert_eq!(message_translation_in(&i18n, Language::PtBr, message).as_deref(), Some(message));
     }
 

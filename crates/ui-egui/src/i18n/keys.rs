@@ -2128,7 +2128,7 @@ pub(super) const INTERFACE: &[&str] = &[
     "Unprotect Sheet…",
     "Unprotect Workbook",
     "Unprotect the sheet to change its edit ranges.",
-    "Unsupported XLSB future-record and alternate-content blocks were skipped.",
+    "unsupported XLSB future-record and alternate-content blocks were skipped",
     "Up",
     "Update",
     "Update and Restart",
