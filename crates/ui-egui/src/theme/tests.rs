@@ -215,6 +215,116 @@ fn fallback_faces_load_each_file_once() {
     }
 }
 
+/// Appends a minimal `fvar` table with one `wght` axis (100..=900, default `default_weight`) to a
+/// single-face SFNT font so variable-font behaviour can be tested without committing a font file.
+fn with_wght_fvar(base: &[u8], default_weight: u16) -> Option<Vec<u8>> {
+    let mut fvar = Vec::with_capacity(36);
+    for word in [1u16, 0, 16, 2, 1, 20, 0, 8] {
+        fvar.extend_from_slice(&word.to_be_bytes());
+    }
+    fvar.extend_from_slice(b"wght");
+    for value in [100u32, u32::from(default_weight), 900u32] {
+        fvar.extend_from_slice(&(value << 16).to_be_bytes());
+    }
+    fvar.extend_from_slice(&0u16.to_be_bytes());
+    fvar.extend_from_slice(&256u16.to_be_bytes());
+
+    let num_tables = usize::from(u16::from_be_bytes([*base.get(4)?, *base.get(5)?]));
+    let mut tables: Vec<([u8; 4], u32, Vec<u8>)> = (0..num_tables)
+        .map(|i| {
+            let rec = 12 + i * 16;
+            let tag: [u8; 4] = base.get(rec..rec + 4)?.try_into().ok()?;
+            let checksum = u32::from_be_bytes(base.get(rec + 4..rec + 8)?.try_into().ok()?);
+            let offset = u32::from_be_bytes(base.get(rec + 8..rec + 12)?.try_into().ok()?) as usize;
+            let length = u32::from_be_bytes(base.get(rec + 12..rec + 16)?.try_into().ok()?) as usize;
+            Some((tag, checksum, base.get(offset..offset + length)?.to_vec()))
+        })
+        .collect::<Option<_>>()?;
+    let fvar_sum = fvar.chunks(4).fold(0u32, |acc, chunk| {
+        let mut word = [0u8; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        acc.wrapping_add(u32::from_be_bytes(word))
+    });
+    tables.push((*b"fvar", fvar_sum, fvar));
+    tables.sort_by_key(|(tag, _, _)| *tag);
+
+    let count = u16::try_from(tables.len()).ok()?;
+    let entry_selector = u16::try_from(tables.len().ilog2()).ok()?;
+    let search_range = (1u16 << entry_selector) * 16;
+    let range_shift = count * 16 - search_range;
+
+    let mut out = Vec::new();
+    out.extend_from_slice(base.get(0..4)?);
+    for word in [count, search_range, entry_selector, range_shift] {
+        out.extend_from_slice(&word.to_be_bytes());
+    }
+    let mut offset = 12 + tables.len() * 16;
+    for (tag, checksum, data) in &tables {
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&checksum.to_be_bytes());
+        out.extend_from_slice(&u32::try_from(offset).ok()?.to_be_bytes());
+        out.extend_from_slice(&u32::try_from(data.len()).ok()?.to_be_bytes());
+        offset += (data.len() + 3) & !3;
+    }
+    for (_, _, data) in &tables {
+        out.extend_from_slice(data);
+        out.resize((out.len() + 3) & !3, 0);
+    }
+    Some(out)
+}
+
+#[test]
+fn a_thin_default_variable_face_is_drawn_at_regular_weight() {
+    // Variable Noto Sans CJK (Fedora/nixpkgs) and Noto Sans Hebrew (nixpkgs) default to Thin
+    // (wght = 100). Fallback faces with a non-400 default wght must request Regular (400), while
+    // static faces and default-400 variable faces stay untouched.
+    let dir = std::env::temp_dir().join(format!("gridcraft-theme-vf-wght-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+
+    let thin_path = dir.join("thin-default.ttf");
+    let regular_path = dir.join("regular-default.ttf");
+    let static_path = dir.join("static.ttf");
+    std::fs::write(&thin_path, with_wght_fvar(epaint_default_fonts::UBUNTU_LIGHT, 100).expect("thin fvar")).expect("write thin");
+    std::fs::write(&regular_path, with_wght_fvar(epaint_default_fonts::UBUNTU_LIGHT, 400).expect("regular fvar")).expect("write regular");
+    std::fs::write(&static_path, epaint_default_fonts::UBUNTU_LIGHT).expect("write static");
+
+    let faces = vec![
+        ("sys-vf-thin", vec![(thin_path.to_string_lossy().into_owned(), 0)]),
+        ("sys-vf-regular", vec![(regular_path.to_string_lossy().into_owned(), 0)]),
+        ("sys-static", vec![(static_path.to_string_lossy().into_owned(), 0)]),
+    ];
+    let mut fonts = FontDefinitions::default();
+    let loaded = load_faces(&mut fonts, faces, Vec::new());
+    assert_eq!(loaded, ["sys-vf-thin", "sys-vf-regular", "sys-static"]);
+
+    let thin_coords = fonts.font_data["sys-vf-thin"].tweak.coords.as_ref();
+    assert_eq!(thin_coords.len(), 1, "thin-default variable face must set wght=400: {thin_coords:?}");
+    assert_eq!(thin_coords[0].0.to_be_bytes(), *b"wght");
+    assert_eq!(thin_coords[0].1, 400.0);
+
+    assert!(fonts.font_data["sys-vf-regular"].tweak.coords.as_ref().is_empty(), "default-400 variable face needs no override");
+    assert!(fonts.font_data["sys-static"].tweak.coords.as_ref().is_empty(), "static face needs no override");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cjk_fallback_probes_variable_collections_after_static_ones() {
+    for (cands, face) in [(cjk_han_japanese(), 0), (cjk_han_simplified(), 2), (cjk_hangul(), 1)] {
+        let last_static = cands.iter().rposition(|(p, _)| p.ends_with("/NotoSansCJK-Regular.ttc")).expect("static CJK candidate");
+        for vf in [
+            "/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc",
+            "/run/host/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-VF.otf.ttc",
+            "/usr/local/share/fonts/noto-cjk/NotoSansCJK-VF.otf.ttc",
+        ] {
+            let at = cands.iter().position(|(p, i)| p == vf && *i == face);
+            assert!(at.is_some_and(|i| i > last_static), "missing or misordered {vf} face {face}");
+        }
+    }
+}
+
 #[test]
 /// Checks that the proportional and cell families have glyphs for every present script sample; samples with no system or craft face are printed as skipped.
 fn fallback_covers_its_script() {
