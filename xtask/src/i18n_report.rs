@@ -245,6 +245,12 @@ fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key:
             match dynamic_template_translated(i18n, *language, key) {
                 Some(true) => return true,
                 Some(false) => return false,
+                None if dynamic_template
+                    && !equation_template
+                    && known_template_matches(i18n, *language, code, templates, &fill_template_with_sample(key, 'a')) =>
+                {
+                    return false;
+                }
                 None => continue,
             }
         }
@@ -758,6 +764,7 @@ pub(super) const INTERFACE: &[&str] = &[
         let (parent, problems) = I18n::new(PARENT, &["pt"]);
         assert!(problems.is_empty(), "{problems:?}");
         let chain = [("pt-br", &regional, regional.from_code("pt-br").unwrap()), ("pt", &parent, parent.from_code("pt").unwrap())];
+        assert!(!diagnostic_translation_exists(&chain, "no sheet named `{sheet}`", &diagnostic_template_keys()));
         assert!(!diagnostic_translation_exists(&chain, "no sheet named `Sheet1`", &diagnostic_template_keys()));
     }
 

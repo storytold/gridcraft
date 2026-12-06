@@ -100,8 +100,9 @@ fn craft_i18n_catalogs(dir: &std::path::Path) -> Result<String, String> {
             continue;
         }
         let app = craft_i18n_policy::inside(&root, &app)?;
+        let app = craft_i18n_policy::utf8_path(&app)?.to_owned();
         let common = locale.join("common.tsv");
-        println!("cargo::rerun-if-changed={}", app.display());
+        println!("cargo::rerun-if-changed={app}");
         let common_metadata = match std::fs::metadata(&common) {
             Ok(metadata) => Some(metadata),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -109,12 +110,13 @@ fn craft_i18n_catalogs(dir: &std::path::Path) -> Result<String, String> {
         };
         let common = if common_metadata.is_some_and(|metadata| metadata.is_file()) {
             let common = craft_i18n_policy::inside(&root, &common)?;
-            println!("cargo::rerun-if-changed={}", common.display());
-            format!("include_str!({:?})", common.display().to_string())
+            let common = craft_i18n_policy::utf8_path(&common)?;
+            println!("cargo::rerun-if-changed={common}");
+            format!("include_str!({common:?})")
         } else {
             "\"\"".into()
         };
-        let _ = writeln!(rows, "    ({code:?}, {common}, include_str!({:?})),", app.display().to_string());
+        let _ = writeln!(rows, "    ({code:?}, {common}, include_str!({app:?})),");
     }
     Ok(rows)
 }

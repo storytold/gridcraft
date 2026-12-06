@@ -1,5 +1,10 @@
 use std::path::{Path, PathBuf};
 
+#[allow(dead_code)] // Also used by build.rs, which is a separate crate from xtask.
+pub fn utf8_path(path: &Path) -> Result<&str, String> {
+    path.to_str().ok_or_else(|| format!("catalog path is not valid UTF-8: {path:?}"))
+}
+
 pub fn inside(root: &Path, path: &Path) -> Result<PathBuf, String> {
     let real = path.canonicalize().map_err(|error| format!("{}: {error}", path.display()))?;
     if real.starts_with(root) { Ok(real) } else { Err(format!("{} resolves outside the craft-i18n checkout {}", path.display(), root.display())) }
@@ -35,6 +40,21 @@ mod tests {
         assert!(result.is_err(), "outside catalog was accepted: {result:?}");
 
         fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn rejects_paths_that_cannot_be_passed_to_include_str() {
+        #[cfg(unix)]
+        let path = {
+            use std::os::unix::ffi::OsStringExt;
+            PathBuf::from(std::ffi::OsString::from_vec(vec![0xff]))
+        };
+        #[cfg(windows)]
+        let path = {
+            use std::os::windows::ffi::OsStringExt;
+            PathBuf::from(std::ffi::OsString::from_wide(&[0xd800]))
+        };
+        assert!(utf8_path(&path).is_err());
     }
 
     #[cfg(unix)]

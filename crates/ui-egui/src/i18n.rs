@@ -370,12 +370,19 @@ impl Language {
     }
 
     pub(crate) fn tr_error_legacy(self, message: &str) -> String {
+        self.tr_error_legacy_with(message, |value| external::exact_translation(self, value))
+    }
+
+    fn tr_error_legacy_with(self, message: &str, exact_external_translation: impl Fn(&str) -> Option<String>) -> String {
         let original_parameters = message.starts_with("invalid parameters for `").then_some(message);
         let message = normalized_error(message);
         if let Some(translated) = self.translation(&message) {
             return translated.to_owned();
         }
-        error_templates::format_message(&message, self).unwrap_or_else(|| original_parameters.map_or(message, str::to_owned))
+        error_templates::format_message_with(&message, self, |value| {
+            exact_external_translation(value).or_else(|| self.translation(value).map(str::to_owned))
+        })
+        .unwrap_or_else(|| original_parameters.map_or(message, str::to_owned))
     }
 
     /// A worksheet function's description in this language, looked up by the English text of the
@@ -625,6 +632,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn legacy_formula_diagnostic_tokens_use_external_translation_first() {
+        set_test_catalog(&[("unexpected {token}", "Imprévu : {token}"), ("end of formula", "Fin legacy")]);
+        assert_eq!(
+            Language::Fr.tr_error_legacy_with("unexpected end of formula", |value| { (value == "end of formula").then(|| "Fin externe".to_owned()) }),
+            "Imprévu : Fin externe"
+        );
+        assert_eq!(Language::Fr.tr_error_legacy_with("unexpected end of formula", |_| None), "Imprévu : Fin legacy");
+        set_test_catalog(&[]);
     }
 
     #[test]

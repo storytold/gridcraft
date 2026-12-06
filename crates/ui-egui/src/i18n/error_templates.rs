@@ -22,6 +22,7 @@ pub(super) const TEMPLATES: &[&str] = &[
 ];
 
 /// Matches an entire known message. Unknown messages remain untouched by the caller.
+#[cfg(test)]
 pub(super) fn format_message(message: &str, language: super::Language) -> Option<String> {
     format_message_with(message, language, |value| language.translation(value).map(str::to_owned))
 }
