@@ -1,4 +1,7 @@
-use super::{Arc, Ctx, EngineError, Json, Result, Session, Sheet, Visibility, bad, bool_param, edit, json, ok, str_param, target_sheet};
+use super::{
+    Arc, Ctx, EngineError, Json, Result, Session, Sheet, Visibility, bad, bool_param, edit, json, mark_changed_name_spans, ok, spans_changed,
+    str_param, target_sheet,
+};
 
 pub(super) fn insert_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     if s.doc()?.wb.protected_structure {
@@ -50,9 +53,15 @@ pub(super) fn delete_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc_mut()?;
     edit_doc(d, |cx| {
         cx.wb.sheets.remove(i);
+        let new_order: Vec<String> = cx.wb.sheets.iter().map(|s| s.name.clone()).collect();
         cx.wb.names.retain(|n| n.scope != Some(i));
         // Every reference into the deleted sheet becomes #REF!.
-        cx.wb.rewrite_references(&|_, e| gridcraft_formula::adjust::delete_sheet(e, &name, &order));
+        let linked = !cx.wb.external_books.is_empty();
+        cx.changed.extend(
+            cx.wb.rewrite_references_with_invalidation(&|_, e| gridcraft_formula::adjust::delete_sheet(e, &name, &order), |old, new| {
+                linked && (old != new || spans_changed(old, &order, &new_order))
+            }),
+        );
         crate::cmd::edit::rewrite_python_refs(&mut cx.wb, &|_, e| gridcraft_formula::adjust::delete_sheet(e, &name, &order))?;
         for n in cx.wb.names.iter_mut() {
             if let Some(sc) = n.scope.as_mut()
@@ -61,6 +70,7 @@ pub(super) fn delete_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                 *sc -= 1;
             }
         }
+        mark_changed_name_spans(cx, &order, &new_order);
         if cx.wb.active_sheet() >= cx.wb.sheets.len() || cx.wb.active_sheet() > i {
             cx.wb.set_active_sheet(cx.wb.active_sheet().saturating_sub(1).min(cx.wb.sheets.len().saturating_sub(1)));
         }
@@ -85,6 +95,12 @@ pub(super) fn rename_sheet(s: &mut Session, p: &Json) -> Result<Json> {
         let old = cx.wb.sheet(i).map(|s| s.name.clone()).unwrap_or_default();
         cx.sheet_mut(i)?.name = name.clone();
         // Every reference the workbook holds follows the sheet.
+        if !cx.wb.external_books.is_empty() {
+            cx.moved_names.extend(cx.wb.names.iter().filter_map(|n| {
+                let e = gridcraft_formula::parse_name(&n.formula).ok()?;
+                (gridcraft_formula::adjust::rename_sheet(e.clone(), &old, &name) != e).then(|| n.name.to_lowercase())
+            }));
+        }
         cx.wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet(e, &old, &name));
         // A PivotChart follows its PivotTable's sheet. Only a sheet holding such a chart is
         // copied, so the others stay shared with undo snapshots.
@@ -115,6 +131,7 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     let i = target_sheet(s, p)?;
     let copy = bool_param(p, "copy").unwrap_or(false);
     let to = p.get("to").and_then(Json::as_u64).map(|v| v as usize).ok_or_else(|| bad("sheet.move", "missing `to`"))?;
+    let old_order: Vec<String> = s.doc()?.wb.sheets.iter().map(|sh| sh.name.clone()).collect();
     edit(s, |cx| {
         let n = cx.wb.sheets.len();
         let Some(src) = cx.wb.sheets.get(i).cloned() else { return Err(bad("sheet.move", "no such sheet")) };
@@ -213,6 +230,26 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                     };
                 }
             }
+        }
+        if !cx.wb.external_books.is_empty() {
+            let new_order: Vec<String> = cx.wb.sheets.iter().map(|sh| sh.name.clone()).collect();
+            for (si, sh) in cx.wb.sheets.iter_mut().enumerate() {
+                let forgotten: Vec<_> = sh
+                    .cells
+                    .iter()
+                    .filter_map(|(c, cell)| cell.formula.as_ref()?.with_expr(|e| spans_changed(e, &old_order, &new_order))?.then_some(c))
+                    .collect();
+                if !forgotten.is_empty() {
+                    let sh = Arc::make_mut(sh);
+                    for c in forgotten {
+                        if let Some(cell) = sh.cells.get_mut(c) {
+                            cell.value = gridcraft_core::Value::Empty;
+                            cx.changed.push((si, c));
+                        }
+                    }
+                }
+            }
+            mark_changed_name_spans(cx, &old_order, &new_order);
         }
         cx.structural = true;
         Ok(Json::Null)

@@ -367,7 +367,7 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
         None | Some("Workbook") => None,
         Some(sh) => Some(d.wb.sheet_index(sh).ok_or_else(|| bad("formulas.defineName", "no such sheet"))?),
     };
-    let refers = match str_param(p, "refersTo") {
+    let mut refers = match str_param(p, "refersTo") {
         // As in Excel, relative references are relative to the active cell; names keep them
         // relative to A1, as files do.
         Some(r) => match gridcraft_formula::parse_name(r.trim_start_matches('=')) {
@@ -385,8 +385,12 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
             format!("{}!{}", gridcraft_formula::quote_sheet(&sh.name), body)
         }
     };
-    if gridcraft_formula::parse_name(&refers).is_err() {
-        return Err(EngineError::Other("There's a problem with this formula.".into()));
+    let parsed = gridcraft_formula::parse_name(&refers).map_err(|_| EngineError::Other("There's a problem with this formula.".into()))?;
+    super::edit::check_linked_books(&parsed, d.wb.external_books.len())?;
+    // A workbook prefix is stored as the parser reads it: `[0]Sheet1!$C$1` as `Sheet1!$C$1`, so
+    // it follows the sheet when it's renamed.
+    if refers.contains('[') {
+        refers = gridcraft_formula::print(&parsed);
     }
     let comment = str_param(p, "comment").unwrap_or("").to_string();
     // Editing an existing name (Name Manager › Edit…): it must exist, and its new name must not

@@ -178,6 +178,7 @@ fn cf_value_kind(v: Option<&Json>, default: CfValueKind, cmd: &str) -> Result<Cf
             if f.trim().is_empty() {
                 return Err(bad(cmd, "a formula stop needs a formula"));
             }
+            super::edit::refuse_linked_books(f)?;
             // Stored exactly: the evaluator takes the formula as written.
             CfValueKind::Formula(f.into())
         }
@@ -217,9 +218,17 @@ fn cf_rule(rule: &Json, cmd: &str) -> Result<CfRule> {
                     format!("\"{}\"", v.replace('"', "\"\""))
                 }
             };
-            Ok(CfRule::CellIs { op, a: quote(a), b: b.map(quote), style })
+            let (a, b) = (quote(a), b.map(quote));
+            for f in std::iter::once(&a).chain(b.as_ref()) {
+                super::edit::refuse_linked_books(f)?;
+            }
+            Ok(CfRule::CellIs { op, a, b, style })
         }
-        "expression" => Ok(CfRule::Expression { formula: g("formula").unwrap_or_default().trim_start_matches('=').to_string(), style }),
+        "expression" => {
+            let formula = g("formula").unwrap_or_default().trim_start_matches('=').to_string();
+            super::edit::refuse_linked_books(&formula)?;
+            Ok(CfRule::Expression { formula, style })
+        }
         "containsText" => Ok(CfRule::ContainsText { text: g("text").unwrap_or_default(), style }),
         "notContainsText" => Ok(CfRule::NotContainsText { text: g("text").unwrap_or_default(), style }),
         "beginsWith" => Ok(CfRule::BeginsWith { text: g("text").unwrap_or_default(), style }),
