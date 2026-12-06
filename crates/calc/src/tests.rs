@@ -418,6 +418,7 @@ fn external_spill_identity_includes_names_after_external_reference() {
     sh.spill_ranges.insert(anchor, RangeRef::parse("A1:B1").unwrap());
     sh.spill.insert(c("B1"), Value::Number(43.0));
     t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.get("B1"), Value::Number(43.0));
 
     t.wb.names[0].formula = "2".into();
     t.calc.recalc_all(&mut t.wb);
