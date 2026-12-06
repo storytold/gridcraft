@@ -38,7 +38,8 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 - **Estimate:** 25–40 h. [target-app-parity.md](target-app-parity.md#performance), [hardware-parity.md](hardware-parity.md)
 
 ### 3. Some unmodelled XLSX content is dropped on save (FF)
-- **Missing:** slicers and their caches, timelines, unmodelled `extLst` entries (among them x14 data bar settings beyond a solid fill,
+- **Missing:** table and OLAP slicers and their caches (local PivotTable slicers are read and written),
+  timelines, unmodelled `extLst` entries (among them x14 data bar settings beyond a solid fill,
   icon sets, colour scales and the text rules containsText, notContainsText, beginsWith and
   endsWith), chart details. Pass-through (#330) keeps custom XML, external links, connections,
   sheet query tables and supported table-linked query parts, printer settings, form and ActiveX controls, OLE objects and sheet
@@ -48,7 +49,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   synthetic files, Excel for Mac 16.114 stored cross-sheet expression and `cfvo` rules in x14;
   GridCraft-written main-section cfvo files opened without a repair prompt.
 - **Evidence:** `crates/xlsx/src/passthrough.rs` (what is kept, and why the rest isn't).
-- **Impact:** open-edit-save still simplifies workbooks with slicers, timelines or Power Pivot.
+- **Impact:** open-edit-save still simplifies workbooks with table or OLAP slicers, timelines or Power Pivot.
 - **Estimate:** 6–10 h. [file-format-parity.md](file-format-parity.md)
 
 ### 4. Charts lose options on round trip; shallow chart model (F, FF)
@@ -94,13 +95,19 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   routine in business.
 - **Estimate:** 14–21 h (`.xls` objects 10–15, encryption 4–6). [file-format-parity.md](file-format-parity.md)
 
-### 8. PivotTables: no slicers, calculated items, PivotCharts; unverified in Excel (F)
+### 8. PivotTables: no calculated items, inserting slicers, timelines; unverified in Excel (F)
 - **Evidence:** `parity-checklist.md` missing `insert.slicer`, `insert.timeline`,
   `insert.pivotChart`, `table.insertSlicer`; calculated items and Generate GetPivotData missing (calculated fields,
   values on rows and GETPIVOTDATA done). Show Details (double-click a value, subtotal or grand total cell) lists
   its source records on a new sheet. The "Enable show details" option (`pivot.options`
   `enableShowDetails`, saved as `enableDrill`) turns it off; it has no PivotTable Options dialog
   yet (command only). Refreshing a file's pivot keeps its sort-by-value, captions, item order and layout settings; Excel's order among items with equal sort values is not reproduced.
+  PivotTable slicers from files are shown, filter their PivotTables when clicked and are saved;
+  inserting one on a PivotTable, and slicer settings, are not done yet. A slicer connected to
+  PivotTables that can't share one pivot cache (different sources or calculated fields, or a
+  date field grouped differently) is saved connected to the first of them only. A slicer on a
+  coarser level of a date grouped at several levels (a Years slicer on a Date grouped by years
+  and months, which Excel keeps in its own cache field) is skipped with a warning on open.
 - **Impact:** pivots are the analyst's main tool.
 - **Estimate:** 20–30 h for beta (25–40 h full).
 
@@ -219,6 +226,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 | 2026-10-15 | minor | §6: Maximum Iterations and Maximum Change in File › Options › Formulas; dropped the stale "no Options dialog yet" |
 | 2026-10-15 | minor | §13: Solver prepares reports before committing the solution, model and report sheets together; report refusal preserves the workbook and Undo/Redo (#1050) |
 | 2026-10-13 | minor | §8: refresh fidelity for file pivots (sort by value, captions, item order, layout settings) |
+| 2026-10-13 | minor | §3, §8: PivotTable slicers read, shown, clickable and written |
 | 2026-10-13 | minor | §3: Excel 2010 conditional formats (`x14:conditionalFormattings`, cross-sheet rules) read, evaluated and written back in the extension |
 | 2026-10-13 | trivial | §4: multi-level category axes landed |
 | 2026-10-12 | minor | §9: next/previous sheet commands retain the current visible sheet and selection when there is no visible destination |
