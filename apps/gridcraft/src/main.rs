@@ -733,12 +733,13 @@ mod font_pick_tests {
         let mut session = Session::new();
         session.execute("file.new", json!({})).unwrap();
         let mut app = SheetApp::new(session, Services::default());
+        let before = active_face(&app);
         let pick = Pick { color: Some([0x12, 0xAB, 0xEF]), underline: Some(Line::Double), strike: Some(Line::Double), ..Pick::default() };
         apply_font_pick(&mut app, &pick);
         let d = app.session.active().unwrap();
         let font = &d.wb.styles.get(d.wb.active().unwrap().style_id(d.selection.active)).font;
         assert_eq!(format!("{:?} {:?} {}", font.color, font.underline, font.strike), "Rgb(1223663) Double true");
-        assert_eq!(active_face(&app).family, font.name, "family, size, bold and italic are untouched");
+        assert_eq!(active_face(&app), before, "family, size, bold and italic are untouched");
         // Lines off again.
         apply_font_pick(&mut app, &Pick { underline: Some(Line::None), strike: Some(Line::None), ..Pick::default() });
         let d = app.session.active().unwrap();
