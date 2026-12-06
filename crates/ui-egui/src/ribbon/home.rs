@@ -584,7 +584,9 @@ fn font_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
     // Chinese fonts show their Chinese names when the interface is Chinese. The scan normally
     // started at app startup; this is an idempotent backstop.
     crate::fonts::start_scan();
-    let installed = crate::fonts::families_in(app.ui.language == crate::i18n::Language::Zh);
+    // Borrow the cached list: rebuilding and sorting the whole catalog every frame would tax the
+    // UI thread. The cache refreshes on the first frame after the scan finishes.
+    let installed = crate::fonts::families_cached(app.ui.language == crate::i18n::Language::Zh);
     let items: Vec<(&str, String)> = installed.iter().map(|f| (f.as_str(), f.clone())).collect();
     if let ComboResult::Picked(value) = editable_combo(ui, &resp, "font", &name, &items, forced) {
         act(app, "home.fontName", json!({"name": value}));

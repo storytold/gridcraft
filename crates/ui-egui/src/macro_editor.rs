@@ -893,7 +893,10 @@ pub fn apply_debug(lang: crate::i18n::Language, ed: &mut Editor, v: &Json) {
                         ed.errors.insert(step.to_string(), msg);
                         ed.selected = Some(step.to_string());
                     }
-                    lang.tr(v["message"].as_str().unwrap_or("The macro failed; nothing was changed.")).to_owned()
+                    // The engine's message is runtime text that may carry user data (a name, a
+                    // path); `tr_error` matches its fixed part without recording it as an
+                    // untranslated label or stripping a `|` out of the data.
+                    lang.tr_error(v["message"].as_str().unwrap_or("The macro failed; nothing was changed."))
                 }
                 _ if v["kept"] == true => lang.tr_fill("Stopped after {count}; the changes were kept.", &[("count", &count)]),
                 _ => match v["stopped"].as_str() {

@@ -976,7 +976,9 @@ mod tests {
                 missing.push(spec.label);
             }
             for segment in spec.menu {
-                if !NEUTRAL.contains(segment) && Language::Zh.tr(segment) == *segment {
+                // A menu segment may be context-keyed (`Context|Label`): compare against the
+                // label part, or a missing translation returning just `Label` would pass.
+                if !NEUTRAL.contains(segment) && Language::Zh.tr(segment) == label_of(segment) {
                     missing.push(segment);
                 }
             }
