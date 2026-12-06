@@ -161,6 +161,14 @@ impl<'a> PassHost<'a> {
     pub(super) fn in_pass(&self) -> &HashSet<Key> {
         self.in_pass
     }
+
+    /// Records spills a worker already accepted, so a later formula on this thread can read the
+    /// spilled cells. Range reads consult `spill_index`; the map alone is not enough.
+    pub(super) fn index_spills(&mut self, spills: &HashMap<Key, std::sync::Arc<Array>>) {
+        for (k, a) in spills {
+            self.spill_index.insert(*k, a.rows, a.cols);
+        }
+    }
 }
 
 /// Most spill areas a range read meets before they are checked for overlapping one another by
@@ -262,6 +270,30 @@ pub(super) fn spill_cells_in_range(
         return None;
     }
     Some(out.into_iter().collect())
+}
+
+/// Rounds `v` to the displayed precision of the cells it lands on, when that option is on.
+/// An array element takes the format of its own cell; a scalar takes the anchor's. Empty and
+/// non-numbers are unchanged, so turning blanks into zero is valid on either side of this call.
+pub(super) fn apply_displayed_precision(precision: Option<&mut crate::DisplayedPrecision>, wb: &Workbook, k: Key, v: Value) -> Value {
+    let Some(p) = precision else { return v };
+    match v {
+        Value::Array(a) if a.data.iter().any(|x| matches!(x, Value::Number(_))) => {
+            let cols = a.cols.max(1);
+            let data = a
+                .data
+                .iter()
+                .enumerate()
+                .map(|(i, x)| {
+                    let at = CellRef::new(k.1.row.saturating_add((i / cols) as u32), k.1.col.saturating_add((i % cols) as u32));
+                    p.round_value(wb, k.0, at, x.clone())
+                })
+                .collect();
+            Value::Array(Array::new(a.rows, a.cols, data).map(std::sync::Arc::new).unwrap_or(a))
+        }
+        v @ Value::Number(_) => p.round_value(wb, k.0, k.1, v),
+        v => v,
+    }
 }
 
 /// [`spill_blocked`] for a worker that has no [`PassHost`]: no `Standing`, and a Python spill is
@@ -537,36 +569,22 @@ impl PassHost<'_> {
                     let data = a.data.iter().map(|x| if matches!(x, Value::Empty) { Value::Number(0.0) } else { x.clone() }).collect();
                     Array::new(a.rows, a.cols, data).map(std::sync::Arc::new).unwrap_or(a)
                 };
-                // Precision as displayed: each element takes the format of the cell it lands in.
-                let a = match self.precision.as_mut() {
-                    Some(p) if a.data.iter().any(|x| matches!(x, Value::Number(_))) => {
-                        let cols = a.cols.max(1);
-                        let data = a
-                            .data
-                            .iter()
-                            .enumerate()
-                            .map(|(i, x)| {
-                                let at = CellRef::new(k.1.row.saturating_add((i / cols) as u32), k.1.col.saturating_add((i % cols) as u32));
-                                p.round_value(self.wb, k.0, at, x.clone())
-                            })
-                            .collect();
-                        Array::new(a.rows, a.cols, data).map(std::sync::Arc::new).unwrap_or(a)
-                    }
-                    _ => a,
-                };
                 // A dynamic-array formula anchors a spill range even while its result is one
                 // value -- a FILTER matching one row, a SORT or UNIQUE over one item -- so `C1#`
                 // is the 1 x 1 range and `ROWS(C1#)` is 1, as in Excel (#1491). A formula that
                 // returns a scalar never reaches this arm, so it does not become an anchor.
-                self.spill_index.insert(k, a.rows, a.cols);
-                self.spills.insert(k, a.clone());
-                a.data.first().cloned().unwrap_or_default()
+                // Rounding does not change an array into a scalar.
+                match apply_displayed_precision(self.precision.as_mut(), self.wb, k, Value::Array(a)) {
+                    Value::Array(a) => {
+                        self.spill_index.insert(k, a.rows, a.cols);
+                        self.spills.insert(k, a.clone());
+                        a.data.first().cloned().unwrap_or_default()
+                    }
+                    v => v,
+                }
             }
             Value::Empty => Value::Number(0.0),
-            v @ Value::Number(_) => match self.precision.as_mut() {
-                Some(p) => p.round_value(self.wb, k.0, k.1, v),
-                None => v,
-            },
+            v @ Value::Number(_) => apply_displayed_precision(self.precision.as_mut(), self.wb, k, v),
             v => v,
         };
         // An array that can't spill is #SPILL! for the formulas evaluated after it in this pass too.
