@@ -294,6 +294,8 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
         data_labels: false,
         data_table: None,
         gridlines: !matches!(kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Treemap | ChartKind::Sunburst | ChartKind::Funnel),
+        minor_gridlines: false,
+        minor_category_gridlines: false,
         style: 1,
         hole_size: 75,
         first_slice_angle: 0,
@@ -377,6 +379,10 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(v) = bool_param(p, "gridlines") {
             c.gridlines = v;
+            if !v {
+                c.minor_gridlines = false;
+                c.minor_category_gridlines = false;
+            }
         }
         if let Some(v) = u32_param(p, "style") {
             c.style = v.clamp(1, 16);

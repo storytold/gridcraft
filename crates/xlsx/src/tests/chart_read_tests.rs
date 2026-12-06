@@ -20,6 +20,56 @@ fn read(xml: &str) -> Chart {
     read_in(&Workbook::new(), xml)
 }
 
+#[test]
+fn minor_axis_gridlines_survive_an_xlsx_round_trip() {
+    let xml = format!(
+        r#"<c:chartSpace {NS}><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:axPos val="b"/><c:minorGridlines/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:axPos val="l"/><c:minorGridlines/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#
+    );
+    let chart = read(&xml);
+    assert!(chart.minor_gridlines);
+    assert!(chart.minor_category_gridlines);
+
+    let written = crate::chart::write_chart(&Workbook::new(), 0, &chart, "Book.xlsx");
+    assert_eq!(written.matches("<c:minorGridlines/>").count(), 2);
+    let reread = read(&written);
+    assert!(reread.minor_gridlines);
+    assert!(reread.minor_category_gridlines);
+}
+
+#[test]
+fn scatter_x_axis_minor_gridlines_survive_an_xlsx_round_trip() {
+    let xml = format!(
+        r#"<c:chartSpace {NS}><c:chart><c:plotArea><c:scatterChart><c:scatterStyle val="marker"/><c:axId val="1"/><c:axId val="2"/></c:scatterChart><c:valAx><c:axId val="1"/><c:axPos val="b"/><c:minorGridlines/><c:crossAx val="2"/></c:valAx><c:valAx><c:axId val="2"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#
+    );
+    let chart = read(&xml);
+    assert_eq!(chart.kind, ChartKind::Scatter);
+    assert!(!chart.minor_gridlines);
+    assert!(chart.minor_category_gridlines);
+
+    let written = crate::chart::write_chart(&Workbook::new(), 0, &chart, "Book.xlsx");
+    assert_eq!(written.matches("<c:minorGridlines/>").count(), 1);
+    let reread = read(&written);
+    assert!(reread.minor_category_gridlines);
+}
+
+#[test]
+fn hidden_primary_value_axis_keeps_minor_gridlines() {
+    let xml = format!(
+        r#"<c:chartSpace {NS}><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:axId val="1"/><c:axId val="2"/></c:barChart><c:lineChart><c:axId val="3"/><c:axId val="4"/></c:lineChart><c:catAx><c:axId val="1"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:axPos val="l"/><c:delete val="1"/><c:minorGridlines/><c:crossAx val="1"/></c:valAx><c:catAx><c:axId val="3"/><c:axPos val="b"/><c:crossAx val="4"/></c:catAx><c:valAx><c:axId val="4"/><c:axPos val="r"/><c:crossAx val="3"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#
+    );
+    let chart = read(&xml);
+    assert!(chart.minor_gridlines);
+}
+
+#[test]
+fn hidden_primary_category_axis_keeps_minor_gridlines() {
+    let xml = format!(
+        r#"<c:chartSpace {NS}><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:axId val="1"/><c:axId val="2"/></c:barChart><c:lineChart><c:axId val="3"/><c:axId val="4"/></c:lineChart><c:catAx><c:axId val="1"/><c:axPos val="b"/><c:delete val="1"/><c:minorGridlines/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx><c:catAx><c:axId val="3"/><c:axPos val="b"/><c:crossAx val="4"/></c:catAx><c:valAx><c:axId val="4"/><c:axPos val="r"/><c:crossAx val="3"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#
+    );
+    let chart = read(&xml);
+    assert!(chart.minor_category_gridlines);
+}
+
 /// A workbook with one sheet holding `cells` (A1 address, value).
 fn book(name: &str, cells: &[(&str, Value)]) -> Workbook {
     let mut sheet = Sheet::new(name);

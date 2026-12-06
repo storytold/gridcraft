@@ -684,6 +684,10 @@ pub struct Chart {
     #[serde(default)]
     pub data_table: Option<ChartDataTable>,
     pub gridlines: bool,
+    #[serde(default)]
+    pub minor_gridlines: bool,
+    #[serde(default)]
+    pub minor_category_gridlines: bool,
     pub style: u32,
     /// Doughnut hole size as a percentage of the plot radius (Excel's 10–90 range). New charts and
     /// XLSX imports use Excel's 75; a document saved before this field existed reads as 50.
@@ -1412,6 +1416,8 @@ mod series_kind_tests {
             data_labels: false,
             data_table: None,
             gridlines: true,
+            minor_gridlines: false,
+            minor_category_gridlines: false,
             style: 2,
             hole_size: 75,
             first_slice_angle: 0,
@@ -1575,6 +1581,8 @@ mod tests {
             data_labels: false,
             data_table: None,
             gridlines: false,
+            minor_gridlines: false,
+            minor_category_gridlines: false,
             style: 1,
             hole_size: 75,
             first_slice_angle: 0,
