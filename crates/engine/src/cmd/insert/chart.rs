@@ -379,6 +379,10 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(v) = bool_param(p, "gridlines") {
             c.gridlines = v;
+            if !v {
+                c.minor_gridlines = false;
+                c.minor_category_gridlines = false;
+            }
         }
         if let Some(v) = u32_param(p, "style") {
             c.style = v.clamp(1, 16);
