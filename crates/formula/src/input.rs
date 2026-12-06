@@ -659,22 +659,25 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
     if locale == FormulaLocale::En {
         return Ok(crate::print(expr));
     }
-    // Localized display can be longer than the canonical text (СУММ is 4 characters, SUM is 3,
-    // ИСТИНА is 6, TRUE is 4), and the UI commits what it shows: display text past
-    // MAX_FORMULA_LEN would parse back as "too long", so committing the displayed formula
-    // unchanged would fail. Build the localized display and measure the real text — an estimate
-    // cannot know which names `normalize` actually translates (a `LET`-bound `COUNT` keeps its
-    // name) or how booleans grow. When it would not fit, print the canonical spellings with
-    // the locale's separators: the UI parses what it displays back through `parse_input` in
-    // this same locale, and a canonical `,` is not an argument separator a Russian entry
-    // reads. Swapping separators and decimal points is one character for one, so the fallback
-    // is exactly as long as the canonical text — which never exceeds the limit, because
-    // `parse_input` rejects expressions whose canonical text is too long.
-    let plain = print_canonical(expr, locale, &known_name)?;
-    let mut expr = expr.clone();
-    normalize(&mut expr, locale, &known_name, &mut Bindings::default(), 0, true)?;
-    let localized = print_after_normalize(&expr, locale);
+    // Build the localized display and measure the real text — an estimate cannot know which
+    // names `normalize` actually translates (a `LET`-bound `COUNT` keeps its name) or how
+    // booleans grow. The commit guard in `canonical()` refuses to fold a stored alias-spelled
+    // name on edit, so a short formula that shows its localized alias is safe to display as is.
+    //
+    // When the localized text would not fit, print the canonical spellings with the locale's
+    // separators: the UI parses what it displays back through `parse_input` in this same
+    // locale, and a canonical `,` is not an argument separator a Russian entry reads. Swapping
+    // separators and decimal points is one character for one, so the fallback is exactly as
+    // long as the canonical text — which never exceeds the limit, because `parse_input` rejects
+    // expressions whose canonical text is too long. Only on this fallback path is the alias
+    // conflict reported by `print_canonical` (an unbound name spelled as the locale boolean
+    // would be rewritten to the literal `TRUE`/`FALSE` there); a short localized display never
+    // hits it.
+    let mut localized_expr = expr.clone();
+    normalize(&mut localized_expr, locale, &known_name, &mut Bindings::default(), 0, true)?;
+    let localized = print_after_normalize(&localized_expr, locale);
     if localized.chars().count() > parser::MAX_FORMULA_LEN {
+        let plain = print_canonical(expr, locale, &known_name)?;
         return Ok(plain);
     }
     Ok(localized)
@@ -1517,6 +1520,26 @@ mod limit_tests {
         // The printed reference keeps the alias spelling, not the canonical literal.
         assert!(shown.contains("ИСТИНА") && !shown.contains("TRUE"), "{shown}");
         assert_eq!(crate::print(&parse_input(&shown, FormulaLocale::Ru, known).unwrap()), formula);
+    }
+
+    #[test]
+    fn a_short_unbound_boolean_alias_displays_without_an_error() {
+        // A short stored formula whose unbound name is spelled as the locale boolean shows its
+        // localized alias (`ИСТИНА`), because the display fits and the commit guard refuses the
+        // fold on edit. The alias-conflict error is reserved for the long-form fallback, where
+        // the canonical spelling would rewrite the reference to `TRUE`. (Reported by review.)
+        let expr = crate::parse("ИСТИНА+1").unwrap();
+        let shown = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap();
+        assert_eq!(shown, "ИСТИНА+1");
+        // (Committing this displayed text back over the stored cell is refused by the UI guard
+        // `canonical()` → `folds_unbound_boolean_alias`, which is tested in formula_locale.rs; at
+        // this lib level `parse_input` still reads the unbound alias as the boolean, as it should.)
+        // A long formula that must fall back still reports the conflict rather than rewriting
+        // the unbound reference to `TRUE`: canonical 7,706 chars, localized 8,806 > the limit.
+        let long = format!("ИСТИНА{}", "+SUM(1)".repeat(1_100));
+        let expr = crate::parse(&long).unwrap();
+        let err = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap_err();
+        assert!(err.msg.contains("not a defined name"), "{err}");
     }
 
     #[test]
