@@ -215,6 +215,15 @@ fn adjust_spill_expr(expr: &Expr, host: &str, edits: &[(String, gridcraft_formul
                 if matches!(reference.sheet, SheetSel::Span(..)) || matches!(reference.kind, RefKind::Rows(..) | RefKind::Cols(..)) {
                     safe = false;
                 }
+                if matches!(edit, adjust::Edit::Move { .. })
+                    && match &reference.sheet {
+                        SheetSel::Current => host.eq_ignore_ascii_case(target),
+                        SheetSel::Named(name) => name.eq_ignore_ascii_case(target),
+                        SheetSel::Span(..) => true,
+                    }
+                {
+                    safe = false;
+                }
                 let old = reference.range();
                 match adjust::adjust(Expr::Ref(reference.clone()), host, target, edit) {
                     Expr::Ref(updated) if updated.range().width() == old.width() && updated.range().height() == old.height() => {}
@@ -592,7 +601,7 @@ impl Calc {
         }
     }
 
-    /// Preserves identities for line edits only when their references still name the same cells.
+    /// Preserves identities for structural edits only when their references still name the same cells.
     pub fn adjust_spill_lines(
         &mut self,
         before: &Workbook,

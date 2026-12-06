@@ -499,7 +499,12 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
             && edits.len() == spill_line_edits.len()
             && edits.iter().zip(&spill_line_edits).all(|((target, edit), (sheet, line))| {
                 edit == line
-                    && matches!(edit, gridcraft_formula::adjust::Edit::Insert { .. } | gridcraft_formula::adjust::Edit::Delete { .. })
+                    && matches!(
+                        edit,
+                        gridcraft_formula::adjust::Edit::Insert { .. }
+                            | gridcraft_formula::adjust::Edit::Delete { .. }
+                            | gridcraft_formula::adjust::Edit::Move { .. }
+                    )
                     && d.wb.sheet(*sheet).is_some_and(|sh| sh.name == *target)
             })
         {
