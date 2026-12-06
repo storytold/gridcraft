@@ -281,6 +281,9 @@ pub struct Workbook {
     pub custom_lists: Vec<Vec<String>>,
     /// Named cell styles (Cell Styles gallery): name → style.
     pub cell_styles: Vec<(String, crate::style::Style)>,
+    /// Custom table and PivotTable styles from the file, which a PivotTable refresh paints with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_table_styles: Vec<crate::style::CustomTableStyle>,
     /// Phonetic (furigana) data of shared strings (`xl/sharedStrings.xml`), one entry per string
     /// text, so that an open + save keeps a Japanese workbook's readings. Written back next to the
     /// `<si>` holding the same text.
@@ -634,6 +637,7 @@ impl Workbook {
             write_reservation: None,
             custom_lists: vec![],
             cell_styles: vec![],
+            custom_table_styles: vec![],
             phonetics: vec![],
             vba_project: None,
             csv_delimiter: None,

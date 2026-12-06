@@ -31,7 +31,7 @@ pub use items::{distinct_labels, func_caption, item_label};
 #[cfg(test)]
 use output::data_cols_exceed_sheet;
 pub use output::{CellKind, OutCell, Output, RowKind};
-use output::{cell_style, look};
+use output::{cell_style, custom_cell_style, look};
 /// Largest source block read (cells).
 pub const MAX_SOURCE_CELLS: u64 = 10_000_000;
 /// Largest report written (cells).
@@ -290,6 +290,7 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
     }
     // Styles first (the style table is workbook-wide).
     let lk = look(&pt.style);
+    let custom = wb.custom_table_styles.iter().find(|s| s.pivot && s.name == pt.style).cloned();
     let header_last = out.row_kinds.iter().rposition(|k| *k == RowKind::Header);
     let mut cache: HashMap<Style, StyleId> = HashMap::new();
     let mut cells: Vec<(CellRef, Cell)> = Vec::new();
@@ -311,6 +312,10 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
                 _ => false,
             };
             let st = cell_style(&lk, rk, oc, flag);
+            let st = match &custom {
+                Some(cs) => custom_cell_style(cs, rk, ci, st),
+                None => st,
+            };
             let id = match cache.get(&st) {
                 Some(id) => *id,
                 None => {

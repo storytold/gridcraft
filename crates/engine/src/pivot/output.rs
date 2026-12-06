@@ -480,6 +480,30 @@ pub(super) fn cell_style(lk: &Look, rk: RowKind, cell: &OutCell, last_header: bo
     s
 }
 
+/// A report cell in a custom style from the file: the layout's alignment, indent and number
+/// format, with the style's format for the cell's part over its whole-table format. A part the
+/// style doesn't set stays plain, as in Excel; the report filters take no whole-table format.
+pub(super) fn custom_cell_style(cs: &gridcraft_model::CustomTableStyle, rk: RowKind, col: usize, laid: Style) -> Style {
+    if rk == RowKind::Placeholder {
+        return laid;
+    }
+    let mut s = Style { align: laid.align, num_fmt: laid.num_fmt, ..Style::default() };
+    let part = match rk {
+        RowKind::Filter if col == 0 => Some("pageFieldLabels"),
+        RowKind::Filter => Some("pageFieldValues"),
+        RowKind::Header => Some("headerRow"),
+        RowKind::Item(true) => Some("firstRowSubheading"),
+        RowKind::Subtotal => Some("firstSubtotalRow"),
+        RowKind::Grand => Some("totalRow"),
+        _ => None,
+    };
+    let whole = (rk != RowKind::Filter).then_some("wholeTable");
+    for e in part.into_iter().chain(whole).filter_map(|k| cs.element(k)) {
+        crate::cf::layer_under(&mut s, e);
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
