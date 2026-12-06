@@ -240,10 +240,7 @@ fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key:
             match dynamic_template_translated(i18n, *language, key) {
                 Some(true) => return true,
                 Some(false) => return false,
-                None if dynamic_template
-                    && !equation_template
-                    && known_template_matches(i18n, *language, code, templates, &fill_template_with_sample(key, 'a', None).0) =>
-                {
+                None if known_template_matches(i18n, *language, code, templates, &fill_template_with_sample(key, 'a', None).0) => {
                     return false;
                 }
                 None => continue,
@@ -266,7 +263,7 @@ fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key:
                 | "grouped shapes are not supported and were skipped"
                 | "an embedded object (diagram, OLE…) was skipped"
         ) {
-            return false;
+            continue;
         }
         let template_match = Cell::new(false);
         let translated = i18n.message_with(*language, &message, &|_, capture, value| {
@@ -890,6 +887,20 @@ pub(super) const INTERFACE: &[&str] = &[
     }
 
     #[test]
+    fn import_warning_coverage_falls_back_to_parent_catalogs() {
+        static REGIONAL: &craft_i18n::Embedded = &[("pt-br", "", "")];
+        static PARENT: &craft_i18n::Embedded =
+            &[("pt", "", "@msg\ta linked (not embedded) picture was skipped\tUma imagem vinculada foi ignorada\n")];
+        let (regional, problems) = I18n::new(REGIONAL, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let (parent, problems) = I18n::new(PARENT, &["pt"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let chain = [("pt-br", &regional, regional.from_code("pt-br").unwrap()), ("pt", &parent, parent.from_code("pt").unwrap())];
+        let warning = "a linked (not embedded) picture was skipped";
+        assert!(diagnostic_translation_exists(&chain, warning, &diagnostic_template_keys()));
+    }
+
+    #[test]
     fn exact_message_rows_for_equation_errors_are_counted_as_translations() {
         static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "@msg\tDouble superscript\tExposant double\n@msg\tExpected URL\tURL attendu\n")];
         let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
@@ -1076,7 +1087,7 @@ pub(super) const INTERFACE: &[&str] = &[
     }
 
     #[test]
-    fn quoted_equation_identity_template_does_not_shadow_parent_translation() {
+    fn quoted_equation_identity_template_shadows_parent_translation() {
         static REGIONAL: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tInvalid color: '{color}'\tInvalid color: '{color}'\n")];
         static PARENT: &craft_i18n::Embedded = &[("pt", "", "@msg\tInvalid color: '{color}'\tCor inválida: '{color}'\n")];
         let (regional, problems) = I18n::new(REGIONAL, &["pt-br"]);
@@ -1100,7 +1111,7 @@ pub(super) const INTERFACE: &[&str] = &[
         assert!(!diagnostic_translation_exists(&regional_only, "Invalid color: '{color}'", &diagnostic_template_keys()));
         let chain = [("pt-br", &regional, regional_locale), ("pt", &parent, parent_locale)];
 
-        assert!(diagnostic_translation_exists(&chain, "Invalid color: '{color}'", &diagnostic_template_keys()));
+        assert!(!diagnostic_translation_exists(&chain, "Invalid color: '{color}'", &diagnostic_template_keys()));
     }
 
     #[test]

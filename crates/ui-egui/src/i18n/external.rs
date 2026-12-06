@@ -148,10 +148,12 @@ fn message_translation_in_locale(i18n: &I18n, language: Language, locale: Lang, 
         template_match.set(true);
         captured(capture_locales, language, matched, key, value)
     });
-    let identity_template = crate::i18n::error_templates::TEMPLATES
-        .iter()
-        .chain(crate::equation::RATEX_TEMPLATES.iter())
-        .any(|template| i18n.get(locale, "@msg", template).is_some() && crate::i18n::unfill(template, message).is_some());
+    let identity_template = crate::i18n::error_templates::TEMPLATES.iter().chain(crate::equation::RATEX_TEMPLATES.iter()).any(|template| {
+        !template.contains("{{")
+            && !template.contains("}}")
+            && i18n.get(locale, "@msg", template).is_some()
+            && crate::i18n::unfill(template, message).is_some()
+    });
     (translated != message || template_match.get() || identity_template).then_some(translated)
 }
 
@@ -292,6 +294,21 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
         let message = "Invalid color: 'zz!'";
         assert_eq!(message_translation_in(&i18n, Language::PtBr, message).as_deref(), Some(message));
+    }
+
+    #[test]
+    fn escaped_braces_do_not_count_as_external_captures() {
+        static CATALOGS: &craft_i18n::Embedded =
+            &[("it", "", "@msg\tMismatch: \\begin{{begin}} matched by \\end{{end}}\tMismatch: \\begin{{begin}} matched by \\end{{end}}\n")];
+        let (i18n, problems) = I18n::new(CATALOGS, &["it"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let message = "Mismatch: \\begin{matrix} matched by \\end{pmatrix}";
+        assert_eq!(i18n.message(i18n.from_code("it").unwrap(), message), message);
+        assert_eq!(message_translation_in(&i18n, Language::It, message), None);
+        assert_eq!(
+            Language::It.tr_error_with(message, |text| message_translation_in(&i18n, Language::It, text), |_| None),
+            Language::It.tr_error_legacy(message)
+        );
     }
 
     #[test]
