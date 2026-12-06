@@ -18,6 +18,7 @@ use serde_json::{Value as Json, json};
 use crate::SheetApp;
 use crate::i18n::{self, Language};
 use crate::icons::{self, Icon};
+use crate::state::SaveRequest;
 use crate::theme::{self, Tokens};
 
 mod options;
@@ -149,14 +150,14 @@ pub struct Backstage {
     preview_page: usize,
     /// Print: the preview for (document, revision, scope, the selection when it is the scope, fit to page).
     preview: Option<(PreviewKey, Json)>,
-    /// Save As: the chosen file type (an extension from [`SAVE_TYPES`]).
-    pub save_format: &'static str,
+    /// Save As: an explicit extension choice, or the workbook's original type by default.
+    pub save_format: Option<&'static str>,
     /// Home and Open: when the recent workbooks were last changed.
     recent: RecentFiles,
 }
 
-/// Save As file types: (extension, label). The first is the workbook itself; the others are
-/// exports that leave the workbook's own file and unsaved state alone.
+/// Save As file types: (extension, label). A different original workbook type is offered before
+/// these. CSV, HTML and PDF are exports that leave the workbook's own file and unsaved state alone.
 pub const SAVE_TYPES: [(&str, &str); 4] =
     [("xlsx", "Excel Workbook (*.xlsx)"), ("csv", "CSV UTF-8 (Comma delimited) (*.csv)"), ("html", "Web Page (*.html)"), ("pdf", "PDF (*.pdf)")];
 
@@ -170,7 +171,7 @@ impl Backstage {
             fit_to_page: false,
             preview_page: 0,
             preview: None,
-            save_format: "xlsx",
+            save_format: None,
             recent: RecentFiles::default(),
         }
     }
@@ -262,6 +263,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         out.close = true;
     }
     if let Some(page) = out.page {
+        if page == Page::SaveAs {
+            bs.save_format = None;
+        }
         bs.page = page;
     }
     // A command run from a page may itself have opened (or replaced) the view; keep that.
@@ -278,9 +282,12 @@ fn save(app: &mut SheetApp, out: &mut Outcome) {
     if !app.commit_edit(0, 0, false, false) {
         return;
     }
-    if app.session.active().is_some_and(|d| d.path.is_some()) {
-        app.run_or_alert("file.save", json!({}));
-        out.close = true;
+    let has_path = app.session.active().is_some_and(|d| d.path.is_some());
+    let has_web_file = app.has_web_save() && app.session.active().is_some_and(gridcraft_engine::DocState::can_save_web_in_place);
+    if has_path {
+        out.close = app.ask_or_run_save(SaveRequest::Command { id: "file.save".into(), params: json!({}) });
+    } else if has_web_file {
+        out.close = app.save_workbook_as(false);
     } else {
         out.page = Some(Page::SaveAs);
     }
@@ -692,22 +699,31 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
     });
 }
 
-/// Draws the Save As type picker and action: xlsx opens the `saveAs` dialog, other types export, and the page closes when the save/export succeeds (or a web download handles it).
+/// Draws the Save As type picker and action, closing the page after delivery or to show a loss confirmation.
 fn save_as(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome) {
     let lang = app.ui.language;
     dim(ui, lang.tr("Save the workbook under another name or in another folder."));
     ui.add_space(14.0);
-    let fmt = bs.save_format;
-    let current = SAVE_TYPES.iter().find(|(ext, _)| *ext == fmt).map_or("Excel Workbook (*.xlsx)", |(_, label)| *label);
+    let web = app.has_web_save();
+    let workbook_format = if web { app.web_workbook_format() } else { "xlsx" };
+    let fmt = bs.save_format.unwrap_or(workbook_format);
+    let original = match workbook_format {
+        "xlsm" => Some("Excel Macro-Enabled Workbook (*.xlsm)"),
+        "xltx" => Some("Excel Template (*.xltx)"),
+        "xltm" => Some("Excel Macro-Enabled Template (*.xltm)"),
+        _ => None,
+    };
+    let types = original.into_iter().map(|label| (workbook_format, label)).chain(SAVE_TYPES);
+    let current = types.clone().find(|(ext, _)| *ext == fmt).map_or(SAVE_TYPES[0].1, |(_, label)| label);
     ui.horizontal(|ui| {
         let label = ui.label(lang.tr("Save as type"));
         egui::ComboBox::from_id_salt("backstage_save_type")
             .width(280.0)
             .selected_text(lang.tr(current))
             .show_ui(ui, |ui| {
-                for (ext, label) in SAVE_TYPES {
+                for (ext, label) in types {
                     if ui.selectable_label(fmt == ext, lang.tr(label)).clicked() {
-                        bs.save_format = ext;
+                        bs.save_format = Some(ext);
                     }
                 }
             })
@@ -715,25 +731,21 @@ fn save_as(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcom
             .labelled_by(label.id);
     });
     ui.add_space(14.0);
-    // Desktop: the system Save dialog. Web: the file downloads.
-    let web = app.services.pick_save.is_none() && app.services.download.is_some();
     let label = if web { format!("{} (.{fmt})", lang.tr("Download")) } else { lang.tr("Browse…").to_string() };
     if square_button(ui, Icon::OpenFolder, &label).clicked() && app.commit_edit(0, 0, false, false) {
-        if fmt == "xlsx" {
-            let before = app.session.active().map(|d| (d.path.clone(), d.is_dirty()));
-            app.open_dialog("saveAs", json!({}));
-            let after = app.session.active().map(|d| (d.path.clone(), d.is_dirty()));
-            // A question about what the save would lose shows over the sheet.
-            let asking = app.dialog.as_ref().is_some_and(|d| d.name() == "saveLoss");
-            if after != before || asking || app.services.pick_save.is_none() {
-                out.close = true;
-            }
+        if web && (fmt == workbook_format || fmt == "xlsx") {
+            out.close = app.save_web_workbook_as(fmt);
+        } else if fmt == "xlsx" {
+            out.close = app.save_workbook_as(true);
         } else if export_as(app, fmt) {
             out.close = true;
         }
     }
     ui.add_space(18.0);
     dim(ui, lang.tr("A CSV file, web page or PDF is a copy: the workbook keeps its own file."));
+    if web && fmt == "xlsx" && app.session.active().is_some_and(|d| d.wb.vba_project.is_some()) {
+        dim(ui, lang.tr("An .xlsx file is a copy without VBA macros. The open workbook keeps its macros."));
+    }
 }
 
 fn export(app: &mut SheetApp, ui: &mut Ui, out: &mut Outcome) {

@@ -155,7 +155,8 @@ impl SheetApp {
         }
         // A menu-style save that would lose something asks first; programmatic callers of `run`
         // get `warnings` in the result instead.
-        if matches!(id, "file.save" | "file.saveAs") && self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() }) {
+        if matches!(id, "file.save" | "file.saveAs") {
+            self.ask_or_run_save(SaveRequest::Command { id: id.into(), params });
             return;
         }
         match self.run(id, params) {
@@ -426,6 +427,7 @@ impl SheetApp {
         self.session.active().and_then(|d| d.wb.active().map(|s| s.is_protected())).unwrap_or(false)
     }
 
+    /// Opens the dialog or file picker named `name` (`open`, `saveAs`, `options`, `backstage`, or a modal dialog).
     pub fn open_dialog(&mut self, name: &str, params: Json) {
         if let Err(e) = self.commit_text_box_edit() {
             self.message = Some(("Text Box".into(), clean_error(&e)));
@@ -470,15 +472,8 @@ impl SheetApp {
                 }
             }
             "saveAs" => {
-                let suggested = self.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
-                if let Some(pick) = &self.services.pick_save {
-                    if let Some(path) = pick(&suggested) {
-                        let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
-                        self.run_or_alert("file.save", json!({"path": path}));
-                    }
-                } else if self.services.download.is_some() && !self.hold_save(SaveRequest::Download) {
-                    self.download_workbook("xlsx");
-                }
+                let save_as = params.get("saveAs").and_then(Json::as_bool).unwrap_or(true);
+                self.save_workbook_as(save_as);
             }
             // The notice AutoSave holds back with: Save asks what the notice says.
             "saveLoss" => self.run_or_alert("file.save", json!({})),
