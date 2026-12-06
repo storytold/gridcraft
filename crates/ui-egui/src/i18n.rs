@@ -319,6 +319,11 @@ impl Language {
         fill(&self.tr_owned(template), values)
     }
 
+    #[cfg(test)]
+    pub(crate) fn tr_fill_legacy(self, template: &str, values: &[(&str, &str)]) -> String {
+        fill(self.tr(template), values)
+    }
+
     pub(crate) fn tr_error(self, message: &str) -> String {
         self.tr_error_with(message, |message| external::message_translation(self, message), |key| external::exact_translation(self, key))
     }

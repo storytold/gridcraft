@@ -98,6 +98,7 @@ fn report_external(root: &Path, inventory: &BTreeSet<String>, argument_help: &BT
             continue;
         }
         let app_path = craft_i18n_policy::inside(&root, &app_path)?;
+        craft_i18n_policy::utf8_path(&app_path)?;
         let common_path = path.join("common.tsv");
         let app = std::fs::read_to_string(&app_path).map_err(|e| format!("can't read {}: {e}", app_path.display()))?;
         let common_metadata = match std::fs::metadata(&common_path) {
@@ -107,6 +108,7 @@ fn report_external(root: &Path, inventory: &BTreeSet<String>, argument_help: &BT
         };
         let common = if common_metadata.is_some_and(|metadata| metadata.is_file()) {
             let common_path = craft_i18n_policy::inside(&root, &common_path)?;
+            craft_i18n_policy::utf8_path(&common_path)?;
             std::fs::read_to_string(&common_path).map_err(|e| format!("can't read {}: {e}", common_path.display()))?
         } else {
             String::new()
@@ -266,7 +268,12 @@ fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key:
             if equation_template || !matches!(capture, "token" | "expected" | "actual") {
                 Some(value.to_owned())
             } else {
-                chain.iter().find_map(|(_, catalog, locale)| catalog.get(*locale, "", value).map(str::to_owned)).or_else(|| Some(value.to_owned()))
+                chain
+                    .iter()
+                    .find_map(|(_, catalog, locale)| {
+                        catalog.get(*locale, "", value).map(str::to_owned).or_else(|| catalog.message_exact(*locale, value))
+                    })
+                    .or_else(|| Some(value.to_owned()))
             }
         });
         if translated != message {
@@ -355,6 +362,8 @@ fn diagnostic_template_keys() -> BTreeSet<String> {
     keys.insert("The formula is empty.".to_owned());
     keys.insert("The workbook is protected and cannot be changed.".to_owned());
     keys.insert("a linked (not embedded) picture was skipped".to_owned());
+    keys.insert("XLSB module sheets were skipped.".to_owned());
+    keys.insert("Invalid XLSB merged ranges were skipped.".to_owned());
     keys.insert("There's a problem with this formula:".to_owned());
     keys.extend(
         ["array rows must have the same length", "formula is nested too deeply", "invalid 3-D reference", "too many arguments"].map(str::to_owned),
@@ -756,6 +765,17 @@ pub(super) const INTERFACE: &[&str] = &[
     }
 
     #[test]
+    fn captured_message_rows_are_counted_like_runtime_translations() {
+        static CATALOGS: &craft_i18n::Embedded =
+            &[("fr", "", "@msg\tunexpected {token}\tunexpected {token}\n@msg\tend of formula\tfin de la formule\n")];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let locale = i18n.from_code("fr").unwrap();
+        let chain = [("fr", &i18n, locale)];
+        assert!(diagnostic_translation_exists(&chain, "unexpected end of formula", &diagnostic_template_keys()));
+    }
+
+    #[test]
     fn quoted_regional_identity_template_shadows_parent_translation() {
         static REGIONAL: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tno sheet named `{sheet}`\tno sheet named `{sheet}`\n")];
         static PARENT: &craft_i18n::Embedded = &[("pt", "", "@msg\tno sheet named `{sheet}`\tPlanilha não encontrada: `{sheet}`\n")];
@@ -793,7 +813,7 @@ pub(super) const INTERFACE: &[&str] = &[
         static CATALOGS: &craft_i18n::Embedded = &[(
             "fr",
             "",
-            "@msg\tThe formula is empty.\tLa formule est vide.\n@msg\tThe workbook is protected and cannot be changed.\tLe classeur est protégé et ne peut pas être modifié.\n@msg\ta linked (not embedded) picture was skipped\tUne image liée a été ignorée.\n@msg\tThere's a problem with this formula:\tProblème dans la formule :\n@msg\tarray rows must have the same length\tLes lignes du tableau doivent avoir la même longueur\n@msg\tformula is nested too deeply\tLa formule est trop imbriquée\n@msg\tinvalid 3-D reference\tRéférence 3D invalide\n@msg\ttoo many arguments\tTrop d'arguments\n",
+            "@msg\tThe formula is empty.\tLa formule est vide.\n@msg\tThe workbook is protected and cannot be changed.\tLe classeur est protégé et ne peut pas être modifié.\n@msg\ta linked (not embedded) picture was skipped\tUne image liée a été ignorée.\n@msg\tXLSB module sheets were skipped.\tLes feuilles de module XLSB ont été ignorées.\n@msg\tInvalid XLSB merged ranges were skipped.\tLes plages fusionnées XLSB invalides ont été ignorées.\n@msg\tThere's a problem with this formula:\tProblème dans la formule :\n@msg\tarray rows must have the same length\tLes lignes du tableau doivent avoir la même longueur\n@msg\tformula is nested too deeply\tLa formule est trop imbriquée\n@msg\tinvalid 3-D reference\tRéférence 3D invalide\n@msg\ttoo many arguments\tTrop d'arguments\n",
         )];
         let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
@@ -803,6 +823,10 @@ pub(super) const INTERFACE: &[&str] = &[
         assert!(diagnostics.contains("The workbook is protected and cannot be changed."));
         assert!(external_translation_exists_test(&i18n, fr, "The workbook is protected and cannot be changed.", true, &diagnostics));
         assert!(external_translation_exists_test(&i18n, fr, "a linked (not embedded) picture was skipped", true, &diagnostics));
+        assert!(diagnostics.contains("XLSB module sheets were skipped."));
+        assert!(external_translation_exists_test(&i18n, fr, "XLSB module sheets were skipped.", true, &diagnostics));
+        assert!(diagnostics.contains("Invalid XLSB merged ranges were skipped."));
+        assert!(external_translation_exists_test(&i18n, fr, "Invalid XLSB merged ranges were skipped.", true, &diagnostics));
         assert!(external_translation_exists_test(&i18n, fr, "There's a problem with this formula:", true, &diagnostics));
         for key in ["array rows must have the same length", "formula is nested too deeply", "invalid 3-D reference", "too many arguments"] {
             assert!(diagnostics.contains(key), "{key} is missing from diagnostic inventory");

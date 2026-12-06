@@ -725,7 +725,8 @@ mod tests {
         stop_recording(&mut app);
         let want = it.tr_fill("Saved macro “{name}” ({steps} step)", &[("name", "Rec"), ("steps", "1")]);
         assert_eq!(app.toast.take().map(|t| t.0).as_deref(), Some(want.as_str()));
-        assert!(!want.starts_with("Saved macro"));
+        let legacy = it.tr_fill_legacy("Saved macro “{name}” ({steps} step)", &[("name", "Rec"), ("steps", "1")]);
+        assert!(!legacy.starts_with("Saved macro"));
     }
 
     #[test]

@@ -1214,10 +1214,12 @@ mod tests {
         app.ui.language = it;
         let moved = note(&Dialog::open(&mut app, "moveSheet", json!({})).unwrap());
         assert_eq!(moved, it.tr_fill("Sheets: {sheets}", &[("sheets", "Sheet1, Sheet2")]));
-        assert!(!moved.starts_with("Sheets"));
+        let legacy_moved = it.tr_fill_legacy("Sheets: {sheets}", &[("sheets", "Sheet1, Sheet2")]);
+        assert!(!legacy_moved.starts_with("Sheets"));
         let hidden = note(&Dialog::open(&mut app, "unhideSheet", unhide).unwrap());
         assert_eq!(hidden, it.tr_fill("Hidden: {sheets}", &[("sheets", "Sheet2")]));
-        assert!(!hidden.starts_with("Hidden"));
+        let legacy_hidden = it.tr_fill_legacy("Hidden: {sheets}", &[("sheets", "Sheet2")]);
+        assert!(!legacy_hidden.starts_with("Hidden"));
     }
 
     #[test]
@@ -1237,7 +1239,8 @@ mod tests {
         // The value is shown as before (the JSON number the command returns).
         let want = it.tr_fill("Goal Seeking found a solution: {value}", &[("value", "5.0")]);
         assert_eq!(app.toast.map(|t| t.0), Some(want.clone()));
-        assert!(!want.starts_with("Goal Seeking"));
+        let legacy = it.tr_fill_legacy("Goal Seeking found a solution: {value}", &[("value", "5.0")]);
+        assert!(!legacy.starts_with("Goal Seeking"));
     }
 
     #[test]

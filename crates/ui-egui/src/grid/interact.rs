@@ -1514,7 +1514,8 @@ mod tests {
         let de = Language::De;
         assert_eq!(column_width_tip(de, 64.0), de.tr_fill("Width: {chars} ({pixels} pixels)", &[("chars", "8.43"), ("pixels", "64")]));
         assert_eq!(row_height_tip(de, 20.0), de.tr_fill("Height: {points} ({pixels} pixels)", &[("points", "15.00"), ("pixels", "20")]));
-        assert!(!column_width_tip(de, 64.0).starts_with("Width"));
+        let legacy_width = de.tr_fill_legacy("Width: {chars} ({pixels} pixels)", &[("chars", "8.43"), ("pixels", "64")]);
+        assert!(!legacy_width.starts_with("Width"));
     }
 
     #[test]

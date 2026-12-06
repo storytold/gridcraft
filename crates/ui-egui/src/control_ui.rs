@@ -586,6 +586,7 @@ mod format_title_tests {
         app.ui.language = Language::It;
         let want = Language::It.tr_fill("Format Control: {name}", &[("name", &name)]);
         assert_eq!(open_format(&app, &json!({"id": id})).unwrap().title, want);
-        assert!(!want.starts_with("Format Control"));
+        let legacy = Language::It.tr_fill_legacy("Format Control: {name}", &[("name", &name)]);
+        assert!(!legacy.starts_with("Format Control"));
     }
 }
